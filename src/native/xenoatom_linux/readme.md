@@ -1,0 +1,49 @@
+# `libxenoatom_linux.so` — Freestanding Native Linux Syscall & Spawn Shim
+
+This directory contains the freestanding C + inline assembly shim used by `XenoAtom.Linux` on 64-bit little-endian Linux (`x86_64` and `aarch64`).
+
+## Design Properties
+
+- **Zero libc dependency:** Compiled with `-nostdlib -ffreestanding -fPIC -shared -fno-builtin -fno-stack-protector`. No `DT_NEEDED` entries, no undefined symbols, identical binary across `musl` and `glibc` images.
+- **Hardening:** Non-executable stack (`-Wl,-z,noexecstack`), full RELRO (`-Wl,-z,relro -Wl,-z,now`), hidden default visibility with explicit linker version script (`xenoatom_linux.map`).
+- **Raw syscalls (`xenolinux_syscall0` .. `xenolinux_syscall6`):** Return the raw Linux kernel return value (`>= 0` or `-errno` in `[-4095..-1]`) without touching TLS `errno`.
+- **Safe process spawn (`xenolinux_spawn`):** Allocation-free native state machine implementing `clone3` (`CLONE_PIDFD | CLONE_CLEAR_SIGHAND`), optional `CLONE_NEWUSER` mapping handshake over a `MSG_NOSIGNAL` socket barrier, private mount propagation / `pivot_root`, `prlimit64`, `fchdir`, cycle-safe FD remapping + `close_range`, credential and capability drops, `PR_SET_NO_NEW_PRIVS`, Landlock, seccomp, signal reset, and `execveat`, with structured `(stage, errno)` reporting over an `O_CLOEXEC` error pipe.
+
+## Launch contract
+
+- The input specification and every referenced buffer must remain valid and immutable until the call returns. Hold leases for every input FD; raw numbers alone cannot prevent concurrent close/reuse.
+- Only independent child processes, `SIGCHLD`, and the documented namespace flags are accepted. Shared FD/filesystem tables, `CLONE_PARENT`, and `CLONE_NEWPID` are rejected; a PID-namespace reaper is not implemented.
+- Mount operations require `CLONE_NEWNS`. Explicit `put_old_path` is resolved before the pivot; the old root is detached through a temporary anchored FD, not a path reinterpreted in the new root.
+- `CLOSE_OTHER_FDS` closes **all** ungranted descriptors, including stdio. Supply explicit mappings for inherited stdio. Source cycles, self-maps and executable/Landlock FD collisions use private CLOEXEC copies.
+- After `setgroups=deny`, inherited supplementary groups cannot be cleared. A requested group drop therefore fails unless the inherited set is already empty. Bounding-set drops also fail if the required authority is absent; they are not silently skipped.
+- Parent-death signaling is rearmed and checked after credential changes. Linux ties it to the spawning **thread**, whose lifetime the supervisor must manage.
+- The caller must authorize an ELF executable and environment and provide a seccomp policy permitting setup diagnostics (`write`, `close`, `exit_group`) and `execveat`. Error-pipe EOF is not proof of readiness or successful application initialization. The synchronous ABI has no timeout/cancellation parameter; readiness and supervision remain caller responsibilities.
+- The 64-bit kernel `rt_sigaction` layout includes a restorer slot on both architectures, even though AArch64 does not use it for signal return. ABI size/offset assertions guard this distinction.
+
+## Building & Verifying
+
+Requires `clang`, `lld`, `readelf` and `nm`. The script selects the two target triples explicitly; it does not pin the installed toolchain version.
+
+```sh
+./build.sh
+```
+
+This builds and verifies both:
+- `out/linux-x64/libxenoatom_linux.so`
+- `out/linux-arm64/libxenoatom_linux.so`
+
+Verification checks:
+1. `readelf -d` reports zero `DT_NEEDED` entries.
+2. `nm -u` reports zero undefined symbols.
+3. `readelf -lW` confirms `GNU_STACK` is `RW` (non-executable).
+4. `nm -D --defined-only` matches the exact public symbol allowlist.
+
+Run the local x86_64 functional tests on Linux (the test executable uses libc; the shim does not):
+
+```sh
+bash ./build.sh /tmp/xenoatom_linux_out
+clang -std=c11 -O2 -Wall -Wextra -Werror test_native.c -o /tmp/xenoatom_linux_out/test_native
+timeout 15 /tmp/xenoatom_linux_out/test_native
+```
+
+The ABI reference is Linux v6.12: `arch/{x86,arm64}/include/uapi/asm/`, `include/uapi/asm-generic/`, and `include/uapi/linux/`. Cross-compilation checks are not a substitute for native ARM64 runtime and sandbox-policy tests.
