@@ -1,96 +1,93 @@
-# 03 — Modern Linux Kernel API (`XenoAtom.Linux`)
+# 03 — Modern Linux UAPI (`XenoAtom.Linux`)
 
-`XenoAtom.Linux` is a modern, zero-allocation, libc-independent Linux kernel UAPI library for .NET—inspired by Rust's [`rustix`](https://github.com/bytecodealliance/rustix) (`linux_raw` backend). It exposes **only modern, architecture-universal Linux 6.12+ syscalls** and omits deprecated legacy POSIX/x86 calls.
+`XenoAtom.Linux` exposes Linux kernel UAPI, inspired by rustix's raw-Linux backend. V1 supports **64-bit little-endian x86_64 and aarch64**, Linux 6.12+, with explicit feature probing. “Modern” means FD-oriented APIs where available, not banning essential stable calls such as `read`, `write`, `mmap`, `futex`, or `ioctl`.
 
-## Core Design Principles
+## ABI and Ownership Rules
 
-1. **Kernel UAPI only, zero `libc` coupling:** Uses Linux UAPI structs (`statx`, `open_how`, `io_uring_sqe`, `clone_args`, `landlock_ruleset_attr`, `drm_mode_*`, `input_event`) whose layouts are guaranteed stable forever by Linux's userspace ABI contract and identical on `musl` and `glibc`.
-2. **Modern Linux 6.12+ only:** No `open`, `stat`, `fork`, `vfork`, `select`, `poll`, `epoll_wait`, `chmod`, `unlink`, or `mount(2)` string-soup wrappers. Only universal `*at`/FD-oriented APIs (`openat2`, `statx`, `epoll_pwait2`, `io_uring_*`, `clone3`, `pidfd_*`, `fsopen`/`fsmount`/`move_mount`).
-3. **Zero-allocation, exception-free hot paths:** Syscalls return `LinuxResult` / `LinuxResult<T>` (`readonly struct`) carrying a strongly typed `LinuxError` (`int`) without allocating exceptions or touching thread-local `errno`. Throwing helpers (`ThrowIfError()`) are opt-in.
-4. **Type-safe file descriptors:** Distinguishes owning (`OwnedFd : IDisposable`) from non-owning (`BorrowedFd` `readonly struct`) descriptors to prevent double-close and use-after-close bugs.
-5. **NativeAOT & trimming clean:** `[LibraryImport]` everywhere, unmanaged function pointers, `Span<byte>` / `ReadOnlySpan<byte>` buffers, zero reflection.
+- Generate syscall numbers, ioctl requests, constants, sizes, offsets, and alignment from pinned UAPI headers **per architecture**. Stable kernel ABI does not imply identical layouts on every architecture.
+- Zero-initialize extensible structs; pass supported sizes and inspect returned masks. Query page size rather than assuming 4 KiB, especially on arm64.
+- Raw calls return a value or negative errno; recognize the kernel error range, not every pointer with its high bit set. `LinuxResult<T>` is a value type; throwing is opt-in.
+- Use a reference-owned FD (`SafeHandle`-style lifetime), not a copyable owning struct. Borrowed FDs carry a scoped lease; prevent disposal/FD-number reuse while calls or async operations are active. Ownership acquisition may allocate; the steady-state I/O path need not.
+- Use `[LibraryImport]`, explicit unmanaged layouts and bounded UTF-8 paths. Reject embedded NULs and provide a terminator at the syscall boundary. Do not suppress GC transitions on potentially blocking calls.
 
-## Freestanding Native Shim (`libxenoatom_linux.so`)
+## Freestanding Native Shim
 
-`src/native/xenoatom_linux/` is a tiny (~200 LOC total) **freestanding** C + inline assembly library compiled separately with `-nostdlib -ffreestanding` for `linux-x64` and `linux-arm64` (and later `linux-riscv64`). Because it imports **zero symbols from `libc`**, one ~16 KB binary per CPU architecture works identically on both `musl` and `glibc`.
+`src/native/xenoatom_linux` builds `libxenoatom_linux.so` per CPU architecture with a pinned compiler and UAPI headers. It imports no libc symbols; this **shim**, unlike `/init`, can be identical across musl/glibc images.
 
-### Exported Native Surface
+| Export | Contract |
+| :--- | :--- |
+| `xenolinux_syscall0` … `xenolinux_syscall6` | Architecture-specific raw trampolines, Linux return convention; no `errno` TLS |
+| `xenolinux_spawn` | Versioned native launch specification, explicit input lifetime, child PID/pidfd and bounded setup-error reporting |
 
-```c
-// 1. Raw syscall trampolines (returns >= 0 on success, -errno in [-4095..-1] on error)
-intptr_t xenolinux_syscall0(intptr_t nr);
-intptr_t xenolinux_syscall1(intptr_t nr, intptr_t a0);
-intptr_t xenolinux_syscall2(intptr_t nr, intptr_t a0, intptr_t a1);
-intptr_t xenolinux_syscall3(intptr_t nr, intptr_t a0, intptr_t a1, intptr_t a2);
-intptr_t xenolinux_syscall4(intptr_t nr, intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3);
-intptr_t xenolinux_syscall5(intptr_t nr, intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4);
-intptr_t xenolinux_syscall6(intptr_t nr, intptr_t a0, intptr_t a1, intptr_t a2, intptr_t a3, intptr_t a4, intptr_t a5);
+`-nostdlib -ffreestanding` is not proof of independence: inspect undefined symbols, relocations and `DT_NEEDED` for compiler-emitted memory/atomic/stack helpers. Require a non-executable stack and supported hardening; verify exported ABI and deterministic output. Avoid arbitrary size/line-count promises.
 
-// 2. Async-signal-safe capability-scoped process launcher (clone3 + sandbox setup + execveat)
-intptr_t xenolinux_spawn(const struct xenolinux_spawn_spec* spec, int32_t* out_pidfd);
-```
+Package the shim under runtime-native assets for every supported RID, or install it at a fixed read-only image path with an explicit resolver. Musl and glibc RID entries may contain identical architecture bytes; do not assume NuGet selects one for the other. Bootstrap's initramfs must contain the shim before it can load disks.
 
-### Why `xenolinux_spawn` Lives in the Native Shim
+## Safe Spawn Boundary
 
-In a multi-threaded CoreCLR process, executing managed C# code between `clone3` and `execveat` is **unsafe** (other threads may hold GC, JIT, or `libc` allocator locks). Putting a small, audited, allocation-free `xenolinux_spawn` routine inside the freestanding shim solves this cleanly:
+No managed callback, allocation, libc call, or runtime lock may occur in the child between `clone3` and `execveat`. The native child path remains native even when setup fails. A raw `clone3` trampoline callable from ordinary C# is **not** a safe process-launch API.
 
-1. Invokes `clone3` with `CLONE_PIDFD | CLONE_CLEAR_SIGHAND` (plus optional namespace flags: `CLONE_NEWUSER`, `CLONE_NEWNS`, `CLONE_NEWPID`, `CLONE_NEWNET`, `CLONE_NEWIPC`, `CLONE_INTO_CGROUP`).
-2. Inside the child (pure raw syscalls, zero heap allocations, zero `libc` calls):
-   - Remaps explicitly granted capability FDs to target slots (`dup3`), then closes all other FDs in one call (`close_range(..., CLOSE_RANGE_UNSHARE)`).
-   - Sets working directory via `fchdir(dir_fd)` and applies `uid`/`gid` maps if requested.
-   - Enforces `prctl(PR_SET_NO_NEW_PRIVS, 1)`, drops Linux ambient/bounding caps, applies a pre-built **Landlock ruleset FD** (`landlock_restrict_self`), and optionally attaches a **seccomp-bpf** filter.
-   - Calls `execveat` on an executable FD (or path relative to an executable dir FD).
-3. On failure before `execveat`, writes the exact negative `errno` back over a `CLOEXEC` error pipe and calls `_exit` (`SYS_exit_group`).
+The launcher is an audited state machine, not a single “race-free syscall”:
 
-Result: **race-free, GC-safe, capability-confined process creation** in one syscall wrapper.
+1. **Prepare:** Validate/pin or copy argv, environment, paths, FD actions and policy into native-owned storage. Set CLOEXEC at FD creation. Prepare an error pipe, setup barrier, cgroup, and an executable FD. Coordinate signal masks/dispositions without changing live runtime handlers.
+2. **Clone:** Use `CLONE_PIDFD`, an explicit child-exit signal, and tested namespace flags; no `CLONE_VM`/`CLONE_VFORK` shortcut. The parent retains managed execution; only native code continues in the child.
+3. **Map identities:** If using `CLONE_NEWUSER`, the child waits at the barrier while the authorized parent writes `uid_map`/`gid_map` and the required `setgroups` policy. Drop supplementary groups in a valid order; a denied `setgroups` cannot later clear them. Any mapping failure terminates/reaps the child.[^userns]
+4. **Set up:** Apply private mount propagation and the component root, cgroup placement, limits, and working directory while the required setup authority still exists. Do not leak old-root, namespace, cgroup or executable-directory FDs.
+5. **Remap FDs:** Handle source/target cycles and reserved descriptors. Close everything except granted slots, stdio and setup channels; one indiscriminate `close_range` would close the grants too. Mark only intended inherited slots non-CLOEXEC.
+6. **Confine and exec:** Drop groups/UID/GID, bounding/ambient/effective Linux capabilities in the tested order; set `no_new_privs`; apply Landlock and seccomp; reset child signal state for the target. `execveat` the approved ELF, never a shell script. Report stage + errno on setup failure and exit natively.
+7. **Complete:** Error-pipe closure is not app readiness: observe pidfd/exit status and the separate readiness protocol. Kill/reap on cancellation, parent failure or timeout; release every temporary FD.
 
-## CoreCLR / `libc` Coexistence Rules
+Prefer distinct host UIDs plus mount/IPC/network isolation for the first profile. User namespaces are optional after the handshake is tested. A child created with `CLONE_NEWPID` becomes its namespace's PID 1 and needs signal/reaping semantics; do not enable it for ordinary apps without a reaper design.
 
-Because Melody runs inside CoreCLR (which uses `libc` internally), `XenoAtom.Linux` enforces five strict boundaries:
+## Runtime Coexistence
 
-| Area | Rule in `XenoAtom.Linux` | Reason |
-| :--- | :--- | :--- |
-| **Threads & Heap** | Never wrap raw thread `clone` or `brk`/`sbrk` | CoreCLR & `libc` own TLS, pthread lists, GC threads, and native heap metadata. Use .NET threads and `mmap`. |
-| **CoreCLR Signals** | Never overwrite `SIGSEGV`, `SIGUSR1`, `SIGUSR2` via `rt_sigaction` | CoreCLR relies on them for null checks, GC write barriers, and thread suspension. Use `signalfd4` only for app/lifecycle signals (`SIGTERM`, `SIGINT`, `SIGCHLD`). |
-| **Process Credentials** | Never call raw `setuid`/`setgid` in a live multi-threaded process | Raw Linux `setuid` changes only the calling thread; set credentials only in single-threaded PID 1 or inside `xenolinux_spawn` pre-`execveat`. |
-| **Clocks & Randomness** | Do not reimplement `clock_gettime` / `getrandom` via raw traps | Kernel vDSO accelerates these in userspace without a syscall trap; use .NET `Stopwatch`, `TimeProvider`, and `RandomNumberGenerator`. |
-| **Per-Arch Syscall Tables** | Generate syscall number constants per arch (`x86_64`, `aarch64`) | `x86_64` and `asm-generic` (`aarch64`/`riscv64`) have distinct syscall numbers; dispatch via JIT constant-folded `RuntimeInformation.ProcessArchitecture` or arch-specific static tables. |
+| Area | Rule |
+| :--- | :--- |
+| Threads/heap | CoreCLR/NativeAOT and libc own threading, TLS and allocator state. No raw thread clone, `brk`, or managed work in a post-clone child |
+| Signals | Do not hard-code a “safe” SIGUSR list or replace runtime handlers. Use supported .NET lifecycle hooks; `signalfd` needs a process-wide masking plan established before runtime threads |
+| Credentials/namespaces | Never mutate these with raw per-thread syscalls in a running managed service. Use the pre-exec launcher; NativeAOT `Main` is not guaranteed single-threaded |
+| Clock/random | Prefer BCL `Stopwatch`/`TimeProvider` and `RandomNumberGenerator`; do not promise they use a particular vDSO path. Early bootstrap may need direct kernel readiness/probing |
+| Seccomp | Profile the actual CLR/libc/driver syscall set. The “modern” public API does not mean the runtime avoids older syscalls |
 
-## Modern Linux 6.12+ Syscall Domains
+## UAPI Surface
 
-| Namespace | Key Syscalls & UAPI Primitives | Replaces (Excluded) |
-| :--- | :--- | :--- |
-| `XenoAtom.Linux.FileSystem` | `openat2` (`RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`), `statx`, `getdents64`, `faccessat2`, `renameat2`, `fsopen`, `fsconfig`, `fsmount`, `move_mount`, `open_tree`, `mount_setattr`, `pivot_root`, `umount2` | `open`, `stat`, `lstat`, `readdir`, legacy `mount` |
-| `XenoAtom.Linux.Io` | `io_uring_setup`, `io_uring_enter`, `io_uring_register`, `epoll_create1`, `epoll_ctl`, `epoll_pwait2`, `eventfd2`, `timerfd_create`/`settime`, `signalfd4`, `memfd_create` (`MFD_NOEXEC_SEAL`), `fcntl` seals, `mmap`/`munmap`, `splice`, `copy_file_range`, `close_range` | `select`, `poll`, `epoll_wait`, `shm_open` |
-| `XenoAtom.Linux.Process` | `xenolinux_spawn` (`clone3` + `execveat`), `pidfd_open`, `pidfd_send_signal`, `pidfd_getfd`, `waitid(P_PIDFD)`, `prctl`, `unshare`, `setns`, `reboot`, `uname`, `sysinfo` | `fork`, `vfork`, `kill(pid)`, `waitpid` |
-| `XenoAtom.Linux.Security` | `landlock_create_ruleset`, `landlock_add_rule`, `landlock_restrict_self` (ABI v1–v6: FS, device ioctl, TCP, abstract socket & signal scoping), `seccomp`, `capget`/`capset` | Ambient `chmod`/`chown`/root-only models |
-| `XenoAtom.Linux.Net` | `socket`, `socketpair`, `bind`, `connect`, `sendmsg`/`recvmsg` (`SCM_RIGHTS`, `SCM_CREDENTIALS`), `AF_NETLINK` (`NETLINK_ROUTE`, `NETLINK_KOBJECT_UEVENT`) | `ifconfig`/`ioctl` legacy net config |
-| `XenoAtom.Linux.Devices` | Typed `ioctl<T>` helpers, DRM/KMS & `dma-buf` ioctls, `sync_file` fences, `evdev` (`/dev/input/event*`), `finit_module`/`delete_module` | `init_module` (memory-copy), legacy `fbdev` |
+| Namespace | Initial Surface |
+| :--- | :--- |
+| `.FileSystem` | `openat2`, `statx`, `getdents64`, `renameat2`, `unlinkat`, modern mount API, `mount_setattr`, sync primitives |
+| `.Io` | Ordinary I/O, `epoll_pwait2`, `eventfd`, timers, `memfd`, seals, mappings, `io_uring` |
+| `.Process` | Native spawn, pidfd signaling/polling, `waitid`, limits, child setup, shutdown |
+| `.Security` | Landlock, seccomp, Linux credential/capability setup; distinct from Melody capabilities |
+| `.Net` | Unix sockets/ancillary FDs, rtnetlink, uevents; bounded multipart parsing and resynchronization |
+| `.Devices` | Typed/versioned DRM, evdev, dma-buf/fence and module-loading ioctls; no generic unchecked struct casts |
 
-## C# API Ergonomics (Sketch)
+Use `openat2` resolution flags in the caller's policy; the Linux layer must not invent authority. Exclude legacy convenience APIs where a better interface exists, not necessary kernel functionality.
+
+### C# API Shape (Illustrative)
 
 ```csharp
 namespace XenoAtom.Linux;
 
 public readonly record struct LinuxError(int Code);
+public readonly struct LinuxResult<T> { public bool IsSuccess { get; } public T Value { get; } public LinuxError Error { get; } public T ThrowIfError(); }
+public sealed class OwnedFd : SafeHandle { public FdLease Borrow(); /* prevents disposal/reuse while leased */ }
 
-public readonly struct LinuxResult<T>
-{
-    public bool IsSuccess { get; }
-    public T Value { get; }          // valid when IsSuccess
-    public LinuxError Error { get; } // valid when !IsSuccess
-    public T ThrowIfError();
-}
-
-// Zero-alloc path open strictly confined beneath a directory capability FD
-LinuxResult<OwnedFd> result = LinuxFs.OpenAt2(
-    dirFd: appDataDir.AsBorrowed(),
-    pathUtf8: "config.toml"u8,
-    new OpenHow(OpenFlags.ReadOnly | OpenFlags.CloseOnExec, ResolveFlags.Beneath | ResolveFlags.NoSymlinks));
+// Zero-alloc steady-state open confined beneath a leased directory FD
+using var dirLease = appDirFd.Borrow();
+LinuxResult<OwnedFd> opened = LinuxFs.OpenAt2(dirLease.Fd, "config.json"u8, OpenHow.ReadOnlyBeneath);
 ```
 
-## Pure C# `IoUring` Engine
+## `io_uring`: Optional Performance, Explicit Authority
 
-Because `io_uring` exposes its Submission Queue (SQ) and Completion Queue (CQ) via `mmap` over the ring FD returned by `io_uring_setup`, `XenoAtom.Linux.Io.IoUring` requires **no `liburing.so` dependency**:
-- Supports batched submissions, single-syscall `submit_and_wait`, registered fixed buffers (`IORING_REGISTER_BUFFERS`) and fixed files (`IORING_REGISTER_FILES`), and direct `Memory<byte>` / pinned buffer operations with zero per-op allocations.
-- Used by `XenoAtom.Melody` for storage I/O, IPC wakeups, socket/netlink loops, and compositor event multiplexing.
+No `liburing` dependency is required to map SQ/CQ rings, but correctness is a substantial component:
+
+- Probe features/opcodes; support queue saturation, CQ overflow, partial submission, cancellation races and shutdown. Acquire/release ordering must work on arm64, not just x64.
+- Keep registered buffers pinned/native and FD leases alive until **terminal completion**, including cancellation completion races. A `Span<T>` cannot outlive a call; arbitrary `Memory<T>` is not inherently pinned.
+- Charge rings, registered buffers, pending operations and locked memory to component quotas. Benchmark against the simpler epoll path before enabling polling threads.
+- On the Linux 6.12 baseline, seccomp sees `io_uring` syscalls, not each SQE as its equivalent syscall. Default untrusted apps to brokered I/O with `io_uring_*` denied and no inherited ring FD. A later direct profile requires restricted rings, fixed-resource rules and prevention of creating unrestricted replacements.[^uring]
+
+## Verification
+
+Windows/macOS can build managed code and the shim and run codec/layout tests, but cannot validate Linux semantics. Run native ABI comparison and integration suites in Linux/QEMU on both architectures and both libc substrates. Cover spawn failure cleanup, inheritance, concurrent FD disposal, sandbox denial, async cancellation, and kernel-feature absence. Record skipped host-only tests distinctly.
+
+[^userns]: [Linux user namespace mapping and synchronization rules](https://man7.org/linux/man-pages/man7/user_namespaces.7.html).
+[^uring]: [`io_uring_register` restrictions](https://man7.org/linux/man-pages/man2/io_uring_register.2.html) and [Linux 6.12 seccomp filter scope](https://docs.kernel.org/6.12/userspace-api/seccomp_filter.html). Newer-kernel filtering is not assumed by the 6.12 baseline.

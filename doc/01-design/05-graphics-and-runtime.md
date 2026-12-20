@@ -1,81 +1,86 @@
-# 05 — V1 Graphics (DRM/Vulkan) & .NET Runtime
+# 05 — Graphics, Input & .NET Runtime
 
-V1 boots directly into **DRM/KMS + Vulkan graphics** with zero X11 and zero Wayland dependency, alongside a working **`.NET 11` SDK and shared CoreCLR runtime** inside the OS.
+V1 renders with Vulkan and presents through DRM/KMS, without X11 or Wayland. **Vulkan availability is not a guarantee of zero-copy scanout.** The cross-host baseline is software Vulkan plus an explicit CPU presentation copy.
 
-## Direct DRM/KMS + Vulkan Display Architecture
-
-Melody's display service owns `/dev/dri/card0` (DRM master) and drives monitors directly via **DRM Atomic KMS**, exposing a single `IDisplaySwapchain` abstraction over two concrete scanout backends:
+## Display Paths
 
 ```mermaid
 flowchart TB
-    APP["Melody Shell / Vulkan Verification App (XenoAtom.Graphics + XenoAtom.ShaderCompiler)"]
-    COMP["XenoAtom.Melody.Graphics: DrmDevice + KmsOutput + IDisplaySwapchain"]
-
-    subgraph HW["Path A: Hardware GPU & QEMU Venus (Zero-Copy)"]
-        GBM["libgbm (GBM_BO_USE_SCANOUT | RENDERING)"]
-        DMA["dma-buf + VK_EXT_image_drm_format_modifier"]
-        SYNC["Explicit sync: VK_KHR_external_semaphore_fd + sync_file"]
-    end
-
-    subgraph SW["Path B: Universal Fallback (Lavapipe on virtio-gpu / simpledrm)"]
-        LVP["Mesa Lavapipe (Vulkan 1.4 CPU rasterizer)"]
-        DUMB["DRM Dumb Buffer (linear scanout) + mapped/imported buffer"]
-    end
-
-    KMS["DRM Atomic KMS (drmModeAddFB2WithModifiers + drmModeAtomicCommit)"]
-    OUT["Physical Display / QEMU virtio-gpu Framebuffer"]
-
-    APP --> COMP
-    COMP -->|"RADV / ANV / NVK / Venus"| HW --> KMS
-    COMP -->|"Lavapipe / software"| SW --> KMS
-    KMS --> OUT
+    R["Shared Vulkan renderer / diagnostic UI"]
+    R --> SW["Lavapipe offscreen image"]
+    SW --> RB["Transfer to host-visible readback buffer"]
+    RB --> CP["Copy rows into DRM dumb buffer"]
+    R --> HW["Qualified hardware / Venus external-memory path"]
+    HW --> DMA["Compatible dma-buf + explicit synchronization"]
+    CP --> K["Atomic KMS presentation"]
+    DMA --> K
+    K --> OUT["Physical display or QEMU scanout"]
 ```
 
-### Why Dual Scanout Paths Matter
+| Backend | Contract |
+| :--- | :--- |
+| `LavapipeDrmSwapchain` | Offscreen Vulkan render, wait for transfer completion, invalidate noncoherent mapped memory as needed, copy respecting Vulkan/KMS pitch and pixel format, present dumb buffer |
+| `GbmVulkanSwapchain` | Qualify matching DRM/Vulkan device, external-memory import/export, format/modifier intersection, allocation requirements and fence support before enabling |
 
-| Backend | Hardware / VM Target | Mechanics | Zero-Copy? |
-| :--- | :--- | :--- | :---: |
-| **`GbmVulkanSwapchain`** (Path A) | AMD (`RADV`), Intel (`ANV`), NVIDIA (`NVK`), ARM, QEMU Linux/WSL2 with `virtio-gpu` Venus (`venus=on`) | Allocates scanout BO via `XenoAtom.Interop.libgbm`, imports `dma-buf` + DRM format modifier into Vulkan (`VK_EXT_external_memory_dma_buf`, `VK_EXT_image_drm_format_modifier`), synchronizes page flips with `sync_file` fences, commits via `drmModeAtomicCommit`. | **Yes** |
-| **`LavapipeDrmSwapchain`** (Path B) | Windows QEMU (`whpx`), macOS QEMU (`hvf`), headless Linux CI, `simpledrm` | Renders via Mesa Lavapipe (`mesa-vulkan-swrast`) into linear host-visible Vulkan images (or imported `dma-buf`/dumb buffer), presents via DRM Atomic KMS page flips (`DRM_IOCTL_MODE_CREATE_DUMB` + `drmModeAtomicCommit`). | Linear zero/single-copy |
+### Software Baseline
 
-Both paths exercise the **exact same Vulkan rendering code** (`XenoAtom.Interop.vulkan`, `XenoAtom.Graphics`, SPIR-V shaders from `XenoAtom.ShaderCompiler`) and DRM Atomic KMS display loop—ensuring Windows/macOS QEMU development matches bare-metal GPU behavior.
+- `virtio-gpu` 2D with Lavapipe works without host Vulkan passthrough. Lavapipe needs its native dependency closure (often LLVM); do not infer support from the Mesa package name.
+- Dumb buffers are CPU scanout buffers, **not generally Vulkan-importable images**. No guaranteed GBM/dma-buf import or linear-image scanout path exists for every driver.[^drm]
+- Double-buffer and wait for page-flip completion before reuse. Honor device dirty/flush requirements so modified pixels reach the QEMU display.
+- `simpledrm` is conditional firmware-framebuffer fallback, not an accelerator or a device guaranteed by QEMU direct-kernel boot. Probe connectors, modes and atomic properties; retain serial diagnostics when no scanout exists.
 
-### Multi-Process Graphics (V1b Evolution)
+### Hardware / Venus Path
 
-- **V1a (Boot & Vulkan Bring-up):** Single-process display host running `XenoAtom.Graphics` + built-in Vulkan diagnostics / developer overlay (FPS, GPU driver info, DRM mode, `.NET` SDK self-test status, live input cursor/keys).
-- **V1b (Multi-Process Compositor):** Client apps receive only a `/dev/dri/renderD128` render capability (never DRM master) and a compositor `ServiceEndpoint`. Clients render into Vulkan images exported as `dma-buf` FDs and send `{ dmaBufFd, modifier, stride, syncFenceFd }` to the compositor via `SCM_RIGHTS` for zero-copy compositing or direct full-screen scanout.
+Query, do not assume, `VK_KHR_external_memory_fd`, `VK_EXT_external_memory_dma_buf`, modifier support, external semaphore handle types, KMS plane formats/modifiers and fence properties. Check all planes, offsets, stride, dedicated-allocation and ownership-transfer requirements.
 
-## Input Pipeline (`XenoAtom.Melody.Input`)
+Match the Vulkan physical device to the selected DRM node. A `dma-buf` FD alone does not prove scanout compatibility. Try atomic `TEST_ONLY` before modeset; use a render/copy fallback when import or direct scanout fails. Never reuse a BO until rendering and KMS consumption complete.[^dmabuf]
 
-- Discovers `/dev/input/event*` devices dynamically via `NETLINK_KOBJECT_UEVENT` + `sysfs`.
-- Reads `input_event` structs directly in C# using `XenoAtom.Linux.Devices.Evdev` multiplexed inside the compositor's `io_uring` loop—no `libinput` required for V1 keyboard + `virtio-tablet` absolute pointer (optional `libinput` later for laptop touchpads/gestures).
-- Explicitly supports **absolute pointer axes (`ABS_X`, `ABS_Y`)** so QEMU's `virtio-tablet-pci` maps MCP pixel coordinates 1:1 with zero drift.
+Venus is an optional qualified profile: QEMU, virglrenderer, guest Mesa/kernel, host Vulkan driver and host memory-sharing support must work together. `venus=on` alone is insufficient, and native Windows/macOS host-GPU passthrough is not the V1 baseline.[^venus]
 
-## .NET 11 Runtime & Performance Architecture
+### Display Ownership and Library Integration
 
-### CoreCLR Sharing vs NativeAOT
+- Select devices through sysfs/DRM capabilities, not fixed `card0`/`renderD128` names. Only the display host holds primary-node/master authority; clients may receive a separately authorized render-node grant.
+- Keep kernel/build logs on serial. Where a Linux VT/fbcon exists, manage its graphics handoff and restore text on failure; do not assume a `simpledrm`/native DRM transition preserves the device.
+- Handle hotplug/mode loss, master loss and restart. Release old generation device FDs before the replacement tries to become master.
+- Local `XenoAtom.Graphics/SwapchainSource.cs` exposes window-system sources, not DRM. Bring up offscreen rendering and a minimal KMS adapter explicitly; external-memory/fence integration is work, not an existing `Graphics` feature.
+- `XenoAtom.Terminal.UI` is a candidate for developer UI logic; it is not itself a DRM rasterizer. A graphics text/input adapter remains necessary.
 
-| Property | Stage 1 (`Melody.Bootstrap`, NativeAOT) | Stage 2+ (`Melody.System` & Apps, CoreCLR JIT) |
-| :--- | :--- | :--- |
-| **Memory sharing** | Single tiny PID 1 process (~3–5 MB RSS) | Single `mmap`'d copy of `libcoreclr.so`, `libclrjit.so`, and ReadyToRun BCL across all processes |
-| **Startup latency** | <50 ms to PID 1 `Main()` | ~50–150 ms with R2R; Tiered JIT + Dynamic PGO optimizes for host CPU (AVX2/AVX-512/NEON) |
-| **Dynamic loading** | Static only | Collectible `AssemblyLoadContext` enables hot-reloadable modules & clean unloading (bypasses `musl` `dlclose()` no-op) |
-| **Cross-OS build** | Cross-linked via Zig | Pure IL compiles on Windows/macOS/Linux with zero native toolchain |
-| **Self-hosting** | Invokes `.NET 11` SDK offline | Full Roslyn / MSBuild / `dotnet build` / `dotnet test` inside Melody |
+**V1a:** One trusted display process with diagnostic UI. **V1b:** A confined client and surface protocol; use immutable/copyable software buffers if dma-buf sharing is unavailable. GPU clients need dimensions/format/modifier/planes plus acquire/release fences, quotas and peer-death cleanup. Multi-process zero-copy is qualified separately from first pixels.
 
-### Runtime Native Requirements & Tuning
+## Input
 
-- **Globalization (ICU):** Stage 1 (`Melody.Bootstrap`) uses `InvariantGlobalization=true` to stay tiny. Stage 2 (`Melody.System` and `.NET` SDK) ships `icu-libs` + `icu-data-full` for full Unicode/locale support.
-- **TLS / Crypto:** Ships `openssl` (`libssl.so.3` + `libcrypto.so.3`) and Mozilla CA bundle (`/etc/ssl/certs/ca-certificates.crt`).
-- **`musl` Allocator Hardening:** When using the Alpine `musl` substrate, `mimalloc` is preloaded/configured globally for native allocations so Mesa/LLVM shader compilation avoids `mallocng`'s multi-threaded lock contention (7–13× speedup in native multithreaded workloads). Managed C# heaps remain on the .NET GC.
-- **Thread Stacks:** CoreCLR PAL automatically sets managed thread stacks to 1.5 MB on `musl` (`DOTNET_DefaultStackSize`); if Mesa/LLVM internal threads require larger stacks on `musl`, a 1-line `musl` default-stack patch or `mimalloc` build keeps full ABI compatibility.
-- **W^X Support:** `/tmp` and `/dev/shm` are mounted without `noexec` where CoreCLR requires dual-mapped `W^X` (`DOTNET_EnableWriteXorExecute=1`), while IPC `memfd`s strictly enforce `MFD_NOEXEC_SEAL`.
+- Subscribe to uevents, enumerate sysfs and reconcile hotplug; read evdev events using the selected I/O backend.
+- Handle `SYN_REPORT`, `SYN_DROPPED` state resync, partial reads, unplug, key-up and modifier/repeat state. Start with an explicit US keyboard mapping; layout/IME work is deferred.
+- Discover absolute axis bounds with evdev ioctls and map them to the active output. QMP uses its own absolute coordinate range; `virtio-tablet` does not inherently produce pixel coordinates.
+- Keep raw input and focus routing in the trusted host. Basic keyboard and pointer are V1; touchpad gestures may later use a separately reviewed native library.
 
-### Performance & Allocation Engineering Rules
+## .NET Runtime Contract
 
-Every hot path in `XenoAtom.Linux` and `XenoAtom.Melody` obeys strict allocation discipline:
+| Topic | Design |
+| :--- | :--- |
+| Shared pages | Read-only file-backed CoreCLR/JIT/assembly/R2R pages can be shared when processes use the same files. Heaps, mutable runtime state, generated JIT code and many relocations remain per-process |
+| NativeAOT seed | Publish per RID/libc in a supported Linux environment; dynamically linked dependencies must be in initramfs. NativeAOT does not mean static or thread-free |
+| Updates | Restart the generation/process for reliable OS replacement. Collectible `AssemblyLoadContext` is cooperative, not a sandbox or a guarantee of native library unloading |
+| Performance | Measure cold/warm build, startup, private/proportional memory and frame times. Do not promise fixed RSS or millisecond timings before profiling |
 
-- **Zero heap allocations per frame / per syscall / per IPC message:** Use `Span<T>`, `ReadOnlySpan<byte>`, `stackalloc`, `ArrayPool<T>`, and blittable `unmanaged` structs.
-- **Value-type & native collections:** Use `XenoAtom.Collections` (`UnsafeList<T>`, `UnsafeDictionary<TKey, TValue>`) and `XenoAtom.Allocators` (TLSF allocator) for GPU memory sub-allocation, command queues, and fixed-size ring buffers.
-- **Zero-allocation structured logging:** Use `XenoAtom.Logging` interpolated handlers writing directly into ring buffers / serial console / `virtio-serial` without string formatting allocations.
-- **Batched kernel interaction:** Prefer `io_uring` batched submissions with registered buffers/files over repeated per-item syscalls.
+### Native Closure and Runtime Settings
+
+- Include the loader/libc, libgcc/libstdc++ where required, ICU/data, OpenSSL/CA roots, timezone data, Vulkan loader/ICD JSON and graphics driver dependencies. Audit ELF dependencies **and** runtime `dlopen` paths. Include `libz`, compression, NSS or other libraries where the pinned artifacts actually require them; old .NET dependency lists are not authoritative for .NET 11.[^runtime-deps]
+- Stage 1 uses invariant globalization. Stage 2 and the SDK use full ICU; do not globally set `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`. Minimal passwd/group/hosts data and writable HOME/temp must work without NSS services or distro daemons.
+- Prefer stock musl/glibc allocators first. Global `mimalloc` preloading changes the native trust/ABI surface and is not an automatic fix. Tune stacks and allocation only from measured failures; `DOTNET_DefaultStackSize` does not configure every Mesa/LLVM-created pthread.
+- Enable/test CoreCLR W^X with `DOTNET_EnableWriteXorExecute=1`. Linux CoreCLR uses memfd-backed double mapping in the current implementation; `/tmp` and `/dev/shm` need not become executable merely for JIT.[^doublemap]
+- Keep general temp mounts `nodev,nosuid,noexec` initially; qualify SDK extraction/loading, memfd policy and seccomp. Isolate any required executable backing store. Test `vm.memfd_noexec` against the exact kernel/CLR: file-execution policy is not a substitute for mapping W^X.
+
+## Performance and Diagnostics
+
+- Target no per-frame/per-message allocation after warm-up; lifetime objects, cold setup and error reporting may allocate. Measure before introducing unsafe collections or custom allocators.
+- Use bounded pooled/native buffers with explicit ownership. `stackalloc` is for small bounded data; registered async buffers must remain pinned until completion.
+- Record frame time, copied bytes, allocations and I/O backlog. Start with ordinary/epoll I/O and introduce `io_uring` where it wins.
+- Preserve bounded serial/kernel logs, managed exceptions, native exit signals, build logs and generation IDs. CoreCLR dump collection is optional and must be tested with its helper/dependencies and permissions; protect dumps as sensitive data.
+- Screenshot acceptance must show a changing test pattern and input response. QMP capture depends on the display backend; optional guest readback can diagnose rendering but is not proof that KMS scanout works.
+
+[^drm]: [Linux 6.12 DRM dumb-buffer contract](https://docs.kernel.org/6.12/gpu/drm-uapi.html).
+[^dmabuf]: [Linux dma-buf sharing and synchronization](https://docs.kernel.org/6.12/driver-api/dma-buf.html).
+[^venus]: [Mesa Venus requirements](https://docs.mesa3d.org/drivers/venus.html).
+[^runtime-deps]: [Microsoft's Alpine runtime dependencies](https://learn.microsoft.com/en-us/dotnet/core/install/linux-alpine#dependencies); qualify against the selected .NET 11 artifact.
+[^doublemap]: [CoreCLR Unix double-mapping implementation](https://github.com/dotnet/runtime/blob/main/src/coreclr/minipal/Unix/doublemapping.cpp). Recheck the pinned runtime revision, not only `main`.

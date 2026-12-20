@@ -1,7 +1,7 @@
-# XenoAtom.Melody User Guide
+# Melody User Guide
 
-An experimental modern operating system built with C# and .NET on top of Linux.
+Melody is an experimental C#/.NET OS on Linux. `XenoAtom.Melody` is its project/library name.
 
 ## Documentation
 
-- [01 — Architecture & V1 Design](01-design/readme.md): System architecture, boot and self-hosting model, modern Linux UAPI (`XenoAtom.Linux`), capability security, zero-copy IPC, DRM/Vulkan graphics, and QEMU/MCP development loop.
+- [01 — Architecture & V1 Design](01-design/readme.md): Proposed architecture, prebuilt distro kernel substrate, offline self-hosting, Linux UAPI, capability security, DRM/Vulkan, and QEMU/MCP tooling. Includes unresolved delivery gates; these are not yet implemented features.

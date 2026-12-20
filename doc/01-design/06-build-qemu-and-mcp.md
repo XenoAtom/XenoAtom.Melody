@@ -1,115 +1,133 @@
-# 06 — Build System, QEMU & MCP Dev Loop
+# 06 — Build, QEMU & MCP Dev Loop
 
-Development and coding-agent iteration are first-class architectural requirements. Everything—from CPIO archives and GPT/FAT32 boot disks to QMP control and MCP tools—is written in **C#/.NET** with **zero manually pre-installed native toolchains assumed**.
+Only the selected .NET SDK is preinstalled. C# tooling acquires pinned artifacts and invokes tools directly; no shell/Docker/WSL/native compiler prerequisite. First use needs network or an imported cache. These are **planned commands**, not existing scaffold features.
 
-## "Just `dotnet build`" Contract
+## Build Contract
 
-To keep ordinary development fast and offline-friendly while automating the full OS image pipeline:
+Run ordinary solution commands from `src` so its `global.json` participates in SDK selection.
 
-| Command | Network Required? | What It Does |
-| :--- | :---: | :--- |
-| `dotnet build src/XenoAtom.Melody.slnx` | No (standard NuGet restore only) | Compiles all managed libraries, tests, `XenoAtom.Qmp`, `XenoAtom.Qmp.McpServer`, and `XenoAtom.Melody.Builder` on Windows, macOS, and Linux. |
-| `dotnet test src/XenoAtom.Melody.slnx` | No | Runs unit tests (UAPI struct layouts/ABI, capabilities, IPC rings, QMP framing, CPIO/FAT32 builders, plus live syscall tests on Linux hosts). |
-| `dotnet run --project src/XenoAtom.Melody.Builder -- build` | First run only (cached in `.melody-cache/`) | Fetches & SHA256-verifies pinned upstream substrate + Zig + `.NET 11` Linux SDK, builds `libxenoatom_linux.so` and NativeAOT `/init`, packs `initramfs.cpio.zst` and optional UEFI GPT/FAT32 disk image. |
-| `dotnet run --project src/XenoAtom.Melody.Builder -- run` | First run only (if fetching portable QEMU) | Boots Melody in QEMU with `virtio-gpu`, `virtio-tablet`, `virtio-blk`, QMP, serial, and `virtio-serial`. |
+| Command | Contract |
+| :--- | :--- |
+| `dotnet build -c Release` | Managed projects only; NuGet access needed unless dependencies are cached. No hidden OS-image/QEMU download or NativeAOT publish |
+| `dotnet test -c Release` | Host-safe tests; clearly skip Linux-only integration tests and run them in Linux/QEMU CI |
+| `dotnet run --project XenoAtom.Melody.Builder -- build` | Fetch/verify artifacts, assemble source/build closure, acquire native seed, build shim if requested, pack image |
+| `dotnet run --project XenoAtom.Melody.Builder -- run` | Acquire qualified QEMU profile, create per-VM state, boot and attach QMP/serial/dev transports |
 
-## Pure C# Image Builder (`XenoAtom.Melody.Builder`)
+Provide `fetch`, `--offline`, `--profile` and seed-rebuild modes. Fail offline cache misses without network retries. Record exact SDK/tool versions.
 
-`XenoAtom.Melody.Builder` replaces Makefiles, shell scripts, Dockerfiles, and `mkisofs`/`cpio`/`dd` with deterministic, cross-platform C# code:
-
-```mermaid
-flowchart LR
-    LOCK["substrate.lock.json (Pinned URLs + SHA256)"] --> FETCH["1. Fetch & Verify Cache (.melody-cache/)"]
-    FETCH --> SHIM["2. Zig Cross-Compile libxenoatom_linux.so (-nostdlib)"]
-    FETCH --> BOOT["3. dotnet publish + Zig Cross-Link Melody.Bootstrap (NativeAOT /init)"]
-    FETCH --> FEED["4. Unpack Pinned Substrate (Alpine .apk or Arch/Void .tar.zst) + .NET 11 SDK"]
-    SRC["Repo /src + Offline NuGet Cache"] --> PACK["5. Image Packer: XenoAtom.UnixTools (CPIO) + LTRData.DiscUtils (GPT/FAT32)"]
-    SHIM --> PACK
-    BOOT --> PACK
-    FEED --> PACK
-    PACK --> OUT["out/: vmlinuz, initramfs.cpio.zst, rootfs/disk.img"]
-```
-
-### Key C# Tooling Components
-
-- **Archive & FS assembly:** `XenoAtom.UnixTools` (`UnixInMemoryFileSystem`, `CpioWriter` newc format) constructs `initramfs.cpio.zst` entirely in memory with exact Unix file modes, symlinks, and device nodes—even on Windows.
-- **Bootable UEFI disk images:** `LTRData.DiscUtils.Core` + `LTRData.DiscUtils.Fat` creates GPT partition tables and FAT32 EFI System Partitions (`C12A7328-F81F-11D2-BA4B-00A0C93EC93B`) natively in C#.
-- **Substrate package extractor:** Uses `System.Formats.Tar` + `GZipStream` (Alpine `.apk`) or Zstd decompression (Arch `.pkg.tar.zst` / Void `.xbps`) to extract **only** pinned runtime libraries (kernel, modules, firmware, libc, Mesa Vulkan, libdrm, libgbm, ICU, OpenSSL) while stripping `/usr/include`, docs, and man pages.
-- **Zero-prereq cross-compilation via official Zig:** Downloads the SHA256-pinned official Zig archive for the host OS into `.melody-cache/zig/` and invokes `zig cc` directly (a) to build freestanding `libxenoatom_linux.so`, and (b) as `CppLinker` for `dotnet publish -r linux-musl-x64` / `linux-x64` NativeAOT `/init`—avoiding Docker, WSL2, or untrusted third-party cross-compile NuGet wrappers.
-- **CLI & Logging:** Built with `XenoAtom.CommandLine` and `XenoAtom.Logging`.
-
-## Cross-Platform QEMU Matrix
-
-| Host Platform | Hypervisor Accelerator | Guest Vulkan Driver | Host Code Sync (Dev Loop) | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| **Windows (Native)** | `-accel whpx` (Hyper-V WHPX) | `virtio-gpu-pci` + **Lavapipe** | `virtio-blk` + `virtio-serial` live sync *(note: Windows QEMU omits `-virtfs`)* | Zero WSL setup; same DRM/KMS + Vulkan code path |
-| **Windows (WSL2)** | `-accel kvm` | `virtio-gpu-pci` + Lavapipe **or** `virtio-vga-gl` **Venus** (`venus=on`) | `virtio-serial` sync / `virtiofs` / `virtio-9p` | Fastest hardware-accelerated Vulkan on Windows |
-| **macOS (Apple Silicon)** | `-accel hvf` (Hypervisor.framework) | `virtio-gpu-pci` (`aarch64` guest) + **Lavapipe** | `virtio-serial` sync / `virtio-9p` | Native ARM64 speed |
-| **Linux / CI** | `-accel kvm` (or `tcg` headless fallback) | `virtio-gpu-pci` + Lavapipe **or** **Venus** (`venus=on`, QEMU 9.2+) | `virtio-serial` sync / `virtiofs` / `virtio-9p` | Headless `-display none` supported for automated tests |
-
-### Reference QEMU Launch Profile (Universal Dev Loop)
-
-```text
-qemu-system-x86_64
-  -accel whpx|hvf|kvm -m 4G -smp 4
-  -kernel out/vmlinuz -initrd out/initramfs.cpio.zst
-  -append "console=ttyS0 init=/init melody.mode=dev quiet"
-  -drive file=out/substrate.img,format=raw,if=virtio,readonly=on    # Immutable /usr/lib, /usr/dotnet, packages
-  -drive file=out/melody-data.img,format=raw,if=virtio             # Writable /melody/src, /melody/obj, /melody/bin
-  -device virtio-gpu-pci,xres=1280,yres=720
-  -device virtio-keyboard-pci
-  -device virtio-tablet-pci                                        # Absolute 0..32767 pointer for exact MCP clicks
-  -chardev socket,id=qmp0,host=127.0.0.1,port=4444,server=on,wait=off -mon chardev=qmp0,mode=control
-  -serial tcp:127.0.0.1:4445,server,nowait                         # Kernel dmesg + PID 1/CoreCLR logs
-  -device virtio-serial-pci -chardev socket,id=vs0,host=127.0.0.1,port=4446,server=on,wait=off
-  -device virtserialport,chardev=vs0,name=org.xenoatom.melody.dev  # Live file sync, rebuild & telemetry
-```
-
-## `XenoAtom.Qmp` & `XenoAtom.Qmp.McpServer`
+## Image Pipeline
 
 ```mermaid
 flowchart LR
-    AGENT["Coding Agent / MCP Client"]
-    MCP["XenoAtom.Qmp.McpServer (Official .NET ModelContextProtocol v2 SDK)"]
-    QMP["XenoAtom.Qmp (Pure C# Async Client)"]
-    S1["QMP Socket (:4444): screendump, input-send-event, lifecycle"]
-    S2["Serial Socket (:4445): dmesg, PID 1 & dotnet build logs"]
-    S3["VirtIO-Serial (:4446): Structured guest telemetry & UI tree"]
-    VM["QEMU VM running XenoAtom.Melody"]
-
-    AGENT <-->|"MCP stdio / HTTP + PNG ImageContent"| MCP
-    MCP --> QMP
-    QMP <--> S1 --> VM
-    QMP <--> S2 <--> VM
-    QMP <--> S3 <--> VM
+    L["Locked artifact / source manifests"] --> F["Fetch + authenticate + hash-check"]
+    F --> K["Extract prebuilt distro kernel, modules, firmware"]
+    F --> N["Resolve native / SDK closure"]
+    F --> B["Verified NativeAOT seed + shim"]
+    S["First-party source graph + offline packages"] --> P["Managed CPIO / GPT / FAT32 packer"]
+    K --> P
+    N --> P
+    B --> P
+    P --> V["Boot / runtime / sandbox acceptance"]
 ```
 
-### `XenoAtom.Qmp` Library
+**No V1 Linux/module compilation.** Extract Alpine `linux-lts`/qualified `linux-virt`, or an approved Arch/Void kernel, with matching modules/firmware; no install hooks. See [02](02-boot-and-self-hosting.md#prebuilt-module-loading).
 
-- Pure C#, AOT-compatible (`System.Text.Json` source generation), zero external dependencies.
-- Implements QMP greeting/capability negotiation (`qmp_capabilities`), correlated command execution, async event stream (`RESET`, `SHUTDOWN`, `STOP`, `RTC_CHANGE`), PNG/PPM `screendump`, `input-send-event` (QKeyCode + absolute pointer + buttons), VM lifecycle (`system_reset`, `stop`, `cont`, `quit`), plus ring-buffered `SerialConsoleClient` and framed `VirtioSerialClient`.
+### Tooling and Artifact Rules
 
-### `XenoAtom.Qmp.McpServer` Tool Catalog
+- `XenoAtom.UnixTools`: in-memory Unix metadata + `CpioWriter` newc. Stream large SDK/firmware payloads.
+- `LTRData.DiscUtils.Core`/`.Fat`: GPT/FAT32 ESP, not a complete Linux-filesystem writer. Resolve [Q5](07-open-questions.md#q5-persistent-storage-with-a-managed-builder).
+- Decode the **pinned package format**: APK streams/versions and Arch/Void compression differ. Reject traversal/link escapes and conflicting entries; preserve Unix metadata. Never run package scripts.
+- Audit ELF and runtime-loaded plugins, loader/ICD/firmware paths and license/source obligations without executing extracted programs.
+- Lock headers, compiler flags and ABI data; normalize ordering/timestamps/ownership/compression/build paths. Compare output before claiming reproducibility.
+- Match initramfs compression to the kernel; uncompressed/gzip may be needed. Kernel 6.12 alone does not guarantee `.cpio.zst`.
 
-Built with the official Microsoft/MCP `ModelContextProtocol` NuGet package (v2.x), logging exclusively to `stderr` so `stdio` transport stays clean:
+### NativeAOT Is a Delivery Gate
 
-| MCP Tool | Transport | Purpose for Coding Agent |
+Official NativeAOT does **not** support general Windows/macOS-to-Linux publishing. Setting `CppLinker=zig` supplies neither a supported cross-OS compiler pack nor a complete target sysroot.[^aot]
+
+- **Shim:** Pinned Zig/Clang cross-build, with ABI/binary checks.
+- **`/init`:** Recommended default: verified first-party Linux-CI seed per RID/libc, with source/build recipe.
+- **Local seed rebuild:** Builder-managed Linux QEMU appliance containing SDK/compiler/sysroot. Larger/slower, but no manual prerequisites or native tools inside Melody.
+- **Direct cross-link:** Experimental until compiler packs, libraries, linker/debug tools and both architectures pass clean-host tests.
+
+Approve seed delivery in [Q3](07-open-questions.md#q3-nativeaot-seed-on-windowsmacos); it is separate from first-boot managed self-hosting.
+
+## Storage and UEFI
+
+Direct kernel/initramfs + tmpfs is nonpersistent bring-up. Durable V1 needs Q5; FAT32 cannot substitute for Unix metadata/generation storage.
+
+Kernel/initrd files alone do not make a bootable ESP. Select EFI loading of initrd/command line, verify the kernel stub, and test `BOOTX64.EFI`/`BOOTAA64.EFI` with clean firmware variables.[^efi]
+
+Pin OVMF/AAVMF and use a private variable store. A configured Boot entry does not prove standalone disk portability. Loader/Secure Boot scope is in [Q12](07-open-questions.md#q12-standalone-uefi-boot).
+
+## QEMU Profiles
+
+CPU virtualization and Vulkan forwarding are separate capabilities.
+
+| Host | Baseline | Optional / Constraint |
 | :--- | :--- | :--- |
-| `vm_start` / `vm_stop` / `vm_reset` | `QemuProcess` + QMP | Boot, reboot (~2 s), pause, or tear down a Melody VM instance. |
-| `vm_screenshot` | QMP `screendump` (PNG) | Captures the live DRM/Vulkan display framebuffer (even headless) and returns an MCP `ImageContent` block. |
-| `vm_key` / `vm_type` | QMP `input-send-event` (`key`) | Sends key combos or types text into Melody. |
-| `vm_pointer` | QMP `input-send-event` (`abs` + `btn`) | Moves to exact pixel `(x, y)` (scaled to `0..32767` via `virtio-tablet`) and clicks/drags. |
-| `vm_console_read` | Serial ring buffer (`:4445`) | Reads kernel `dmesg`, PID 1 self-build compiler errors, and CoreCLR exceptions. |
-| `guest_inspect` | `virtio-serial` (`:4446`) | Queries live Melody telemetry: active generation, DRM/Vulkan device & FPS, capabilities, service states, and UI layout tree. |
-| `guest_sync` | `virtio-serial` (`:4446`) | Pushes modified host `/src` files (or `--prebuilt` DLLs) directly into the running VM on Windows/macOS/Linux. |
-| `guest_rebuild` | `virtio-serial` (`:4446`) | Triggers an in-guest incremental OS rebuild + PID 2 restart without rebooting the kernel. |
+| Windows x64 | x64 guest, WHPX if enabled; otherwise TCG; virtio-gpu 2D + Lavapipe | No WSL requirement. WHPX may need host configuration/admin action; builder must not silently change it |
+| macOS arm64 | arm64 `virt` machine, HVF if usable; otherwise TCG; Lavapipe | x64 guest requires emulation. Match serial console, CPU, firmware and PCI/MMIO devices to the machine |
+| Linux x64/arm64 | Same-architecture KVM when permitted; otherwise TCG; Lavapipe | Venus only with qualified QEMU/virglrenderer, host Vulkan and blob/host-memory support |
+| Windows WSL2 | Optional separately detected environment | Do not assume `/dev/kvm`, nested acceleration or Venus-compatible Vulkan external-memory support |
 
-## V1 Phased Execution Roadmap
+Venus needs renderer support and `blob`/`hostmem`, not just `venus=on`.[^qemu-gpu] Mesa's host requirements can exceed the Linux 6.12 guest floor.[^venus] Keep GPU acceleration opt-in for trusted dev guests; it expands the host attack surface. Windows/macOS software Vulkan is the proposed baseline, not a promise of host acceleration.
 
-| Phase | Milestone | Concrete Verification / Exit Criteria |
-| :--- | :--- | :--- |
-| **M1** | **Foundations (`XenoAtom.Linux` + `XenoAtom.Qmp` + MCP)** | Freestanding `libxenoatom_linux.so` builds via Zig; `XenoAtom.Linux` unit tests pass; `XenoAtom.Qmp` & `XenoAtom.Qmp.McpServer` control a smoke QEMU VM (screenshot + serial + input). |
-| **M2** | **Stage 1 Boot (NativeAOT PID 1)** | `XenoAtom.Melody.Builder` builds `initramfs.cpio.zst` via `XenoAtom.UnixTools`; QEMU boots Linux kernel → NativeAOT `/init` mounts `/proc`, `/sys`, `/dev`, loads VirtIO modules, prints clean boot telemetry on serial. |
-| **M3** | **Self-Hosting (Offline First-Boot `dotnet build`)** | Stage 1 mounts `/melody/src` + offline `/melody/packages` + `.NET 11` SDK, builds `XenoAtom.Melody.System` into `gen-0001`, launches CoreCLR PID 2, and passes an automated bad-build/crash rollback test. |
-| **M4** | **V1 Graphics & Input (DRM/KMS + Vulkan)** | `Melody.System` initializes DRM Atomic KMS + Vulkan (`LavapipeDrmSwapchain` on Windows/macOS QEMU, `GbmVulkanSwapchain` on Venus/hardware), renders a `XenoAtom.Graphics` diagnostic/dev UI, responds to keyboard & `virtio-tablet` clicks verified via `vm_screenshot` MCP tool. |
-| **M5** | **Capabilities, Zero-Copy IPC & UEFI Disk Boot** | Capability broker launches a Landlock ABI v6 + namespace-confined test app speaking sealed-`memfd` IPC (and V1b `dma-buf` surface handoff); `LTRData.DiscUtils` generates a standalone bootable GPT/FAT32 disk image passing full first-boot self-host + Vulkan + `.NET` app compile-and-run inside the OS. |
+The builder generates a typed argument vector, not one “universal” command:
+
+| Profile Item | Required Selection |
+| :--- | :--- |
+| Machine/CPU | x64 `q35` versus arm64 `virt`; accelerator-compatible CPU; TCG fallback |
+| Boot | Correct kernel format, initramfs compression, `rdinit=/init`; `ttyS0` on the x64 profile versus the actual arm64 UART (commonly `ttyAMA0`) |
+| Devices | virtio block, one selected GPU, keyboard/tablet, virtio-serial, virtio-rng; verify guest modules before launch |
+| State | Read-only substrate where applicable; private writable data/firmware state per VM; no shared writable image between runs |
+| Network | `-nic none` for the offline acceptance profile |
+| Control | Private QMP endpoint, serial transport and guest channel; unique addresses, bounded logs, teardown on failure |
+| Display | Tested windowed/headless backend; software scanout screenshot test first |
+
+Use virtio-serial for portable sync; 9p/virtiofs are optional. Require TCG correctness; measure fast-cycle timing.
+
+### Tool Acquisition and Control Security
+
+QEMU has no uniform official portable bundle across hosts.[^qemu-download] Lock approved platform builds/dependencies/firmware/licenses, or produce first-party bundles. System QEMU is an explicit unverified override.
+
+Prefer protected local/inherited IPC. Loopback TCP is not authentication; QMP can control the VM and write host files. Keep control channels private and restrict output paths to runner-owned locations.
+
+## QMP and MCP
+
+`XenoAtom.Qmp`: source-generated JSON, negotiation, command IDs, interleaved events, bounded framing, cancellation/timeouts, disconnect and schema discovery. Stream reads may split/combine messages.
+
+Use official `ModelContextProtocol`: **2.5.0**, published **2026-12-18**, verified **2026-12-20**.[^mcp] Recheck at implementation and pin, never float. Start with stdio/stderr-only logs; authenticated HTTP is optional.
+
+| Tools | Behavior |
+| :--- | :--- |
+| `vm_start`, `vm_stop`, `vm_reset` | Typed VM profile/lifecycle; no arbitrary host command execution |
+| `vm_screenshot` | QMP `screendump` to a runner-owned file; PNG when supported, otherwise PPM conversion; return MCP image |
+| `vm_key`, `vm_type`, `vm_pointer` | Key/button state and display-aware coordinates; text typing is layout-dependent, not arbitrary Unicode injection |
+| `vm_console_read` | Bounded serial log with cursor/truncation reporting |
+| `guest_inspect` | Versioned telemetry, generation, service/graphics state and optional UI tree |
+| `guest_sync`, `guest_rebuild` | Dev-only bounded file transfer into a staging tree, hash/commit acknowledgement, then isolated rebuild/restart |
+
+Qualify `screendump` for each display/headless backend; success alone is not proof of scanout.[^qmp] Test changing pixels/input and distinguish guest readback from display capture.
+
+The dev channel is admin-equivalent: enable explicitly, bind to the VM session, reject path/link escapes and oversized transfers, snapshot updates atomically. Non-dev images expose neither source sync nor unauthenticated rebuild.
+
+## Milestones and Acceptance Gates
+
+| Phase | Exit Evidence |
+| :--- | :--- |
+| **M1 — Foundations** | Managed build on each host; ABI tests in Linux x64/arm64; QMP negotiation/events/disconnect tests; approved QEMU/seed acquisition path |
+| **M2 — Boot** | Prebuilt kernel boots NativeAOT PID 1; modules/firmware and feature probes pass; serial recovery, child reaping, entropy and shutdown work |
+| **M3 — Self-host** | No shell/network/Git/native compiler: cold offline source build and app compile/run; failed build and power-loss-safe generation recovery tested |
+| **M4 — Graphics/input** | Lavapipe → dumb-buffer KMS → visible QMP capture on all host profiles; key/pointer/hotplug/restart tests; hardware/Venus separately qualified |
+| **M5 — Isolation/persistence** | Strict sandbox/IPC denial and quota tests; measured shared-memory path; durable storage and clean-firmware standalone UEFI boot; repeated reboot/rollback |
+
+No V1 sign-off while native-seed delivery, persistent storage, shell-free guest build, or standalone UEFI remains unproven.
+
+[^aot]: [Microsoft NativeAOT cross-compilation support](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/cross-compile).
+[^efi]: [Linux EFI stub and initrd/load options](https://www.kernel.org/doc/html/latest/admin-guide/efi-stub.html).
+[^qemu-gpu]: [QEMU virtio-gpu profiles and requirements](https://www.qemu.org/docs/master/system/devices/virtio/virtio-gpu.html).
+[^venus]: [Mesa Venus host/guest requirements](https://docs.mesa3d.org/drivers/venus.html).
+[^qemu-download]: [QEMU platform download policy](https://www.qemu.org/download/).
+[^mcp]: [Official ModelContextProtocol package/version history](https://www.nuget.org/packages/ModelContextProtocol/).
+[^qmp]: [QMP display schema: `screendump` and image formats](https://github.com/qemu/qemu/blob/master/qapi/ui.json).

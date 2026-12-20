@@ -1,70 +1,53 @@
-# XenoAtom.Melody — V1 Architecture & Design
+# Melody — V1 Architecture & Design
 
-**XenoAtom.Melody** is an experimental, ground-up operating system written in C#/.NET on top of a modern Linux kernel (6.12+). It replaces traditional POSIX userland (`sh`, GNU coreutils, `systemd`, runtime distro package managers) with a capability-oriented, zero-copy, self-hosting managed OS layer.
+**Melody** is an experimental C#/.NET 11 OS on Linux 6.12+. `XenoAtom.Melody` is the project/library name. This is a **proposed design**, not a list of implemented features; the solution currently contains the library and its test scaffold.
 
-## Core Design Pillars
+## Design Contract
 
-- **Ground-up .NET OS, zero legacy userland:** No `/bin/sh`, `cp`, `ls`, `systemd`, or `apk`/`apt` at runtime. Only the Linux kernel, hardware firmware, minimal libc (`musl` or `glibc`), GPU/Vulkan drivers, and `.NET` live beneath Melody.
-- **Libc-agnostic OS layer:** `XenoAtom.Linux` speaks Linux kernel UAPI directly via a tiny freestanding native shim (`-nostdlib`). Switching the build-time substrate between `musl` (Alpine) and `glibc` (Arch/Void) changes only the image builder, never C# OS code.
-- **Self-hosting from source:** The OS image ships its own C# source (`/melody/src`), offline trusted NuGet cache, and `.NET` SDK. On first boot (or local edits), a minimal NativeAOT PID 1 bootstrapper builds the OS into a versioned generation with automatic rollback.
-- **Capability-based security:** No ambient `root` authority for services or apps. Resources are explicit kernel file descriptors (`openat2`, `pidfd`, `memfd`, `dma-buf`) routed over `SCM_RIGHTS` and confined with Landlock ABI v6, `seccomp`, namespaces, and cgroups v2.
-- **Zero-copy, low-allocation performance:** `io_uring`, shared `memfd` ring buffers, `dma-buf` GPU surfaces, `Span<T>`/`Memory<T>`, `XenoAtom.Allocators`, `XenoAtom.Collections`, and `XenoAtom.Logging`.
-- **Trusted supply chain:** Runtime OS assemblies depend strictly on .NET BCL and first-party `XenoAtom.*` (`xoofx`) libraries. Native substrate artifacts are SHA256-pinned from official sources.
-- **Agent-first QEMU/MCP dev loop:** Pure C#/.NET build tooling (`dotnet build`), fast QEMU direct-kernel boot with Vulkan (`virtio-gpu` Lavapipe/Venus), and an MCP server over QMP + serial + `virtio-serial`.
-
-## High-Level System Overview
+- **No traditional userland:** No `/bin/sh`, coreutils, `systemd`, or runtime distro package manager. Native dependencies are limited to the pinned kernel/firmware, .NET support libraries, and graphics stack.
+- **Prebuilt kernel only:** V1 extracts a distribution's kernel, matching modules, and firmware. It does **not** compile or customize the kernel or modules.
+- **Replaceable libc:** Keep C# OS code independent of `musl`/`glibc`. Changing substrate still requires matching native artifacts, runtime RIDs, and integration tests.
+- **Self-hosting:** Ship all OS/first-party library C# sources, a complete offline build closure, and the SDK. An immutable NativeAOT seed builds the managed OS before its first launch.
+- **Explicit authority:** Brokered services, FD grants, and kernel confinement; privileged boot/broker code remains part of the trusted computing base.
+- **Measured performance:** Allocation-free steady-state paths and zero-copy where ownership permits it. Use bounded copies at untrusted boundaries and for software scanout.
+- **Agent-first development:** C# tooling orchestrates verified downloads and QEMU. No manually installed native toolchain; first use needs network or an imported cache.
 
 ```mermaid
 flowchart TB
-    subgraph HW["Hardware or QEMU VM"]
-        CPU["CPU / NVMe / Input / VirtIO"]
-        GPU["GPU: AMD RADV, Intel ANV, NVK, VirtIO-GPU"]
-    end
-
-    subgraph KERNEL["Linux Kernel 6.12+"]
-        KAPI["Modern UAPI: io_uring, openat2, pidfd, memfd, Landlock v6, DRM/KMS, Netlink"]
-    end
-
-    subgraph SUB["Minimal Native Substrate (Offline Build-Time Feed)"]
-        LIBC["libc (musl or glibc) + libgcc_s + libstdc++"]
-        NATIVE["Mesa Vulkan / libdrm / libgbm / ICU / OpenSSL"]
-        DOTNET[".NET 11 CoreCLR + SDK"]
-    end
-
-    subgraph BOOT["Stage 1: PID 1 (NativeAOT)"]
-        INIT["XenoAtom.Melody.Bootstrap (/init): Mount, Self-Build, Supervise, Rollback"]
-    end
-
-    subgraph OS["Stage 2: Managed OS Core (CoreCLR JIT)"]
-        LINUX["XenoAtom.Linux + libxenoatom_linux.so (-nostdlib)"]
-        MELODY["XenoAtom.Melody: Capabilities, Zero-Copy IPC, Devices, DRM/Vulkan, Storage, Net"]
-        SYS["XenoAtom.Melody.System: Broker, Supervisor, Compositor, Dev Shell, Guest Agent"]
-    end
-
-    HW --> KERNEL --> SUB
-    SUB --> BOOT
-    BOOT -->|"Spawns & supervises (pidfd)"| OS
-    LINUX --> MELODY --> SYS
+    FEED["Pinned distro kernel, modules, firmware and native libraries"]
+    SDK["Pinned .NET 11 SDK / runtime"]
+    BOOT["NativeAOT /init: boot, build supervision, recovery"]
+    BUILD["Isolated offline managed build"]
+    CORE["Melody.System: broker, services, display, input"]
+    APPS["Confined .NET apps"]
+    HOST["C# Builder + QMP/MCP on dev host"]
+    FEED --> BOOT
+    SDK --> BUILD
+    BOOT --> BUILD --> CORE --> APPS
+    HOST -->|"QEMU / serial / dev channel"| BOOT
+    HOST <-->|"Screenshots, input, telemetry"| CORE
 ```
 
-## V1 Scope & Non-Goals
+## V1 Scope
 
-| In Scope (V1) | Out of Scope (V1) |
+| Required | Deferred / Not Promised |
 | :--- | :--- |
-| Full boot in QEMU (Windows, macOS, Linux) and UEFI/FAT32 disk images | POSIX shell compatibility (`sh`, coreutils) or Linux distro CLI emulation |
-| NativeAOT PID 1 bootstrapper with offline first-boot `dotnet build` + rollback | Full desktop environment, web browser, or Wayland/X11 compatibility layer |
-| `XenoAtom.Linux` modern UAPI + freestanding syscall/spawn shim | Proprietary NVIDIA host driver support (handled later if switching to `glibc`) |
-| DRM/KMS + Vulkan scanout (Lavapipe + hardware/Venus) + `evdev` input | Audio stack (PipeWire), Bluetooth, Wi-Fi management UI, printing |
-| Working `.NET 11` SDK/runtime inside the OS (build & run C#/Vulkan apps) | Multi-user accounts, remote app store, or legacy Linux container runtime |
-| Capability broker, Landlock v6 sandboxing, and zero-copy IPC prototype | Dual-libc maintenance (one active build-time feed at a time) |
-| `XenoAtom.Qmp` + `XenoAtom.Qmp.McpServer` for agent-driven iteration | Bare-metal hardware certification matrix beyond standard x86_64/arm64 |
+| QEMU boot on Windows, macOS, Linux; x64 and arm64 profiles | Custom kernel/module builds; broad bare-metal certification |
+| NativeAOT PID 1; offline source build; durable generations and recovery | Rebuilding the immutable native seed in the first-boot managed build |
+| DRM/KMS + Vulkan + keyboard/pointer; software rendering baseline | Universal host-GPU acceleration on Windows/macOS; full desktop/Wayland/X11 |
+| Working SDK: build/run supported C# projects without a shell | Arbitrary MSBuild projects, native workloads, POSIX CLI compatibility |
+| Capability broker, enforced sandbox, bounded IPC; measured shared-memory prototype | Claims of complete Linux object-capability isolation or revocable raw FDs |
+| Standalone UEFI disk boot, after storage/loader gates are resolved | Secure Boot chain, automatic kernel updates, proprietary GPU support |
+| Loopback and offline operation; QMP/MCP development tools | DHCP/DNS management, external networking, Wi-Fi, audio, Bluetooth |
+
+Kernel version alone is insufficient. The selected distro artifact must pass the feature checks in [02](02-boot-and-self-hosting.md). Unresolved delivery gates are tracked in [07](07-open-questions.md); they cannot be hidden behind fallback claims.
 
 ## Document Map
 
-1. [01 — System Architecture & Layers](01-architecture.md) — Stack layers, `musl`/`glibc` substrate decoupling, solution layout, namespaces, and dependency trust policy.
-2. [02 — Boot Sequence & Self-Hosting](02-boot-and-self-hosting.md) — Stage 1 NativeAOT PID 1, Stage 2 CoreCLR OS Core, offline self-build, generations, rollback, and filesystem layout.
-3. [03 — Modern Linux Kernel API (`XenoAtom.Linux`)](03-linux-uapi.md) — Freestanding native shim (`libxenoatom_linux.so`), modern Linux 6.12+ syscall surface, CoreCLR safety rules, and zero-alloc C# design.
-4. [04 — Capabilities, Security & Zero-Copy IPC](04-capabilities-and-security.md) — Capability model, kernel enforcement (Landlock v6, `openat2`, `pidfd`, `seccomp`), component manifests, and `memfd` ring-buffer IPC.
-5. [05 — V1 Graphics (DRM/Vulkan) & .NET Runtime](05-graphics-and-runtime.md) — Direct DRM/KMS + Vulkan scanout (hardware/Venus and Lavapipe), `XenoAtom.Graphics`, input, CoreCLR sharing, and performance rules.
-6. [06 — Build System, QEMU & MCP Dev Loop](06-build-qemu-and-mcp.md) — Pure C# image builder (`XenoAtom.UnixTools`, `LTRData.DiscUtils`), zero-prereq cross-compilation, QEMU profiles, `XenoAtom.Qmp`, MCP server, and V1 milestones.
-7. [07 — Open Questions & Recommendations](07-open-questions.md) — Explicit architectural decisions pending review, each with a concrete recommendation.
+1. [Architecture & layers](01-architecture.md) — Ownership, native substrate, projects, namespaces, trust.
+2. [Boot & self-hosting](02-boot-and-self-hosting.md) — Kernel probes, offline build, persistence, rollback.
+3. [Linux UAPI](03-linux-uapi.md) — ABI, native spawn boundary, FD lifetime, asynchronous I/O.
+4. [Capabilities & security](04-capabilities-and-security.md) — Broker policy, confinement, IPC contracts.
+5. [Graphics & runtime](05-graphics-and-runtime.md) — Software/hardware presentation, input, .NET requirements.
+6. [Build, QEMU & MCP](06-build-qemu-and-mcp.md) — Tool acquisition, image construction, host profiles, acceptance gates.
+7. [Open questions](07-open-questions.md) — Decisions and concrete recommendations.

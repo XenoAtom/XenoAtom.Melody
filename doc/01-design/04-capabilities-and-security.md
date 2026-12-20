@@ -1,106 +1,100 @@
-# 04 — Capabilities, Security & Zero-Copy IPC
+# 04 — Capabilities, Security & IPC
 
-Melody adopts a **capability-based security model** inspired by **Fuchsia/Zircon**, **Redox OS**, and **Talos Linux**, enforced directly by modern **Linux 6.12+ kernel primitives**—with zero interactive shell and zero ambient `root` authority for services or apps.
+Melody uses **capability-oriented policy over Linux**, not a claim that Linux becomes a pure object-capability kernel. Bootstrap, the initial System host, native drivers and the runtime are trusted. Apps and source-build workers are confined even if they invoke raw native/BCL APIs.
 
-## Capability Model on Linux 6.12+
+## Broker Authority and Routing
 
-In Melody, a process starts with **zero ambient access** to the filesystem, devices, network, or other processes. Authority comes strictly from **explicit capabilities** minted by the Melody Capability Broker (`Melody.System`) and delivered as inherited FDs (at spawn) or via `SCM_RIGHTS` (at runtime).
+- **Policy grants; manifests request.** A component cannot authorize itself by naming a device, filesystem path, or another component ID. Supervisor-owned policy resolves named resources against an immutable generation.
+- **Bind endpoints to launches.** The broker creates the startup channel and records the instance, rights, generation and supervised process. Client-supplied IDs, PID integers, and FD numbers are not authentication.
+- **Credentials have scope.** `SO_PEERCRED` on a socketpair reflects its creators, not whichever child later inherits it. Where sender identity matters, validate kernel-supplied per-message credentials against the launch record and namespace/UID policy. A transferable endpoint is otherwise a bearer capability.[^unix]
+- **Route only authorized operations.** Services receive a pre-authorized endpoint or broker-validated request; never resolve a client's arbitrary path using the broker's unrestricted credentials.
+- **Attenuate explicitly.** Derived rights are an intersection of the caller's grant and policy. Reduced directory access uses a confined subtree/open operation; “read-only” metadata on a writable FD has no kernel effect.
+- **Revocation is limited.** Brokered handles have generation/lease state checked on every operation. Closing a broker copy does not revoke a recipient's duplicated FD, mapping, or queued I/O. Strong revocation needs mediation or terminating the component; some device access cannot be reclaimed in place.
 
-| Melody Capability | Linux Kernel Backing Primitive | Enforced Guarantee |
+## Resource Contracts
+
+| Resource | Kernel Mechanism | Actual Boundary |
 | :--- | :--- | :--- |
-| **`DirectoryCapability`** | Directory `O_PATH` / `O_DIRECTORY` FD + `openat2(RESOLVE_BENEATH \| RESOLVE_NO_SYMLINKS \| RESOLVE_NO_XDEV)` + Landlock FS rule | Process can access only the granted subtree; path traversal (`../`) and symlink escapes are blocked by the kernel. |
-| **`ProcessCapability`** | `pidfd` (`CLONE_PIDFD`) | Unforgeable, race-free handle to monitor (`epoll`/`io_uring`), wait (`waitid`), or signal (`pidfd_send_signal`) one specific process. |
-| **`MemoryCapability`** | `memfd_create(MFD_NOEXEC_SEAL)` + `F_SEAL_SHRINK \| F_SEAL_GROW \| F_SEAL_SEAL` | Shared zero-copy memory buffer guaranteed non-executable and non-truncatable (prevents `SIGBUS` attacks across IPC peers). |
-| **`GpuSurfaceCapability`** | `dma-buf` FD + `sync_file` fence FD | Zero-copy GPU buffer sharing between app, compositor, and DRM/KMS without granting access to `/dev/dri/card0`. |
-| **`ServiceEndpoint`** | Pre-connected `AF_UNIX` `SOCK_SEQPACKET` FD | Typed IPC channel to a specific service; no global socket directory discovery needed. |
-| **`DeviceCapability`** | Pre-opened device FD (`/dev/dri/renderD128`, `/dev/input/event*`) + Landlock ABI v5 `IOCTL_DEV` | Only the Display or Input service receives raw device FDs; apps never see `/dev`. |
-| **`NetCapability`** | Dedicated network namespace or Landlock TCP port rules | Network-disabled components receive an empty `CLONE_NEWNET` namespace (zero sockets out). |
+| Directory | Directory FD, broker `openat2` with beneath/no-magic-link policy, optional no-symlink/no-cross-mount policy | Resolution flags protect that operation only. Raw directory FDs need process-wide mount/DAC/Landlock restrictions too |
+| Process | pidfd | Stable process reference, not unlimited authority: signaling/access still have permission checks; waiting is normally for children. Offer brokered monitor/signal methods rather than `pidfd_getfd` to apps |
+| Memory | Size-sealed memfd or immutable sealed blob | Size seals prevent truncation, not modification or all mapping faults. Validate size/type/seals before mapping |
+| GPU surface | dma-buf plus explicit fence and metadata | Buffer access, not trusted contents or revocation; validate dimensions, format, planes, offsets, strides and lifetime |
+| Device | Pre-opened DRM/input FD | Device ioctls expose substantial authority. Primary DRM/input stay privileged; render-node access is an explicit trusted graphics profile |
+| Service | Connected `AF_UNIX/SOCK_SEQPACKET` | Bounded typed RPC, with rights bound to the connection; no ambient discovery directory |
+| Network | Dedicated net namespace and socket grants | No external interfaces/routes or inherited network sockets by default. Landlock TCP ports are not an IP/UDP/DNS firewall |
 
-### Defense-in-Depth Kernel Confinement (At Spawn)
-
-Every service and application launched via `xenolinux_spawn` receives a tight confinement stack before `execveat`:
+## Spawn Confinement
 
 ```mermaid
 flowchart LR
-    M["Component Manifest (TOML)"] --> B["Melody Capability Broker"]
-    B --> S["xenolinux_spawn (native shim)"]
-    S --> NS["1. Namespaces: mount, PID, IPC, optional empty net"]
-    NS --> FD["2. FD Whitelist: dup3 granted caps + close_range all others"]
-    FD --> PR["3. PR_SET_NO_NEW_PRIVS + drop Linux caps + cgroup v2 limits"]
-    PR --> LL["4. Landlock ABI v6: FS + device ioctl + TCP + abstract socket & signal scoping"]
-    LL --> SC["5. Optional seccomp-bpf syscall filter"]
-    SC --> EX["6. execveat -> Sandboxed .NET Component"]
+    P["Approved policy"] --> S["Native launcher"]
+    S --> N["Private mounts / identity / cgroup / FD allowlist"]
+    N --> D["Drop setup authority + no_new_privs"]
+    D --> L["Landlock + tested seccomp profile"]
+    L --> E["Execute component"]
 ```
 
-- **Landlock ABI v6 (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL`):** Prevents sandboxed components from connecting to host/parent abstract sockets or sending signals outside their own domain—even if sharing a UID.
-- **No `setuid` binaries, no `/bin/sh`, no SSH daemon:** System administration occurs strictly through typed, capability-gated OS APIs (the Talos model).
+The detailed ordering and user-namespace barrier are in [03](03-linux-uapi.md#safe-spawn-boundary).
 
-## Component Manifests
+- Give components a minimal filesystem view: read-only runtime/native libraries and their generation, private temp/state, and narrowly selected devices. Avoid shared UIDs, broad `/proc`, host-root dirfds, ambient sockets and writable loader paths.
+- Strict profiles require Landlock ABI v6 (introduced in Linux 6.12), including filesystem/device rights and abstract-socket/signal scoping. Probe availability; fail closed for untrusted components rather than silently omitting rights.
+- Landlock does not retroactively confine pre-opened files. `IOCTL_DEV` rights attach when a device is opened; a pre-opened device grant does not gain a per-ioctl sandbox merely by passing it to a confined child.[^landlock]
+- Apply seccomp before exec, allowing the tested CLR/libc needs but denying privilege-changing operations, tracing and unrestricted namespace creation. Keep `io_uring` policy consistent with [03](03-linux-uapi.md#io_uring-optional-performance-explicit-authority).
+- Enforce cgroup memory/CPU/pids limits, FD limits, and IPC/buffer quotas. Bound logs and crash dumps. Resource exhaustion is part of the isolation model.
+- Launch with an environment allowlist. Do not inherit `LD_PRELOAD`, loader search paths, CLR profiling/startup hooks, or arbitrary .NET host overrides from editable source/config.
 
-Each OS service and app declares its exact required and exposed capabilities in a small declarative manifest (e.g., `component.toml`), verified by the Broker before spawn:
+Example **request**, resolved by trusted policy (not a grant):
 
-```toml
-[component]
-id = "melody.compositor"
-entry = "XenoAtom.Melody.Compositor.dll"
-runtime = "coreclr"
-
-[capabilities.use]
-devices = ["drm:primary", "input:evdev"]
-directories = [
-  { name = "shaders", path = "/melody/bin/current/shaders", rights = "read" }
-]
-services = ["melody.diagnostics.telemetry"]
-
-[capabilities.expose]
-services = ["melody.graphics.compositor"]
-
-[isolation]
-network = "none"
-landlock = "strict"
-memory_max_mb = 512
+```json
+{
+  "id": "melody.demo",
+  "entry": "Melody.Demo.dll",
+  "use": {
+    "directories": [{ "name": "app-data", "rights": ["read", "write"] }],
+    "services": ["melody.graphics"]
+  },
+  "isolation": { "profile": "app", "network": "none", "memoryMiB": 256 }
+}
 ```
 
-## Zero-Copy Typed IPC (`XenoAtom.Melody.Ipc`)
+## IPC: Safe Baseline, Then Shared Memory
 
-Classic Unix text pipes (`stdout` parsing) and byte-copying sockets create serialization and GC overhead. Melody uses a **dual-plane zero-copy IPC channel**:
+Start with bounded `SOCK_SEQPACKET` requests and `SCM_RIGHTS`. Small copied control messages are simpler than a shared-memory protocol and avoid per-byte stream framing. Add shared rings for measured high-volume traffic, not every service call.
+
+### Control Plane
+
+- Version the protocol and cap packet size, FD count, outstanding requests, and connection count. Encode fields explicitly (fixed widths/endianness); `unmanaged` is not a portable wire format.
+- A packet binds payload, correlation/transfer ID, expected FD types and exact FD count. Numeric FD values are local to the receiver and never wire handles.
+- Receive with `MSG_CMSG_CLOEXEC`; reject `MSG_TRUNC`/`MSG_CTRUNC`, malformed ancillary data and unknown required fields. Close **all received FDs** on every rejection/cancellation path.
+- Validate the actual received object and access mode, not its claimed type. Account for shared open-file-description state across `SCM_RIGHTS`; duplication does not attenuate it.
+- Use nonblocking I/O and bounded queues. `EAGAIN` means backpressure, not drop-and-retry with duplicate effects. Define cancellation, response ordering and disconnect semantics; close/release all resources on peer death.
+
+### Optional Shared-Ring Plane
 
 ```mermaid
 flowchart LR
-    subgraph A["Producer Component"]
-        WA["Write struct / Span directly into shared ring"]
-    end
-
-    subgraph SHM["Kernel Shared Objects (Zero-Copy)"]
-        RING["Sealed memfd Ring Buffer (SPSC lock-free head/tail)"]
-        EVT["eventfd (wakeup) / io_uring poll"]
-        CTRL["AF_UNIX SOCK_SEQPACKET (control + SCM_RIGHTS FDs)"]
-    end
-
-    subgraph B["Consumer Component"]
-        RB["Read ReadOnlySpan directly from ring (zero alloc)"]
-    end
-
-    WA -->|"Atomic release store"| RING
-    RING -->|"Atomic acquire load"| RB
-    A <-->|"Rare wake when idle"| EVT <--> B
-    A <-->|"Handle/FD transfer (dma-buf, memfd, pidfd)"| CTRL <--> B
+    A["Producer"] -->|"Release publish"| R["Bounded SPSC ring"]
+    R -->|"Acquire snapshot"| B["Consumer"]
+    A <-->|"Control / FD transfer"| C["SOCK_SEQPACKET"]
+    C <--> B
+    A --> W["eventfd wakeup"]
+    W --> B
 ```
 
-### IPC Design Rules
+- Use one ring per direction with one writer per field, aligned atomic indices and checked length arithmetic. Validate monotonic progress and wraparound; reject impossible head/tail distances.
+- Freeze capacity; verify `F_SEAL_SHRINK | F_SEAL_GROW`. Set `F_SEAL_SEAL` **last**, after the complete mapping/seal protocol is established.
+- `MFD_NOEXEC_SEAL` adds `F_SEAL_EXEC`, locking file execute bits; it is not content immutability or a general prohibition on executable mappings. `F_SEAL_FUTURE_WRITE` leaves existing writable mappings writable. Immutable handoff needs `F_SEAL_WRITE` after writable mappings are removed, plus size seals.[^seals]
+- A read-only mapping at the receiver does not stop the sender changing bytes. Copy untrusted headers **and security-sensitive payloads** into bounded private storage before validation/use, or accept an actually immutable blob. A `ReadOnlySpan` alone is not a TOCTOU defense.
+- Keep local trusted consumer state; separate directional control/data mappings if write isolation is required. Do not expose a writable privileged control block to an untrusted peer.
+- When full, return/await backpressure; never overwrite unread data. Use bounded spinning and an arm/recheck/sleep wakeup protocol to avoid lost notifications. Cancellation and peer death wake waiters and invalidate borrowed spans.
+- Specify maximum message/lifetime, ring/control-channel ordering, and cleanup ownership. No raw pointers or managed layout assumptions cross the boundary.
 
-- **Control plane (`SOCK_SEQPACKET`):** Used for connection setup, capability attenuation, and passing kernel FDs via `SCM_RIGHTS` (`dma-buf`, `memfd`, `pidfd`, sub-endpoints).
-- **Data plane (sealed `memfd` SPSC lock-free ring):** Two lock-free single-producer/single-consumer rings (TX + RX) mapped in both processes via `mmap` over `MFD_NOEXEC_SEAL` + `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL` memory.
-- **Adaptive wakeup:** Spin briefly on atomic tail/head when active; fall back to `eventfd` waited inside `io_uring` when idle—zero syscalls under steady load.
-- **Blittable binary framing:** Messages use fixed 16-byte headers (`MessageType`, `Flags`, `PayloadLength`, `CorrelationId`) followed by `unmanaged` structs or length-prefixed UTF-8 spans. Zero reflection, zero JSON on hot paths, zero per-message heap allocation.
-- **Security against malicious peers:** Rings are sealed against shrinking (`F_SEAL_SHRINK`) so a hostile peer cannot trigger `SIGBUS`. Consumers always read header fields into local stack variables once (preventing TOCTOU double-fetch bugs) and validate bounds strictly.
+## Security Acceptance
 
-## Security & Trust Boundaries
+Test authorization independently of wrapper usage: filesystem/device/network denial, credential/endpoint routing, attenuation, revocation semantics, FD leaks, quota exhaustion, malformed/truncated IPC, ring wraparound, peer death and unavailable kernel features. Run the same suite with the pinned runtime and every supported substrate.
 
-| Boundary | Enforcement Mechanism |
-| :--- | :--- |
-| **Supply Chain (Runtime)** | Only .NET BCL + `XenoAtom.*` (`xoofx`) managed assemblies; offline `/melody/packages` verified by SHA256 lockfile. |
-| **Supply Chain (Substrate)** | Upstream kernel, firmware, libc, Mesa, and `.NET` SDK pinned by exact version + SHA256 in `substrate.lock.json`. |
-| **PID 1 ↔ PID 2** | NativeAOT PID 1 holds minimal boot/supervision logic only; PID 2 crashes cannot panic the kernel and auto-rollback. |
-| **OS Core ↔ Apps** | Process isolation + Landlock ABI v6 + namespaces + capability FDs + sealed `memfd` IPC. |
-| **W^X Memory** | All IPC `memfd` buffers use `MFD_NOEXEC_SEAL`. CoreCLR JIT uses dual-mapped `W^X` (`DOTNET_EnableWriteXorExecute=1`); NativeAOT processes disallow JIT completely. |
+Package trust is not code confinement. MSBuild generators and local OS edits can intentionally change the trusted OS. Dev-channel access is admin-equivalent and must be disabled in non-dev images; see [06](06-build-qemu-and-mcp.md).
+
+[^unix]: [Unix socket credentials and descriptor passing](https://man7.org/linux/man-pages/man7/unix.7.html).
+[^landlock]: [Linux 6.12 Landlock rights and limitations](https://docs.kernel.org/6.12/userspace-api/landlock.html).
+[^seals]: [Non-executable memfd semantics](https://docs.kernel.org/6.12/userspace-api/mfd_noexec.html), [file seal definitions](https://man7.org/linux/man-pages/man2/F_GET_SEALS.2const.html), and the [Linux 6.12 implementation](https://github.com/torvalds/linux/blob/v6.12/mm/memfd.c).

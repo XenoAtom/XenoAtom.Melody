@@ -1,112 +1,108 @@
-# 02 — Boot Sequence & Self-Hosting Model
+# 02 — Boot Sequence & Self-Hosting
 
-Melody is **self-hosting from source**: the OS ships its own C# source code, `.NET` SDK, and offline NuGet cache so it builds itself on first boot and can be modified locally without an external host.
+Ship Melody/first-party library C# sources, a pinned SDK, and the offline build closure. First boot builds the **managed OS generation** before launching it. The NativeAOT seed, shim, SDK, and native substrate are fixed inputs, not rebuilt by this step; include bootstrap source and native artifact provenance.
 
-## Two-Stage PID 1 / PID 2 Architecture
+## Two Stages, Not Fixed PIDs
 
-Running a full JIT-compiled OS directly in PID 1 is dangerous: any unhandled crash in PID 1 triggers an immediate Linux kernel panic. Melody splits boot into a **minimal, immutable NativeAOT PID 1 supervisor** and a **self-built CoreCLR PID 2 OS Core**.
+| Stage | Role |
+| :--- | :--- |
+| **PID 1: `Melody.Bootstrap` (`/init`)** | NativeAOT; mounts storage, loads approved prebuilt modules, supervises the build worker and System, reaps orphaned children, handles shutdown/recovery |
+| **Stage 2: `Melody.System`** | CoreCLR child; broker, service supervision, device/display/input host and development UI. Its PID is not necessarily 2 |
 
-| Stage | Process | Runtime | Purpose |
-| :--- | :--- | :--- | :--- |
-| **Stage 1** | PID 1 (`/init`) — `XenoAtom.Melody.Bootstrap` | **NativeAOT** (~3–5 MB, invariant globalization) | Mounts kernel FS & storage, loads essential modules, verifies/builds `/melody/src`, switches generations, supervises PID 2, and performs automatic crash rollback. |
-| **Stage 2** | PID 2 — `XenoAtom.Melody.System` | **CoreCLR JIT** (shared `libcoreclr.so` + R2R) | Capability broker, service supervisor, device manager, DRM/Vulkan display & compositor, input, dev shell, and guest telemetry bridge. |
-
-## Boot & Self-Build Flow
+PID 1's exit can panic Linux. NativeAOT may create threads before `Main`; use the same native spawn boundary as CoreCLR.
 
 ```mermaid
 sequenceDiagram
-    participant K as Linux Kernel
-    participant P1 as PID 1: Melody.Bootstrap (NativeAOT)
-    participant SDK as Offline .NET 11 SDK
-    participant P2 as PID 2: Melody.System (CoreCLR)
-
-    K->>P1: exec /init (from initramfs)
-    P1->>K: Mount /proc, /sys, /dev, /run, /tmp (modern mount API)
-    P1->>K: Load essential modules via finit_module (virtio, nvme, drm)
-    P1->>K: Mount system & state storage (virtio-blk disk / dev overlay)
-    P1->>P1: Compute source tree hash of /melody/src
-
-    alt First boot OR source hash changed
-        P1->>SDK: Spawn offline dotnet build /melody/src -> /melody/bin/gen-(N+1)
-        alt Build succeeds
-            P1->>P1: Atomically switch /melody/bin/current -> gen-(N+1)
-        else Build fails
-            P1->>P1: Log error to serial + keep /melody/bin/current (or recovery mode)
-        end
+    participant K as Prebuilt Linux kernel
+    participant P as NativeAOT PID 1
+    participant W as Isolated SDK build worker
+    participant S as Melody.System
+    K->>P: Execute /init from initramfs
+    P->>P: Mount kernel FS, load prebuilt modules, probe features
+    P->>P: Mount state; validate source snapshot and build identity
+    alt No matching healthy generation
+        P->>W: Offline restore + managed build + stage output
+        W-->>P: Exit status, manifest, diagnostics
+        P->>P: Validate/freeze candidate; persist pending activation
     end
-
-    P1->>P2: xenolinux_spawn(dotnet /melody/bin/current/XenoAtom.Melody.System.dll)
-    P2-->>P1: Ready heartbeat via inherited IPC pipe/eventfd (within 15s)
-
-    alt P2 crashes before Ready heartbeat
-        P1->>P1: Roll back /melody/bin/current -> /melody/bin/previous
-        P1->>P2: Respawn known-good generation
+    P->>S: Launch exact generation with readiness endpoint
+    alt Ready and remains healthy through grace interval
+        S-->>P: Generation-bound readiness + liveness
+        P->>P: Confirm boot record durably
+    else Exit, timeout, or repeated failure
+        P->>P: Stop generation cgroup; select known-good or recovery
     end
 ```
 
-### Offline First-Boot Self-Compilation
+## Kernel and Early System Contract
 
-First boot may happen **without networking**. To guarantee `dotnet build` succeeds completely offline:
+V1 uses a pinned distro kernel/module/firmware set. **No kernel/module compilation.** Inspect packages/config, then verify at boot:
 
-1. `/usr/dotnet/` ships the pinned official `.NET 11` Linux SDK (`linux-musl-*` or `linux-*`).
-2. `/melody/packages/` ships a verified **offline NuGet package cache** containing only the trusted runtime packages (`XenoAtom.*`, Microsoft targeting/runtime packs).
-3. `/melody/src/NuGet.Config` clears all remote sources and points strictly to `/melody/packages`.
-4. Bootstrap invokes `dotnet build /melody/src/XenoAtom.Melody.System/XenoAtom.Melody.System.csproj -c Release --source /melody/packages --artifacts-path /melody/obj -o /melody/bin/gen-<N>` with `DOTNET_CLI_TELEMETRY_OPTOUT=1` and `DOTNET_NOLOGO=1`.
-5. Build output streams live to the serial console (`ttyS0`) and early DRM framebuffer text banner so both humans and coding agents see exact compiler diagnostics.
+| Area | Required Behavior |
+| :--- | :--- |
+| Kernel facilities | Include initial `/dev/console` and `/dev/null`; mount procfs, sysfs, devtmpfs, devpts, shm, run/private temp and cgroup v2; verify required controllers |
+| Sandbox | Probe Landlock ABI (v6 minimum for the strict V1 profile), active LSM, seccomp, namespaces, `openat2`, and pidfds. Missing enforcement blocks untrusted apps; recovery may run trusted diagnostics only[^landlock] |
+| Optional acceleration | Probe `io_uring` setup/opcodes and policy; use `epoll_pwait2` + ordinary I/O when unavailable. Probe EROFS only if the selected storage profile needs it |
+| Storage and display | Validate actual mount support and DRM/KMS capabilities, not merely `uname`. Keep serial recovery if disks, firmware, or graphics fail |
+| Clock | UTC RTC/virtual RTC initializes wall time; verify/report implausible time. Use monotonic clocks for deadlines. No NTP in V1 |
+| Entropy | Provide kernel random devices; wait for initialized `getrandom` rather than inventing seeds. Include `virtio-rng` and its prebuilt driver in VM profiles |
+| Network | Bring up loopback through rtnetlink in profiles that need it. External interfaces/DHCP/DNS management are deferred; QMP and virtio-serial do not require a guest network |
 
-### Generations, Rollback & Live Reload
+### Prebuilt Module Loading
 
-- **Versioned outputs:** Every successful build writes to an immutable `/melody/bin/gen-<N>/` directory alongside a `manifest.json` (source SHA256, build timestamp, SDK version).
-- **Atomic switch:** `/melody/bin/current` symlink points to the active generation; `/melody/bin/previous` points to the last confirmed healthy generation.
-- **Health confirmation:** `Melody.System` must signal its inherited `ready` capability FD (after initializing core broker + display/console) within a configurable boot grace window (default 15 s).
-- **Automatic rollback:** If `Melody.System` exits or hangs before signaling `ready`, PID 1 logs the crash and automatically boots `previous`—zero kernel panic, zero bricked installs.
-- **Live OS rebuild (no kernel reboot):** After editing `/melody/src/` inside Melody, requesting a rebuild asks PID 1 to compile `gen-(N+1)` and cleanly restart `Melody.System` (~1–3 s incremental build + <200 ms restart).
-- **Emergency recovery:** If neither `current` nor `previous` exists (e.g., broken first boot), PID 1 enters a minimal built-in NativeAOT serial/console recovery prompt (`rebuild`, `logs`, `reboot`, `poweroff`).
+Resolve boot dependencies from package metadata (or ELF `.modinfo` if absent): built-ins, hard/soft dependencies, firmware and modules needed **before** root storage is accessible.
 
-## Ground-Up Filesystem Layout
+- Preserve release pairing, vermagic and signatures. Never force-load mismatches or disable signature enforcement.
+- Handle `.ko`, `.ko.gz`, `.ko.xz`, and `.ko.zst` according to the selected package. Prefer host-side decompression into the image; this does not compile or alter module contents.
+- Alternatively, use `finit_module(MODULE_INIT_COMPRESSED_FILE)` only after confirming the kernel's supported decompressor; compression support is configuration-dependent.[^modules]
+- Preserve `/lib/modules/<release>` and `/lib/firmware` paths. No `/sbin/modprobe` or firmware userspace helper.
+- Stage 1 loads a known list. Stage 2 subscribes to uevents before enumerating sysfs and reconciles both; test hotplug alias resolution separately.
 
-Melody discards FHS clutter (`/bin`, `/sbin`, `/usr/bin`, `/var/log`, `/etc/init.d`) while preserving only the minimal paths Linux and the ELF dynamic loader require.
+## Offline, Shell-Free Build Contract
 
-```text
-/
-├── init                        # Stage 1 NativeAOT PID 1 (in initramfs)
-├── dev/                        # devtmpfs (+ pts, shm)
-├── proc/                       # procfs (restricted/hidden from sandboxed apps)
-├── sys/                        # sysfs (hardware/DRM/net discovery)
-├── run/                        # tmpfs (volatile IPC sockets, PID/state)
-├── tmp/                        # tmpfs (CoreCLR W^X & compiler scratch)
-├── lib/ & lib64/               # Minimal ELF PT_INTERP symlink (ld-musl or ld-linux)
-├── usr/
-│   ├── dotnet/                 # Read-only .NET 11 Linux SDK & shared CoreCLR runtime
-│   └── lib/                    # Immutable native substrate: libc, libgcc_s, libstdc++,
-│                               # libxenoatom_linux.so, Mesa Vulkan/DRM/GBM, ICU, OpenSSL,
-│                               # kernel modules & firmware
-├── melody/
-│   ├── src/                    # Full C# source of Melody OS + libraries (editable)
-│   ├── packages/               # Offline SHA256-verified NuGet cache
-│   ├── obj/                    # Incremental MSBuild intermediates (fast rebuilds)
-│   ├── bin/
-│   │   ├── gen-0001/           # Immutable compiled OS generation
-│   │   ├── current -> gen-0001 # Active generation symlink
-│   │   └── previous            # Last known-good generation symlink
-│   ├── config/                 # Declarative system & component manifests (TOML/JSON)
-│   └── state/                  # Persistent app/user state & structured crash logs
-└── etc/                        # Minimal kernel/glibc compat files only (ld.so.cache, resolv.conf, ssl/certs)
-```
+A working SDK does not make arbitrary projects shell-free: MSBuild `Exec` uses `sh` on Unix.[^exec] Support an audited managed graph:
 
-> [!NOTE]
-> `initramfs` stays small: `/init`, dynamic loader + `libc`, `libxenoatom_linux.so`, and minimal boot storage/virtio kernel modules. The larger substrate (`/usr/lib`, `/usr/dotnet`, `/melody`) mounts from disk (or a `virtio-blk` / `virtio-9p` dev image).
+1. Ship first-party/generated sources, SDK/targeting packs for every TFM, build imports, generators, locked packages, assets and licenses. No sibling-checkout dependency.
+2. Use a guest entry graph excluding host tools, native publishes, packaging and external-tool workloads. Skip the repository's MinVer task and inject recorded versions; no Git lookup.[^minver]
+3. Ship a **`.nupkg` feed**, separate from writable expanded packages. Use locked restore, explicit config, no remote sources/plugins/credentials and guest `NuGetAudit=false`; audit during image construction. Qualify offline signature checks/trust stores rather than bypassing verification.
+4. Invoke `/usr/dotnet/dotnet` directly for restore, build and framework-dependent staging. Keep RID/properties/artifacts paths consistent; build/publish use `--no-restore`. No solution-wide output-directory collision.[^restore]
+5. Set `DOTNET_ROOT`, narrow `PATH`, writable `HOME`/`DOTNET_CLI_HOME`, `TMPDIR`, `NUGET_PACKAGES`, `NUGET_SCRATCH`. Disable telemetry, advertising updates, interactive first-run work and persistent build servers. Temp must support locks/Unix sockets.
+6. Build tasks/generators execute code: use a worker with no network/device/admin grants, **not PID 1's authority**. Stop its descendants, validate outputs, then install into supervisor-owned generations.
 
-## Boot Modes
+Pin the image SDK despite repository `latestMinor` roll-forward. `InvariantGlobalization=true` belongs to `/init`; do not export invariant mode to SDK/apps. See [runtime requirements](05-graphics-and-runtime.md).
 
-| Mode | Kernel / Storage | Self-Build Behavior | Target Use |
-| :--- | :--- | :--- | :--- |
-| **First-Boot Self-Host** | Direct QEMU `-kernel`/`-initrd` or UEFI FAT32 disk + data partition | Compiles `/melody/src` on first boot into `gen-0001` | Validating true self-hosting and V1 exit criteria |
-| **Warm Boot** | Same disk image on subsequent boots | Source hash matches `current`; skips build (~<1 s to graphics) | Normal local usage |
-| **Fast Agent Dev Loop** | QEMU `-kernel`/`-initrd` + `virtio-blk` substrate + live `virtio-serial` sync (or `virtio-9p` on Linux/macOS) | Pushes changed `/src` (or `--prebuilt` DLLs) over `virtio-serial` and triggers incremental rebuild + PID 2 restart (~1–3 s, no kernel reboot) | Rapid coding-agent edit-test cycles |
+**Acceptance:** Empty guest cache, no shell/Git/network/native compiler: restore/build/run the managed generation and a user app, then repeat warm. Capture process launches to expose hidden tools.
 
-### Pure-C# Storage Note (Cross-Platform Disk Creation)
+## Generations and Recovery
 
-`LTRData.DiscUtils.Fat` creates GPT + FAT32 EFI System Partitions natively in pure C# on Windows, macOS, and Linux, whereas `DiscUtils.Ext` is read-only. For V1 disk images built purely in C#:
-- **Boot partition (ESP):** GPT FAT32 created with `LTRData.DiscUtils` holding kernel, `initramfs.cpio.zst` (`XenoAtom.UnixTools`), and UEFI stub/config.
-- **System/data storage:** Either (a) read-only **EROFS** substrate image (simple format, writeable in pure C# with zero external tools) + writable state partition, or (b) initial payload unpacked from a verified archive onto a writable partition during Stage 1 first boot. See [07 — Open Questions](07-open-questions.md#q5-v1-disk-root-and-writable-partition-format-pure-c-creation).
+- **Identity:** Hash a frozen source snapshot plus options, manifests, SDK/RID, package/native locks and generated inputs. Concurrent edits belong to the next build.
+- **Durability:** Stage on the destination filesystem, validate, flush files/directories, then rename into `gen-<id>`. One atomic record tracks pending/confirmed/previous/attempts; two symlinks are not a transaction.
+- **Activation:** Launch the resolved immutable generation, not mutable `current`. Confirm the inherited generation-bound readiness endpoint after required broker/display checks; deadlines account for cold/TCG boots.
+- **Rollback:** Retain the confirmed generation, bound retries and handle later crashes. Stop/reap the old cgroup and release devices before restart. Test power loss during activation.
+- **Limits:** Code/config rollback does not undo user state; avoid incompatible migrations. First-boot failure has no predecessor: enter immutable serial recovery (`logs`, `rebuild`, `reboot`, `poweroff`).
+- **PID 1 duties:** Reap all children/orphans, bound early logs, sync on shutdown and use runtime-compatible signal handling. Watching System's pidfd alone is insufficient.
+
+Build diagnostics are serial-first; a framebuffer banner cannot require Vulkan to report a broken build.
+
+## Filesystem and Persistence
+
+| Path | Ownership / Purpose |
+| :--- | :--- |
+| `/init`, `/lib*` | Bootstrap, its complete ELF loader/dependency closure, and boot modules in initramfs before disk mounts; preserve `/lib/modules/<release>` and `/lib/firmware` (directly or via usr-merge symlinks) |
+| `/usr/dotnet`, `/usr/lib` | Read-only SDK/runtime and native libraries; preserve loader, Vulkan ICD, firmware, and module lookup paths |
+| `/melody/src`, `/melody/obj` | Editable source and disposable build caches; isolated worker output |
+| `/melody/packages` | Read-only local package feed; expanded packages live in the worker's writable cache |
+| `/melody/bin`, `/melody/config` | Supervisor-owned immutable generations, boot record, approved policies |
+| `/melody/state` | Persistent user data and bounded logs/dumps; private per component |
+| `/run`, `/tmp`, `/dev/shm` | Volatile/private mounts with explicit quotas and permissions |
+| `/etc` | Minimal libc/runtime data as needed: passwd/group, hosts/NSS, CA certificates, timezone and loader configuration |
+
+Initially retain the initramfs root with payload mounts beneath it; `pivot_root` is not available on initial rootfs. Tmpfs payload profiles are explicitly **nonpersistent**.
+
+Durable V1 needs ownership, symlinks, case sensitivity, atomic rename and `fsync`. FAT32 is an ESP/archive carrier, not the build filesystem. [Q5](07-open-questions.md#q5-persistent-storage-with-a-managed-builder) gates provisioning; never auto-format state after a mount failure.
+
+[^landlock]: [Linux 6.12 Landlock configuration and ABI probing](https://docs.kernel.org/6.12/userspace-api/landlock.html#kernel-support).
+[^modules]: [Linux `finit_module` compression and version checks](https://man7.org/linux/man-pages/man2/finit_module.2.html).
+[^exec]: [MSBuild `Exec` implementation](https://github.com/dotnet/msbuild/blob/main/src/Tasks/Exec.cs).
+[^minver]: [MinVer's `MinVerSkip` setting](https://github.com/adamralph/minver#can-i-disable-minver).
+[^restore]: [.NET restore configuration, caches, locks, audit, and artifact paths](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-restore).

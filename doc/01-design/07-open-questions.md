@@ -1,106 +1,105 @@
 # 07 — Open Questions & Recommendations
 
-This register tracks architectural decisions that remain open before implementation starts. Each item includes options and a **recommended default**.
+Recommendations are not implemented guarantees. Resolve the delivery gates below before committing to a V1 schedule.
+
+**Fixed:** The OS is **Melody**. No traditional runtime userland. Use **prebuilt distro kernel + matching modules + firmware**; no kernel/module compilation. Ship OS/first-party C# sources and build the managed OS offline before its first launch.
+
+## Key Delivery Gates at a Glance
+
+| Gate | Decision | Options | Recommendation |
+| :--- | :--- | :--- | :--- |
+| **[Q1](#q1-initial-feed-and-kernel-flavor)** | Primary substrate & kernel | Alpine (`musl`) `linux-lts`/`linux-virt` vs Arch/Void (`glibc`) | Alpine (`musl`, stock allocator) + `linux-lts` (or qualified `linux-virt` for VMs); glibc smoke test |
+| **[Q3](#q3-nativeaot-seed-on-windowsmacos)** | NativeAOT `/init` on Win/macOS | First-party Linux-CI seed vs QEMU build appliance vs experimental Zig cross-link | Pinned Linux-CI seed + optional builder-managed Linux QEMU appliance |
+| **[Q5](#q5-persistent-storage-with-a-managed-builder)** | Durable V1 filesystem | Pinned Linux-CI ext4 template vs managed ext4/EROFS writer vs tmpfs-only | Tmpfs bring-up; pinned first-party ext4 template placed into GPT for durable V1 |
+| **[Q7](#q7-graphics-scope-and-host-acceleration)** | V1 Vulkan on Win/macOS | Lavapipe + CPU copy to dumb-buffer KMS vs requiring host GPU acceleration | Software Vulkan (Lavapipe) cross-host baseline; hardware/Venus separately qualified |
+| **[Q9](#q9-qemu-acquisition)** | QEMU distribution | Pinned per-host bundles vs system QEMU only | Pinned per-host bundles/firmware (fetched on demand) + explicit system-QEMU override |
+| **[Q12](#q12-standalone-uefi-boot)** | Standalone UEFI disk boot | Minimal approved EFI loader vs EFI stub + firmware NVRAM entry | Direct QEMU boot for dev; minimal approved EFI loader (`BOOTX64`/`BOOTAA64`) for disks |
 
 ---
 
-## Q1. Initial Build-Time Substrate: Alpine (`musl`) vs Arch/Void (`glibc`)
+## Q1. Initial Feed and Kernel Flavor
 
-Because `XenoAtom.Linux` and the C# OS layer are 100% libc-agnostic, V1 only needs **one** active build-time feed—and can switch later without changing C# OS code.
+- **Options:** Alpine (`musl`, smallest base, split packages) vs Arch Archive / Void (`glibc`, broader proprietary/NVIDIA compatibility).
+- **Recommend:** Alpine with stock allocator; `linux-lts` for wider hardware support, or qualified `linux-virt` for VMs. Keep an alternate `glibc` smoke test, not two full OS variants.
+- **Validate:** Per-architecture SDK/native closure, driver inventory and strict sandbox features. Change prebuilt flavor/feed when needed; no custom kernel or speculative allocator/libc patch.
 
-- **Option A — Alpine Linux (`musl` + `mimalloc`):** Smallest base (~1 MB libc), clean split packages, simple HTTP `APKINDEX.tar.gz` + `.apk` tarballs, zero `systemd`, full Mesa (`RADV`/`ANV`/`NVK`/Lavapipe/Venus), official `.NET` `linux-musl` builds. Trade-off: no proprietary NVIDIA host driver.
-- **Option B — Arch Linux Archive (`glibc >= 2.34`):** Date-pinned reproducible snapshots (`archive.archlinux.org`), flat `/usr/lib`, freshest Linux 6.12+/Mesa/Vulkan, and proprietary NVIDIA available later. Trade-off: packages include headers/docs to strip on extract, slightly more careful dependency pruning to skip `systemd`.
-- **Option C — Void Linux (`glibc`):** Cleanly split packages like Alpine, zero `systemd`, `.xbps` `.tar.zst` archives. Trade-off: no date-pinned archive mirror out of the box.
+## Q2. First-Boot Build Versus Fast Iteration
 
-> **Recommendation:** **Option A (Alpine `musl` + `mimalloc`) for V1 bring-up**, with a clean `ISubstrateFeed` interface in `XenoAtom.Melody.Builder` so Arch Archive (`glibc`) can be added later if proprietary NVIDIA/CUDA becomes a priority.
+- **Options:** Always cold-build in guest on every boot vs dual mode (source-first acceptance + persistent intermediates / opt-in prebuilt dev mode).
+- **Recommend:** Source-first acceptance, persistent intermediates normally, explicitly marked prebuilt dev mode. Include first-party dependency source snapshots, not only NuGet binaries.
+- **Validate:** Cold offline/no-shell build, warm rebuild, cache invalidation and failed-build recovery. Measure accelerated and TCG timings.
 
----
+## Q3. NativeAOT Seed on Windows/macOS
 
-## Q2. First-Boot Self-Compilation vs Fast Dev Loop
+- **Options:** (A) Pinned first-party Linux-CI `/init` seed (+ local Linux QEMU appliance), (B) mandatory Linux QEMU build appliance on every host build, (C) experimental direct cross-OS linking.
+- **Recommend:** Pin a first-party `/init` seed built in Linux CI; include source/build recipe. Offer a builder-managed Linux QEMU appliance for local rebuilds. Zig can build the shim; direct cross-OS NativeAOT remains experimental.
+- **Approve:** This seed exception to the in-guest managed self-build. If every host image build must rebuild `/init`, the automated Linux appliance becomes mandatory. Neither route compiles Linux.
 
-Compiling the entire OS on first boot validates true self-hosting, but full cold `dotnet build` inside QEMU takes ~15–45 seconds, which would slow down tight edit-test iterations.
+## Q4. PID 1 and Stage 2 Hosting
 
-- **Option A — Always compile inside the guest on boot:** Purest self-hosting, slower agent iteration.
-- **Option B — Dual mode (Self-Host default + Dev-Loop fast path):** Production/release images ship source-only and compile on first boot (`gen-0001`). Dev mode mounts a cached `virtio-blk` substrate + persistent `/melody/obj` disk and pushes modified files over `virtio-serial` (with optional `--prebuilt` binaries for ~1–2 s restarts or incremental in-guest rebuilds in ~2–3 s).
+- **Options:** Permanent NativeAOT PID 1 supervisor launching `dotnet` vs `execve`/embedded `hostfxr` inside PID 1.
+- **Recommend:** Permanent NativeAOT supervisor; spawn the shipped `dotnet` with an exact generation DLL. No embedded `hostfxr` or fixed “PID 2.”
+- **Validate:** All-child reaping, signal compatibility, bounded retries, durable activation records, and first-boot recovery without a prior generation.
 
-> **Recommendation:** **Option B.** Keep self-hosting tested continuously in CI and milestone checks, while giving coding agents a 2-second dev loop.
+## Q5. Persistent Storage with a Managed Builder
 
----
+- **Options:** (A) Pinned first-party ext4 template created in Linux CI and placed into GPT by C#, (B) fund a pure-C# ext4/EROFS writer before M5, (C) tmpfs-only nonpersistent V1.
+- **Recommend:** Tmpfs for bring-up. For durable V1, import a **pinned first-party ext4 template**, created in Linux CI with explicit size/features/provenance. C# places it into GPT; provisioning populates it through kernel filesystem APIs.
+- **Approve:** A preformatted artifact/host-CI formatter exception, or fund a managed writer before M5. No formatter runs inside Melody.
+- **Validate:** Capacity/UUID handling, interrupted provisioning and recovery without repair CLI tools. A blank template is not a populated immutable substrate image.
+- **Reject assumptions:** GPT/FAT support implies ext4 formatting; FAT preserves Unix metadata; EROFS is a trivial writer or enabled in every kernel. EROFS stays optional.
 
-## Q3. NativeAOT PID 1 Cross-Linking on Windows/macOS (Zero Prerequisites)
+## Q6. Prebuilt Modules and Discovery
 
-Official .NET NativeAOT requires a Linux ELF linker and target sysroot when publishing `linux-musl-x64` / `linux-x64` / `arm64` from Windows or macOS.
+- **Options:** Builder-resolved boot dependency/firmware list + `finit_module` vs bundling `libkmod.so` via `XenoAtom.Interop.libkmod`.
+- **Recommend:** Builder-resolved boot dependency/firmware list + `finit_module`; host-decompress modules. Add hotplug aliases later; `libkmod` only if needed.
+- **Validate:** Kernel release/signatures, built-ins/softdeps, `.ko.gz`/`.ko.xz`/`.ko.zst`, missing install-generated metadata, early storage dependencies and firmware paths.
 
-- **Option A — Direct official Zig download in `XenoAtom.Melody.Builder`:** Builder downloads the official SHA256-pinned Zig release into `.melody-cache/zig/` and invokes `zig cc` directly for both `libxenoatom_linux.so` and NativeAOT `CppLinker`. Zero third-party NuGet wrappers, zero Docker/WSL2 required.
-- **Option B — `PublishAotCross.Tools` NuGet package:** Integrates directly with `dotnet publish`, but introduces third-party community NuGet packages (`PublishAotCross.Tools` / `Vezel.Zig.Toolsets`) into the build graph.
-- **Option C — Require Docker / WSL2:** Heavyweight prerequisite; violates "do not assume anything installed."
+## Q7. Graphics Scope and Host Acceleration
 
-> **Recommendation:** **Option A.** SHA256-pinned first-party Zig invoked by `XenoAtom.Melody.Builder` (and optional MSBuild hook) satisfies both zero-prerequisites and strict supply-chain trust.
+- **Options:** Software Vulkan (Lavapipe) cross-host baseline + optional qualified hardware/Venus vs requiring host-GPU acceleration on Windows/macOS in V1.
+- **Recommend:** Single display host: Lavapipe offscreen → CPU copy → dumb-buffer KMS. Then qualify hardware/Venus and client surface sharing.
+- **Approve:** Software Vulkan as the native Windows/macOS V1 baseline. If “Vulkan access” requires host-GPU acceleration everywhere, feasibility remains unresolved.
+- **Validate:** Visible changing screenshots, input, fences, restart/hotplug and fallback when import/modifiers are unavailable. Existing `XenoAtom.Graphics` needs a DRM adapter.
 
----
+## Q8. Project Boundaries
 
-## Q4. Permanent NativeAOT PID 1 Supervisor vs `execve` Handoff to CoreCLR
+- **Options:** Single monorepo with independent project boundaries vs separate repos for `XenoAtom.Linux` / `XenoAtom.Qmp` immediately.
+- **Recommend:** Monorepo; independent Linux/QMP libraries. Keep guest sync/serial in Builder and host tools outside the guest build. JSON/BCL config first.
+- **Validate:** Bootstrap avoids graphics/SDK-hosting dependencies; project boundaries do not become speculative service abstractions.
 
-- **Option A — Keep NativeAOT as permanent PID 1 supervisor:** PID 1 spawns CoreCLR `Melody.System` as PID 2, watches it via `pidfd`, performs automatic crash rollback to `/melody/bin/previous`, and supports live OS rebuilds without rebooting the kernel. Memory overhead: ~3–5 MB RSS.
-- **Option B — NativeAOT PID 1 `execve`s into CoreCLR PID 1:** Saves ~3 MB RAM, but any unhandled crash in user-modified OS code triggers an immediate Linux kernel panic and prevents automatic in-place rollback.
+## Q9. QEMU Acquisition
 
-> **Recommendation:** **Option A.** In a self-modifying OS, crash isolation and automatic rollback in PID 1 are far more valuable than 3–5 MB of RAM.
+- **Options:** Pinned per-host QEMU bundles fetched on demand (+ system override) vs requiring user-installed QEMU.
+- **Recommend:** Lock per-host bundles/firmware; fetch for explicit image/run work, not plain build. Support imported offline cache and an explicit system-QEMU override.
+- **Approve:** A redistributable source/build pipeline for each host; upstream has no uniform official portable bundle.
+- **Validate:** Acceleration permissions and TCG fallback. No silent host virtualization changes or public QMP endpoints.
 
----
+## Q10. Sandbox Baseline and `io_uring`
 
-## Q5. V1 Disk Root and Writable Partition Format (Pure C# Creation)
+- **Options:** Distinct host UIDs + Landlock ABI v6 (fail closed) + denied app `io_uring` vs immediate user/PID namespaces and exposed app `io_uring`.
+- **Recommend:** Strict Landlock ABI v6 profile, failing closed for untrusted apps; retain trusted serial recovery. Distinct host UIDs first; user/PID namespaces need mapping/reaper tests.
+- **Validate:** Policy holds without wrappers. Deny app `io_uring` initially; later restricted-ring and epoll profiles must preserve confinement.
 
-`LTRData.DiscUtils.Fat` formats GPT + FAT32 EFI partitions natively in pure C# on Windows/macOS/Linux, while `LTRData.DiscUtils.Ext` is read-only and cannot create `ext4` images from Windows.
+## Q11. Offline SDK and Trust Closure
 
-- **Option A — FAT32 ESP + Pure-C# EROFS Read-Only Substrate + First-Boot Writable Data Partition:** ESP (FAT32 via `DiscUtils`) holds kernel + `initramfs.cpio.zst`; read-only substrate (`usr/lib`, `.NET SDK`, `packages`) lives in a simple uncompressed/LZ4 **EROFS** partition written in pure C# (~300 LOC, native in Linux 6.12); writable `/melody/src`, `/melody/bin`, `/melody/state` live on a partition formatted on first boot (or FAT32/ext4 via a minimal pure-C# formatter).
-- **Option B — FAT32 ESP + Large `initramfs` (dev) + Writable Partition:** Simpler for M2–M4 (boots directly via `-kernel`/`-initrd` + `virtio-blk` FAT32 disk + `virtio-serial` sync), deferring EROFS/ext4 formatting to M5.
-- **Option C — Bundle `mke2fs` native tool on host:** Breaks the pure-C# cross-platform builder goal on Windows.
+- **Recommend:** Explicit supported managed graph, local `.nupkg` feed, writable cache, isolated workers, injected versions rather than Git/MinVer. ICU for SDK/System; invariant bootstrap only.
+- **Validate:** No shell/native-tool launch; include older-TFM packs required by sibling projects. Resolve `XenoAtom.ShaderCompiler`'s current `Silk.NET.Shaderc.Native` dependency through the pinned feed; inspect transitive outputs.
 
-> **Recommendation:** **Option B for M2–M4, evolving into Option A for M5.** Keeps early bring-up effortless while giving V1 a clean, immutable EROFS substrate + persistent writable data disk built 100% in C#.
+## Q12. Standalone UEFI Boot
 
----
+- **Options:** Minimal approved EFI loader (`BOOTX64.EFI`/`BOOTAA64.EFI`) passing initrd + cmdline vs EFI kernel stub relying on firmware NVRAM boot entries.
+- **Recommend:** Direct QEMU boot for development; an approved minimal EFI loader supplying initrd/command line for portable disks.
+- **Approve:** Loader artifact, trust/license/build path. A configured firmware entry alone is not a removable-media boot solution.
+- **Validate:** x64/arm64 boot with blank firmware variables, correct fallback path and kernel EFI support. Secure Boot/verified boot remains post-V1.
 
-## Q6. Kernel Module Loading: Pure C# `finit_module` vs `XenoAtom.Interop.libkmod`
+## Q13. IPC Complexity and Revocation
 
-Stage 1 (`initramfs`) needs to load VirtIO, NVMe, and DRM kernel modules before mounting root storage.
+- **Options:** Bounded `SOCK_SEQPACKET` + `SCM_RIGHTS` first, adding shared rings where measured vs shared-memory rings everywhere from day one.
+- **Recommend:** Seqpacket RPC first; rings for measured trusted traffic; immutable blobs or bounded copies across hostile boundaries. Revocation applies only to mediated operations.
+- **Validate:** Credentials/FDs, malformed-input cleanup, backpressure, wakeups, wraparound, peer death and quotas on both architectures.
 
-- **Option A — Pure C# `modules.dep` resolver + `XenoAtom.Linux` `finit_module`:** ~150 lines of C# parsing `modules.dep` (plus decompression for `.ko.zst`/`.ko.gz`), calling `finit_module` directly. Eliminates `libkmod.so` (and its zlib/zstd/xz C deps) from `initramfs`.
-- **Option B — `XenoAtom.Interop.libkmod`:** Reuses existing bindings and handles every `modprobe` edge case (aliases, softdeps, blacklists), at the cost of shipping `libkmod.so` in `initramfs`.
+## Q14. Network, Time and Diagnostics
 
-> **Recommendation:** **Option A for Stage 1 boot** (known short list of storage/virtio modules via `modules.dep` + `finit_module`), with optional `modules.alias` parsing in Stage 2 `DeviceRegistry` (or `libkmod` only if complex bare-metal PCI alias matching demands it later).
-
----
-
-## Q7. V1 Graphics & Compositor Scope
-
-- **Option A — Phased V1 (V1a Single-Process DRM/Vulkan → V1b Multi-Process `dma-buf` Compositor):** V1a validates full DRM Atomic KMS + Vulkan (`LavapipeDrmSwapchain` + `GbmVulkanSwapchain`) + `evdev` input + `XenoAtom.Graphics` dev shell first; V1b adds multi-process `dma-buf` + `sync_file` surface composition over Melody IPC.
-- **Option B — Multi-process compositor from day one:** Delays first pixels and mixes graphics bring-up with IPC/FD-passing debugging.
-
-> **Recommendation:** **Option A.** Getting verified Vulkan pixels on screen + MCP screenshots early dramatically accelerates everything built afterward.
-
----
-
-## Q8. Monorepo vs Multi-Repo Layout for `XenoAtom.Linux` and `XenoAtom.Qmp`
-
-- **Option A — Single monorepo (`XenoAtom.Melody`) during V1:** All libraries (`XenoAtom.Linux`, `XenoAtom.Melody`, `XenoAtom.Qmp`, `XenoAtom.Qmp.McpServer`, `XenoAtom.Melody.Builder`) live in `src/XenoAtom.Melody.slnx` with clean project boundaries and independent NuGet metadata.
-- **Option B — Separate Git repositories immediately:** Adds NuGet version-bump friction while APIs are still rapidly co-evolving.
-
-> **Recommendation:** **Option A for V1**, keeping `XenoAtom.Linux` and `XenoAtom.Qmp` strictly free of Melody-specific dependencies so they can be published to NuGet or split into standalone repos cleanly once stable.
-
----
-
-## Q9. QEMU Acquisition in the Dev Loop
-
-- **Option A — Auto-detect installed QEMU first, with opt-in pinned portable download (`melody-builder fetch --qemu`):** Plain `dotnet build` stays instant with zero large downloads; running `melody-builder run` detects system QEMU (`PATH` / standard install paths) and offers/triggers automatic download of a pinned portable QEMU build if absent.
-- **Option B — Unconditionally download QEMU on `dotnet build`:** Adds ~200+ MB download overhead and violates fast offline `dotnet build`.
-
-> **Recommendation:** **Option A.** Keeps `dotnet build` fast and clean while ensuring zero-setup execution via `melody-builder` when QEMU is not pre-installed.
-
----
-
-## Q10. CoreCLR Runtime Hosting in Stage 2 (`dotnet` CLI vs Direct `hostfxr` Embedding)
-
-- **Option A — Spawn `dotnet /melody/bin/current/XenoAtom.Melody.System.dll`:** Zero custom C/hostfxr glue; uses the exact `.NET 11` host already shipped with the SDK, keeping Stage 1 NativeAOT tiny and trivial to debug.
-- **Option B — Embed `libhostfxr.so` directly inside PID 1:** Saves one tiny `dotnet` apphost exec, but couples PID 1 directly to CoreCLR's lifetime (losing PID 1 crash isolation) unless forked anyway.
-
-> **Recommendation:** **Option A** (spawn `dotnet` apphost or a tiny native apphost child via `xenolinux_spawn`). Simple, standard, and preserves PID 1 crash isolation.
+- **Recommend:** Offline operation + loopback, monotonic deadlines, UTC RTC checks, kernel entropy/`virtio-rng` and bounded diagnostics. Defer DHCP/DNS management/NTP.
+- **Validate:** Build/dev tooling without a NIC; report invalid wall time rather than disabling certificate validation. Qualify native dump helpers and protect dumps/dev channels.
