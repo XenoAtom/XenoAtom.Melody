@@ -19,18 +19,18 @@ sequenceDiagram
     participant S as Melody.System
     K->>P: Execute /init from initramfs
     P->>P: Mount kernel FS, load prebuilt modules, probe features
-    P->>P: Mount state; validate source snapshot and build identity
+    P->>P: Mount state, validate source snapshot and build identity
     alt No matching healthy generation
         P->>W: Offline restore + managed build + stage output
         W-->>P: Exit status, manifest, diagnostics
-        P->>P: Validate/freeze candidate; persist pending activation
+        P->>P: Validate and freeze candidate, persist pending activation
     end
     P->>S: Launch exact generation with readiness endpoint
     alt Ready and remains healthy through grace interval
         S-->>P: Generation-bound readiness + liveness
         P->>P: Confirm boot record durably
     else Exit, timeout, or repeated failure
-        P->>P: Stop generation cgroup; select known-good or recovery
+        P->>P: Stop generation cgroup, select known-good or recovery
     end
 ```
 
