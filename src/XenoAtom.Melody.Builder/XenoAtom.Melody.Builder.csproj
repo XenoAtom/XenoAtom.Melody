@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Description>Pure C# image builder, substrate fetcher, and QEMU runner for XenoAtom.Melody.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="LTRData.DiscUtils.Core" />
+    <PackageReference Include="LTRData.DiscUtils.Fat" />
+    <PackageReference Include="XenoAtom.CommandLine" />
+    <PackageReference Include="XenoAtom.Logging" />
+    <PackageReference Include="XenoAtom.UnixTools" />
+    <PackageReference Include="ZstdSharp.Port" />
+  </ItemGroup>
+</Project>

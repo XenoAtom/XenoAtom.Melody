@@ -1,0 +1,472 @@
+{
+  "schemaVersion": 1,
+  "updatedUtc": "2026-12-20T19:40:05.4245838+00:00",
+  "description": "Pinned native substrate (Alpine Linux v3.21), official Microsoft .NET 11 Linux musl SDK, and official Zig cross-compiler for XenoAtom.Melody.",
+  "alpine": {
+    "release": "v3.21",
+    "mirrorBaseUrl": "https://dl-cdn.alpinelinux.org/alpine/v3.21",
+    "defaultKernelFlavor": "linux-lts",
+    "architectures": {
+      "x86_64": {
+        "repositories": [
+          {
+            "name": "main",
+            "indexUrl": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/APKINDEX.tar.gz",
+            "indexSha256": "32f4d88a5b46b7e1ebbd2f36ebc3b3f73b1a4e2e9307aca28541795b304303a2",
+            "indexSize": 487576
+          },
+          {
+            "name": "community",
+            "indexUrl": "https://dl-cdn.alpinelinux.org/alpine/v3.21/community/x86_64/APKINDEX.tar.gz",
+            "indexSha256": "385a6883eb2d954fa5f537d0065174d684364cf30f3203b5cef9dcc379b4c71d",
+            "indexSize": 1993555
+          }
+        ],
+        "kernelFlavors": {
+          "linux-lts": {
+            "packageName": "linux-lts",
+            "version": "6.12.120-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/linux-lts-6.12.120-r0.apk",
+            "sha256": "b65559698cc82ab7792935b47de32cc6afa6ae05192cd4737b9a343e948c74a1",
+            "license": "GPL-2.0-only",
+            "bootModules": [
+              "virtio_pci",
+              "virtio_blk",
+              "virtio_gpu",
+              "virtio_input",
+              "virtio_console",
+              "virtio_rng",
+              "ext4",
+              "vfat",
+              "nls_utf8"
+            ]
+          },
+          "linux-virt": {
+            "packageName": "linux-virt",
+            "version": "6.12.120-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/linux-virt-6.12.120-r0.apk",
+            "sha256": "9b7196c3b70bde14650e816913cbcf033c83694ec11882a597ff78daed8ef9ed",
+            "license": "GPL-2.0-only",
+            "bootModules": [
+              "virtio_pci",
+              "virtio_blk",
+              "virtio_gpu",
+              "virtio_input",
+              "virtio_console",
+              "virtio_rng",
+              "ext4",
+              "vfat",
+              "nls_utf8"
+            ]
+          }
+        },
+        "packages": [
+          {
+            "name": "musl",
+            "version": "1.2.5-r12",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/musl-1.2.5-r12.apk",
+            "sha256": "abfcfe822d37bb6fa621d7d682e26eba95152c642dc5619b768b4e4a9789133e",
+            "apkChecksum": "Q15GhRCKPI5RjUgRFVhuW18OhHC8s=",
+            "license": "MIT",
+            "purpose": "C runtime and dynamic loader"
+          },
+          {
+            "name": "libgcc",
+            "version": "14.2.0-r4",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libgcc-14.2.0-r4.apk",
+            "sha256": "8675867db77b5af11b88fd19186450333202d94cccd84a76a066dccd5b6e8cf1",
+            "apkChecksum": "Q1uHWWmqc39Tzyj4tdULsmbXk6VmQ=",
+            "license": "GPL-2.0-or-later AND LGPL-2.1-or-later",
+            "purpose": "CoreCLR / native unwind support"
+          },
+          {
+            "name": "libstdc\u002B\u002B",
+            "version": "14.2.0-r4",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libstdc\u002B\u002B-14.2.0-r4.apk",
+            "sha256": "5899f66390aba2ac908f0912fc62a49775830f523fa38fab406c1761821dfb07",
+            "apkChecksum": "Q1OjH10Hhk6gsyOjxtdjrmB57xyR8=",
+            "license": "GPL-2.0-or-later AND LGPL-2.1-or-later",
+            "purpose": "CoreCLR and Mesa C\u002B\u002B runtime"
+          },
+          {
+            "name": "icu-libs",
+            "version": "74.2-r1",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/icu-libs-74.2-r1.apk",
+            "sha256": "5c2213a7afc90f149c7132374994ffd306735c90e4071b5a9ba307177dc9d3db",
+            "apkChecksum": "Q10Xn8\u002BTMaof2\u002B81RjUmADfwoZ\u002Bm0=",
+            "license": "ICU",
+            "purpose": ".NET globalization runtime"
+          },
+          {
+            "name": "icu-data-full",
+            "version": "74.2-r1",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/icu-data-full-74.2-r1.apk",
+            "sha256": "931c1ee5adebbde4a77a5a6f6a25c7eeaff4909eae4ec1a343aee0098d7c01a1",
+            "apkChecksum": "Q1aPT7Gxd/mxpOmUu4BZ8GivIKjpw=",
+            "license": "ICU",
+            "purpose": "Full ICU locale/Unicode dataset"
+          },
+          {
+            "name": "openssl",
+            "version": "3.3.7-r2",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/openssl-3.3.7-r2.apk",
+            "sha256": "a444f449e2993d6b37fd5c9d9928b4378bb33a2362c0d0084ac940f564aaeb97",
+            "apkChecksum": "Q1FHfi/twMe/79RognLMqAQvDdCF8=",
+            "license": "Apache-2.0",
+            "purpose": ".NET System.Security.Cryptography and TLS"
+          },
+          {
+            "name": "ca-certificates-bundle",
+            "version": "20261020-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/ca-certificates-bundle-20261020-r0.apk",
+            "sha256": "2af4046ff45d2034d674ea4d6b89f9e9000a15054745a26025b867d28135b830",
+            "apkChecksum": "Q135oZL9chohWz3F3e2Zyw5bKN43M=",
+            "license": "MPL-2.0 AND MIT",
+            "purpose": "Root CA certificate bundle"
+          },
+          {
+            "name": "zlib",
+            "version": "1.4-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/zlib-1.4-r0.apk",
+            "sha256": "a88ff332b239e7efa688a04832da72687fe3701a952b92c9422b3dc985a3c220",
+            "apkChecksum": "Q1FIUlUHu70nAYKrYWsag1vxxxpK4=",
+            "license": "Zlib",
+            "purpose": "Compression runtime for CoreCLR and Mesa"
+          },
+          {
+            "name": "libdrm",
+            "version": "2.4.123-r1",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libdrm-2.4.123-r1.apk",
+            "sha256": "5d13fc2e1ce5d59ae7426fe326048ae1940f46e25856942a5f939c6154801971",
+            "apkChecksum": "Q12BnQVzAuJb1AtMSjkBwnSH7NBqw=",
+            "license": "MIT",
+            "purpose": "Linux DRM/KMS userspace library"
+          },
+          {
+            "name": "mesa-gbm",
+            "version": "24.2.8-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/mesa-gbm-24.2.8-r0.apk",
+            "sha256": "4c73243bd86f42a83694d0d59127c31359adaa7571493557fa21a8fac47f43eb",
+            "apkChecksum": "Q1\u002B7MHuob4qLtUEcmAPp8Ry6pVIOA=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Generic Buffer Management for DRM/KMS"
+          },
+          {
+            "name": "mesa-vulkan-swrast",
+            "version": "24.2.8-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/mesa-vulkan-swrast-24.2.8-r0.apk",
+            "sha256": "089fc1b0dadab1f783849f65007031d559f7a693d99dd2e71339ec4858d0bf98",
+            "apkChecksum": "Q1jsWHf7MMTQgEM1TcOwSMUc6Q5rg=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Mesa Lavapipe software Vulkan ICD (cross-host V1 baseline)"
+          },
+          {
+            "name": "mesa-vulkan-ati",
+            "version": "24.2.8-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/mesa-vulkan-ati-24.2.8-r0.apk",
+            "sha256": "de51994930b9d59d7407521bdca18a755da4c543d329fae06d0c58ec7737abda",
+            "apkChecksum": "Q1ouRktakQ7VIMSpaf8m3c6L2mtUY=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Mesa RADV AMD Vulkan ICD"
+          },
+          {
+            "name": "mesa-vulkan-intel",
+            "version": "24.2.8-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/mesa-vulkan-intel-24.2.8-r0.apk",
+            "sha256": "d08fba80e271579ae32ba6ccbfac84f0523812571f02281263c4fa6822619e7d",
+            "apkChecksum": "Q1pKyLiKscM7w1EfT9Y6JkTvDQJjo=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Mesa ANV Intel Vulkan ICD"
+          },
+          {
+            "name": "vulkan-loader",
+            "version": "1.3.296.0-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/vulkan-loader-1.3.296.0-r0.apk",
+            "sha256": "913fd34e6a49023717062297303e39094f01e071bcbc8b2c212f9530b410a21c",
+            "apkChecksum": "Q1dsXqZbhEE8GCZqnw\u002BTWFeeuk3iw=",
+            "license": "Apache-2.0",
+            "purpose": "Khronos Vulkan ICD loader"
+          },
+          {
+            "name": "tzdata",
+            "version": "2026f-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/tzdata-2026f-r0.apk",
+            "sha256": "6d57b22ca8ee9fa87f3f86b56c335441f265c59120ad3da67eae555be373d6f7",
+            "apkChecksum": "Q1dsGyB1QeiMi03bIpQ5S33knN4ig=",
+            "license": "Public-Domain",
+            "purpose": "IANA timezone database"
+          }
+        ]
+      },
+      "aarch64": {
+        "repositories": [
+          {
+            "name": "main",
+            "indexUrl": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/APKINDEX.tar.gz",
+            "indexSha256": "26781fd1e582ac53e7b5273abb0d4887e5c6c49586ae8b15f1047e9f51ed40a8",
+            "indexSize": 488185
+          },
+          {
+            "name": "community",
+            "indexUrl": "https://dl-cdn.alpinelinux.org/alpine/v3.21/community/aarch64/APKINDEX.tar.gz",
+            "indexSha256": "a952f23bad16338466830cf89c739e0eaff360b80446245c2caff70b961bed62",
+            "indexSize": 1974370
+          }
+        ],
+        "kernelFlavors": {
+          "linux-lts": {
+            "packageName": "linux-lts",
+            "version": "6.12.120-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/linux-lts-6.12.120-r0.apk",
+            "sha256": "892a9f92b764a9bf7a2366ebbe40b7d3f5e9307f83a7bc919744c1f4408a4237",
+            "license": "GPL-2.0-only",
+            "bootModules": [
+              "virtio_pci",
+              "virtio_blk",
+              "virtio_gpu",
+              "virtio_input",
+              "virtio_console",
+              "virtio_rng",
+              "ext4",
+              "vfat",
+              "nls_utf8"
+            ]
+          },
+          "linux-virt": {
+            "packageName": "linux-virt",
+            "version": "6.12.120-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/linux-virt-6.12.120-r0.apk",
+            "sha256": "6765e153d29e3e4a9083fada92b3b84eeaaa772dfa4d06fdbf022ad897e86b6c",
+            "license": "GPL-2.0-only",
+            "bootModules": [
+              "virtio_pci",
+              "virtio_blk",
+              "virtio_gpu",
+              "virtio_input",
+              "virtio_console",
+              "virtio_rng",
+              "ext4",
+              "vfat",
+              "nls_utf8"
+            ]
+          }
+        },
+        "packages": [
+          {
+            "name": "musl",
+            "version": "1.2.5-r12",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/musl-1.2.5-r12.apk",
+            "sha256": "f37e73d41880bbc653b771c7d8962c8739bff773503f5155c14fab1bd7c4d52f",
+            "apkChecksum": "Q1rW2lozTukZcf2LJny7\u002BXIiu9rtM=",
+            "license": "MIT",
+            "purpose": "C runtime and dynamic loader"
+          },
+          {
+            "name": "libgcc",
+            "version": "14.2.0-r4",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libgcc-14.2.0-r4.apk",
+            "sha256": "7cfdc00f102d3b98fe563b31e7a59a7b7ab61850c1751915f34e419e83ef2653",
+            "apkChecksum": "Q1\u002BBCQRDCnALzTe7c86CaVKS2aTOY=",
+            "license": "GPL-2.0-or-later AND LGPL-2.1-or-later",
+            "purpose": "CoreCLR / native unwind support"
+          },
+          {
+            "name": "libstdc\u002B\u002B",
+            "version": "14.2.0-r4",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libstdc\u002B\u002B-14.2.0-r4.apk",
+            "sha256": "93dded5af4e42ca59a2e981ffc5acc59c5d7110cec4adaeb15b84dc224526b63",
+            "apkChecksum": "Q1Iv3nsBBF9Vxubnn\u002BcQBvY0MEPyI=",
+            "license": "GPL-2.0-or-later AND LGPL-2.1-or-later",
+            "purpose": "CoreCLR and Mesa C\u002B\u002B runtime"
+          },
+          {
+            "name": "icu-libs",
+            "version": "74.2-r1",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/icu-libs-74.2-r1.apk",
+            "sha256": "c72691dfa77f22554c92848bb2f5927876d7d3b2e6c1f95019457ef2027f2be7",
+            "apkChecksum": "Q13bU0MGxtm\u002BrvzX6E4CDGggiNScQ=",
+            "license": "ICU",
+            "purpose": ".NET globalization runtime"
+          },
+          {
+            "name": "icu-data-full",
+            "version": "74.2-r1",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/icu-data-full-74.2-r1.apk",
+            "sha256": "6810cf80f8786dde7765a93b4e50bb030be3e48a534df10504a4ad44c632c5db",
+            "apkChecksum": "Q1WYcFQ2PwtIPzbeB8XTkcFR\u002BAcqw=",
+            "license": "ICU",
+            "purpose": "Full ICU locale/Unicode dataset"
+          },
+          {
+            "name": "openssl",
+            "version": "3.3.7-r2",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/openssl-3.3.7-r2.apk",
+            "sha256": "c51751e76d2594f32f04e00678b5678c5a285904b89b6207fb7d15574e508833",
+            "apkChecksum": "Q1f8QFNgfgN1UVRcNAmThVJlf5PR4=",
+            "license": "Apache-2.0",
+            "purpose": ".NET System.Security.Cryptography and TLS"
+          },
+          {
+            "name": "ca-certificates-bundle",
+            "version": "20261020-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/ca-certificates-bundle-20261020-r0.apk",
+            "sha256": "2e421ec229ec0956a5617dd3c9a1dc0129a0cb3e15ebbf452f9379cf6f622450",
+            "apkChecksum": "Q1cJgBWfQLbf\u002BEcph4omQ1YM7/KzE=",
+            "license": "MPL-2.0 AND MIT",
+            "purpose": "Root CA certificate bundle"
+          },
+          {
+            "name": "zlib",
+            "version": "1.4-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/zlib-1.4-r0.apk",
+            "sha256": "05b5663e2559dcd4b0914b946e358f34830c6897ed73404cdfa958ea3b0d0b46",
+            "apkChecksum": "Q12PvLXuRDDMmHKc0uFxtdYCN00QQ=",
+            "license": "Zlib",
+            "purpose": "Compression runtime for CoreCLR and Mesa"
+          },
+          {
+            "name": "libdrm",
+            "version": "2.4.123-r1",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libdrm-2.4.123-r1.apk",
+            "sha256": "097e71c3ccecb11a384e2a6efdb2567ebb1428cfe0ac19efe15b4016acc35424",
+            "apkChecksum": "Q1v6vT60cNu7AG/PFrCsvT5UhZ2Sg=",
+            "license": "MIT",
+            "purpose": "Linux DRM/KMS userspace library"
+          },
+          {
+            "name": "mesa-gbm",
+            "version": "24.2.8-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/mesa-gbm-24.2.8-r0.apk",
+            "sha256": "97080650c3b8e0109d997b7f2a6b005ae29b257780268c2fc9598002b9da697e",
+            "apkChecksum": "Q1qA16QL2NXnVvkxzvfaJSkVD5/eg=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Generic Buffer Management for DRM/KMS"
+          },
+          {
+            "name": "mesa-vulkan-swrast",
+            "version": "24.2.8-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/mesa-vulkan-swrast-24.2.8-r0.apk",
+            "sha256": "5e9a79cb25fb84277f20a4ef50d0302ef179fa1bd537813f2a9bd6edc2bcb594",
+            "apkChecksum": "Q1tMEH1kKrnzAI7Y9T34ccQBt/9Mk=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Mesa Lavapipe software Vulkan ICD (cross-host V1 baseline)"
+          },
+          {
+            "name": "mesa-vulkan-ati",
+            "version": "24.2.8-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/mesa-vulkan-ati-24.2.8-r0.apk",
+            "sha256": "7193133b86713606ec737b94a43ea7981034f669bcf97a907ad14062c67fcc41",
+            "apkChecksum": "Q1mvltC7B9h7/AJDwnTg6ucchUtp0=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Mesa RADV AMD Vulkan ICD"
+          },
+          {
+            "name": "vulkan-loader",
+            "version": "1.3.296.0-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/vulkan-loader-1.3.296.0-r0.apk",
+            "sha256": "4a524024c596e80cd01632d41943abe307600e334f5183e49b69f70ea43e968a",
+            "apkChecksum": "Q1fb7rWZPKalZkso\u002B7OZT8NSIWJtk=",
+            "license": "Apache-2.0",
+            "purpose": "Khronos Vulkan ICD loader"
+          },
+          {
+            "name": "tzdata",
+            "version": "2026f-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/tzdata-2026f-r0.apk",
+            "sha256": "68d3d420c98c0f12dd4a1ab7268a4f82620271e160af6f2a2f2e613831a7ee1a",
+            "apkChecksum": "Q1PXLuyBXLghA8TsKsqZYXsit8WNA=",
+            "license": "Public-Domain",
+            "purpose": "IANA timezone database"
+          }
+        ]
+      }
+    }
+  },
+  "dotNetSdk": {
+    "linux-musl-x64": {
+      "version": "11.0.101",
+      "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/11.0.101/dotnet-sdk-11.0.101-linux-musl-x64.tar.gz",
+      "sha256": "e9c891170e18a5f7c506328c5598a72654107db54ac11902c6a7c637caf09c70",
+      "sha512": "8aed8ec9d564d796b3ba52c91ac964e84b77b62cab5679e4396c9c54c51d7bc39d143c0d8435838333372390bff9b1b0046017124758f9909b5f35eac8cbbf70",
+      "size": 262665195,
+      "license": "MIT",
+      "provenance": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/11.0/releases.json"
+    },
+    "linux-musl-arm64": {
+      "version": "11.0.101",
+      "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/11.0.101/dotnet-sdk-11.0.101-linux-musl-arm64.tar.gz",
+      "sha256": "19252f1bf46f9a355285e06ed31193e909d2e269398f594d444ec1c9e2be019e",
+      "sha512": "9f1e33ceda1a4d63d702da171e1c4db1fbfaaa27f0603d2d46baf564455efd864806d2e5dc637653f44c1fe3e9142e25ff24c30f3a811b40ba4324e0123991df",
+      "size": 252681966,
+      "license": "MIT",
+      "provenance": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/11.0/releases.json"
+    }
+  },
+  "zigToolchain": {
+    "win-x64": {
+      "version": "0.14.0",
+      "url": "https://ziglang.org/download/0.14.0/zig-windows-x86_64-0.14.0.zip",
+      "sha256": "f53e5f9011ba20bbc3e0e6d0a9441b31eb227a97bac0e7d24172f1b8b27b4371",
+      "size": 82219809,
+      "license": "MIT",
+      "provenance": "https://ziglang.org/download/index.json"
+    },
+    "linux-x64": {
+      "version": "0.14.0",
+      "url": "https://ziglang.org/download/0.14.0/zig-linux-x86_64-0.14.0.tar.xz",
+      "sha256": "473ec26806133cf4d1918caf1a410f8403a13d979726a9045b421b685031a982",
+      "size": 49091960,
+      "license": "MIT",
+      "provenance": "https://ziglang.org/download/index.json"
+    },
+    "linux-arm64": {
+      "version": "0.14.0",
+      "url": "https://ziglang.org/download/0.14.0/zig-linux-aarch64-0.14.0.tar.xz",
+      "sha256": "ab64e3ea277f6fc5f3d723dcd95d9ce1ab282c8ed0f431b4de880d30df891e4f",
+      "size": 44922728,
+      "license": "MIT",
+      "provenance": "https://ziglang.org/download/index.json"
+    },
+    "osx-arm64": {
+      "version": "0.14.0",
+      "url": "https://ziglang.org/download/0.14.0/zig-macos-aarch64-0.14.0.tar.xz",
+      "sha256": "b71e4b7c4b4be9953657877f7f9e6f7ee89114c716da7c070f4a238220e95d7e",
+      "size": 45902412,
+      "license": "MIT",
+      "provenance": "https://ziglang.org/download/index.json"
+    }
+  }
+}
