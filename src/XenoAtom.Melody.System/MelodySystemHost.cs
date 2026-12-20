@@ -238,34 +238,11 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         _injectedInput.Enqueue(inputEvent);
 
     /// <summary>
-    /// Computes the pixel bounding rectangle for the interactive <c>SELF-TEST</c> action region,
-    /// positioned non-overlapping beneath the typed input box in the right panel.
+    /// Computes the pixel bounding rectangle for the interactive <c>SELF-TEST</c> button rendered by
+    /// <see cref="DiagnosticSurfaceCanvas"/>.
     /// </summary>
-    public static DiagnosticRect GetSelfTestButtonRect(int width, int height)
-    {
-        if (width <= 0 || height <= 0)
-        {
-            return default;
-        }
-
-        int scale = width >= 960 && height >= 540 ? 2 : 1;
-        int margin = 12 * scale;
-        int footerH = 24 * scale;
-        int footerY = Math.Max(0, height - footerH);
-        int btnW = Math.Clamp(112 * scale, 48, Math.Max(48, width / 5));
-        int btnH = 24 * scale;
-        int x = Math.Max(0, width - margin - (10 * scale) - btnW);
-        int y = Math.Max(0, footerY - margin - (10 * scale) - btnH);
-
-        // Guarantee zero overlap with DiagnosticSurfaceCanvas top-row buttons.
-        DiagnosticRect rebuildRect = DiagnosticSurfaceCanvas.GetButtonRect(width, height, DiagnosticButtonId.Rebuild);
-        if (y < rebuildRect.Y + rebuildRect.Height + 4)
-        {
-            return default;
-        }
-
-        return new DiagnosticRect(x, y, btnW, btnH);
-    }
+    public static DiagnosticRect GetSelfTestButtonRect(int width, int height) =>
+        DiagnosticSurfaceCanvas.GetButtonRect(width, height, DiagnosticButtonId.SelfTest);
 
     /// <summary>
     /// Initializes broker, kernel feature probe, display swapchain, diagnostic renderer, input hotplug,
@@ -693,7 +670,6 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
 
             case MelodyInputEventKind.PointerButton when ev.Code == UsKeyMap.BtnLeft:
                 bool pressed = ev.Transition == KeyTransition.Press;
-                bool wasDown = _renderer.State.PointerDown;
                 DiagnosticButtonId? clicked = _renderer.HandlePointerButton(pressed);
                 if (clicked is { } buttonId)
                 {
@@ -702,13 +678,8 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
                     {
                         triggerRebuild = true;
                     }
-                }
-                else if (pressed && !wasDown)
-                {
-                    DiagnosticRect selfTestRect = GetSelfTestButtonRect(_renderer.Swapchain.Width, _renderer.Swapchain.Height);
-                    if (selfTestRect.Contains(_renderer.State.PointerX, _renderer.State.PointerY))
+                    else if (buttonId == DiagnosticButtonId.SelfTest)
                     {
-                        _logger.Info("input", "Dashboard button activated: SELF-TEST");
                         triggerSelfTest = true;
                     }
                 }

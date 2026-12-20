@@ -453,21 +453,82 @@ public sealed class BootstrapControllerTests
         public void ExecuteReboot(RebootCommand command) => ExecutedReboot = command;
     }
 
+    [TestMethod]
+    public async Task Stage2RebuildExitCode75_TriggersRebuildWithoutCrashRollback()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"melody-boot-rebuild75-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var store = new GenerationStore(root);
+            InstallFakeGeneration(store, "gen-v1");
+            store.RecordPendingGeneration("gen-v1");
+            store.ConfirmActiveGeneration("gen-v1");
+
+            var platform = new FakeBootstrapPlatform(store) { SourceIdentity = "gen-v1" };
+            int launchCount = 0;
+
+            BootstrapController? controller = null;
+            platform.OnLaunchSystem = (genId, _) =>
+            {
+                launchCount++;
+                if (launchCount == 1)
+                {
+                    platform.SourceIdentity = "gen-v2";
+                    return new FakeSystemHandle(100, genId, becomesReady: true, exitAfterReadyCode: BootstrapController.RebuildRequestedExitCode);
+                }
+
+                return new FakeSystemHandle(101, genId, becomesReady: true, onAfterReady: () => controller!.RequestShutdown(RebootCommand.PowerOff));
+            };
+
+            var logger = new BoundedRingLogger(64, TextWriter.Null);
+            controller = new BootstrapController(
+                BootConfig.Parse(""),
+                store,
+                platform,
+                logger,
+                new StringReader(""),
+                TextWriter.Null,
+                new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(1) });
+
+            int exitCode = await controller.RunAsync();
+            Assert.AreEqual(0, exitCode);
+            Assert.AreEqual(1, platform.BuildCalls.Count);
+            Assert.AreEqual("gen-v2", platform.BuildCalls[0]);
+            Assert.AreEqual(2, launchCount);
+
+            BootRecord record = store.LoadBootRecord(out bool corrupted);
+            Assert.IsFalse(corrupted);
+            Assert.AreEqual("gen-v2", record.ConfirmedGenerationId);
+            Assert.AreEqual("gen-v1", record.PreviousGenerationId);
+            Assert.IsNull(record.LastFailureReason);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private sealed class FakeSystemHandle : ISystemProcessHandle
     {
         private readonly bool _becomesReady;
         private readonly Action? _onAfterReady;
         private readonly Action? _onStop;
+        private readonly int? _exitAfterReadyCode;
         private bool _exited;
+        private int _exitCode;
+        private int _postReadyPollCount;
 
-        public FakeSystemHandle(int pid, string generationId, bool becomesReady, Action? onAfterReady = null, Action? onStop = null)
+        public FakeSystemHandle(int pid, string generationId, bool becomesReady, Action? onAfterReady = null, Action? onStop = null, int? exitAfterReadyCode = null)
         {
             Pid = pid;
             GenerationId = generationId;
             _becomesReady = becomesReady;
             _onAfterReady = onAfterReady;
             _onStop = onStop;
+            _exitAfterReadyCode = exitAfterReadyCode;
             _exited = !becomesReady;
+            _exitCode = _exited ? 1 : 0;
         }
 
         public int Pid { get; }
@@ -485,7 +546,19 @@ public sealed class BootstrapControllerTests
 
         public bool TryPollExit(out int exitCode)
         {
-            exitCode = _exited ? 1 : 0;
+            if (_becomesReady && _exitAfterReadyCode is { } code && !_exited)
+            {
+                _postReadyPollCount++;
+                // First poll happens right after WaitForReadinessAsync before ConfirmActiveGeneration;
+                // exit with code 75 on the subsequent supervision-loop poll.
+                if (_postReadyPollCount >= 2)
+                {
+                    _exited = true;
+                    _exitCode = code;
+                }
+            }
+
+            exitCode = _exitCode;
             return _exited;
         }
 

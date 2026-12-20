@@ -83,6 +83,10 @@ public unsafe struct SigInfo
     [FieldOffset(24)]
     public int Status;
 
+    // Anchors struct alignment to 8 bytes to match the 64-bit Linux kernel siginfo_t ABI on x86_64 and aarch64.
+    [FieldOffset(120)]
+    private readonly long _alignmentAnchor;
+
     /// <summary>Gets the child wait code interpretation of <see cref="Code"/>.</summary>
     public readonly ChildWaitCode ChildCode => (ChildWaitCode)Code;
 }

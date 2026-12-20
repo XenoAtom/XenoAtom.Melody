@@ -142,6 +142,32 @@ public sealed class DiagnosticRendererTests
         Assert.IsTrue(HasNonZeroPixels(pixels));
     }
 
+    [TestMethod]
+    public void DiagnosticSurfaceCanvas_RendersAndHitTestsSelfTestButton()
+    {
+        const int width = 1280;
+        const int height = 720;
+        var rect = DiagnosticSurfaceCanvas.GetButtonRect(width, height, DiagnosticButtonId.SelfTest);
+        Assert.IsTrue(rect.Width > 20 && rect.Height > 10);
+
+        int cx = rect.X + (rect.Width / 2);
+        int cy = rect.Y + (rect.Height / 2);
+        Assert.AreEqual(DiagnosticButtonId.SelfTest, DiagnosticSurfaceCanvas.HitTestButton(width, height, cx, cy));
+
+        var state = new DiagnosticDashboardState();
+        var frameA = new byte[width * height * 4];
+        DiagnosticSurfaceCanvas.RenderDashboard(frameA, width, height, state);
+
+        state.OnPointerMove(width, height, cx, cy);
+        var activated = state.OnPointerButton(true, width, height);
+        Assert.AreEqual(DiagnosticButtonId.SelfTest, activated);
+        Assert.AreEqual(1, state.SelfTestRequestCount);
+
+        var frameB = new byte[width * height * 4];
+        DiagnosticSurfaceCanvas.RenderDashboard(frameB, width, height, state);
+        Assert.IsTrue(CountDifferingPixels(frameA, frameB) > 100);
+    }
+
     private static bool HasNonZeroPixels(ReadOnlySpan<byte> rgba)
     {
         for (int i = 0; i < rgba.Length; i += 4)

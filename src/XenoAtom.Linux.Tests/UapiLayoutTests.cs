@@ -203,4 +203,22 @@ public sealed class UapiLayoutTests
         Assert.AreEqual(0x80084502u, Evdev.EviocGId);
         Assert.AreEqual(0x40044590u, Evdev.EviocGrab);
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct AlignProbe<T> where T : unmanaged
+    {
+        public byte Pad;
+        public T Value;
+        public AlignProbe(byte pad, T value) { Pad = pad; Value = value; }
+    }
+
+    [TestMethod]
+    public void SigInfo_MatchesLinux64BitAlignment()
+    {
+        Assert.AreEqual(128, Unsafe.SizeOf<SigInfo>());
+        var probe = new AlignProbe<SigInfo>(1, default);
+        Assert.AreEqual(1, probe.Pad);
+        int align = (int)Marshal.OffsetOf<AlignProbe<SigInfo>>(nameof(AlignProbe<SigInfo>.Value));
+        Assert.AreEqual(8, align);
+    }
 }

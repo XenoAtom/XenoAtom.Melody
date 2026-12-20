@@ -46,6 +46,7 @@ public static class DiagnosticSurfaceCanvas
         DiagnosticRect FooterRect,
         DiagnosticRect PingButton,
         DiagnosticRect CycleThemeButton,
+        DiagnosticRect SelfTestButton,
         DiagnosticRect RebuildButton,
         DiagnosticRect TypedBoxRect);
 
@@ -64,6 +65,7 @@ public static class DiagnosticSurfaceCanvas
         {
             DiagnosticButtonId.Ping => layout.PingButton,
             DiagnosticButtonId.CycleTheme => layout.CycleThemeButton,
+            DiagnosticButtonId.SelfTest => layout.SelfTestButton,
             DiagnosticButtonId.Rebuild => layout.RebuildButton,
             _ => default,
         };
@@ -92,6 +94,11 @@ public static class DiagnosticSurfaceCanvas
         if (layout.CycleThemeButton.Contains(x, y))
         {
             return DiagnosticButtonId.CycleTheme;
+        }
+
+        if (layout.SelfTestButton.Contains(x, y))
+        {
+            return DiagnosticButtonId.SelfTest;
         }
 
         if (layout.RebuildButton.Contains(x, y))
@@ -217,7 +224,8 @@ public static class DiagnosticSurfaceCanvas
         DrawText(rgbaBuffer, width, height, rx, ry, "INTERACTIVE CONTROLS & INPUT", palette.Accent, s);
 
         DrawButton(rgbaBuffer, width, height, layout.PingButton, "PING", DiagnosticButtonId.Ping, state, palette, s);
-        DrawButton(rgbaBuffer, width, height, layout.CycleThemeButton, "CYCLE THEME", DiagnosticButtonId.CycleTheme, state, palette, s);
+        DrawButton(rgbaBuffer, width, height, layout.CycleThemeButton, "THEME", DiagnosticButtonId.CycleTheme, state, palette, s);
+        DrawButton(rgbaBuffer, width, height, layout.SelfTestButton, "SELF-TEST", DiagnosticButtonId.SelfTest, state, palette, s);
         DrawButton(rgbaBuffer, width, height, layout.RebuildButton, "REBUILD", DiagnosticButtonId.Rebuild, state, palette, s);
 
         int actionY = layout.PingButton.Y + layout.PingButton.Height + (8 * s);
@@ -533,18 +541,21 @@ public static class DiagnosticSurfaceCanvas
         int btnGap = 6 * scale;
         int btnY = rightPanel.Y + innerPad + (BitmapFont8x8.GlyphHeight + 8) * scale;
         int btnH = 26 * scale;
-        int availBtnW = Math.Max(30, rightPanel.Width - innerPad * 2 - btnGap * 2);
-        int btn1W = availBtnW / 3;
-        int btn2W = availBtnW / 3;
-        int btn3W = availBtnW - btn1W - btn2W;
+        int availBtnW = Math.Max(40, rightPanel.Width - innerPad * 2 - btnGap * 3);
+        int btn1W = availBtnW / 4;
+        int btn2W = availBtnW / 4;
+        int btn3W = availBtnW / 4;
+        int btn4W = availBtnW - btn1W - btn2W - btn3W;
 
         var pingBtn = new DiagnosticRect(rightPanel.X + innerPad, btnY, btn1W, btnH);
         var themeBtn = new DiagnosticRect(pingBtn.X + btn1W + btnGap, btnY, btn2W, btnH);
-        var rebuildBtn = new DiagnosticRect(themeBtn.X + btn2W + btnGap, btnY, btn3W, btnH);
+        var selfTestBtn = new DiagnosticRect(themeBtn.X + btn2W + btnGap, btnY, btn3W, btnH);
+        var rebuildBtn = new DiagnosticRect(selfTestBtn.X + btn3W + btnGap, btnY, btn4W, btnH);
 
         // Only the visible area above the footer is interactive. The same rectangles drive rendering.
         pingBtn = Clip(pingBtn, width, footerRect.Y);
         themeBtn = Clip(themeBtn, width, footerRect.Y);
+        selfTestBtn = Clip(selfTestBtn, width, footerRect.Y);
         rebuildBtn = Clip(rebuildBtn, width, footerRect.Y);
 
         int lineStep = (BitmapFont8x8.GlyphHeight + 4) * scale;
@@ -564,6 +575,7 @@ public static class DiagnosticSurfaceCanvas
             footerRect,
             pingBtn,
             themeBtn,
+            selfTestBtn,
             rebuildBtn,
             typedBox);
     }

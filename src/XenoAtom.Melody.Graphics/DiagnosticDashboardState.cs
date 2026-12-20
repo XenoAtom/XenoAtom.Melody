@@ -28,6 +28,9 @@ public enum DiagnosticButtonId
 
     /// <summary>Flags an in-guest self-build request and updates the self-build status panel.</summary>
     Rebuild = 2,
+
+    /// <summary>Triggers the offline in-guest .NET SDK self-test verification.</summary>
+    SelfTest = 3,
 }
 
 /// <summary>
@@ -114,6 +117,9 @@ public sealed class DiagnosticDashboardState
     /// <summary>Gets the number of times the REBUILD button has been clicked.</summary>
     public int RebuildRequestCount { get; private set; }
 
+    /// <summary>Gets the number of times the SELF-TEST button has been clicked.</summary>
+    public int SelfTestRequestCount { get; private set; }
+
     /// <summary>Gets the most recent interactive action message displayed on the dashboard.</summary>
     public string LastActionMessage { get; private set; } = "AWAITING INPUT (CLICK BUTTON OR TYPE)";
 
@@ -199,6 +205,11 @@ public sealed class DiagnosticDashboardState
                 RebuildRequestCount++;
                 SelfBuildStatus = $"REBUILD #{RebuildRequestCount} QUEUED";
                 LastActionMessage = $"REBUILD #{RebuildRequestCount} REQUESTED";
+                break;
+
+            case DiagnosticButtonId.SelfTest:
+                SelfTestRequestCount++;
+                LastActionMessage = $"SELF-TEST #{SelfTestRequestCount} REQUESTED";
                 break;
         }
     }

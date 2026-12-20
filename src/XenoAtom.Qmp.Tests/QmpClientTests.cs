@@ -304,13 +304,19 @@ public sealed class QmpClientTests
                 {
                     await conn.SendReturnAsync(doc.RootElement.GetProperty("id").GetString(), """{"running": false, "status": "paused"}""", CancellationToken.None);
                 }
+
+                // Wait for the client to finish reading and close its end so Windows AF_UNIX doesn't reset the unread response.
+                accepted.Shutdown(SocketShutdown.Send);
+                _ = await reader.ReadLineAsync();
             });
 
-            await using var client = await QmpClient.ConnectUnixAsync(sockPath);
-            Assert.AreEqual(9, client.Greeting.Version.Major);
-            QmpVmStatus status = await client.QueryStatusAsync();
-            Assert.IsFalse(status.Running);
-            Assert.AreEqual("paused", status.Status);
+            await using (var client = await QmpClient.ConnectUnixAsync(sockPath))
+            {
+                Assert.AreEqual(9, client.Greeting.Version.Major);
+                QmpVmStatus status = await client.QueryStatusAsync();
+                Assert.IsFalse(status.Running);
+                Assert.AreEqual("paused", status.Status);
+            }
 
             await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
         }

@@ -39,6 +39,9 @@ public sealed class BootstrapControllerOptions
 /// </summary>
 public sealed class BootstrapController
 {
+    /// <summary>Exit code returned by Stage 2 (<c>XenoAtom.Melody.System</c>) to request an in-place live rebuild without crash rollback.</summary>
+    public const int RebuildRequestedExitCode = 75;
+
     private readonly BootConfig _config;
     private readonly GenerationStore _generationStore;
     private readonly IBootstrapPlatform _platform;
@@ -297,6 +300,19 @@ public sealed class BootstrapController
 
                 if (process.TryPollExit(out int exitCode))
                 {
+                    if (exitCode == RebuildRequestedExitCode)
+                    {
+                        _logger.Info("supervisor", $"Stage 2 generation '{generationId}' requested live rebuild (exitCode={exitCode}); cleaning up and rebuilding.");
+                        process.StopAndCleanup();
+                        ReapOrphans();
+                        if (!_config.Prebuilt)
+                        {
+                            await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
+                        }
+
+                        return;
+                    }
+
                     string crashReason = $"Stage 2 generation '{generationId}' exited unexpectedly (exitCode={exitCode}).";
                     _logger.Error("supervisor", crashReason);
                     process.StopAndCleanup();
