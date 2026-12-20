@@ -51,14 +51,14 @@ Prefer distinct host UIDs plus mount/IPC/network isolation for the first profile
 
 ## UAPI Surface
 
-| Namespace | Initial Surface |
-| :--- | :--- |
+| Namespace     | Initial Surface                                  |
+| :------------ | :----------------------------------------------- |
 | `.FileSystem` | `openat2`, `statx`, `getdents64`, `renameat2`, `unlinkat`, modern mount API, `mount_setattr`, sync primitives |
-| `.Io` | Ordinary I/O, `epoll_pwait2`, `eventfd`, timers, `memfd`, seals, mappings, `io_uring` |
-| `.Process` | Native spawn, pidfd signaling/polling, `waitid`, limits, child setup, shutdown |
-| `.Security` | Landlock, seccomp, Linux credential/capability setup; distinct from Melody capabilities |
-| `.Net` | Unix sockets/ancillary FDs, rtnetlink, uevents; bounded multipart parsing and resynchronization |
-| `.Devices` | Typed/versioned DRM, evdev, dma-buf/fence and module-loading ioctls; no generic unchecked struct casts |
+| `.IO`         | Ordinary I/O, `epoll_pwait2`, `eventfd`, timers, `memfd`, seals, mappings, `io_uring` |
+| `.Process`    | Native spawn, pidfd signaling/polling, `waitid`, limits, child setup, shutdown |
+| `.Security`   | Landlock, seccomp, Linux credential/capability setup; distinct from Melody capabilities |
+| `.Net`        | Unix sockets/ancillary FDs, rtnetlink, uevents; bounded multipart parsing and resynchronization |
+| `.Devices`    | Typed/versioned DRM, evdev, dma-buf/fence and module-loading ioctls; no generic unchecked struct casts |
 
 Use `openat2` resolution flags in the caller's policy; the Linux layer must not invent authority. Exclude legacy convenience APIs where a better interface exists, not necessary kernel functionality.
 

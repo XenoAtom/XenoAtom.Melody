@@ -65,11 +65,11 @@ Do not put `QemuProcess`, source sync, or Melody telemetry in the protocol-only 
 
 ### Namespace Map
 
-| Assembly | Namespaces |
-| :--- | :--- |
-| `XenoAtom.Linux` | Root: errors/FD ownership; `.FileSystem`, `.Io`, `.Process`, `.Security`, `.Net`, `.Devices` |
+| Assembly          | Namespaces                                       |
+| :---------------- | :----------------------------------------------- |
+| `XenoAtom.Linux`  | Root: errors/FD ownership; `.FileSystem`, `.IO`, `.Process`, `.Security`, `.Net`, `.Devices` |
 | `XenoAtom.Melody` | `.Capabilities`, `.Ipc`, `.Runtime`, `.Devices`, `.Graphics`, `.Input`, `.Diagnostics` |
-| Host tools | Match assembly names; keep image building, VM lifecycle, and transport adapters internal until reuse is proven |
+| Host tools        | Match assembly names; keep image building, VM lifecycle, and transport adapters internal until reuse is proven |
 
 Use JSON + source-generated `System.Text.Json` for manifests; no extra configuration parser. Defer `XenoAtom.Melody.Net` until external networking exists (`XenoAtom.Linux.Net` already covers Unix sockets, uevents, and loopback rtnetlink).
 
