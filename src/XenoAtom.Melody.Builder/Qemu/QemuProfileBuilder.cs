@@ -261,8 +261,15 @@ public static class QemuProfileBuilder
         var accel = ResolveAccelerator(options);
         var isX64 = options.TargetArchitecture == TargetArchitecture.X64;
 
-        var machine = isX64 ? $"q35,accel={accel}" : $"virt,accel={accel}";
-        var cpu = accel is "kvm" or "hvf" ? "host" : "max";
+        var machine = isX64
+            ? (accel == "whpx" ? "q35,accel=whpx,kernel-irqchip=off" : $"q35,accel={accel}")
+            : $"virt,accel={accel}";
+        var cpu = accel switch
+        {
+            "kvm" or "hvf" => "host",
+            "whpx" => "qemu64,+sse4.2,+popcnt,+avx",
+            _ => "max",
+        };
         var consoleDevice = isX64 ? "ttyS0" : "ttyAMA0";
 
         var executable = !string.IsNullOrWhiteSpace(options.QemuExecutablePath)

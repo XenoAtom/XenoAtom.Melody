@@ -36,7 +36,8 @@ public sealed class QemuProfileBuilderTests
         });
 
         Assert.AreEqual("whpx", whpxPlan.ResolvedAccelerator);
-        Assert.IsTrue(whpxPlan.Arguments.Contains("q35,accel=whpx"));
+        Assert.IsTrue(whpxPlan.Arguments.Contains("q35,accel=whpx,kernel-irqchip=off"));
+        Assert.IsTrue(ContainsPair(whpxPlan.Arguments, "-cpu", "qemu64,+sse4.2,+popcnt,+avx"));
         Assert.IsTrue(whpxPlan.Arguments.Any(a => a.Contains("console=ttyS0", StringComparison.Ordinal) && a.Contains("rdinit=/init", StringComparison.Ordinal)));
         Assert.IsTrue(whpxPlan.Arguments.Contains("virtio-gpu-pci"));
         Assert.IsTrue(whpxPlan.Arguments.Contains("virtio-keyboard-pci"));

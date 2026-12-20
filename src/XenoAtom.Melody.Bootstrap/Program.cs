@@ -4,6 +4,7 @@
 
 using System.Runtime.InteropServices;
 using XenoAtom.Linux.Process;
+using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
 
@@ -20,6 +21,8 @@ public static class Program
     public static async Task<int> Main()
     {
         var logger = new BoundedRingLogger(capacity: 512, serialWriter: Console.Out);
+        // Mount /proc before reading /proc/cmdline so kernel boot flags (melody.*) are visible at PID 1.
+        _ = EarlySystemInit.EnsureProcMounted();
         BootConfig config = BootConfig.LoadFromProcCmdline();
 
         var generationStore = new GenerationStore("/melody/bin", config.MaxAttempts);

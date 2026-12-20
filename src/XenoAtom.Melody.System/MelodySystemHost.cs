@@ -848,14 +848,68 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             return;
         }
 
-        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget || !File.Exists(_options.DevChannelDevicePath))
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
         {
             _logger.Info("dev-channel", $"Dev channel enabled, but virtio-serial port '{_options.DevChannelDevicePath}' is not present.");
             return;
         }
 
+        string? resolvedPath = ResolveVirtioSerialDevicePath(_options.DevChannelDevicePath);
+        if (resolvedPath is null)
+        {
+            _logger.Info("dev-channel", $"Dev channel enabled, but virtio-serial port '{_options.DevChannelDevicePath}' is not present.");
+            return;
+        }
+
+        _logger.Info("dev-channel", $"Dev channel enabled; listening on virtio-serial device '{resolvedPath}'.");
         Volatile.Write(ref _devChannelActive, 1);
-        _devChannelTask = RunDevChannelOnLinuxDeviceAsync(_options.DevChannelDevicePath, devChannelToken);
+        _devChannelTask = RunDevChannelOnLinuxDeviceAsync(resolvedPath, devChannelToken);
+    }
+
+    internal static string? ResolveVirtioSerialDevicePath(string configuredPath, string sysClassRoot = "/sys/class/virtio-ports", string devRoot = "/dev")
+    {
+        if (File.Exists(configuredPath))
+        {
+            return configuredPath;
+        }
+
+        // Without udev, devtmpfs exposes /dev/vport*p* directly while /sys/class/virtio-ports/<node>/name holds the port name.
+        string expectedPortName = Path.GetFileName(configuredPath);
+        if (string.IsNullOrWhiteSpace(expectedPortName) || !Directory.Exists(sysClassRoot))
+        {
+            return null;
+        }
+
+        try
+        {
+            foreach (string entryDir in Directory.EnumerateDirectories(sysClassRoot))
+            {
+                string nameFile = Path.Combine(entryDir, "name");
+                if (!File.Exists(nameFile))
+                {
+                    continue;
+                }
+
+                string actualName = File.ReadAllText(nameFile).Trim();
+                if (string.Equals(actualName, expectedPortName, StringComparison.Ordinal))
+                {
+                    string nodeName = Path.GetFileName(entryDir);
+                    string candidate = Path.Combine(devRoot, nodeName);
+                    if (File.Exists(candidate))
+                    {
+                        return candidate;
+                    }
+                }
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+
+        return null;
     }
 
     private async Task RunDevChannelStreamAsync(FlushTrackingStream stream, CancellationToken cancellationToken)

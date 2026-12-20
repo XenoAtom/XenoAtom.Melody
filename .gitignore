@@ -373,3 +373,8 @@ artifacts-dotnet-releaser/
 
 # Verify
 *.received.*
+
+# XenoAtom.Melody build/cache outputs
+.melody-cache/
+out/
+src/native/xenoatom_linux/out/

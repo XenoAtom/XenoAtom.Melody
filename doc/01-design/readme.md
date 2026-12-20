@@ -1,6 +1,6 @@
 # Melody — V1 Architecture & Design
 
-**Melody** is an experimental C#/.NET 11 OS on Linux 6.12+. `XenoAtom.Melody` is the project/library name. This is a **proposed design**, not a list of implemented features; the solution currently contains the library and its test scaffold.
+**Melody** is an experimental C#/.NET 11 OS on Linux 6.12+. `XenoAtom.Melody` is the project/library name. The V1 architecture documented here is now implemented across the solution (`XenoAtom.Linux`, `XenoAtom.Linux.CodeGen`, `XenoAtom.Melody`, `XenoAtom.Melody.Bootstrap`, `XenoAtom.Melody.Graphics`, `XenoAtom.Melody.System`, `XenoAtom.Melody.DemoApp`, `XenoAtom.Melody.Builder`, `XenoAtom.Qmp`, `XenoAtom.Qmp.McpServer`, and their test suites) and verified live on Alpine Linux `6.12.120-lts` under QEMU 11.0.0 (`Lavapipe/DRM` 1280×720 scanout). Remaining delivery gates and future enhancements are tracked in [07](07-open-questions.md).
 
 ## Design Contract
 

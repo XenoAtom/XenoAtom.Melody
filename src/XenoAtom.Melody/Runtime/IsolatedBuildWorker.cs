@@ -486,9 +486,10 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
                 ExecutablePath = invocation.ExecutablePath,
                 Arguments = argv,
                 Environment = env,
+                // Avoid PR_SET_PDEATHSIG from managed .NET ThreadPool threads (Linux binds it to
+                // the spawning OS thread, not the process); teardown uses pidfd + cgroup.kill.
                 Flags = SpawnFlags.CloseOtherFds | SpawnFlags.SetNoNewPrivs | SpawnFlags.ResetSignals |
-                        SpawnFlags.DropCapabilities | SpawnFlags.SetUidGid | SpawnFlags.DropSupplementaryGroups |
-                        SpawnFlags.SetParentDeathSignal,
+                        SpawnFlags.DropCapabilities | SpawnFlags.SetUidGid | SpawnFlags.DropSupplementaryGroups,
                 CloneFlags = cloneFlags,
                 CgroupFd = cgPin is not null ? cgPin.Fd : BorrowedFd.Invalid,
                 LandlockRulesetFd = landlockPin.Fd,

@@ -161,6 +161,12 @@ public static class NativeShimBuilder
             Path.GetFullPath(outputFilePath),
         };
 
+        var mapPath = Path.Combine(Path.GetFullPath(includeDirectory), "xenoatom_linux.map");
+        if (File.Exists(mapPath))
+        {
+            args.Add($"-Wl,--version-script={mapPath}");
+        }
+
         args.AddRange(sourceFiles.Select(Path.GetFullPath));
         return args;
     }
@@ -226,10 +232,19 @@ public static class NativeShimBuilder
             throw new DirectoryNotFoundException($"Native shim source directory not found: '{sourceDir}'.");
         }
 
-        var sourceFiles = Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories)
-            .Where(static f => f.EndsWith(".c", StringComparison.OrdinalIgnoreCase) ||
-                               f.EndsWith(".S", StringComparison.Ordinal) ||
-                               f.EndsWith(".s", StringComparison.Ordinal))
+        var sourceFiles = Directory.EnumerateFiles(sourceDir, "*", SearchOption.TopDirectoryOnly)
+            .Where(static f =>
+            {
+                var name = Path.GetFileName(f);
+                if (name.StartsWith("test_", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                return name.EndsWith(".c", StringComparison.OrdinalIgnoreCase) ||
+                       name.EndsWith(".S", StringComparison.Ordinal) ||
+                       name.EndsWith(".s", StringComparison.Ordinal);
+            })
             .OrderBy(static f => f, StringComparer.Ordinal)
             .ToList();
 

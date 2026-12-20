@@ -609,7 +609,10 @@ public sealed class ComponentSupervisor
 
         IReadOnlyList<string> cleanEnv = EnvironmentAllowlist.Build(envDict);
 
-        SpawnFlags flags = SpawnFlags.CloseOtherFds | SpawnFlags.ResetSignals | SpawnFlags.SetParentDeathSignal;
+        // Do not set PR_SET_PDEATHSIG from managed .NET code: Linux binds PDEATHSIG to the
+        // spawning OS thread (not the parent process), so ThreadPool worker retirement would
+        // spuriously SIGKILL supervised children. Teardown is enforced via pidfd + cgroup.kill.
+        SpawnFlags flags = SpawnFlags.CloseOtherFds | SpawnFlags.ResetSignals;
         CloneFlags cloneFlags = CloneFlags.PidFd | CloneFlags.ClearSigHand;
 
         if (isConfined)

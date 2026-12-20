@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedUtc": "2026-12-20T19:40:05.4245838+00:00",
+  "updatedUtc": "2026-12-20T22:13:50.7836746+00:00",
   "description": "Pinned native substrate (Alpine Linux v3.21), official Microsoft .NET 11 Linux musl SDK, and official Zig cross-compiler for XenoAtom.Melody.",
   "alpine": {
     "release": "v3.21",
@@ -114,14 +114,24 @@
             "purpose": "Full ICU locale/Unicode dataset"
           },
           {
-            "name": "openssl",
+            "name": "libcrypto3",
             "version": "3.3.7-r2",
             "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/openssl-3.3.7-r2.apk",
-            "sha256": "a444f449e2993d6b37fd5c9d9928b4378bb33a2362c0d0084ac940f564aaeb97",
-            "apkChecksum": "Q1FHfi/twMe/79RognLMqAQvDdCF8=",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libcrypto3-3.3.7-r2.apk",
+            "sha256": "3c6fb1c90a974ef0fc83687868712340ca3df3ef5206cfc79fd81ff16f22596a",
+            "apkChecksum": "Q1p96jiQJuxEScXqIJpS\u002BLWrIENI0=",
             "license": "Apache-2.0",
-            "purpose": ".NET System.Security.Cryptography and TLS"
+            "purpose": ".NET cryptography shared library"
+          },
+          {
+            "name": "libssl3",
+            "version": "3.3.7-r2",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libssl3-3.3.7-r2.apk",
+            "sha256": "00e674d00a80c9808580546dd388093c1c67f21628a9d70e27628bddc86a31e8",
+            "apkChecksum": "Q1/PSl/joySa7gfIuJuhfohzp\u002BqWg=",
+            "license": "Apache-2.0",
+            "purpose": ".NET TLS shared library"
           },
           {
             "name": "ca-certificates-bundle",
@@ -144,6 +154,26 @@
             "purpose": "Compression runtime for CoreCLR and Mesa"
           },
           {
+            "name": "hwdata-pci",
+            "version": "0.393-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/hwdata-pci-0.393-r0.apk",
+            "sha256": "a4f0947ab71efeff3ad855cd7579e973665d18669440ae13365697eb81cb5562",
+            "apkChecksum": "Q19qLL/vLZuaghDA3dgVWkI/OGVKc=",
+            "license": "GPL-2.0-or-later OR XFree86-1.1",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libpciaccess",
+            "version": "0.18.1-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libpciaccess-0.18.1-r0.apk",
+            "sha256": "0f308a74aea7ce4437464bcb24b43f636ed0f4ee06efe93567aa864c428136e3",
+            "apkChecksum": "Q1XmmVpeiPWq2SRnRhTfiS2nxkBio=",
+            "license": "X11",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
             "name": "libdrm",
             "version": "2.4.123-r1",
             "repository": "main",
@@ -154,6 +184,176 @@
             "purpose": "Linux DRM/KMS userspace library"
           },
           {
+            "name": "libffi",
+            "version": "3.8.2-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libffi-3.8.2-r0.apk",
+            "sha256": "58a53efb17ce950a65818b6fb22b8a548d88c0b2347c4a7ceb815b879e65c425",
+            "apkChecksum": "Q1qc06RGuy4uOtZTISaosWuldx4L0=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "xz-libs",
+            "version": "5.8.5-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/xz-libs-5.8.5-r0.apk",
+            "sha256": "1596a22bc74b9a9cd7cfdbb1adc2c3355a9ad66e11b41a1e1284f9789cfd1486",
+            "apkChecksum": "Q1MuHJCkIKkw4ePJ5qR/NRAsn8Bn4=",
+            "license": "GPL-2.0-or-later AND 0BSD AND Public-Domain AND LGPL-2.1-or-later",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libxml2",
+            "version": "2.13.9-r2",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libxml2-2.13.9-r2.apk",
+            "sha256": "2341f7b99892433bd9d998b864ba61b213cf1b8c6aee44ae002eea7ce3a5a30b",
+            "apkChecksum": "Q1oVeuEStHmrCu7KTVsISih2dgSpM=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "zstd-libs",
+            "version": "1.6.0-r1",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/zstd-libs-1.6.0-r1.apk",
+            "sha256": "0e16941227acaa16f40c3cfa1a89ee5c9c8b765bff47d6b908e2d3f5379b70af",
+            "apkChecksum": "Q1V6wcWsigbgzXT1uJYhX\u002Bl7BorCE=",
+            "license": "BSD-3-Clause OR GPL-2.0-or-later",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "llvm19-libs",
+            "version": "19.1.4-r1",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/llvm19-libs-19.1.4-r1.apk",
+            "sha256": "5cca50343cc5dcbfed31cd2208602272f95f6acee33ba109751060383a5ce031",
+            "apkChecksum": "Q11ki\u002B0qIuWS0pxFad8VRDaTFut60=",
+            "license": "Apache-2.0",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libxau",
+            "version": "1.0.11-r4",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libxau-1.0.11-r4.apk",
+            "sha256": "354768581ad0a857632eadb9b0a6541ea78d75951886650c25fbdeca7f9e0f7d",
+            "apkChecksum": "Q1lfpTNxRtAURI0XOX0xKJAb\u002Bxfho=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libmd",
+            "version": "1.1.0-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libmd-1.1.0-r0.apk",
+            "sha256": "82cfb2113930d9353b3f4be6c445a6ba8c4c78f0425b319f513d45fdfe3a76b4",
+            "apkChecksum": "Q1qA5iKoTuSj9TBipRa7ix2SpgSXs=",
+            "license": "BSD-3-Clause AND BSD-2-Clause AND ISC AND Beerware AND Public Domain",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libbsd",
+            "version": "0.12.2-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libbsd-0.12.2-r0.apk",
+            "sha256": "eadf6bd3da15c6773a771e094f2bf1ebb3f3b30e2c96b76cbb9ec10f36bdd8cd",
+            "apkChecksum": "Q1AjFTovKNW6IfJSz72giTFDHL040=",
+            "license": "BSD-3-Clause",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libxdmcp",
+            "version": "1.1.5-r1",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libxdmcp-1.1.5-r1.apk",
+            "sha256": "b70800ae9e93cfc6762f77e643b5c64cb2a1fc2eb91bf6efa73d5f35ae140122",
+            "apkChecksum": "Q1jVAXxgPVvafSb/EXB\u002Bq0PlqmboQ=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libxcb",
+            "version": "1.16.1-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libxcb-1.16.1-r0.apk",
+            "sha256": "a6cb64cd0693cddd1db22072cf55d6b2da6bee9913d5e9826edd2f0d2bd00c7d",
+            "apkChecksum": "Q14a5QXxg/AUVbDVfU3yxxI4PTQTw=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libx11",
+            "version": "1.8.10-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libx11-1.8.10-r0.apk",
+            "sha256": "32b4a34817c03a92f3f69a97259b694fb3e446439b2fae5927086026eea6639b",
+            "apkChecksum": "Q1S9d2fpztjNR/yHCgZHxUCKPMftI=",
+            "license": "X11",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libelf",
+            "version": "0.191-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libelf-0.191-r0.apk",
+            "sha256": "6f98ef2df0544da22d910bc93fdb8eb50654ac822dd9d25f3a39ba8acde6c649",
+            "apkChecksum": "Q1Y9Q8CaY2r66SX1F1TodAEWztGjM=",
+            "license": "GPL-3.0-or-later AND ( GPL-2.0-or-later OR LGPL-3.0-or-later )",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libexpat",
+            "version": "2.11.0-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libexpat-2.11.0-r0.apk",
+            "sha256": "7a0c6266c5678de8e0a254c4c932bfc1feed2298b4f131091b9822e59dd50e0b",
+            "apkChecksum": "Q1iQtBJLorXn8PpNHG/P\u002BirjDiAO4=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "mesa-glapi",
+            "version": "24.2.8-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/mesa-glapi-24.2.8-r0.apk",
+            "sha256": "b9422dbc7c7d348d25255b32dea6a2374cd641c9a380030ec7536a9a34f43dde",
+            "apkChecksum": "Q1xjlOd5HLdevR3tVVt/JuSuPlFj8=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libxshmfence",
+            "version": "1.3.2-r6",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/libxshmfence-1.3.2-r6.apk",
+            "sha256": "9fc09f62e66651476c01f636c6aed7e6ec60f0ab95695ab53f330583acff432f",
+            "apkChecksum": "Q1/h3\u002BGJ8U66YditJRX8qbd4NJepY=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "mesa",
+            "version": "24.2.8-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/mesa-24.2.8-r0.apk",
+            "sha256": "7d3ba53acd0351f797f33b80dd236cfabcad0648701bb168019097ded545ecd9",
+            "apkChecksum": "Q1Jr0arVOOy0/E3zvPP\u002BQkmy1O/X8=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "wayland-libs-server",
+            "version": "1.23.1-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/wayland-libs-server-1.23.1-r0.apk",
+            "sha256": "d545f594cbfcd9da459aa455c1d072ba9a4d8e505e48e594d77cec7350f88073",
+            "apkChecksum": "Q1Wza\u002ByDwyp4KghGghMzvTN7B5RY8=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
             "name": "mesa-gbm",
             "version": "24.2.8-r0",
             "repository": "main",
@@ -162,6 +362,26 @@
             "apkChecksum": "Q1\u002B7MHuob4qLtUEcmAPp8Ry6pVIOA=",
             "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
             "purpose": "Generic Buffer Management for DRM/KMS"
+          },
+          {
+            "name": "eudev-libs",
+            "version": "3.2.14-r5",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/eudev-libs-3.2.14-r5.apk",
+            "sha256": "c916b361b6485bcef80f8631ad4b507f9a761495f609359aa94bd3ddfd123a58",
+            "apkChecksum": "Q1Q2GMFFWTE0d\u002Bm0riUhbFXS1alNQ=",
+            "license": "GPL-2.0-or-later",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "wayland-libs-client",
+            "version": "1.23.1-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/wayland-libs-client-1.23.1-r0.apk",
+            "sha256": "a64b3a0f7d084dfb9897e564c64d7d3a50191e7b671852d5b8037544bb750d6e",
+            "apkChecksum": "Q1vvhu/LKoSSLOltVP89ahPpggVvA=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
           },
           {
             "name": "mesa-vulkan-swrast",
@@ -322,14 +542,24 @@
             "purpose": "Full ICU locale/Unicode dataset"
           },
           {
-            "name": "openssl",
+            "name": "libcrypto3",
             "version": "3.3.7-r2",
             "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/openssl-3.3.7-r2.apk",
-            "sha256": "c51751e76d2594f32f04e00678b5678c5a285904b89b6207fb7d15574e508833",
-            "apkChecksum": "Q1f8QFNgfgN1UVRcNAmThVJlf5PR4=",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libcrypto3-3.3.7-r2.apk",
+            "sha256": "2303cca13dc8bba5798744a68abd07530abb35ab339d9cc4640fc53276049af0",
+            "apkChecksum": "Q1b9COCLVmkm5mm0oHjAjhVqpi19k=",
             "license": "Apache-2.0",
-            "purpose": ".NET System.Security.Cryptography and TLS"
+            "purpose": ".NET cryptography shared library"
+          },
+          {
+            "name": "libssl3",
+            "version": "3.3.7-r2",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libssl3-3.3.7-r2.apk",
+            "sha256": "d494a0a211dd78a8055c24885fc06375eabb79c82ae797f7f694cefbf3653b79",
+            "apkChecksum": "Q1cnsAQA4u\u002BPQM6P2BmC8dKV8lPtc=",
+            "license": "Apache-2.0",
+            "purpose": ".NET TLS shared library"
           },
           {
             "name": "ca-certificates-bundle",
@@ -352,6 +582,26 @@
             "purpose": "Compression runtime for CoreCLR and Mesa"
           },
           {
+            "name": "hwdata-pci",
+            "version": "0.393-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/hwdata-pci-0.393-r0.apk",
+            "sha256": "88c02e960e3a3861b15aa0622ae3a6673707ce30f0723710fd8a9a8b9dc93a26",
+            "apkChecksum": "Q1U0fMvTjrvGdOsUFLx5bq3Mv44FE=",
+            "license": "GPL-2.0-or-later OR XFree86-1.1",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libpciaccess",
+            "version": "0.18.1-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libpciaccess-0.18.1-r0.apk",
+            "sha256": "ade3bfe58b6b2000f68dbb56f0773f403e859d72c2e944383481f6a663320b55",
+            "apkChecksum": "Q1cXYVkUA3e9fZPzI0UBpEC139nto=",
+            "license": "X11",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
             "name": "libdrm",
             "version": "2.4.123-r1",
             "repository": "main",
@@ -362,6 +612,176 @@
             "purpose": "Linux DRM/KMS userspace library"
           },
           {
+            "name": "libffi",
+            "version": "3.8.2-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libffi-3.8.2-r0.apk",
+            "sha256": "f97a7174a3189e14759bde01dd489cb6f28b68f2e539b27b9a9f23dfdff1f48f",
+            "apkChecksum": "Q1qiGOC4jbNdc6V\u002BdfcqojrwT8IJY=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "xz-libs",
+            "version": "5.8.5-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/xz-libs-5.8.5-r0.apk",
+            "sha256": "c0a16cf894fdf519b2267c34243452c3fed9120dd9d528eafda7ce249c1212b1",
+            "apkChecksum": "Q1J0nIhu9AVfFSP\u002B8TYsBJO1Aq64I=",
+            "license": "GPL-2.0-or-later AND 0BSD AND Public-Domain AND LGPL-2.1-or-later",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libxml2",
+            "version": "2.13.9-r2",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libxml2-2.13.9-r2.apk",
+            "sha256": "b139eef3e0e0097eb8096fb5b4a0c3b27d43f2900cc432135e04a763fe81d557",
+            "apkChecksum": "Q1v1jXuzFl0JpWt7rX3o2uWYJdRDQ=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "zstd-libs",
+            "version": "1.6.0-r1",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/zstd-libs-1.6.0-r1.apk",
+            "sha256": "139aa97b7eb459a70f97f59ad7072b1cddd2ca607e4950d4f9b4b9c2f581a226",
+            "apkChecksum": "Q1caPT8hHO1bJegk4cxRWcPTrbrUQ=",
+            "license": "BSD-3-Clause OR GPL-2.0-or-later",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "llvm19-libs",
+            "version": "19.1.4-r1",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/llvm19-libs-19.1.4-r1.apk",
+            "sha256": "0901581c31d7de95a651a3357e71acc452b065cc649f53f42983480fe8f494c1",
+            "apkChecksum": "Q123V/tghPD599\u002B5gzRTUCoRDMc8I=",
+            "license": "Apache-2.0",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libxau",
+            "version": "1.0.11-r4",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libxau-1.0.11-r4.apk",
+            "sha256": "df738f7869a35d5df18f608bee511d58b86a96e9b811ba004336bd32529fb2d6",
+            "apkChecksum": "Q13srH\u002B/iwPNmQoRJwg/gT7Xzd8zQ=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libmd",
+            "version": "1.1.0-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libmd-1.1.0-r0.apk",
+            "sha256": "a0c5009c247b51333df906ff2d4f0c4f4dc69668848a301f30bfae6bddf830c1",
+            "apkChecksum": "Q1KtKw5ALY28rQ2AS5hsodVYjIFIg=",
+            "license": "BSD-3-Clause AND BSD-2-Clause AND ISC AND Beerware AND Public Domain",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libbsd",
+            "version": "0.12.2-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libbsd-0.12.2-r0.apk",
+            "sha256": "14af151dcdbefa004d83741d3a48e3b49c55d5d20a60aa0789c766ac844bac93",
+            "apkChecksum": "Q1xE\u002BtHH2cL0kpW8MK2zXrvuskuXw=",
+            "license": "BSD-3-Clause",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libxdmcp",
+            "version": "1.1.5-r1",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libxdmcp-1.1.5-r1.apk",
+            "sha256": "8719fb0281bce1cf076b7a85653e6dd02b0e8ea75dda9e949cfcfed848b47e53",
+            "apkChecksum": "Q1/Q1E3bnmFd16SdT9qG8I9mpAvU8=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libxcb",
+            "version": "1.16.1-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libxcb-1.16.1-r0.apk",
+            "sha256": "05cf971a57ebdc148d10e1b53e498e92d16cb3b7a5d006a0769b612b7093d48f",
+            "apkChecksum": "Q1shkR/\u002Bp7Lj\u002BKKPULf2GKNdUj4vQ=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libx11",
+            "version": "1.8.10-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libx11-1.8.10-r0.apk",
+            "sha256": "0721a094531022bcbff4eb6dfa2f9f157f68f68c7ee10b4ebf1fd7c95447fe42",
+            "apkChecksum": "Q1ob8FTjkJMP6wf/R/E6dGdZQ6LHk=",
+            "license": "X11",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libelf",
+            "version": "0.191-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libelf-0.191-r0.apk",
+            "sha256": "43668a1f35dbebf7c2aad273e08ae35738f80dc4573b8329d5cf8f5db2bfa6b2",
+            "apkChecksum": "Q1NnDAWNuvSmfRLQLxPKRX4NJUT40=",
+            "license": "GPL-3.0-or-later AND ( GPL-2.0-or-later OR LGPL-3.0-or-later )",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libexpat",
+            "version": "2.11.0-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libexpat-2.11.0-r0.apk",
+            "sha256": "74c1fe2f0dbae0669caa39b900503cd943b7bb12ac7a597fdd64a3488a2f944c",
+            "apkChecksum": "Q1J7S6Hyeu7\u002BHJJr8c6YRXVpXT12g=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "mesa-glapi",
+            "version": "24.2.8-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/mesa-glapi-24.2.8-r0.apk",
+            "sha256": "13bed2c45a31afc9de5568026d873124c02560302ec866081d4e7f591aba5366",
+            "apkChecksum": "Q1SmFYwl\u002BO8\u002BsCkNp\u002BQ2sgViUlXbc=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libxshmfence",
+            "version": "1.3.2-r6",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/libxshmfence-1.3.2-r6.apk",
+            "sha256": "7ca587f318f63e45c08529888ded31db623e04fbff0ecb7d3cbe33699d150ef8",
+            "apkChecksum": "Q1oND4Na/jMWzPa4LZyeSg0TMdr2E=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "mesa",
+            "version": "24.2.8-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/mesa-24.2.8-r0.apk",
+            "sha256": "6340760f0083cc628e31620d06439343dbf0e311081618c3e5ff7f7f77b1e4dc",
+            "apkChecksum": "Q1U16qKWXJjkcWdR1EIN3CxlszEEM=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "wayland-libs-server",
+            "version": "1.23.1-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/wayland-libs-server-1.23.1-r0.apk",
+            "sha256": "d2d3916a20754c4c94b411a1f63ce26c570e767b4b0dcd89b18a3d8adda00a51",
+            "apkChecksum": "Q1neQj9ey4hYMUYYAr81pJPisP/6Q=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
             "name": "mesa-gbm",
             "version": "24.2.8-r0",
             "repository": "main",
@@ -370,6 +790,26 @@
             "apkChecksum": "Q1qA16QL2NXnVvkxzvfaJSkVD5/eg=",
             "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
             "purpose": "Generic Buffer Management for DRM/KMS"
+          },
+          {
+            "name": "eudev-libs",
+            "version": "3.2.14-r5",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/eudev-libs-3.2.14-r5.apk",
+            "sha256": "ab5d9e8c70ae5375da97795cc990463e7ad548507b1f062a644459d5b9846d07",
+            "apkChecksum": "Q12Bmt4DKWwcU4fUr/ULfHySCrvyE=",
+            "license": "GPL-2.0-or-later",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "wayland-libs-client",
+            "version": "1.23.1-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/wayland-libs-client-1.23.1-r0.apk",
+            "sha256": "46b598fca5d957fd1a97fc319e193c905738db2372c7d303bf53ee7eeec6ec2a",
+            "apkChecksum": "Q1vZQIbq8DNuHFRxbD2Kfx8ikMbUQ=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
           },
           {
             "name": "mesa-vulkan-swrast",

@@ -68,6 +68,12 @@ public sealed class AlpinePackageFeed
     /// <param name="entry">The resolved entry if found.</param>
     /// <returns><see langword="true"/> if resolved; otherwise <see langword="false"/>.</returns>
     public bool TryResolveDependency(string dependencyToken, out ApkIndexEntry? entry)
+        => TryResolveDependency(dependencyToken, preferredPackages: null, out entry);
+
+    private bool TryResolveDependency(
+        string dependencyToken,
+        ISet<string>? preferredPackages,
+        out ApkIndexEntry? entry)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dependencyToken);
         dependencyToken = dependencyToken.Trim();
@@ -80,10 +86,13 @@ public sealed class AlpinePackageFeed
 
         if (_byProvide.TryGetValue(key, out var providers) && providers.Count > 0)
         {
-            // Deterministic selection among providers satisfying the constraint.
+            // Deterministic selection among providers satisfying the constraint,
+            // preferring explicitly requested root packages when multiple providers exist
+            // (for example icu-data-full over icu-data-en when icu-data-full is requested).
             entry = providers
                 .Where(p => MatchesDependency(p, dependencyToken))
-                .OrderBy(p => p.Name, StringComparer.Ordinal)
+                .OrderByDescending(p => preferredPackages is not null && preferredPackages.Contains(p.Name))
+                .ThenBy(p => p.Name, StringComparer.Ordinal)
                 .FirstOrDefault();
             return entry is not null;
         }
@@ -106,6 +115,8 @@ public sealed class AlpinePackageFeed
     {
         ArgumentNullException.ThrowIfNull(rootPackages);
 
+        var rootList = rootPackages.Where(r => !string.IsNullOrWhiteSpace(r)).ToList();
+        var preferredPackages = new HashSet<string>(rootList, StringComparer.Ordinal);
         var visited = new HashSet<string>(StringComparer.Ordinal);
         var visiting = new HashSet<string>(StringComparer.Ordinal);
         var conflicts = new HashSet<string>(StringComparer.Ordinal);
@@ -145,7 +156,7 @@ public sealed class AlpinePackageFeed
                     continue;
                 }
 
-                if (!TryResolveDependency(rawDep, out var depPkg) || depPkg is null)
+                if (!TryResolveDependency(rawDep, preferredPackages, out var depPkg) || depPkg is null)
                 {
                     throw new InvalidDataException(
                         $"Unresolved Alpine dependency '{rawDep}' required by '{pkg.Name}-{pkg.Version}'.");
@@ -166,14 +177,9 @@ public sealed class AlpinePackageFeed
             }
         }
 
-        foreach (var root in rootPackages)
+        foreach (var root in rootList)
         {
-            if (string.IsNullOrWhiteSpace(root))
-            {
-                continue;
-            }
-
-            if (!TryResolveDependency(root, out var pkg) || pkg is null)
+            if (!TryResolveDependency(root, preferredPackages, out var pkg) || pkg is null)
             {
                 throw new InvalidDataException($"Requested Alpine package '{root}' was not found in the feed.");
             }

@@ -199,21 +199,22 @@ public static class DiagnosticSurfaceCanvas
 
         int lx = layout.LeftPanelRect.X + pad;
         int ly = layout.LeftPanelRect.Y + pad;
-        DrawText(rgbaBuffer, width, height, lx, ly, "SYSTEM STATUS", palette.Accent, s);
+        var leftClip = new DiagnosticRect(layout.LeftPanelRect.X + 2, layout.LeftPanelRect.Y + 2, Math.Max(0, layout.LeftPanelRect.Width - pad - 2), Math.Max(0, layout.LeftPanelRect.Height - 4));
+        DrawTextClipped(rgbaBuffer, width, height, lx, ly, "SYSTEM STATUS", palette.Accent, s, leftClip);
         ly += lineStep + (4 * s);
 
-        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "GENERATION:", state.GenerationId, palette, s); ly += lineStep;
-        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "KERNEL:", state.KernelSummary, palette, s); ly += lineStep;
-        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "BACKEND:", state.VulkanBackendName, palette, s); ly += lineStep;
-        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "GPU DEVICE:", state.GpuDeviceName, palette, s); ly += lineStep;
-        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "DRM MODE:", state.DrmModeDescription, palette, s); ly += lineStep;
-        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "RUNTIME:", state.RuntimeVersion, palette, s); ly += lineStep;
-        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "SELF-BUILD:", state.SelfBuildStatus, palette, s); ly += lineStep;
+        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "GENERATION:", state.GenerationId, palette, s, leftClip); ly += lineStep;
+        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "KERNEL:", state.KernelSummary, palette, s, leftClip); ly += lineStep;
+        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "BACKEND:", state.VulkanBackendName, palette, s, leftClip); ly += lineStep;
+        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "GPU DEVICE:", state.GpuDeviceName, palette, s, leftClip); ly += lineStep;
+        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "DRM MODE:", state.DrmModeDescription, palette, s, leftClip); ly += lineStep;
+        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "RUNTIME:", state.RuntimeVersion, palette, s, leftClip); ly += lineStep;
+        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "SELF-BUILD:", state.SelfBuildStatus, palette, s, leftClip); ly += lineStep;
         state.CopiedBytes.TryFormat(scratch, out written, provider: CultureInfo.InvariantCulture);
-        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "COPY BYTES:", scratch[..written], palette, s); ly += lineStep;
+        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "COPY BYTES:", scratch[..written], palette, s, leftClip); ly += lineStep;
         state.PingCount.TryFormat(scratch, out written, provider: CultureInfo.InvariantCulture);
-        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "PING COUNT:", scratch[..written], palette, s); ly += lineStep;
-        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "THEME:", DiagnosticDashboardState.GetThemeDisplayName(state.Theme), palette, s);
+        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "PING COUNT:", scratch[..written], palette, s, leftClip); ly += lineStep;
+        DrawKeyValue(rgbaBuffer, width, height, lx, ly, "THEME:", DiagnosticDashboardState.GetThemeDisplayName(state.Theme), palette, s, leftClip);
 
         // 5. Right Panel: Interactive Controls & Live Input Monitor
         FillRect(rgbaBuffer, width, height, layout.RightPanelRect, palette.PanelBg);
@@ -221,7 +222,8 @@ public static class DiagnosticSurfaceCanvas
 
         int rx = layout.RightPanelRect.X + pad;
         int ry = layout.RightPanelRect.Y + pad;
-        DrawText(rgbaBuffer, width, height, rx, ry, "INTERACTIVE CONTROLS & INPUT", palette.Accent, s);
+        var rightClip = new DiagnosticRect(layout.RightPanelRect.X + 2, layout.RightPanelRect.Y + 2, Math.Max(0, layout.RightPanelRect.Width - pad - 2), Math.Max(0, layout.RightPanelRect.Height - 4));
+        DrawTextClipped(rgbaBuffer, width, height, rx, ry, "INTERACTIVE CONTROLS & INPUT", palette.Accent, s, rightClip);
 
         DrawButton(rgbaBuffer, width, height, layout.PingButton, "PING", DiagnosticButtonId.Ping, state, palette, s);
         DrawButton(rgbaBuffer, width, height, layout.CycleThemeButton, "THEME", DiagnosticButtonId.CycleTheme, state, palette, s);
@@ -229,7 +231,7 @@ public static class DiagnosticSurfaceCanvas
         DrawButton(rgbaBuffer, width, height, layout.RebuildButton, "REBUILD", DiagnosticButtonId.Rebuild, state, palette, s);
 
         int actionY = layout.PingButton.Y + layout.PingButton.Height + (8 * s);
-        DrawText(rgbaBuffer, width, height, rx, actionY, state.LastActionMessage, palette.Accent, s);
+        DrawTextClipped(rgbaBuffer, width, height, rx, actionY, state.LastActionMessage, palette.Accent, s, rightClip);
 
         // Typed text input box
         int inputLabelY = layout.TypedBoxRect.Y - lineStep;
@@ -272,7 +274,7 @@ public static class DiagnosticSurfaceCanvas
                     break;
                 }
 
-                DrawText(rgbaBuffer, width, height, rx + (4 * s), keysY, state.GetRecentKeyEvent(i), palette.TextPrimary, s);
+                DrawTextClipped(rgbaBuffer, width, height, rx + (4 * s), keysY, state.GetRecentKeyEvent(i), palette.TextPrimary, s, rightClip);
                 keysY += lineStep;
             }
         }
@@ -479,11 +481,12 @@ public static class DiagnosticSurfaceCanvas
         string label,
         ReadOnlySpan<char> value,
         in Palette palette,
-        int scale)
+        int scale,
+        DiagnosticRect clip)
     {
-        DrawText(rgbaBuffer, width, height, x, y, label, palette.TextMuted, scale);
+        DrawTextClipped(rgbaBuffer, width, height, x, y, label, palette.TextMuted, scale, clip);
         int valX = x + (12 * BitmapFont8x8.GlyphWidth * scale);
-        DrawText(rgbaBuffer, width, height, valX, y, value, palette.TextPrimary, scale);
+        DrawTextClipped(rgbaBuffer, width, height, valX, y, value, palette.TextPrimary, scale, clip);
     }
 
     private static void DrawButton(
@@ -542,9 +545,9 @@ public static class DiagnosticSurfaceCanvas
         int btnY = rightPanel.Y + innerPad + (BitmapFont8x8.GlyphHeight + 8) * scale;
         int btnH = 26 * scale;
         int availBtnW = Math.Max(40, rightPanel.Width - innerPad * 2 - btnGap * 3);
-        int btn1W = availBtnW / 4;
-        int btn2W = availBtnW / 4;
-        int btn3W = availBtnW / 4;
+        int btn1W = (availBtnW * 20) / 100;
+        int btn2W = (availBtnW * 22) / 100;
+        int btn3W = (availBtnW * 32) / 100;
         int btn4W = availBtnW - btn1W - btn2W - btn3W;
 
         var pingBtn = new DiagnosticRect(rightPanel.X + innerPad, btnY, btn1W, btnH);

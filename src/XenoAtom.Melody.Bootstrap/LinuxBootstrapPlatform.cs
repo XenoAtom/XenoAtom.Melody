@@ -151,6 +151,15 @@ public sealed unsafe class LinuxBootstrapPlatform : IBootstrapPlatform
 
         Directory.CreateDirectory("/run/melody-system");
 
+        var consoleFds = LinuxRuntimeInfo.IsSupportedLinuxTarget
+            ? new FdMapping[]
+            {
+                new(new BorrowedFd(0), 0, KeepCloExec: false),
+                new(new BorrowedFd(1), 1, KeepCloExec: false),
+                new(new BorrowedFd(2), 2, KeepCloExec: false),
+            }
+            : [];
+
         var spec = new ComponentLaunchSpec
         {
             Grant = grant,
@@ -159,6 +168,7 @@ public sealed unsafe class LinuxBootstrapPlatform : IBootstrapPlatform
             Environment = env,
             Uid = 0,
             Gid = 0,
+            ExtraFdMappings = consoleFds,
         };
 
         SupervisedProcess process = _supervisor.Launch(spec);

@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -307,12 +308,14 @@ public static class Program
                 async (ctx, _) =>
                 {
                     var targetArch = ParseTargetArchitecture(arch);
+                    var toolsDir = Path.Combine(Path.GetFullPath(cacheDir), "tools");
+                    var resolvedZig = await EnsureCachedZigAsync(zigPath, lockPath, cacheDir, toolsDir, offline, logger, cancellationToken).ConfigureAwait(false);
                     var result = await NativeShimBuilder.BuildAsync(new NativeShimBuildOptions
                     {
                         SourceDirectory = shimSourceDir,
                         OutputFilePath = shimOutput,
                         TargetArchitecture = targetArch,
-                        ZigExecutablePath = zigPath,
+                        ZigExecutablePath = resolvedZig,
                         VerifyElfAudit = true,
                     }, cancellationToken).ConfigureAwait(false);
 
@@ -480,12 +483,14 @@ public static class Program
                     {
                         shimSourceDir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(lockPath))!, "src", "native", "xenoatom_linux");
                         var builtShimPath = Path.Combine(outputDir, "libxenoatom_linux.so");
+                        var toolsDir = Path.Combine(Path.GetFullPath(cacheDir), "tools");
+                        var resolvedZig = await EnsureCachedZigAsync(zigPath, lockPath, cacheDir, toolsDir, offline, logger, cancellationToken).ConfigureAwait(false);
                         await NativeShimBuilder.BuildAsync(new NativeShimBuildOptions
                         {
                             SourceDirectory = shimSourceDir,
                             OutputFilePath = builtShimPath,
                             TargetArchitecture = targetArch,
-                            ZigExecutablePath = zigPath,
+                            ZigExecutablePath = resolvedZig,
                             VerifyElfAudit = true,
                         }, cancellationToken).ConfigureAwait(false);
 
@@ -677,5 +682,89 @@ public static class Program
         }
 
         return Path.Combine(Directory.GetCurrentDirectory(), "substrate.lock.json");
+    }
+
+    private static async Task<string?> EnsureCachedZigAsync(
+        string? explicitZigPath,
+        string lockPath,
+        string cacheDir,
+        string toolsDir,
+        bool offline,
+        Logger logger,
+        CancellationToken cancellationToken)
+    {
+        var existing = NativeShimBuilder.FindZigExecutable(explicitZigPath, toolsDir);
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        if (!File.Exists(lockPath))
+        {
+            return null;
+        }
+
+        var manifest = SubstrateLockManager.Load(lockPath);
+        var hostRid = NativeShimBuilder.GetCurrentHostRid();
+        if (!manifest.ZigToolchain.TryGetValue(hostRid, out var zig))
+        {
+            return null;
+        }
+
+        using var http = new HttpClient();
+        var cache = new ArtifactCache(cacheDir, offline, http);
+        var archivePath = await cache.EnsureArtifactAsync(zig.Url, zig.Sha256, zig.Sha512, cancellationToken).ConfigureAwait(false);
+        if (!archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var extractRoot = Path.Combine(toolsDir, $"zig-{zig.Version}-{hostRid}");
+        var readyMarker = Path.Combine(extractRoot, ".extracted");
+        if (!File.Exists(readyMarker))
+        {
+            logger.Info($"Extracting cached Zig {zig.Version} ({hostRid}) into '{extractRoot}'...");
+            var stagingDir = extractRoot + ".tmp." + Guid.NewGuid().ToString("N");
+            Directory.CreateDirectory(stagingDir);
+            try
+            {
+                var fullStaging = Path.GetFullPath(stagingDir);
+                using var archive = ZipFile.OpenRead(archivePath);
+                foreach (var entry in archive.Entries)
+                {
+                    if (string.IsNullOrEmpty(entry.Name))
+                    {
+                        continue;
+                    }
+
+                    var destPath = Path.GetFullPath(Path.Combine(fullStaging, entry.FullName));
+                    if (!destPath.StartsWith(fullStaging + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidDataException($"Zig archive entry escapes staging directory: '{entry.FullName}'.");
+                    }
+
+                    Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
+                    entry.ExtractToFile(destPath, overwrite: true);
+                }
+
+                await File.WriteAllTextAsync(Path.Combine(fullStaging, ".extracted"), zig.Sha256, cancellationToken).ConfigureAwait(false);
+                if (Directory.Exists(extractRoot))
+                {
+                    Directory.Delete(extractRoot, recursive: true);
+                }
+
+                Directory.CreateDirectory(Path.GetDirectoryName(extractRoot)!);
+                Directory.Move(fullStaging, extractRoot);
+            }
+            finally
+            {
+                if (Directory.Exists(stagingDir))
+                {
+                    Directory.Delete(stagingDir, recursive: true);
+                }
+            }
+        }
+
+        return NativeShimBuilder.FindZigExecutable(null, extractRoot);
     }
 }

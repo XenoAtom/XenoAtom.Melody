@@ -74,6 +74,21 @@ public static class EarlySystemInit
         utcTime >= MinPlausibleUtc && utcTime < MaxPlausibleUtc;
 
     /// <summary>
+    /// Ensures <c>/proc</c> is mounted so Stage 1 PID 1 can read <c>/proc/cmdline</c> before full early init.
+    /// </summary>
+    /// <returns>The mount result for <c>/proc</c>, or a no-op success result on non-Linux hosts.</returns>
+    public static MountStepResult EnsureProcMounted()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget || File.Exists("/proc/cmdline"))
+        {
+            return new MountStepResult("/proc", "proc", true, LinuxError.None);
+        }
+
+        MountAttrFlags hardenedVolatile = MountAttrFlags.NoDev | MountAttrFlags.NoSuid | MountAttrFlags.NoExec;
+        return MountVirtualFs("/proc", "proc", hardenedVolatile);
+    }
+
+    /// <summary>
     /// Runs Stage 1 early system initialization: mounts <c>/proc</c>, <c>/sys</c>, <c>/dev</c>, <c>/dev/pts</c>,
     /// <c>/dev/shm</c>, <c>/run</c>, <c>/tmp</c> (<c>nodev,nosuid,noexec</c>), and cgroup v2 (<c>/sys/fs/cgroup</c>);
     /// probes kernel features; checks UTC clock sanity; waits for <c>getrandom(2)</c> entropy; and brings up <c>lo</c>.

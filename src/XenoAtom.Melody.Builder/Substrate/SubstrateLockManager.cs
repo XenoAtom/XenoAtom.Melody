@@ -316,9 +316,49 @@ public static class SubstrateLockManager
                 }
             }
 
-            foreach (var pkg in arch.Packages)
+            var allEntries = new List<ApkIndexEntry>();
+            var repoByPackage = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (repoName, entries) in entriesByRepo)
             {
-                var (repoName, entry) = FindPackageEntry(entriesByRepo, pkg.Name, pkg.Repository);
+                foreach (var entry in entries)
+                {
+                    if (repoByPackage.TryAdd(entry.Name, repoName))
+                    {
+                        allEntries.Add(entry);
+                    }
+                }
+            }
+
+            var feed = new AlpinePackageFeed(allEntries);
+            var excludedPackages = new HashSet<string>(StringComparer.Ordinal)
+            {
+                "/bin/sh",
+                "sh",
+                "busybox",
+                "busybox-binsh",
+                "alpine-baselayout",
+                "alpine-baselayout-data",
+                "alpine-keys",
+                "apk-tools",
+                "scanelf",
+                "musl-utils",
+                "libc-utils",
+            };
+
+            var existingByName = arch.Packages.ToDictionary(p => p.Name, StringComparer.Ordinal);
+            var resolvedEntries = feed.ResolveClosure(arch.Packages.Select(p => p.Name), excludedPackages);
+            var updatedPackages = new List<LockedApkPackage>(resolvedEntries.Count);
+
+            foreach (var entry in resolvedEntries)
+            {
+                var repoName = repoByPackage[entry.Name];
+                existingByName.TryGetValue(entry.Name, out var existing);
+                var pkg = existing ?? new LockedApkPackage
+                {
+                    Name = entry.Name,
+                    Purpose = "Transitive native runtime dependency",
+                };
+
                 pkg.Repository = repoName;
                 pkg.Version = entry.Version;
                 pkg.License = entry.License;
@@ -332,7 +372,11 @@ public static class SubstrateLockManager
                 {
                     cache.PutVerifiedBytes(pkg.Url, pkgBytes, pkg.Sha256, null);
                 }
+
+                updatedPackages.Add(pkg);
             }
+
+            arch.Packages = updatedPackages;
         }
 
         if (includeToolchains)
