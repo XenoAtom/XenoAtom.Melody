@@ -1,0 +1,374 @@
+using System.Text;
+using XenoAtom.Linux.FileSystem;
+using XenoAtom.Linux.IO;
+using XenoAtom.Linux.Net;
+using XenoAtom.Linux.Process;
+using XenoAtom.Linux.Security;
+
+namespace XenoAtom.Linux.Tests;
+
+/// <summary>
+/// Live Linux kernel integration tests exercising real syscalls and <c>libxenoatom_linux.so</c>.
+/// Cleanly marked inconclusive/skipped on non-Linux hosts (Windows/macOS).
+/// </summary>
+[TestClass]
+public sealed class LinuxIntegrationTests
+{
+    [TestMethod]
+    public void Linux_Spawn_PreservesLandlockRulesetAcrossTargetCollision()
+    {
+        RequireLinux();
+        var abi = Landlock.ProbeAbiVersion();
+        if (abi.IsError) Assert.Inconclusive($"Landlock unavailable: {abi.Error}");
+        var access = LandlockAccessFs.ReadFile | LandlockAccessFs.Execute;
+        using var ruleset = Landlock.CreateRuleset(new LandlockRulesetAttr { HandledAccessFs = access }, abi.Value).ThrowIfError();
+        using var root = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/"u8,
+            OpenHow.Create(OpenFlags.Path | OpenFlags.Directory | OpenFlags.CloExec)).ThrowIfError();
+        using var memory = MemFd.Create("landlock-collision"u8).ThrowIfError();
+        using var rulesLease = ruleset.Borrow();
+        using var rootLease = root.Borrow();
+        using var memoryLease = memory.Borrow();
+        Landlock.AddPathBeneathRule(rulesLease.Fd, rootLease.Fd, access).ThrowIfError();
+        using var child = LinuxSpawn.Spawn(new SpawnOptions
+        {
+            ExecutablePath = "/bin/true",
+            Arguments = ["/bin/true"],
+            LandlockRulesetFd = rulesLease.Fd,
+            FdMappings = [new(memoryLease.Fd, rulesLease.RawFd)],
+        });
+        Assert.IsTrue(child.IsSuccess, $"{child.FailedStage}: {child.Error}");
+        using var pid = child.PidFd!.Borrow();
+        Assert.AreEqual(0, PidFd.WaitId(pid.Fd).ThrowIfError().Status);
+    }
+
+    [TestMethod]
+    public void Linux_FsConfig_EmptyStringIsNotANullPointer()
+    {
+        RequireLinux();
+        // A positive invalid fsFd keeps this non-mutating (negative fds are rejected
+        // even before value validation). A valid empty C string reaches
+        // fd lookup (EBADF), whereas a null SetString value is rejected as EINVAL.
+        Assert.AreEqual(LinuxError.BadFileDescriptor,
+            LinuxFs.FsConfig(new BorrowedFd(int.MaxValue), FsConfigCommand.SetString, "key"u8, []).Error);
+    }
+
+    [TestMethod]
+    public unsafe void Linux_IoUring_RegisteredResourcesRemainValidUntilCompletion()
+    {
+        RequireLinux();
+        var created = IoUring.TryCreate(8);
+        if (created.IsError) Assert.Inconclusive($"io_uring unavailable: {created.Error}");
+        using var ring = created.Value;
+        using var memory = MemFd.Create("registered-files"u8).ThrowIfError();
+        using var pin = memory.Pin();
+        LinuxIO.Write(pin.Fd, "hello"u8).ThrowIfError();
+        nint buffer = (nint)System.Runtime.InteropServices.NativeMemory.Alloc(4096);
+        bool pending = false;
+        bool buffersRegistered = false;
+        try
+        {
+            ring.RegisterBuffers([new IoVec { Base = buffer, Length = 4096 }]).ThrowIfError();
+            buffersRegistered = true;
+            ring.RegisterFiles([pin.RawFd]).ThrowIfError();
+            memory.Dispose();
+            pin.Dispose(); // The kernel's fixed file table now holds the only FD reference.
+            Assert.IsTrue(ring.TryQueueSqe(new IoUringSqe
+            {
+                Opcode = IoUringOpcode.ReadFixed,
+                Flags = IoUringSqeFlags.FixedFile,
+                Fd = 0,
+                Addr = (ulong)buffer,
+                Len = 5,
+                UserData = 99,
+            }));
+            pending = true;
+            ring.SubmitAndWait(1).ThrowIfError();
+            Assert.IsTrue(ring.TryDequeueCompletion(out var cqe));
+            pending = false;
+            Assert.AreEqual(5, cqe.Res);
+            Assert.IsTrue(new ReadOnlySpan<byte>((void*)buffer, 5).SequenceEqual("hello"u8));
+            ring.UnregisterBuffers().ThrowIfError();
+            buffersRegistered = false;
+            ring.UnregisterFiles().ThrowIfError();
+        }
+        finally
+        {
+            // On test failure, never free a buffer the kernel might still be using.
+            // Process teardown will reclaim it; ring close alone is not a completion barrier.
+            if (!pending && !buffersRegistered) System.Runtime.InteropServices.NativeMemory.Free((void*)buffer);
+        }
+    }
+
+    [TestMethod]
+    public void Linux_IoUring_SqPollUsesWakeupAndCompletionOrdering()
+    {
+        RequireLinux();
+        var created = IoUring.TryCreate(8, IoUringSetupFlags.SqPoll);
+        if (created.IsError) Assert.Inconclusive($"SQPOLL unavailable: {created.Error}");
+        using var ring = created.Value;
+        Assert.IsTrue(ring.TryQueueNop(123));
+        ring.SubmitAndWait(1).ThrowIfError();
+        Assert.IsTrue(ring.TryDequeueCompletion(out var completion));
+        Assert.AreEqual(123UL, completion.UserData);
+    }
+
+    [TestMethod]
+    public void Linux_RecvMsg_TruncationAndCapacityRejectionCloseEveryReceivedFd()
+    {
+        RequireLinux();
+        var (first, second) = UnixSocket.SocketPair().ThrowIfError();
+        using var a = first;
+        using var b = second;
+        using var memory = MemFd.Create("receive-cleanup"u8).ThrowIfError();
+        using var aLease = a.Borrow();
+        using var bLease = b.Borrow();
+        using var memoryLease = memory.Borrow();
+
+        foreach (var (capacity, payloadSize) in new[] { (1, 4), (0, 4), (2, 1) })
+        {
+            int before = Directory.GetFileSystemEntries("/proc/self/fd").Length;
+            UnixSocket.SendMsg(aLease.Fd, "test"u8, [memoryLease.Fd, memoryLease.Fd]).ThrowIfError();
+            var received = UnixSocket.RecvMsg(bLease.Fd, new byte[payloadSize], capacity);
+            Assert.IsTrue(received.IsError);
+            Assert.AreEqual(before, Directory.GetFileSystemEntries("/proc/self/fd").Length);
+        }
+
+        UnixSocket.SendMsg(aLease.Fd, "test"u8, [memoryLease.Fd]).ThrowIfError();
+        using var success = UnixSocket.RecvMsg(bLease.Fd, new byte[4], 1).ThrowIfError();
+        using var receivedLease = success.ReceivedFds[0].Borrow();
+        Assert.AreEqual((nint)1, LinuxIO.Fcntl(receivedLease.Fd, FcntlCommand.GetFd).ThrowIfError() & 1);
+    }
+
+    [TestMethod]
+    public void Linux_IoUring_RetriesPublishedEntriesAfterShortSubmission()
+    {
+        RequireLinux();
+        var created = IoUring.TryCreate(8);
+        if (created.IsError) Assert.Inconclusive($"io_uring unavailable: {created.Error}");
+        using var ring = created.Value;
+        Assert.IsTrue(ring.TryQueueNop(1));
+        Assert.IsTrue(ring.TryQueueSqe(new IoUringSqe { Opcode = (IoUringOpcode)255, Fd = -1, UserData = 2 }));
+        Assert.IsTrue(ring.TryQueueNop(3));
+        int submitted = ring.SubmitAndWait().ThrowIfError();
+        Assert.AreEqual(2, submitted);
+        Assert.AreEqual(1, ring.SubmitAndWait().ThrowIfError());
+        Span<IoUringCqe> completions = stackalloc IoUringCqe[3];
+        Assert.AreEqual(3, ring.DequeueCompletions(completions));
+        Assert.AreEqual(3UL, completions[2].UserData);
+    }
+
+    [TestMethod]
+    public void Linux_IoUring_FlushesOverflowWithoutNewSubmissions()
+    {
+        RequireLinux();
+        var created = IoUring.TryCreate(2);
+        if (created.IsError) Assert.Inconclusive($"io_uring unavailable: {created.Error}");
+        using var ring = created.Value;
+        if ((ring.Features & IoUringFeatures.NoDrop) == 0) Assert.Inconclusive("Kernel lacks IORING_FEAT_NODROP.");
+        int total = (int)ring.CompletionQueueEntries + 2;
+        for (int i = 0; i < total; i++)
+        {
+            Assert.IsTrue(ring.TryQueueNop((ulong)i));
+            ring.SubmitAndWait().ThrowIfError();
+        }
+        Assert.IsTrue(ring.HasCompletionOverflow);
+        var completions = new IoUringCqe[total];
+        int received = ring.DequeueCompletions(completions);
+        ring.SubmitAndWait().ThrowIfError();
+        received += ring.DequeueCompletions(completions.AsSpan(received));
+        Assert.AreEqual(total, received);
+    }
+
+    [TestMethod]
+    public void Linux_MemoryMapping_DisposalInvalidatesViews()
+    {
+        RequireLinux();
+        var mapping = LinuxIO.MapOwned((nuint)LinuxRuntimeInfo.PageSize,
+            MemoryProtection.Read | MemoryProtection.Write,
+            MemoryMapFlags.Private | MemoryMapFlags.Anonymous, BorrowedFd.Invalid).ThrowIfError();
+        Assert.IsTrue(mapping.IsMapped);
+        mapping.AsSpan()[0] = 42;
+        Assert.AreEqual((byte)42, mapping.AsSpan()[0]);
+        mapping.Dispose();
+        mapping.Dispose();
+        Assert.IsFalse(mapping.IsMapped);
+        Assert.ThrowsExactly<ObjectDisposedException>(() => mapping.AsSpan());
+    }
+
+    private static void RequireLinux()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            Assert.Inconclusive("Skipped on non-Linux host; run on 64-bit Linux (x86_64 or aarch64) with libxenoatom_linux.so.");
+        }
+    }
+
+    [TestMethod]
+    public void Linux_KernelFeatureProbe_AndBasicProcessSyscalls()
+    {
+        RequireLinux();
+
+        Assert.AreEqual(LinuxSyscall.ExpectedAbiVersion, LinuxSyscall.GetAbiVersion());
+        Assert.AreEqual(Environment.ProcessId, LinuxProcess.GetPid());
+
+        var uts = LinuxProcess.Uname().ThrowIfError("uname");
+        Assert.AreEqual("Linux", uts.SysName);
+        Assert.IsFalse(string.IsNullOrEmpty(uts.Release));
+
+        var info = LinuxProcess.SysInfo().ThrowIfError("sysinfo");
+        Assert.IsGreaterThan(0UL, info.TotalRam);
+
+        Span<byte> rand = stackalloc byte[32];
+        int got = LinuxProcess.GetRandom(rand).ThrowIfError("getrandom");
+        Assert.AreEqual(32, got);
+
+        var features = KernelFeatureProbe.Probe();
+        Assert.IsTrue(features.OpenAt2Supported);
+        Assert.IsTrue(features.Clone3Supported);
+        Assert.IsTrue(features.PidFdSupported);
+    }
+
+    [TestMethod]
+    public void Linux_Pipe2_MemFd_Seals_AndEpollRoundTrip()
+    {
+        RequireLinux();
+
+        var (rEnd, wEnd) = LinuxIO.Pipe2(PipeFlags.CloExec | PipeFlags.NonBlocking).ThrowIfError("pipe2");
+        using (rEnd)
+        using (wEnd)
+        {
+            using var rLease = rEnd.Borrow();
+            using var wLease = wEnd.Borrow();
+            Assert.AreEqual(5, LinuxIO.Write(wLease.Fd, "hello"u8).ThrowIfError("write"));
+
+            Span<byte> buf = stackalloc byte[16];
+            int n = LinuxIO.Read(rLease.Fd, buf).ThrowIfError("read");
+            Assert.AreEqual("hello", Encoding.UTF8.GetString(buf.Slice(0, n)));
+        }
+
+        using var memfd = MemFd.Create("melody-test"u8, MemFdFlags.CloExec | MemFdFlags.AllowSealing).ThrowIfError("memfd_create");
+        using (var lease = memfd.Borrow())
+        {
+            LinuxIO.Ftruncate(lease.Fd, LinuxRuntimeInfo.PageSize).ThrowIfError("ftruncate");
+            MemFd.AddSeals(lease.Fd, FileSeals.Shrink | FileSeals.Grow).ThrowIfError("F_ADD_SEALS");
+            var seals = MemFd.GetSeals(lease.Fd).ThrowIfError("F_GET_SEALS");
+            Assert.IsTrue((seals & (FileSeals.Shrink | FileSeals.Grow)) == (FileSeals.Shrink | FileSeals.Grow));
+        }
+
+        using var epoll = Epoll.Create().ThrowIfError("epoll_create1");
+        using var evfd = EventFd.Create(1, EventFdFlags.CloExec | EventFdFlags.NonBlocking).ThrowIfError("eventfd2");
+        using (var epLease = epoll.Borrow())
+        using (var evLease = evfd.Borrow())
+        {
+            Epoll.Add(epLease.Fd, evLease.Fd, EpollEvents.In, 0x1234UL).ThrowIfError("epoll_ctl");
+            Span<EpollEvent> events = stackalloc EpollEvent[4];
+            int ready = Epoll.Wait(epLease.Fd, events, KernelTimespec.FromTimeSpan(TimeSpan.FromSeconds(1))).ThrowIfError("epoll_pwait2");
+            Assert.AreEqual(1, ready);
+            Assert.AreEqual(0x1234UL, events[0].Data);
+            Assert.AreEqual(1UL, EventFd.Read(evLease.Fd).ThrowIfError("eventfd read"));
+        }
+    }
+
+    [TestMethod]
+    public void Linux_UnixSocket_ScmRightsFdPassing_AndPeerCred()
+    {
+        RequireLinux();
+
+        var (a, b) = UnixSocket.SocketPair(SocketType.SeqPacket | SocketType.CloExec).ThrowIfError("socketpair");
+        using (a)
+        using (b)
+        using (var memfd = MemFd.Create("scm-test"u8, MemFdFlags.CloExec).ThrowIfError("memfd"))
+        {
+            using var aLease = a.Borrow();
+            using var bLease = b.Borrow();
+            using var mLease = memfd.Borrow();
+
+            var cred = UnixSocket.GetPeerCredentials(aLease.Fd).ThrowIfError("SO_PEERCRED");
+            Assert.AreEqual(LinuxProcess.GetPid(), cred.Pid);
+
+            LinuxIO.Write(mLease.Fd, "secret"u8).ThrowIfError("write memfd");
+            UnixSocket.SendMsg(aLease.Fd, "ping"u8, [mLease.Fd]).ThrowIfError("sendmsg");
+
+            Span<byte> rxBuf = stackalloc byte[32];
+            using var rx = UnixSocket.RecvMsg(bLease.Fd, rxBuf, maxFds: 4).ThrowIfError("recvmsg");
+            Assert.AreEqual("ping", Encoding.UTF8.GetString(rxBuf.Slice(0, rx.BytesReceived)));
+            Assert.HasCount(1, rx.ReceivedFds);
+
+            using var rxFdLease = rx.ReceivedFds[0].Borrow();
+            Span<byte> memRead = stackalloc byte[16];
+            int mn = LinuxIO.PRead(rxFdLease.Fd, memRead, 0).ThrowIfError("pread");
+            Assert.AreEqual("secret", Encoding.UTF8.GetString(memRead.Slice(0, mn)));
+        }
+    }
+
+    [TestMethod]
+    public void Linux_OpenAt2_ResolveBeneathBlocksEscape()
+    {
+        RequireLinux();
+
+        using var tmpDir = LinuxFs.OpenAt2(
+            BorrowedFd.AtFdCwd,
+            "/tmp"u8,
+            OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec)).ThrowIfError("open /tmp");
+
+        using var dirLease = tmpDir.Borrow();
+        var escape = LinuxFs.OpenAt2(dirLease.Fd, "../etc/hostname"u8, OpenHow.ReadOnlyBeneath);
+        Assert.IsTrue(escape.IsError);
+        Assert.AreEqual(LinuxError.CrossDeviceLink, escape.Error);
+    }
+
+    [TestMethod]
+    public void Linux_Spawn_AndPidFdWaitId()
+    {
+        RequireLinux();
+
+        using var res = LinuxSpawn.Spawn(new SpawnOptions
+        {
+            ExecutablePath = "/bin/true",
+            Arguments = ["/bin/true"],
+            Environment = [],
+        });
+        Assert.IsTrue(res.IsSuccess, $"Spawn failed at {res.FailedStage} with {res.Error}");
+        Assert.IsNotNull(res.PidFd);
+
+        using var pidLease = res.PidFd.Borrow();
+        var waitInfo = PidFd.WaitId(pidLease.Fd).ThrowIfError("waitid");
+        Assert.AreEqual(ChildWaitCode.Exited, waitInfo.ChildCode);
+        Assert.AreEqual(0, waitInfo.Status);
+
+        using var missing = LinuxSpawn.Spawn(new SpawnOptions
+        {
+            ExecutablePath = "/definitely/missing/binary",
+            Arguments = ["/definitely/missing/binary"],
+            Environment = [],
+        });
+        Assert.IsFalse(missing.IsSuccess);
+        Assert.AreEqual(SpawnStage.Exec, missing.FailedStage);
+        Assert.AreEqual(LinuxError.NoSuchFileOrDirectory, missing.Error);
+    }
+
+    [TestMethod]
+    public void Linux_IoUring_NopRoundTrip_OrSafeFallback()
+    {
+        RequireLinux();
+
+        var created = IoUring.TryCreate(entries: 8);
+        if (created.IsError)
+        {
+            // Safe fallback when kernel/seccomp disables io_uring
+            Assert.IsTrue(
+                created.Error == LinuxError.FunctionNotImplemented ||
+                created.Error == LinuxError.OperationNotPermitted ||
+                created.Error == LinuxError.PermissionDenied,
+                $"Unexpected io_uring failure: {created.Error}");
+            return;
+        }
+
+        using var ring = created.Value;
+        Assert.IsTrue(ring.TryQueueNop(0xCAFEBABEUL));
+        Assert.AreEqual(1, ring.SubmitAndWait(minComplete: 1).ThrowIfError("io_uring_enter"));
+        Assert.IsTrue(ring.TryDequeueCompletion(out var cqe));
+        Assert.AreEqual(0xCAFEBABEUL, cqe.UserData);
+        Assert.AreEqual(0, cqe.Res);
+    }
+}

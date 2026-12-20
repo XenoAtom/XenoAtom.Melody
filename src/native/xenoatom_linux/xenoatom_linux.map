@@ -1,0 +1,14 @@
+XENOLINUX_1.0 {
+    global:
+        xenolinux_abi_version;
+        xenolinux_syscall0;
+        xenolinux_syscall1;
+        xenolinux_syscall2;
+        xenolinux_syscall3;
+        xenolinux_syscall4;
+        xenolinux_syscall5;
+        xenolinux_syscall6;
+        xenolinux_spawn;
+    local:
+        *;
+};
