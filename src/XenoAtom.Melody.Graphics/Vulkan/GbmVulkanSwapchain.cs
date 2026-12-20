@@ -301,7 +301,7 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
 
         // Wait for prior Vulkan queue submission targeting this BO.
         var fence = slot.RenderFence;
-        vulkan.vkWaitForFences(_vulkan.Device, 1, &fence, true, ulong.MaxValue).VkCheck("vkWaitForFences(GBM)");
+        vulkan.vkWaitForFences(_vulkan.Device, 1, &fence, true, nuint.MaxValue).VkCheck("vkWaitForFences(GBM)");
         vulkan.vkResetCommandBuffer(slot.CommandBuffer, 0).VkCheck("vkResetCommandBuffer(GBM)");
 
         var beginInfo = new vulkan.VkCommandBufferBeginInfo
@@ -348,7 +348,7 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
             {
                 memory = _uploadMemory,
                 offset = 0,
-                size = vulkan.VK_WHOLE_SIZE,
+                size = (vulkan.VkDeviceSize)unchecked((nuint)vulkan.VK_WHOLE_SIZE),
             };
             vulkan.vkFlushMappedMemoryRanges(_vulkan.Device, 1, &range).VkCheck("vkFlushMappedMemoryRanges(GBM)");
         }
@@ -476,7 +476,7 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
             {
                 // Fallback synchronization when driver returns already-signaled (-1) sync_file.
                 var fence = slot.RenderFence;
-                vulkan.vkWaitForFences(_vulkan.Device, 1, &fence, true, ulong.MaxValue).VkCheck("vkWaitForFences(GBM fallback)");
+                vulkan.vkWaitForFences(_vulkan.Device, 1, &fence, true, nuint.MaxValue).VkCheck("vkWaitForFences(GBM fallback)");
                 _kmsOutput.PresentFramebuffer(slot.FramebufferId, -1, out int outFenceFd, _pageFlipTimeoutMs, flushDirty: false);
                 if (outFenceFd >= 0)
                 {
@@ -485,7 +485,7 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
             }
 
             // Upload memory is shared by every slot; retire its last reader before allowing CPU writes.
-            vulkan.vkWaitForFences(_vulkan.Device, 1, &renderFence, true, ulong.MaxValue).VkCheck("vkWaitForFences(GBM upload retirement)");
+            vulkan.vkWaitForFences(_vulkan.Device, 1, &renderFence, true, nuint.MaxValue).VkCheck("vkWaitForFences(GBM upload retirement)");
             if (_hasPendingSnapshot)
             {
                 (_pendingFrameSnapshot, _lastFrameSnapshot) = (_lastFrameSnapshot, _pendingFrameSnapshot);
@@ -594,10 +594,10 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
                 throw new SwapchainQualificationException("GBM returned a modifier outside the negotiated KMS/Vulkan set.");
             }
 
-            var handles = new FixedArray4<uint>();
-            var pitches = new FixedArray4<uint>();
-            var offsets = new FixedArray4<uint>();
-            var fbMods = new FixedArray4<ulong>();
+            uint* handles = stackalloc uint[4];
+            uint* pitches = stackalloc uint[4];
+            uint* offsets = stackalloc uint[4];
+            ulong* fbMods = stackalloc ulong[4];
             var planeLayouts = new vulkan.VkSubresourceLayout[planeCount];
 
             for (int p = 0; p < planeCount; p++)
@@ -758,7 +758,7 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
             var allocInfo = new vulkan.VkMemoryAllocateInfo
             {
                 pNext = &importInfo,
-                allocationSize = (ulong)sizeResult.Value,
+                allocationSize = (vulkan.VkDeviceSize)(ulong)sizeResult.Value,
                 memoryTypeIndex = memTypeIndex,
             };
 
@@ -818,7 +818,7 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
         ulong size = checked((ulong)Width * (ulong)Height * 4UL);
         var bufInfo = new vulkan.VkBufferCreateInfo
         {
-            size = size,
+            size = (vulkan.VkDeviceSize)size,
             usage = vulkan.VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             sharingMode = vulkan.VK_SHARING_MODE_EXCLUSIVE,
         };
@@ -851,7 +851,7 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
         vulkan.vkBindBufferMemory(_vulkan.Device, _uploadBuffer, _uploadMemory, 0).VkCheck("vkBindBufferMemory(GBM upload)");
 
         void* ptr = null;
-        vulkan.vkMapMemory(_vulkan.Device, _uploadMemory, 0, vulkan.VK_WHOLE_SIZE, 0, &ptr).VkCheck("vkMapMemory(GBM upload)");
+        vulkan.vkMapMemory(_vulkan.Device, _uploadMemory, 0, (vulkan.VkDeviceSize)unchecked((nuint)vulkan.VK_WHOLE_SIZE), 0, &ptr).VkCheck("vkMapMemory(GBM upload)");
         _uploadMappedPtr = ptr;
         _uploadHostCoherent = _vulkan.IsMemoryTypeHostCoherent(memType);
     }

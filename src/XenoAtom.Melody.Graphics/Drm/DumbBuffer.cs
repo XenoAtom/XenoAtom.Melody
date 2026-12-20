@@ -118,9 +118,9 @@ public sealed unsafe class DumbBuffer : IDisposable
         {
             ValidateGeometry(width, height, dumb.Pitch, dumb.Size);
 
-            var handles = new FixedArray4<uint>();
-            var pitches = new FixedArray4<uint>();
-            var offsets = new FixedArray4<uint>();
+            uint* handles = stackalloc uint[4];
+            uint* pitches = stackalloc uint[4];
+            uint* offsets = stackalloc uint[4];
             handles[0] = gemHandle;
             pitches[0] = dumb.Pitch;
             offsets[0] = 0;

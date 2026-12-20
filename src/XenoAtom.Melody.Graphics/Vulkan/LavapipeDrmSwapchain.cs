@@ -262,7 +262,7 @@ public sealed unsafe class LavapipeDrmSwapchain : IDisplaySwapchain
         if (_vulkan is not null)
         {
             var fence = _submitFence;
-            vulkan.vkWaitForFences(_vulkan.Device, 1, &fence, true, ulong.MaxValue).VkCheck("vkWaitForFences");
+            vulkan.vkWaitForFences(_vulkan.Device, 1, &fence, true, nuint.MaxValue).VkCheck("vkWaitForFences");
             vulkan.vkResetCommandBuffer(_commandBuffer, 0).VkCheck("vkResetCommandBuffer");
 
             var beginInfo = new vulkan.VkCommandBufferBeginInfo
@@ -308,7 +308,7 @@ public sealed unsafe class LavapipeDrmSwapchain : IDisplaySwapchain
             {
                 memory = _uploadMemory,
                 offset = 0,
-                size = vulkan.VK_WHOLE_SIZE,
+                size = (vulkan.VkDeviceSize)unchecked((nuint)vulkan.VK_WHOLE_SIZE),
             };
             vulkan.vkFlushMappedMemoryRanges(_vulkan.Device, 1, &range).VkCheck("vkFlushMappedMemoryRanges");
         }
@@ -463,7 +463,7 @@ public sealed unsafe class LavapipeDrmSwapchain : IDisplaySwapchain
                 // swapchain, so the next acquire never waits forever on an unsignaled fence.
                 vulkan.vkResetFences(_vulkan.Device, 1, &fence).VkCheck("vkResetFences");
                 vulkan.vkQueueSubmit(_vulkan.Queue, 1, &submitInfo, _submitFence).VkCheck("vkQueueSubmit");
-                vulkan.vkWaitForFences(_vulkan.Device, 1, &fence, true, ulong.MaxValue).VkCheck("vkWaitForFences(present)");
+                vulkan.vkWaitForFences(_vulkan.Device, 1, &fence, true, nuint.MaxValue).VkCheck("vkWaitForFences(present)");
 
                 if (!_readbackHostCoherent)
                 {
@@ -471,7 +471,7 @@ public sealed unsafe class LavapipeDrmSwapchain : IDisplaySwapchain
                     {
                         memory = _readbackMemory,
                         offset = 0,
-                        size = vulkan.VK_WHOLE_SIZE,
+                        size = (vulkan.VkDeviceSize)unchecked((nuint)vulkan.VK_WHOLE_SIZE),
                     };
                     vulkan.vkInvalidateMappedMemoryRanges(_vulkan.Device, 1, &range).VkCheck("vkInvalidateMappedMemoryRanges");
                 }
@@ -684,7 +684,7 @@ public sealed unsafe class LavapipeDrmSwapchain : IDisplaySwapchain
 
         var bufInfo = new vulkan.VkBufferCreateInfo
         {
-            size = size,
+            size = (vulkan.VkDeviceSize)size,
             usage = usage,
             sharingMode = vulkan.VK_SHARING_MODE_EXCLUSIVE,
         };
@@ -744,7 +744,7 @@ public sealed unsafe class LavapipeDrmSwapchain : IDisplaySwapchain
             vulkan.vkBindBufferMemory(vk.Device, localBuf, localMem, 0).VkCheck("vkBindBufferMemory");
 
             void* ptr = null;
-            vulkan.vkMapMemory(vk.Device, localMem, 0, vulkan.VK_WHOLE_SIZE, 0, &ptr).VkCheck("vkMapMemory");
+            vulkan.vkMapMemory(vk.Device, localMem, 0, (vulkan.VkDeviceSize)unchecked((nuint)vulkan.VK_WHOLE_SIZE), 0, &ptr).VkCheck("vkMapMemory");
 
             buffer = localBuf;
             memory = localMem;

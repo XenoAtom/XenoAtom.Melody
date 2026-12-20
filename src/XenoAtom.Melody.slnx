@@ -28,6 +28,10 @@
   <Project Path="XenoAtom.Linux.Tests/XenoAtom.Linux.Tests.csproj" />
   <Project Path="XenoAtom.Melody/XenoAtom.Melody.csproj" />
   <Project Path="XenoAtom.Melody.Tests/XenoAtom.Melody.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.Bootstrap/XenoAtom.Melody.Bootstrap.csproj" />
+  <Project Path="XenoAtom.Melody.Bootstrap.Tests/XenoAtom.Melody.Bootstrap.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.Graphics/XenoAtom.Melody.Graphics.csproj" />
+  <Project Path="XenoAtom.Melody.Graphics.Tests/XenoAtom.Melody.Graphics.Tests.csproj" />
   <Project Path="XenoAtom.Qmp/XenoAtom.Qmp.csproj" />
   <Project Path="XenoAtom.Qmp.Tests/XenoAtom.Qmp.Tests.csproj" />
   <Project Path="XenoAtom.Qmp.McpServer/XenoAtom.Qmp.McpServer.csproj" />
