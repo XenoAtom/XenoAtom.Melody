@@ -1,0 +1,1343 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text.Json;
+using XenoAtom.Linux;
+using XenoAtom.Melody.Capabilities;
+using XenoAtom.Melody.Devices;
+using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Graphics;
+using XenoAtom.Melody.Graphics.Compositor;
+using XenoAtom.Melody.Input;
+using XenoAtom.Melody.Runtime;
+
+namespace XenoAtom.Melody.SystemHost;
+
+/// <summary>
+/// Configuration options for <see cref="MelodySystemHost"/>.
+/// </summary>
+public sealed class MelodySystemHostOptions
+{
+    /// <summary>Gets or sets the boot configuration (defaults to parsing <c>/proc/cmdline</c> + environment overrides).</summary>
+    public BootConfig? BootConfig { get; set; }
+
+    /// <summary>Gets or sets the active OS generation ID (defaults to <c>MELODY_GENERATION</c> env var or <c>"gen-dev"</c>).</summary>
+    public string? GenerationId { get; set; }
+
+    /// <summary>Gets or sets an optional inherited Linux readiness pipe FD (defaults to <c>MELODY_READY_FD</c> env var).</summary>
+    public int? InheritedReadyFd { get; set; }
+
+    /// <summary>Gets or sets an optional managed stream receiving the readiness token (used in host tests).</summary>
+    public Stream? ReadinessStream { get; set; }
+
+    /// <summary>Gets or sets the supervisor-owned policy catalog path (defaults to <c>/melody/config/policy.json</c>).</summary>
+    public string? PolicyFilePath { get; set; } = DefaultPolicyFactory.DefaultPolicyPath;
+
+    /// <summary>Gets or sets the guest source tree root directory for <c>guest_sync</c> (defaults to <c>/melody/src</c>).</summary>
+    public string SourceRootDirectory { get; set; } = "/melody/src";
+
+    /// <summary>Gets or sets the Linux virtio-serial device path for <see cref="GuestDevChannelHost"/>.</summary>
+    public string DevChannelDevicePath { get; set; } = GuestDevChannelHostOptions.DefaultVirtioPortPath;
+
+    /// <summary>Gets or sets an optional injected dev-channel stream (used for host integration testing).</summary>
+    public Stream? DevChannelStream { get; set; }
+
+    /// <summary>Gets or sets display swapchain creation options.</summary>
+    public DisplaySwapchainOptions? SwapchainOptions { get; set; }
+
+    /// <summary>Gets or sets an optional pre-created <see cref="IDisplaySwapchain"/> (overrides <see cref="DisplaySwapchainFactory"/>).</summary>
+    public IDisplaySwapchain? SwapchainOverride { get; set; }
+
+    /// <summary>Gets or sets whether to attach Linux <c>UeventMonitor</c> and <c>/dev/input/event*</c> readers (defaults to Linux runtime).</summary>
+    public bool EnableLinuxInputDevices { get; set; } = LinuxRuntimeInfo.IsSupportedLinuxTarget;
+
+    /// <summary>Gets or sets whether to automatically run startup SDK self-test and confined demo verification in the background.</summary>
+    public bool RunStartupVerification { get; set; }
+
+    /// <summary>Gets or sets whether activating the REBUILD button or <c>guest_rebuild(restartAfterBuild: true)</c> initiates clean rebuild exit.</summary>
+    public bool ExitOnRebuildRequest { get; set; } = true;
+
+    /// <summary>Gets or sets the target interval between render/input loop frames (default 33 ms / ~30 FPS).</summary>
+    public TimeSpan FrameInterval { get; set; } = TimeSpan.FromMilliseconds(33);
+
+    /// <summary>Gets or sets an optional frame limit after which the run loop exits cleanly (useful in deterministic tests).</summary>
+    public int? MaxFrames { get; set; }
+
+    /// <summary>Gets or sets an optional pre-created <see cref="BoundedRingLogger"/>.</summary>
+    public BoundedRingLogger? Logger { get; set; }
+
+    /// <summary>Gets or sets an optional custom <see cref="DotNetSelfTestService"/>.</summary>
+    public DotNetSelfTestService? SelfTestService { get; set; }
+
+    /// <summary>Gets or sets optional configuration for <see cref="DemoAppLauncher"/>.</summary>
+    public DemoAppLauncherOptions? DemoAppOptions { get; set; }
+
+    /// <summary>Gets or sets an optional custom <c>guest_rebuild</c> executor callback.</summary>
+    public Func<string?, bool, CancellationToken, Task<GuestRebuildResult>>? RebuildExecutor { get; set; }
+}
+
+/// <summary>
+/// Stage 2 CoreCLR Melody OS host orchestrating the <see cref="CapabilityBroker"/>, display swapchain
+/// (<see cref="DisplaySwapchainFactory"/> + <see cref="MelodyDiagnosticRenderer"/>), input hotplug
+/// (<see cref="UeventMonitor"/> + <see cref="InputManager"/>), generation-bound readiness signaling,
+/// <see cref="GuestDevChannelHost"/> telemetry/sync/rebuild server, <see cref="DotNetSelfTestService"/>,
+/// confined <see cref="DemoAppLauncher"/>, and deterministic teardown (stopping children and dropping DRM master).
+/// </summary>
+public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
+{
+    private const ushort KeyF5 = 63;
+
+    private readonly MelodySystemHostOptions _options;
+    private readonly BoundedRingLogger _logger;
+    private readonly BootConfig _bootConfig;
+    private readonly string _generationId;
+    private readonly object _stateLock = new();
+    private readonly ConcurrentQueue<MelodyInputEvent> _injectedInput = new();
+    private readonly List<MelodyInputEvent> _frameInputScratch = new(32);
+
+    private readonly CapabilityBroker _broker;
+    private readonly ComponentSupervisor _supervisor;
+    private readonly CompositorSurfaceTable _surfaceTable;
+    private readonly DotNetSelfTestService _selfTestService;
+    private readonly DemoAppLauncher _demoAppLauncher;
+    private readonly ReadinessSignaler _readinessSignaler;
+    private readonly GuestDevChannelHost _devChannelHost;
+
+    private MelodyDiagnosticRenderer? _renderer;
+    private InputManager? _inputManager;
+    private UeventMonitor? _ueventMonitor;
+    private KernelFeatures _kernelFeatures;
+    private IReadOnlyList<string> _displayFallbackReasons = [];
+
+    private string _selfTestStatus = "READY (offline SDK)";
+    private string _demoAppStatus = "READY (confined V1b)";
+    private bool _initialized;
+    private int _disposed;
+    private int _shutdownRequested;
+    private int _exitCode = (int)SystemExitCode.Success;
+    private bool _pendingRebuildExitAfterRender;
+    private int _devChannelActive;
+
+    private CancellationTokenSource? _loopCts;
+    private CancellationTokenSource? _devChannelCts;
+    private FlushTrackingStream? _activeDevChannelStream;
+    private Task? _devChannelTask;
+    private Task<DotNetSelfTestResult>? _backgroundSelfTestTask;
+    private Task<DemoAppRunResult>? _backgroundDemoTask;
+    private readonly CancellationTokenSource _lifetimeCts = new();
+    private Task<int>? _runTask;
+    private Task? _teardownTask;
+
+    /// <summary>
+    /// Initializes a new <see cref="MelodySystemHost"/>. Call <see cref="Initialize"/> or <see cref="RunAsync"/> to start subsystems.
+    /// </summary>
+    /// <param name="options">Optional host configuration.</param>
+    public MelodySystemHost(MelodySystemHostOptions? options = null)
+    {
+        _options = SnapshotOptions(options ?? new MelodySystemHostOptions());
+        _logger = _options.Logger ?? new BoundedRingLogger(capacity: 512, serialWriter: Console.Out);
+        _bootConfig = ResolveBootConfig(_options.BootConfig);
+        _generationId = !string.IsNullOrWhiteSpace(_options.GenerationId)
+            ? _options.GenerationId.Trim()
+            : ReadinessSignaler.ReadGenerationIdFromEnvironment();
+
+        PolicyCatalog catalog = DefaultPolicyFactory.LoadOrCreateDefault(_generationId, _options.PolicyFilePath, _logger);
+        _broker = new CapabilityBroker(catalog);
+        _supervisor = new ComponentSupervisor();
+        _surfaceTable = new CompositorSurfaceTable();
+        _selfTestService = _options.SelfTestService ?? new DotNetSelfTestService(logger: _logger, broker: _broker);
+        _demoAppLauncher = new DemoAppLauncher(_broker, _supervisor, _surfaceTable, _options.DemoAppOptions, _logger);
+
+        _readinessSignaler = _options.ReadinessStream is not null
+            ? new ReadinessSignaler(_generationId, _options.ReadinessStream, leaveOpen: true, _logger)
+            : new ReadinessSignaler(
+                _generationId,
+                _options.InheritedReadyFd ?? ReadinessSignaler.TryReadInheritedReadyFdFromEnvironment(),
+                _logger);
+
+        _devChannelHost = new GuestDevChannelHost(
+            new GuestDevChannelHostOptions
+            {
+                DevChannelEnabled = _bootConfig.DevChannelEnabled,
+                SourceRootDirectory = _options.SourceRootDirectory,
+                VirtioPortPath = _options.DevChannelDevicePath,
+                InspectHandler = HandleGuestInspectAsync,
+                RebuildHandler = HandleGuestRebuildAsync,
+            },
+            _logger);
+    }
+
+    /// <summary>Gets the diagnostic ring logger.</summary>
+    public BoundedRingLogger Logger => _logger;
+
+    /// <summary>Gets the resolved boot configuration.</summary>
+    public BootConfig BootConfig => _bootConfig;
+
+    /// <summary>Gets the active OS generation ID.</summary>
+    public string GenerationId => _generationId;
+
+    /// <summary>Gets the active <see cref="CapabilityBroker"/>.</summary>
+    public CapabilityBroker Broker => _broker;
+
+    /// <summary>Gets the active <see cref="CompositorSurfaceTable"/>.</summary>
+    public CompositorSurfaceTable SurfaceTable => _surfaceTable;
+
+    /// <summary>Gets the <see cref="GuestDevChannelHost"/> serving <c>inspect</c>, <c>sync</c>, and <c>rebuild</c>.</summary>
+    public GuestDevChannelHost DevChannelHost => _devChannelHost;
+
+    /// <summary>Gets the active <see cref="MelodyDiagnosticRenderer"/> after initialization.</summary>
+    public MelodyDiagnosticRenderer? Renderer => _renderer;
+
+    /// <summary>Gets the active <see cref="InputManager"/> after initialization.</summary>
+    public InputManager? InputManager => _inputManager;
+
+    /// <summary>Gets a value indicating whether readiness has been signaled to PID 1.</summary>
+    public bool IsReadySignaled => _readinessSignaler.HasSignaled;
+
+    /// <summary>Gets a value indicating whether the host has been initialized.</summary>
+    public bool IsInitialized { get { lock (_stateLock) return _initialized; } }
+
+    /// <summary>Gets any display qualification fallback reasons recorded during swapchain startup.</summary>
+    public IReadOnlyList<string> DisplayFallbackReasons => _displayFallbackReasons;
+
+    /// <summary>Gets the exit code selected for host termination.</summary>
+    public SystemExitCode ExitCode => (SystemExitCode)Volatile.Read(ref _exitCode);
+
+    /// <summary>Gets the latest .NET SDK self-test status summary.</summary>
+    public string SelfTestStatus
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _selfTestStatus;
+            }
+        }
+    }
+
+    /// <summary>Gets the latest confined demo app status summary.</summary>
+    public string DemoAppStatus
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _demoAppStatus;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Enqueues a synthetic <see cref="MelodyInputEvent"/> to be processed on the next render/event loop tick.
+    /// Useful for host tests and automated verification.
+    /// </summary>
+    public void EnqueueInputEvent(in MelodyInputEvent inputEvent) =>
+        _injectedInput.Enqueue(inputEvent);
+
+    /// <summary>
+    /// Computes the pixel bounding rectangle for the interactive <c>SELF-TEST</c> action region,
+    /// positioned non-overlapping beneath the typed input box in the right panel.
+    /// </summary>
+    public static DiagnosticRect GetSelfTestButtonRect(int width, int height)
+    {
+        if (width <= 0 || height <= 0)
+        {
+            return default;
+        }
+
+        int scale = width >= 960 && height >= 540 ? 2 : 1;
+        int margin = 12 * scale;
+        int footerH = 24 * scale;
+        int footerY = Math.Max(0, height - footerH);
+        int btnW = Math.Clamp(112 * scale, 48, Math.Max(48, width / 5));
+        int btnH = 24 * scale;
+        int x = Math.Max(0, width - margin - (10 * scale) - btnW);
+        int y = Math.Max(0, footerY - margin - (10 * scale) - btnH);
+
+        // Guarantee zero overlap with DiagnosticSurfaceCanvas top-row buttons.
+        DiagnosticRect rebuildRect = DiagnosticSurfaceCanvas.GetButtonRect(width, height, DiagnosticButtonId.Rebuild);
+        if (y < rebuildRect.Y + rebuildRect.Height + 4)
+        {
+            return default;
+        }
+
+        return new DiagnosticRect(x, y, btnW, btnH);
+    }
+
+    /// <summary>
+    /// Initializes broker, kernel feature probe, display swapchain, diagnostic renderer, input hotplug,
+    /// renders the first frame, and emits generation-bound readiness ONLY AFTER all core subsystems are up.
+    /// </summary>
+    public void Initialize()
+    {
+        bool attempted = false;
+        try
+        {
+            lock (_stateLock)
+            {
+                ThrowIfStopping();
+                attempted = true;
+                InitializeCore(_lifetimeCts.Token);
+            }
+        }
+        catch when (attempted)
+        {
+            RequestShutdown(SystemExitCode.FatalError);
+            Task? run;
+            lock (_stateLock) run = _runTask;
+            // Workers may have been started before standalone initialization.
+            // Join outside the state lock, just as RunAsync does on startup failure.
+            if (run is null) EnsureTeardownAsync().GetAwaiter().GetResult();
+            throw;
+        }
+    }
+
+    private void InitializeCore(CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (_initialized)
+        {
+            return;
+        }
+
+        _logger.Info("system", $"Melody OS Stage 2 starting (generation='{_generationId}', mode={_bootConfig.Mode}, dev_channel={_bootConfig.DevChannelEnabled}).");
+
+        // 1. Probe kernel features.
+        _kernelFeatures = KernelFeatureProbe.Probe();
+        string kernelSummary = FormatKernelSummary(in _kernelFeatures);
+        _logger.Info("system", $"Kernel probe: {kernelSummary}");
+
+        // 2. Initialize display swapchain (qualified GBM/Venus -> Lavapipe DRM -> headless diagnostic fallback).
+        (IDisplaySwapchain swapchain, IReadOnlyList<string> fallbacks) = InitializeDisplaySwapchain();
+        _displayFallbackReasons = fallbacks;
+        foreach (string reason in fallbacks)
+        {
+            _logger.Warn("display", reason);
+        }
+
+        var state = new DiagnosticDashboardState
+        {
+            GenerationId = _generationId,
+            KernelSummary = kernelSummary,
+            RuntimeVersion = $".NET {Environment.Version}",
+            DrmModeDescription = FormatDrmModeDescription(swapchain.Metrics),
+            SelfBuildStatus = BuildCombinedStatusLine(_selfTestStatus, _demoAppStatus),
+        };
+
+        try
+        {
+            _renderer = new MelodyDiagnosticRenderer(swapchain, state, ownsSwapchain: true);
+        }
+        catch
+        {
+            swapchain.Dispose();
+            throw;
+        }
+        _logger.Info("display", $"Display ready: {swapchain.Width}x{swapchain.Height} backend='{swapchain.Metrics.BackendName}' device='{swapchain.Metrics.DeviceName}'.");
+
+        // 3. Initialize input subsystem (subscribe uevents BEFORE sysfs coldplug to eliminate hotplug races).
+        _inputManager = new InputManager(swapchain.Width, swapchain.Height);
+        if (_options.EnableLinuxInputDevices && LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            InitializeLinuxInput();
+        }
+
+        // 4. Render initial frame #1 so pixels are present before readiness confirmation.
+        lock (_stateLock)
+        {
+            _renderer.RenderFrame();
+        }
+
+        // 5. Signal generation-bound readiness to PID 1 ONLY AFTER broker + display/console + input are initialized!
+        cancellationToken.ThrowIfCancellationRequested();
+        bool readyOk = _readinessSignaler.SignalReady();
+        if (!readyOk)
+        {
+            throw new IOException("Unable to confirm generation readiness to the supervisor.");
+        }
+        _initialized = true;
+    }
+
+    /// <summary>
+    /// Requests a clean host shutdown with the specified <paramref name="exitCode"/>.
+    /// </summary>
+    public void RequestShutdown(SystemExitCode exitCode = SystemExitCode.Success)
+    {
+        lock (_stateLock)
+        {
+            if (_shutdownRequested == 0)
+            {
+                Volatile.Write(ref _exitCode, (int)exitCode);
+                Volatile.Write(ref _shutdownRequested, 1);
+                _logger.Info("system", $"Clean shutdown requested (exitCode={exitCode} / {(int)exitCode}).");
+            }
+        }
+
+        try
+        {
+            _lifetimeCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (AggregateException ex)
+        {
+            // A cancellation callback must not bypass the join/dispose path.
+            _logger.Error("system", $"Cancellation callback failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Runs the complete Stage 2 lifecycle: initializes subsystems, emits readiness, serves the optional
+    /// dev channel, executes the input/render loop until shutdown or <see cref="MelodySystemHostOptions.MaxFrames"/>,
+    /// tears down all children and DRM master cleanly, and returns the exit code for PID 1.
+    /// </summary>
+    public Task<int> RunAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_stateLock)
+        {
+            ThrowIfStopping();
+            if (_runTask is not null)
+            {
+                throw new InvalidOperationException("The host lifecycle can only run once.");
+            }
+            _runTask = Task.Run(() => RunCoreAsync(cancellationToken), CancellationToken.None);
+            return _runTask;
+        }
+    }
+
+    private async Task<int> RunCoreAsync(CancellationToken cancellationToken)
+    {
+        using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeCts.Token);
+        using var devChannelCts = new CancellationTokenSource();
+        _loopCts = loopCts;
+        _devChannelCts = devChannelCts;
+
+        try
+        {
+            loopCts.Token.ThrowIfCancellationRequested();
+            lock (_stateLock)
+            {
+                loopCts.Token.ThrowIfCancellationRequested();
+                InitializeCore(loopCts.Token);
+            }
+            // Start GuestDevChannelHost if an injected stream is provided OR dev_channel=1 on Linux.
+            StartDevChannelIfConfigured(devChannelCts.Token);
+
+            // Optionally launch non-blocking startup verification checks (SDK self-test & confined DemoApp).
+            if (_options.RunStartupVerification)
+            {
+                lock (_stateLock)
+                {
+                    if (_shutdownRequested == 0)
+                    {
+                        _ = TriggerSelfTestAsync(loopCts.Token);
+                        _ = RunDemoAppVerificationAsync(loopCts.Token);
+                    }
+                }
+            }
+
+            int renderedInLoop = 0;
+            while (!loopCts.Token.IsCancellationRequested && Volatile.Read(ref _shutdownRequested) == 0)
+            {
+                if (_options.MaxFrames is { } limit && renderedInLoop >= limit)
+                {
+                    break;
+                }
+
+                StepOnce();
+                renderedInLoop++;
+
+                if (_pendingRebuildExitAfterRender)
+                {
+                    RequestShutdown(SystemExitCode.RebuildRequested);
+                    break;
+                }
+
+                if (_options.MaxFrames is { } postLimit && renderedInLoop >= postLimit)
+                {
+                    break;
+                }
+
+                if (_options.FrameInterval > TimeSpan.Zero)
+                {
+                    try
+                    {
+                        await Task.Delay(_options.FrameInterval, loopCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                }
+                else
+                {
+                    await Task.Yield();
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || Volatile.Read(ref _shutdownRequested) != 0)
+        {
+            // Clean shutdown.
+        }
+        finally
+        {
+            await EnsureTeardownAsync().ConfigureAwait(false);
+            _loopCts = null;
+            _devChannelCts = null;
+        }
+
+        return Volatile.Read(ref _exitCode);
+    }
+
+    /// <summary>
+    /// Executes a single deterministic tick of the input + render loop (polls uevents, polls evdev and
+    /// injected input events, dispatches pointer/button/key interactions, and renders one frame).
+    /// </summary>
+    public DisplayMetrics StepOnce()
+    {
+        lock (_stateLock)
+        {
+            return StepOnceCore();
+        }
+    }
+
+    private DisplayMetrics StepOnceCore()
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (!_initialized || _renderer is null || _inputManager is null)
+        {
+            throw new InvalidOperationException("MelodySystemHost.Initialize() must be called before StepOnce().");
+        }
+
+        _ueventMonitor?.PollPendingEvents();
+
+        _frameInputScratch.Clear();
+        if (_options.EnableLinuxInputDevices && LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            _inputManager.PollAll(_frameInputScratch);
+        }
+
+        while (_injectedInput.TryDequeue(out MelodyInputEvent injected))
+        {
+            _frameInputScratch.Add(injected);
+        }
+
+        bool triggerSelfTest = false;
+        bool triggerRebuild = false;
+
+        lock (_stateLock)
+        {
+            for (int i = 0; i < _frameInputScratch.Count; i++)
+            {
+                ProcessInputEventLocked(_frameInputScratch[i], ref triggerSelfTest, ref triggerRebuild);
+            }
+
+            _renderer.State.SelfBuildStatus = BuildCombinedStatusLine(_selfTestStatus, _demoAppStatus);
+            DisplayMetrics metrics = _renderer.RenderFrame();
+
+            if (triggerRebuild && _options.ExitOnRebuildRequest)
+            {
+                _pendingRebuildExitAfterRender = true;
+            }
+
+            if (triggerSelfTest && _shutdownRequested == 0)
+            {
+                _ = TriggerSelfTestAsync(_loopCts?.Token ?? CancellationToken.None);
+            }
+
+            return metrics;
+        }
+    }
+
+    /// <summary>
+    /// Triggers the offline <see cref="DotNetSelfTestService"/> and updates dashboard/telemetry state.
+    /// Concurrent requests share the active task and its original caller's cancellation token.
+    /// </summary>
+    public Task<DotNetSelfTestResult> TriggerSelfTestAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_stateLock)
+        {
+            ThrowIfStopping();
+            cancellationToken.ThrowIfCancellationRequested();
+            return _backgroundSelfTestTask is { IsCompleted: false } ? _backgroundSelfTestTask :
+                _backgroundSelfTestTask = Task.Run(async () =>
+                {
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeCts.Token);
+                    return await TriggerSelfTestCoreAsync(linked.Token).ConfigureAwait(false);
+                });
+        }
+    }
+
+    /// <summary>
+    /// Launches and verifies the confined V1b <c>XenoAtom.Melody.DemoApp</c> and updates dashboard/telemetry state.
+    /// Concurrent requests share the active task and its original caller's cancellation token.
+    /// </summary>
+    public Task<DemoAppRunResult> RunDemoAppVerificationAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_stateLock)
+        {
+            ThrowIfStopping();
+            cancellationToken.ThrowIfCancellationRequested();
+            return _backgroundDemoTask is { IsCompleted: false } ? _backgroundDemoTask :
+                _backgroundDemoTask = Task.Run(async () =>
+                {
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeCts.Token);
+                    return await TriggerDemoAppCoreAsync(linked.Token).ConfigureAwait(false);
+                });
+        }
+    }
+
+    /// <summary>
+    /// Builds a live <see cref="GuestInspectResult"/> snapshot matching <c>MelodyGuestChannelClient</c>.
+    /// </summary>
+    public GuestInspectResult BuildInspectSnapshot(bool includeUiTree)
+    {
+        lock (_stateLock)
+        {
+            GuestDisplayInfo? displayInfo = null;
+            JsonElement? uiTree = null;
+
+            if (_renderer is not null)
+            {
+                DisplayMetrics m = _renderer.Swapchain.Metrics;
+                displayInfo = new GuestDisplayInfo(m.Width, m.Height, m.BackendName);
+
+                if (includeUiTree)
+                {
+                    DiagnosticDashboardState s = _renderer.State;
+                    int w = m.Width;
+                    int h = m.Height;
+                    DiagnosticRect pingRect = DiagnosticSurfaceCanvas.GetButtonRect(w, h, DiagnosticButtonId.Ping);
+                    DiagnosticRect themeRect = DiagnosticSurfaceCanvas.GetButtonRect(w, h, DiagnosticButtonId.CycleTheme);
+                    DiagnosticRect selfTestRect = GetSelfTestButtonRect(w, h);
+                    DiagnosticRect rebuildRect = DiagnosticSurfaceCanvas.GetButtonRect(w, h, DiagnosticButtonId.Rebuild);
+
+                    var buttons = new List<UiButtonBoundsSnapshot>(4)
+                    {
+                        new("ping", "PING", pingRect.X, pingRect.Y, pingRect.Width, pingRect.Height),
+                        new("cycle-theme", "CYCLE THEME", themeRect.X, themeRect.Y, themeRect.Width, themeRect.Height),
+                        new("self-test", "SELF-TEST", selfTestRect.X, selfTestRect.Y, selfTestRect.Width, selfTestRect.Height),
+                        new("rebuild", "REBUILD", rebuildRect.X, rebuildRect.Y, rebuildRect.Width, rebuildRect.Height),
+                    };
+
+                    var snapshot = new SystemUiTreeSnapshot(
+                        Root: "melody-diagnostic-dashboard",
+                        Width: w,
+                        Height: h,
+                        Theme: DiagnosticDashboardState.GetThemeDisplayName(s.Theme),
+                        FrameCount: s.FrameIndex,
+                        Fps: Math.Round(s.Fps, 2),
+                        LastFrameTimeMs: Math.Round(s.LastFrameTimeMs, 3),
+                        VulkanBackend: s.VulkanBackendName,
+                        GpuDevice: s.GpuDeviceName,
+                        DrmMode: s.DrmModeDescription,
+                        RuntimeVersion: s.RuntimeVersion,
+                        KernelSummary: s.KernelSummary,
+                        SelfTestStatus: _selfTestStatus,
+                        DemoAppStatus: _demoAppStatus,
+                        PingCount: s.PingCount,
+                        RebuildRequestCount: s.RebuildRequestCount,
+                        TypedText: s.TypedTextString,
+                        LastActionMessage: s.LastActionMessage,
+                        Pointer: new UiPointerSnapshot(
+                            s.PointerX,
+                            s.PointerY,
+                            s.PointerDown,
+                            FormatHoveredButton(s.HoveredButton)),
+                        Buttons: buttons);
+
+                    uiTree = JsonSerializer.SerializeToElement(snapshot, SystemJsonContext.Default.SystemUiTreeSnapshot);
+                }
+            }
+
+            var services = new List<GuestServiceInfo>
+            {
+                new("melody.system", "running", Environment.ProcessId),
+                new("melody.broker", $"active ({_broker.ActiveCatalog.Rules.Count} rules)", Environment.ProcessId),
+                new("melody.display", _renderer is not null ? _renderer.Swapchain.Metrics.BackendName : "stopped", Environment.ProcessId),
+                new("melody.input", _inputManager is not null ? $"active ({_inputManager.DeviceCount} devices)" : "stopped", Environment.ProcessId),
+                new("melody.selftest", _selfTestStatus, null),
+                new("melody.demo", _demoAppStatus, null),
+                new("melody.dev-channel", Volatile.Read(ref _devChannelActive) != 0 ? "listening" : (_bootConfig.DevChannelEnabled ? "enabled" : "disabled"), Environment.ProcessId),
+            };
+
+            return new GuestInspectResult(
+                ProtocolVersion: GuestDevChannelHost.ProtocolVersion,
+                Generation: _generationId,
+                Display: displayInfo,
+                Services: services,
+                UiTree: uiTree);
+        }
+    }
+
+    private void ProcessInputEventLocked(in MelodyInputEvent ev, ref bool triggerSelfTest, ref bool triggerRebuild)
+    {
+        if (_renderer is null)
+        {
+            return;
+        }
+
+        switch (ev.Kind)
+        {
+            case MelodyInputEventKind.PointerMoveAbsolute:
+                _renderer.HandlePointerMove(ev.X, ev.Y);
+                break;
+
+            case MelodyInputEventKind.PointerMoveRelative:
+                _renderer.HandlePointerMove(_renderer.State.PointerX + ev.X, _renderer.State.PointerY + ev.Y);
+                break;
+
+            case MelodyInputEventKind.PointerButton when ev.Code == UsKeyMap.BtnLeft:
+                bool pressed = ev.Transition == KeyTransition.Press;
+                bool wasDown = _renderer.State.PointerDown;
+                DiagnosticButtonId? clicked = _renderer.HandlePointerButton(pressed);
+                if (clicked is { } buttonId)
+                {
+                    _logger.Info("input", $"Dashboard button activated: {buttonId}");
+                    if (buttonId == DiagnosticButtonId.Rebuild)
+                    {
+                        triggerRebuild = true;
+                    }
+                }
+                else if (pressed && !wasDown)
+                {
+                    DiagnosticRect selfTestRect = GetSelfTestButtonRect(_renderer.Swapchain.Width, _renderer.Swapchain.Height);
+                    if (selfTestRect.Contains(_renderer.State.PointerX, _renderer.State.PointerY))
+                    {
+                        _logger.Info("input", "Dashboard button activated: SELF-TEST");
+                        triggerSelfTest = true;
+                    }
+                }
+
+                break;
+
+            case MelodyInputEventKind.Key when ev.Transition is KeyTransition.Press or KeyTransition.Repeat:
+                string keyName = FormatKeyName(ev.Code, ev.Character);
+                _renderer.HandleKeyInput(keyName, ev.Character);
+                if (ev.Code == KeyF5 && ev.Transition == KeyTransition.Press)
+                {
+                    _logger.Info("input", "F5 pressed; triggering .NET SDK self-test.");
+                    triggerSelfTest = true;
+                }
+
+                break;
+        }
+    }
+
+    private async Task<DotNetSelfTestResult> TriggerSelfTestCoreAsync(CancellationToken cancellationToken)
+    {
+        lock (_stateLock)
+        {
+            _selfTestStatus = "RUNNING...";
+        }
+
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            PolicyEvaluationResult policy = CapabilityPolicyEvaluator.Evaluate(_broker.ActiveCatalog, DotNetSelfTestService.CreateManifest());
+            if (!policy.IsAllowed || policy.Grant?.GenerationId != _generationId)
+            {
+                throw new UnauthorizedAccessException("The active policy does not authorize melody.selftest for this generation.");
+            }
+            DotNetSelfTestResult result = await _selfTestService.RunAsync(cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_stateLock)
+            {
+                _selfTestStatus = result.Summary;
+            }
+
+            return result;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            lock (_stateLock)
+            {
+                _selfTestStatus = "CANCELED";
+            }
+
+            throw;
+        }
+        catch (Exception ex)
+        {
+            lock (_stateLock)
+            {
+                _selfTestStatus = $"FAIL: {ex.Message}";
+            }
+
+            return new DotNetSelfTestResult(false, -1, 0, ex.Message, $"FAIL: {ex.Message}");
+        }
+    }
+
+    private async Task<DemoAppRunResult> TriggerDemoAppCoreAsync(CancellationToken cancellationToken)
+    {
+        lock (_stateLock)
+        {
+            _demoAppStatus = "RUNNING...";
+        }
+
+        try
+        {
+            DemoAppRunResult result = await _demoAppLauncher.LaunchAndVerifyAsync(cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            lock (_stateLock)
+            {
+                _demoAppStatus = result.Summary;
+            }
+
+            return result;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            lock (_stateLock)
+            {
+                _demoAppStatus = "CANCELED";
+            }
+
+            throw;
+        }
+        catch (Exception ex)
+        {
+            lock (_stateLock)
+            {
+                _demoAppStatus = $"FAIL: {ex.Message}";
+            }
+
+            return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, $"FAIL: {ex.Message}");
+        }
+    }
+
+    private Task<GuestInspectResult> HandleGuestInspectAsync(bool includeUiTree, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(BuildInspectSnapshot(includeUiTree));
+    }
+
+    private async Task<GuestRebuildResult> HandleGuestRebuildAsync(string? target, bool restartAfterBuild, CancellationToken cancellationToken)
+    {
+        _logger.Info("dev-channel", $"Received guest_rebuild (target='{target ?? "(default)"}', restartAfterBuild={restartAfterBuild}).");
+
+        GuestRebuildResult result;
+        if (_options.RebuildExecutor is not null)
+        {
+            result = await _options.RebuildExecutor(target, restartAfterBuild, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            if (!restartAfterBuild || !_options.ExitOnRebuildRequest ||
+                (target is not null && target != "XenoAtom.Melody.System"))
+            {
+                return new GuestRebuildResult(false, _generationId, 0,
+                    "No build executor is configured. Only a restart request for the default System target can be queued; no build was performed.");
+            }
+
+            // This is a queued supervisor request, not a completed build. PID 1 must
+            // implement exit-code dispatch before it can activate a new generation.
+            lock (_stateLock)
+            {
+                _renderer?.State.ActivateButton(DiagnosticButtonId.Rebuild);
+            }
+
+            result = new GuestRebuildResult(
+                Succeeded: true,
+                Generation: _generationId,
+                DurationMs: 0,
+                Output: $"Rebuild request queued for '{target ?? "default"}'; no build performed in Stage 2. Exit {(int)SystemExitCode.RebuildRequested} requires PID 1 rebuild support.");
+        }
+
+        if (result.Succeeded && restartAfterBuild && _options.ExitOnRebuildRequest)
+        {
+            // Schedule shutdown AFTER GuestDevChannelHost flushes this response frame so the client
+            // always receives the complete GuestRebuildResult before the stream closes.
+            FlushTrackingStream? trackingStream = _activeDevChannelStream;
+            trackingStream?.AfterSuccessfulResponseFlush(() => RequestShutdown(SystemExitCode.RebuildRequested));
+        }
+
+        return result;
+    }
+
+    private void StartDevChannelIfConfigured(CancellationToken devChannelToken)
+    {
+        if (_options.DevChannelStream is not null)
+        {
+            var tracking = new FlushTrackingStream(_options.DevChannelStream);
+            _activeDevChannelStream = tracking;
+            Volatile.Write(ref _devChannelActive, 1);
+            _devChannelTask = RunDevChannelStreamAsync(tracking, devChannelToken);
+            return;
+        }
+
+        // Strict gating: ONLY open the Linux virtio-serial device when melody.dev_channel=1.
+        if (!_bootConfig.DevChannelEnabled)
+        {
+            _logger.Info("dev-channel", "Dev channel disabled (melody.dev_channel != 1); virtio-serial port will not be opened.");
+            return;
+        }
+
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget || !File.Exists(_options.DevChannelDevicePath))
+        {
+            _logger.Info("dev-channel", $"Dev channel enabled, but virtio-serial port '{_options.DevChannelDevicePath}' is not present.");
+            return;
+        }
+
+        Volatile.Write(ref _devChannelActive, 1);
+        _devChannelTask = RunDevChannelOnLinuxDeviceAsync(_options.DevChannelDevicePath, devChannelToken);
+    }
+
+    private async Task RunDevChannelStreamAsync(FlushTrackingStream stream, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _devChannelHost.ServeStreamAsync(stream, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("dev-channel", $"Dev channel stream terminated: {ex.Message}");
+        }
+        finally
+        {
+            Volatile.Write(ref _devChannelActive, 0);
+        }
+    }
+
+    private async Task RunDevChannelOnLinuxDeviceAsync(string devicePath, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var rawStream = LinuxDevChannelStream.Open(devicePath);
+            var tracking = new FlushTrackingStream(rawStream);
+            _activeDevChannelStream = tracking;
+            _logger.Info("dev-channel", $"Listening on virtio-serial dev channel '{devicePath}'.");
+            await _devChannelHost.ServeStreamAsync(tracking, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("dev-channel", $"Virtio-serial dev channel stopped: {ex.Message}");
+        }
+        finally
+        {
+            Volatile.Write(ref _devChannelActive, 0);
+        }
+    }
+
+    private (IDisplaySwapchain Swapchain, IReadOnlyList<string> FallbackReasons) InitializeDisplaySwapchain()
+    {
+        if (_options.SwapchainOverride is not null)
+        {
+            return (_options.SwapchainOverride, []);
+        }
+
+        DisplaySwapchainOptions opts = _options.SwapchainOptions ?? new DisplaySwapchainOptions();
+        try
+        {
+            DisplaySwapchainCreationResult created = DisplaySwapchainFactory.Create(opts);
+            return (created.Swapchain, created.FallbackReasons);
+        }
+        catch (Exception ex) when (!opts.Headless)
+        {
+            // Graceful headless diagnostic fallback when DRM/KMS is unavailable (for example serial-only VM).
+            var reasons = new List<string>
+            {
+                $"DRM/KMS initialization failed ({ex.Message}); falling back to headless diagnostic swapchain.",
+            };
+
+            var headlessOpts = new DisplaySwapchainOptions
+            {
+                PreferredWidth = opts.PreferredWidth,
+                PreferredHeight = opts.PreferredHeight,
+                PreferredFormat = opts.PreferredFormat,
+                Headless = true,
+                AllowSoftwareHeadlessFallback = true,
+                BufferCount = opts.BufferCount,
+            };
+
+            DisplaySwapchainCreationResult fallback = DisplaySwapchainFactory.Create(headlessOpts);
+            reasons.AddRange(fallback.FallbackReasons);
+            return (fallback.Swapchain, reasons);
+        }
+    }
+
+    private void InitializeLinuxInput()
+    {
+        if (_inputManager is null)
+        {
+            return;
+        }
+
+        _ueventMonitor = new UeventMonitor();
+        _ueventMonitor.DeviceChanged += change => _inputManager.HandleUeventChange(change);
+
+        LinuxResult subRes = _ueventMonitor.Subscribe();
+        if (subRes.IsError)
+        {
+            _logger.Warn("input", $"NETLINK_KOBJECT_UEVENT subscribe failed ({subRes.Error}); falling back to static coldplug.");
+        }
+
+        // Subscribe-before-coldplug guarantees no missed hotplug devices.
+        _ueventMonitor.EnumerateSysfsColdplug(["input"]);
+
+        // Also attach any /dev/input/event* nodes not yet attached via sysfs coldplug.
+        if (Directory.Exists("/dev/input"))
+        {
+            try
+            {
+                foreach (string path in Directory.EnumerateFiles("/dev/input", "event*"))
+                {
+                    _inputManager.TryAttachDeviceNode(path);
+                }
+            }
+            catch (IOException)
+            {
+            }
+        }
+
+        _logger.Info("input", $"Input subsystem initialized ({_inputManager.DeviceCount} evdev device(s) attached).");
+    }
+
+    private Task EnsureTeardownAsync()
+    {
+        lock (_stateLock)
+        {
+            // Block new work before publishing the teardown task. Its asynchronous body
+            // runs outside the state lock so worker status continuations can finish.
+            Volatile.Write(ref _shutdownRequested, 1);
+            return _teardownTask ??= Task.Run(TeardownAsync);
+        }
+    }
+
+    private async Task TeardownAsync()
+    {
+        _logger.Info("system", $"Beginning Stage 2 teardown (exitCode={(SystemExitCode)Volatile.Read(ref _exitCode)})...");
+
+        // Cancel every worker, including a verification started before RunAsync.
+        try { await _lifetimeCts.CancelAsync().ConfigureAwait(false); }
+        catch (AggregateException ex) { _logger.Error("system", $"Cancellation callback failed: {ex.Message}"); }
+
+        // 1. Stop dev-channel listener cleanly; do not dispose resources under its handlers.
+        try
+        {
+            if (_devChannelCts is not null) await _devChannelCts.CancelAsync().ConfigureAwait(false);
+        }
+        catch (AggregateException ex)
+        {
+            _logger.Error("dev-channel", $"Cancellation callback failed: {ex.Message}");
+        }
+        try
+        {
+            if (_devChannelTask is not null)
+            {
+                await _devChannelTask.ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            _devChannelTask = null;
+            _activeDevChannelStream = null;
+            Volatile.Write(ref _devChannelActive, 0);
+        }
+
+        // 2. Join workers fully. Their finally blocks stop/reap children before revoking
+        // leases and releasing client surfaces; a timeout must not abandon live users.
+        await ObserveWorkerAsync(_backgroundDemoTask).ConfigureAwait(false);
+        await ObserveWorkerAsync(_backgroundSelfTestTask).ConfigureAwait(false);
+
+        // 3. Revoke all broker capability leases and dispose compositor surfaces + input + display (dropping DRM master).
+        try { DisposeResources(); }
+        finally { _lifetimeCts.Dispose(); }
+    }
+
+    private async Task ObserveWorkerAsync(Task? task)
+    {
+        if (task is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            _logger.Error("system", $"Worker teardown failed: {ex.Message}");
+        }
+    }
+
+    private void DisposeResources()
+    {
+        lock (_stateLock)
+        {
+            DisposeResourcesCore();
+        }
+    }
+
+    private void DisposeResourcesCore()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        var failures = new List<Exception>();
+        void Cleanup(Action action)
+        {
+            try { action(); }
+            catch (Exception ex) { failures.Add(ex); }
+        }
+
+        // Keep cleanup ordered, and attempt every stage even if one disposer fails.
+        // 1. Stop any remaining supervised child and revoke all broker leases.
+        Cleanup(_demoAppLauncher.StopActiveProcess);
+        Cleanup(() =>
+        {
+            foreach (CapabilityLease lease in _broker.GetActiveLeases())
+                _broker.RevokeLease(lease.LeaseId);
+        });
+
+        // 2. Clean up all client surfaces before releasing display resources.
+        Cleanup(_surfaceTable.Dispose);
+
+        // 3. Close input device FDs and Netlink uevent socket.
+        Cleanup(() => _inputManager?.Dispose());
+        _inputManager = null;
+        Cleanup(() => _ueventMonitor?.Dispose());
+        _ueventMonitor = null;
+
+        // 4. Dispose renderer -> swapchain -> KMS output -> DRM device (restores CRTC & drops DRM master).
+        lock (_stateLock)
+        {
+            Cleanup(() => _renderer?.Dispose());
+            _renderer = null;
+        }
+
+        // 5. Close readiness signaler FD if still open.
+        Cleanup(_readinessSignaler.Dispose);
+        _initialized = false;
+
+        if (failures.Count != 0)
+        {
+            Volatile.Write(ref _exitCode, (int)SystemExitCode.FatalError);
+            _logger.Error("system", $"Stage 2 teardown failed in {failures.Count} stage(s); all cleanup stages attempted.");
+            throw new AggregateException("Stage 2 teardown failed.", failures);
+        }
+        _logger.Info("system", "Stage 2 teardown complete (DRM master released, leases revoked, logs flushed).");
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+
+    /// <summary>Cancels and joins the run loop and workers before releasing any shared resources.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        RequestShutdown(ExitCode);
+        Task? run;
+        lock (_stateLock) run = _runTask;
+        try
+        {
+            if (run is not null) await run.ConfigureAwait(false);
+        }
+        catch
+        {
+            // RunAsync reports its own failure to its caller; disposal still completes.
+        }
+        await EnsureTeardownAsync().ConfigureAwait(false);
+    }
+
+    private void ThrowIfStopping()
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0 || _teardownTask is not null, this);
+        if (_shutdownRequested != 0) throw new InvalidOperationException("Host shutdown has already been requested.");
+    }
+
+    private static BootConfig ResolveBootConfig(BootConfig? explicitConfig)
+    {
+        if (explicitConfig is not null)
+        {
+            return explicitConfig;
+        }
+
+        BootConfig parsed = BootConfig.LoadFromProcCmdline();
+
+        return ApplyBootEnvironment(parsed, Environment.GetEnvironmentVariable("MELODY_DEV_CHANNEL"),
+            Environment.GetEnvironmentVariable("MELODY_BOOT_MODE"));
+    }
+
+    internal static BootConfig ApplyBootEnvironment(BootConfig parsed, string? envDevChannel, string? envBootMode)
+    {
+        // The supervisor hands down numeric 1/0, never permissive truthy values.
+        bool devChannel = parsed.DevChannelEnabled;
+        if (envDevChannel is not null)
+        {
+            devChannel = envDevChannel == "1";
+        }
+
+        MelodyBootMode mode = parsed.Mode;
+        if (string.Equals(envBootMode, "dev", StringComparison.OrdinalIgnoreCase))
+        {
+            mode = MelodyBootMode.Dev;
+        }
+        else if (string.Equals(envBootMode, "selfhost", StringComparison.OrdinalIgnoreCase))
+        {
+            mode = MelodyBootMode.SelfHost;
+        }
+
+        return new BootConfig(
+            mode: mode,
+            prebuilt: parsed.Prebuilt,
+            consoleDevice: parsed.ConsoleDevice,
+            graceSeconds: parsed.GraceSeconds,
+            devChannelEnabled: devChannel,
+            maxAttempts: parsed.MaxAttempts,
+            rootDevice: parsed.RootDevice,
+            rawParameters: parsed.RawParameters);
+    }
+
+    private static string FormatKernelSummary(in KernelFeatures f)
+    {
+        if (string.IsNullOrWhiteSpace(f.KernelRelease))
+        {
+            return $"{Environment.OSVersion.Platform} (Host/Headless)";
+        }
+
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"Linux {f.KernelRelease} (LLv{f.LandlockAbiVersion} seccomp={(f.SeccompSupported ? "Y" : "N")} uring={(f.IoUringSupported ? "Y" : "N")})");
+    }
+
+    private static string FormatDrmModeDescription(in DisplayMetrics m) => m.RefreshHz > 0
+        ? string.Create(CultureInfo.InvariantCulture, $"{m.Width}x{m.Height}@{m.RefreshHz}Hz ({m.BackendName})")
+        : string.Create(CultureInfo.InvariantCulture, $"{m.Width}x{m.Height} ({m.BackendName})");
+
+    private static string BuildCombinedStatusLine(string selfTestStatus, string demoStatus) =>
+        $"SDK:{selfTestStatus} | DEMO:{demoStatus}";
+
+    private static string? FormatHoveredButton(DiagnosticButtonId? button) => button switch
+    {
+        DiagnosticButtonId.Ping => "ping",
+        DiagnosticButtonId.CycleTheme => "cycle-theme",
+        DiagnosticButtonId.Rebuild => "rebuild",
+        _ => null,
+    };
+
+    private static string FormatKeyName(ushort code, char? character) => code switch
+    {
+        UsKeyMap.KeyEsc => "KEY_ESC",
+        UsKeyMap.KeyBackspace => "KEY_BACKSPACE",
+        UsKeyMap.KeyTab => "KEY_TAB",
+        UsKeyMap.KeyEnter or UsKeyMap.KeyKpEnter => "KEY_ENTER",
+        UsKeyMap.KeySpace => "KEY_SPACE",
+        KeyF5 => "KEY_F5",
+        _ when character is >= 'a' and <= 'z' => $"KEY_{char.ToUpperInvariant(character.Value)}",
+        _ when character is >= 'A' and <= 'Z' or >= '0' and <= '9' => $"KEY_{character.Value}",
+        _ => string.Create(CultureInfo.InvariantCulture, $"KEY_{code}"),
+    };
+
+    /// <summary>
+    /// Delegating stream wrapper tracking completed <see cref="FlushAsync(CancellationToken)"/> calls so
+    /// <c>guest_rebuild(restartAfterBuild: true)</c> waits deterministically until its response frame is flushed
+    /// before canceling the dev-channel server and exiting.
+    /// </summary>
+    private sealed class FlushTrackingStream : Stream
+    {
+        private readonly Stream _inner;
+        private Action? _afterResponseFlush;
+        private bool _successfulResponseWritten;
+
+        public FlushTrackingStream(Stream inner)
+        {
+            _inner = inner;
+        }
+
+        public void AfterSuccessfulResponseFlush(Action callback)
+        {
+            _afterResponseFlush = callback;
+            _successfulResponseWritten = false;
+        }
+
+        public override bool CanRead => _inner.CanRead;
+        public override bool CanSeek => _inner.CanSeek;
+        public override bool CanWrite => _inner.CanWrite;
+        public override long Length => _inner.Length;
+        public override long Position { get => _inner.Position; set => _inner.Position = value; }
+
+        public override void Flush()
+        {
+            _inner.Flush();
+            NotifyFlushed();
+        }
+
+        public override async Task FlushAsync(CancellationToken cancellationToken)
+        {
+            await _inner.FlushAsync(cancellationToken).ConfigureAwait(false);
+            NotifyFlushed();
+        }
+
+        private void NotifyFlushed()
+        {
+            Action? callback = _afterResponseFlush;
+            _afterResponseFlush = null;
+            if (_successfulResponseWritten) callback?.Invoke();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => _inner.ReadAsync(buffer, cancellationToken);
+        public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
+        public override void SetLength(long value) => _inner.SetLength(value);
+        public override void Write(byte[] buffer, int offset, int count) => _inner.Write(buffer, offset, count);
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await _inner.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+            // GuestDevChannelHost writes a 4-byte prefix followed by one JSON body.
+            // An oversized result may be replaced by an error envelope: never exit for it.
+            if (_afterResponseFlush is not null && buffer.Length != 4)
+            {
+                using var document = JsonDocument.Parse(buffer);
+                JsonElement root = document.RootElement;
+                _successfulResponseWritten = root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True &&
+                    root.TryGetProperty("payload", out var payload) && payload.ValueKind == JsonValueKind.Object &&
+                    payload.TryGetProperty("succeeded", out var succeeded) && succeeded.ValueKind == JsonValueKind.True;
+            }
+        }
+    }
+
+    private static MelodySystemHostOptions SnapshotOptions(MelodySystemHostOptions source) => new()
+    {
+        BootConfig = source.BootConfig,
+        GenerationId = source.GenerationId,
+        InheritedReadyFd = source.InheritedReadyFd,
+        ReadinessStream = source.ReadinessStream,
+        PolicyFilePath = source.PolicyFilePath,
+        SourceRootDirectory = source.SourceRootDirectory,
+        DevChannelDevicePath = source.DevChannelDevicePath,
+        DevChannelStream = source.DevChannelStream,
+        SwapchainOptions = source.SwapchainOptions,
+        SwapchainOverride = source.SwapchainOverride,
+        EnableLinuxInputDevices = source.EnableLinuxInputDevices,
+        RunStartupVerification = source.RunStartupVerification,
+        ExitOnRebuildRequest = source.ExitOnRebuildRequest,
+        FrameInterval = source.FrameInterval,
+        MaxFrames = source.MaxFrames,
+        Logger = source.Logger,
+        SelfTestService = source.SelfTestService,
+        DemoAppOptions = source.DemoAppOptions,
+        RebuildExecutor = source.RebuildExecutor,
+    };
+}

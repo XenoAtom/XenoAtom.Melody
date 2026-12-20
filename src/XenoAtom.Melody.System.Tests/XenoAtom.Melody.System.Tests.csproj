@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MSTest" />
+    <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XenoAtom.Melody.System\XenoAtom.Melody.System.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.DemoApp\XenoAtom.Melody.DemoApp.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Graphics\XenoAtom.Melody.Graphics.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
+    <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
+    <ProjectReference Include="..\XenoAtom.Qmp.McpServer\XenoAtom.Qmp.McpServer.csproj" />
+  </ItemGroup>
+
+</Project>
