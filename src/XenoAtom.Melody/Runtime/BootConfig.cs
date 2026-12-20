@@ -1,0 +1,291 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Globalization;
+
+namespace XenoAtom.Melody.Runtime;
+
+/// <summary>
+/// Boot operational mode parsed from <c>melody.mode</c> on the Linux kernel command line.
+/// </summary>
+public enum MelodyBootMode
+{
+    /// <summary>Standard self-hosting boot mode (build on first boot or source change).</summary>
+    SelfHost = 0,
+
+    /// <summary>Developer mode (allows explicit prebuilt skip and diagnostic flags when configured).</summary>
+    Dev = 1,
+}
+
+/// <summary>
+/// Parsed Melody OS boot configuration derived from Linux <c>/proc/cmdline</c>.
+/// </summary>
+public sealed class BootConfig
+{
+    /// <summary>Default readiness grace period in seconds.</summary>
+    public const int DefaultGraceSeconds = 30;
+
+    /// <summary>Default maximum consecutive launch attempts for a pending generation before rollback.</summary>
+    public const int DefaultMaxAttempts = 3;
+
+    /// <summary>Minimum allowed grace period in seconds.</summary>
+    public const int MinGraceSeconds = 1;
+
+    /// <summary>Maximum allowed grace period in seconds.</summary>
+    public const int MaxGraceSeconds = 600;
+
+    private readonly Dictionary<string, string> _rawParameters;
+
+    /// <summary>
+    /// Initializes a new <see cref="BootConfig"/>.
+    /// </summary>
+    public BootConfig(
+        MelodyBootMode mode = MelodyBootMode.SelfHost,
+        bool prebuilt = false,
+        string? consoleDevice = null,
+        int graceSeconds = DefaultGraceSeconds,
+        bool devChannelEnabled = false,
+        int maxAttempts = DefaultMaxAttempts,
+        string? rootDevice = null,
+        IReadOnlyDictionary<string, string>? rawParameters = null)
+    {
+        Mode = mode;
+        Prebuilt = prebuilt;
+        ConsoleDevice = string.IsNullOrWhiteSpace(consoleDevice) ? null : consoleDevice;
+        GraceSeconds = Math.Clamp(graceSeconds, MinGraceSeconds, MaxGraceSeconds);
+        DevChannelEnabled = devChannelEnabled;
+        MaxAttempts = Math.Clamp(maxAttempts, 1, 10);
+        RootDevice = string.IsNullOrWhiteSpace(rootDevice) ? null : rootDevice;
+        _rawParameters = rawParameters is null
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : new Dictionary<string, string>(rawParameters, StringComparer.Ordinal);
+    }
+
+    /// <summary>Gets the boot mode (<c>melody.mode=selfhost|dev</c>).</summary>
+    public MelodyBootMode Mode { get; }
+
+    /// <summary>Gets a value indicating whether prebuilt generation launch without initial build was explicitly requested (<c>melody.prebuilt=1</c>).</summary>
+    public bool Prebuilt { get; }
+
+    /// <summary>Gets the requested serial console device (from <c>melody.console=</c> or <c>console=</c>).</summary>
+    public string? ConsoleDevice { get; }
+
+    /// <summary>Gets the readiness grace timeout in seconds (<c>melody.grace_sec=</c>).</summary>
+    public int GraceSeconds { get; }
+
+    /// <summary>Gets the readiness grace timeout as a <see cref="TimeSpan"/>.</summary>
+    public TimeSpan GracePeriod => TimeSpan.FromSeconds(GraceSeconds);
+
+    /// <summary>
+    /// Gets a value indicating whether the admin-equivalent virtio-serial dev channel
+    /// (<c>guest_sync</c> and <c>guest_rebuild</c>) is explicitly enabled (<c>melody.dev_channel=1</c>).
+    /// Always <see langword="false"/> unless explicitly opted in.
+    /// </summary>
+    public bool DevChannelEnabled { get; }
+
+    /// <summary>Gets the maximum launch attempts for a pending generation before automatic rollback (<c>melody.max_attempts=</c>).</summary>
+    public int MaxAttempts { get; }
+
+    /// <summary>Gets the optional persistent storage block device path (<c>melody.root=</c>).</summary>
+    public string? RootDevice { get; }
+
+    /// <summary>Gets all raw parsed command-line key/value tokens.</summary>
+    public IReadOnlyDictionary<string, string> RawParameters => _rawParameters;
+
+    /// <summary>
+    /// Reads and parses <c>/proc/cmdline</c>, returning default <see cref="BootConfig"/> if unavailable.
+    /// </summary>
+    /// <param name="procCmdlinePath">Path to kernel command-line file (defaults to <c>/proc/cmdline</c>).</param>
+    /// <returns>The parsed <see cref="BootConfig"/>.</returns>
+    public static BootConfig LoadFromProcCmdline(string procCmdlinePath = "/proc/cmdline")
+    {
+        try
+        {
+            if (File.Exists(procCmdlinePath))
+            {
+                return Parse(File.ReadAllText(procCmdlinePath));
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+
+        return new BootConfig();
+    }
+
+    /// <summary>
+    /// Parses a Linux kernel command-line string into a <see cref="BootConfig"/>.
+    /// Supports quoted values and standard <c>key=value</c> tokens.
+    /// </summary>
+    /// <param name="commandLine">Raw kernel command line text.</param>
+    /// <returns>The parsed <see cref="BootConfig"/>.</returns>
+    public static BootConfig Parse(string? commandLine)
+    {
+        var raw = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(commandLine))
+        {
+            return new BootConfig();
+        }
+
+        List<string> tokens = Tokenize(commandLine);
+        MelodyBootMode mode = MelodyBootMode.SelfHost;
+        bool prebuilt = false;
+        string? melodyConsole = null;
+        string? kernelConsole = null;
+        int graceSec = DefaultGraceSeconds;
+        bool devChannel = false;
+        int maxAttempts = DefaultMaxAttempts;
+        string? rootDevice = null;
+
+        foreach (string token in tokens)
+        {
+            int eq = token.IndexOf('=');
+            string key;
+            string value;
+            if (eq < 0)
+            {
+                key = token;
+                value = string.Empty;
+            }
+            else
+            {
+                key = token[..eq];
+                value = Unquote(token[(eq + 1)..]);
+            }
+
+            if (key.Length == 0)
+            {
+                continue;
+            }
+
+            raw[key] = value;
+
+            switch (key)
+            {
+                case "melody.mode":
+                    if (string.Equals(value, "dev", StringComparison.OrdinalIgnoreCase))
+                    {
+                        mode = MelodyBootMode.Dev;
+                    }
+                    else if (string.Equals(value, "selfhost", StringComparison.OrdinalIgnoreCase))
+                    {
+                        mode = MelodyBootMode.SelfHost;
+                    }
+
+                    break;
+
+                case "melody.prebuilt":
+                    prebuilt = ParseBoolFlag(value);
+                    break;
+
+                case "melody.console":
+                    if (!string.IsNullOrWhiteSpace(value))
+                    {
+                        melodyConsole = value;
+                    }
+
+                    break;
+
+                case "console":
+                    if (!string.IsNullOrWhiteSpace(value))
+                    {
+                        // Strip optional baud/parity suffix like ttyS0,115200n8
+                        int comma = value.IndexOf(',');
+                        kernelConsole = comma >= 0 ? value[..comma] : value;
+                    }
+
+                    break;
+
+                case "melody.grace_sec":
+                    if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedGrace))
+                    {
+                        graceSec = parsedGrace;
+                    }
+
+                    break;
+
+                case "melody.dev_channel":
+                    devChannel = ParseBoolFlag(value);
+                    break;
+
+                case "melody.max_attempts":
+                    if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedMax))
+                    {
+                        maxAttempts = parsedMax;
+                    }
+
+                    break;
+
+                case "melody.root":
+                    if (!string.IsNullOrWhiteSpace(value))
+                    {
+                        rootDevice = value;
+                    }
+
+                    break;
+            }
+        }
+
+        return new BootConfig(
+            mode: mode,
+            prebuilt: prebuilt,
+            consoleDevice: melodyConsole ?? kernelConsole,
+            graceSeconds: graceSec,
+            devChannelEnabled: devChannel,
+            maxAttempts: maxAttempts,
+            rootDevice: rootDevice,
+            rawParameters: raw);
+    }
+
+    private static bool ParseBoolFlag(string value) =>
+        value is "1" or "true" or "TRUE" or "True" or "yes" or "on";
+
+    private static string Unquote(string value)
+    {
+        if (value.Length >= 2 && value[0] == '"' && value[^1] == '"')
+        {
+            return value[1..^1];
+        }
+
+        return value;
+    }
+
+    private static List<string> Tokenize(string input)
+    {
+        var result = new List<string>();
+        int i = 0;
+        int len = input.Length;
+        while (i < len)
+        {
+            while (i < len && char.IsWhiteSpace(input[i]))
+            {
+                i++;
+            }
+
+            if (i >= len)
+            {
+                break;
+            }
+
+            int start = i;
+            bool inQuotes = false;
+            while (i < len && (inQuotes || !char.IsWhiteSpace(input[i])))
+            {
+                if (input[i] == '"')
+                {
+                    inQuotes = !inQuotes;
+                }
+
+                i++;
+            }
+
+            result.Add(input[start..i]);
+        }
+
+        return result;
+    }
+}

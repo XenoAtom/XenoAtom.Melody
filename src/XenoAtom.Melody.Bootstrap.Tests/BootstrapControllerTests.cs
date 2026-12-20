@@ -1,0 +1,502 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.Linux;
+using XenoAtom.Linux.Process;
+using XenoAtom.Melody.Devices;
+using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Runtime;
+
+namespace XenoAtom.Melody.Bootstrap.Tests;
+
+[TestClass]
+public sealed class BootstrapControllerTests
+{
+    [TestMethod]
+    public void SourceIdentityUsesInstalledSdkVersionsRatherThanBootstrapRuntimeVersion()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-sdk-identity-").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "sdk", "11.0.200"));
+            Directory.CreateDirectory(Path.Combine(root, "sdk", "11.0.100"));
+            Assert.AreEqual("11.0.100;11.0.200", LinuxBootstrapPlatform.GetInstalledSdkIdentity(root));
+            Directory.CreateDirectory(Path.Combine(root, "sdk", "11.0.300"));
+            Assert.AreEqual("11.0.100;11.0.200;11.0.300", LinuxBootstrapPlatform.GetInstalledSdkIdentity(root));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    public async Task FailedPersistentMountNeverLaunchesFromUnderlyingDirectory()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-mount-failure-").FullName;
+        try
+        {
+            var store = new GenerationStore(root);
+            InstallFakeGeneration(store, "old");
+            store.ConfirmActiveGeneration("old");
+            var platform = new FakeBootstrapPlatform(store) { MountSucceeded = false };
+            var controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1"), store, platform,
+                new BoundedRingLogger(16), new StringReader("poweroff\n"), new StringWriter());
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.AreEqual(0, platform.LaunchedGenerations.Count);
+            Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    public void OrphanReaperLeavesSupervisedExitForItsPidfd()
+    {
+        var children = new Queue<int>([12, 42, 13]);
+        var reaped = new List<int>();
+        int count = LinuxBootstrapPlatform.ReapUnownedChildren(
+            () => children.TryPeek(out int pid) ? pid : 0,
+            pid => { reaped.Add(pid); children.Dequeue(); return true; }, 42);
+        Assert.AreEqual(1, count);
+        CollectionAssert.AreEqual(new[] { 12 }, reaped);
+        Assert.AreEqual(42, children.Peek());
+    }
+
+    [TestMethod]
+    public async Task RecoveryCommandFailureDoesNotTerminateRecovery()
+    {
+        var output = new StringWriter();
+        var console = new RecoveryConsole(new StringReader("rebuild\npoweroff\n"), output,
+            new BoundedRingLogger(16), () => "status",
+            _ => throw new IOException("build unavailable"), () => (false, "none"));
+        Assert.AreEqual(RecoveryAction.PowerOff, await console.RunAsync("test"));
+        StringAssert.Contains(output.ToString(), "build unavailable");
+    }
+
+    [TestMethod]
+    public async Task ShutdownCancelsPendingRecoveryReadAndStillSyncs()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-shutdown-").FullName;
+        var reader = new BlockingReader();
+        try
+        {
+            var store = new GenerationStore(root);
+            var platform = new FakeBootstrapPlatform(store);
+            var controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1"), store, platform,
+                new BoundedRingLogger(16), reader, new StringWriter());
+            Task run = controller.RunAsync();
+            await reader.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            controller.RequestShutdown();
+            await run.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.IsTrue(platform.SyncedFilesystems);
+            Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
+        }
+        finally { reader.Release.Set(); Directory.Delete(root, true); }
+    }
+
+    private sealed class BlockingReader : TextReader
+    {
+        internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal ManualResetEventSlim Release { get; } = new();
+        public override string? ReadLine() { Started.SetResult(); Release.Wait(); return null; }
+    }
+
+    [TestMethod]
+    public async Task FirstBoot_BuildsPendingGeneration_ConfirmsOnReadiness_ReapsOrphans_AndCleanlyShutsDown()
+    {
+        string tempBin = Directory.CreateTempSubdirectory("melody-boot-first-").FullName;
+        try
+        {
+            var store = new GenerationStore(tempBin, defaultMaxAttempts: 2);
+            var logger = new BoundedRingLogger(64);
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                SourceIdentity = "gen-v1",
+                PendingOrphansToReap = 3,
+            };
+
+            BootstrapController? controller = null;
+            platform.OnLaunchSystem = (genId, _) => new FakeSystemHandle(
+                pid: 42,
+                generationId: genId,
+                becomesReady: true,
+                onAfterReady: () => controller!.RequestShutdown(RebootCommand.PowerOff));
+
+            var config = BootConfig.Parse("melody.mode=selfhost melody.grace_sec=5");
+            controller = new BootstrapController(
+                config,
+                store,
+                platform,
+                logger,
+                new StringReader(string.Empty),
+                new StringWriter(),
+                new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
+
+            int exitCode = await controller.RunAsync();
+            Assert.AreEqual(0, exitCode);
+            Assert.AreEqual(1, platform.BuildCalls.Count);
+            Assert.AreEqual("gen-v1", platform.BuildCalls[0]);
+            Assert.AreEqual(1, platform.LaunchedGenerations.Count);
+            Assert.AreEqual(3L, controller.TotalReapedChildren);
+            Assert.IsTrue(platform.SyncedFilesystems);
+            Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
+
+            BootRecord record = store.LoadBootRecord(out bool corrupted);
+            Assert.IsFalse(corrupted);
+            Assert.AreEqual("gen-v1", record.ConfirmedGenerationId);
+            Assert.IsNull(record.PendingGenerationId);
+        }
+        finally
+        {
+            Directory.Delete(tempBin, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task WarmBoot_SkipsBuildWhenConfirmedGenerationMatchesSourceHash()
+    {
+        string tempBin = Directory.CreateTempSubdirectory("melody-boot-warm-").FullName;
+        try
+        {
+            var store = new GenerationStore(tempBin, defaultMaxAttempts: 2);
+            InstallFakeGeneration(store, "gen-warm");
+            store.ConfirmActiveGeneration("gen-warm");
+
+            var logger = new BoundedRingLogger(64);
+            var platform = new FakeBootstrapPlatform(store) { SourceIdentity = "gen-warm" };
+
+            BootstrapController? controller = null;
+            platform.OnLaunchSystem = (genId, _) => new FakeSystemHandle(
+                pid: 100,
+                generationId: genId,
+                becomesReady: true,
+                onAfterReady: () => controller!.RequestShutdown(RebootCommand.Restart));
+
+            controller = new BootstrapController(
+                BootConfig.Parse("melody.mode=selfhost"),
+                store,
+                platform,
+                logger,
+                new StringReader(string.Empty),
+                new StringWriter(),
+                new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
+
+            await controller.RunAsync();
+            Assert.AreEqual(0, platform.BuildCalls.Count, "Warm boot must skip redundant build.");
+            CollectionAssert.AreEqual(new[] { "gen-warm" }, platform.LaunchedGenerations);
+            Assert.AreEqual(RebootCommand.Restart, platform.ExecutedReboot);
+        }
+        finally
+        {
+            Directory.Delete(tempBin, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task FailedBuild_FallsBackToExistingConfirmedGeneration()
+    {
+        string tempBin = Directory.CreateTempSubdirectory("melody-boot-buildfail-").FullName;
+        try
+        {
+            var store = new GenerationStore(tempBin, defaultMaxAttempts: 2);
+            InstallFakeGeneration(store, "gen-good");
+            store.ConfirmActiveGeneration("gen-good");
+
+            var logger = new BoundedRingLogger(64);
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                SourceIdentity = "gen-broken-src",
+                FailBuild = true,
+            };
+
+            BootstrapController? controller = null;
+            platform.OnLaunchSystem = (genId, _) => new FakeSystemHandle(
+                pid: 101,
+                generationId: genId,
+                becomesReady: true,
+                onAfterReady: () => controller!.RequestShutdown(RebootCommand.PowerOff));
+
+            controller = new BootstrapController(
+                BootConfig.Parse("melody.mode=selfhost"),
+                store,
+                platform,
+                logger,
+                new StringReader(string.Empty),
+                new StringWriter(),
+                new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
+
+            await controller.RunAsync();
+            Assert.AreEqual(1, platform.BuildCalls.Count);
+            CollectionAssert.AreEqual(new[] { "gen-good" }, platform.LaunchedGenerations);
+        }
+        finally
+        {
+            Directory.Delete(tempBin, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task PendingCrashBeforeReady_RollsBackToConfirmedGenerationAfterBoundedRetries()
+    {
+        string tempBin = Directory.CreateTempSubdirectory("melody-boot-rollback-").FullName;
+        try
+        {
+            var store = new GenerationStore(tempBin, defaultMaxAttempts: 2);
+            InstallFakeGeneration(store, "gen-v1");
+            store.ConfirmActiveGeneration("gen-v1");
+
+            var logger = new BoundedRingLogger(64);
+            var platform = new FakeBootstrapPlatform(store) { SourceIdentity = "gen-v2-bad" };
+
+            int cleanupCount = 0;
+            BootstrapController? controller = null;
+            platform.OnLaunchSystem = (genId, _) =>
+            {
+                bool ok = genId == "gen-v1";
+                return new FakeSystemHandle(
+                    pid: ok ? 200 : 199,
+                    generationId: genId,
+                    becomesReady: ok,
+                    onAfterReady: ok ? () => controller!.RequestShutdown(RebootCommand.PowerOff) : null,
+                    onStop: () => cleanupCount++);
+            };
+
+            controller = new BootstrapController(
+                BootConfig.Parse("melody.mode=selfhost melody.max_attempts=2"),
+                store,
+                platform,
+                logger,
+                new StringReader(string.Empty),
+                new StringWriter(),
+                new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
+
+            await controller.RunAsync();
+
+            // gen-v2-bad tried twice (max_attempts=2), then rolled back cleanly to gen-v1!
+            CollectionAssert.AreEqual(new[] { "gen-v2-bad", "gen-v2-bad", "gen-v1" }, platform.LaunchedGenerations);
+            Assert.AreEqual(3, cleanupCount, "Every launched generation must clean up its cgroup on stop/crash.");
+
+            BootRecord finalRecord = store.LoadBootRecord(out _);
+            Assert.AreEqual("gen-v1", finalRecord.ConfirmedGenerationId);
+            Assert.IsNull(finalRecord.PendingGenerationId);
+        }
+        finally
+        {
+            Directory.Delete(tempBin, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task RecoveryConsole_StatusLogsRebuildAndRebootCommands()
+    {
+        string tempBin = Directory.CreateTempSubdirectory("melody-boot-recovery-").FullName;
+        try
+        {
+            var store = new GenerationStore(tempBin, defaultMaxAttempts: 1);
+            var logger = new BoundedRingLogger(64);
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                SourceIdentity = "gen-fixed",
+                FailBuild = true, // First boot build fails -> no predecessor -> enters recovery!
+            };
+
+            // Script serial recovery commands: status -> logs -> rebuild (now succeeds!) -> Stage 2 starts & triggers shutdown!
+            // Also test a second run with explicit `reboot` command.
+            int buildAttempt = 0;
+            platform.CustomBuildHandler = (genId, _) =>
+            {
+                buildAttempt++;
+                if (buildAttempt == 1)
+                {
+                    return Task.FromResult(new BuildWorkerResult(false, genId, null, 10, "compile error CS1002"));
+                }
+
+                InstallFakeGeneration(store, genId);
+                return Task.FromResult(new BuildWorkerResult(true, genId, store.GetGenerationDirectory(genId), 20, "build ok"));
+            };
+
+            BootstrapController? controller = null;
+            platform.OnLaunchSystem = (genId, _) => new FakeSystemHandle(
+                pid: 300,
+                generationId: genId,
+                becomesReady: true,
+                onAfterReady: () => controller!.RequestShutdown(RebootCommand.PowerOff));
+
+            var output = new StringWriter();
+            var input = new StringReader("status\nlogs\nrebuild\n");
+            controller = new BootstrapController(
+                BootConfig.Parse("melody.mode=selfhost"),
+                store,
+                platform,
+                logger,
+                input,
+                output,
+                new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
+
+            await controller.RunAsync();
+
+            string consoleText = output.ToString();
+            StringAssert.Contains(consoleText, "MELODY OS STAGE 1 RECOVERY CONSOLE");
+            StringAssert.Contains(consoleText, "Confirmed generation: (none)");
+            StringAssert.Contains(consoleText, "compile error CS1002");
+            StringAssert.Contains(consoleText, "Rebuild succeeded; returning to supervision loop.");
+            CollectionAssert.AreEqual(new[] { "gen-fixed" }, platform.LaunchedGenerations);
+
+            // Second test: recovery console `reboot` command triggers clean RebootCommand.Restart.
+            string emptyBin = Path.Combine(tempBin, "empty-bin");
+            Directory.CreateDirectory(emptyBin);
+            var emptyStore = new GenerationStore(emptyBin, defaultMaxAttempts: 1);
+            var rebootPlatform = new FakeBootstrapPlatform(emptyStore) { SourceIdentity = null };
+            var rebootOut = new StringWriter();
+            var rebootController = new BootstrapController(
+                BootConfig.Parse("melody.mode=selfhost"),
+                emptyStore,
+                rebootPlatform,
+                new BoundedRingLogger(32),
+                new StringReader("help\nreboot\n"),
+                rebootOut);
+
+            await rebootController.RunAsync();
+            Assert.IsTrue(rebootPlatform.SyncedFilesystems);
+            Assert.AreEqual(RebootCommand.Restart, rebootPlatform.ExecutedReboot);
+            StringAssert.Contains(rebootOut.ToString(), "Available commands:");
+        }
+        finally
+        {
+            Directory.Delete(tempBin, recursive: true);
+        }
+    }
+
+    private static void InstallFakeGeneration(GenerationStore store, string genId)
+    {
+        string stage = Path.Combine(store.RootDirectory, ".fake-stage-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stage);
+        File.WriteAllText(Path.Combine(stage, "XenoAtom.Melody.System.dll"), "fake-system-assembly-" + genId);
+        store.StageAndInstallGeneration(genId, stage, ["XenoAtom.Melody.System.dll"]);
+    }
+
+    private sealed class FakeBootstrapPlatform : IBootstrapPlatform
+    {
+        private readonly GenerationStore _store;
+
+        public FakeBootstrapPlatform(GenerationStore store)
+        {
+            _store = store;
+        }
+
+        public string? SourceIdentity { get; set; }
+        public bool FailBuild { get; set; }
+        public bool MountSucceeded { get; set; } = true;
+        public int PendingOrphansToReap { get; set; }
+        public bool SyncedFilesystems { get; private set; }
+        public RebootCommand? ExecutedReboot { get; private set; }
+        public List<string> BuildCalls { get; } = [];
+        public List<string> LaunchedGenerations { get; } = [];
+        public Func<string, CancellationToken, Task<BuildWorkerResult>>? CustomBuildHandler { get; set; }
+        public Func<string, string, ISystemProcessHandle>? OnLaunchSystem { get; set; }
+
+        public EarlySystemInitReport InitializeEarlySystem(BootConfig config) => new()
+        {
+            Mounts = [],
+            KernelFeatures = new KernelFeatures
+            {
+                KernelRelease = "6.12.21-melody-test",
+                PageSize = 4096,
+                LandlockAbiVersion = 6,
+                SeccompSupported = true,
+                OpenAt2Supported = true,
+                PidFdSupported = true,
+            },
+            ClockPlausible = true,
+            ObservedUtcTime = DateTimeOffset.UtcNow,
+            EntropyReady = true,
+            LoopbackUp = true,
+        };
+
+        public ModuleLoadReport LoadBootModules(string moduleListPath) => new([]);
+
+        public bool MountPersistentStorage(BootConfig config) => MountSucceeded;
+
+        public string? ComputeSourceIdentity(BootConfig config) => SourceIdentity;
+
+        public Task<BuildWorkerResult> RunBuildAsync(string generationId, CancellationToken cancellationToken)
+        {
+            BuildCalls.Add(generationId);
+            if (CustomBuildHandler is not null)
+            {
+                return CustomBuildHandler(generationId, cancellationToken);
+            }
+
+            if (FailBuild)
+            {
+                return Task.FromResult(new BuildWorkerResult(false, generationId, null, 15, "simulated build failure"));
+            }
+
+            InstallFakeGeneration(_store, generationId);
+            return Task.FromResult(new BuildWorkerResult(true, generationId, _store.GetGenerationDirectory(generationId), 25, "ok"));
+        }
+
+        public ISystemProcessHandle LaunchSystem(string generationId, string generationDirectory, BootConfig config)
+        {
+            LaunchedGenerations.Add(generationId);
+            return OnLaunchSystem?.Invoke(generationId, generationDirectory)
+                ?? new FakeSystemHandle(99, generationId, becomesReady: true);
+        }
+
+        public int ReapOrphanedChildren()
+        {
+            int n = PendingOrphansToReap;
+            PendingOrphansToReap = 0;
+            return n;
+        }
+
+        public void SyncFilesystems() => SyncedFilesystems = true;
+
+        public void ExecuteReboot(RebootCommand command) => ExecutedReboot = command;
+    }
+
+    private sealed class FakeSystemHandle : ISystemProcessHandle
+    {
+        private readonly bool _becomesReady;
+        private readonly Action? _onAfterReady;
+        private readonly Action? _onStop;
+        private bool _exited;
+
+        public FakeSystemHandle(int pid, string generationId, bool becomesReady, Action? onAfterReady = null, Action? onStop = null)
+        {
+            Pid = pid;
+            GenerationId = generationId;
+            _becomesReady = becomesReady;
+            _onAfterReady = onAfterReady;
+            _onStop = onStop;
+            _exited = !becomesReady;
+        }
+
+        public int Pid { get; }
+        public string GenerationId { get; }
+
+        public Task<bool> WaitForReadinessAsync(TimeSpan gracePeriod, CancellationToken cancellationToken)
+        {
+            if (_becomesReady)
+            {
+                _onAfterReady?.Invoke();
+            }
+
+            return Task.FromResult(_becomesReady);
+        }
+
+        public bool TryPollExit(out int exitCode)
+        {
+            exitCode = _exited ? 1 : 0;
+            return _exited;
+        }
+
+        public void StopAndCleanup()
+        {
+            _exited = true;
+            _onStop?.Invoke();
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+}

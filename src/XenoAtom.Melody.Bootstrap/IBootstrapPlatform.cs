@@ -1,0 +1,71 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.Linux.Process;
+using XenoAtom.Melody.Devices;
+using XenoAtom.Melody.Runtime;
+
+namespace XenoAtom.Melody.Bootstrap;
+
+/// <summary>
+/// Represents a running Stage 2 <c>XenoAtom.Melody.System</c> instance supervised by PID 1.
+/// </summary>
+public interface ISystemProcessHandle : IDisposable
+{
+    /// <summary>Gets the Linux process ID of the launched Stage 2 process.</summary>
+    int Pid { get; }
+
+    /// <summary>Gets the immutable generation identifier launched by this handle.</summary>
+    string GenerationId { get; }
+
+    /// <summary>
+    /// Waits for the generation-bound readiness heartbeat within <paramref name="gracePeriod"/>.
+    /// </summary>
+    Task<bool> WaitForReadinessAsync(TimeSpan gracePeriod, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Checks whether the Stage 2 process has exited and returns its exit code or terminating signal.
+    /// </summary>
+    bool TryPollExit(out int exitCode);
+
+    /// <summary>
+    /// Cleanly terminates Stage 2, tears down its cgroup, and reaps the child process.
+    /// </summary>
+    void StopAndCleanup();
+}
+
+/// <summary>
+/// Platform boundary for <see cref="BootstrapController"/> enabling deterministic unit testing
+/// of the entire PID 1 boot, build, readiness, rollback, reaping, and recovery state machine.
+/// </summary>
+public interface IBootstrapPlatform
+{
+    /// <summary>Runs Stage 1 kernel filesystem mounts, feature probes, RTC check, entropy wait, and loopback bring-up.</summary>
+    EarlySystemInitReport InitializeEarlySystem(BootConfig config);
+
+    /// <summary>Loads prebuilt Stage 1 boot kernel modules from the module list.</summary>
+    ModuleLoadReport LoadBootModules(string moduleListPath);
+
+    /// <summary>Mounts persistent storage beneath <c>/melody</c> if configured (never auto-formats on failure).</summary>
+    bool MountPersistentStorage(BootConfig config);
+
+    /// <summary>Computes the frozen source-tree generation identity hash, or returns <see langword="null"/> if sources are absent.</summary>
+    string? ComputeSourceIdentity(BootConfig config);
+
+    /// <summary>Executes the isolated offline build worker to build and install <paramref name="generationId"/>.</summary>
+    Task<BuildWorkerResult> RunBuildAsync(string generationId, CancellationToken cancellationToken);
+
+    /// <summary>Launches Stage 2 (<c>XenoAtom.Melody.System.dll</c>) for an exact immutable generation.</summary>
+    ISystemProcessHandle LaunchSystem(string generationId, string generationDirectory, BootConfig config);
+
+    /// <summary>Reaps all exited orphaned child processes via nonblocking <c>waitid(P_ALL, ...)</c>.</summary>
+    /// <returns>The number of reaped children.</returns>
+    int ReapOrphanedChildren();
+
+    /// <summary>Flushes dirty buffers on mounted filesystems prior to reboot/poweroff.</summary>
+    void SyncFilesystems();
+
+    /// <summary>Invokes Linux <c>reboot(2)</c> with the requested shutdown command.</summary>
+    void ExecuteReboot(RebootCommand command);
+}
