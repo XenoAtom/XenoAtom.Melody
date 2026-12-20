@@ -1,0 +1,174 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Runtime;
+
+namespace XenoAtom.Melody.Bootstrap;
+
+/// <summary>
+/// Exit action requested by the operator from the immutable serial <see cref="RecoveryConsole"/>.
+/// </summary>
+public enum RecoveryAction
+{
+    /// <summary>Retry launching the active/newly-built generation.</summary>
+    RetryLaunch = 0,
+
+    /// <summary>Sync filesystems and reboot the machine.</summary>
+    Reboot = 1,
+
+    /// <summary>Sync filesystems and power off the machine.</summary>
+    PowerOff = 2,
+
+    /// <summary>Input stream closed (EOF) or canceled.</summary>
+    Exit = 3,
+}
+
+/// <summary>
+/// Immutable PID 1 serial recovery console entered when no healthy OS generation can be launched.
+/// Supports <c>help</c>, <c>status</c>, <c>logs</c>, <c>rebuild</c>, <c>rollback</c>, <c>reboot</c>, and <c>poweroff</c>.
+/// </summary>
+public sealed class RecoveryConsole
+{
+    private readonly TextReader _input;
+    private readonly TextWriter _output;
+    private readonly BoundedRingLogger _logger;
+    private readonly Func<string> _statusProvider;
+    private readonly Func<CancellationToken, Task<(bool Succeeded, string Message)>> _rebuildHandler;
+    private readonly Func<(bool Succeeded, string Message)> _rollbackHandler;
+
+    /// <summary>
+    /// Initializes a new <see cref="RecoveryConsole"/>.
+    /// </summary>
+    public RecoveryConsole(
+        TextReader input,
+        TextWriter output,
+        BoundedRingLogger logger,
+        Func<string> statusProvider,
+        Func<CancellationToken, Task<(bool Succeeded, string Message)>> rebuildHandler,
+        Func<(bool Succeeded, string Message)> rollbackHandler)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(statusProvider);
+        ArgumentNullException.ThrowIfNull(rebuildHandler);
+        ArgumentNullException.ThrowIfNull(rollbackHandler);
+
+        _input = input;
+        _output = output;
+        _logger = logger;
+        _statusProvider = statusProvider;
+        _rebuildHandler = rebuildHandler;
+        _rollbackHandler = rollbackHandler;
+    }
+
+    /// <summary>
+    /// Runs the interactive serial recovery prompt until the operator requests a relaunch,
+    /// reboot, poweroff, or the input stream closes.
+    /// </summary>
+    public async Task<RecoveryAction> RunAsync(string reason, CancellationToken cancellationToken = default)
+    {
+        await _output.WriteLineAsync("============================================================").ConfigureAwait(false);
+        await _output.WriteLineAsync("MELODY OS STAGE 1 RECOVERY CONSOLE").ConfigureAwait(false);
+        await _output.WriteLineAsync($"Reason: {reason}").ConfigureAwait(false);
+        await _output.WriteLineAsync("Commands: status | logs | rebuild | rollback | reboot | poweroff | help").ConfigureAwait(false);
+        await _output.WriteLineAsync("============================================================").ConfigureAwait(false);
+        await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            await _output.WriteAsync("melody-recovery> ").ConfigureAwait(false);
+            await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+
+            // Console.In is a synchronous TextReader; isolate the blocking read so
+            // shutdown can interrupt recovery even without another console keystroke.
+            string? line = await Task.Run(_input.ReadLine, CancellationToken.None)
+                .WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (line is null)
+            {
+                return RecoveryAction.Exit;
+            }
+
+            string command = line.Trim().ToLowerInvariant();
+            if (command.Length == 0)
+            {
+                continue;
+            }
+
+            try
+            {
+                switch (command)
+                {
+                    case "help":
+                        await _output.WriteLineAsync("Available commands:").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  status   - Show boot record, active generation, and kernel features").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  logs     - Show recent bounded ring logger entries").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  rebuild  - Run isolated offline build and attempt boot").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  rollback - Roll back to previous known-good generation").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  reboot   - Sync filesystems and restart system").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  poweroff - Sync filesystems and power off system").ConfigureAwait(false);
+                        break;
+
+                    case "status":
+                        await _output.WriteLineAsync(_statusProvider()).ConfigureAwait(false);
+                        break;
+
+                    case "logs":
+                        await _output.WriteLineAsync(_logger.FormatRecentLogs(100)).ConfigureAwait(false);
+                        break;
+
+                    case "rebuild":
+                        await _output.WriteLineAsync("Starting isolated offline rebuild...").ConfigureAwait(false);
+                        await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+                        (bool rebuilt, string buildMsg) = await _rebuildHandler(cancellationToken).ConfigureAwait(false);
+                        await _output.WriteLineAsync(buildMsg).ConfigureAwait(false);
+                        if (rebuilt)
+                        {
+                            await _output.WriteLineAsync("Rebuild succeeded; returning to supervision loop.").ConfigureAwait(false);
+                            await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+                            return RecoveryAction.RetryLaunch;
+                        }
+
+                        break;
+
+                    case "rollback":
+                        (bool rolled, string rollMsg) = _rollbackHandler();
+                        await _output.WriteLineAsync(rollMsg).ConfigureAwait(false);
+                        if (rolled)
+                        {
+                            await _output.WriteLineAsync("Rollback selected; returning to supervision loop.").ConfigureAwait(false);
+                            await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+                            return RecoveryAction.RetryLaunch;
+                        }
+
+                        break;
+
+                    case "reboot":
+                        await _output.WriteLineAsync("Syncing filesystems and rebooting...").ConfigureAwait(false);
+                        await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+                        return RecoveryAction.Reboot;
+
+                    case "poweroff":
+                        await _output.WriteLineAsync("Syncing filesystems and powering off...").ConfigureAwait(false);
+                        await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+                        return RecoveryAction.PowerOff;
+
+                    default:
+                        await _output.WriteLineAsync($"Unknown command '{command}'. Type 'help' for available commands.").ConfigureAwait(false);
+                        break;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.Error("recovery", $"Command '{command}' failed: {ex.Message}");
+                await _output.WriteLineAsync($"Command failed: {ex.Message}").ConfigureAwait(false);
+            }
+
+            await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        return RecoveryAction.Exit;
+    }
+}

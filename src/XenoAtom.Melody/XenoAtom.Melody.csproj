@@ -3,6 +3,7 @@
     <OutputType>Library</OutputType>
     <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsPackable>true</IsPackable>
 
     <!-- Enable AOT analyzers -->
@@ -14,7 +15,7 @@
     <Copyright>Alexandre Mutel</Copyright>
     <NeutralLanguage>en-US</NeutralLanguage>
     <Authors>Alexandre Mutel</Authors>
-    <PackageTags>tag1;tag2;tag3</PackageTags>
+    <PackageTags>melody;os;linux;capabilities;ipc</PackageTags>
     <PackageReadmeFile>readme.md</PackageReadmeFile>
     <PackageIcon>XenoAtom.Melody.png</PackageIcon>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
@@ -29,6 +30,11 @@
   <ItemGroup>
     <None Include="$(MSBuildThisFileDirectory)../../img/XenoAtom.Melody.png" Pack="true" PackagePath="/" />
     <None Include="$(MSBuildThisFileDirectory)../../readme.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="XenoAtom.Melody.Tests" />
+    <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,0 +1,314 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Text;
+using XenoAtom.Linux;
+using XenoAtom.Linux.FileSystem;
+using XenoAtom.Linux.Process;
+using XenoAtom.Melody.Capabilities;
+using XenoAtom.Melody.Devices;
+using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Runtime;
+
+namespace XenoAtom.Melody.Bootstrap;
+
+/// <summary>
+/// Live Linux PID 1 implementation of <see cref="IBootstrapPlatform"/> backed by <see cref="EarlySystemInit"/>,
+/// <see cref="ModuleLoader"/>, <see cref="IsolatedBuildWorker"/>, <see cref="ComponentSupervisor"/>,
+/// and direct <see cref="LinuxSyscall"/> child reaping and shutdown calls.
+/// </summary>
+public sealed unsafe class LinuxBootstrapPlatform : IBootstrapPlatform
+{
+    private const int PAll = 0;
+
+    private readonly GenerationStore _generationStore;
+    private readonly BuildWorkerOptions _buildOptions;
+    private readonly ComponentSupervisor _supervisor;
+    private readonly BoundedRingLogger _logger;
+    private readonly ModuleLoader _moduleLoader;
+    private ISystemProcessHandle? _activeSystem;
+
+    /// <summary>
+    /// Initializes a new <see cref="LinuxBootstrapPlatform"/>.
+    /// </summary>
+    public LinuxBootstrapPlatform(
+        GenerationStore generationStore,
+        BuildWorkerOptions buildOptions,
+        BoundedRingLogger logger,
+        ComponentSupervisor? supervisor = null,
+        ModuleLoader? moduleLoader = null)
+    {
+        ArgumentNullException.ThrowIfNull(generationStore);
+        ArgumentNullException.ThrowIfNull(buildOptions);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        _generationStore = generationStore;
+        _buildOptions = buildOptions;
+        _logger = logger;
+        _supervisor = supervisor ?? new ComponentSupervisor();
+        _moduleLoader = moduleLoader ?? new ModuleLoader();
+    }
+
+    /// <inheritdoc />
+    public EarlySystemInitReport InitializeEarlySystem(BootConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        return EarlySystemInit.Initialize(bringUpLoopback: true);
+    }
+
+    /// <inheritdoc />
+    public ModuleLoadReport LoadBootModules(string moduleListPath) =>
+        _moduleLoader.LoadFromBootList(moduleListPath);
+
+    /// <inheritdoc />
+    public bool MountPersistentStorage(BootConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        if (string.IsNullOrWhiteSpace(config.RootDevice))
+        {
+            return true;
+        }
+
+        MountStepResult res = EarlySystemInit.MountBlockDevice(config.RootDevice, "/melody", fsType: "ext4");
+        if (!res.Succeeded)
+        {
+            _logger.Error("bootstrap", $"Failed to mount persistent storage '{config.RootDevice}' on /melody: {res.Error}");
+        }
+
+        return res.Succeeded;
+    }
+
+    /// <inheritdoc />
+    public string? ComputeSourceIdentity(BootConfig config)
+    {
+        if (!Directory.Exists(_buildOptions.SourceDirectory))
+        {
+            return null;
+        }
+
+        var inputs = new SourceIdentityInputs
+        {
+            SourceRoot = _buildOptions.SourceDirectory,
+            SdkVersion = GetInstalledSdkIdentity(_buildOptions.DotnetRoot),
+            TargetRid = LinuxRuntimeInfo.CurrentArchitecture == LinuxArchitecture.Arm64 ? "linux-musl-arm64" : "linux-musl-x64",
+            BuildOptions = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["Configuration"] = _buildOptions.Configuration,
+                ["Project"] = _buildOptions.ProjectRelativePath,
+            },
+        };
+
+        return GenerationStore.ComputeSourceIdentity(inputs);
+    }
+
+    // The bootstrap runtime version is not the SDK version used by dotnet build.
+    // Include all installed SDK version directories; global.json is already part
+    // of the source tree identity and controls selection between those versions.
+    internal static string GetInstalledSdkIdentity(string dotnetRoot)
+    {
+        string sdkRoot = Path.Combine(dotnetRoot, "sdk");
+        if (!Directory.Exists(sdkRoot)) throw new DirectoryNotFoundException("The build SDK directory is missing.");
+        string[] versions = Directory.EnumerateDirectories(sdkRoot).Select(Path.GetFileName)
+            .Where(static name => name is not null).Order(StringComparer.Ordinal).Select(static name => name!).ToArray();
+        if (versions.Length == 0) throw new InvalidDataException("No build SDK is installed.");
+        return string.Join(';', versions);
+    }
+
+    /// <inheritdoc />
+    public Task<BuildWorkerResult> RunBuildAsync(string generationId, CancellationToken cancellationToken)
+    {
+        var worker = new IsolatedBuildWorker(_buildOptions, _generationStore);
+        return worker.BuildAndInstallAsync(generationId, targetProjectOverride: null, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public ISystemProcessHandle LaunchSystem(string generationId, string generationDirectory, BootConfig config)
+    {
+        string entryDll = Path.Combine(generationDirectory, "XenoAtom.Melody.System.dll");
+        var grant = new CapabilityGrant(
+            componentId: "melody.system",
+            generationId: generationId,
+            entry: "XenoAtom.Melody.System.dll",
+            profile: IsolationProfile.System,
+            network: NetworkIsolationMode.LoopbackOnly,
+            quota: ResourceQuota.DefaultSystem,
+            requireLandlockV6: false,
+            directories: new Dictionary<string, ResolvedDirectoryGrant>(StringComparer.Ordinal),
+            devices: new Dictionary<string, ResolvedDeviceGrant>(StringComparer.Ordinal),
+            services: new HashSet<string>(StringComparer.Ordinal));
+
+        var env = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["DOTNET_ROOT"] = _buildOptions.DotnetRoot,
+            ["PATH"] = _buildOptions.DotnetRoot,
+            ["HOME"] = "/run/melody-system",
+            ["TMPDIR"] = "/tmp",
+            ["DOTNET_EnableWriteXorExecute"] = "1",
+            ["MELODY_DEV_CHANNEL"] = config.DevChannelEnabled ? "1" : "0",
+            ["MELODY_BOOT_MODE"] = config.Mode == MelodyBootMode.Dev ? "dev" : "selfhost",
+        };
+
+        Directory.CreateDirectory("/run/melody-system");
+
+        var spec = new ComponentLaunchSpec
+        {
+            Grant = grant,
+            ExecutablePath = _buildOptions.DotnetExecutable,
+            Arguments = [_buildOptions.DotnetExecutable, entryDll],
+            Environment = env,
+            Uid = 0,
+            Gid = 0,
+        };
+
+        SupervisedProcess process = _supervisor.Launch(spec);
+        _activeSystem = new SupervisedSystemProcessHandle(process, () => _activeSystem = null);
+        return _activeSystem;
+    }
+
+    /// <inheritdoc />
+    public int ReapOrphanedChildren()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            return 0;
+        }
+
+        return ReapUnownedChildren(PeekExitedChild, ReapChild, _activeSystem?.Pid);
+    }
+
+    internal static int ReapUnownedChildren(Func<int> peek, Func<int, bool> reap, int? managedPid)
+    {
+        int reaped = 0;
+        while (reaped < 1024)
+        {
+            int pid = peek();
+            if (pid <= 0 || pid == managedPid || !reap(pid)) break;
+            reaped++;
+        }
+        return reaped;
+    }
+
+    private static int PeekExitedChild()
+    {
+        while (true)
+        {
+            SigInfo info = default;
+            nint raw = LinuxSyscall.Syscall5(
+                LinuxSyscallId.WaitId,
+                PAll,
+                0,
+                (nint)(&info),
+                (int)(WaitIdOptions.Exited | WaitIdOptions.NoHang | WaitIdOptions.NoWait),
+                0);
+
+            if (LinuxError.TryGetError(raw, out LinuxError err))
+            {
+                if (err == LinuxError.Interrupted)
+                {
+                    continue;
+                }
+
+                // ECHILD or any terminal error stops reaping loop.
+                return 0;
+            }
+
+            if (info.Pid <= 0)
+            {
+                return 0;
+            }
+
+            return info.Pid;
+        }
+    }
+
+    private static bool ReapChild(int pid)
+    {
+        SigInfo info = default;
+        nint reap = LinuxSyscall.Syscall5(LinuxSyscallId.WaitId, 1 /* P_PID */, pid,
+            (nint)(&info), (int)(WaitIdOptions.Exited | WaitIdOptions.NoHang), 0);
+        return !LinuxError.TryGetError(reap, out _) && info.Pid > 0;
+    }
+
+    /// <inheritdoc />
+    public void SyncFilesystems()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            return;
+        }
+
+        SyncPath("/melody");
+        SyncPath("/");
+    }
+
+    /// <inheritdoc />
+    public void ExecuteReboot(RebootCommand command)
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            return;
+        }
+
+        SyncFilesystems();
+        _ = LinuxProcess.Reboot(command);
+    }
+
+    private static void SyncPath(string path)
+    {
+        if (!Directory.Exists(path))
+        {
+            return;
+        }
+
+        OpenHow how = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec);
+        var openRes = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
+        if (openRes.TryGetValue(out OwnedFd? dirFd))
+        {
+            using (dirFd)
+            using (FdLease lease = dirFd.Borrow())
+            {
+                _ = LinuxFs.SyncFs(lease.Fd);
+            }
+        }
+    }
+
+    private sealed class SupervisedSystemProcessHandle : ISystemProcessHandle
+    {
+        private readonly SupervisedProcess _process;
+        private readonly Action _onDispose;
+
+        public SupervisedSystemProcessHandle(SupervisedProcess process, Action onDispose)
+        {
+            _process = process;
+            _onDispose = onDispose;
+        }
+
+        public int Pid => _process.Pid;
+
+        public string GenerationId => _process.GenerationId;
+
+        public Task<bool> WaitForReadinessAsync(TimeSpan gracePeriod, CancellationToken cancellationToken) =>
+            Task.Run(() => _process.WaitForReadiness(gracePeriod, cancellationToken), cancellationToken);
+
+        public bool TryPollExit(out int exitCode)
+        {
+            if (_process.TryPollExit(out SigInfo info))
+            {
+                exitCode = info.ChildCode == ChildWaitCode.Exited ? info.Status : 128 + info.Status;
+                return true;
+            }
+
+            exitCode = 0;
+            return false;
+        }
+
+        public void StopAndCleanup() => _process.StopAndReap();
+
+        public void Dispose()
+        {
+            _process.Dispose();
+            _onDispose();
+        }
+    }
+}

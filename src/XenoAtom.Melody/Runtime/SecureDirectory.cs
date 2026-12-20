@@ -1,0 +1,192 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+using XenoAtom.Linux;
+using XenoAtom.Linux.FileSystem;
+
+namespace XenoAtom.Melody.Runtime;
+
+// Keep directory identity stable while walking. Linux uses descriptor-relative
+// openat2; Windows pins every ancestor against rename/reparse changes.
+internal sealed partial class SecureDirectory : IDisposable
+{
+    private readonly OwnedFd? _fd;
+    private readonly List<SafeFileHandle> _windowsPins = [];
+    internal string PathName { get; }
+    internal string AccessPath { get; }
+
+    internal SecureDirectory(string path)
+    {
+        PathName = Path.GetFullPath(path);
+        AccessPath = PathName;
+        if (OperatingSystem.IsLinux())
+        {
+            var how = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec | OpenFlags.NoFollow,
+                resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
+            _fd = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(PathName), in how).ThrowIfError("open directory");
+            using var lease = _fd.Borrow();
+            AccessPath = $"/proc/self/fd/{lease.RawFd}";
+        }
+        else if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                var ancestors = new Stack<string>();
+                for (DirectoryInfo? info = new(PathName); info is not null; info = info.Parent) ancestors.Push(info.FullName);
+                foreach (string ancestor in ancestors)
+                {
+                    var handle = OpenWindows(ancestor, 0, directory: true);
+                    _windowsPins.Add(handle);
+                }
+            }
+            catch { Dispose(); throw; }
+        }
+        else throw new PlatformNotSupportedException("Secure filesystem operations require Linux or Windows.");
+    }
+
+    private SecureDirectory(string path, OwnedFd fd)
+    {
+        PathName = path;
+        _fd = fd;
+        using var lease = fd.Borrow();
+        AccessPath = $"/proc/self/fd/{lease.RawFd}";
+    }
+
+    internal SecureDirectory OpenDirectory(string name)
+    {
+        ValidateName(name);
+        if (_fd is null) return new SecureDirectory(Path.Combine(PathName, name));
+        using var lease = _fd.Borrow();
+        var how = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec | OpenFlags.NoFollow,
+            resolve: ResolveFlags.Beneath | ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
+        return new SecureDirectory(Path.Combine(PathName, name),
+            LinuxFs.OpenAt2(lease.Fd, Encoding.UTF8.GetBytes(name), in how).ThrowIfError("open child directory"));
+    }
+
+    internal FileStream OpenRead(string name)
+    {
+        ValidateName(name);
+        SafeFileHandle handle;
+        if (_fd is not null)
+        {
+            using var lease = _fd.Borrow();
+            var how = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.CloExec | OpenFlags.NoFollow | OpenFlags.NonBlocking,
+                resolve: ResolveFlags.Beneath | ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
+            using var fd = LinuxFs.OpenAt2(lease.Fd, Encoding.UTF8.GetBytes(name), in how).ThrowIfError("open source file");
+            using (var fileLease = fd.Borrow())
+            {
+                LinuxFs.Statx(fileLease.Fd, [], StatxAtFlags.EmptyPath, StatxMask.Type, out var stat).ThrowIfError("stat source file");
+                if ((stat.Mode & 0xF000) != 0x8000) throw new IOException("Only regular source files are supported.");
+            }
+            handle = new SafeFileHandle((nint)fd.Detach(), ownsHandle: true);
+        }
+        else handle = OpenWindows(Path.Combine(PathName, name), 0x80000000, directory: false);
+        try { return new FileStream(handle, FileAccess.Read); }
+        catch { handle.Dispose(); throw; }
+    }
+
+    internal IEnumerable<(string Name, bool IsDirectory)> Entries()
+    {
+        foreach (string path in Directory.EnumerateFileSystemEntries(AccessPath).Order(StringComparer.Ordinal))
+        {
+            var attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                throw new UnauthorizedAccessException("Source trees must not contain links or reparse points.");
+            yield return (Path.GetFileName(path), (attributes & FileAttributes.Directory) != 0);
+        }
+    }
+
+    internal void Exchange(string first, string second)
+    {
+        ValidateName(first);
+        ValidateName(second);
+        if (_fd is null) throw new PlatformNotSupportedException("Atomic directory exchange requires Linux.");
+        using var lease = _fd.Borrow();
+        LinuxFs.RenameAt2(lease.Fd, Encoding.UTF8.GetBytes(first), lease.Fd, Encoding.UTF8.GetBytes(second), RenameFlags.Exchange)
+            .ThrowIfError("exchange source tree");
+        // The rename is the commit point; a durability failure must not report a rollback.
+        _ = LinuxFs.Fsync(lease.Fd);
+    }
+
+    internal void SetOwnerRecursively(uint uid, uint gid)
+    {
+        if (_fd is null) throw new PlatformNotSupportedException();
+        using var lease = _fd.Borrow();
+        if (Fchown(lease.RawFd, uid, gid) != 0)
+            throw new IOException("Unable to set private build directory ownership.", new Win32Exception(Marshal.GetLastPInvokeError()));
+        foreach (var (name, isDirectory) in Entries())
+        {
+            if (!isDirectory) continue; // Files created by the worker already have its ownership.
+            using var child = OpenDirectory(name);
+            child.SetOwnerRecursively(uid, gid);
+        }
+    }
+
+    internal void Flush()
+    {
+        if (_fd is null) return;
+        using var lease = _fd.Borrow();
+        LinuxFs.Fsync(lease.Fd).ThrowIfError("fsync directory");
+    }
+
+    internal void FlushTree()
+    {
+        foreach (var (name, isDirectory) in Entries())
+        {
+            if (!isDirectory) continue;
+            using var child = OpenDirectory(name);
+            child.FlushTree();
+        }
+        Flush();
+    }
+
+    internal static FileStream OpenReadPath(string path)
+    {
+        string full = Path.GetFullPath(path);
+        using var directory = new SecureDirectory(Path.GetDirectoryName(full)!);
+        return directory.OpenRead(Path.GetFileName(full));
+    }
+
+    private static void ValidateName(string name)
+    {
+        if (string.IsNullOrEmpty(name) || name is "." or ".." || name.IndexOfAny(['/', '\\', '\0']) >= 0)
+            throw new UnauthorizedAccessException("Expected a single filename.");
+    }
+
+    private static SafeFileHandle OpenWindows(string path, uint access, bool directory)
+    {
+        var handle = CreateFile(path, access, 1, 0, 3, 0x00200000 | (directory ? 0x02000000u : 0), 0);
+        if (handle.IsInvalid)
+        {
+            handle.Dispose();
+            throw new IOException($"Cannot pin '{path}'.", new Win32Exception(Marshal.GetLastPInvokeError()));
+        }
+        try
+        {
+            var attributes = File.GetAttributes(handle);
+            if ((attributes & FileAttributes.ReparsePoint) != 0 ||
+                ((attributes & FileAttributes.Directory) != 0) != directory)
+                throw new UnauthorizedAccessException("Links, reparse points and unexpected file types are not permitted.");
+            return handle;
+        }
+        catch { handle.Dispose(); throw; }
+    }
+
+    [LibraryImport("kernel32.dll", EntryPoint = "CreateFileW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    private static partial SafeFileHandle CreateFile(string path, uint access, uint share, nint security, uint disposition, uint flags, nint template);
+
+    [LibraryImport("libc", EntryPoint = "fchown", SetLastError = true)]
+    private static partial int Fchown(int fd, uint uid, uint gid);
+
+    public void Dispose()
+    {
+        _fd?.Dispose();
+        foreach (var handle in _windowsPins) handle.Dispose();
+        _windowsPins.Clear();
+    }
+}

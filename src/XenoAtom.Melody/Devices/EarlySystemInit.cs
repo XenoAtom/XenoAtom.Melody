@@ -1,0 +1,330 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Text;
+using XenoAtom.Linux;
+using XenoAtom.Linux.FileSystem;
+using XenoAtom.Linux.Net;
+using XenoAtom.Linux.Process;
+
+namespace XenoAtom.Melody.Devices;
+
+/// <summary>
+/// Result of mounting a single kernel virtual filesystem or storage target during Stage 1 boot.
+/// </summary>
+/// <param name="TargetPath">Mountpoint path (for example <c>/proc</c> or <c>/tmp</c>).</param>
+/// <param name="FileSystemType">Linux filesystem type (for example <c>proc</c>, <c>tmpfs</c>, <c>cgroup2</c>).</param>
+/// <param name="Succeeded">Whether the mount succeeded or was already mounted.</param>
+/// <param name="Error">The Linux error if mounting failed.</param>
+public sealed record MountStepResult(
+    string TargetPath,
+    string FileSystemType,
+    bool Succeeded,
+    LinuxError Error);
+
+/// <summary>
+/// Complete early-boot diagnostic report produced by <see cref="EarlySystemInit.Initialize"/>.
+/// </summary>
+public sealed class EarlySystemInitReport
+{
+    /// <summary>Gets or sets the per-mountpoint results.</summary>
+    public required IReadOnlyList<MountStepResult> Mounts { get; init; }
+
+    /// <summary>Gets or sets the probed Linux kernel UAPI features.</summary>
+    public required KernelFeatures KernelFeatures { get; init; }
+
+    /// <summary>Gets or sets a value indicating whether the UTC RTC wall clock appeared plausible.</summary>
+    public bool ClockPlausible { get; init; }
+
+    /// <summary>Gets or sets the observed UTC timestamp during initialization.</summary>
+    public DateTimeOffset ObservedUtcTime { get; init; }
+
+    /// <summary>Gets or sets a value indicating whether kernel <c>getrandom(2)</c> entropy initialization succeeded.</summary>
+    public bool EntropyReady { get; init; }
+
+    /// <summary>Gets or sets a value indicating whether loopback (<c>lo</c>) was brought up via <c>RtNetlink</c>.</summary>
+    public bool LoopbackUp { get; init; }
+
+    /// <summary>Gets or sets non-fatal warnings encountered during early initialization.</summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+
+    /// <summary>Gets a value indicating whether Landlock ABI v6+ and seccomp are available for untrusted app confinement.</summary>
+    public bool StrictConfinementSupported =>
+        KernelFeatures.LandlockAbiVersion >= 6 &&
+        KernelFeatures.SeccompSupported &&
+        KernelFeatures.OpenAt2Supported &&
+        KernelFeatures.PidFdSupported;
+}
+
+/// <summary>
+/// Performs Stage 1 Linux kernel filesystem mounting, kernel feature probing, UTC RTC sanity checking,
+/// blocking <c>getrandom(2)</c> entropy readiness waiting, and loopback (<c>lo</c>) bring-up.
+/// </summary>
+public static class EarlySystemInit
+{
+    private static readonly DateTimeOffset MinPlausibleUtc = new(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset MaxPlausibleUtc = new(2100, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    /// <summary>
+    /// Validates whether <paramref name="utcTime"/> falls within a plausible modern UTC wall-clock window
+    /// without inventing or modifying wall time.
+    /// </summary>
+    public static bool IsClockPlausible(DateTimeOffset utcTime) =>
+        utcTime >= MinPlausibleUtc && utcTime < MaxPlausibleUtc;
+
+    /// <summary>
+    /// Runs Stage 1 early system initialization: mounts <c>/proc</c>, <c>/sys</c>, <c>/dev</c>, <c>/dev/pts</c>,
+    /// <c>/dev/shm</c>, <c>/run</c>, <c>/tmp</c> (<c>nodev,nosuid,noexec</c>), and cgroup v2 (<c>/sys/fs/cgroup</c>);
+    /// probes kernel features; checks UTC clock sanity; waits for <c>getrandom(2)</c> entropy; and brings up <c>lo</c>.
+    /// </summary>
+    /// <param name="bringUpLoopback">Whether to bring up the loopback (<c>lo</c>) interface via <see cref="RtNetlink"/>.</param>
+    /// <returns>An <see cref="EarlySystemInitReport"/> summarizing every step.</returns>
+    public static EarlySystemInitReport Initialize(bool bringUpLoopback = true)
+    {
+        var mounts = new List<MountStepResult>(8);
+        var warnings = new List<string>();
+
+        if (LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            MountAttrFlags hardenedVolatile = MountAttrFlags.NoDev | MountAttrFlags.NoSuid | MountAttrFlags.NoExec;
+
+            mounts.Add(MountVirtualFs("/proc", "proc", hardenedVolatile));
+            mounts.Add(MountVirtualFs("/sys", "sysfs", hardenedVolatile));
+            mounts.Add(MountVirtualFs("/dev", "devtmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoExec));
+            mounts.Add(MountVirtualFs("/dev/pts", "devpts", MountAttrFlags.NoSuid | MountAttrFlags.NoExec));
+            mounts.Add(MountVirtualFs("/dev/shm", "tmpfs", hardenedVolatile, sizeOption: "size=128m"));
+            mounts.Add(MountVirtualFs("/run", "tmpfs", hardenedVolatile, sizeOption: "size=64m"));
+            mounts.Add(MountVirtualFs("/tmp", "tmpfs", hardenedVolatile, sizeOption: "size=256m"));
+            mounts.Add(MountVirtualFs("/sys/fs/cgroup", "cgroup2", hardenedVolatile));
+
+            foreach (MountStepResult m in mounts)
+            {
+                if (!m.Succeeded)
+                {
+                    warnings.Add($"Failed to mount {m.FileSystemType} on {m.TargetPath}: {m.Error}");
+                }
+            }
+        }
+
+        KernelFeatures features = KernelFeatureProbe.Probe();
+        if (LinuxRuntimeInfo.IsSupportedLinuxTarget && features.LandlockAbiVersion < 6)
+        {
+            warnings.Add($"Landlock ABI v6 unavailable (reported ABI {features.LandlockAbiVersion}); untrusted apps will be blocked.");
+        }
+
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        bool clockOk = IsClockPlausible(now);
+        if (!clockOk)
+        {
+            warnings.Add($"System UTC RTC time '{now:O}' is outside plausible range; deadlines still use monotonic clocks.");
+        }
+
+        bool entropyReady = WaitForKernelEntropy();
+        if (LinuxRuntimeInfo.IsSupportedLinuxTarget && !entropyReady)
+        {
+            warnings.Add("Kernel getrandom(2) entropy pool readiness check failed.");
+        }
+
+        bool loopbackUp = false;
+        if (bringUpLoopback && LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            LinuxResult loRes = RtNetlink.BringUpLoopback();
+            loopbackUp = loRes.IsSuccess;
+            if (!loopbackUp)
+            {
+                warnings.Add($"Failed to bring up loopback interface lo via rtnetlink: {loRes.Error}");
+            }
+        }
+
+        return new EarlySystemInitReport
+        {
+            Mounts = mounts,
+            KernelFeatures = features,
+            ClockPlausible = clockOk,
+            ObservedUtcTime = now,
+            EntropyReady = entropyReady,
+            LoopbackUp = loopbackUp,
+            Warnings = warnings,
+        };
+    }
+
+    /// <summary>
+    /// Mounts a single virtual filesystem via the Linux Mount API (<c>fsopen</c> / <c>fsconfig</c> / <c>fsmount</c> / <c>move_mount</c>).
+    /// Treats <c>EBUSY</c> (already mounted by kernel/initramfs) as success.
+    /// </summary>
+    public static MountStepResult MountVirtualFs(
+        string targetPath,
+        string fsType,
+        MountAttrFlags attrFlags,
+        string? sizeOption = null)
+    {
+        try
+        {
+            Directory.CreateDirectory(targetPath);
+        }
+        catch (IOException)
+        {
+        }
+
+        var fsOpenRes = LinuxFs.FsOpen(Encoding.UTF8.GetBytes(fsType), FsOpenFlags.CloExec);
+        if (fsOpenRes.IsError)
+        {
+            return new MountStepResult(targetPath, fsType, false, fsOpenRes.Error);
+        }
+
+        using OwnedFd fsFd = fsOpenRes.Value;
+        using FdLease fsLease = fsFd.Borrow();
+
+        if (!string.IsNullOrEmpty(sizeOption))
+        {
+            int eq = sizeOption.IndexOf('=');
+            if (eq > 0)
+            {
+                string key = sizeOption[..eq];
+                string val = sizeOption[(eq + 1)..];
+                var optionResult = LinuxFs.FsConfig(fsLease.Fd, FsConfigCommand.SetString, Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes(val));
+                if (optionResult.IsError) return FromMountResult(targetPath, fsType, optionResult);
+            }
+        }
+
+        LinuxResult createRes = LinuxFs.FsConfig(fsLease.Fd, FsConfigCommand.CmdCreate, ReadOnlySpan<byte>.Empty);
+        if (createRes.IsError)
+        {
+            return FromMountResult(targetPath, fsType, createRes);
+        }
+
+        var mntRes = LinuxFs.FsMount(fsLease.Fd, FsMountFlags.CloExec, attrFlags);
+        if (mntRes.IsError)
+        {
+            return new MountStepResult(targetPath, fsType, false, mntRes.Error);
+        }
+
+        using OwnedFd mntFd = mntRes.Value;
+        using FdLease mntLease = mntFd.Borrow();
+        LinuxResult moveRes = LinuxFs.MoveMount(
+            mntLease.Fd,
+            ReadOnlySpan<byte>.Empty,
+            BorrowedFd.AtFdCwd,
+            Encoding.UTF8.GetBytes(targetPath),
+            MoveMountFlags.FromEmptyPath);
+
+        if (moveRes.IsError)
+        {
+            return FromMountResult(targetPath, fsType, moveRes);
+        }
+
+        return new MountStepResult(targetPath, fsType, true, LinuxError.None);
+    }
+
+    /// <summary>
+    /// Mounts a persistent storage block device (for example <c>/dev/vda</c>) onto <paramref name="targetPath"/>
+    /// using the Linux Mount API. Never auto-formats on failure.
+    /// </summary>
+    public static MountStepResult MountBlockDevice(
+        string devicePath,
+        string targetPath,
+        string fsType = "ext4",
+        MountAttrFlags attrFlags = MountAttrFlags.NoSuid | MountAttrFlags.NoDev)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(devicePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fsType);
+
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            return new MountStepResult(targetPath, fsType, false, LinuxError.OperationNotSupported);
+        }
+
+        try
+        {
+            Directory.CreateDirectory(targetPath);
+        }
+        catch (IOException)
+        {
+        }
+
+        var fsOpenRes = LinuxFs.FsOpen(Encoding.UTF8.GetBytes(fsType), FsOpenFlags.CloExec);
+        if (fsOpenRes.IsError)
+        {
+            return new MountStepResult(targetPath, fsType, false, fsOpenRes.Error);
+        }
+
+        using OwnedFd fsFd = fsOpenRes.Value;
+        using FdLease fsLease = fsFd.Borrow();
+
+        LinuxResult srcRes = LinuxFs.FsConfig(
+            fsLease.Fd,
+            FsConfigCommand.SetString,
+            "source"u8,
+            Encoding.UTF8.GetBytes(devicePath));
+        if (srcRes.IsError)
+        {
+            return new MountStepResult(targetPath, fsType, false, srcRes.Error);
+        }
+
+        LinuxResult createRes = LinuxFs.FsConfig(fsLease.Fd, FsConfigCommand.CmdCreate, ReadOnlySpan<byte>.Empty);
+        if (createRes.IsError)
+        {
+            return FromMountResult(targetPath, fsType, createRes);
+        }
+
+        var mntRes = LinuxFs.FsMount(fsLease.Fd, FsMountFlags.CloExec, attrFlags);
+        if (mntRes.IsError)
+        {
+            return new MountStepResult(targetPath, fsType, false, mntRes.Error);
+        }
+
+        using OwnedFd mntFd = mntRes.Value;
+        using FdLease mntLease = mntFd.Borrow();
+        LinuxResult moveRes = LinuxFs.MoveMount(
+            mntLease.Fd,
+            ReadOnlySpan<byte>.Empty,
+            BorrowedFd.AtFdCwd,
+            Encoding.UTF8.GetBytes(targetPath),
+            MoveMountFlags.FromEmptyPath);
+
+        if (moveRes.IsError)
+        {
+            return FromMountResult(targetPath, fsType, moveRes);
+        }
+
+        return new MountStepResult(targetPath, fsType, true, LinuxError.None);
+    }
+
+    /// <summary>
+    /// Waits for the Linux kernel CSPRNG to initialize via blocking <c>getrandom(2)</c>, retrying on <c>EINTR</c>.
+    /// Never invents userspace seeds.
+    /// </summary>
+    public static bool WaitForKernelEntropy()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            return true;
+        }
+
+        Span<byte> oneByte = stackalloc byte[1];
+        for (int attempt = 0; attempt < 32; attempt++)
+        {
+            var res = LinuxProcess.GetRandom(oneByte, GetRandomFlags.None);
+            if (res.IsSuccess && res.Value == 1)
+            {
+                return true;
+            }
+
+            if (res.Error == LinuxError.Interrupted)
+            {
+                continue;
+            }
+
+            return false;
+        }
+
+        return false;
+    }
+
+    // EBUSY is not evidence that the requested device, filesystem and mount
+    // restrictions are already active. Never turn it into a successful mount.
+    internal static MountStepResult FromMountResult(string target, string fsType, LinuxResult result) =>
+        new(target, fsType, result.IsSuccess, result.IsSuccess ? LinuxError.None : result.Error);
+}
