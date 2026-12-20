@@ -1,0 +1,403 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Collections.Concurrent;
+using System.Buffers.Binary;
+using XenoAtom.Linux;
+using XenoAtom.Linux.IO;
+using XenoAtom.Linux.Net;
+using XenoAtom.Melody.DemoApp;
+using XenoAtom.Melody.Graphics;
+using XenoAtom.Melody.Graphics.Compositor;
+using XenoAtom.Melody.Ipc;
+using XenoAtom.Melody.SystemHost;
+
+namespace XenoAtom.Melody.System.Tests;
+
+[TestClass]
+public sealed class DemoAppProtocolTests
+{
+    [TestMethod]
+    public void Codec_RejectsTruncationUnknownFlagsInvalidUtf8AndUnsupportedBacking()
+    {
+        byte[] hello = DemoAppProtocol.EncodeHello(true, LinuxError.PermissionDenied.Code, "/");
+        byte[] surface = DemoAppProtocol.EncodeSubmitSurface(DemoSurfacePattern.CreateDescriptor(1));
+        for (int i = 0; i < hello.Length; i++)
+            Assert.IsFalse(DemoAppIpcCodec.TryDecodeHello(hello.AsSpan(0, i), out _));
+        for (int i = 0; i < surface.Length; i++)
+            Assert.IsFalse(DemoAppIpcCodec.TryDecodeSubmitSurface(surface.AsSpan(0, i), out _));
+        Assert.IsFalse(DemoAppIpcCodec.TryDecodeHello([.. hello, 0], out _));
+        Assert.IsFalse(DemoAppIpcCodec.TryDecodeSubmitSurface([.. surface, 0], out _));
+        BinaryPrimitives.WriteUInt32LittleEndian(hello.AsSpan(4), 2);
+        Assert.IsFalse(DemoAppIpcCodec.TryDecodeHello(hello, out _));
+        BinaryPrimitives.WriteUInt32LittleEndian(hello.AsSpan(4), 1);
+        hello[^1] = 0xFF;
+        Assert.IsFalse(DemoAppIpcCodec.TryDecodeHello(hello, out _));
+        BinaryPrimitives.WriteUInt32LittleEndian(surface.AsSpan(24), (uint)SurfaceBackingKind.DmaBuf);
+        Assert.IsFalse(DemoAppIpcCodec.TryDecodeSubmitSurface(surface, out _));
+        Assert.ThrowsExactly<ArgumentException>(() => DemoAppProtocol.EncodeHello(true, 13, new string('é', 129)));
+        Assert.ThrowsExactly<ArgumentException>(() => DemoAppProtocol.EncodeHello(true, 13, "/\0"));
+        Assert.IsFalse(DemoAppProtocol.TryDecodeHelloAck(DemoAppIpcCodec.EncodeHelloAck(0, 0), out _));
+        Assert.IsFalse(DemoAppProtocol.TryDecodeHelloAck(DemoAppIpcCodec.EncodeHelloAck(1, 2), out _));
+        Assert.IsFalse(DemoAppProtocol.TryDecodeSubmitSurfaceAck(
+            DemoAppIpcCodec.EncodeSubmitSurfaceAck(1, unchecked((SurfaceValidationError)uint.MaxValue), 0), out _));
+    }
+
+    [TestMethod]
+    public void SandboxProbe_DoesNotTreatMissingFilesOrUnsupportedHostsAsConfinement()
+    {
+        Assert.IsFalse(DemoAppClient.IsSandboxDenial(LinuxError.NoSuchFileOrDirectory));
+        Assert.IsTrue(DemoAppClient.IsSandboxDenial(LinuxError.PermissionDenied));
+        Assert.IsTrue(DemoAppClient.IsSandboxDenial(LinuxError.OperationNotPermitted));
+        CollectionAssert.AreEqual(new[] { "/" }, DemoAppClient.DefaultForbiddenPaths.ToArray());
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
+            Assert.IsFalse(DemoAppClient.RunNegativeSandboxProbe().Passed);
+    }
+
+    [TestMethod]
+    public async Task Cancellation_PropagatesBeforeAnyProbeOrProtocolWork()
+    {
+        var (brokerTransport, clientTransport) = InMemorySeqPacketPair.Create();
+        using var broker = new SeqPacketChannel(brokerTransport);
+        using var client = new SeqPacketChannel(clientTransport);
+        using var table = new CompositorSurfaceTable();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        bool probed = false;
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() =>
+            DemoAppClient.RunProtocolSessionAsync(client, TimeSpan.FromSeconds(1), cts.Token,
+                sandboxProbe: () => { probed = true; return default; }));
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() =>
+            DemoAppLauncher.HandleClientSessionAsync(broker, table, 1, TimeSpan.FromSeconds(1), cts.Token));
+        Assert.IsFalse(probed);
+    }
+
+    [TestMethod]
+    public async Task UnexpectedAckDescriptor_IsRejectedAndClosed()
+    {
+        var (brokerTransport, clientTransport) = InMemorySeqPacketPair.Create();
+        int closed = 0;
+        clientTransport.SetFdTransferFactory(raw => OwnedFd.CreateForTesting(raw, _ => { closed++; return 0; }));
+        using var broker = new SeqPacketChannel(brokerTransport);
+        using var client = new SeqPacketChannel(clientTransport);
+        using var fd = OwnedFd.CreateForTesting(100, _ => 0);
+        using (var borrowed = fd.Borrow())
+        {
+            Assert.AreEqual(SeqPacketStatus.Ok, broker.TrySend(DemoAppIpcCodec.MsgHelloAck, 1,
+                DemoAppIpcCodec.EncodeHelloAck(1, 0), [borrowed.Fd], 0, out _));
+        }
+        DemoAppExecutionResult result = await DemoAppClient.RunProtocolSessionAsync(client, TimeSpan.FromSeconds(1),
+            sandboxProbe: () => new SandboxProbeResult(true, 13, "/"));
+        Assert.IsFalse(result.Succeeded);
+        Assert.AreEqual(1, closed);
+    }
+
+    [TestMethod]
+    public async Task SurfaceAckFailure_DoesNotReportSuccess_AndReceivedDescriptorCloses()
+    {
+        var (brokerTransport, clientTransport) = InMemorySeqPacketPair.Create();
+        int closed = 0;
+        brokerTransport.SetFdTransferFactory(raw => OwnedFd.CreateForTesting(raw, _ => { closed++; return 0; }));
+        brokerTransport.FailMessageType = DemoAppIpcCodec.MsgSubmitSurfaceAck;
+        using var broker = new SeqPacketChannel(brokerTransport);
+        using var client = new SeqPacketChannel(clientTransport);
+        using var table = new CompositorSurfaceTable();
+        Assert.AreEqual(SeqPacketStatus.Ok, client.TrySend(DemoAppProtocol.MsgHello, 1,
+            DemoAppProtocol.EncodeHello(true, 13, "/"), [], 0, out _));
+        using var fd = OwnedFd.CreateForTesting(100, _ => 0);
+        using (var borrowed = fd.Borrow())
+        {
+            Assert.AreEqual(SeqPacketStatus.Ok, client.TrySend(DemoAppProtocol.MsgSubmitSurface, 2,
+                DemoAppProtocol.EncodeSubmitSurface(DemoSurfacePattern.CreateDescriptor(1)), [borrowed.Fd], 0, out _));
+        }
+        DemoAppRunResult result = await DemoAppLauncher.HandleClientSessionCoreAsync(broker, table, 1,
+            TimeSpan.FromSeconds(1), CancellationToken.None, null, (_, _) => SurfaceValidationResult.Ok(32768), null);
+        Assert.IsFalse(result.Succeeded);
+        StringAssert.Contains(result.Summary, "ACK");
+        Assert.AreEqual(1, closed);
+    }
+
+    [TestMethod]
+    public async Task LinuxRealMemFd_RetainsOwnershipAfterMessageDisposal_AndCleansClient()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
+            Assert.Inconclusive("Requires Linux memfd and SCM_RIGHTS; managed protocol coverage runs on all hosts.");
+        var pair = SeqPacketChannel.CreatePair().ThrowIfError("create test socketpair");
+        using var broker = pair.First;
+        using var client = pair.Second;
+        using var table = new CompositorSurfaceTable();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Task<DemoAppRunResult> server = DemoAppLauncher.HandleClientSessionAsync(broker, table, 1, TimeSpan.FromSeconds(4), timeout.Token);
+        DemoAppExecutionResult result = await DemoAppClient.RunProtocolSessionAsync(client, TimeSpan.FromSeconds(4), timeout.Token,
+            sandboxProbe: () => new SandboxProbeResult(true, 13, "/"));
+        Assert.IsTrue(result.Succeeded, result.Message);
+        Assert.IsTrue((await server).Succeeded);
+        Assert.IsTrue(table.TryGetSurface(1, 1, out ClientSurfaceEntry? entry));
+        Assert.IsNotNull(entry);
+        using (var lease = entry.BorrowBackingFd(0))
+        {
+            Assert.IsTrue(SealedBlobHelper.VerifyImmutableBlob(lease.Fd, 32768).IsSuccess);
+            byte[] pixel = new byte[4];
+            Assert.AreEqual(4, LinuxIO.PRead(lease.Fd, pixel, 0).ThrowIfError("read transferred backing"));
+            CollectionAssert.AreEqual(new byte[] { 56, 220, 255, 255 }, pixel);
+        }
+        Assert.AreEqual(1, table.CleanupClient(1));
+        Assert.IsTrue(entry.IsDisposed);
+        Assert.AreEqual(0, table.GetUsage().SurfaceCount);
+    }
+
+    [TestMethod]
+    public void SurfacePatternAndDescriptor_ProduceDistinctPatternAndPassValidation()
+    {
+        byte[] pixels = DemoSurfacePattern.RenderCheckerboardGradient();
+        Assert.AreEqual(DemoSurfacePattern.DefaultWidth * DemoSurfacePattern.DefaultHeight * 4, pixels.Length);
+
+        // Border pixel at (0,0) is Melody cyan (56, 220, 255, 255).
+        Assert.AreEqual((byte)56, pixels[0]);
+        Assert.AreEqual((byte)220, pixels[1]);
+        Assert.AreEqual((byte)255, pixels[2]);
+        Assert.AreEqual((byte)255, pixels[3]);
+
+        // Verify pattern has non-uniform interior pixels (checkerboard + gradient).
+        int p1 = ((10 * DemoSurfacePattern.DefaultWidth) + 10) * 4;
+        int p2 = ((10 * DemoSurfacePattern.DefaultWidth) + 18) * 4;
+        Assert.IsFalse(pixels.AsSpan(p1, 4).SequenceEqual(pixels.AsSpan(p2, 4)));
+
+        ClientSurfaceDescriptor descriptor = DemoSurfacePattern.CreateDescriptor(clientId: 7);
+        SurfaceValidationResult validation = ClientSurfaceValidator.Validate(descriptor);
+        Assert.IsTrue(validation.IsValid, validation.Message);
+        Assert.AreEqual((ulong)pixels.Length, validation.ComputedByteSize);
+        Assert.AreEqual(DrmPixelFormat.Abgr8888, descriptor.Format);
+        Assert.AreEqual(DrmFormatModifiers.Linear, descriptor.Modifier);
+        Assert.AreEqual(SurfaceBackingKind.SealedMemFd, descriptor.BackingKind);
+        Assert.AreEqual((byte)255, DemoSurfacePattern.GradientChannel(9_000_000, 9_000_001),
+            "Gradient arithmetic must not overflow for large dimensions.");
+    }
+
+    [TestMethod]
+    public void LocalSelfTestAndIpcFdResolution_WorkDeterministically()
+    {
+        Assert.IsTrue(DemoAppClient.RunLocalSelfTest(out string summary));
+        StringAssert.Contains(summary, "MELODY_DEMOAPP_SELFTEST_OK");
+
+        Assert.AreEqual(9, DemoAppClient.ResolveInheritedIpcFd(["--ipc-fd", "9"]));
+        Assert.AreEqual(DemoAppProtocol.DefaultIpcFd, DemoAppClient.ResolveInheritedIpcFd([]));
+        // Reject stdin/stdout/stderr slots (0..2).
+        Assert.ThrowsExactly<ArgumentException>(() => DemoAppClient.ResolveInheritedIpcFd(["--ipc-fd", "2"]));
+        Assert.ThrowsExactly<ArgumentException>(() => DemoAppClient.ResolveInheritedIpcFd(["--ipc-fd", "3"]));
+        Assert.ThrowsExactly<ArgumentException>(() => DemoAppClient.ResolveInheritedIpcFd(["--ipc-fd"]));
+        Assert.ThrowsExactly<ArgumentException>(() => DemoAppClient.ResolveInheritedIpcFd(["--ipc-fd", "invalid"]));
+    }
+
+    [TestMethod]
+    public async Task EndToEndIpcRoundTrip_DemoClientToBrokerLauncher_ValidatesSandboxAndSurface()
+    {
+        var (brokerTransport, clientTransport) = InMemorySeqPacketPair.Create();
+        using var brokerChannel = new SeqPacketChannel(brokerTransport);
+        using var clientChannel = new SeqPacketChannel(clientTransport);
+        using var surfaceTable = new CompositorSurfaceTable();
+
+        int clientFdClosed = 0;
+        int brokerFdClosed = 0;
+        byte[]? capturedPixels = null;
+
+        // Wire broker transport factory BEFORE starting brokerTask so broker receives an independent tracked OwnedFd.
+        brokerTransport.SetFdTransferFactory(rawFd =>
+            OwnedFd.CreateForTesting(rawFd + 1000, _ => { Interlocked.Increment(ref brokerFdClosed); return 0; }));
+
+        Task<DemoAppRunResult> brokerTask = DemoAppLauncher.HandleClientSessionCoreAsync(
+            brokerChannel,
+            surfaceTable,
+            clientId: 42,
+            timeout: TimeSpan.FromSeconds(5),
+            cancellationToken: CancellationToken.None,
+            checkPeerAlive: null,
+            registerSurfaceOverride: (descriptor, receivedFd) =>
+            {
+                // Validate descriptor strictly with ClientSurfaceValidator using immutable memfd seals.
+                ulong expectedSize = (ulong)(DemoSurfacePattern.DefaultWidth * DemoSurfacePattern.DefaultHeight * 4);
+                var enriched = descriptor with
+                {
+                    BackingFileSizes = [expectedSize],
+                    MemFdSeals = FileSeals.Shrink | FileSeals.Grow | FileSeals.Write | FileSeals.Seal | FileSeals.Exec,
+                };
+                Assert.IsFalse(receivedFd.IsClosed);
+                return ClientSurfaceValidator.Validate(enriched, surfaceTable.Policy);
+            },
+            logger: null);
+
+        Task<DemoAppExecutionResult> clientTask = DemoAppClient.RunProtocolSessionAsync(
+            clientChannel,
+            timeout: TimeSpan.FromSeconds(5),
+            sandboxProbe: () => new SandboxProbeResult(true, LinuxError.PermissionDenied.Code, "/"),
+            surfaceFdFactory: pixels =>
+            {
+                capturedPixels = pixels;
+                return OwnedFd.CreateForTesting(100, _ => { Interlocked.Increment(ref clientFdClosed); return 0; });
+            });
+
+        DemoAppRunResult brokerResult = await brokerTask;
+        DemoAppExecutionResult clientResult = await clientTask;
+
+        Assert.IsTrue(brokerResult.Succeeded, brokerResult.Summary);
+        Assert.IsTrue(brokerResult.SandboxProbePassed);
+        Assert.AreEqual(LinuxError.PermissionDenied.Code, brokerResult.SandboxProbeErrno);
+        Assert.AreEqual("/", brokerResult.ProbedPath);
+        Assert.IsTrue(brokerResult.SurfaceValidated);
+        Assert.AreEqual(DemoSurfacePattern.DefaultWidth, brokerResult.SurfaceWidth);
+        Assert.AreEqual(DemoSurfacePattern.DefaultHeight, brokerResult.SurfaceHeight);
+        Assert.AreEqual((ulong)(DemoSurfacePattern.DefaultWidth * DemoSurfacePattern.DefaultHeight * 4), brokerResult.AccountedBytes);
+
+        Assert.IsTrue(clientResult.Succeeded, clientResult.Message);
+        Assert.AreEqual(42u, clientResult.AssignedClientId);
+        Assert.AreEqual(SurfaceValidationError.None, clientResult.SurfaceValidationError);
+        Assert.IsNotNull(capturedPixels);
+        Assert.AreEqual(DemoSurfacePattern.DefaultWidth * DemoSurfacePattern.DefaultHeight * 4, capturedPixels.Length);
+
+        // Both client's local memfd handle and broker's received FD must be closed cleanly with zero leaks!
+        Assert.AreEqual(1, clientFdClosed);
+        Assert.AreEqual(1, brokerFdClosed);
+    }
+
+    [TestMethod]
+    public async Task EndToEndIpcRoundTrip_RejectsSandboxProbeFailureAndUnsealedSurface()
+    {
+        // Case 1: Sandbox probe failed (forbidden path was NOT denied) -> broker rejects Hello immediately!
+        {
+            var (brokerTransport, clientTransport) = InMemorySeqPacketPair.Create();
+            using var brokerChannel = new SeqPacketChannel(brokerTransport);
+            using var clientChannel = new SeqPacketChannel(clientTransport);
+            using var surfaceTable = new CompositorSurfaceTable();
+
+            Task<DemoAppRunResult> brokerTask = DemoAppLauncher.HandleClientSessionCoreAsync(
+                brokerChannel, surfaceTable, clientId: 1, TimeSpan.FromSeconds(5), CancellationToken.None, null, null, null);
+
+            Task<DemoAppExecutionResult> clientTask = DemoAppClient.RunProtocolSessionAsync(
+                clientChannel,
+                TimeSpan.FromSeconds(5),
+                sandboxProbe: () => new SandboxProbeResult(false, 0, "/etc/shadow"),
+                surfaceFdFactory: _ => OwnedFd.CreateForTesting(101, _ => 0));
+
+            DemoAppRunResult brokerResult = await brokerTask;
+            DemoAppExecutionResult clientResult = await clientTask;
+
+            Assert.IsFalse(brokerResult.Succeeded);
+            Assert.IsFalse(brokerResult.SandboxProbePassed);
+            Assert.IsFalse(clientResult.Succeeded);
+        }
+
+        // Case 2: Unsealed memfd (missing F_SEAL_SHRINK | F_SEAL_GROW) -> broker rejects surface & closes FD!
+        {
+            var (brokerTransport, clientTransport) = InMemorySeqPacketPair.Create();
+            int brokerFdClosed = 0;
+            brokerTransport.SetFdTransferFactory(rawFd =>
+                OwnedFd.CreateForTesting(rawFd + 2000, _ => { Interlocked.Increment(ref brokerFdClosed); return 0; }));
+
+            using var brokerChannel = new SeqPacketChannel(brokerTransport);
+            using var clientChannel = new SeqPacketChannel(clientTransport);
+            using var surfaceTable = new CompositorSurfaceTable();
+
+            Task<DemoAppRunResult> brokerTask = DemoAppLauncher.HandleClientSessionCoreAsync(
+                brokerChannel,
+                surfaceTable,
+                clientId: 2,
+                TimeSpan.FromSeconds(5),
+                CancellationToken.None,
+                null,
+                registerSurfaceOverride: (descriptor, _) =>
+                {
+                    var unsealed = descriptor with
+                    {
+                        BackingFileSizes = [(ulong)(descriptor.Width * descriptor.Height * 4)],
+                        MemFdSeals = FileSeals.None,
+                    };
+                    return ClientSurfaceValidator.Validate(unsealed, surfaceTable.Policy);
+                },
+                null);
+
+            Task<DemoAppExecutionResult> clientTask = DemoAppClient.RunProtocolSessionAsync(
+                clientChannel,
+                TimeSpan.FromSeconds(5),
+                sandboxProbe: () => new SandboxProbeResult(true, LinuxError.PermissionDenied.Code, "/"),
+                surfaceFdFactory: _ => OwnedFd.CreateForTesting(102, _ => 0));
+
+            DemoAppRunResult brokerResult = await brokerTask;
+            DemoAppExecutionResult clientResult = await clientTask;
+
+            Assert.IsFalse(brokerResult.Succeeded);
+            Assert.IsFalse(brokerResult.SurfaceValidated);
+            Assert.IsFalse(clientResult.Succeeded);
+            Assert.AreEqual(SurfaceValidationError.MissingRequiredMemFdSeals, clientResult.SurfaceValidationError);
+            Assert.AreEqual(1, brokerFdClosed);
+        }
+    }
+
+    private sealed class InMemorySeqPacketPair
+    {
+        private readonly ConcurrentQueue<(byte[] Packet, int[] RawFds)> _aToB = new();
+        private readonly ConcurrentQueue<(byte[] Packet, int[] RawFds)> _bToA = new();
+
+        public static (Endpoint A, Endpoint B) Create()
+        {
+            var pair = new InMemorySeqPacketPair();
+            return (
+                new Endpoint(pair._aToB, pair._bToA, new UCred(1001, 65534, 65534)),
+                new Endpoint(pair._bToA, pair._aToB, new UCred(1000, 0, 0)));
+        }
+
+        public sealed class Endpoint(
+            ConcurrentQueue<(byte[] Packet, int[] RawFds)> outgoing,
+            ConcurrentQueue<(byte[] Packet, int[] RawFds)> incoming,
+            UCred peerCred) : ISeqPacketTransport
+        {
+            private Func<int, OwnedFd> _fdFactory = static raw => OwnedFd.CreateForTesting(raw + 500, _ => 0);
+            public ushort? FailMessageType { get; set; }
+
+            public void SetFdTransferFactory(Func<int, OwnedFd> factory) => _fdFactory = factory;
+
+            public LinuxResult<int> Send(ReadOnlySpan<byte> packet, ReadOnlySpan<BorrowedFd> fds, MsgFlags flags)
+            {
+                if (FailMessageType == BinaryPrimitives.ReadUInt16LittleEndian(packet.Slice(6, 2)))
+                    return LinuxError.IOError;
+                int[] rawFds = new int[fds.Length];
+                for (int i = 0; i < fds.Length; i++)
+                {
+                    rawFds[i] = fds[i].RawFd;
+                }
+
+                outgoing.Enqueue((packet.ToArray(), rawFds));
+                return LinuxResult<int>.Success(packet.Length);
+            }
+
+            public LinuxResult<SeqPacketRawReceive> Receive(Span<byte> packetBuffer, int maxFds, MsgFlags flags)
+            {
+                if (!incoming.TryDequeue(out var item))
+                {
+                    return LinuxError.TryAgain;
+                }
+
+                if (item.Packet.Length > packetBuffer.Length || item.RawFds.Length > maxFds)
+                {
+                    return LinuxError.MessageTooLong;
+                }
+
+                item.Packet.CopyTo(packetBuffer);
+                var receivedFds = new OwnedFd[item.RawFds.Length];
+                for (int i = 0; i < item.RawFds.Length; i++)
+                {
+                    receivedFds[i] = _fdFactory(item.RawFds[i]);
+                }
+
+                return LinuxResult<SeqPacketRawReceive>.Success(
+                    new SeqPacketRawReceive(item.Packet.Length, receivedFds, MsgFlags.None));
+            }
+
+            public LinuxResult<UCred> GetPeerCredentials() => LinuxResult<UCred>.Success(peerCred);
+
+            public void Dispose()
+            {
+            }
+        }
+    }
+}

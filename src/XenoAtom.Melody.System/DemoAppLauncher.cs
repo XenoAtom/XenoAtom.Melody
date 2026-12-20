@@ -1,0 +1,661 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Globalization;
+using XenoAtom.Linux;
+using XenoAtom.Linux.IO;
+using XenoAtom.Linux.Net;
+using XenoAtom.Linux.Process;
+using XenoAtom.Melody.Capabilities;
+using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Graphics.Compositor;
+using XenoAtom.Melody.Ipc;
+using XenoAtom.Melody.Runtime;
+
+namespace XenoAtom.Melody.SystemHost;
+
+/// <summary>
+/// Configuration options for <see cref="DemoAppLauncher"/>.
+/// </summary>
+public sealed class DemoAppLauncherOptions
+{
+    /// <summary>Gets or sets the path to the pinned .NET CLI executable (defaults to <c>/usr/dotnet/dotnet</c>).</summary>
+    public string DotnetExecutable { get; set; } = "/usr/dotnet/dotnet";
+
+    /// <summary>Gets or sets the <c>DOTNET_ROOT</c> directory (defaults to <c>/usr/dotnet</c>).</summary>
+    public string DotnetRoot { get; set; } = "/usr/dotnet";
+
+    /// <summary>Gets or sets the path to <c>XenoAtom.Melody.DemoApp.dll</c> inside the active generation.</summary>
+    public string? DemoAppAssemblyPath { get; set; }
+
+    /// <summary>Gets or sets the unprivileged UID assigned to the confined demo app (default 65534).</summary>
+    public uint UnprivilegedUid { get; set; } = 65534;
+
+    /// <summary>Gets or sets the unprivileged GID assigned to the confined demo app (default 65534).</summary>
+    public uint UnprivilegedGid { get; set; } = 65534;
+
+    /// <summary>Gets or sets the overall timeout for the demo app handshake, surface submission, and clean exit.</summary>
+    public TimeSpan SessionTimeout { get; set; } = TimeSpan.FromSeconds(15);
+}
+
+/// <summary>
+/// Structured outcome of running the confined V1b <c>XenoAtom.Melody.DemoApp</c> session.
+/// </summary>
+/// <param name="Succeeded">Whether policy authorization, confinement, negative sandbox probe, IPC handshake, surface validation, and clean exit all succeeded.</param>
+/// <param name="SandboxProbePassed">Whether the confined app confirmed that unauthorized path access was denied by the kernel.</param>
+/// <param name="SandboxProbeErrno">Linux errno observed during the negative sandbox self-check.</param>
+/// <param name="ProbedPath">Forbidden path probed by the confined app.</param>
+/// <param name="SurfaceValidated">Whether the submitted sealed <c>memfd</c> surface passed <see cref="CompositorSurfaceTable"/> validation.</param>
+/// <param name="SurfaceWidth">Validated surface width in pixels.</param>
+/// <param name="SurfaceHeight">Validated surface height in pixels.</param>
+/// <param name="AccountedBytes">Surface bytes accounted in <see cref="CompositorSurfaceTable"/>.</param>
+/// <param name="ExitCode">Child exit code (0 on clean completion).</param>
+/// <param name="Summary">Short single-line status summary for dashboard and telemetry.</param>
+public sealed record DemoAppRunResult(
+    bool Succeeded,
+    bool SandboxProbePassed,
+    int SandboxProbeErrno,
+    string? ProbedPath,
+    bool SurfaceValidated,
+    int SurfaceWidth,
+    int SurfaceHeight,
+    ulong AccountedBytes,
+    int ExitCode,
+    string Summary);
+
+/// <summary>
+/// Launches <c>XenoAtom.Melody.DemoApp</c> strictly confined under <see cref="CapabilityBroker"/> and
+/// <see cref="ComponentSupervisor"/> (Landlock ABI v6 + seccomp + isolated namespaces + cgroup v2 +
+/// <c>SOCK_SEQPACKET</c> capability FD), verifies its negative sandbox probe, validates its submitted
+/// sealed <c>memfd</c> <see cref="ClientSurfaceDescriptor"/> in <see cref="CompositorSurfaceTable"/>,
+/// and enforces clean teardown and lease revocation.
+/// </summary>
+public sealed class DemoAppLauncher
+{
+    private readonly CapabilityBroker _broker;
+    private readonly ComponentSupervisor _supervisor;
+    private readonly CompositorSurfaceTable _surfaceTable;
+    private readonly DemoAppLauncherOptions _options;
+    private readonly BoundedRingLogger? _logger;
+    private readonly object _activeLock = new();
+    private Task<DemoAppRunResult>? _activeSession;
+    private CancellationTokenSource? _activeSessionCts;
+    private readonly string _generationId;
+    private uint _nextClientId;
+
+    /// <summary>
+    /// Initializes a new <see cref="DemoAppLauncher"/>.
+    /// </summary>
+    public DemoAppLauncher(
+        CapabilityBroker broker,
+        ComponentSupervisor supervisor,
+        CompositorSurfaceTable surfaceTable,
+        DemoAppLauncherOptions? options = null,
+        BoundedRingLogger? logger = null)
+    {
+        ArgumentNullException.ThrowIfNull(broker);
+        ArgumentNullException.ThrowIfNull(supervisor);
+        ArgumentNullException.ThrowIfNull(surfaceTable);
+
+        _broker = broker;
+        _supervisor = supervisor;
+        _surfaceTable = surfaceTable;
+        options ??= new DemoAppLauncherOptions();
+        _options = new DemoAppLauncherOptions
+        {
+            DotnetExecutable = options.DotnetExecutable,
+            DotnetRoot = options.DotnetRoot,
+            DemoAppAssemblyPath = options.DemoAppAssemblyPath,
+            UnprivilegedUid = options.UnprivilegedUid,
+            UnprivilegedGid = options.UnprivilegedGid,
+            SessionTimeout = options.SessionTimeout,
+        };
+        if (_options.UnprivilegedUid == 0 || _options.UnprivilegedGid == 0)
+            throw new ArgumentException("Demo app must use a non-root identity.", nameof(options));
+        if (_options.SessionTimeout <= TimeSpan.Zero || _options.SessionTimeout.TotalMilliseconds > int.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(options), "Session timeout must be positive and bounded.");
+        _generationId = broker.ActiveCatalog.GenerationId;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Builds the least-privilege <see cref="ComponentManifest"/> requested by <c>melody.demo</c>.
+    /// </summary>
+    public static ComponentManifest CreateDemoAppManifest() => new()
+    {
+        Id = DefaultPolicyFactory.DemoComponentId,
+        Entry = DefaultPolicyFactory.DemoEntryAssembly,
+        Use = new ResourceUsageRequest
+        {
+            Directories =
+            [
+                new DirectoryRequest
+                {
+                    Name = DefaultPolicyFactory.DemoDirectoryName,
+                    Rights = ["read", "write", "create", "delete", "list"],
+                },
+            ],
+            Devices = [],
+            Services = [DefaultPolicyFactory.GraphicsServiceName],
+        },
+        Isolation = new IsolationRequest
+        {
+            Profile = IsolationProfile.App,
+            Network = NetworkIsolationMode.None,
+            MemoryMiB = 256,
+        },
+    };
+
+    /// <summary>
+    /// Stops and reaps any currently running confined demo app process (called during Stage 2 shutdown).
+    /// </summary>
+    public void StopActiveProcess()
+    {
+        Task? active;
+        CancellationTokenSource? cts;
+        lock (_activeLock)
+        {
+            active = _activeSession;
+            cts = _activeSessionCts;
+        }
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+        if (active is not null)
+        {
+            try
+            {
+                active.GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+    }
+
+    /// <summary>
+    /// Launches <c>XenoAtom.Melody.DemoApp</c> confined on Linux, conducts the IPC handshake and surface
+    /// validation, waits for clean exit, and revokes/cleans up all resources.
+    /// </summary>
+    public Task<DemoAppRunResult> LaunchAndVerifyAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_activeLock)
+        {
+            if (_activeSession is { IsCompleted: false }) return _activeSession;
+            var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _activeSessionCts = linked;
+            return _activeSession = Task.Run(async () =>
+            {
+                try { return await LaunchCoreAsync(linked.Token).ConfigureAwait(false); }
+                finally
+                {
+                    lock (_activeLock)
+                    {
+                        _activeSessionCts = null;
+                        linked.Dispose();
+                    }
+                }
+            });
+        }
+    }
+
+    private async Task<DemoAppRunResult> LaunchCoreAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ComponentManifest manifest = CreateDemoAppManifest();
+        PolicyCatalog catalog = _broker.ActiveCatalog;
+        PolicyEvaluationResult preCheck = CapabilityPolicyEvaluator.Evaluate(catalog, manifest);
+        if (!preCheck.IsAllowed || preCheck.Grant is null || catalog.GenerationId != _generationId ||
+            !preCheck.Grant.Directories.TryGetValue(DefaultPolicyFactory.DemoDirectoryName, out var grantedDirectory) ||
+            grantedDirectory.Rights != DirectoryRights.ReadWrite || !grantedDirectory.NoSymlinks || !grantedDirectory.NoCrossMount)
+        {
+            string reason = string.Join("; ", preCheck.DenialReasons);
+            _logger?.Error("demo", $"Policy denied launch of '{manifest.Id}': {reason}");
+            return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, $"DENIED BY POLICY: {reason}");
+        }
+
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            const string msg = "SKIPPED (Linux confinement host required)";
+            _logger?.Info("demo", msg);
+            return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, msg);
+        }
+
+        string demoDll = ResolveDemoAssemblyPath();
+        if (!File.Exists(demoDll))
+        {
+            string msg = $"UNAVAILABLE ({Path.GetFileName(demoDll)} not found)";
+            _logger?.Warn("demo", msg);
+            return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, msg);
+        }
+
+        // Ensure granted app-data directory exists and is owned by the unprivileged demo identity.
+        string appDataDir = grantedDirectory.HostPath;
+        using var appDataFd = PrivateDirectory.OpenOrCreate(appDataDir, _options.UnprivilegedUid, _options.UnprivilegedGid);
+
+        var pairRes = UnixSocket.SocketPair(SocketType.SeqPacket | SocketType.CloExec | SocketType.NonBlocking);
+        if (pairRes.IsError)
+        {
+            string msg = $"IPC SOCKETPAIR FAILED ({pairRes.Error})";
+            _logger?.Error("demo", msg);
+            return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, msg);
+        }
+
+        OwnedFd brokerSocketFd = pairRes.Value.First;
+        OwnedFd childSocketFd = pairRes.Value.Second;
+        SeqPacketChannel? brokerChannel = null;
+        SupervisedProcess? process = null;
+        ComponentInstanceBinding? binding = null;
+        ServiceEndpoint? graphicsEndpoint = null;
+        uint clientId = Interlocked.Increment(ref _nextClientId);
+        if (clientId == 0)
+        {
+            clientId = Interlocked.Increment(ref _nextClientId);
+        }
+
+        try
+        {
+            string demoDir = Path.GetDirectoryName(Path.GetFullPath(demoDll)) ?? "/melody/bin";
+            var env = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["DOTNET_ROOT"] = _options.DotnetRoot,
+                ["PATH"] = _options.DotnetRoot,
+                ["HOME"] = appDataDir,
+                ["TMPDIR"] = appDataDir,
+                ["DOTNET_EnableWriteXorExecute"] = "1",
+            };
+
+            using (FdPin childPin = childSocketFd.Pin())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!ReferenceEquals(catalog, _broker.ActiveCatalog))
+                    throw new UnauthorizedAccessException("Policy changed before demo launch.");
+                var launchSpec = new ComponentLaunchSpec
+                {
+                    Grant = preCheck.Grant,
+                    ExecutablePath = _options.DotnetExecutable,
+                    Arguments =
+                    [
+                        _options.DotnetExecutable,
+                        demoDll,
+                        "--ipc-fd",
+                        DemoAppIpcCodec.DefaultIpcFd.ToString(CultureInfo.InvariantCulture),
+                    ],
+                    Environment = env,
+                    ReadOnlyRuntimePaths = [_options.DotnetRoot, "/usr/lib", "/lib", "/etc", demoDir],
+                    Uid = _options.UnprivilegedUid,
+                    Gid = _options.UnprivilegedGid,
+                    WorkingDirectory = appDataDir,
+                    ExtraFdMappings =
+                    [
+                        new FdMapping(childPin.Fd, DemoAppIpcCodec.DefaultIpcFd, KeepCloExec: false),
+                    ],
+                };
+
+                process = _supervisor.Launch(launchSpec);
+            }
+
+            // Close parent's copy of child's socket endpoint immediately after spawn.
+            childSocketFd.Dispose();
+
+            // Bind live PID to CapabilityBroker and authorize melody.graphics service.
+            PolicyEvaluationResult reg = _broker.RegisterComponent(
+                manifest,
+                process.Pid,
+                _options.UnprivilegedUid,
+                _options.UnprivilegedGid,
+                out binding);
+            if (!reg.IsAllowed || binding is null || !ReferenceEquals(catalog, _broker.ActiveCatalog) ||
+                binding.Grant.GenerationId != _generationId)
+            {
+                string msg = $"BROKER REGISTRATION DENIED: {string.Join("; ", reg.DenialReasons)}";
+                _logger?.Error("demo", msg);
+                return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, msg);
+            }
+
+            if (!_broker.TryAuthorizeService(binding.Lease.LeaseId, DefaultPolicyFactory.GraphicsServiceName, out graphicsEndpoint) ||
+                graphicsEndpoint is null)
+            {
+                const string msg = "BROKER DENIED melody.graphics SERVICE";
+                _logger?.Error("demo", msg);
+                return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, msg);
+            }
+
+            brokerChannel = new SeqPacketChannel(brokerSocketFd);
+            brokerSocketFd = null!; // Ownership transferred to brokerChannel.
+
+            // Handle the IPC handshake and surface submission on the broker channel.
+            DemoAppRunResult ipcResult = await HandleClientSessionAsync(
+                brokerChannel,
+                _surfaceTable,
+                clientId,
+                _options.SessionTimeout,
+                cancellationToken,
+                checkPeerAlive: () => !process.TryPollExit(out _) && ReferenceEquals(catalog, _broker.ActiveCatalog) &&
+                    !binding.Lease.IsRevoked,
+                logger: _logger).ConfigureAwait(false);
+
+            // Wait briefly for the confined demo app to exit cleanly with code 0.
+            int exitCode = await WaitForChildExitAsync(process, TimeSpan.FromSeconds(3), cancellationToken).ConfigureAwait(false);
+            bool allOk = ipcResult.Succeeded && exitCode == 0 && ReferenceEquals(catalog, _broker.ActiveCatalog) && !binding.Lease.IsRevoked;
+            string finalSummary = allOk
+                ? $"PASS ({ipcResult.SurfaceWidth}x{ipcResult.SurfaceHeight} sealed memfd, sandbox denial verified)"
+                : $"{ipcResult.Summary} (exit={exitCode})";
+
+            _logger?.Info("demo", $"DemoApp verification completed: {finalSummary}");
+            return ipcResult with { Succeeded = allOk, ExitCode = exitCode, Summary = finalSummary };
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger?.Error("demo", $"DemoApp launch failed: {ex.Message}");
+            return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, $"FAIL: {ex.Message}");
+        }
+        finally
+        {
+            // Even a cleanly exited parent can leave descendants in its cgroup.
+            // Stop/reap first; neither a lease nor a duplicated surface FD revokes a child.
+            try
+            {
+                process?.StopAndReap(TimeSpan.FromSeconds(2));
+            }
+            finally
+            {
+                if (binding is not null)
+                {
+                    _broker.RevokeLease(binding.Lease.LeaseId);
+                }
+                _surfaceTable.CleanupClient(clientId);
+                graphicsEndpoint?.Dispose();
+                brokerChannel?.Dispose();
+                brokerSocketFd?.Dispose();
+                childSocketFd.Dispose();
+                process?.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Drives the broker side of the V1b demo IPC protocol (<c>Hello</c> -> <c>HelloAck</c> ->
+    /// <c>SubmitSurface</c> + sealed <c>memfd</c> -> <c>SubmitSurfaceAck</c>) over any <see cref="SeqPacketChannel"/>.
+    /// Factored out so host unit tests can exercise the exact protocol and <see cref="CompositorSurfaceTable"/>
+    /// validation deterministically on Windows and Linux.
+    /// </summary>
+    public static Task<DemoAppRunResult> HandleClientSessionAsync(
+        SeqPacketChannel channel,
+        CompositorSurfaceTable surfaceTable,
+        uint clientId,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default,
+        Func<bool>? checkPeerAlive = null,
+        BoundedRingLogger? logger = null) =>
+        HandleClientSessionCoreAsync(
+            channel,
+            surfaceTable,
+            clientId,
+            timeout,
+            cancellationToken,
+            checkPeerAlive,
+            registerSurfaceOverride: null,
+            logger);
+
+    internal static async Task<DemoAppRunResult> HandleClientSessionCoreAsync(
+        SeqPacketChannel channel,
+        CompositorSurfaceTable surfaceTable,
+        uint clientId,
+        TimeSpan timeout,
+        CancellationToken cancellationToken,
+        Func<bool>? checkPeerAlive,
+        Func<ClientSurfaceDescriptor, OwnedFd, SurfaceValidationResult>? registerSurfaceOverride,
+        BoundedRingLogger? logger)
+    {
+        ArgumentNullException.ThrowIfNull(channel);
+        ArgumentNullException.ThrowIfNull(surfaceTable);
+        ArgumentOutOfRangeException.ThrowIfZero(clientId);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (timeout <= TimeSpan.Zero || timeout.TotalMilliseconds > int.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(timeout));
+
+        long deadline = Environment.TickCount64 + (long)Math.Max(100, timeout.TotalMilliseconds);
+
+        // 1. Receive Hello carrying the negative sandbox self-check result.
+        using SeqPacketMessage? helloMsg = await ReceiveNextMessageAsync(channel, deadline, checkPeerAlive, cancellationToken).ConfigureAwait(false);
+        if (helloMsg is null)
+        {
+            return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, "FAIL: TIMEOUT OR PEER CLOSED BEFORE HELLO");
+        }
+
+        if (helloMsg.Header.MessageType != DemoAppIpcCodec.MsgHello ||
+            helloMsg.Header.CorrelationId != 1 || helloMsg.Header.Flags != 0 ||
+            helloMsg.ReceivedFds.Count != 0 ||
+            !DemoAppIpcCodec.TryDecodeHello(helloMsg.Payload, out DemoAppIpcCodec.HelloPayload hello))
+        {
+            return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, "FAIL: MALFORMED HELLO PACKET");
+        }
+
+        // Send HelloAck (status 0 = ok, 1 = sandbox probe failed).
+        bool sandboxPassed = hello.SandboxProbePassed && hello.ProbedPath == "/" &&
+            (hello.SandboxProbeErrno == LinuxError.PermissionDenied.Code || hello.SandboxProbeErrno == LinuxError.OperationNotPermitted.Code);
+        uint helloStatus = sandboxPassed ? 0u : 1u;
+        byte[] helloAckPayload = DemoAppIpcCodec.EncodeHelloAck(clientId, helloStatus);
+        if (!TrySendWithRetry(channel, DemoAppIpcCodec.MsgHelloAck, helloMsg.Header.CorrelationId, helloAckPayload, deadline, cancellationToken))
+        {
+            return new DemoAppRunResult(false, hello.SandboxProbePassed, hello.SandboxProbeErrno, hello.ProbedPath, false, 0, 0, 0, -1, "FAIL: COULD NOT SEND HELLO ACK");
+        }
+
+        if (!sandboxPassed)
+        {
+            logger?.Error("demo", $"Confined demo app negative sandbox probe FAILED for '{hello.ProbedPath}' (errno={hello.SandboxProbeErrno})!");
+            return new DemoAppRunResult(false, false, hello.SandboxProbeErrno, hello.ProbedPath, false, 0, 0, 0, -1, $"FAIL: SANDBOX PROBE DID NOT DENY '{hello.ProbedPath}'");
+        }
+
+        // 2. Receive SubmitSurface with 1 sealed memfd descriptor via SCM_RIGHTS.
+        using SeqPacketMessage? surfMsg = await ReceiveNextMessageAsync(channel, deadline, checkPeerAlive, cancellationToken).ConfigureAwait(false);
+        if (surfMsg is null)
+        {
+            return new DemoAppRunResult(false, true, hello.SandboxProbeErrno, hello.ProbedPath, false, 0, 0, 0, -1, "FAIL: TIMEOUT OR PEER CLOSED BEFORE SURFACE");
+        }
+
+        if (surfMsg.Header.MessageType != DemoAppIpcCodec.MsgSubmitSurface ||
+            surfMsg.Header.CorrelationId != 2 || surfMsg.Header.Flags != 0 ||
+            surfMsg.ReceivedFds.Count != 1 ||
+            !DemoAppIpcCodec.TryDecodeSubmitSurface(surfMsg.Payload, out DemoAppIpcCodec.SubmitSurfacePayload submit))
+        {
+            return new DemoAppRunResult(false, true, hello.SandboxProbeErrno, hello.ProbedPath, false, 0, 0, 0, -1, "FAIL: MALFORMED SURFACE SUBMISSION");
+        }
+
+        var descriptor = new ClientSurfaceDescriptor(
+            ClientId: clientId,
+            SurfaceId: submit.SurfaceId,
+            Width: submit.Width,
+            Height: submit.Height,
+            Format: submit.Format,
+            Modifier: submit.Modifier,
+            BackingKind: submit.BackingKind,
+            Planes: submit.Planes);
+
+        SurfaceValidationResult validation;
+        if (registerSurfaceOverride is not null)
+        {
+            validation = registerSurfaceOverride(descriptor, surfMsg.ReceivedFds[0]);
+        }
+        else
+        {
+            // Verify immutable, non-executable regular-file backing BEFORE registration;
+            // a writable or executable object must never become visible to the compositor.
+            using (var received = surfMsg.ReceivedFds[0].Borrow())
+            {
+                var immutable = SealedBlobHelper.VerifyImmutableBlob(received.Fd, (long)Math.Min(surfaceTable.Policy.MaxBytesPerClient, (ulong)long.MaxValue));
+                validation = immutable.IsSuccess ? SurfaceValidationResult.Ok(0) :
+                    SurfaceValidationResult.Fail(SurfaceValidationError.MissingRequiredMemFdSeals, "Demo backing must be an immutable non-executable memfd.");
+            }
+            if (validation.IsValid)
+            {
+                // The table consumes ownership on success, rejection, and exceptions.
+                OwnedFd transferredFd = new(surfMsg.ReceivedFds[0].Detach());
+                validation = surfaceTable.TryRegisterSurface(
+                    descriptor, [transferredFd], acquireFence: null, releaseFence: null, out _);
+            }
+        }
+
+        byte[] surfAckPayload = DemoAppIpcCodec.EncodeSubmitSurfaceAck(
+            submit.SurfaceId,
+            validation.Error,
+            validation.ComputedByteSize);
+        bool acknowledged;
+        try
+        {
+            acknowledged = TrySendWithRetry(channel, DemoAppIpcCodec.MsgSubmitSurfaceAck, surfMsg.Header.CorrelationId, surfAckPayload, deadline, cancellationToken);
+        }
+        catch
+        {
+            surfaceTable.RemoveSurface(clientId, submit.SurfaceId);
+            throw;
+        }
+        if (!acknowledged)
+        {
+            surfaceTable.RemoveSurface(clientId, submit.SurfaceId);
+            return new DemoAppRunResult(false, true, hello.SandboxProbeErrno, hello.ProbedPath, validation.IsValid,
+                submit.Width, submit.Height, 0, -1, "FAIL: COULD NOT SEND SURFACE ACK");
+        }
+
+        if (!validation.IsValid)
+        {
+            logger?.Warn("demo", $"DemoApp surface rejected by CompositorSurfaceTable: {validation.Error} ({validation.Message})");
+            return new DemoAppRunResult(
+                Succeeded: false,
+                SandboxProbePassed: true,
+                SandboxProbeErrno: hello.SandboxProbeErrno,
+                ProbedPath: hello.ProbedPath,
+                SurfaceValidated: false,
+                SurfaceWidth: submit.Width,
+                SurfaceHeight: submit.Height,
+                AccountedBytes: 0,
+                ExitCode: 0,
+                Summary: $"FAIL: SURFACE REJECTED ({validation.Error})");
+        }
+
+        return new DemoAppRunResult(
+            Succeeded: true,
+            SandboxProbePassed: true,
+            SandboxProbeErrno: hello.SandboxProbeErrno,
+            ProbedPath: hello.ProbedPath,
+            SurfaceValidated: true,
+            SurfaceWidth: submit.Width,
+            SurfaceHeight: submit.Height,
+            AccountedBytes: validation.ComputedByteSize,
+            ExitCode: 0,
+            Summary: $"PASS ({submit.Width}x{submit.Height}, {validation.ComputedByteSize} B, sandbox denied '{hello.ProbedPath}')");
+    }
+
+    private static async Task<SeqPacketMessage?> ReceiveNextMessageAsync(
+        SeqPacketChannel channel,
+        long deadlineTickMs,
+        Func<bool>? checkPeerAlive,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        while (Environment.TickCount64 < deadlineTickMs)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (checkPeerAlive is not null && !checkPeerAlive()) return null;
+            SeqPacketStatus status = channel.TryReceive(out SeqPacketMessage? msg, out _, cancellationToken);
+            if (status == SeqPacketStatus.Ok)
+            {
+                return msg;
+            }
+
+            if (status == SeqPacketStatus.WouldBlock)
+            {
+                if (checkPeerAlive is not null && !checkPeerAlive())
+                {
+                    // One final non-blocking read in case the peer wrote and exited immediately.
+                    if (channel.TryReceive(out SeqPacketMessage? finalMsg, out _, cancellationToken) == SeqPacketStatus.Ok)
+                    {
+                        return finalMsg;
+                    }
+
+                    return null;
+                }
+
+                await Task.Delay(10, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            return null;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return null;
+    }
+
+    private static bool TrySendWithRetry(
+        SeqPacketChannel channel,
+        ushort messageType,
+        ulong correlationId,
+        ReadOnlySpan<byte> payload,
+        long deadlineTickMs,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        while (Environment.TickCount64 < deadlineTickMs)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            SeqPacketStatus status = channel.TrySend(messageType, correlationId, payload, ReadOnlySpan<BorrowedFd>.Empty, 0, out _);
+            if (status == SeqPacketStatus.Ok)
+            {
+                return true;
+            }
+
+            if (status == SeqPacketStatus.WouldBlock)
+            {
+                Thread.Sleep(5);
+                continue;
+            }
+
+            return false;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return false;
+    }
+
+    private static async Task<int> WaitForChildExitAsync(
+        SupervisedProcess process,
+        TimeSpan waitTimeout,
+        CancellationToken cancellationToken)
+    {
+        long deadline = Environment.TickCount64 + (long)waitTimeout.TotalMilliseconds;
+        cancellationToken.ThrowIfCancellationRequested();
+        while (Environment.TickCount64 < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (process.TryPollExit(out SigInfo info))
+            {
+                return info.ChildCode == ChildWaitCode.Exited ? info.Status : 128 + info.Status;
+            }
+
+            await Task.Delay(15, cancellationToken).ConfigureAwait(false);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return -1;
+    }
+
+    private string ResolveDemoAssemblyPath()
+    {
+        if (!string.IsNullOrWhiteSpace(_options.DemoAppAssemblyPath))
+        {
+            return _options.DemoAppAssemblyPath;
+        }
+
+        string baseDir = AppContext.BaseDirectory;
+        return Path.Combine(baseDir, DefaultPolicyFactory.DemoEntryAssembly);
+    }
+
+}
