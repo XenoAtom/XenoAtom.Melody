@@ -1,0 +1,538 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using XenoAtom.Melody.Builder.Disk;
+
+namespace XenoAtom.Melody.Builder.Qemu;
+
+/// <summary>
+/// Host operating system family used to select QEMU accelerator and transport defaults.
+/// </summary>
+public enum HostPlatform
+{
+    /// <summary>Microsoft Windows.</summary>
+    Windows,
+
+    /// <summary>Apple macOS.</summary>
+    MacOS,
+
+    /// <summary>Linux.</summary>
+    Linux,
+}
+
+/// <summary>
+/// QEMU CPU virtualization accelerator selection.
+/// </summary>
+public enum QemuAccelerator
+{
+    /// <summary>Automatically choose the best host accelerator with TCG fallback.</summary>
+    Auto,
+
+    /// <summary>Pure software TCG emulation.</summary>
+    Tcg,
+
+    /// <summary>Windows Hypervisor Platform (<c>whpx</c>).</summary>
+    Whpx,
+
+    /// <summary>macOS Hypervisor.framework (<c>hvf</c>).</summary>
+    Hvf,
+
+    /// <summary>Linux KVM (<c>kvm</c>).</summary>
+    Kvm,
+}
+
+/// <summary>
+/// Transport style used for private per-VM QMP, serial, and guest dev channels.
+/// </summary>
+public enum QemuControlTransport
+{
+    /// <summary>Unix domain sockets inside the private per-VM runtime directory (default on Linux/macOS).</summary>
+    UnixSocket,
+
+    /// <summary>Loopback TCP endpoints bound strictly to <c>127.0.0.1</c> (default on Windows).</summary>
+    LoopbackTcp,
+}
+
+/// <summary>
+/// Typed configuration for generating a QEMU launch profile.
+/// </summary>
+public sealed class QemuProfileOptions
+{
+    /// <summary>
+    /// Gets or sets the target guest architecture (<see cref="TargetArchitecture.X64"/> or <see cref="TargetArchitecture.Arm64"/>).
+    /// </summary>
+    public TargetArchitecture TargetArchitecture { get; set; } = TargetArchitecture.X64;
+
+    /// <summary>
+    /// Gets or sets the host platform. Defaults to the current runtime OS.
+    /// </summary>
+    public HostPlatform HostPlatform { get; set; } = DetectCurrentHostPlatform();
+
+    /// <summary>
+    /// Gets or sets the host CPU architecture. Defaults to <see cref="RuntimeInformation.OSArchitecture"/>.
+    /// </summary>
+    public Architecture HostArchitecture { get; set; } = RuntimeInformation.OSArchitecture;
+
+    /// <summary>
+    /// Gets or sets the requested accelerator (defaults to <see cref="QemuAccelerator.Auto"/>).
+    /// </summary>
+    public QemuAccelerator Accelerator { get; set; } = QemuAccelerator.Auto;
+
+    /// <summary>
+    /// Gets or sets whether host virtualization acceleration is actually available (when <see langword="false"/>, <see cref="QemuAccelerator.Auto"/> falls back to <c>tcg</c>).
+    /// </summary>
+    public bool HostAccelerationAvailable { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets an explicit QEMU executable path. When null, <see cref="QemuProfileBuilder.FindQemuExecutable"/> is used.
+    /// </summary>
+    public string? QemuExecutablePath { get; set; }
+
+    /// <summary>
+    /// Gets or sets the guest RAM size in MiB. Defaults to 1024 MiB.
+    /// </summary>
+    public int MemoryMiB { get; set; } = 1024;
+
+    /// <summary>
+    /// Gets or sets the virtual CPU count. Defaults to 2.
+    /// </summary>
+    public int CpuCount { get; set; } = 2;
+
+    /// <summary>
+    /// Gets or sets the direct-boot kernel image path (optional when UEFI disk booting).
+    /// </summary>
+    public string? KernelPath { get; set; }
+
+    /// <summary>
+    /// Gets or sets the direct-boot initramfs image path (optional when UEFI disk booting).
+    /// </summary>
+    public string? InitramfsPath { get; set; }
+
+    /// <summary>
+    /// Gets or sets optional extra kernel command-line arguments appended to the default console and <c>rdinit=/init</c>.
+    /// </summary>
+    public string? ExtraKernelCommandLine { get; set; }
+
+    /// <summary>
+    /// Gets or sets an optional raw disk image path attached via <c>virtio-blk-pci</c>.
+    /// </summary>
+    public string? DiskImagePath { get; set; }
+
+    /// <summary>
+    /// Gets or sets an optional read-only UEFI firmware code path (OVMF_CODE.fd / AAVMF_CODE.fd).
+    /// </summary>
+    public string? FirmwareCodePath { get; set; }
+
+    /// <summary>
+    /// Gets or sets an optional private writable UEFI NVRAM variables file path for this VM instance.
+    /// </summary>
+    public string? FirmwareVarsPath { get; set; }
+
+    /// <summary>
+    /// Gets or sets the private per-VM runtime state directory (holds sockets, serial logs, and NVRAM state).
+    /// </summary>
+    public required string VmStateDirectory { get; init; }
+
+    /// <summary>
+    /// Gets or sets whether the VM runs in strict offline mode (<c>-nic none</c>). Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool Offline { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets whether to run headless (<c>-display none</c>) instead of windowed graphics. Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool Headless { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets whether to attach the virtio-serial Melody dev channel (<c>org.xenoatom.melody.dev</c>).
+    /// Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool EnableDevChannel { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the transport used for QMP, serial, and dev control channels.
+    /// When null, defaults to <see cref="QemuControlTransport.LoopbackTcp"/> on Windows and <see cref="QemuControlTransport.UnixSocket"/> on Unix.
+    /// </summary>
+    public QemuControlTransport? ControlTransport { get; set; }
+
+    /// <summary>
+    /// Gets or sets the loopback TCP port for QMP when using <see cref="QemuControlTransport.LoopbackTcp"/>.
+    /// </summary>
+    public int QmpPort { get; set; } = 4444;
+
+    /// <summary>
+    /// Gets or sets the loopback TCP port for the serial console when using <see cref="QemuControlTransport.LoopbackTcp"/>.
+    /// </summary>
+    public int SerialPort { get; set; } = 4445;
+
+    /// <summary>
+    /// Gets or sets the loopback TCP port for the Melody virtio-serial dev channel when using <see cref="QemuControlTransport.LoopbackTcp"/>.
+    /// </summary>
+    public int DevChannelPort { get; set; } = 4446;
+
+    /// <summary>
+    /// Detects the current host OS platform.
+    /// </summary>
+    /// <returns>The detected <see cref="HostPlatform"/>.</returns>
+    public static HostPlatform DetectCurrentHostPlatform()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return HostPlatform.Windows;
+        }
+
+        if (OperatingSystem.IsMacOS())
+        {
+            return HostPlatform.MacOS;
+        }
+
+        return HostPlatform.Linux;
+    }
+}
+
+/// <summary>
+/// Complete typed launch specification for a single QEMU VM instance.
+/// </summary>
+/// <param name="ExecutablePath">Path to <c>qemu-system-x86_64</c> or <c>qemu-system-aarch64</c>.</param>
+/// <param name="Arguments">Exact argument vector passed directly via <c>ProcessStartInfo.ArgumentList</c> (no shell quoting).</param>
+/// <param name="ResolvedAccelerator">Selected accelerator string (<c>whpx</c>, <c>hvf</c>, <c>kvm</c>, or <c>tcg</c>).</param>
+/// <param name="VmStateDirectory">Private per-VM state directory.</param>
+/// <param name="QmpEndpoint">Private QMP endpoint string (Unix socket path or <c>127.0.0.1:port</c>).</param>
+/// <param name="SerialEndpoint">Private serial endpoint string (Unix socket path or <c>127.0.0.1:port</c>).</param>
+/// <param name="DevChannelEndpoint">Private Melody dev channel endpoint string, or <see langword="null"/> if disabled.</param>
+/// <param name="SerialLogPath">Path to the captured serial log file inside <paramref name="VmStateDirectory"/>.</param>
+public sealed record QemuLaunchPlan(
+    string ExecutablePath,
+    IReadOnlyList<string> Arguments,
+    string ResolvedAccelerator,
+    string VmStateDirectory,
+    string QmpEndpoint,
+    string SerialEndpoint,
+    string? DevChannelEndpoint,
+    string SerialLogPath);
+
+/// <summary>
+/// Builds cross-platform, typed QEMU argument vectors for Windows x64, macOS arm64, and Linux x64/arm64 hosts.
+/// </summary>
+public static class QemuProfileBuilder
+{
+    /// <summary>
+    /// Virtio-serial port name for the Melody host/guest development channel.
+    /// </summary>
+    public const string MelodyDevPortName = "org.xenoatom.melody.dev";
+
+    /// <summary>
+    /// Builds a deterministic <see cref="QemuLaunchPlan"/> from <paramref name="options"/>.
+    /// </summary>
+    /// <param name="options">Profile options.</param>
+    /// <returns>A complete <see cref="QemuLaunchPlan"/>.</returns>
+    public static QemuLaunchPlan Build(QemuProfileOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.VmStateDirectory);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MemoryMiB);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.CpuCount);
+        if (!Enum.IsDefined(options.TargetArchitecture) || !Enum.IsDefined(options.HostPlatform) ||
+            !Enum.IsDefined(options.Accelerator) || (options.ControlTransport is { } control && !Enum.IsDefined(control)))
+            throw new ArgumentException("Unsupported QEMU profile enum value.", nameof(options));
+        if (options.FirmwareVarsPath is not null && options.FirmwareCodePath is null)
+            throw new ArgumentException("Firmware variables require a firmware code image.", nameof(options));
+        if (options.InitramfsPath is not null && options.KernelPath is null)
+            throw new ArgumentException("An initramfs requires a direct-boot kernel.", nameof(options));
+
+        var vmDir = Path.GetFullPath(options.VmStateDirectory);
+        var transport = options.ControlTransport ?? (options.HostPlatform == HostPlatform.Windows
+            ? QemuControlTransport.LoopbackTcp
+            : QemuControlTransport.UnixSocket);
+        if (transport == QemuControlTransport.LoopbackTcp)
+        {
+            var ports = options.EnableDevChannel ? new[] { options.QmpPort, options.SerialPort, options.DevChannelPort } :
+                new[] { options.QmpPort, options.SerialPort };
+            foreach (var port in ports)
+                if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(options), "TCP ports must be in 1..65535.");
+            if (ports.Distinct().Count() != ports.Length) throw new ArgumentException("Control ports must be distinct.", nameof(options));
+        }
+
+        var accel = ResolveAccelerator(options);
+        var isX64 = options.TargetArchitecture == TargetArchitecture.X64;
+
+        var machine = isX64 ? $"q35,accel={accel}" : $"virt,accel={accel}";
+        var cpu = accel is "kvm" or "hvf" ? "host" : "max";
+        var consoleDevice = isX64 ? "ttyS0" : "ttyAMA0";
+
+        var executable = !string.IsNullOrWhiteSpace(options.QemuExecutablePath)
+            ? options.QemuExecutablePath
+            : FindQemuExecutable(options.TargetArchitecture, options.HostPlatform)
+              ?? GetDefaultExecutableName(options.TargetArchitecture, options.HostPlatform);
+
+        var args = new List<string>
+        {
+            "-nodefaults",
+            "-no-user-config",
+            "-machine", machine,
+            "-cpu", cpu,
+            "-smp", options.CpuCount.ToString(),
+            "-m", $"{options.MemoryMiB}M",
+        };
+
+        // Display backend
+        if (options.Headless)
+        {
+            args.Add("-display");
+            args.Add("none");
+        }
+
+        // UEFI firmware (read-only code + private per-VM NVRAM vars)
+        if (!string.IsNullOrWhiteSpace(options.FirmwareCodePath))
+        {
+            args.Add("-drive");
+            args.Add($"if=pflash,format=raw,readonly=on,file={EscapeOptionPath(options.FirmwareCodePath)}");
+
+            if (!string.IsNullOrWhiteSpace(options.FirmwareVarsPath))
+            {
+                args.Add("-drive");
+                args.Add($"if=pflash,format=raw,file={EscapeOptionPath(options.FirmwareVarsPath)}");
+            }
+        }
+
+        // Direct kernel / initramfs boot
+        if (!string.IsNullOrWhiteSpace(options.KernelPath))
+        {
+            args.Add("-kernel");
+            args.Add(Path.GetFullPath(options.KernelPath));
+
+            if (!string.IsNullOrWhiteSpace(options.InitramfsPath))
+            {
+                args.Add("-initrd");
+                args.Add(Path.GetFullPath(options.InitramfsPath));
+            }
+
+            var cmdline = $"console={consoleDevice} rdinit=/init";
+            if (!string.IsNullOrWhiteSpace(options.ExtraKernelCommandLine))
+            {
+                cmdline = $"{cmdline} {options.ExtraKernelCommandLine.Trim()}";
+            }
+
+            args.Add("-append");
+            args.Add(cmdline);
+        }
+
+        // Optional virtio-blk disk image
+        if (!string.IsNullOrWhiteSpace(options.DiskImagePath))
+        {
+            args.Add("-drive");
+            args.Add($"id=disk0,if=none,format=raw,file={EscapeOptionPath(options.DiskImagePath)}");
+            args.Add("-device");
+            args.Add("virtio-blk-pci,drive=disk0");
+        }
+
+        // Core Melody V1 virtio devices: GPU, keyboard, tablet, RNG
+        args.Add("-device");
+        args.Add("virtio-gpu-pci");
+        args.Add("-device");
+        args.Add("virtio-keyboard-pci");
+        args.Add("-device");
+        args.Add("virtio-tablet-pci");
+        args.Add("-object");
+        args.Add("rng-builtin,id=rng0");
+        args.Add("-device");
+        args.Add("virtio-rng-pci,rng=rng0");
+
+        // Offline acceptance profile: explicitly disable NICs.
+        if (options.Offline)
+        {
+            args.Add("-nic");
+            args.Add("none");
+        }
+
+        // Private per-VM QMP, serial, and virtio-serial dev channel endpoints
+        var serialLogPath = Path.Combine(vmDir, "serial.log");
+        string qmpEndpoint;
+        string serialEndpoint;
+        string? devEndpoint = null;
+
+        if (transport == QemuControlTransport.UnixSocket)
+        {
+            qmpEndpoint = Path.Combine(vmDir, "qmp.sock");
+            serialEndpoint = Path.Combine(vmDir, "serial.sock");
+
+            args.Add("-chardev");
+            args.Add($"socket,id=qmp0,path={EscapeOptionPath(qmpEndpoint)},server=on,wait=off");
+            args.Add("-mon");
+            args.Add("chardev=qmp0,mode=control");
+
+            args.Add("-chardev");
+            args.Add($"socket,id=serial0,path={EscapeOptionPath(serialEndpoint)},server=on,wait=off,logfile={EscapeOptionPath(serialLogPath)},logappend=off");
+            args.Add("-serial");
+            args.Add("chardev:serial0");
+
+            if (options.EnableDevChannel)
+            {
+                devEndpoint = Path.Combine(vmDir, "dev.sock");
+                args.Add("-device");
+                args.Add("virtio-serial-pci,id=vserial0");
+                args.Add("-chardev");
+                args.Add($"socket,id=melodydev,path={EscapeOptionPath(devEndpoint)},server=on,wait=off");
+                args.Add("-device");
+                args.Add($"virtserialport,bus=vserial0.0,chardev=melodydev,name={MelodyDevPortName}");
+            }
+        }
+        else
+        {
+            qmpEndpoint = $"127.0.0.1:{options.QmpPort}";
+            serialEndpoint = $"127.0.0.1:{options.SerialPort}";
+
+            args.Add("-chardev");
+            args.Add($"socket,id=qmp0,host=127.0.0.1,port={options.QmpPort},server=on,wait=off");
+            args.Add("-mon");
+            args.Add("chardev=qmp0,mode=control");
+
+            args.Add("-chardev");
+            args.Add($"socket,id=serial0,host=127.0.0.1,port={options.SerialPort},server=on,wait=off,logfile={EscapeOptionPath(serialLogPath)},logappend=off");
+            args.Add("-serial");
+            args.Add("chardev:serial0");
+
+            if (options.EnableDevChannel)
+            {
+                devEndpoint = $"127.0.0.1:{options.DevChannelPort}";
+                args.Add("-device");
+                args.Add("virtio-serial-pci,id=vserial0");
+                args.Add("-chardev");
+                args.Add($"socket,id=melodydev,host=127.0.0.1,port={options.DevChannelPort},server=on,wait=off");
+                args.Add("-device");
+                args.Add($"virtserialport,bus=vserial0.0,chardev=melodydev,name={MelodyDevPortName}");
+            }
+        }
+
+        return new QemuLaunchPlan(
+            ExecutablePath: executable,
+            Arguments: args,
+            ResolvedAccelerator: accel,
+            VmStateDirectory: vmDir,
+            QmpEndpoint: qmpEndpoint,
+            SerialEndpoint: serialEndpoint,
+            DevChannelEndpoint: devEndpoint,
+            SerialLogPath: serialLogPath);
+    }
+
+    private static string EscapeOptionPath(string path)
+        => Path.GetFullPath(path).Replace(",", ",,", StringComparison.Ordinal);
+
+    /// <summary>
+    /// Auto-detects the QEMU system binary for <paramref name="targetArchitecture"/> on <paramref name="hostPlatform"/>
+    /// by inspecting <c>MELODY_QEMU_PATH</c>, <c>PATH</c>, and standard Windows/macOS install locations.
+    /// </summary>
+    /// <param name="targetArchitecture">Target guest architecture.</param>
+    /// <param name="hostPlatform">Host platform.</param>
+    /// <returns>Full path to the QEMU executable if found; otherwise <see langword="null"/>.</returns>
+    public static string? FindQemuExecutable(TargetArchitecture targetArchitecture, HostPlatform? hostPlatform = null)
+    {
+        var platform = hostPlatform ?? QemuProfileOptions.DetectCurrentHostPlatform();
+        var exeName = GetDefaultExecutableName(targetArchitecture, platform);
+
+        var envOverride = Environment.GetEnvironmentVariable("MELODY_QEMU_PATH");
+        if (!string.IsNullOrWhiteSpace(envOverride))
+        {
+            if (File.Exists(envOverride))
+            {
+                return Path.GetFullPath(envOverride);
+            }
+
+            var inEnvDir = Path.Combine(envOverride, exeName);
+            if (File.Exists(inEnvDir))
+            {
+                return Path.GetFullPath(inEnvDir);
+            }
+        }
+
+        var pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrWhiteSpace(pathEnv))
+        {
+            foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var candidate = Path.Combine(dir.Trim(), exeName);
+                if (File.Exists(candidate))
+                {
+                    return Path.GetFullPath(candidate);
+                }
+            }
+        }
+
+        if (platform == HostPlatform.Windows)
+        {
+            var defaultWinPath = Path.Combine(@"C:\Program Files\qemu", exeName);
+            if (File.Exists(defaultWinPath))
+            {
+                return defaultWinPath;
+            }
+        }
+        else if (platform == HostPlatform.MacOS)
+        {
+            foreach (var brewDir in new[] { "/opt/homebrew/bin", "/usr/local/bin" })
+            {
+                var candidate = Path.Combine(brewDir, exeName);
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static string ResolveAccelerator(QemuProfileOptions options)
+    {
+        var sameArch = (options.TargetArchitecture == TargetArchitecture.X64 && options.HostArchitecture == Architecture.X64) ||
+                       (options.TargetArchitecture == TargetArchitecture.Arm64 && options.HostArchitecture == Architecture.Arm64);
+        if (options.Accelerator != QemuAccelerator.Auto)
+        {
+            if (options.Accelerator != QemuAccelerator.Tcg &&
+                (!sameArch || !options.HostAccelerationAvailable || (options.Accelerator switch
+                {
+                    QemuAccelerator.Whpx => options.HostPlatform != HostPlatform.Windows || options.TargetArchitecture != TargetArchitecture.X64,
+                    QemuAccelerator.Hvf => options.HostPlatform != HostPlatform.MacOS,
+                    QemuAccelerator.Kvm => options.HostPlatform != HostPlatform.Linux,
+                    _ => true,
+                })))
+                throw new ArgumentException("Requested accelerator is incompatible with the host/guest profile.", nameof(options));
+            return options.Accelerator switch
+            {
+                QemuAccelerator.Whpx => "whpx",
+                QemuAccelerator.Hvf => "hvf",
+                QemuAccelerator.Kvm => "kvm",
+                QemuAccelerator.Tcg => "tcg",
+                _ => "tcg",
+            };
+        }
+
+        if (!options.HostAccelerationAvailable)
+        {
+            return "tcg";
+        }
+
+        if (!sameArch)
+        {
+            return "tcg";
+        }
+
+        return options.HostPlatform switch
+        {
+            HostPlatform.Windows => options.TargetArchitecture == TargetArchitecture.X64 ? "whpx" : "tcg",
+            HostPlatform.MacOS => "hvf",
+            HostPlatform.Linux => "kvm",
+            _ => "tcg",
+        };
+    }
+
+    private static string GetDefaultExecutableName(TargetArchitecture arch, HostPlatform platform)
+    {
+        var baseName = arch == TargetArchitecture.X64 ? "qemu-system-x86_64" : "qemu-system-aarch64";
+        return platform == HostPlatform.Windows ? baseName + ".exe" : baseName;
+    }
+}
