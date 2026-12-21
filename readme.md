@@ -1,4 +1,4 @@
-# XenoAtom.Melody [![ci](https://github.com/xoofx/XenoAtom.Melody/actions/workflows/ci.yml/badge.svg)](https://github.com/xoofx/XenoAtom.Melody/actions/workflows/ci.yml) [![NuGet](https://img.shields.io/nuget/v/XenoAtom.Melody.svg)](https://www.nuget.org/packages/XenoAtom.Melody/)
+# XenoAtom.Melody [![ci](https://github.com/XenoAtom/XenoAtom.Melody/actions/workflows/ci.yml/badge.svg)](https://github.com/XenoAtom/XenoAtom.Melody/actions/workflows/ci.yml)
 
 <img align="right" width="160px" height="160px" src="https://raw.githubusercontent.com/xoofx/XenoAtom.Melody/main/img/XenoAtom.Melody.png">
 
