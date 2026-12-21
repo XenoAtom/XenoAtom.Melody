@@ -49,6 +49,14 @@ public static class Program
             controller.RequestShutdown(RebootCommand.Restart);
         });
 
+        // PosixSignalRegistration initializes .NET's System.Native signal handler, which installs a SIGCHLD
+        // reaper that races with PidFd.WaitId(P_PIDFD). PID 1 owns all child reaping explicitly via pidfd/waitid,
+        // so reset SIGCHLD (17) back to SIG_DFL.
+        if (OperatingSystem.IsLinux())
+        {
+            _ = LinuxProcess.ResetSignalToDefault(17);
+        }
+
         try
         {
             int result = await controller.RunAsync(cts.Token).ConfigureAwait(false);

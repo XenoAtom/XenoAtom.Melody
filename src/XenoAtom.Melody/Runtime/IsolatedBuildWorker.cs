@@ -177,6 +177,7 @@ public sealed class IsolatedBuildWorker
             ["TMPDIR"] = tmpDir,
             ["NUGET_PACKAGES"] = nugetPackages,
             ["NUGET_SCRATCH"] = nugetScratch,
+            ["NUGET_CERT_REVOCATION_MODE"] = "offline",
             ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
             ["DOTNET_SKIP_FIRST_TIME_EXPERIENCE"] = "1",
             ["DOTNET_NOLOGO"] = "1",
@@ -203,6 +204,7 @@ public sealed class IsolatedBuildWorker
         "--configfile",
         nugetConfigPath,
         "--disable-build-servers",
+        "-m:1",
         "-p:NuGetAudit=false",
         "-p:DisableImplicitNuGetFallbackFolder=true",
         "-p:MinVerSkip=true",
@@ -221,6 +223,7 @@ public sealed class IsolatedBuildWorker
         "-o",
         stagingDirectory,
         "--disable-build-servers",
+        "-m:1",
         "-p:MinVerSkip=true",
         "-p:NuGetAudit=false",
         "-p:DisableImplicitNuGetFallbackFolder=true",
@@ -564,7 +567,9 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
                     break;
                 }
                 if (waitRes.IsError && waitRes.Error != LinuxError.Interrupted)
-                    throw new LinuxException(waitRes.Error, "wait for build worker");
+                {
+                    return new BuildProcessResult(-1, output + $"\nwaitid(P_PIDFD) failed: {waitRes.Error}", false);
+                }
 
                 if (cancellationToken.IsCancellationRequested || Environment.TickCount64 >= deadline)
                 {
@@ -645,7 +650,21 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
             ExecutablePath = invocation.ExecutablePath,
             Arguments = [invocation.ExecutablePath, .. invocation.Arguments],
             Environment = invocation.Environment,
-            ReadOnlyRuntimePaths = ["/usr/dotnet", "/usr/lib", "/lib", "/etc", "/proc", .. invocation.ReadOnlyPaths],
+            ReadOnlyRuntimePaths =
+            [
+                "/usr/dotnet",
+                "/usr/lib",
+                "/lib",
+                "/etc",
+                "/usr/share/icu",
+                "/proc",
+                "/sys/devices/system/cpu",
+                "/sys/fs/cgroup",
+                "/dev/null",
+                "/dev/zero",
+                "/dev/urandom",
+                .. invocation.ReadOnlyPaths,
+            ],
             Uid = invocation.WorkerUid,
             Gid = invocation.WorkerGid,
         };

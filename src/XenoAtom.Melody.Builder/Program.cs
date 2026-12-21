@@ -415,6 +415,8 @@ public static class Program
                 { "skip-shim", "Skip cross-building libxenoatom_linux.so", v => skipShim = v is not null },
                 { "init=", "Path to Stage 1 /init binary {PATH}", v => initBinaryPath = v },
                 { "efi-loader=", "Path to UEFI fallback loader binary {PATH}", v => efiLoaderPath = v },
+                { "nupkg-dir=", "Optional local directory containing locked .nupkg files to pack guest sources {DIR}", v => localNuGetDir = v },
+                { "version=", "Recorded semantic version for MinVerSkip=true when packing guest sources {VERSION}", v => recordedVersion = v },
                 { "zig=", "Explicit path to zig executable {PATH}", v => zigPath = v },
                 new HelpOption(),
                 async (ctx, _) =>
@@ -517,6 +519,25 @@ public static class Program
                     var initramfsFile = Path.Combine(outputDir, "initramfs.cpio.gz");
                     initramfs.WriteToFile(initramfsFile, new InitramfsBuildOptions { CompressGzip = true });
                     WriteKernelImage(Path.Combine(outputDir, "vmlinuz"), kernelImage);
+                    if (!string.IsNullOrWhiteSpace(localNuGetDir))
+                    {
+                        var repoRoot = Path.GetDirectoryName(Path.GetFullPath(lockPath)) ?? Directory.GetCurrentDirectory();
+                        var srcDir = Path.Combine(repoRoot, "src");
+                        if (Directory.Exists(srcDir))
+                        {
+                            var guestOut = Path.Combine(outputDir, "melody-guest");
+                            if (Directory.Exists(guestOut)) Directory.Delete(guestOut, recursive: true);
+                            var packOptions = new GuestSourcePackOptions
+                            {
+                                SourceRootDirectory = srcDir,
+                                OutputMelodyDirectory = guestOut,
+                                RecordedVersion = recordedVersion,
+                            };
+                            packOptions.LocalPackageSourceDirectories.Add(localNuGetDir);
+                            var guestManifest = GuestSourcePacker.Pack(packOptions);
+                            ctx.Out.WriteLine($"Packed {guestManifest.SourceFiles.Count} guest source file(s) and {guestManifest.Packages.Count} .nupkg(s) into '{guestOut}'.");
+                        }
+                    }
                     if (efiLoaderPath is not null)
                         DiskImageBuilder.BuildToFile(Path.Combine(outputDir, $"melody-{arch}.img"), new DiskImageBuildOptions
                         {

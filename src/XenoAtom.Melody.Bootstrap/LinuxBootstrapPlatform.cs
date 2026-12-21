@@ -70,6 +70,16 @@ public sealed unsafe class LinuxBootstrapPlatform : IBootstrapPlatform
             return true;
         }
 
+        // Wait briefly for devtmpfs to materialize the block device after virtio_blk module load.
+        if (LinuxRuntimeInfo.IsSupportedLinuxTarget && !File.Exists(config.RootDevice))
+        {
+            long deadline = Environment.TickCount64 + 3000;
+            while (!File.Exists(config.RootDevice) && Environment.TickCount64 < deadline)
+            {
+                Thread.Sleep(50);
+            }
+        }
+
         MountStepResult res = EarlySystemInit.MountBlockDevice(config.RootDevice, "/melody", fsType: "ext4");
         if (!res.Succeeded)
         {

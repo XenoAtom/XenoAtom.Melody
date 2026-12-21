@@ -3,4 +3,5 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+  <Import Project="$(MSBuildThisFileDirectory)Melody.GuestBuild.props" Condition="Exists('$(MSBuildThisFileDirectory)Melody.GuestBuild.props')" />
 </Project>

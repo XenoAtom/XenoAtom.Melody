@@ -37,6 +37,7 @@
               "virtio_input",
               "virtio_console",
               "virtio_rng",
+              "crc32c_generic",
               "ext4",
               "vfat",
               "nls_utf8"
@@ -56,6 +57,7 @@
               "virtio_input",
               "virtio_console",
               "virtio_rng",
+              "crc32c_generic",
               "ext4",
               "vfat",
               "nls_utf8"
@@ -465,6 +467,7 @@
               "virtio_input",
               "virtio_console",
               "virtio_rng",
+              "crc32c_generic",
               "ext4",
               "vfat",
               "nls_utf8"
@@ -484,6 +487,7 @@
               "virtio_input",
               "virtio_console",
               "virtio_rng",
+              "crc32c_generic",
               "ext4",
               "vfat",
               "nls_utf8"

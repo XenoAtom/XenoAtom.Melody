@@ -200,6 +200,26 @@ public static unsafe class LinuxProcess
         return r.IsError ? r.Error : LinuxResult.Success;
     }
 
+    /// <summary>
+    /// Resets the process signal disposition for <paramref name="signal"/> (for example <c>SIGCHLD = 17</c>)
+    /// to <c>SIG_DFL</c> via raw <c>rt_sigaction(2)</c>.
+    /// </summary>
+    /// <param name="signal">Linux signal number in <c>[1..64]</c>.</param>
+    /// <returns>The kernel syscall result.</returns>
+    public static LinuxResult ResetSignalToDefault(int signal)
+    {
+        if (signal is < 1 or > 64)
+        {
+            return LinuxError.InvalidArgument;
+        }
+
+        // Kernel struct k_sigaction (32 bytes on both x86_64 and aarch64): all-zero sets SIG_DFL with zero flags/mask.
+        byte* kact = stackalloc byte[32];
+        new Span<byte>(kact, 32).Clear();
+        nint raw = LinuxSyscall.Syscall4(LinuxSyscallId.RtSigAction, signal, (nint)kact, 0, 8);
+        return LinuxResult.FromRaw(raw);
+    }
+
     /// <summary>Gets the process dumpable flag via <c>PR_GET_DUMPABLE</c>.</summary>
     public static LinuxResult<int> GetDumpable()
     {

@@ -28,7 +28,7 @@ public static class EnvironmentAllowlist
     public static bool IsForbidden(string name)
     {
         return name is not ("DOTNET_ROOT" or "PATH" or "HOME" or "TMPDIR" or "LANG" or "LC_ALL" or "TERM" or
-            "DOTNET_CLI_HOME" or "NUGET_PACKAGES" or "NUGET_SCRATCH" or "DOTNET_CLI_TELEMETRY_OPTOUT" or
+            "DOTNET_CLI_HOME" or "NUGET_PACKAGES" or "NUGET_SCRATCH" or "NUGET_CERT_REVOCATION_MODE" or "DOTNET_CLI_TELEMETRY_OPTOUT" or
             "DOTNET_SKIP_FIRST_TIME_EXPERIENCE" or "DOTNET_NOLOGO" or "DOTNET_EnableWriteXorExecute" or
             "DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER" or "MSBUILDDISABLENODEREUSE" or
             "MELODY_GENERATION" or "MELODY_COMPONENT" or "MELODY_READY_FD" or "MELODY_DEV_CHANNEL" or "MELODY_BOOT_MODE");
