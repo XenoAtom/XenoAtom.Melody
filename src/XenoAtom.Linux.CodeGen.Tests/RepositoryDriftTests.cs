@@ -14,7 +14,7 @@ public sealed class RepositoryDriftTests
 
         Assert.IsTrue(
             result.IsClean,
-            "Syscall drift detected against pinned Linux 6.12 .tbl tables:" + Environment.NewLine +
+            "Syscall drift detected against pinned Linux .tbl tables:" + Environment.NewLine +
             string.Join(Environment.NewLine, result.Mismatches.Select(static m => $"  [{m.Architecture}] {m.Symbol}: expected={m.Expected}, actual={m.Actual} ({m.Message})")));
 
         Assert.AreEqual(109, result.CheckedCSharpX64Count);
@@ -174,7 +174,7 @@ internal static class RepositoryPaths
         while (!string.IsNullOrEmpty(current))
         {
             if (File.Exists(Path.Combine(current, "src", "XenoAtom.Linux", "SyscallNumbers.cs")) &&
-                Directory.Exists(Path.Combine(current, "src", "XenoAtom.Linux", "Specs")))
+                Directory.Exists(Path.Combine(current, "src", "XenoAtom.Linux.CodeGen", "Specs")))
             {
                 return current;
             }
@@ -182,9 +182,9 @@ internal static class RepositoryPaths
             current = Path.GetDirectoryName(current);
         }
 
-        throw new DirectoryNotFoundException("Could not locate repository root containing src/XenoAtom.Linux/Specs.");
+        throw new DirectoryNotFoundException("Could not locate repository root containing src/XenoAtom.Linux.CodeGen/Specs.");
     }
 
     public static string GetSpecsDirectory() =>
-        Path.Combine(GetRepositoryRoot(), "src", "XenoAtom.Linux", "Specs");
+        Path.Combine(GetRepositoryRoot(), "src", "XenoAtom.Linux.CodeGen", "Specs");
 }

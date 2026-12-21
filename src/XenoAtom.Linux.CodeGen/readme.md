@@ -2,14 +2,14 @@
 
 Spec-driven Linux kernel syscall and UAPI code generator and drift verifier for `XenoAtom.Linux` and the freestanding native shim (`src/native/xenoatom_linux`).
 
-## Pinned Specifications (`src/XenoAtom.Linux/Specs/`)
+## Pinned Specifications (`src/XenoAtom.Linux.CodeGen/Specs/`)
 
-All syscall numbers and UAPI metadata are anchored to pinned Linux **6.12** (`v6.12`) kernel specifications:
+All syscall numbers and UAPI metadata are anchored to pinned Linux **7.3** (`v7.3`, matching Alpine `v3.25` `linux-lts 7.3.x`) kernel specifications:
 
 | File | Authoritative Linux Source | Active ABI Filters |
 | :--- | :--- | :--- |
-| `syscall_64.tbl` | `arch/x86/entry/syscalls/syscall_64.tbl` (`v6.12`) | `common`, `64` (excludes `x32`) |
-| `syscall_generic.tbl` | `scripts/syscall.tbl` (`v6.12`, symlinked by `arch/arm64/tools/syscall_64.tbl`) | `common`, `64`, `renameat`, `rlimit`, `memfd_secret` (matches `arch/arm64/kernel/Makefile.syscalls`; excludes `32`, `time32`, `stat64`, and non-arm64 arch ABIs) |
+| `syscall_64.tbl` | `arch/x86/entry/syscalls/syscall_64.tbl` (`v7.3`) | `common`, `64` (excludes `x32`) |
+| `syscall_generic.tbl` | `scripts/syscall.tbl` (`v7.3`, symlinked by `arch/arm64/tools/syscall_64.tbl`) | `common`, `64`, `renameat`, `rlimit`, `memfd_secret` (matches `arch/arm64/kernel/Makefile.syscalls`; excludes `32`, `time32`, `stat64`, and non-arm64 arch ABIs) |
 | `uapi-spec.json` | Curated UAPI spec (`schemaVersion: 1`) | Managed syscalls, native shim syscalls, per-arch `O_*` flags, verified `_IOC` ioctls, and `x86_64`/`aarch64` struct sizes/alignments |
 
 ## CLI Usage
@@ -19,15 +19,15 @@ Build and run from the repository root:
 ```sh
 # 1. Verify zero syscall-number drift across C# and freestanding C headers
 dotnet run --project src/XenoAtom.Linux.CodeGen -c Release -- \
-    verify --specs src/XenoAtom.Linux/Specs --repo .
+    verify --specs src/XenoAtom.Linux.CodeGen/Specs --repo .
 
 # 2. Emit deterministic C# bindings, C headers, and SHA-256 summary
 dotnet run --project src/XenoAtom.Linux.CodeGen -c Release -- \
-    generate --specs src/XenoAtom.Linux/Specs --out out/uapi-gen
+    generate --specs src/XenoAtom.Linux.CodeGen/Specs --out out/uapi-gen
 
 # 3. Export the full merged x86_64 + aarch64 syscall table as normalized JSON
 dotnet run --project src/XenoAtom.Linux.CodeGen -c Release -- \
-    export-json --specs src/XenoAtom.Linux/Specs --out out/syscalls-6.12.json
+    export-json --specs src/XenoAtom.Linux.CodeGen/Specs --out out/syscalls-7.3.json
 ```
 
 ### Generated Outputs (`generate`)
@@ -62,9 +62,9 @@ Tests compile generated C# as a replacement for the existing bindings against al
 
 ## Upgrading the Pinned Linux Kernel Baseline
 
-When bumping the minimum kernel baseline beyond Linux 6.12:
+When bumping the pinned kernel specs beyond Linux 7.3:
 
-1. **Refresh `.tbl` files:** Download `arch/x86/entry/syscalls/syscall_64.tbl` and `scripts/syscall.tbl` from the target Linux git tag into `src/XenoAtom.Linux/Specs/syscall_64.tbl` and `src/XenoAtom.Linux/Specs/syscall_generic.tbl`. Check `arch/arm64/kernel/Makefile.syscalls` for any changes to `syscall_abis_64`.
+1. **Refresh `.tbl` files:** Download `arch/x86/entry/syscalls/syscall_64.tbl` and `scripts/syscall.tbl` from the target Linux git tag into `src/XenoAtom.Linux.CodeGen/Specs/syscall_64.tbl` and `src/XenoAtom.Linux.CodeGen/Specs/syscall_generic.tbl`. Check `arch/arm64/kernel/Makefile.syscalls` for any changes to `syscall_abis_64`.
 2. **Refresh `uapi-spec.json` layouts and constants via `CppAst.NET`:** Run `CppAst.NET` (backed by libclang) twice against the target kernel's exported UAPI headers (`make headers_install ARCH=x86` and `ARCH=arm64`) using `--target=x86_64-linux-gnu` and `--target=aarch64-linux-gnu` to re-extract struct sizes, alignments, field offsets, `_IOC` request numbers, and architecture-specific `O_*` flags (such as `O_DIRECTORY`, `O_NOFOLLOW`, `O_DIRECT`, and `O_LARGEFILE`). Socket ABI declarations are an exception: `struct user_msghdr`, `struct cmsghdr` and `struct ucred` are in `include/linux/socket.h`, not its exported UAPI counterpart. Extract those declarations separately; the kernel-internal `struct msghdr` is not the userspace syscall layout.
-3. **Update `provenance`:** Bump `kernelVersion`, `kernelTag`, and upstream source URLs in `src/XenoAtom.Linux/Specs/uapi-spec.json`.
+3. **Update `provenance`:** Bump `kernelVersion`, `kernelTag`, and upstream source URLs in `src/XenoAtom.Linux.CodeGen/Specs/uapi-spec.json`.
 4. **Regenerate and verify:** Run `generate` and `verify`, then run the full `XenoAtom.Linux.CodeGen.Tests` and `XenoAtom.Linux.Tests` suites.

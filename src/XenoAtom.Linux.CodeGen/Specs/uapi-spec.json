@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "provenance": {
-    "kernelVersion": "6.12",
-    "kernelTag": "v6.12",
-    "x86_64SyscallTableUrl": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/arch/x86/entry/syscalls/syscall_64.tbl?h=v6.12",
-    "aarch64SyscallTableUrl": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/scripts/syscall.tbl?h=v6.12",
-    "aarch64AbiMakefileUrl": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/arch/arm64/kernel/Makefile.syscalls?h=v6.12",
-    "refreshNotes": "Syscall tables are pinned verbatim from Linux v6.12 (arch/x86/entry/syscalls/syscall_64.tbl and scripts/syscall.tbl). When upgrading the kernel baseline, refresh both .tbl files from the target Linux tag and re-extract struct layouts, ioctl encodings, and per-arch O_* open flags from architecture-specific Linux UAPI headers using CppAst.NET (clang -target x86_64-linux-gnu and -target aarch64-linux-gnu), then run 'XenoAtom.Linux.CodeGen verify --specs src/XenoAtom.Linux/Specs --repo .'."
+    "kernelVersion": "7.3",
+    "kernelTag": "v7.3",
+    "x86_64SyscallTableUrl": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/arch/x86/entry/syscalls/syscall_64.tbl?h=v7.3",
+    "aarch64SyscallTableUrl": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/scripts/syscall.tbl?h=v7.3",
+    "aarch64AbiMakefileUrl": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/arch/arm64/kernel/Makefile.syscalls?h=v7.3",
+    "refreshNotes": "Syscall tables are pinned verbatim from Linux v7.3 (matching Alpine v3.25 linux-lts 7.3.x; arch/x86/entry/syscalls/syscall_64.tbl and scripts/syscall.tbl). When upgrading the kernel baseline, refresh both .tbl files from the target Linux tag and re-extract struct layouts, ioctl encodings, and per-arch O_* open flags from architecture-specific Linux UAPI headers using CppAst.NET (clang -target x86_64-linux-gnu and -target aarch64-linux-gnu), then run 'XenoAtom.Linux.CodeGen verify --specs src/XenoAtom.Linux.CodeGen/Specs --repo .'."
   },
   "architectures": {
     "x86_64": {

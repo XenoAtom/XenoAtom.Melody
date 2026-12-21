@@ -139,7 +139,7 @@ public sealed class SyscallTableParserTests
     }
 
     [TestMethod]
-    public void Parse_PinnedLinux612Tables_ContainExpectedModernSyscalls()
+    public void Parse_PinnedLinux73Tables_ContainExpectedModernSyscalls()
     {
         string specsDir = RepositoryPaths.GetSpecsDirectory();
         var x64 = SyscallTableParser.ParseFile(Path.Combine(specsDir, "syscall_64.tbl"), "x86_64", SyscallTableParser.X86_64Abis);
@@ -155,6 +155,12 @@ public sealed class SyscallTableParserTests
         Assert.AreEqual(446, arm64.ByName["landlock_restrict_self"].Number);
         Assert.AreEqual(462, x64.ByName["mseal"].Number);
         Assert.AreEqual(462, arm64.ByName["mseal"].Number);
+        Assert.AreEqual(467, x64.ByName["open_tree_attr"].Number);
+        Assert.AreEqual(467, arm64.ByName["open_tree_attr"].Number);
+        Assert.AreEqual(470, x64.ByName["listns"].Number);
+        Assert.AreEqual(470, arm64.ByName["listns"].Number);
+        Assert.AreEqual(472, x64.ByName["fchroot"].Number);
+        Assert.AreEqual(472, arm64.ByName["fchroot"].Number);
         Assert.AreEqual(447, arm64.ByName["memfd_secret"].Number);
         Assert.IsFalse(x64.ByNumber.ContainsKey(512)); // x32 excluded
         Assert.IsFalse(arm64.ByName.ContainsKey("fcntl64")); // 32-bit excluded

@@ -7,7 +7,7 @@
 ## ✨ Architecture & Projects
 
 - **`src/native/xenoatom_linux/`** — Freestanding (`-nostdlib`, zero `DT_NEEDED`) C/assembly Linux syscall & safe `clone3`+`execveat` spawn shim (`libxenoatom_linux.so`) for `x86_64` and `aarch64`.
-- **`XenoAtom.Linux`** (+ `XenoAtom.Linux.CodeGen`) — Modern Linux 6.12+ kernel UAPI bindings (libc-independent, `XenoAtom.Linux.IO` / `.FileSystem` / `.Process` / `.Security` / `.Net` / `.Devices`, `io_uring`, Landlock ABI v6, seccomp, `openat2`, `pidfd`, `memfd`, `SCM_RIGHTS`), verified against pinned Linux 6.12 `.tbl` syscall tables with zero drift.
+- **`XenoAtom.Linux`** (+ `XenoAtom.Linux.CodeGen`) — Modern Linux 6.12+ kernel UAPI bindings (libc-independent, `XenoAtom.Linux.IO` / `.FileSystem` / `.Process` / `.Security` / `.Net` / `.Devices`, `io_uring`, Landlock ABI v6+, seccomp, `openat2`, `pidfd`, `memfd`, `SCM_RIGHTS`), verified against pinned Linux `v7.3` `.tbl` syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/`) with zero drift.
 - **`XenoAtom.Melody`** — Core OS libraries: capability broker & policy engine, bounded `SOCK_SEQPACKET` + sealed `memfd` SPSC ring IPC, atomic generation store & rollback, isolated offline build worker, prebuilt module loader, `evdev` input, and guest dev-channel host.
 - **`XenoAtom.Melody.Bootstrap`** — Stage 1 permanent NativeAOT PID 1 (`/init`) supervisor, self-hosting orchestrator, orphan reaper, and serial recovery console.
 - **`XenoAtom.Melody.Graphics`** — Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain` cross-host baseline, qualified `GbmVulkanSwapchain` zero-copy `dma-buf` path, interactive V1 diagnostic console UI, and V1b client surface protocol).
@@ -41,10 +41,10 @@ dotnet build -c Release -warnaserror
 dotnet test -c Release --no-build
 ```
 
-Verify Linux 6.12 syscall specs and pinned substrate hashes:
+Verify Linux `v7.3` syscall specs and pinned Alpine `v3.25` substrate hashes:
 
 ```sh
-dotnet run --project src/XenoAtom.Linux.CodeGen -c Release -- verify --specs src/XenoAtom.Linux/Specs --repo .
+dotnet run --project src/XenoAtom.Linux.CodeGen -c Release -- verify --specs src/XenoAtom.Linux.CodeGen/Specs --repo .
 dotnet run --project src/XenoAtom.Melody.Builder -c Release -- verify-lock
 ```
 
