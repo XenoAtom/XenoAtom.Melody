@@ -95,6 +95,8 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
     private readonly bool _ownsKmsOutput;
     private readonly GbmSlot[] _slots;
     private readonly int _pageFlipTimeoutMs;
+    private readonly bool _useExplicitSyncFence;
+    private readonly bool _flushDirtyFb;
     private byte[] _lastFrameSnapshot;
     private byte[] _pendingFrameSnapshot;
 
@@ -122,7 +124,9 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
         libgbm.gbm_device gbmDevice,
         DrmPixelFormat format,
         GbmSlot[] slots,
-        int pageFlipTimeoutMs)
+        int pageFlipTimeoutMs,
+        bool useExplicitSyncFence,
+        bool flushDirtyFb)
     {
         _vulkan = vulkanContext;
         _kmsOutput = kmsOutput;
@@ -130,6 +134,8 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
         _gbmDevice = gbmDevice;
         _slots = slots;
         _pageFlipTimeoutMs = pageFlipTimeoutMs;
+        _useExplicitSyncFence = useExplicitSyncFence;
+        _flushDirtyFb = flushDirtyFb;
 
         Width = kmsOutput.Width;
         Height = kmsOutput.Height;
@@ -188,14 +194,21 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
     {
         ArgumentNullException.ThrowIfNull(kmsOutput);
         options ??= new DisplaySwapchainOptions();
+        var effectivePolicy = policy ?? new VulkanQualificationPolicy();
         ArgumentOutOfRangeException.ThrowIfNegative(options.PageFlipTimeoutMs);
         PixelBlit.GetRgbaByteCount(kmsOutput.Width, kmsOutput.Height);
-        if (!kmsOutput.IsAtomicActive || kmsOutput.Selection.AtomicProperties?.SupportsInFence != true)
+
+        bool kmsSupportsInFence = kmsOutput.Selection.AtomicProperties?.SupportsInFence == true;
+        if (effectivePolicy.RequireAtomicKms && !kmsOutput.IsAtomicActive)
+        {
+            throw new SwapchainQualificationException("GBM presentation requires atomic KMS.");
+        }
+
+        if (effectivePolicy.RequireExplicitSyncFence && !kmsSupportsInFence)
         {
             throw new SwapchainQualificationException("GBM presentation requires atomic KMS with IN_FENCE_FD.");
         }
 
-        bool kmsSupportsInFence = kmsOutput.Selection.AtomicProperties?.SupportsInFence == true;
         int bufferCount = Math.Max(2, options.BufferCount);
         var slots = new GbmSlot[bufferCount];
         var vk = VulkanContext.CreateForQualifiedDrm(
@@ -203,15 +216,21 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
             kmsOutput.PrimaryPlaneFormats,
             kmsOutput.IsAtomicActive,
             kmsSupportsInFence,
-            policy,
+            effectivePolicy,
             out var qualification);
 
-        if (vk.GetMemoryFdPropertiesKhr.Value is null || vk.GetSemaphoreFdKhr.Value is null)
+        bool useExplicitSyncFence =
+            kmsSupportsInFence &&
+            vk.Capabilities.SupportsSyncFdExport &&
+            vk.GetSemaphoreFdKhr.Value is not null;
+
+        if (vk.GetMemoryFdPropertiesKhr.Value is null ||
+            (effectivePolicy.RequireExplicitSyncFence && !useExplicitSyncFence))
         {
             vk.Dispose();
             throw new SwapchainQualificationException(
                 "Required Vulkan external-memory/semaphore device functions could not be resolved.",
-                ["vkGetMemoryFdPropertiesKHR or vkGetSemaphoreFdKHR returned null."]);
+                ["vkGetMemoryFdPropertiesKHR or required vkGetSemaphoreFdKHR returned null."]);
         }
 
         if (!DrmPixelFormatInfo.TryGetVulkanFormat(qualification.SelectedFormat, out var vkFormat))
@@ -233,23 +252,29 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
                 throw new SwapchainQualificationException("gbm_create_device returned null for DRM node.");
             }
 
+            IReadOnlyList<ulong> activeModifiers = qualification.SelectedModifiers;
             for (int i = 0; i < bufferCount; i++)
             {
-                slots[i] = CreateScanoutSlot(
+                slots[i] = CreateVerifiedScanoutSlot(
                     vk,
                     kmsOutput,
                     lease.RawFd,
                     gbmDevice,
                     qualification.SelectedFormat,
                     vkFormat,
-                    qualification.SelectedModifiers);
-                if (!kmsOutput.TestAtomicCommit(slots[i].FramebufferId, allowModeset: true))
+                    activeModifiers,
+                    useExplicitSyncFence,
+                    slotIndex: i,
+                    out ulong chosenModifier);
+                // Keep all slots in the swapchain on a consistent modifier when linear fallback was triggered.
+                if (i == 0 && chosenModifier == DrmFormatModifiers.Linear && activeModifiers.Count > 1 &&
+                    activeModifiers[0] != DrmFormatModifiers.Linear)
                 {
-                    throw new SwapchainQualificationException(
-                        $"DRM_MODE_ATOMIC_TEST_ONLY rejected GBM scanout slot {i}.");
+                    activeModifiers = [DrmFormatModifiers.Linear];
                 }
             }
 
+            bool flushDirtyFb = ShouldFlushDirtyFb(kmsOutput.Device.NodeInfo.DriverName);
             swapchain = new GbmVulkanSwapchain(
                 vk,
                 kmsOutput,
@@ -257,7 +282,9 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
                 gbmDevice,
                 qualification.SelectedFormat,
                 slots,
-                options.PageFlipTimeoutMs);
+                options.PageFlipTimeoutMs,
+                useExplicitSyncFence,
+                flushDirtyFb);
 
             swapchain.InitializeUploadStagingBuffer();
             return swapchain;
@@ -434,31 +461,35 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
 
             var cmdBuf = slot.CommandBuffer;
             var signalSem = slot.ExportSemaphore;
+            bool signalExplicitFence = _useExplicitSyncFence && signalSem != default;
             var submitInfo = new vulkan.VkSubmitInfo
             {
                 commandBufferCount = 1,
                 pCommandBuffers = &cmdBuf,
-                signalSemaphoreCount = 1,
-                pSignalSemaphores = &signalSem,
+                signalSemaphoreCount = signalExplicitFence ? 1u : 0u,
+                pSignalSemaphores = signalExplicitFence ? &signalSem : null,
             };
 
             var renderFence = slot.RenderFence;
             vulkan.vkResetFences(_vulkan.Device, 1, &renderFence).VkCheck("vkResetFences(GBM)");
             vulkan.vkQueueSubmit(_vulkan.Queue, 1, &submitInfo, slot.RenderFence).VkCheck("vkQueueSubmit(GBM)");
 
-            // Export explicit sync_file FD for KMS IN_FENCE_FD.
-            var getFdInfo = new vulkan.VkSemaphoreGetFdInfoKHR
+            if (signalExplicitFence)
             {
-                semaphore = slot.ExportSemaphore,
-                handleType = vulkan.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-            };
-            int rawSyncFd = -1;
-            var fdResult = _vulkan.GetSemaphoreFdKhr.Value(_vulkan.Device, &getFdInfo, &rawSyncFd);
-            // A failed export does not reset a binary semaphore's payload. Never silently reuse it.
-            fdResult.VkCheck("vkGetSemaphoreFdKHR");
-            if (fdResult == vulkan.VK_SUCCESS && rawSyncFd >= 0)
-            {
-                exportedInFence = new OwnedFd(rawSyncFd);
+                // Export explicit sync_file FD for KMS IN_FENCE_FD.
+                var getFdInfo = new vulkan.VkSemaphoreGetFdInfoKHR
+                {
+                    semaphore = slot.ExportSemaphore,
+                    handleType = vulkan.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+                };
+                int rawSyncFd = -1;
+                var fdResult = _vulkan.GetSemaphoreFdKhr.Value(_vulkan.Device, &getFdInfo, &rawSyncFd);
+                // A failed export does not reset a binary semaphore's payload. Never silently reuse it.
+                fdResult.VkCheck("vkGetSemaphoreFdKHR");
+                if (fdResult == vulkan.VK_SUCCESS && rawSyncFd >= 0)
+                {
+                    exportedInFence = new OwnedFd(rawSyncFd);
+                }
             }
 
             int inFenceRaw = -1;
@@ -466,7 +497,7 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
             {
                 using var fenceLease = exportedInFence.Borrow();
                 inFenceRaw = fenceLease.RawFd;
-                _kmsOutput.PresentFramebuffer(slot.FramebufferId, inFenceRaw, out int outFenceFd, _pageFlipTimeoutMs, flushDirty: false);
+                _kmsOutput.PresentFramebuffer(slot.FramebufferId, inFenceRaw, out int outFenceFd, _pageFlipTimeoutMs, flushDirty: _flushDirtyFb);
                 if (outFenceFd >= 0)
                 {
                     using var completedFence = new OwnedFd(outFenceFd);
@@ -474,10 +505,10 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
             }
             else
             {
-                // Fallback synchronization when driver returns already-signaled (-1) sync_file.
+                // Fence-synchronized handoff when explicit IN_FENCE_FD is unavailable or driver returned already-signaled (-1) sync_file.
                 var fence = slot.RenderFence;
                 vulkan.vkWaitForFences(_vulkan.Device, 1, &fence, true, nuint.MaxValue).VkCheck("vkWaitForFences(GBM fallback)");
-                _kmsOutput.PresentFramebuffer(slot.FramebufferId, -1, out int outFenceFd, _pageFlipTimeoutMs, flushDirty: false);
+                _kmsOutput.PresentFramebuffer(slot.FramebufferId, -1, out int outFenceFd, _pageFlipTimeoutMs, flushDirty: _flushDirtyFb);
                 if (outFenceFd >= 0)
                 {
                     using var completedFence = new OwnedFd(outFenceFd);
@@ -539,6 +570,60 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
         return true;
     }
 
+    internal static bool ShouldFlushDirtyFb(string? driverName)
+    {
+        if (string.IsNullOrWhiteSpace(driverName))
+        {
+            return false;
+        }
+
+        return driverName.Contains("virtio", StringComparison.OrdinalIgnoreCase) ||
+               driverName.Contains("qxl", StringComparison.OrdinalIgnoreCase) ||
+               driverName.Contains("vmwgfx", StringComparison.OrdinalIgnoreCase) ||
+               driverName.Contains("bochs", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static GbmSlot CreateVerifiedScanoutSlot(
+        VulkanContext vk,
+        KmsOutput kmsOutput,
+        int drmFd,
+        libgbm.gbm_device gbmDevice,
+        DrmPixelFormat format,
+        vulkan.VkFormat vkFormat,
+        IReadOnlyList<ulong> modifiers,
+        bool createExportSemaphore,
+        int slotIndex,
+        out ulong chosenModifier)
+    {
+        try
+        {
+            var slot = CreateScanoutSlot(vk, kmsOutput, drmFd, gbmDevice, format, vkFormat, modifiers, createExportSemaphore);
+            if (!kmsOutput.TestAtomicCommit(slot.FramebufferId, allowModeset: true))
+            {
+                slot.DisposeResources(vk, kmsOutput.Device);
+                throw new SwapchainQualificationException($"DRM_MODE_ATOMIC_TEST_ONLY rejected GBM scanout slot {slotIndex}.");
+            }
+
+            chosenModifier = slot.Modifier;
+            return slot;
+        }
+        catch (SwapchainQualificationException) when (modifiers.Count > 1 && modifiers.Contains(DrmFormatModifiers.Linear))
+        {
+            // Retry explicitly with linear modifier when a driver picks a multi-plane/disjoint compressed
+            // modifier (such as Intel CCS or AMD DCC) that fails single-GEM import or atomic TEST_ONLY.
+            ulong[] linearOnly = [DrmFormatModifiers.Linear];
+            var linearSlot = CreateScanoutSlot(vk, kmsOutput, drmFd, gbmDevice, format, vkFormat, linearOnly, createExportSemaphore);
+            if (!kmsOutput.TestAtomicCommit(linearSlot.FramebufferId, allowModeset: true))
+            {
+                linearSlot.DisposeResources(vk, kmsOutput.Device);
+                throw new SwapchainQualificationException($"DRM_MODE_ATOMIC_TEST_ONLY rejected linear fallback GBM scanout slot {slotIndex}.");
+            }
+
+            chosenModifier = linearSlot.Modifier;
+            return linearSlot;
+        }
+    }
+
     private static GbmSlot CreateScanoutSlot(
         VulkanContext vk,
         KmsOutput kmsOutput,
@@ -546,7 +631,8 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
         libgbm.gbm_device gbmDevice,
         DrmPixelFormat format,
         vulkan.VkFormat vkFormat,
-        IReadOnlyList<ulong> modifiers)
+        IReadOnlyList<ulong> modifiers,
+        bool createExportSemaphore)
     {
         var slot = new GbmSlot();
         uint width = (uint)kmsOutput.Width;
@@ -792,17 +878,20 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
             vulkan.vkCreateFence(vk.Device, &fenceInfo, null, &fence).VkCheck("vkCreateFence(GBM)");
             slot.RenderFence = fence;
 
-            var exportSemInfo = new vulkan.VkExportSemaphoreCreateInfo
+            if (createExportSemaphore)
             {
-                handleTypes = vulkan.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-            };
-            var semInfo = new vulkan.VkSemaphoreCreateInfo
-            {
-                pNext = &exportSemInfo,
-            };
-            vulkan.VkSemaphore sem = default;
-            vulkan.vkCreateSemaphore(vk.Device, &semInfo, null, &sem).VkCheck("vkCreateSemaphore(GBM SYNC_FD)");
-            slot.ExportSemaphore = sem;
+                var exportSemInfo = new vulkan.VkExportSemaphoreCreateInfo
+                {
+                    handleTypes = vulkan.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+                };
+                var semInfo = new vulkan.VkSemaphoreCreateInfo
+                {
+                    pNext = &exportSemInfo,
+                };
+                vulkan.VkSemaphore sem = default;
+                vulkan.vkCreateSemaphore(vk.Device, &semInfo, null, &sem).VkCheck("vkCreateSemaphore(GBM SYNC_FD)");
+                slot.ExportSemaphore = sem;
+            }
 
             return slot;
         }

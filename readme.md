@@ -29,6 +29,8 @@ Useful flags:
 - `--no-build` — re-launch the previously built image immediately
 - `--no-run` — build `out/dev-<arch>/` without launching QEMU
 - `--persistent` / `--disk <path>` (`--disk-size <MiB>`) — attach a persistent `virtio-blk` disk initialized on first boot by the Melody Installer (GPT + FAT32 ESP + ext4 `MelodyData` via pinned `mke2fs`)
+- `--gpu sw|venus|auto` — select portable `virtio-gpu-pci` + Lavapipe (`sw`, default), Linux QEMU `virtio-gpu-gl-pci` + Mesa Venus (`venus`), or host-probed `auto`
+- `--hw-gpu` — include bare-metal GPU kernel modules (`drm-hw`: `i915`, `xe`, `amdgpu`, `nouveau`, ARM64 SoC GPUs) and pinned `/lib/firmware` GPU microcode
 - `--headless` — run without a GUI window (also auto-enabled on Linux when `DISPLAY`/`WAYLAND_DISPLAY` are unset)
 - `--arch aarch64` — target ARM64 instead of `x86_64`
 

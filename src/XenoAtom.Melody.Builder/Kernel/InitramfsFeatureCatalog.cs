@@ -131,11 +131,22 @@ public static class InitramfsFeatureCatalog
                 ]),
             new(
                 "drm-hw",
-                "Bare-metal GPU DRM/KMS drivers (Intel i915, AMD amdgpu, NVIDIA nouveau)",
+                "Bare-metal GPU DRM/KMS drivers (Intel i915/xe, AMD amdgpu, NVIDIA nouveau, ARM64 SoC GPUs)",
                 [
                     "kernel/drivers/gpu/drm/i915/*",
+                    "kernel/drivers/gpu/drm/xe/*",
                     "kernel/drivers/gpu/drm/amd/amdgpu/*",
                     "kernel/drivers/gpu/drm/nouveau/*",
+                    "kernel/drivers/gpu/drm/panfrost/*",
+                    "kernel/drivers/gpu/drm/panthor/*",
+                    "kernel/drivers/gpu/drm/msm/*",
+                    "kernel/drivers/gpu/drm/vc4/*",
+                    "kernel/drivers/gpu/drm/v3d/*",
+                    "kernel/drivers/gpu/drm/lima/*",
+                    "kernel/drivers/gpu/drm/etnaviv/*",
+                    "kernel/drivers/gpu/drm/rockchip/*",
+                    "kernel/drivers/gpu/drm/meson/*",
+                    "kernel/drivers/gpu/drm/tegra/*",
                 ]),
             new(
                 "network",

@@ -13,12 +13,35 @@ public sealed record DisplaySwapchainCreationResult(
     IReadOnlyList<string> FallbackReasons);
 
 /// <summary>
+/// Diagnostic report of discovered Linux DRM nodes and Vulkan physical devices for hardware/Venus qualification.
+/// </summary>
+/// <param name="DrmNodes">Discovered DRM primary and render nodes.</param>
+/// <param name="VulkanDevices">Enumerated graphics-capable Vulkan physical devices.</param>
+public sealed record HardwareGpuProbeReport(
+    IReadOnlyList<DrmNodeInfo> DrmNodes,
+    IReadOnlyList<VulkanDeviceCapabilities> VulkanDevices);
+
+/// <summary>
 /// Factory that creates the best qualified <see cref="IDisplaySwapchain"/>:
 /// tries <see cref="GbmVulkanSwapchain"/> when enabled and qualified on Linux DRM/KMS,
 /// automatically falling back to <see cref="LavapipeDrmSwapchain"/> (or headless diagnostic mode).
 /// </summary>
 public static class DisplaySwapchainFactory
 {
+    /// <summary>
+    /// Probes all DRM nodes under <c>/sys/class/drm</c> and all Vulkan physical devices exposed by installed ICDs.
+    /// Safe on non-Linux hosts or environments without a Vulkan ICD (returns empty lists).
+    /// </summary>
+    /// <returns>A <see cref="HardwareGpuProbeReport"/> snapshot.</returns>
+    public static HardwareGpuProbeReport ProbeHardwareCapabilities()
+    {
+        IReadOnlyList<DrmNodeInfo> drmNodes = OperatingSystem.IsLinux()
+            ? DrmNodeDiscovery.DiscoverNodes()
+            : Array.Empty<DrmNodeInfo>();
+        IReadOnlyList<VulkanDeviceCapabilities> vkDevices = VulkanContext.ProbePhysicalDevices();
+        return new HardwareGpuProbeReport(drmNodes, vkDevices);
+    }
+
     /// <summary>
     /// Creates a display swapchain according to <paramref name="options"/>.
     /// Never assumes hardware zero-copy importability: any GBM/Venus qualification or import failure
@@ -67,6 +90,33 @@ public static class DisplaySwapchainFactory
                 }
                 catch (SwapchainQualificationException ex)
                 {
+                    // If strict explicit IN_FENCE_FD/SYNC_FD sync failed under default policy on a real HW/Venus GPU,
+                    // retry once with render-fence-synchronized zero-copy GBM before falling back to CPU Lavapipe.
+                    if (qualificationPolicy is null)
+                    {
+                        try
+                        {
+                            var relaxedPolicy = new VulkanQualificationPolicy
+                            {
+                                RequireExplicitSyncFence = false,
+                            };
+                            var relaxedGbm = GbmVulkanSwapchain.Create(
+                                kmsOutput,
+                                options,
+                                relaxedPolicy,
+                                ownsKmsOutput: true);
+                            fallbackReasons.Add("Explicit KMS IN_FENCE_FD / SYNC_FD unavailable; using render-fence-synchronized GBM/Vulkan zero-copy scanout.");
+                            return new DisplaySwapchainCreationResult(relaxedGbm, fallbackReasons);
+                        }
+                        catch (SwapchainQualificationException)
+                        {
+                            // Report the original primary qualification reasons below.
+                        }
+                        catch (DllNotFoundException)
+                        {
+                        }
+                    }
+
                     fallbackReasons.Add(ex.Message);
                     foreach (string reason in ex.FailureReasons)
                     {

@@ -109,6 +109,12 @@ public sealed class MelodyDevOptions
 
     /// <summary>Gets or sets the size in MiB for a newly created blank persistent disk image. Defaults to 1024 MiB.</summary>
     public int DiskSizeMiB { get; set; } = 1024;
+
+    /// <summary>Gets or sets the QEMU GPU backend mode (defaults to <see cref="QemuGpuMode.Software"/>).</summary>
+    public QemuGpuMode GpuMode { get; set; } = QemuGpuMode.Software;
+
+    /// <summary>Gets or sets whether to pack bare-metal GPU drivers (<c>drm-hw</c>) and pinned <c>gpu-firmware</c> blobs into the image.</summary>
+    public bool IncludeHardwareGpuSupport { get; set; }
 }
 
 /// <summary>
@@ -219,6 +225,28 @@ public static class MelodyDevOrchestrator
             logger.Warn("KVM (/dev/kvm) is unavailable or inaccessible; falling back to software TCG. On Linux, ensure /dev/kvm exists and your user is in the 'kvm' group.");
         }
 
+        bool venusHostAvailable = false;
+        if (options.GpuMode is QemuGpuMode.Venus or QemuGpuMode.Auto)
+        {
+            var venusProbe = QemuProfileBuilder.ProbeVenusHostSupport(qemuPath, hostPlatform);
+            venusHostAvailable = venusProbe.IsSupported;
+            if (!venusProbe.IsSupported)
+            {
+                if (options.GpuMode == QemuGpuMode.Venus)
+                {
+                    error.WriteLine($"ERROR: --gpu venus requested, but host is not qualified: {venusProbe.Reason}");
+                    error.WriteLine("Hint: Use '--gpu sw' (or '--gpu auto') for portable software Vulkan (Lavapipe), or run on a Linux host with virglrenderer render-server + /dev/dri/renderD*.");
+                    return 1;
+                }
+
+                logger.Info($"GPU auto-probe: {venusProbe.Reason} Using portable virtio-gpu-pci + Lavapipe.");
+            }
+            else
+            {
+                logger.Info($"GPU Venus probe: {venusProbe.Reason}");
+            }
+        }
+
         string? diskPath = options.DiskImagePath;
         if (string.IsNullOrWhiteSpace(diskPath) && options.Persistent)
         {
@@ -259,6 +287,8 @@ public static class MelodyDevOrchestrator
             MemoryMiB = options.MemoryMiB,
             CpuCount = options.CpuCount,
             Headless = effectiveHeadless,
+            GpuMode = options.GpuMode,
+            VenusHostAvailable = venusHostAvailable,
             DisplayWidth = options.DisplayWidth,
             DisplayHeight = options.DisplayHeight,
             Offline = true,
@@ -268,7 +298,7 @@ public static class MelodyDevOrchestrator
             DevChannelPort = options.DevChannelPort,
         });
 
-        output.WriteLine($"Launching Melody OS in QEMU ({plan.ResolvedAccelerator}, {(effectiveHeadless ? "headless" : $"{options.DisplayWidth}x{options.DisplayHeight} window")})...");
+        output.WriteLine($"Launching Melody OS in QEMU ({plan.ResolvedAccelerator}, gpu={plan.ResolvedGpuMode}, {(effectiveHeadless ? "headless" : $"{options.DisplayWidth}x{options.DisplayHeight} window")})...");
         output.WriteLine($"  QEMU:        {plan.ExecutablePath}");
         output.WriteLine($"  QMP:         {plan.QmpEndpoint}");
         output.WriteLine($"  Serial:      {plan.SerialEndpoint} (log: {plan.SerialLogPath})");
@@ -431,7 +461,12 @@ public static class MelodyDevOrchestrator
         }
 
         var release = releases[0].Name;
-        var selectedFeatures = options.Features is { Count: > 0 } ? options.Features : selectedFlavor.Features;
+        var selectedFeatures = (options.Features is { Count: > 0 } ? options.Features : selectedFlavor.Features).ToList();
+        if (options.IncludeHardwareGpuSupport &&
+            !selectedFeatures.Any(f => string.Equals(f, "drm-hw", StringComparison.OrdinalIgnoreCase)))
+        {
+            selectedFeatures.Add("drm-hw");
+        }
         var modulePackageSet = KernelModulePlanner.BuildPackageSet(
             kernelFs,
             release,
@@ -449,6 +484,24 @@ public static class MelodyDevOrchestrator
                 AllowAbsoluteSymlinks = true,
                 AllowOverwrite = false,
             });
+        }
+
+        if (options.IncludeHardwareGpuSupport &&
+            archLock.OptionalPackages is not null &&
+            archLock.OptionalPackages.TryGetValue("gpu-firmware", out var gpuFirmwarePackages))
+        {
+            foreach (var fwPkg in gpuFirmwarePackages)
+            {
+                logger.Info($"Ensuring bare-metal GPU firmware package '{fwPkg.Name}-{fwPkg.Version}'...");
+                var fwPath = await cache.EnsureArtifactAsync(fwPkg.Url, fwPkg.Sha256, null, cancellationToken).ConfigureAwait(false);
+                await using var fwStream = File.OpenRead(fwPath);
+                ApkExtractor.ExtractToFileSystem(fwStream, rootFs, new ApkExtractionOptions
+                {
+                    StripDocumentationAndHeaders = true,
+                    AllowAbsoluteSymlinks = true,
+                    AllowOverwrite = false,
+                });
+            }
         }
 
         initramfs.SetNativeShim(await File.ReadAllBytesAsync(shimPath, cancellationToken).ConfigureAwait(false));

@@ -201,17 +201,22 @@ public sealed unsafe class VulkanContext : IDisposable
                 if (result.IsQualifiedForGbm)
                 {
                     qualification = result;
-                    string[] requiredExtensions =
-                    [
+                    var requiredExtensions = new List<string>(6)
+                    {
                         VulkanQualification.ExtExternalMemoryFd,
                         VulkanQualification.ExtExternalMemoryDmaBuf,
                         VulkanQualification.ExtImageDrmFormatModifier,
-                        VulkanQualification.ExtExternalSemaphoreFd,
                         VulkanQualification.ExtQueueFamilyForeign,
                         VulkanQualification.ExtImageFormatList,
-                    ];
+                    };
 
-                    return CreateLogicalContext(instance, phys, qf, caps, requiredExtensions);
+                    if ((policy?.RequireExplicitSyncFence ?? true) ||
+                        caps.EnabledExtensions.Contains(VulkanQualification.ExtExternalSemaphoreFd))
+                    {
+                        requiredExtensions.Add(VulkanQualification.ExtExternalSemaphoreFd);
+                    }
+
+                    return CreateLogicalContext(instance, phys, qf, caps, requiredExtensions.ToArray());
                 }
 
                 foreach (string reason in result.FailureReasons)
@@ -233,6 +238,44 @@ public sealed unsafe class VulkanContext : IDisposable
         {
             vulkan.vkDestroyInstance(instance, null);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Enumerates all graphics-capable Vulkan physical devices and captures their capability snapshots
+    /// without creating a logical device. Returns an empty list if no Vulkan loader or ICD is available.
+    /// </summary>
+    /// <returns>Read-only list of discovered <see cref="VulkanDeviceCapabilities"/>.</returns>
+    public static IReadOnlyList<VulkanDeviceCapabilities> ProbePhysicalDevices()
+    {
+        vulkan.VkInstance instance = default;
+        try
+        {
+            instance = CreateInstance("XenoAtom.Melody.Probe");
+            var devices = EnumeratePhysicalDevices(instance);
+            var list = new List<VulkanDeviceCapabilities>(devices.Length);
+            foreach (var phys in devices)
+            {
+                if (!TryFindGraphicsQueueFamily(phys, out _))
+                {
+                    continue;
+                }
+
+                list.Add(QueryDeviceCapabilities(phys));
+            }
+
+            return list;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException or vulkan.VulkanException)
+        {
+            return Array.Empty<VulkanDeviceCapabilities>();
+        }
+        finally
+        {
+            if (instance != default)
+            {
+                vulkan.vkDestroyInstance(instance, null);
+            }
         }
     }
 

@@ -140,6 +140,8 @@ public static class Program
         var devPersistent = false;
         string? devDiskPath = null;
         var devDiskSizeMiB = 1024;
+        var gpuModeStr = "sw";
+        var includeHwGpu = false;
 
         // run options
         string? qemuPath = null;
@@ -196,6 +198,8 @@ public static class Program
                 { "persistent", "Attach a persistent disk (<out>/melody-disk.img); runs Melody GPT+ext4 installer on first boot and mounts persistently on reboot", v => devPersistent = v is not null },
                 { "disk=", "Attach a specific persistent disk image path (created blank if missing) {PATH}", v => devDiskPath = v },
                 { "disk-size=", "Size in MiB when creating a new blank persistent disk image (default 1024) {MIB}", (int v) => devDiskSizeMiB = v },
+                { "gpu=", "QEMU GPU mode: sw (virtio-gpu + Lavapipe), venus (virtio-gpu-gl + Venus), or auto (default sw) {MODE}", v => gpuModeStr = v },
+                { "hw-gpu", "Include bare-metal GPU kernel modules (drm-hw: i915, xe, amdgpu, nouveau, ARM64) and pinned /lib/firmware GPU microcode", v => includeHwGpu = v is not null },
                 new HelpOption(),
                 async (ctx, _) =>
                 {
@@ -203,6 +207,7 @@ public static class Program
                     var repoRoot = Path.GetDirectoryName(Path.GetFullPath(lockPath)) ?? Directory.GetCurrentDirectory();
                     var resolvedOut = devOutDir ?? Path.Combine(repoRoot, "out", $"dev-{arch}");
                     var accel = ParseAccelerator(runAccel);
+                    var gpuMode = ParseGpuMode(gpuModeStr);
                     var features = !string.IsNullOrWhiteSpace(featuresCsv)
                         ? featuresCsv.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                         : null;
@@ -226,6 +231,8 @@ public static class Program
                             MemoryMiB = devMemoryMiB,
                             CpuCount = devCpus,
                             Accelerator = accel,
+                            GpuMode = gpuMode,
+                            IncludeHardwareGpuSupport = includeHwGpu,
                             DisplayWidth = devDisplayWidth,
                             DisplayHeight = devDisplayHeight,
                             QmpPort = qmpPort,
@@ -505,6 +512,7 @@ public static class Program
                 { "nupkg-dir=", "Optional local directory containing locked .nupkg files to pack guest sources {DIR}", v => localNuGetDir = v },
                 { "version=", "Recorded semantic version for MinVerSkip=true when packing guest sources {VERSION}", v => recordedVersion = v },
                 { "zig=", "Explicit path to zig executable {PATH}", v => zigPath = v },
+                { "hw-gpu", "Include bare-metal GPU kernel modules (drm-hw) and pinned GPU firmware blobs", v => includeHwGpu = v is not null },
                 new HelpOption(),
                 async (ctx, _) =>
                 {
@@ -547,16 +555,20 @@ public static class Program
                     var releases = ((UnixDirectory)kernelFs.GetEntry("/lib/modules")).Entries.OfType<UnixDirectory>().ToArray();
                     if (releases.Length != 1) throw new InvalidDataException("Kernel package must contain exactly one module release.");
                     var release = releases[0].Name;
-                    var selectedFeatures = !string.IsNullOrWhiteSpace(featuresCsv)
+                    var selectedFeatures = (!string.IsNullOrWhiteSpace(featuresCsv)
                         ? featuresCsv.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                        : selectedFlavor.Features.ToArray();
+                        : selectedFlavor.Features.ToArray()).ToList();
+                    if (includeHwGpu && !selectedFeatures.Any(f => string.Equals(f, "drm-hw", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        selectedFeatures.Add("drm-hw");
+                    }
                     var modulePackageSet = KernelModulePlanner.BuildPackageSet(
                         kernelFs,
                         release,
                         selectedFeatures,
                         selectedFlavor.BootModules);
                     initramfs.AddKernelModulePackage(modulePackageSet);
-                    logger.Info($"Packaged {modulePackageSet.Modules.Count} compressed kernel module(s) for release '{release}' (features: {(selectedFeatures.Length > 0 ? string.Join(",", selectedFeatures) : "explicit-only")}).");
+                    logger.Info($"Packaged {modulePackageSet.Modules.Count} compressed kernel module(s) for release '{release}' (features: {(selectedFeatures.Count > 0 ? string.Join(",", selectedFeatures) : "explicit-only")}).");
 
                     foreach (var pkg in archLock.Packages)
                     {
@@ -568,6 +580,23 @@ public static class Program
                             AllowAbsoluteSymlinks = true,
                             AllowOverwrite = false,
                         });
+                    }
+
+                    if (includeHwGpu &&
+                        archLock.OptionalPackages is not null &&
+                        archLock.OptionalPackages.TryGetValue("gpu-firmware", out var gpuFwPackages))
+                    {
+                        foreach (var fwPkg in gpuFwPackages)
+                        {
+                            var fwPath = await cache.EnsureArtifactAsync(fwPkg.Url, fwPkg.Sha256, null, cancellationToken).ConfigureAwait(false);
+                            await using var fwStream = File.OpenRead(fwPath);
+                            ApkExtractor.ExtractToFileSystem(fwStream, rootFs, new ApkExtractionOptions
+                            {
+                                StripDocumentationAndHeaders = true,
+                                AllowAbsoluteSymlinks = true,
+                                AllowOverwrite = false,
+                            });
+                        }
                     }
 
                     if (!skipShim)
@@ -656,6 +685,7 @@ public static class Program
                 { "memory=", "Guest memory in MiB {MIB}", (int v) => runMemoryMiB = v },
                 { "cpus=", "Guest vCPU count {COUNT}", (int v) => runCpus = v },
                 { "accel=", "Accelerator: auto, whpx, hvf, kvm, tcg {ACCEL}", v => runAccel = v },
+                { "gpu=", "QEMU GPU mode: sw, venus, or auto (default sw) {MODE}", v => gpuModeStr = v },
                 { "headless=", "Headless display mode (true/false)", (bool v) => runHeadless = v },
                 { "dry-run", "Print resolved QEMU command and endpoints without launching", v => runDryRun = v is not null },
                 new HelpOption(),
@@ -666,12 +696,18 @@ public static class Program
                         throw new ArgumentException("Supply --kernel for direct boot, or --disk and --firmware-code for UEFI boot.");
                     var vmStateDir = runVmDir ?? Path.Combine(Path.GetTempPath(), "melody-vm", Guid.NewGuid().ToString("N")[..8]);
                     var accel = ParseAccelerator(runAccel);
+                    var gpuMode = ParseGpuMode(gpuModeStr);
+                    var resolvedQemuForProbe = qemuPath ?? QemuProfileBuilder.FindQemuExecutable(targetArch);
+                    bool venusAvail = gpuMode == QemuGpuMode.Auto && resolvedQemuForProbe is not null &&
+                        QemuProfileBuilder.ProbeVenusHostSupport(resolvedQemuForProbe).IsSupported;
 
                     var plan = QemuProfileBuilder.Build(new QemuProfileOptions
                     {
                         TargetArchitecture = targetArch,
                         Accelerator = accel,
                         HostAccelerationAvailable = QemuProfileBuilder.DetectHostAccelerationAvailable(),
+                        GpuMode = gpuMode,
+                        VenusHostAvailable = venusAvail,
                         QemuExecutablePath = qemuPath,
                         KernelPath = runKernelPath,
                         InitramfsPath = runInitramfsPath,
@@ -690,6 +726,7 @@ public static class Program
 
                     ctx.Out.WriteLine($"QEMU executable: {plan.ExecutablePath}");
                     ctx.Out.WriteLine($"Accelerator:     {plan.ResolvedAccelerator}");
+                    ctx.Out.WriteLine($"GPU mode:        {plan.ResolvedGpuMode}");
                     ctx.Out.WriteLine($"QMP endpoint:    {plan.QmpEndpoint}");
                     ctx.Out.WriteLine($"Serial endpoint: {plan.SerialEndpoint}");
                     if (plan.DevChannelEndpoint is not null)
@@ -731,6 +768,14 @@ public static class Program
         "kvm" => QemuAccelerator.Kvm,
         "tcg" => QemuAccelerator.Tcg,
         _ => throw new ArgumentException($"Unknown accelerator '{value}'. Expected auto, whpx, hvf, kvm, or tcg."),
+    };
+
+    private static QemuGpuMode ParseGpuMode(string value) => value.ToLowerInvariant() switch
+    {
+        "sw" or "software" => QemuGpuMode.Software,
+        "venus" or "hw" or "gl" => QemuGpuMode.Venus,
+        "auto" => QemuGpuMode.Auto,
+        _ => throw new ArgumentException($"Unknown GPU mode '{value}'. Expected sw, venus, or auto."),
     };
 
     private static void RequireFile(string? path, string option)

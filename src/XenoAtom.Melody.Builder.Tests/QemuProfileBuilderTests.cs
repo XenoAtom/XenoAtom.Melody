@@ -37,7 +37,7 @@ public sealed class QemuProfileBuilderTests
 
         Assert.AreEqual("whpx", whpxPlan.ResolvedAccelerator);
         Assert.IsTrue(whpxPlan.Arguments.Contains("q35,accel=whpx,kernel-irqchip=off"));
-        Assert.IsTrue(ContainsPair(whpxPlan.Arguments, "-cpu", "qemu64,+sse4.2,+popcnt,+avx"));
+        Assert.IsTrue(ContainsPair(whpxPlan.Arguments, "-cpu", "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,+xsave,+avx"));
         Assert.IsTrue(whpxPlan.Arguments.Any(a => a.Contains("console=ttyS0", StringComparison.Ordinal) && a.Contains("rdinit=/init", StringComparison.Ordinal)));
         Assert.IsTrue(whpxPlan.Arguments.Contains("virtio-gpu-pci"));
         Assert.IsTrue(whpxPlan.Arguments.Contains("virtio-keyboard-pci"));
@@ -125,6 +125,89 @@ public sealed class QemuProfileBuilderTests
         Assert.AreEqual("kvm", kvmPlan.ResolvedAccelerator);
         Assert.IsTrue(kvmPlan.Arguments.Contains("q35,accel=kvm"));
         Assert.IsTrue(kvmPlan.Arguments.Contains("virtio-blk-pci,drive=disk0"));
+    }
+
+    [TestMethod]
+    public void Build_LinuxX64_VenusMode_ConfiguresMemfdSharedRamGlDisplayAndVirtioGpuGl()
+    {
+        var vmDir = Path.Combine(Path.GetTempPath(), "melody-test-vm-venus");
+
+        var headlessVenus = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            TargetArchitecture = TargetArchitecture.X64,
+            HostPlatform = HostPlatform.Linux,
+            HostArchitecture = Architecture.X64,
+            Accelerator = QemuAccelerator.Kvm,
+            HostAccelerationAvailable = true,
+            GpuMode = QemuGpuMode.Venus,
+            Headless = true,
+            MemoryMiB = 2048,
+            DisplayWidth = 1280,
+            DisplayHeight = 720,
+            VenusHostMemMiB = 256,
+            VmStateDirectory = vmDir,
+        });
+
+        Assert.AreEqual(QemuGpuMode.Venus, headlessVenus.ResolvedGpuMode);
+        Assert.IsTrue(ContainsPair(headlessVenus.Arguments, "-machine", "q35,accel=kvm,memory-backend=melody-ram"));
+        Assert.IsTrue(ContainsPair(headlessVenus.Arguments, "-object", "memory-backend-memfd,id=melody-ram,size=2048M,share=on"));
+        Assert.IsTrue(ContainsPair(headlessVenus.Arguments, "-display", "egl-headless,gl=on"));
+        Assert.IsTrue(ContainsPair(headlessVenus.Arguments, "-device", "virtio-gpu-gl-pci,blob=on,venus=on,hostmem=256M,xres=1280,yres=720"));
+
+        var windowedVenus = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            TargetArchitecture = TargetArchitecture.X64,
+            HostPlatform = HostPlatform.Linux,
+            HostArchitecture = Architecture.X64,
+            Accelerator = QemuAccelerator.Kvm,
+            HostAccelerationAvailable = true,
+            GpuMode = QemuGpuMode.Auto,
+            VenusHostAvailable = true,
+            Headless = false,
+            VmStateDirectory = vmDir,
+        });
+
+        Assert.AreEqual(QemuGpuMode.Venus, windowedVenus.ResolvedGpuMode);
+        Assert.IsTrue(ContainsPair(windowedVenus.Arguments, "-display", "gtk,gl=on"));
+
+        var autoFallback = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            TargetArchitecture = TargetArchitecture.X64,
+            HostPlatform = HostPlatform.Windows,
+            HostArchitecture = Architecture.X64,
+            Accelerator = QemuAccelerator.Auto,
+            GpuMode = QemuGpuMode.Auto,
+            VenusHostAvailable = false,
+            Headless = true,
+            VmStateDirectory = vmDir,
+        });
+
+        Assert.AreEqual(QemuGpuMode.Software, autoFallback.ResolvedGpuMode);
+        Assert.IsTrue(ContainsPair(autoFallback.Arguments, "-device", "virtio-gpu-pci"));
+    }
+
+    [TestMethod]
+    public void ProbeVenusHostSupport_NonLinuxHost_ExplainsMissingRenderServer()
+    {
+        var winProbe = QemuProfileBuilder.ProbeVenusHostSupport("qemu-system-x86_64.exe", HostPlatform.Windows);
+        Assert.IsFalse(winProbe.IsSupported);
+        StringAssert.Contains(winProbe.Reason, "Linux host");
+
+        var macProbe = QemuProfileBuilder.ProbeVenusHostSupport("qemu-system-aarch64", HostPlatform.MacOS);
+        Assert.IsFalse(macProbe.IsSupported);
+        StringAssert.Contains(macProbe.Reason, "Linux host");
+    }
+
+    [TestMethod]
+    public void InitramfsFeatureCatalog_DrmHw_IncludesIntelXeAndArm64Drivers()
+    {
+        var patterns = XenoAtom.Melody.Builder.Kernel.InitramfsFeatureCatalog.ExpandFeaturePatterns(["drm-hw"]);
+        CollectionAssert.Contains(patterns.ToList(), "kernel/drivers/gpu/drm/i915/*");
+        CollectionAssert.Contains(patterns.ToList(), "kernel/drivers/gpu/drm/xe/*");
+        CollectionAssert.Contains(patterns.ToList(), "kernel/drivers/gpu/drm/amd/amdgpu/*");
+        CollectionAssert.Contains(patterns.ToList(), "kernel/drivers/gpu/drm/nouveau/*");
+        CollectionAssert.Contains(patterns.ToList(), "kernel/drivers/gpu/drm/panfrost/*");
+        CollectionAssert.Contains(patterns.ToList(), "kernel/drivers/gpu/drm/vc4/*");
     }
 
     private static bool ContainsPair(System.Collections.Generic.IReadOnlyList<string> args, string first, string second)

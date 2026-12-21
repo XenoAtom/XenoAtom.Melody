@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedUtc": "2026-12-21T10:32:19.2849782+00:00",
+  "updatedUtc": "2026-12-21T11:13:54.5094625+00:00",
   "description": "Pinned native substrate (Alpine Linux v3.25), official Microsoft .NET 11 Linux musl SDK, and official Zig cross-compiler for XenoAtom.Melody.",
   "alpine": {
     "release": "v3.25",
@@ -360,6 +360,16 @@
             "purpose": "Generic Buffer Management for DRM/KMS"
           },
           {
+            "name": "mesa-dri-gallium",
+            "version": "26.3.2-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/mesa-dri-gallium-26.3.2-r0.apk",
+            "sha256": "303ae396534f33fef86214d6af1957d7eae17a3589dfe8dda0598319d4b51693",
+            "apkChecksum": "Q1xd6gq6KuAnzPpJgPbdwAma2WKMw=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Mesa Gallium DRI/GBM backend for hardware GPUs and virtio-gpu"
+          },
+          {
             "name": "libdisplay-info",
             "version": "0.3.0-r1",
             "repository": "main",
@@ -418,6 +428,26 @@
             "apkChecksum": "Q198v9lKoqF4CJE8Ma4W4jg8zlEDc=",
             "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
             "purpose": "Mesa ANV Intel Vulkan ICD"
+          },
+          {
+            "name": "mesa-vulkan-nouveau",
+            "version": "26.3.2-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/mesa-vulkan-nouveau-26.3.2-r0.apk",
+            "sha256": "8c6f06c60938d7e96a44465d6edba1300cf4d63533dfd72f90209ed0785f07a3",
+            "apkChecksum": "Q19cn4FD4OLy8z7SxRMiO1jQQ\u002BZTA=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Mesa NVK open-source NVIDIA Vulkan ICD"
+          },
+          {
+            "name": "mesa-vulkan-virtio",
+            "version": "26.3.2-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/mesa-vulkan-virtio-26.3.2-r0.apk",
+            "sha256": "0610cd1feaa9db7e2e94312c51a570d2336ee7506f742b02c1a15ff396bd22ab",
+            "apkChecksum": "Q1gtkXfffufACgowqLakhRYcvGoto=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Mesa Venus virtio-gpu Vulkan passthrough ICD"
           },
           {
             "name": "vulkan-loader",
@@ -509,7 +539,71 @@
             "license": "GPL-3.0-or-later",
             "purpose": "FAT32 EFI System Partition formatter (mkfs.fat) for Melody Installer"
           }
-        ]
+        ],
+        "optionalPackages": {
+          "gpu-firmware": [
+            {
+              "name": "linux-firmware-i915",
+              "version": "20261124-r0",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/linux-firmware-i915-20261124-r0.apk",
+              "sha256": "a1201bdcef620526cd8b34201a728f1d46b26e6db180e2c25dab1b5a7d357191",
+              "apkChecksum": "Q10\u002BOdZrWyvEPwHtBuBJH1y24c7AI=",
+              "license": "custom",
+              "purpose": "Intel i915 GPU microcode firmware (/lib/firmware/i915)"
+            },
+            {
+              "name": "linux-firmware-lontium",
+              "version": "20261124-r0",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/linux-firmware-lontium-20261124-r0.apk",
+              "sha256": "86627244ce821e0c9950c1a34550efc457b105edce4fdf34a25490aa3a3cbc01",
+              "apkChecksum": "Q1qSu3A69Z6MqWeec1Hcbg0mfMNAE=",
+              "license": "custom",
+              "purpose": "Transitive native runtime dependency"
+            },
+            {
+              "name": "linux-firmware-ti",
+              "version": "20261124-r0",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/linux-firmware-ti-20261124-r0.apk",
+              "sha256": "4d4e2a670529dbcce585104f3d6f50ec3634d6af3ec1fe2efc1668399d842f82",
+              "apkChecksum": "Q1ajFWaiVv0F5vGnC89FHfM9VV36g=",
+              "license": "custom",
+              "purpose": "Transitive native runtime dependency"
+            },
+            {
+              "name": "linux-firmware-xe",
+              "version": "20261124-r0",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/linux-firmware-xe-20261124-r0.apk",
+              "sha256": "dd5daa95e9235b894202afecc11c994a1a1469b4ea0278bf912c3fde488f481c",
+              "apkChecksum": "Q1iT82RhkIalkpjGfvGQ5iBDyL6QI=",
+              "license": "custom",
+              "purpose": "Intel Xe GPU microcode firmware (/lib/firmware/xe)"
+            },
+            {
+              "name": "linux-firmware-amdgpu",
+              "version": "20261124-r0",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/linux-firmware-amdgpu-20261124-r0.apk",
+              "sha256": "0e0909abed03bd992cd4eb87328296036d2500b84ddad927f4071ea2912989ae",
+              "apkChecksum": "Q1AaXlF01I5mbWEIgOoJwwgMXQmbo=",
+              "license": "custom",
+              "purpose": "AMD AMDGPU microcode firmware (/lib/firmware/amdgpu)"
+            },
+            {
+              "name": "linux-firmware-nvidia",
+              "version": "20261124-r0",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/linux-firmware-nvidia-20261124-r0.apk",
+              "sha256": "b4ae0b1aebf2fd29b10be7a0206456d74adddb4284217f7c0357b1ec7ab929a3",
+              "apkChecksum": "Q1rdCic6tKgk9ZXMdwxvEa24kuYwY=",
+              "license": "custom",
+              "purpose": "NVIDIA GPU microcode firmware (/lib/firmware/nvidia)"
+            }
+          ]
+        }
       },
       "aarch64": {
         "repositories": [
@@ -864,6 +958,16 @@
             "purpose": "Generic Buffer Management for DRM/KMS"
           },
           {
+            "name": "mesa-dri-gallium",
+            "version": "26.3.2-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/mesa-dri-gallium-26.3.2-r0.apk",
+            "sha256": "8163ae6339beef1e4f2d389b6cf723d1d0fba200c3d4bbe4ef0be862029ce090",
+            "apkChecksum": "Q1c2A/QAbgCE2L1gUxRH4i72hu9oc=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Mesa Gallium DRI/GBM backend for hardware GPUs and virtio-gpu"
+          },
+          {
             "name": "libdisplay-info",
             "version": "0.3.0-r1",
             "repository": "main",
@@ -912,6 +1016,56 @@
             "apkChecksum": "Q1AS4hqOJ81Jrm5xaQU40wxqrZBTs=",
             "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
             "purpose": "Mesa RADV AMD Vulkan ICD"
+          },
+          {
+            "name": "mesa-vulkan-nouveau",
+            "version": "26.3.2-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/mesa-vulkan-nouveau-26.3.2-r0.apk",
+            "sha256": "425ddd931a8e41b0d4d2c4188b6fe65de86521cb05a381b90495a218d63b8ac2",
+            "apkChecksum": "Q1b5P5MY0qWM4lqR/Vp6yxeEyOvTE=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Mesa NVK open-source NVIDIA Vulkan ICD"
+          },
+          {
+            "name": "mesa-vulkan-virtio",
+            "version": "26.3.2-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/mesa-vulkan-virtio-26.3.2-r0.apk",
+            "sha256": "0eda3431cd40e39df8fc381632d04abd36ebf51414c7198a512331ab975569d2",
+            "apkChecksum": "Q1yNhpAknJzX7BQrs/VxzHoBVc5Ew=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Mesa Venus virtio-gpu Vulkan passthrough ICD"
+          },
+          {
+            "name": "mesa-vulkan-panfrost",
+            "version": "26.3.2-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/mesa-vulkan-panfrost-26.3.2-r0.apk",
+            "sha256": "c782ffa95d2d43a63cb1b48703f52219966188da09eb2ecd2be562a9b491d12a",
+            "apkChecksum": "Q1Rwoaluix3\u002BZN8c5KLJjWIrMwlKs=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Mesa PanVK ARM Mali Vulkan ICD"
+          },
+          {
+            "name": "mesa-vulkan-freedreno",
+            "version": "26.3.2-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/mesa-vulkan-freedreno-26.3.2-r0.apk",
+            "sha256": "329471c8bedbd982b44df1ef96d1928ab099dc466fddc740921a37286ec7ec16",
+            "apkChecksum": "Q1cibHUR14hHc59NHW7UntDd1xQQY=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Mesa Turnip Qualcomm Adreno Vulkan ICD"
+          },
+          {
+            "name": "mesa-vulkan-broadcom",
+            "version": "26.3.2-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/mesa-vulkan-broadcom-26.3.2-r0.apk",
+            "sha256": "26726fa1d3c65ab06a3f6f68315a9a93e41d601094a6e67f38b0ce2a63051479",
+            "apkChecksum": "Q1W\u002BISeMBEGo\u002BBkos3fbOzr7SXFQg=",
+            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
+            "purpose": "Mesa V3DV Broadcom/Raspberry Pi Vulkan ICD"
           },
           {
             "name": "vulkan-loader",
@@ -1003,7 +1157,31 @@
             "license": "GPL-3.0-or-later",
             "purpose": "FAT32 EFI System Partition formatter (mkfs.fat) for Melody Installer"
           }
-        ]
+        ],
+        "optionalPackages": {
+          "gpu-firmware": [
+            {
+              "name": "linux-firmware-amdgpu",
+              "version": "20261124-r0",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/linux-firmware-amdgpu-20261124-r0.apk",
+              "sha256": "ec764aa818b402e2023e476930b1b6b54a702e4ac53813501af2d037d7141ca2",
+              "apkChecksum": "Q1oDJAwQvDhz22Tx9KqJ6pwy4dwgk=",
+              "license": "custom",
+              "purpose": "AMD AMDGPU microcode firmware (/lib/firmware/amdgpu)"
+            },
+            {
+              "name": "linux-firmware-nvidia",
+              "version": "20261124-r0",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/linux-firmware-nvidia-20261124-r0.apk",
+              "sha256": "dab6d5b3408898e2e3179fe7893e9ef38c90e50aedceee36d2234db3b6020756",
+              "apkChecksum": "Q1hrQD/ptgy7eRKlp2MoMjTznn7iY=",
+              "license": "custom",
+              "purpose": "NVIDIA GPU microcode firmware (/lib/firmware/nvidia)"
+            }
+          ]
+        }
       }
     }
   },

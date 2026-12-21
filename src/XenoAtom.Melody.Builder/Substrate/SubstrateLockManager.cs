@@ -219,6 +219,41 @@ public static class SubstrateLockManager
                     ValidateHexDigest(pkg.Sha256, 64, $"{prefix}.sha256", errors);
                     VerifyCachedFileIfPresent(cache, pkg.Url, pkg.Sha256, null, prefix, errors);
                 }
+
+                if (arch.OptionalPackages is not null)
+                {
+                    foreach (var (groupName, groupPackages) in arch.OptionalPackages)
+                    {
+                        if (groupPackages is null || groupPackages.Any(p => p is null))
+                        {
+                            errors.Add($"alpine.architectures.{archName}.optionalPackages.{groupName} contains null entries.");
+                            continue;
+                        }
+
+                        var seenOptional = new HashSet<string>(StringComparer.Ordinal);
+                        foreach (var pkg in groupPackages)
+                        {
+                            var prefix = $"alpine.architectures.{archName}.optionalPackages.{groupName}[{pkg.Name}]";
+                            if (string.IsNullOrWhiteSpace(pkg.Name))
+                            {
+                                errors.Add($"{prefix}.name must not be empty.");
+                            }
+                            else if (!seenOptional.Add(pkg.Name))
+                            {
+                                errors.Add($"Duplicate optional package '{pkg.Name}' in group '{groupName}' ({archName}).");
+                            }
+
+                            if (string.IsNullOrWhiteSpace(pkg.Version))
+                            {
+                                errors.Add($"{prefix}.version must not be empty.");
+                            }
+
+                            ValidateHttpsUrl(pkg.Url, $"{prefix}.url", errors);
+                            ValidateHexDigest(pkg.Sha256, 64, $"{prefix}.sha256", errors);
+                            VerifyCachedFileIfPresent(cache, pkg.Url, pkg.Sha256, null, prefix, errors);
+                        }
+                    }
+                }
             }
         }
 
@@ -388,6 +423,58 @@ public static class SubstrateLockManager
             }
 
             arch.Packages = updatedPackages;
+
+            if (arch.OptionalPackages is not null)
+            {
+                foreach (var (groupName, groupPackages) in arch.OptionalPackages.ToList())
+                {
+                    if (groupPackages is null || groupPackages.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    var optExistingByName = groupPackages.ToDictionary(p => p.Name, StringComparer.Ordinal);
+                    var optRoots = groupPackages
+                        .Where(p => !string.Equals(p.Purpose, TransitiveDependencyPurpose, StringComparison.Ordinal))
+                        .Select(p => p.Name)
+                        .ToList();
+                    if (optRoots.Count == 0)
+                    {
+                        optRoots = groupPackages.Select(p => p.Name).ToList();
+                    }
+
+                    var optResolved = feed.ResolveClosure(optRoots, excludedPackages);
+                    var optUpdated = new List<LockedApkPackage>(optResolved.Count);
+                    foreach (var entry in optResolved)
+                    {
+                        var repoName = repoByPackage[entry.Name];
+                        optExistingByName.TryGetValue(entry.Name, out var existing);
+                        var pkg = existing ?? new LockedApkPackage
+                        {
+                            Name = entry.Name,
+                            Purpose = TransitiveDependencyPurpose,
+                        };
+
+                        pkg.Repository = repoName;
+                        pkg.Version = entry.Version;
+                        pkg.License = entry.License;
+                        pkg.ApkChecksum = entry.Checksum;
+                        pkg.Url = $"{manifest.Alpine.MirrorBaseUrl.TrimEnd('/')}/{repoName}/{archName}/{entry.Name}-{entry.Version}.apk";
+
+                        var pkgBytes = await httpClient.GetByteArrayAsync(pkg.Url, cancellationToken).ConfigureAwait(false);
+                        pkg.Sha256 = Convert.ToHexStringLower(SHA256.HashData(pkgBytes));
+
+                        if (cache is not null)
+                        {
+                            cache.PutVerifiedBytes(pkg.Url, pkgBytes, pkg.Sha256, null);
+                        }
+
+                        optUpdated.Add(pkg);
+                    }
+
+                    arch.OptionalPackages[groupName] = optUpdated;
+                }
+            }
         }
 
         if (includeToolchains)

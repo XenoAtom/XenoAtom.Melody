@@ -180,12 +180,12 @@ public static class VulkanQualification
         RequireExtension(vulkanDevice, ExtExternalMemoryFd, reasons);
         RequireExtension(vulkanDevice, ExtExternalMemoryDmaBuf, reasons);
         RequireExtension(vulkanDevice, ExtImageDrmFormatModifier, reasons);
-        RequireExtension(vulkanDevice, ExtExternalSemaphoreFd, reasons);
         RequireExtension(vulkanDevice, ExtQueueFamilyForeign, reasons);
         RequireExtension(vulkanDevice, ExtImageFormatList, reasons);
 
         if (policy.RequireExplicitSyncFence)
         {
+            RequireExtension(vulkanDevice, ExtExternalSemaphoreFd, reasons);
             if (!vulkanDevice.SupportsSyncFdExport)
             {
                 reasons.Add($"Vulkan device '{vulkanDevice.DeviceName}' does not support VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT export.");
@@ -199,7 +199,7 @@ public static class VulkanQualification
 
         var intersected = kmsPlaneFormats.Intersect(vulkanDevice.SupportedFormatModifiers);
         DrmPixelFormat selectedFormat = DrmPixelFormat.Invalid;
-        ulong[] selectedModifiers = Array.Empty<ulong>();
+        IReadOnlyList<ulong> selectedModifiers = Array.Empty<ulong>();
 
         if (!intersected.IsEmpty)
         {
@@ -209,8 +209,8 @@ public static class VulkanQualification
                 {
                     continue;
                 }
-                var mods = intersected.GetModifiersForFormat(candidate).Where(m => m != DrmFormatModifiers.Invalid).ToArray();
-                if (mods.Length > 0)
+                var mods = OrderModifiersForScanout(intersected.GetModifiersForFormat(candidate));
+                if (mods.Count > 0)
                 {
                     selectedFormat = candidate;
                     selectedModifiers = mods;
@@ -219,7 +219,7 @@ public static class VulkanQualification
             }
         }
 
-        if (selectedFormat == DrmPixelFormat.Invalid || selectedModifiers.Length == 0)
+        if (selectedFormat == DrmPixelFormat.Invalid || selectedModifiers.Count == 0)
         {
             reasons.Add("No compatible scanout (format, DRM modifier) intersection between KMS primary plane and Vulkan device.");
         }
@@ -275,6 +275,48 @@ public static class VulkanQualification
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Orders valid DRM format modifiers for hardware scanout allocation: non-linear tiled/optimal modifiers first,
+    /// followed by <see cref="DrmFormatModifiers.Linear"/> as the portable single-plane fallback, deduplicated and
+    /// excluding <see cref="DrmFormatModifiers.Invalid"/>.
+    /// </summary>
+    public static IReadOnlyList<ulong> OrderModifiersForScanout(IReadOnlyList<ulong> modifiers)
+    {
+        ArgumentNullException.ThrowIfNull(modifiers);
+        if (modifiers.Count == 0)
+        {
+            return Array.Empty<ulong>();
+        }
+
+        var ordered = new List<ulong>(modifiers.Count);
+        var seen = new HashSet<ulong>();
+        bool hasLinear = false;
+
+        foreach (ulong mod in modifiers)
+        {
+            if (mod == DrmFormatModifiers.Invalid || !seen.Add(mod))
+            {
+                continue;
+            }
+
+            if (mod == DrmFormatModifiers.Linear)
+            {
+                hasLinear = true;
+            }
+            else
+            {
+                ordered.Add(mod);
+            }
+        }
+
+        if (hasLinear)
+        {
+            ordered.Add(DrmFormatModifiers.Linear);
+        }
+
+        return ordered;
     }
 
     private static void RequireExtension(VulkanDeviceCapabilities device, string extensionName, List<string> reasons)

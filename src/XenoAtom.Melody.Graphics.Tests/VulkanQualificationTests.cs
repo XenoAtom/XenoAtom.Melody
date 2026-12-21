@@ -166,4 +166,114 @@ public sealed class VulkanQualificationTests
         Assert.IsFalse(disjointRes.IsQualifiedForGbm);
         Assert.AreEqual(DisplayBackendKind.LavapipeDrm, disjointRes.SelectedBackend);
     }
+
+    [TestMethod]
+    public void Evaluate_QualifiesVenusVirtualGpuAndBareMetalGpuProfiles()
+    {
+        var profiles = new[]
+        {
+            ("virtio_gpu", "Virtio-GPU Venus (Intel)", vulkan.VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU),
+            ("xe", "Intel Arc Graphics (ANV)", vulkan.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU),
+            ("amdgpu", "AMD Radeon RX (RADV)", vulkan.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU),
+            ("nouveau", "NVIDIA RTX (NVK)", vulkan.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU),
+        };
+
+        foreach (var (driver, vkName, devType) in profiles)
+        {
+            var drm = CreateQualifiedDrmNode() with { DriverName = driver };
+            var vkDev = CreateQualifiedVulkanDevice(type: devType) with { DeviceName = vkName };
+            var result = VulkanQualification.Evaluate(drm, CreateDefaultModifiers(), true, true, vkDev);
+
+            Assert.IsTrue(result.IsQualifiedForGbm, $"Expected {driver}/{vkName} to qualify for zero-copy GBM.");
+            Assert.AreEqual(DisplayBackendKind.GbmVulkanDrm, result.SelectedBackend);
+        }
+    }
+
+    [TestMethod]
+    public void Evaluate_RelaxedExplicitSyncPolicy_AllowsFenceSynchronizedGbmWithoutInFenceOrSyncFd()
+    {
+        var drm = CreateQualifiedDrmNode() with { DriverName = "virtio_gpu" };
+        var extsWithoutSyncFd = new HashSet<string>(FullRequiredExtensions, StringComparer.Ordinal);
+        extsWithoutSyncFd.Remove(VulkanQualification.ExtExternalSemaphoreFd);
+
+        var vkDev = CreateQualifiedVulkanDevice(
+            type: vulkan.VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU,
+            extensions: extsWithoutSyncFd,
+            supportsSyncFd: false);
+
+        var strict = VulkanQualification.Evaluate(drm, CreateDefaultModifiers(), true, kmsSupportsInFence: false, vkDev);
+        Assert.IsFalse(strict.IsQualifiedForGbm);
+
+        var relaxed = VulkanQualification.Evaluate(
+            drm,
+            CreateDefaultModifiers(),
+            kmsSupportsAtomic: true,
+            kmsSupportsInFence: false,
+            vkDev,
+            new VulkanQualificationPolicy { RequireExplicitSyncFence = false });
+        Assert.IsTrue(relaxed.IsQualifiedForGbm);
+        Assert.AreEqual(DisplayBackendKind.GbmVulkanDrm, relaxed.SelectedBackend);
+    }
+
+    [TestMethod]
+    public void OrderModifiersForScanout_PutsTiledBeforeLinearAndExcludesInvalid()
+    {
+        const ulong intelXTiled = 0x0100000000000001UL;
+        const ulong amdDcc = 0x0200000000000002UL;
+        var ordered = VulkanQualification.OrderModifiersForScanout(
+        [
+            DrmFormatModifiers.Linear,
+            DrmFormatModifiers.Invalid,
+            intelXTiled,
+            amdDcc,
+            intelXTiled,
+            DrmFormatModifiers.Linear,
+        ]);
+
+        CollectionAssert.AreEqual(new[] { intelXTiled, amdDcc, DrmFormatModifiers.Linear }, ordered.ToArray());
+    }
+
+    [TestMethod]
+    public void GbmVulkanSwapchain_ShouldFlushDirtyFb_MatchesVirtualDriversOnly()
+    {
+        Assert.IsTrue(GbmVulkanSwapchain.ShouldFlushDirtyFb("virtio_gpu"));
+        Assert.IsTrue(GbmVulkanSwapchain.ShouldFlushDirtyFb("virtio-gpu"));
+        Assert.IsTrue(GbmVulkanSwapchain.ShouldFlushDirtyFb("qxl"));
+        Assert.IsFalse(GbmVulkanSwapchain.ShouldFlushDirtyFb("amdgpu"));
+        Assert.IsFalse(GbmVulkanSwapchain.ShouldFlushDirtyFb("i915"));
+        Assert.IsFalse(GbmVulkanSwapchain.ShouldFlushDirtyFb("xe"));
+        Assert.IsFalse(GbmVulkanSwapchain.ShouldFlushDirtyFb("nouveau"));
+    }
+
+    [TestMethod]
+    public void DmaBufSurfaceImporter_ValidateForVulkanImport_EnforcesFormatModifierExtensionsAndSingleFd()
+    {
+        var vkCaps = CreateQualifiedVulkanDevice(type: vulkan.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
+        var validDescriptor = new XenoAtom.Melody.Graphics.Compositor.ClientSurfaceDescriptor(
+            ClientId: 1,
+            SurfaceId: 1,
+            Width: 256,
+            Height: 128,
+            Format: DrmPixelFormat.Xrgb8888,
+            Modifier: DrmFormatModifiers.Linear,
+            BackingKind: XenoAtom.Melody.Graphics.Compositor.SurfaceBackingKind.DmaBuf,
+            Planes: [new XenoAtom.Melody.Graphics.Compositor.SurfacePlaneDescriptor(0, 256 * 4, 0)],
+            BackingFileSizes: [256UL * 128UL * 4UL]);
+
+        Assert.IsTrue(XenoAtom.Melody.Graphics.Compositor.DmaBufSurfaceImporter.ValidateForVulkanImport(validDescriptor, vkCaps).IsValid);
+
+        // Wrong backing kind
+        var memfdDesc = validDescriptor with { BackingKind = XenoAtom.Melody.Graphics.Compositor.SurfaceBackingKind.SealedMemFd };
+        Assert.IsFalse(XenoAtom.Melody.Graphics.Compositor.DmaBufSurfaceImporter.ValidateForVulkanImport(memfdDesc, vkCaps).IsValid);
+
+        // Unsupported modifier
+        var badModDesc = validDescriptor with { Modifier = 0x01000000000000FFUL };
+        Assert.IsFalse(XenoAtom.Melody.Graphics.Compositor.DmaBufSurfaceImporter.ValidateForVulkanImport(badModDesc, vkCaps).IsValid);
+
+        // Missing extension on Vulkan device
+        var noDmaBufExt = new HashSet<string>(FullRequiredExtensions, StringComparer.Ordinal);
+        noDmaBufExt.Remove(VulkanQualification.ExtExternalMemoryDmaBuf);
+        var noExtCaps = vkCaps with { EnabledExtensions = noDmaBufExt };
+        Assert.IsFalse(XenoAtom.Melody.Graphics.Compositor.DmaBufSurfaceImporter.ValidateForVulkanImport(validDescriptor, noExtCaps).IsValid);
+    }
 }

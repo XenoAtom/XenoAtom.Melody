@@ -4,7 +4,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using XenoAtom.Melody.Builder.Disk;
 
@@ -45,6 +47,28 @@ public enum QemuAccelerator
     /// <summary>Linux KVM (<c>kvm</c>).</summary>
     Kvm,
 }
+
+/// <summary>
+/// GPU presentation backend requested for QEMU virtual machines.
+/// </summary>
+public enum QemuGpuMode
+{
+    /// <summary>Portable 2D <c>virtio-gpu-pci</c> with guest Lavapipe software Vulkan (cross-host baseline).</summary>
+    Software,
+
+    /// <summary>Hardware-accelerated <c>virtio-gpu-gl-pci</c> with Mesa Venus Vulkan passthrough (<c>blob=on,venus=on</c>, Linux host + virglrenderer render server).</summary>
+    Venus,
+
+    /// <summary>Use <see cref="Venus"/> when host QEMU + virglrenderer + DRM render node qualify; otherwise fall back cleanly to <see cref="Software"/>.</summary>
+    Auto,
+}
+
+/// <summary>
+/// Diagnostic outcome from probing whether the current host and QEMU binary can run Venus GPU acceleration.
+/// </summary>
+/// <param name="IsSupported">Whether host QEMU and OS satisfy Venus prerequisites.</param>
+/// <param name="Reason">Human-readable summary of qualification or why Venus is unavailable on this host.</param>
+public sealed record QemuVenusProbeResult(bool IsSupported, string Reason);
 
 /// <summary>
 /// Transport style used for private per-VM QMP, serial, and guest dev channels.
@@ -144,6 +168,21 @@ public sealed class QemuProfileOptions
     public bool Offline { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets the requested QEMU GPU mode (defaults to <see cref="QemuGpuMode.Software"/>).
+    /// </summary>
+    public QemuGpuMode GpuMode { get; set; } = QemuGpuMode.Software;
+
+    /// <summary>
+    /// Gets or sets whether host Venus GPU passthrough is available (used when <see cref="GpuMode"/> is <see cref="QemuGpuMode.Auto"/>).
+    /// </summary>
+    public bool VenusHostAvailable { get; set; }
+
+    /// <summary>
+    /// Gets or sets the <c>hostmem</c> window size in MiB for <c>virtio-gpu-gl-pci</c> Venus blobs. Defaults to 256 MiB.
+    /// </summary>
+    public int VenusHostMemMiB { get; set; } = 256;
+
+    /// <summary>
     /// Gets or sets whether to run headless (<c>-display none</c>) instead of windowed graphics. Defaults to <see langword="true"/>.
     /// </summary>
     public bool Headless { get; set; } = true;
@@ -216,6 +255,7 @@ public sealed class QemuProfileOptions
 /// <param name="SerialEndpoint">Private serial endpoint string (Unix socket path or <c>127.0.0.1:port</c>).</param>
 /// <param name="DevChannelEndpoint">Private Melody dev channel endpoint string, or <see langword="null"/> if disabled.</param>
 /// <param name="SerialLogPath">Path to the captured serial log file inside <paramref name="VmStateDirectory"/>.</param>
+/// <param name="ResolvedGpuMode">Resolved GPU mode (<see cref="QemuGpuMode.Software"/> or <see cref="QemuGpuMode.Venus"/>).</param>
 public sealed record QemuLaunchPlan(
     string ExecutablePath,
     IReadOnlyList<string> Arguments,
@@ -224,7 +264,8 @@ public sealed record QemuLaunchPlan(
     string QmpEndpoint,
     string SerialEndpoint,
     string? DevChannelEndpoint,
-    string SerialLogPath);
+    string SerialLogPath,
+    QemuGpuMode ResolvedGpuMode = QemuGpuMode.Software);
 
 /// <summary>
 /// Builds cross-platform, typed QEMU argument vectors for Windows x64, macOS arm64, and Linux x64/arm64 hosts.
@@ -248,8 +289,10 @@ public static class QemuProfileBuilder
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MemoryMiB);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.CpuCount);
         if (!Enum.IsDefined(options.TargetArchitecture) || !Enum.IsDefined(options.HostPlatform) ||
-            !Enum.IsDefined(options.Accelerator) || (options.ControlTransport is { } control && !Enum.IsDefined(control)))
+            !Enum.IsDefined(options.Accelerator) || !Enum.IsDefined(options.GpuMode) ||
+            (options.ControlTransport is { } control && !Enum.IsDefined(control)))
             throw new ArgumentException("Unsupported QEMU profile enum value.", nameof(options));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.VenusHostMemMiB);
         if (options.FirmwareVarsPath is not null && options.FirmwareCodePath is null)
             throw new ArgumentException("Firmware variables require a firmware code image.", nameof(options));
         if (options.InitramfsPath is not null && options.KernelPath is null)
@@ -269,15 +312,25 @@ public static class QemuProfileBuilder
         }
 
         var accel = ResolveAccelerator(options);
+        var resolvedGpuMode = options.GpuMode switch
+        {
+            QemuGpuMode.Venus => QemuGpuMode.Venus,
+            QemuGpuMode.Auto => options.VenusHostAvailable ? QemuGpuMode.Venus : QemuGpuMode.Software,
+            _ => QemuGpuMode.Software,
+        };
         var isX64 = options.TargetArchitecture == TargetArchitecture.X64;
 
         var machine = isX64
             ? (accel == "whpx" ? "q35,accel=whpx,kernel-irqchip=off" : $"q35,accel={accel}")
             : $"virt,accel={accel}";
+        if (resolvedGpuMode == QemuGpuMode.Venus && options.HostPlatform == HostPlatform.Linux)
+        {
+            machine += ",memory-backend=melody-ram";
+        }
         var cpu = accel switch
         {
             "kvm" or "hvf" => "host",
-            "whpx" => "qemu64,+sse4.2,+popcnt,+avx",
+            "whpx" => "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,+xsave,+avx",
             _ => "max",
         };
         var consoleDevice = isX64 ? "ttyS0" : "ttyAMA0";
@@ -297,8 +350,26 @@ public static class QemuProfileBuilder
             "-m", $"{options.MemoryMiB}M",
         };
 
+        if (resolvedGpuMode == QemuGpuMode.Venus && options.HostPlatform == HostPlatform.Linux)
+        {
+            args.Add("-object");
+            args.Add($"memory-backend-memfd,id=melody-ram,size={options.MemoryMiB}M,share=on");
+        }
+
         // Display backend
-        if (options.Headless)
+        if (resolvedGpuMode == QemuGpuMode.Venus)
+        {
+            args.Add("-display");
+            if (options.Headless)
+            {
+                args.Add("egl-headless,gl=on");
+            }
+            else
+            {
+                args.Add(options.HostPlatform == HostPlatform.Linux ? "gtk,gl=on" : "sdl,gl=on");
+            }
+        }
+        else if (options.Headless)
         {
             args.Add("-display");
             args.Add("none");
@@ -348,9 +419,19 @@ public static class QemuProfileBuilder
             args.Add("virtio-blk-pci,drive=disk0");
         }
 
-        // Core Melody V1 virtio devices: GPU, keyboard, tablet, RNG
+        // Core Melody V1 virtio devices: GPU (2D software or GL+Venus hardware), keyboard, tablet, RNG
         args.Add("-device");
-        if (options.DisplayWidth is int width && options.DisplayHeight is int height && width > 0 && height > 0)
+        if (resolvedGpuMode == QemuGpuMode.Venus)
+        {
+            var gpuDevice = $"virtio-gpu-gl-pci,blob=on,venus=on,hostmem={options.VenusHostMemMiB}M";
+            if (options.DisplayWidth is int vWidth && options.DisplayHeight is int vHeight && vWidth > 0 && vHeight > 0)
+            {
+                gpuDevice += $",xres={vWidth},yres={vHeight}";
+            }
+
+            args.Add(gpuDevice);
+        }
+        else if (options.DisplayWidth is int width && options.DisplayHeight is int height && width > 0 && height > 0)
         {
             args.Add($"virtio-gpu-pci,xres={width},yres={height}");
         }
@@ -441,7 +522,8 @@ public static class QemuProfileBuilder
             QmpEndpoint: qmpEndpoint,
             SerialEndpoint: serialEndpoint,
             DevChannelEndpoint: devEndpoint,
-            SerialLogPath: serialLogPath);
+            SerialLogPath: serialLogPath,
+            ResolvedGpuMode: resolvedGpuMode);
     }
 
     private static string EscapeOptionPath(string path)
@@ -564,6 +646,69 @@ public static class QemuProfileBuilder
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Probes whether the current host OS, DRM render nodes, and <paramref name="qemuExecutable"/> support
+    /// QEMU <c>virtio-gpu-gl-pci</c> with Mesa Venus Vulkan passthrough (<c>blob=on,venus=on,hostmem</c>).
+    /// </summary>
+    public static QemuVenusProbeResult ProbeVenusHostSupport(string qemuExecutable, HostPlatform? hostPlatform = null)
+    {
+        var platform = hostPlatform ?? QemuProfileOptions.DetectCurrentHostPlatform();
+        if (platform != HostPlatform.Linux)
+        {
+            return new QemuVenusProbeResult(
+                false,
+                $"QEMU Venus requires a Linux host with POSIX virglrenderer render-server support (current host: {platform}).");
+        }
+
+        if (!Directory.Exists("/dev/dri") || !Directory.EnumerateFiles("/dev/dri", "renderD*").Any())
+        {
+            return new QemuVenusProbeResult(
+                false,
+                "No host DRM render node (/dev/dri/renderD*) found for Venus Vulkan forwarding.");
+        }
+
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = qemuExecutable,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-device");
+            psi.ArgumentList.Add("virtio-gpu-gl-pci,help");
+
+            using var proc = Process.Start(psi);
+            if (proc is null)
+            {
+                return new QemuVenusProbeResult(false, $"Failed to start '{qemuExecutable}' to probe virtio-gpu-gl-pci.");
+            }
+
+            string stdout = proc.StandardOutput.ReadToEnd();
+            string stderr = proc.StandardError.ReadToEnd();
+            proc.WaitForExit(5000);
+            string combined = stdout + "\n" + stderr;
+
+            bool hasVenus = combined.Contains("venus=", StringComparison.Ordinal);
+            bool hasBlob = combined.Contains("blob=", StringComparison.Ordinal);
+            bool hasHostMem = combined.Contains("hostmem=", StringComparison.Ordinal);
+            if (!hasVenus || !hasBlob || !hasHostMem)
+            {
+                return new QemuVenusProbeResult(
+                    false,
+                    $"QEMU binary '{qemuExecutable}' lacks virtio-gpu-gl-pci Venus properties (venus={hasVenus}, blob={hasBlob}, hostmem={hasHostMem}).");
+            }
+
+            return new QemuVenusProbeResult(true, "Linux host DRM render node and QEMU virtio-gpu-gl-pci (venus+blob+hostmem) detected.");
+        }
+        catch (Exception ex)
+        {
+            return new QemuVenusProbeResult(false, $"Failed to probe QEMU Venus support: {ex.Message}");
+        }
     }
 
     private static string ResolveAccelerator(QemuProfileOptions options)

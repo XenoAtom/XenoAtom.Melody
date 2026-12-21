@@ -93,6 +93,12 @@ public sealed class AlpineArchitectureLock
     /// Gets or sets the pinned base substrate packages for this architecture.
     /// </summary>
     public List<LockedApkPackage> Packages { get; set; } = [];
+
+    /// <summary>
+    /// Gets or sets optional named pinned package groups (for example <c>gpu-firmware</c> for bare-metal
+    /// Intel/AMD/NVIDIA GPU microcode) that are verified by <c>verify-lock</c> and packed only when requested.
+    /// </summary>
+    public Dictionary<string, List<LockedApkPackage>>? OptionalPackages { get; set; }
 }
 
 /// <summary>
