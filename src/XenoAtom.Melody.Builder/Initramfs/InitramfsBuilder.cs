@@ -76,6 +76,8 @@ public sealed class InitramfsBuilder
     private static readonly string[] BaseDirectories =
     [
         "/dev",
+        "/dev/pts",
+        "/dev/shm",
         "/proc",
         "/sys",
         "/run",
@@ -83,11 +85,30 @@ public sealed class InitramfsBuilder
         "/etc",
         "/etc/melody",
         "/lib",
+        "/lib/modules",
+        "/lib/firmware",
         "/usr",
         "/usr/lib",
         "/mnt",
         "/melody",
     ];
+
+    private const string DefaultEtcPasswd =
+        "root:x:0:0:root:/root:/sbin/nologin\n" +
+        "nobody:x:65534:65534:nobody:/nonexistent:/sbin/nologin\n";
+
+    private const string DefaultEtcGroup =
+        "root:x:0:\n" +
+        "tty:x:5:\n" +
+        "disk:x:6:\n" +
+        "kmem:x:9:\n" +
+        "audio:x:18:\n" +
+        "video:x:27:\n" +
+        "input:x:97:\n" +
+        "render:x:98:\n" +
+        "kvm:x:99:\n" +
+        "plugdev:x:100:\n" +
+        "nobody:x:65534:\n";
 
     /// <summary>
     /// Initializes a new <see cref="InitramfsBuilder"/> with an empty in-memory Unix filesystem
@@ -136,27 +157,43 @@ public sealed class InitramfsBuilder
             else
             {
                 var dir = FileSystem.CreateDirectory(dirPath, createIntermediateDirectories: true);
-                dir.Mode = dirPath == "/tmp" ? Mode0777 | UnixFileMode.StickyBit : Mode0755;
+                dir.Mode = dirPath is "/tmp" or "/dev/shm" ? Mode0777 | UnixFileMode.StickyBit : Mode0755;
             }
         }
 
-        if (!FileSystem.TryGetEntry("/dev/console", out _))
-        {
-            var console = FileSystem.CreateDevice("/dev/console", UnixFileKind.CharacterSpecialDevice, new DeviceId(5, 1), createIntermediateDirectories: true);
-            console.Mode = Mode0600;
-        }
-        else if (FileSystem.GetEntry("/dev/console") is not UnixDeviceFile existingConsole ||
-                 existingConsole.FileKind != UnixFileKind.CharacterSpecialDevice || existingConsole.Device != new DeviceId(5, 1))
-            throw new InvalidDataException("/dev/console must be character device 5:1.");
+        EnsureCharDevice("/dev/console", new DeviceId(5, 1), Mode0600);
+        EnsureCharDevice("/dev/null", new DeviceId(1, 3), Mode0666);
+        EnsureCharDevice("/dev/zero", new DeviceId(1, 5), Mode0666);
+        EnsureCharDevice("/dev/full", new DeviceId(1, 7), Mode0666);
+        EnsureCharDevice("/dev/random", new DeviceId(1, 8), Mode0666);
+        EnsureCharDevice("/dev/urandom", new DeviceId(1, 9), Mode0666);
+        EnsureCharDevice("/dev/tty", new DeviceId(5, 0), Mode0666);
+        EnsureCharDevice("/dev/ptmx", new DeviceId(5, 2), Mode0666);
 
-        if (!FileSystem.TryGetEntry("/dev/null", out _))
+        if (!FileSystem.TryGetEntry("/etc/passwd", out _))
         {
-            var devNull = FileSystem.CreateDevice("/dev/null", UnixFileKind.CharacterSpecialDevice, new DeviceId(1, 3), createIntermediateDirectories: true);
-            devNull.Mode = Mode0666;
+            AddOrReplaceFile("/etc/passwd", Encoding.UTF8.GetBytes(DefaultEtcPasswd), Mode0644);
         }
-        else if (FileSystem.GetEntry("/dev/null") is not UnixDeviceFile existingNull ||
-                 existingNull.FileKind != UnixFileKind.CharacterSpecialDevice || existingNull.Device != new DeviceId(1, 3))
-            throw new InvalidDataException("/dev/null must be character device 1:3.");
+
+        if (!FileSystem.TryGetEntry("/etc/group", out _))
+        {
+            AddOrReplaceFile("/etc/group", Encoding.UTF8.GetBytes(DefaultEtcGroup), Mode0644);
+        }
+    }
+
+    private void EnsureCharDevice(string path, DeviceId deviceId, UnixFileMode mode)
+    {
+        if (!FileSystem.TryGetEntry(path, out _))
+        {
+            var dev = FileSystem.CreateDevice(path, UnixFileKind.CharacterSpecialDevice, deviceId, createIntermediateDirectories: true);
+            dev.Mode = mode;
+        }
+        else if (FileSystem.GetEntry(path) is not UnixDeviceFile existing ||
+                 existing.FileKind != UnixFileKind.CharacterSpecialDevice ||
+                 existing.Device != deviceId)
+        {
+            throw new InvalidDataException($"{path} must be character device {deviceId.Major}:{deviceId.Minor}.");
+        }
     }
 
     /// <summary>
@@ -194,6 +231,45 @@ public sealed class InitramfsBuilder
             var link = FileSystem.CreateSymbolicLink(linkPath, "libxenoatom_linux.so", createIntermediateDirectories: true);
             link.Mode = Mode0777;
         }
+    }
+
+    /// <summary>
+    /// Installs a productized <see cref="KernelModulePackageSet"/> (compressed <c>.ko.*</c> modules preserved verbatim
+    /// plus filtered <c>modules.dep</c>, <c>modules.alias</c>, <c>modules.softdep</c>, <c>modules.builtin</c>, and
+    /// <c>modules.order</c>) under <c>/lib/modules/&lt;kernelRelease&gt;/</c> for plug-and-play <c>MODALIAS</c> loading.
+    /// </summary>
+    public void AddKernelModulePackage(KernelModulePackageSet packageSet)
+    {
+        ArgumentNullException.ThrowIfNull(packageSet);
+        var kernelRelease = packageSet.KernelRelease;
+        ArgumentException.ThrowIfNullOrWhiteSpace(kernelRelease);
+        if (kernelRelease.IndexOfAny(['/', '\\', '\0', '\r', '\n']) >= 0 || kernelRelease is "." or "..")
+            throw new ArgumentException("Kernel release must be a single path component.", nameof(packageSet));
+
+        var baseDir = $"/lib/modules/{kernelRelease.Trim('/')}";
+
+        foreach (var module in packageSet.Modules)
+        {
+            KernelModulePlanner.ValidateModulePath(module.RelativePath);
+            var targetPath = $"{baseDir}/{module.RelativePath.TrimStart('/')}";
+            AddOrReplaceFile(targetPath, module.Data, Mode0644);
+        }
+
+        AddOrReplaceFile($"{baseDir}/modules.dep", Encoding.UTF8.GetBytes(packageSet.ModulesDepContent), Mode0644);
+        AddOrReplaceFile($"{baseDir}/modules.alias", Encoding.UTF8.GetBytes(packageSet.ModulesAliasContent), Mode0644);
+        AddOrReplaceFile($"{baseDir}/modules.softdep", Encoding.UTF8.GetBytes(packageSet.ModulesSoftDepContent), Mode0644);
+        AddOrReplaceFile($"{baseDir}/modules.builtin", Encoding.UTF8.GetBytes(packageSet.ModulesBuiltinContent), Mode0644);
+        AddOrReplaceFile($"{baseDir}/modules.order", Encoding.UTF8.GetBytes(packageSet.ModulesOrderContent), Mode0644);
+
+        var loadList = new StringBuilder();
+        loadList.Append("# Explicit Stage 1 early boot modules (hardware drivers are autoloaded via MODALIAS)\n");
+        foreach (var relPath in packageSet.EarlyBootModuleRelativePaths)
+        {
+            KernelModulePlanner.ValidateModulePath(relPath);
+            loadList.Append(baseDir).Append('/').Append(relPath.TrimStart('/')).Append('\n');
+        }
+
+        AddOrReplaceFile("/etc/melody/boot-modules.list", Encoding.UTF8.GetBytes(loadList.ToString()), Mode0644);
     }
 
     /// <summary>

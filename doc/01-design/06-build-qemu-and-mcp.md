@@ -30,7 +30,7 @@ flowchart LR
     P --> V["Boot / runtime / sandbox acceptance"]
 ```
 
-**No V1 Linux/module compilation.** Extract Alpine `linux-lts`/qualified `linux-virt`, or an approved Arch/Void kernel, with matching modules/firmware; no install hooks. See [02](02-boot-and-self-hosting.md#prebuilt-module-loading).
+**No V1 Linux/module compilation.** Extract Alpine `linux-lts`/qualified `linux-virt`, or an approved Arch/Void kernel, preserving compressed `.ko.*` modules and filtered `modules.{dep,alias,softdep,builtin,order}` indexes selected via `mkinitfs`-style feature profiles (`substrate.lock.json` `features` or `--features=...`); no install hooks. See [02](02-boot-and-self-hosting.md#prebuilt-module-loading--plug-and-play-device-management).
 
 ### Tooling and Artifact Rules
 

@@ -81,6 +81,7 @@ public static class Program
         while (true)
         {
             platform.ReapOrphanedChildren();
+            _ = platform.PollHotplugEvents();
             if (controller.RequestedShutdownCommand is { } command) platform.ExecuteReboot(command);
             await Task.Delay(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
         }

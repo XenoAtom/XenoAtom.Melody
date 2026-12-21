@@ -16,6 +16,7 @@ public sealed class UeventMessage
         string? devPath,
         string? subsystem,
         string? devName,
+        string? modalias,
         int? major,
         int? minor,
         ulong? seqNum,
@@ -26,6 +27,7 @@ public sealed class UeventMessage
         DevPath = devPath;
         Subsystem = subsystem;
         DevName = devName;
+        Modalias = modalias;
         Major = major;
         Minor = minor;
         SeqNum = seqNum;
@@ -46,6 +48,9 @@ public sealed class UeventMessage
 
     /// <summary>Gets the device node path relative to <c>/dev</c> (<c>DEVNAME</c>), if present.</summary>
     public string? DevName { get; }
+
+    /// <summary>Gets the kernel hardware modalias (<c>MODALIAS</c>) used for automatic module loading, if present.</summary>
+    public string? Modalias { get; }
 
     /// <summary>Gets the device major number (<c>MAJOR</c>), if present and valid.</summary>
     public int? Major { get; }
@@ -85,6 +90,7 @@ public sealed class UeventMessage
         string? devPath = null;
         string? subsystem = null;
         string? devName = null;
+        string? modalias = null;
         int? major = null;
         int? minor = null;
         ulong? seqNum = null;
@@ -144,6 +150,9 @@ public sealed class UeventMessage
                 case "DEVNAME":
                     devName = value;
                     break;
+                case "MODALIAS":
+                    modalias = value;
+                    break;
                 case "MAJOR":
                     if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int maj)) return false;
                     major = maj;
@@ -164,7 +173,7 @@ public sealed class UeventMessage
             return false;
         }
 
-        message = new UeventMessage(header, action, devPath, subsystem, devName, major, minor, seqNum, props);
+        message = new UeventMessage(header, action, devPath, subsystem, devName, modalias, major, minor, seqNum, props);
         return true;
     }
 }

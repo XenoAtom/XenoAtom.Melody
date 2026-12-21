@@ -101,4 +101,75 @@ public sealed class KernelModulePlannerTests
         Assert.ThrowsExactly<InvalidDataException>(() =>
             KernelModulePlanner.DecompressModule("kernel/bad.ko", "NOT_AN_ELF"u8.ToArray(), validateElfMagic: true));
     }
+
+    [TestMethod]
+    public void BuildPackageSet_PreservesCompressedModulesResolvesFeaturesAndSoftDeps()
+    {
+        var fs = new XenoAtom.UnixTools.UnixInMemoryFileSystem();
+        const string release = "6.12.120-0-lts";
+        const string root = "/lib/modules/" + release + "/";
+
+        byte[] gzMagic = [0x1F, 0x8B, 0x08, 0x00, 0x01, 0x02];
+        byte[] zstMagic = [0x28, 0xB5, 0x2F, 0xFD, 0x01, 0x02];
+
+        void AddText(string rel, string text) =>
+            fs.CreateFile(root + rel, new XenoAtom.UnixTools.UnixFileContent(System.Text.Encoding.UTF8.GetBytes(text)), createIntermediateDirectories: true);
+        void AddBin(string rel, byte[] data) =>
+            fs.CreateFile(root + rel, new XenoAtom.UnixTools.UnixFileContent(data), createIntermediateDirectories: true);
+
+        AddText("modules.dep", """
+            kernel/drivers/virtio/virtio.ko.gz:
+            kernel/drivers/virtio/virtio_pci.ko.gz: kernel/drivers/virtio/virtio.ko.gz
+            kernel/crypto/crc32c_generic.ko.gz:
+            kernel/fs/ext4/ext4.ko.zst:
+            kernel/drivers/sound/unused_audio.ko.gz:
+            """);
+        AddText("modules.alias", """
+            alias pci:v00001AF4d*sv*sd*bc*sc*i* virtio_pci
+            alias fs-ext4 ext4
+            alias crc32c crc32c_generic
+            alias pci:v0000DEADd* unused_audio
+            """);
+        AddText("modules.softdep", """
+            softdep ext4 pre: crc32c
+            softdep unused_audio pre: something
+            """);
+        AddText("modules.builtin", "kernel/drivers/tty/serial/8250/8250.ko\n");
+        AddText("modules.order", """
+            kernel/drivers/virtio/virtio.ko
+            kernel/drivers/virtio/virtio_pci.ko
+            kernel/fs/ext4/ext4.ko
+            kernel/drivers/sound/unused_audio.ko
+            """);
+
+        AddBin("kernel/drivers/virtio/virtio.ko.gz", gzMagic);
+        AddBin("kernel/drivers/virtio/virtio_pci.ko.gz", gzMagic);
+        AddBin("kernel/crypto/crc32c_generic.ko.gz", gzMagic);
+        AddBin("kernel/fs/ext4/ext4.ko.zst", zstMagic);
+        AddBin("kernel/drivers/sound/unused_audio.ko.gz", gzMagic);
+
+        var packageSet = KernelModulePlanner.BuildPackageSet(fs, release, ["virtio", "ext4"]);
+
+        // Compressed payloads preserved verbatim; softdep crc32c_generic pulled automatically; unused_audio excluded.
+        Assert.AreEqual(4, packageSet.Modules.Count);
+        var paths = packageSet.Modules.Select(m => m.RelativePath).ToHashSet();
+        Assert.IsTrue(paths.Contains("kernel/drivers/virtio/virtio.ko.gz"));
+        Assert.IsTrue(paths.Contains("kernel/drivers/virtio/virtio_pci.ko.gz"));
+        Assert.IsTrue(paths.Contains("kernel/fs/ext4/ext4.ko.zst"));
+        Assert.IsTrue(paths.Contains("kernel/crypto/crc32c_generic.ko.gz"));
+        Assert.IsFalse(paths.Contains("kernel/drivers/sound/unused_audio.ko.gz"));
+        CollectionAssert.AreEqual(zstMagic, packageSet.Modules.Single(m => m.ModuleName == "ext4").Data);
+
+        StringAssert.Contains(packageSet.ModulesAliasContent, "alias pci:v00001AF4d*sv*sd*bc*sc*i* virtio_pci");
+        StringAssert.Contains(packageSet.ModulesAliasContent, "alias crc32c crc32c_generic");
+        Assert.IsFalse(packageSet.ModulesAliasContent.Contains("unused_audio"));
+        StringAssert.Contains(packageSet.ModulesSoftDepContent, "softdep ext4 pre: crc32c");
+        Assert.IsFalse(packageSet.ModulesSoftDepContent.Contains("unused_audio"));
+    }
+
+    [TestMethod]
+    public void InitramfsFeatureCatalog_RejectsUnknownFeature()
+    {
+        Assert.ThrowsExactly<ArgumentException>(() => InitramfsFeatureCatalog.ExpandFeaturePatterns(["virtio", "nonexistent_feature"]));
+    }
 }

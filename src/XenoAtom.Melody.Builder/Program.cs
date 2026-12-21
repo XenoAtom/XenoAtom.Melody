@@ -116,6 +116,7 @@ public static class Program
         // pack / build options
         var outputDir = Path.Combine(Directory.GetCurrentDirectory(), "out");
         string? kernelFlavor = null;
+        string? featuresCsv = null;
         var compressInitramfs = true;
         var skipShim = false;
         string? initBinaryPath = null;
@@ -412,6 +413,7 @@ public static class Program
                 _,
                 { "out=", "Output directory {DIR}", v => outputDir = v },
                 { "flavor=", "Kernel flavor (linux-lts or linux-virt) {FLAVOR}", v => kernelFlavor = v },
+                { "features=", "Comma-separated mkinitfs feature list overriding lockfile features {LIST}", v => featuresCsv = v },
                 { "skip-shim", "Skip cross-building libxenoatom_linux.so", v => skipShim = v is not null },
                 { "init=", "Path to Stage 1 /init binary {PATH}", v => initBinaryPath = v },
                 { "efi-loader=", "Path to UEFI fallback loader binary {PATH}", v => efiLoaderPath = v },
@@ -460,14 +462,16 @@ public static class Program
                     var releases = ((UnixDirectory)kernelFs.GetEntry("/lib/modules")).Entries.OfType<UnixDirectory>().ToArray();
                     if (releases.Length != 1) throw new InvalidDataException("Kernel package must contain exactly one module release.");
                     var release = releases[0].Name;
-                    var moduleRoot = $"/lib/modules/{release}/";
-                    var modulePlanner = KernelModulePlanner.Parse(Encoding.UTF8.GetString(ReadGuestFile(kernelFs, moduleRoot + "modules.dep")));
-                    var builtins = new HashSet<string>(StringComparer.Ordinal);
-                    if (kernelFs.TryGetEntry(moduleRoot + "modules.builtin", out var builtinEntry))
-                        foreach (var line in Encoding.UTF8.GetString(ReadGuestFile(kernelFs, moduleRoot + "modules.builtin")).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                            builtins.Add(KernelModulePlanner.ExtractNormalizedModuleName(line));
-                    var modulePlan = modulePlanner.ResolveLoadOrder(selectedFlavor.BootModules.Where(m => !builtins.Contains(KernelModulePlanner.ExtractNormalizedModuleName(m))));
-                    initramfs.AddBootModules(release, modulePlan.Select(m => KernelModulePlanner.DecompressModule(m.RelativePath, ReadGuestFile(kernelFs, moduleRoot + m.RelativePath))).ToArray());
+                    var selectedFeatures = !string.IsNullOrWhiteSpace(featuresCsv)
+                        ? featuresCsv.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        : selectedFlavor.Features.ToArray();
+                    var modulePackageSet = KernelModulePlanner.BuildPackageSet(
+                        kernelFs,
+                        release,
+                        selectedFeatures,
+                        selectedFlavor.BootModules);
+                    initramfs.AddKernelModulePackage(modulePackageSet);
+                    logger.Info($"Packaged {modulePackageSet.Modules.Count} compressed kernel module(s) for release '{release}' (features: {(selectedFeatures.Length > 0 ? string.Join(",", selectedFeatures) : "explicit-only")}).");
 
                     foreach (var pkg in archLock.Packages)
                     {

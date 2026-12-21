@@ -270,6 +270,190 @@ public sealed class DevicesAndInputTests
     private static InputEvent MakeEvent(EvdevEventType type, ushort code, int value) =>
         new() { Seconds = 1, Microseconds = 500, Type = type, Code = code, Value = value };
 
+    [TestMethod]
+    public void ModaliasMatcher_SupportsWildcardsCharacterClassesAndEscapes()
+    {
+        Assert.IsTrue(ModaliasMatcher.IsMatch("pci:v00001AF4d*sv*sd*bc*sc*i*", "pci:v00001AF4d00001042sv00001AF4sd00000002bc01sc00i00"));
+        Assert.IsFalse(ModaliasMatcher.IsMatch("pci:v00001AF4d*sv*sd*bc*sc*i*", "pci:v00008086d0000100Esv00001AF4sd00001100bc02sc00i00"));
+        Assert.IsTrue(ModaliasMatcher.IsMatch("virtio:d0000001[0-2]v*", "virtio:d00000010v00001AF4"));
+        Assert.IsTrue(ModaliasMatcher.IsMatch("virtio:d0000001[0-2]v*", "virtio:d00000012v00001AF4"));
+        Assert.IsFalse(ModaliasMatcher.IsMatch("virtio:d0000001[0-2]v*", "virtio:d00000013v00001AF4"));
+        Assert.IsTrue(ModaliasMatcher.IsMatch("usb:v*p*d*dc[!0]9*", "usb:v1234p5678d0100dc19ff"));
+        Assert.IsFalse(ModaliasMatcher.IsMatch("usb:v*p*d*dc[!0]9*", "usb:v1234p5678d0100dc09ff"));
+        Assert.IsTrue(ModaliasMatcher.IsMatch("hid:b?003*", "hid:b0003g0001v00000627p00000001"));
+        Assert.IsTrue(ModaliasMatcher.IsMatch(@"literal\*star", "literal*star"));
+        Assert.IsFalse(ModaliasMatcher.IsMatch(@"literal\*star", "literalXstar"));
+    }
+
+    [TestMethod]
+    public void KernelModuleDatabase_ResolvesModaliasesSoftDepsHardDepsAndBuiltins()
+    {
+        const string dep = """
+            kernel/crypto/crc32c_generic.ko.gz:
+            kernel/fs/mbcache.ko.gz:
+            kernel/fs/jbd2/jbd2.ko.gz:
+            kernel/fs/ext4/ext4.ko.gz: kernel/fs/mbcache.ko.gz kernel/fs/jbd2/jbd2.ko.gz
+            kernel/drivers/virtio/virtio.ko.gz:
+            kernel/drivers/virtio/virtio_pci.ko.gz: kernel/drivers/virtio/virtio.ko.gz
+            kernel/drivers/net/virtio_net.ko.gz: kernel/drivers/virtio/virtio.ko.gz
+            """;
+        const string alias = """
+            alias fs-ext4 ext4
+            alias crc32c crc32c_generic
+            alias pci:v00001AF4d*sv*sd*bc*sc*i* virtio_pci
+            alias virtio:d00000001v* virtio_net
+            alias usb:v*p*d*dc*dsc*dp*ic03isc*ip*in* usbhid
+            """;
+        const string softdep = """
+            softdep ext4 pre: crc32c
+            """;
+        const string builtin = """
+            kernel/drivers/hid/usbhid/usbhid.ko
+            """;
+
+        var db = KernelModuleDatabase.Parse("/lib/modules/6.12.120-0-lts", dep, alias, softdep, builtin);
+
+        // fs-ext4 must load pre-softdep crc32c_generic BEFORE hard deps mbcache/jbd2 and ext4!
+        IReadOnlyList<string> ext4Plan = db.ResolveLoadPlan("fs-ext4");
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                "/lib/modules/6.12.120-0-lts/kernel/crypto/crc32c_generic.ko.gz",
+                "/lib/modules/6.12.120-0-lts/kernel/fs/mbcache.ko.gz",
+                "/lib/modules/6.12.120-0-lts/kernel/fs/jbd2/jbd2.ko.gz",
+                "/lib/modules/6.12.120-0-lts/kernel/fs/ext4/ext4.ko.gz",
+            },
+            ext4Plan.ToArray());
+
+        // Hardware PCI modalias resolves virtio -> virtio_pci.
+        IReadOnlyList<string> pciPlan = db.ResolveLoadPlan("pci:v00001AF4d00001041sv00001AF4sd00000001bc02sc00i00");
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                "/lib/modules/6.12.120-0-lts/kernel/drivers/virtio/virtio.ko.gz",
+                "/lib/modules/6.12.120-0-lts/kernel/drivers/virtio/virtio_pci.ko.gz",
+            },
+            pciPlan.ToArray());
+
+        // Built-in module requires no finit_module call.
+        Assert.IsTrue(db.IsBuiltin("usbhid"));
+        Assert.AreEqual(0, db.ResolveLoadPlan("usb:v0627p0001d0000dc00dsc00dp00ic03isc01ip01in00").Count);
+    }
+
+    [TestMethod]
+    public void DeviceNodeRules_AssignsLeastPrivilegePermissionsAndFailsClosed()
+    {
+        Assert.AreEqual(new DeviceNodePolicy(0x1B6, 0, SystemDeviceGroups.Root, "root"), DeviceNodeRules.Resolve("mem", "null"));
+        Assert.AreEqual(new DeviceNodePolicy(0x1B6, 0, SystemDeviceGroups.Root, "root"), DeviceNodeRules.Resolve("mem", "urandom"));
+        Assert.AreEqual(new DeviceNodePolicy(0x180, 0, SystemDeviceGroups.Root, "root"), DeviceNodeRules.Resolve("tty", "console"));
+        Assert.AreEqual(new DeviceNodePolicy(0x1B6, 0, SystemDeviceGroups.Tty, "tty"), DeviceNodeRules.Resolve("tty", "ptmx"));
+        Assert.AreEqual(new DeviceNodePolicy(0x190, 0, SystemDeviceGroups.Tty, "tty"), DeviceNodeRules.Resolve("tty", "tty1"));
+        Assert.AreEqual(new DeviceNodePolicy(0x1B0, 0, SystemDeviceGroups.Tty, "tty"), DeviceNodeRules.Resolve("tty", "ttyS0"));
+        Assert.AreEqual(new DeviceNodePolicy(0x1B0, 0, SystemDeviceGroups.Video, "video"), DeviceNodeRules.Resolve("drm", "dri/card0"));
+        Assert.AreEqual(new DeviceNodePolicy(0x1B0, 0, SystemDeviceGroups.Render, "render"), DeviceNodeRules.Resolve("drm", "dri/renderD128"));
+        Assert.AreEqual(new DeviceNodePolicy(0x1B0, 0, SystemDeviceGroups.Input, "input"), DeviceNodeRules.Resolve("input", "input/event0"));
+        Assert.AreEqual(new DeviceNodePolicy(0x1B0, 0, SystemDeviceGroups.Input, "input"), DeviceNodeRules.Resolve("hidraw", "hidraw0"));
+        Assert.AreEqual(new DeviceNodePolicy(0x1B0, 0, SystemDeviceGroups.Audio, "audio"), DeviceNodeRules.Resolve("sound", "snd/pcmC0D0p"));
+        Assert.AreEqual(new DeviceNodePolicy(0x1B0, 0, SystemDeviceGroups.Disk, "disk"), DeviceNodeRules.Resolve("block", "vda"));
+        Assert.AreEqual(new DeviceNodePolicy(0x1B0, 0, SystemDeviceGroups.Plugdev, "plugdev"), DeviceNodeRules.Resolve("usb", "bus/usb/001/002"));
+        Assert.AreEqual(new DeviceNodePolicy(0x1B0, 0, SystemDeviceGroups.Kvm, "kvm"), DeviceNodeRules.Resolve("misc", "kvm"));
+
+        // Virtio-serial ports & unknown devices fail closed to 0600 root:root.
+        Assert.AreEqual(DeviceNodeRules.DefaultFailClosed, DeviceNodeRules.Resolve("virtio-ports", "vport0p1"));
+        Assert.AreEqual(DeviceNodeRules.DefaultFailClosed, DeviceNodeRules.Resolve("misc", "unknown_hw"));
+    }
+
+    [TestMethod]
+    public void DeviceManager_ColdplugAndRuntimeHotplug_AutoloadModulesAndApplyDevRights()
+    {
+        string tempRoot = Directory.CreateTempSubdirectory("melody-devmgr-").FullName;
+        try
+        {
+            string sysRoot = Path.Combine(tempRoot, "sys");
+            string devRoot = Path.Combine(tempRoot, "dev");
+            string modRoot = Path.Combine(tempRoot, "modules", "6.12.120-0-lts");
+            Directory.CreateDirectory(Path.Combine(sysRoot, "devices", "pci0", "slot01"));
+            Directory.CreateDirectory(Path.Combine(sysRoot, "class", "virtio-ports", "vport0p1"));
+            Directory.CreateDirectory(Path.Combine(sysRoot, "class", "drm", "card0"));
+            Directory.CreateDirectory(devRoot);
+            Directory.CreateDirectory(modRoot);
+
+            File.WriteAllText(Path.Combine(sysRoot, "devices", "pci0", "slot01", "modalias"), "pci:v00001AF4d00001050sv00001AF4sd00001100bc03sc00i00\n");
+            File.WriteAllText(Path.Combine(sysRoot, "class", "virtio-ports", "vport0p1", "uevent"), "DEVNAME=vport0p1\nMAJOR=249\nMINOR=1\n");
+            File.WriteAllText(Path.Combine(sysRoot, "class", "virtio-ports", "vport0p1", "name"), "org.xenoatom.melody.dev.0\n");
+            File.WriteAllText(Path.Combine(sysRoot, "class", "drm", "card0", "uevent"), "DEVNAME=dri/card0\nMAJOR=226\nMINOR=0\n");
+
+            File.WriteAllText(Path.Combine(modRoot, "modules.dep"), """
+                kernel/drivers/virtio/virtio.ko.gz:
+                kernel/drivers/virtio/virtio_pci.ko.gz: kernel/drivers/virtio/virtio.ko.gz
+                kernel/drivers/net/virtio_net.ko.gz: kernel/drivers/virtio/virtio.ko.gz
+                kernel/crypto/crc32c_generic.ko.gz:
+                kernel/fs/ext4/ext4.ko.gz:
+                """);
+            File.WriteAllText(Path.Combine(modRoot, "modules.alias"), """
+                alias pci:v00001AF4d*sv*sd*bc*sc*i* virtio_pci
+                alias virtio:d00000001v* virtio_net
+                alias fs-ext4 ext4
+                alias crc32c crc32c_generic
+                """);
+            File.WriteAllText(Path.Combine(modRoot, "modules.softdep"), "softdep ext4 pre: crc32c\n");
+
+            var loadedModules = new List<string>();
+            var appliedNodes = new Dictionary<string, (uint Mode, uint Uid, uint Gid)>(StringComparer.Ordinal);
+            var loader = new ModuleLoader(path =>
+            {
+                loadedModules.Add(path);
+                return LinuxResult.Success;
+            });
+            var applier = new DeviceNodePolicyApplier((path, mode, uid, gid) =>
+            {
+                appliedNodes[Path.GetRelativePath(devRoot, path).Replace('\\', '/')] = (mode, uid, gid);
+                return LinuxResult.Success;
+            });
+
+            using var manager = new DeviceManager(loader, applier);
+            DeviceManagerReport report = manager.InitializeAndColdplug(
+                modulesRootDirectory: modRoot,
+                bootModulesListPath: null,
+                sysfsRoot: sysRoot,
+                devRoot: devRoot,
+                waveSettleDelay: TimeSpan.Zero);
+
+            Assert.AreEqual(2, report.ModulesLoaded, "Coldplug should load virtio.ko.gz then virtio_pci.ko.gz.");
+            Assert.AreEqual(0, report.ModulesFailed);
+            Assert.IsTrue(appliedNodes.TryGetValue("dri/card0", out var cardAttrs));
+            Assert.AreEqual((0x1B0u, 0u, SystemDeviceGroups.Video), cardAttrs);
+            Assert.IsTrue(appliedNodes.TryGetValue("vport0p1", out var vportAttrs));
+            Assert.AreEqual((0x180u, 0u, SystemDeviceGroups.Root), vportAttrs);
+
+            // Live hotplug ADD uevent for a newly plugged virtio_net NIC triggers automatic module load!
+            byte[] hotplugNet = Encoding.UTF8.GetBytes(
+                "add@/devices/pci0000:00/virtio9\0ACTION=add\0DEVPATH=/devices/pci0000:00/virtio9\0SUBSYSTEM=virtio\0MODALIAS=virtio:d00000001v00001AF4\0SEQNUM=50\0");
+            Assert.IsTrue(UeventMessage.TryParse(hotplugNet, out UeventMessage? netMsg));
+            Assert.IsTrue(manager.ProcessHotplugMessage(netMsg!));
+            Assert.IsTrue(loadedModules.Any(p => p.EndsWith("virtio_net.ko.gz", StringComparison.Ordinal)));
+
+            // Live hotplug ADD for an input device sets 0660 root:input.
+            byte[] hotplugInput = Encoding.UTF8.GetBytes(
+                "add@/devices/pci0000:00/input/input5/event5\0ACTION=add\0DEVPATH=/devices/pci0000:00/input/input5/event5\0SUBSYSTEM=input\0DEVNAME=input/event5\0MAJOR=13\0MINOR=69\0SEQNUM=51\0");
+            Assert.IsTrue(UeventMessage.TryParse(hotplugInput, out UeventMessage? inputMsg));
+            Assert.IsTrue(manager.ProcessHotplugMessage(inputMsg!));
+            Assert.IsTrue(appliedNodes.TryGetValue("input/event5", out var evAttrs));
+            Assert.AreEqual((0x1B0u, 0u, SystemDeviceGroups.Input), evAttrs);
+
+            // Filesystem autoload resolves fs-ext4 + softdep pre: crc32c!
+            ModuleLoadReport fsReport = manager.EnsureFileSystemModuleLoaded("ext4");
+            Assert.IsTrue(fsReport.AllSucceeded);
+            Assert.AreEqual(2, fsReport.Items.Count);
+            Assert.IsTrue(fsReport.Items[0].ModulePath.EndsWith("crc32c_generic.ko.gz", StringComparison.Ordinal));
+            Assert.IsTrue(fsReport.Items[1].ModulePath.EndsWith("ext4.ko.gz", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
     private static byte[] SerializeEvents(params InputEvent[] events)
     {
         int size = Marshal.SizeOf<InputEvent>();

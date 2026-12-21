@@ -141,7 +141,12 @@
     { "name": "landlock_add_rule", "csharpName": "LandlockAddRule", "category": "security" },
     { "name": "landlock_restrict_self", "csharpName": "LandlockRestrictSelf", "category": "security" },
     { "name": "finit_module", "csharpName": "FinitModule", "category": "devices" },
-    { "name": "delete_module", "csharpName": "DeleteModule", "category": "devices" }
+    { "name": "delete_module", "csharpName": "DeleteModule", "category": "devices" },
+    { "name": "fchmod", "csharpName": "Fchmod", "category": "filesystem" },
+    { "name": "fchown", "csharpName": "Fchown", "category": "filesystem" },
+    { "name": "fchmodat", "csharpName": "FchmodAt", "category": "filesystem" },
+    { "name": "fchmodat2", "csharpName": "FchmodAt2", "category": "filesystem" },
+    { "name": "fchownat", "csharpName": "FchownAt", "category": "filesystem" }
   ],
   "nativeShimSyscalls": [
     "read",

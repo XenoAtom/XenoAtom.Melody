@@ -157,7 +157,13 @@ public sealed class AlpineKernelFlavorLock
     public string License { get; set; } = "GPL-2.0-only";
 
     /// <summary>
-    /// Gets or sets the ordered list of Stage 1 early boot kernel module names to resolve and unpack.
+    /// Gets or sets the <c>mkinitfs</c>-style hardware and filesystem feature set packed into the initramfs
+    /// (for example <c>base</c>, <c>virtio</c>, <c>nvme</c>, <c>usb</c>, <c>hid</c>, <c>drm</c>, <c>ext4</c>, <c>vfat</c>).
+    /// </summary>
+    public List<string> Features { get; set; } = [];
+
+    /// <summary>
+    /// Gets or sets optional explicit Stage 1 early boot kernel module names (loaded unconditionally before coldplug).
     /// </summary>
     public List<string> BootModules { get; set; } = [];
 }

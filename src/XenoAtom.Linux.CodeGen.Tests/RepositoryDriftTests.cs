@@ -17,8 +17,8 @@ public sealed class RepositoryDriftTests
             "Syscall drift detected against pinned Linux 6.12 .tbl tables:" + Environment.NewLine +
             string.Join(Environment.NewLine, result.Mismatches.Select(static m => $"  [{m.Architecture}] {m.Symbol}: expected={m.Expected}, actual={m.Actual} ({m.Message})")));
 
-        Assert.AreEqual(104, result.CheckedCSharpX64Count);
-        Assert.AreEqual(104, result.CheckedCSharpArm64Count);
+        Assert.AreEqual(109, result.CheckedCSharpX64Count);
+        Assert.AreEqual(109, result.CheckedCSharpArm64Count);
         Assert.AreEqual(35, result.CheckedNativeX64Count);
         Assert.AreEqual(35, result.CheckedNativeArm64Count);
     }

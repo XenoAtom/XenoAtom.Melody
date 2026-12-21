@@ -94,6 +94,43 @@ public sealed class InitramfsBuilderTests
         Assert.AreEqual(0u, init.Entry.Uid);
         Assert.AreEqual(0u, init.Entry.Gid);
         Assert.AreEqual(InitramfsBuildOptions.DefaultTimestamp, init.Entry.ModificationTime);
+
+        // Verify baseline /dev pseudo-devices and /etc/passwd + /etc/group
+        Assert.IsTrue(entries.TryGetValue("dev/urandom", out var urandom));
+        Assert.AreEqual(new DeviceId(1, 9), urandom.Entry.Device);
+        Assert.IsTrue(entries.TryGetValue("dev/tty", out var tty));
+        Assert.AreEqual(new DeviceId(5, 0), tty.Entry.Device);
+        Assert.IsTrue(entries.TryGetValue("dev/ptmx", out var ptmx));
+        Assert.AreEqual(new DeviceId(5, 2), ptmx.Entry.Device);
+        Assert.IsTrue(entries.TryGetValue("etc/group", out var etcGroup));
+        var groupText = Encoding.UTF8.GetString(etcGroup.Data!);
+        StringAssert.Contains(groupText, "video:x:27:");
+        StringAssert.Contains(groupText, "input:x:97:");
+        StringAssert.Contains(groupText, "render:x:98:");
+    }
+
+    [TestMethod]
+    public void AddKernelModulePackage_PacksCompressedModulesAndMetadataFiles()
+    {
+        byte[] gzData = [0x1F, 0x8B, 0x08, 0x00, 0xAA, 0xBB];
+        var builder = new InitramfsBuilder();
+        builder.AddKernelModulePackage(new KernelModulePackageSet
+        {
+            KernelRelease = "6.12.120-0-lts",
+            Modules = [new PackagedKernelModule("virtio_pci", "kernel/drivers/virtio/virtio_pci.ko.gz", gzData)],
+            ModulesDepContent = "kernel/drivers/virtio/virtio_pci.ko.gz:\n",
+            ModulesAliasContent = "alias pci:v00001AF4d* virtio_pci\n",
+            ModulesSoftDepContent = string.Empty,
+            ModulesBuiltinContent = string.Empty,
+            ModulesOrderContent = "kernel/drivers/virtio/virtio_pci.ko\n",
+        });
+
+        Assert.IsTrue(builder.FileSystem.TryGetEntry("/lib/modules/6.12.120-0-lts/kernel/drivers/virtio/virtio_pci.ko.gz", out _));
+        Assert.IsTrue(builder.FileSystem.TryGetEntry("/lib/modules/6.12.120-0-lts/modules.dep", out _));
+        Assert.IsTrue(builder.FileSystem.TryGetEntry("/lib/modules/6.12.120-0-lts/modules.alias", out _));
+        Assert.IsTrue(builder.FileSystem.TryGetEntry("/lib/modules/6.12.120-0-lts/modules.softdep", out _));
+        Assert.IsTrue(builder.FileSystem.TryGetEntry("/lib/modules/6.12.120-0-lts/modules.builtin", out _));
+        Assert.IsTrue(builder.FileSystem.TryGetEntry("/lib/modules/6.12.120-0-lts/modules.order", out _));
     }
 
     [TestMethod]

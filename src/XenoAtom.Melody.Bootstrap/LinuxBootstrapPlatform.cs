@@ -26,7 +26,7 @@ public sealed unsafe class LinuxBootstrapPlatform : IBootstrapPlatform
     private readonly BuildWorkerOptions _buildOptions;
     private readonly ComponentSupervisor _supervisor;
     private readonly BoundedRingLogger _logger;
-    private readonly ModuleLoader _moduleLoader;
+    private readonly DeviceManager _deviceManager;
     private ISystemProcessHandle? _activeSystem;
 
     /// <summary>
@@ -37,7 +37,8 @@ public sealed unsafe class LinuxBootstrapPlatform : IBootstrapPlatform
         BuildWorkerOptions buildOptions,
         BoundedRingLogger logger,
         ComponentSupervisor? supervisor = null,
-        ModuleLoader? moduleLoader = null)
+        ModuleLoader? moduleLoader = null,
+        DeviceManager? deviceManager = null)
     {
         ArgumentNullException.ThrowIfNull(generationStore);
         ArgumentNullException.ThrowIfNull(buildOptions);
@@ -47,7 +48,7 @@ public sealed unsafe class LinuxBootstrapPlatform : IBootstrapPlatform
         _buildOptions = buildOptions;
         _logger = logger;
         _supervisor = supervisor ?? new ComponentSupervisor();
-        _moduleLoader = moduleLoader ?? new ModuleLoader();
+        _deviceManager = deviceManager ?? new DeviceManager(moduleLoader: moduleLoader, logger: logger);
     }
 
     /// <inheritdoc />
@@ -58,8 +59,11 @@ public sealed unsafe class LinuxBootstrapPlatform : IBootstrapPlatform
     }
 
     /// <inheritdoc />
-    public ModuleLoadReport LoadBootModules(string moduleListPath) =>
-        _moduleLoader.LoadFromBootList(moduleListPath);
+    public DeviceManagerReport InitializeDeviceManager(string moduleListPath) =>
+        _deviceManager.InitializeAndColdplug(modulesRootDirectory: null, bootModulesListPath: moduleListPath);
+
+    /// <inheritdoc />
+    public int PollHotplugEvents() => _deviceManager.PollHotplugEvents();
 
     /// <inheritdoc />
     public bool MountPersistentStorage(BootConfig config)
@@ -70,12 +74,23 @@ public sealed unsafe class LinuxBootstrapPlatform : IBootstrapPlatform
             return true;
         }
 
-        // Wait briefly for devtmpfs to materialize the block device after virtio_blk module load.
+        // Autoload the ext4 filesystem module and its softdeps (e.g. crc32c) via modules.alias + modules.softdep.
+        ModuleLoadReport fsReport = _deviceManager.EnsureFileSystemModuleLoaded("ext4");
+        foreach (ModuleLoadItemResult item in fsReport.Items)
+        {
+            if (!item.Loaded)
+            {
+                _logger.Warn("bootstrap", $"Failed to load filesystem module '{item.ModulePath}': {item.Error}");
+            }
+        }
+
+        // Wait briefly for devtmpfs to materialize the block device while pumping hotplug uevents.
         if (LinuxRuntimeInfo.IsSupportedLinuxTarget && !File.Exists(config.RootDevice))
         {
             long deadline = Environment.TickCount64 + 3000;
             while (!File.Exists(config.RootDevice) && Environment.TickCount64 < deadline)
             {
+                _ = _deviceManager.PollHotplugEvents();
                 Thread.Sleep(50);
             }
         }

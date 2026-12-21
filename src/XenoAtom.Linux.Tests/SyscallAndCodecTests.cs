@@ -39,6 +39,12 @@ public sealed class SyscallAndCodecTests
         Assert.AreEqual(437, SyscallNumbers.GetNumber(LinuxSyscallId.OpenAt2, LinuxArchitecture.Arm64));
         Assert.AreEqual(444, SyscallNumbers.GetNumber(LinuxSyscallId.LandlockCreateRuleset, LinuxArchitecture.X64));
         Assert.AreEqual(444, SyscallNumbers.GetNumber(LinuxSyscallId.LandlockCreateRuleset, LinuxArchitecture.Arm64));
+        Assert.AreEqual(268, SyscallNumbers.GetNumber(LinuxSyscallId.FchmodAt, LinuxArchitecture.X64));
+        Assert.AreEqual(53, SyscallNumbers.GetNumber(LinuxSyscallId.FchmodAt, LinuxArchitecture.Arm64));
+        Assert.AreEqual(452, SyscallNumbers.GetNumber(LinuxSyscallId.FchmodAt2, LinuxArchitecture.X64));
+        Assert.AreEqual(452, SyscallNumbers.GetNumber(LinuxSyscallId.FchmodAt2, LinuxArchitecture.Arm64));
+        Assert.AreEqual(260, SyscallNumbers.GetNumber(LinuxSyscallId.FchownAt, LinuxArchitecture.X64));
+        Assert.AreEqual(54, SyscallNumbers.GetNumber(LinuxSyscallId.FchownAt, LinuxArchitecture.Arm64));
     }
 
     [TestMethod]
@@ -126,7 +132,7 @@ public sealed class SyscallAndCodecTests
     [TestMethod]
     public void UeventMessage_ParsesKernelHotplugAndRejectsLibudevBinary()
     {
-        byte[] payload = "add@/devices/pci0000:00/drm/card0\0ACTION=add\0DEVPATH=/devices/pci0000:00/drm/card0\0SUBSYSTEM=drm\0DEVNAME=dri/card0\0MAJOR=226\0MINOR=0\0SEQNUM=412\0"u8.ToArray();
+        byte[] payload = "add@/devices/pci0000:00/drm/card0\0ACTION=add\0DEVPATH=/devices/pci0000:00/drm/card0\0SUBSYSTEM=drm\0DEVNAME=dri/card0\0MODALIAS=virtio:d00000010v00001AF4\0MAJOR=226\0MINOR=0\0SEQNUM=412\0"u8.ToArray();
         Assert.IsTrue(UeventMessage.TryParse(payload, out var msg));
         Assert.IsNotNull(msg);
         Assert.AreEqual("add@/devices/pci0000:00/drm/card0", msg.Header);
@@ -134,6 +140,7 @@ public sealed class SyscallAndCodecTests
         Assert.AreEqual("/devices/pci0000:00/drm/card0", msg.DevPath);
         Assert.AreEqual("drm", msg.Subsystem);
         Assert.AreEqual("dri/card0", msg.DevName);
+        Assert.AreEqual("virtio:d00000010v00001AF4", msg.Modalias);
         Assert.AreEqual(226, msg.Major);
         Assert.AreEqual(0, msg.Minor);
         Assert.AreEqual(412UL, msg.SeqNum);

@@ -111,6 +111,7 @@ public sealed class BootstrapControllerTests
             {
                 SourceIdentity = "gen-v1",
                 PendingOrphansToReap = 3,
+                PendingHotplugEvents = 2,
             };
 
             BootstrapController? controller = null;
@@ -136,6 +137,8 @@ public sealed class BootstrapControllerTests
             Assert.AreEqual("gen-v1", platform.BuildCalls[0]);
             Assert.AreEqual(1, platform.LaunchedGenerations.Count);
             Assert.AreEqual(3L, controller.TotalReapedChildren);
+            Assert.AreEqual(2L, controller.TotalHotplugEvents);
+            Assert.IsGreaterThan(0, platform.HotplugPollCalls);
             Assert.IsTrue(platform.SyncedFilesystems);
             Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
 
@@ -386,6 +389,8 @@ public sealed class BootstrapControllerTests
         public bool FailBuild { get; set; }
         public bool MountSucceeded { get; set; } = true;
         public int PendingOrphansToReap { get; set; }
+        public int PendingHotplugEvents { get; set; }
+        public int HotplugPollCalls { get; private set; }
         public bool SyncedFilesystems { get; private set; }
         public RebootCommand? ExecutedReboot { get; private set; }
         public List<string> BuildCalls { get; } = [];
@@ -411,7 +416,16 @@ public sealed class BootstrapControllerTests
             LoopbackUp = true,
         };
 
-        public ModuleLoadReport LoadBootModules(string moduleListPath) => new([]);
+        public DeviceManagerReport InitializeDeviceManager(string moduleListPath) =>
+            new(ColdplugWaves: 1, ModaliasScanned: 0, ModulesLoaded: 0, ModulesFailed: 0, NodesConfigured: 0, SymlinksEnsured: 0, UeventSubscribed: true, Warnings: []);
+
+        public int PollHotplugEvents()
+        {
+            HotplugPollCalls++;
+            int n = PendingHotplugEvents;
+            PendingHotplugEvents = 0;
+            return n;
+        }
 
         public bool MountPersistentStorage(BootConfig config) => MountSucceeded;
 

@@ -120,6 +120,11 @@ public static class EarlySystemInit
                     warnings.Add($"Failed to mount {m.FileSystemType} on {m.TargetPath}: {m.Error}");
                 }
             }
+
+            // Ensure standard /dev symlinks (/dev/fd, /dev/stdin, /dev/stdout, /dev/stderr),
+            // sticky permissions on /tmp and /dev/shm, and baseline pseudo-device modes.
+            var devApplier = new DeviceNodePolicyApplier();
+            devApplier.EnsureBaseDevEnvironment("/dev");
         }
 
         KernelFeatures features = KernelFeatureProbe.Probe();

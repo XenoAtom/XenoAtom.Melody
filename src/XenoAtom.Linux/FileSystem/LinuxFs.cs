@@ -270,6 +270,90 @@ public static unsafe class LinuxFs
     public static LinuxResult Fchdir(BorrowedFd dirFd) =>
         LinuxResult.FromRaw(LinuxSyscall.Syscall1(LinuxSyscallId.Fchdir, dirFd.RawFd));
 
+    /// <summary>Changes permissions of an open file descriptor via <c>fchmod(2)</c>.</summary>
+    public static LinuxResult Fchmod(BorrowedFd fd, uint mode) =>
+        LinuxResult.FromRaw(LinuxSyscall.Syscall2(LinuxSyscallId.Fchmod, fd.RawFd, (nint)(mode & 0xFFFFu)));
+
+    /// <summary>Changes owner and group of an open file descriptor via <c>fchown(2)</c>.</summary>
+    public static LinuxResult Fchown(BorrowedFd fd, uint uid, uint gid) =>
+        LinuxResult.FromRaw(LinuxSyscall.Syscall3(LinuxSyscallId.Fchown, fd.RawFd, (nint)uid, (nint)gid));
+
+    /// <summary>Changes permissions of a path relative to <paramref name="dirFd"/> via <c>fchmodat(2)</c>.</summary>
+    public static LinuxResult FchmodAt(BorrowedFd dirFd, ReadOnlySpan<byte> path, uint mode)
+    {
+        if (!LinuxPath.TryValidate(path, allowEmpty: false, out var err))
+        {
+            return err;
+        }
+
+        Span<byte> buf = path.Length < StackPathThreshold ? stackalloc byte[StackPathThreshold] : new byte[path.Length + 1];
+        path.CopyTo(buf);
+        buf[path.Length] = 0;
+
+        fixed (byte* pPath = buf)
+        {
+            nint raw = LinuxSyscall.Syscall3(LinuxSyscallId.FchmodAt, dirFd.RawFd, (nint)pPath, (nint)(mode & 0xFFFFu));
+            return LinuxResult.FromRaw(raw);
+        }
+    }
+
+    /// <summary>
+    /// Changes permissions of a path relative to <paramref name="dirFd"/> via <c>fchmodat2(2)</c> (Linux 6.6+),
+    /// supporting <c>AT_SYMLINK_NOFOLLOW</c> (<c>0x100</c>) and <c>AT_EMPTY_PATH</c> (<c>0x1000</c>).
+    /// </summary>
+    public static LinuxResult FchmodAt2(BorrowedFd dirFd, ReadOnlySpan<byte> path, uint mode, uint atFlags = 0)
+    {
+        bool allowEmpty = (atFlags & 0x1000u) != 0;
+        if (!LinuxPath.TryValidate(path, allowEmpty, out var err))
+        {
+            return err;
+        }
+
+        Span<byte> buf = path.Length < StackPathThreshold ? stackalloc byte[StackPathThreshold] : new byte[path.Length + 1];
+        path.CopyTo(buf);
+        buf[path.Length] = 0;
+
+        fixed (byte* pPath = buf)
+        {
+            nint raw = LinuxSyscall.Syscall4(
+                LinuxSyscallId.FchmodAt2,
+                dirFd.RawFd,
+                (nint)pPath,
+                (nint)(mode & 0xFFFFu),
+                (nint)atFlags);
+            return LinuxResult.FromRaw(raw);
+        }
+    }
+
+    /// <summary>
+    /// Changes owner and group of a path relative to <paramref name="dirFd"/> via <c>fchownat(2)</c>,
+    /// supporting <c>AT_SYMLINK_NOFOLLOW</c> (<c>0x100</c>) and <c>AT_EMPTY_PATH</c> (<c>0x1000</c>).
+    /// </summary>
+    public static LinuxResult FchownAt(BorrowedFd dirFd, ReadOnlySpan<byte> path, uint uid, uint gid, uint atFlags = 0)
+    {
+        bool allowEmpty = (atFlags & 0x1000u) != 0;
+        if (!LinuxPath.TryValidate(path, allowEmpty, out var err))
+        {
+            return err;
+        }
+
+        Span<byte> buf = path.Length < StackPathThreshold ? stackalloc byte[StackPathThreshold] : new byte[path.Length + 1];
+        path.CopyTo(buf);
+        buf[path.Length] = 0;
+
+        fixed (byte* pPath = buf)
+        {
+            nint raw = LinuxSyscall.Syscall5(
+                LinuxSyscallId.FchownAt,
+                dirFd.RawFd,
+                (nint)pPath,
+                (nint)uid,
+                (nint)gid,
+                (nint)atFlags);
+            return LinuxResult.FromRaw(raw);
+        }
+    }
+
     /// <summary>Opens a new filesystem configuration context via <c>fsopen(2)</c>.</summary>
     public static LinuxResult<OwnedFd> FsOpen(ReadOnlySpan<byte> fsName, FsOpenFlags flags = FsOpenFlags.CloExec)
     {

@@ -17,13 +17,15 @@ namespace XenoAtom.Melody.Devices;
 /// <param name="Major">Optional device major number.</param>
 /// <param name="Minor">Optional device minor number.</param>
 /// <param name="LastSeqNum">Highest uevent sequence number applied to this entry (0 for coldplug-only entries).</param>
+/// <param name="Modalias">Optional kernel hardware modalias (<c>MODALIAS</c>) associated with this device.</param>
 public sealed record DeviceNodeInfo(
     string DevPath,
     string Subsystem,
     string? DevName,
     int? Major,
     int? Minor,
-    ulong LastSeqNum)
+    ulong LastSeqNum,
+    string? Modalias = null)
 {
     /// <summary>Gets the full <c>/dev/...</c> device node path when <see cref="DevName"/> is present.</summary>
     public string? FullDevicePath => string.IsNullOrEmpty(DevName) || DevName.StartsWith('/') ||
@@ -73,6 +75,12 @@ public sealed class UeventMonitor : IDisposable
     /// Raised whenever a device is added, changed, or removed during coldplug or hotplug reconciliation.
     /// </summary>
     public event Action<DeviceChangeEvent>? DeviceChanged;
+
+    /// <summary>
+    /// Raised for every valid non-stale kernel <see cref="UeventMessage"/> received via <see cref="ProcessUevent"/>
+    /// (including bus-level <c>MODALIAS</c> events that do not carry a <c>DEVNAME</c>).
+    /// </summary>
+    public event Action<UeventMessage>? UeventReceived;
 
     /// <summary>Gets a value indicating whether the monitor currently holds an open Netlink uevent socket.</summary>
     public bool IsSubscribed => _socketFd is not null && !_socketFd.IsClosed;
@@ -302,12 +310,15 @@ public sealed class UeventMonitor : IDisposable
                     message.DevName ?? existing?.DevName,
                     message.Major ?? existing?.Major,
                     message.Minor ?? existing?.Minor,
-                    seq);
+                    seq,
+                    message.Modalias ?? existing?.Modalias);
 
                 _devices[message.DevPath] = info;
                 change = new DeviceChangeEvent(existing is null ? DeviceChangeKind.Added : DeviceChangeKind.Changed, info);
             }
         }
+
+        UeventReceived?.Invoke(message);
 
         if (change is not null)
         {

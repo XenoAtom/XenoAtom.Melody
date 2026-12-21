@@ -44,8 +44,19 @@ public interface IBootstrapPlatform
     /// <summary>Runs Stage 1 kernel filesystem mounts, feature probes, RTC check, entropy wait, and loopback bring-up.</summary>
     EarlySystemInitReport InitializeEarlySystem(BootConfig config);
 
-    /// <summary>Loads prebuilt Stage 1 boot kernel modules from the module list.</summary>
-    ModuleLoadReport LoadBootModules(string moduleListPath);
+    /// <summary>
+    /// Initializes the plug-and-play <see cref="DeviceManager"/>: subscribes to <c>NETLINK_KOBJECT_UEVENT</c>,
+    /// loads the kernel module database, runs any explicit boot module list, performs multi-wave sysfs coldplug
+    /// <c>MODALIAS</c> autoloading, and applies least-privilege <c>/dev</c> permissions and symlinks.
+    /// </summary>
+    DeviceManagerReport InitializeDeviceManager(string moduleListPath);
+
+    /// <summary>
+    /// Drains pending kernel hotplug uevents to autoload drivers for newly plugged devices
+    /// and update <c>/dev</c> permissions and symlinks at runtime.
+    /// </summary>
+    /// <returns>The number of kernel uevents processed.</returns>
+    int PollHotplugEvents();
 
     /// <summary>Mounts persistent storage beneath <c>/melody</c> if configured (never auto-formats on failure).</summary>
     bool MountPersistentStorage(BootConfig config);

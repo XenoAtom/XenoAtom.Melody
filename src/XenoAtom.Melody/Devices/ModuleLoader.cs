@@ -2,10 +2,12 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.IO.Compression;
 using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.Devices;
 using XenoAtom.Linux.FileSystem;
+using XenoAtom.Linux.IO;
 
 namespace XenoAtom.Melody.Devices;
 
@@ -53,14 +55,21 @@ public sealed class ModuleLoader
     /// <summary>Default Stage 1 boot module list path written by <c>InitramfsBuilder.AddBootModules</c>.</summary>
     public const string DefaultBootModulesListPath = "/etc/melody/boot-modules.list";
 
+    /// <summary>Maximum uncompressed module size permitted when falling back to in-memory decompression (128 MiB).</summary>
+    public const long MaximumDecompressedModuleBytes = 128L * 1024 * 1024;
+
     private readonly Func<string, LinuxResult> _moduleLoadDelegate;
+    private readonly object _cacheLock = new();
+    private readonly HashSet<string> _loadedPaths = new(StringComparer.Ordinal);
+    private KernelModuleDatabase? _database;
+    private int _usedUserspaceDecompressionFallback;
 
     /// <summary>
     /// Initializes a new <see cref="ModuleLoader"/> using Linux <c>finit_module(2)</c>.
     /// </summary>
     public ModuleLoader()
-        : this(LoadSingleModuleViaFinit)
     {
+        _moduleLoadDelegate = LoadSingleModuleViaFinit;
     }
 
     /// <summary>
@@ -72,6 +81,47 @@ public sealed class ModuleLoader
         ArgumentNullException.ThrowIfNull(moduleLoadDelegate);
         _moduleLoadDelegate = moduleLoadDelegate;
     }
+
+    /// <summary>Gets the attached <see cref="KernelModuleDatabase"/>, if any.</summary>
+    public KernelModuleDatabase? Database => Volatile.Read(ref _database);
+
+    /// <summary>
+    /// Gets a value indicating whether the running kernel rejected <c>MODULE_INIT_COMPRESSED_FILE</c>
+    /// (lacking <c>CONFIG_MODULE_DECOMPRESS</c>) and <see cref="ModuleLoader"/> fell back to in-memory
+    /// <c>memfd</c> decompression for <c>.ko.gz</c> modules.
+    /// </summary>
+    public bool UsedUserspaceDecompressionFallback => Volatile.Read(ref _usedUserspaceDecompressionFallback) != 0;
+
+    /// <summary>
+    /// Attaches a <see cref="KernelModuleDatabase"/> for alias, modalias, and softdep module loading.
+    /// </summary>
+    public void AttachDatabase(KernelModuleDatabase database)
+    {
+        ArgumentNullException.ThrowIfNull(database);
+        Volatile.Write(ref _database, database);
+    }
+
+    /// <summary>
+    /// Resolves and loads a kernel module by name, relative path, or alias (including <c>pre:</c>/<c>post:</c> softdeps
+    /// and <c>modules.dep</c> hard dependencies) using the attached <see cref="KernelModuleDatabase"/>.
+    /// </summary>
+    public ModuleLoadReport LoadByNameOrAlias(string nameOrAlias)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nameOrAlias);
+        KernelModuleDatabase? db = Database;
+        if (db is null)
+        {
+            return new ModuleLoadReport([]);
+        }
+
+        IReadOnlyList<string> plan = db.ResolveLoadPlan(nameOrAlias);
+        return plan.Count == 0 ? new ModuleLoadReport([]) : LoadModulePaths(plan);
+    }
+
+    /// <summary>
+    /// Resolves and loads all kernel modules matching a hardware <c>MODALIAS</c> string via the attached <see cref="KernelModuleDatabase"/>.
+    /// </summary>
+    public ModuleLoadReport LoadModalias(string modalias) => LoadByNameOrAlias(modalias);
 
     /// <summary>
     /// Parses a Linux <c>modules.dep</c> file into a dictionary keyed by relative path.
@@ -300,13 +350,35 @@ public sealed class ModuleLoader
                 continue;
             }
 
+            bool alreadyCached;
+            lock (_cacheLock)
+            {
+                alreadyCached = _loadedPaths.Contains(path);
+            }
+
+            if (alreadyCached)
+            {
+                results.Add(new ModuleLoadItemResult(path, true, AlreadyLoaded: true, LinuxError.None));
+                continue;
+            }
+
             LinuxResult res = _moduleLoadDelegate(path);
             if (res.IsSuccess)
             {
+                lock (_cacheLock)
+                {
+                    _loadedPaths.Add(path);
+                }
+
                 results.Add(new ModuleLoadItemResult(path, true, AlreadyLoaded: false, LinuxError.None));
             }
             else if (res.Error == LinuxError.FileExists)
             {
+                lock (_cacheLock)
+                {
+                    _loadedPaths.Add(path);
+                }
+
                 results.Add(new ModuleLoadItemResult(path, true, AlreadyLoaded: true, LinuxError.None));
             }
             else
@@ -359,7 +431,7 @@ public sealed class ModuleLoader
         }
     }
 
-    private static LinuxResult LoadSingleModuleViaFinit(string modulePath)
+    private LinuxResult LoadSingleModuleViaFinit(string modulePath)
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
         {
@@ -378,14 +450,138 @@ public sealed class ModuleLoader
         using FdLease lease = moduleFd.Borrow();
 
         // Never set IgnoreVerMagic or IgnoreModVersions — preserve kernel release & signature enforcement!
-        ModuleInitFlags flags = ModuleInitFlags.None;
-        if (modulePath.EndsWith(".ko.gz", StringComparison.OrdinalIgnoreCase) ||
+        bool isGzip = modulePath.EndsWith(".ko.gz", StringComparison.OrdinalIgnoreCase);
+        bool isCompressed = isGzip ||
             modulePath.EndsWith(".ko.xz", StringComparison.OrdinalIgnoreCase) ||
-            modulePath.EndsWith(".ko.zst", StringComparison.OrdinalIgnoreCase))
+            modulePath.EndsWith(".ko.zst", StringComparison.OrdinalIgnoreCase);
+
+        ModuleInitFlags flags = isCompressed ? ModuleInitFlags.CompressedFile : ModuleInitFlags.None;
+        LinuxResult result = KernelModule.FinitModule(lease.Fd, ReadOnlySpan<byte>.Empty, flags);
+
+        // Primary contract: kernel supports CONFIG_MODULE_DECOMPRESS (MODULE_INIT_COMPRESSED_FILE).
+        // Compatibility fallback: if a distro kernel (e.g. Alpine v3.21 linux-lts) ships .ko.gz
+        // without CONFIG_MODULE_DECOMPRESS=y, finit_module returns EOPNOTSUPP or EINVAL.
+        // Stream-decompress .ko.gz into a read-only memfd and load via finit_module without touching disk.
+        if (isGzip && result.IsError &&
+            (result.Error == LinuxError.OperationNotSupported || result.Error == LinuxError.InvalidArgument))
         {
-            flags = ModuleInitFlags.CompressedFile;
+            LinuxResult fallbackResult = LoadGzipModuleViaMemFd(modulePath);
+            if (fallbackResult.IsSuccess || fallbackResult.Error == LinuxError.FileExists)
+            {
+                Volatile.Write(ref _usedUserspaceDecompressionFallback, 1);
+            }
+
+            return fallbackResult;
         }
 
-        return KernelModule.FinitModule(lease.Fd, ReadOnlySpan<byte>.Empty, flags);
+        return result;
+    }
+
+    private static LinuxResult LoadGzipModuleViaMemFd(string modulePath)
+    {
+        var memRes = MemFd.Create("melody-kmod"u8, MemFdFlags.CloExec | MemFdFlags.AllowSealing | MemFdFlags.NoExecSeal);
+        if (memRes.IsError)
+        {
+            // Retry without MFD_NOEXEC_SEAL on older kernels.
+            memRes = MemFd.Create("melody-kmod"u8, MemFdFlags.CloExec | MemFdFlags.AllowSealing);
+            if (memRes.IsError)
+            {
+                return memRes.Error;
+            }
+        }
+
+        OwnedFd? writableMemFd = memRes.Value;
+        OwnedFd? roMemFd = null;
+        try
+        {
+            using (FdLease writeLease = writableMemFd.Borrow())
+            {
+                using var compressedStream = new FileStream(modulePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                using var gzip = new GZipStream(compressedStream, CompressionMode.Decompress);
+
+                byte[] buffer = new byte[65536];
+                long totalWritten = 0;
+                bool checkedElf = false;
+                int read;
+                while ((read = gzip.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    if (!checkedElf)
+                    {
+                        if (read < 4 || buffer[0] != 0x7F || buffer[1] != (byte)'E' || buffer[2] != (byte)'L' || buffer[3] != (byte)'F')
+                        {
+                            return LinuxError.ExecFormatError;
+                        }
+
+                        checkedElf = true;
+                    }
+
+                    if (read > MaximumDecompressedModuleBytes - totalWritten)
+                    {
+                        return LinuxError.FileTooLarge;
+                    }
+
+                    int offset = 0;
+                    while (offset < read)
+                    {
+                        var writeRes = LinuxIO.Write(writeLease.Fd, buffer.AsSpan(offset, read - offset));
+                        if (writeRes.IsError)
+                        {
+                            if (writeRes.Error == LinuxError.Interrupted)
+                            {
+                                continue;
+                            }
+
+                            return writeRes.Error;
+                        }
+
+                        offset += writeRes.Value;
+                        totalWritten += writeRes.Value;
+                    }
+                }
+
+                if (!checkedElf)
+                {
+                    return LinuxError.ExecFormatError;
+                }
+
+                // Seal the in-memory module before reopening read-only.
+                _ = MemFd.AddSeals(writeLease.Fd, FileSeals.Write | FileSeals.Shrink | FileSeals.Grow | FileSeals.Seal);
+
+                // kernel_read_file() inside finit_module calls deny_write_access(file), which returns ETXTBSY
+                // if any writable FD to the memfd remains open. Reopen /proc/self/fd/<N> O_RDONLY first,
+                // then close the writable memfd before calling finit_module(2).
+                string procFdPath = $"/proc/self/fd/{writeLease.Fd.RawFd}";
+                OpenHow roHow = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.CloExec);
+                var roRes = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(procFdPath), in roHow);
+                if (roRes.IsError)
+                {
+                    return roRes.Error;
+                }
+
+                roMemFd = roRes.Value;
+            }
+
+            writableMemFd.Dispose();
+            writableMemFd = null;
+
+            using (roMemFd)
+            using (FdLease roLease = roMemFd.Borrow())
+            {
+                return KernelModule.FinitModule(roLease.Fd, ReadOnlySpan<byte>.Empty, ModuleInitFlags.None);
+            }
+        }
+        catch (InvalidDataException)
+        {
+            return LinuxError.ExecFormatError;
+        }
+        catch (IOException)
+        {
+            return LinuxError.IOError;
+        }
+        finally
+        {
+            writableMemFd?.Dispose();
+            roMemFd?.Dispose();
+        }
     }
 }

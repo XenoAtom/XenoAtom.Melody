@@ -6,8 +6,11 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
+using System.Text;
 using XenoAtom.Melody.Builder.Alpine;
 using XenoAtom.Melody.Builder.Elf;
+using XenoAtom.UnixTools;
 using ZstdSharp;
 
 namespace XenoAtom.Melody.Builder.Kernel;
@@ -22,6 +25,53 @@ public sealed record KernelModuleDepEntry(
     string ModuleName,
     string RelativePath,
     IReadOnlyList<string> Dependencies);
+
+/// <summary>
+/// Represents a packaged kernel module preserved in its original kernel format (<c>.ko</c>, <c>.ko.gz</c>, <c>.ko.zst</c>, or <c>.ko.xz</c>)
+/// without build-time decompression.
+/// </summary>
+/// <param name="ModuleName">Normalized module name.</param>
+/// <param name="RelativePath">Relative path inside <c>/lib/modules/&lt;release&gt;/</c> matching <c>modules.dep</c>.</param>
+/// <param name="Data">Original module payload bytes.</param>
+public sealed record PackagedKernelModule(
+    string ModuleName,
+    string RelativePath,
+    byte[] Data);
+
+/// <summary>
+/// Complete self-consistent kernel module package for an initramfs image: compressed modules preserved verbatim
+/// plus filtered <c>modules.dep</c>, <c>modules.alias</c>, <c>modules.softdep</c>, <c>modules.builtin</c>,
+/// <c>modules.order</c>, and optional explicit early boot module paths.
+/// </summary>
+public sealed class KernelModulePackageSet
+{
+    /// <summary>Gets the kernel release string (for example <c>6.12.120-0-lts</c>).</summary>
+    public required string KernelRelease { get; init; }
+
+    /// <summary>Gets the ordered packaged modules preserved in their original compressed/uncompressed format.</summary>
+    public required IReadOnlyList<PackagedKernelModule> Modules { get; init; }
+
+    /// <summary>Gets the filtered <c>modules.dep</c> content matching <see cref="Modules"/>.</summary>
+    public required string ModulesDepContent { get; init; }
+
+    /// <summary>Gets the filtered <c>modules.alias</c> content targeting <see cref="Modules"/> and built-ins.</summary>
+    public required string ModulesAliasContent { get; init; }
+
+    /// <summary>Gets the filtered <c>modules.softdep</c> content for <see cref="Modules"/>.</summary>
+    public required string ModulesSoftDepContent { get; init; }
+
+    /// <summary>Gets the kernel's <c>modules.builtin</c> content.</summary>
+    public required string ModulesBuiltinContent { get; init; }
+
+    /// <summary>Gets the filtered <c>modules.order</c> content matching <see cref="Modules"/>.</summary>
+    public required string ModulesOrderContent { get; init; }
+
+    /// <summary>
+    /// Gets optional explicit early boot module relative paths written to <c>/etc/melody/boot-modules.list</c>
+    /// (empty when relying solely on plug-and-play <c>MODALIAS</c> coldplug and on-demand filesystem loading).
+    /// </summary>
+    public IReadOnlyList<string> EarlyBootModuleRelativePaths { get; init; } = [];
+}
 
 /// <summary>
 /// Represents a host-decompressed kernel module ready to be packed into initramfs for <c>finit_module</c>.
@@ -66,6 +116,381 @@ public sealed class KernelModulePlanner
                 throw new InvalidDataException($"Duplicate or inconsistent kernel module '{entry.RelativePath}'.");
             }
         }
+    }
+
+    /// <summary>
+    /// Gets all indexed entries from <c>modules.dep</c>.
+    /// </summary>
+    public IReadOnlyCollection<KernelModuleDepEntry> Entries => _byRelativePath.Values;
+
+    /// <summary>
+    /// Validates that a raw module payload matches the expected magic header for its filename extension
+    /// (<c>.ko</c> ELF, <c>.ko.gz</c> gzip, <c>.ko.zst</c> zstd, or <c>.ko.xz</c> xz) without decompressing it.
+    /// </summary>
+    public static void ValidateModulePayloadMagic(string relativePath, ReadOnlySpan<byte> data)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
+        ValidateModulePath(relativePath);
+        if (data.Length > MaximumModuleBytes)
+        {
+            throw new InvalidDataException($"Kernel module '{relativePath}' exceeds maximum size ({MaximumModuleBytes} bytes).");
+        }
+
+        if (relativePath.EndsWith(".ko.gz", StringComparison.OrdinalIgnoreCase))
+        {
+            if (data.Length < 2 || data[0] != 0x1F || data[1] != 0x8B)
+            {
+                throw new InvalidDataException($"Gzip kernel module '{relativePath}' does not start with gzip magic bytes.");
+            }
+        }
+        else if (relativePath.EndsWith(".ko.zst", StringComparison.OrdinalIgnoreCase))
+        {
+            if (data.Length < 4 || data[0] != 0x28 || data[1] != 0xB5 || data[2] != 0x2F || data[3] != 0xFD)
+            {
+                throw new InvalidDataException($"Zstd kernel module '{relativePath}' does not start with zstd magic bytes.");
+            }
+        }
+        else if (relativePath.EndsWith(".ko.xz", StringComparison.OrdinalIgnoreCase))
+        {
+            if (data.Length < 6 || data[0] != 0xFD || data[1] != 0x37 || data[2] != 0x7A || data[3] != 0x58 || data[4] != 0x5A || data[5] != 0x00)
+            {
+                throw new InvalidDataException($"XZ kernel module '{relativePath}' does not start with xz magic bytes.");
+            }
+        }
+        else if (relativePath.EndsWith(".ko", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!ElfInspector.IsElf(data))
+            {
+                throw new InvalidDataException($"Uncompressed kernel module '{relativePath}' does not start with valid ELF magic bytes.");
+            }
+        }
+        else
+        {
+            throw new InvalidDataException($"Unsupported kernel module format '{relativePath}'.");
+        }
+    }
+
+    /// <summary>
+    /// Builds a productized <see cref="KernelModulePackageSet"/> directly from an extracted kernel
+    /// <see cref="UnixInMemoryFileSystem"/> using <c>mkinitfs</c>-style <paramref name="features"/> and optional
+    /// explicit <paramref name="explicitBootModules"/>, preserving compressed <c>.ko.*</c> payloads verbatim
+    /// and emitting filtered <c>modules.dep</c>, <c>modules.alias</c>, <c>modules.softdep</c>,
+    /// <c>modules.builtin</c>, and <c>modules.order</c> metadata.
+    /// </summary>
+    public static KernelModulePackageSet BuildPackageSet(
+        UnixInMemoryFileSystem kernelFs,
+        string kernelRelease,
+        IEnumerable<string> features,
+        IEnumerable<string>? explicitBootModules = null)
+    {
+        ArgumentNullException.ThrowIfNull(kernelFs);
+        ArgumentException.ThrowIfNullOrWhiteSpace(kernelRelease);
+        ArgumentNullException.ThrowIfNull(features);
+
+        var moduleRoot = $"/lib/modules/{kernelRelease.Trim('/')}/";
+        var depText = Encoding.UTF8.GetString(ReadRequiredFile(kernelFs, moduleRoot + "modules.dep"));
+        var aliasText = TryReadTextFile(kernelFs, moduleRoot + "modules.alias") ?? string.Empty;
+        var softDepText = TryReadTextFile(kernelFs, moduleRoot + "modules.softdep") ?? string.Empty;
+        var builtinText = TryReadTextFile(kernelFs, moduleRoot + "modules.builtin") ?? string.Empty;
+        var orderText = TryReadTextFile(kernelFs, moduleRoot + "modules.order") ?? string.Empty;
+
+        var planner = Parse(depText);
+        var builtins = ParseBuiltins(builtinText);
+        var aliasesByPattern = ParseAliases(aliasText);
+        var softDepsByModule = ParseSoftDeps(softDepText);
+
+        var requestedNames = new List<string>();
+        var featurePatterns = InitramfsFeatureCatalog.ExpandFeaturePatterns(features);
+        foreach (var entry in planner.Entries.OrderBy(e => e.RelativePath, StringComparer.Ordinal))
+        {
+            if (builtins.Contains(entry.ModuleName))
+            {
+                continue;
+            }
+
+            foreach (var pattern in featurePatterns)
+            {
+                if (InitramfsFeatureCatalog.MatchesModulePattern(pattern, entry.RelativePath))
+                {
+                    requestedNames.Add(entry.RelativePath);
+                    break;
+                }
+            }
+        }
+
+        var explicitList = new List<string>();
+        if (explicitBootModules is not null)
+        {
+            foreach (var mod in explicitBootModules)
+            {
+                if (string.IsNullOrWhiteSpace(mod))
+                {
+                    continue;
+                }
+
+                var norm = ExtractNormalizedModuleName(mod);
+                if (!builtins.Contains(norm))
+                {
+                    requestedNames.Add(mod);
+                    explicitList.Add(mod);
+                }
+            }
+        }
+
+        // Iteratively expand both hard dependencies (modules.dep) and soft dependencies (modules.softdep via modules.alias).
+        var selectedByPath = new Dictionary<string, KernelModuleDepEntry>(StringComparer.Ordinal);
+        var orderedClosure = new List<KernelModuleDepEntry>();
+        var frontier = new Queue<string>(requestedNames);
+
+        while (frontier.Count > 0)
+        {
+            var batch = new List<string>();
+            while (frontier.Count > 0)
+            {
+                batch.Add(frontier.Dequeue());
+            }
+
+            // Explicit boot modules must exist; feature globs already matched existing paths.
+            var resolved = planner.ResolveLoadOrder(batch, ignoreMissing: false);
+            foreach (var entry in resolved)
+            {
+                if (!selectedByPath.TryAdd(entry.RelativePath, entry))
+                {
+                    continue;
+                }
+
+                orderedClosure.Add(entry);
+
+                // Expand softdeps (e.g. "softdep ext4 pre: crc32c" -> resolves alias "crc32c" -> crc32c_generic / crc32c_intel).
+                if (softDepsByModule.TryGetValue(entry.ModuleName, out var softTargets))
+                {
+                    foreach (var softTarget in softTargets)
+                    {
+                        var normSoft = ExtractNormalizedModuleName(softTarget);
+                        if (builtins.Contains(normSoft))
+                        {
+                            continue;
+                        }
+
+                        if (planner.TryLookup(softTarget, out var directSoft) && directSoft is not null)
+                        {
+                            if (!selectedByPath.ContainsKey(directSoft.RelativePath))
+                            {
+                                frontier.Enqueue(directSoft.RelativePath);
+                            }
+                        }
+
+                        // Resolve exact alias matches in modules.alias (e.g. "alias crc32c crc32c_generic").
+                        foreach (var (pattern, targetMod) in aliasesByPattern)
+                        {
+                            if (!string.Equals(pattern, softTarget, StringComparison.Ordinal) &&
+                                !string.Equals(pattern, "crypto-" + softTarget, StringComparison.Ordinal))
+                            {
+                                continue;
+                            }
+
+                            if (builtins.Contains(targetMod))
+                            {
+                                continue;
+                            }
+
+                            if (planner.TryLookup(targetMod, out var aliasEntry) && aliasEntry is not null &&
+                                !selectedByPath.ContainsKey(aliasEntry.RelativePath))
+                            {
+                                frontier.Enqueue(aliasEntry.RelativePath);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Package every selected module verbatim without host decompression.
+        var packagedModules = new List<PackagedKernelModule>(orderedClosure.Count);
+        var includedNames = new HashSet<string>(StringComparer.Ordinal);
+        var includedPaths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in orderedClosure)
+        {
+            var payload = ReadRequiredFile(kernelFs, moduleRoot + entry.RelativePath);
+            ValidateModulePayloadMagic(entry.RelativePath, payload);
+            packagedModules.Add(new PackagedKernelModule(entry.ModuleName, entry.RelativePath, payload));
+            includedNames.Add(entry.ModuleName);
+            includedPaths.Add(entry.RelativePath);
+        }
+
+        // Filter modules.dep, modules.alias, modules.softdep, modules.order to the exact packaged closure.
+        var filteredDep = new StringBuilder();
+        foreach (var entry in orderedClosure.OrderBy(e => e.RelativePath, StringComparer.Ordinal))
+        {
+            filteredDep.Append(entry.RelativePath).Append(':');
+            if (entry.Dependencies.Count > 0)
+            {
+                foreach (var dep in entry.Dependencies)
+                {
+                    filteredDep.Append(' ').Append(dep);
+                }
+            }
+
+            filteredDep.Append('\n');
+        }
+
+        var filteredAlias = new StringBuilder("# Aliases filtered for Melody initramfs\n");
+        foreach (var (pattern, targetMod) in aliasesByPattern)
+        {
+            if (includedNames.Contains(targetMod))
+            {
+                filteredAlias.Append("alias ").Append(pattern).Append(' ').Append(targetMod).Append('\n');
+            }
+        }
+
+        var filteredSoftDep = new StringBuilder("# Soft dependencies filtered for Melody initramfs\n");
+        using (var sr = new StringReader(softDepText))
+        {
+            string? line;
+            while ((line = sr.ReadLine()) is not null)
+            {
+                var trimmed = line.Trim();
+                if (trimmed.Length == 0 || trimmed[0] == '#') continue;
+                var toks = trimmed.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                if (toks.Length >= 3 && string.Equals(toks[0], "softdep", StringComparison.Ordinal))
+                {
+                    var modName = ExtractNormalizedModuleName(toks[1]);
+                    if (includedNames.Contains(modName))
+                    {
+                        filteredSoftDep.Append(trimmed).Append('\n');
+                    }
+                }
+            }
+        }
+
+        var filteredOrder = new StringBuilder();
+        using (var sr = new StringReader(orderText))
+        {
+            string? line;
+            while ((line = sr.ReadLine()) is not null)
+            {
+                var trimmed = line.Trim();
+                if (trimmed.Length == 0) continue;
+                var modName = ExtractNormalizedModuleName(trimmed);
+                if (includedNames.Contains(modName))
+                {
+                    filteredOrder.Append(trimmed).Append('\n');
+                }
+            }
+        }
+
+        var earlyBootPaths = explicitList.Count == 0
+            ? Array.Empty<string>()
+            : planner.ResolveLoadOrder(explicitList, ignoreMissing: false).Select(e => e.RelativePath).ToArray();
+
+        return new KernelModulePackageSet
+        {
+            KernelRelease = kernelRelease,
+            Modules = packagedModules,
+            ModulesDepContent = filteredDep.ToString(),
+            ModulesAliasContent = filteredAlias.ToString(),
+            ModulesSoftDepContent = filteredSoftDep.ToString(),
+            ModulesBuiltinContent = builtinText,
+            ModulesOrderContent = filteredOrder.ToString(),
+            EarlyBootModuleRelativePaths = earlyBootPaths,
+        };
+    }
+
+    private static byte[] ReadRequiredFile(UnixInMemoryFileSystem fs, string path)
+    {
+        if (!fs.TryGetEntry(path, out var entry) || entry is not UnixFile file)
+        {
+            throw new InvalidDataException($"Missing required kernel file '{path}'.");
+        }
+
+        using var ms = new MemoryStream();
+        file.Content.CopyTo(ms);
+        return ms.ToArray();
+    }
+
+    private static string? TryReadTextFile(UnixInMemoryFileSystem fs, string path)
+    {
+        if (!fs.TryGetEntry(path, out var entry) || entry is not UnixFile file)
+        {
+            return null;
+        }
+
+        using var ms = new MemoryStream();
+        file.Content.CopyTo(ms);
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    private static HashSet<string> ParseBuiltins(string content)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        using var sr = new StringReader(content);
+        string? line;
+        while ((line = sr.ReadLine()) is not null)
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Length > 0 && trimmed[0] != '#')
+            {
+                set.Add(ExtractNormalizedModuleName(trimmed));
+            }
+        }
+
+        return set;
+    }
+
+    private static List<(string Pattern, string ModuleName)> ParseAliases(string content)
+    {
+        var result = new List<(string, string)>();
+        using var sr = new StringReader(content);
+        string? rawLine;
+        while ((rawLine = sr.ReadLine()) is not null)
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0 || line[0] == '#' || !line.StartsWith("alias", StringComparison.Ordinal) || line.Length <= 5 || !char.IsWhiteSpace(line[5]))
+            {
+                continue;
+            }
+
+            var rest = line[5..].Trim();
+            var lastSpace = rest.LastIndexOfAny([' ', '\t']);
+            if (lastSpace <= 0 || lastSpace >= rest.Length - 1) continue;
+            var pattern = rest[..lastSpace].Trim();
+            var mod = ExtractNormalizedModuleName(rest[(lastSpace + 1)..].Trim());
+            if (pattern.Length > 0 && mod.Length > 0)
+            {
+                result.Add((pattern, mod));
+            }
+        }
+
+        return result;
+    }
+
+    private static Dictionary<string, List<string>> ParseSoftDeps(string content)
+    {
+        var map = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        using var sr = new StringReader(content);
+        string? rawLine;
+        while ((rawLine = sr.ReadLine()) is not null)
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0 || line[0] == '#') continue;
+            var toks = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (toks.Length < 3 || !string.Equals(toks[0], "softdep", StringComparison.Ordinal)) continue;
+
+            var modName = ExtractNormalizedModuleName(toks[1]);
+            if (!map.TryGetValue(modName, out var deps))
+            {
+                deps = [];
+                map[modName] = deps;
+            }
+
+            for (int i = 2; i < toks.Length; i++)
+            {
+                if (toks[i] is "pre:" or "post:") continue;
+                deps.Add(toks[i]);
+            }
+        }
+
+        return map;
     }
 
     /// <summary>
@@ -370,7 +795,8 @@ public sealed class KernelModulePlanner
         if (normalized[1..] != path || path.Any(char.IsWhiteSpace) ||
             !(path.EndsWith(".ko", StringComparison.OrdinalIgnoreCase) ||
               path.EndsWith(".ko.gz", StringComparison.OrdinalIgnoreCase) ||
-              path.EndsWith(".ko.zst", StringComparison.OrdinalIgnoreCase)))
+              path.EndsWith(".ko.zst", StringComparison.OrdinalIgnoreCase) ||
+              path.EndsWith(".ko.xz", StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException($"Invalid relative kernel module path '{path}'.");
     }
 

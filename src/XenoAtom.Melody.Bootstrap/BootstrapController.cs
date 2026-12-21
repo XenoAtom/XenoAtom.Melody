@@ -51,11 +51,12 @@ public sealed class BootstrapController
     private readonly BootstrapControllerOptions _options;
 
     private EarlySystemInitReport? _earlyInitReport;
-    private ModuleLoadReport? _moduleLoadReport;
+    private DeviceManagerReport? _deviceManagerReport;
     private volatile int _shutdownRequested;
     private RebootCommand _requestedShutdownCommand;
     private string? _activeGenerationId;
     private long _totalReapedChildren;
+    private long _totalHotplugEvents;
     private readonly CancellationTokenSource _shutdown = new();
 
     /// <summary>
@@ -92,6 +93,9 @@ public sealed class BootstrapController
 
     /// <summary>Gets the total number of orphaned child processes reaped by this controller.</summary>
     public long TotalReapedChildren => Volatile.Read(ref _totalReapedChildren);
+
+    /// <summary>Gets the total number of runtime hotplug uevents processed by this controller.</summary>
+    public long TotalHotplugEvents => Volatile.Read(ref _totalHotplugEvents);
 
     /// <summary>Gets the final shutdown command requested, if shutdown was initiated.</summary>
     public RebootCommand? RequestedShutdownCommand =>
@@ -139,15 +143,14 @@ public sealed class BootstrapController
             _logger.Warn("bootstrap", warning);
         }
 
-        // 2. Load prebuilt Stage 1 boot kernel modules.
-        _moduleLoadReport = _platform.LoadBootModules(_options.BootModulesListPath);
-        _logger.Info("bootstrap", $"Loaded {_moduleLoadReport.Items.Count} boot module(s) (allSucceeded={_moduleLoadReport.AllSucceeded}).");
-        foreach (ModuleLoadItemResult item in _moduleLoadReport.Items)
+        // 2. Initialize plug-and-play DeviceManager (subscribe uevents -> coldplug MODALIAS -> /dev rights & symlinks).
+        _deviceManagerReport = _platform.InitializeDeviceManager(_options.BootModulesListPath);
+        _logger.Info(
+            "bootstrap",
+            $"DeviceManager ready: waves={_deviceManagerReport.ColdplugWaves} modaliases={_deviceManagerReport.ModaliasScanned} modules_loaded={_deviceManagerReport.ModulesLoaded} modules_failed={_deviceManagerReport.ModulesFailed} dev_nodes={_deviceManagerReport.NodesConfigured} symlinks={_deviceManagerReport.SymlinksEnsured} hotplug={_deviceManagerReport.UeventSubscribed}");
+        foreach (string warning in _deviceManagerReport.Warnings)
         {
-            if (!item.Loaded)
-            {
-                _logger.Warn("bootstrap", $"Failed to load boot module '{item.ModulePath}': {item.Error}");
-            }
+            _logger.Warn("devices", warning);
         }
 
         // 3. Mount persistent storage (never auto-format on failure).
@@ -167,10 +170,11 @@ public sealed class BootstrapController
             _logger.Info("bootstrap", "melody.prebuilt=1 set; skipping initial source build.");
         }
 
-        // 5. Main supervision + automatic rollback + orphan reaping + recovery loop.
+        // 5. Main supervision + automatic rollback + orphan reaping + plug-and-play hotplug + recovery loop.
         while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
         {
             ReapOrphans();
+            PumpHotplugEvents();
 
             GenerationLaunchDecision decision = storageOk
                 ? _generationStore.SelectGenerationToLaunch(_options.RequiredSystemFiles)
@@ -293,10 +297,11 @@ public sealed class BootstrapController
             _generationStore.ConfirmActiveGeneration(generationId);
             _logger.Info("supervisor", $"Confirmed active generation '{generationId}' durably.");
 
-            // Monitor liveness and continuously reap orphaned children until exit or shutdown.
+            // Monitor liveness, reap orphaned children, and pump plug-and-play hotplug uevents until exit or shutdown.
             while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
             {
                 ReapOrphans();
+                PumpHotplugEvents();
 
                 if (process.TryPollExit(out int exitCode))
                 {
@@ -396,6 +401,11 @@ public sealed class BootstrapController
         sb.AppendLine($"Previous generation:  {record.PreviousGenerationId ?? "(none)"}");
         sb.AppendLine($"Last failure:         {record.LastFailureReason ?? "(none)"}");
         sb.AppendLine($"Reaped orphans:       {TotalReapedChildren}");
+        sb.AppendLine($"Hotplug uevents:      {TotalHotplugEvents}");
+        if (_deviceManagerReport is not null)
+        {
+            sb.AppendLine($"DeviceManager:        waves={_deviceManagerReport.ColdplugWaves} loaded={_deviceManagerReport.ModulesLoaded} failed={_deviceManagerReport.ModulesFailed} dev_nodes={_deviceManagerReport.NodesConfigured} hotplug={_deviceManagerReport.UeventSubscribed}");
+        }
         if (_earlyInitReport is not null)
         {
             sb.AppendLine($"Kernel: {_earlyInitReport.KernelFeatures.KernelRelease} (landlock_abi={_earlyInitReport.KernelFeatures.LandlockAbiVersion}, seccomp={_earlyInitReport.KernelFeatures.SeccompSupported})");
@@ -410,6 +420,15 @@ public sealed class BootstrapController
         if (count > 0)
         {
             Interlocked.Add(ref _totalReapedChildren, count);
+        }
+    }
+
+    private void PumpHotplugEvents()
+    {
+        int count = _platform.PollHotplugEvents();
+        if (count > 0)
+        {
+            Interlocked.Add(ref _totalHotplugEvents, count);
         }
     }
 

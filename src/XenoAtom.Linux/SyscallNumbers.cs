@@ -213,6 +213,16 @@ public enum LinuxSyscallId
     FinitModule,
     /// <summary><c>delete_module</c></summary>
     DeleteModule,
+    /// <summary><c>fchmod</c></summary>
+    Fchmod,
+    /// <summary><c>fchown</c></summary>
+    Fchown,
+    /// <summary><c>fchmodat</c></summary>
+    FchmodAt,
+    /// <summary><c>fchmodat2</c></summary>
+    FchmodAt2,
+    /// <summary><c>fchownat</c></summary>
+    FchownAt,
 }
 
 /// <summary>
@@ -297,6 +307,10 @@ public static class SyscallNumbers
         public const int Chdir = 80;
         /// <summary><c>__NR_fchdir</c></summary>
         public const int Fchdir = 81;
+        /// <summary><c>__NR_fchmod</c></summary>
+        public const int Fchmod = 91;
+        /// <summary><c>__NR_fchown</c></summary>
+        public const int Fchown = 93;
         /// <summary><c>__NR_sysinfo</c></summary>
         public const int SysInfo = 99;
         /// <summary><c>__NR_getuid</c></summary>
@@ -347,12 +361,16 @@ public static class SyscallNumbers
         public const int OpenAt = 257;
         /// <summary><c>__NR_mkdirat</c></summary>
         public const int MkdirAt = 258;
+        /// <summary><c>__NR_fchownat</c></summary>
+        public const int FchownAt = 260;
         /// <summary><c>__NR_unlinkat</c></summary>
         public const int UnlinkAt = 263;
         /// <summary><c>__NR_symlinkat</c></summary>
         public const int SymlinkAt = 266;
         /// <summary><c>__NR_readlinkat</c></summary>
         public const int ReadLinkAt = 267;
+        /// <summary><c>__NR_fchmodat</c></summary>
+        public const int FchmodAt = 268;
         /// <summary><c>__NR_unshare</c></summary>
         public const int Unshare = 272;
         /// <summary><c>__NR_splice</c></summary>
@@ -433,6 +451,8 @@ public static class SyscallNumbers
         public const int LandlockAddRule = 445;
         /// <summary><c>__NR_landlock_restrict_self</c></summary>
         public const int LandlockRestrictSelf = 446;
+        /// <summary><c>__NR_fchmodat2</c></summary>
+        public const int FchmodAt2 = 452;
     }
 
     /// <summary>
@@ -470,6 +490,14 @@ public static class SyscallNumbers
         public const int Chdir = 49;
         /// <summary><c>__NR_fchdir</c></summary>
         public const int Fchdir = 50;
+        /// <summary><c>__NR_fchmod</c></summary>
+        public const int Fchmod = 52;
+        /// <summary><c>__NR_fchmodat</c></summary>
+        public const int FchmodAt = 53;
+        /// <summary><c>__NR_fchownat</c></summary>
+        public const int FchownAt = 54;
+        /// <summary><c>__NR_fchown</c></summary>
+        public const int Fchown = 55;
         /// <summary><c>__NR_openat</c></summary>
         public const int OpenAt = 56;
         /// <summary><c>__NR_close</c></summary>
@@ -648,6 +676,8 @@ public static class SyscallNumbers
         public const int LandlockAddRule = 445;
         /// <summary><c>__NR_landlock_restrict_self</c></summary>
         public const int LandlockRestrictSelf = 446;
+        /// <summary><c>__NR_fchmodat2</c></summary>
+        public const int FchmodAt2 = 452;
     }
 
     /// <summary>
@@ -780,6 +810,11 @@ public static class SyscallNumbers
         LinuxSyscallId.LandlockRestrictSelf => X64.LandlockRestrictSelf,
         LinuxSyscallId.FinitModule => X64.FinitModule,
         LinuxSyscallId.DeleteModule => X64.DeleteModule,
+        LinuxSyscallId.Fchmod => X64.Fchmod,
+        LinuxSyscallId.Fchown => X64.Fchown,
+        LinuxSyscallId.FchmodAt => X64.FchmodAt,
+        LinuxSyscallId.FchmodAt2 => X64.FchmodAt2,
+        LinuxSyscallId.FchownAt => X64.FchownAt,
         _ => throw new ArgumentOutOfRangeException(nameof(syscall), syscall, "Unknown Linux syscall identifier."),
     };
 
@@ -889,6 +924,11 @@ public static class SyscallNumbers
         LinuxSyscallId.LandlockRestrictSelf => Arm64.LandlockRestrictSelf,
         LinuxSyscallId.FinitModule => Arm64.FinitModule,
         LinuxSyscallId.DeleteModule => Arm64.DeleteModule,
+        LinuxSyscallId.Fchmod => Arm64.Fchmod,
+        LinuxSyscallId.Fchown => Arm64.Fchown,
+        LinuxSyscallId.FchmodAt => Arm64.FchmodAt,
+        LinuxSyscallId.FchmodAt2 => Arm64.FchmodAt2,
+        LinuxSyscallId.FchownAt => Arm64.FchownAt,
         _ => throw new ArgumentOutOfRangeException(nameof(syscall), syscall, "Unknown Linux syscall identifier."),
     };
 }

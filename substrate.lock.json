@@ -30,18 +30,20 @@
             "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/linux-lts-6.12.120-r0.apk",
             "sha256": "b65559698cc82ab7792935b47de32cc6afa6ae05192cd4737b9a343e948c74a1",
             "license": "GPL-2.0-only",
-            "bootModules": [
-              "virtio_pci",
-              "virtio_blk",
-              "virtio_gpu",
-              "virtio_input",
-              "virtio_console",
-              "virtio_rng",
-              "crc32c_generic",
+            "features": [
+              "base",
+              "virtio",
+              "nvme",
+              "ata",
+              "scsi",
+              "usb",
+              "hid",
+              "drm",
+              "network",
               "ext4",
-              "vfat",
-              "nls_utf8"
-            ]
+              "vfat"
+            ],
+            "bootModules": []
           },
           "linux-virt": {
             "packageName": "linux-virt",
@@ -50,18 +52,20 @@
             "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/x86_64/linux-virt-6.12.120-r0.apk",
             "sha256": "9b7196c3b70bde14650e816913cbcf033c83694ec11882a597ff78daed8ef9ed",
             "license": "GPL-2.0-only",
-            "bootModules": [
-              "virtio_pci",
-              "virtio_blk",
-              "virtio_gpu",
-              "virtio_input",
-              "virtio_console",
-              "virtio_rng",
-              "crc32c_generic",
+            "features": [
+              "base",
+              "virtio",
+              "nvme",
+              "ata",
+              "scsi",
+              "usb",
+              "hid",
+              "drm",
+              "network",
               "ext4",
-              "vfat",
-              "nls_utf8"
-            ]
+              "vfat"
+            ],
+            "bootModules": []
           }
         },
         "packages": [
@@ -460,18 +464,20 @@
             "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/linux-lts-6.12.120-r0.apk",
             "sha256": "892a9f92b764a9bf7a2366ebbe40b7d3f5e9307f83a7bc919744c1f4408a4237",
             "license": "GPL-2.0-only",
-            "bootModules": [
-              "virtio_pci",
-              "virtio_blk",
-              "virtio_gpu",
-              "virtio_input",
-              "virtio_console",
-              "virtio_rng",
-              "crc32c_generic",
+            "features": [
+              "base",
+              "virtio",
+              "nvme",
+              "ata",
+              "scsi",
+              "usb",
+              "hid",
+              "drm",
+              "network",
               "ext4",
-              "vfat",
-              "nls_utf8"
-            ]
+              "vfat"
+            ],
+            "bootModules": []
           },
           "linux-virt": {
             "packageName": "linux-virt",
@@ -480,18 +486,20 @@
             "url": "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/linux-virt-6.12.120-r0.apk",
             "sha256": "6765e153d29e3e4a9083fada92b3b84eeaaa772dfa4d06fdbf022ad897e86b6c",
             "license": "GPL-2.0-only",
-            "bootModules": [
-              "virtio_pci",
-              "virtio_blk",
-              "virtio_gpu",
-              "virtio_input",
-              "virtio_console",
-              "virtio_rng",
-              "crc32c_generic",
+            "features": [
+              "base",
+              "virtio",
+              "nvme",
+              "ata",
+              "scsi",
+              "usb",
+              "hid",
+              "drm",
+              "network",
               "ext4",
-              "vfat",
-              "nls_utf8"
-            ]
+              "vfat"
+            ],
+            "bootModules": []
           }
         },
         "packages": [
