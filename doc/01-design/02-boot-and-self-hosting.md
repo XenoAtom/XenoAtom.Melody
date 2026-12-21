@@ -1,13 +1,13 @@
-# 02 — Boot Sequence & Self-Hosting
+# 02 — Boot Sequence, Shared Runtime & Optional Self-Hosting
 
-Ship Melody/first-party library C# sources, a pinned SDK, and the offline build closure. First boot builds the **managed OS generation** before launching it. The NativeAOT seed, shim, SDK, and native substrate are fixed inputs, not rebuilt by this step; include bootstrap source and native artifact provenance.
+By default, Melody ships **prebuilt, verified managed OS assemblies** (`/melody/bin/gen-<id>/`) and the layered `.NET 11` shared framework (`/usr/dotnet/shared/XenoAtom.Melody.App/<version>/` on top of `Microsoft.NETCore.App`) straight in the OS image — booting directly without compiling source code or bundling the `.NET SDK`. Atomic generations, readiness confirmation, and crash rollback still govern OS updates and recovery. Opt-in boot-time self-hosting (`melody.mode=selfhost`) remains supported when a developer explicitly installs `/melody/src` and the optional `.NET SDK`.
 
 ## Two Stages, Not Fixed PIDs
 
 | Stage | Role |
 | :--- | :--- |
-| **PID 1: `Melody.Bootstrap` (`/init`)** | NativeAOT; mounts storage, loads approved prebuilt modules, supervises the build worker and System, reaps orphaned children, handles shutdown/recovery |
-| **Stage 2: `Melody.System`** | CoreCLR child; broker, service supervision, device/display/input host and development UI. Its PID is not necessarily 2 |
+| **PID 1: `Melody.Bootstrap` (`/init`)** | NativeAOT; mounts storage (or runs `MelodyInstaller` on first boot), loads approved prebuilt modules, activates the confirmed prebuilt generation (or runs opt-in self-host build in `melody.mode=selfhost`), reaps orphaned children, handles shutdown/recovery |
+| **Stage 2: `Melody.System`** | CoreCLR child referencing `XenoAtom.Melody.App`; broker, service supervision, device/display/input host, confined app launcher (`/melody/apps/<id>/`), and development UI. Its PID is not necessarily 2 |
 
 PID 1's exit can panic Linux. NativeAOT may create threads before `Main`; use the same native spawn boundary as CoreCLR.
 
@@ -15,22 +15,18 @@ PID 1's exit can panic Linux. NativeAOT may create threads before `Main`; use th
 sequenceDiagram
     participant K as Prebuilt Linux kernel
     participant P as NativeAOT PID 1
-    participant W as Isolated SDK build worker
     participant S as Melody.System
+    participant A as Confined App (/melody/apps/id)
     K->>P: Execute /init from initramfs
-    P->>P: Mount kernel FS, load prebuilt modules, probe features
-    P->>P: Mount state, validate source snapshot and build identity
-    alt No matching healthy generation
-        P->>W: Offline restore + managed build + stage output
-        W-->>P: Exit status, manifest, diagnostics
-        P->>P: Validate and freeze candidate, persist pending activation
-    end
-    P->>S: Launch exact generation with readiness endpoint
+    P->>P: Mount kernel FS, PnP coldplug modules, probe features
+    P->>P: Mount persistent /melody (or run MelodyInstaller on blank disk)
+    P->>S: Launch confirmed prebuilt generation (via XenoAtom.Melody.App)
     alt Ready and remains healthy through grace interval
         S-->>P: Generation-bound readiness + liveness
         P->>P: Confirm boot record durably
+        S->>A: Spawn confined app reusing /usr/dotnet/shared/XenoAtom.Melody.App
     else Exit, timeout, or repeated failure
-        P->>P: Stop generation cgroup, select known-good or recovery
+        P->>P: Stop generation cgroup, roll back to known-good or enter recovery
     end
 ```
 
@@ -57,9 +53,9 @@ Initramfs images are assembled from declarative `mkinitfs`-style hardware and fi
 - **Plug-and-play coldplug & runtime hotplug (`DeviceManager`):** Stage 1 PID 1 subscribes to `NETLINK_KOBJECT_UEVENT` before performing a fast flat `/sys/bus/*/devices/*`, `/sys/class/*/*`, and `/sys/block/*` coldplug pass, autoloading drivers via prefix-indexed `MODALIAS` matching (`KernelModuleDatabase`) across multi-wave bus convergence (e.g., `virtio_pci` / `xhci_pci` → child `virtio_*` / `usb` / `hid` drivers) and on-demand filesystem probing (`fs-<fstype>` + `softdep` such as `ext4` → `crc32c`). PID 1 keeps polling kernel uevents throughout its supervision loop so newly plugged PCIe/USB/HID/network/storage devices load their drivers automatically at runtime without `/sbin/modprobe`, `mdev`, or `udev`.
 - **Least-privilege `/dev` rights & symlinks (`DeviceNodeRules` / `DeviceNodePolicyApplier`):** Initramfs ships baseline `/etc/passwd`, `/etc/group` (`tty:5`, `disk:6`, `kmem:9`, `audio:18`, `video:27`, `input:97`, `render:98`, `kvm:99`, `plugdev:100`), and early `/dev` nodes. After `devtmpfs` mounts, `EarlySystemInit` and `DeviceManager` maintain `/dev/{fd,stdin,stdout,stderr}`, `/dev/virtio-ports/<name>`, `/dev/{char,block}/<M>:<m>`, sticky `1777` on `/tmp` and `/dev/shm`, and symlink-safe (`fchownat`/`fchmodat2` with `AT_SYMLINK_NOFOLLOW`) least-privilege node modes (`0666` for stateless pseudo-devices, `0660` for `video`/`render`/`input`/`audio`/`disk`/`plugdev`/`kvm`, fail-closed `0600 root:root` for `virtio-ports` and unrecognized nodes).
 
-## Offline, Shell-Free Build Contract
+## Optional Offline Self-Hosting Contract (`melody.mode=selfhost`)
 
-A working SDK does not make arbitrary projects shell-free: MSBuild `Exec` uses `sh` on Unix.[^exec] Support an audited managed graph:
+Boot-time OS compilation is **not required** for standard Melody OS images (`melody.mode=standard` / `dev`). When a developer opts into on-device self-hosting (`melody.mode=selfhost`) by shipping the optional `.NET 11 SDK`, `/melody/src`, and `/melody/packages`, MSBuild `Exec` uses `sh` on Unix[^exec], so the build graph remains audited and shell-free:
 
 1. Ship first-party/generated sources, SDK/targeting packs for every TFM, build imports, generators, locked packages, assets and licenses. No sibling-checkout dependency.
 2. Use a guest entry graph excluding host tools, native publishes, packaging and external-tool workloads. Skip the repository's MinVer task and inject recorded versions; no Git lookup.[^minver]
@@ -74,13 +70,13 @@ Pin the image SDK despite repository `latestMinor` roll-forward. `InvariantGloba
 
 ## Generations and Recovery
 
-- **Identity:** Hash a frozen source snapshot plus options, manifests, SDK/RID, package/native locks and generated inputs. Concurrent edits belong to the next build.
+- **Identity & integrity:** Prebuilt OS generations use content-addressed generation IDs (`dev-<hash8>` / `os-<hash8>`) and immutable content-addressed shared framework versions (`XenoAtom.Melody.App/0.1.0-g<hash8>/`). Each generation carries `generation-manifest.json` recording SHA-256 digests of every host file and every pinned shared framework assembly, verified by `GenerationStore.ValidateStagedTree` before launch (`System` uses `rollForward: "Disable"` to pin to its exact framework version). On persistent disks, `/melody/shared/XenoAtom.Melody.App/` mirrors every booted framework version without overwriting prior versions and symlinks them back into `/usr/dotnet/shared/XenoAtom.Melody.App/`, while newer boot images stage into `/melody/bin/gen-<newId>` as `pending` so rollback always runs the previous confirmed generation against its exact original framework closure. Opt-in self-host builds hash a frozen source snapshot plus options, manifests, SDK/RID, package/native locks, and generated inputs.
 - **Durability:** Stage on the destination filesystem, validate, flush files/directories, then rename into `gen-<id>`. One atomic record tracks pending/confirmed/previous/attempts; two symlinks are not a transaction.
 - **Activation:** Launch the resolved immutable generation, not mutable `current`. Confirm the inherited generation-bound readiness endpoint after required broker/display checks; deadlines account for cold/TCG boots.
 - **Rollback:** Retain the confirmed generation, bound retries and handle later crashes. Stop/reap the old cgroup and release devices before restart. Test power loss during activation.
 - **Limits:** Code/config rollback does not undo user state; avoid incompatible migrations. First-boot failure has no predecessor: enter immutable serial recovery (`status`, `logs`, `disks`, `install <dev>`, `rebuild`, `rollback`, `reboot`, `poweroff`).
 - **PID 1 duties:** Reap all children/orphans, reset `SIGCHLD` to `SIG_DFL` before launching managed children (so musl/CoreCLR `Process.WaitForExit` does not fail with `ECHILD`), bound early logs, sync on shutdown, and use runtime-compatible signal handling. Watching System's pidfd alone is insufficient.
-- **Offline self-hosting verified:** Cold first-boot offline build (`OfflineBuildWorker` with `-m:1`, `NUGET_CERT_REVOCATION_MODE=offline`, no shell/Git/network/native compiler) builds, stages, and activates a confirmed generation on ext4, and warm reboot skips rebuilding when the confirmed generation matches source identity. Prebuilt fast-dev mode (`melody.prebuilt=1`, used by `melody-builder dev`) boots directly into a pre-staged generation for rapid iteration.
+- **Prebuilt default & optional self-hosting:** Standard and dev boots (`melody.mode=standard|dev`) launch prebuilt generations directly in ~7 s without compiling on boot or requiring an on-device SDK. Opt-in cold/warm offline self-hosting (`melody.mode=selfhost`, `OfflineBuildWorker` with `-m:1`, `NUGET_CERT_REVOCATION_MODE=offline`) also remains verified when sources and SDK are explicitly installed.
 
 Build diagnostics are serial-first; a framebuffer banner cannot require Vulkan to report a broken build.
 
@@ -89,13 +85,15 @@ Build diagnostics are serial-first; a framebuffer banner cannot require Vulkan t
 | Path | Ownership / Purpose |
 | :--- | :--- |
 | `/init`, `/lib*` | Bootstrap, its complete ELF loader/dependency closure, and boot modules in initramfs before disk mounts; preserve `/lib/modules/<release>` and `/lib/firmware` (directly or via usr-merge symlinks) |
-| `/usr/dotnet`, `/usr/lib` | Read-only SDK/runtime and native libraries; preserve loader, Vulkan ICD, firmware, and module lookup paths |
-| `/melody/src`, `/melody/obj` | Editable source and disposable build caches; isolated worker output |
-| `/melody/packages` | Read-only local package feed; expanded packages live in the worker's writable cache |
-| `/melody/bin`, `/melody/config` | Supervisor-owned immutable generations, boot record, approved policies |
-| `/melody/state` | Persistent user data and bounded logs/dumps; private per component |
+| `/usr/dotnet/shared/Microsoft.NETCore.App` | Read-only pinned `.NET 11` base runtime (`host/` + `shared/Microsoft.NETCore.App/11.0.x/`) |
+| `/usr/dotnet/shared/XenoAtom.Melody.App` | Read-only layered Melody OS shared framework (`0.1.0-g<hash8>/`: `XenoAtom.Melody`, `XenoAtom.Melody.Graphics`, `XenoAtom.Linux`, `XenoAtom.Interop.*`, `.runtimeconfig.json`, `.deps.json`) reused by `Melody.System` and all distributed user apps; mirrored immutably under `/melody/shared/XenoAtom.Melody.App/` on persistent installs so rollback always retains prior framework versions |
+| `/usr/lib` | Read-only native libraries; preserve loader, Vulkan ICD, firmware, and module lookup paths |
+| `/melody/bin`, `/melody/config`, `/melody/shared` | Supervisor-owned immutable OS generations (`gen-<id>/XenoAtom.Melody.System.dll` + `generation-manifest.json`), `boot-record.json`, approved policies, `install-manifest.json`, and persisted immutable `XenoAtom.Melody.App/<ver>/` copies |
+| `/melody/apps/<id>` | Installed distributed user applications (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, app-private dependencies, and `melody-app.json`); isolated per app under Landlock |
+| `/melody/state` | Persistent user/app data and bounded logs/dumps; private per component |
+| `/melody/src`, `/melody/obj`, `/melody/packages` | Optional developer workspace directories used only when opt-in `melody.mode=selfhost` and the optional `.NET SDK` are installed |
 | `/run`, `/tmp`, `/dev/shm` | Volatile/private mounts with explicit quotas and permissions |
-| `/etc` | Minimal libc/runtime data as needed: passwd/group, hosts/NSS, CA certificates, timezone and loader configuration |
+| `/etc` | Minimal libc/runtime data as needed: passwd/group, hosts/NSS, CA certificates, timezone, `mke2fs.conf`, and loader configuration |
 
 Initially retain the initramfs root with payload mounts beneath it; `pivot_root` is not available on initial rootfs. Tmpfs payload profiles are explicitly **nonpersistent**.
 

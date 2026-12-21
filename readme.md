@@ -11,7 +11,7 @@
 - **`XenoAtom.Melody`** — Core OS libraries: capability broker & policy engine, bounded `SOCK_SEQPACKET` + sealed `memfd` SPSC ring IPC, atomic generation store & rollback, isolated offline build worker, prebuilt module loader & PnP `DeviceManager`, pure-C# GPT + pinned `mke2fs`/`mkfs.fat` `MelodyInstaller`, `evdev` input, and guest dev-channel host.
 - **`XenoAtom.Melody.Bootstrap`** — Stage 1 permanent NativeAOT PID 1 (`/init`) supervisor, self-hosting orchestrator, orphan reaper, and serial recovery console.
 - **`XenoAtom.Melody.Graphics`** — Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain` cross-host baseline, qualified `GbmVulkanSwapchain` zero-copy `dma-buf` path, interactive V1 diagnostic console UI, and V1b client surface protocol).
-- **`XenoAtom.Melody.System`** & **`XenoAtom.Melody.DemoApp`** — Stage 2 CoreCLR OS Core (broker, display/input host, offline `.NET 11` SDK self-test, guest telemetry) and a capability-confined V1b sample application.
+- **`XenoAtom.Melody.System`** & **`XenoAtom.Melody.DemoApp`** — Stage 2 CoreCLR OS Core (broker, display/input host, guest telemetry) and a distributed capability-confined V1b app under `/melody/apps/melody.demo/` reusing the layered `/usr/dotnet/shared/XenoAtom.Melody.App/` shared framework.
 - **`XenoAtom.Qmp`** & **`XenoAtom.Qmp.McpServer`** — Pure C# AOT-compatible QEMU Machine Protocol client (with pure-C# PPM→PNG fallback) and MCP server built on the official `ModelContextProtocol` 2.5.0 SDK.
 - **`XenoAtom.Melody.Builder`** — Pure C# image builder, SHA-256 verified substrate fetcher (`substrate.lock.json`), Alpine `.apk` extractor, ELF64 auditor, `modules.dep` planner, CPIO initramfs packer (`XenoAtom.UnixTools`), GPT/FAT32 UEFI disk builder (`LTRData.DiscUtils`), Zig shim cross-builder, and cross-host QEMU runner.
 
@@ -23,7 +23,7 @@ Boot Melody OS in a single command on **Windows, Linux (Ubuntu/Debian/Alpine/Fed
 dotnet run --project src/XenoAtom.Melody.Builder -- dev
 ```
 
-This automatically fetches the pinned Alpine `v3.25` kernel/packages, `.NET 11` runtime, and Zig toolchain into `.melody-cache/`, cross-builds Stage 1 NativeAOT `/init` and `libxenoatom_linux.so`, publishes Stage 2 (`Melody.System` + `Melody.DemoApp`), packs `out/dev-<arch>/vmlinuz` + `initramfs.cpio.gz`, ensures QEMU is installed (`winget` / `apt-get` / `apk` / `dnf` / `brew`), and opens a `1280×720` QEMU display window with live serial output in your terminal.
+This automatically fetches the pinned Alpine `v3.25` kernel/packages, `.NET 11` runtime, and Zig toolchain into `.melody-cache/`, cross-builds Stage 1 NativeAOT `/init` and `libxenoatom_linux.so`, builds the layered `XenoAtom.Melody.App` `.NET 11` shared framework, Stage 2 (`Melody.System`), and distributed `Melody.DemoApp` (`/melody/apps/melody.demo/`), packs `out/dev-<arch>/vmlinuz` + `initramfs.cpio.gz`, ensures QEMU is installed (`winget` / `apt-get` / `apk` / `dnf` / `brew`), and opens a `1280×720` QEMU display window with live serial output in your terminal.
 
 Useful flags:
 - `--no-build` — re-launch the previously built image immediately

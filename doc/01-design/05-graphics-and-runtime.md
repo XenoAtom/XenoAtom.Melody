@@ -57,10 +57,11 @@ Venus is an optional qualified profile: QEMU, virglrenderer, guest Mesa/kernel, 
 
 | Topic | Design |
 | :--- | :--- |
-| Shared pages | Read-only file-backed CoreCLR/JIT/assembly/R2R pages can be shared when processes use the same files. Heaps, mutable runtime state, generated JIT code and many relocations remain per-process |
+| Layered shared framework | `/usr/dotnet/shared/XenoAtom.Melody.App/<version>/` (parented to `Microsoft.NETCore.App`) ships Melody OS framework assemblies once; both `Melody.System` and distributed user apps under `/melody/apps/<id>/` reference it via `.runtimeconfig.json` and trimmed `.deps.json` so standard `.NET` `hostfxr` resolves them with zero duplication |
+| Shared pages | Read-only file-backed CoreCLR/JIT/assembly/R2R pages from `/usr/dotnet/shared/{Microsoft.NETCore.App,XenoAtom.Melody.App}` are shared across all running OS services and apps. Heaps, mutable runtime state, generated JIT code and many relocations remain per-process |
 | NativeAOT seed | Cross-built per RID/libc directly from Windows, Linux, or macOS via `NativeAotCrossBuilder` (cached Zig + Alpine `musl`/`libgcc` APKs), producing a dynamically linked musl PIE (`/lib/ld-musl-<arch>.so.1`); dynamically linked dependencies must be in initramfs. NativeAOT does not mean static or thread-free |
 | Updates | Restart the generation/process for reliable OS replacement. Collectible `AssemblyLoadContext` is cooperative, not a sandbox or a guarantee of native library unloading |
-| Performance | Measure cold/warm build, startup, private/proportional memory and frame times. Do not promise fixed RSS or millisecond timings before profiling |
+| Performance | Measure cold/warm startup, private/proportional memory and frame times. Do not promise fixed RSS or millisecond timings before profiling |
 
 ### Native Closure and Runtime Settings
 

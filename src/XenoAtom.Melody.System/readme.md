@@ -60,11 +60,13 @@ Headless tests do not qualify Linux DRM/CRTC restoration, VT handoff, virtio-ser
 driver cancellation or full kernel confinement in a booted guest. Those still
 require VM acceptance.
 
-**Bootstrap integration gap:** the current Bootstrap supervision loop treats
-Stage 2 exit 75 as an unexpected crash. The default rebuild handler only queues
-that exit request; it does not itself run a build. Supervisor dispatch for that
-code is required before claiming end-to-end rebuild/activation. These directories
-do not implement or modify Bootstrap.
+**Self-host rebuild gating:** `guest_rebuild` and the dashboard REBUILD button
+require `BootConfig.CanSelfHostRebuild` (`melody.mode=selfhost` without
+`melody.prebuilt=1`) unless a custom `RebuildExecutor` is injected. On standard
+and dev prebuilt images, rebuild requests are rejected cleanly with an explicit
+error instead of exiting with code 75. When `CanSelfHostRebuild` is active, Stage
+2 exits with code 75 and Stage 1 `BootstrapController` intercepts exit 75 to run
+the isolated rebuild and stage a new pending generation.
 
 **Dashboard integration gap:** System advertises a SELF-TEST click target, but the
 shared Graphics canvas only draws PING, CYCLE THEME and REBUILD. A visible

@@ -84,8 +84,9 @@ Use JSON + source-generated `System.Text.Json` for manifests; no extra configura
 
 | Scope | Policy |
 | :--- | :--- |
-| Managed OS runtime | Microsoft BCL and reviewed `xoofx`/`XenoAtom.*` code only (`XenoAtom.Interop.vulkan`, `XenoAtom.Interop.libdrm`, `XenoAtom.Interop.libgbm`, `XenoAtom.Collections`, `XenoAtom.Allocators`); zero `Silk.NET.Shaderc.Native` or unreviewed third-party dependencies |
-| Guest build environment | Pinned official `.NET 11.0.101` Linux musl SDK, targeting packs, approved build tasks/generators, and first-party sources; runs under an unprivileged isolated build worker |
+| Managed OS runtime | Microsoft BCL (`Microsoft.NETCore.App`) + layered `XenoAtom.Melody.App` shared framework (`XenoAtom.Linux`, `XenoAtom.Melody`, `XenoAtom.Melody.Graphics`, `XenoAtom.Interop.*`, `XenoAtom.Collections`, `XenoAtom.Allocators`); zero `Silk.NET.Shaderc.Native` or unreviewed third-party dependencies |
+| Distributed user apps | Framework-dependent packages under `/melody/apps/<id>/` shipping only their entry `.dll`, `.runtimeconfig.json` (referencing `XenoAtom.Melody.App`), trimmed `.deps.json`, app-private dependencies, and `melody-app.json`; self-contained/NativeAOT apps also supported under the same sandbox |
+| Optional guest SDK | Pinned `.NET 11.0.101` Linux musl SDK (optional developer workload for opt-in `melody.mode=selfhost` builds; omitted from standard runtime-only OS images) |
 | Native substrate | Pinned Alpine Linux `v3.25` packages (`substrate.lock.json`): `linux-lts` / `linux-virt` `7.3.10-r0`, `musl 1.2.6`, `libgcc`/`libstdc++ 15.2.0`, `icu 78.3`, `openssl 3.5.10`, `mesa 26.3.2`, `llvm23-libs 23.1.6`, `libdrm 2.4.134`, `vulkan-loader 1.4.360` |
 | Host tooling | `XenoAtom.UnixTools`, `XenoAtom.CommandLine`, `XenoAtom.Logging`, `LTRData.DiscUtils.Core`/`.Fat`, `ZstdSharp.Port`, official `ModelContextProtocol` 2.5.0, Zig `0.14.0`; never implicitly copied into OS services |
 

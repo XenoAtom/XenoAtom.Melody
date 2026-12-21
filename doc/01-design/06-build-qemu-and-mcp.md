@@ -11,7 +11,7 @@ Run ordinary solution commands from `src` (or pass `src/XenoAtom.Melody.slnx`) s
 | `dotnet build -c Release -warnaserror` | Managed projects (plus incremental Linux `libxenoatom_linux.so` shim build on Linux hosts); no hidden OS-image/QEMU download or NativeAOT publish |
 | `dotnet test -c Release --no-build` | Cross-host tests; skips Linux-only or missing-ICD/QEMU tests cleanly on hosts that lack them; full Linux suite runs in `ubuntu-latest` CI |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- dev` | End-to-end single command on Windows, Linux, and macOS: fetches pinned Alpine `v3.25` substrate, `.NET 11` runtime, and Zig `0.14.0`, cross-builds Stage 1 NativeAOT `/init` + `libxenoatom_linux.so` + Stage 2, packs self-contained `out/dev-<arch>/{vmlinuz,initramfs.cpio.gz}`, ensures QEMU (`winget`/`apt-get`/`apk`/`dnf`/`pacman`/`brew`), probes `/dev/kvm`/WHPX/HVF with TCG fallback, and boots windowed (or auto-headless on Linux without `DISPLAY`/`WAYLAND_DISPLAY`) with live serial streaming. Pass `--persistent` (or `--disk <path> --disk-size <MiB>`) to attach a persistent `virtio-blk` disk formatted on first boot by the in-guest Melody Installer (`melody.install=/dev/vda`). Also wired as default F5 profile in `Properties/launchSettings.json` |
-| `dotnet run --project src/XenoAtom.Melody.Builder -- build` | Fetch/verify pinned packages, assemble compressed module tree + Alpine rootfs + shim + supplied `/init`, audit ELF64 closure, emit `vmlinuz` + `initramfs.cpio.gz` (and optional UEFI GPT/FAT32 disk) |
+| `dotnet run --project src/XenoAtom.Melody.Builder -- build` | Fetch/verify pinned packages, assemble compressed module tree + Alpine rootfs + shim + supplied `/init`, audit ELF64 closure, emit `vmlinuz` + `initramfs.cpio.gz` (and optional UEFI GPT/FAT32 disk); pass `--with-managed-os` to also pack the prebuilt `.NET 11` runtime, content-addressed `XenoAtom.Melody.App`, Stage 2 host generation + `generation-manifest.json`, and `/melody/apps/melody.demo/` |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- run` | Launch an explicit kernel/initrd or UEFI disk using a typed cross-platform QEMU profile |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- lock --update` / `verify-lock` / `fetch` | Refresh or validate `substrate.lock.json` (root-seeded transitive closure) and populate `.melody-cache/` |
 
@@ -21,11 +21,11 @@ All commands support `--offline` (failing cleanly on cache misses without networ
 
 ```mermaid
 flowchart LR
-    L["Locked artifact / source manifests"] --> F["Fetch + authenticate + hash-check"]
+    L["Locked substrate & package manifests"] --> F["Fetch + authenticate + hash-check"]
     F --> K["Extract prebuilt distro kernel, modules, firmware"]
-    F --> N["Resolve native / SDK closure"]
-    F --> B["Verified NativeAOT seed + shim"]
-    S["First-party source graph + offline packages"] --> P["Managed CPIO / GPT / FAT32 packer"]
+    F --> N["Resolve native & .NET 11 runtime closure"]
+    F --> B["Verified NativeAOT /init + shim"]
+    S["Prebuilt XenoAtom.Melody.App + System + /melody/apps (or opt-in self-host sources)"] --> P["Managed CPIO / GPT / FAT32 packer"]
     K --> P
     N --> P
     B --> P
@@ -105,7 +105,7 @@ Use official `ModelContextProtocol`: **2.5.0**, published **2026-12-18**, verifi
 | `vm_key`, `vm_type`, `vm_pointer` | Key/button state and display-aware coordinates; text typing is layout-dependent, not arbitrary Unicode injection |
 | `vm_console_read` | Bounded serial log with cursor/truncation reporting |
 | `guest_inspect` | Versioned telemetry, generation, service/graphics state and optional UI tree |
-| `guest_sync`, `guest_rebuild` | Dev-only bounded file transfer into a staging tree, hash/commit acknowledgement, then isolated rebuild/restart |
+| `guest_sync`, `guest_rebuild` | Dev-only bounded file transfer into a staging tree, hash/commit acknowledgement; `guest_rebuild` requires `melody.mode=selfhost` (with `melody.prebuilt=0`) or an explicit custom executor |
 
 Qualify `screendump` for each display/headless backend; success alone is not proof of scanout.[^qmp] Test changing pixels/input and distinguish guest readback from display capture.
 
@@ -117,9 +117,9 @@ The dev channel is admin-equivalent: enable explicitly, bind to the VM session, 
 | :--- | :--- | :--- |
 | **M1 — Foundations** | **Implemented & verified** | 19-project `-warnaserror` build on Windows & Linux CI (`ubuntu-latest`); `XenoAtom.Linux.CodeGen` zero-drift syscall/struct checks; `XenoAtom.Linux.Tests` (52/52 on Linux without `LD_LIBRARY_PATH`); `XenoAtom.Qmp.Tests` (35/35); `NativeAotCrossBuilder` + `QemuProvisioner` |
 | **M2 — Boot & PnP** | **Implemented & verified** | Alpine `v3.25` (`Linux 7.3.10-0-lts`, Landlock ABI v11) boots NativeAOT PID 1; 261 compressed `.ko.gz` modules packed; `DeviceManager` coldplug + live QMP `device_add` hotplug (`virtio-net-pci`, `usb-kbd`); least-privilege `/dev` rules; serial recovery, orphan reaping, `SIGCHLD` reset, entropy, and shutdown |
-| **M3 — Self-host** | **Implemented & verified (x64)** | Cold offline source build in QEMU WHPX on ext4 (`-m:1`, `NUGET_CERT_REVOCATION_MODE=offline`, no shell/Git/network/native compiler) stages and confirms a generation; warm reboot skips build on matching identity; fast `--prebuilt` dev mode via `melody-builder dev` |
-| **M4 — Graphics/input** | **Implemented & verified (x64)** | `LavapipeDrmSwapchain` (`Mesa 26.3.2`, `llvmpipe LLVM 23.1.6`, `Vulkan 1.4.360`) → dumb-buffer Atomic KMS `1280×720` scanout + QMP capture; `evdev` keyboard/tablet + hotplug; `GbmVulkanSwapchain` + `VulkanDrmQualifier` ready for hardware/Venus qualification |
-| **M5 — Isolation/persistence** | **Partially verified** | Strict Landlock/seccomp confinement, `SOCK_SEQPACKET` + `SCM_RIGHTS`, sealed `memfd` SPSC ring, and confined V1b `DemoApp` verified live in QEMU; **remaining open gates:** durable ext4 provisioning without host formatter ([Q5](07-open-questions.md#q5-persistent-storage-with-a-managed-builder)), standalone clean-firmware UEFI disk boot ([Q12](07-open-questions.md#q12-standalone-uefi-boot)), and live `aarch64` QEMU acceptance |
+| **M3 — Runtime & Shared Framework** | **Implemented & verified (x64)** | Prebuilt managed OS generations boot directly (~7 s) without boot-time compilation; layered `/usr/dotnet/shared/XenoAtom.Melody.App/0.1.0` over `Microsoft.NETCore.App` verified live with `.NET 11` `hostfxr` for both `Melody.System` and `/melody/apps/melody.demo`; opt-in `melody.mode=selfhost` cold/warm offline build also verified on ext4 |
+| **M4 — Graphics/input** | **Implemented & verified (x64)** | `LavapipeDrmSwapchain` (`Mesa 26.3.2`, `llvmpipe LLVM 23.1.6`, `Vulkan 1.4.360`) → dumb-buffer Atomic KMS `1280×720` scanout + QMP capture; `evdev` keyboard/tablet + hotplug; `GbmVulkanSwapchain`, `DmaBufSurfaceImporter`, `mesa-dri-gallium`, `mesa-vulkan-{virtio,intel,ati,nouveau}` + `--gpu sw\|venus\|auto` and `--hw-gpu` firmware support |
+| **M5 — Isolation/persistence** | **Implemented (x64) / Q12 open** | Strict Landlock/seccomp confinement, `SOCK_SEQPACKET` + `SCM_RIGHTS`, sealed `memfd` SPSC ring, confined `/melody/apps/melody.demo` V1b app, and Melody Installer (pure-C# GPT + pinned `mke2fs`/`mkfs.fat`, 2-boot persistent ext4 verified live); **remaining open gates:** standalone clean-firmware UEFI disk boot ([Q12](07-open-questions.md#q12-standalone-uefi-boot)) and live `aarch64` QEMU acceptance |
 
 [^aot]: [Microsoft NativeAOT cross-compilation support](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/cross-compile).
 [^efi]: [Linux EFI stub and initrd/load options](https://www.kernel.org/doc/html/latest/admin-guide/efi-stub.html).

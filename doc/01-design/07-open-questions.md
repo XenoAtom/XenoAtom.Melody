@@ -2,14 +2,14 @@
 
 Tracks V1 architecture decisions, what has been **resolved and implemented**, and which delivery gates remain **open**.
 
-**Fixed:** The OS is **Melody**. No traditional runtime userland. Use **prebuilt distro kernel + matching modules + firmware**; no kernel/module compilation. Ship OS/first-party C# sources and build the managed OS offline before its first launch.
+**Fixed:** The OS is **Melody**. No traditional runtime userland. Use **prebuilt distro kernel + matching modules + firmware**; no kernel/module compilation. Ship prebuilt managed OS assemblies and the layered `XenoAtom.Melody.App` `.NET 11` shared framework directly in the OS image (no mandatory boot-time OS compilation; self-hosting is opt-in via `melody.mode=selfhost`).
 
 ## Delivery Gates at a Glance
 
 | Gate | Topic | Status | Current Implementation / Remaining Work |
 | :--- | :--- | :--- | :--- |
 | **[Q1](#q1-initial-feed-and-kernel-flavor)** | Primary substrate & kernel | **Implemented** | Alpine Linux `v3.25` (`musl 1.2.6`, `linux-lts` / `linux-virt` `7.3.10-r0`, `Mesa 26.3.2`, `Vulkan 1.4.360`) pinned in `substrate.lock.json` for `x86_64` & `aarch64`; alternate `glibc` smoke test deferred |
-| **[Q2](#q2-first-boot-build-versus-fast-iteration)** | Self-host vs fast dev mode | **Implemented** | Dual mode: cold/warm offline self-host build verified on ext4 in QEMU + fast prebuilt dev mode (`melody.prebuilt=1` via `melody-builder dev`) |
+| **[Q2](#q2-prebuilt-os-shared-framework-and-optional-self-hosting)** | Prebuilt OS, shared framework & apps | **Implemented** | Default `Standard`/`Dev` boot runs prebuilt OS assemblies directly (~7 s) using content-addressed `/usr/dotnet/shared/XenoAtom.Melody.App/0.1.0-g<hash8>` over `Microsoft.NETCore.App`, SHA-256 verified via `generation-manifest.json`, and mirrored immutably into `/melody/shared/` for persistent upgrade/rollback safety; distributed apps (`/melody/apps/<id>/`) ship `.dll` + `.runtimeconfig.json` + trimmed `.deps.json` + `melody-app.json` with zero OS DLL duplication; opt-in `melody.mode=selfhost` remains available |
 | **[Q3](#q3-nativeaot-seed-on-windowsmacos)** | NativeAOT `/init` on Win/Linux/macOS | **Implemented** | `NativeAotCrossBuilder` cross-builds dynamic musl PIE `/init` directly from Windows, Linux, or macOS using cached Zig `0.14.0` + Alpine `musl`/`libgcc` APKs (zero WSL/Docker); verified live on Windows & Linux |
 | **[Q4](#q4-pid-1-and-stage-2-hosting)** | PID 1 & Stage 2 hosting | **Implemented** | Permanent NativeAOT PID 1 (`XenoAtom.Melody.Bootstrap`) supervises Stage 2 CoreCLR (`XenoAtom.Melody.System`), reaps orphans, resets `SIGCHLD`, manages atomic generations & serial recovery |
 | **[Q5](#q5-persistent-storage-with-a-managed-builder)** | Durable V1 filesystem | **Implemented** | Pure-C# GPT partitioning (`GptDiskFormatter`, `BlockDeviceDiscovery`, `LinuxBlockDevice` ioctls) + pinned Alpine `v3.25` `mke2fs` (`e2fsprogs`) & `mkfs.fat` (`dosfstools`) invoked directly via `xenolinux_spawn` (zero `/bin/sh`) in `MelodyInstaller`; supports unattended `melody.install=<dev|auto>`, interactive recovery `disks`/`install <dev>` (explicit `YES`), and `melody-builder dev --persistent` |
@@ -30,10 +30,13 @@ Tracks V1 architecture decisions, what has been **resolved and implemented**, an
 - **Status:** Implemented (`x86_64` verified live; `aarch64` locked; alternate `glibc` smoke test deferred).
 - **Implementation:** Pinned Alpine Linux `v3.25` (`substrate.lock.json`) with stock `musl 1.2.6`, `linux-lts` (default) and `linux-virt` `7.3.10-r0`, `Mesa 26.3.2`, `LLVM 23.1.6`, and `Vulkan Loader 1.4.360` for `x86_64` and `aarch64`. `SubstrateLockManager.UpdateAsync` re-resolves transitive closures from root packages cleanly across Alpine branch upgrades.
 
-## Q2. First-Boot Build Versus Fast Iteration
+## Q2. Prebuilt OS, Shared Framework, and Optional Self-Hosting
 
 - **Status:** Implemented.
-- **Implementation:** Both modes work end-to-end: cold/warm offline self-hosting on ext4 (`OfflineBuildWorker`, `GenerationStore`, `BootRecord`) and fast prebuilt dev iteration (`melody.prebuilt=1`, driven by `dotnet run --project src/XenoAtom.Melody.Builder -- dev`).
+- **Decision & Implementation:** Compiling the entire OS on first boot is unnecessary overhead for standard images. Melody now ships **prebuilt OS runtime assemblies** directly (no source tree or `.NET SDK` required at boot; `MelodyBootMode.Standard` and `Dev` default to `Prebuilt = true`):
+  - **Shared framework (`MelodySharedFrameworkPacker`):** `/usr/dotnet/shared/XenoAtom.Melody.App/0.1.0-g<hash8>/` provides the Melody OS assemblies (`XenoAtom.Melody`, `XenoAtom.Melody.Graphics`, `XenoAtom.Linux`, `XenoAtom.Interop.*`, `XenoAtom.Collections`, `XenoAtom.Allocators`) layered on `Microsoft.NETCore.App` via standard `.NET` `hostfxr` `.runtimeconfig.json` and `.deps.json`. Each content-addressed OS generation (`gen-<prefix>-<hash8>`) pins `rollForward: "Disable"`, carries `generation-manifest.json` verified at boot by `GenerationStore.ValidateStagedTree`, and mirrors its framework version immutably into `/melody/shared/XenoAtom.Melody.App/` so persistent upgrades and rollbacks never invalidate prior generations.
+  - **Distributed apps (`/melody/apps/<id>/`):** User apps (such as `melody.demo`) ship only their entry `.dll`, `.runtimeconfig.json` (targeting `XenoAtom.Melody.App`), trimmed `.deps.json` (retaining app-private dependencies and `runtimeTargets`), and `melody-app.json` (`MelodyAppManifest`, enforced authoritatively by `DemoAppLauncher`). `MelodySharedFrameworkPacker` verifies SHA-256 parity before stripping any shared DLL so version conflicts fail deterministically at pack time. Landlock grants apps read-only access to `/usr/dotnet`, `/melody/shared`, and their own `/melody/apps/<id>/` directory — never `/melody/bin/`.
+  - **Optional self-hosting:** Opt-in `melody.mode=selfhost` (with an optional `.NET SDK`, `/melody/src`, and `/melody/packages`) remains implemented and tested for developer self-hosting workflows.
 
 ## Q3. NativeAOT Seed on Windows/macOS
 

@@ -715,6 +715,16 @@ public sealed class GenerationStore
                 throw new InvalidDataException($"Required staged output file '{req}' is missing or empty.");
             }
         }
+
+        // If the generation carries a cryptographic integrity manifest, verify every file and its pinned shared framework.
+        string manifestCandidate = Path.Combine(stagedRoot, MelodySharedFrameworkInfo.GenerationManifestFileName);
+        if (File.Exists(manifestCandidate))
+        {
+            using var manifestStream = SecureDirectory.OpenReadPath(manifestCandidate);
+            using var reader = new StreamReader(manifestStream);
+            MelodyGenerationManifest manifest = MelodyGenerationManifest.Parse(reader.ReadToEnd());
+            manifest.VerifyIntegrity(stagedRoot, MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot);
+        }
     }
 
     private static void FlushDirectoryTree(string directory)

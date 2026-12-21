@@ -19,7 +19,12 @@ public sealed class BootstrapControllerOptions
     public string BootModulesListPath { get; set; } = ModuleLoader.DefaultBootModulesListPath;
 
     /// <summary>Gets or sets the required relative files validated inside every generation directory.</summary>
-    public IReadOnlyList<string> RequiredSystemFiles { get; set; } = ["XenoAtom.Melody.System.dll"];
+    public IReadOnlyList<string> RequiredSystemFiles { get; set; } =
+    [
+        "XenoAtom.Melody.System.dll",
+        "XenoAtom.Melody.System.runtimeconfig.json",
+        "XenoAtom.Melody.System.deps.json",
+    ];
 
     /// <summary>Gets or sets the polling interval while supervising a running Stage 2 process and reaping orphans.</summary>
     public TimeSpan SupervisionPollInterval { get; set; } = TimeSpan.FromMilliseconds(50);
@@ -160,14 +165,14 @@ public sealed class BootstrapController
             _logger.Error("bootstrap", "Persistent storage mount failed; refusing to auto-format.");
         }
 
-        // 4. Self-hosting source identity check & build on first boot or source change (unless explicit prebuilt mode).
-        if (storageOk && !_config.Prebuilt)
+        // 4. Optional opt-in self-hosting build (only when melody.mode=selfhost without melody.prebuilt=1).
+        if (storageOk && _config.CanSelfHostRebuild)
         {
             await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
         }
-        else if (_config.Prebuilt)
+        else if (storageOk)
         {
-            _logger.Info("bootstrap", "melody.prebuilt=1 set; skipping initial source build.");
+            _logger.Info("bootstrap", $"Booting prebuilt managed OS generation (mode={_config.Mode}).");
         }
 
         // 5. Main supervision + automatic rollback + orphan reaping + plug-and-play hotplug + recovery loop.
@@ -310,7 +315,7 @@ public sealed class BootstrapController
                         _logger.Info("supervisor", $"Stage 2 generation '{generationId}' requested live rebuild (exitCode={exitCode}); cleaning up and rebuilding.");
                         process.StopAndCleanup();
                         ReapOrphans();
-                        if (!_config.Prebuilt)
+                        if (_config.CanSelfHostRebuild)
                         {
                             await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
                         }

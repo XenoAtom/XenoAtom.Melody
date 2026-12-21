@@ -1,13 +1,13 @@
 # Melody — V1 Architecture & Design
 
-**Melody** is an experimental C#/.NET 11 OS on Linux 6.12+. `XenoAtom.Melody` is the project/library name. The V1 architecture documented here is implemented across the 19-project solution (`XenoAtom.Linux`, `XenoAtom.Linux.CodeGen`, `XenoAtom.Melody`, `XenoAtom.Melody.Bootstrap`, `XenoAtom.Melody.Graphics`, `XenoAtom.Melody.System`, `XenoAtom.Melody.DemoApp`, `XenoAtom.Melody.Builder`, `XenoAtom.Qmp`, `XenoAtom.Qmp.McpServer`, and their 9 test suites), passes CI on `ubuntu-latest`, and is verified live on Alpine Linux `v3.25` (`7.3.10-0-lts`, `Mesa 26.3.2`, `LLVM 23.1.6`, `Vulkan 1.4.360`) under QEMU 11.0.0 (`Lavapipe/DRM` 1280×720 scanout, plug-and-play coldplug + QMP hotplug, offline self-hosting cold/warm boot, and confined `DemoApp` execution). Remaining open gates and future enhancements are tracked in [07](07-open-questions.md).
+**Melody** is an experimental C#/.NET 11 OS on Linux 6.12+. `XenoAtom.Melody` is the project/library name. The V1 architecture documented here is implemented across the 19-project solution (`XenoAtom.Linux`, `XenoAtom.Linux.CodeGen`, `XenoAtom.Melody`, `XenoAtom.Melody.Bootstrap`, `XenoAtom.Melody.Graphics`, `XenoAtom.Melody.System`, `XenoAtom.Melody.DemoApp`, `XenoAtom.Melody.Builder`, `XenoAtom.Qmp`, `XenoAtom.Qmp.McpServer`, and their 9 test suites), passes CI on `ubuntu-latest`, and is verified live on Alpine Linux `v3.25` (`7.3.10-0-lts`, `Mesa 26.3.2`, `LLVM 23.1.6`, `Vulkan 1.4.360`) under QEMU 11.2.0 (`Lavapipe/DRM` 1280×720 scanout, plug-and-play coldplug + QMP hotplug, Melody Installer GPT + ext4, layered `XenoAtom.Melody.App` shared framework, and confined `DemoApp` execution). Remaining open gates and future enhancements are tracked in [07](07-open-questions.md).
 
 ## Design Contract
 
-- **No traditional userland:** No `/bin/sh`, coreutils, `systemd`, or runtime distro package manager. Native dependencies are limited to the pinned kernel/firmware, .NET support libraries, and graphics stack.
+- **No traditional userland:** No `/bin/sh`, coreutils, `systemd`, or runtime distro package manager. Native dependencies are limited to the pinned kernel/firmware, .NET runtime support libraries, pinned disk formatters (`mke2fs`/`mkfs.fat`), and graphics stack.
 - **Prebuilt kernel only:** V1 extracts a distribution's kernel, matching modules, and firmware. It does **not** compile or customize the kernel or modules.
 - **Replaceable libc:** Keep C# OS code independent of `musl`/`glibc`. Changing substrate still requires matching native artifacts, runtime RIDs, and integration tests.
-- **Self-hosting:** Ship all OS/first-party library C# sources, a complete offline build closure, and the SDK. An immutable NativeAOT seed builds the managed OS before its first launch.
+- **Prebuilt OS runtime + layered shared framework:** Ship prebuilt, verified managed OS assemblies (`/melody/bin/gen-<id>/`) and the layered `.NET 11` shared framework (`/usr/dotnet/shared/XenoAtom.Melody.App/<version>/` on top of `Microsoft.NETCore.App`) straight in the OS image — no boot-time OS compilation or mandatory `.NET SDK` on first boot. Distributed user apps live under `/melody/apps/<id>/` with `.runtimeconfig.json`, trimmed `.deps.json`, and `melody-app.json`, reusing the OS runtime and Melody assemblies with zero duplication. (Opt-in `melody.mode=selfhost` with an optional `.NET SDK` remains supported for developer/self-hosting builds.)
 - **Explicit authority:** Brokered services, FD grants, and kernel confinement; privileged boot/broker code remains part of the trusted computing base.
 - **Measured performance:** Allocation-free steady-state paths and zero-copy where ownership permits it. Use bounded copies at untrusted boundaries and for software scanout.
 - **Agent-first development:** C# tooling orchestrates verified downloads and QEMU. No manually installed native toolchain; first use needs network or an imported cache.
@@ -15,15 +15,15 @@
 ```mermaid
 flowchart TB
     FEED["Pinned distro kernel, modules, firmware and native libraries"]
-    SDK["Pinned .NET 11 SDK / runtime"]
-    BOOT["NativeAOT /init: boot, build supervision, recovery"]
-    BUILD["Isolated offline managed build"]
-    CORE["Melody.System: broker, services, display, input"]
-    APPS["Confined .NET apps"]
+    RT["Pinned .NET 11 Runtime + XenoAtom.Melody.App shared framework"]
+    BOOT["NativeAOT /init: boot, installer, generation supervision, recovery"]
+    CORE["Melody.System: broker, services, display, input (/melody/bin/gen-id)"]
+    APPS["Confined framework-dependent .NET apps (/melody/apps/id)"]
     HOST["C# Builder + QMP/MCP on dev host"]
     FEED --> BOOT
-    SDK --> BUILD
-    BOOT --> BUILD --> CORE --> APPS
+    RT --> CORE
+    RT --> APPS
+    BOOT --> CORE --> APPS
     HOST -->|"QEMU / serial / dev channel"| BOOT
     HOST <-->|"Screenshots, input, telemetry"| CORE
 ```
@@ -33,11 +33,11 @@ flowchart TB
 | Required | Deferred / Not Promised |
 | :--- | :--- |
 | QEMU boot on Windows, macOS, Linux; x64 and arm64 profiles | Custom kernel/module builds; broad bare-metal certification |
-| NativeAOT PID 1; offline source build; durable generations and recovery | Rebuilding the immutable native seed in the first-boot managed build |
-| DRM/KMS + Vulkan + keyboard/pointer; software rendering baseline | Universal host-GPU acceleration on Windows/macOS; full desktop/Wayland/X11 |
-| Working SDK: build/run supported C# projects without a shell | Arbitrary MSBuild projects, native workloads, POSIX CLI compatibility |
+| NativeAOT PID 1; prebuilt OS generations with atomic activation, rollback, and recovery | Mandatory boot-time OS source compilation (now optional `melody.mode=selfhost`) |
+| Layered `XenoAtom.Melody.App` shared framework over `.NET 11`; framework-dependent `/melody/apps/<id>/` apps | Global third-party app store / remote package registry |
+| DRM/KMS + Vulkan + keyboard/pointer; software baseline + HW/Venus zero-copy scanout | Universal host-GPU acceleration on Windows/macOS; full desktop/Wayland/X11 |
 | Capability broker, enforced sandbox, bounded IPC; measured shared-memory prototype | Claims of complete Linux object-capability isolation or revocable raw FDs |
-| Standalone UEFI disk boot, after storage/loader gates are resolved | Secure Boot chain, automatic kernel updates, proprietary GPU support |
+| Standalone UEFI disk boot, after loader gate is resolved | Secure Boot chain, automatic kernel updates, proprietary GPU support |
 | Loopback and offline operation; QMP/MCP development tools | DHCP/DNS management, external networking, Wi-Fi, audio, Bluetooth |
 
 Kernel version alone is insufficient. The selected distro artifact must pass the feature checks in [02](02-boot-and-self-hosting.md). Unresolved delivery gates are tracked in [07](07-open-questions.md); they cannot be hidden behind fallback claims.

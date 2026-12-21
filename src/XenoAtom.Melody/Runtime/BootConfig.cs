@@ -11,11 +11,14 @@ namespace XenoAtom.Melody.Runtime;
 /// </summary>
 public enum MelodyBootMode
 {
-    /// <summary>Standard self-hosting boot mode (build on first boot or source change).</summary>
-    SelfHost = 0,
+    /// <summary>Standard production boot mode: launches prebuilt OS runtime generations directly without boot-time compilation.</summary>
+    Standard = 0,
 
-    /// <summary>Developer mode (allows explicit prebuilt skip and diagnostic flags when configured).</summary>
+    /// <summary>Developer mode: launches prebuilt OS generations with optional host dev-channel diagnostics when configured.</summary>
     Dev = 1,
+
+    /// <summary>Optional opt-in self-hosting mode (<c>melody.mode=selfhost</c>): compiles managed OS sources when an SDK and source tree are present.</summary>
+    SelfHost = 2,
 }
 
 /// <summary>
@@ -41,8 +44,8 @@ public sealed class BootConfig
     /// Initializes a new <see cref="BootConfig"/>.
     /// </summary>
     public BootConfig(
-        MelodyBootMode mode = MelodyBootMode.SelfHost,
-        bool prebuilt = false,
+        MelodyBootMode mode = MelodyBootMode.Standard,
+        bool? prebuilt = null,
         string? consoleDevice = null,
         int graceSeconds = DefaultGraceSeconds,
         bool devChannelEnabled = false,
@@ -53,7 +56,7 @@ public sealed class BootConfig
         bool installForce = false)
     {
         Mode = mode;
-        Prebuilt = prebuilt;
+        Prebuilt = prebuilt ?? (mode != MelodyBootMode.SelfHost);
         ConsoleDevice = string.IsNullOrWhiteSpace(consoleDevice) ? null : consoleDevice;
         GraceSeconds = Math.Clamp(graceSeconds, MinGraceSeconds, MaxGraceSeconds);
         DevChannelEnabled = devChannelEnabled;
@@ -66,11 +69,21 @@ public sealed class BootConfig
             : new Dictionary<string, string>(rawParameters, StringComparer.Ordinal);
     }
 
-    /// <summary>Gets the boot mode (<c>melody.mode=selfhost|dev</c>).</summary>
+    /// <summary>Gets the boot mode (<c>melody.mode=standard|dev|selfhost</c>, defaulting to <see cref="MelodyBootMode.Standard"/>).</summary>
     public MelodyBootMode Mode { get; }
 
-    /// <summary>Gets a value indicating whether prebuilt generation launch without initial build was explicitly requested (<c>melody.prebuilt=1</c>).</summary>
+    /// <summary>
+    /// Gets a value indicating whether prebuilt generation launch without boot-time source compilation is active
+    /// (defaults to <see langword="true"/> in <see cref="MelodyBootMode.Standard"/> and <see cref="MelodyBootMode.Dev"/>,
+    /// and <see langword="false"/> in opt-in <see cref="MelodyBootMode.SelfHost"/> unless <c>melody.prebuilt=1</c> is set).
+    /// </summary>
     public bool Prebuilt { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether on-device OS self-hosting rebuilds are permitted in this boot mode
+    /// (<see cref="MelodyBootMode.SelfHost"/> without <see cref="Prebuilt"/>).
+    /// </summary>
+    public bool CanSelfHostRebuild => Mode == MelodyBootMode.SelfHost && !Prebuilt;
 
     /// <summary>Gets the requested serial console device (from <c>melody.console=</c> or <c>console=</c>).</summary>
     public string? ConsoleDevice { get; }
@@ -147,8 +160,8 @@ public sealed class BootConfig
         }
 
         List<string> tokens = Tokenize(commandLine);
-        MelodyBootMode mode = MelodyBootMode.SelfHost;
-        bool prebuilt = false;
+        MelodyBootMode mode = MelodyBootMode.Standard;
+        bool? prebuiltExplicit = null;
         string? melodyConsole = null;
         string? kernelConsole = null;
         int graceSec = DefaultGraceSeconds;
@@ -192,11 +205,15 @@ public sealed class BootConfig
                     {
                         mode = MelodyBootMode.SelfHost;
                     }
+                    else if (string.Equals(value, "standard", StringComparison.OrdinalIgnoreCase))
+                    {
+                        mode = MelodyBootMode.Standard;
+                    }
 
                     break;
 
                 case "melody.prebuilt":
-                    prebuilt = ParseBoolFlag(value);
+                    prebuiltExplicit = ParseBoolFlag(value);
                     break;
 
                 case "melody.console":
@@ -261,7 +278,7 @@ public sealed class BootConfig
 
         return new BootConfig(
             mode: mode,
-            prebuilt: prebuilt,
+            prebuilt: prebuiltExplicit,
             consoleDevice: melodyConsole ?? kernelConsole,
             graceSeconds: graceSec,
             devChannelEnabled: devChannel,

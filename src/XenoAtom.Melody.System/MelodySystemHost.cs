@@ -404,14 +404,28 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             // Start GuestDevChannelHost if an injected stream is provided OR dev_channel=1 on Linux.
             StartDevChannelIfConfigured(devChannelCts.Token);
 
-            // Optionally launch non-blocking startup verification checks (SDK self-test & confined DemoApp).
+            // Optionally launch non-blocking startup verification checks (optional SDK self-test & confined DemoApp).
             if (_options.RunStartupVerification)
             {
                 lock (_stateLock)
                 {
                     if (_shutdownRequested == 0)
                     {
-                        _ = TriggerSelfTestAsync(loopCts.Token);
+                        if (_options.SelfTestService is not null ||
+                            DotNetSelfTestService.IsSdkInstalled(_selfTestService.Options.DotnetRoot))
+                        {
+                            _ = TriggerSelfTestAsync(loopCts.Token);
+                        }
+                        else
+                        {
+                            _selfTestStatus = "RUNTIME-ONLY (no optional SDK)";
+                            if (_renderer is not null)
+                            {
+                                _renderer.State.SelfBuildStatus = BuildCombinedStatusLine(_selfTestStatus, _demoAppStatus);
+                            }
+                            _logger.Info("selftest", "Optional .NET SDK not installed; running in runtime-only OS mode.");
+                        }
+
                         _ = RunDemoAppVerificationAsync(loopCts.Token);
                     }
                 }
@@ -676,7 +690,14 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
                     _logger.Info("input", $"Dashboard button activated: {buttonId}");
                     if (buttonId == DiagnosticButtonId.Rebuild)
                     {
-                        triggerRebuild = true;
+                        if (_bootConfig.CanSelfHostRebuild || _options.RebuildExecutor is not null)
+                        {
+                            triggerRebuild = true;
+                        }
+                        else
+                        {
+                            _logger.Warn("system", "Rebuild button ignored: OS is running in prebuilt runtime mode (requires melody.mode=selfhost).");
+                        }
                     }
                     else if (buttonId == DiagnosticButtonId.SelfTest)
                     {
@@ -787,7 +808,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         return Task.FromResult(BuildInspectSnapshot(includeUiTree));
     }
 
-    private async Task<GuestRebuildResult> HandleGuestRebuildAsync(string? target, bool restartAfterBuild, CancellationToken cancellationToken)
+    internal async Task<GuestRebuildResult> HandleGuestRebuildAsync(string? target, bool restartAfterBuild, CancellationToken cancellationToken)
     {
         _logger.Info("dev-channel", $"Received guest_rebuild (target='{target ?? "(default)"}', restartAfterBuild={restartAfterBuild}).");
 
@@ -798,6 +819,15 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         }
         else
         {
+            if (!_bootConfig.CanSelfHostRebuild)
+            {
+                return new GuestRebuildResult(
+                    Succeeded: false,
+                    Generation: _generationId,
+                    DurationMs: 0,
+                    Output: $"On-device OS rebuild is unavailable in mode='{_bootConfig.Mode}' (prebuilt={_bootConfig.Prebuilt}). Boot with melody.mode=selfhost and an optional .NET SDK, or supply a custom rebuild executor.");
+            }
+
             if (!restartAfterBuild || !_options.ExitOnRebuildRequest ||
                 (target is not null && target != "XenoAtom.Melody.System"))
             {
@@ -805,8 +835,6 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
                     "No build executor is configured. Only a restart request for the default System target can be queued; no build was performed.");
             }
 
-            // This is a queued supervisor request, not a completed build. PID 1 must
-            // implement exit-code dispatch before it can activate a new generation.
             lock (_stateLock)
             {
                 _renderer?.State.ActivateButton(DiagnosticButtonId.Rebuild);
@@ -816,7 +844,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
                 Succeeded: true,
                 Generation: _generationId,
                 DurationMs: 0,
-                Output: $"Rebuild request queued for '{target ?? "default"}'; no build performed in Stage 2. Exit {(int)SystemExitCode.RebuildRequested} requires PID 1 rebuild support.");
+                Output: $"Rebuild request queued for '{target ?? "default"}'; exiting with code {(int)SystemExitCode.RebuildRequested} so Stage 1 PID 1 performs the self-host rebuild.");
         }
 
         if (result.Succeeded && restartAfterBuild && _options.ExitOnRebuildRequest)
@@ -1262,16 +1290,26 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         {
             mode = MelodyBootMode.SelfHost;
         }
+        else if (string.Equals(envBootMode, "standard", StringComparison.OrdinalIgnoreCase))
+        {
+            mode = MelodyBootMode.Standard;
+        }
+
+        bool? effectivePrebuilt = parsed.RawParameters.ContainsKey("melody.prebuilt")
+            ? parsed.Prebuilt
+            : null;
 
         return new BootConfig(
             mode: mode,
-            prebuilt: parsed.Prebuilt,
+            prebuilt: effectivePrebuilt,
             consoleDevice: parsed.ConsoleDevice,
             graceSeconds: parsed.GraceSeconds,
             devChannelEnabled: devChannel,
             maxAttempts: parsed.MaxAttempts,
             rootDevice: parsed.RootDevice,
-            rawParameters: parsed.RawParameters);
+            rawParameters: parsed.RawParameters,
+            installTarget: parsed.InstallTarget,
+            installForce: parsed.InstallForce);
     }
 
     private static string FormatKernelSummary(in KernelFeatures f)

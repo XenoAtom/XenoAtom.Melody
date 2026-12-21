@@ -183,15 +183,11 @@ public static class NativeAotCrossBuilder
 
     /// <summary>
     /// Publishes framework-dependent Stage 2 managed assemblies (<c>XenoAtom.Melody.System</c> and
-    /// <c>XenoAtom.Melody.DemoApp</c>) for <paramref name="architecture"/> into <paramref name="outputDirectory"/>.
+    /// <c>XenoAtom.Melody.DemoApp</c>) into isolated <c>system/</c> and <c>demoapp/</c> subdirectories beneath
+    /// <paramref name="outputDirectory"/> so <see cref="Runtime.MelodySharedFrameworkPacker"/> can construct the
+    /// layered <c>XenoAtom.Melody.App</c> shared framework and clean per-app packages.
     /// </summary>
-    /// <param name="repoRoot">Repository root containing <c>src/</c>.</param>
-    /// <param name="outputDirectory">Destination directory for published Stage 2 files.</param>
-    /// <param name="architecture">Target guest architecture.</param>
-    /// <param name="offline">When <see langword="true"/>, passes <c>--no-restore</c>.</param>
-    /// <param name="logger">Logger for progress output.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    public static async Task PublishStage2Async(
+    public static async Task<(string SystemDirectory, string DemoAppDirectory)> PublishStage2SplitAsync(
         string repoRoot,
         string outputDirectory,
         TargetArchitecture architecture,
@@ -203,53 +199,86 @@ public static class NativeAotCrossBuilder
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
         ArgumentNullException.ThrowIfNull(logger);
 
-        var rid = GetLinuxMuslRid(architecture);
         var fullOut = Path.GetFullPath(outputDirectory);
         if (Directory.Exists(fullOut))
         {
             Directory.Delete(fullOut, recursive: true);
         }
 
-        Directory.CreateDirectory(fullOut);
+        var systemDir = Path.Combine(fullOut, "system");
+        var demoAppDir = Path.Combine(fullOut, "demoapp");
+        Directory.CreateDirectory(systemDir);
+        Directory.CreateDirectory(demoAppDir);
 
-        var projects = new[]
-        {
+        await PublishFrameworkDependentProjectAsync(
+            repoRoot,
             Path.Combine(repoRoot, "src", "XenoAtom.Melody.System", "XenoAtom.Melody.System.csproj"),
-            Path.Combine(repoRoot, "src", "XenoAtom.Melody.DemoApp", "XenoAtom.Melody.DemoApp.csproj"),
-        };
+            systemDir,
+            architecture,
+            offline,
+            logger,
+            cancellationToken).ConfigureAwait(false);
 
+        await PublishFrameworkDependentProjectAsync(
+            repoRoot,
+            Path.Combine(repoRoot, "src", "XenoAtom.Melody.DemoApp", "XenoAtom.Melody.DemoApp.csproj"),
+            demoAppDir,
+            architecture,
+            offline,
+            logger,
+            cancellationToken).ConfigureAwait(false);
+
+        return (systemDir, demoAppDir);
+    }
+
+    /// <summary>
+    /// Publishes a single framework-dependent managed project for <paramref name="architecture"/> into <paramref name="outputDirectory"/>.
+    /// </summary>
+    public static async Task PublishFrameworkDependentProjectAsync(
+        string repoRoot,
+        string projectPath,
+        string outputDirectory,
+        TargetArchitecture architecture,
+        bool offline,
+        Logger logger,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        if (!File.Exists(projectPath))
+        {
+            throw new FileNotFoundException($"Managed project not found: '{projectPath}'.", projectPath);
+        }
+
+        var rid = GetLinuxMuslRid(architecture);
         var env = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
             ["DOTNET_NOLOGO"] = "1",
         };
 
-        foreach (var project in projects)
+        logger.Info($"Publishing '{Path.GetFileNameWithoutExtension(projectPath)}' ({rid})...");
+        var args = new List<string>
         {
-            if (!File.Exists(project))
-            {
-                throw new FileNotFoundException($"Stage 2 project not found: '{project}'.", project);
-            }
-
-            logger.Info($"Publishing Stage 2 '{Path.GetFileNameWithoutExtension(project)}' ({rid})...");
-            var args = new List<string>
-            {
-                "publish",
-                Path.GetFullPath(project),
-                "-c", "Release",
-                "-r", rid,
-                "--no-self-contained",
-                "-p:RestoreIgnoreFailedSources=true",
-                "-o", fullOut,
-            };
-            if (offline)
-            {
-                args.Add("--no-restore");
-            }
-
-            var dotnetExe = ResolveDotNetExecutable();
-            await RunProcessAsync(dotnetExe, args, repoRoot, env, cancellationToken).ConfigureAwait(false);
+            "publish",
+            Path.GetFullPath(projectPath),
+            "-c", "Release",
+            "-r", rid,
+            "--no-self-contained",
+            "-p:RestoreIgnoreFailedSources=true",
+            "-o", Path.GetFullPath(outputDirectory),
+        };
+        if (offline)
+        {
+            args.Add("--no-restore");
         }
+
+        var dotnetExe = ResolveDotNetExecutable();
+        var projectDir = Path.GetDirectoryName(Path.GetFullPath(projectPath))!;
+        await RunProcessAsync(dotnetExe, args, projectDir, env, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

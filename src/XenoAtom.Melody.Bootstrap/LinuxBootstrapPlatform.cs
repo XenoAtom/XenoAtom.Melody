@@ -81,7 +81,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             return true;
         }
 
-        return MountExt4Partition(config.RootDevice);
+        return MountExistingPersistentPartition(config.RootDevice);
     }
 
     /// <inheritdoc />
@@ -135,7 +135,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         if (inspection.HasMelodyLayout && !config.InstallForce)
         {
             _logger.Info("installer", $"Detected existing Melody GPT installation on '{targetDisk}'; mounting persistent '{dataPart}' on /melody.");
-            return MountExt4Partition(dataPart);
+            return MountExistingPersistentPartition(dataPart);
         }
 
         if (inspection.Kind != DiskPartitionTableKind.Blank && !config.InstallForce)
@@ -215,9 +215,123 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         if (!res.Succeeded)
         {
             _logger.Error("bootstrap", $"Failed to mount persistent storage '{devicePath}' on /melody: {res.Error}");
+            return false;
         }
 
-        return res.Succeeded;
+        _ = MelodyInstaller.SyncPersistentSharedFrameworks();
+        return true;
+    }
+
+    private bool MountExistingPersistentPartition(string devicePath)
+    {
+        // Preserve any prebuilt generation staged in the booted initramfs before mounting /melody over it,
+        // so booting a newer OS image against an existing persistent disk activates it safely as a pending
+        // generation while preserving the previous confirmed generation and its exact shared framework for rollback.
+        string? stagedInitramfsBin = null;
+        string? stagedInitramfsGenId = null;
+        try
+        {
+            if (Directory.Exists("/melody/bin"))
+            {
+                var initramfsStore = new GenerationStore("/melody/bin");
+                BootRecord initramfsRecord = initramfsStore.LoadBootRecord(out bool corrupted);
+                if (!corrupted && !string.IsNullOrWhiteSpace(initramfsRecord.ConfirmedGenerationId))
+                {
+                    string srcGenDir = initramfsStore.GetGenerationDirectory(initramfsRecord.ConfirmedGenerationId);
+                    if (Directory.Exists(srcGenDir))
+                    {
+                        stagedInitramfsGenId = initramfsRecord.ConfirmedGenerationId;
+                        stagedInitramfsBin = Path.Combine("/run", "melody-upgrade-stage-" + Guid.NewGuid().ToString("N")[..8]);
+                        CopyDirectorySimple(srcGenDir, stagedInitramfsBin);
+                    }
+                }
+            }
+
+            if (!MountExt4Partition(devicePath))
+            {
+                return false;
+            }
+
+            if (stagedInitramfsGenId is not null && stagedInitramfsBin is not null)
+            {
+                StageBootImageUpgradeIfNewer(
+                    _generationStore,
+                    stagedInitramfsGenId,
+                    stagedInitramfsBin,
+                    _logger);
+            }
+
+            return true;
+        }
+        finally
+        {
+            if (stagedInitramfsBin is not null && Directory.Exists(stagedInitramfsBin))
+            {
+                try { Directory.Delete(stagedInitramfsBin, recursive: true); } catch { }
+            }
+        }
+    }
+
+    internal static bool StageBootImageUpgradeIfNewer(
+        GenerationStore persistentStore,
+        string bootGenerationId,
+        string stagedBootGenerationDirectory,
+        BoundedRingLogger? logger = null)
+    {
+        ArgumentNullException.ThrowIfNull(persistentStore);
+        if (string.IsNullOrWhiteSpace(bootGenerationId) || !Directory.Exists(stagedBootGenerationDirectory))
+        {
+            return false;
+        }
+
+        BootRecord persistentRecord = persistentStore.LoadBootRecord(out _);
+        if (string.Equals(persistentRecord.ConfirmedGenerationId, bootGenerationId, StringComparison.Ordinal) ||
+            string.Equals(persistentRecord.PendingGenerationId, bootGenerationId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        string targetGenDir = persistentStore.GetGenerationDirectory(bootGenerationId);
+        if (Directory.Exists(targetGenDir))
+        {
+            // This generation was already staged on disk previously (e.g. rolled back or superseded);
+            // do not re-arm it as pending on reboot.
+            return false;
+        }
+
+        string tempDest = targetGenDir + ".tmp." + Guid.NewGuid().ToString("N")[..8];
+        try
+        {
+            CopyDirectorySimple(stagedBootGenerationDirectory, tempDest);
+            Directory.Move(tempDest, targetGenDir);
+        }
+        catch
+        {
+            if (Directory.Exists(tempDest))
+            {
+                try { Directory.Delete(tempDest, recursive: true); } catch { }
+            }
+
+            throw;
+        }
+
+        persistentStore.RecordPendingGeneration(bootGenerationId);
+        logger?.Info("bootstrap", $"Staged upgraded prebuilt generation '{bootGenerationId}' as pending (rollback preserved: '{persistentRecord.ConfirmedGenerationId ?? "none"}').");
+        return true;
+    }
+
+    private static void CopyDirectorySimple(string sourceDir, string destDir)
+    {
+        Directory.CreateDirectory(destDir);
+        foreach (string subDir in Directory.EnumerateDirectories(sourceDir))
+        {
+            CopyDirectorySimple(subDir, Path.Combine(destDir, Path.GetFileName(subDir)));
+        }
+
+        foreach (string file in Directory.EnumerateFiles(sourceDir))
+        {
+            File.Copy(file, Path.Combine(destDir, Path.GetFileName(file)), overwrite: true);
+        }
     }
 
     /// <inheritdoc />
@@ -287,7 +401,12 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             ["TMPDIR"] = "/tmp",
             ["DOTNET_EnableWriteXorExecute"] = "1",
             ["MELODY_DEV_CHANNEL"] = config.DevChannelEnabled ? "1" : "0",
-            ["MELODY_BOOT_MODE"] = config.Mode == MelodyBootMode.Dev ? "dev" : "selfhost",
+            ["MELODY_BOOT_MODE"] = config.Mode switch
+            {
+                MelodyBootMode.Dev => "dev",
+                MelodyBootMode.SelfHost => "selfhost",
+                _ => "standard",
+            },
         };
 
         Directory.CreateDirectory("/run/melody-system");

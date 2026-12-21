@@ -91,6 +91,7 @@ public sealed class InitramfsBuilder
         "/usr/lib",
         "/mnt",
         "/melody",
+        "/melody/apps",
     ];
 
     private const string DefaultEtcPasswd =

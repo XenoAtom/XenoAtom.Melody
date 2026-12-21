@@ -120,6 +120,7 @@ public static class Program
         string? featuresCsv = null;
         var compressInitramfs = true;
         var skipShim = false;
+        var withManagedOs = false;
         string? initBinaryPath = null;
         string? efiLoaderPath = null;
         string? packKernelPath = null;
@@ -513,6 +514,7 @@ public static class Program
                 { "version=", "Recorded semantic version for MinVerSkip=true when packing guest sources {VERSION}", v => recordedVersion = v },
                 { "zig=", "Explicit path to zig executable {PATH}", v => zigPath = v },
                 { "hw-gpu", "Include bare-metal GPU kernel modules (drm-hw) and pinned GPU firmware blobs", v => includeHwGpu = v is not null },
+                { "with-managed-os", "Also publish and pack prebuilt .NET 11 runtime, XenoAtom.Melody.App shared framework, Stage 2 host generation, and /melody/apps/melody.demo", v => withManagedOs = v is not null },
                 new HelpOption(),
                 async (ctx, _) =>
                 {
@@ -632,6 +634,37 @@ public static class Program
                             ctx.Error.WriteLine($"ERROR: [elf-closure] {v}");
                         }
                         return 1;
+                    }
+
+                    if (withManagedOs)
+                    {
+                        var sdkRid = NativeAotCrossBuilder.GetLinuxMuslRid(targetArch);
+                        if (!manifest.DotNetSdk.TryGetValue(sdkRid, out var sdkArtifact))
+                        {
+                            throw new InvalidDataException($".NET SDK artifact for '{sdkRid}' is not defined in '{lockPath}'.");
+                        }
+
+                        var sdkTarballPath = await cache.EnsureArtifactAsync(sdkArtifact.Url, sdkArtifact.Sha256, sdkArtifact.Sha512, cancellationToken).ConfigureAwait(false);
+                        var repoRootForOs = Path.GetDirectoryName(Path.GetFullPath(lockPath)) ?? Directory.GetCurrentDirectory();
+                        var stage2Dir = Path.Combine(outputDir, $"stage2-{sdkRid}");
+                        var (sysDir, appDir) = await NativeAotCrossBuilder.PublishStage2SplitAsync(
+                            repoRootForOs,
+                            stage2Dir,
+                            targetArch,
+                            offline,
+                            logger,
+                            cancellationToken).ConfigureAwait(false);
+
+                        var (genId, fwResult) = MelodyDevOrchestrator.PackManagedOsIntoInitramfs(
+                            initramfs,
+                            sdkTarballPath,
+                            sdkArtifact.Version,
+                            sdkRid,
+                            sysDir,
+                            appDir,
+                            "os",
+                            logger);
+                        ctx.Out.WriteLine($"Packed prebuilt managed OS generation '{genId}' with shared framework '{fwResult.FrameworkName} {fwResult.FrameworkVersion}'.");
                     }
 
                     var initramfsFile = Path.Combine(outputDir, "initramfs.cpio.gz");

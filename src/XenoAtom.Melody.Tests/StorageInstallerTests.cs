@@ -254,6 +254,9 @@ public sealed class StorageInstallerTests
             string stageDir = Path.Combine(tempDir, "stage");
             Directory.CreateDirectory(Path.Combine(stageDir, "bin", "gen-v1"));
             File.WriteAllText(Path.Combine(stageDir, "bin", "gen-v1", "XenoAtom.Melody.System.dll"), "demo-dll");
+            Directory.CreateDirectory(Path.Combine(stageDir, "apps", "melody.demo"));
+            File.WriteAllText(Path.Combine(stageDir, "apps", "melody.demo", "XenoAtom.Melody.DemoApp.dll"), "demo-app");
+            File.WriteAllText(Path.Combine(stageDir, "apps", "melody.demo", "melody-app.json"), "{}");
 
             string mountDir = Path.Combine(tempDir, "melody");
             var runner = new FakeInstallerCommandRunner();
@@ -288,8 +291,11 @@ public sealed class StorageInstallerTests
             CollectionAssert.Contains(runner.Invocations[1].Arguments.ToList(), "MelodyData");
             CollectionAssert.Contains(runner.Invocations[1].Arguments.ToList(), diskPath + "2");
 
-            // Staged payload + install manifest written to mount
+            // Staged payload (/melody/bin + /melody/apps + /melody/shared) + install manifest written to mount
             Assert.IsTrue(File.Exists(Path.Combine(mountDir, "bin", "gen-v1", "XenoAtom.Melody.System.dll")));
+            Assert.IsTrue(File.Exists(Path.Combine(mountDir, "apps", "melody.demo", "XenoAtom.Melody.DemoApp.dll")));
+            Assert.IsTrue(File.Exists(Path.Combine(mountDir, "apps", "melody.demo", "melody-app.json")));
+            Assert.IsTrue(Directory.Exists(Path.Combine(mountDir, "shared")));
             string manifestPath = Path.Combine(mountDir, "config", "install-manifest.json");
             Assert.IsTrue(File.Exists(manifestPath));
             string manifest = File.ReadAllText(manifestPath);
@@ -301,6 +307,39 @@ public sealed class StorageInstallerTests
             GptInspectionResult inspect = GptDiskFormatter.Inspect(verifyStream, diskSize);
             Assert.AreEqual(DiskPartitionTableKind.Gpt, inspect.Kind);
             Assert.IsTrue(inspect.HasMelodyLayout);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void MelodyInstaller_SyncPersistentSharedFrameworks_PreservesExistingImmutableVersions()
+    {
+        string tempDir = Directory.CreateTempSubdirectory("melody-sync-fw-").FullName;
+        try
+        {
+            string persistentShared = Path.Combine(tempDir, "persistent");
+            string runtime1 = Path.Combine(tempDir, "runtime1");
+            string runtime2 = Path.Combine(tempDir, "runtime2");
+
+            string r1Fw = Path.Combine(runtime1, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-gaaaaaaaa");
+            Directory.CreateDirectory(r1Fw);
+            File.WriteAllText(Path.Combine(r1Fw, "XenoAtom.Melody.dll"), "v1");
+
+            MelodyInstaller.SyncPersistentSharedFrameworks(persistentShared, runtime1);
+            Assert.AreEqual("v1", File.ReadAllText(Path.Combine(persistentShared, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-gaaaaaaaa", "XenoAtom.Melody.dll")));
+
+            string r2Fw = Path.Combine(runtime2, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-gbbbbbbbb");
+            Directory.CreateDirectory(r2Fw);
+            File.WriteAllText(Path.Combine(r2Fw, "XenoAtom.Melody.dll"), "v2");
+
+            MelodyInstaller.SyncPersistentSharedFrameworks(persistentShared, runtime2);
+            // Both versions exist persistently AND runtime2 can reach v1 for rollback!
+            Assert.AreEqual("v1", File.ReadAllText(Path.Combine(persistentShared, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-gaaaaaaaa", "XenoAtom.Melody.dll")));
+            Assert.AreEqual("v2", File.ReadAllText(Path.Combine(persistentShared, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-gbbbbbbbb", "XenoAtom.Melody.dll")));
+            Assert.AreEqual("v1", File.ReadAllText(Path.Combine(runtime2, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-gaaaaaaaa", "XenoAtom.Melody.dll")));
         }
         finally
         {

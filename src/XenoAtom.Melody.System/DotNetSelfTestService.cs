@@ -134,6 +134,46 @@ public sealed class DotNetSelfTestService
     /// <summary>Gets the configured options.</summary>
     public DotNetSelfTestOptions Options => SnapshotOptions(_options);
 
+    /// <summary>
+    /// Returns <see langword="true"/> if an optional <c>.NET SDK</c> directory is installed under <paramref name="dotnetRoot"/>.
+    /// Standard Melody OS runtime images ship only <c>host/</c> and <c>shared/</c> without the SDK.
+    /// </summary>
+    public static bool IsSdkInstalled(string dotnetRoot)
+    {
+        if (string.IsNullOrWhiteSpace(dotnetRoot))
+        {
+            return false;
+        }
+
+        string sdkDir = Path.Combine(dotnetRoot, "sdk");
+        try
+        {
+            if (!Directory.Exists(sdkDir))
+            {
+                return false;
+            }
+
+            foreach (string versionDir in Directory.EnumerateDirectories(sdkDir))
+            {
+                if (File.Exists(Path.Combine(versionDir, "dotnet.dll")) &&
+                    File.Exists(Path.Combine(versionDir, "MSBuild.dll")))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Creates the minimal, network-free SDK self-test capability request.</summary>
     public static ComponentManifest CreateManifest() => new()
     {
@@ -220,6 +260,13 @@ public sealed class DotNetSelfTestService
             string missing = $"SDK MISSING ({_options.DotnetExecutable} not found)";
             _logger?.Warn("selftest", missing);
             return new DotNetSelfTestResult(false, -1, sw.ElapsedMilliseconds, missing, $"FAIL: {missing}");
+        }
+
+        if (_runner is ConfinedSelfTestProcessRunner && !IsSdkInstalled(_options.DotnetRoot))
+        {
+            const string skipped = "SKIPPED (runtime-only OS; optional .NET SDK not installed)";
+            _logger?.Info("selftest", skipped);
+            return new DotNetSelfTestResult(false, 0, sw.ElapsedMilliseconds, skipped, skipped);
         }
 
         string tempRoot = Path.GetFullPath(_options.TempRootDirectory);

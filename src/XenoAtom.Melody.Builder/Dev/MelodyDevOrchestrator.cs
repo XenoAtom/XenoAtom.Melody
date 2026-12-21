@@ -23,6 +23,7 @@ using XenoAtom.Melody.Builder.Initramfs;
 using XenoAtom.Melody.Builder.Kernel;
 using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Qemu;
+using XenoAtom.Melody.Builder.Runtime;
 using XenoAtom.Melody.Builder.Substrate;
 using XenoAtom.UnixTools;
 
@@ -140,7 +141,7 @@ public sealed record MelodyDevBuildResult(
 /// </summary>
 public static class MelodyDevOrchestrator
 {
-    private const string DevGenerationId = "dev";
+    private const string DevGenerationPrefix = "dev";
 
     private static readonly UnixFileMode Mode0755 =
         UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
@@ -253,7 +254,7 @@ public static class MelodyDevOrchestrator
             diskPath = Path.Combine(outDir, "melody-disk.img");
         }
 
-        string extraCmdline = "melody.mode=dev melody.prebuilt=1 melody.dev_channel=1";
+        string extraCmdline = "melody.mode=dev melody.dev_channel=1";
         if (!string.IsNullOrWhiteSpace(diskPath))
         {
             diskPath = Path.GetFullPath(diskPath);
@@ -422,7 +423,7 @@ public static class MelodyDevOrchestrator
             cancellationToken).ConfigureAwait(false);
 
         var stage2StagingDir = Path.Combine(outDir, $"stage2-{sdkRid}");
-        await NativeAotCrossBuilder.PublishStage2Async(
+        var (systemStageDir, demoAppStageDir) = await NativeAotCrossBuilder.PublishStage2SplitAsync(
             repoRoot,
             stage2StagingDir,
             options.TargetArchitecture,
@@ -514,15 +515,17 @@ public static class MelodyDevOrchestrator
             throw new InvalidDataException("Native ELF closure audit failed:" + Environment.NewLine + string.Join(Environment.NewLine, closureAudit.Violations));
         }
 
-        // 5. Pack .NET 11 runtime subset (/usr/dotnet/dotnet, host/, shared/Microsoft.NETCore.App/)
-        logger.Info($"Packing .NET {sdkArtifact.Version} runtime ({sdkRid}) into /usr/dotnet/...");
-        var runtimeFiles = PackDotNetRuntimeFromSdkTarball(sdkTarballPath, initramfs);
-        logger.Info($"Packed {runtimeFiles} .NET runtime file(s) into /usr/dotnet/.");
-
-        // 6. Pack Stage 2 generation (/melody/bin/gen-dev/) and confirmed boot-record.json
-        var stage2Files = PackHostDirectoryIntoGuest(stage2StagingDir, initramfs, $"/melody/bin/gen-{DevGenerationId}");
-        WriteBootRecord(initramfs, DevGenerationId);
-        logger.Info($"Packed {stage2Files} Stage 2 file(s) into /melody/bin/gen-{DevGenerationId}/.");
+        // 5. Pack .NET 11 runtime subset, layered XenoAtom.Melody.App shared framework,
+        //    content-addressed Stage 2 generation + integrity manifest, and distributed DemoApp.
+        PackManagedOsIntoInitramfs(
+            initramfs,
+            sdkTarballPath,
+            sdkArtifact.Version,
+            sdkRid,
+            systemStageDir,
+            demoAppStageDir,
+            DevGenerationPrefix,
+            logger);
 
         // 7. Write vmlinuz and initramfs.cpio.gz atomically
         var finalKernelPath = Path.Combine(outDir, "vmlinuz");
@@ -536,6 +539,92 @@ public static class MelodyDevOrchestrator
             initPath,
             release,
             modulePackageSet.Modules.Count);
+    }
+
+    /// <summary>
+    /// Packs the prebuilt managed Melody OS layer into <paramref name="initramfs"/>:
+    /// <list type="bullet">
+    /// <item><c>/usr/dotnet/</c> runtime subset (<c>dotnet</c>, <c>host/</c>, <c>shared/Microsoft.NETCore.App/</c>).</item>
+    /// <item>Content-addressed layered shared framework <c>/usr/dotnet/shared/XenoAtom.Melody.App/&lt;ver&gt;/</c>.</item>
+    /// <item>Content-addressed Stage 2 host <c>/melody/bin/gen-&lt;prefix&gt;-&lt;hash8&gt;/</c> with <c>rollForward: Disable</c>, <c>generation-manifest.json</c>, and <c>boot-record.json</c>.</item>
+    /// <item>Distributed framework-dependent <c>/melody/apps/melody.demo/</c> with <c>melody-app.json</c>.</item>
+    /// </list>
+    /// </summary>
+    /// <param name="initramfs">Target initramfs builder.</param>
+    /// <param name="sdkTarballPath">Path to the pinned .NET SDK tarball.</param>
+    /// <param name="sdkVersion">Pinned .NET SDK version string for logging.</param>
+    /// <param name="sdkRid">Target Linux musl RID (for example <c>linux-musl-x64</c>).</param>
+    /// <param name="systemStageDir">Published framework-dependent <c>XenoAtom.Melody.System</c> directory.</param>
+    /// <param name="demoAppStageDir">Published framework-dependent <c>XenoAtom.Melody.DemoApp</c> directory.</param>
+    /// <param name="generationPrefix">Short prefix for the content-addressed generation identifier (for example <c>dev</c> or <c>os</c>).</param>
+    /// <param name="logger">Logger instance.</param>
+    /// <returns>The generated content-addressed generation identifier and packed shared framework metadata.</returns>
+    public static (string GenerationId, MelodySharedFrameworkPackageResult SharedFramework) PackManagedOsIntoInitramfs(
+        InitramfsBuilder initramfs,
+        string sdkTarballPath,
+        string sdkVersion,
+        string sdkRid,
+        string systemStageDir,
+        string demoAppStageDir,
+        string generationPrefix,
+        Logger logger)
+    {
+        ArgumentNullException.ThrowIfNull(initramfs);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sdkTarballPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sdkVersion);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sdkRid);
+        ArgumentException.ThrowIfNullOrWhiteSpace(systemStageDir);
+        ArgumentException.ThrowIfNullOrWhiteSpace(demoAppStageDir);
+        ArgumentException.ThrowIfNullOrWhiteSpace(generationPrefix);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        logger.Info($"Packing .NET {sdkVersion} runtime ({sdkRid}) into /usr/dotnet/...");
+        var runtimeFiles = PackDotNetRuntimeFromSdkTarball(sdkTarballPath, initramfs);
+        logger.Info($"Packed {runtimeFiles} .NET runtime file(s) into /usr/dotnet/.");
+
+        var sharedFramework = MelodySharedFrameworkPacker.PackSharedFramework(
+            initramfs,
+            systemStageDir,
+            sdkRid);
+        logger.Info($"Packed shared framework '{sharedFramework.FrameworkName} {sharedFramework.FrameworkVersion}' ({sharedFramework.SharedAssemblies.Count} assemblies, parent Microsoft.NETCore.App {sharedFramework.ParentRuntimeVersion}).");
+
+        string generationId = MelodySharedFrameworkPacker.ComputeGenerationId(
+            generationPrefix,
+            systemStageDir,
+            sharedFramework);
+
+        var systemPack = MelodySharedFrameworkPacker.PackFrameworkDependentModule(
+            initramfs,
+            systemStageDir,
+            $"/melody/bin/gen-{generationId}",
+            "XenoAtom.Melody.System.dll",
+            sharedFramework,
+            appManifest: null,
+            rollForward: "Disable");
+        MelodySharedFrameworkPacker.WriteGenerationManifest(
+            initramfs,
+            generationId,
+            "XenoAtom.Melody.System.dll",
+            systemPack,
+            sharedFramework);
+        WriteBootRecord(initramfs, generationId);
+        logger.Info($"Packed {systemPack.PackedFiles.Count} Stage 2 host file(s) + integrity manifest into {systemPack.GuestDirectory}/.");
+
+        var demoAppPack = MelodySharedFrameworkPacker.PackFrameworkDependentModule(
+            initramfs,
+            demoAppStageDir,
+            $"{MelodySharedFrameworkPacker.DefaultAppsDirectory}/melody.demo",
+            "XenoAtom.Melody.DemoApp.dll",
+            sharedFramework,
+            new MelodyAppPackageSpec(
+                Id: "melody.demo",
+                Version: "0.1.0",
+                EntryAssembly: "XenoAtom.Melody.DemoApp.dll",
+                Description: "Capability-confined Melody V1b sample application"),
+            rollForward: "LatestPatch");
+        logger.Info($"Packed {demoAppPack.PackedFiles.Count} distributed app file(s) into {demoAppPack.GuestDirectory}/.");
+
+        return (generationId, sharedFramework);
     }
 
     internal static int PackDotNetRuntimeFromSdkTarball(string sdkTarballPath, InitramfsBuilder initramfs)
@@ -634,30 +723,6 @@ public static class MelodyDevOrchestrator
                string.Equals(relativePath, "shared", StringComparison.Ordinal) ||
                string.Equals(relativePath, "shared/Microsoft.NETCore.App", StringComparison.Ordinal) ||
                relativePath.StartsWith("shared/Microsoft.NETCore.App/", StringComparison.Ordinal);
-    }
-
-    internal static int PackHostDirectoryIntoGuest(string hostDirectory, InitramfsBuilder initramfs, string guestRoot)
-    {
-        var fullHost = Path.GetFullPath(hostDirectory);
-        if (!initramfs.FileSystem.TryGetEntry(guestRoot, out _))
-        {
-            var dir = initramfs.FileSystem.CreateDirectory(guestRoot, createIntermediateDirectories: true);
-            dir.Mode = Mode0755;
-        }
-
-        int count = 0;
-
-        foreach (var filePath in Directory.EnumerateFiles(fullHost, "*", SearchOption.AllDirectories).OrderBy(p => p, StringComparer.Ordinal))
-        {
-            var rel = Path.GetRelativePath(fullHost, filePath).Replace('\\', '/');
-            var guestPath = guestRoot.TrimEnd('/') + "/" + rel;
-            var bytes = File.ReadAllBytes(filePath);
-            var isExecutable = !rel.Contains('.', StringComparison.Ordinal) || rel.EndsWith(".so", StringComparison.OrdinalIgnoreCase);
-            initramfs.AddOrReplaceFile(guestPath, bytes, isExecutable ? Mode0755 : Mode0644);
-            count++;
-        }
-
-        return count;
     }
 
     private static void WriteBootRecord(InitramfsBuilder initramfs, string generationId)

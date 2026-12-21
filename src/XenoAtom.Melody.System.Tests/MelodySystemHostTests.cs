@@ -415,7 +415,7 @@ public sealed class MelodySystemHostTests
         using var host = new MelodySystemHost(new MelodySystemHostOptions
         {
             GenerationId = "gen-rebuild-btn",
-            BootConfig = new BootConfig(mode: MelodyBootMode.Dev, devChannelEnabled: false),
+            BootConfig = new BootConfig(mode: MelodyBootMode.SelfHost, devChannelEnabled: false),
             ReadinessStream = readinessBuffer,
             PolicyFilePath = null,
             SwapchainOverride = swapchain,
@@ -575,6 +575,156 @@ public sealed class MelodySystemHostTests
         {
             Directory.Delete(tempRoot, recursive: true);
         }
+    }
+
+    [TestMethod]
+    public void DemoAppLauncher_ResolvesInstalledAppViaMelodyAppManifest_AndSelfTestDetectsRuntimeOnlyImage()
+    {
+        string tempRoot = Directory.CreateTempSubdirectory("melody-apps-resolve-").FullName;
+        try
+        {
+            string demoDir = Path.Combine(tempRoot, "apps", DefaultPolicyFactory.DemoComponentId);
+            Directory.CreateDirectory(demoDir);
+            string demoDll = Path.Combine(demoDir, DefaultPolicyFactory.DemoEntryAssembly);
+            File.WriteAllBytes(demoDll, [0x4D, 0x5A]);
+            File.WriteAllText(Path.Combine(demoDir, "XenoAtom.Melody.DemoApp.runtimeconfig.json"),
+                """{"runtimeOptions":{"tfm":"net11.0","framework":{"name":"XenoAtom.Melody.App","version":"0.1.0"}}}""");
+            File.WriteAllText(Path.Combine(demoDir, "XenoAtom.Melody.DemoApp.deps.json"), "{}");
+            var manifest = new MelodyAppManifest
+            {
+                Id = DefaultPolicyFactory.DemoComponentId,
+                Version = "0.1.0",
+                EntryAssembly = DefaultPolicyFactory.DemoEntryAssembly,
+            };
+            File.WriteAllText(Path.Combine(demoDir, MelodySharedFrameworkInfo.ManifestFileName), manifest.ToJson());
+
+            var catalog = DefaultPolicyFactory.CreateDefaultPolicyCatalog("gen-apps");
+            var launcher = new DemoAppLauncher(
+                new CapabilityBroker(catalog),
+                new ComponentSupervisor(),
+                new XenoAtom.Melody.Graphics.Compositor.CompositorSurfaceTable(),
+                new DemoAppLauncherOptions { AppsRootDirectory = Path.Combine(tempRoot, "apps") });
+
+            Assert.AreEqual(demoDll, launcher.ResolveDemoAssemblyPath(out string? err));
+            Assert.IsNull(err);
+
+            // Runtime-only image and empty sdk/ directory must both return false; require dotnet.dll + MSBuild.dll!
+            string runtimeOnlyDotnet = Path.Combine(tempRoot, "dotnet-runtime");
+            Directory.CreateDirectory(Path.Combine(runtimeOnlyDotnet, "shared", "Microsoft.NETCore.App", "11.0.1"));
+            Assert.IsFalse(DotNetSelfTestService.IsSdkInstalled(runtimeOnlyDotnet));
+
+            string sdkVerDir = Path.Combine(runtimeOnlyDotnet, "sdk", "11.0.101");
+            Directory.CreateDirectory(sdkVerDir);
+            Assert.IsFalse(DotNetSelfTestService.IsSdkInstalled(runtimeOnlyDotnet), "Empty sdk/<ver> directory must not count as installed SDK.");
+
+            File.WriteAllBytes(Path.Combine(sdkVerDir, "dotnet.dll"), [1]);
+            File.WriteAllBytes(Path.Combine(sdkVerDir, "MSBuild.dll"), [1]);
+            Assert.IsTrue(DotNetSelfTestService.IsSdkInstalled(runtimeOnlyDotnet));
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void DemoAppLauncher_FailsClosedOnMissingMalformedOrMismatchedAppManifestAndRuntimeConfig()
+    {
+        string tempRoot = Directory.CreateTempSubdirectory("melody-apps-failclosed-").FullName;
+        try
+        {
+            string appsRoot = Path.Combine(tempRoot, "apps");
+            string demoDir = Path.Combine(appsRoot, DefaultPolicyFactory.DemoComponentId);
+            Directory.CreateDirectory(demoDir);
+            string demoDll = Path.Combine(demoDir, DefaultPolicyFactory.DemoEntryAssembly);
+            File.WriteAllBytes(demoDll, [0x4D, 0x5A]);
+            File.WriteAllText(Path.Combine(demoDir, "XenoAtom.Melody.DemoApp.deps.json"), "{}");
+            File.WriteAllText(Path.Combine(demoDir, "XenoAtom.Melody.DemoApp.runtimeconfig.json"),
+                """{"runtimeOptions":{"tfm":"net11.0","framework":{"name":"XenoAtom.Melody.App","version":"0.1.0"}}}""");
+
+            var launcher = new DemoAppLauncher(
+                new CapabilityBroker(DefaultPolicyFactory.CreateDefaultPolicyCatalog("gen-fc")),
+                new ComponentSupervisor(),
+                new XenoAtom.Melody.Graphics.Compositor.CompositorSurfaceTable(),
+                new DemoAppLauncherOptions { AppsRootDirectory = appsRoot });
+
+            // 1. Missing melody-app.json must fail closed (must NOT fall back to DLL).
+            Assert.IsNull(launcher.ResolveDemoAssemblyPath(out string? missingErr));
+            StringAssert.Contains(missingErr, "missing melody-app.json");
+
+            // 2. Malformed melody-app.json must fail closed.
+            File.WriteAllText(Path.Combine(demoDir, MelodySharedFrameworkInfo.ManifestFileName), "{not-json");
+            Assert.IsNull(launcher.ResolveDemoAssemblyPath(out string? malformedErr));
+            StringAssert.Contains(malformedErr, "INVALID APP PACKAGE");
+
+            // 3. Mismatched framework version between melody-app.json and runtimeconfig.json must fail closed.
+            var mismatchManifest = new MelodyAppManifest
+            {
+                Id = DefaultPolicyFactory.DemoComponentId,
+                Version = "0.1.0",
+                EntryAssembly = DefaultPolicyFactory.DemoEntryAssembly,
+                FrameworkVersion = "9.9.9",
+            };
+            File.WriteAllText(Path.Combine(demoDir, MelodySharedFrameworkInfo.ManifestFileName), mismatchManifest.ToJson());
+            Assert.IsNull(launcher.ResolveDemoAssemblyPath(out string? mismatchErr));
+            StringAssert.Contains(mismatchErr, "disagrees");
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task RebuildRequest_RejectedCleanlyInPrebuiltDevAndStandardModes()
+    {
+        foreach (var mode in new[] { MelodyBootMode.Standard, MelodyBootMode.Dev })
+        {
+            const int width = 800;
+            const int height = 600;
+            using var host = new MelodySystemHost(new MelodySystemHostOptions
+            {
+                GenerationId = "gen-no-rebuild-" + mode,
+                BootConfig = new BootConfig(mode: mode, devChannelEnabled: true),
+                PolicyFilePath = null,
+                SwapchainOverride = LavapipeDrmSwapchain.CreateHeadlessSoftware(width, height),
+                EnableLinuxInputDevices = false,
+                ExitOnRebuildRequest = true,
+                Logger = new BoundedRingLogger(capacity: 32),
+            });
+
+            host.Initialize();
+
+            // Clicking REBUILD button must be rejected cleanly without queuing exit 75.
+            DiagnosticRect rebuildRect = DiagnosticSurfaceCanvas.GetButtonRect(width, height, DiagnosticButtonId.Rebuild);
+            int rx = rebuildRect.X + (rebuildRect.Width / 2);
+            int ry = rebuildRect.Y + (rebuildRect.Height / 2);
+            host.EnqueueInputEvent(new MelodyInputEvent(MelodyInputEventKind.PointerMoveAbsolute, 0, KeyTransition.Release, KeyModifiers.None, null, rx, ry, 10));
+            host.EnqueueInputEvent(new MelodyInputEvent(MelodyInputEventKind.PointerButton, UsKeyMap.BtnLeft, KeyTransition.Press, KeyModifiers.None, null, rx, ry, 20));
+            host.EnqueueInputEvent(new MelodyInputEvent(MelodyInputEventKind.PointerButton, UsKeyMap.BtnLeft, KeyTransition.Release, KeyModifiers.None, null, rx, ry, 30));
+            host.StepOnce();
+            Assert.AreNotEqual(SystemExitCode.RebuildRequested, host.ExitCode, $"Mode {mode} must not queue exit 75 on REBUILD click.");
+
+            // Direct guest_rebuild RPC must also be rejected cleanly.
+            var rpcResult = await host.HandleGuestRebuildAsync(null, restartAfterBuild: true, CancellationToken.None);
+            Assert.IsFalse(rpcResult.Succeeded);
+            StringAssert.Contains(rpcResult.Output, "melody.mode=selfhost");
+        }
+    }
+
+    [TestMethod]
+    public void ApplyBootEnvironment_PreservesInstallFlagsAndDerivesPrebuiltFromMode()
+    {
+        var baseCfg = BootConfig.Parse("melody.install=/dev/vda melody.install_force=1 melody.mode=standard");
+        Assert.IsTrue(baseCfg.Prebuilt);
+
+        var applied = MelodySystemHost.ApplyBootEnvironment(baseCfg, envDevChannel: "1", envBootMode: "selfhost");
+        Assert.AreEqual(MelodyBootMode.SelfHost, applied.Mode);
+        Assert.IsFalse(applied.Prebuilt, "Switching to selfhost without explicit melody.prebuilt must derive Prebuilt=false.");
+        Assert.IsTrue(applied.CanSelfHostRebuild);
+        Assert.AreEqual("/dev/vda", applied.InstallTarget);
+        Assert.IsTrue(applied.InstallForce);
+        Assert.IsTrue(applied.DevChannelEnabled);
     }
 
     private sealed class FakeSelfTestRunner(

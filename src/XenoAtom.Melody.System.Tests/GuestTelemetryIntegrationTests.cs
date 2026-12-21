@@ -62,7 +62,7 @@ public sealed class GuestTelemetryIntegrationTests
         using var host = new MelodySystemHost(new MelodySystemHostOptions
         {
             GenerationId = "gen-flush",
-            BootConfig = new BootConfig(devChannelEnabled: true),
+            BootConfig = new BootConfig(mode: MelodyBootMode.SelfHost, devChannelEnabled: true),
             PolicyFilePath = null,
             DevChannelStream = stream,
             SwapchainOverride = LavapipeDrmSwapchain.CreateHeadlessSoftware(320, 200),
@@ -120,7 +120,7 @@ public sealed class GuestTelemetryIntegrationTests
             using var host = new MelodySystemHost(new MelodySystemHostOptions
             {
                 GenerationId = "gen-e2e-99",
-                BootConfig = new BootConfig(mode: MelodyBootMode.Dev, devChannelEnabled: true),
+                BootConfig = new BootConfig(mode: MelodyBootMode.SelfHost, devChannelEnabled: true),
                 ReadinessStream = readinessStream,
                 PolicyFilePath = null,
                 SourceRootDirectory = guestSrcRoot,

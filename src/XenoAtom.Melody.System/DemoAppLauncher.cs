@@ -4,6 +4,7 @@
 
 using System.Buffers;
 using System.Globalization;
+using System.Text.Json;
 using XenoAtom.Linux;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
@@ -27,8 +28,11 @@ public sealed class DemoAppLauncherOptions
     /// <summary>Gets or sets the <c>DOTNET_ROOT</c> directory (defaults to <c>/usr/dotnet</c>).</summary>
     public string DotnetRoot { get; set; } = "/usr/dotnet";
 
-    /// <summary>Gets or sets the path to <c>XenoAtom.Melody.DemoApp.dll</c> inside the active generation.</summary>
+    /// <summary>Gets or sets the path to <c>XenoAtom.Melody.DemoApp.dll</c> (overrides discovery in <see cref="AppsRootDirectory"/>).</summary>
     public string? DemoAppAssemblyPath { get; set; }
+
+    /// <summary>Gets or sets the root directory of installed Melody applications (defaults to <c>/melody/apps</c>).</summary>
+    public string AppsRootDirectory { get; set; } = MelodySharedFrameworkInfo.DefaultAppsDirectory;
 
     /// <summary>Gets or sets the unprivileged UID assigned to the confined demo app (default 65534).</summary>
     public uint UnprivilegedUid { get; set; } = 65534;
@@ -108,6 +112,9 @@ public sealed class DemoAppLauncher
             DotnetExecutable = options.DotnetExecutable,
             DotnetRoot = options.DotnetRoot,
             DemoAppAssemblyPath = options.DemoAppAssemblyPath,
+            AppsRootDirectory = string.IsNullOrWhiteSpace(options.AppsRootDirectory)
+                ? MelodySharedFrameworkInfo.DefaultAppsDirectory
+                : options.AppsRootDirectory,
             UnprivilegedUid = options.UnprivilegedUid,
             UnprivilegedGid = options.UnprivilegedGid,
             SessionTimeout = options.SessionTimeout,
@@ -223,10 +230,10 @@ public sealed class DemoAppLauncher
             return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, msg);
         }
 
-        string demoDll = ResolveDemoAssemblyPath();
-        if (!File.Exists(demoDll))
+        string? demoDll = ResolveDemoAssemblyPath(out string? resolveError);
+        if (demoDll is null)
         {
-            string msg = $"UNAVAILABLE ({Path.GetFileName(demoDll)} not found)";
+            string msg = resolveError ?? $"UNAVAILABLE ({DefaultPolicyFactory.DemoEntryAssembly} not found)";
             _logger?.Warn("demo", msg);
             return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, msg);
         }
@@ -305,6 +312,7 @@ public sealed class DemoAppLauncher
                     ReadOnlyRuntimePaths =
                     [
                         _options.DotnetRoot,
+                        MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot,
                         "/usr/lib",
                         "/lib",
                         "/etc",
@@ -729,15 +737,139 @@ public sealed class DemoAppLauncher
         return -1;
     }
 
-    private string ResolveDemoAssemblyPath()
+    internal string? ResolveDemoAssemblyPath(out string? error)
     {
+        error = null;
         if (!string.IsNullOrWhiteSpace(_options.DemoAppAssemblyPath))
         {
+            if (!File.Exists(_options.DemoAppAssemblyPath))
+            {
+                error = $"UNAVAILABLE ({Path.GetFileName(_options.DemoAppAssemblyPath)} not found)";
+                return null;
+            }
+
             return _options.DemoAppAssemblyPath;
         }
 
-        string baseDir = AppContext.BaseDirectory;
-        return Path.Combine(baseDir, DefaultPolicyFactory.DemoEntryAssembly);
+        string installedAppDir = Path.Combine(_options.AppsRootDirectory, DefaultPolicyFactory.DemoComponentId);
+        if (Directory.Exists(installedAppDir))
+        {
+            // Installed package directory MUST satisfy the authoritative melody-app.json manifest contract (fail closed).
+            string manifestPath = Path.Combine(installedAppDir, MelodySharedFrameworkInfo.ManifestFileName);
+            if (!File.Exists(manifestPath))
+            {
+                error = $"INVALID APP PACKAGE (missing {MelodySharedFrameworkInfo.ManifestFileName} in '{installedAppDir}')";
+                return null;
+            }
+
+            MelodyAppManifest manifest;
+            try
+            {
+                manifest = MelodyAppManifest.Load(manifestPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                error = $"INVALID APP PACKAGE ({ex.Message})";
+                return null;
+            }
+
+            if (!string.Equals(manifest.Id, DefaultPolicyFactory.DemoComponentId, StringComparison.Ordinal))
+            {
+                error = $"INVALID APP PACKAGE (manifest id '{manifest.Id}' does not match '{DefaultPolicyFactory.DemoComponentId}')";
+                return null;
+            }
+
+            if (!string.Equals(manifest.EntryAssembly, DefaultPolicyFactory.DemoEntryAssembly, StringComparison.Ordinal))
+            {
+                error = $"INVALID APP PACKAGE (manifest entry '{manifest.EntryAssembly}' does not match '{DefaultPolicyFactory.DemoEntryAssembly}')";
+                return null;
+            }
+
+            string entryPath = manifest.ResolveEntryAssemblyPath(installedAppDir);
+            if (!IsRegularNonSymlinkFile(entryPath))
+            {
+                error = $"INVALID APP PACKAGE (entry assembly '{manifest.EntryAssembly}' missing or symlink)";
+                return null;
+            }
+
+            string entryBase = manifest.EntryAssembly[..^4];
+            string runtimeConfigPath = Path.Combine(installedAppDir, entryBase + ".runtimeconfig.json");
+            string depsPath = Path.Combine(installedAppDir, entryBase + ".deps.json");
+            if (!IsRegularNonSymlinkFile(runtimeConfigPath) || !IsRegularNonSymlinkFile(depsPath))
+            {
+                error = $"INVALID APP PACKAGE (missing runtimeconfig.json or deps.json in '{installedAppDir}')";
+                return null;
+            }
+
+            if (!ValidateRuntimeConfigMatchesManifest(runtimeConfigPath, manifest, out string? fwMismatch))
+            {
+                error = $"INVALID APP PACKAGE ({fwMismatch})";
+                return null;
+            }
+
+            return entryPath;
+        }
+
+        // Legacy/dev compatibility fallback only when no installed app package exists under AppsRootDirectory.
+        string fallback = Path.Combine(AppContext.BaseDirectory, DefaultPolicyFactory.DemoEntryAssembly);
+        if (!File.Exists(fallback))
+        {
+            error = $"UNAVAILABLE ({DefaultPolicyFactory.DemoEntryAssembly} not found)";
+            return null;
+        }
+
+        return fallback;
+    }
+
+    private static bool IsRegularNonSymlinkFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            FileAttributes attrs = File.GetAttributes(path);
+            return (attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static bool ValidateRuntimeConfigMatchesManifest(string runtimeConfigPath, MelodyAppManifest manifest, out string? error)
+    {
+        error = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllBytes(runtimeConfigPath));
+            if (!doc.RootElement.TryGetProperty("runtimeOptions", out var rtOpts) ||
+                !rtOpts.TryGetProperty("framework", out var fw) ||
+                !fw.TryGetProperty("name", out var nameProp) ||
+                !fw.TryGetProperty("version", out var verProp))
+            {
+                error = "runtimeconfig.json missing runtimeOptions.framework";
+                return false;
+            }
+
+            string? rcName = nameProp.GetString();
+            string? rcVer = verProp.GetString();
+            if (!string.Equals(rcName, manifest.FrameworkName, StringComparison.Ordinal) ||
+                !string.Equals(rcVer, manifest.FrameworkVersion, StringComparison.Ordinal))
+            {
+                error = $"runtimeconfig framework '{rcName} {rcVer}' disagrees with manifest '{manifest.FrameworkName} {manifest.FrameworkVersion}'";
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            error = $"malformed runtimeconfig.json: {ex.Message}";
+            return false;
+        }
     }
 
 }

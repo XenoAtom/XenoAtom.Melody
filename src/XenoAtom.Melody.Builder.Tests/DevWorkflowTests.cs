@@ -178,6 +178,232 @@ public sealed class DevWorkflowTests
         });
     }
 
+    [TestMethod]
+    public void MelodySharedFrameworkPacker_PacksLayeredSharedFrameworkAndTrimsSystemAndDemoApp()
+    {
+        AuditRegressionTests.WithDirectory(root =>
+        {
+            var sysDir = Path.Combine(root, "system");
+            var appDir = Path.Combine(root, "demoapp");
+            Directory.CreateDirectory(sysDir);
+            Directory.CreateDirectory(appDir);
+
+            // Synthetic System publish directory
+            File.WriteAllBytes(Path.Combine(sysDir, "XenoAtom.Melody.System.dll"), [1, 2, 3]);
+            File.WriteAllBytes(Path.Combine(sysDir, "XenoAtom.Melody.System"), [0x7F, (byte)'E', (byte)'L', (byte)'F']);
+            File.WriteAllBytes(Path.Combine(sysDir, "XenoAtom.Melody.System.pdb"), [9]);
+            File.WriteAllBytes(Path.Combine(sysDir, "XenoAtom.Melody.System.xml"), [9]);
+            File.WriteAllBytes(Path.Combine(sysDir, "XenoAtom.Linux.dll"), [4, 5]);
+            File.WriteAllBytes(Path.Combine(sysDir, "XenoAtom.Melody.dll"), [6, 7]);
+            File.WriteAllText(Path.Combine(sysDir, "XenoAtom.Melody.System.runtimeconfig.json"),
+                """{"runtimeOptions":{"tfm":"net11.0","framework":{"name":"Microsoft.NETCore.App","version":"11.0.0"},"configProperties":{"System.GC.Server":true}}}""");
+            File.WriteAllText(Path.Combine(sysDir, "XenoAtom.Melody.System.deps.json"),
+                """
+                {
+                  "runtimeTarget": { "name": ".NETCoreApp,Version=v11.0/linux-musl-x64", "signature": "" },
+                  "targets": {
+                    ".NETCoreApp,Version=v11.0/linux-musl-x64": {
+                      "XenoAtom.Melody.System/1.0.0": { "dependencies": { "XenoAtom.Melody": "1.0.0" }, "runtime": { "XenoAtom.Melody.System.dll": {} } },
+                      "XenoAtom.Linux/1.0.0": { "runtime": { "XenoAtom.Linux.dll": { "assemblyVersion": "1.2.0.0", "fileVersion": "1.2.3.0" } } },
+                      "XenoAtom.Melody/1.0.0": { "runtime": { "XenoAtom.Melody.dll": { "assemblyVersion": "0.1.0.0", "fileVersion": "0.1.0.0" } } }
+                    }
+                  },
+                  "libraries": {
+                    "XenoAtom.Melody.System/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
+                    "XenoAtom.Linux/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
+                    "XenoAtom.Melody/1.0.0": { "type": "project", "serviceable": false, "sha512": "" }
+                  }
+                }
+                """);
+
+            // Synthetic DemoApp publish directory (with an app-private third-party library + non-doc XML config that must be retained!)
+            File.WriteAllBytes(Path.Combine(appDir, "XenoAtom.Melody.DemoApp.dll"), [10, 11]);
+            File.WriteAllBytes(Path.Combine(appDir, "XenoAtom.Melody.DemoApp"), [0x7F, (byte)'E', (byte)'L', (byte)'F']);
+            File.WriteAllBytes(Path.Combine(appDir, "XenoAtom.Linux.dll"), [4, 5]);
+            File.WriteAllBytes(Path.Combine(appDir, "XenoAtom.Melody.dll"), [6, 7]);
+            File.WriteAllBytes(Path.Combine(appDir, "MyAppPrivateLib.dll"), [42]);
+            File.WriteAllBytes(Path.Combine(appDir, "MyAppPrivateLib.xml"), [99]); // paired XML doc -> stripped
+            File.WriteAllText(Path.Combine(appDir, "settings.xml"), "<settings/>"); // app data XML -> preserved!
+            File.WriteAllText(Path.Combine(appDir, "XenoAtom.Melody.DemoApp.runtimeconfig.json"),
+                """{"runtimeOptions":{"tfm":"net11.0","framework":{"name":"Microsoft.NETCore.App","version":"11.0.0"}}}""");
+            File.WriteAllText(Path.Combine(appDir, "XenoAtom.Melody.DemoApp.deps.json"),
+                """
+                {
+                  "runtimeTarget": { "name": ".NETCoreApp,Version=v11.0/linux-musl-x64", "signature": "" },
+                  "targets": {
+                    ".NETCoreApp,Version=v11.0/linux-musl-x64": {
+                      "XenoAtom.Melody.DemoApp/1.0.0": { "dependencies": { "XenoAtom.Melody": "1.0.0", "MyAppPrivateLib": "2.0.0" }, "runtime": { "XenoAtom.Melody.DemoApp.dll": {} } },
+                      "XenoAtom.Linux/1.0.0": { "runtime": { "XenoAtom.Linux.dll": {} } },
+                      "XenoAtom.Melody/1.0.0": { "runtime": { "XenoAtom.Melody.dll": {} } },
+                      "MyAppPrivateLib/2.0.0": { "runtime": { "lib/net11.0/MyAppPrivateLib.dll": { "localPath": "MyAppPrivateLib.dll" } } }
+                    }
+                  },
+                  "libraries": {
+                    "XenoAtom.Melody.DemoApp/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
+                    "XenoAtom.Linux/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
+                    "XenoAtom.Melody/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
+                    "MyAppPrivateLib/2.0.0": { "type": "package", "serviceable": true, "sha512": "" }
+                  }
+                }
+                """);
+
+            var initramfs = new InitramfsBuilder();
+            initramfs.FileSystem.CreateDirectory("/usr/dotnet/shared/Microsoft.NETCore.App/11.0.1", createIntermediateDirectories: true);
+
+            var fw = XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.PackSharedFramework(initramfs, sysDir, "linux-musl-x64");
+            Assert.AreEqual("XenoAtom.Melody.App", fw.FrameworkName);
+            StringAssert.StartsWith(fw.FrameworkVersion, "0.1.0-g");
+            Assert.AreEqual("11.0.1", fw.ParentRuntimeVersion);
+            CollectionAssert.AreEquivalent(new[] { "XenoAtom.Linux.dll", "XenoAtom.Melody.dll" }, fw.SharedAssemblies.ToArray());
+            Assert.IsTrue(initramfs.FileSystem.TryGetEntry($"/usr/dotnet/shared/XenoAtom.Melody.App/{fw.FrameworkVersion}/XenoAtom.Melody.App.runtimeconfig.json", out var fwRc));
+            Assert.IsTrue(initramfs.FileSystem.TryGetEntry($"/usr/dotnet/shared/XenoAtom.Melody.App/{fw.FrameworkVersion}/XenoAtom.Melody.App.deps.json", out var fwDeps));
+            StringAssert.Contains(System.Text.Encoding.UTF8.GetString((byte[])((UnixFile)fwRc).Content.Data!), "11.0.1");
+            StringAssert.Contains(System.Text.Encoding.UTF8.GetString((byte[])((UnixFile)fwDeps).Content.Data!), "1.2.3.0");
+
+            string genId = XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.ComputeGenerationId("dev", sysDir, fw);
+            StringAssert.StartsWith(genId, "dev-");
+
+            var sysPack = XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.PackFrameworkDependentModule(
+                initramfs, sysDir, $"/melody/bin/gen-{genId}", "XenoAtom.Melody.System.dll", fw, rollForward: "Disable");
+            string genManifestPath = XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.WriteGenerationManifest(
+                initramfs, genId, "XenoAtom.Melody.System.dll", sysPack, fw);
+            Assert.IsTrue(initramfs.FileSystem.TryGetEntry(genManifestPath, out var genManifestFile));
+            string genManifestJson = System.Text.Encoding.UTF8.GetString((byte[])((UnixFile)genManifestFile).Content.Data!);
+            StringAssert.Contains(genManifestJson, fw.FrameworkVersion);
+            StringAssert.Contains(genManifestJson, "XenoAtom.Melody.System.dll");
+
+            var sysRcText = System.Text.Encoding.UTF8.GetString((byte[])((UnixFile)initramfs.FileSystem.GetEntry($"/melody/bin/gen-{genId}/XenoAtom.Melody.System.runtimeconfig.json")).Content.Data!);
+            StringAssert.Contains(sysRcText, "\"rollForward\": \"Disable\"");
+
+            CollectionAssert.AreEquivalent(
+                new[]
+                {
+                    $"/melody/bin/gen-{genId}/XenoAtom.Melody.System.deps.json",
+                    $"/melody/bin/gen-{genId}/XenoAtom.Melody.System.dll",
+                    $"/melody/bin/gen-{genId}/XenoAtom.Melody.System.runtimeconfig.json",
+                },
+                sysPack.PackedFiles.ToArray());
+
+            var appPack = XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.PackFrameworkDependentModule(
+                initramfs,
+                appDir,
+                "/melody/apps/melody.demo",
+                "XenoAtom.Melody.DemoApp.dll",
+                fw,
+                new XenoAtom.Melody.Builder.Runtime.MelodyAppPackageSpec("melody.demo", "0.1.0", "XenoAtom.Melody.DemoApp.dll", "Demo"),
+                rollForward: "LatestPatch");
+
+            CollectionAssert.AreEquivalent(
+                new[]
+                {
+                    "/melody/apps/melody.demo/MyAppPrivateLib.dll",
+                    "/melody/apps/melody.demo/XenoAtom.Melody.DemoApp.deps.json",
+                    "/melody/apps/melody.demo/XenoAtom.Melody.DemoApp.dll",
+                    "/melody/apps/melody.demo/XenoAtom.Melody.DemoApp.runtimeconfig.json",
+                    "/melody/apps/melody.demo/melody-app.json",
+                    "/melody/apps/melody.demo/settings.xml",
+                },
+                appPack.PackedFiles.ToArray());
+
+            // Verify DemoApp runtimeconfig targets XenoAtom.Melody.App and deps retains MyAppPrivateLib while dropping shared OS DLLs.
+            var appRcText = System.Text.Encoding.UTF8.GetString((byte[])((UnixFile)initramfs.FileSystem.GetEntry("/melody/apps/melody.demo/XenoAtom.Melody.DemoApp.runtimeconfig.json")).Content.Data!);
+            StringAssert.Contains(appRcText, "\"XenoAtom.Melody.App\"");
+            StringAssert.Contains(appRcText, "\"rollForward\": \"LatestPatch\"");
+            var appDepsText = System.Text.Encoding.UTF8.GetString((byte[])((UnixFile)initramfs.FileSystem.GetEntry("/melody/apps/melody.demo/XenoAtom.Melody.DemoApp.deps.json")).Content.Data!);
+            StringAssert.Contains(appDepsText, "MyAppPrivateLib.dll");
+            Assert.IsFalse(appDepsText.Contains("XenoAtom.Melody.dll", StringComparison.Ordinal));
+            Assert.IsFalse(appDepsText.Contains("XenoAtom.Linux.dll", StringComparison.Ordinal));
+        });
+    }
+
+    [TestMethod]
+    public void MelodySharedFrameworkPacker_EnforcesCompatibilityCompletenessSemVerAndRuntimeTargets()
+    {
+        AuditRegressionTests.WithDirectory(root =>
+        {
+            var sysDir = Path.Combine(root, "sys");
+            var appDir = Path.Combine(root, "app");
+            Directory.CreateDirectory(sysDir);
+            Directory.CreateDirectory(appDir);
+
+            File.WriteAllBytes(Path.Combine(sysDir, "XenoAtom.Melody.System.dll"), [1, 2]);
+            File.WriteAllBytes(Path.Combine(sysDir, "XenoAtom.Melody.dll"), [10, 20, 30]);
+            File.WriteAllText(Path.Combine(sysDir, "XenoAtom.Melody.System.runtimeconfig.json"),
+                """{"runtimeOptions":{"tfm":"net11.0","framework":{"name":"Microsoft.NETCore.App","version":"11.0.0"}}}""");
+            File.WriteAllText(Path.Combine(sysDir, "XenoAtom.Melody.System.deps.json"), """{"targets":{},"libraries":{}}""");
+
+            // Numeric SemVer sorting: 11.0.10 must beat 11.0.9!
+            var initramfs = new InitramfsBuilder();
+            initramfs.FileSystem.CreateDirectory("/usr/dotnet/shared/Microsoft.NETCore.App/11.0.9", createIntermediateDirectories: true);
+            initramfs.FileSystem.CreateDirectory("/usr/dotnet/shared/Microsoft.NETCore.App/11.0.10", createIntermediateDirectories: true);
+            initramfs.FileSystem.CreateDirectory("/usr/dotnet/shared/Microsoft.NETCore.App/11.0.10-preview.1", createIntermediateDirectories: true);
+            Assert.AreEqual("11.0.10", XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.DetectInstalledNetCoreAppVersion(initramfs.FileSystem));
+
+            var fw = XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.PackSharedFramework(initramfs, sysDir, "linux-musl-x64");
+
+            // M2: Conflicting SHA-256 on same-named shared DLL must throw InvalidDataException and not mutate initramfs!
+            File.WriteAllBytes(Path.Combine(appDir, "MyApp.dll"), [1, 2]);
+            File.WriteAllBytes(Path.Combine(appDir, "XenoAtom.Melody.dll"), [99, 99, 99]); // differs from [10,20,30]!
+            File.WriteAllText(Path.Combine(appDir, "MyApp.runtimeconfig.json"),
+                """{"runtimeOptions":{"tfm":"net11.0","framework":{"name":"Microsoft.NETCore.App","version":"11.0.0"}}}""");
+            File.WriteAllText(Path.Combine(appDir, "MyApp.deps.json"), """{"targets":{},"libraries":{}}""");
+
+            Assert.ThrowsExactly<InvalidDataException>(() =>
+                XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.PackFrameworkDependentModule(
+                    initramfs, appDir, "/melody/apps/conflict", "MyApp.dll", fw));
+            Assert.IsFalse(initramfs.FileSystem.TryGetEntry("/melody/apps/conflict/MyApp.dll", out _));
+
+            // M3: Entry colliding with shared framework, manifest EntryAssembly mismatch, or missing .deps.json must throw!
+            Assert.ThrowsExactly<InvalidDataException>(() =>
+                XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.PackFrameworkDependentModule(
+                    initramfs, appDir, "/melody/apps/collide", "XenoAtom.Melody.dll", fw));
+            Assert.ThrowsExactly<InvalidDataException>(() =>
+                XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.PackFrameworkDependentModule(
+                    initramfs, appDir, "/melody/apps/mismatch", "MyApp.dll", fw,
+                    new XenoAtom.Melody.Builder.Runtime.MelodyAppPackageSpec("mismatch", "1.0.0", "Other.dll")));
+
+            File.Delete(Path.Combine(appDir, "MyApp.deps.json"));
+            Assert.ThrowsExactly<InvalidDataException>(() =>
+                XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.PackFrameworkDependentModule(
+                    initramfs, appDir, "/melody/apps/incomplete", "MyApp.dll", fw));
+
+            // M5: Self-contained runtimeconfig and non-NETCoreApp additional framework must throw!
+            Assert.ThrowsExactly<InvalidDataException>(() =>
+                XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.RewriteModuleRuntimeConfig(
+                    """{"runtimeOptions":{"tfm":"net11.0"}}"""u8.ToArray(), "XenoAtom.Melody.App", fw.FrameworkVersion));
+            Assert.ThrowsExactly<InvalidDataException>(() =>
+                XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.RewriteModuleRuntimeConfig(
+                    """{"runtimeOptions":{"tfm":"net11.0","frameworks":[{"name":"Microsoft.NETCore.App","version":"11.0.0"},{"name":"Microsoft.AspNetCore.App","version":"11.0.0"}]}}"""u8.ToArray(),
+                    "XenoAtom.Melody.App", fw.FrameworkVersion));
+
+            // M4: runtimeTargets must NOT be dropped even when top-level runtime DLL is stripped!
+            byte[] depsWithRuntimeTargets = """
+                {
+                  "targets": {
+                    ".NETCoreApp,Version=v11.0": {
+                      "MyApp/1.0.0": { "dependencies": { "HybridPkg": "1.0.0" }, "runtime": { "MyApp.dll": {} } },
+                      "HybridPkg/1.0.0": {
+                        "runtime": { "XenoAtom.Melody.dll": {} },
+                        "runtimeTargets": { "runtimes/linux-musl-x64/native/libhybrid.so": { "rid": "linux-musl-x64", "assetType": "native" } }
+                      }
+                    }
+                  },
+                  "libraries": {
+                    "MyApp/1.0.0": { "type": "project" },
+                    "HybridPkg/1.0.0": { "type": "package" }
+                  }
+                }
+                """u8.ToArray();
+            string rewrittenDeps = Encoding.UTF8.GetString(
+                XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.RewriteModuleDepsJson(
+                    depsWithRuntimeTargets,
+                    new HashSet<string>(["XenoAtom.Melody.dll"], StringComparer.OrdinalIgnoreCase)));
+            StringAssert.Contains(rewrittenDeps, "HybridPkg/1.0.0");
+            StringAssert.Contains(rewrittenDeps, "libhybrid.so");
+            StringAssert.Contains(rewrittenDeps, "\"HybridPkg\": \"1.0.0\"");
+        });
+    }
+
     private static PaxTarEntry FileEntry(string path, byte[] bytes, UnixFileMode mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead)
         => new(TarEntryType.RegularFile, path) { DataStream = new MemoryStream(bytes), Mode = mode };
 

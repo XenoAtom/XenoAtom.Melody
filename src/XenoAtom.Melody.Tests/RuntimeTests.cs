@@ -177,13 +177,55 @@ public sealed class RuntimeTests
         Assert.AreEqual(5, cfg.MaxAttempts);
         Assert.AreEqual("/dev/vda", cfg.RootDevice);
 
-        // Default config has dev_channel disabled and SelfHost mode.
+        // Default config uses Standard mode (prebuilt OS assemblies, no boot-time build) and dev_channel disabled.
         BootConfig defaults = BootConfig.Parse("console=ttyAMA0 rdinit=/init");
-        Assert.AreEqual(MelodyBootMode.SelfHost, defaults.Mode);
-        Assert.IsFalse(defaults.Prebuilt);
+        Assert.AreEqual(MelodyBootMode.Standard, defaults.Mode);
+        Assert.IsTrue(defaults.Prebuilt);
         Assert.IsFalse(defaults.DevChannelEnabled);
         Assert.AreEqual("ttyAMA0", defaults.ConsoleDevice);
         Assert.AreEqual(BootConfig.DefaultGraceSeconds, defaults.GraceSeconds);
+
+        // Opt-in self-hosting mode enables boot-time build unless melody.prebuilt=1 is also set.
+        BootConfig selfHost = BootConfig.Parse("melody.mode=selfhost");
+        Assert.AreEqual(MelodyBootMode.SelfHost, selfHost.Mode);
+        Assert.IsFalse(selfHost.Prebuilt);
+    }
+
+    [TestMethod]
+    public void MelodyAppManifest_RoundTripAndRejectsTraversal()
+    {
+        var manifest = new MelodyAppManifest
+        {
+            Id = "melody.demo",
+            Version = "0.1.0",
+            EntryAssembly = "XenoAtom.Melody.DemoApp.dll",
+            Description = "Confined demo app",
+        };
+
+        string json = manifest.ToJson();
+        MelodyAppManifest parsed = MelodyAppManifest.Parse(json);
+        Assert.AreEqual("melody.demo", parsed.Id);
+        Assert.AreEqual("XenoAtom.Melody.DemoApp.dll", parsed.EntryAssembly);
+        Assert.AreEqual(MelodySharedFrameworkInfo.DefaultFrameworkName, parsed.FrameworkName);
+        Assert.AreEqual(MelodySharedFrameworkInfo.DefaultFrameworkVersion, parsed.FrameworkVersion);
+
+        string tempDir = Directory.CreateTempSubdirectory("melody-app-manifest-").FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(tempDir, MelodySharedFrameworkInfo.ManifestFileName), json);
+            Assert.IsTrue(MelodyAppManifest.TryLoadFromDirectory(tempDir, out MelodyAppManifest? loaded));
+            Assert.IsNotNull(loaded);
+            Assert.AreEqual(Path.Combine(tempDir, "XenoAtom.Melody.DemoApp.dll"), loaded.ResolveEntryAssemblyPath(tempDir));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+
+        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(
+            """{"schemaVersion":1,"id":"melody.bad","version":"1.0.0","entryAssembly":"../escape.dll"}"""));
+        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(
+            """{"schemaVersion":1,"id":"../bad","version":"1.0.0","entryAssembly":"App.dll"}"""));
     }
 
     [TestMethod]
@@ -434,6 +476,91 @@ public sealed class RuntimeTests
         ];
         IReadOnlyList<FdMapping> unchanged = ComponentSupervisor.EnsureStandardFdMappings(full, nullFd);
         Assert.AreSame(full, unchanged);
+    }
+
+    [TestMethod]
+    public void BootConfig_ConstructorAndParse_MatchDefaultsAndCanSelfHostRebuild()
+    {
+        var ctorStd = new BootConfig(MelodyBootMode.Standard);
+        var parseStd = BootConfig.Parse("melody.mode=standard");
+        Assert.IsTrue(ctorStd.Prebuilt);
+        Assert.AreEqual(parseStd.Prebuilt, ctorStd.Prebuilt);
+        Assert.IsFalse(ctorStd.CanSelfHostRebuild);
+
+        var ctorDev = new BootConfig(MelodyBootMode.Dev);
+        var parseDev = BootConfig.Parse("melody.mode=dev");
+        Assert.IsTrue(ctorDev.Prebuilt);
+        Assert.AreEqual(parseDev.Prebuilt, ctorDev.Prebuilt);
+        Assert.IsFalse(ctorDev.CanSelfHostRebuild);
+
+        var ctorSelf = new BootConfig(MelodyBootMode.SelfHost);
+        var parseSelf = BootConfig.Parse("melody.mode=selfhost");
+        Assert.IsFalse(ctorSelf.Prebuilt);
+        Assert.AreEqual(parseSelf.Prebuilt, ctorSelf.Prebuilt);
+        Assert.IsTrue(ctorSelf.CanSelfHostRebuild);
+
+        var selfPrebuilt = new BootConfig(MelodyBootMode.SelfHost, prebuilt: true);
+        Assert.IsFalse(selfPrebuilt.CanSelfHostRebuild);
+    }
+
+    [TestMethod]
+    public void MelodyAppManifest_RejectsEmptyNullMalformedAndTraversal()
+    {
+        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(null));
+        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(""));
+        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse("   "));
+        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse("{bad"));
+        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(
+            """{"schemaVersion":1,"id":"ok","version":"0.1.0","entryAssembly":"../evil.dll","frameworkName":"XenoAtom.Melody.App","frameworkVersion":"0.1.0"}"""));
+        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(
+            """{"schemaVersion":1,"id":"ok","version":"0.1.0","entryAssembly":"App.dll","frameworkName":"../evil","frameworkVersion":"0.1.0"}"""));
+    }
+
+    [TestMethod]
+    public void MelodyGenerationManifest_VerifiesIntegrityAndDetectsTampering()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-gen-manifest-").FullName;
+        try
+        {
+            string genDir = Path.Combine(root, "gen-abc");
+            string fwRoot = Path.Combine(root, "shared");
+            string fwDir = Path.Combine(fwRoot, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-gdeadbeef");
+            Directory.CreateDirectory(genDir);
+            Directory.CreateDirectory(fwDir);
+
+            byte[] sysBytes = "system-payload"u8.ToArray();
+            byte[] fwBytes = "framework-payload"u8.ToArray();
+            File.WriteAllBytes(Path.Combine(genDir, "XenoAtom.Melody.System.dll"), sysBytes);
+            File.WriteAllBytes(Path.Combine(fwDir, "XenoAtom.Melody.dll"), fwBytes);
+
+            var manifest = new MelodyGenerationManifest
+            {
+                GenerationId = "abc",
+                EntryAssembly = "XenoAtom.Melody.System.dll",
+                FrameworkName = MelodySharedFrameworkInfo.DefaultFrameworkName,
+                FrameworkVersion = "0.1.0-gdeadbeef",
+                Files = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["XenoAtom.Melody.System.dll"] = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(sysBytes)),
+                },
+                FrameworkAssemblies = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["XenoAtom.Melody.dll"] = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(fwBytes)),
+                },
+            };
+
+            string json = System.Text.Json.JsonSerializer.Serialize(manifest, MelodyAppManifestJsonContext.Default.MelodyGenerationManifest);
+            var parsed = MelodyGenerationManifest.Parse(json);
+            parsed.VerifyIntegrity(genDir, fwRoot);
+
+            // Tampering with a shared framework assembly must fail verification!
+            File.WriteAllBytes(Path.Combine(fwDir, "XenoAtom.Melody.dll"), "tampered"u8.ToArray());
+            Assert.ThrowsExactly<InvalidDataException>(() => parsed.VerifyIntegrity(genDir, fwRoot));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     private sealed class DelegateBuildProcessRunner(Func<BuildProcessInvocation, CancellationToken, Task<BuildProcessResult>> callback)

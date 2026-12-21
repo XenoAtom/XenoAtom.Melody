@@ -257,7 +257,7 @@ public sealed class MelodyInstaller
                 return new MelodyInstallResult(false, diskPath, part1Path, part2Path, $"Failed to mount freshly formatted '{part2Path}' on '{options.MountPoint}': {mountErr}", layout);
             }
 
-            foreach (string subDir in new[] { "bin", "config", "state", "src", "obj", "packages" })
+            foreach (string subDir in new[] { "apps", "bin", "config", "shared", "state" })
             {
                 Directory.CreateDirectory(Path.Combine(options.MountPoint, subDir));
             }
@@ -267,6 +267,12 @@ public sealed class MelodyInstaller
             {
                 copiedFiles = CopyDirectoryRecursive(copySourceDir, options.MountPoint);
             }
+
+            // Persist the booted image's immutable shared framework version(s) onto /melody/shared/
+            // so future OS upgrades and rollbacks never lose a previous generation's framework closure.
+            copiedFiles += SyncPersistentSharedFrameworks(
+                persistentSharedRoot: Path.Combine(options.MountPoint, "shared"),
+                runtimeSharedRoot: MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot);
 
             WriteInstallManifest(options.MountPoint, diskPath, part1Path, part2Path, layout);
             _platform.SyncMount(options.MountPoint);
@@ -429,6 +435,89 @@ public sealed class MelodyInstaller
         }
 
         return copied;
+    }
+
+    /// <summary>
+    /// Synchronizes immutable <c>XenoAtom.Melody.App</c> shared framework versions bidirectionally between
+    /// the booted initramfs (<paramref name="runtimeSharedRoot"/>) and persistent storage
+    /// (<paramref name="persistentSharedRoot"/>) without overwriting existing immutable version directories:
+    /// <list type="bullet">
+    /// <item><description>Copies newly booted framework versions into persistent storage so future rollbacks retain them.</description></item>
+    /// <item><description>Exposes previously persisted framework versions under <paramref name="runtimeSharedRoot"/> (via symlink or copy) so rolled-back generations run against their exact original framework closure.</description></item>
+    /// </list>
+    /// </summary>
+    public static int SyncPersistentSharedFrameworks(
+        string persistentSharedRoot = MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot,
+        string runtimeSharedRoot = MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot,
+        string frameworkName = MelodySharedFrameworkInfo.DefaultFrameworkName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(persistentSharedRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(runtimeSharedRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(frameworkName);
+
+        string runtimeFwRoot = Path.Combine(runtimeSharedRoot, frameworkName);
+        string persistentFwRoot = Path.Combine(persistentSharedRoot, frameworkName);
+        int synced = 0;
+
+        // 1. Persist any newly booted immutable framework version onto /melody/shared/XenoAtom.Melody.App/<ver>/
+        if (Directory.Exists(runtimeFwRoot))
+        {
+            Directory.CreateDirectory(persistentFwRoot);
+            foreach (string runtimeVerDir in Directory.EnumerateDirectories(runtimeFwRoot))
+            {
+                string versionName = Path.GetFileName(runtimeVerDir);
+                string persistentVerDir = Path.Combine(persistentFwRoot, versionName);
+                if (!Directory.Exists(persistentVerDir))
+                {
+                    string tempCopy = persistentVerDir + ".tmp." + Guid.NewGuid().ToString("N")[..8];
+                    try
+                    {
+                        synced += CopyDirectoryRecursive(runtimeVerDir, tempCopy);
+                        Directory.Move(tempCopy, persistentVerDir);
+                    }
+                    catch
+                    {
+                        if (Directory.Exists(tempCopy))
+                        {
+                            try { Directory.Delete(tempCopy, recursive: true); } catch { }
+                        }
+
+                        throw;
+                    }
+                }
+            }
+        }
+
+        // 2. Expose previously persisted framework versions into /usr/dotnet/shared/XenoAtom.Melody.App/<ver>
+        //    so any rolled-back generation resolves its exact original immutable framework version via hostfxr.
+        if (Directory.Exists(persistentFwRoot))
+        {
+            Directory.CreateDirectory(runtimeFwRoot);
+            foreach (string persistentVerDir in Directory.EnumerateDirectories(persistentFwRoot))
+            {
+                string versionName = Path.GetFileName(persistentVerDir);
+                if (versionName.Contains(".tmp.", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                string runtimeVerDir = Path.Combine(runtimeFwRoot, versionName);
+                if (!Directory.Exists(runtimeVerDir) && !File.Exists(runtimeVerDir))
+                {
+                    try
+                    {
+                        Directory.CreateSymbolicLink(runtimeVerDir, persistentVerDir);
+                        synced++;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+                    {
+                        synced += CopyDirectoryRecursive(persistentVerDir, runtimeVerDir);
+                    }
+                }
+            }
+        }
+
+        return synced;
     }
 }
 
