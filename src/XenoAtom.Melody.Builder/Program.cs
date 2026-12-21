@@ -137,6 +137,9 @@ public static class Program
         var devCpus = 2;
         var devDisplayWidth = 1280;
         var devDisplayHeight = 720;
+        var devPersistent = false;
+        string? devDiskPath = null;
+        var devDiskSizeMiB = 1024;
 
         // run options
         string? qemuPath = null;
@@ -190,6 +193,9 @@ public static class Program
                 { "qmp-port=", "Loopback QMP port (default 4444) {PORT}", (int v) => qmpPort = v },
                 { "serial-port=", "Loopback serial console port (default 4445) {PORT}", (int v) => serialPort = v },
                 { "dev-port=", "Loopback Melody dev-channel port (default 4446) {PORT}", (int v) => devPort = v },
+                { "persistent", "Attach a persistent disk (<out>/melody-disk.img); runs Melody GPT+ext4 installer on first boot and mounts persistently on reboot", v => devPersistent = v is not null },
+                { "disk=", "Attach a specific persistent disk image path (created blank if missing) {PATH}", v => devDiskPath = v },
+                { "disk-size=", "Size in MiB when creating a new blank persistent disk image (default 1024) {MIB}", (int v) => devDiskSizeMiB = v },
                 new HelpOption(),
                 async (ctx, _) =>
                 {
@@ -225,6 +231,9 @@ public static class Program
                             QmpPort = qmpPort,
                             SerialPort = serialPort,
                             DevChannelPort = devPort,
+                            Persistent = devPersistent,
+                            DiskImagePath = devDiskPath,
+                            DiskSizeMiB = devDiskSizeMiB,
                         },
                         EnsureCachedZigAsync,
                         ctx.Out,

@@ -202,6 +202,12 @@ public sealed class UapiLayoutTests
         Assert.AreEqual(0x80044501u, Evdev.EviocGVersion);
         Assert.AreEqual(0x80084502u, Evdev.EviocGId);
         Assert.AreEqual(0x40044590u, Evdev.EviocGrab);
+
+        // Block-device ioctl encodings (linux/fs.h)
+        Assert.AreEqual(0x0000125Fu, LinuxBlockDevice.BlkRrPart);
+        Assert.AreEqual(0x00001261u, LinuxBlockDevice.BlkFlsBuf);
+        Assert.AreEqual(0x00001268u, LinuxBlockDevice.BlkSszGet);
+        Assert.AreEqual(0x80081272u, LinuxBlockDevice.BlkGetSize64);
     }
 
     [StructLayout(LayoutKind.Sequential)]

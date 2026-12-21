@@ -385,7 +385,9 @@ public sealed class BootstrapController
                 return ok
                     ? (true, "Rolled back boot record to previous known-good generation.")
                     : (false, "No valid previous generation is available for rollback.");
-            });
+            },
+            _platform.DescribeBlockDevices,
+            _platform.InstallToDiskAsync);
 
         return await console.RunAsync(reason, cancellationToken).ConfigureAwait(false);
     }

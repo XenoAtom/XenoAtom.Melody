@@ -10,6 +10,7 @@ using XenoAtom.Melody.Capabilities;
 using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody.Bootstrap;
 
@@ -18,7 +19,7 @@ namespace XenoAtom.Melody.Bootstrap;
 /// <see cref="ModuleLoader"/>, <see cref="IsolatedBuildWorker"/>, <see cref="ComponentSupervisor"/>,
 /// and direct <see cref="LinuxSyscall"/> child reaping and shutdown calls.
 /// </summary>
-public sealed unsafe class LinuxBootstrapPlatform : IBootstrapPlatform
+public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 {
     private const int PAll = 0;
 
@@ -69,11 +70,126 @@ public sealed unsafe class LinuxBootstrapPlatform : IBootstrapPlatform
     public bool MountPersistentStorage(BootConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
+
+        if (!string.IsNullOrWhiteSpace(config.InstallTarget))
+        {
+            return MountOrInstallTargetDisk(config);
+        }
+
         if (string.IsNullOrWhiteSpace(config.RootDevice))
         {
             return true;
         }
 
+        return MountExt4Partition(config.RootDevice);
+    }
+
+    /// <inheritdoc />
+    public string DescribeBlockDevices() =>
+        BlockDeviceDiscovery.FormatDiskTable(BlockDeviceDiscovery.EnumerateDisks());
+
+    /// <inheritdoc />
+    public async Task<(bool Succeeded, string Message)> InstallToDiskAsync(
+        string targetDiskPath,
+        bool allowOverwrite,
+        CancellationToken cancellationToken)
+    {
+        var installer = new MelodyInstaller(
+            new LinuxInstallerCommandRunner(),
+            new LinuxInstallerStoragePlatform(
+                fs => _ = _deviceManager.EnsureFileSystemModuleLoaded(fs),
+                () => _deviceManager.PollHotplugEvents()),
+            _logger);
+
+        MelodyInstallResult result = await installer.InstallAsync(new MelodyInstallOptions
+        {
+            TargetDiskPath = targetDiskPath,
+            AllowOverwriteExisting = allowOverwrite,
+            MountPoint = "/melody",
+            StageSourceDirectory = "/melody",
+        }, cancellationToken).ConfigureAwait(false);
+
+        return (result.Succeeded, result.Message);
+    }
+
+    private bool MountOrInstallTargetDisk(BootConfig config)
+    {
+        string? targetDisk = ResolveInstallTargetDisk(config.InstallTarget!);
+        if (targetDisk is null)
+        {
+            _logger.Error("installer", $"Target install disk '{config.InstallTarget}' not found.");
+            return false;
+        }
+
+        var storagePlatform = new LinuxInstallerStoragePlatform(
+            fs => _ = _deviceManager.EnsureFileSystemModuleLoaded(fs),
+            () => _deviceManager.PollHotplugEvents());
+        long diskSize = storagePlatform.GetDiskSizeBytes(targetDisk);
+        GptInspectionResult inspection;
+        using (var probe = new FileStream(targetDisk, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            inspection = GptDiskFormatter.Inspect(probe, diskSize);
+        }
+
+        string dataPart = BlockDeviceDiscovery.GetPartitionDevicePath(targetDisk, 2);
+        if (inspection.HasMelodyLayout && !config.InstallForce)
+        {
+            _logger.Info("installer", $"Detected existing Melody GPT installation on '{targetDisk}'; mounting persistent '{dataPart}' on /melody.");
+            return MountExt4Partition(dataPart);
+        }
+
+        if (inspection.Kind != DiskPartitionTableKind.Blank && !config.InstallForce)
+        {
+            _logger.Error("installer", $"Target disk '{targetDisk}' is not blank ({inspection.Kind}); refusing automatic format without melody.install_force=1.");
+            return false;
+        }
+
+        _logger.Info("installer", $"Running Melody Installer on '{targetDisk}' (blank={inspection.Kind == DiskPartitionTableKind.Blank}, force={config.InstallForce})...");
+        var (ok, message) = InstallToDiskAsync(targetDisk, config.InstallForce, CancellationToken.None).GetAwaiter().GetResult();
+        if (!ok)
+        {
+            _logger.Error("installer", message);
+        }
+
+        return ok;
+    }
+
+    private string? ResolveInstallTargetDisk(string requested)
+    {
+        if (string.Equals(requested, "auto", StringComparison.OrdinalIgnoreCase))
+        {
+            long deadline = Environment.TickCount64 + 3000;
+            while (Environment.TickCount64 < deadline)
+            {
+                _ = _deviceManager.PollHotplugEvents();
+                var disks = BlockDeviceDiscovery.EnumerateDisks();
+                var writable = disks.FirstOrDefault(static d => !d.IsReadOnly);
+                if (writable is not null)
+                {
+                    return writable.DevicePath;
+                }
+
+                Thread.Sleep(50);
+            }
+
+            return null;
+        }
+
+        if (LinuxRuntimeInfo.IsSupportedLinuxTarget && !File.Exists(requested))
+        {
+            long deadline = Environment.TickCount64 + 3000;
+            while (!File.Exists(requested) && Environment.TickCount64 < deadline)
+            {
+                _ = _deviceManager.PollHotplugEvents();
+                Thread.Sleep(50);
+            }
+        }
+
+        return File.Exists(requested) ? requested : null;
+    }
+
+    private bool MountExt4Partition(string devicePath)
+    {
         // Autoload the ext4 filesystem module and its softdeps (e.g. crc32c) via modules.alias + modules.softdep.
         ModuleLoadReport fsReport = _deviceManager.EnsureFileSystemModuleLoaded("ext4");
         foreach (ModuleLoadItemResult item in fsReport.Items)
@@ -85,20 +201,20 @@ public sealed unsafe class LinuxBootstrapPlatform : IBootstrapPlatform
         }
 
         // Wait briefly for devtmpfs to materialize the block device while pumping hotplug uevents.
-        if (LinuxRuntimeInfo.IsSupportedLinuxTarget && !File.Exists(config.RootDevice))
+        if (LinuxRuntimeInfo.IsSupportedLinuxTarget && !File.Exists(devicePath))
         {
             long deadline = Environment.TickCount64 + 3000;
-            while (!File.Exists(config.RootDevice) && Environment.TickCount64 < deadline)
+            while (!File.Exists(devicePath) && Environment.TickCount64 < deadline)
             {
                 _ = _deviceManager.PollHotplugEvents();
                 Thread.Sleep(50);
             }
         }
 
-        MountStepResult res = EarlySystemInit.MountBlockDevice(config.RootDevice, "/melody", fsType: "ext4");
+        MountStepResult res = EarlySystemInit.MountBlockDevice(devicePath, "/melody", fsType: "ext4");
         if (!res.Succeeded)
         {
-            _logger.Error("bootstrap", $"Failed to mount persistent storage '{config.RootDevice}' on /melody: {res.Error}");
+            _logger.Error("bootstrap", $"Failed to mount persistent storage '{devicePath}' on /melody: {res.Error}");
         }
 
         return res.Succeeded;
@@ -224,7 +340,7 @@ public sealed unsafe class LinuxBootstrapPlatform : IBootstrapPlatform
         return reaped;
     }
 
-    private static int PeekExitedChild()
+    private static unsafe int PeekExitedChild()
     {
         while (true)
         {
@@ -257,7 +373,7 @@ public sealed unsafe class LinuxBootstrapPlatform : IBootstrapPlatform
         }
     }
 
-    private static bool ReapChild(int pid)
+    private static unsafe bool ReapChild(int pid)
     {
         SigInfo info = default;
         nint reap = LinuxSyscall.Syscall5(LinuxSyscallId.WaitId, 1 /* P_PID */, pid,

@@ -1,0 +1,362 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Buffers.Binary;
+using System.Text;
+using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Storage;
+
+namespace XenoAtom.Melody.Tests;
+
+[TestClass]
+public sealed class StorageInstallerTests
+{
+    [TestMethod]
+    public void GptDiskFormatter_BlankDisk_FormatsAndInspectsMelodyLayout()
+    {
+        const long diskSize = 256L * 1024 * 1024; // 256 MiB
+        string tempFile = Path.Combine(Path.GetTempPath(), $"melody-gpt-test-{Guid.NewGuid():N}.img");
+        try
+        {
+            using (var stream = new FileStream(tempFile, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                stream.SetLength(diskSize);
+
+                GptInspectionResult before = GptDiskFormatter.Inspect(stream, diskSize);
+                Assert.AreEqual(DiskPartitionTableKind.Blank, before.Kind);
+                Assert.IsFalse(before.HasMelodyLayout);
+
+                var layout = GptDiskFormatter.Format(stream, diskSize, new GptLayoutOptions
+                {
+                    EspSizeBytes = 64L * 1024 * 1024,
+                });
+
+                Assert.AreEqual(diskSize, layout.DiskSizeBytes);
+                Assert.AreEqual(2048UL, layout.EspPartition.FirstLba); // 1 MiB aligned
+                Assert.AreEqual(GptDiskFormatter.EfiSystemPartitionTypeGuid, layout.EspPartition.TypeGuid);
+                Assert.AreEqual(GptDiskFormatter.LinuxFilesystemDataTypeGuid, layout.DataPartition.TypeGuid);
+                Assert.AreEqual("MelodyEFI", layout.EspPartition.Name);
+                Assert.AreEqual("MelodyData", layout.DataPartition.Name);
+                Assert.IsTrue(layout.DataPartition.FirstLba % 2048UL == 0, "Data partition must be 1 MiB aligned.");
+                Assert.IsGreaterThan(layout.EspPartition.LastLba, layout.DataPartition.FirstLba);
+
+                // Verify Protective MBR signature and type 0xEE
+                byte[] mbr = new byte[512];
+                stream.Seek(0, SeekOrigin.Begin);
+                stream.ReadExactly(mbr);
+                Assert.AreEqual((byte)0xEE, mbr[446 + 4]);
+                Assert.AreEqual((byte)0x55, mbr[510]);
+                Assert.AreEqual((byte)0xAA, mbr[511]);
+
+                // Verify Primary GPT header signature ("EFI PART") and Backup GPT header
+                byte[] primaryHdr = new byte[512];
+                stream.Seek(512, SeekOrigin.Begin);
+                stream.ReadExactly(primaryHdr);
+                Assert.AreEqual("EFI PART", Encoding.ASCII.GetString(primaryHdr, 0, 8));
+                Assert.AreEqual(1UL, BinaryPrimitives.ReadUInt64LittleEndian(primaryHdr.AsSpan(24, 8)));
+
+                byte[] backupHdr = new byte[512];
+                stream.Seek(diskSize - 512, SeekOrigin.Begin);
+                stream.ReadExactly(backupHdr);
+                Assert.AreEqual("EFI PART", Encoding.ASCII.GetString(backupHdr, 0, 8));
+                Assert.AreEqual((ulong)(diskSize / 512) - 1UL, BinaryPrimitives.ReadUInt64LittleEndian(backupHdr.AsSpan(24, 8)));
+
+                // Round-trip Inspect verifies CRC32s and Melody layout
+                GptInspectionResult after = GptDiskFormatter.Inspect(stream, diskSize);
+                Assert.AreEqual(DiskPartitionTableKind.Gpt, after.Kind);
+                Assert.IsTrue(after.HasMelodyLayout);
+                Assert.AreEqual(layout.DiskGuid, after.DiskGuid);
+                Assert.AreEqual(2, after.Partitions.Count);
+                Assert.AreEqual("MelodyEFI", after.Partitions[0].Name);
+                Assert.AreEqual("MelodyData", after.Partitions[1].Name);
+            }
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
+        }
+    }
+
+    [TestMethod]
+    public void GptDiskFormatter_DetectsForeignMbrAndRawData()
+    {
+        const long diskSize = 128L * 1024 * 1024;
+        string tempFile = Path.Combine(Path.GetTempPath(), $"melody-mbr-test-{Guid.NewGuid():N}.img");
+        try
+        {
+            using var stream = new FileStream(tempFile, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            stream.SetLength(diskSize);
+
+            // Non-protective MBR (type 0x83 Linux)
+            byte[] mbr = new byte[512];
+            mbr[446 + 4] = 0x83;
+            mbr[510] = 0x55;
+            mbr[511] = 0xAA;
+            stream.Seek(0, SeekOrigin.Begin);
+            stream.Write(mbr);
+
+            GptInspectionResult mbrRes = GptDiskFormatter.Inspect(stream, diskSize);
+            Assert.AreEqual(DiskPartitionTableKind.Mbr, mbrRes.Kind);
+            Assert.IsFalse(mbrRes.HasMelodyLayout);
+
+            // Arbitrary non-zero data without MBR/GPT
+            Array.Clear(mbr);
+            mbr[128] = 0x42;
+            stream.Seek(0, SeekOrigin.Begin);
+            stream.Write(mbr);
+
+            GptInspectionResult rawRes = GptDiskFormatter.Inspect(stream, diskSize);
+            Assert.AreEqual(DiskPartitionTableKind.RawData, rawRes.Kind);
+            Assert.IsFalse(rawRes.HasMelodyLayout);
+        }
+        finally
+        {
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
+        }
+    }
+
+    [TestMethod]
+    public void GptDiskFormatter_RejectsTooSmallDisk()
+    {
+        using var ms = new MemoryStream(new byte[16 * 1024 * 1024]); // 16 MiB < 104 MiB minimum
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => GptDiskFormatter.Format(ms, ms.Length));
+    }
+
+    [TestMethod]
+    public void BlockDeviceDiscovery_GetPartitionDevicePath_HandlesStandardAndDigitSuffixedNames()
+    {
+        Assert.AreEqual("/dev/vda1", BlockDeviceDiscovery.GetPartitionDevicePath("/dev/vda", 1));
+        Assert.AreEqual("/dev/vda2", BlockDeviceDiscovery.GetPartitionDevicePath("/dev/vda", 2));
+        Assert.AreEqual("/dev/sda2", BlockDeviceDiscovery.GetPartitionDevicePath("/dev/sda", 2));
+        Assert.AreEqual("/dev/nvme0n1p1", BlockDeviceDiscovery.GetPartitionDevicePath("/dev/nvme0n1", 1));
+        Assert.AreEqual("/dev/nvme0n1p2", BlockDeviceDiscovery.GetPartitionDevicePath("/dev/nvme0n1", 2));
+        Assert.AreEqual("/dev/mmcblk0p2", BlockDeviceDiscovery.GetPartitionDevicePath("/dev/mmcblk0", 2));
+    }
+
+    [TestMethod]
+    public void BlockDeviceDiscovery_EnumerateDisks_FiltersVirtualDevicesAndReadsMetadata()
+    {
+        string sysRoot = Directory.CreateTempSubdirectory("melody-sysblock-").FullName;
+        string devRoot = Directory.CreateTempSubdirectory("melody-dev-").FullName;
+        try
+        {
+            // Ignored virtual block devices
+            Directory.CreateDirectory(Path.Combine(sysRoot, "loop0"));
+            Directory.CreateDirectory(Path.Combine(sysRoot, "ram0"));
+            Directory.CreateDirectory(Path.Combine(sysRoot, "zram0"));
+            Directory.CreateDirectory(Path.Combine(sysRoot, "dm-0"));
+
+            // Real virtio disk (512 MiB)
+            string vdaSys = Path.Combine(sysRoot, "vda");
+            Directory.CreateDirectory(Path.Combine(vdaSys, "device"));
+            Directory.CreateDirectory(Path.Combine(vdaSys, "queue"));
+            File.WriteAllText(Path.Combine(vdaSys, "size"), (512L * 1024 * 1024 / 512).ToString());
+            File.WriteAllText(Path.Combine(vdaSys, "ro"), "0\n");
+            File.WriteAllText(Path.Combine(vdaSys, "removable"), "0\n");
+            File.WriteAllText(Path.Combine(vdaSys, "queue", "logical_block_size"), "512\n");
+            File.WriteAllText(Path.Combine(vdaSys, "device", "model"), "VirtIO Block\n");
+
+            string vdaDev = Path.Combine(devRoot, "vda");
+            using (var fs = File.Create(vdaDev))
+            {
+                fs.SetLength(2L * 1024 * 1024);
+            }
+
+            IReadOnlyList<BlockDeviceInfo> disks = BlockDeviceDiscovery.EnumerateDisks(sysRoot, devRoot);
+            Assert.AreEqual(1, disks.Count);
+            Assert.AreEqual("vda", disks[0].Name);
+            Assert.AreEqual(Path.GetFullPath(vdaDev), Path.GetFullPath(disks[0].DevicePath));
+            Assert.AreEqual(512L * 1024 * 1024, disks[0].SizeBytes);
+            Assert.AreEqual("VirtIO Block", disks[0].Model);
+            Assert.AreEqual(DiskPartitionTableKind.Blank, disks[0].Inspection.Kind);
+            Assert.IsFalse(disks[0].IsReadOnly);
+
+            string table = BlockDeviceDiscovery.FormatDiskTable(disks);
+            StringAssert.Contains(table, "vda");
+            StringAssert.Contains(table, "512 MiB");
+            StringAssert.Contains(table, "Blank");
+        }
+        finally
+        {
+            Directory.Delete(sysRoot, recursive: true);
+            Directory.Delete(devRoot, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task MelodyInstaller_RefusesNonBlankDiskWithoutOverwrite()
+    {
+        string tempDir = Directory.CreateTempSubdirectory("melody-inst-refuse-").FullName;
+        try
+        {
+            string diskPath = Path.Combine(tempDir, "vda");
+            using (var fs = File.Create(diskPath))
+            {
+                fs.SetLength(256L * 1024 * 1024);
+                byte[] mbr = new byte[512];
+                mbr[446 + 4] = 0x83;
+                mbr[510] = 0x55;
+                mbr[511] = 0xAA;
+                fs.Write(mbr);
+            }
+
+            string fakeMke2fs = Path.Combine(tempDir, "mke2fs");
+            File.WriteAllText(fakeMke2fs, string.Empty);
+
+            var runner = new FakeInstallerCommandRunner();
+            var platform = new FakeInstallerStoragePlatform(256L * 1024 * 1024);
+            var installer = new MelodyInstaller(runner, platform, new BoundedRingLogger(32, TextWriter.Null));
+
+            MelodyInstallResult res = await installer.InstallAsync(new MelodyInstallOptions
+            {
+                TargetDiskPath = diskPath,
+                AllowOverwriteExisting = false,
+                MountPoint = Path.Combine(tempDir, "mnt"),
+                Mke2fsPath = fakeMke2fs,
+            });
+
+            Assert.IsFalse(res.Succeeded);
+            StringAssert.Contains(res.Message, "Refusing to overwrite non-blank disk");
+            Assert.AreEqual(0, runner.Invocations.Count, "No formatter should run when safety gate refuses.");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task MelodyInstaller_BlankDisk_WritesGptInvokesFormattersDirectlyAndPopulatesMount()
+    {
+        string tempDir = Directory.CreateTempSubdirectory("melody-inst-ok-").FullName;
+        try
+        {
+            const long diskSize = 256L * 1024 * 1024;
+            string diskPath = Path.Combine(tempDir, "vda");
+            using (var fs = File.Create(diskPath))
+            {
+                fs.SetLength(diskSize);
+            }
+
+            string fakeMke2fs = Path.Combine(tempDir, "mke2fs");
+            string fakeMkfsFat = Path.Combine(tempDir, "mkfs.fat");
+            File.WriteAllText(fakeMke2fs, string.Empty);
+            File.WriteAllText(fakeMkfsFat, string.Empty);
+
+            string stageDir = Path.Combine(tempDir, "stage");
+            Directory.CreateDirectory(Path.Combine(stageDir, "bin", "gen-v1"));
+            File.WriteAllText(Path.Combine(stageDir, "bin", "gen-v1", "XenoAtom.Melody.System.dll"), "demo-dll");
+
+            string mountDir = Path.Combine(tempDir, "melody");
+            var runner = new FakeInstallerCommandRunner();
+            var platform = new FakeInstallerStoragePlatform(diskSize);
+            var installer = new MelodyInstaller(runner, platform, new BoundedRingLogger(32, TextWriter.Null));
+
+            MelodyInstallResult res = await installer.InstallAsync(new MelodyInstallOptions
+            {
+                TargetDiskPath = diskPath,
+                AllowOverwriteExisting = false,
+                MountPoint = mountDir,
+                StageSourceDirectory = stageDir,
+                Mke2fsPath = fakeMke2fs,
+                MkfsFatPath = fakeMkfsFat,
+            });
+
+            Assert.IsTrue(res.Succeeded, res.Message);
+            Assert.IsTrue(platform.ReReadCalled);
+            Assert.IsTrue(platform.Mounted);
+            Assert.IsTrue(platform.Synced);
+            Assert.AreEqual(2, runner.Invocations.Count);
+
+            // Direct invocation (zero /bin/sh)
+            Assert.AreEqual(fakeMkfsFat, runner.Invocations[0].Executable);
+            CollectionAssert.Contains(runner.Invocations[0].Arguments.ToList(), "-F");
+            CollectionAssert.Contains(runner.Invocations[0].Arguments.ToList(), "32");
+            CollectionAssert.Contains(runner.Invocations[0].Arguments.ToList(), diskPath + "1");
+
+            Assert.AreEqual(fakeMke2fs, runner.Invocations[1].Executable);
+            CollectionAssert.Contains(runner.Invocations[1].Arguments.ToList(), "-t");
+            CollectionAssert.Contains(runner.Invocations[1].Arguments.ToList(), "ext4");
+            CollectionAssert.Contains(runner.Invocations[1].Arguments.ToList(), "MelodyData");
+            CollectionAssert.Contains(runner.Invocations[1].Arguments.ToList(), diskPath + "2");
+
+            // Staged payload + install manifest written to mount
+            Assert.IsTrue(File.Exists(Path.Combine(mountDir, "bin", "gen-v1", "XenoAtom.Melody.System.dll")));
+            string manifestPath = Path.Combine(mountDir, "config", "install-manifest.json");
+            Assert.IsTrue(File.Exists(manifestPath));
+            string manifest = File.ReadAllText(manifestPath);
+            StringAssert.Contains(manifest, "\"dataFileSystem\": \"ext4\"");
+            StringAssert.Contains(manifest, res.Layout!.DiskGuid.ToString("D"));
+
+            // Resulting disk passes GPT inspection as Melody layout
+            using var verifyStream = File.OpenRead(diskPath);
+            GptInspectionResult inspect = GptDiskFormatter.Inspect(verifyStream, diskSize);
+            Assert.AreEqual(DiskPartitionTableKind.Gpt, inspect.Kind);
+            Assert.IsTrue(inspect.HasMelodyLayout);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void BootConfig_ParsesInstallTargetAndForceFlags()
+    {
+        BootConfig cfg = BootConfig.Parse("console=ttyS0 melody.install=/dev/vda melody.install_force=1");
+        Assert.AreEqual("/dev/vda", cfg.InstallTarget);
+        Assert.IsTrue(cfg.InstallForce);
+
+        BootConfig autoCfg = BootConfig.Parse("melody.install=auto");
+        Assert.AreEqual("auto", autoCfg.InstallTarget);
+        Assert.IsFalse(autoCfg.InstallForce);
+    }
+
+    private sealed class FakeInstallerCommandRunner : IInstallerCommandRunner
+    {
+        public List<(string Executable, IReadOnlyList<string> Arguments)> Invocations { get; } = new();
+        public int ExitCode { get; set; }
+
+        public Task<(int ExitCode, string Output)> RunAsync(string executablePath, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+        {
+            Invocations.Add((executablePath, arguments));
+            return Task.FromResult((ExitCode, ExitCode == 0 ? "ok" : "error"));
+        }
+    }
+
+    private sealed class FakeInstallerStoragePlatform : IInstallerStoragePlatform
+    {
+        private readonly long _diskSize;
+
+        public FakeInstallerStoragePlatform(long diskSize) => _diskSize = diskSize;
+
+        public bool ReReadCalled { get; private set; }
+        public bool Mounted { get; private set; }
+        public bool Synced { get; private set; }
+
+        public long GetDiskSizeBytes(string diskPath) => _diskSize;
+
+        public void ReReadPartitions(string diskPath) => ReReadCalled = true;
+
+        public Task<bool> WaitForPartitionNodesAsync(IReadOnlyList<string> partitionPaths, TimeSpan timeout, CancellationToken cancellationToken) =>
+            Task.FromResult(true);
+
+        public bool MountExt4(string devicePath, string mountPoint, out string? error)
+        {
+            Directory.CreateDirectory(mountPoint);
+            Mounted = true;
+            error = null;
+            return true;
+        }
+
+        public void SyncMount(string mountPoint) => Synced = true;
+    }
+}

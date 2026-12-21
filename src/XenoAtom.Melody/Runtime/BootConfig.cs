@@ -48,7 +48,9 @@ public sealed class BootConfig
         bool devChannelEnabled = false,
         int maxAttempts = DefaultMaxAttempts,
         string? rootDevice = null,
-        IReadOnlyDictionary<string, string>? rawParameters = null)
+        IReadOnlyDictionary<string, string>? rawParameters = null,
+        string? installTarget = null,
+        bool installForce = false)
     {
         Mode = mode;
         Prebuilt = prebuilt;
@@ -57,6 +59,8 @@ public sealed class BootConfig
         DevChannelEnabled = devChannelEnabled;
         MaxAttempts = Math.Clamp(maxAttempts, 1, 10);
         RootDevice = string.IsNullOrWhiteSpace(rootDevice) ? null : rootDevice;
+        InstallTarget = string.IsNullOrWhiteSpace(installTarget) ? null : installTarget;
+        InstallForce = installForce;
         _rawParameters = rawParameters is null
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : new Dictionary<string, string>(rawParameters, StringComparer.Ordinal);
@@ -89,6 +93,17 @@ public sealed class BootConfig
 
     /// <summary>Gets the optional persistent storage block device path (<c>melody.root=</c>).</summary>
     public string? RootDevice { get; }
+
+    /// <summary>
+    /// Gets the optional Melody installer target disk (<c>melody.install=/dev/vda</c> or <c>melody.install=auto</c>).
+    /// When set, Stage 1 mounts an already-installed Melody GPT disk or runs <c>MelodyInstaller</c> on a blank disk.
+    /// </summary>
+    public string? InstallTarget { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether <c>melody.install_force=1</c> was explicitly passed to allow wiping a non-blank target disk.
+    /// </summary>
+    public bool InstallForce { get; }
 
     /// <summary>Gets all raw parsed command-line key/value tokens.</summary>
     public IReadOnlyDictionary<string, string> RawParameters => _rawParameters;
@@ -140,6 +155,8 @@ public sealed class BootConfig
         bool devChannel = false;
         int maxAttempts = DefaultMaxAttempts;
         string? rootDevice = null;
+        string? installTarget = null;
+        bool installForce = false;
 
         foreach (string token in tokens)
         {
@@ -227,6 +244,18 @@ public sealed class BootConfig
                     }
 
                     break;
+
+                case "melody.install":
+                    if (!string.IsNullOrWhiteSpace(value))
+                    {
+                        installTarget = value;
+                    }
+
+                    break;
+
+                case "melody.install_force":
+                    installForce = ParseBoolFlag(value);
+                    break;
             }
         }
 
@@ -238,7 +267,9 @@ public sealed class BootConfig
             devChannelEnabled: devChannel,
             maxAttempts: maxAttempts,
             rootDevice: rootDevice,
-            rawParameters: raw);
+            rawParameters: raw,
+            installTarget: installTarget,
+            installForce: installForce);
     }
 
     private static bool ParseBoolFlag(string value) =>

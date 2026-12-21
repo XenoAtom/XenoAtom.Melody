@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedUtc": "2026-12-21T08:24:48.0091113+00:00",
+  "updatedUtc": "2026-12-21T10:32:19.2849782+00:00",
   "description": "Pinned native substrate (Alpine Linux v3.25), official Microsoft .NET 11 Linux musl SDK, and official Zig cross-compiler for XenoAtom.Melody.",
   "alpine": {
     "release": "v3.25",
@@ -18,8 +18,8 @@
           {
             "name": "community",
             "indexUrl": "https://dl-cdn.alpinelinux.org/alpine/v3.25/community/x86_64/APKINDEX.tar.gz",
-            "indexSha256": "2c1d9720f482922932a31f747a5fef66eb62bfad341dc8ac35a125d136355322",
-            "indexSize": 2513462
+            "indexSha256": "268664d0da7c18df6bcda6ff1aaba6f850544ecee1c1d9e93ec8b568a3576833",
+            "indexSize": 2513464
           }
         ],
         "kernelFlavors": {
@@ -438,6 +438,76 @@
             "apkChecksum": "Q1JzZRnBPEGt14rIQs6bAQ1KB6/0g=",
             "license": "Public-Domain",
             "purpose": "IANA timezone database"
+          },
+          {
+            "name": "libeconf",
+            "version": "0.8.8-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/libeconf-0.8.8-r0.apk",
+            "sha256": "fc55659af035ee48370ec45d60e14d4c5d4aa332fd9836663216e96663fce587",
+            "apkChecksum": "Q1C9\u002BZ4wp\u002Bz06qBauvLiCudLuSMHY=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libblkid",
+            "version": "2.42.4-r3",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/libblkid-2.42.4-r3.apk",
+            "sha256": "8d8dba04a09fb82112933432d3e254b6a11a4f12022da3845eb4a50772a7e03a",
+            "apkChecksum": "Q1NomBfrGyMzWUOGeiAy7azPJCHyk=",
+            "license": "LGPL-2.1-or-later",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libcom_err",
+            "version": "1.47.4-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/libcom_err-1.47.4-r0.apk",
+            "sha256": "cabba48c794d9cf74f74b6d2455c3337ccda190aa328e3ddc51f3c920b72a1cf",
+            "apkChecksum": "Q1YEzzYdooGAJ8tCoEJ03XUEAMukw=",
+            "license": "GPL-2.0-or-later AND LGPL-2.0-or-later AND BSD-3-Clause AND MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "e2fsprogs-libs",
+            "version": "1.47.4-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/e2fsprogs-libs-1.47.4-r0.apk",
+            "sha256": "fcb06a8568fda76828ce397e9b521cb30161adb9d9aebb93fd32784caaf810d5",
+            "apkChecksum": "Q1icz8Guc1pnySF7zpgGD7kkH9/1o=",
+            "license": "GPL-2.0-or-later AND LGPL-2.0-or-later AND BSD-3-Clause AND MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libuuid",
+            "version": "2.42.4-r3",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/libuuid-2.42.4-r3.apk",
+            "sha256": "d1a8276a8f57514f5a35dc8fca7b6ecea109ce5f6e228ebd6278eca5aa8ec561",
+            "apkChecksum": "Q1bgpzqLcOUZdyvPWIkbmGQHKnUkA=",
+            "license": "BSD-3-Clause",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "e2fsprogs",
+            "version": "1.47.4-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/e2fsprogs-1.47.4-r0.apk",
+            "sha256": "36aee186fa374692a3450e36da5aad3c89730a26bed9c12721514ba76c07b8d9",
+            "apkChecksum": "Q1Xcx\u002BOjeGKp4um6t7oJnXMcoDuGA=",
+            "license": "GPL-2.0-or-later AND LGPL-2.0-or-later AND BSD-3-Clause AND MIT",
+            "purpose": "ext4 filesystem formatter and checker (mke2fs, e2fsck) for Melody Installer"
+          },
+          {
+            "name": "dosfstools",
+            "version": "4.2-r2",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/dosfstools-4.2-r2.apk",
+            "sha256": "3df1b58ba05d7b903eca27b2320f7fe279ad57e0089bc090301f297ecb5ae6bf",
+            "apkChecksum": "Q1IO928B\u002Bkr9SsFu0VqshoXDZYd0w=",
+            "license": "GPL-3.0-or-later",
+            "purpose": "FAT32 EFI System Partition formatter (mkfs.fat) for Melody Installer"
           }
         ]
       },
@@ -452,8 +522,8 @@
           {
             "name": "community",
             "indexUrl": "https://dl-cdn.alpinelinux.org/alpine/v3.25/community/aarch64/APKINDEX.tar.gz",
-            "indexSha256": "bf6cbf3cd6e1412c1a945af81be7fbf668ef7f7da65b956b64579578fd40e6ee",
-            "indexSize": 2498604
+            "indexSha256": "661f854750deb53e05d99e06f2d6a4bf410e769aa0439047247bd49437ffcdc2",
+            "indexSize": 2498597
           }
         ],
         "kernelFlavors": {
@@ -862,6 +932,76 @@
             "apkChecksum": "Q1HM5l/g6x\u002BDKCf/AfzG4gP7yN6PI=",
             "license": "Public-Domain",
             "purpose": "IANA timezone database"
+          },
+          {
+            "name": "libeconf",
+            "version": "0.8.8-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/libeconf-0.8.8-r0.apk",
+            "sha256": "9fc6f6a163a84104a09cea3bf2b482ccf011dd891ee181d5dba3d0288de50360",
+            "apkChecksum": "Q1u7Q1AWeWfMNY/1o\u002B78T\u002BSyBLFBA=",
+            "license": "MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libblkid",
+            "version": "2.42.4-r3",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/libblkid-2.42.4-r3.apk",
+            "sha256": "6533b671a5eaa5c2ff6403c3ebaf4ee58edfda3ac2dff2273aa201103b89be14",
+            "apkChecksum": "Q1noqeXo\u002BZV/lMxH0KI0Ga0m0GyEI=",
+            "license": "LGPL-2.1-or-later",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libcom_err",
+            "version": "1.47.4-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/libcom_err-1.47.4-r0.apk",
+            "sha256": "423e33ca0772f9a0b889b3d566e5a4f197518580fe315b99e5d4ea4cd84ae266",
+            "apkChecksum": "Q1p\u002BH9aVZlrlarNBZYJxQWXGoKb4M=",
+            "license": "GPL-2.0-or-later AND LGPL-2.0-or-later AND BSD-3-Clause AND MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "e2fsprogs-libs",
+            "version": "1.47.4-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/e2fsprogs-libs-1.47.4-r0.apk",
+            "sha256": "7aa40ef1621ddafceba50b5f2a7c7936629fd302710816b355d8a0471e7098cd",
+            "apkChecksum": "Q1gqoH5dewshkHtUnfEsapdOaL9qU=",
+            "license": "GPL-2.0-or-later AND LGPL-2.0-or-later AND BSD-3-Clause AND MIT",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "libuuid",
+            "version": "2.42.4-r3",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/libuuid-2.42.4-r3.apk",
+            "sha256": "178ff521fb3bce904d3d4f3d6147dc5295379f9938fa82639c98a4605aa936dc",
+            "apkChecksum": "Q17lB9D3NgJBzmtquaXtCzpJQdtuo=",
+            "license": "BSD-3-Clause",
+            "purpose": "Transitive native runtime dependency"
+          },
+          {
+            "name": "e2fsprogs",
+            "version": "1.47.4-r0",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/e2fsprogs-1.47.4-r0.apk",
+            "sha256": "42169877705b9cf21d81ac258da3fd95bf11c27a34fb74e3a60fd6f2715e3bf7",
+            "apkChecksum": "Q1pZgVf9xzVUeiovEOx74MBhlMJx8=",
+            "license": "GPL-2.0-or-later AND LGPL-2.0-or-later AND BSD-3-Clause AND MIT",
+            "purpose": "ext4 filesystem formatter and checker (mke2fs, e2fsck) for Melody Installer"
+          },
+          {
+            "name": "dosfstools",
+            "version": "4.2-r2",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/dosfstools-4.2-r2.apk",
+            "sha256": "1ffbe5f205ba698dede71d52894990534365e3b19d118e686b27a762a286b279",
+            "apkChecksum": "Q1E7vGz26JnrCVBIDMkrE0ryPuA1E=",
+            "license": "GPL-3.0-or-later",
+            "purpose": "FAT32 EFI System Partition formatter (mkfs.fat) for Melody Installer"
           }
         ]
       }

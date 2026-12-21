@@ -95,6 +95,20 @@ public sealed class MelodyDevOptions
 
     /// <summary>Gets or sets the loopback Melody dev-channel port on Windows. Defaults to 4446.</summary>
     public int DevChannelPort { get; set; } = 4446;
+
+    /// <summary>
+    /// Gets or sets an optional raw disk image path to attach via <c>virtio-blk-pci</c>.
+    /// When specified (or when <see cref="Persistent"/> is <see langword="true"/>), a blank sparse disk image is
+    /// created if missing and <c>melody.install=/dev/vda</c> is passed so Melody installs onto GPT/ext4 on first boot
+    /// and mounts persistently on subsequent boots.
+    /// </summary>
+    public string? DiskImagePath { get; set; }
+
+    /// <summary>Gets or sets whether to attach a persistent disk (<c>&lt;out&gt;/melody-disk.img</c>) with Melody first-boot installation.</summary>
+    public bool Persistent { get; set; }
+
+    /// <summary>Gets or sets the size in MiB for a newly created blank persistent disk image. Defaults to 1024 MiB.</summary>
+    public int DiskSizeMiB { get; set; } = 1024;
 }
 
 /// <summary>
@@ -205,6 +219,30 @@ public static class MelodyDevOrchestrator
             logger.Warn("KVM (/dev/kvm) is unavailable or inaccessible; falling back to software TCG. On Linux, ensure /dev/kvm exists and your user is in the 'kvm' group.");
         }
 
+        string? diskPath = options.DiskImagePath;
+        if (string.IsNullOrWhiteSpace(diskPath) && options.Persistent)
+        {
+            diskPath = Path.Combine(outDir, "melody-disk.img");
+        }
+
+        string extraCmdline = "melody.mode=dev melody.prebuilt=1 melody.dev_channel=1";
+        if (!string.IsNullOrWhiteSpace(diskPath))
+        {
+            diskPath = Path.GetFullPath(diskPath);
+            if (!File.Exists(diskPath))
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(options.DiskSizeMiB, 128, nameof(options.DiskSizeMiB));
+                Directory.CreateDirectory(Path.GetDirectoryName(diskPath)!);
+                using (var fs = new FileStream(diskPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    fs.SetLength((long)options.DiskSizeMiB * 1024L * 1024L);
+                }
+                output.WriteLine($"Created blank {options.DiskSizeMiB} MiB persistent disk image: {diskPath}");
+            }
+
+            extraCmdline += " melody.install=/dev/vda";
+        }
+
         var vmDir = ResolveVmStateDirectory(outDir, hostPlatform);
         var plan = QemuProfileBuilder.Build(new QemuProfileOptions
         {
@@ -215,7 +253,8 @@ public static class MelodyDevOrchestrator
             QemuExecutablePath = qemuPath,
             KernelPath = kernelPath,
             InitramfsPath = initramfsPath,
-            ExtraKernelCommandLine = "melody.mode=dev melody.prebuilt=1 melody.dev_channel=1",
+            DiskImagePath = diskPath,
+            ExtraKernelCommandLine = extraCmdline,
             VmStateDirectory = vmDir,
             MemoryMiB = options.MemoryMiB,
             CpuCount = options.CpuCount,

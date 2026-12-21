@@ -10,7 +10,7 @@ Run ordinary solution commands from `src` (or pass `src/XenoAtom.Melody.slnx`) s
 | :--- | :--- |
 | `dotnet build -c Release -warnaserror` | Managed projects (plus incremental Linux `libxenoatom_linux.so` shim build on Linux hosts); no hidden OS-image/QEMU download or NativeAOT publish |
 | `dotnet test -c Release --no-build` | Cross-host tests; skips Linux-only or missing-ICD/QEMU tests cleanly on hosts that lack them; full Linux suite runs in `ubuntu-latest` CI |
-| `dotnet run --project src/XenoAtom.Melody.Builder -- dev` | End-to-end single command on Windows, Linux, and macOS: fetches pinned Alpine `v3.25` substrate, `.NET 11` runtime, and Zig `0.14.0`, cross-builds Stage 1 NativeAOT `/init` + `libxenoatom_linux.so` + Stage 2, packs self-contained `out/dev-<arch>/{vmlinuz,initramfs.cpio.gz}`, ensures QEMU (`winget`/`apt-get`/`apk`/`dnf`/`pacman`/`brew`), probes `/dev/kvm`/WHPX/HVF with TCG fallback, and boots windowed (or auto-headless on Linux without `DISPLAY`/`WAYLAND_DISPLAY`) with live serial streaming. Also wired as default F5 profile in `Properties/launchSettings.json` |
+| `dotnet run --project src/XenoAtom.Melody.Builder -- dev` | End-to-end single command on Windows, Linux, and macOS: fetches pinned Alpine `v3.25` substrate, `.NET 11` runtime, and Zig `0.14.0`, cross-builds Stage 1 NativeAOT `/init` + `libxenoatom_linux.so` + Stage 2, packs self-contained `out/dev-<arch>/{vmlinuz,initramfs.cpio.gz}`, ensures QEMU (`winget`/`apt-get`/`apk`/`dnf`/`pacman`/`brew`), probes `/dev/kvm`/WHPX/HVF with TCG fallback, and boots windowed (or auto-headless on Linux without `DISPLAY`/`WAYLAND_DISPLAY`) with live serial streaming. Pass `--persistent` (or `--disk <path> --disk-size <MiB>`) to attach a persistent `virtio-blk` disk formatted on first boot by the in-guest Melody Installer (`melody.install=/dev/vda`). Also wired as default F5 profile in `Properties/launchSettings.json` |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- build` | Fetch/verify pinned packages, assemble compressed module tree + Alpine rootfs + shim + supplied `/init`, audit ELF64 closure, emit `vmlinuz` + `initramfs.cpio.gz` (and optional UEFI GPT/FAT32 disk) |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- run` | Launch an explicit kernel/initrd or UEFI disk using a typed cross-platform QEMU profile |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- lock --update` / `verify-lock` / `fetch` | Refresh or validate `substrate.lock.json` (root-seeded transitive closure) and populate `.melody-cache/` |
@@ -37,7 +37,7 @@ flowchart LR
 ### Tooling and Artifact Rules
 
 - `XenoAtom.UnixTools`: in-memory Unix metadata + `CpioWriter` newc. Stream large SDK/firmware payloads.
-- `LTRData.DiscUtils.Core`/`.Fat`: GPT/FAT32 ESP, not a complete Linux-filesystem writer. Resolve [Q5](07-open-questions.md#q5-persistent-storage-with-a-managed-builder).
+- `LTRData.DiscUtils.Core`/`.Fat`: host-side GPT/FAT32 ESP builder for prebuilt disk images; first-boot persistent ext4 provisioning uses the in-guest `MelodyInstaller` (pure-C# GPT + pinned `mke2fs`/`mkfs.fat` via `xenolinux_spawn`, see [Q5](07-open-questions.md#q5-persistent-storage-with-a-managed-builder)).
 - Decode the **pinned package format**: APK streams/versions and Arch/Void compression differ. Reject traversal/link escapes and conflicting entries; preserve Unix metadata. Never run package scripts.
 - Audit ELF and runtime-loaded plugins, loader/ICD/firmware paths and license/source obligations without executing extracted programs.
 - Lock headers, compiler flags and ABI data; normalize ordering/timestamps/ownership/compression/build paths. Compare output before claiming reproducibility.
@@ -53,7 +53,7 @@ flowchart LR
 
 ## Storage and UEFI
 
-Direct kernel/initramfs + tmpfs is nonpersistent bring-up. Durable V1 needs Q5; FAT32 cannot substitute for Unix metadata/generation storage.
+Direct kernel/initramfs + tmpfs is nonpersistent bring-up. For durable storage, `melody-builder dev --persistent` (or `--disk <path> --disk-size <MiB>`) creates a blank raw disk image and boots with `melody.install=/dev/vda`: on Boot #1, Stage 1 `MelodyInstaller` partitions the disk in pure C# (GPT: FAT32 `MelodyEFI` + ext4 `MelodyData`), formats directly with pinned Alpine `mkfs.fat` and `mke2fs` (zero `/bin/sh`), and copies staged `/melody` generations onto persistent ext4; on subsequent boots, Stage 1 detects the Melody GPT layout and mounts `/dev/vda2` directly without reformatting. FAT32 remains an ESP/archive carrier, not the build filesystem.
 
 Kernel/initrd files alone do not make a bootable ESP. Select EFI loading of initrd/command line, verify the kernel stub, and test `BOOTX64.EFI`/`BOOTAA64.EFI` with clean firmware variables.[^efi]
 

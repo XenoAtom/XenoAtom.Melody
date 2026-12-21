@@ -523,6 +523,48 @@ public sealed class BootstrapControllerTests
         }
     }
 
+    [TestMethod]
+    public async Task RecoveryConsole_DisksAndInstallCommands_RequireYesConfirmationAndRetryLaunch()
+    {
+        string tempBin = Directory.CreateTempSubdirectory("melody-recovery-install-").FullName;
+        try
+        {
+            var store = new GenerationStore(tempBin);
+            var logger = new BoundedRingLogger(32, TextWriter.Null);
+            string? installedDevice = null;
+
+            var input = new StringReader("disks\ninstall /dev/vda\nno\ninstall /dev/vda\nYES\n");
+            var output = new StringWriter();
+            var console = new RecoveryConsole(
+                input,
+                output,
+                logger,
+                statusProvider: () => "status-ok",
+                rebuildHandler: _ => Task.FromResult((false, "unused")),
+                rollbackHandler: () => (false, "unused"),
+                disksProvider: () => "DEVICE  SIZE\n/dev/vda  1024 MiB  Blank\n",
+                installHandler: (dev, overwrite, _) =>
+                {
+                    installedDevice = dev;
+                    Assert.IsTrue(overwrite);
+                    return Task.FromResult((true, $"Installed Melody OS onto '{dev}'."));
+                });
+
+            RecoveryAction action = await console.RunAsync("Simulated disk prompt");
+            Assert.AreEqual(RecoveryAction.RetryLaunch, action);
+            Assert.AreEqual("/dev/vda", installedDevice);
+
+            string text = output.ToString();
+            StringAssert.Contains(text, "/dev/vda  1024 MiB  Blank");
+            StringAssert.Contains(text, "Installation cancelled.");
+            StringAssert.Contains(text, "Installed Melody OS onto '/dev/vda'.");
+        }
+        finally
+        {
+            Directory.Delete(tempBin, recursive: true);
+        }
+    }
+
     private sealed class FakeSystemHandle : ISystemProcessHandle
     {
         private readonly bool _becomesReady;

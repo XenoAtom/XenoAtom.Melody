@@ -37,6 +37,8 @@ public sealed class RecoveryConsole
     private readonly Func<string> _statusProvider;
     private readonly Func<CancellationToken, Task<(bool Succeeded, string Message)>> _rebuildHandler;
     private readonly Func<(bool Succeeded, string Message)> _rollbackHandler;
+    private readonly Func<string>? _disksProvider;
+    private readonly Func<string, bool, CancellationToken, Task<(bool Succeeded, string Message)>>? _installHandler;
 
     /// <summary>
     /// Initializes a new <see cref="RecoveryConsole"/>.
@@ -47,7 +49,9 @@ public sealed class RecoveryConsole
         BoundedRingLogger logger,
         Func<string> statusProvider,
         Func<CancellationToken, Task<(bool Succeeded, string Message)>> rebuildHandler,
-        Func<(bool Succeeded, string Message)> rollbackHandler)
+        Func<(bool Succeeded, string Message)> rollbackHandler,
+        Func<string>? disksProvider = null,
+        Func<string, bool, CancellationToken, Task<(bool Succeeded, string Message)>>? installHandler = null)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
@@ -62,6 +66,8 @@ public sealed class RecoveryConsole
         _statusProvider = statusProvider;
         _rebuildHandler = rebuildHandler;
         _rollbackHandler = rollbackHandler;
+        _disksProvider = disksProvider;
+        _installHandler = installHandler;
     }
 
     /// <summary>
@@ -73,7 +79,7 @@ public sealed class RecoveryConsole
         await _output.WriteLineAsync("============================================================").ConfigureAwait(false);
         await _output.WriteLineAsync("MELODY OS STAGE 1 RECOVERY CONSOLE").ConfigureAwait(false);
         await _output.WriteLineAsync($"Reason: {reason}").ConfigureAwait(false);
-        await _output.WriteLineAsync("Commands: status | logs | rebuild | rollback | reboot | poweroff | help").ConfigureAwait(false);
+        await _output.WriteLineAsync("Commands: status | logs | disks | install <dev> | rebuild | rollback | reboot | poweroff | help").ConfigureAwait(false);
         await _output.WriteLineAsync("============================================================").ConfigureAwait(false);
         await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
 
@@ -91,11 +97,14 @@ public sealed class RecoveryConsole
                 return RecoveryAction.Exit;
             }
 
-            string command = line.Trim().ToLowerInvariant();
-            if (command.Length == 0)
+            string trimmed = line.Trim();
+            if (trimmed.Length == 0)
             {
                 continue;
             }
+
+            string[] parts = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            string command = parts[0].ToLowerInvariant();
 
             try
             {
@@ -103,12 +112,56 @@ public sealed class RecoveryConsole
                 {
                     case "help":
                         await _output.WriteLineAsync("Available commands:").ConfigureAwait(false);
-                        await _output.WriteLineAsync("  status   - Show boot record, active generation, and kernel features").ConfigureAwait(false);
-                        await _output.WriteLineAsync("  logs     - Show recent bounded ring logger entries").ConfigureAwait(false);
-                        await _output.WriteLineAsync("  rebuild  - Run isolated offline build and attempt boot").ConfigureAwait(false);
-                        await _output.WriteLineAsync("  rollback - Roll back to previous known-good generation").ConfigureAwait(false);
-                        await _output.WriteLineAsync("  reboot   - Sync filesystems and restart system").ConfigureAwait(false);
-                        await _output.WriteLineAsync("  poweroff - Sync filesystems and power off system").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  status        - Show boot record, active generation, and kernel features").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  logs          - Show recent bounded ring logger entries").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  disks         - List detected block storage devices and partition status").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  install <dev> - Partition (GPT), format (FAT32 ESP + ext4 via mke2fs), and install Melody").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  rebuild       - Run isolated offline build and attempt boot").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  rollback      - Roll back to previous known-good generation").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  reboot        - Sync filesystems and restart system").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  poweroff      - Sync filesystems and power off system").ConfigureAwait(false);
+                        break;
+
+                    case "disks":
+                        await _output.WriteLineAsync(_disksProvider?.Invoke() ?? "Disk enumeration is unavailable.").ConfigureAwait(false);
+                        break;
+
+                    case "install":
+                        if (_installHandler is null)
+                        {
+                            await _output.WriteLineAsync("Installer is unavailable in this environment.").ConfigureAwait(false);
+                            break;
+                        }
+
+                        if (parts.Length < 2)
+                        {
+                            await _output.WriteLineAsync("Usage: install <device>   (example: install /dev/vda)").ConfigureAwait(false);
+                            break;
+                        }
+
+                        string targetDev = parts[1];
+                        await _output.WriteLineAsync($"WARNING: This will ERASE and partition '{targetDev}' (GPT: FAT32 ESP + ext4 MelodyData).").ConfigureAwait(false);
+                        await _output.WriteAsync($"Type YES to confirm installing Melody onto '{targetDev}': ").ConfigureAwait(false);
+                        await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+                        string? confirm = await Task.Run(_input.ReadLine, CancellationToken.None)
+                            .WaitAsync(cancellationToken).ConfigureAwait(false);
+                        if (!string.Equals(confirm?.Trim(), "YES", StringComparison.Ordinal))
+                        {
+                            await _output.WriteLineAsync("Installation cancelled.").ConfigureAwait(false);
+                            break;
+                        }
+
+                        await _output.WriteLineAsync($"Installing Melody onto '{targetDev}'...").ConfigureAwait(false);
+                        await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+                        (bool installed, string installMsg) = await _installHandler(targetDev, true, cancellationToken).ConfigureAwait(false);
+                        await _output.WriteLineAsync(installMsg).ConfigureAwait(false);
+                        if (installed)
+                        {
+                            await _output.WriteLineAsync("Installation succeeded; launching installed Melody OS.").ConfigureAwait(false);
+                            await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
+                            return RecoveryAction.RetryLaunch;
+                        }
+
                         break;
 
                     case "status":
