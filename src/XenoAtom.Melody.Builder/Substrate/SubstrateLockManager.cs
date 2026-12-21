@@ -35,6 +35,7 @@ public sealed record LockVerificationResult(IReadOnlyList<string> Errors, IReadO
 /// </summary>
 public static class SubstrateLockManager
 {
+    internal const string TransitiveDependencyPurpose = "Transitive native runtime dependency";
     /// <summary>
     /// Loads a <see cref="SubstrateLockManifest"/> from disk.
     /// </summary>
@@ -347,7 +348,16 @@ public static class SubstrateLockManager
             };
 
             var existingByName = arch.Packages.ToDictionary(p => p.Name, StringComparer.Ordinal);
-            var resolvedEntries = feed.ResolveClosure(arch.Packages.Select(p => p.Name), excludedPackages);
+            var rootPackageNames = arch.Packages
+                .Where(p => !string.Equals(p.Purpose, TransitiveDependencyPurpose, StringComparison.Ordinal))
+                .Select(p => p.Name)
+                .ToList();
+            if (rootPackageNames.Count == 0)
+            {
+                rootPackageNames = arch.Packages.Select(p => p.Name).ToList();
+            }
+
+            var resolvedEntries = feed.ResolveClosure(rootPackageNames, excludedPackages);
             var updatedPackages = new List<LockedApkPackage>(resolvedEntries.Count);
 
             foreach (var entry in resolvedEntries)
@@ -357,7 +367,7 @@ public static class SubstrateLockManager
                 var pkg = existing ?? new LockedApkPackage
                 {
                     Name = entry.Name,
-                    Purpose = "Transitive native runtime dependency",
+                    Purpose = TransitiveDependencyPurpose,
                 };
 
                 pkg.Repository = repoName;

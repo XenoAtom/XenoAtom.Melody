@@ -460,7 +460,7 @@ public sealed class ModuleLoader
         LinuxResult result = KernelModule.FinitModule(lease.Fd, ReadOnlySpan<byte>.Empty, flags);
 
         // Primary contract: kernel supports CONFIG_MODULE_DECOMPRESS (MODULE_INIT_COMPRESSED_FILE).
-        // Compatibility fallback: if a distro kernel (e.g. Alpine v3.21 linux-lts) ships .ko.gz
+        // Compatibility fallback: if a distro kernel (e.g. Alpine linux-lts) ships .ko.gz
         // without CONFIG_MODULE_DECOMPRESS=y, finit_module returns EOPNOTSUPP or EINVAL.
         // Stream-decompress .ko.gz into a read-only memfd and load via finit_module without touching disk.
         if (isGzip && result.IsError &&

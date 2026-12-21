@@ -81,6 +81,67 @@ public sealed class CacheCliAndPackagingAuditTests
     }
 
     [TestMethod]
+    public async Task Lock_UpdateDropsObsoleteTransitivePackagesAcrossAlpineReleases()
+    {
+        var manifest = CreateManifest();
+        manifest.Alpine.Release = "v3.25";
+        manifest.Alpine.MirrorBaseUrl = "https://example.invalid/alpine/v3.25";
+        var arch = manifest.Alpine.Architectures["x86_64"];
+        arch.Packages.Add(new LockedApkPackage
+        {
+            Name = "obsolete-llvm19-libs",
+            Version = "19.1.4-r1",
+            Repository = "main",
+            Url = "https://example.invalid/alpine/v3.21/main/x86_64/obsolete-llvm19-libs-19.1.4-r1.apk",
+            Sha256 = new string('b', 64),
+            Purpose = "Transitive native runtime dependency",
+        });
+
+        var apkIndexText = string.Join('\n',
+        [
+            "C:Q1kernel==",
+            "P:linux-virt",
+            "V:7.3.10-r0",
+            "A:x86_64",
+            "L:GPL-2.0-only",
+            "",
+            "C:Q1sample==",
+            "P:sample",
+            "V:1.2.6-r7",
+            "A:x86_64",
+            "L:MIT",
+            "D:so:libnew-dep.so.1",
+            "",
+            "C:Q1newdep==",
+            "P:new-dep",
+            "V:2.0.0-r0",
+            "A:x86_64",
+            "L:MIT",
+            "p:so:libnew-dep.so.1=2.0.0",
+            "",
+        ]);
+        var indexBytes = BuildApkIndexArchive(apkIndexText);
+        var responses = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            ["https://example.invalid/alpine/v3.25/main/x86_64/APKINDEX.tar.gz"] = indexBytes,
+            ["https://example.invalid/alpine/v3.25/main/x86_64/linux-virt-7.3.10-r0.apk"] = "kernel-apk"u8.ToArray(),
+            ["https://example.invalid/alpine/v3.25/main/x86_64/sample-1.2.6-r7.apk"] = "sample-apk"u8.ToArray(),
+            ["https://example.invalid/alpine/v3.25/main/x86_64/new-dep-2.0.0-r0.apk"] = "newdep-apk"u8.ToArray(),
+        };
+
+        using var handler = new MapResponseHandler(responses);
+        using var http = new HttpClient(handler);
+        await SubstrateLockManager.UpdateAsync(manifest, http);
+
+        var updatedNames = manifest.Alpine.Architectures["x86_64"].Packages.Select(p => p.Name).ToList();
+        Assert.IsFalse(updatedNames.Contains("obsolete-llvm19-libs"));
+        CollectionAssert.Contains(updatedNames, "sample");
+        CollectionAssert.Contains(updatedNames, "new-dep");
+        Assert.AreEqual("7.3.10-r0", manifest.Alpine.Architectures["x86_64"].KernelFlavors["linux-virt"].Version);
+        Assert.IsTrue(SubstrateLockManager.Verify(manifest).IsValid);
+    }
+
+    [TestMethod]
     public void Packer_ExcludesNestedNugetConfigAndHostSolutionReferences()
     {
         AuditRegressionTests.WithDirectory(root =>
@@ -258,6 +319,36 @@ public sealed class CacheCliAndPackagingAuditTests
             DotNetSdk = new() { ["linux-musl-x64"] = artifact },
             ZigToolchain = new() { ["win-x64"] = artifact },
         };
+    }
+
+    private static byte[] BuildApkIndexArchive(string apkIndexText)
+    {
+        using var ms = new MemoryStream();
+        using (var gzip = new GZipStream(ms, CompressionLevel.Fastest, leaveOpen: true))
+        using (var tar = new TarWriter(gzip, TarEntryFormat.Pax, leaveOpen: true))
+        {
+            tar.WriteEntry(FileEntry("APKINDEX", Encoding.UTF8.GetBytes(apkIndexText)));
+        }
+
+        return ms.ToArray();
+    }
+
+    private sealed class MapResponseHandler(Dictionary<string, byte[]> responses) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var url = request.RequestUri?.AbsoluteUri ?? string.Empty;
+            if (!responses.TryGetValue(url, out var payload))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = request });
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(payload),
+                RequestMessage = request,
+            });
+        }
     }
 
     private sealed class StaticResponseHandler(byte[] payload) : HttpMessageHandler

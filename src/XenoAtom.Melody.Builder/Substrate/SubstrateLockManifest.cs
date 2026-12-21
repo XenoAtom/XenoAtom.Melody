@@ -53,14 +53,14 @@ public sealed class SubstrateLockManifest
 public sealed class AlpineSubstrateLock
 {
     /// <summary>
-    /// Gets or sets the Alpine Linux release branch (for example <c>v3.21</c>).
+    /// Gets or sets the Alpine Linux release branch (for example <c>v3.25</c>).
     /// </summary>
-    public string Release { get; set; } = "v3.21";
+    public string Release { get; set; } = "v3.25";
 
     /// <summary>
-    /// Gets or sets the HTTPS base mirror URL (for example <c>https://dl-cdn.alpinelinux.org/alpine/v3.21</c>).
+    /// Gets or sets the HTTPS base mirror URL (for example <c>https://dl-cdn.alpinelinux.org/alpine/v3.25</c>).
     /// </summary>
-    public string MirrorBaseUrl { get; set; } = "https://dl-cdn.alpinelinux.org/alpine/v3.21";
+    public string MirrorBaseUrl { get; set; } = "https://dl-cdn.alpinelinux.org/alpine/v3.25";
 
     /// <summary>
     /// Gets or sets the default kernel flavor (<c>linux-lts</c> or <c>linux-virt</c>).
