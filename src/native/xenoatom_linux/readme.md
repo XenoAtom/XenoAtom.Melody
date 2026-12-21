@@ -46,4 +46,4 @@ clang -std=c11 -O2 -Wall -Wextra -Werror test_native.c -o /tmp/xenoatom_linux_ou
 timeout 15 /tmp/xenoatom_linux_out/test_native
 ```
 
-The ABI reference is Linux v6.12: `arch/{x86,arm64}/include/uapi/asm/`, `include/uapi/asm-generic/`, and `include/uapi/linux/`. Cross-compilation checks are not a substitute for native ARM64 runtime and sandbox-policy tests.
+The syscall headers `arch_x86_64.g.h` and `arch_aarch64.g.h` are generated and checked in by `XenoAtom.Linux.CodeGen` from pinned Linux `v7.3` syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/`). Regenerate in place via `dotnet run --project src/XenoAtom.Linux.CodeGen -- generate --specs src/XenoAtom.Linux.CodeGen/Specs --repo .`. Cross-compilation checks are not a substitute for native ARM64 runtime and sandbox-policy tests.

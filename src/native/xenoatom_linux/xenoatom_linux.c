@@ -15,9 +15,9 @@
 #endif
 
 #if defined(__x86_64__)
-#include "arch_x86_64.h"
+#include "arch_x86_64.g.h"
 #elif defined(__aarch64__)
-#include "arch_aarch64.h"
+#include "arch_aarch64.g.h"
 #else
 #error "Unsupported architecture: XenoAtom.Linux requires x86_64 or aarch64."
 #endif

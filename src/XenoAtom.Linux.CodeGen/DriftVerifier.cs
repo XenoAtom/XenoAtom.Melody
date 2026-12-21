@@ -70,14 +70,14 @@ public sealed class DriftVerificationResult
 }
 
 /// <summary>
-/// Cross-checks existing <c>SyscallNumbers.cs</c>, <c>arch_x86_64.h</c>, and <c>arch_aarch64.h</c>
+/// Cross-checks checked-in generated <c>SyscallNumbers.g.cs</c>, <c>arch_x86_64.g.h</c>, and <c>arch_aarch64.g.h</c>
 /// against the pinned Linux kernel <c>.tbl</c> syscall tables and <c>uapi-spec.json</c>.
 /// </summary>
 public static partial class DriftVerifier
 {
     /// <summary>
-    /// Verifies a repository root containing <c>src/XenoAtom.Linux/SyscallNumbers.cs</c>,
-    /// <c>src/native/xenoatom_linux/arch_x86_64.h</c>, and <c>src/native/xenoatom_linux/arch_aarch64.h</c>.
+    /// Verifies a repository root containing <c>src/XenoAtom.Linux/SyscallNumbers.g.cs</c>,
+    /// <c>src/native/xenoatom_linux/arch_x86_64.g.h</c>, and <c>src/native/xenoatom_linux/arch_aarch64.g.h</c>.
     /// </summary>
     /// <param name="bundle">The loaded and validated UAPI specification and syscall tables.</param>
     /// <param name="repositoryRoot">Repository root directory.</param>
@@ -89,9 +89,9 @@ public static partial class DriftVerifier
         ArgumentNullException.ThrowIfNull(bundle);
         ArgumentException.ThrowIfNullOrWhiteSpace(repositoryRoot);
 
-        string syscallNumbersPath = Path.Combine(repositoryRoot, "src", "XenoAtom.Linux", "SyscallNumbers.cs");
-        string archX64Path = Path.Combine(repositoryRoot, "src", "native", "xenoatom_linux", "arch_x86_64.h");
-        string archArm64Path = Path.Combine(repositoryRoot, "src", "native", "xenoatom_linux", "arch_aarch64.h");
+        string syscallNumbersPath = Path.Combine(repositoryRoot, "src", "XenoAtom.Linux", "SyscallNumbers.g.cs");
+        string archX64Path = Path.Combine(repositoryRoot, "src", "native", "xenoatom_linux", "arch_x86_64.g.h");
+        string archArm64Path = Path.Combine(repositoryRoot, "src", "native", "xenoatom_linux", "arch_aarch64.g.h");
 
         return VerifyFiles(bundle, syscallNumbersPath, archX64Path, archArm64Path);
     }

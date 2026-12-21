@@ -24,6 +24,27 @@ public sealed class RepositoryDriftTests
     }
 
     [TestMethod]
+    public void LiveRepository_CheckedInGeneratedFilesMatchCodeGenOutputExactly()
+    {
+        string repoRoot = RepositoryPaths.GetRepositoryRoot();
+        var bundle = UapiSpecLoader.LoadBundle(RepositoryPaths.GetSpecsDirectory());
+
+        var expected = new[]
+        {
+            (Path.Combine(repoRoot, "src", "XenoAtom.Linux", "SyscallNumbers.g.cs"), CSharpSyscallEmitter.Emit(bundle)),
+            (Path.Combine(repoRoot, "src", "native", "xenoatom_linux", "arch_x86_64.g.h"), NativeHeaderEmitter.EmitX86_64(bundle)),
+            (Path.Combine(repoRoot, "src", "native", "xenoatom_linux", "arch_aarch64.g.h"), NativeHeaderEmitter.EmitAArch64(bundle)),
+        };
+
+        foreach (var (filePath, generated) in expected)
+        {
+            Assert.IsTrue(File.Exists(filePath), $"Missing checked-in generated file: '{filePath}'.");
+            string actual = File.ReadAllText(filePath).ReplaceLineEndings("\n");
+            Assert.AreEqual(generated, actual, $"Checked-in generated file '{filePath}' is out of sync with XenoAtom.Linux.CodeGen. Re-run 'generate --specs src/XenoAtom.Linux.CodeGen/Specs --repo .'.");
+        }
+    }
+
+    [TestMethod]
     public async Task LiveRepository_CliVerifyCommand_ReturnsZero()
     {
         string repoRoot = RepositoryPaths.GetRepositoryRoot();
@@ -90,9 +111,9 @@ public sealed class RepositoryDriftTests
         string specsDir = RepositoryPaths.GetSpecsDirectory();
         var bundle = UapiSpecLoader.LoadBundle(specsDir);
 
-        string cs = File.ReadAllText(Path.Combine(repoRoot, "src", "XenoAtom.Linux", "SyscallNumbers.cs"));
-        string x64H = File.ReadAllText(Path.Combine(repoRoot, "src", "native", "xenoatom_linux", "arch_x86_64.h"));
-        string arm64H = File.ReadAllText(Path.Combine(repoRoot, "src", "native", "xenoatom_linux", "arch_aarch64.h"));
+        string cs = File.ReadAllText(Path.Combine(repoRoot, "src", "XenoAtom.Linux", "SyscallNumbers.g.cs"));
+        string x64H = File.ReadAllText(Path.Combine(repoRoot, "src", "native", "xenoatom_linux", "arch_x86_64.g.h"));
+        string arm64H = File.ReadAllText(Path.Combine(repoRoot, "src", "native", "xenoatom_linux", "arch_aarch64.g.h"));
 
         // Introduce deliberate drift in C# X64, C# Arm64, and native headers
         string driftedCs = cs
@@ -104,11 +125,11 @@ public sealed class RepositoryDriftTests
         var result = DriftVerifier.VerifyContent(
             bundle,
             driftedCs,
-            "SyscallNumbers.cs",
+            "SyscallNumbers.g.cs",
             driftedX64H,
-            "arch_x86_64.h",
+            "arch_x86_64.g.h",
             driftedArm64H,
-            "arch_aarch64.h");
+            "arch_aarch64.g.h");
 
         Assert.IsFalse(result.IsClean);
         Assert.IsGreaterThanOrEqualTo(5, result.Mismatches.Count);
@@ -132,17 +153,17 @@ public sealed class RepositoryDriftTests
             string specsDir = RepositoryPaths.GetSpecsDirectory();
 
             File.Copy(
-                Path.Combine(repoRoot, "src", "XenoAtom.Linux", "SyscallNumbers.cs"),
-                Path.Combine(tempRoot, "src", "XenoAtom.Linux", "SyscallNumbers.cs"));
+                Path.Combine(repoRoot, "src", "XenoAtom.Linux", "SyscallNumbers.g.cs"),
+                Path.Combine(tempRoot, "src", "XenoAtom.Linux", "SyscallNumbers.g.cs"));
 
-            string x64H = File.ReadAllText(Path.Combine(repoRoot, "src", "native", "xenoatom_linux", "arch_x86_64.h"));
+            string x64H = File.ReadAllText(Path.Combine(repoRoot, "src", "native", "xenoatom_linux", "arch_x86_64.g.h"));
             File.WriteAllText(
-                Path.Combine(tempRoot, "src", "native", "xenoatom_linux", "arch_x86_64.h"),
+                Path.Combine(tempRoot, "src", "native", "xenoatom_linux", "arch_x86_64.g.h"),
                 x64H.Replace("#define XL_SYS_write                  1", "#define XL_SYS_write                  2", StringComparison.Ordinal));
 
             File.Copy(
-                Path.Combine(repoRoot, "src", "native", "xenoatom_linux", "arch_aarch64.h"),
-                Path.Combine(tempRoot, "src", "native", "xenoatom_linux", "arch_aarch64.h"));
+                Path.Combine(repoRoot, "src", "native", "xenoatom_linux", "arch_aarch64.g.h"),
+                Path.Combine(tempRoot, "src", "native", "xenoatom_linux", "arch_aarch64.g.h"));
 
             var app = Program.BuildCommandApp();
             using var outWriter = new StringWriter();
@@ -173,7 +194,7 @@ internal static class RepositoryPaths
         string? current = AppContext.BaseDirectory;
         while (!string.IsNullOrEmpty(current))
         {
-            if (File.Exists(Path.Combine(current, "src", "XenoAtom.Linux", "SyscallNumbers.cs")) &&
+            if (File.Exists(Path.Combine(current, "src", "XenoAtom.Linux", "SyscallNumbers.g.cs")) &&
                 Directory.Exists(Path.Combine(current, "src", "XenoAtom.Linux.CodeGen", "Specs")))
             {
                 return current;

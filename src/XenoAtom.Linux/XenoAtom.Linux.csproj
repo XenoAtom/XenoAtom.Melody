@@ -39,8 +39,8 @@
   <ItemGroup Condition="'$(_ShouldBuildNativeLinuxShim)' == 'true'">
     <_NativeShimInputs Include="$(_NativeShimSourceFile)" />
     <_NativeShimInputs Include="$(_NativeShimDir)\xenoatom_linux.h" />
-    <_NativeShimInputs Include="$(_NativeShimDir)\arch_x86_64.h" />
-    <_NativeShimInputs Include="$(_NativeShimDir)\arch_aarch64.h" />
+    <_NativeShimInputs Include="$(_NativeShimDir)\arch_x86_64.g.h" />
+    <_NativeShimInputs Include="$(_NativeShimDir)\arch_aarch64.g.h" />
     <_NativeShimInputs Include="$(_NativeShimMapFile)" />
     <Content Include="$(_NativeShimOutputPath)">
       <Link>runtimes\$(_NativeShimRid)\native\libxenoatom_linux.so</Link>

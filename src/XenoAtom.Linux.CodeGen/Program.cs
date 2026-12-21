@@ -29,6 +29,7 @@ public static class Program
 
         string? generateSpecsDir = null;
         string? generateOutDir = null;
+        string? generateRepoRoot = null;
 
         string? verifySpecsDir = null;
         string? verifyRepoRoot = null;
@@ -38,7 +39,7 @@ public static class Program
 
         var app = new CodeGenCommandApp(() =>
         {
-            generateSpecsDir = generateOutDir = verifySpecsDir = verifyRepoRoot = exportSpecsDir = exportOutFile = null;
+            generateSpecsDir = generateOutDir = generateRepoRoot = verifySpecsDir = verifyRepoRoot = exportSpecsDir = exportOutFile = null;
         })
         {
             new CommandUsage(),
@@ -48,12 +49,13 @@ public static class Program
             new HelpOption(),
             _,
             "Commands:",
-            new Command("generate", "Emit SyscallNumbers.g.cs, arch_x86_64.g.h, arch_aarch64.g.h, and uapi-summary.json")
+            new Command("generate", "Emit SyscallNumbers.g.cs, arch_x86_64.g.h, arch_aarch64.g.h (into --out or in-place into --repo)")
             {
                 new CommandUsage(),
                 _,
                 { "specs=", "Directory containing uapi-spec.json and pinned .tbl syscall tables {DIR}", v => generateSpecsDir = v },
-                { "out=", "Output directory for generated files {DIR}", v => generateOutDir = v },
+                { "out=", "Output directory for generated files and uapi-summary.json {DIR}", v => generateOutDir = v },
+                { "repo=", "Repository root to update checked-in SyscallNumbers.g.cs and arch_*.g.h in place {ROOT}", v => generateRepoRoot = v },
                 new HelpOption(),
                 (ctx, _) =>
                 {
@@ -63,9 +65,11 @@ public static class Program
                         return ValueTask.FromResult(1);
                     }
 
-                    if (string.IsNullOrWhiteSpace(generateOutDir))
+                    bool hasOut = !string.IsNullOrWhiteSpace(generateOutDir);
+                    bool hasRepo = !string.IsNullOrWhiteSpace(generateRepoRoot);
+                    if (hasOut == hasRepo)
                     {
-                        ctx.Error.WriteLine("ERROR: --out <dir> is required.");
+                        ctx.Error.WriteLine("ERROR: Specify exactly one of --out <dir> or --repo <root>.");
                         return ValueTask.FromResult(1);
                     }
 
@@ -74,6 +78,24 @@ public static class Program
                     string csContent = CSharpSyscallEmitter.Emit(bundle);
                     string x64Header = NativeHeaderEmitter.EmitX86_64(bundle);
                     string arm64Header = NativeHeaderEmitter.EmitAArch64(bundle);
+
+                    if (hasRepo)
+                    {
+                        string csPath = Path.Combine(generateRepoRoot!, "src", "XenoAtom.Linux", "SyscallNumbers.g.cs");
+                        string x64Path = Path.Combine(generateRepoRoot!, "src", "native", "xenoatom_linux", "arch_x86_64.g.h");
+                        string arm64Path = Path.Combine(generateRepoRoot!, "src", "native", "xenoatom_linux", "arch_aarch64.g.h");
+
+                        Directory.CreateDirectory(Path.GetDirectoryName(csPath)!);
+                        Directory.CreateDirectory(Path.GetDirectoryName(x64Path)!);
+                        MergedSyscallExporter.WriteDeterministicUtf8(csPath, csContent);
+                        MergedSyscallExporter.WriteDeterministicUtf8(x64Path, x64Header);
+                        MergedSyscallExporter.WriteDeterministicUtf8(arm64Path, arm64Header);
+
+                        ctx.Out.WriteLine(
+                            $"Updated 3 generated files in '{generateRepoRoot}' from Linux {bundle.Spec.Provenance.KernelVersion} " +
+                            $"({bundle.Spec.Syscalls.Count} managed syscalls, {bundle.Spec.NativeShimSyscalls.Count} native shim syscalls).");
+                        return ValueTask.FromResult(0);
+                    }
 
                     var generated = new Dictionary<string, string>(StringComparer.Ordinal)
                     {
@@ -85,11 +107,11 @@ public static class Program
                     var summary = MergedSyscallExporter.BuildSummary(bundle, generated);
                     string summaryJson = MergedSyscallExporter.SerializeSummary(summary);
 
-                    Directory.CreateDirectory(generateOutDir);
-                    MergedSyscallExporter.WriteDeterministicUtf8(Path.Combine(generateOutDir, "SyscallNumbers.g.cs"), csContent);
-                    MergedSyscallExporter.WriteDeterministicUtf8(Path.Combine(generateOutDir, "arch_x86_64.g.h"), x64Header);
-                    MergedSyscallExporter.WriteDeterministicUtf8(Path.Combine(generateOutDir, "arch_aarch64.g.h"), arm64Header);
-                    MergedSyscallExporter.WriteDeterministicUtf8(Path.Combine(generateOutDir, "uapi-summary.json"), summaryJson);
+                    Directory.CreateDirectory(generateOutDir!);
+                    MergedSyscallExporter.WriteDeterministicUtf8(Path.Combine(generateOutDir!, "SyscallNumbers.g.cs"), csContent);
+                    MergedSyscallExporter.WriteDeterministicUtf8(Path.Combine(generateOutDir!, "arch_x86_64.g.h"), x64Header);
+                    MergedSyscallExporter.WriteDeterministicUtf8(Path.Combine(generateOutDir!, "arch_aarch64.g.h"), arm64Header);
+                    MergedSyscallExporter.WriteDeterministicUtf8(Path.Combine(generateOutDir!, "uapi-summary.json"), summaryJson);
 
                     ctx.Out.WriteLine(
                         $"Generated 4 files in '{generateOutDir}' from Linux {bundle.Spec.Provenance.KernelVersion} " +
@@ -97,7 +119,7 @@ public static class Program
                     return ValueTask.FromResult(0);
                 }
             },
-            new Command("verify", "Verify zero syscall-number drift across XenoAtom.Linux/SyscallNumbers.cs and native arch_*.h headers")
+            new Command("verify", "Verify zero syscall-number drift across XenoAtom.Linux/SyscallNumbers.g.cs and native arch_*.g.h headers")
             {
                 new CommandUsage(),
                 _,

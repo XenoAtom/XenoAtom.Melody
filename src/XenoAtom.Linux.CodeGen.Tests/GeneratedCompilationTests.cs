@@ -41,7 +41,7 @@ public sealed class GeneratedCompilationTests
                     new XElement("JsonSerializerIsReflectionEnabledByDefault", "false")),
                 new XElement("ItemGroup",
                     new XElement("Compile", new XAttribute("Include", $"{library}/**/*.cs"),
-                        new XAttribute("Exclude", $"{library}/SyscallNumbers.cs;{library}/bin/**/*.cs;{library}/obj/**/*.cs")),
+                        new XAttribute("Exclude", $"{library}/SyscallNumbers.g.cs;{library}/bin/**/*.cs;{library}/obj/**/*.cs")),
                     new XElement("Compile", new XAttribute("Include", "SyscallNumbers.g.cs;Checks.cs")))))
                 .Save(Path.Combine(output, "GeneratedCheck.csproj"));
 
@@ -62,8 +62,8 @@ public sealed class GeneratedCompilationTests
         var bundle = UapiSpecLoader.LoadBundle(RepositoryPaths.GetSpecsDirectory());
         foreach (var (file, generated) in new[]
         {
-            ("arch_x86_64.h", NativeHeaderEmitter.EmitX86_64(bundle)),
-            ("arch_aarch64.h", NativeHeaderEmitter.EmitAArch64(bundle)),
+            ("arch_x86_64.g.h", NativeHeaderEmitter.EmitX86_64(bundle)),
+            ("arch_aarch64.g.h", NativeHeaderEmitter.EmitAArch64(bundle)),
         })
         {
             string existing = File.ReadAllText(Path.Combine(RepositoryPaths.GetRepositoryRoot(), "src", "native", "xenoatom_linux", file));
