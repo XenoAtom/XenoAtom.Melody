@@ -197,6 +197,16 @@ public sealed class NativeLifecycleRegressionTests
             Assert.Inconclusive("The native Vulkan loader lacks required entry points.");
             return;
         }
+        catch (vulkan.VulkanException ex) when (ex.Result == vulkan.VK_ERROR_INCOMPATIBLE_DRIVER || ex.Result == vulkan.VK_ERROR_INITIALIZATION_FAILED)
+        {
+            Assert.Inconclusive($"No usable Vulkan ICD/driver is available on this host ({ex.Result}).");
+            return;
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("No Vulkan physical devices", StringComparison.Ordinal))
+        {
+            Assert.Inconclusive($"No Vulkan physical devices are available on this host ({ex.Message}).");
+            return;
+        }
 
         using (swapchain)
         {
