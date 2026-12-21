@@ -293,7 +293,20 @@ public sealed class ComponentLaunchSpec
     public IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>();
 
     /// <summary>Gets or sets additional read-only runtime paths to allow in Landlock (for example <c>/usr/dotnet</c>, <c>/usr/lib</c>, <c>/lib</c>).</summary>
-    public IReadOnlyList<string> ReadOnlyRuntimePaths { get; init; } = ["/usr/dotnet", "/usr/lib", "/lib", "/etc"];
+    public IReadOnlyList<string> ReadOnlyRuntimePaths { get; init; } =
+    [
+        "/usr/dotnet",
+        "/usr/lib",
+        "/lib",
+        "/etc",
+        "/usr/share/icu",
+        "/proc",
+        "/sys/devices/system/cpu",
+        "/sys/fs/cgroup",
+        "/dev/null",
+        "/dev/zero",
+        "/dev/urandom",
+    ];
 
     /// <summary>Gets or sets the target unprivileged UID (default 65534 for confined profiles).</summary>
     public uint Uid { get; init; } = 65534;
@@ -660,6 +673,36 @@ public sealed class ComponentSupervisor
         };
     }
 
+    internal static IReadOnlyList<FdMapping> EnsureStandardFdMappings(
+        IReadOnlyList<FdMapping> existingMappings,
+        BorrowedFd nullDeviceFd)
+    {
+        if (!nullDeviceFd.IsValid)
+        {
+            return existingMappings;
+        }
+
+        bool has0 = false, has1 = false, has2 = false;
+        foreach (FdMapping mapping in existingMappings)
+        {
+            if (mapping.TargetFd == 0) has0 = true;
+            else if (mapping.TargetFd == 1) has1 = true;
+            else if (mapping.TargetFd == 2) has2 = true;
+        }
+
+        if (has0 && has1 && has2)
+        {
+            return existingMappings;
+        }
+
+        var combined = new List<FdMapping>(existingMappings.Count + 3);
+        if (!has0) combined.Add(new FdMapping(nullDeviceFd, 0, KeepCloExec: false));
+        if (!has1) combined.Add(new FdMapping(nullDeviceFd, 1, KeepCloExec: false));
+        if (!has2) combined.Add(new FdMapping(nullDeviceFd, 2, KeepCloExec: false));
+        combined.AddRange(existingMappings);
+        return combined;
+    }
+
     /// <summary>
     /// Launches a supervised component on Linux with cgroup v2 limits, Landlock ABI v6 ruleset,
     /// seccomp profile, strict environment allowlist, and a generation-bound readiness pipe.
@@ -680,6 +723,7 @@ public sealed class ComponentSupervisor
         OwnedFd? readyRead = null;
         OwnedFd? readyWrite = null;
         OwnedFd? workingDirectoryFd = null;
+        OwnedFd? devNullFd = null;
 
         try
         {
@@ -712,9 +756,30 @@ public sealed class ComponentSupervisor
                     .ThrowIfError("open component working directory");
             }
 
+            bool needsStdNull = false;
+            for (int stdFd = 0; stdFd <= 2; stdFd++)
+            {
+                if (!spec.ExtraFdMappings.Any(m => m.TargetFd == stdFd))
+                {
+                    needsStdNull = true;
+                    break;
+                }
+            }
+
+            if (needsStdNull)
+            {
+                // CoreCLR PAL_InitializeCoreCLR fails with 0x8007FF07 if standard FDs 0/1/2 are closed.
+                // Bind any unmapped standard descriptor to /dev/null rather than leaving it EBADF.
+                var nullHow = OpenHow.Create(OpenFlags.ReadWrite | OpenFlags.CloExec,
+                    resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
+                devNullFd = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/dev/null"u8, in nullHow)
+                    .ThrowIfError("open /dev/null for standard FDs");
+            }
+
             using FdPin? cgPin = cgroupFd?.Pin();
             using FdPin? llPin = landlockFd?.Pin();
             using FdPin? workdirPin = workingDirectoryFd?.Pin();
+            using FdPin? nullPin = devNullFd?.Pin();
             using FdLease rwLease = readyWrite.Borrow();
 
             SpawnOptions spawnOpts = BuildSpawnOptions(
@@ -724,6 +789,11 @@ public sealed class ComponentSupervisor
                 landlockRulesetFd: llPin is not null ? llPin.Fd : BorrowedFd.Invalid,
                 readinessWriteFd: rwLease.Fd,
                 workingDirectoryFd: workdirPin?.Fd);
+
+            if (nullPin is not null)
+            {
+                spawnOpts.FdMappings = EnsureStandardFdMappings(spawnOpts.FdMappings, nullPin.Fd);
+            }
 
             SpawnResult result = LinuxSpawn.Spawn(spawnOpts);
             if (!result.IsSuccess || result.PidFd is null)
@@ -740,6 +810,8 @@ public sealed class ComponentSupervisor
             cgroupFd = null;
             workingDirectoryFd?.Dispose();
             workingDirectoryFd = null;
+            devNullFd?.Dispose();
+            devNullFd = null;
 
             OwnedFd transferRead = readyRead;
             readyRead = null;
@@ -760,6 +832,7 @@ public sealed class ComponentSupervisor
             landlockFd?.Dispose();
             cgroupFd?.Dispose();
             workingDirectoryFd?.Dispose();
+            devNullFd?.Dispose();
             if (cgroupPath is not null)
             {
                 _cgroupManager.KillAndRemoveCgroup(cgroupPath, TimeSpan.FromSeconds(1));
@@ -793,7 +866,12 @@ public sealed class ComponentSupervisor
 
             foreach (string roPath in spec.ReadOnlyRuntimePaths)
             {
-                AddPathRuleIfExists(rulesetLease.Fd, roPath, LandlockAccessFs.ReadOnly & attr.HandledAccessFs, resolveTrustedLink: true);
+                LandlockAccessFs pathRights = string.Equals(roPath, "/dev/null", StringComparison.Ordinal)
+                    ? (LandlockAccessFs.ReadFile | LandlockAccessFs.WriteFile) & attr.HandledAccessFs
+                    : (roPath.StartsWith("/proc", StringComparison.Ordinal) || roPath.StartsWith("/sys", StringComparison.Ordinal) || roPath.StartsWith("/dev/", StringComparison.Ordinal))
+                        ? (LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir) & attr.HandledAccessFs
+                        : LandlockAccessFs.ReadOnly & attr.HandledAccessFs;
+                AddPathRuleIfExists(rulesetLease.Fd, roPath, pathRights, resolveTrustedLink: true);
             }
 
             foreach (ResolvedDirectoryGrant dir in spec.Grant.Directories.Values)
@@ -814,15 +892,41 @@ public sealed class ComponentSupervisor
         }
     }
 
+    private const LandlockAccessFs LandlockFileOnlyMask =
+        LandlockAccessFs.Execute |
+        LandlockAccessFs.WriteFile |
+        LandlockAccessFs.ReadFile |
+        LandlockAccessFs.Truncate |
+        LandlockAccessFs.IoctlDev;
+
     private static void AddPathRuleIfExists(BorrowedFd rulesetFd, string path, LandlockAccessFs access, bool resolveTrustedLink = false)
     {
-        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+        if (string.IsNullOrWhiteSpace(path))
         {
             return;
         }
+
+        bool isDirectory = Directory.Exists(path);
+        bool isFile = !isDirectory && File.Exists(path);
+        if (!isDirectory && !isFile)
+        {
+            return;
+        }
+
         // Distribution runtime aliases such as /lib -> /usr/lib are trusted
         // launcher configuration, not capability paths supplied by components.
-        if (resolveTrustedLink) path = new DirectoryInfo(path).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path;
+        if (resolveTrustedLink)
+        {
+            FileSystemInfo info = isDirectory ? new DirectoryInfo(path) : new FileInfo(path);
+            path = info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path;
+            isDirectory = Directory.Exists(path);
+        }
+
+        LandlockAccessFs effectiveAccess = isDirectory ? access : access & LandlockFileOnlyMask;
+        if (effectiveAccess == LandlockAccessFs.None)
+        {
+            return;
+        }
 
         OpenHow how = OpenHow.Create(OpenFlags.Path | OpenFlags.CloExec | OpenFlags.NoFollow,
             resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
@@ -832,7 +936,7 @@ public sealed class ComponentSupervisor
             using (pathFd)
             using (FdLease pathLease = pathFd.Borrow())
             {
-                Landlock.AddPathBeneathRule(rulesetFd, pathLease.Fd, access).ThrowIfError("landlock_add_rule");
+                Landlock.AddPathBeneathRule(rulesetFd, pathLease.Fd, effectiveAccess).ThrowIfError("landlock_add_rule");
             }
         }
         else

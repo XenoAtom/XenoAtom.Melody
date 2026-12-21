@@ -437,6 +437,7 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
         OwnedFd? pipeWrite = null;
         OwnedFd? landlockFd = null;
         OwnedFd? workdirFd = null;
+        OwnedFd? devNullFd = null;
         SpawnResult? child = null;
 
         try
@@ -470,10 +471,15 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
             IReadOnlyList<string> env = EnvironmentAllowlist.Build(invocation.Environment);
             SeccompFilter seccomp = SeccompProfiles.BuildConfinedProfile(LinuxRuntimeInfo.CurrentArchitecture);
 
+            var nullHow = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.CloExec,
+                resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
+            devNullFd = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/dev/null"u8, in nullHow).ThrowIfError("open /dev/null for build stdin");
+
             using FdPin? cgPin = cgroupFd?.Pin();
             using FdLease writeLease = pipeWrite.Borrow();
             using FdPin landlockPin = landlockFd.Pin();
             using FdPin workdirPin = workdirFd.Pin();
+            using FdPin devNullPin = devNullFd.Pin();
 
             CloneFlags cloneFlags = CloneFlags.PidFd | CloneFlags.ClearSigHand | CloneFlags.NewNet | CloneFlags.NewIpc | CloneFlags.NewUts;
             if (cgPin is not null)
@@ -499,6 +505,7 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
                 KeepCapabilitiesMask = 0,
                 FdMappings =
                 [
+                    new FdMapping(devNullPin.Fd, 0, KeepCloExec: false),
                     new FdMapping(writeLease.Fd, 1, KeepCloExec: false),
                     new FdMapping(writeLease.Fd, 2, KeepCloExec: false),
                 ],
@@ -609,6 +616,7 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
                 while (wait.IsError && wait.Error == LinuxError.Interrupted);
             }
             child?.Dispose();
+            devNullFd?.Dispose();
             landlockFd?.Dispose();
             workdirFd?.Dispose();
             pipeWrite?.Dispose();

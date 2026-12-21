@@ -244,6 +244,8 @@ public sealed class DemoAppLauncher
 
         OwnedFd brokerSocketFd = pairRes.Value.First;
         OwnedFd childSocketFd = pairRes.Value.Second;
+        OwnedFd? stderrReadFd = null;
+        OwnedFd? stderrWriteFd = null;
         SeqPacketChannel? brokerChannel = null;
         SupervisedProcess? process = null;
         ComponentInstanceBinding? binding = null;
@@ -256,6 +258,12 @@ public sealed class DemoAppLauncher
 
         try
         {
+            var stderrPipeRes = LinuxIO.Pipe2(PipeFlags.CloExec | PipeFlags.NonBlocking);
+            if (stderrPipeRes.IsSuccess)
+            {
+                (stderrReadFd, stderrWriteFd) = stderrPipeRes.Value;
+            }
+
             string demoDir = Path.GetDirectoryName(Path.GetFullPath(demoDll)) ?? "/melody/bin";
             var env = new Dictionary<string, string>(StringComparer.Ordinal)
             {
@@ -267,10 +275,20 @@ public sealed class DemoAppLauncher
             };
 
             using (FdPin childPin = childSocketFd.Pin())
+            using (FdPin? stderrWritePin = stderrWriteFd?.Pin())
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(catalog, _broker.ActiveCatalog))
                     throw new UnauthorizedAccessException("Policy changed before demo launch.");
+                var fdMappings = new List<FdMapping>
+                {
+                    new(childPin.Fd, DemoAppIpcCodec.DefaultIpcFd, KeepCloExec: false),
+                };
+                if (stderrWritePin is not null)
+                {
+                    fdMappings.Add(new FdMapping(stderrWritePin.Fd, 2, KeepCloExec: false));
+                }
+
                 var launchSpec = new ComponentLaunchSpec
                 {
                     Grant = preCheck.Grant,
@@ -283,21 +301,34 @@ public sealed class DemoAppLauncher
                         DemoAppIpcCodec.DefaultIpcFd.ToString(CultureInfo.InvariantCulture),
                     ],
                     Environment = env,
-                    ReadOnlyRuntimePaths = [_options.DotnetRoot, "/usr/lib", "/lib", "/etc", demoDir],
+                    ReadOnlyRuntimePaths =
+                    [
+                        _options.DotnetRoot,
+                        "/usr/lib",
+                        "/lib",
+                        "/etc",
+                        "/usr/share/icu",
+                        "/proc",
+                        "/sys/devices/system/cpu",
+                        "/sys/fs/cgroup",
+                        "/dev/null",
+                        "/dev/zero",
+                        "/dev/urandom",
+                        demoDir,
+                    ],
                     Uid = _options.UnprivilegedUid,
                     Gid = _options.UnprivilegedGid,
                     WorkingDirectory = appDataDir,
-                    ExtraFdMappings =
-                    [
-                        new FdMapping(childPin.Fd, DemoAppIpcCodec.DefaultIpcFd, KeepCloExec: false),
-                    ],
+                    ExtraFdMappings = fdMappings,
                 };
 
                 process = _supervisor.Launch(launchSpec);
             }
 
-            // Close parent's copy of child's socket endpoint immediately after spawn.
+            // Close parent's copy of child's socket and stderr write ends immediately after spawn.
             childSocketFd.Dispose();
+            stderrWriteFd?.Dispose();
+            stderrWriteFd = null;
 
             // Bind live PID to CapabilityBroker and authorize melody.graphics service.
             PolicyEvaluationResult reg = _broker.RegisterComponent(
@@ -338,7 +369,13 @@ public sealed class DemoAppLauncher
 
             // Wait briefly for the confined demo app to exit cleanly with code 0.
             int exitCode = await WaitForChildExitAsync(process, TimeSpan.FromSeconds(3), cancellationToken).ConfigureAwait(false);
+            string stderrSnippet = ReadBoundedPipeText(stderrReadFd, maxBytes: 4096);
             bool allOk = ipcResult.Succeeded && exitCode == 0 && ReferenceEquals(catalog, _broker.ActiveCatalog) && !binding.Lease.IsRevoked;
+            if (!allOk && !string.IsNullOrWhiteSpace(stderrSnippet))
+            {
+                _logger?.Warn("demo", $"DemoApp stderr: {stderrSnippet}");
+            }
+
             string finalSummary = allOk
                 ? $"PASS ({ipcResult.SurfaceWidth}x{ipcResult.SurfaceHeight} sealed memfd, sandbox denial verified)"
                 : $"{ipcResult.Summary} (exit={exitCode})";
@@ -374,9 +411,46 @@ public sealed class DemoAppLauncher
                 brokerChannel?.Dispose();
                 brokerSocketFd?.Dispose();
                 childSocketFd.Dispose();
+                stderrReadFd?.Dispose();
+                stderrWriteFd?.Dispose();
                 process?.Dispose();
             }
         }
+    }
+
+    private static string ReadBoundedPipeText(OwnedFd? pipeReadFd, int maxBytes)
+    {
+        if (pipeReadFd is null || maxBytes <= 0 || !LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            return string.Empty;
+        }
+
+        byte[] buffer = new byte[maxBytes];
+        int total = 0;
+        using FdLease lease = pipeReadFd.Borrow();
+        while (total < maxBytes)
+        {
+            LinuxResult<int> read = LinuxIO.Read(lease.Fd, buffer.AsSpan(total, maxBytes - total));
+            if (read.IsSuccess)
+            {
+                if (read.Value <= 0)
+                {
+                    break;
+                }
+
+                total += read.Value;
+                continue;
+            }
+
+            if (read.Error == LinuxError.Interrupted)
+            {
+                continue;
+            }
+
+            break;
+        }
+
+        return total == 0 ? string.Empty : System.Text.Encoding.UTF8.GetString(buffer, 0, total).Trim();
     }
 
     /// <summary>

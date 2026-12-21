@@ -404,6 +404,38 @@ public sealed class RuntimeTests
         }
     }
 
+    [TestMethod]
+    public void ComponentSupervisor_EnsureStandardFdMappings_BindsMissingStdFdsToNullDeviceWithoutOverridingExplicitMaps()
+    {
+        var nullFd = new BorrowedFd(99);
+        var customStderrFd = new BorrowedFd(42);
+        var ipcFd = new BorrowedFd(55);
+
+        IReadOnlyList<FdMapping> existing =
+        [
+            new(customStderrFd, 2, KeepCloExec: false),
+            new(ipcFd, 4, KeepCloExec: false),
+        ];
+
+        IReadOnlyList<FdMapping> result = ComponentSupervisor.EnsureStandardFdMappings(existing, nullFd);
+
+        Assert.AreEqual(4, result.Count);
+        Assert.IsTrue(result.Any(m => m.TargetFd == 0 && m.Source.RawFd == 99 && !m.KeepCloExec));
+        Assert.IsTrue(result.Any(m => m.TargetFd == 1 && m.Source.RawFd == 99 && !m.KeepCloExec));
+        Assert.IsTrue(result.Any(m => m.TargetFd == 2 && m.Source.RawFd == 42 && !m.KeepCloExec));
+        Assert.IsTrue(result.Any(m => m.TargetFd == 4 && m.Source.RawFd == 55 && !m.KeepCloExec));
+
+        // When 0, 1, and 2 are already mapped, the list is returned unchanged.
+        IReadOnlyList<FdMapping> full =
+        [
+            new(new BorrowedFd(10), 0),
+            new(new BorrowedFd(11), 1),
+            new(new BorrowedFd(12), 2),
+        ];
+        IReadOnlyList<FdMapping> unchanged = ComponentSupervisor.EnsureStandardFdMappings(full, nullFd);
+        Assert.AreSame(full, unchanged);
+    }
+
     private sealed class DelegateBuildProcessRunner(Func<BuildProcessInvocation, CancellationToken, Task<BuildProcessResult>> callback)
         : IBuildProcessRunner
     {

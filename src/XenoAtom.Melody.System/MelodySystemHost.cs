@@ -931,15 +931,53 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         }
     }
 
-    private async Task RunDevChannelOnLinuxDeviceAsync(string devicePath, CancellationToken cancellationToken)
+    private Task RunDevChannelOnLinuxDeviceAsync(string devicePath, CancellationToken cancellationToken) =>
+        RunDevChannelDeviceLoopAsync(
+            devicePath,
+            static path => LinuxDevChannelStream.Open(path),
+            TimeSpan.FromMilliseconds(50),
+            cancellationToken);
+
+    internal async Task RunDevChannelDeviceLoopAsync(
+        string devicePath,
+        Func<string, Stream> openDevice,
+        TimeSpan idleRetryDelay,
+        CancellationToken cancellationToken)
     {
         try
         {
-            await using var rawStream = LinuxDevChannelStream.Open(devicePath);
-            var tracking = new FlushTrackingStream(rawStream);
-            _activeDevChannelStream = tracking;
-            _logger.Info("dev-channel", $"Listening on virtio-serial dev channel '{devicePath}'.");
-            await _devChannelHost.ServeStreamAsync(tracking, cancellationToken).ConfigureAwait(false);
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                try
+                {
+                    await using Stream rawStream = openDevice(devicePath);
+                    var tracking = new FlushTrackingStream(rawStream);
+                    _activeDevChannelStream = tracking;
+                    _logger.Info("dev-channel", $"Listening on virtio-serial dev channel '{devicePath}'.");
+
+                    while (!cancellationToken.IsCancellationRequested)
+                    {
+                        await _devChannelHost.ServeStreamAsync(tracking, cancellationToken).ConfigureAwait(false);
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            break;
+                        }
+
+                        // On Linux virtio_console, read() returns 0 (EOF) whenever no host peer is attached
+                        // or after a host client disconnects. Wait briefly and keep listening for the next peer.
+                        await Task.Delay(idleRetryDelay, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex) when (ex is IOException or LinuxException)
+                {
+                    _logger.Warn("dev-channel", $"Virtio-serial dev channel reset ({ex.Message}); reopening...");
+                    await Task.Delay(idleRetryDelay, cancellationToken).ConfigureAwait(false);
+                }
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -950,6 +988,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         }
         finally
         {
+            _activeDevChannelStream = null;
             Volatile.Write(ref _devChannelActive, 0);
         }
     }
