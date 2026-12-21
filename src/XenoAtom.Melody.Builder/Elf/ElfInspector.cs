@@ -3,11 +3,11 @@
 // See license.txt file in the project root for full license information.
 
 using System;
-using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
+using System.Linq;
 using System.Text.RegularExpressions;
+using LibObjectFile.Elf;
 using XenoAtom.UnixTools;
 
 namespace XenoAtom.Melody.Builder.Elf;
@@ -146,33 +146,15 @@ public sealed record ElfAuditResult(IReadOnlyList<string> Violations)
 /// </summary>
 public static class ElfInspector
 {
-    private const byte ElfClass64 = 2;
-    private const byte ElfData2Lsb = 1;
-    private const byte ElfData2Msb = 2;
+    private static readonly ElfReaderOptions MetadataAndDynamicSymbolsOptions = new()
+    {
+        ReadMode = ElfReadMode.MetadataAndDynamicSymbols,
+    };
 
-    private const uint PtLoad = 1;
-    private const uint PtDynamic = 2;
-    private const uint PtInterp = 3;
-    private const uint PtGnuStack = 0x6474e551;
-
-    private const uint PfX = 0x1;
-
-    private const uint ShtStrTab = 3;
-    private const uint ShtDynamic = 6;
-    private const uint ShtDynSym = 11;
-
-    private const long DtNull = 0;
-    private const long DtNeeded = 1;
-    private const long DtStrTab = 5;
-    private const long DtStrSz = 10;
-    private const long DtSoname = 14;
-    private const long DtRPath = 15;
-    private const long DtRunPath = 29;
-
-    private const int Elf64HeaderSize = 64;
-    private const int Elf64PhdrMinSize = 56;
-    private const int Elf64ShdrMinSize = 64;
-    private const int Elf64SymMinSize = 24;
+    private static readonly ElfReaderOptions MetadataOnlyOptions = new()
+    {
+        ReadMode = ElfReadMode.MetadataOnly,
+    };
 
     /// <summary>
     /// Returns <see langword="true"/> if <paramref name="data"/> starts with the 4-byte ELF magic (<c>\x7fELF</c>).
@@ -191,7 +173,7 @@ public static class ElfInspector
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         var bytes = File.ReadAllBytes(filePath);
-        return Inspect(bytes);
+        return Inspect(bytes.AsMemory(), includeDynamicSymbols: true);
     }
 
     /// <summary>
@@ -201,315 +183,77 @@ public static class ElfInspector
     /// <returns>The parsed <see cref="ElfInspectionResult"/>.</returns>
     /// <exception cref="InvalidDataException">Thrown if <paramref name="data"/> is not a valid ELF64 binary or has out-of-bounds headers.</exception>
     public static ElfInspectionResult Inspect(ReadOnlySpan<byte> data)
+        => Inspect(data.ToArray().AsMemory(), includeDynamicSymbols: true);
+
+    /// <summary>
+    /// Inspects an ELF64 binary from a byte memory buffer without copying.
+    /// </summary>
+    /// <param name="data">Raw bytes of the ELF64 file.</param>
+    /// <param name="includeDynamicSymbols">When <see langword="true"/>, reads <c>SHT_DYNSYM</c> for undefined-symbol auditing.</param>
+    /// <returns>The parsed <see cref="ElfInspectionResult"/>.</returns>
+    /// <exception cref="InvalidDataException">Thrown if <paramref name="data"/> is not a valid ELF64 binary or has out-of-bounds headers.</exception>
+    public static ElfInspectionResult Inspect(ReadOnlyMemory<byte> data, bool includeDynamicSymbols = true)
     {
-        if (data.Length < Elf64HeaderSize)
+        var options = includeDynamicSymbols ? MetadataAndDynamicSymbolsOptions : MetadataOnlyOptions;
+        if (!ElfFile.TryRead(data, out var elf, out var diagnostics, options))
         {
-            throw new InvalidDataException($"Buffer too small ({data.Length} bytes) to be an ELF64 binary.");
+            var reason = diagnostics is { Messages.Count: > 0 }
+                ? string.Join("; ", diagnostics.Messages.Select(static m => m.Message))
+                : "Invalid ELF64 binary.";
+            throw new InvalidDataException(reason);
         }
 
-        if (!IsElf(data))
+        if (elf.FileClass != ElfFileClass.Is64)
         {
-            throw new InvalidDataException("Invalid ELF magic header.");
+            throw new InvalidDataException($"Unsupported ELF class {(byte)elf.FileClass}. Only ELF64 (class 2) is supported.");
         }
 
-        if (data[4] != ElfClass64)
+        bool hasGnuStack = false;
+        bool gnuStackExec = false;
+        foreach (var segment in elf.Segments)
         {
-            throw new InvalidDataException($"Unsupported ELF class {data[4]}. Only ELF64 (class 2) is supported.");
-        }
-
-        var isLittleEndian = data[5] switch
-        {
-            ElfData2Lsb => true,
-            ElfData2Msb => false,
-            _ => throw new InvalidDataException($"Invalid ELF endianness indicator {data[5]}."),
-        };
-
-        var fileType = (ElfType)ReadUInt16(data, 16, isLittleEndian);
-        var machine = (ElfMachine)ReadUInt16(data, 18, isLittleEndian);
-        var phoff = ReadUInt64(data, 32, isLittleEndian);
-        var shoff = ReadUInt64(data, 40, isLittleEndian);
-        var phentsize = ReadUInt16(data, 54, isLittleEndian);
-        var phnum = ReadUInt16(data, 56, isLittleEndian);
-        var shentsize = ReadUInt16(data, 58, isLittleEndian);
-        var shnum = ReadUInt16(data, 60, isLittleEndian);
-        if (data[6] != 1 || ReadUInt32(data, 20, isLittleEndian) != 1 ||
-            ReadUInt16(data, 52, isLittleEndian) != Elf64HeaderSize)
-        {
-            throw new InvalidDataException("Invalid ELF64 header version or size.");
-        }
-        if (phnum == ushort.MaxValue || (shoff != 0 && shnum == 0))
-        {
-            throw new InvalidDataException("Extended ELF header counts are not supported.");
-        }
-        if (phnum > 0) ValidateRange(data.Length, phoff, (ulong)phnum * phentsize, "program header table");
-        if (shnum > 0) ValidateRange(data.Length, shoff, (ulong)shnum * shentsize, "section header table");
-
-        var loadSegments = new List<(ulong VAddr, ulong Offset, ulong FileSz, ulong MemSz)>();
-        string? interpreter = null;
-        var hasGnuStack = false;
-        var gnuStackExec = false;
-        (ulong Offset, ulong Size)? ptDynamicRange = null;
-
-        if (phnum > 0)
-        {
-            if (phentsize < Elf64PhdrMinSize)
+            if (segment.Type == ElfSegmentType.GnuStack)
             {
-                throw new InvalidDataException($"Invalid ELF64 program header size {phentsize}.");
-            }
-
-            for (var i = 0; i < phnum; i++)
-            {
-                var entryOffset = checked((ulong)phoff + (ulong)i * phentsize);
-                ValidateRange(data.Length, entryOffset, Elf64PhdrMinSize, "program header");
-                var off = (int)entryOffset;
-
-                var pType = ReadUInt32(data, off, isLittleEndian);
-                var pFlags = ReadUInt32(data, off + 4, isLittleEndian);
-                var pOffset = ReadUInt64(data, off + 8, isLittleEndian);
-                var pVaddr = ReadUInt64(data, off + 16, isLittleEndian);
-                var pFilesz = ReadUInt64(data, off + 32, isLittleEndian);
-                var pMemsz = ReadUInt64(data, off + 40, isLittleEndian);
-
-                switch (pType)
-                {
-                    case PtLoad:
-                        ValidateRange(data.Length, pOffset, pFilesz, "PT_LOAD");
-                        if (pFilesz > pMemsz || pMemsz > ulong.MaxValue - pVaddr)
-                        {
-                            throw new InvalidDataException("Invalid PT_LOAD memory range.");
-                        }
-                        loadSegments.Add((pVaddr, pOffset, pFilesz, pMemsz));
-                        break;
-
-                    case PtInterp:
-                        if (pFilesz > 0)
-                        {
-                            ValidateRange(data.Length, pOffset, pFilesz, "PT_INTERP");
-                            var interpSlice = data.Slice((int)pOffset, (int)pFilesz);
-                            var nul = interpSlice.IndexOf((byte)0);
-                            if (nul <= 0) throw new InvalidDataException("PT_INTERP must contain a terminated nonempty path.");
-                            interpSlice = interpSlice[..nul];
-
-                            interpreter = Encoding.UTF8.GetString(interpSlice);
-                        }
-
-                        break;
-
-                    case PtDynamic:
-                        if (ptDynamicRange is not null) throw new InvalidDataException("Duplicate PT_DYNAMIC.");
-                        ValidateRange(data.Length, pOffset, pFilesz, "PT_DYNAMIC");
-                        ptDynamicRange = (pOffset, pFilesz);
-                        break;
-
-                    case PtGnuStack:
-                        hasGnuStack = true;
-                        gnuStackExec |= (pFlags & PfX) != 0;
-                        break;
-                }
+                hasGnuStack = true;
+                gnuStackExec |= (segment.Flags.Value & (uint)ElfSegmentFlagsCore.Executable) != 0;
             }
         }
 
-        var sections = new List<SectionHeader>();
-        if (shnum > 0)
-        {
-            if (shentsize < Elf64ShdrMinSize)
-            {
-                throw new InvalidDataException($"Invalid ELF64 section header size {shentsize}.");
-            }
-
-            for (var i = 0; i < shnum; i++)
-            {
-                var entryOffset = checked(shoff + (ulong)i * shentsize);
-                ValidateRange(data.Length, entryOffset, Elf64ShdrMinSize, "section header");
-                var off = (int)entryOffset;
-
-                sections.Add(new SectionHeader(
-                    Type: ReadUInt32(data, off + 4, isLittleEndian),
-                    Offset: ReadUInt64(data, off + 24, isLittleEndian),
-                    Size: ReadUInt64(data, off + 32, isLittleEndian),
-                    Link: ReadUInt32(data, off + 40, isLittleEndian),
-                    EntSize: ReadUInt64(data, off + 56, isLittleEndian)));
-            }
-        }
-
-        // Parse dynamic table (from PT_DYNAMIC, or fallback to SHT_DYNAMIC).
-        var needed = new List<string>();
-        string? soname = null;
-        string? rpath = null;
-        string? runpath = null;
-
-        SectionHeader? shtDynamic = null;
-        foreach (var sec in sections)
-        {
-            if (sec.Type == ShtDynamic)
-            {
-                shtDynamic = sec;
-                break;
-            }
-        }
-
-        (ulong Offset, ulong Size)? dynamicRange = ptDynamicRange;
-        if (dynamicRange is null && shtDynamic is { } dynSec)
-        {
-            ValidateRange(data.Length, dynSec.Offset, dynSec.Size, "SHT_DYNAMIC");
-            dynamicRange = (dynSec.Offset, dynSec.Size);
-        }
-
-        if (dynamicRange is { } dyn)
-        {
-            if (dyn.Size == 0 || dyn.Size % 16 != 0)
-            {
-                throw new InvalidDataException("Invalid dynamic table size.");
-            }
-            var neededOffsets = new List<ulong>();
-            ulong? sonameOff = null;
-            ulong? rpathOff = null;
-            ulong? runpathOff = null;
-            ulong? dtStrTabVaddr = null;
-            ulong? dtStrSz = null;
-
-            var count = dyn.Size / 16;
-            var terminated = false;
-            for (ulong i = 0; i < count; i++)
-            {
-                var off = (int)(dyn.Offset + i * 16);
-                var tag = ReadInt64(data, off, isLittleEndian);
-                var val = ReadUInt64(data, off + 8, isLittleEndian);
-
-                if (tag == DtNull)
-                {
-                    terminated = true;
-                    break;
-                }
-
-                switch (tag)
-                {
-                    case DtNeeded:
-                        neededOffsets.Add(val);
-                        break;
-                    case DtSoname:
-                        sonameOff = val;
-                        break;
-                    case DtRPath:
-                        rpathOff = val;
-                        break;
-                    case DtRunPath:
-                        runpathOff = val;
-                        break;
-                    case DtStrTab:
-                        dtStrTabVaddr = val;
-                        break;
-                    case DtStrSz:
-                        dtStrSz = val;
-                        break;
-                }
-            }
-
-            if (!terminated) throw new InvalidDataException("Dynamic table is missing DT_NULL.");
-            // The loader uses PT_DYNAMIC, not section metadata, when both exist.
-            ReadOnlySpan<byte> dynStr = default;
-            if (dtStrTabVaddr is { } strVaddr && dtStrSz is { } strSize && ptDynamicRange is not null)
-            {
-                if (!TryMapVaddrToOffset(loadSegments, strVaddr, strSize, out var strFileOffset))
-                {
-                    throw new InvalidDataException("DT_STRTAB is not wholly backed by a PT_LOAD file range.");
-                }
-                ValidateRange(data.Length, strFileOffset, strSize, "DT_STRTAB");
-                dynStr = data.Slice((int)strFileOffset, (int)strSize);
-            }
-            else if (ptDynamicRange is null && shtDynamic is { } dynSection && dynSection.Link < sections.Count && sections[(int)dynSection.Link].Type == ShtStrTab)
-            {
-                var strSec = sections[(int)dynSection.Link];
-                ValidateRange(data.Length, strSec.Offset, strSec.Size, "dynamic string table section");
-                dynStr = data.Slice((int)strSec.Offset, (int)strSec.Size);
-            }
-            if (dynStr.IsEmpty && (neededOffsets.Count > 0 || sonameOff is not null || rpathOff is not null || runpathOff is not null))
-            {
-                throw new InvalidDataException("Dynamic strings require a valid string table.");
-            }
-
-            if (!dynStr.IsEmpty)
-            {
-                foreach (var nOff in neededOffsets)
-                {
-                    needed.Add(ReadNullTerminatedString(dynStr, nOff));
-                }
-
-                if (sonameOff is { } sOff)
-                {
-                    soname = ReadNullTerminatedString(dynStr, sOff);
-                }
-
-                if (rpathOff is { } rpOff)
-                {
-                    rpath = ReadNullTerminatedString(dynStr, rpOff);
-                }
-
-                if (runpathOff is { } rnpOff)
-                {
-                    runpath = ReadNullTerminatedString(dynStr, rnpOff);
-                }
-            }
-        }
-
-        // Parse SHT_DYNSYM undefined symbols.
         var undefinedSymbols = new List<ElfUndefinedSymbol>();
-        foreach (var sec in sections)
+        bool hasDynamicSymbolTable = false;
+        if (includeDynamicSymbols)
         {
-            if (sec.Type != ShtDynSym)
+            foreach (var section in elf.Sections)
             {
-                continue;
-            }
-
-            if (sec.Link >= sections.Count || sections[(int)sec.Link].Type != ShtStrTab)
-            {
-                throw new InvalidDataException("SHT_DYNSYM references an invalid string table section.");
-            }
-
-            ValidateRange(data.Length, sec.Offset, sec.Size, "SHT_DYNSYM");
-            var strSec = sections[(int)sec.Link];
-            ValidateRange(data.Length, strSec.Offset, strSec.Size, "SHT_DYNSYM string table");
-            var symStr = data.Slice((int)strSec.Offset, (int)strSec.Size);
-
-            if (sec.EntSize < Elf64SymMinSize || sec.Size % sec.EntSize != 0)
-            {
-                throw new InvalidDataException("Invalid SHT_DYNSYM entry size or truncated symbol table.");
-            }
-            var entSize = sec.EntSize;
-            var symCount = sec.Size / entSize;
-
-            for (ulong i = 0; i < symCount; i++)
-            {
-                var off = (int)(sec.Offset + i * entSize);
-                var stName = ReadUInt32(data, off, isLittleEndian);
-                var stInfo = data[off + 4];
-                var stShndx = ReadUInt16(data, off + 6, isLittleEndian);
-
-                if (stShndx == 0 && stName != 0)
+                if (section is not ElfSymbolTable symTable || symTable.Type != ElfSectionType.DynamicLinkerSymbolTable)
                 {
-                    var symName = ReadNullTerminatedString(symStr, stName);
-                    if (symName.Length > 0)
+                    continue;
+                }
+
+                hasDynamicSymbolTable = true;
+                foreach (var sym in symTable.Entries)
+                {
+                    if (sym.SectionLink.Section is null && sym.SectionLink.SpecialIndex == 0 && !string.IsNullOrEmpty(sym.Name.Value))
                     {
-                        var binding = (byte)(stInfo >> 4);
-                        var type = (byte)(stInfo & 0x0F);
-                        undefinedSymbols.Add(new ElfUndefinedSymbol(symName, binding, type));
+                        undefinedSymbols.Add(new ElfUndefinedSymbol(sym.Name.Value, (byte)sym.Bind, (byte)sym.Type));
                     }
                 }
             }
         }
 
+        var dynamicInfo = elf.DynamicInfo;
         return new ElfInspectionResult
         {
-            FileType = fileType,
-            Machine = machine,
-            IsLittleEndian = isLittleEndian,
-            Interpreter = interpreter,
-            Soname = soname,
-            NeededLibraries = needed,
-            RPath = rpath,
-            RunPath = runpath,
+            FileType = (ElfType)(ushort)elf.FileType,
+            Machine = (ElfMachine)elf.Arch.Value,
+            IsLittleEndian = elf.Encoding == ElfEncoding.Lsb,
+            Interpreter = elf.Interpreter,
+            Soname = dynamicInfo?.Soname,
+            NeededLibraries = dynamicInfo?.NeededLibraries ?? [],
+            RPath = dynamicInfo?.RPath,
+            RunPath = dynamicInfo?.RunPath,
             UndefinedSymbols = undefinedSymbols,
-            HasDynamicSymbolTable = sections.Exists(static s => s.Type == ShtDynSym),
+            HasDynamicSymbolTable = hasDynamicSymbolTable,
             HasGnuStackHeader = hasGnuStack,
             HasExecutableStack = hasGnuStack ? gnuStackExec : true,
         };
@@ -633,7 +377,7 @@ public static class ElfInspector
 
             try
             {
-                var elf = Inspect(bytes);
+                var elf = Inspect(bytes.AsMemory(), includeDynamicSymbols: false);
                 inspected.Add((path, elf));
                 parsedFiles[path] = elf;
             }
@@ -781,72 +525,4 @@ public static class ElfInspector
         }
         return entry as UnixFile;
     }
-
-    private static bool TryMapVaddrToOffset(
-        List<(ulong VAddr, ulong Offset, ulong FileSz, ulong MemSz)> loadSegments,
-        ulong vaddr,
-        ulong size,
-        out ulong fileOffset)
-    {
-        foreach (var seg in loadSegments)
-        {
-            if (vaddr >= seg.VAddr && vaddr - seg.VAddr <= seg.FileSz &&
-                size <= seg.FileSz - (vaddr - seg.VAddr))
-            {
-                fileOffset = seg.Offset + (vaddr - seg.VAddr);
-                return true;
-            }
-        }
-
-        fileOffset = 0;
-        return false;
-    }
-
-    private static string ReadNullTerminatedString(ReadOnlySpan<byte> table, ulong offset)
-    {
-        if (offset >= (ulong)table.Length)
-        {
-            throw new InvalidDataException($"ELF string table offset {offset} is out of bounds (table size {table.Length}).");
-        }
-
-        var slice = table[(int)offset..];
-        var nul = slice.IndexOf((byte)0);
-        if (nul < 0)
-        {
-            throw new InvalidDataException("Unterminated ELF string.");
-        }
-
-        return Encoding.UTF8.GetString(slice[..nul]);
-    }
-
-    private static void ValidateRange(int bufferLength, ulong offset, ulong size, string context)
-    {
-        if (offset > (ulong)bufferLength || size > (ulong)bufferLength - offset)
-        {
-            throw new InvalidDataException(
-                $"ELF64 {context} range [offset={offset}, size={size}] exceeds file length {bufferLength}.");
-        }
-    }
-
-    private static ushort ReadUInt16(ReadOnlySpan<byte> data, int offset, bool littleEndian)
-        => littleEndian
-            ? BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(offset, 2))
-            : BinaryPrimitives.ReadUInt16BigEndian(data.Slice(offset, 2));
-
-    private static uint ReadUInt32(ReadOnlySpan<byte> data, int offset, bool littleEndian)
-        => littleEndian
-            ? BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(offset, 4))
-            : BinaryPrimitives.ReadUInt32BigEndian(data.Slice(offset, 4));
-
-    private static ulong ReadUInt64(ReadOnlySpan<byte> data, int offset, bool littleEndian)
-        => littleEndian
-            ? BinaryPrimitives.ReadUInt64LittleEndian(data.Slice(offset, 8))
-            : BinaryPrimitives.ReadUInt64BigEndian(data.Slice(offset, 8));
-
-    private static long ReadInt64(ReadOnlySpan<byte> data, int offset, bool littleEndian)
-        => littleEndian
-            ? BinaryPrimitives.ReadInt64LittleEndian(data.Slice(offset, 8))
-            : BinaryPrimitives.ReadInt64BigEndian(data.Slice(offset, 8));
-
-    private readonly record struct SectionHeader(uint Type, ulong Offset, ulong Size, uint Link, ulong EntSize);
 }

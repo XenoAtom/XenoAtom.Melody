@@ -312,19 +312,20 @@ public sealed class ElfInspectorTests
         // Write section headers: 0=NULL, 1=.dynstr (SHT_STRTAB=3), 2=.dynsym (SHT_DYNSYM=11), 3=.dynamic (SHT_DYNAMIC=6)
         if (includeSectionHeaders)
         {
-            void WriteShdr(int idx, uint shType, ulong offset, ulong size, uint link, ulong entSize)
+            void WriteShdr(int idx, uint shType, ulong offset, ulong size, uint link, uint info, ulong entSize)
             {
                 var off = shOff + idx * shdrSize;
                 BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(off + 4, 4), shType);
                 BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(off + 24, 8), offset);
                 BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(off + 32, 8), size);
                 BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(off + 40, 4), link);
+                BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(off + 44, 4), info);
                 BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(off + 56, 8), entSize);
             }
 
-            WriteShdr(1, 3, (ulong)dynStrOff, (ulong)dynStrBytes.Length, 0, 0);
-            WriteShdr(2, 11, (ulong)dynSymOff, (ulong)dynSymBytes.Length, 1, 24);
-            WriteShdr(3, 6, (ulong)dynamicOff, (ulong)dynamicSize, 1, 16);
+            WriteShdr(1, 3, (ulong)dynStrOff, (ulong)dynStrBytes.Length, 0, 0, 0);
+            WriteShdr(2, 11, (ulong)dynSymOff, (ulong)dynSymBytes.Length, 1, 1, 24);
+            WriteShdr(3, 6, (ulong)dynamicOff, (ulong)dynamicSize, 1, 0, 16);
         }
 
         return buf;
