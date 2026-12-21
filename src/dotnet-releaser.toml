@@ -4,7 +4,7 @@ profile = "custom"
 [msbuild]
 project = "XenoAtom.Melody.slnx"
 [github]
-user = "xoofx"
+user = "XenoAtom"
 repo = "XenoAtom.Melody"
 [nuget]
 user = "xoofx"
