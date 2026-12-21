@@ -19,6 +19,7 @@ using XenoAtom.Melody.Builder.Packaging;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Builder.Substrate;
 using XenoAtom.UnixTools;
+using XenoAtom.UnixTools.Cpio;
 
 namespace XenoAtom.Melody.Builder.Tests;
 

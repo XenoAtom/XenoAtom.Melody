@@ -13,7 +13,7 @@
 - **`XenoAtom.Melody.Graphics`** — Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain` cross-host baseline, qualified `GbmVulkanSwapchain` zero-copy `dma-buf` path, interactive V1 diagnostic console UI, and V1b client surface protocol).
 - **`XenoAtom.Melody.System`** & **`XenoAtom.Melody.DemoApp`** — Stage 2 CoreCLR OS Core (broker, display/input host, guest telemetry) and a distributed capability-confined V1b app under `/melody/apps/melody.demo/` reusing the layered `/usr/dotnet/shared/XenoAtom.Melody.App/` shared framework.
 - **`XenoAtom.Qmp`** & **`XenoAtom.Qmp.McpServer`** — Pure C# AOT-compatible QEMU Machine Protocol client (with pure-C# PPM→PNG fallback) and MCP server built on the official `ModelContextProtocol` 2.5.0 SDK.
-- **`XenoAtom.Melody.Builder`** — Pure C# image builder, SHA-256 verified substrate fetcher (`substrate.lock.json`), Alpine `.apk` extractor, ELF64 auditor, `modules.dep` planner, Zstd CPIO initramfs packer (`XenoAtom.UnixTools` + `.NET 11` `ZstandardStream`), deterministic read-only EROFS OS image builder (`ErofsImageBuilder`), GPT/FAT32 UEFI disk builder (`LTRData.DiscUtils`), Zig shim cross-builder, and cross-host QEMU runner.
+- **`XenoAtom.Melody.Builder`** — Pure C# image builder, SHA-256 verified substrate fetcher (`substrate.lock.json`), Alpine `.apk` extractor, ELF64 auditor, `modules.dep` planner, Zstd CPIO initramfs & deterministic EROFS OS image packer (`XenoAtom.UnixTools` 2.0.0 + `.NET 11` `ZstandardStream`), GPT/FAT32 UEFI disk builder (`LTRData.DiscUtils`), Zig shim cross-builder, and cross-host QEMU runner.
 
 ## 🚀 Quick Start (Run Melody OS in QEMU)
 

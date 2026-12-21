@@ -10,6 +10,7 @@ using System.Text;
 using XenoAtom.Melody.Builder.Alpine;
 using XenoAtom.Melody.Builder.Kernel;
 using XenoAtom.UnixTools;
+using XenoAtom.UnixTools.Cpio;
 
 namespace XenoAtom.Melody.Builder.Initramfs;
 
@@ -370,24 +371,22 @@ public sealed class InitramfsBuilder
         if (options.NormalizedTimestamp.ToUnixTimeSeconds() is < 0 or > uint.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(options), "newc timestamps must fit an unsigned 32-bit Unix timestamp.");
 
-        NormalizeTree(FileSystem.RootDirectory, options);
-
         switch (options.Compression)
         {
             case InitramfsCompression.Gzip:
             {
                 using var gzip = new GZipStream(outputStream, CompressionLevel.Optimal, leaveOpen: true);
-                WriteArchive(gzip);
+                WriteArchive(gzip, options);
                 break;
             }
             case InitramfsCompression.Zstd:
             {
                 using var zstd = new ZstandardStream(outputStream, CompressionLevel.Optimal, leaveOpen: true);
-                WriteArchive(zstd);
+                WriteArchive(zstd, options);
                 break;
             }
             default:
-                WriteArchive(outputStream);
+                WriteArchive(outputStream, options);
                 break;
         }
     }
@@ -437,114 +436,15 @@ public sealed class InitramfsBuilder
         }
     }
 
-    private static void NormalizeTree(UnixDirectory root, InitramfsBuildOptions options)
+    private void WriteArchive(Stream output, InitramfsBuildOptions options)
     {
-        var stack = new Stack<UnixFileSystemEntry>();
-        stack.Push(root);
-
-        while (stack.Count > 0)
+        using var writer = new CpioWriter(output, leaveOpen: true);
+        FileSystem.WriteTo(writer, new CpioWriteOptions
         {
-            var entry = stack.Pop();
-            entry.LastModifiedTime = options.NormalizedTimestamp;
-            if (options.NormalizeOwnershipToRoot)
-            {
-                entry.Uid = 0;
-                entry.Gid = 0;
-            }
-
-            if (entry is UnixDirectory dir)
-            {
-                foreach (var child in dir.Entries)
-                {
-                    stack.Push(child);
-                }
-            }
-        }
-    }
-
-    private void WriteArchive(Stream output)
-    {
-        using var modeStream = new CpioModePreservingStream(output);
-        using var writer = new CpioWriter(modeStream, leaveOpen: true);
-        var entries = new List<UnixFileSystemEntry>();
-        void Collect(UnixFileSystemEntry entry)
-        {
-            entries.Add(entry);
-            if (entry is UnixDirectory directory)
-                foreach (var child in directory.Entries.OrderBy(e => e.Name, StringComparer.Ordinal)) Collect(child);
-        }
-        Collect(FileSystem.RootDirectory);
-        var inodes = new Dictionary<UnixInode, uint>();
-        var remainingLinks = entries.OfType<UnixFile>().GroupBy(e => e.Inode).ToDictionary(g => g.Key, g => g.Count());
-        using var scratchContent = new MemoryStream();
-        foreach (var entry in entries)
-        {
-            if (!inodes.TryGetValue(entry.Inode, out var inode))
-            {
-                inode = (uint)inodes.Count + 1;
-                inodes.Add(entry.Inode, inode);
-            }
-            Stream? dataStream = null;
-            MemoryStream? directByteStream = null;
-            uint dataLength = 0;
-            if (entry is UnixFile file)
-            {
-                if (--remainingLinks[entry.Inode] == 0)
-                {
-                    if (file.Content.Data is byte[] rawBytes)
-                    {
-                        directByteStream = new MemoryStream(rawBytes, writable: false);
-                        dataStream = directByteStream;
-                        dataLength = checked((uint)rawBytes.Length);
-                    }
-                    else
-                    {
-                        scratchContent.SetLength(0);
-                        file.Content.CopyTo(scratchContent);
-                        scratchContent.Position = 0;
-                        dataStream = scratchContent;
-                        dataLength = checked((uint)scratchContent.Length);
-                    }
-                }
-                else
-                {
-                    scratchContent.SetLength(0);
-                    dataStream = scratchContent;
-                }
-            }
-            try
-            {
-                var cpioEntry = new CpioEntry
-                {
-                    Name = entry == FileSystem.RootDirectory ? "." : entry.FullPath[1..],
-                    InodeNumber = inode,
-                    FileType = entry.FileKind switch
-                    {
-                        UnixFileKind.Directory => CpioFileType.Directory,
-                        UnixFileKind.RegularFile => CpioFileType.RegularFile,
-                        UnixFileKind.SymbolicLink => CpioFileType.SymbolicLink,
-                        UnixFileKind.BlockSpecialDevice => CpioFileType.BlockSpecialDevice,
-                        UnixFileKind.CharacterSpecialDevice => CpioFileType.CharacterSpecialDevice,
-                        _ => throw new InvalidDataException($"Unsupported initramfs entry '{entry.FullPath}'."),
-                    },
-                    Mode = entry.Mode,
-                    Uid = entry.Uid,
-                    Gid = entry.Gid,
-                    ModificationTime = entry.LastModifiedTime,
-                    Dev = default,
-                    Device = entry is UnixDeviceFile device ? device.Device : default,
-                    HardLinkCount = entry.HardLinkCount,
-                    Length = dataLength,
-                    DataStream = dataStream,
-                    LinkName = entry is UnixSymbolicLink link ? link.Target : null,
-                };
-                modeStream.NextMode = (uint)cpioEntry.FileType | ((uint)cpioEntry.Mode & 0xFFF);
-                writer.AddEntry(cpioEntry);
-            }
-            finally
-            {
-                directByteStream?.Dispose();
-            }
-        }
+            NormalizedTimestamp = options.NormalizedTimestamp,
+            NormalizeOwnershipToRoot = options.NormalizeOwnershipToRoot,
+            DeterministicOrder = true,
+            NormalizeInodeNumbers = true,
+        });
     }
 }

@@ -9,6 +9,7 @@ using System.Text;
 using XenoAtom.Melody.Builder.Initramfs;
 using XenoAtom.Melody.Builder.Kernel;
 using XenoAtom.UnixTools;
+using XenoAtom.UnixTools.Cpio;
 
 namespace XenoAtom.Melody.Builder.Tests;
 

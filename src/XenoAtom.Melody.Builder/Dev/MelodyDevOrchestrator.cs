@@ -3,7 +3,6 @@
 // See license.txt file in the project root for full license information.
 
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using System.Formats.Tar;
 using System.IO;
@@ -26,6 +25,8 @@ using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Builder.Runtime;
 using XenoAtom.Melody.Builder.Substrate;
 using XenoAtom.UnixTools;
+using XenoAtom.UnixTools.Erofs;
+using XenoAtom.UnixTools.Tar;
 
 namespace XenoAtom.Melody.Builder.Dev;
 
@@ -626,7 +627,15 @@ public static class MelodyDevOrchestrator
         var finalOsImagePath = Path.Combine(outDir, "melody-os.erofs");
         WriteFileAtomic(finalKernelPath, kernelImage);
         bootInitramfs.WriteToFile(finalInitramfsPath, new InitramfsBuildOptions { Compression = InitramfsCompression.Zstd });
-        var erofsResult = ErofsImageBuilder.WriteToFile(osRootFs, finalOsImagePath, new ErofsBuildOptions { VolumeName = "melody-os" });
+        var erofsResult = ErofsImageBuilder.WriteToFile(osRootFs, finalOsImagePath, new ErofsBuildOptions
+        {
+            VolumeName = "melody-os",
+            NormalizedTimestamp = InitramfsBuildOptions.DefaultTimestamp,
+            NormalizeOwnershipToRoot = true,
+            InlineData = true,
+            Compression = ErofsCompressionKind.None,
+            Checksum = true,
+        });
 
         string initrdMiB = (new FileInfo(finalInitramfsPath).Length / (1024.0 * 1024.0)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
         string erofsMiB = (erofsResult.TotalBytes / (1024.0 * 1024.0)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
@@ -759,81 +768,63 @@ public static class MelodyDevOrchestrator
         ArgumentNullException.ThrowIfNull(initramfs);
 
         var rootFs = initramfs.FileSystem;
-        int fileCount = 0;
+        var dotnetDir = rootFs.TryGetEntry("/usr/dotnet", out var existingDir) && existingDir is UnixDirectory dir
+            ? dir
+            : rootFs.CreateDirectory("/usr/dotnet", createIntermediateDirectories: true);
+        dotnetDir.Mode = Mode0755;
+
         using var fileStream = File.OpenRead(sdkTarballPath);
         using var gzip = new GZipStream(fileStream, CompressionMode.Decompress);
         using var tar = new TarReader(gzip);
-        var buffer = ArrayPool<byte>.Shared.Rent(65536);
-        try
+        dotnetDir.ReadFrom(tar, new TarReadOptions
         {
-            TarEntry? entry;
-            while ((entry = tar.GetNextEntry()) is not null)
+            Overwrite = true,
+            AllowAbsoluteSymlinks = false,
+            MaxTotalBytes = long.MaxValue,
+            EntryFilter = static path =>
             {
-                var relPath = entry.Name.TrimStart('.', '/').Replace('\\', '/').TrimEnd('/');
-                if (!ShouldIncludeDotNetRuntimeEntry(relPath))
+                const string prefix = "/usr/dotnet/";
+                if (!path.StartsWith(prefix, StringComparison.Ordinal))
                 {
-                    continue;
+                    return false;
                 }
 
-                var guestPath = "/usr/dotnet/" + relPath;
-                if (entry.EntryType == TarEntryType.Directory)
-                {
-                    if (!rootFs.TryGetEntry(guestPath, out _))
-                    {
-                        var dir = rootFs.CreateDirectory(guestPath, createIntermediateDirectories: true);
-                        dir.Mode = Mode0755;
-                    }
-                    continue;
-                }
+                return ShouldIncludeDotNetRuntimeEntry(path[prefix.Length..]);
+            },
+        });
 
-                if (entry.EntryType == TarEntryType.SymbolicLink)
-                {
-                    if (!rootFs.TryGetEntry(guestPath, out _))
-                    {
-                        rootFs.CreateSymbolicLink(guestPath, entry.LinkName, createIntermediateDirectories: true);
-                    }
-                    continue;
-                }
-
-                if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile))
-                {
-                    continue;
-                }
-
-                byte[] bytes;
-                if (entry.DataStream is not null)
-                {
-                    using var ms = new MemoryStream(entry.Length > 0 && entry.Length < int.MaxValue ? (int)entry.Length : 4096);
-                    int read;
-                    while ((read = entry.DataStream.Read(buffer, 0, buffer.Length)) > 0)
-                    {
-                        ms.Write(buffer, 0, read);
-                    }
-                    bytes = ms.ToArray();
-                }
-                else
-                {
-                    bytes = [];
-                }
-
-                var mode = entry.Mode != UnixFileMode.None
-                    ? entry.Mode
-                    : (string.Equals(relPath, "dotnet", StringComparison.Ordinal) ? Mode0755 : Mode0644);
-                initramfs.AddOrReplaceFile(guestPath, bytes, mode);
-                fileCount++;
-            }
-        }
-        finally
+        if (dotnetDir.TryGetEntry("dotnet", out var dotnetEntry) &&
+            dotnetEntry is UnixFile &&
+            (dotnetEntry.Mode & UnixFileMode.UserExecute) == 0)
         {
-            ArrayPool<byte>.Shared.Return(buffer);
+            dotnetEntry.Mode = Mode0755;
         }
 
+        int fileCount = CountRegularFiles(dotnetDir);
         if (fileCount == 0)
         {
             throw new InvalidDataException($"No .NET runtime entries found in SDK tarball '{sdkTarballPath}'.");
         }
 
         return fileCount;
+    }
+
+    private static int CountRegularFiles(UnixDirectory directory)
+    {
+        int count = 0;
+        foreach (var entry in directory.Entries)
+        {
+            if (entry is UnixFile)
+            {
+                count++;
+            }
+            else if (entry is UnixDirectory subDir)
+            {
+                count += CountRegularFiles(subDir);
+            }
+        }
+
+        return count;
     }
 
     internal static bool ShouldIncludeDotNetRuntimeEntry(string relativePath)

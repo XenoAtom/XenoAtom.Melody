@@ -36,8 +36,7 @@ flowchart LR
 
 ### Tooling and Artifact Rules
 
-- `XenoAtom.UnixTools`: in-memory Unix metadata + `CpioWriter` newc with `.NET 11` built-in `ZstandardStream` (`initramfs.cpio.zst`).
-- `ErofsImageBuilder`: pure-C# deterministic Linux **EROFS** (`0xE0F5E1E2`, 4 KiB blocks, 64-byte extended inodes) builder for demand-paged read-only OS rootfs images (`melody-os.erofs`).
+- `XenoAtom.UnixTools` 2.0.0: in-memory Unix filesystem (`UnixInMemoryFileSystem`), deterministic newc CPIO (`XenoAtom.UnixTools.Cpio` with `CpioWriteOptions` + `.NET 11` built-in `ZstandardStream` for `initramfs.cpio.zst`), deterministic Linux **EROFS** (`XenoAtom.UnixTools.Erofs` with `ErofsImageBuilder` / `ErofsWriter` for demand-paged read-only `melody-os.erofs`), and Tar import (`XenoAtom.UnixTools.Tar` for `.NET` SDK runtime extraction).
 - `LTRData.DiscUtils.Core`/`.Fat`: host-side GPT/FAT32 ESP builder for prebuilt disk images; first-boot persistent ext4 provisioning uses the in-guest `MelodyInstaller` (pure-C# GPT + pinned `mke2fs`/`mkfs.fat` via `xenolinux_spawn`, see [Q5](07-open-questions.md#q5-persistent-storage-with-a-managed-builder)).
 - Decode the **pinned package format**: APK streams/versions and Arch/Void compression differ. Reject traversal/link escapes and conflicting entries; preserve Unix metadata. Never run package scripts.
 - Audit ELF and runtime-loaded plugins, loader/ICD/firmware paths and license/source obligations without executing extracted programs.

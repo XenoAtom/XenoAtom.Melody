@@ -17,6 +17,8 @@ using XenoAtom.Melody.Builder.Initramfs;
 using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.UnixTools;
+using XenoAtom.UnixTools.Cpio;
+using XenoAtom.UnixTools.Erofs;
 
 namespace XenoAtom.Melody.Builder.Tests;
 
@@ -428,8 +430,16 @@ public sealed class DevWorkflowTests
 
         using var ms1 = new MemoryStream();
         using var ms2 = new MemoryStream();
-        var res1 = ErofsImageBuilder.WriteTo(fs, ms1, new ErofsBuildOptions { VolumeName = "melody-os" });
-        var res2 = ErofsImageBuilder.WriteTo(fs, ms2, new ErofsBuildOptions { VolumeName = "melody-os" });
+        var options = new ErofsBuildOptions
+        {
+            VolumeName = "melody-os",
+            NormalizedTimestamp = InitramfsBuildOptions.DefaultTimestamp,
+            NormalizeOwnershipToRoot = true,
+            InlineData = true,
+            Checksum = true,
+        };
+        var res1 = ErofsImageBuilder.WriteTo(fs, ms1, options);
+        var res2 = ErofsImageBuilder.WriteTo(fs, ms2, options);
 
         byte[] img1 = ms1.ToArray();
         byte[] img2 = ms2.ToArray();
@@ -450,15 +460,46 @@ public sealed class DevWorkflowTests
         Assert.AreEqual(1u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(sb[40..44])); // meta_blkaddr = 1
         Assert.AreEqual("melody-os", Encoding.UTF8.GetString(sb[64..73]));
 
-        // Validate root directory inode (at block 1, offset 0) and sorted "." / ".." / "usr" dirents
-        ReadOnlySpan<byte> rootIno = img1.AsSpan(ErofsImageBuilder.BlockSize, 64);
-        Assert.AreEqual((ushort)1, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(rootIno[0..2])); // extended + FLAT_PLAIN
-        Assert.AreEqual((ushort)0x4000, (ushort)(System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(rootIno[4..6]) & 0xF000)); // S_IFDIR
-        uint rootBlk = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(rootIno[16..20]);
-        Assert.IsGreaterThan(1u, rootBlk);
-        ReadOnlySpan<byte> rootDirBlk = img1.AsSpan((int)rootBlk * ErofsImageBuilder.BlockSize, ErofsImageBuilder.BlockSize);
-        ushort firstNameOff = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(rootDirBlk[8..10]);
-        Assert.AreEqual((ushort)(3 * 12), firstNameOff); // ".", "..", "usr"
+        // Round-trip read back through XenoAtom.UnixTools.Erofs.ErofsReader
+        ms1.Position = 0;
+        var roundTripFs = new UnixInMemoryFileSystem();
+        using (var erofsReader = new ErofsReader(ms1, leaveOpen: true))
+        {
+            roundTripFs.ReadFrom(erofsReader);
+        }
+
+        Assert.IsTrue(roundTripFs.TryGetEntry("/usr/lib/libtest.so", out var rtFileEntry));
+        Assert.IsTrue(roundTripFs.TryGetEntry("/usr/lib/libtest-hard.so", out var rtHardEntry));
+        Assert.AreSame(rtFileEntry.Inode, rtHardEntry.Inode);
+        Assert.IsTrue(roundTripFs.TryGetEntry("/usr/lib/libtest.so.1", out var rtSymEntry));
+        Assert.AreEqual("libtest.so", ((UnixSymbolicLink)rtSymEntry).Target);
+        using var rtPayload = new MemoryStream();
+        ((UnixFile)rtFileEntry).Content.CopyTo(rtPayload);
+        CollectionAssert.AreEqual(largePayload, rtPayload.ToArray());
+
+        // Also verify Zstandard-compressed EROFS round-trip via XenoAtom.UnixTools.Erofs
+        using var zstStream = new MemoryStream();
+        var zstOptions = new ErofsBuildOptions
+        {
+            VolumeName = "melody-os",
+            NormalizedTimestamp = InitramfsBuildOptions.DefaultTimestamp,
+            NormalizeOwnershipToRoot = true,
+            InlineData = true,
+            Compression = ErofsCompressionKind.Zstandard,
+            Checksum = true,
+        };
+        ErofsImageBuilder.WriteTo(fs, zstStream, zstOptions);
+        zstStream.Position = 0;
+        var zstRoundTripFs = new UnixInMemoryFileSystem();
+        using (var zstReader = new ErofsReader(zstStream, leaveOpen: true))
+        {
+            zstRoundTripFs.ReadFrom(zstReader);
+        }
+
+        Assert.IsTrue(zstRoundTripFs.TryGetEntry("/usr/lib/libtest.so", out var zstFileEntry));
+        using var zstPayload = new MemoryStream();
+        ((UnixFile)zstFileEntry).Content.CopyTo(zstPayload);
+        CollectionAssert.AreEqual(largePayload, zstPayload.ToArray());
     }
 
     [TestMethod]
