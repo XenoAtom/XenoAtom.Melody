@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -242,23 +243,32 @@ public sealed class GuestDevChannelHost
                 throw new InvalidDataException($"Invalid guest channel frame length {frameLength} (allowed 1..{_options.MaxFrameBytes}).");
             }
 
-            byte[] frameBytes = new byte[frameLength];
-            if (!await TryReadExactlyAsync(stream, frameBytes, cancellationToken).ConfigureAwait(false))
+            byte[] frameBytes = ArrayPool<byte>.Shared.Rent((int)frameLength);
+            GuestChannelResponseEnvelope response;
+            try
             {
-                throw new EndOfStreamException("Guest channel stream ended mid-frame.");
+                if (!await TryReadExactlyAsync(stream, frameBytes.AsMemory(0, (int)frameLength), cancellationToken).ConfigureAwait(false))
+                {
+                    throw new EndOfStreamException("Guest channel stream ended mid-frame.");
+                }
+
+                response = await HandleFrameAsync(frameBytes.AsMemory(0, (int)frameLength), cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(frameBytes);
             }
 
-            GuestChannelResponseEnvelope response = await HandleFrameAsync(frameBytes, cancellationToken).ConfigureAwait(false);
-            await WriteResponseAsync(stream, response, cancellationToken).ConfigureAwait(false);
+            await WriteResponseAsync(stream, response, lengthPrefix, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    private async Task<GuestChannelResponseEnvelope> HandleFrameAsync(byte[] frameBytes, CancellationToken cancellationToken)
+    private async Task<GuestChannelResponseEnvelope> HandleFrameAsync(ReadOnlyMemory<byte> frameBytes, CancellationToken cancellationToken)
     {
         GuestChannelRequestEnvelope? request;
         try
         {
-            request = JsonSerializer.Deserialize(frameBytes, MelodyJsonContext.Default.GuestChannelRequestEnvelope);
+            request = JsonSerializer.Deserialize(frameBytes.Span, MelodyJsonContext.Default.GuestChannelRequestEnvelope);
         }
         catch (JsonException ex)
         {
@@ -482,7 +492,7 @@ public sealed class GuestDevChannelHost
         return new GuestChannelResponseEnvelope(ProtocolVersion, request.Id, true, null, resultElement);
     }
 
-    private async Task WriteResponseAsync(Stream stream, GuestChannelResponseEnvelope response, CancellationToken cancellationToken)
+    private async Task WriteResponseAsync(Stream stream, GuestChannelResponseEnvelope response, byte[] prefix, CancellationToken cancellationToken)
     {
         byte[] body = JsonSerializer.SerializeToUtf8Bytes(response, MelodyJsonContext.Default.GuestChannelResponseEnvelope);
         if (body.Length > _options.MaxFrameBytes)
@@ -498,19 +508,18 @@ public sealed class GuestDevChannelHost
                 throw new InvalidDataException("Response ID cannot fit in a bounded error frame.");
         }
 
-        byte[] prefix = new byte[4];
         BinaryPrimitives.WriteUInt32LittleEndian(prefix, (uint)body.Length);
         await stream.WriteAsync(prefix, cancellationToken).ConfigureAwait(false);
         await stream.WriteAsync(body, cancellationToken).ConfigureAwait(false);
         await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task<bool> TryReadExactlyAsync(Stream stream, byte[] buffer, CancellationToken cancellationToken)
+    private static async Task<bool> TryReadExactlyAsync(Stream stream, Memory<byte> buffer, CancellationToken cancellationToken)
     {
         int offset = 0;
         while (offset < buffer.Length)
         {
-            int read = await stream.ReadAsync(buffer.AsMemory(offset), cancellationToken).ConfigureAwait(false);
+            int read = await stream.ReadAsync(buffer.Slice(offset), cancellationToken).ConfigureAwait(false);
             if (read == 0)
             {
                 return offset == 0 ? false : throw new EndOfStreamException("Unexpected EOF in guest channel frame.");

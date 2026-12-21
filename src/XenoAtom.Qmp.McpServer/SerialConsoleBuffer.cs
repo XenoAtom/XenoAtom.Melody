@@ -321,74 +321,88 @@ public sealed class SerialConsoleBuffer : IAsyncDisposable
             cursor = 0;
         }
 
-        byte[] copy;
+        byte[]? copy = null;
+        int toRead = 0;
         long effectiveCursor;
         long droppedBytes;
         long totalWritten;
 
-        lock (_lock)
+        try
         {
-            totalWritten = _totalBytesWritten;
-
-            if (cursor >= totalWritten)
+            lock (_lock)
             {
-                return new SerialConsoleReadResult(
-                    Text: string.Empty,
-                    Cursor: totalWritten,
-                    NextCursor: totalWritten,
-                    Truncated: false,
-                    DroppedBytes: 0,
-                    HasMore: false,
-                    TotalBytesWritten: totalWritten);
+                totalWritten = _totalBytesWritten;
+
+                if (cursor >= totalWritten)
+                {
+                    return new SerialConsoleReadResult(
+                        Text: string.Empty,
+                        Cursor: totalWritten,
+                        NextCursor: totalWritten,
+                        Truncated: false,
+                        DroppedBytes: 0,
+                        HasMore: false,
+                        TotalBytesWritten: totalWritten);
+                }
+
+                if (cursor < _startOffset)
+                {
+                    droppedBytes = _startOffset - cursor;
+                    effectiveCursor = _startOffset;
+                }
+                else
+                {
+                    droppedBytes = 0;
+                    effectiveCursor = cursor;
+                }
+
+                int cap = _ring.Length;
+                int oldestPos = _writePos - _count;
+                if (oldestPos < 0) oldestPos += cap;
+                int startDelta = (int)(effectiveCursor - _startOffset);
+                int readPos = (int)(((long)oldestPos + startDelta) % cap);
+                // A cursor or eviction can start inside a multi-byte character.
+                while (effectiveCursor < totalWritten && (_ring[readPos] & 0xC0) == 0x80)
+                {
+                    effectiveCursor++;
+                    droppedBytes++;
+                    readPos = (readPos + 1) % cap;
+                }
+                toRead = (int)Math.Min(totalWritten - effectiveCursor, maxBytes);
+                if (toRead > 0)
+                {
+                    copy = ArrayPool<byte>.Shared.Rent(toRead);
+
+                    int firstChunk = Math.Min(toRead, cap - readPos);
+                    Buffer.BlockCopy(_ring, readPos, copy, 0, firstChunk);
+                    int remaining = toRead - firstChunk;
+                    if (remaining > 0)
+                    {
+                        Buffer.BlockCopy(_ring, 0, copy, firstChunk, remaining);
+                    }
+                }
             }
 
-            if (cursor < _startOffset)
-            {
-                droppedBytes = _startOffset - cursor;
-                effectiveCursor = _startOffset;
-            }
-            else
-            {
-                droppedBytes = 0;
-                effectiveCursor = cursor;
-            }
+            int validLength = copy is not null ? TrimIncompleteTrailingUtf8(copy.AsSpan(0, toRead)) : 0;
 
-            int cap = _ring.Length;
-            int oldestPos = _writePos - _count;
-            if (oldestPos < 0) oldestPos += cap;
-            int startDelta = (int)(effectiveCursor - _startOffset);
-            int readPos = (int)(((long)oldestPos + startDelta) % cap);
-            // A cursor or eviction can start inside a multi-byte character.
-            while (effectiveCursor < totalWritten && (_ring[readPos] & 0xC0) == 0x80)
+            string text = validLength > 0 ? Encoding.UTF8.GetString(copy!, 0, validLength) : string.Empty;
+            long nextCursor = effectiveCursor + validLength;
+            return new SerialConsoleReadResult(
+                Text: text,
+                Cursor: effectiveCursor,
+                NextCursor: nextCursor,
+                Truncated: droppedBytes > 0,
+                DroppedBytes: droppedBytes,
+                HasMore: nextCursor < totalWritten,
+                TotalBytesWritten: totalWritten);
+        }
+        finally
+        {
+            if (copy is not null)
             {
-                effectiveCursor++;
-                droppedBytes++;
-                readPos = (readPos + 1) % cap;
-            }
-            int toRead = (int)Math.Min(totalWritten - effectiveCursor, maxBytes);
-            copy = new byte[toRead];
-
-            int firstChunk = Math.Min(toRead, cap - readPos);
-            Buffer.BlockCopy(_ring, readPos, copy, 0, firstChunk);
-            int remaining = toRead - firstChunk;
-            if (remaining > 0)
-            {
-                Buffer.BlockCopy(_ring, 0, copy, firstChunk, remaining);
+                ArrayPool<byte>.Shared.Return(copy);
             }
         }
-
-        int validLength = TrimIncompleteTrailingUtf8(copy);
-
-        string text = validLength > 0 ? Encoding.UTF8.GetString(copy, 0, validLength) : string.Empty;
-        long nextCursor = effectiveCursor + validLength;
-        return new SerialConsoleReadResult(
-            Text: text,
-            Cursor: effectiveCursor,
-            NextCursor: nextCursor,
-            Truncated: droppedBytes > 0,
-            DroppedBytes: droppedBytes,
-            HasMore: nextCursor < totalWritten,
-            TotalBytesWritten: totalWritten);
     }
 
     /// <summary>
@@ -422,12 +436,12 @@ public sealed class SerialConsoleBuffer : IAsyncDisposable
 
     private async Task DrainStreamAsync(Stream stream, CancellationToken cancellationToken)
     {
-        byte[] buffer = new byte[4096];
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(4096);
         try
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                int read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+                int read = await stream.ReadAsync(buffer.AsMemory(0, 4096), cancellationToken).ConfigureAwait(false);
                 if (read == 0)
                 {
                     break;
@@ -446,16 +460,17 @@ public sealed class SerialConsoleBuffer : IAsyncDisposable
         }
         finally
         {
+            ArrayPool<byte>.Shared.Return(buffer);
             _isConnected = false;
         }
     }
 
-    private static int TrimIncompleteTrailingUtf8(byte[] data)
+    private static int TrimIncompleteTrailingUtf8(ReadOnlySpan<byte> data)
     {
         int offset = 0;
         while (offset < data.Length)
         {
-            OperationStatus status = Rune.DecodeFromUtf8(data.AsSpan(offset), out _, out int consumed);
+            OperationStatus status = Rune.DecodeFromUtf8(data.Slice(offset), out _, out int consumed);
             if (status == OperationStatus.NeedMoreData) return offset;
             offset += Math.Max(1, consumed);
         }

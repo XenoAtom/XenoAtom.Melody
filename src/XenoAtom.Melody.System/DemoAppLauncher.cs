@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Buffers;
 using System.Globalization;
 using XenoAtom.Linux;
 using XenoAtom.Linux.IO;
@@ -425,32 +426,39 @@ public sealed class DemoAppLauncher
             return string.Empty;
         }
 
-        byte[] buffer = new byte[maxBytes];
-        int total = 0;
-        using FdLease lease = pipeReadFd.Borrow();
-        while (total < maxBytes)
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(maxBytes);
+        try
         {
-            LinuxResult<int> read = LinuxIO.Read(lease.Fd, buffer.AsSpan(total, maxBytes - total));
-            if (read.IsSuccess)
+            int total = 0;
+            using FdLease lease = pipeReadFd.Borrow();
+            while (total < maxBytes)
             {
-                if (read.Value <= 0)
+                LinuxResult<int> read = LinuxIO.Read(lease.Fd, buffer.AsSpan(total, maxBytes - total));
+                if (read.IsSuccess)
                 {
-                    break;
+                    if (read.Value <= 0)
+                    {
+                        break;
+                    }
+
+                    total += read.Value;
+                    continue;
                 }
 
-                total += read.Value;
-                continue;
+                if (read.Error == LinuxError.Interrupted)
+                {
+                    continue;
+                }
+
+                break;
             }
 
-            if (read.Error == LinuxError.Interrupted)
-            {
-                continue;
-            }
-
-            break;
+            return total == 0 ? string.Empty : System.Text.Encoding.UTF8.GetString(buffer, 0, total).Trim();
         }
-
-        return total == 0 ? string.Empty : System.Text.Encoding.UTF8.GetString(buffer, 0, total).Trim();
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     /// <summary>

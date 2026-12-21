@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Buffers;
 using XenoAtom.Linux;
 using XenoAtom.Linux.Net;
 
@@ -350,43 +351,53 @@ public sealed class SeqPacketChannel : IDisposable
         }
 
         int totalLength = SeqPacketHeader.SerializedSize + payload.Length;
-        byte[]? rented = totalLength > 1024 ? new byte[totalLength] : null;
-        Span<byte> frame = rented is not null ? rented : stackalloc byte[totalLength];
-
-        var header = new SeqPacketHeader(
-            SeqPacketHeader.CurrentVersion,
-            messageType,
-            flags,
-            (uint)payload.Length,
-            correlationId,
-            (ushort)fds.Length);
-        header.Write(frame);
-        payload.CopyTo(frame.Slice(SeqPacketHeader.SerializedSize));
-
-        LinuxResult<int> res = _transport.Send(frame, fds, MsgFlags.DontWait | MsgFlags.NoSignal);
-        if (res.IsError)
+        byte[]? rented = totalLength > 1024 ? ArrayPool<byte>.Shared.Rent(totalLength) : null;
+        try
         {
-            error = res.Error;
-            if (error == LinuxError.TryAgain)
+            Span<byte> frame = rented is not null ? rented.AsSpan(0, totalLength) : stackalloc byte[totalLength];
+
+            var header = new SeqPacketHeader(
+                SeqPacketHeader.CurrentVersion,
+                messageType,
+                flags,
+                (uint)payload.Length,
+                correlationId,
+                (ushort)fds.Length);
+            header.Write(frame);
+            payload.CopyTo(frame.Slice(SeqPacketHeader.SerializedSize));
+
+            LinuxResult<int> res = _transport.Send(frame, fds, MsgFlags.DontWait | MsgFlags.NoSignal);
+            if (res.IsError)
             {
-                return SeqPacketStatus.WouldBlock;
+                error = res.Error;
+                if (error == LinuxError.TryAgain)
+                {
+                    return SeqPacketStatus.WouldBlock;
+                }
+
+                if (error == LinuxError.BrokenPipe || error == LinuxError.ConnectionReset || error == LinuxError.NotConnected)
+                {
+                    return SeqPacketStatus.PeerClosed;
+                }
+
+                return SeqPacketStatus.TransportError;
             }
 
-            if (error == LinuxError.BrokenPipe || error == LinuxError.ConnectionReset || error == LinuxError.NotConnected)
+            if (res.Value != totalLength)
             {
-                return SeqPacketStatus.PeerClosed;
+                error = LinuxError.ProtocolError;
+                return SeqPacketStatus.InvalidMessage;
             }
 
-            return SeqPacketStatus.TransportError;
+            return SeqPacketStatus.Ok;
         }
-
-        if (res.Value != totalLength)
+        finally
         {
-            error = LinuxError.ProtocolError;
-            return SeqPacketStatus.InvalidMessage;
+            if (rented is not null)
+            {
+                ArrayPool<byte>.Shared.Return(rented, clearArray: true);
+            }
         }
-
-        return SeqPacketStatus.Ok;
     }
 
     /// <summary>
@@ -412,85 +423,92 @@ public sealed class SeqPacketChannel : IDisposable
         }
 
         int maxPacketBytes = SeqPacketHeader.SerializedSize + MaxPayloadBytes;
-        byte[] buffer = new byte[maxPacketBytes];
-        LinuxResult<SeqPacketRawReceive> rawResult = _transport.Receive(buffer, MaxFdsPerMessage, MsgFlags.DontWait | MsgFlags.CmsgCloExec);
-
-        if (rawResult.IsError)
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(maxPacketBytes);
+        try
         {
-            error = rawResult.Error;
-            if (error == LinuxError.TryAgain)
+            LinuxResult<SeqPacketRawReceive> rawResult = _transport.Receive(buffer.AsSpan(0, maxPacketBytes), MaxFdsPerMessage, MsgFlags.DontWait | MsgFlags.CmsgCloExec);
+
+            if (rawResult.IsError)
             {
-                return SeqPacketStatus.WouldBlock;
+                error = rawResult.Error;
+                if (error == LinuxError.TryAgain)
+                {
+                    return SeqPacketStatus.WouldBlock;
+                }
+
+                if (error == LinuxError.ConnectionReset || error == LinuxError.NotConnected)
+                {
+                    return SeqPacketStatus.PeerClosed;
+                }
+
+                if (error == LinuxError.MessageTooLong || error == LinuxError.BadMessage)
+                {
+                    return SeqPacketStatus.InvalidMessage;
+                }
+
+                return SeqPacketStatus.TransportError;
             }
 
-            if (error == LinuxError.ConnectionReset || error == LinuxError.NotConnected)
+            using SeqPacketRawReceive received = rawResult.Value;
+
+            // If canceled while receiving, dispose all received FDs immediately via `using`.
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return SeqPacketStatus.Canceled;
+            }
+
+            // Reject truncation or control truncation immediately; `using` closes all received FDs.
+            if ((received.Flags & (MsgFlags.Trunc | MsgFlags.ControlTrunc)) != 0)
+            {
+                error = LinuxError.MessageTooLong;
+                return SeqPacketStatus.InvalidMessage;
+            }
+
+            // SOCK_SEQPACKET returns 0 bytes with no FDs on clean peer close.
+            if (received.BytesReceived == 0 && received.ReceivedFds.Length == 0)
             {
                 return SeqPacketStatus.PeerClosed;
             }
 
-            if (error == LinuxError.MessageTooLong || error == LinuxError.BadMessage)
+            if (received.BytesReceived < SeqPacketHeader.SerializedSize || received.BytesReceived > maxPacketBytes)
             {
+                error = LinuxError.BadMessage;
                 return SeqPacketStatus.InvalidMessage;
             }
 
-            return SeqPacketStatus.TransportError;
+            if (!SeqPacketHeader.TryRead(buffer.AsSpan(0, received.BytesReceived), MaxPayloadBytes, MaxFdsPerMessage, out SeqPacketHeader header))
+            {
+                error = LinuxError.BadMessage;
+                return SeqPacketStatus.InvalidMessage;
+            }
+
+            int actualPayloadLength = received.BytesReceived - SeqPacketHeader.SerializedSize;
+            if (actualPayloadLength != (int)header.PayloadLength)
+            {
+                error = LinuxError.BadMessage;
+                return SeqPacketStatus.InvalidMessage;
+            }
+
+            if (received.ReceivedFds.Length != header.ExpectedFdCount)
+            {
+                error = LinuxError.BadMessage;
+                return SeqPacketStatus.InvalidMessage;
+            }
+
+            byte[] payloadCopy = actualPayloadLength == 0
+                ? []
+                : buffer.AsSpan(SeqPacketHeader.SerializedSize, actualPayloadLength).ToArray();
+
+            // Allocate the message before transferring ownership, so construction failure
+            // still closes the descriptors through received.Dispose().
+            message = new SeqPacketMessage(header, payloadCopy, received.ReceivedFds);
+            received.TakeFds();
+            return SeqPacketStatus.Ok;
         }
-
-        using SeqPacketRawReceive received = rawResult.Value;
-
-        // If canceled while receiving, dispose all received FDs immediately via `using`.
-        if (cancellationToken.IsCancellationRequested)
+        finally
         {
-            return SeqPacketStatus.Canceled;
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
         }
-
-        // Reject truncation or control truncation immediately; `using` closes all received FDs.
-        if ((received.Flags & (MsgFlags.Trunc | MsgFlags.ControlTrunc)) != 0)
-        {
-            error = LinuxError.MessageTooLong;
-            return SeqPacketStatus.InvalidMessage;
-        }
-
-        // SOCK_SEQPACKET returns 0 bytes with no FDs on clean peer close.
-        if (received.BytesReceived == 0 && received.ReceivedFds.Length == 0)
-        {
-            return SeqPacketStatus.PeerClosed;
-        }
-
-        if (received.BytesReceived < SeqPacketHeader.SerializedSize || received.BytesReceived > maxPacketBytes)
-        {
-            error = LinuxError.BadMessage;
-            return SeqPacketStatus.InvalidMessage;
-        }
-
-        if (!SeqPacketHeader.TryRead(buffer.AsSpan(0, received.BytesReceived), MaxPayloadBytes, MaxFdsPerMessage, out SeqPacketHeader header))
-        {
-            error = LinuxError.BadMessage;
-            return SeqPacketStatus.InvalidMessage;
-        }
-
-        int actualPayloadLength = received.BytesReceived - SeqPacketHeader.SerializedSize;
-        if (actualPayloadLength != (int)header.PayloadLength)
-        {
-            error = LinuxError.BadMessage;
-            return SeqPacketStatus.InvalidMessage;
-        }
-
-        if (received.ReceivedFds.Length != header.ExpectedFdCount)
-        {
-            error = LinuxError.BadMessage;
-            return SeqPacketStatus.InvalidMessage;
-        }
-
-        byte[] payloadCopy = actualPayloadLength == 0
-            ? []
-            : buffer.AsSpan(SeqPacketHeader.SerializedSize, actualPayloadLength).ToArray();
-
-        // Allocate the message before transferring ownership, so construction failure
-        // still closes the descriptors through received.Dispose().
-        message = new SeqPacketMessage(header, payloadCopy, received.ReceivedFds);
-        received.TakeFds();
-        return SeqPacketStatus.Ok;
     }
 
     /// <summary>

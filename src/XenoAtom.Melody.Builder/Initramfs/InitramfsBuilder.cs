@@ -441,6 +441,7 @@ public sealed class InitramfsBuilder
         Collect(FileSystem.RootDirectory);
         var inodes = new Dictionary<UnixInode, uint>();
         var remainingLinks = entries.OfType<UnixFile>().GroupBy(e => e.Inode).ToDictionary(g => g.Key, g => g.Count());
+        using var scratchContent = new MemoryStream();
         foreach (var entry in entries)
         {
             if (!inodes.TryGetValue(entry.Inode, out var inode))
@@ -448,36 +449,67 @@ public sealed class InitramfsBuilder
                 inode = (uint)inodes.Count + 1;
                 inodes.Add(entry.Inode, inode);
             }
-            using var content = new MemoryStream();
-            if (entry is UnixFile file && --remainingLinks[entry.Inode] == 0)
-                file.Content.CopyTo(content);
-            content.Position = 0;
-            var cpioEntry = new CpioEntry
+            Stream? dataStream = null;
+            MemoryStream? directByteStream = null;
+            uint dataLength = 0;
+            if (entry is UnixFile file)
             {
-                Name = entry == FileSystem.RootDirectory ? "." : entry.FullPath[1..],
-                InodeNumber = inode,
-                FileType = entry.FileKind switch
+                if (--remainingLinks[entry.Inode] == 0)
                 {
-                    UnixFileKind.Directory => CpioFileType.Directory,
-                    UnixFileKind.RegularFile => CpioFileType.RegularFile,
-                    UnixFileKind.SymbolicLink => CpioFileType.SymbolicLink,
-                    UnixFileKind.BlockSpecialDevice => CpioFileType.BlockSpecialDevice,
-                    UnixFileKind.CharacterSpecialDevice => CpioFileType.CharacterSpecialDevice,
-                    _ => throw new InvalidDataException($"Unsupported initramfs entry '{entry.FullPath}'."),
-                },
-                Mode = entry.Mode,
-                Uid = entry.Uid,
-                Gid = entry.Gid,
-                ModificationTime = entry.LastModifiedTime,
-                Dev = default,
-                Device = entry is UnixDeviceFile device ? device.Device : default,
-                HardLinkCount = entry.HardLinkCount,
-                Length = checked((uint)content.Length),
-                DataStream = entry is UnixFile ? content : null,
-                LinkName = entry is UnixSymbolicLink link ? link.Target : null,
-            };
-            modeStream.NextMode = (uint)cpioEntry.FileType | ((uint)cpioEntry.Mode & 0xFFF);
-            writer.AddEntry(cpioEntry);
+                    if (file.Content.Data is byte[] rawBytes)
+                    {
+                        directByteStream = new MemoryStream(rawBytes, writable: false);
+                        dataStream = directByteStream;
+                        dataLength = checked((uint)rawBytes.Length);
+                    }
+                    else
+                    {
+                        scratchContent.SetLength(0);
+                        file.Content.CopyTo(scratchContent);
+                        scratchContent.Position = 0;
+                        dataStream = scratchContent;
+                        dataLength = checked((uint)scratchContent.Length);
+                    }
+                }
+                else
+                {
+                    scratchContent.SetLength(0);
+                    dataStream = scratchContent;
+                }
+            }
+            try
+            {
+                var cpioEntry = new CpioEntry
+                {
+                    Name = entry == FileSystem.RootDirectory ? "." : entry.FullPath[1..],
+                    InodeNumber = inode,
+                    FileType = entry.FileKind switch
+                    {
+                        UnixFileKind.Directory => CpioFileType.Directory,
+                        UnixFileKind.RegularFile => CpioFileType.RegularFile,
+                        UnixFileKind.SymbolicLink => CpioFileType.SymbolicLink,
+                        UnixFileKind.BlockSpecialDevice => CpioFileType.BlockSpecialDevice,
+                        UnixFileKind.CharacterSpecialDevice => CpioFileType.CharacterSpecialDevice,
+                        _ => throw new InvalidDataException($"Unsupported initramfs entry '{entry.FullPath}'."),
+                    },
+                    Mode = entry.Mode,
+                    Uid = entry.Uid,
+                    Gid = entry.Gid,
+                    ModificationTime = entry.LastModifiedTime,
+                    Dev = default,
+                    Device = entry is UnixDeviceFile device ? device.Device : default,
+                    HardLinkCount = entry.HardLinkCount,
+                    Length = dataLength,
+                    DataStream = dataStream,
+                    LinkName = entry is UnixSymbolicLink link ? link.Target : null,
+                };
+                modeStream.NextMode = (uint)cpioEntry.FileType | ((uint)cpioEntry.Mode & 0xFFF);
+                writer.AddEntry(cpioEntry);
+            }
+            finally
+            {
+                directByteStream?.Dispose();
+            }
         }
     }
 }

@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Net;
@@ -430,11 +431,19 @@ public sealed class MelodyGuestChannelClient : IAsyncDisposable
             await _stream.WriteAsync(bodyBytes, token).ConfigureAwait(false);
             await _stream.FlushAsync(token).ConfigureAwait(false);
 
-            byte[] responseBytes = await ReadFrameAsync(token).ConfigureAwait(false);
-            GuestChannelResponseEnvelope response = JsonSerializer.Deserialize(
-                responseBytes,
-                McpJsonContext.Default.GuestChannelResponseEnvelope)
-                ?? throw new InvalidDataException("Received null guest channel response frame.");
+            (byte[] responseBuffer, int responseLength) = await ReadFrameAsync(header, token).ConfigureAwait(false);
+            GuestChannelResponseEnvelope response;
+            try
+            {
+                response = JsonSerializer.Deserialize(
+                    responseBuffer.AsSpan(0, responseLength),
+                    McpJsonContext.Default.GuestChannelResponseEnvelope)
+                    ?? throw new InvalidDataException("Received null guest channel response frame.");
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(responseBuffer);
+            }
 
             if (response.Version != ProtocolVersion)
             {
@@ -472,9 +481,8 @@ public sealed class MelodyGuestChannelClient : IAsyncDisposable
         }
     }
 
-    private async Task<byte[]> ReadFrameAsync(CancellationToken cancellationToken)
+    private async Task<(byte[] Buffer, int Length)> ReadFrameAsync(byte[] lengthPrefix, CancellationToken cancellationToken)
     {
-        byte[] lengthPrefix = new byte[4];
         await ReadExactlyAsync(lengthPrefix, cancellationToken).ConfigureAwait(false);
 
         uint frameLength = BinaryPrimitives.ReadUInt32LittleEndian(lengthPrefix);
@@ -484,17 +492,25 @@ public sealed class MelodyGuestChannelClient : IAsyncDisposable
             throw new InvalidDataException($"Invalid guest channel frame length {frameLength} (allowed 1..{_maxFrameBytes}).");
         }
 
-        byte[] payload = new byte[frameLength];
-        await ReadExactlyAsync(payload, cancellationToken).ConfigureAwait(false);
-        return payload;
+        byte[] payload = ArrayPool<byte>.Shared.Rent((int)frameLength);
+        try
+        {
+            await ReadExactlyAsync(payload.AsMemory(0, (int)frameLength), cancellationToken).ConfigureAwait(false);
+            return (payload, (int)frameLength);
+        }
+        catch
+        {
+            ArrayPool<byte>.Shared.Return(payload);
+            throw;
+        }
     }
 
-    private async Task ReadExactlyAsync(byte[] buffer, CancellationToken cancellationToken)
+    private async Task ReadExactlyAsync(Memory<byte> buffer, CancellationToken cancellationToken)
     {
         int offset = 0;
         while (offset < buffer.Length)
         {
-            int read = await _stream.ReadAsync(buffer.AsMemory(offset), cancellationToken).ConfigureAwait(false);
+            int read = await _stream.ReadAsync(buffer.Slice(offset), cancellationToken).ConfigureAwait(false);
             if (read == 0)
             {
                 _isConnected = false;

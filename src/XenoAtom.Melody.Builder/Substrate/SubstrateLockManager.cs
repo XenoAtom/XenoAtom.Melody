@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -391,13 +392,20 @@ public static class SubstrateLockManager
                 await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
 
                 long totalBytes = 0;
-                var buffer = new byte[81920];
-                int read;
-                while ((read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+                var buffer = ArrayPool<byte>.Shared.Rent(81920);
+                try
                 {
-                    sha256.AppendData(buffer, 0, read);
-                    sha512.AppendData(buffer, 0, read);
-                    totalBytes += read;
+                    int read;
+                    while ((read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+                    {
+                        sha256.AppendData(buffer, 0, read);
+                        sha512.AppendData(buffer, 0, read);
+                        totalBytes += read;
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
                 }
 
                 var actualSha256 = Convert.ToHexStringLower(sha256.GetHashAndReset());

@@ -681,6 +681,8 @@ public static class Program
     {
         if (!fs.TryGetEntry(path, out var entry) || entry is not UnixFile file)
             throw new InvalidDataException($"Missing regular guest file '{path}'.");
+        if (file.Content.Data is byte[] rawBytes)
+            return rawBytes;
         using var bytes = new MemoryStream();
         file.Content.CopyTo(bytes);
         return bytes.ToArray();

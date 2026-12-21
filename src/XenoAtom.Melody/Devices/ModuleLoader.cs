@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Buffers;
 using System.IO.Compression;
 using System.Text;
 using XenoAtom.Linux;
@@ -492,6 +493,7 @@ public sealed class ModuleLoader
 
         OwnedFd? writableMemFd = memRes.Value;
         OwnedFd? roMemFd = null;
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
         try
         {
             using (FdLease writeLease = writableMemFd.Borrow())
@@ -499,7 +501,6 @@ public sealed class ModuleLoader
                 using var compressedStream = new FileStream(modulePath, FileMode.Open, FileAccess.Read, FileShare.Read);
                 using var gzip = new GZipStream(compressedStream, CompressionMode.Decompress);
 
-                byte[] buffer = new byte[65536];
                 long totalWritten = 0;
                 bool checkedElf = false;
                 int read;
@@ -580,6 +581,7 @@ public sealed class ModuleLoader
         }
         finally
         {
+            ArrayPool<byte>.Shared.Return(buffer);
             writableMemFd?.Dispose();
             roMemFd?.Dispose();
         }

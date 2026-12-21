@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
@@ -351,13 +352,20 @@ public static class DiskImageBuilder
 
                 rawStream.Position = partitionOffsetBytes;
                 var remaining = dataStream.Length;
-                var buffer = new byte[65536];
-                while (remaining > 0)
+                var buffer = ArrayPool<byte>.Shared.Rent(65536);
+                try
                 {
-                    var read = dataStream.Read(buffer, 0, (int)Math.Min(remaining, buffer.Length));
-                    if (read == 0) throw new InvalidDataException("Data partition image ended before its declared length.");
-                    rawStream.Write(buffer, 0, read);
-                    remaining -= read;
+                    while (remaining > 0)
+                    {
+                        var read = dataStream.Read(buffer, 0, (int)Math.Min(remaining, buffer.Length));
+                        if (read == 0) throw new InvalidDataException("Data partition image ended before its declared length.");
+                        rawStream.Write(buffer, 0, read);
+                        remaining -= read;
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
                 }
                 if (dataStream.ReadByte() != -1) throw new InvalidDataException("Data partition image exceeded its declared length.");
             }
@@ -519,35 +527,43 @@ public static class DiskImageBuilder
         BinaryPrimitives.WriteUInt32LittleEndian(fatFirstSector.Slice(4, 4), 0x0FFFFFFFu); // Clean shutdown / EOC
         BinaryPrimitives.WriteUInt32LittleEndian(fatFirstSector.Slice(8, 4), 0x0FFFFFFFu); // Root directory cluster 2 EOC
 
-        var zeroChunk = new byte[65536];
-
-        for (var fatIndex = 0; fatIndex < numFats; fatIndex++)
+        var zeroChunk = ArrayPool<byte>.Shared.Rent(65536);
+        try
         {
-            long fatStartByte = (reservedSectors + (long)fatIndex * fatSizeSectors) * SectorSize;
-            partitionStream.Position = fatStartByte;
-            partitionStream.Write(fatFirstSector);
+            zeroChunk.AsSpan(0, 65536).Clear();
 
-            long remaining = (long)(fatSizeSectors - 1) * SectorSize;
-            while (remaining > 0)
+            for (var fatIndex = 0; fatIndex < numFats; fatIndex++)
             {
-                var toWrite = (int)Math.Min(remaining, zeroChunk.Length);
-                partitionStream.Write(zeroChunk, 0, toWrite);
-                remaining -= toWrite;
-            }
-        }
+                long fatStartByte = (reservedSectors + (long)fatIndex * fatSizeSectors) * SectorSize;
+                partitionStream.Position = fatStartByte;
+                partitionStream.Write(fatFirstSector);
 
-        // Zero the root directory cluster (cluster 2)
-        long rootDirByteOffset = (reservedSectors + (long)numFats * fatSizeSectors) * SectorSize;
-        partitionStream.Position = rootDirByteOffset;
-        partitionStream.Write(zeroChunk, 0, sectorsPerCluster * SectorSize);
-        // FAT volume labels belong in the root directory as well as the BPB.
-        Span<byte> labelEntry = stackalloc byte[32];
-        labelEntry.Clear();
-        Encoding.ASCII.GetBytes(paddedLabel.AsSpan(0, 11), labelEntry[..11]);
-        labelEntry[11] = 0x08;
-        partitionStream.Position = rootDirByteOffset;
-        partitionStream.Write(labelEntry);
-        partitionStream.Flush();
+                long remaining = (long)(fatSizeSectors - 1) * SectorSize;
+                while (remaining > 0)
+                {
+                    var toWrite = (int)Math.Min(remaining, 65536);
+                    partitionStream.Write(zeroChunk, 0, toWrite);
+                    remaining -= toWrite;
+                }
+            }
+
+            // Zero the root directory cluster (cluster 2)
+            long rootDirByteOffset = (reservedSectors + (long)numFats * fatSizeSectors) * SectorSize;
+            partitionStream.Position = rootDirByteOffset;
+            partitionStream.Write(zeroChunk, 0, sectorsPerCluster * SectorSize);
+            // FAT volume labels belong in the root directory as well as the BPB.
+            Span<byte> labelEntry = stackalloc byte[32];
+            labelEntry.Clear();
+            Encoding.ASCII.GetBytes(paddedLabel.AsSpan(0, 11), labelEntry[..11]);
+            labelEntry[11] = 0x08;
+            partitionStream.Position = rootDirByteOffset;
+            partitionStream.Write(labelEntry);
+            partitionStream.Flush();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(zeroChunk);
+        }
     }
 
     private static string SanitizeFatLabel(string? label)

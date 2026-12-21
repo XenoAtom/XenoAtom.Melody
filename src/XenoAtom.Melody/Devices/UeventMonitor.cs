@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Buffers;
 using XenoAtom.Linux;
 using XenoAtom.Linux.Net;
 
@@ -234,31 +235,38 @@ public sealed class UeventMonitor : IDisposable
             return 0;
         }
 
-        byte[] buffer = new byte[8192];
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(8192);
         int count = 0;
 
-        using FdLease lease = _socketFd.Borrow();
-        while (true)
+        try
         {
-            var res = NetlinkSocket.Receive(lease.Fd, buffer, out SockAddrNl sender, MsgFlags.DontWait);
-            if (res.IsError)
+            using FdLease lease = _socketFd.Borrow();
+            while (true)
             {
-                break;
-            }
-
-            // Reject non-kernel Netlink senders (kernel uevents always have nl_pid == 0).
-            if (sender.Pid != 0)
-            {
-                continue;
-            }
-
-            if (UeventMessage.TryParse(buffer.AsSpan(0, res.Value), out UeventMessage? msg) && msg is not null)
-            {
-                if (ProcessUevent(msg))
+                var res = NetlinkSocket.Receive(lease.Fd, buffer.AsSpan(0, 8192), out SockAddrNl sender, MsgFlags.DontWait);
+                if (res.IsError)
                 {
-                    count++;
+                    break;
+                }
+
+                // Reject non-kernel Netlink senders (kernel uevents always have nl_pid == 0).
+                if (sender.Pid != 0)
+                {
+                    continue;
+                }
+
+                if (UeventMessage.TryParse(buffer.AsSpan(0, res.Value), out UeventMessage? msg) && msg is not null)
+                {
+                    if (ProcessUevent(msg))
+                    {
+                        count++;
+                    }
                 }
             }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
 
         return count;

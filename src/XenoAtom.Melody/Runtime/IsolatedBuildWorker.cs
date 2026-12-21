@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Buffers;
 using System.Diagnostics;
 using System.Text;
 using XenoAtom.Linux;
@@ -531,84 +532,91 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
             }
 
             var output = new StringBuilder();
-            byte[] buf = new byte[4096];
+            byte[] buf = ArrayPool<byte>.Shared.Rent(4096);
             long deadline = Environment.TickCount64 + (long)invocation.Timeout.TotalMilliseconds;
             bool timedOut = false;
             int exitCode = -1;
 
-            using FdLease readLease = pipeRead.Borrow();
-            using FdLease pidLease = spawnResult.PidFd.Borrow();
-
-            while (true)
+            try
             {
-                // Drain diagnostics pipe.
-                for (int batch = 0; batch < 16; batch++)
+                using FdLease readLease = pipeRead.Borrow();
+                using FdLease pidLease = spawnResult.PidFd.Borrow();
+
+                while (true)
                 {
-                    var r = LinuxIO.Read(readLease.Fd, buf);
-                    if (r.IsSuccess && r.Value > 0)
+                    // Drain diagnostics pipe.
+                    for (int batch = 0; batch < 16; batch++)
                     {
-                        if (output.Length < invocation.MaxOutputBytes)
+                        var r = LinuxIO.Read(readLease.Fd, buf);
+                        if (r.IsSuccess && r.Value > 0)
                         {
-                            string chunk = Encoding.UTF8.GetString(buf, 0, r.Value);
-                            int take = Math.Min(chunk.Length, invocation.MaxOutputBytes - output.Length);
-                            output.Append(chunk.AsSpan(0, take));
+                            if (output.Length < invocation.MaxOutputBytes)
+                            {
+                                string chunk = Encoding.UTF8.GetString(buf, 0, r.Value);
+                                int take = Math.Min(chunk.Length, invocation.MaxOutputBytes - output.Length);
+                                output.Append(chunk.AsSpan(0, take));
+                            }
+                        }
+                        else
+                        {
+                            break;
                         }
                     }
-                    else
+
+                    var waitRes = PidFd.WaitId(pidLease.Fd, WaitIdOptions.Exited | WaitIdOptions.NoHang);
+                    if (waitRes.IsSuccess && waitRes.Value.Pid > 0)
+                    {
+                        exitCode = waitRes.Value.ChildCode == ChildWaitCode.Exited ? waitRes.Value.Status : 128 + waitRes.Value.Status;
+                        break;
+                    }
+                    if (waitRes.IsError && waitRes.Error != LinuxError.Interrupted)
+                    {
+                        return new BuildProcessResult(-1, output + $"\nwaitid(P_PIDFD) failed: {waitRes.Error}", false);
+                    }
+
+                    if (cancellationToken.IsCancellationRequested || Environment.TickCount64 >= deadline)
+                    {
+                        timedOut = !cancellationToken.IsCancellationRequested;
+                        _ = PidFd.SendSignal(pidLease.Fd, 9);
+                        if (cgroupPath is not null)
+                        {
+                            _cgroupManager.KillAndRemoveCgroup(cgroupPath, TimeSpan.FromSeconds(2));
+                        }
+
+                        LinuxResult<SigInfo> reaped;
+                        do
+                        {
+                            reaped = PidFd.WaitId(pidLease.Fd, WaitIdOptions.Exited);
+                        }
+                        while (reaped.IsError && reaped.Error == LinuxError.Interrupted);
+
+                        cancellationToken.ThrowIfCancellationRequested();
+                        break;
+                    }
+
+                    Thread.Sleep(25);
+                }
+
+                // Final pipe drain after exit.
+                while (output.Length < invocation.MaxOutputBytes)
+                {
+                    var r = LinuxIO.Read(readLease.Fd, buf);
+                    if (!r.IsSuccess || r.Value <= 0)
                     {
                         break;
                     }
+
+                    string chunk = Encoding.UTF8.GetString(buf, 0, r.Value);
+                    int take = Math.Min(chunk.Length, invocation.MaxOutputBytes - output.Length);
+                    output.Append(chunk.AsSpan(0, take));
                 }
 
-                var waitRes = PidFd.WaitId(pidLease.Fd, WaitIdOptions.Exited | WaitIdOptions.NoHang);
-                if (waitRes.IsSuccess && waitRes.Value.Pid > 0)
-                {
-                    exitCode = waitRes.Value.ChildCode == ChildWaitCode.Exited ? waitRes.Value.Status : 128 + waitRes.Value.Status;
-                    break;
-                }
-                if (waitRes.IsError && waitRes.Error != LinuxError.Interrupted)
-                {
-                    return new BuildProcessResult(-1, output + $"\nwaitid(P_PIDFD) failed: {waitRes.Error}", false);
-                }
-
-                if (cancellationToken.IsCancellationRequested || Environment.TickCount64 >= deadline)
-                {
-                    timedOut = !cancellationToken.IsCancellationRequested;
-                    _ = PidFd.SendSignal(pidLease.Fd, 9);
-                    if (cgroupPath is not null)
-                    {
-                        _cgroupManager.KillAndRemoveCgroup(cgroupPath, TimeSpan.FromSeconds(2));
-                    }
-
-                    LinuxResult<SigInfo> reaped;
-                    do
-                    {
-                        reaped = PidFd.WaitId(pidLease.Fd, WaitIdOptions.Exited);
-                    }
-                    while (reaped.IsError && reaped.Error == LinuxError.Interrupted);
-
-                    cancellationToken.ThrowIfCancellationRequested();
-                    break;
-                }
-
-                Thread.Sleep(25);
+                return new BuildProcessResult(exitCode, output.ToString(), timedOut);
             }
-
-            // Final pipe drain after exit.
-            while (output.Length < invocation.MaxOutputBytes)
+            finally
             {
-                var r = LinuxIO.Read(readLease.Fd, buf);
-                if (!r.IsSuccess || r.Value <= 0)
-                {
-                    break;
-                }
-
-                string chunk = Encoding.UTF8.GetString(buf, 0, r.Value);
-                int take = Math.Min(chunk.Length, invocation.MaxOutputBytes - output.Length);
-                output.Append(chunk.AsSpan(0, take));
+                ArrayPool<byte>.Shared.Return(buf);
             }
-
-            return new BuildProcessResult(exitCode, output.ToString(), timedOut);
         }
         finally
         {

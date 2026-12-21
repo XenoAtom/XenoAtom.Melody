@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -779,21 +780,28 @@ public sealed class GenerationStore
 
     private static void AppendFileContents(IncrementalHash hash, string filePath)
     {
-        byte[] buffer = new byte[16384];
-        using var fs = SecureDirectory.OpenReadPath(filePath);
-        long length = fs.Length;
-        hash.AppendData(Encoding.UTF8.GetBytes(length.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-        hash.AppendData([(byte)':']);
-        long remaining = length;
-        while (remaining > 0)
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(16384);
+        try
         {
-            int read = fs.Read(buffer, 0, (int)Math.Min(remaining, buffer.Length));
-            if (read == 0) throw new IOException("Source file changed size during identity computation.");
-            hash.AppendData(buffer.AsSpan(0, read));
-            remaining -= read;
-        }
-        if (fs.ReadByte() != -1) throw new IOException("Source file changed size during identity computation.");
+            using var fs = SecureDirectory.OpenReadPath(filePath);
+            long length = fs.Length;
+            hash.AppendData(Encoding.UTF8.GetBytes(length.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            hash.AppendData([(byte)':']);
+            long remaining = length;
+            while (remaining > 0)
+            {
+                int read = fs.Read(buffer, 0, (int)Math.Min(remaining, buffer.Length));
+                if (read == 0) throw new IOException("Source file changed size during identity computation.");
+                hash.AppendData(buffer.AsSpan(0, read));
+                remaining -= read;
+            }
+            if (fs.ReadByte() != -1) throw new IOException("Source file changed size during identity computation.");
 
-        hash.AppendData([(byte)'\n']);
+            hash.AppendData([(byte)'\n']);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 }

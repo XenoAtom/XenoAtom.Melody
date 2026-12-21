@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Formats.Tar;
 using System.IO;
@@ -575,20 +576,27 @@ public static class ApkExtractor
         var output = new MemoryStream();
         using var gzip = new GZipStream(source, CompressionMode.Decompress, leaveOpen: true);
 
-        var buffer = new byte[65536];
-        long total = 0;
-        int read;
-        while ((read = gzip.Read(buffer, 0, buffer.Length)) > 0)
+        var buffer = ArrayPool<byte>.Shared.Rent(65536);
+        try
         {
-            total += read;
-            if (total > maxDecompressedBytes)
+            long total = 0;
+            int read;
+            while ((read = gzip.Read(buffer, 0, buffer.Length)) > 0)
             {
-                output.Dispose();
-                throw new InvalidDataException(
-                    $"Decompressed APK stream exceeded maximum permitted size of {maxDecompressedBytes} bytes.");
-            }
+                total += read;
+                if (total > maxDecompressedBytes)
+                {
+                    output.Dispose();
+                    throw new InvalidDataException(
+                        $"Decompressed APK stream exceeded maximum permitted size of {maxDecompressedBytes} bytes.");
+                }
 
-            output.Write(buffer, 0, read);
+                output.Write(buffer, 0, read);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
 
         output.Position = 0;

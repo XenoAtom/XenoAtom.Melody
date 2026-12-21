@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -403,6 +404,11 @@ public sealed class KernelModulePlanner
             throw new InvalidDataException($"Missing required kernel file '{path}'.");
         }
 
+        if (file.Content.Data is byte[] rawBytes)
+        {
+            return rawBytes;
+        }
+
         using var ms = new MemoryStream();
         file.Content.CopyTo(ms);
         return ms.ToArray();
@@ -413,6 +419,11 @@ public sealed class KernelModulePlanner
         if (!fs.TryGetEntry(path, out var entry) || entry is not UnixFile file)
         {
             return null;
+        }
+
+        if (file.Content.Data is byte[] rawBytes)
+        {
+            return Encoding.UTF8.GetString(rawBytes);
         }
 
         using var ms = new MemoryStream();
@@ -802,14 +813,21 @@ public sealed class KernelModulePlanner
 
     private static void CopyLimited(Stream input, Stream output, long limit)
     {
-        var buffer = new byte[65536];
-        long total = 0;
-        int read;
-        while ((read = input.Read(buffer)) != 0)
+        var buffer = ArrayPool<byte>.Shared.Rent(65536);
+        try
         {
-            if (read > limit - total) throw new InvalidDataException("Decompressed module exceeds the size limit.");
-            output.Write(buffer, 0, read);
-            total += read;
+            long total = 0;
+            int read;
+            while ((read = input.Read(buffer, 0, buffer.Length)) != 0)
+            {
+                if (read > limit - total) throw new InvalidDataException("Decompressed module exceeds the size limit.");
+                output.Write(buffer, 0, read);
+                total += read;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 }

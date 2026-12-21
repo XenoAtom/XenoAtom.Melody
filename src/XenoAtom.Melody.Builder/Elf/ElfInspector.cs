@@ -615,9 +615,17 @@ public static class ElfInspector
 
         foreach (var (path, file) in allFiles)
         {
-            using var ms = new MemoryStream();
-            file.Content.CopyTo(ms);
-            var bytes = ms.ToArray();
+            byte[] bytes;
+            if (file.Content.Data is byte[] rawBytes)
+            {
+                bytes = rawBytes;
+            }
+            else
+            {
+                using var ms = new MemoryStream();
+                file.Content.CopyTo(ms);
+                bytes = ms.ToArray();
+            }
             if (!IsElf(bytes))
             {
                 continue;
