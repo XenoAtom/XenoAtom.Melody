@@ -10,8 +10,9 @@ Run ordinary solution commands from `src` so its `global.json` participates in S
 | :--- | :--- |
 | `dotnet build -c Release` | Managed projects only; NuGet access needed unless dependencies are cached. No hidden OS-image/QEMU download or NativeAOT publish |
 | `dotnet test -c Release` | Host-safe tests; clearly skip Linux-only integration tests and run them in Linux/QEMU CI |
-| `dotnet run --project XenoAtom.Melody.Builder -- build` | Fetch/verify artifacts, assemble source/build closure, acquire native seed, build shim if requested, pack image |
-| `dotnet run --project XenoAtom.Melody.Builder -- run` | Acquire qualified QEMU profile, create per-VM state, boot and attach QMP/serial/dev transports |
+| `dotnet run --project XenoAtom.Melody.Builder -- dev` | End-to-end single command on Windows, Linux, and macOS: fetch pinned substrate/SDK/Zig, cross-build Stage 1 NativeAOT `/init` + `libxenoatom_linux.so` + Stage 2, pack self-contained `vmlinuz` + `initramfs.cpio.gz`, ensure QEMU (`winget`/`apt-get`/`apk`/`dnf`/`brew`), probe KVM/WHPX/HVF with TCG fallback, and boot windowed (or auto-headless when Linux has no display) with live serial output |
+| `dotnet run --project XenoAtom.Melody.Builder -- build` | Fetch/verify artifacts, assemble source/build closure, build shim if requested, pack image with supplied `/init` |
+| `dotnet run --project XenoAtom.Melody.Builder -- run` | Launch an explicit kernel/initrd or UEFI disk using a typed cross-platform QEMU profile |
 
 Provide `fetch`, `--offline`, `--profile` and seed-rebuild modes. Fail offline cache misses without network retries. Record exact SDK/tool versions.
 

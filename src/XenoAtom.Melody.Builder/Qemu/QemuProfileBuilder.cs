@@ -149,6 +149,16 @@ public sealed class QemuProfileOptions
     public bool Headless { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets an optional initial <c>virtio-gpu-pci</c> display width in pixels (must be paired with <see cref="DisplayHeight"/>).
+    /// </summary>
+    public int? DisplayWidth { get; set; }
+
+    /// <summary>
+    /// Gets or sets an optional initial <c>virtio-gpu-pci</c> display height in pixels (must be paired with <see cref="DisplayWidth"/>).
+    /// </summary>
+    public int? DisplayHeight { get; set; }
+
+    /// <summary>
     /// Gets or sets whether to attach the virtio-serial Melody dev channel (<c>org.xenoatom.melody.dev</c>).
     /// Defaults to <see langword="true"/>.
     /// </summary>
@@ -340,7 +350,14 @@ public static class QemuProfileBuilder
 
         // Core Melody V1 virtio devices: GPU, keyboard, tablet, RNG
         args.Add("-device");
-        args.Add("virtio-gpu-pci");
+        if (options.DisplayWidth is int width && options.DisplayHeight is int height && width > 0 && height > 0)
+        {
+            args.Add($"virtio-gpu-pci,xres={width},yres={height}");
+        }
+        else
+        {
+            args.Add("virtio-gpu-pci");
+        }
         args.Add("-device");
         args.Add("virtio-keyboard-pci");
         args.Add("-device");
@@ -472,10 +489,21 @@ public static class QemuProfileBuilder
 
         if (platform == HostPlatform.Windows)
         {
-            var defaultWinPath = Path.Combine(@"C:\Program Files\qemu", exeName);
-            if (File.Exists(defaultWinPath))
+            var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            foreach (var dir in new[]
             {
-                return defaultWinPath;
+                @"C:\Program Files\qemu",
+                string.IsNullOrEmpty(programFiles) ? string.Empty : Path.Combine(programFiles, "qemu"),
+                string.IsNullOrEmpty(localAppData) ? string.Empty : Path.Combine(localAppData, "Programs", "qemu"),
+            })
+            {
+                if (string.IsNullOrEmpty(dir)) continue;
+                var candidate = Path.Combine(dir, exeName);
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
             }
         }
         else if (platform == HostPlatform.MacOS)
@@ -489,8 +517,53 @@ public static class QemuProfileBuilder
                 }
             }
         }
+        else if (platform == HostPlatform.Linux)
+        {
+            foreach (var linuxDir in new[] { "/usr/bin", "/usr/local/bin", "/usr/libexec" })
+            {
+                var candidate = Path.Combine(linuxDir, exeName);
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
 
         return null;
+    }
+
+    /// <summary>
+    /// Probes whether hardware virtualization acceleration is usable on the current host
+    /// (for example <c>/dev/kvm</c> read/write access on Linux).
+    /// </summary>
+    /// <param name="hostPlatform">Optional host platform override.</param>
+    /// <returns><see langword="true"/> if host virtualization acceleration appears available; otherwise <see langword="false"/>.</returns>
+    public static bool DetectHostAccelerationAvailable(HostPlatform? hostPlatform = null)
+    {
+        var platform = hostPlatform ?? QemuProfileOptions.DetectCurrentHostPlatform();
+        if (platform == HostPlatform.Linux)
+        {
+            if (!File.Exists("/dev/kvm"))
+            {
+                return false;
+            }
+
+            try
+            {
+                using var stream = File.Open("/dev/kvm", FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+                return true;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return false;
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static string ResolveAccelerator(QemuProfileOptions options)

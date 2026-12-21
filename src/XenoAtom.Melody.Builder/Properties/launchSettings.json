@@ -1,0 +1,12 @@
+{
+  "profiles": {
+    "Melody Dev (QEMU Window)": {
+      "commandName": "Project",
+      "commandLineArgs": "dev"
+    },
+    "Melody Dev (Headless)": {
+      "commandName": "Project",
+      "commandLineArgs": "dev --headless"
+    }
+  }
+}

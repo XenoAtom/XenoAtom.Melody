@@ -17,6 +17,7 @@ using XenoAtom.Logging;
 using XenoAtom.Logging.Writers;
 using XenoAtom.Melody.Builder.Alpine;
 using XenoAtom.Melody.Builder.Cache;
+using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Elf;
 using XenoAtom.Melody.Builder.Initramfs;
@@ -126,6 +127,17 @@ public static class Program
         string? localNuGetDir = null;
         var recordedVersion = "0.1.0-melody.1";
 
+        // dev options
+        string? devOutDir = null;
+        var devHeadless = false;
+        var devNoBuild = false;
+        var devNoRun = false;
+        var devAutoInstallQemu = true;
+        var devMemoryMiB = 2048;
+        var devCpus = 2;
+        var devDisplayWidth = 1280;
+        var devDisplayHeight = 720;
+
         // run options
         string? qemuPath = null;
         string? runKernelPath = null;
@@ -157,6 +169,70 @@ public static class Program
             new HelpOption(),
             _,
             "Commands:",
+            new Command("dev", "Build and boot Melody OS in QEMU in one command (auto-fetches substrate, cross-builds /init + Stage 2, launches windowed QEMU)")
+            {
+                new CommandUsage(),
+                _,
+                { "out=", "Output directory for built dev artifacts (defaults to out/dev-<arch>) {DIR}", v => devOutDir = v },
+                { "flavor=", "Kernel flavor (linux-lts or linux-virt) {FLAVOR}", v => kernelFlavor = v },
+                { "features=", "Comma-separated mkinitfs feature list overriding lockfile features {LIST}", v => featuresCsv = v },
+                { "headless", "Run QEMU headless (-display none) instead of opening a GUI window", v => devHeadless = v is not null },
+                { "no-build", "Skip rebuilding and launch existing out/dev-<arch> artifacts", v => devNoBuild = v is not null },
+                { "no-run", "Build complete dev image artifacts without launching QEMU", v => devNoRun = v is not null },
+                { "no-install-qemu", "Do not attempt automatic QEMU installation via winget/brew if missing", v => devAutoInstallQemu = v is null },
+                { "qemu=", "Explicit path to qemu-system binary {PATH}", v => qemuPath = v },
+                { "zig=", "Explicit path to zig executable {PATH}", v => zigPath = v },
+                { "memory=", "Guest memory in MiB (default 2048) {MIB}", (int v) => devMemoryMiB = v },
+                { "cpus=", "Guest vCPU count (default 2) {COUNT}", (int v) => devCpus = v },
+                { "accel=", "Accelerator: auto, whpx, hvf, kvm, tcg {ACCEL}", v => runAccel = v },
+                { "width=", "Initial virtio-gpu display width in pixels (default 1280) {PX}", (int v) => devDisplayWidth = v },
+                { "height=", "Initial virtio-gpu display height in pixels (default 720) {PX}", (int v) => devDisplayHeight = v },
+                { "qmp-port=", "Loopback QMP port (default 4444) {PORT}", (int v) => qmpPort = v },
+                { "serial-port=", "Loopback serial console port (default 4445) {PORT}", (int v) => serialPort = v },
+                { "dev-port=", "Loopback Melody dev-channel port (default 4446) {PORT}", (int v) => devPort = v },
+                new HelpOption(),
+                async (ctx, _) =>
+                {
+                    var targetArch = ParseTargetArchitecture(arch);
+                    var repoRoot = Path.GetDirectoryName(Path.GetFullPath(lockPath)) ?? Directory.GetCurrentDirectory();
+                    var resolvedOut = devOutDir ?? Path.Combine(repoRoot, "out", $"dev-{arch}");
+                    var accel = ParseAccelerator(runAccel);
+                    var features = !string.IsNullOrWhiteSpace(featuresCsv)
+                        ? featuresCsv.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        : null;
+
+                    return await MelodyDevOrchestrator.RunAsync(
+                        new MelodyDevOptions
+                        {
+                            LockPath = lockPath,
+                            CacheDirectory = cacheDir,
+                            OutputDirectory = resolvedOut,
+                            TargetArchitecture = targetArch,
+                            KernelFlavor = kernelFlavor,
+                            Features = features,
+                            Offline = offline,
+                            NoBuild = devNoBuild,
+                            NoRun = devNoRun,
+                            Headless = devHeadless,
+                            AutoInstallQemu = devAutoInstallQemu,
+                            QemuExecutablePath = qemuPath,
+                            ZigExecutablePath = zigPath,
+                            MemoryMiB = devMemoryMiB,
+                            CpuCount = devCpus,
+                            Accelerator = accel,
+                            DisplayWidth = devDisplayWidth,
+                            DisplayHeight = devDisplayHeight,
+                            QmpPort = qmpPort,
+                            SerialPort = serialPort,
+                            DevChannelPort = devPort,
+                        },
+                        EnsureCachedZigAsync,
+                        ctx.Out,
+                        ctx.Error,
+                        logger,
+                        cancellationToken).ConfigureAwait(false);
+                }
+            },
             new Command("verify-lock", "Validate substrate.lock.json schema, HTTPS origins, and pinned hashes")
             {
                 new CommandUsage(),
@@ -580,20 +656,13 @@ public static class Program
                     if (runKernelPath is null && (runDiskPath is null || firmwareCodePath is null))
                         throw new ArgumentException("Supply --kernel for direct boot, or --disk and --firmware-code for UEFI boot.");
                     var vmStateDir = runVmDir ?? Path.Combine(Path.GetTempPath(), "melody-vm", Guid.NewGuid().ToString("N")[..8]);
-                    var accel = runAccel.ToLowerInvariant() switch
-                    {
-                        "auto" => QemuAccelerator.Auto,
-                        "whpx" => QemuAccelerator.Whpx,
-                        "hvf" => QemuAccelerator.Hvf,
-                        "kvm" => QemuAccelerator.Kvm,
-                        "tcg" => QemuAccelerator.Tcg,
-                        _ => throw new ArgumentException($"Unknown accelerator '{runAccel}'. Expected auto, whpx, hvf, kvm, or tcg."),
-                    };
+                    var accel = ParseAccelerator(runAccel);
 
                     var plan = QemuProfileBuilder.Build(new QemuProfileOptions
                     {
                         TargetArchitecture = targetArch,
                         Accelerator = accel,
+                        HostAccelerationAvailable = QemuProfileBuilder.DetectHostAccelerationAvailable(),
                         QemuExecutablePath = qemuPath,
                         KernelPath = runKernelPath,
                         InitramfsPath = runInitramfsPath,
@@ -643,6 +712,16 @@ public static class Program
         "x86_64" or "x64" => TargetArchitecture.X64,
         "aarch64" or "arm64" => TargetArchitecture.Arm64,
         _ => throw new ArgumentException($"Unsupported target architecture '{arch}'. Expected x86_64 or aarch64."),
+    };
+
+    private static QemuAccelerator ParseAccelerator(string value) => value.ToLowerInvariant() switch
+    {
+        "auto" => QemuAccelerator.Auto,
+        "whpx" => QemuAccelerator.Whpx,
+        "hvf" => QemuAccelerator.Hvf,
+        "kvm" => QemuAccelerator.Kvm,
+        "tcg" => QemuAccelerator.Tcg,
+        _ => throw new ArgumentException($"Unknown accelerator '{value}'. Expected auto, whpx, hvf, kvm, or tcg."),
     };
 
     private static void RequireFile(string? path, string option)
@@ -720,78 +799,138 @@ public static class Program
         Logger logger,
         CancellationToken cancellationToken)
     {
-        var existing = NativeShimBuilder.FindZigExecutable(explicitZigPath, toolsDir);
-        if (existing is not null)
+        if (!string.IsNullOrWhiteSpace(explicitZigPath))
         {
-            return existing;
+            return NativeShimBuilder.FindZigExecutable(explicitZigPath, null);
         }
 
-        if (!File.Exists(lockPath))
-        {
-            return null;
-        }
-
-        var manifest = SubstrateLockManager.Load(lockPath);
         var hostRid = NativeShimBuilder.GetCurrentHostRid();
-        if (!manifest.ZigToolchain.TryGetValue(hostRid, out var zig))
+        if (File.Exists(lockPath))
         {
-            return null;
+            var manifest = SubstrateLockManager.Load(lockPath);
+            if (manifest.ZigToolchain.TryGetValue(hostRid, out var zig))
+            {
+                var extractRoot = Path.Combine(toolsDir, $"zig-{zig.Version}-{hostRid}");
+                var readyMarker = Path.Combine(extractRoot, ".extracted");
+                if (File.Exists(readyMarker))
+                {
+                    var cached = NativeShimBuilder.FindZigExecutable(null, extractRoot);
+                    if (cached is not null)
+                    {
+                        return cached;
+                    }
+                }
+
+                using var http = new HttpClient();
+                var cache = new ArtifactCache(cacheDir, offline, http);
+                var archivePath = await cache.EnsureArtifactAsync(zig.Url, zig.Sha256, zig.Sha512, cancellationToken).ConfigureAwait(false);
+                var isZip = archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+                var isTarXz = archivePath.EndsWith(".tar.xz", StringComparison.OrdinalIgnoreCase);
+                if (isZip || isTarXz)
+                {
+                    logger.Info($"Extracting cached Zig {zig.Version} ({hostRid}) into '{extractRoot}'...");
+                    var stagingDir = extractRoot + ".tmp." + Guid.NewGuid().ToString("N");
+                    Directory.CreateDirectory(stagingDir);
+                    try
+                    {
+                        var fullStaging = Path.GetFullPath(stagingDir);
+                        if (isZip)
+                        {
+                            using var archive = ZipFile.OpenRead(archivePath);
+                            foreach (var entry in archive.Entries)
+                            {
+                                if (string.IsNullOrEmpty(entry.Name))
+                                {
+                                    continue;
+                                }
+
+                                var destPath = Path.GetFullPath(Path.Combine(fullStaging, entry.FullName));
+                                if (!destPath.StartsWith(fullStaging + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    throw new InvalidDataException($"Zig archive entry escapes staging directory: '{entry.FullName}'.");
+                                }
+
+                                Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
+                                entry.ExtractToFile(destPath, overwrite: true);
+                            }
+                        }
+                        else
+                        {
+                            await ExtractTarXzAsync(archivePath, fullStaging, cancellationToken).ConfigureAwait(false);
+                        }
+
+                        await File.WriteAllTextAsync(Path.Combine(fullStaging, ".extracted"), zig.Sha256, cancellationToken).ConfigureAwait(false);
+                        if (Directory.Exists(extractRoot))
+                        {
+                            Directory.Delete(extractRoot, recursive: true);
+                        }
+
+                        Directory.CreateDirectory(Path.GetDirectoryName(extractRoot)!);
+                        Directory.Move(fullStaging, extractRoot);
+                    }
+                    finally
+                    {
+                        if (Directory.Exists(stagingDir))
+                        {
+                            Directory.Delete(stagingDir, recursive: true);
+                        }
+                    }
+
+                    return NativeShimBuilder.FindZigExecutable(null, extractRoot);
+                }
+            }
         }
 
-        using var http = new HttpClient();
-        var cache = new ArtifactCache(cacheDir, offline, http);
-        var archivePath = await cache.EnsureArtifactAsync(zig.Url, zig.Sha256, zig.Sha512, cancellationToken).ConfigureAwait(false);
-        if (!archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
+        return NativeShimBuilder.FindZigExecutable(null, toolsDir);
+    }
 
-        var extractRoot = Path.Combine(toolsDir, $"zig-{zig.Version}-{hostRid}");
-        var readyMarker = Path.Combine(extractRoot, ".extracted");
-        if (!File.Exists(readyMarker))
+    private static async Task ExtractTarXzAsync(string archivePath, string destinationDir, CancellationToken cancellationToken)
+    {
+        var attempts = new (string FileName, string[] Args)[]
         {
-            logger.Info($"Extracting cached Zig {zig.Version} ({hostRid}) into '{extractRoot}'...");
-            var stagingDir = extractRoot + ".tmp." + Guid.NewGuid().ToString("N");
-            Directory.CreateDirectory(stagingDir);
+            ("tar", ["-xJf", archivePath, "-C", destinationDir]),
+            ("tar", ["-I", "unxz", "-xf", archivePath, "-C", destinationDir]),
+            ("busybox", ["tar", "-xJf", archivePath, "-C", destinationDir]),
+        };
+
+        string? lastError = null;
+        foreach (var (fileName, args) in attempts)
+        {
             try
             {
-                var fullStaging = Path.GetFullPath(stagingDir);
-                using var archive = ZipFile.OpenRead(archivePath);
-                foreach (var entry in archive.Entries)
+                var psi = new System.Diagnostics.ProcessStartInfo
                 {
-                    if (string.IsNullOrEmpty(entry.Name))
-                    {
-                        continue;
-                    }
-
-                    var destPath = Path.GetFullPath(Path.Combine(fullStaging, entry.FullName));
-                    if (!destPath.StartsWith(fullStaging + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                    {
-                        throw new InvalidDataException($"Zig archive entry escapes staging directory: '{entry.FullName}'.");
-                    }
-
-                    Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
-                    entry.ExtractToFile(destPath, overwrite: true);
+                    FileName = fileName,
+                    UseShellExecute = false,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true,
+                };
+                foreach (var arg in args)
+                {
+                    psi.ArgumentList.Add(arg);
                 }
 
-                await File.WriteAllTextAsync(Path.Combine(fullStaging, ".extracted"), zig.Sha256, cancellationToken).ConfigureAwait(false);
-                if (Directory.Exists(extractRoot))
+                using var proc = System.Diagnostics.Process.Start(psi);
+                if (proc is null)
                 {
-                    Directory.Delete(extractRoot, recursive: true);
+                    continue;
                 }
 
-                Directory.CreateDirectory(Path.GetDirectoryName(extractRoot)!);
-                Directory.Move(fullStaging, extractRoot);
+                var stderr = await proc.StandardError.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+                await proc.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+                if (proc.ExitCode == 0)
+                {
+                    return;
+                }
+
+                lastError = stderr.Trim();
             }
-            finally
+            catch (Win32Exception ex)
             {
-                if (Directory.Exists(stagingDir))
-                {
-                    Directory.Delete(stagingDir, recursive: true);
-                }
+                lastError = ex.Message;
             }
         }
 
-        return NativeShimBuilder.FindZigExecutable(null, extractRoot);
+        throw new InvalidOperationException($"Failed to extract '{archivePath}' (install 'xz'/'xz-utils' if missing): {lastError}");
     }
 }

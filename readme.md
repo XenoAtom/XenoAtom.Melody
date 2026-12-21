@@ -15,6 +15,24 @@
 - **`XenoAtom.Qmp`** & **`XenoAtom.Qmp.McpServer`** — Pure C# AOT-compatible QEMU Machine Protocol client (with pure-C# PPM→PNG fallback) and MCP server built on the official `ModelContextProtocol` 2.5.0 SDK.
 - **`XenoAtom.Melody.Builder`** — Pure C# image builder, SHA-256 verified substrate fetcher (`substrate.lock.json`), Alpine `.apk` extractor, ELF64 auditor, `modules.dep` planner, CPIO initramfs packer (`XenoAtom.UnixTools`), GPT/FAT32 UEFI disk builder (`LTRData.DiscUtils`), Zig shim cross-builder, and cross-host QEMU runner.
 
+## 🚀 Quick Start (Run Melody OS in QEMU)
+
+Boot Melody OS in a single command on **Windows, Linux (Ubuntu/Debian/Alpine/Fedora), or macOS** — no WSL, Docker, or manual native toolchain required:
+
+```sh
+dotnet run --project src/XenoAtom.Melody.Builder -- dev
+```
+
+This automatically fetches the pinned Alpine `v3.25` kernel/packages, `.NET 11` runtime, and Zig toolchain into `.melody-cache/`, cross-builds Stage 1 NativeAOT `/init` and `libxenoatom_linux.so`, publishes Stage 2 (`Melody.System` + `Melody.DemoApp`), packs `out/dev-<arch>/vmlinuz` + `initramfs.cpio.gz`, ensures QEMU is installed (`winget` / `apt-get` / `apk` / `dnf` / `brew`), and opens a `1280×720` QEMU display window with live serial output in your terminal.
+
+Useful flags:
+- `--no-build` — re-launch the previously built image immediately
+- `--no-run` — build `out/dev-<arch>/` without launching QEMU
+- `--headless` — run without a GUI window (also auto-enabled on Linux when `DISPLAY`/`WAYLAND_DISPLAY` are unset)
+- `--arch aarch64` — target ARM64 instead of `x86_64`
+
+You can also set `XenoAtom.Melody.Builder` as your startup project and press **F5** in Visual Studio or Rider.
+
 ## 🛠️ Build & Test
 
 ```sh

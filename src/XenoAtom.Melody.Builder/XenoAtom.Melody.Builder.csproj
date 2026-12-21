@@ -9,6 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="XenoAtom.Melody.Builder.Tests" />
     <PackageReference Include="LTRData.DiscUtils.Core" />
     <PackageReference Include="LTRData.DiscUtils.Fat" />
     <PackageReference Include="XenoAtom.CommandLine" />

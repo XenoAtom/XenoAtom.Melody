@@ -1,0 +1,720 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Formats.Tar;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using XenoAtom.Logging;
+using XenoAtom.Melody.Builder.Alpine;
+using XenoAtom.Melody.Builder.Cache;
+using XenoAtom.Melody.Builder.Disk;
+using XenoAtom.Melody.Builder.Elf;
+using XenoAtom.Melody.Builder.Initramfs;
+using XenoAtom.Melody.Builder.Kernel;
+using XenoAtom.Melody.Builder.Native;
+using XenoAtom.Melody.Builder.Qemu;
+using XenoAtom.Melody.Builder.Substrate;
+using XenoAtom.UnixTools;
+
+namespace XenoAtom.Melody.Builder.Dev;
+
+/// <summary>
+/// Options for the one-command <c>melody-builder dev</c> build-and-boot workflow.
+/// </summary>
+public sealed class MelodyDevOptions
+{
+    /// <summary>Gets or sets the path to <c>substrate.lock.json</c>.</summary>
+    public required string LockPath { get; init; }
+
+    /// <summary>Gets or sets the artifact cache directory (defaults to <c>.melody-cache</c>).</summary>
+    public required string CacheDirectory { get; init; }
+
+    /// <summary>Gets or sets the output directory for built dev image artifacts (e.g. <c>out/dev-x86_64</c>).</summary>
+    public required string OutputDirectory { get; init; }
+
+    /// <summary>Gets or sets the target guest architecture.</summary>
+    public TargetArchitecture TargetArchitecture { get; set; } = TargetArchitecture.X64;
+
+    /// <summary>Gets or sets an optional kernel flavor override (<c>linux-lts</c> or <c>linux-virt</c>).</summary>
+    public string? KernelFlavor { get; set; }
+
+    /// <summary>Gets or sets optional <c>mkinitfs</c>-style kernel module features overriding the lockfile.</summary>
+    public IReadOnlyList<string>? Features { get; set; }
+
+    /// <summary>Gets or sets whether to forbid all network downloads.</summary>
+    public bool Offline { get; set; }
+
+    /// <summary>Gets or sets whether to skip rebuilding and launch the existing <c>vmlinuz</c>/<c>initramfs.cpio.gz</c>.</summary>
+    public bool NoBuild { get; set; }
+
+    /// <summary>Gets or sets whether to build the dev image without launching QEMU.</summary>
+    public bool NoRun { get; set; }
+
+    /// <summary>Gets or sets whether to run QEMU headless (<c>-display none</c>) instead of opening a GUI window. Defaults to <see langword="false"/>.</summary>
+    public bool Headless { get; set; }
+
+    /// <summary>Gets or sets whether to automatically install QEMU via <c>winget</c>/<c>brew</c> when missing. Defaults to <see langword="true"/>.</summary>
+    public bool AutoInstallQemu { get; set; } = true;
+
+    /// <summary>Gets or sets an optional explicit QEMU executable path.</summary>
+    public string? QemuExecutablePath { get; set; }
+
+    /// <summary>Gets or sets an optional explicit Zig executable path.</summary>
+    public string? ZigExecutablePath { get; set; }
+
+    /// <summary>Gets or sets guest RAM in MiB. Defaults to 2048 MiB.</summary>
+    public int MemoryMiB { get; set; } = 2048;
+
+    /// <summary>Gets or sets guest vCPU count. Defaults to 2.</summary>
+    public int CpuCount { get; set; } = 2;
+
+    /// <summary>Gets or sets the QEMU accelerator selection. Defaults to <see cref="QemuAccelerator.Auto"/>.</summary>
+    public QemuAccelerator Accelerator { get; set; } = QemuAccelerator.Auto;
+
+    /// <summary>Gets or sets initial <c>virtio-gpu-pci</c> width in pixels. Defaults to 1280.</summary>
+    public int DisplayWidth { get; set; } = 1280;
+
+    /// <summary>Gets or sets initial <c>virtio-gpu-pci</c> height in pixels. Defaults to 720.</summary>
+    public int DisplayHeight { get; set; } = 720;
+
+    /// <summary>Gets or sets the loopback QMP port on Windows. Defaults to 4444.</summary>
+    public int QmpPort { get; set; } = 4444;
+
+    /// <summary>Gets or sets the loopback serial console port on Windows. Defaults to 4445.</summary>
+    public int SerialPort { get; set; } = 4445;
+
+    /// <summary>Gets or sets the loopback Melody dev-channel port on Windows. Defaults to 4446.</summary>
+    public int DevChannelPort { get; set; } = 4446;
+}
+
+/// <summary>
+/// Artifacts produced by building a dev image in <see cref="MelodyDevOrchestrator"/>.
+/// </summary>
+/// <param name="KernelPath">Path to <c>vmlinuz</c>.</param>
+/// <param name="InitramfsPath">Path to <c>initramfs.cpio.gz</c>.</param>
+/// <param name="InitBinaryPath">Path to the built Stage 1 NativeAOT <c>init</c>.</param>
+/// <param name="KernelRelease">Packed kernel module release string.</param>
+/// <param name="ModuleCount">Number of compressed kernel modules packed.</param>
+public sealed record MelodyDevBuildResult(
+    string KernelPath,
+    string InitramfsPath,
+    string InitBinaryPath,
+    string KernelRelease,
+    int ModuleCount);
+
+/// <summary>
+/// End-to-end orchestrator for <c>melody-builder dev</c>: fetches pinned substrate artifacts,
+/// cross-builds Stage 1 NativeAOT <c>/init</c> and <c>libxenoatom_linux.so</c> with cached Zig,
+/// publishes Stage 2 CoreCLR (<c>Melody.System</c> + <c>Melody.DemoApp</c>), packs the <c>.NET 11</c>
+/// runtime into a single self-contained initramfs, ensures QEMU is installed, and boots a live VM.
+/// </summary>
+public static class MelodyDevOrchestrator
+{
+    private const string DevGenerationId = "dev";
+
+    private static readonly UnixFileMode Mode0755 =
+        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+        UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+        UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+
+    private static readonly UnixFileMode Mode0644 =
+        UnixFileMode.UserRead | UnixFileMode.UserWrite |
+        UnixFileMode.GroupRead |
+        UnixFileMode.OtherRead;
+
+    /// <summary>
+    /// Runs the full <c>dev</c> workflow (build and/or launch QEMU with live serial streaming).
+    /// </summary>
+    /// <param name="options">Workflow options.</param>
+    /// <param name="zigResolver">Delegate that ensures and returns the cached Zig executable path.</param>
+    /// <param name="output">Standard output writer for status and live guest serial console output.</param>
+    /// <param name="error">Standard error writer.</param>
+    /// <param name="logger">Logger instance.</param>
+    /// <param name="cancellationToken">Cancellation token (for example Ctrl+C).</param>
+    /// <returns>Process exit code (<c>0</c> on success).</returns>
+    public static async Task<int> RunAsync(
+        MelodyDevOptions options,
+        Func<string?, string, string, string, bool, Logger, CancellationToken, Task<string?>> zigResolver,
+        TextWriter output,
+        TextWriter error,
+        Logger logger,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(zigResolver);
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(error);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        var outDir = Path.GetFullPath(options.OutputDirectory);
+        var kernelPath = Path.Combine(outDir, "vmlinuz");
+        var initramfsPath = Path.Combine(outDir, "initramfs.cpio.gz");
+
+        if (!options.NoBuild)
+        {
+            var buildResult = await BuildDevImageAsync(options, zigResolver, logger, cancellationToken).ConfigureAwait(false);
+            kernelPath = buildResult.KernelPath;
+            initramfsPath = buildResult.InitramfsPath;
+            output.WriteLine($"Built Melody dev image ({buildResult.KernelRelease}, {buildResult.ModuleCount} modules): {outDir}");
+        }
+        else
+        {
+            if (!File.Exists(kernelPath) || !File.Exists(initramfsPath))
+            {
+                throw new FileNotFoundException(
+                    $"Cannot run with --no-build because '{kernelPath}' or '{initramfsPath}' does not exist. Run without --no-build first.");
+            }
+        }
+
+        if (options.NoRun)
+        {
+            return 0;
+        }
+
+        var qemuPath = await QemuProvisioner.EnsureQemuAsync(
+            options.TargetArchitecture,
+            options.QemuExecutablePath,
+            options.Offline,
+            options.AutoInstallQemu,
+            logger,
+            cancellationToken).ConfigureAwait(false);
+
+        var hostPlatform = QemuProfileOptions.DetectCurrentHostPlatform();
+        var effectiveHeadless = options.Headless;
+        if (!effectiveHeadless && hostPlatform == HostPlatform.Linux &&
+            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY")) &&
+            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
+        {
+            logger.Warn("No DISPLAY or WAYLAND_DISPLAY environment variable detected on Linux; falling back to headless mode (-display none).");
+            effectiveHeadless = true;
+        }
+
+        var hostAccelAvailable = QemuProfileBuilder.DetectHostAccelerationAvailable(hostPlatform);
+        if (!hostAccelAvailable && hostPlatform == HostPlatform.Linux && options.Accelerator == QemuAccelerator.Auto)
+        {
+            logger.Warn("KVM (/dev/kvm) is unavailable or inaccessible; falling back to software TCG. On Linux, ensure /dev/kvm exists and your user is in the 'kvm' group.");
+        }
+
+        var vmDir = ResolveVmStateDirectory(outDir, hostPlatform);
+        var plan = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            TargetArchitecture = options.TargetArchitecture,
+            HostPlatform = hostPlatform,
+            Accelerator = options.Accelerator,
+            HostAccelerationAvailable = hostAccelAvailable,
+            QemuExecutablePath = qemuPath,
+            KernelPath = kernelPath,
+            InitramfsPath = initramfsPath,
+            ExtraKernelCommandLine = "melody.mode=dev melody.prebuilt=1 melody.dev_channel=1",
+            VmStateDirectory = vmDir,
+            MemoryMiB = options.MemoryMiB,
+            CpuCount = options.CpuCount,
+            Headless = effectiveHeadless,
+            DisplayWidth = options.DisplayWidth,
+            DisplayHeight = options.DisplayHeight,
+            Offline = true,
+            EnableDevChannel = true,
+            QmpPort = options.QmpPort,
+            SerialPort = options.SerialPort,
+            DevChannelPort = options.DevChannelPort,
+        });
+
+        output.WriteLine($"Launching Melody OS in QEMU ({plan.ResolvedAccelerator}, {(effectiveHeadless ? "headless" : $"{options.DisplayWidth}x{options.DisplayHeight} window")})...");
+        output.WriteLine($"  QEMU:        {plan.ExecutablePath}");
+        output.WriteLine($"  QMP:         {plan.QmpEndpoint}");
+        output.WriteLine($"  Serial:      {plan.SerialEndpoint} (log: {plan.SerialLogPath})");
+        if (plan.DevChannelEndpoint is not null)
+        {
+            output.WriteLine($"  Dev channel: {plan.DevChannelEndpoint}");
+        }
+        output.WriteLine("Press Ctrl+C or close the QEMU window to stop.");
+        output.WriteLine(new string('-', 72));
+
+        await using var runner = new QemuRunner(plan);
+        runner.Start(
+            onStandardOutput: line => output.WriteLine($"[qemu] {line}"),
+            onStandardError: line => error.WriteLine($"[qemu] {line}"));
+
+        using var serialCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var serialTask = StreamSerialConsoleAsync(plan.SerialEndpoint, output, serialCts.Token);
+        try
+        {
+            var exitCode = await runner.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            serialCts.Cancel();
+            try
+            {
+                await serialTask.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            return exitCode;
+        }
+        catch (OperationCanceledException)
+        {
+            serialCts.Cancel();
+            await runner.StopAsync().ConfigureAwait(false);
+            return 0;
+        }
+    }
+
+    /// <summary>
+    /// Builds the complete self-contained dev <c>vmlinuz</c> and <c>initramfs.cpio.gz</c>
+    /// (Alpine rootfs + compressed modules + <c>libxenoatom_linux.so</c> + NativeAOT <c>/init</c> +
+    /// <c>.NET 11</c> runtime + Stage 2 <c>Melody.System</c>/<c>Melody.DemoApp</c>).
+    /// </summary>
+    public static async Task<MelodyDevBuildResult> BuildDevImageAsync(
+        MelodyDevOptions options,
+        Func<string?, string, string, string, bool, Logger, CancellationToken, Task<string?>> zigResolver,
+        Logger logger,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(zigResolver);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        var lockPath = Path.GetFullPath(options.LockPath);
+        var repoRoot = Path.GetDirectoryName(lockPath) ?? Directory.GetCurrentDirectory();
+        var cacheDir = Path.GetFullPath(options.CacheDirectory);
+        var toolsDir = Path.Combine(cacheDir, "tools");
+        var outDir = Path.GetFullPath(options.OutputDirectory);
+        var archName = options.TargetArchitecture == TargetArchitecture.X64 ? "x86_64" : "aarch64";
+        var sdkRid = NativeAotCrossBuilder.GetLinuxMuslRid(options.TargetArchitecture);
+
+        var manifest = SubstrateLockManager.Load(lockPath);
+        var verify = SubstrateLockManager.Verify(manifest);
+        if (!verify.IsValid)
+        {
+            throw new InvalidDataException(string.Join(Environment.NewLine, verify.Errors));
+        }
+
+        if (!manifest.Alpine.Architectures.TryGetValue(archName, out var archLock))
+        {
+            throw new InvalidDataException($"Architecture '{archName}' is not defined in '{lockPath}'.");
+        }
+
+        var requestedFlavor = options.KernelFlavor ?? manifest.Alpine.DefaultKernelFlavor;
+        if (!archLock.KernelFlavors.TryGetValue(requestedFlavor, out var selectedFlavor))
+        {
+            throw new InvalidDataException($"Kernel flavor '{requestedFlavor}' is not defined in '{lockPath}'.");
+        }
+
+        if (!manifest.DotNetSdk.TryGetValue(sdkRid, out var sdkArtifact))
+        {
+            throw new InvalidDataException($".NET SDK artifact for '{sdkRid}' is not defined in '{lockPath}'.");
+        }
+
+        Directory.CreateDirectory(outDir);
+        using var http = new HttpClient();
+        var cache = new ArtifactCache(cacheDir, options.Offline, http);
+
+        logger.Info($"Ensuring pinned Alpine {manifest.Alpine.Release} ({archName}) kernel, packages, .NET SDK, and Zig...");
+        var kernelPackagePath = await cache.EnsureArtifactAsync(selectedFlavor.Url, selectedFlavor.Sha256, null, cancellationToken).ConfigureAwait(false);
+        var sdkTarballPath = await cache.EnsureArtifactAsync(sdkArtifact.Url, sdkArtifact.Sha256, sdkArtifact.Sha512, cancellationToken).ConfigureAwait(false);
+        var resolvedZig = await zigResolver(options.ZigExecutablePath, lockPath, cacheDir, toolsDir, options.Offline, logger, cancellationToken).ConfigureAwait(false)
+            ?? throw new FileNotFoundException("Zig toolchain could not be resolved from cache or PATH.");
+
+        var cachedPackages = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pkg in archLock.Packages)
+        {
+            cachedPackages[pkg.Name] = await cache.EnsureArtifactAsync(pkg.Url, pkg.Sha256, null, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (!cachedPackages.TryGetValue("musl", out var muslApkPath) ||
+            !cachedPackages.TryGetValue("libgcc", out var libgccApkPath))
+        {
+            throw new InvalidDataException("Lockfile is missing required 'musl' or 'libgcc' packages for NativeAOT cross-linking.");
+        }
+
+        // 1. Cross-build Stage 1 NativeAOT /init and Stage 2 CoreCLR assemblies
+        var bootstrapProject = Path.Combine(repoRoot, "src", "XenoAtom.Melody.Bootstrap", "XenoAtom.Melody.Bootstrap.csproj");
+        var initPath = Path.Combine(outDir, "init");
+        await NativeAotCrossBuilder.BuildBootstrapInitAsync(
+            bootstrapProject,
+            initPath,
+            options.TargetArchitecture,
+            resolvedZig,
+            muslApkPath,
+            libgccApkPath,
+            toolsDir,
+            options.Offline,
+            logger,
+            cancellationToken).ConfigureAwait(false);
+
+        var stage2StagingDir = Path.Combine(outDir, $"stage2-{sdkRid}");
+        await NativeAotCrossBuilder.PublishStage2Async(
+            repoRoot,
+            stage2StagingDir,
+            options.TargetArchitecture,
+            options.Offline,
+            logger,
+            cancellationToken).ConfigureAwait(false);
+
+        // 2. Cross-build freestanding libxenoatom_linux.so
+        var shimSourceDir = Path.Combine(repoRoot, "src", "native", "xenoatom_linux");
+        var shimPath = Path.Combine(outDir, "libxenoatom_linux.so");
+        await NativeShimBuilder.BuildAsync(new NativeShimBuildOptions
+        {
+            SourceDirectory = shimSourceDir,
+            OutputFilePath = shimPath,
+            TargetArchitecture = options.TargetArchitecture,
+            ZigExecutablePath = resolvedZig,
+            VerifyElfAudit = true,
+        }, cancellationToken).ConfigureAwait(false);
+
+        // 3. Extract kernel, compressed modules, and Alpine native rootfs
+        var rootFs = new UnixInMemoryFileSystem();
+        var initramfs = new InitramfsBuilder(rootFs, initializeSkeleton: true);
+
+        var kernelFs = new UnixInMemoryFileSystem();
+        await using (var kernelStream = File.OpenRead(kernelPackagePath))
+        {
+            ApkExtractor.ExtractToFileSystem(kernelStream, kernelFs, new ApkExtractionOptions { AllowAbsoluteSymlinks = true });
+        }
+
+        var kernelImagePath = "/boot/vmlinuz-" + selectedFlavor.PackageName["linux-".Length..];
+        var kernelImage = ReadGuestFile(kernelFs, kernelImagePath);
+        var releases = ((UnixDirectory)kernelFs.GetEntry("/lib/modules")).Entries.OfType<UnixDirectory>().ToArray();
+        if (releases.Length != 1)
+        {
+            throw new InvalidDataException("Kernel package must contain exactly one module release.");
+        }
+
+        var release = releases[0].Name;
+        var selectedFeatures = options.Features is { Count: > 0 } ? options.Features : selectedFlavor.Features;
+        var modulePackageSet = KernelModulePlanner.BuildPackageSet(
+            kernelFs,
+            release,
+            selectedFeatures,
+            selectedFlavor.BootModules);
+        initramfs.AddKernelModulePackage(modulePackageSet);
+        logger.Info($"Packaged {modulePackageSet.Modules.Count} compressed kernel module(s) for '{release}'.");
+
+        foreach (var pkg in archLock.Packages)
+        {
+            await using var pkgStream = File.OpenRead(cachedPackages[pkg.Name]);
+            ApkExtractor.ExtractToFileSystem(pkgStream, rootFs, new ApkExtractionOptions
+            {
+                StripDocumentationAndHeaders = true,
+                AllowAbsoluteSymlinks = true,
+                AllowOverwrite = false,
+            });
+        }
+
+        initramfs.SetNativeShim(await File.ReadAllBytesAsync(shimPath, cancellationToken).ConfigureAwait(false));
+        initramfs.SetInitBinary(await File.ReadAllBytesAsync(initPath, cancellationToken).ConfigureAwait(false));
+
+        // 4. Audit native ELF closure of Alpine rootfs + /init + libxenoatom_linux.so
+        var closureAudit = ElfInspector.AuditNativeClosure(rootFs);
+        if (!closureAudit.IsValid)
+        {
+            throw new InvalidDataException("Native ELF closure audit failed:" + Environment.NewLine + string.Join(Environment.NewLine, closureAudit.Violations));
+        }
+
+        // 5. Pack .NET 11 runtime subset (/usr/dotnet/dotnet, host/, shared/Microsoft.NETCore.App/)
+        logger.Info($"Packing .NET {sdkArtifact.Version} runtime ({sdkRid}) into /usr/dotnet/...");
+        var runtimeFiles = PackDotNetRuntimeFromSdkTarball(sdkTarballPath, initramfs);
+        logger.Info($"Packed {runtimeFiles} .NET runtime file(s) into /usr/dotnet/.");
+
+        // 6. Pack Stage 2 generation (/melody/bin/gen-dev/) and confirmed boot-record.json
+        var stage2Files = PackHostDirectoryIntoGuest(stage2StagingDir, initramfs, $"/melody/bin/gen-{DevGenerationId}");
+        WriteBootRecord(initramfs, DevGenerationId);
+        logger.Info($"Packed {stage2Files} Stage 2 file(s) into /melody/bin/gen-{DevGenerationId}/.");
+
+        // 7. Write vmlinuz and initramfs.cpio.gz atomically
+        var finalKernelPath = Path.Combine(outDir, "vmlinuz");
+        var finalInitramfsPath = Path.Combine(outDir, "initramfs.cpio.gz");
+        WriteFileAtomic(finalKernelPath, kernelImage);
+        initramfs.WriteToFile(finalInitramfsPath, new InitramfsBuildOptions { CompressGzip = true });
+
+        return new MelodyDevBuildResult(
+            finalKernelPath,
+            finalInitramfsPath,
+            initPath,
+            release,
+            modulePackageSet.Modules.Count);
+    }
+
+    internal static int PackDotNetRuntimeFromSdkTarball(string sdkTarballPath, InitramfsBuilder initramfs)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sdkTarballPath);
+        ArgumentNullException.ThrowIfNull(initramfs);
+
+        var rootFs = initramfs.FileSystem;
+        int fileCount = 0;
+        using var fileStream = File.OpenRead(sdkTarballPath);
+        using var gzip = new GZipStream(fileStream, CompressionMode.Decompress);
+        using var tar = new TarReader(gzip);
+        var buffer = ArrayPool<byte>.Shared.Rent(65536);
+        try
+        {
+            TarEntry? entry;
+            while ((entry = tar.GetNextEntry()) is not null)
+            {
+                var relPath = entry.Name.TrimStart('.', '/').Replace('\\', '/').TrimEnd('/');
+                if (!ShouldIncludeDotNetRuntimeEntry(relPath))
+                {
+                    continue;
+                }
+
+                var guestPath = "/usr/dotnet/" + relPath;
+                if (entry.EntryType == TarEntryType.Directory)
+                {
+                    if (!rootFs.TryGetEntry(guestPath, out _))
+                    {
+                        var dir = rootFs.CreateDirectory(guestPath, createIntermediateDirectories: true);
+                        dir.Mode = Mode0755;
+                    }
+                    continue;
+                }
+
+                if (entry.EntryType == TarEntryType.SymbolicLink)
+                {
+                    if (!rootFs.TryGetEntry(guestPath, out _))
+                    {
+                        rootFs.CreateSymbolicLink(guestPath, entry.LinkName, createIntermediateDirectories: true);
+                    }
+                    continue;
+                }
+
+                if (entry.EntryType is not (TarEntryType.RegularFile or TarEntryType.V7RegularFile))
+                {
+                    continue;
+                }
+
+                byte[] bytes;
+                if (entry.DataStream is not null)
+                {
+                    using var ms = new MemoryStream(entry.Length > 0 && entry.Length < int.MaxValue ? (int)entry.Length : 4096);
+                    int read;
+                    while ((read = entry.DataStream.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        ms.Write(buffer, 0, read);
+                    }
+                    bytes = ms.ToArray();
+                }
+                else
+                {
+                    bytes = [];
+                }
+
+                var mode = entry.Mode != UnixFileMode.None
+                    ? entry.Mode
+                    : (string.Equals(relPath, "dotnet", StringComparison.Ordinal) ? Mode0755 : Mode0644);
+                initramfs.AddOrReplaceFile(guestPath, bytes, mode);
+                fileCount++;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        if (fileCount == 0)
+        {
+            throw new InvalidDataException($"No .NET runtime entries found in SDK tarball '{sdkTarballPath}'.");
+        }
+
+        return fileCount;
+    }
+
+    internal static bool ShouldIncludeDotNetRuntimeEntry(string relativePath)
+    {
+        if (string.IsNullOrEmpty(relativePath))
+        {
+            return false;
+        }
+
+        return string.Equals(relativePath, "dotnet", StringComparison.Ordinal) ||
+               string.Equals(relativePath, "host", StringComparison.Ordinal) ||
+               relativePath.StartsWith("host/", StringComparison.Ordinal) ||
+               string.Equals(relativePath, "shared", StringComparison.Ordinal) ||
+               string.Equals(relativePath, "shared/Microsoft.NETCore.App", StringComparison.Ordinal) ||
+               relativePath.StartsWith("shared/Microsoft.NETCore.App/", StringComparison.Ordinal);
+    }
+
+    internal static int PackHostDirectoryIntoGuest(string hostDirectory, InitramfsBuilder initramfs, string guestRoot)
+    {
+        var fullHost = Path.GetFullPath(hostDirectory);
+        if (!initramfs.FileSystem.TryGetEntry(guestRoot, out _))
+        {
+            var dir = initramfs.FileSystem.CreateDirectory(guestRoot, createIntermediateDirectories: true);
+            dir.Mode = Mode0755;
+        }
+
+        int count = 0;
+
+        foreach (var filePath in Directory.EnumerateFiles(fullHost, "*", SearchOption.AllDirectories).OrderBy(p => p, StringComparer.Ordinal))
+        {
+            var rel = Path.GetRelativePath(fullHost, filePath).Replace('\\', '/');
+            var guestPath = guestRoot.TrimEnd('/') + "/" + rel;
+            var bytes = File.ReadAllBytes(filePath);
+            var isExecutable = !rel.Contains('.', StringComparison.Ordinal) || rel.EndsWith(".so", StringComparison.OrdinalIgnoreCase);
+            initramfs.AddOrReplaceFile(guestPath, bytes, isExecutable ? Mode0755 : Mode0644);
+            count++;
+        }
+
+        return count;
+    }
+
+    private static void WriteBootRecord(InitramfsBuilder initramfs, string generationId)
+    {
+        var json = "{\n" +
+                   "  \"schemaVersion\": 1,\n" +
+                   $"  \"confirmedGenerationId\": \"{generationId}\",\n" +
+                   "  \"maxAttempts\": 3,\n" +
+                   $"  \"updatedAtUtc\": \"{DateTimeOffset.UtcNow:O}\"\n" +
+                   "}\n";
+        initramfs.AddOrReplaceFile("/melody/bin/boot-record.json", Encoding.UTF8.GetBytes(json), Mode0644);
+    }
+
+    private static byte[] ReadGuestFile(UnixInMemoryFileSystem fs, string path)
+    {
+        if (!fs.TryGetEntry(path, out var entry) || entry is not UnixFile file)
+        {
+            throw new InvalidDataException($"Missing regular guest file '{path}'.");
+        }
+
+        if (file.Content.Data is byte[] rawBytes)
+        {
+            return rawBytes;
+        }
+
+        using var ms = new MemoryStream();
+        file.Content.CopyTo(ms);
+        return ms.ToArray();
+    }
+
+    private static void WriteFileAtomic(string path, byte[] bytes)
+    {
+        var tempPath = path + ".tmp." + Guid.NewGuid().ToString("N");
+        try
+        {
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+
+            File.Move(tempPath, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
+    }
+
+    private static async Task StreamSerialConsoleAsync(string serialEndpoint, TextWriter output, CancellationToken cancellationToken)
+    {
+        Stream? stream = null;
+        try
+        {
+            // Retry briefly while QEMU initializes its server chardev listener.
+            for (int attempt = 0; attempt < 50 && !cancellationToken.IsCancellationRequested; attempt++)
+            {
+                try
+                {
+                    if (serialEndpoint.StartsWith("127.0.0.1:", StringComparison.Ordinal) &&
+                        int.TryParse(serialEndpoint["127.0.0.1:".Length..], out var port))
+                    {
+                        var tcp = new TcpClient();
+                        try
+                        {
+                            await tcp.ConnectAsync("127.0.0.1", port, cancellationToken).ConfigureAwait(false);
+                            stream = tcp.GetStream();
+                            break;
+                        }
+                        catch
+                        {
+                            tcp.Dispose();
+                            throw;
+                        }
+                    }
+                    else
+                    {
+                        var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                        try
+                        {
+                            await socket.ConnectAsync(new UnixDomainSocketEndPoint(serialEndpoint), cancellationToken).ConfigureAwait(false);
+                            stream = new NetworkStream(socket, ownsSocket: true);
+                            break;
+                        }
+                        catch
+                        {
+                            socket.Dispose();
+                            throw;
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch
+                {
+                    await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            if (stream is null)
+            {
+                return;
+            }
+
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: false);
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                var line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+                if (line is null)
+                {
+                    break;
+                }
+
+                await output.WriteLineAsync(line).ConfigureAwait(false);
+                await output.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (IOException)
+        {
+        }
+        catch (SocketException)
+        {
+        }
+        finally
+        {
+            if (stream is not null)
+            {
+                await stream.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    internal static string ResolveVmStateDirectory(string outputDirectory, HostPlatform hostPlatform)
+    {
+        var candidate = Path.Combine(Path.GetFullPath(outputDirectory), "vm");
+        // Linux/macOS AF_UNIX sun_path is bounded (104-108 bytes). Use a short private temp directory
+        // when the workspace path would make "<vmDir>/serial.sock" exceed the safe limit.
+        if (hostPlatform != HostPlatform.Windows &&
+            Encoding.UTF8.GetByteCount(Path.Combine(candidate, "serial.sock")) > 96)
+        {
+            var hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(candidate)))[..8];
+            return Path.Combine(Path.GetTempPath(), $"melody-vm-{hash}");
+        }
+
+        return candidate;
+    }
+}
