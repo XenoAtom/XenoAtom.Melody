@@ -82,18 +82,56 @@ Build diagnostics are serial-first; a framebuffer banner cannot require Vulkan t
 
 ## Filesystem and Persistence
 
-| Path | Ownership / Purpose |
-| :--- | :--- |
-| `/init`, `/lib*` | Bootstrap, its complete ELF loader/dependency closure, and boot modules in initramfs before disk mounts; preserve `/lib/modules/<release>` and `/lib/firmware` (directly or via usr-merge symlinks) |
-| `/usr/dotnet/shared/Microsoft.NETCore.App` | Read-only pinned `.NET 11` base runtime (`host/` + `shared/Microsoft.NETCore.App/11.0.x/`) |
-| `/usr/dotnet/shared/XenoAtom.Melody.App` | Read-only layered Melody OS shared framework (`0.1.0-g<hash8>/`: `XenoAtom.Melody`, `XenoAtom.Melody.Graphics`, `XenoAtom.Linux`, `XenoAtom.Interop.*`, `.runtimeconfig.json`, `.deps.json`) reused by `Melody.System` and all distributed user apps; mirrored immutably under `/melody/shared/XenoAtom.Melody.App/` on persistent installs so rollback always retains prior framework versions |
-| `/usr/lib` | Read-only native libraries; preserve loader, Vulkan ICD, firmware, and module lookup paths |
-| `/melody/bin`, `/melody/config`, `/melody/shared` | Supervisor-owned immutable OS generations (`gen-<id>/XenoAtom.Melody.System.dll` + `generation-manifest.json`), `boot-record.json`, approved policies, `install-manifest.json`, and persisted immutable `XenoAtom.Melody.App/<ver>/` copies |
-| `/melody/apps/<id>` | Installed distributed user applications (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, app-private dependencies, and `melody-app.json`); isolated per app under Landlock |
-| `/melody/state` | Persistent user/app data and bounded logs/dumps; private per component |
-| `/melody/src`, `/melody/obj`, `/melody/packages` | Optional developer workspace directories used only when opt-in `melody.mode=selfhost` and the optional `.NET SDK` are installed |
-| `/run`, `/tmp`, `/dev/shm` | Volatile/private mounts with explicit quotas and permissions |
-| `/etc` | Minimal libc/runtime data as needed: passwd/group, hosts/NSS, CA certificates, timezone, `mke2fs.conf`, and loader configuration |
+Once Stage 1 finishes mounting and launches Stage 2, the filesystem is organized into four distinct layers: a tiny **RAM root** (`initramfs.cpio.zst`), **kernel virtual filesystems**, a **read-only demand-paged EROFS OS image** (`/mnt/os` → `/usr`), and **writable Melody state** (`/melody`).
+
+```mermaid
+flowchart TD
+    Root["/ (rootfs from ~10 MiB initramfs.cpio.zst)"]
+    Root --> Init["/init, /lib/ld-musl*, /lib/modules/, /sbin/mke2fs+mkfs.fat, /etc/"]
+    Root --> KernelFS["/proc, /sys, /sys/fs/cgroup, /dev, /dev/pts, /dev/shm, /run, /tmp"]
+    Root --> MntOs["/mnt/os (erofs RO, /dev/vda serial=melody-os)"]
+    Root --> Usr["/usr (bind-mounted RO from /mnt/os/usr)"]
+    Root --> Melody["/melody (ext4 RW on /dev/vdb2, or rootfs in stateless dev)"]
+
+    MntOs -. "RO bind mount" .-> Usr
+    MntOs -. "RO bind mount (--hw-gpu)" .-> Fw["/lib/firmware"]
+    Usr --> UsrLib["/usr/lib (Mesa/LLVM, ICU, OpenSSL, libdrm, vulkan)"]
+    Usr --> UsrShare["/usr/share (icu, vulkan/icd.d, zoneinfo, hwdata)"]
+    Usr --> Dotnet["/usr/dotnet (dotnet, host/fxr, Microsoft.NETCore.App, XenoAtom.Melody.App)"]
+
+    Melody --> Bin["/melody/bin (boot-record.json, gen-*/ + generation-manifest.json)"]
+    Melody --> Apps["/melody/apps/id/ (Entry.dll, .runtimeconfig, .deps, melody-app.json)"]
+    Melody --> Shared["/melody/shared/XenoAtom.Melody.App/ver/ (rollback mirror)"]
+    Melody --> Config["/melody/config (install-manifest.json, policies)"]
+    Melody --> State["/melody/state (per-app private RW data)"]
+```
+
+### Mounted Filesystem Layout
+
+| Mountpoint | Source / Backing | FS Type | Flags / Size | Ownership & Purpose |
+| :--- | :--- | :--- | :--- | :--- |
+| `/` | `initramfs.cpio.zst` | `rootfs` | RW in RAM (~10 MiB zstd) | Stage 1 `/init` (NativeAOT PID 1), `ld-musl`, `libxenoatom_linux.so`, compressed `/lib/modules/<release>/`, pinned `/sbin/{mke2fs,e2fsck,mkfs.fat,fsck.fat}`, and baseline `/etc/{passwd,group,ssl,mke2fs.conf,melody/boot-modules.list}` (zero `/bin/sh`) |
+| `/proc` | kernel | `proc` | `nodev,nosuid,noexec` | Process & kernel status, `/proc/cmdline` |
+| `/sys` | kernel | `sysfs` | `nodev,nosuid,noexec` | Hardware topology, `MODALIAS`, `/sys/block/*/serial` |
+| `/sys/fs/cgroup` | kernel | `cgroup2` | `nodev,nosuid,noexec` | Per-generation and per-app cgroup v2 resource quotas and reliable teardown |
+| `/dev` | kernel | `devtmpfs` | `nosuid,noexec` | Least-privilege device nodes (`0666` pseudo, `0660` `video`/`render`/`input`/`audio`/`disk`/`kvm`/`plugdev`, `0600` `virtio-ports`) plus `/dev/{fd,stdin,stdout,stderr,virtio-ports/*,char/*,block/*}` |
+| `/dev/pts` | kernel | `devpts` | `nosuid,noexec` | Pseudo-terminal devices |
+| `/dev/shm` | RAM | `tmpfs` | `size=128m,nodev,nosuid,noexec` (`1777`) | POSIX shared memory |
+| `/run` | RAM | `tmpfs` | `size=64m,nodev,nosuid,noexec` | Volatile Stage 1/2 runtime state (`/run/melody-system`) |
+| `/tmp` | RAM | `tmpfs` | `size=256m,nodev,nosuid,noexec` (`1777`) | Volatile temporary files |
+| `/mnt/os` | `/dev/vda` (`melody-os.erofs`) | `erofs` | `ro,nosuid,nodev` (~387 MiB on disk) | Immutable read-only OS image (`usr/`, `melody/` seed, optional `lib/firmware/`) demand-paged directly from block storage |
+| `/usr` | `/mnt/os/usr` | bind (`erofs`) | `ro,nosuid,nodev` | All native runtime libraries (`/usr/lib`), shared data (`/usr/share`), pinned `.NET 11` runtime (`/usr/dotnet/shared/Microsoft.NETCore.App/11.0.x/`), and content-addressed `XenoAtom.Melody.App/0.1.0-g<hash8>/` |
+| `/lib/firmware` *(only `--hw-gpu`)* | `/mnt/os/lib/firmware` | bind (`erofs`) | `ro,nosuid,nodev` | Pinned bare-metal Intel/AMD/NVIDIA GPU microcode blobs |
+| `/usr/dotnet/shared/XenoAtom.Melody.App` *(only after upgrade)* | RAM symlinks | `tmpfs` | `size=1m,nodev,nosuid,noexec` | Mounted dynamically only when `/melody/shared/` holds older persisted framework versions; symlinks both `/mnt/os/.../<booted>` and `/melody/shared/.../<older>` so rolled-back generations resolve their exact original framework closure |
+| `/melody` | `/dev/vdb2` (`MelodyData`) or root RAM (stateless) | `ext4` (persistent) / `rootfs` (stateless) | `nosuid,nodev` | Supervisor-owned `bin/gen-<id>/` (`XenoAtom.Melody.System.*` + `generation-manifest.json`, `boot-record.json`), `apps/<id>/` (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, `melody-app.json`), `shared/XenoAtom.Melody.App/<ver>/`, `config/` (`install-manifest.json`, policies), and per-app `state/` *(optional `src/`, `obj/`, `packages/` only when `melody.mode=selfhost` is used; GPT Partition 1 `/dev/vdb1` is the 64 MiB FAT32 `MelodyEFI` ESP, kept unmounted during normal runtime)* |
+
+### Confined App Filesystem View (Landlock ABI v6+)
+
+Distributed applications under `/melody/apps/<id>/` (such as `melody.demo`, UID/GID `65534`) execute with `no_new_privs`, `CLONE_NEWNET`, seccomp, and a strict Landlock ruleset:
+
+- **Read-only:** `/usr/dotnet`, `/usr/lib`, `/usr/share/icu`, `/lib`, `/etc`, `/mnt/os`, `/melody/shared`, their own `/melody/apps/<id>/` directory, `/proc`, `/sys/devices/system/cpu`, `/sys/fs/cgroup`, and `/dev/{null,zero,urandom}`.
+- **Read-write:** Only their own broker-granted private directory under `/melody/state/`.
+- **Denied (`EACCES`):** `/melody/bin`, `/melody/config`, sibling apps under `/melody/apps/*`, `/init`, `/sbin`, and raw device nodes (`/dev/dri`, `/dev/input`, `/dev/vda`, `/dev/vdb`, `/dev/virtio-ports`).
 
 Initially retain the initramfs root with payload mounts beneath it; `pivot_root` is not available on initial rootfs. Tmpfs payload profiles are explicitly **nonpersistent**.
 

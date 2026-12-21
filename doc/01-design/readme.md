@@ -45,7 +45,7 @@ Kernel version alone is insufficient. The selected distro artifact must pass the
 ## Document Map
 
 1. [Architecture & layers](01-architecture.md) — Ownership, native substrate, projects, namespaces, trust.
-2. [Boot & self-hosting](02-boot-and-self-hosting.md) — Kernel probes, offline build, persistence, rollback.
+2. [Boot, filesystem layout & self-hosting](02-boot-and-self-hosting.md) — Kernel probes, PnP modules, [mounted filesystem layout](02-boot-and-self-hosting.md#filesystem-and-persistence), persistence, rollback, and optional self-hosting.
 3. [Linux UAPI](03-linux-uapi.md) — ABI, native spawn boundary, FD lifetime, asynchronous I/O.
 4. [Capabilities & security](04-capabilities-and-security.md) — Broker policy, confinement, IPC contracts.
 5. [Graphics & runtime](05-graphics-and-runtime.md) — Software/hardware presentation, input, .NET requirements.
