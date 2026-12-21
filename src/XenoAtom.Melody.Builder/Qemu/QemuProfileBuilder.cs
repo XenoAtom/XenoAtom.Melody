@@ -451,7 +451,9 @@ public static class QemuProfileBuilder
             args.Add("-drive");
             args.Add($"id=disk0,if=none,format=raw,file={EscapeOptionPath(options.DiskImagePath)}");
             args.Add("-device");
-            args.Add("virtio-blk-pci,drive=disk0");
+            args.Add(!string.IsNullOrWhiteSpace(options.FirmwareCodePath) && string.IsNullOrWhiteSpace(options.KernelPath)
+                ? "virtio-blk-pci,drive=disk0,bootindex=1"
+                : "virtio-blk-pci,drive=disk0");
         }
 
         // Core Melody V1 virtio devices: GPU (2D software or GL+Venus hardware), keyboard, tablet, RNG

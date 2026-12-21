@@ -113,9 +113,11 @@ public static class NativeUefiBootBuilder
             "-fno-stack-protector",
             "-fno-stack-check",
             "-mno-stack-arg-probe",
+            architecture == TargetArchitecture.X64 ? "-mno-red-zone" : "-ffixed-x18",
             "-fno-builtin",
             "-fshort-wchar",
             "-g0",
+            "-s", // Zig otherwise embeds a randomly named staging PDB even with -g0.
             "-O2",
             "-Wall",
             "-Wextra",
@@ -128,10 +130,36 @@ public static class NativeUefiBootBuilder
         return args;
     }
 
+    private static Machine GetMachine(TargetArchitecture architecture) => architecture switch
+    {
+        TargetArchitecture.X64 => Machine.Amd64,
+        TargetArchitecture.Arm64 => Machine.Arm64,
+        _ => throw new ArgumentOutOfRangeException(nameof(architecture)),
+    };
+
+    // The Linux EFI stub is not our chainloader: e.g. the pinned kernels need no base relocations.
+    internal static void ValidateEfiStub(byte[] kernel, TargetArchitecture architecture)
+    {
+        try
+        {
+            using var reader = new PEReader(new MemoryStream(kernel, writable: false));
+            var headers = reader.PEHeaders;
+            if (headers.CoffHeader.Machine == GetMachine(architecture) &&
+                headers.PEHeader is { Magic: PEMagic.PE32Plus, Subsystem: Subsystem.EfiApplication, AddressOfEntryPoint: > 0 })
+                return;
+        }
+        catch (BadImageFormatException ex)
+        {
+            throw new InvalidDataException("Kernel lacks a readable EFI stub. Select a CONFIG_EFI_STUB kernel.", ex);
+        }
+
+        throw new InvalidDataException($"Expected a {architecture} PE32+ EFI application kernel. Check --arch and --flavor.");
+    }
+
     /// <summary>
     /// Audits a PE/COFF UEFI application binary using <c>LibObjectFile.PE</c> to verify PE32+,
     /// expected architecture (<c>AMD64</c>/<c>ARM64</c>), <c>IMAGE_SUBSYSTEM_EFI_APPLICATION</c>,
-    /// non-zero entry point, and zero external DLL imports.
+    /// executable entry point, relocation support, and no external DLL imports.
     /// </summary>
     /// <param name="peBytes">Raw PE/COFF binary bytes.</param>
     /// <param name="expectedArchitecture">Expected target CPU architecture.</param>
@@ -156,12 +184,7 @@ public static class NativeUefiBootBuilder
             violations.Add($"Expected PE32+ image, found '{pe.OptionalHeader.Magic}'.");
         }
 
-        var expectedMachine = expectedArchitecture switch
-        {
-            TargetArchitecture.X64 => Machine.Amd64,
-            TargetArchitecture.Arm64 => Machine.Arm64,
-            _ => throw new ArgumentOutOfRangeException(nameof(expectedArchitecture), expectedArchitecture, "Unsupported architecture."),
-        };
+        var expectedMachine = GetMachine(expectedArchitecture);
 
         if (pe.CoffHeader.Machine != expectedMachine)
         {
@@ -173,13 +196,38 @@ public static class NativeUefiBootBuilder
             violations.Add($"Expected PE subsystem '{Subsystem.EfiApplication}', found '{pe.OptionalHeader.Subsystem}'.");
         }
 
-        if (pe.OptionalHeader.AddressOfEntryPoint.RVA() == 0)
+        var characteristics = pe.CoffHeader.Characteristics;
+        if ((characteristics & Characteristics.ExecutableImage) == 0 ||
+            (characteristics & (Characteristics.Dll | Characteristics.Bit32Machine)) != 0)
+            violations.Add("Expected a 64-bit executable PE image, not a DLL.");
+
+        if ((characteristics & Characteristics.RelocsStripped) != 0 ||
+            pe.Directories.BaseRelocation?.Content.OfType<PEBaseRelocationBlock>()
+                .Any(static block => block.Relocations.Any(static r => r.Type == PEBaseRelocationType.Dir64)) != true)
+            violations.Add("Melody's LoadFile2 callback requires PE base relocations.");
+
+        uint entry = pe.OptionalHeader.AddressOfEntryPoint.RVA();
+        bool validEntry = false;
+        foreach (var section in pe.Sections)
         {
-            violations.Add("UEFI PE image has a zero AddressOfEntryPoint.");
+            var flags = section.Characteristics;
+            if ((flags & SectionCharacteristics.MemExecute) == 0) continue;
+            if ((flags & SectionCharacteristics.MemWrite) != 0)
+                violations.Add($"Executable section '{section.Name}' is writable.");
+
+            uint start = section.RVA;
+            if (entry >= start && entry < pe.OptionalHeader.SizeOfImage && entry - start < section.VirtualSize &&
+                entry - start < section.Size && section.Position + (entry - start) < (ulong)peBytes.Length &&
+                (flags & SectionCharacteristics.ContainsCode) != 0)
+                validEntry = true;
         }
 
+        if (entry == 0 || !validEntry)
+            violations.Add("UEFI entry point must be backed by executable code in the PE file.");
+
         int importCount = pe.Directories.Import?.Entries.Count ?? 0;
-        if (importCount > 0)
+        if (importCount > 0 || pe.Directories.DelayImport is not null ||
+            pe.Directories.BoundImport is not null || pe.Directories.ImportAddressTableDirectory is not null)
         {
             violations.Add($"Freestanding UEFI loader must have zero PE DLL imports (found {importCount}).");
         }
@@ -261,7 +309,18 @@ public static class NativeUefiBootBuilder
                 ?? throw new InvalidOperationException($"Failed to start Zig compiler '{zigExe}'.");
             var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
             var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
-            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                if (!process.HasExited) process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync().ConfigureAwait(false);
+                try { await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+                throw;
+            }
             var stdout = await stdoutTask.ConfigureAwait(false);
             var stderr = await stderrTask.ConfigureAwait(false);
 
@@ -283,6 +342,7 @@ public static class NativeUefiBootBuilder
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(stagingPath, outputPath, overwrite: true);
             return new NativeUefiBootBuildResult(outputPath, zigExe, args, audit);
         }

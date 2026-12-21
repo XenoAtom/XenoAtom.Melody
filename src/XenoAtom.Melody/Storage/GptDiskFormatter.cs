@@ -113,23 +113,21 @@ public sealed record GptInspectionResult(
                 string.Equals(p.Name, "MelodyData", StringComparison.Ordinal))
             : null;
 
-    /// <summary>
-    /// Gets a value indicating whether the disk contains Melody's standalone <c>MelodyEFI</c> + <c>MelodyOS</c> GPT layout.
-    /// </summary>
-    public bool HasStandaloneMelodyOsLayout =>
-        Kind == DiskPartitionTableKind.Gpt &&
-        PrimaryHeaderValid &&
-        Partitions.Any(static p => p.TypeGuid == GptDiskFormatter.EfiSystemPartitionTypeGuid && string.Equals(p.Name, "MelodyEFI", StringComparison.Ordinal)) &&
-        MelodyOsPartition is not null;
+    private bool HasMelodyEsp =>
+        Kind == DiskPartitionTableKind.Gpt && PrimaryHeaderValid &&
+        Partitions.Count >= 2 && Partitions[0] is { PartitionNumber: 1, Name: "MelodyEFI" } esp &&
+        esp.TypeGuid == GptDiskFormatter.EfiSystemPartitionTypeGuid;
 
-    /// <summary>
-    /// Gets a value indicating whether the disk contains Melody's standard <c>MelodyEFI</c> and <c>MelodyData</c> GPT partitions.
-    /// </summary>
+    /// <summary>Whether this is the standalone ESP + MelodyOS layout, optionally with MelodyData.</summary>
+    public bool HasStandaloneMelodyOsLayout =>
+        HasMelodyEsp && MelodyOsPartition is { PartitionNumber: 2 } &&
+        (Partitions.Count == 2 || (Partitions.Count == 3 && MelodyDataPartition is { PartitionNumber: 3 }));
+
+    /// <summary>Whether this is a recognized direct-boot or standalone layout with a data partition.</summary>
     public bool HasMelodyLayout =>
-        Kind == DiskPartitionTableKind.Gpt &&
-        PrimaryHeaderValid &&
-        Partitions.Any(static p => p.TypeGuid == GptDiskFormatter.EfiSystemPartitionTypeGuid && string.Equals(p.Name, "MelodyEFI", StringComparison.Ordinal)) &&
-        MelodyDataPartition is not null;
+        HasMelodyEsp &&
+        (Partitions.Count == 2 && MelodyDataPartition is { PartitionNumber: 2 } ||
+         Partitions.Count == 3 && HasStandaloneMelodyOsLayout);
 }
 
 /// <summary>
@@ -192,6 +190,9 @@ public static class GptDiskFormatter
                 $"ESP size must be at least {GptLayoutOptions.MinimumEspSizeBytes / (1024 * 1024)} MiB for FAT32.");
         }
 
+        if (diskSizeBytes <= 0 || diskSizeBytes % SectorSize != 0)
+            throw new ArgumentOutOfRangeException(nameof(diskSizeBytes), "GPT requires a positive whole number of 512-byte sectors.");
+
         ulong totalSectors = (ulong)(diskSizeBytes / SectorSize);
         ulong firstUsableLba = 2UL + PartitionArraySectors; // LBA 34
         ulong lastLba = totalSectors > 0 ? totalSectors - 1UL : 0UL;
@@ -202,7 +203,7 @@ public static class GptDiskFormatter
 
         ulong lastUsableLba = lastLba - PartitionArraySectors - 1UL;
         ulong espFirstLba = AlignmentSectors; // 1 MiB
-        ulong espSectors = AlignUp((ulong)(options.EspSizeBytes / SectorSize), AlignmentSectors);
+        ulong espSectors = AlignUp(((ulong)options.EspSizeBytes + SectorSize - 1) / SectorSize, AlignmentSectors);
         ulong espLastLba = espFirstLba + espSectors - 1UL;
 
         ulong dataFirstLba = espLastLba + 1UL;
@@ -219,6 +220,16 @@ public static class GptDiskFormatter
         Guid espGuid = options.EspPartitionGuid ?? Guid.NewGuid();
         Guid dataGuid = options.DataPartitionGuid ?? Guid.NewGuid();
 
+        if (diskGuid == Guid.Empty || espGuid == Guid.Empty || dataGuid == Guid.Empty ||
+            espGuid == dataGuid || diskGuid == espGuid || diskGuid == dataGuid)
+            throw new ArgumentException("GPT disk and partition GUIDs must be nonempty and distinct.", nameof(options));
+
+        static bool InvalidName(string name) => string.IsNullOrWhiteSpace(name) || name.Length > 35 ||
+            name.Trim() != name || name.Any(c => char.IsControl(c) || char.IsSurrogate(c));
+        if (InvalidName(options.EspPartitionName) || InvalidName(options.DataPartitionName) ||
+            options.EspPartitionName.Equals(options.DataPartitionName, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("GPT partition names must be distinct and contain 1-35 UCS-2 characters.", nameof(options));
+
         var espRecord = new GptPartitionRecord(1, EfiSystemPartitionTypeGuid, espGuid, espFirstLba, espLastLba, 0UL, options.EspPartitionName);
         var dataRecord = new GptPartitionRecord(2, LinuxFilesystemDataTypeGuid, dataGuid, dataFirstLba, dataLastLba, 0UL, options.DataPartitionName);
 
@@ -229,7 +240,7 @@ public static class GptDiskFormatter
         uint entryArrayCrc = ComputeCrc32(entryArray);
 
         // 2. Build Protective MBR (LBA 0)
-        byte[] mbr = BuildProtectiveMbr(totalSectors);
+        byte[] mbr = ProtectiveMbr.Create(totalSectors);
 
         // 3. Build Primary GPT header (LBA 1) and Backup GPT header (LastLba)
         byte[] primaryHeader = BuildGptHeader(
@@ -285,74 +296,66 @@ public static class GptDiskFormatter
             throw new ArgumentException("Disk stream must support seeking and reading.", nameof(diskStream));
         }
 
-        int probeLen = (int)Math.Min(diskSizeBytes, 34L * SectorSize);
-        if (probeLen < SectorSize * 2)
+        if (diskSizeBytes < 2 * SectorSize || diskSizeBytes % SectorSize != 0)
         {
-            return new GptInspectionResult(DiskPartitionTableKind.Blank, null, [], false, false);
+            return new GptInspectionResult(DiskPartitionTableKind.RawData, null, [], false, false);
         }
 
+        int probeLen = (int)Math.Min(diskSizeBytes, 34L * SectorSize);
         byte[] lead = new byte[probeLen];
         diskStream.Seek(0, SeekOrigin.Begin);
         int read = ReadExactlyUpTo(diskStream, lead);
+        if (read != probeLen)
+        {
+            return new GptInspectionResult(DiskPartitionTableKind.RawData, null, [], false, false);
+        }
+
         ReadOnlySpan<byte> leadSpan = lead.AsSpan(0, read);
 
-        // Check GPT signature at LBA 1
-        if (read >= SectorSize * 2 && leadSpan.Slice(SectorSize, 8).SequenceEqual(GptSignature))
+        // A surviving backup must not make a damaged primary look like an empty disk.
+        ulong lastLba = (ulong)(diskSizeBytes / SectorSize - 1);
+        Span<byte> backup = stackalloc byte[SectorSize];
+        diskStream.Seek(diskSizeBytes - SectorSize, SeekOrigin.Begin);
+        bool hasBackup = ReadExactlyUpTo(diskStream, backup) == SectorSize && backup[..8].SequenceEqual(GptSignature);
+        var primary = leadSpan.Slice(SectorSize, SectorSize);
+        if (primary[..8].SequenceEqual(GptSignature) || hasBackup)
         {
-            bool primaryValid = TryParseGptHeader(leadSpan.Slice(SectorSize, SectorSize), out ulong primaryArrayLba, out int entryCount, out int entrySize, out uint expectedArrayCrc, out Guid diskGuid);
+            bool primaryValid = TryReadGptArray(diskStream, primary, 1, lastLba, out byte[] entries);
+            bool backupValid = hasBackup && TryReadGptArray(diskStream, backup, lastLba, 1, out byte[] backupEntries) &&
+                (!primaryValid || (primary[40..72].SequenceEqual(backup[40..72]) &&
+                                   primary[80..92].SequenceEqual(backup[80..92]) &&
+                                   entries.AsSpan().SequenceEqual(backupEntries)));
             var partitions = new List<GptPartitionRecord>();
-
-            if (primaryValid && entryCount > 0 && entryCount <= 4096 && entrySize >= 128 && entrySize <= 1024)
+            if (primaryValid)
             {
-                long arrayByteOffset = (long)(primaryArrayLba * SectorSize);
-                int arrayByteLen = entryCount * entrySize;
-                if (arrayByteOffset >= 0 && arrayByteOffset + arrayByteLen <= diskSizeBytes)
+                ulong firstUsable = BinaryPrimitives.ReadUInt64LittleEndian(primary[40..]);
+                ulong lastUsable = BinaryPrimitives.ReadUInt64LittleEndian(primary[48..]);
+                int entrySize = BinaryPrimitives.ReadInt32LittleEndian(primary[84..]);
+                var ids = new HashSet<Guid>();
+                for (int offset = 0; offset < entries.Length; offset += entrySize)
                 {
-                    byte[] arrayBuf = new byte[arrayByteLen];
-                    diskStream.Seek(arrayByteOffset, SeekOrigin.Begin);
-                    if (ReadExactlyUpTo(diskStream, arrayBuf) == arrayByteLen && ComputeCrc32(arrayBuf) == expectedArrayCrc)
-                    {
-                        for (int i = 0; i < entryCount; i++)
-                        {
-                            ReadOnlySpan<byte> entry = arrayBuf.AsSpan(i * entrySize, PartitionEntrySize);
-                            var typeGuid = new Guid(entry[..16]);
-                            if (typeGuid == Guid.Empty)
-                            {
-                                continue;
-                            }
+                    ReadOnlySpan<byte> entry = entries.AsSpan(offset, PartitionEntrySize);
+                    var type = new Guid(entry[..16]);
+                    if (type == Guid.Empty) continue;
 
-                            var uniqueGuid = new Guid(entry.Slice(16, 16));
-                            ulong firstLba = BinaryPrimitives.ReadUInt64LittleEndian(entry.Slice(32, 8));
-                            ulong lastLba = BinaryPrimitives.ReadUInt64LittleEndian(entry.Slice(40, 8));
-                            ulong attrs = BinaryPrimitives.ReadUInt64LittleEndian(entry.Slice(48, 8));
-                            string name = ReadUtf16LeName(entry.Slice(56, 72));
-                            partitions.Add(new GptPartitionRecord(i + 1, typeGuid, uniqueGuid, firstLba, lastLba, attrs, name));
-                        }
-                    }
-                    else
+                    var id = new Guid(entry[16..32]);
+                    ulong first = BinaryPrimitives.ReadUInt64LittleEndian(entry[32..]);
+                    ulong last = BinaryPrimitives.ReadUInt64LittleEndian(entry[40..]);
+                    if (id == Guid.Empty || !ids.Add(id) || first < firstUsable || last > lastUsable || first > last ||
+                        partitions.Any(p => first <= p.LastLba && last >= p.FirstLba))
                     {
                         primaryValid = false;
+                        partitions.Clear();
+                        break;
                     }
-                }
-                else
-                {
-                    primaryValid = false;
+
+                    partitions.Add(new GptPartitionRecord(offset / entrySize + 1, type, id, first, last,
+                        BinaryPrimitives.ReadUInt64LittleEndian(entry[48..]), ReadUtf16LeName(entry[56..128])));
                 }
             }
 
-            bool backupValid = false;
-            if (diskSizeBytes >= SectorSize * 34L)
-            {
-                byte[] tailSector = new byte[SectorSize];
-                diskStream.Seek(diskSizeBytes - SectorSize, SeekOrigin.Begin);
-                if (ReadExactlyUpTo(diskStream, tailSector) == SectorSize)
-                {
-                    backupValid = TryParseGptHeader(tailSector, out _, out _, out _, out _, out Guid backupDiskGuid) &&
-                                  (!primaryValid || backupDiskGuid == diskGuid);
-                }
-            }
-
-            return new GptInspectionResult(DiskPartitionTableKind.Gpt, primaryValid ? diskGuid : null, partitions, primaryValid, backupValid);
+            return new GptInspectionResult(DiskPartitionTableKind.Gpt,
+                primaryValid ? new Guid(primary[56..72]) : null, partitions, primaryValid, backupValid);
         }
 
         // Check MBR boot signature (0x55 0xAA) at byte 510..511
@@ -395,27 +398,6 @@ public static class GptDiskFormatter
         return ~crc;
     }
 
-    private static byte[] BuildProtectiveMbr(ulong totalSectors)
-    {
-        byte[] mbr = new byte[SectorSize];
-        // Partition entry 1 at offset 446: Protective GPT (type 0xEE)
-        Span<byte> p1 = mbr.AsSpan(446, 16);
-        p1[0] = 0x00; // non-bootable
-        p1[1] = 0x00; // CHS start
-        p1[2] = 0x02;
-        p1[3] = 0x00;
-        p1[4] = 0xEE; // GPT Protective
-        p1[5] = 0xFF; // CHS end
-        p1[6] = 0xFF;
-        p1[7] = 0xFF;
-        BinaryPrimitives.WriteUInt32LittleEndian(p1.Slice(8, 4), 1u); // Starting LBA = 1
-        uint clampedSize = totalSectors - 1UL > uint.MaxValue ? uint.MaxValue : (uint)(totalSectors - 1UL);
-        BinaryPrimitives.WriteUInt32LittleEndian(p1.Slice(12, 4), clampedSize);
-        mbr[510] = 0x55;
-        mbr[511] = 0xAA;
-        return mbr;
-    }
-
     private static byte[] BuildGptHeader(
         ulong currentLba,
         ulong backupLba,
@@ -446,46 +428,46 @@ public static class GptDiskFormatter
         return sector;
     }
 
-    private static bool TryParseGptHeader(
-        ReadOnlySpan<byte> sector,
-        out ulong partitionEntriesLba,
-        out int entryCount,
-        out int entrySize,
-        out uint partitionArrayCrc,
-        out Guid diskGuid)
+    private static bool TryReadGptArray(
+        Stream stream, ReadOnlySpan<byte> header, ulong currentLba, ulong alternateLba, out byte[] entries)
     {
-        partitionEntriesLba = 0;
-        entryCount = 0;
-        entrySize = 0;
-        partitionArrayCrc = 0;
-        diskGuid = Guid.Empty;
-
-        if (sector.Length < 92 || !sector[..8].SequenceEqual(GptSignature))
+        entries = [];
+        uint size = BinaryPrimitives.ReadUInt32LittleEndian(header[12..]);
+        if (!header[..8].SequenceEqual(GptSignature) || size is < 92 or > SectorSize ||
+            BinaryPrimitives.ReadUInt64LittleEndian(header[24..]) != currentLba ||
+            BinaryPrimitives.ReadUInt64LittleEndian(header[32..]) != alternateLba ||
+            new Guid(header[56..72]) == Guid.Empty)
         {
             return false;
         }
 
-        uint headerSize = BinaryPrimitives.ReadUInt32LittleEndian(sector.Slice(12, 4));
-        if (headerSize < 92 || headerSize > (uint)sector.Length)
+        Span<byte> copy = stackalloc byte[(int)size];
+        header[..copy.Length].CopyTo(copy);
+        copy[16..20].Clear();
+        if (ComputeCrc32(copy) != BinaryPrimitives.ReadUInt32LittleEndian(header[16..])) return false;
+
+        int count = BinaryPrimitives.ReadInt32LittleEndian(header[80..]);
+        int stride = BinaryPrimitives.ReadInt32LittleEndian(header[84..]);
+        if (count is <= 0 or > 4096 || stride is not (128 or 256 or 512 or 1024)) return false;
+
+        ulong arrayLba = BinaryPrimitives.ReadUInt64LittleEndian(header[72..]);
+        ulong first = BinaryPrimitives.ReadUInt64LittleEndian(header[40..]);
+        ulong last = BinaryPrimitives.ReadUInt64LittleEndian(header[48..]);
+        ulong arraySectors = (ulong)((count * stride + SectorSize - 1) / SectorSize);
+        ulong end = Math.Max(currentLba, alternateLba);
+        // Validate sector ranges before converting an on-disk LBA into a byte offset.
+        if (first < 2 + arraySectors || first > last || last >= end || end - last <= arraySectors ||
+            (currentLba == 1
+                ? arrayLba < 2 || arrayLba > first - arraySectors
+                : arrayLba <= last || arrayLba > end - arraySectors))
         {
             return false;
         }
 
-        uint storedCrc = BinaryPrimitives.ReadUInt32LittleEndian(sector.Slice(16, 4));
-        Span<byte> copy = stackalloc byte[(int)headerSize];
-        sector[..(int)headerSize].CopyTo(copy);
-        copy.Slice(16, 4).Clear();
-        if (ComputeCrc32(copy) != storedCrc)
-        {
-            return false;
-        }
-
-        diskGuid = new Guid(sector.Slice(56, 16));
-        partitionEntriesLba = BinaryPrimitives.ReadUInt64LittleEndian(sector.Slice(72, 8));
-        entryCount = (int)BinaryPrimitives.ReadUInt32LittleEndian(sector.Slice(80, 4));
-        entrySize = (int)BinaryPrimitives.ReadUInt32LittleEndian(sector.Slice(84, 4));
-        partitionArrayCrc = BinaryPrimitives.ReadUInt32LittleEndian(sector.Slice(88, 4));
-        return true;
+        entries = new byte[count * stride];
+        stream.Seek((long)arrayLba * SectorSize, SeekOrigin.Begin);
+        return ReadExactlyUpTo(stream, entries) == entries.Length &&
+               ComputeCrc32(entries) == BinaryPrimitives.ReadUInt32LittleEndian(header[88..]);
     }
 
     private static void WritePartitionEntry(Span<byte> entry, GptPartitionRecord record)
@@ -497,11 +479,7 @@ public static class GptDiskFormatter
         BinaryPrimitives.WriteUInt64LittleEndian(entry.Slice(40, 8), record.LastLba);
         BinaryPrimitives.WriteUInt64LittleEndian(entry.Slice(48, 8), record.Attributes);
 
-        if (!string.IsNullOrEmpty(record.Name))
-        {
-            int maxChars = Math.Min(record.Name.Length, 35); // 72 bytes UTF-16LE with NUL terminator
-            Encoding.Unicode.GetBytes(record.Name.AsSpan(0, maxChars), entry.Slice(56, 72));
-        }
+        Encoding.Unicode.GetBytes(record.Name, entry.Slice(56, 72));
     }
 
     private static string ReadUtf16LeName(ReadOnlySpan<byte> bytes)

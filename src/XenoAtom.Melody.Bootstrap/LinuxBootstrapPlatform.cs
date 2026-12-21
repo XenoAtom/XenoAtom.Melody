@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Runtime.InteropServices;
 using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
@@ -32,7 +33,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     private readonly BoundedRingLogger _logger;
     private readonly DeviceManager _deviceManager;
     private ISystemProcessHandle? _activeSystem;
-    private bool _osImageMounted;
+    private string? _osImageDevice;
+    private bool OsImageMounted => _osImageDevice is not null;
 
     /// <summary>
     /// Initializes a new <see cref="LinuxBootstrapPlatform"/>.
@@ -144,21 +146,26 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             }
         }
 
-        _osImageMounted = true;
+        _osImageDevice = osDev;
         _logger.Info("bootstrap", $"Mounted read-only EROFS OS image '{osDev}' on {OsMountPoint} (/usr demand-paged).");
 
         // On stateless boots (no persistent disk), stage the tiny /mnt/os/melody/ metadata (< 1 MiB)
         // onto writable tmpfs /melody so GenerationStore can confirm boot-record.json cleanly.
         if (string.IsNullOrWhiteSpace(config.InstallTarget) && string.IsNullOrWhiteSpace(config.RootDevice))
         {
-            string osMelody = Path.Combine(OsMountPoint, "melody");
-            if (Directory.Exists(osMelody))
-            {
-                CopyDirectorySimple(osMelody, "/melody");
-            }
+            StageStatelessFiles();
         }
 
         return true;
+    }
+
+    private void StageStatelessFiles()
+    {
+        string osMelody = Path.Combine(OsMountPoint, "melody");
+        if (OsImageMounted && Directory.Exists(osMelody))
+        {
+            CopyDirectorySimple(osMelody, "/melody");
+        }
     }
 
     private string? ResolveOsImageDevice(string requested)
@@ -170,31 +177,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             {
                 _ = _deviceManager.PollHotplugEvents();
                 var disks = BlockDeviceDiscovery.EnumerateDisks();
-                BlockDeviceInfo? bySerial = disks.FirstOrDefault(
-                    static d => string.Equals(d.Serial, OsDeviceSerial, StringComparison.OrdinalIgnoreCase));
-                if (bySerial is not null)
-                {
-                    return bySerial.DevicePath;
-                }
-
-                // Standalone UEFI disk layout: GPT Partition named "MelodyOS" carrying an EROFS superblock.
-                foreach (BlockDeviceInfo disk in disks)
-                {
-                    if (disk.Inspection.MelodyOsPartition is { } osPart)
-                    {
-                        string partPath = BlockDeviceDiscovery.GetPartitionDevicePath(disk.DevicePath, osPart.PartitionNumber);
-                        if (HasErofsSuperblock(partPath))
-                        {
-                            return partPath;
-                        }
-                    }
-                }
-
-                BlockDeviceInfo? byMagic = disks.FirstOrDefault(static d => d.IsReadOnly && HasErofsSuperblock(d.DevicePath));
-                if (byMagic is not null)
-                {
-                    return byMagic.DevicePath;
-                }
+                string? match = SelectOsImageDevice(disks, RuntimeInformation.ProcessArchitecture == Architecture.Arm64);
+                if (match is not null) return match;
 
                 Thread.Sleep(25);
             }
@@ -202,14 +186,34 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             return null;
         }
 
-        long waitDeadline = Environment.TickCount64 + 3000;
-        while (!File.Exists(requested) && Environment.TickCount64 < waitDeadline)
+        return WaitForBlockDeviceNode(requested, 3000) ? requested : null;
+    }
+
+    internal static string? SelectOsImageDevice(IReadOnlyList<BlockDeviceInfo> disks, bool arm64)
+    {
+        // Direct boot explicitly tags its read-only raw OS drive. Otherwise require a unique
+        // architecture-compatible GPT candidate, even if a second partition node is still pending.
+        var tagged = disks.Where(static d => d.IsReadOnly &&
+            string.Equals(d.Serial, OsDeviceSerial, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        if (tagged.Length != 0)
         {
-            _ = _deviceManager.PollHotplugEvents();
-            Thread.Sleep(25);
+            return tagged.Length == 1 && HasErofsSuperblock(tagged[0].DevicePath) ? tagged[0].DevicePath : null;
         }
 
-        return File.Exists(requested) ? requested : null;
+        Guid rootType = arm64 ? GptDiskFormatter.LinuxRootArm64TypeGuid : GptDiskFormatter.LinuxRootX64TypeGuid;
+        string? candidate = null;
+        foreach (var disk in disks)
+        {
+            if (!disk.Inspection.HasStandaloneMelodyOsLayout || disk.Inspection.MelodyOsPartition is not { } os ||
+                (os.TypeGuid != rootType && os.TypeGuid != GptDiskFormatter.LinuxFilesystemDataTypeGuid)) continue;
+            if (candidate is not null) return null;
+            candidate = BlockDeviceDiscovery.GetPartitionDevicePath(disk.DevicePath, os.PartitionNumber);
+        }
+
+        if (candidate is not null) return HasErofsSuperblock(candidate) ? candidate : null;
+
+        var raw = disks.Where(static d => d.IsReadOnly && HasErofsSuperblock(d.DevicePath)).Take(2).ToArray();
+        return raw.Length == 1 ? raw[0].DevicePath : null;
     }
 
     private static bool HasErofsSuperblock(string devicePath)
@@ -225,17 +229,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             Span<byte> buf = stackalloc byte[4];
             using var fs = new FileStream(devicePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             fs.Seek(1024, SeekOrigin.Begin);
-            int total = 0;
-            while (total < buf.Length)
-            {
-                int read = fs.Read(buf[total..]);
-                if (read <= 0)
-                {
-                    return false;
-                }
-
-                total += read;
-            }
+            fs.ReadExactly(buf);
 
             return System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(buf) == ErofsMagic;
         }
@@ -273,47 +267,52 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         bool allowOverwrite,
         CancellationToken cancellationToken)
     {
-        var installer = new MelodyInstaller(
-            new LinuxInstallerCommandRunner(),
-            new LinuxInstallerStoragePlatform(
-                fs => _ = _deviceManager.EnsureFileSystemModuleLoaded(fs),
-                () => _deviceManager.PollHotplugEvents()),
-            _logger);
+        if (SelectInstallDisk(BlockDeviceDiscovery.EnumerateDisks(), targetDiskPath, _osImageDevice) is not { } disk ||
+            disk.DevicePath != targetDiskPath || disk.Inspection.HasStandaloneMelodyOsLayout ||
+            (_osImageDevice is not null && disk.Partitions.Contains(_osImageDevice)))
+        {
+            return (false, $"Refusing whole-disk install on '{targetDiskPath}': select a writable whole disk other than the boot disk.");
+        }
 
-        MelodyInstallResult result = await installer.InstallAsync(new MelodyInstallOptions
+        MelodyInstallResult result = await CreateInstaller().InstallAsync(new MelodyInstallOptions
         {
             TargetDiskPath = targetDiskPath,
             AllowOverwriteExisting = allowOverwrite,
             MountPoint = "/melody",
-            StageSourceDirectory = _osImageMounted && Directory.Exists(Path.Combine(OsMountPoint, "melody"))
-                ? Path.Combine(OsMountPoint, "melody")
-                : "/melody",
+            StageSourceDirectory = StageSourceDirectory,
         }, cancellationToken).ConfigureAwait(false);
 
         return (result.Succeeded, result.Message);
     }
 
+    private MelodyInstaller CreateInstaller() => new(
+        new LinuxInstallerCommandRunner(),
+        new LinuxInstallerStoragePlatform(
+            fs => _ = _deviceManager.EnsureFileSystemModuleLoaded(fs),
+            () => _deviceManager.PollHotplugEvents()),
+        _logger);
+
+    private string StageSourceDirectory => OsImageMounted && Directory.Exists(Path.Combine(OsMountPoint, "melody"))
+        ? Path.Combine(OsMountPoint, "melody")
+        : "/melody";
+
     private bool MountOrInstallTargetDisk(BootConfig config)
     {
-        string? targetDisk = ResolveInstallTargetDisk(config.InstallTarget!);
-        if (targetDisk is null)
+        var selected = ResolveInstallTargetDisk(config.InstallTarget!);
+        if (selected is null)
         {
-            _logger.Error("installer", $"Target install disk '{config.InstallTarget}' not found.");
+            _logger.Error("installer", $"No unique writable whole disk for '{config.InstallTarget}'. Check 'disks' in recovery.");
             return false;
         }
 
-        var storagePlatform = new LinuxInstallerStoragePlatform(
-            fs => _ = _deviceManager.EnsureFileSystemModuleLoaded(fs),
-            () => _deviceManager.PollHotplugEvents());
-        long diskSize = storagePlatform.GetDiskSizeBytes(targetDisk);
-        GptInspectionResult inspection;
-        using (var probe = new FileStream(targetDisk, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-        {
-            inspection = GptDiskFormatter.Inspect(probe, diskSize);
-        }
-
+        string targetDisk = selected.DevicePath;
+        var inspection = selected.Inspection;
+        // Never translate 'auto' into permission to erase a disk, or force into a whole-disk
+        // reinstall of the standalone boot medium. A failed ext4 mount is never a format request.
+        bool force = config.InstallForce && !inspection.HasStandaloneMelodyOsLayout &&
+                     !string.Equals(config.InstallTarget, "auto", StringComparison.OrdinalIgnoreCase);
         GptPartitionRecord? dataRecord = inspection.MelodyDataPartition;
-        if (inspection.HasMelodyLayout && dataRecord is not null && !config.InstallForce)
+        if (inspection.HasMelodyLayout && dataRecord is not null && !force)
         {
             string dataPart = BlockDeviceDiscovery.GetPartitionDevicePath(targetDisk, dataRecord.PartitionNumber);
             if (!WaitForBlockDeviceNode(dataPart, 3000))
@@ -328,47 +327,28 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
                 return MountExistingPersistentPartition(dataPart);
             }
 
-            if (MelodyInstaller.IsPartitionBlank(dataPart))
-            {
-                _logger.Info("installer", $"Detected unformatted MelodyData partition '{dataPart}' on standalone disk '{targetDisk}'; formatting ext4 without touching ESP/MelodyOS...");
-                var installer = new MelodyInstaller(
-                    new LinuxInstallerCommandRunner(),
-                    storagePlatform,
-                    _logger);
-                MelodyInstallResult fmtResult = installer.FormatExistingDataPartitionAsync(
-                    targetDisk,
-                    dataPart,
-                    mountPoint: "/melody",
-                    stageSourceDirectory: _osImageMounted && Directory.Exists(Path.Combine(OsMountPoint, "melody"))
-                        ? Path.Combine(OsMountPoint, "melody")
-                        : "/melody",
-                    allowOverwrite: false).GetAwaiter().GetResult();
-                if (!fmtResult.Succeeded)
-                {
-                    _logger.Error("installer", fmtResult.Message);
-                }
-
-                return fmtResult.Succeeded;
-            }
-
-            _logger.Error("installer", $"MelodyData partition '{dataPart}' on '{targetDisk}' contains non-blank non-ext4 data; refusing automatic format.");
-            return false;
+            _logger.Info("installer", $"Checking MelodyData partition '{dataPart}' before first-boot formatting...");
+            MelodyInstallResult result = CreateInstaller().FormatExistingDataPartitionAsync(
+                targetDisk, dataPart, mountPoint: "/melody", stageSourceDirectory: StageSourceDirectory).GetAwaiter().GetResult();
+            if (!result.Succeeded) _logger.Error("installer", result.Message);
+            return result.Succeeded;
         }
 
-        if (inspection.HasStandaloneMelodyOsLayout && !config.InstallForce)
+        if (inspection.HasStandaloneMelodyOsLayout)
         {
+            StageStatelessFiles();
             _logger.Info("installer", $"Standalone Melody UEFI disk '{targetDisk}' has no MelodyData partition; continuing in stateless tmpfs mode.");
             return true;
         }
 
-        if (inspection.Kind != DiskPartitionTableKind.Blank && !config.InstallForce)
+        if (inspection.Kind != DiskPartitionTableKind.Blank && !force)
         {
-            _logger.Error("installer", $"Target disk '{targetDisk}' is not blank ({inspection.Kind}); refusing automatic format without melody.install_force=1.");
+            _logger.Error("installer", $"Target disk '{targetDisk}' is not blank ({inspection.Kind}); refusing automatic format. An overwrite requires an explicit disk and melody.install_force=1.");
             return false;
         }
 
-        _logger.Info("installer", $"Running Melody Installer on '{targetDisk}' (blank={inspection.Kind == DiskPartitionTableKind.Blank}, force={config.InstallForce})...");
-        var (ok, message) = InstallToDiskAsync(targetDisk, config.InstallForce, CancellationToken.None).GetAwaiter().GetResult();
+        _logger.Info("installer", $"Running Melody Installer on '{targetDisk}' (blank={inspection.Kind == DiskPartitionTableKind.Blank}, force={force})...");
+        var (ok, message) = InstallToDiskAsync(targetDisk, force, CancellationToken.None).GetAwaiter().GetResult();
         if (!ok)
         {
             _logger.Error("installer", message);
@@ -394,38 +374,46 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         return File.Exists(devicePath);
     }
 
-    private string? ResolveInstallTargetDisk(string requested)
+    private BlockDeviceInfo? ResolveInstallTargetDisk(string requested)
     {
-        if (string.Equals(requested, "auto", StringComparison.OrdinalIgnoreCase))
+        long deadline = Environment.TickCount64 + 3000;
+        do
         {
-            long deadline = Environment.TickCount64 + 3000;
-            while (Environment.TickCount64 < deadline)
-            {
-                _ = _deviceManager.PollHotplugEvents();
-                var disks = BlockDeviceDiscovery.EnumerateDisks();
-                var writable = disks.FirstOrDefault(static d => !d.IsReadOnly);
-                if (writable is not null)
-                {
-                    return writable.DevicePath;
-                }
+            _ = _deviceManager.PollHotplugEvents();
+            var disk = SelectInstallDisk(BlockDeviceDiscovery.EnumerateDisks(), requested, _osImageDevice);
+            if (disk is not null && File.Exists(disk.DevicePath)) return disk;
+            Thread.Sleep(50);
+        }
+        while (Environment.TickCount64 < deadline);
+        return null;
+    }
 
-                Thread.Sleep(50);
-            }
-
-            return null;
+    internal static BlockDeviceInfo? SelectInstallDisk(
+        IReadOnlyList<BlockDeviceInfo> disks, string requested, string? osDevice)
+    {
+        if (!string.Equals(requested, "auto", StringComparison.OrdinalIgnoreCase))
+        {
+            return disks.FirstOrDefault(d => !d.IsReadOnly && d.DevicePath == requested && d.DevicePath != osDevice);
         }
 
-        if (LinuxRuntimeInfo.IsSupportedLinuxTarget && !File.Exists(requested))
+        if (osDevice is not null && !disks.Any(d => d.DevicePath == osDevice))
         {
-            long deadline = Environment.TickCount64 + 3000;
-            while (!File.Exists(requested) && Environment.TickCount64 < deadline)
-            {
-                _ = _deviceManager.PollHotplugEvents();
-                Thread.Sleep(50);
-            }
+            // The mounted OS is a partition, not a raw drive. If its parent vanished, is
+            // read-only or failed GPT inspection, never fall back to another writable disk.
+            return disks.FirstOrDefault(d => !d.IsReadOnly && d.Inspection.HasStandaloneMelodyOsLayout &&
+                d.Inspection.MelodyOsPartition is { } os &&
+                BlockDeviceDiscovery.GetPartitionDevicePath(d.DevicePath, os.PartitionNumber) == osDevice);
         }
 
-        return File.Exists(requested) ? requested : null;
+        BlockDeviceInfo? target = null;
+        foreach (var disk in disks)
+        {
+            if (disk.IsReadOnly || disk.DevicePath == osDevice) continue;
+            if (target is not null) return null;
+            target = disk;
+        }
+
+        return target;
     }
 
     private bool MountExt4Partition(string devicePath)
@@ -440,15 +428,10 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             }
         }
 
-        // Wait briefly for devtmpfs to materialize the block device while pumping hotplug uevents.
-        if (LinuxRuntimeInfo.IsSupportedLinuxTarget && !File.Exists(devicePath))
+        if (!WaitForBlockDeviceNode(devicePath, 3000))
         {
-            long deadline = Environment.TickCount64 + 3000;
-            while (!File.Exists(devicePath) && Environment.TickCount64 < deadline)
-            {
-                _ = _deviceManager.PollHotplugEvents();
-                Thread.Sleep(50);
-            }
+            _logger.Error("bootstrap", $"Timed out waiting for persistent device '{devicePath}'.");
+            return false;
         }
 
         MountStepResult res = EarlySystemInit.MountBlockDevice(devicePath, "/melody", fsType: "ext4");
@@ -464,7 +447,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
     private void SyncSharedFrameworksWithReadOnlyOverlay()
     {
-        if (!_osImageMounted)
+        if (!OsImageMounted)
         {
             _ = MelodyInstaller.SyncPersistentSharedFrameworks();
             return;
@@ -561,7 +544,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         string? stagedInitramfsGenId = null;
         try
         {
-            string bootBinSource = _osImageMounted && Directory.Exists(Path.Combine(OsMountPoint, "melody", "bin"))
+            string bootBinSource = OsImageMounted && Directory.Exists(Path.Combine(OsMountPoint, "melody", "bin"))
                 ? Path.Combine(OsMountPoint, "melody", "bin")
                 : "/melody/bin";
 
@@ -575,7 +558,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
                     if (Directory.Exists(srcGenDir))
                     {
                         stagedInitramfsGenId = bootRecord.ConfirmedGenerationId;
-                        if (_osImageMounted)
+                        if (OsImageMounted)
                         {
                             // EROFS stays mounted at /mnt/os across the /melody mount — no temp copy needed!
                             stagedInitramfsBin = srcGenDir;
@@ -605,7 +588,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
             // Ensure any newly bundled OS apps from /mnt/os/melody/apps/ exist on persistent /melody/apps/.
             string osAppsDir = Path.Combine(OsMountPoint, "melody", "apps");
-            if (_osImageMounted && Directory.Exists(osAppsDir))
+            if (OsImageMounted && Directory.Exists(osAppsDir))
             {
                 Directory.CreateDirectory(MelodySharedFrameworkInfo.DefaultAppsDirectory);
                 foreach (string appSrc in Directory.EnumerateDirectories(osAppsDir))
@@ -622,7 +605,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         }
         finally
         {
-            if (!_osImageMounted && stagedInitramfsBin is not null && Directory.Exists(stagedInitramfsBin))
+            if (!OsImageMounted && stagedInitramfsBin is not null && Directory.Exists(stagedInitramfsBin))
             {
                 try { Directory.Delete(stagedInitramfsBin, recursive: true); } catch { }
             }

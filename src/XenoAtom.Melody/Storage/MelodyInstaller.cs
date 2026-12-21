@@ -134,31 +134,34 @@ public sealed class MelodyInstaller
         ArgumentException.ThrowIfNullOrWhiteSpace(options.TargetDiskPath);
 
         string diskPath = options.TargetDiskPath;
-        string part1Path = BlockDeviceDiscovery.GetPartitionDevicePath(diskPath, 1);
-        string part2Path = BlockDeviceDiscovery.GetPartitionDevicePath(diskPath, 2);
+        string espPath = BlockDeviceDiscovery.GetPartitionDevicePath(diskPath, 1);
+        string dataPath = BlockDeviceDiscovery.GetPartitionDevicePath(diskPath, 2);
 
         if (!File.Exists(diskPath))
         {
-            return new MelodyInstallResult(false, diskPath, part1Path, part2Path, $"Target block device '{diskPath}' does not exist.");
+            return new MelodyInstallResult(false, diskPath, espPath, dataPath, $"Target block device '{diskPath}' does not exist.");
         }
 
         string? mke2fs = ResolveTool(options.Mke2fsPath, DefaultMke2fsCandidates);
         if (mke2fs is null)
         {
-            return new MelodyInstallResult(false, diskPath, part1Path, part2Path, "Required ext4 formatter 'mke2fs' was not found in /sbin or /usr/sbin.");
+            return new MelodyInstallResult(false, diskPath, espPath, dataPath, "Required ext4 formatter 'mke2fs' was not found in /sbin or /usr/sbin.");
         }
 
-        string? mkfsFat = ResolveTool(options.MkfsFatPath, DefaultMkfsFatCandidates);
-
         long diskSize = _platform.GetDiskSizeBytes(diskPath);
-        if (diskSize < GptLayoutOptions.MinimumEspSizeBytes + GptLayoutOptions.MinimumDataSizeBytes + 4L * 1024 * 1024)
+        // One aligned MiB at each end for GPT, plus the requested ESP and minimum data volume.
+        const long mib = 1024 * 1024;
+        if (options.EspSizeBytes < GptLayoutOptions.MinimumEspSizeBytes)
+            throw new ArgumentOutOfRangeException(nameof(options), "ESP is too small for FAT32.");
+        long minimumMiB = (options.EspSizeBytes - 1) / mib + 1 + GptLayoutOptions.MinimumDataSizeBytes / mib + 2;
+        if (diskSize / mib < minimumMiB)
         {
             return new MelodyInstallResult(
                 false,
                 diskPath,
-                part1Path,
-                part2Path,
-                $"Target disk '{diskPath}' ({diskSize / (1024 * 1024)} MiB) is smaller than the minimum required size (104 MiB).");
+                espPath,
+                dataPath,
+                $"Target disk '{diskPath}' ({diskSize / (1024 * 1024)} MiB) is smaller than the minimum required size ({minimumMiB} MiB).");
         }
 
         // 1. Inspect disk safety gate: never overwrite existing partitions/data unless explicitly permitted.
@@ -168,93 +171,152 @@ public sealed class MelodyInstaller
             inspection = GptDiskFormatter.Inspect(readStream, diskSize);
         }
 
-        if (inspection.Kind != DiskPartitionTableKind.Blank && !options.AllowOverwriteExisting)
+        // This gate is shared with the recovery console (which requests overwrite after YES).
+        // A whole-disk reinstall would destroy the ESP and the mounted OS before BLKRRPART.
+        if (inspection.Kind == DiskPartitionTableKind.Gpt &&
+            (!inspection.PrimaryHeaderValid || !inspection.BackupHeaderValid ||
+             inspection.Partitions.Any(static p => p.Name == "MelodyOS")))
+        {
+            return new MelodyInstallResult(false, diskPath, espPath, dataPath,
+                $"Refusing whole-disk install on '{diskPath}': protected MelodyOS or damaged GPT.");
+        }
+
+        if (!options.AllowOverwriteExisting && (inspection.Kind != DiskPartitionTableKind.Blank ||
+            !IsPartitionBlank(diskPath, diskSize, cancellationToken)))
         {
             return new MelodyInstallResult(
                 false,
                 diskPath,
-                part1Path,
-                part2Path,
+                espPath,
+                dataPath,
                 $"Refusing to overwrite non-blank disk '{diskPath}' (detected: {inspection.Kind}). Pass explicit overwrite confirmation to wipe.");
         }
 
-        // 2. If StageSourceDirectory is the same path as MountPoint, preserve staged initramfs payload before mounting over it.
-        string? tempStageDir = null;
-        string? copySourceDir = null;
-        if (!string.IsNullOrWhiteSpace(options.StageSourceDirectory) && Directory.Exists(options.StageSourceDirectory))
-        {
-            bool samePath = string.Equals(
-                Path.GetFullPath(options.StageSourceDirectory).TrimEnd(Path.DirectorySeparatorChar, '/'),
-                Path.GetFullPath(options.MountPoint).TrimEnd(Path.DirectorySeparatorChar, '/'),
-                StringComparison.Ordinal);
-            if (samePath)
-            {
-                tempStageDir = Path.Combine("/run", "melody-install-stage-" + Guid.NewGuid().ToString("N")[..8]);
-                if (!Directory.Exists("/run"))
-                {
-                    tempStageDir = Path.Combine(Path.GetTempPath(), "melody-install-stage-" + Guid.NewGuid().ToString("N")[..8]);
-                }
+        return await InstallCoreAsync(options, espPath, dataPath, diskSize, mke2fs, null, cancellationToken).ConfigureAwait(false);
+    }
 
-                CopyDirectoryRecursive(options.StageSourceDirectory, tempStageDir);
-                copySourceDir = tempStageDir;
-            }
-            else
-            {
-                copySourceDir = options.StageSourceDirectory;
-            }
+    /// <summary>
+    /// Formats only the verified MelodyData GPT partition, mounts it and seeds the staged files and manifest.
+    /// Overwrite never authorizes a different partition, a read-only partition or an invalid GPT.
+    /// </summary>
+    /// <exception cref="ArgumentException">A required path is empty.</exception>
+    /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
+    public async Task<MelodyInstallResult> FormatExistingDataPartitionAsync(
+        string targetDiskPath,
+        string dataPartitionPath,
+        string mountPoint = "/melody",
+        string? stageSourceDirectory = "/melody",
+        bool allowOverwrite = false,
+        string? mke2fsPath = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetDiskPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(dataPartitionPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(mountPoint);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        string espPath = BlockDeviceDiscovery.GetPartitionDevicePath(targetDiskPath, 1);
+        MelodyInstallResult Refuse(string message) => new(false, targetDiskPath, espPath, dataPartitionPath, message);
+        if (!File.Exists(targetDiskPath) || !File.Exists(dataPartitionPath))
+        {
+            return Refuse($"Disk '{targetDiskPath}' or data partition '{dataPartitionPath}' does not exist.");
         }
 
+        long size = _platform.GetDiskSizeBytes(targetDiskPath);
+        GptInspectionResult inspection;
+        using (var stream = new FileStream(targetDiskPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            inspection = GptDiskFormatter.Inspect(stream, size);
+        }
+
+        if (!inspection.HasMelodyLayout || !inspection.BackupHeaderValid ||
+            inspection.DiskGuid is not Guid diskGuid || inspection.MelodyDataPartition is not { } data ||
+            dataPartitionPath != BlockDeviceDiscovery.GetPartitionDevicePath(targetDiskPath, data.PartitionNumber) ||
+            (data.Attributes & (1UL << 60)) != 0 || data.SizeBytes < GptLayoutOptions.MinimumDataSizeBytes)
+        {
+            return Refuse($"Refusing to format '{dataPartitionPath}': expected a writable MelodyData partition on a valid Melody GPT.");
+        }
+
+        string? mke2fs = ResolveTool(mke2fsPath, DefaultMke2fsCandidates);
+        if (mke2fs is null) return Refuse("Required ext4 formatter 'mke2fs' was not found in /sbin or /usr/sbin.");
+        if (!allowOverwrite && !IsPartitionBlank(dataPartitionPath, (long)data.SizeBytes, cancellationToken))
+        {
+            return Refuse($"Refusing to format non-blank partition '{dataPartitionPath}' or incomplete device read.");
+        }
+
+        var layout = new GptPartitionLayout(size, diskGuid, inspection.Partitions[0], data);
+        return await InstallCoreAsync(new MelodyInstallOptions
+        {
+            TargetDiskPath = targetDiskPath, MountPoint = mountPoint, StageSourceDirectory = stageSourceDirectory,
+        }, espPath, dataPartitionPath, size, mke2fs, layout, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<MelodyInstallResult> InstallCoreAsync(
+        MelodyInstallOptions options, string espPath, string dataPath, long diskSize, string mke2fs,
+        GptPartitionLayout? existingLayout, CancellationToken cancellationToken)
+    {
+        string diskPath = options.TargetDiskPath;
+        // Preserve staged initramfs files before mounting over the source directory.
+        string? tempStageDir = null;
+        string? copySourceDir = null;
         try
         {
-            // 3. Write pure-C# GPT partition table (ESP + MelodyData).
-            _logger?.Info("installer", $"Writing GPT partition table to '{diskPath}' ({diskSize / (1024 * 1024)} MiB)...");
-            GptPartitionLayout layout;
-            using (var writeStream = new FileStream(diskPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+            if (!string.IsNullOrWhiteSpace(options.StageSourceDirectory) && Directory.Exists(options.StageSourceDirectory))
             {
-                layout = GptDiskFormatter.Format(writeStream, diskSize, new GptLayoutOptions
+                copySourceDir = options.StageSourceDirectory;
+                if (Path.TrimEndingDirectorySeparator(Path.GetFullPath(copySourceDir)) ==
+                    Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.MountPoint)))
                 {
-                    EspSizeBytes = options.EspSizeBytes,
-                });
-                writeStream.Flush(flushToDisk: true);
-            }
-
-            _platform.ReReadPartitions(diskPath);
-
-            bool partsReady = await _platform.WaitForPartitionNodesAsync([part1Path, part2Path], options.PartitionWaitTimeout, cancellationToken).ConfigureAwait(false);
-            if (!partsReady)
-            {
-                return new MelodyInstallResult(false, diskPath, part1Path, part2Path, $"Timed out waiting for partition nodes '{part1Path}' and '{part2Path}' after BLKRRPART.", layout);
-            }
-
-            // 4. Format Partition 1 (FAT32 ESP) if mkfs.fat is available.
-            if (mkfsFat is not null)
-            {
-                _logger?.Info("installer", $"Formatting EFI System Partition '{part1Path}' (FAT32) via '{mkfsFat}'...");
-                var (fatExit, fatOut) = await _commandRunner.RunAsync(
-                    mkfsFat,
-                    [mkfsFat, "-F", "32", "-n", "MELODYEFI", part1Path],
-                    cancellationToken).ConfigureAwait(false);
-                if (fatExit != 0)
-                {
-                    return new MelodyInstallResult(false, diskPath, part1Path, part2Path, $"mkfs.fat failed on '{part1Path}' (exit={fatExit}): {fatOut}", layout);
+                    tempStageDir = Path.Combine(Directory.Exists("/run") ? "/run" : Path.GetTempPath(), "melody-install-stage-" + Guid.NewGuid().ToString("N"));
+                    CopyDirectoryRecursive(copySourceDir, tempStageDir);
+                    copySourceDir = tempStageDir;
                 }
             }
 
-            // 5. Format Partition 2 (MelodyData ext4) directly via pinned mke2fs (zero /bin/sh).
-            _logger?.Info("installer", $"Formatting persistent data partition '{part2Path}' (ext4) via '{mke2fs}'...");
+            cancellationToken.ThrowIfCancellationRequested();
+            var layout = existingLayout;
+            if (layout is null)
+            {
+                _logger?.Info("installer", $"Writing GPT partition table to '{diskPath}' ({diskSize / (1024 * 1024)} MiB)...");
+                using (var writeStream = new FileStream(diskPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
+                {
+                    layout = GptDiskFormatter.Format(writeStream, diskSize, new GptLayoutOptions { EspSizeBytes = options.EspSizeBytes });
+                    writeStream.Flush(flushToDisk: true);
+                }
+
+                _platform.ReReadPartitions(diskPath);
+                if (!await _platform.WaitForPartitionNodesAsync([espPath, dataPath], options.PartitionWaitTimeout, cancellationToken).ConfigureAwait(false))
+                {
+                    return new MelodyInstallResult(false, diskPath, espPath, dataPath, $"Timed out waiting for partition nodes '{espPath}' and '{dataPath}' after BLKRRPART.", layout);
+                }
+
+                if (ResolveTool(options.MkfsFatPath, DefaultMkfsFatCandidates) is { } mkfsFat)
+                {
+                    _logger?.Info("installer", $"Formatting EFI System Partition '{espPath}' (FAT32) via '{mkfsFat}'...");
+                    var (fatExit, fatOut) = await _commandRunner.RunAsync(
+                        mkfsFat, [mkfsFat, "-F", "32", "-n", "MELODYEFI", espPath], cancellationToken).ConfigureAwait(false);
+                    if (fatExit != 0)
+                    {
+                        return new MelodyInstallResult(false, diskPath, espPath, dataPath, $"mkfs.fat failed on '{espPath}' (exit={fatExit}): {fatOut}", layout);
+                    }
+                }
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            _logger?.Info("installer", $"Formatting persistent data partition '{dataPath}' (ext4) via '{mke2fs}'...");
             var (extExit, extOut) = await _commandRunner.RunAsync(
                 mke2fs,
-                [mke2fs, "-t", "ext4", "-F", "-L", "MelodyData", "-q", part2Path],
+                [mke2fs, "-t", "ext4", "-F", "-L", "MelodyData", "-q", dataPath],
                 cancellationToken).ConfigureAwait(false);
             if (extExit != 0)
             {
-                return new MelodyInstallResult(false, diskPath, part1Path, part2Path, $"mke2fs failed on '{part2Path}' (exit={extExit}): {extOut}", layout);
+                return new MelodyInstallResult(false, diskPath, espPath, dataPath, $"mke2fs failed on '{dataPath}' (exit={extExit}): {extOut}", layout);
             }
 
-            // 6. Mount ext4 partition onto /melody and populate standard Melody directories + staged generation.
-            if (!_platform.MountExt4(part2Path, options.MountPoint, out string? mountErr))
+            // Both paths seed the same generation, shared frameworks and install manifest.
+            if (!_platform.MountExt4(dataPath, options.MountPoint, out string? mountErr))
             {
-                return new MelodyInstallResult(false, diskPath, part1Path, part2Path, $"Failed to mount freshly formatted '{part2Path}' on '{options.MountPoint}': {mountErr}", layout);
+                return new MelodyInstallResult(false, diskPath, espPath, dataPath, $"Failed to mount freshly formatted '{dataPath}' on '{options.MountPoint}': {mountErr}", layout);
             }
 
             foreach (string subDir in new[] { "apps", "bin", "config", "shared", "state" })
@@ -274,121 +336,12 @@ public sealed class MelodyInstaller
                 persistentSharedRoot: Path.Combine(options.MountPoint, "shared"),
                 runtimeSharedRoot: MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot);
 
-            WriteInstallManifest(options.MountPoint, diskPath, part1Path, part2Path, layout);
+            WriteInstallManifest(options.MountPoint, diskPath, espPath, dataPath, layout);
             _platform.SyncMount(options.MountPoint);
 
-            string summary = $"Installed Melody OS onto '{diskPath}' (ESP={part1Path} {layout.EspPartition.SizeBytes / (1024UL * 1024UL)} MiB FAT32, Data={part2Path} {layout.DataPartition.SizeBytes / (1024UL * 1024UL)} MiB ext4, copied={copiedFiles} file(s)).";
+            string summary = $"Installed Melody OS onto '{diskPath}' (ESP={espPath} {layout.EspPartition.SizeBytes / (1024UL * 1024UL)} MiB FAT32, Data={dataPath} {layout.DataPartition.SizeBytes / (1024UL * 1024UL)} MiB ext4, copied={copiedFiles} file(s)).";
             _logger?.Info("installer", summary);
-            return new MelodyInstallResult(true, diskPath, part1Path, part2Path, summary, layout, copiedFiles);
-        }
-        finally
-        {
-            if (tempStageDir is not null && Directory.Exists(tempStageDir))
-            {
-                try
-                {
-                    Directory.Delete(tempStageDir, recursive: true);
-                }
-                catch
-                {
-                    // Best-effort temp cleanup.
-                }
-            }
-        }
-    }
-
-    /// <summary>
-    /// Formats an existing unformatted <c>MelodyData</c> partition as <c>ext4</c> without modifying the GPT
-    /// table or any sibling <c>MelodyEFI</c>/<c>MelodyOS</c> partitions, mounts it onto <paramref name="mountPoint"/>,
-    /// and seeds staged OS files and shared frameworks.
-    /// </summary>
-    public async Task<MelodyInstallResult> FormatExistingDataPartitionAsync(
-        string targetDiskPath,
-        string dataPartitionPath,
-        string mountPoint = "/melody",
-        string? stageSourceDirectory = "/melody",
-        bool allowOverwrite = false,
-        string? mke2fsPath = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(targetDiskPath);
-        ArgumentException.ThrowIfNullOrWhiteSpace(dataPartitionPath);
-        ArgumentException.ThrowIfNullOrWhiteSpace(mountPoint);
-
-        string espPartPath = BlockDeviceDiscovery.GetPartitionDevicePath(targetDiskPath, 1);
-        if (!File.Exists(dataPartitionPath))
-        {
-            return new MelodyInstallResult(false, targetDiskPath, espPartPath, dataPartitionPath, $"Data partition '{dataPartitionPath}' does not exist.");
-        }
-
-        string? mke2fs = ResolveTool(mke2fsPath, DefaultMke2fsCandidates);
-        if (mke2fs is null)
-        {
-            return new MelodyInstallResult(false, targetDiskPath, espPartPath, dataPartitionPath, "Required ext4 formatter 'mke2fs' was not found in /sbin or /usr/sbin.");
-        }
-
-        if (!allowOverwrite && !IsPartitionBlank(dataPartitionPath))
-        {
-            return new MelodyInstallResult(false, targetDiskPath, espPartPath, dataPartitionPath, $"Refusing to format non-blank partition '{dataPartitionPath}' without explicit overwrite confirmation.");
-        }
-
-        string? tempStageDir = null;
-        string? copySourceDir = null;
-        if (!string.IsNullOrWhiteSpace(stageSourceDirectory) && Directory.Exists(stageSourceDirectory))
-        {
-            bool samePath = string.Equals(
-                Path.GetFullPath(stageSourceDirectory).TrimEnd(Path.DirectorySeparatorChar, '/'),
-                Path.GetFullPath(mountPoint).TrimEnd(Path.DirectorySeparatorChar, '/'),
-                StringComparison.Ordinal);
-            if (samePath)
-            {
-                tempStageDir = Path.Combine(Directory.Exists("/run") ? "/run" : Path.GetTempPath(), "melody-install-stage-" + Guid.NewGuid().ToString("N")[..8]);
-                CopyDirectoryRecursive(stageSourceDirectory, tempStageDir);
-                copySourceDir = tempStageDir;
-            }
-            else
-            {
-                copySourceDir = stageSourceDirectory;
-            }
-        }
-
-        try
-        {
-            _logger?.Info("installer", $"Formatting standalone MelodyData partition '{dataPartitionPath}' (ext4) via '{mke2fs}'...");
-            var (extExit, extOut) = await _commandRunner.RunAsync(
-                mke2fs,
-                [mke2fs, "-t", "ext4", "-F", "-L", "MelodyData", "-q", dataPartitionPath],
-                cancellationToken).ConfigureAwait(false);
-            if (extExit != 0)
-            {
-                return new MelodyInstallResult(false, targetDiskPath, espPartPath, dataPartitionPath, $"mke2fs failed on '{dataPartitionPath}' (exit={extExit}): {extOut}");
-            }
-
-            if (!_platform.MountExt4(dataPartitionPath, mountPoint, out string? mountErr))
-            {
-                return new MelodyInstallResult(false, targetDiskPath, espPartPath, dataPartitionPath, $"Failed to mount freshly formatted '{dataPartitionPath}' on '{mountPoint}': {mountErr}");
-            }
-
-            foreach (string subDir in new[] { "apps", "bin", "config", "shared", "state" })
-            {
-                Directory.CreateDirectory(Path.Combine(mountPoint, subDir));
-            }
-
-            int copiedFiles = 0;
-            if (copySourceDir is not null && Directory.Exists(copySourceDir))
-            {
-                copiedFiles = CopyDirectoryRecursive(copySourceDir, mountPoint);
-            }
-
-            copiedFiles += SyncPersistentSharedFrameworks(
-                persistentSharedRoot: Path.Combine(mountPoint, "shared"),
-                runtimeSharedRoot: MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot);
-
-            _platform.SyncMount(mountPoint);
-
-            string summary = $"Formatted standalone MelodyData partition '{dataPartitionPath}' as ext4 on '{mountPoint}' (copied={copiedFiles} file(s)).";
-            _logger?.Info("installer", summary);
-            return new MelodyInstallResult(true, targetDiskPath, espPartPath, dataPartitionPath, summary, Layout: null, CopiedFiles: copiedFiles);
+            return new MelodyInstallResult(true, diskPath, espPath, dataPath, summary, layout, copiedFiles);
         }
         finally
         {
@@ -421,10 +374,7 @@ public sealed class MelodyInstaller
             Span<byte> buf = stackalloc byte[2];
             using var fs = new FileStream(devicePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             fs.Seek(1024 + 0x38, SeekOrigin.Begin);
-            if (fs.Read(buf) < 2)
-            {
-                return false;
-            }
+            fs.ReadExactly(buf);
 
             return System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf) == 0xEF53;
         }
@@ -434,57 +384,34 @@ public sealed class MelodyInstaller
         }
     }
 
-    /// <summary>
-    /// Returns <see langword="true"/> when the leading 8 KiB of <paramref name="devicePath"/> are all zero bytes.
-    /// </summary>
-    public static bool IsPartitionBlank(string devicePath)
+    /// <summary>Checks an entire partition for zeroes. Unreadable or truncated devices are never considered blank.</summary>
+    public static bool IsPartitionBlank(string devicePath) => IsPartitionBlank(devicePath, null, CancellationToken.None);
+
+    private static bool IsPartitionBlank(string devicePath, long? expectedBytes, CancellationToken cancellationToken)
     {
+        // Superblocks and user data can start far beyond the first 8 KiB. Only scan on first install,
+        // never on the warm ext4 mount path. Linux block devices report st_size == 0.
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(1024 * 1024);
         try
         {
-            if (!File.Exists(devicePath))
+            using var stream = new FileStream(devicePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            long total = 0;
+            while (true)
             {
-                return false;
-            }
-
-            byte[] buf = ArrayPool<byte>.Shared.Rent(8192);
-            try
-            {
-                using var fs = new FileStream(devicePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                int total = 0;
-                while (total < 8192)
-                {
-                    int read = fs.Read(buf, total, 8192 - total);
-                    if (read <= 0)
-                    {
-                        break;
-                    }
-
-                    total += read;
-                }
-
-                if (total == 0)
-                {
-                    return false;
-                }
-
-                for (int i = 0; i < total; i++)
-                {
-                    if (buf[i] != 0)
-                    {
-                        return false;
-                    }
-                }
-
-                return true;
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(buf);
+                cancellationToken.ThrowIfCancellationRequested();
+                int read = stream.Read(buffer);
+                if (read == 0) return total >= 8192 && (expectedBytes is null || total == expectedBytes);
+                if (buffer.AsSpan(0, read).ContainsAnyExcept((byte)0)) return false;
+                total += read;
             }
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
             return false;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 
@@ -509,8 +436,8 @@ public sealed class MelodyInstaller
     private static void WriteInstallManifest(
         string mountPoint,
         string diskPath,
-        string part1Path,
-        string part2Path,
+        string espPath,
+        string dataPath,
         GptPartitionLayout layout)
     {
         string configDir = Path.Combine(mountPoint, "config");
@@ -521,9 +448,9 @@ public sealed class MelodyInstaller
                       $"  \"installedAtUtc\": \"{DateTimeOffset.UtcNow:O}\",\n" +
                       $"  \"diskPath\": \"{EscapeJson(diskPath)}\",\n" +
                       $"  \"diskGuid\": \"{layout.DiskGuid:D}\",\n" +
-                      $"  \"espPartition\": \"{EscapeJson(part1Path)}\",\n" +
+                      $"  \"espPartition\": \"{EscapeJson(espPath)}\",\n" +
                       $"  \"espGuid\": \"{layout.EspPartition.UniqueGuid:D}\",\n" +
-                      $"  \"dataPartition\": \"{EscapeJson(part2Path)}\",\n" +
+                      $"  \"dataPartition\": \"{EscapeJson(dataPath)}\",\n" +
                       $"  \"dataGuid\": \"{layout.DataPartition.UniqueGuid:D}\",\n" +
                       "  \"dataFileSystem\": \"ext4\"\n" +
                       "}\n";
@@ -897,6 +824,10 @@ public sealed class LinuxInstallerStoragePlatform : IInstallerStoragePlatform
             using (fd)
             using (FdLease lease = fd.Borrow())
             {
+                // The GPT reader/writer currently addresses 512-byte logical sectors only.
+                if (LinuxBlockDevice.GetLogicalSectorSize(lease.Fd).TryGetValue(out int bytes) &&
+                    bytes != GptDiskFormatter.SectorSize)
+                    return 0;
                 var sizeRes = LinuxBlockDevice.GetSizeBytes(lease.Fd);
                 if (sizeRes.TryGetValue(out ulong sizeBytes))
                 {

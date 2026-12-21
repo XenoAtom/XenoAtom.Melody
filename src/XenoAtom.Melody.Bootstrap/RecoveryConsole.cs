@@ -27,7 +27,7 @@ public enum RecoveryAction
 
 /// <summary>
 /// Immutable PID 1 serial recovery console entered when no healthy OS generation can be launched.
-/// Supports <c>help</c>, <c>status</c>, <c>logs</c>, <c>rebuild</c>, <c>rollback</c>, <c>reboot</c>, and <c>poweroff</c>.
+/// Supports <c>help</c>, <c>status</c>, <c>logs</c>, <c>disks</c>, <c>install</c>, <c>rebuild</c>, <c>rollback</c>, <c>reboot</c>, and <c>poweroff</c>.
 /// </summary>
 public sealed class RecoveryConsole
 {
@@ -115,7 +115,7 @@ public sealed class RecoveryConsole
                         await _output.WriteLineAsync("  status        - Show boot record, active generation, and kernel features").ConfigureAwait(false);
                         await _output.WriteLineAsync("  logs          - Show recent bounded ring logger entries").ConfigureAwait(false);
                         await _output.WriteLineAsync("  disks         - List detected block storage devices and partition status").ConfigureAwait(false);
-                        await _output.WriteLineAsync("  install <dev> - Partition (GPT), format (FAT32 ESP + ext4 via mke2fs), and install Melody").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  install <dev> - Erase a writable whole disk and install Melody (standalone MelodyOS disks are protected)").ConfigureAwait(false);
                         await _output.WriteLineAsync("  rebuild       - Run isolated offline build and attempt boot").ConfigureAwait(false);
                         await _output.WriteLineAsync("  rollback      - Roll back to previous known-good generation").ConfigureAwait(false);
                         await _output.WriteLineAsync("  reboot        - Sync filesystems and restart system").ConfigureAwait(false);

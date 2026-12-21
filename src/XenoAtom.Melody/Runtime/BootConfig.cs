@@ -116,7 +116,7 @@ public sealed class BootConfig
     public string? InstallTarget { get; }
 
     /// <summary>
-    /// Gets a value indicating whether <c>melody.install_force=1</c> was explicitly passed to allow wiping a non-blank target disk.
+    /// Gets a value indicating whether <c>melody.install_force=1</c> was explicitly passed to allow wiping a named non-blank target disk. Automatic targets and standalone MelodyOS disks are never force-wiped.
     /// </summary>
     public bool InstallForce { get; }
 

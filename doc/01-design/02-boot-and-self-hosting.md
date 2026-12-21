@@ -89,9 +89,9 @@ flowchart TD
     Root["/ (rootfs from ~10 MiB initramfs.cpio.zst)"]
     Root --> Init["/init, /lib/ld-musl*, /lib/modules/, /sbin/mke2fs+mkfs.fat, /etc/"]
     Root --> KernelFS["/proc, /sys, /sys/fs/cgroup, /dev, /dev/pts, /dev/shm, /run, /tmp"]
-    Root --> MntOs["/mnt/os (erofs RO, /dev/vda serial=melody-os)"]
+    Root --> MntOs["/mnt/os (EROFS: raw melody-os or GPT MelodyOS)"]
     Root --> Usr["/usr (bind-mounted RO from /mnt/os/usr)"]
-    Root --> Melody["/melody (ext4 RW on /dev/vdb2, or rootfs in stateless dev)"]
+    Root --> Melody["/melody (ext4 RW on MelodyData, or rootfs in stateless dev)"]
 
     MntOs -. "RO bind mount" .-> Usr
     MntOs -. "RO bind mount (--hw-gpu)" .-> Fw["/lib/firmware"]
@@ -119,11 +119,11 @@ flowchart TD
 | `/dev/shm` | RAM | `tmpfs` | `size=128m,nodev,nosuid,noexec` (`1777`) | POSIX shared memory |
 | `/run` | RAM | `tmpfs` | `size=64m,nodev,nosuid,noexec` | Volatile Stage 1/2 runtime state (`/run/melody-system`) |
 | `/tmp` | RAM | `tmpfs` | `size=256m,nodev,nosuid,noexec` (`1777`) | Volatile temporary files |
-| `/mnt/os` | `/dev/vda` (`melody-os.erofs`) | `erofs` | `ro,nosuid,nodev` (~387 MiB on disk) | Immutable read-only OS image (`usr/`, `melody/` seed, optional `lib/firmware/`) demand-paged directly from block storage |
+| `/mnt/os` | raw `melody-os.erofs` or GPT `MelodyOS` | `erofs` | `ro,nosuid,nodev` (~387 MiB on disk) | Immutable read-only OS image (`usr/`, `melody/` seed, optional `lib/firmware/`) demand-paged directly from block storage |
 | `/usr` | `/mnt/os/usr` | bind (`erofs`) | `ro,nosuid,nodev` | All native runtime libraries (`/usr/lib`), shared data (`/usr/share`), pinned `.NET 11` runtime (`/usr/dotnet/shared/Microsoft.NETCore.App/11.0.x/`), and content-addressed `XenoAtom.Melody.App/0.1.0-g<hash8>/` |
 | `/lib/firmware` *(only `--hw-gpu`)* | `/mnt/os/lib/firmware` | bind (`erofs`) | `ro,nosuid,nodev` | Pinned bare-metal Intel/AMD/NVIDIA GPU microcode blobs |
 | `/usr/dotnet/shared/XenoAtom.Melody.App` *(only after upgrade)* | RAM symlinks | `tmpfs` | `size=1m,nodev,nosuid,noexec` | Mounted dynamically only when `/melody/shared/` holds older persisted framework versions; symlinks both `/mnt/os/.../<booted>` and `/melody/shared/.../<older>` so rolled-back generations resolve their exact original framework closure |
-| `/melody` | `/dev/vdb2` (`MelodyData`) or root RAM (stateless) | `ext4` (persistent) / `rootfs` (stateless) | `nosuid,nodev` | Supervisor-owned `bin/gen-<id>/` (`XenoAtom.Melody.System.*` + `generation-manifest.json`, `boot-record.json`), `apps/<id>/` (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, `melody-app.json`), `shared/XenoAtom.Melody.App/<ver>/`, `config/` (`install-manifest.json`, policies), and per-app `state/` *(optional `src/`, `obj/`, `packages/` only when `melody.mode=selfhost` is used; GPT Partition 1 `/dev/vdb1` is the 64 MiB FAT32 `MelodyEFI` ESP, kept unmounted during normal runtime)* |
+| `/melody` | `MelodyData` (direct: partition 2, UEFI: partition 3) or RAM (stateless) | `ext4` (persistent) / `rootfs` (stateless) | `nosuid,nodev` | Supervisor-owned `bin/gen-<id>/` (`XenoAtom.Melody.System.*` + `generation-manifest.json`, `boot-record.json`), `apps/<id>/` (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, `melody-app.json`), `shared/XenoAtom.Melody.App/<ver>/`, `config/` (`install-manifest.json`, policies), and per-app `state/` *(optional `src/`, `obj/`, `packages/` only when `melody.mode=selfhost` is used; GPT Partition 1 is the FAT32 `MelodyEFI` ESP, kept unmounted during normal runtime)* |
 
 ### Confined App Filesystem View (Landlock ABI v6+)
 
@@ -135,7 +135,7 @@ Distributed applications under `/melody/apps/<id>/` (such as `melody.demo`, UID/
 
 Initially retain the initramfs root with payload mounts beneath it; `pivot_root` is not available on initial rootfs. Tmpfs payload profiles are explicitly **nonpersistent**.
 
-Durable V1 needs ownership, symlinks, case sensitivity, atomic rename and `fsync`. FAT32 is an ESP/archive carrier, not the build filesystem. First-boot installation is handled by `MelodyInstaller` (resolved in [Q5](07-open-questions.md#q5-persistent-storage-with-a-managed-builder)): `GptDiskFormatter` writes a pure-C# GPT table (`MelodyEFI` + `MelodyData`), triggers `BLKFLSBUF`+`BLKRRPART` via `LinuxBlockDevice`, invokes pinned Alpine `v3.25` `/sbin/mkfs.fat` and `/sbin/mke2fs` directly through `xenolinux_spawn` (zero `/bin/sh`), mounts Partition 2 onto `/melody`, migrates staged generations/symlinks, and writes `/melody/config/install-manifest.json`. Non-blank foreign disks are refused unless explicitly confirmed (`melody.install_force=1` or interactive `YES` in the recovery console); subsequent boots detect the Melody GPT layout and mount persistent storage directly without reformatting. Never auto-format state after a mount failure.
+Durable V1 needs ownership, symlinks, case sensitivity, atomic rename and `fsync`. FAT32 is an ESP/archive carrier, not the build filesystem. First-boot installation is handled by `MelodyInstaller` (resolved in [Q5](07-open-questions.md#q5-persistent-storage-with-a-managed-builder)): `GptDiskFormatter` writes a pure-C# GPT table (`MelodyEFI` + `MelodyData`), triggers `BLKFLSBUF`+`BLKRRPART` via `LinuxBlockDevice`, invokes pinned Alpine `v3.25` `/sbin/mkfs.fat` and `/sbin/mke2fs` directly through `xenolinux_spawn` (zero `/bin/sh`), mounts Partition 2 onto `/melody`, migrates staged generations/symlinks, and writes `/melody/config/install-manifest.json`. For a [standalone UEFI disk](06-build-qemu-and-mcp.md#storage-and-uefi), the host has already written the GPT, ESP and OS. Stage 1 initializes only a verified blank `MelodyData` partition, using the same seeding and manifest steps. Never auto-format state after a mount failure.
 
 [^landlock]: [Linux 6.12 Landlock configuration and ABI probing](https://docs.kernel.org/6.12/userspace-api/landlock.html#kernel-support).
 [^modules]: [Linux `finit_module` compression and version checks](https://man7.org/linux/man-pages/man2/finit_module.2.html).

@@ -7,12 +7,65 @@ using XenoAtom.Linux.Process;
 using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody.Bootstrap.Tests;
 
 [TestClass]
 public sealed class BootstrapControllerTests
 {
+    [TestMethod]
+    public void AutoInstall_PinsStandaloneDiskAndRefusesAmbiguousOrReadOnlyTargets()
+    {
+        var blank = new GptInspectionResult(DiskPartitionTableKind.Blank, null, [], false, false);
+        var other = new BlockDeviceInfo("vda", "/dev/vda", 256L << 20, false, false, "", "", blank, []);
+        var standalone = new GptInspectionResult(DiskPartitionTableKind.Gpt, Guid.NewGuid(),
+        [
+            new(1, GptDiskFormatter.EfiSystemPartitionTypeGuid, Guid.NewGuid(), 2048, 9999, 0, "MelodyEFI"),
+            new(2, GptDiskFormatter.LinuxRootX64TypeGuid, Guid.NewGuid(), 10000, 19999, 0, "MelodyOS"),
+            new(3, GptDiskFormatter.LinuxFilesystemDataTypeGuid, Guid.NewGuid(), 20000, 99999, 0, "MelodyData"),
+        ], true, true);
+        var boot = other with { Name = "vdb", DevicePath = "/dev/vdb", Inspection = standalone };
+        Assert.AreEqual(boot, LinuxBootstrapPlatform.SelectInstallDisk([other, boot], "auto", "/dev/vdb2"));
+        Assert.IsNull(LinuxBootstrapPlatform.SelectInstallDisk([other, boot with { IsReadOnly = true }], "auto", "/dev/vdb2"));
+        Assert.IsNull(LinuxBootstrapPlatform.SelectInstallDisk([other], "auto", "/dev/vdb2"));
+        Assert.IsNull(LinuxBootstrapPlatform.SelectInstallDisk([other, boot], "auto", null));
+        Assert.IsNull(LinuxBootstrapPlatform.SelectInstallDisk([boot], "/dev/vdb2", null));
+        Assert.IsNull(LinuxBootstrapPlatform.SelectInstallDisk([boot with { IsReadOnly = true }], "/dev/vdb", null));
+        Assert.AreEqual(other, LinuxBootstrapPlatform.SelectInstallDisk(
+            [boot with { Inspection = blank, IsReadOnly = true }, other], "auto", "/dev/vdb"));
+        StringAssert.Contains(BlockDeviceDiscovery.FormatDiskTable([boot]), "MelodyOS");
+        StringAssert.Contains(BlockDeviceDiscovery.FormatDiskTable([boot]), "/dev/vdb3");
+    }
+
+    [TestMethod]
+    public void OsDiscovery_RequiresErofsAndUniqueCompatiblePartition()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-os-probe-").FullName;
+        try
+        {
+            var inspection = new GptInspectionResult(DiskPartitionTableKind.Gpt, Guid.NewGuid(),
+            [
+                new(1, GptDiskFormatter.EfiSystemPartitionTypeGuid, Guid.NewGuid(), 2048, 9999, 0, "MelodyEFI"),
+                new(2, GptDiskFormatter.LinuxRootArm64TypeGuid, Guid.NewGuid(), 10000, 19999, 0, "MelodyOS"),
+            ], true, true);
+            var disk = new BlockDeviceInfo("nvme0n1", Path.Combine(root, "nvme0n1"), 256L << 20, true, false, "", "", inspection, []);
+            string part = disk.DevicePath + "p2";
+            File.WriteAllBytes(part, new byte[4096]);
+            Assert.IsNull(LinuxBootstrapPlatform.SelectOsImageDevice([disk], arm64: true));
+            using (var file = File.OpenWrite(part))
+            {
+                file.Position = 1024;
+                file.Write([0xe2, 0xe1, 0xf5, 0xe0]);
+            }
+            Assert.AreEqual(part, LinuxBootstrapPlatform.SelectOsImageDevice([disk], arm64: true));
+            Assert.IsNull(LinuxBootstrapPlatform.SelectOsImageDevice([disk], arm64: false));
+            Assert.IsNull(LinuxBootstrapPlatform.SelectOsImageDevice(
+                [disk, disk with { DevicePath = Path.Combine(root, "vda") }], arm64: true));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [TestMethod]
     public void SourceIdentityUsesInstalledSdkVersionsRatherThanBootstrapRuntimeVersion()
     {

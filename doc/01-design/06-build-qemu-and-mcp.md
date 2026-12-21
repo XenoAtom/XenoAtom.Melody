@@ -15,7 +15,7 @@ Run ordinary solution commands from `src` (or pass `src/XenoAtom.Melody.slnx`) s
 | `dotnet run --project src/XenoAtom.Melody.Builder -- run` | Launch an explicit kernel/initrd or UEFI disk using a typed cross-platform QEMU profile |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- lock --update` / `verify-lock` / `fetch` | Refresh or validate `substrate.lock.json` (root-seeded transitive closure) and populate `.melody-cache/` |
 
-All commands support `--offline` (failing cleanly on cache misses without network retries), `--arch x86_64|aarch64`, and `--lock` / `--cache` overrides.
+Place global `--offline`, `--arch x86_64|aarch64`, `--lock` and `--cache` options before the command. `dev` also accepts `--arch` after the command name.
 
 ## Image Pipeline
 
@@ -46,19 +46,34 @@ flowchart LR
 
 ### Cross-OS NativeAOT & Native Shim Builds
 
-`XenoAtom.Melody.Builder` cross-builds both native guest artifacts directly from Windows, Linux, or macOS using the pinned Zig `0.14.0` toolchain (`.zip` on Windows; `.tar.xz` with `tar -xJf` → `tar -I unxz` → `busybox tar -xJf` extraction on Unix):
+`XenoAtom.Melody.Builder` cross-builds native guest artifacts directly from Windows, Linux, or macOS using the pinned Zig `0.14.0` toolchain (`.zip` on Windows; `.tar.xz` with `tar -xJf` → `tar -I unxz` → `busybox tar -xJf` extraction on Unix):
 
 - **Freestanding shim (`NativeShimBuilder`):** Compiles `src/native/xenoatom_linux/` with `zig cc -target <arch>-linux-musl -nostdlib -ffreestanding -fPIC -shared` and verifies zero `DT_NEEDED`, non-executable stack, RELRO+NOW, and `XENOLINUX_1.0` exports via `ElfInspector.AuditFreestandingShim`.
-- **Freestanding UEFI loader (`NativeUefiBootBuilder`):** Compiles `src/native/melody_boot/melody_boot.c` with `zig cc -target x86_64-uefi|aarch64-uefi -ffreestanding -nostdlib` into ~16 KiB `BOOTX64.EFI` / `BOOTAA64.EFI` and verifies PE32+, machine, `Subsystem.EfiApplication`, and zero DLL imports via `LibObjectFile.PE`.
+- **Freestanding UEFI loader (`NativeUefiBootBuilder`):** Compiles `src/native/melody_boot/melody_boot.c` with `zig cc -target x86_64-uefi|aarch64-uefi -ffreestanding -nostdlib` into ~16 KiB `BOOTX64.EFI` / `BOOTAA64.EFI` and verifies PE32+, machine, `Subsystem.EfiApplication`, a file-backed executable entry point, a `DIR64` relocation and zero DLL imports via `LibObjectFile.PE`. The dev build checks the kernel's EFI subsystem, architecture and entry point separately.
 - **Stage 1 NativeAOT `/init` (`NativeAotCrossBuilder`):** Extracts `ld-musl-<arch>.so.1` and `libgcc_s.so.1` directly from the cached Alpine `musl` and `libgcc` `.apk` packages, compiles a host-native Zig linker wrapper (`melody-zig-cc-<arch>`), and invokes `dotnet publish -r linux-musl-<arch> -p:PublishAot=true -p:DisableUnsupportedError=true -p:LinkerFlavor=lld` with `-nodefaultlibs -Wl,-dynamic-linker,/lib/ld-musl-<arch>.so.1`. `ValidateBootstrapElf` verifies the resulting ~4.5 MiB ELF64 PIE carries the exact `PT_INTERP` and `DT_NEEDED: libc.musl-<arch>.so.1` required for `dlopen(libxenoatom_linux.so)` at runtime (verified on both Windows and Linux hosts, booting live in QEMU).[^aot]
 - **Release seeds:** For CI reproducibility and immutable release builds, Linux CI can still publish and pin verified `/init` seeds alongside `substrate.lock.json`.
 
 ## Storage and UEFI
 
-Direct kernel/initramfs + tmpfs is nonpersistent bring-up. Two durable storage workflows are supported:
+Direct kernel/initramfs + tmpfs is nonpersistent bring-up. Two disk workflows are supported:
 
 - **Direct-boot persistent disk (`melody-builder dev --persistent`):** Creates a blank raw disk image and boots with `melody.install=auto`: on Boot #1, Stage 1 `MelodyInstaller` partitions the disk in pure C# (GPT: FAT32 `MelodyEFI` + ext4 `MelodyData`), formats directly with pinned Alpine `mkfs.fat` and `mke2fs` (zero `/bin/sh`), and copies staged `/melody` generations onto persistent ext4; on subsequent boots, Stage 1 detects the Melody GPT layout and mounts `MelodyData` directly without reformatting.
-- **Standalone UEFI disk boot (`melody-builder dev --uefi`, optionally with `--persistent`):** `DiskImageBuilder` emits a single GPT disk (`melody-uefi.img`) with a UEFI 2.10 Protective MBR (`StartingLBA = 1`), Partition 1 `MelodyEFI` (64 MiB FAT32 containing `/EFI/BOOT/BOOT{X64,AA64}.EFI`, `/EFI/BOOT/melody-boot.cfg`, `/melody/vmlinuz`, `/melody/initramfs.cpio.zst`), Partition 2 `MelodyOS` (read-only EROFS OS rootfs), and optional Partition 3 `MelodyData` (blank space formatted as ext4 on first boot by Stage 1 without touching ESP or `MelodyOS`). `QemuFirmwareLocator` discovers OVMF/AAVMF firmware and resets a private per-VM blank NVRAM file (`uefi-vars.fd`) so QEMU boots solely through `/EFI/BOOT/BOOT{X64,AA64}.EFI` with zero `-kernel`/`-initrd`/`-append` flags.[^efi] FAT32 remains an ESP/archive carrier, not the build filesystem. See [Q12](07-open-questions.md#q12-standalone-uefi-boot).
+- **Standalone UEFI disk boot (`dev --uefi`):** A single GPT disk has a protective MBR starting at LBA 1 and a FAT32 `MelodyEFI` ESP (64 MiB by default, grown for larger boot files). Firmware starts `/EFI/BOOT/BOOTX64.EFI` or `BOOTAA64.EFI`. The loader reads `melody-boot.cfg` beside it and loads the kernel and initramfs from `/melody/` on the ESP.[^efi] Partition 2 is the architecture-specific read-only `MelodyOS` EROFS root. Without a third partition, state lives in RAM.
+
+```sh
+# Create once; --disk-size is the size of partition 3, not the whole UEFI disk.
+melody-builder dev --uefi --persistent --disk-size 1024 --no-run
+# Boot repeatedly, preserving the disk but resetting firmware variables.
+melody-builder dev --uefi --no-build
+# Example custom ARM64 disk; supply the same --arch and --disk for reuse.
+melody-builder dev --arch aarch64 --uefi --disk ./arm64.img --no-run
+melody-builder dev --arch aarch64 --uefi --disk ./arm64.img --no-build
+```
+
+- **Disk ownership:** A UEFI build refuses to replace *any* existing image, including `out/dev-<arch>/melody-uefi.img`. Use a new path to rebuild. A custom `--disk` implies persistence on creation. The minimum `--disk-size` is 128 MiB for UEFI data (130 MiB for a direct-boot disk including the ESP and GPT margins). `--no-build` checks the existing GPT, target architecture and fallback loader; it cannot change the ESP command line, resize the disk or add a partition. `--persistent` then requires an existing third partition.
+- **First boot:** With `melody.install=auto`, Stage 1 selects the writable parent of the mounted `MelodyOS`, not another disk. It verifies both GPT copies and reads the entire data partition before formatting a blank `MelodyData`. This one-time check scales with partition size. A later boot mounts ext4 directly. Neither `melody.install_force=1` nor the recovery installer will repartition a recognized standalone disk.
+- **Firmware:** Auto-discovery looks for matching raw split OVMF/AAVMF files beside QEMU and in system firmware directories. To override, use `--firmware-code <path> --firmware-vars <clean-template>`; known code names can infer a sibling template. ARM64 `virt` needs **two 64 MiB** pflash files and uses `ttyAMA0` (x64: `ttyS0`). Under the VM lock the runner refreshes `vm/uefi-vars.fd` from the template, then boots `virtio-blk` with `bootindex=1` and no `-kernel`, `-initrd` or `-append`. Use a clean template without custom boot entries. This unsigned loader does not implement Secure Boot.
+- **CLI scope:** `--uefi` belongs to `dev`. The lower-level `build` and `pack` commands accept `--efi-loader`; there is no `image` command. `run --disk … --firmware-code … --firmware-vars …` expects a **private writable copy**, not the system template. See [Q12](07-open-questions.md#q12-standalone-uefi-boot) for the loader contract.
 
 ## QEMU Profiles
 
@@ -120,7 +135,7 @@ The dev channel is admin-equivalent: enable explicitly, bind to the VM session, 
 | **M2 — Boot & PnP** | **Implemented & verified** | Alpine `v3.25` (`Linux 7.3.10-0-lts`, Landlock ABI v11) boots NativeAOT PID 1; 261 compressed `.ko.gz` modules packed; `DeviceManager` coldplug + live QMP `device_add` hotplug (`virtio-net-pci`, `usb-kbd`); least-privilege `/dev` rules; serial recovery, orphan reaping, `SIGCHLD` reset, entropy, and shutdown |
 | **M3 — Runtime & Shared Framework** | **Implemented & verified (x64)** | Production split rootfs (~10 MiB `initramfs.cpio.zst` + pure-C# read-only `melody-os.erofs` demand-paged `/usr`) boots NativeAOT PID 1 in `< 1 s` and prebuilt Stage 2 + confined `/melody/apps/melody.demo` `PASS` in **~3.5 s**; layered `/usr/dotnet/shared/XenoAtom.Melody.App/0.1.0-g<hash8>` over `Microsoft.NETCore.App` verified live with `.NET 11` `hostfxr` + `generation-manifest.json`; opt-in `melody.mode=selfhost` cold/warm offline build also verified on ext4 |
 | **M4 — Graphics/input** | **Implemented & verified (x64)** | `LavapipeDrmSwapchain` (`Mesa 26.3.2`, `llvmpipe LLVM 23.1.6`, `Vulkan 1.4.360`) → dumb-buffer Atomic KMS `1280×720` scanout + QMP capture; `evdev` keyboard/tablet + hotplug; `GbmVulkanSwapchain`, `DmaBufSurfaceImporter`, `mesa-dri-gallium`, `mesa-vulkan-{virtio,intel,ati,nouveau}` + `--gpu sw\|venus\|auto` and `--hw-gpu` firmware support |
-| **M5 — Isolation/persistence** | **Implemented & verified (x64)** | Strict Landlock/seccomp confinement, `SOCK_SEQPACKET` + `SCM_RIGHTS`, sealed `memfd` SPSC ring, confined `/melody/apps/melody.demo` V1b app, Melody Installer (pure-C# GPT + pinned `mke2fs`/`mkfs.fat`), and standalone blank-NVRAM OVMF UEFI disk boot ([Q12](07-open-questions.md#q12-standalone-uefi-boot), `melody_boot` + 3-partition GPT cold & warm reboot verified live in ~3.6 s); **remaining:** live `aarch64` QEMU/AAVMF acceptance |
+| **M5 — Isolation/persistence** | **Implemented & verified (x64)** | Strict Landlock/seccomp confinement, `SOCK_SEQPACKET` + `SCM_RIGHTS`, sealed `memfd` SPSC ring, confined `/melody/apps/melody.demo` V1b app, Melody Installer (pure-C# GPT + pinned `mke2fs`/`mkfs.fat`), and standalone blank-NVRAM OVMF UEFI disk boot ([Q12](07-open-questions.md#q12-standalone-uefi-boot), `melody_boot` + 3-partition GPT cold & warm reboot verified live in ~3.6 s); **remaining:** full ARM64 Melody/DemoApp acceptance (AAVMF → Linux → minimal `/init` smoke-tested) |
 
 [^aot]: [Microsoft NativeAOT cross-compilation support](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/cross-compile).
 [^efi]: [Linux EFI stub and initrd/load options](https://www.kernel.org/doc/html/latest/admin-guide/efi-stub.html).

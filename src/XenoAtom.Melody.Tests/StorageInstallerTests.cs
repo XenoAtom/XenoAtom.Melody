@@ -4,6 +4,7 @@
 
 using System.Buffers.Binary;
 using System.Text;
+using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Storage;
@@ -364,14 +365,44 @@ public sealed class StorageInstallerTests
             Directory.CreateDirectory(Path.Combine(stageDir, "bin", "gen-uefi"));
             File.WriteAllText(Path.Combine(stageDir, "bin", "gen-uefi", "boot-record.json"), "{}");
 
-            // Create blank 16 KiB partition file
-            File.WriteAllBytes(part3Path, new byte[16384]);
+            // Exercise the real host GPT writer against the Stage 1 reader, not just a file named vda3.
+            using var os = new MemoryStream(new byte[4096]);
+            var disk = DiskImageBuilder.BuildToFile(diskPath, new DiskImageBuildOptions
+            {
+                EfiLoaderBytes = [1], KernelBytes = [2], InitramfsBytes = [3],
+                OsPartitionImageStream = os, BlankDataPartitionSizeBytes = GptLayoutOptions.MinimumDataSizeBytes,
+            });
+            GptInspectionResult inspection;
+            using (var stream = File.OpenRead(diskPath))
+            {
+                inspection = GptDiskFormatter.Inspect(stream, stream.Length);
+            }
+            Assert.IsTrue(inspection.HasStandaloneMelodyOsLayout);
+            Assert.IsTrue(inspection.BackupHeaderValid);
+            Assert.AreEqual(3, inspection.MelodyDataPartition?.PartitionNumber);
+            using (var partition = File.Create(part3Path))
+            {
+                partition.SetLength(GptLayoutOptions.MinimumDataSizeBytes);
+            }
             Assert.IsTrue(MelodyInstaller.IsPartitionBlank(part3Path));
             Assert.IsFalse(MelodyInstaller.HasExt4Superblock(part3Path));
 
             var runner = new FakeInstallerCommandRunner();
-            var platform = new FakeInstallerStoragePlatform(512L * 1024 * 1024);
+            var platform = new FakeInstallerStoragePlatform(disk.TotalSizeBytes);
             var installer = new MelodyInstaller(runner, platform, new BoundedRingLogger(32, TextWriter.Null));
+
+            var forced = await installer.InstallAsync(new MelodyInstallOptions
+            {
+                TargetDiskPath = diskPath, MountPoint = mountDir, StageSourceDirectory = stageDir,
+                AllowOverwriteExisting = true, Mke2fsPath = fakeMke2fs,
+            });
+            Assert.IsFalse(forced.Succeeded, "Even a forced whole-disk recovery install must not destroy MelodyOS.");
+
+            File.WriteAllBytes(diskPath + "2", new byte[16384]);
+            var wrongPartition = await installer.FormatExistingDataPartitionAsync(
+                diskPath, diskPath + "2", mountDir, stageDir, allowOverwrite: true, mke2fsPath: fakeMke2fs);
+            Assert.IsFalse(wrongPartition.Succeeded);
+            Assert.AreEqual(0, runner.Invocations.Count);
 
             MelodyInstallResult ok = await installer.FormatExistingDataPartitionAsync(
                 diskPath,
@@ -388,6 +419,17 @@ public sealed class StorageInstallerTests
             Assert.IsTrue(platform.Synced);
             Assert.IsFalse(platform.ReReadCalled, "Must not modify GPT when formatting an existing MelodyData partition.");
             Assert.IsTrue(File.Exists(Path.Combine(mountDir, "bin", "gen-uefi", "boot-record.json")));
+
+            string manifest = File.ReadAllText(Path.Combine(mountDir, "config", "install-manifest.json"));
+            StringAssert.Contains(manifest, inspection.DiskGuid!.Value.ToString("D"));
+            StringAssert.Contains(manifest, inspection.MelodyDataPartition!.UniqueGuid.ToString("D"));
+            StringAssert.Contains(manifest, "vda3");
+
+            // A valid prefix is not enough for a destructive operation: require the declared size.
+            File.WriteAllBytes(part3Path, new byte[16384]);
+            Assert.IsFalse((await installer.FormatExistingDataPartitionAsync(
+                diskPath, part3Path, mountDir, stageDir, mke2fsPath: fakeMke2fs)).Succeeded);
+            Assert.AreEqual(1, runner.Invocations.Count);
 
             // Write ext4 superblock magic (0xEF53 at offset 1024 + 0x38 = 1080) and confirm safety gate refuses overwrite
             byte[] ext4Buf = new byte[4096];
@@ -411,6 +453,75 @@ public sealed class StorageInstallerTests
         {
             Directory.Delete(tempDir, recursive: true);
         }
+    }
+
+    [TestMethod]
+    public async Task Installer_RefusesUndersizedDirectDiskBeforeWritingGpt()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            var runner = new FakeInstallerCommandRunner();
+            var installer = new MelodyInstaller(runner, new FakeInstallerStoragePlatform(128L << 20));
+            var result = await installer.InstallAsync(new MelodyInstallOptions
+            {
+                TargetDiskPath = path, Mke2fsPath = path, AllowOverwriteExisting = true, StageSourceDirectory = null,
+            });
+            Assert.IsFalse(result.Succeeded);
+            StringAssert.Contains(result.Message, "130 MiB");
+            Assert.AreEqual(0L, new FileInfo(path).Length);
+            Assert.AreEqual(0, runner.Invocations.Count);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [TestMethod]
+    public void BlankPartitionProbe_RejectsShortReadsAndDataBeyondPrefix()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, new byte[7]);
+            Assert.IsFalse(MelodyInstaller.IsPartitionBlank(path));
+            using (var stream = File.OpenWrite(path))
+            {
+                stream.Position = 2 * 1024 * 1024;
+                stream.WriteByte(42);
+            }
+            Assert.IsFalse(MelodyInstaller.IsPartitionBlank(path));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [TestMethod]
+    public void GptDiskFormatter_RejectsDamagedBackupArrayAndShortPrimaryReads()
+    {
+        using var disk = new MemoryStream();
+        disk.SetLength(136L << 20);
+        GptDiskFormatter.Format(disk, disk.Length);
+        disk.Position = disk.Length - 1024;
+        disk.WriteByte(0xff);
+        var inspection = GptDiskFormatter.Inspect(disk, disk.Length);
+        Assert.IsTrue(inspection.PrimaryHeaderValid);
+        Assert.IsFalse(inspection.BackupHeaderValid);
+        using var shortDisk = new MemoryStream(new byte[1024]);
+        Assert.AreNotEqual(DiskPartitionTableKind.Blank, GptDiskFormatter.Inspect(shortDisk, disk.Length).Kind);
+    }
+
+    [TestMethod]
+    public void GptDiskFormatter_RejectsAmbiguousPartitionIdentitiesBeforeWriting()
+    {
+        using var disk = new MemoryStream();
+        var id = Guid.NewGuid();
+        foreach (var options in new GptLayoutOptions[]
+        {
+            new() { DiskGuid = Guid.Empty },
+            new() { EspPartitionGuid = id, DataPartitionGuid = id },
+            new() { DataPartitionName = "MelodyEFI" },
+            new() { DataPartitionName = new string('x', 36) },
+        })
+            Assert.ThrowsExactly<ArgumentException>(() => GptDiskFormatter.Format(disk, 160L << 20, options));
+        Assert.AreEqual(0L, disk.Length);
     }
 
     [TestMethod]

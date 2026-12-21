@@ -27,7 +27,7 @@ public sealed record BlockDeviceInfo(
 }
 
 /// <summary>
-/// Discovers writable block storage devices via Linux <c>/sys/block</c> and computes Linux partition device paths.
+/// Discovers block storage devices via Linux <c>/sys/block</c> and computes Linux partition device paths.
 /// </summary>
 public static class BlockDeviceDiscovery
 {
@@ -114,16 +114,28 @@ public static class BlockDeviceDiscovery
     {
         if (disks.Count == 0)
         {
-            return "No writable block storage devices detected under /sys/block.";
+            return "No block storage devices detected under /sys/block.";
         }
 
         var sb = new StringBuilder();
         sb.AppendLine("Detected block storage devices:");
         foreach (BlockDeviceInfo disk in disks)
         {
-            string state = disk.Inspection.HasMelodyLayout
-                ? "GPT (Melody installed)"
-                : disk.Inspection.Kind.ToString();
+            string state = disk.Inspection.Kind.ToString();
+            if (disk.Inspection.Kind == DiskPartitionTableKind.Gpt &&
+                (!disk.Inspection.PrimaryHeaderValid || !disk.Inspection.BackupHeaderValid))
+            {
+                state = "GPT (damaged)";
+            }
+            else if (disk.Inspection.HasStandaloneMelodyOsLayout || disk.Inspection.HasMelodyLayout)
+            {
+                string layout = disk.Inspection.HasStandaloneMelodyOsLayout ? "UEFI MelodyOS" : "Melody installed";
+                string data = disk.Inspection.MelodyDataPartition is { } part
+                    ? $"MelodyData={GetPartitionDevicePath(disk.DevicePath, part.PartitionNumber)}"
+                    : "stateless";
+                state = $"GPT ({layout}, {data})";
+            }
+
             string label = string.IsNullOrEmpty(disk.Model) ? disk.Vendor : $"{disk.Vendor} {disk.Model}".Trim();
             string flags = disk.IsReadOnly ? " [RO]" : string.Empty;
             sb.Append("  ")
@@ -159,7 +171,7 @@ public static class BlockDeviceDiscovery
         {
             if (!File.Exists(devicePath))
             {
-                return new GptInspectionResult(DiskPartitionTableKind.Blank, null, [], false, false);
+                return new GptInspectionResult(DiskPartitionTableKind.RawData, null, [], false, false);
             }
 
             using var stream = new FileStream(devicePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);

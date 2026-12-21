@@ -22,6 +22,9 @@ public sealed class QemuRunner : IAsyncDisposable, IDisposable
     private bool _disposed;
     private FileStream? _stateLock;
 
+    // dev owns a fresh template copy. The lower-level run command supplies its own writable store.
+    internal QemuUefiFirmware? FirmwareTemplate { get; init; }
+
     /// <summary>
     /// Initializes a new <see cref="QemuRunner"/> for the specified launch plan.
     /// </summary>
@@ -76,6 +79,12 @@ public sealed class QemuRunner : IAsyncDisposable, IDisposable
         var lockPath = Path.Combine(_plan.VmStateDirectory, ".runner.lock");
         HostPathSafety.RejectLinks(lockPath);
         _stateLock ??= new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        if (FirmwareTemplate is not null)
+        {
+            // Only refresh NVRAM after acquiring the private VM lock. A second launcher
+            // must not truncate the store being used by the first QEMU process.
+            QemuFirmwareLocator.PreparePerVmVars(FirmwareTemplate, _plan.VmStateDirectory);
+        }
         CleanupStaleSockets();
 
         var psi = new ProcessStartInfo

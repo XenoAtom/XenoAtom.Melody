@@ -4,6 +4,7 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection.PortableExecutable;
 using System.Text;
@@ -12,6 +13,7 @@ using DiscUtils.Fat;
 using DiscUtils.Partitions;
 using DiscUtils.Streams;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Qemu;
@@ -35,6 +37,9 @@ public sealed class StandaloneUefiBootTests
 
         var arm64Args = NativeUefiBootBuilder.BuildCompileArguments(["melody_boot.c"], "BOOTAA64.EFI", TargetArchitecture.Arm64);
         CollectionAssert.Contains(arm64Args as System.Collections.ICollection, "aarch64-uefi");
+        Assert.IsTrue(x64Args.Contains("-mno-red-zone"));
+        Assert.IsFalse(arm64Args.Contains("-mno-red-zone"));
+        Assert.IsTrue(arm64Args.Contains("-ffixed-x18"));
     }
 
     [TestMethod]
@@ -76,6 +81,32 @@ public sealed class StandaloneUefiBootTests
             Assert.AreEqual(Machine.Amd64, x64Result.PeAudit.Machine);
             Assert.AreEqual(Subsystem.EfiApplication, x64Result.PeAudit.Subsystem);
             Assert.AreEqual(0, x64Result.PeAudit.ImportCount);
+            byte[] x64Loader = await File.ReadAllBytesAsync(x64Out);
+            NativeUefiBootBuilder.ValidateEfiStub(x64Loader, TargetArchitecture.X64);
+            Assert.ThrowsExactly<InvalidDataException>(() => NativeUefiBootBuilder.ValidateEfiStub(x64Loader, TargetArchitecture.Arm64));
+            Assert.ThrowsExactly<InvalidDataException>(() => NativeUefiBootBuilder.ValidateEfiStub([1, 2, 3], TargetArchitecture.X64));
+
+            byte[] original = x64Loader;
+            var rebuilt = await NativeUefiBootBuilder.BuildAsync(new NativeUefiBootBuildOptions
+            {
+                SourceDirectory = sourceDir, OutputFilePath = x64Out, ZigExecutablePath = zig,
+            });
+            CollectionAssert.AreEqual(original, await File.ReadAllBytesAsync(rebuilt.OutputFilePath));
+            Assert.AreEqual(1, Directory.GetFiles(tempDir).Length);
+
+            int peOffset = BinaryPrimitives.ReadInt32LittleEndian(original.AsSpan(0x3c));
+            byte[] changed = (byte[])original.Clone();
+            changed[peOffset + 22] |= 1; // IMAGE_FILE_RELOCS_STRIPPED
+            Assert.IsFalse(NativeUefiBootBuilder.AuditUefiBinary(changed, TargetArchitecture.X64).IsValid);
+            changed = (byte[])original.Clone();
+            using var reader = new PEReader(new MemoryStream(original));
+            int reloc = reader.PEHeaders.SectionHeaders.Single(s => s.Name == ".reloc").PointerToRawData;
+            changed.AsSpan(reloc + 8, 4).Clear(); // padding only, no callback fixup
+            Assert.IsFalse(NativeUefiBootBuilder.AuditUefiBinary(changed, TargetArchitecture.X64).IsValid);
+            changed = (byte[])original.Clone();
+            int dataRva = reader.PEHeaders.SectionHeaders.Single(s => s.Name == ".data").VirtualAddress;
+            BinaryPrimitives.WriteInt32LittleEndian(changed.AsSpan(peOffset + 24 + 16), dataRva);
+            Assert.IsFalse(NativeUefiBootBuilder.AuditUefiBinary(changed, TargetArchitecture.X64).IsValid);
 
             // Wrong-architecture audit must fail
             var wrongArchAudit = NativeUefiBootBuilder.AuditUefiBinary(await File.ReadAllBytesAsync(x64Out), TargetArchitecture.Arm64);
@@ -103,6 +134,35 @@ public sealed class StandaloneUefiBootTests
     }
 
     [TestMethod]
+    public async Task NativeUefiBootBuilder_ExercisesConfigAndInitrdProtocol_WhenZigAvailable()
+    {
+        var root = FindRepoRoot();
+        var zig = NativeShimBuilder.FindZigExecutable(cacheToolsDirectory: Path.Combine(root, ".melody-cache", "tools"));
+        if (zig is null) Assert.Inconclusive("Zig toolchain is not cached or on PATH in this environment.");
+
+        var dir = Directory.CreateTempSubdirectory("melody-boot-test-");
+        try
+        {
+            string exe = Path.Combine(dir.FullName, OperatingSystem.IsWindows() ? "test.exe" : "test");
+            var compile = new ProcessStartInfo(zig)
+            {
+                UseShellExecute = false, RedirectStandardError = true, WorkingDirectory = dir.FullName,
+                ArgumentList = { "cc", "-fshort-wchar", "-fno-builtin", "-O2", "-o", exe,
+                    Path.Combine(root, "src", "native", "melody_boot", "tests", "test_boot.c") },
+            };
+            using var compiler = Process.Start(compile)!;
+            var diagnostics = await compiler.StandardError.ReadToEndAsync();
+            await compiler.WaitForExitAsync();
+            Assert.AreEqual(0, compiler.ExitCode, diagnostics);
+
+            using var test = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = dir.FullName })!;
+            await test.WaitForExitAsync();
+            Assert.AreEqual(0, test.ExitCode, $"Native regression failed at test_boot.c:{test.ExitCode}.");
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [TestMethod]
     public void DiskImageBuilder_CreatesThreePartitionStandaloneLayout_EspErofsAndBlankData()
     {
         var fs = new UnixInMemoryFileSystem();
@@ -127,7 +187,7 @@ public sealed class StandaloneUefiBootTests
             InitramfsEspPath = "/melody/initramfs.cpio.zst",
             KernelCommandLine = "console=ttyS0 rdinit=/init melody.os=auto melody.install=auto",
             OsPartitionImageStream = erofsStream,
-            BlankDataPartitionSizeBytes = 2L * 1024L * 1024L,
+            BlankDataPartitionSizeBytes = 64L * 1024L * 1024L,
         });
 
         Assert.IsTrue(result.HasOsPartition);
@@ -143,6 +203,9 @@ public sealed class StandaloneUefiBootTests
         diskStream.ReadExactly(lba0);
         Assert.AreEqual((byte)0xEE, lba0[446 + 4]);
         Assert.AreEqual(1u, BinaryPrimitives.ReadUInt32LittleEndian(lba0.AsSpan(446 + 8, 4)));
+        Assert.AreEqual((uint)(diskStream.Length / 512 - 1), BinaryPrimitives.ReadUInt32LittleEndian(lba0.AsSpan(458)));
+        int cylinder = lba0[453] | ((lba0[452] & 0xc0) << 2);
+        Assert.AreEqual(diskStream.Length / 512 - 1, (cylinder * 255L + lba0[451]) * 63 + (lba0[452] & 63) - 1);
         Assert.AreEqual((byte)0x55, lba0[510]);
         Assert.AreEqual((byte)0xAA, lba0[511]);
 
@@ -151,6 +214,10 @@ public sealed class StandaloneUefiBootTests
         using var disk = new DiscUtils.Raw.Disk(diskStream, Ownership.None);
         var gpt = new GuidPartitionTable(disk);
         Assert.AreEqual(3, gpt.Partitions.Count);
+        var osPartition = (GuidPartitionInfo)gpt.Partitions[1];
+        Assert.AreEqual("MelodyOS", osPartition.Name);
+        Assert.AreEqual(DiskImageBuildOptions.LinuxRootX64Guid, osPartition.GuidType);
+        Assert.AreNotEqual(0L, osPartition.Attributes & (1L << 60));
 
         using var espStream = disk.Partitions[0].Open();
         using var fat = new FatFileSystem(espStream, Ownership.None);
@@ -194,8 +261,10 @@ public sealed class StandaloneUefiBootTests
             File.WriteAllBytes(fakeQemu, []);
             File.WriteAllBytes(Path.Combine(shareDir, "edk2-x86_64-code.fd"), "CODE64"u8.ToArray());
             File.WriteAllBytes(Path.Combine(shareDir, "edk2-i386-vars.fd"), "BLANK_VARS"u8.ToArray());
-            File.WriteAllBytes(Path.Combine(shareDir, "edk2-aarch64-code.fd"), "CODEAA64"u8.ToArray());
-            File.WriteAllBytes(Path.Combine(shareDir, "edk2-aarch64-vars.fd"), "BLANK_AA64_VARS"u8.ToArray());
+            var armCode = Path.Combine(shareDir, "edk2-aarch64-code.fd");
+            var armVars = Path.Combine(shareDir, "edk2-aarch64-vars.fd");
+            using (var flash = File.Create(armCode)) flash.SetLength(64L << 20);
+            using (var flash = File.Create(armVars)) flash.SetLength(64L << 20);
 
             var x64Fw = QemuFirmwareLocator.FindFirmware(TargetArchitecture.X64, HostPlatform.Windows, fakeQemu);
             Assert.IsNotNull(x64Fw);
@@ -216,11 +285,117 @@ public sealed class StandaloneUefiBootTests
             Assert.IsNotNull(armFw);
             StringAssert.EndsWith(armFw.CodePath, "edk2-aarch64-code.fd");
             StringAssert.EndsWith(armFw.VarsTemplatePath!, "edk2-aarch64-vars.fd");
+            Assert.AreEqual(armVars, QemuFirmwareLocator.FindFirmware(
+                TargetArchitecture.Arm64, HostPlatform.MacOS, explicitCodePath: armCode)?.VarsTemplatePath);
+            Assert.ThrowsExactly<ArgumentException>(() => QemuFirmwareLocator.FindFirmware(
+                TargetArchitecture.Arm64, HostPlatform.Linux, explicitVarsPath: armVars));
+            File.WriteAllBytes(armVars, [0]);
+            Assert.ThrowsExactly<InvalidDataException>(() => QemuFirmwareLocator.FindFirmware(
+                TargetArchitecture.Arm64, HostPlatform.Linux, explicitCodePath: armCode, explicitVarsPath: armVars));
+
+            File.WriteAllText(varsPath, "KEEP");
+            QemuFirmwareLocator.PreparePerVmVars(x64Fw, vmDir, resetBlankNvram: false);
+            Assert.AreEqual("KEEP", File.ReadAllText(varsPath));
+            Assert.ThrowsExactly<InvalidDataException>(() =>
+                QemuFirmwareLocator.PreparePerVmVars(x64Fw with { VarsTemplatePath = varsPath }, vmDir));
+            File.Delete(Path.Combine(shareDir, "edk2-i386-vars.fd"));
+            File.WriteAllBytes(Path.Combine(shareDir, "OVMF_CODE.fd"), [1]);
+            File.WriteAllBytes(Path.Combine(shareDir, "OVMF_VARS.fd"), [2]);
+            StringAssert.EndsWith(QemuFirmwareLocator.FindFirmware(
+                TargetArchitecture.X64, HostPlatform.Linux, fakeQemu)!.CodePath, "OVMF_CODE.fd");
         }
         finally
         {
             try { Directory.Delete(tempRoot, recursive: true); } catch { }
         }
+    }
+
+    [TestMethod]
+    public void DiskImageBuilder_RejectsInvalidConfigAndPartitionNamesBeforeModifyingOutput()
+    {
+        using var output = new MemoryStream();
+        var options = new DiskImageBuildOptions { EfiLoaderBytes = [1] };
+        foreach (string value in new[] { "é", "line\0break", "line\nbreak", new string('x', 2048) })
+        {
+            options.KernelCommandLine = value;
+            Assert.ThrowsExactly<ArgumentException>(() => DiskImageBuilder.BuildToStream(output, options));
+        }
+
+        options.KernelCommandLine = null;
+        options.InitramfsEspPath = "/" + new string('i', 255);
+        Assert.ThrowsExactly<ArgumentException>(() => DiskImageBuilder.BuildToStream(output, options));
+        options.InitramfsEspPath = "/melody/initrd";
+        options.ExtraEspFiles["/efi/BOOT/MELODY-BOOT.CFG"] = [42];
+        Assert.ThrowsExactly<ArgumentException>(() => DiskImageBuilder.BuildToStream(output, options));
+        options.ExtraEspFiles.Clear();
+        options.BlankDataPartitionSizeBytes = 1L << 20;
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => DiskImageBuilder.BuildToStream(output, options));
+        options.BlankDataPartitionSizeBytes = 128L << 20;
+        foreach (string value in new[] { "MelodyOS", "MelodyEFI", "x\0y", " ", new string('x', 36) })
+        {
+            options.DataPartitionName = value;
+            Assert.ThrowsExactly<ArgumentException>(() => DiskImageBuilder.BuildToStream(output, options));
+        }
+        options.DataPartitionName = "MelodyData";
+        options.EspSizeBytes = DiskImageBuildOptions.MinimumEspSizeBytes;
+        options.InitramfsBytes = new byte[options.EspSizeBytes - 512];
+        Assert.ThrowsExactly<ArgumentException>(() => DiskImageBuilder.BuildToStream(output, options));
+        Assert.AreEqual(0L, output.Length);
+    }
+
+    [TestMethod]
+    public async Task DevUefi_DoesNotReplaceExistingDiskAndValidatesNoBuildOptions()
+    {
+        string dir = Directory.CreateTempSubdirectory("melody-dev-uefi-").FullName;
+        try
+        {
+            string path = Path.Combine(dir, "melody-uefi.img");
+            using var os = new MemoryStream([1]);
+            DiskImageBuilder.BuildToFile(path, new DiskImageBuildOptions
+            {
+                Architecture = TargetArchitecture.Arm64, EfiLoaderBytes = [1], KernelBytes = [2],
+                InitramfsBytes = [3], OsPartitionImageStream = os,
+            });
+            var options = new MelodyDevOptions
+            {
+                LockPath = "", CacheDirectory = dir, OutputDirectory = dir, UseUefiDiskBoot = true,
+            };
+            Assert.ThrowsExactly<IOException>(() => MelodyDevOrchestrator.ResolveUefiDiskPath(options, forBuild: true));
+            options.DiskImagePath = path;
+            Assert.ThrowsExactly<IOException>(() => MelodyDevOrchestrator.ResolveUefiDiskPath(options, forBuild: true));
+            Assert.ThrowsExactly<IOException>(() => DiskImageBuilder.BuildToFile(path,
+                new DiskImageBuildOptions { EfiLoaderBytes = [9] }, overwrite: false));
+            Assert.AreEqual(1, Directory.GetFiles(dir).Length);
+            int Run(params string[] args) => Program.Main(["--arch", "aarch64", "dev", "--out", dir,
+                "--uefi", "--no-run", "--no-build", .. args]).GetAwaiter().GetResult();
+            Assert.AreEqual(0, Run());
+            Assert.AreEqual(0, await Program.Main(["dev", "--arch", "aarch64", "--uefi", "--disk", path, "--no-run", "--no-build"]));
+            Assert.AreNotEqual(0, await Program.Main(["build", "--uefi", "--help"]));
+            Assert.AreEqual(1, Run("--persistent"));
+            Assert.AreEqual(1, Run("--disk-size", "256"));
+            Assert.AreEqual(1, Run("--firmware-vars", path));
+            Assert.AreEqual(1, await Program.Main(["--arch", "x86_64", "dev", "--out", dir,
+                "--uefi", "--no-run", "--no-build"]));
+            Assert.AreEqual(1, await Program.Main(["dev", "--out", dir, "--no-run", "--no-build", "--firmware-code", path]));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [TestMethod]
+    [DataRow(TargetArchitecture.Arm64)]
+    [DataRow(TargetArchitecture.X64)]
+    public void QemuProfileBuilder_StandaloneDiskHasBootPriorityAndNoKernelFlags(TargetArchitecture arch)
+    {
+        var args = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            TargetArchitecture = arch, HostPlatform = HostPlatform.Linux, Accelerator = QemuAccelerator.Tcg,
+            DiskImagePath = "disk.img", FirmwareCodePath = "code.fd", FirmwareVarsPath = "vars.fd",
+            VmStateDirectory = Path.GetTempPath(),
+        }).Arguments;
+        Assert.AreEqual(2, args.Count(a => a.StartsWith("if=pflash,", StringComparison.Ordinal)));
+        Assert.IsTrue(args.Contains("virtio-blk-pci,drive=disk0,bootindex=1"));
+        Assert.IsTrue(args.Contains("-serial"));
+        Assert.IsFalse(args.Any(a => a is "-kernel" or "-initrd" or "-append"));
     }
 
     private static string FindRepoRoot()

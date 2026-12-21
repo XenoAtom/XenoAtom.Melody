@@ -100,6 +100,7 @@ public static class Program
         var lockPath = FindDefaultLockPath();
         var cacheDir = Path.Combine(Path.GetDirectoryName(lockPath) ?? Directory.GetCurrentDirectory(), ".melody-cache");
         var arch = "x86_64";
+        void SetArchitecture(string? value) => arch = ParseTargetArchitecture(value ?? "") == TargetArchitecture.X64 ? "x86_64" : "aarch64";
         var offline = false;
 
         // lock options
@@ -140,7 +141,7 @@ public static class Program
         var devDisplayHeight = 720;
         var devPersistent = false;
         string? devDiskPath = null;
-        var devDiskSizeMiB = 1024;
+        int? devDiskSizeMiB = null;
         var gpuModeStr = "sw";
         var includeHwGpu = false;
         var verboseKernel = false;
@@ -175,7 +176,7 @@ public static class Program
             "Global options:",
             { "lock=", "Path to substrate.lock.json {PATH}", v => lockPath = v },
             { "cache=", "Path to artifact cache directory {DIR}", v => cacheDir = v },
-            { "arch=", "Target Alpine architecture: x86_64 or aarch64 {ARCH}", v => arch = ParseTargetArchitecture(v ?? "") == TargetArchitecture.X64 ? "x86_64" : "aarch64" },
+            { "arch=", "Target Alpine architecture: x86_64 or aarch64 {ARCH}", (string? v) => SetArchitecture(v) },
             { "offline", "Forbid all network access; fail cleanly on cache misses", v => offline = v is not null },
             new HelpOption(),
             _,
@@ -184,6 +185,7 @@ public static class Program
             {
                 new CommandUsage(),
                 _,
+                { "arch=", "Target Alpine architecture: x86_64 or aarch64 {ARCH}", (string? v) => SetArchitecture(v) },
                 { "out=", "Output directory for built dev artifacts (defaults to out/dev-<arch>) {DIR}", v => devOutDir = v },
                 { "flavor=", "Kernel flavor (linux-lts or linux-virt) {FLAVOR}", v => kernelFlavor = v },
                 { "features=", "Comma-separated mkinitfs feature list overriding lockfile features {LIST}", v => featuresCsv = v },
@@ -201,12 +203,12 @@ public static class Program
                 { "qmp-port=", "Loopback QMP port (default 4444) {PORT}", (int v) => qmpPort = v },
                 { "serial-port=", "Loopback serial console port (default 4445) {PORT}", (int v) => serialPort = v },
                 { "dev-port=", "Loopback Melody dev-channel port (default 4446) {PORT}", (int v) => devPort = v },
-                { "persistent", "Attach a persistent disk (<out>/melody-disk.img); runs Melody GPT+ext4 installer on first boot and mounts persistently on reboot", v => devPersistent = v is not null },
-                { "disk=", "Attach a specific persistent disk image path (created blank if missing) {PATH}", v => devDiskPath = v },
-                { "disk-size=", "Size in MiB when creating a new blank persistent disk image (default 1024) {MIB}", (int v) => devDiskSizeMiB = v },
+                { "persistent", "Attach a persistent disk, or add MelodyData when creating a standalone UEFI disk", v => devPersistent = v is not null },
+                { "disk=", "Persistent disk path; with --uefi create a new disk here or reuse it with --no-build {PATH}", v => devDiskPath = v },
+                { "disk-size=", "Size in MiB: direct disk (min 130) or UEFI MelodyData (min 128), default 1024 {MIB}", (int v) => devDiskSizeMiB = v },
                 { "gpu=", "QEMU GPU mode: sw (virtio-gpu + Lavapipe), venus (virtio-gpu-gl + Venus), or auto (default sw) {MODE}", v => gpuModeStr = v },
                 { "hw-gpu", "Include bare-metal GPU kernel modules (drm-hw: i915, xe, amdgpu, nouveau, ARM64) and pinned /lib/firmware GPU microcode", v => includeHwGpu = v is not null },
-                { "uefi", "Build and boot a standalone UEFI GPT disk image via OVMF/AAVMF (no direct -kernel/-initrd QEMU flags)", v => devUefi = v is not null },
+                { "uefi", "Create a standalone UEFI GPT disk via OVMF/AAVMF; use --no-build to boot an existing disk", v => devUefi = v is not null },
                 { "firmware-code=", "Explicit OVMF/AAVMF read-only UEFI firmware code path for --uefi {PATH}", v => devFirmwareCode = v },
                 { "firmware-vars=", "Explicit OVMF/AAVMF blank NVRAM template path for --uefi {PATH}", v => devFirmwareVars = v },
                 { "verbose-kernel", "Emit full kernel dmesg boot output to serial instead of loglevel=3", v => verboseKernel = v is not null },
@@ -218,6 +220,10 @@ public static class Program
                     var resolvedOut = devOutDir ?? Path.Combine(repoRoot, "out", $"dev-{arch}");
                     var accel = ParseAccelerator(runAccel);
                     var gpuMode = ParseGpuMode(gpuModeStr);
+                    if (devDiskSizeMiB.HasValue && ((!devPersistent && string.IsNullOrWhiteSpace(devDiskPath)) ||
+                        (devUefi && devNoBuild)))
+                        throw new ArgumentException("--disk-size requires --persistent or --disk and cannot resize an existing --uefi --no-build disk.");
+
                     var features = !string.IsNullOrWhiteSpace(featuresCsv)
                         ? featuresCsv.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                         : null;
@@ -254,7 +260,7 @@ public static class Program
                             DevChannelPort = devPort,
                             Persistent = devPersistent,
                             DiskImagePath = devDiskPath,
-                            DiskSizeMiB = devDiskSizeMiB,
+                            DiskSizeMiB = devDiskSizeMiB ?? 1024,
                         },
                         EnsureCachedZigAsync,
                         ctx.Out,

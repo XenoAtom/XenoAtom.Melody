@@ -14,8 +14,10 @@
 
 #if defined(__x86_64__)
 #define EFIAPI __attribute__((ms_abi))
+#elif defined(__aarch64__)
+#define EFIAPI /* AAPCS64 */
 #else
-#define EFIAPI
+#error "Unsupported UEFI architecture"
 #endif
 
 typedef uint64_t EFI_STATUS;
@@ -236,6 +238,19 @@ struct EFI_LOAD_FILE2_PROTOCOL {
         void *Buffer);
 };
 
+/* The declarations above intentionally stop after the last service we use. Check the
+ * UEFI 2.10 64-bit ABI on both targets, including the flexible FILE_INFO name. */
+_Static_assert(sizeof(void *) == 8 && sizeof(L""[0]) == 2, "64-bit UEFI with short wchar required");
+_Static_assert(sizeof(EFI_GUID) == 16 && sizeof(LINUX_INITRD_DEVICE_PATH) == 24, "device path ABI");
+_Static_assert(offsetof(EFI_SYSTEM_TABLE, BootServices) == 96, "system table ABI");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, AllocatePool) == 64, "pool ABI");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, HandleProtocol) == 152, "protocol ABI");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, LoadImage) == 200, "image ABI");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, SetWatchdogTimer) == 256, "watchdog ABI");
+_Static_assert(offsetof(EFI_LOADED_IMAGE_PROTOCOL, DeviceHandle) == 24 &&
+               offsetof(EFI_LOADED_IMAGE_PROTOCOL, LoadOptions) == 56, "loaded image ABI");
+_Static_assert(offsetof(EFI_FILE_PROTOCOL, GetInfo) == 64 && offsetof(EFI_FILE_INFO, FileName) == 80, "file ABI");
+
 static const EFI_GUID gEfiLoadedImageProtocolGuid = {
     0x5B1B31A1U, 0x9562U, 0x11D2U, { 0x8EU, 0x3FU, 0x00U, 0xA0U, 0xC9U, 0x69U, 0x72U, 0x3BU }
 };
@@ -359,29 +374,40 @@ static int ascii_eq_n(const char *a, size_t alen, const char *lit) {
     return i == alen && lit[i] == '\0';
 }
 
-static void copy_ascii_to_u16(const char *src, size_t len, CHAR16 *dst, size_t cap, int convert_slashes) {
-    size_t out = 0;
-    if (convert_slashes && len > 0 && src[0] != '/' && src[0] != '\\' && out + 1 < cap) {
-        dst[out++] = L'\\';
-    }
-    for (size_t i = 0; i < len && out + 1 < cap; i++) {
-        uint8_t ch = (uint8_t)src[i];
-        if (convert_slashes && ch == '/') {
-            dst[out++] = L'\\';
-        } else {
-            dst[out++] = (CHAR16)ch;
+static int copy_config_value(const char *src, size_t len, CHAR16 *dst, size_t cap, int path) {
+    if (dst[0] || !len || len >= cap) return 0; /* duplicate, empty or truncated */
+    if (path && src[0] != '/' && src[0] != '\\') return 0;
+
+    size_t component = 0;
+    for (size_t i = 0; i < len; i++) {
+        uint8_t c = (uint8_t)src[i];
+        if (c < ' ' || c > '~') return 0;
+        if (path) {
+            if (c == '/' || c == '\\') {
+                if (i && (component == i || src[i - 1] == '.' || src[i - 1] == ' ')) return 0;
+                component = i + 1;
+                c = '\\';
+            } else if (c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
+                return 0;
+            }
         }
+        dst[i] = c;
     }
-    dst[out] = 0;
+    if (path && (component == len || src[len - 1] == '.')) return 0;
+    dst[len] = 0;
+    return 1;
 }
 
-static void parse_boot_config(const uint8_t *data, size_t len, MELODY_BOOT_CONFIG *cfg) {
+static EFI_STATUS parse_boot_config(const uint8_t *data, size_t len, MELODY_BOOT_CONFIG *cfg) {
+    if (!data || !cfg || !len || len > MAX_CONFIG_BYTES) return EFI_INVALID_PARAMETER;
     memset(cfg, 0, sizeof(*cfg));
     size_t pos = 0;
     while (pos < len) {
         size_t line_start = pos;
         while (pos < len && data[pos] != '\n') {
-            pos++;
+            uint8_t c = data[pos++];
+            if (c == '\r' && (pos == len || data[pos] == '\n')) break;
+            if ((c < ' ' && c != '\t') || c > '~') return EFI_INVALID_PARAMETER;
         }
         size_t line_end = pos;
         if (pos < len && data[pos] == '\n') {
@@ -401,9 +427,7 @@ static void parse_boot_config(const uint8_t *data, size_t len, MELODY_BOOT_CONFI
         while (eq < line_end && data[eq] != '=') {
             eq++;
         }
-        if (eq >= line_end) {
-            continue;
-        }
+        if (eq >= line_end) return EFI_INVALID_PARAMETER;
 
         size_t key_end = eq;
         while (key_end > line_start && (data[key_end - 1] == ' ' || data[key_end - 1] == '\t')) {
@@ -419,20 +443,29 @@ static void parse_boot_config(const uint8_t *data, size_t len, MELODY_BOOT_CONFI
         const char *val = (const char *)(data + val_start);
         size_t val_len = line_end - val_start;
 
+        int valid;
         if (ascii_eq_n(key, key_len, "kernel")) {
-            copy_ascii_to_u16(val, val_len, cfg->KernelPath, MAX_PATH_CHARS, 1);
+            valid = copy_config_value(val, val_len, cfg->KernelPath, MAX_PATH_CHARS, 1);
         } else if (ascii_eq_n(key, key_len, "initrd")) {
-            copy_ascii_to_u16(val, val_len, cfg->InitrdPath, MAX_PATH_CHARS, 1);
+            valid = copy_config_value(val, val_len, cfg->InitrdPath, MAX_PATH_CHARS, 1);
         } else if (ascii_eq_n(key, key_len, "cmdline")) {
-            copy_ascii_to_u16(val, val_len, cfg->Cmdline, MAX_CMDLINE_CHARS, 0);
+            valid = copy_config_value(val, val_len, cfg->Cmdline, MAX_CMDLINE_CHARS, 0);
         } else if (ascii_eq_n(key, key_len, "kernel.fallback")) {
-            copy_ascii_to_u16(val, val_len, cfg->FallbackKernelPath, MAX_PATH_CHARS, 1);
+            valid = copy_config_value(val, val_len, cfg->FallbackKernelPath, MAX_PATH_CHARS, 1);
         } else if (ascii_eq_n(key, key_len, "initrd.fallback")) {
-            copy_ascii_to_u16(val, val_len, cfg->FallbackInitrdPath, MAX_PATH_CHARS, 1);
+            valid = copy_config_value(val, val_len, cfg->FallbackInitrdPath, MAX_PATH_CHARS, 1);
         } else if (ascii_eq_n(key, key_len, "cmdline.fallback")) {
-            copy_ascii_to_u16(val, val_len, cfg->FallbackCmdline, MAX_CMDLINE_CHARS, 0);
+            valid = copy_config_value(val, val_len, cfg->FallbackCmdline, MAX_CMDLINE_CHARS, 0);
+        } else {
+            return EFI_INVALID_PARAMETER;
         }
+        if (!valid) return EFI_INVALID_PARAMETER;
     }
+    if (!cfg->KernelPath[0] || !cfg->InitrdPath[0] ||
+        (!cfg->FallbackKernelPath[0] && (cfg->FallbackInitrdPath[0] || cfg->FallbackCmdline[0]))) {
+        return EFI_INVALID_PARAMETER;
+    }
+    return EFI_SUCCESS;
 }
 
 static EFI_STATUS read_esp_file(
@@ -452,31 +485,23 @@ static EFI_STATUS read_esp_file(
         return EFI_IS_ERROR(st) ? st : EFI_NOT_FOUND;
     }
 
-    UINTN info_size = 0;
-    st = file->GetInfo(file, &gEfiFileInfoGuid, &info_size, NULL);
-    if (st != EFI_BUFFER_TOO_SMALL || info_size < sizeof(EFI_FILE_INFO)) {
+    /* A path component cannot exceed MAX_PATH_CHARS-1. EFI_FILE_INFO.Size includes the
+     * variable name and its NUL, not the C struct's trailing alignment padding. */
+    struct {
+        EFI_FILE_INFO info;
+        CHAR16 name_space[MAX_PATH_CHARS];
+    } metadata;
+    UINTN info_size = sizeof(metadata);
+    st = file->GetInfo(file, &gEfiFileInfoGuid, &info_size, &metadata);
+    if (EFI_IS_ERROR(st) || info_size > sizeof(metadata) ||
+        info_size < offsetof(EFI_FILE_INFO, FileName) + sizeof(CHAR16) ||
+        metadata.info.Size > info_size ||
+        metadata.info.Size < offsetof(EFI_FILE_INFO, FileName) + sizeof(CHAR16) ||
+        (metadata.info.Attribute & 0x10U) != 0) { /* EFI_FILE_DIRECTORY */
         file->Close(file);
         return EFI_IS_ERROR(st) ? st : EFI_LOAD_ERROR;
     }
-
-    void *info_raw = NULL;
-    st = bs->AllocatePool(EFI_LOADER_DATA, info_size, &info_raw);
-    if (EFI_IS_ERROR(st) || !info_raw) {
-        file->Close(file);
-        return EFI_IS_ERROR(st) ? st : EFI_LOAD_ERROR;
-    }
-
-    st = file->GetInfo(file, &gEfiFileInfoGuid, &info_size, info_raw);
-    uint64_t file_size = 0;
-    if (!EFI_IS_ERROR(st)) {
-        file_size = ((const EFI_FILE_INFO *)info_raw)->FileSize;
-    }
-    bs->FreePool(info_raw);
-
-    if (EFI_IS_ERROR(st)) {
-        file->Close(file);
-        return st;
-    }
+    uint64_t file_size = metadata.info.FileSize;
     if (file_size == 0 || file_size > max_bytes) {
         file->Close(file);
         return EFI_INVALID_PARAMETER;
@@ -493,7 +518,7 @@ static EFI_STATUS read_esp_file(
     while (total < (UINTN)file_size) {
         UINTN chunk = (UINTN)file_size - total;
         st = file->Read(file, &chunk, (uint8_t *)buf + total);
-        if (EFI_IS_ERROR(st) || chunk == 0) {
+        if (EFI_IS_ERROR(st) || chunk == 0 || chunk > file_size - total) {
             bs->FreePool(buf);
             file->Close(file);
             return EFI_IS_ERROR(st) ? st : EFI_LOAD_ERROR;
@@ -512,20 +537,19 @@ static EFI_DEVICE_PATH_PROTOCOL *build_file_device_path(
     const EFI_DEVICE_PATH_PROTOCOL *dev_dp,
     const CHAR16 *file_path)
 {
+    if (!dev_dp || !file_path || !file_path[0]) return NULL;
     size_t dev_len = 0;
-    if (dev_dp) {
-        const uint8_t *p = (const uint8_t *)dev_dp;
-        for (size_t guard = 0; guard < 128; guard++) {
-            const EFI_DEVICE_PATH_PROTOCOL *node = (const EFI_DEVICE_PATH_PROTOCOL *)p;
-            if (node->Length < sizeof(EFI_DEVICE_PATH_PROTOCOL)) {
-                return NULL;
-            }
-            if (node->Type == 0x7FU && node->SubType == 0xFFU) {
-                break;
-            }
-            dev_len += node->Length;
-            p += node->Length;
+    const uint8_t *p = (const uint8_t *)dev_dp;
+    for (size_t index = 0; ; index++) {
+        if (index >= 128) return NULL;
+        const EFI_DEVICE_PATH_PROTOCOL *node = (const EFI_DEVICE_PATH_PROTOCOL *)p;
+        if (node->Type == 0x7FU) {
+            if (node->SubType != 0xFFU || node->Length != sizeof(*node)) return NULL;
+            break;
         }
+        if (node->Length < sizeof(*node) || dev_len + node->Length > 0xFFFFU) return NULL;
+        dev_len += node->Length;
+        p += node->Length;
     }
 
     size_t path_chars = str16_len(file_path) + 1;
@@ -573,15 +597,16 @@ static EFI_STATUS EFIAPI melody_initrd_load_file(
     UINTN *BufferSize,
     void *Buffer)
 {
-    (void)FilePath;
     if (BootPolicy != 0) {
         return EFI_UNSUPPORTED;
     }
-    if (!This || !BufferSize) {
-        return EFI_INVALID_PARAMETER;
-    }
+    if (!This || !FilePath || !BufferSize) return EFI_INVALID_PARAMETER;
+    /* LocateDevicePath has consumed the vendor node; only End Entire may remain. */
+    if (FilePath->Type != 0x7FU || FilePath->SubType != 0xFFU || FilePath->Length != sizeof(*FilePath))
+        return EFI_NOT_FOUND;
 
     MELODY_INITRD_LOADER *loader = (MELODY_INITRD_LOADER *)This;
+    if (!loader->Data || !loader->Size) return EFI_NOT_FOUND;
     if (!Buffer || *BufferSize < loader->Size) {
         *BufferSize = loader->Size;
         return EFI_BUFFER_TOO_SMALL;
@@ -591,6 +616,11 @@ static EFI_STATUS EFIAPI melody_initrd_load_file(
     *BufferSize = loader->Size;
     return EFI_SUCCESS;
 }
+
+/* A published protocol must not point into a transient boot attempt's stack frame.
+ * Its function pointer also gives the PE image a real relocation on both targets. */
+static MELODY_INITRD_LOADER gInitrdLoader = { .Protocol = { .LoadFile = melody_initrd_load_file } };
+static EFI_HANDLE gInitrdHandle;
 
 static EFI_STATUS try_boot_entry(
     EFI_HANDLE image_handle,
@@ -607,7 +637,6 @@ static EFI_STATUS try_boot_entry(
     uint8_t *initrd_buf = NULL;
     UINTN initrd_size = 0;
     EFI_DEVICE_PATH_PROTOCOL *kernel_dp = NULL;
-    EFI_HANDLE initrd_handle = NULL;
     EFI_HANDLE kernel_handle = NULL;
     int initrd_installed = 0;
 
@@ -619,72 +648,58 @@ static EFI_STATUS try_boot_entry(
         return status;
     }
 
-    MELODY_INITRD_LOADER initrd_loader;
-    memset(&initrd_loader, 0, sizeof(initrd_loader));
-
-    if (initrd_path && initrd_path[0] != 0) {
-        status = read_esp_file(bs, root, initrd_path, MAX_INITRD_BYTES, &initrd_buf, &initrd_size);
-        if (EFI_IS_ERROR(status)) {
-            print_ascii(st, "[melody_boot] Failed to read initramfs image: ");
-            print_hex64(st, status);
-            print_ascii(st, "\n");
-            bs->FreePool(kernel_buf);
-            return status;
-        }
-
-        initrd_loader.Protocol.LoadFile = melody_initrd_load_file;
-        initrd_loader.Data = initrd_buf;
-        initrd_loader.Size = initrd_size;
-
-        status = bs->InstallProtocolInterface(
-            &initrd_handle,
-            &gEfiDevicePathProtocolGuid,
-            EFI_NATIVE_INTERFACE,
-            (void *)&gLinuxInitrdDevicePath);
-        if (!EFI_IS_ERROR(status)) {
-            status = bs->InstallProtocolInterface(
-                &initrd_handle,
-                &gEfiLoadFile2ProtocolGuid,
-                EFI_NATIVE_INTERFACE,
-                &initrd_loader.Protocol);
-            if (!EFI_IS_ERROR(status)) {
-                initrd_installed = 1;
-            } else {
-                bs->UninstallProtocolInterface(initrd_handle, &gEfiDevicePathProtocolGuid, (void *)&gLinuxInitrdDevicePath);
-            }
-        }
-
-        if (!initrd_installed) {
-            print_ascii(st, "[melody_boot] Failed to install Linux initrd LoadFile2 protocol: ");
-            print_hex64(st, status);
-            print_ascii(st, "\n");
-            bs->FreePool(initrd_buf);
-            bs->FreePool(kernel_buf);
-            return status;
-        }
+    status = read_esp_file(bs, root, initrd_path, MAX_INITRD_BYTES, &initrd_buf, &initrd_size);
+    if (EFI_IS_ERROR(status)) {
+        print_ascii(st, "[melody_boot] Failed to read initramfs image: ");
+        print_hex64(st, status);
+        print_ascii(st, "\n");
+        goto cleanup;
     }
 
     kernel_dp = build_file_device_path(bs, esp_dp, kernel_path);
+    if (!kernel_dp) {
+        status = EFI_LOAD_ERROR;
+        goto cleanup;
+    }
+
+    status = bs->InstallProtocolInterface(&gInitrdHandle, &gEfiDevicePathProtocolGuid,
+                                          EFI_NATIVE_INTERFACE, (void *)&gLinuxInitrdDevicePath);
+    if (EFI_IS_ERROR(status)) goto cleanup;
+    gInitrdLoader.Data = initrd_buf;
+    gInitrdLoader.Size = initrd_size;
+    status = bs->InstallProtocolInterface(&gInitrdHandle, &gEfiLoadFile2ProtocolGuid,
+                                          EFI_NATIVE_INTERFACE, &gInitrdLoader.Protocol);
+    if (EFI_IS_ERROR(status)) {
+        print_ascii(st, "[melody_boot] Failed to install Linux initrd LoadFile2 protocol.\n");
+        goto cleanup;
+    }
+    initrd_installed = 1;
+
     status = bs->LoadImage(0, image_handle, kernel_dp, kernel_buf, kernel_size, &kernel_handle);
     if (EFI_IS_ERROR(status) || !kernel_handle) {
+        if (!EFI_IS_ERROR(status)) status = EFI_LOAD_ERROR;
         print_ascii(st, "[melody_boot] BS->LoadImage failed for Linux EFI stub: ");
         print_hex64(st, status);
         print_ascii(st, "\n");
         goto cleanup;
     }
 
-    if (cmdline && cmdline[0] != 0) {
-        EFI_LOADED_IMAGE_PROTOCOL *kernel_img = NULL;
-        status = bs->HandleProtocol(kernel_handle, &gEfiLoadedImageProtocolGuid, (void **)&kernel_img);
-        if (!EFI_IS_ERROR(status) && kernel_img) {
-            size_t cmd_bytes = (str16_len(cmdline) + 1) * sizeof(CHAR16);
-            kernel_img->LoadOptions = (void *)cmdline;
-            kernel_img->LoadOptionsSize = (uint32_t)cmd_bytes;
-        }
+    bs->FreePool(kernel_buf);
+    kernel_buf = NULL;
+    EFI_LOADED_IMAGE_PROTOCOL *kernel_img = NULL;
+    status = bs->HandleProtocol(kernel_handle, &gEfiLoadedImageProtocolGuid, (void **)&kernel_img);
+    if (EFI_IS_ERROR(status) || !kernel_img) {
+        if (!EFI_IS_ERROR(status)) status = EFI_LOAD_ERROR;
+        print_ascii(st, "[melody_boot] Could not set kernel load options.\n");
+        goto cleanup;
     }
+    kernel_img->LoadOptions = (void *)cmdline;
+    kernel_img->LoadOptionsSize = (uint32_t)((str16_len(cmdline) + 1) * sizeof(CHAR16));
 
     print_ascii(st, "[melody_boot] Starting Melody Linux EFI stub...\n");
     status = bs->StartImage(kernel_handle, NULL, NULL);
+    /* Returning applications are unloaded by StartImage. A successful OS handoff never returns. */
+    kernel_handle = NULL;
     print_ascii(st, "[melody_boot] Linux EFI stub returned: ");
     print_hex64(st, status);
     print_ascii(st, "\n");
@@ -693,9 +708,20 @@ cleanup:
     if (kernel_handle) {
         bs->UnloadImage(kernel_handle);
     }
-    if (initrd_installed) {
-        bs->UninstallProtocolInterface(initrd_handle, &gEfiLoadFile2ProtocolGuid, &initrd_loader.Protocol);
-        bs->UninstallProtocolInterface(initrd_handle, &gEfiDevicePathProtocolGuid, (void *)&gLinuxInitrdDevicePath);
+    if (gInitrdHandle) {
+        EFI_STATUS removed = EFI_SUCCESS;
+        if (initrd_installed)
+            removed = bs->UninstallProtocolInterface(gInitrdHandle, &gEfiLoadFile2ProtocolGuid, &gInitrdLoader.Protocol);
+        gInitrdLoader.Data = NULL;
+        gInitrdLoader.Size = 0;
+        if (!EFI_IS_ERROR(removed))
+            removed = bs->UninstallProtocolInterface(gInitrdHandle, &gEfiDevicePathProtocolGuid, (void *)&gLinuxInitrdDevicePath);
+        if (EFI_IS_ERROR(removed)) {
+            print_ascii(st, "[melody_boot] Failed to remove initrd protocol; suppressing fallback.\n");
+            status = removed;
+        } else {
+            gInitrdHandle = NULL;
+        }
     }
     if (kernel_dp) {
         bs->FreePool(kernel_dp);
@@ -706,7 +732,7 @@ cleanup:
     if (kernel_buf) {
         bs->FreePool(kernel_buf);
     }
-    return status;
+    return EFI_IS_ERROR(status) ? status : EFI_LOAD_ERROR;
 }
 
 EFI_STATUS EFIAPI EfiMain(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
@@ -727,7 +753,8 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     }
 
     EFI_DEVICE_PATH_PROTOCOL *esp_dp = NULL;
-    (void)bs->HandleProtocol(loaded->DeviceHandle, &gEfiDevicePathProtocolGuid, (void **)&esp_dp);
+    status = bs->HandleProtocol(loaded->DeviceHandle, &gEfiDevicePathProtocolGuid, (void **)&esp_dp);
+    if (EFI_IS_ERROR(status) || !esp_dp) return EFI_IS_ERROR(status) ? status : EFI_LOAD_ERROR;
 
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *sfs = NULL;
     status = bs->HandleProtocol(loaded->DeviceHandle, &gEfiSimpleFileSystemProtocolGuid, (void **)&sfs);
@@ -755,32 +782,37 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     memset(cfg, 0, sizeof(*cfg));
 
     status = read_esp_file(bs, root, kConfigPath, MAX_CONFIG_BYTES, &cfg_buf, &cfg_size);
-    if (!EFI_IS_ERROR(status) && cfg_buf) {
-        parse_boot_config(cfg_buf, cfg_size, cfg);
-        bs->FreePool(cfg_buf);
-    } else {
+    if (status == EFI_NOT_FOUND) {
         print_ascii(SystemTable, "[melody_boot] Config not found; using default /melody paths.\n");
+        static const CHAR16 kernel[] = L"\\melody\\vmlinuz";
+        static const CHAR16 initrd[] = L"\\melody\\initramfs.cpio.zst";
+        memcpy(cfg->KernelPath, kernel, sizeof(kernel));
+        memcpy(cfg->InitrdPath, initrd, sizeof(initrd));
+        status = EFI_SUCCESS;
+    } else if (!EFI_IS_ERROR(status)) {
+        status = parse_boot_config(cfg_buf, cfg_size, cfg);
+        bs->FreePool(cfg_buf);
+    }
+    if (EFI_IS_ERROR(status)) {
+        print_ascii(SystemTable, "[melody_boot] Invalid or unreadable melody-boot.cfg: ");
+        print_hex64(SystemTable, status);
+        print_ascii(SystemTable, "\n");
+        bs->FreePool(cfg);
+        root->Close(root);
+        return status;
     }
 
-    if (cfg->KernelPath[0] == 0) {
-        copy_ascii_to_u16("/melody/vmlinuz", 15, cfg->KernelPath, MAX_PATH_CHARS, 1);
-    }
-    if (cfg->InitrdPath[0] == 0) {
-        copy_ascii_to_u16("/melody/initramfs.cpio.zst", 26, cfg->InitrdPath, MAX_PATH_CHARS, 1);
-    }
-    if (cfg->Cmdline[0] == 0) {
+    if (!cfg->Cmdline[0]) {
 #if defined(__aarch64__)
-        const char *def_cmd = "console=ttyAMA0 rdinit=/init melody.os=auto";
+        static const CHAR16 def_cmd[] = L"console=ttyAMA0 rdinit=/init melody.os=auto";
 #else
-        const char *def_cmd = "console=ttyS0 rdinit=/init melody.os=auto";
+        static const CHAR16 def_cmd[] = L"console=ttyS0 rdinit=/init melody.os=auto";
 #endif
-        size_t n = 0;
-        while (def_cmd[n] != '\0') n++;
-        copy_ascii_to_u16(def_cmd, n, cfg->Cmdline, MAX_CMDLINE_CHARS, 0);
+        memcpy(cfg->Cmdline, def_cmd, sizeof(def_cmd));
     }
 
     status = try_boot_entry(ImageHandle, SystemTable, root, esp_dp, cfg->KernelPath, cfg->InitrdPath, cfg->Cmdline);
-    if (EFI_IS_ERROR(status) && cfg->FallbackKernelPath[0] != 0) {
+    if (EFI_IS_ERROR(status) && !gInitrdHandle && cfg->FallbackKernelPath[0] != 0) {
         print_ascii(SystemTable, "[melody_boot] Primary boot failed; trying fallback entry...\n");
         const CHAR16 *fb_initrd = cfg->FallbackInitrdPath[0] != 0 ? cfg->FallbackInitrdPath : cfg->InitrdPath;
         const CHAR16 *fb_cmd = cfg->FallbackCmdline[0] != 0 ? cfg->FallbackCmdline : cfg->Cmdline;

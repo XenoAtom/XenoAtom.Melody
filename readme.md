@@ -27,15 +27,18 @@ dotnet run --project src/XenoAtom.Melody.Builder -- dev
 This automatically fetches the pinned Alpine `v3.25` kernel/packages, `.NET 11` runtime, and Zig toolchain into `.melody-cache/`, cross-builds Stage 1 NativeAOT `/init` and `libxenoatom_linux.so`, builds the layered `XenoAtom.Melody.App` `.NET 11` shared framework, Stage 2 (`Melody.System`), and distributed `Melody.DemoApp` (`/melody/apps/melody.demo/`), emits a production split image (`out/dev-<arch>/{vmlinuz,initramfs.cpio.zst,melody-os.erofs}` — ~10 MiB zstd boot initramfs + demand-paged read-only EROFS OS rootfs), ensures QEMU is installed (`winget` / `apt-get` / `apk` / `dnf` / `brew`), and opens a `1280×720` QEMU display window with live serial output in your terminal.
 
 Useful flags:
-- `--uefi` — build and boot a standalone GPT UEFI disk image (`melody-uefi.img`) under blank-NVRAM OVMF/AAVMF with zero `-kernel`/`-initrd` QEMU flags (combine with `--persistent` for a 3-partition ESP + EROFS + ext4 disk)
+- `--uefi` — create a new standalone GPT disk (`melody-uefi.img`) and boot it via OVMF/AAVMF, without QEMU kernel arguments. **Existing images are never replaced by this command**: use `dev --uefi --no-build` to boot again or choose a new `--out` or `--disk` path.
+- `--firmware-code <path> --firmware-vars <template>` — override automatic discovery for `dev --uefi`. Each launch starts with a private copy of the template.
 - `--no-build` — re-launch the previously built image immediately
 - `--no-run` — build `out/dev-<arch>/` without launching QEMU
-- `--persistent` / `--disk <path>` (`--disk-size <MiB>`) — attach a persistent `virtio-blk` disk initialized on first boot by the Melody Installer (GPT + FAT32 ESP + ext4 `MelodyData` via pinned `mke2fs`)
+- `--persistent` / `--disk <path>` — attach a persistent disk. With `--uefi`, these add a blank `MelodyData` partition on the boot disk, formatted as ext4 on first boot. `--disk-size <MiB>` sets the new data partition size (minimum 128; direct boot: whole disk, minimum 130), default 1024. It does not resize existing images.
 - `--gpu sw|venus|auto` — select portable `virtio-gpu-pci` + Lavapipe (`sw`, default), Linux QEMU `virtio-gpu-gl-pci` + Mesa Venus (`venus`), or host-probed `auto`
 - `--hw-gpu` — include bare-metal GPU kernel modules (`drm-hw`: `i915`, `xe`, `amdgpu`, `nouveau`, ARM64 SoC GPUs), bare-metal Vulkan ICDs, and pinned `/lib/firmware` GPU microcode
 - `--verbose-kernel` — print full Linux kernel `dmesg` boot output to serial instead of `loglevel=3`
 - `--headless` — run without a GUI window (also auto-enabled on Linux when `DISPLAY`/`WAYLAND_DISPLAY` are unset)
 - `--arch aarch64` — target ARM64 instead of `x86_64`
+
+For a build-only image, run `dev --uefi --persistent --no-run`, then `dev --uefi --no-build` to start it. The [UEFI workflow](doc/01-design/06-build-qemu-and-mcp.md#storage-and-uefi) covers firmware, architecture selection and disk reuse.
 
 You can also set `XenoAtom.Melody.Builder` as your startup project and press **F5** in Visual Studio or Rider.
 

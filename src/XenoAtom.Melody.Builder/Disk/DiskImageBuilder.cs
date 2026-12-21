@@ -11,6 +11,7 @@ using System.Text;
 using DiscUtils.Fat;
 using DiscUtils.Partitions;
 using DiscUtils.Streams;
+using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody.Builder.Disk;
 
@@ -129,7 +130,7 @@ public sealed class DiskImageBuildOptions
 
     /// <summary>
     /// Gets or sets an optional size in bytes for a blank zeroed <c>MelodyData</c> partition formatted on first boot
-    /// by Stage 1 <c>MelodyInstaller</c> (mutually exclusive with <see cref="DataPartitionImageStream"/> and <see cref="DataPartitionImagePath"/>).
+    /// by Stage 1 <c>MelodyInstaller</c> (minimum 64 MiB; mutually exclusive with <see cref="DataPartitionImageStream"/> and <see cref="DataPartitionImagePath"/>).
     /// </summary>
     public long BlankDataPartitionSizeBytes { get; set; }
 
@@ -166,12 +167,15 @@ public sealed record DiskImageBuildResult(
 
 /// <summary>
 /// Pure C# UEFI GPT + FAT32 raw disk image builder powered by <c>LTRData.DiscUtils.Core</c> and <c>LTRData.DiscUtils.Fat</c>.
-/// Supports creating a 1 MiB-aligned FAT32 EFI System Partition and optionally embedding a preformatted Linux data
-/// partition (e.g. ext4) as GPT Partition 2.
+/// Creates a 1 MiB-aligned FAT32 ESP followed by optional OS and persistent data partitions.
 /// </summary>
 public static class DiskImageBuilder
 {
     private const int SectorSize = 512;
+    private const ushort ReservedSectors = 32;
+    private const byte NumFats = 2;
+    private const string ConfigPath = "/EFI/BOOT/melody-boot.cfg";
+    private const string KernelPath = "/melody/vmlinuz";
     private const long AlignmentSectors = 2048; // 1 MiB alignment
     private const long TrailingGptBackupSectors = 2048; // 1 MiB tail margin (covers secondary GPT header & table)
 
@@ -193,12 +197,23 @@ public static class DiskImageBuilder
     /// <param name="outputPath">Destination <c>.img</c> file path.</param>
     /// <param name="options">Disk build configuration.</param>
     /// <returns>Summary metadata describing the generated disk layout.</returns>
-    public static DiskImageBuildResult BuildToFile(string outputPath, DiskImageBuildOptions options)
+    public static DiskImageBuildResult BuildToFile(string outputPath, DiskImageBuildOptions options) =>
+        BuildToFile(outputPath, options, overwrite: true);
+
+    internal static DiskImageBuildResult BuildToFile(string outputPath, DiskImageBuildOptions options, bool overwrite)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
         ArgumentNullException.ThrowIfNull(options);
 
         var fullPath = Path.GetFullPath(outputPath);
+        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        foreach (string? input in new[] { options.DataPartitionImagePath, options.OsPartitionImagePath,
+                     (options.DataPartitionImageStream as FileStream)?.Name, (options.OsPartitionImageStream as FileStream)?.Name })
+        {
+            if (!string.IsNullOrWhiteSpace(input) && string.Equals(fullPath, Path.GetFullPath(input), comparison))
+                throw new ArgumentException("The output disk cannot replace one of its input images.", nameof(outputPath));
+        }
+
         var dir = Path.GetDirectoryName(fullPath);
         if (!string.IsNullOrEmpty(dir))
         {
@@ -215,7 +230,7 @@ public static class DiskImageBuilder
                 rawStream.Flush(flushToDisk: true);
             }
 
-            File.Move(tempPath, fullPath, overwrite: true);
+            File.Move(tempPath, fullPath, overwrite);
             return result;
         }
         catch
@@ -265,11 +280,49 @@ public static class DiskImageBuilder
         }
         if (options.EspSizeBytes > (long)uint.MaxValue * SectorSize - AlignmentSectors * SectorSize)
             throw new ArgumentOutOfRangeException(nameof(options), "ESP exceeds FAT32 sector addressing.");
-        _ = GetFallbackEfiBinaryPath(options.Architecture);
+        var efiPath = GetFallbackEfiBinaryPath(options.Architecture);
+        ValidatePartitionName(options.OsPartitionName, nameof(options.OsPartitionName));
+        ValidatePartitionName(options.DataPartitionName, nameof(options.DataPartitionName));
+        if (options.OsPartitionName.Equals(options.DataPartitionName, StringComparison.OrdinalIgnoreCase) ||
+            options.DataPartitionName.Equals("MelodyOS", StringComparison.OrdinalIgnoreCase) ||
+            options.OsPartitionName.Equals("MelodyData", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("OS and data partitions require distinct, unambiguous names.", nameof(options));
+
+        bool hasOs = options.OsPartitionImageStream is not null || !string.IsNullOrWhiteSpace(options.OsPartitionImagePath);
+        if (hasOs && (options.KernelBytes is null || options.InitramfsBytes is null) ||
+            options.KernelBytes is { Length: 0 or > 128 * 1024 * 1024 } ||
+            options.InitramfsBytes is { Length: 0 or > 256 * 1024 * 1024 })
+            throw new ArgumentException("Standalone boot requires a non-empty kernel (max 128 MiB) and initramfs (max 256 MiB).", nameof(options));
+
+        var cmdline = options.KernelCommandLine ?? GetDefaultCommandLine(options.Architecture);
+        if (options.KernelCommandLine is null && hasOs)
+        {
+            cmdline += " melody.os=auto";
+            if (options.BlankDataPartitionSizeBytes > 0 || options.DataPartitionImageStream is not null ||
+                !string.IsNullOrWhiteSpace(options.DataPartitionImagePath))
+                cmdline += " melody.install=auto";
+        }
+        if (string.IsNullOrWhiteSpace(cmdline) || cmdline.Length >= 2048 || cmdline.Any(c => c is < ' ' or > '~'))
+            throw new ArgumentException("Kernel command line must be one printable ASCII line of at most 2047 characters.", nameof(options));
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { efiPath, ConfigPath, KernelPath };
         ValidateEspPath(options.InitramfsEspPath);
-        foreach (var path in options.ExtraEspFiles.Keys) ValidateEspPath(path);
-        if (options.KernelCommandLine?.IndexOfAny(['\r', '\n', '\0']) >= 0)
-            throw new ArgumentException("Kernel command line must be a single line.", nameof(options));
+        if (!paths.Add(options.InitramfsEspPath))
+            throw new ArgumentException("Initramfs path conflicts with a boot file.", nameof(options));
+        foreach (var (path, content) in options.ExtraEspFiles)
+        {
+            ValidateEspPath(path);
+            if (content is null || !paths.Add(path)) throw new ArgumentException($"Missing or duplicate ESP file '{path}'.", nameof(options));
+        }
+
+        var configBytes = Encoding.ASCII.GetBytes(BuildLoaderConfig(options.Architecture, options.InitramfsEspPath, cmdline));
+        long espSectorCount = AlignUp(options.EspSizeBytes, AlignmentSectors * SectorSize) / SectorSize;
+        var (sectorsPerCluster, fatSizeSectors, totalClusters) = GetFat32Layout(espSectorCount);
+        long clusterBytes = sectorsPerCluster * SectorSize;
+        long Clusters(byte[]? file) => AlignUp(file?.LongLength ?? 0, clusterBytes) / clusterBytes;
+        long required = 4 + Clusters(options.EfiLoaderBytes) + Clusters(options.KernelBytes) + Clusters(options.InitramfsBytes)
+                        + Clusters(configBytes) + options.ExtraEspFiles.Values.Sum(Clusters);
+        if (required > totalClusters)
+            throw new ArgumentException("Boot files exceed usable FAT32 ESP capacity. Increase EspSizeBytes.", nameof(options));
 
         if (options.OsPartitionImageStream is not null && !string.IsNullOrWhiteSpace(options.OsPartitionImagePath))
         {
@@ -281,9 +334,9 @@ public static class DiskImageBuilder
             throw new ArgumentException("Specify either DataPartitionImageStream or DataPartitionImagePath, not both.", nameof(options));
         }
 
-        if (options.BlankDataPartitionSizeBytes < 0)
+        if (options.BlankDataPartitionSizeBytes != 0 && options.BlankDataPartitionSizeBytes < 64L * 1024 * 1024)
         {
-            throw new ArgumentOutOfRangeException(nameof(options), "BlankDataPartitionSizeBytes cannot be negative.");
+            throw new ArgumentOutOfRangeException(nameof(options), "Blank MelodyData requires at least 64 MiB.");
         }
 
         if (options.BlankDataPartitionSizeBytes > 0 &&
@@ -311,7 +364,6 @@ public static class DiskImageBuilder
             }
 
             long espStartSector = AlignmentSectors; // 1 MiB
-            long espSectorCount = AlignUp(options.EspSizeBytes, AlignmentSectors * SectorSize) / SectorSize;
             long espEndSector = espStartSector + espSectorCount - 1;
             long nextFreeSector = AlignUp(espEndSector + 1, AlignmentSectors);
 
@@ -344,14 +396,12 @@ public static class DiskImageBuilder
                 dataStartSector = nextFreeSector;
                 var dataSectorCount = AlignUp(dataStream.Length, AlignmentSectors * SectorSize) / SectorSize;
                 dataEndSector = checked(dataStartSector.Value + dataSectorCount - 1);
-                nextFreeSector = AlignUp(dataEndSector.Value + 1, AlignmentSectors);
             }
             else if (options.BlankDataPartitionSizeBytes > 0)
             {
                 dataStartSector = nextFreeSector;
                 var dataSectorCount = AlignUp(options.BlankDataPartitionSizeBytes, AlignmentSectors * SectorSize) / SectorSize;
                 dataEndSector = checked(dataStartSector.Value + dataSectorCount - 1);
-                nextFreeSector = AlignUp(dataEndSector.Value + 1, AlignmentSectors);
             }
 
             long lastPartitionEnd = dataEndSector ?? osEndSector ?? espEndSector;
@@ -382,7 +432,7 @@ public static class DiskImageBuilder
                         osStartSector.Value,
                         osEndSector.Value,
                         osTypeGuid,
-                        0,
+                        1L << 60, // Discoverable Partitions: read-only root
                         options.OsPartitionName);
                 }
 
@@ -399,7 +449,7 @@ public static class DiskImageBuilder
                 var label = SanitizeFatLabel(options.EspVolumeLabel);
                 using (var espPartitionStream = disk.Partitions[espPartitionIndex].Open())
                 {
-                    FormatFat32Partition(espPartitionStream, espStartSector, espSectorCount, label);
+                    FormatFat32Partition(espPartitionStream, espStartSector, espSectorCount, label, sectorsPerCluster, fatSizeSectors);
                     espPartitionStream.Position = 0;
 
                     using var fat = new FatFileSystem(espPartitionStream, Ownership.None);
@@ -409,12 +459,11 @@ public static class DiskImageBuilder
                             $"Expected FAT32 EFI System Partition, but detected '{fat.FatVariant}'.");
                     }
 
-                    var efiPath = GetFallbackEfiBinaryPath(options.Architecture);
                     WriteFatFile(fat, efiPath, options.EfiLoaderBytes);
 
                     if (options.KernelBytes is { Length: > 0 })
                     {
-                        WriteFatFile(fat, "/melody/vmlinuz", options.KernelBytes);
+                        WriteFatFile(fat, KernelPath, options.KernelBytes);
                     }
 
                     if (options.InitramfsBytes is { Length: > 0 })
@@ -422,9 +471,7 @@ public static class DiskImageBuilder
                         WriteFatFile(fat, options.InitramfsEspPath, options.InitramfsBytes);
                     }
 
-                    var cmdline = options.KernelCommandLine ?? GetDefaultCommandLine(options.Architecture);
-                    var bootConfig = BuildLoaderConfig(options.Architecture, options.InitramfsEspPath, cmdline);
-                    WriteFatFile(fat, "/EFI/BOOT/melody-boot.cfg", Encoding.UTF8.GetBytes(bootConfig));
+                    WriteFatFile(fat, ConfigPath, configBytes);
 
                     foreach (var (path, content) in options.ExtraEspFiles)
                     {
@@ -436,7 +483,8 @@ public static class DiskImageBuilder
             // UEFI 2.10 §5.2.3 Protective MBR: DiscUtils writes legacy StartingLBA=63, which
             // EDK2/OVMF PartitionDxe rejects. Overwrite LBA 0 with a spec-compliant Protective MBR
             // (OSType=0xEE, StartingLBA=1, SizeInLBA=min(totalSectors - 1, uint.MaxValue)).
-            WriteProtectiveMbr(rawStream, totalSectors);
+            rawStream.Position = 0;
+            rawStream.Write(ProtectiveMbr.Create((ulong)totalSectors));
 
             if (osStream is not null && osStartSector.HasValue && osEndSector.HasValue)
             {
@@ -469,27 +517,34 @@ public static class DiskImageBuilder
         }
     }
 
-    private static void WriteProtectiveMbr(Stream rawStream, long totalSectors)
+    internal static void ValidateStandaloneDisk(string path, TargetArchitecture architecture, bool requireData)
     {
-        Span<byte> pmbr = stackalloc byte[SectorSize];
-        pmbr.Clear();
-        pmbr[446 + 0] = 0x00; // BootIndicator
-        pmbr[446 + 1] = 0x00; // StartingCHS: head 0
-        pmbr[446 + 2] = 0x02; // StartingCHS: sector 2 (LBA 1)
-        pmbr[446 + 3] = 0x00; // StartingCHS: cylinder 0
-        pmbr[446 + 4] = 0xEE; // OSType = GPT Protective
-        pmbr[446 + 5] = 0xFF; // EndingCHS
-        pmbr[446 + 6] = 0xFF;
-        pmbr[446 + 7] = 0xFF;
-        BinaryPrimitives.WriteUInt32LittleEndian(pmbr.Slice(446 + 8, 4), 1u);
-        ulong spanSectors = (ulong)(totalSectors - 1);
-        uint pmbrSize = spanSectors > uint.MaxValue ? uint.MaxValue : (uint)spanSectors;
-        BinaryPrimitives.WriteUInt32LittleEndian(pmbr.Slice(446 + 12, 4), pmbrSize);
-        pmbr[510] = 0x55;
-        pmbr[511] = 0xAA;
+        using var stream = File.OpenRead(path);
+        using var disk = new DiscUtils.Raw.Disk(stream, Ownership.None);
+        var parts = new GuidPartitionTable(disk).Partitions;
+        var rootType = architecture == TargetArchitecture.Arm64
+            ? DiskImageBuildOptions.LinuxRootArm64Guid : DiskImageBuildOptions.LinuxRootX64Guid;
+        if (parts.Count is not (2 or 3) ||
+            parts[0] is not GuidPartitionInfo { Name: "MelodyEFI" } esp || esp.GuidType != DiskImageBuildOptions.EfiSystemPartitionGuid ||
+            parts[1] is not GuidPartitionInfo { Name: "MelodyOS" } os || os.GuidType != rootType ||
+            (parts.Count == 3 && (parts[2] is not GuidPartitionInfo { Name: "MelodyData" } data ||
+                                  data.GuidType != DiskImageBuildOptions.LinuxFilesystemDataGuid)))
+            throw new InvalidDataException($"'{path}' is not a standalone Melody disk for {architecture}. Check --arch and --disk.");
 
-        rawStream.Position = 0;
-        rawStream.Write(pmbr);
+        if (requireData && parts.Count != 3)
+            throw new InvalidDataException("This UEFI disk has no MelodyData partition. --persistent cannot add one with --no-build.");
+
+        using var volume = esp.Open();
+        using var fat = new FatFileSystem(volume, Ownership.None);
+        if (!fat.FileExists(GetFallbackEfiBinaryPath(architecture).TrimStart('/').Replace('/', '\\')))
+            throw new InvalidDataException($"Missing {architecture} bootloader on '{path}'.");
+    }
+
+    private static void ValidatePartitionName(string name, string parameter)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 35 || name.Trim() != name ||
+            name.Any(c => char.IsControl(c) || char.IsSurrogate(c)) || name.Equals("MelodyEFI", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Invalid GPT partition name (1-35 UCS-2 characters; MelodyEFI is reserved).", parameter);
     }
 
     private static void CopyPartitionStream(Stream rawStream, Stream source, long startSector, long endSector, string label)
@@ -564,31 +619,23 @@ public static class DiskImageBuilder
             }
         }
 
-        using var fileStream = fat.OpenFile(normalized, FileMode.Create, FileAccess.Write);
+        using var fileStream = fat.OpenFile(normalized, FileMode.CreateNew, FileAccess.Write);
         fileStream.Write(bytes, 0, bytes.Length);
         fileStream.Flush();
     }
 
     private static void ValidateEspPath(string path)
     {
-        if (string.IsNullOrWhiteSpace(path) || !path.StartsWith('/') ||
+        if (string.IsNullOrWhiteSpace(path) || !path.StartsWith('/') || path.Length >= 256 ||
+            path.Any(c => c is < ' ' or > '~') ||
             path.Split('/').Skip(1).Any(p => p.Length == 0 || p is "." or ".." ||
                 p.IndexOfAny(['\\', ':', '\0', '\r', '\n', '*', '?', '"', '<', '>', '|']) >= 0 ||
                 p.EndsWith('.') || p.EndsWith(' ')))
             throw new ArgumentException($"Invalid absolute ESP file path '{path}'.", nameof(path));
     }
 
-    private static void FormatFat32Partition(Stream partitionStream, long firstSector, long sectorCount, string label)
+    private static (byte SectorsPerCluster, uint FatSizeSectors, long TotalClusters) GetFat32Layout(long sectorCount)
     {
-        if (sectorCount > uint.MaxValue)
-        {
-            throw new ArgumentOutOfRangeException(nameof(sectorCount), "FAT32 partition exceeds 32-bit sector count.");
-        }
-
-        const ushort reservedSectors = 32;
-        const byte numFats = 2;
-        const uint rootCluster = 2;
-
         byte sectorsPerCluster = sectorCount switch
         {
             <= 532_480 => 1,      // Up to 260 MiB -> 512 B clusters (guarantees >= 65525 clusters down to ~36 MiB)
@@ -598,11 +645,11 @@ public static class DiskImageBuilder
         };
 
         // Microsoft FAT32 specification formula for FAT size in sectors
-        long tmp1 = sectorCount - reservedSectors;
-        long tmp2 = (256L * sectorsPerCluster + numFats) / 2;
+        long tmp1 = sectorCount - ReservedSectors;
+        long tmp2 = (256L * sectorsPerCluster + NumFats) / 2;
         uint fatSizeSectors = (uint)((tmp1 + tmp2 - 1) / tmp2);
 
-        long dataSectors = sectorCount - reservedSectors - (long)numFats * fatSizeSectors;
+        long dataSectors = sectorCount - ReservedSectors - (long)NumFats * fatSizeSectors;
         long totalClusters = dataSectors / sectorsPerCluster;
         if (totalClusters < 65_525)
         {
@@ -610,6 +657,13 @@ public static class DiskImageBuilder
                 $"Partition has only {totalClusters} clusters; FAT32 requires at least 65,525 clusters.");
         }
 
+        return (sectorsPerCluster, fatSizeSectors, totalClusters);
+    }
+
+    private static void FormatFat32Partition(Stream partitionStream, long firstSector, long sectorCount, string label,
+        byte sectorsPerCluster, uint fatSizeSectors)
+    {
+        const uint rootCluster = 2;
         Span<byte> bootSector = stackalloc byte[SectorSize];
         bootSector.Clear();
 
@@ -619,8 +673,8 @@ public static class DiskImageBuilder
         "MSDOS5.0"u8.CopyTo(bootSector.Slice(3, 8));
         BinaryPrimitives.WriteUInt16LittleEndian(bootSector.Slice(11, 2), SectorSize);
         bootSector[13] = sectorsPerCluster;
-        BinaryPrimitives.WriteUInt16LittleEndian(bootSector.Slice(14, 2), reservedSectors);
-        bootSector[16] = numFats;
+        BinaryPrimitives.WriteUInt16LittleEndian(bootSector.Slice(14, 2), ReservedSectors);
+        bootSector[16] = NumFats;
         bootSector[21] = 0xF8; // Fixed disk
         BinaryPrimitives.WriteUInt16LittleEndian(bootSector.Slice(24, 2), 63);  // Sectors per track
         BinaryPrimitives.WriteUInt16LittleEndian(bootSector.Slice(26, 2), 255); // Heads
@@ -672,9 +726,9 @@ public static class DiskImageBuilder
         {
             zeroChunk.AsSpan(0, 65536).Clear();
 
-            for (var fatIndex = 0; fatIndex < numFats; fatIndex++)
+            for (var fatIndex = 0; fatIndex < NumFats; fatIndex++)
             {
-                long fatStartByte = (reservedSectors + (long)fatIndex * fatSizeSectors) * SectorSize;
+                long fatStartByte = (ReservedSectors + (long)fatIndex * fatSizeSectors) * SectorSize;
                 partitionStream.Position = fatStartByte;
                 partitionStream.Write(fatFirstSector);
 
@@ -688,7 +742,7 @@ public static class DiskImageBuilder
             }
 
             // Zero the root directory cluster (cluster 2)
-            long rootDirByteOffset = (reservedSectors + (long)numFats * fatSizeSectors) * SectorSize;
+            long rootDirByteOffset = (ReservedSectors + (long)NumFats * fatSizeSectors) * SectorSize;
             partitionStream.Position = rootDirByteOffset;
             partitionStream.Write(zeroChunk, 0, sectorsPerCluster * SectorSize);
             // FAT volume labels belong in the root directory as well as the BPB.
