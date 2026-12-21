@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
@@ -306,8 +307,17 @@ public static class QemuArgumentBuilder
             "-no-user-config",
             "-display", "none",
             "-chardev", $"socket,id=qmp0,host=127.0.0.1,port={qmpPort},server=on,wait=off",
-            "-mon", "chardev=qmp0,mode=control",
         };
+        if (ProbeQmpMonitorObjectSupport(binaryPath))
+        {
+            args.Add("-object");
+            args.Add("monitor-qmp,id=qmp-mon0,chardev=qmp0");
+        }
+        else
+        {
+            args.Add("-mon");
+            args.Add("chardev=qmp0,mode=control");
+        }
 
         if (request.Profile == QemuProfileKind.MinimalNone)
         {
@@ -425,6 +435,57 @@ public static class QemuArgumentBuilder
         }
 
         return new QemuLaunchPlan(binaryPath, args, qmpEndPoint, serialEndPoint, guestChannelEndPoint);
+    }
+
+    internal static bool ProbeQmpMonitorObjectSupport(string? binaryPath)
+    {
+        if (string.IsNullOrWhiteSpace(binaryPath) || !File.Exists(binaryPath))
+        {
+            return false;
+        }
+
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = binaryPath,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-object");
+            psi.ArgumentList.Add("help");
+
+            using var proc = Process.Start(psi);
+            if (proc is null)
+            {
+                return false;
+            }
+
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(5000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+
+            string combined = stdoutTask.GetAwaiter().GetResult() + "\n" + stderrTask.GetAwaiter().GetResult();
+            foreach (string rawLine in combined.Split('\n'))
+            {
+                if (string.Equals(rawLine.Trim(), "monitor-qmp", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static TcpListener ReserveLoopbackPort()

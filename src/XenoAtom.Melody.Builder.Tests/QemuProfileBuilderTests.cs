@@ -187,6 +187,48 @@ public sealed class QemuProfileBuilderTests
     }
 
     [TestMethod]
+    public void Build_QmpMonitorObject_EmitsObjectMonitorQmpOnUnixAndLoopbackTcp()
+    {
+        var vmDir = Path.Combine(Path.GetTempPath(), "melody-test-vm-qmp-obj");
+
+        // Legacy QEMU 8-10 default keeps -mon chardev=qmp0,mode=control
+        var legacyTcp = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            HostPlatform = HostPlatform.Windows,
+            ControlTransport = QemuControlTransport.LoopbackTcp,
+            UseQmpMonitorObject = false,
+            VmStateDirectory = vmDir,
+        });
+        Assert.IsTrue(ContainsPair(legacyTcp.Arguments, "-mon", "chardev=qmp0,mode=control"));
+        Assert.IsFalse(legacyTcp.Arguments.Contains("monitor-qmp,id=qmp-mon0,chardev=qmp0"));
+
+        // QEMU 11.2+ object monitor-qmp on LoopbackTcp
+        var modernTcp = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            HostPlatform = HostPlatform.Windows,
+            ControlTransport = QemuControlTransport.LoopbackTcp,
+            UseQmpMonitorObject = true,
+            VmStateDirectory = vmDir,
+        });
+        Assert.IsTrue(ContainsPair(modernTcp.Arguments, "-object", "monitor-qmp,id=qmp-mon0,chardev=qmp0"));
+        Assert.IsFalse(modernTcp.Arguments.Contains("-mon"));
+
+        // QEMU 11.2+ object monitor-qmp on UnixSocket
+        var modernUnix = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            HostPlatform = HostPlatform.Linux,
+            ControlTransport = QemuControlTransport.UnixSocket,
+            UseQmpMonitorObject = true,
+            VmStateDirectory = vmDir,
+        });
+        Assert.IsTrue(ContainsPair(modernUnix.Arguments, "-object", "monitor-qmp,id=qmp-mon0,chardev=qmp0"));
+        Assert.IsFalse(modernUnix.Arguments.Contains("-mon"));
+
+        Assert.IsFalse(QemuProfileBuilder.ProbeQmpMonitorObjectSupport(null));
+        Assert.IsFalse(QemuProfileBuilder.ProbeQmpMonitorObjectSupport(Path.Combine(vmDir, "does-not-exist-qemu")));
+    }
+
+    [TestMethod]
     public void ProbeVenusHostSupport_NonLinuxHost_ExplainsMissingRenderServer()
     {
         var winProbe = QemuProfileBuilder.ProbeVenusHostSupport("qemu-system-x86_64.exe", HostPlatform.Windows);

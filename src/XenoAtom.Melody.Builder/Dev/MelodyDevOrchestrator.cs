@@ -344,6 +344,7 @@ public static class MelodyDevOrchestrator
             QmpPort = options.QmpPort,
             SerialPort = options.SerialPort,
             DevChannelPort = options.DevChannelPort,
+            UseQmpMonitorObject = QemuProfileBuilder.ProbeQmpMonitorObjectSupport(qemuPath),
         };
         QemuUefiFirmware? firmware = null;
 

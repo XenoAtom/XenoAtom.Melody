@@ -243,6 +243,13 @@ public sealed class QemuProfileOptions
     public int DevChannelPort { get; set; } = 4446;
 
     /// <summary>
+    /// Gets or sets whether to emit QEMU 11.2+ <c>-object monitor-qmp,id=qmp-mon0,chardev=qmp0</c>
+    /// instead of the deprecated <c>-mon chardev=qmp0,mode=control</c>.
+    /// Defaults to <see langword="false"/> for backward compatibility with QEMU 8–10.
+    /// </summary>
+    public bool UseQmpMonitorObject { get; set; }
+
+    /// <summary>
     /// Detects the current host OS platform.
     /// </summary>
     /// <returns>The detected <see cref="HostPlatform"/>.</returns>
@@ -505,8 +512,16 @@ public static class QemuProfileBuilder
 
             args.Add("-chardev");
             args.Add($"socket,id=qmp0,path={EscapeOptionPath(qmpEndpoint)},server=on,wait=off");
-            args.Add("-mon");
-            args.Add("chardev=qmp0,mode=control");
+            if (options.UseQmpMonitorObject)
+            {
+                args.Add("-object");
+                args.Add("monitor-qmp,id=qmp-mon0,chardev=qmp0");
+            }
+            else
+            {
+                args.Add("-mon");
+                args.Add("chardev=qmp0,mode=control");
+            }
 
             args.Add("-chardev");
             args.Add($"socket,id=serial0,path={EscapeOptionPath(serialEndpoint)},server=on,wait=off,logfile={EscapeOptionPath(serialLogPath)},logappend=off");
@@ -531,8 +546,16 @@ public static class QemuProfileBuilder
 
             args.Add("-chardev");
             args.Add($"socket,id=qmp0,host=127.0.0.1,port={options.QmpPort},server=on,wait=off");
-            args.Add("-mon");
-            args.Add("chardev=qmp0,mode=control");
+            if (options.UseQmpMonitorObject)
+            {
+                args.Add("-object");
+                args.Add("monitor-qmp,id=qmp-mon0,chardev=qmp0");
+            }
+            else
+            {
+                args.Add("-mon");
+                args.Add("chardev=qmp0,mode=control");
+            }
 
             args.Add("-chardev");
             args.Add($"socket,id=serial0,host=127.0.0.1,port={options.SerialPort},server=on,wait=off,logfile={EscapeOptionPath(serialLogPath)},logappend=off");
@@ -683,6 +706,64 @@ public static class QemuProfileBuilder
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Probes whether <paramref name="qemuExecutable"/> supports the QEMU 11.2+ <c>-object monitor-qmp</c>
+    /// QMP monitor syntax (avoiding the <c>-mon</c> deprecation warning) by inspecting <c>-object help</c>.
+    /// </summary>
+    /// <param name="qemuExecutable">Path to the QEMU system binary, or <see langword="null"/>.</param>
+    /// <returns><see langword="true"/> when <c>monitor-qmp</c> is listed by QEMU; otherwise <see langword="false"/>.</returns>
+    public static bool ProbeQmpMonitorObjectSupport(string? qemuExecutable)
+    {
+        if (string.IsNullOrWhiteSpace(qemuExecutable))
+        {
+            return false;
+        }
+
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = qemuExecutable,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-object");
+            psi.ArgumentList.Add("help");
+
+            using var proc = Process.Start(psi);
+            if (proc is null)
+            {
+                return false;
+            }
+
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(5000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+
+            string combined = stdoutTask.GetAwaiter().GetResult() + "\n" + stderrTask.GetAwaiter().GetResult();
+            foreach (var rawLine in combined.Split('\n'))
+            {
+                var line = rawLine.Trim();
+                if (string.Equals(line, "monitor-qmp", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     /// <summary>

@@ -771,6 +771,7 @@ public static class Program
                         QmpPort = qmpPort,
                         SerialPort = serialPort,
                         DevChannelPort = devPort,
+                        UseQmpMonitorObject = QemuProfileBuilder.ProbeQmpMonitorObjectSupport(resolvedQemuForProbe),
                         VmStateDirectory = vmStateDir,
                         MemoryMiB = runMemoryMiB,
                         CpuCount = runCpus,

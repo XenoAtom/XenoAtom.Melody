@@ -40,10 +40,19 @@ public sealed class LiveQemuSmokeTests
         psi.ArgumentList.Add("-no-user-config");
         psi.ArgumentList.Add("-chardev");
         psi.ArgumentList.Add($"socket,id=qmp0,host=127.0.0.1,port={qmpPort},server=on,wait=off");
-        psi.ArgumentList.Add("-mon");
-        psi.ArgumentList.Add("chardev=qmp0,mode=control");
+        if (SupportsMonitorQmpObject(qemuBinary))
+        {
+            psi.ArgumentList.Add("-object");
+            psi.ArgumentList.Add("monitor-qmp,id=qmp-mon0,chardev=qmp0");
+        }
+        else
+        {
+            psi.ArgumentList.Add("-mon");
+            psi.ArgumentList.Add("chardev=qmp0,mode=control");
+        }
 
         using var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start QEMU process.");
+        var stderrTask = process.StandardError.ReadToEndAsync();
         try
         {
             await using QmpClient client = await ConnectWithRetryAsync(qmpPort, process, TimeSpan.FromSeconds(15));
@@ -81,6 +90,9 @@ public sealed class LiveQemuSmokeTests
             using var exitCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             await process.WaitForExitAsync(exitCts.Token);
             Assert.AreEqual(0, process.ExitCode);
+            string stderr = await stderrTask;
+            Assert.IsFalse(stderr.Contains("'-mon' is deprecated", StringComparison.OrdinalIgnoreCase),
+                $"Unexpected QEMU -mon deprecation warning on stderr: {stderr}");
         }
         finally
         {
@@ -94,6 +106,38 @@ public sealed class LiveQemuSmokeTests
                 {
                 }
             }
+        }
+    }
+
+    private static bool SupportsMonitorQmpObject(string qemuBinary)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = qemuBinary,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-object");
+            psi.ArgumentList.Add("help");
+            using var proc = Process.Start(psi);
+            if (proc is null) return false;
+            var outTask = proc.StandardOutput.ReadToEndAsync();
+            var errTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(5000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+            string combined = outTask.GetAwaiter().GetResult() + "\n" + errTask.GetAwaiter().GetResult();
+            return combined.Split('\n').Any(line => string.Equals(line.Trim(), "monitor-qmp", StringComparison.Ordinal));
+        }
+        catch
+        {
+            return false;
         }
     }
 
