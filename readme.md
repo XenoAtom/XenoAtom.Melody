@@ -38,7 +38,15 @@ Useful flags:
 - `--headless` — run without a GUI window (also auto-enabled on Linux when `DISPLAY`/`WAYLAND_DISPLAY` are unset)
 - `--arch aarch64` — target ARM64 instead of `x86_64`
 
-For a build-only image, run `dev --uefi --persistent --no-run`, then `dev --uefi --no-build` to start it. The [UEFI workflow](doc/01-design/06-build-qemu-and-mcp.md#storage-and-uefi) covers firmware, architecture selection and disk reuse.
+For a build-only image, run `dev --uefi --persistent --no-run`, then `dev --uefi --no-build` to start it. To build a **bare-metal flashable USB image** (hardware GPU drivers + `/lib/firmware`, `melody.mode=standard`, `console=tty0` + serial, and persistent `MelodyData` formatted on first boot):
+
+```sh
+dotnet run --project src/XenoAtom.Melody.Builder -- usb
+# Optionally test-boot the USB image in QEMU via emulated xHCI USB 3.0 + OVMF:
+dotnet run --project src/XenoAtom.Melody.Builder -- usb --no-build --test-qemu
+```
+
+Flash `out/usb-x86_64/melody-usb-x86_64.img` directly onto a USB drive (Rufus DD-image mode / BalenaEtcher / `dd`), then boot via UEFI (with Secure Boot disabled). The [UEFI & USB workflow](doc/01-design/06-build-qemu-and-mcp.md#storage-and-uefi) covers firmware, architecture selection, oversized USB flashing, and disk reuse.
 
 You can also set `XenoAtom.Melody.Builder` as your startup project and press **F5** in Visual Studio or Rider.
 

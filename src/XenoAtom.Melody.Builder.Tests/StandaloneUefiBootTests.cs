@@ -398,6 +398,43 @@ public sealed class StandaloneUefiBootTests
         Assert.IsFalse(args.Any(a => a is "-kernel" or "-initrd" or "-append"));
     }
 
+    [TestMethod]
+    public async Task BareMetalUsb_CommandLineAndCliValidation_ConfigureStandardModeAndFramebufferConsole()
+    {
+        var x64Usb = new MelodyDevOptions
+        {
+            LockPath = "", CacheDirectory = "", OutputDirectory = Path.GetTempPath(),
+            TargetArchitecture = TargetArchitecture.X64,
+            UseUefiDiskBoot = true,
+            StandardMode = true,
+            EnableFramebufferConsole = true,
+            Persistent = true,
+            IncludeUefiDataPartition = true,
+            OutputDiskFileName = "melody-usb-x86_64.img",
+        };
+        var x64Cmd = MelodyDevOrchestrator.BuildStandaloneUefiCommandLine(x64Usb);
+        Assert.AreEqual("console=tty0 console=ttyS0 rdinit=/init loglevel=3 melody.mode=standard melody.os=auto melody.install=auto", x64Cmd);
+
+        var arm64StatelessUsb = new MelodyDevOptions
+        {
+            LockPath = "", CacheDirectory = "", OutputDirectory = Path.GetTempPath(),
+            TargetArchitecture = TargetArchitecture.Arm64,
+            UseUefiDiskBoot = true,
+            StandardMode = true,
+            EnableFramebufferConsole = true,
+            Persistent = false,
+            IncludeUefiDataPartition = false,
+            DiskImagePath = Path.Combine(Path.GetTempPath(), "custom-stateless.img"),
+        };
+        var arm64Cmd = MelodyDevOrchestrator.BuildStandaloneUefiCommandLine(arm64StatelessUsb);
+        Assert.AreEqual("console=tty0 console=ttyAMA0 rdinit=/init loglevel=3 melody.mode=standard melody.os=auto", arm64Cmd);
+        Assert.IsFalse(MelodyDevOrchestrator.ShouldIncludeUefiDataPartition(arm64StatelessUsb));
+
+        Assert.AreEqual(0, await Program.Main(["usb", "--help"]));
+        Assert.AreEqual(1, await Program.Main(["usb", "--stateless", "--disk-size", "256"]));
+        Assert.AreEqual(1, await Program.Main(["usb", "--no-build"]));
+    }
+
     private static string FindRepoRoot()
     {
         var dir = AppContext.BaseDirectory;

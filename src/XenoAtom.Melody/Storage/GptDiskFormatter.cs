@@ -314,17 +314,44 @@ public static class GptDiskFormatter
 
         // A surviving backup must not make a damaged primary look like an empty disk.
         ulong lastLba = (ulong)(diskSizeBytes / SectorSize - 1);
-        Span<byte> backup = stackalloc byte[SectorSize];
+        Span<byte> endBackup = stackalloc byte[SectorSize];
         diskStream.Seek(diskSizeBytes - SectorSize, SeekOrigin.Begin);
-        bool hasBackup = ReadExactlyUpTo(diskStream, backup) == SectorSize && backup[..8].SequenceEqual(GptSignature);
+        bool hasEndBackup = ReadExactlyUpTo(diskStream, endBackup) == SectorSize && endBackup[..8].SequenceEqual(GptSignature);
         var primary = leadSpan.Slice(SectorSize, SectorSize);
-        if (primary[..8].SequenceEqual(GptSignature) || hasBackup)
+        if (primary[..8].SequenceEqual(GptSignature) || hasEndBackup)
         {
-            bool primaryValid = TryReadGptArray(diskStream, primary, 1, lastLba, out byte[] entries);
-            bool backupValid = hasBackup && TryReadGptArray(diskStream, backup, lastLba, 1, out byte[] backupEntries) &&
-                (!primaryValid || (primary[40..72].SequenceEqual(backup[40..72]) &&
-                                   primary[80..92].SequenceEqual(backup[80..92]) &&
-                                   entries.AsSpan().SequenceEqual(backupEntries)));
+            // When a raw GPT image is flashed onto a larger physical USB drive, Primary.AlternateLBA
+            // points to the image's backup header (< lastLba) rather than the end of the medium.
+            bool primaryValid = TryReadGptArray(diskStream, primary, 1, lastLba, exactAlternateLba: null, out byte[] entries);
+            bool backupValid;
+            if (primaryValid)
+            {
+                ulong primaryAltLba = BinaryPrimitives.ReadUInt64LittleEndian(primary[32..]);
+                Span<byte> altBackup = stackalloc byte[SectorSize];
+                bool hasAltBackup;
+                if (primaryAltLba == lastLba)
+                {
+                    endBackup.CopyTo(altBackup);
+                    hasAltBackup = hasEndBackup;
+                }
+                else
+                {
+                    diskStream.Seek((long)primaryAltLba * SectorSize, SeekOrigin.Begin);
+                    hasAltBackup = ReadExactlyUpTo(diskStream, altBackup) == SectorSize &&
+                                   altBackup[..8].SequenceEqual(GptSignature);
+                }
+
+                backupValid = hasAltBackup &&
+                    TryReadGptArray(diskStream, altBackup, primaryAltLba, lastLba, exactAlternateLba: 1, out byte[] backupEntries) &&
+                    primary[40..72].SequenceEqual(altBackup[40..72]) &&
+                    primary[80..92].SequenceEqual(altBackup[80..92]) &&
+                    entries.AsSpan().SequenceEqual(backupEntries);
+            }
+            else
+            {
+                backupValid = hasEndBackup &&
+                    TryReadGptArray(diskStream, endBackup, lastLba, lastLba, exactAlternateLba: 1, out _);
+            }
             var partitions = new List<GptPartitionRecord>();
             if (primaryValid)
             {
@@ -429,14 +456,31 @@ public static class GptDiskFormatter
     }
 
     private static bool TryReadGptArray(
-        Stream stream, ReadOnlySpan<byte> header, ulong currentLba, ulong alternateLba, out byte[] entries)
+        Stream stream,
+        ReadOnlySpan<byte> header,
+        ulong currentLba,
+        ulong maxLba,
+        ulong? exactAlternateLba,
+        out byte[] entries)
     {
         entries = [];
         uint size = BinaryPrimitives.ReadUInt32LittleEndian(header[12..]);
         if (!header[..8].SequenceEqual(GptSignature) || size is < 92 or > SectorSize ||
             BinaryPrimitives.ReadUInt64LittleEndian(header[24..]) != currentLba ||
-            BinaryPrimitives.ReadUInt64LittleEndian(header[32..]) != alternateLba ||
             new Guid(header[56..72]) == Guid.Empty)
+        {
+            return false;
+        }
+
+        ulong headerAlternateLba = BinaryPrimitives.ReadUInt64LittleEndian(header[32..]);
+        if (exactAlternateLba is ulong expectedAlt)
+        {
+            if (headerAlternateLba != expectedAlt)
+            {
+                return false;
+            }
+        }
+        else if (headerAlternateLba <= currentLba || headerAlternateLba > maxLba)
         {
             return false;
         }
@@ -454,9 +498,9 @@ public static class GptDiskFormatter
         ulong first = BinaryPrimitives.ReadUInt64LittleEndian(header[40..]);
         ulong last = BinaryPrimitives.ReadUInt64LittleEndian(header[48..]);
         ulong arraySectors = (ulong)((count * stride + SectorSize - 1) / SectorSize);
-        ulong end = Math.Max(currentLba, alternateLba);
+        ulong end = Math.Max(currentLba, headerAlternateLba);
         // Validate sector ranges before converting an on-disk LBA into a byte offset.
-        if (first < 2 + arraySectors || first > last || last >= end || end - last <= arraySectors ||
+        if (end > maxLba || first < 2 + arraySectors || first > last || last >= end || end - last <= arraySectors ||
             (currentLba == 1
                 ? arrayLba < 2 || arrayLba > first - arraySectors
                 : arrayLba <= last || arrayLba > end - arraySectors))

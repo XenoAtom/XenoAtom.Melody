@@ -149,9 +149,15 @@ public sealed class QemuProfileOptions
     public string? OsImagePath { get; set; }
 
     /// <summary>
-    /// Gets or sets an optional raw disk image path attached via <c>virtio-blk-pci</c>.
+    /// Gets or sets an optional raw disk image path attached via <c>virtio-blk-pci</c> (or emulated xHCI USB mass storage when <see cref="AttachDiskAsUsb"/> is enabled).
     /// </summary>
     public string? DiskImagePath { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether to attach <see cref="DiskImagePath"/> as an emulated USB 3.0 flash drive
+    /// (<c>qemu-xhci</c> + <c>usb-storage</c>) instead of <c>virtio-blk-pci</c> for testing flashable USB images.
+    /// </summary>
+    public bool AttachDiskAsUsb { get; set; }
 
     /// <summary>
     /// Gets or sets whether to disable the unused ICH9 AHCI SATA controller on x64 <c>q35</c> (<c>sata=off</c>),
@@ -452,15 +458,30 @@ public static class QemuProfileBuilder
             args.Add("virtio-blk-pci,drive=os0,serial=melody-os");
         }
 
-        // Optional virtio-blk disk image
+        // Optional disk image (virtio-blk or emulated xHCI USB 3.0 mass storage)
         if (!string.IsNullOrWhiteSpace(options.DiskImagePath))
         {
-            args.Add("-drive");
-            args.Add($"id=disk0,if=none,format=raw,file={EscapeOptionPath(options.DiskImagePath)}");
-            args.Add("-device");
-            args.Add(!string.IsNullOrWhiteSpace(options.FirmwareCodePath) && string.IsNullOrWhiteSpace(options.KernelPath)
-                ? "virtio-blk-pci,drive=disk0,bootindex=1"
-                : "virtio-blk-pci,drive=disk0");
+            bool uefiBootDisk = !string.IsNullOrWhiteSpace(options.FirmwareCodePath) && string.IsNullOrWhiteSpace(options.KernelPath);
+            if (options.AttachDiskAsUsb)
+            {
+                args.Add("-device");
+                args.Add("qemu-xhci,id=xhci");
+                args.Add("-drive");
+                args.Add($"id=disk0,if=none,format=raw,file={EscapeOptionPath(options.DiskImagePath)}");
+                args.Add("-device");
+                args.Add(uefiBootDisk
+                    ? "usb-storage,bus=xhci.0,drive=disk0,bootindex=1"
+                    : "usb-storage,bus=xhci.0,drive=disk0");
+            }
+            else
+            {
+                args.Add("-drive");
+                args.Add($"id=disk0,if=none,format=raw,file={EscapeOptionPath(options.DiskImagePath)}");
+                args.Add("-device");
+                args.Add(uefiBootDisk
+                    ? "virtio-blk-pci,drive=disk0,bootindex=1"
+                    : "virtio-blk-pci,drive=disk0");
+            }
         }
 
         // Core Melody V1 virtio devices: GPU (2D software or GL+Venus hardware), keyboard, tablet, RNG

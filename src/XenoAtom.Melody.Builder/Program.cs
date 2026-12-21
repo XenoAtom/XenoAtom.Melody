@@ -149,6 +149,16 @@ public static class Program
         string? devFirmwareCode = null;
         string? devFirmwareVars = null;
 
+        // usb options
+        string? usbOutDir = null;
+        string? usbDiskPath = null;
+        int? usbDiskSizeMiB = null;
+        var usbStateless = false;
+        var usbTestQemu = false;
+        var usbNoBuild = false;
+        var usbHeadless = false;
+        var usbIncludeHwGpu = true;
+
         // run options
         string? qemuPath = null;
         string? runKernelPath = null;
@@ -267,6 +277,111 @@ public static class Program
                         ctx.Error,
                         logger,
                         cancellationToken).ConfigureAwait(false);
+                }
+            },
+            new Command("usb", "Build a bare-metal flashable UEFI GPT USB image (hardware GPUs + firmware + standard mode + console=tty0) and optionally test-boot it via emulated xHCI USB in QEMU")
+            {
+                new CommandUsage(),
+                _,
+                { "arch=", "Target Alpine architecture: x86_64 or aarch64 {ARCH}", (string? v) => SetArchitecture(v) },
+                { "out=", "Output directory for built USB artifacts (defaults to out/usb-<arch>) {DIR}", v => usbOutDir = v },
+                { "disk=", "Output path for the raw flashable USB .img (defaults to <out>/melody-usb-<arch>.img) {PATH}", v => usbDiskPath = v },
+                { "disk-size=", "Size in MiB for the persistent MelodyData partition formatted on first boot (min 128, default 512) {MIB}", (int v) => usbDiskSizeMiB = v },
+                { "stateless", "Build a 2-partition read-only live USB image without a persistent MelodyData partition", v => usbStateless = v is not null },
+                { "no-hw-gpu", "Exclude bare-metal GPU drivers (drm-hw) and /lib/firmware GPU microcode for a smaller software-only USB image", v => usbIncludeHwGpu = v is null },
+                { "flavor=", "Kernel flavor (linux-lts or linux-virt) {FLAVOR}", v => kernelFlavor = v },
+                { "features=", "Comma-separated mkinitfs feature list overriding lockfile features {LIST}", v => featuresCsv = v },
+                { "zig=", "Explicit path to zig executable {PATH}", v => zigPath = v },
+                { "verbose-kernel", "Emit full kernel dmesg boot output instead of loglevel=3", v => verboseKernel = v is not null },
+                { "test-qemu", "Test-boot the generated USB image in QEMU via emulated xHCI USB 3.0 + blank-NVRAM OVMF/AAVMF", v => usbTestQemu = v is not null },
+                { "no-build", "Skip rebuilding and boot an existing USB image with --test-qemu", v => usbNoBuild = v is not null },
+                { "headless", "When used with --test-qemu, run QEMU headless (-display none)", v => usbHeadless = v is not null },
+                { "qemu=", "Explicit path to qemu-system binary for --test-qemu {PATH}", v => qemuPath = v },
+                { "memory=", "Guest memory in MiB for --test-qemu (default 2048) {MIB}", (int v) => devMemoryMiB = v },
+                { "cpus=", "Guest vCPU count for --test-qemu (default 2) {COUNT}", (int v) => devCpus = v },
+                { "accel=", "Accelerator for --test-qemu: auto, whpx, hvf, kvm, tcg {ACCEL}", v => runAccel = v },
+                { "qmp-port=", "Loopback QMP port for --test-qemu (default 4444) {PORT}", (int v) => qmpPort = v },
+                { "serial-port=", "Loopback serial console port for --test-qemu (default 4445) {PORT}", (int v) => serialPort = v },
+                { "firmware-code=", "Explicit OVMF/AAVMF read-only UEFI firmware code path for --test-qemu {PATH}", v => devFirmwareCode = v },
+                { "firmware-vars=", "Explicit OVMF/AAVMF blank NVRAM template path for --test-qemu {PATH}", v => devFirmwareVars = v },
+                new HelpOption(),
+                async (ctx, _) =>
+                {
+                    var targetArch = ParseTargetArchitecture(arch);
+                    if (usbStateless && usbDiskSizeMiB.HasValue)
+                        throw new ArgumentException("--disk-size cannot be combined with --stateless.");
+                    if (usbNoBuild && !usbTestQemu)
+                        throw new ArgumentException("--no-build requires --test-qemu on the usb command.");
+                    if (usbNoBuild && usbDiskSizeMiB.HasValue)
+                        throw new ArgumentException("--disk-size cannot resize an existing USB image with --no-build.");
+
+                    var repoRoot = Path.GetDirectoryName(Path.GetFullPath(lockPath)) ?? Directory.GetCurrentDirectory();
+                    var resolvedOut = usbOutDir ?? Path.Combine(repoRoot, "out", $"usb-{arch}");
+                    var accel = ParseAccelerator(runAccel);
+                    var features = !string.IsNullOrWhiteSpace(featuresCsv)
+                        ? featuresCsv.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        : null;
+
+                    var usbOptions = new MelodyDevOptions
+                    {
+                        LockPath = lockPath,
+                        CacheDirectory = cacheDir,
+                        OutputDirectory = resolvedOut,
+                        OutputDiskFileName = $"melody-usb-{arch}.img",
+                        TargetArchitecture = targetArch,
+                        KernelFlavor = kernelFlavor,
+                        Features = features,
+                        Offline = offline,
+                        NoBuild = usbNoBuild,
+                        NoRun = !usbTestQemu,
+                        Headless = usbHeadless,
+                        AutoInstallQemu = devAutoInstallQemu,
+                        QemuExecutablePath = qemuPath,
+                        ZigExecutablePath = zigPath,
+                        MemoryMiB = devMemoryMiB,
+                        CpuCount = devCpus,
+                        Accelerator = accel,
+                        GpuMode = QemuGpuMode.Software,
+                        IncludeHardwareGpuSupport = usbIncludeHwGpu,
+                        UseUefiDiskBoot = true,
+                        StandardMode = true,
+                        EnableFramebufferConsole = true,
+                        AttachDiskAsUsb = true,
+                        FirmwareCodePath = devFirmwareCode,
+                        FirmwareVarsPath = devFirmwareVars,
+                        VerboseKernel = verboseKernel,
+                        DisplayWidth = devDisplayWidth,
+                        DisplayHeight = devDisplayHeight,
+                        QmpPort = qmpPort,
+                        SerialPort = serialPort,
+                        DevChannelPort = devPort,
+                        Persistent = !usbStateless,
+                        IncludeUefiDataPartition = !usbStateless,
+                        DiskImagePath = usbDiskPath,
+                        DiskSizeMiB = usbDiskSizeMiB ?? 512,
+                    };
+
+                    var exitCode = await MelodyDevOrchestrator.RunAsync(
+                        usbOptions,
+                        EnsureCachedZigAsync,
+                        ctx.Out,
+                        ctx.Error,
+                        logger,
+                        cancellationToken).ConfigureAwait(false);
+
+                    if (exitCode == 0 && !usbTestQemu)
+                    {
+                        var imgPath = MelodyDevOrchestrator.ResolveUefiDiskPath(usbOptions, forBuild: false);
+                        ctx.Out.WriteLine();
+                        ctx.Out.WriteLine($"Flashable bare-metal UEFI USB image ready: {imgPath}");
+                        ctx.Out.WriteLine("  - Windows: Rufus (DD Image mode) or BalenaEtcher -> select your USB drive.");
+                        ctx.Out.WriteLine($"  - Linux:   sudo dd if=\"{imgPath}\" of=/dev/sdX bs=4M status=progress conv=fsync");
+                        ctx.Out.WriteLine($"  - macOS:   sudo dd if=\"{imgPath}\" of=/dev/rdiskN bs=4m");
+                        ctx.Out.WriteLine("  - Firmware: Boot via UEFI (disable Secure Boot; no CSM/Legacy BIOS needed).");
+                        ctx.Out.WriteLine($"  - Test in QEMU USB: melody-builder usb --arch {arch} --out \"{resolvedOut}\" --no-build --test-qemu");
+                    }
+
+                    return exitCode;
                 }
             },
             new Command("verify-lock", "Validate substrate.lock.json schema, HTTPS origins, and pinned hashes")

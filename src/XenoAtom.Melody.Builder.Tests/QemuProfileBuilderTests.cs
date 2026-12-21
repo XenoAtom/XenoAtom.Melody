@@ -229,6 +229,29 @@ public sealed class QemuProfileBuilderTests
     }
 
     [TestMethod]
+    public void Build_AttachDiskAsUsb_EmitsXhciAndUsbStorageWithBootIndexForUefi()
+    {
+        var vmDir = Path.Combine(Path.GetTempPath(), "melody-test-vm-usb");
+        var plan = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            TargetArchitecture = TargetArchitecture.X64,
+            HostPlatform = HostPlatform.Windows,
+            HostArchitecture = Architecture.X64,
+            FirmwareCodePath = @"C:\fw\OVMF_CODE.fd",
+            FirmwareVarsPath = Path.Combine(vmDir, "OVMF_VARS.fd"),
+            DiskImagePath = @"C:\out\melody-usb-x86_64.img",
+            AttachDiskAsUsb = true,
+            EnableDevChannel = false,
+            VmStateDirectory = vmDir,
+        });
+
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "qemu-xhci,id=xhci"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "usb-storage,bus=xhci.0,drive=disk0,bootindex=1"));
+        Assert.IsFalse(plan.Arguments.Any(a => a.StartsWith("virtio-blk-pci", StringComparison.Ordinal)));
+        Assert.IsNull(plan.DevChannelEndpoint);
+    }
+
+    [TestMethod]
     public void ProbeVenusHostSupport_NonLinuxHost_ExplainsMissingRenderServer()
     {
         var winProbe = QemuProfileBuilder.ProbeVenusHostSupport("qemu-system-x86_64.exe", HostPlatform.Windows);

@@ -525,6 +525,44 @@ public sealed class StorageInstallerTests
     }
 
     [TestMethod]
+    public void GptDiskFormatter_Inspect_AcceptsFlashedImageOnLargerPhysicalUsbDriveAndRejectsTruncated()
+    {
+        // Build a real 3-partition standalone UEFI GPT image, then simulate flashing it onto a larger
+        // USB key (with stale leftover GPT bytes at the end of the physical stick).
+        using var os = new MemoryStream(new byte[4096]);
+        using var image = new MemoryStream();
+        var built = DiskImageBuilder.BuildToStream(image, new DiskImageBuildOptions
+        {
+            EfiLoaderBytes = [1],
+            KernelBytes = [2],
+            InitramfsBytes = [3],
+            OsPartitionImageStream = os,
+            BlankDataPartitionSizeBytes = GptLayoutOptions.MinimumDataSizeBytes,
+        });
+
+        // 1) Oversized medium (+64 MiB trailing capacity with stale "EFI PART" garbage at end of stick)
+        long largerUsbSize = built.TotalSizeBytes + (64L << 20);
+        image.SetLength(largerUsbSize);
+        image.Position = largerUsbSize - 512;
+        image.Write("EFI PARTstale-old-usb-backup"u8);
+
+        var oversized = GptDiskFormatter.Inspect(image, largerUsbSize);
+        Assert.AreEqual(DiskPartitionTableKind.Gpt, oversized.Kind);
+        Assert.IsTrue(oversized.PrimaryHeaderValid, "Primary GPT should be valid when flashed to a larger USB stick.");
+        Assert.IsTrue(oversized.BackupHeaderValid, "Image backup GPT at Primary.AlternateLBA should still validate.");
+        Assert.IsTrue(oversized.HasStandaloneMelodyOsLayout);
+        Assert.IsTrue(oversized.HasMelodyLayout);
+        Assert.AreEqual(3, oversized.MelodyDataPartition?.PartitionNumber);
+
+        // 2) Truncated medium (smaller than Primary.AlternateLBA) must still be rejected
+        long truncatedSize = built.TotalSizeBytes - (2L << 20);
+        var truncated = GptDiskFormatter.Inspect(image, truncatedSize);
+        Assert.AreEqual(DiskPartitionTableKind.Gpt, truncated.Kind);
+        Assert.IsFalse(truncated.PrimaryHeaderValid, "Truncated GPT image must be rejected.");
+        Assert.IsFalse(truncated.HasMelodyLayout);
+    }
+
+    [TestMethod]
     public void BootConfig_ParsesInstallTargetAndForceFlags()
     {
         BootConfig cfg = BootConfig.Parse("console=ttyS0 melody.install=/dev/vda melody.install_force=1");

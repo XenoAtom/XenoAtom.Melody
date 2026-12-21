@@ -172,7 +172,9 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     {
         if (string.Equals(requested, "auto", StringComparison.OrdinalIgnoreCase))
         {
-            long deadline = Environment.TickCount64 + 3000;
+            // Allow up to 10s for slower bare-metal USB 2.0/3.0 storage enumeration (xhci -> usb-storage -> sd_mod).
+            // Fast virtio-blk and NVMe drives match on the first poll with zero added latency.
+            long deadline = Environment.TickCount64 + 10_000;
             while (Environment.TickCount64 < deadline)
             {
                 _ = _deviceManager.PollHotplugEvents();
