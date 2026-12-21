@@ -91,6 +91,8 @@ flowchart LR
 
 ## Security Acceptance
 
+Authorization and confinement are implemented in `XenoAtom.Melody` (`CapabilityBroker`, `PolicyCatalog`, `SeqPacketChannel`, `SharedMemoryRing`) and `XenoAtom.Melody.System` (`DefaultPolicyFactory`, `DemoAppLauncher`), and exercised by unit/Linux integration tests plus live QEMU verification of the confined `XenoAtom.Melody.DemoApp` (`128×64` sealed `memfd` surface handoff and verified sandbox denial of ambient paths on Linux `7.3.10-0-lts` with Landlock ABI v11 and seccomp).
+
 Test authorization independently of wrapper usage: filesystem/device/network denial, credential/endpoint routing, attenuation, revocation semantics, FD leaks, quota exhaustion, malformed/truncated IPC, ring wraparound, peer death and unavailable kernel features. Run the same suite with the pinned runtime and every supported substrate.
 
 Package trust is not code confinement. MSBuild generators and local OS edits can intentionally change the trusted OS. Dev-channel access is admin-equivalent and must be disabled in non-dev images; see [06](06-build-qemu-and-mcp.md).

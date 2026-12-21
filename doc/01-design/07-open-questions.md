@@ -1,105 +1,100 @@
-# 07 — Open Questions & Recommendations
+# 07 — Open Questions & Gate Status
 
-Recommendations are not implemented guarantees. Resolve the delivery gates below before committing to a V1 schedule.
+Tracks V1 architecture decisions, what has been **resolved and implemented**, and which delivery gates remain **open**.
 
 **Fixed:** The OS is **Melody**. No traditional runtime userland. Use **prebuilt distro kernel + matching modules + firmware**; no kernel/module compilation. Ship OS/first-party C# sources and build the managed OS offline before its first launch.
 
-## Key Delivery Gates at a Glance
+## Delivery Gates at a Glance
 
-| Gate | Decision | Options | Recommendation |
+| Gate | Topic | Status | Current Implementation / Remaining Work |
 | :--- | :--- | :--- | :--- |
-| **[Q1](#q1-initial-feed-and-kernel-flavor)** | Primary substrate & kernel | Alpine (`musl`) `linux-lts`/`linux-virt` vs Arch/Void (`glibc`) | Alpine (`musl`, stock allocator) + `linux-lts` (or qualified `linux-virt` for VMs); glibc smoke test |
-| **[Q3](#q3-nativeaot-seed-on-windowsmacos)** | NativeAOT `/init` on Win/macOS | First-party Linux-CI seed vs QEMU build appliance vs experimental Zig cross-link | Pinned Linux-CI seed + optional builder-managed Linux QEMU appliance |
-| **[Q5](#q5-persistent-storage-with-a-managed-builder)** | Durable V1 filesystem | Pinned Linux-CI ext4 template vs managed ext4/EROFS writer vs tmpfs-only | Tmpfs bring-up; pinned first-party ext4 template placed into GPT for durable V1 |
-| **[Q7](#q7-graphics-scope-and-host-acceleration)** | V1 Vulkan on Win/macOS | Lavapipe + CPU copy to dumb-buffer KMS vs requiring host GPU acceleration | Software Vulkan (Lavapipe) cross-host baseline; hardware/Venus separately qualified |
-| **[Q9](#q9-qemu-acquisition)** | QEMU distribution | Pinned per-host bundles vs system QEMU only | Pinned per-host bundles/firmware (fetched on demand) + explicit system-QEMU override |
-| **[Q12](#q12-standalone-uefi-boot)** | Standalone UEFI disk boot | Minimal approved EFI loader vs EFI stub + firmware NVRAM entry | Direct QEMU boot for dev; minimal approved EFI loader (`BOOTX64`/`BOOTAA64`) for disks |
+| **[Q1](#q1-initial-feed-and-kernel-flavor)** | Primary substrate & kernel | **Implemented** | Alpine Linux `v3.25` (`musl 1.2.6`, `linux-lts` / `linux-virt` `7.3.10-r0`, `Mesa 26.3.2`, `Vulkan 1.4.360`) pinned in `substrate.lock.json` for `x86_64` & `aarch64`; alternate `glibc` smoke test deferred |
+| **[Q2](#q2-first-boot-build-versus-fast-iteration)** | Self-host vs fast dev mode | **Implemented** | Dual mode: cold/warm offline self-host build verified on ext4 in QEMU + fast prebuilt dev mode (`melody.prebuilt=1` via `melody-builder dev`) |
+| **[Q3](#q3-nativeaot-seed-on-windowsmacos)** | NativeAOT `/init` on Win/Linux/macOS | **Implemented** | `NativeAotCrossBuilder` cross-builds dynamic musl PIE `/init` directly from Windows, Linux, or macOS using cached Zig `0.14.0` + Alpine `musl`/`libgcc` APKs (zero WSL/Docker); verified live on Windows & Linux |
+| **[Q4](#q4-pid-1-and-stage-2-hosting)** | PID 1 & Stage 2 hosting | **Implemented** | Permanent NativeAOT PID 1 (`XenoAtom.Melody.Bootstrap`) supervises Stage 2 CoreCLR (`XenoAtom.Melody.System`), reaps orphans, resets `SIGCHLD`, manages atomic generations & serial recovery |
+| **[Q5](#q5-persistent-storage-with-a-managed-builder)** | Durable V1 filesystem | **Open** | `DiskImageBuilder` writes GPT + FAT32 ESP and can embed a preformatted ext4 image (`--data-part`), but automated pinned ext4 template creation / pure-C# ext4 writer is not yet integrated into `melody-builder` |
+| **[Q6](#q6-prebuilt-modules-and-discovery)** | Prebuilt modules & PnP | **Implemented** | `InitramfsFeatureCatalog` + `KernelModulePlanner` pack compressed `.ko.*` + filtered `modules.{dep,alias,softdep,builtin,order}`; PID 1 `DeviceManager` performs coldplug + live `NETLINK_KOBJECT_UEVENT` hotplug and least-privilege `/dev` policy; `ModuleLoader` tries `MODULE_INIT_COMPRESSED_FILE` with pooled `memfd` `.ko.gz` fallback |
+| **[Q7](#q7-graphics-scope-and-host-acceleration)** | Graphics & GPU acceleration | **Implemented (SW) / Open (HW)** | `LavapipeDrmSwapchain` (`1280×720`) verified live in QEMU; `GbmVulkanSwapchain` + `VulkanDrmQualifier` implemented with automatic fallback; physical GPU / Venus qualification remains open |
+| **[Q8](#q8-project-boundaries)** | Project boundaries | **Implemented** | Monorepo `src/XenoAtom.Melody.slnx` (19 projects); `XenoAtom.Linux` (+ `CodeGen`) and `XenoAtom.Qmp` (+ `McpServer`) remain independent of Melody |
+| **[Q9](#q9-qemu-acquisition)** | QEMU acquisition | **Implemented** | `QemuProvisioner` locates existing QEMU or auto-installs via `winget` (Windows), `brew` (macOS), or `apt-get`/`apk`/`dnf`/`pacman` (Linux); `MELODY_QEMU_PATH` and `--qemu` supported |
+| **[Q10](#q10-sandbox-baseline-and-io_uring)** | Sandbox baseline & `io_uring` | **Implemented** | Landlock ABI v6+ (verified ABI v11 on Linux `7.3.10`), seccomp, `no_new_privs`, `rlimits`, FD allowlist, and denied app `io_uring` verified live with `DemoApp`; user/PID namespaces remain optional |
+| **[Q11](#q11-offline-sdk-and-trust-closure)** | Offline SDK & trust closure | **Implemented** | `GuestSourcePacker` + `OfflineBuildWorker` run shell-free offline restore/build with local `.nupkg` feed, `MinVerSkip`, ICU for Stage 2/SDK, invariant globalization for `/init`, and zero `Silk.NET.Shaderc.Native` |
+| **[Q12](#q12-standalone-uefi-boot)** | Standalone UEFI disk boot | **Open** | `DiskImageBuilder` emits GPT/FAT32 ESP with `--efi-loader`, but pinning/shipping an approved minimal `BOOTX64.EFI`/`BOOTAA64.EFI` loader and running clean-firmware OVMF/AAVMF boot tests remain open |
+| **[Q13](#q13-ipc-complexity-and-revocation)** | IPC & shared rings | **Implemented** | Bounded `SOCK_SEQPACKET` + `SCM_RIGHTS` (`SeqPacketChannel`) plus sealed `memfd` SPSC ring (`SharedMemoryRing`) with `ArrayPool<byte>.Shared` pooling and full teardown on peer death |
+| **[Q14](#q14-network-time-and-diagnostics)** | Network, time, diagnostics | **Implemented** | Offline `-nic none`, loopback rtnetlink, `virtio-rng` entropy check, monotonic deadlines, bounded serial logs, and virtio-serial dev channel (`guest_inspect` with reconnect) |
 
 ---
 
 ## Q1. Initial Feed and Kernel Flavor
 
-- **Options:** Alpine (`musl`, smallest base, split packages) vs Arch Archive / Void (`glibc`, broader proprietary/NVIDIA compatibility).
-- **Recommend:** Alpine with stock allocator; `linux-lts` for wider hardware support, or qualified `linux-virt` for VMs. Keep an alternate `glibc` smoke test, not two full OS variants.
-- **Validate:** Per-architecture SDK/native closure, driver inventory and strict sandbox features. Change prebuilt flavor/feed when needed; no custom kernel or speculative allocator/libc patch.
+- **Status:** Implemented (`x86_64` verified live; `aarch64` locked; alternate `glibc` smoke test deferred).
+- **Implementation:** Pinned Alpine Linux `v3.25` (`substrate.lock.json`) with stock `musl 1.2.6`, `linux-lts` (default) and `linux-virt` `7.3.10-r0`, `Mesa 26.3.2`, `LLVM 23.1.6`, and `Vulkan Loader 1.4.360` for `x86_64` and `aarch64`. `SubstrateLockManager.UpdateAsync` re-resolves transitive closures from root packages cleanly across Alpine branch upgrades.
 
 ## Q2. First-Boot Build Versus Fast Iteration
 
-- **Options:** Always cold-build in guest on every boot vs dual mode (source-first acceptance + persistent intermediates / opt-in prebuilt dev mode).
-- **Recommend:** Source-first acceptance, persistent intermediates normally, explicitly marked prebuilt dev mode. Include first-party dependency source snapshots, not only NuGet binaries.
-- **Validate:** Cold offline/no-shell build, warm rebuild, cache invalidation and failed-build recovery. Measure accelerated and TCG timings.
+- **Status:** Implemented.
+- **Implementation:** Both modes work end-to-end: cold/warm offline self-hosting on ext4 (`OfflineBuildWorker`, `GenerationStore`, `BootRecord`) and fast prebuilt dev iteration (`melody.prebuilt=1`, driven by `dotnet run --project src/XenoAtom.Melody.Builder -- dev`).
 
 ## Q3. NativeAOT Seed on Windows/macOS
 
-- **Options:** (A) Pinned first-party Linux-CI `/init` seed (+ local Linux QEMU appliance), (B) mandatory Linux QEMU build appliance on every host build, (C) experimental direct cross-OS linking.
-- **Recommend:** Pin a first-party `/init` seed built in Linux CI; include source/build recipe. Offer a builder-managed Linux QEMU appliance for local rebuilds. Zig can build the shim; direct cross-OS NativeAOT remains experimental.
-- **Approve:** This seed exception to the in-guest managed self-build. If every host image build must rebuild `/init`, the automated Linux appliance becomes mandatory. Neither route compiles Linux.
+- **Status:** Implemented (Windows, Linux, and macOS).
+- **Implementation:** `NativeAotCrossBuilder` extracts `ld-musl-<arch>.so.1` and `libgcc_s.so.1` from the cached Alpine `.apk` files and compiles a host-native Zig linker wrapper (`melody-zig-cc-<arch>`), cross-publishing a ~4.5 MiB dynamically linked musl PIE `/init` directly from Windows, Linux, or macOS without WSL or Docker. Verified end-to-end on both Windows and Linux hosts.
+- **Remaining:** Live `aarch64` cross-link + QEMU boot test; optional Linux-CI pinned release seed artifacts.
 
 ## Q4. PID 1 and Stage 2 Hosting
 
-- **Options:** Permanent NativeAOT PID 1 supervisor launching `dotnet` vs `execve`/embedded `hostfxr` inside PID 1.
-- **Recommend:** Permanent NativeAOT supervisor; spawn the shipped `dotnet` with an exact generation DLL. No embedded `hostfxr` or fixed “PID 2.”
-- **Validate:** All-child reaping, signal compatibility, bounded retries, durable activation records, and first-boot recovery without a prior generation.
+- **Status:** Implemented.
+- **Implementation:** Permanent NativeAOT PID 1 (`XenoAtom.Melody.Bootstrap`) mounts virtual filesystems, drives `DeviceManager`, resets `SIGCHLD` to `SIG_DFL`, launches Stage 2 CoreCLR (`XenoAtom.Melody.System`) with a generation-bound readiness pipe, confirms boot records durably, reaps all orphans, and drops to the serial recovery console on failure.
 
 ## Q5. Persistent Storage with a Managed Builder
 
-- **Options:** (A) Pinned first-party ext4 template created in Linux CI and placed into GPT by C#, (B) fund a pure-C# ext4/EROFS writer before M5, (C) tmpfs-only nonpersistent V1.
-- **Recommend:** Tmpfs for bring-up. For durable V1, import a **pinned first-party ext4 template**, created in Linux CI with explicit size/features/provenance. C# places it into GPT; provisioning populates it through kernel filesystem APIs.
-- **Approve:** A preformatted artifact/host-CI formatter exception, or fund a managed writer before M5. No formatter runs inside Melody.
-- **Validate:** Capacity/UUID handling, interrupted provisioning and recovery without repair CLI tools. A blank template is not a populated immutable substrate image.
-- **Reject assumptions:** GPT/FAT support implies ext4 formatting; FAT preserves Unix metadata; EROFS is a trivial writer or enabled in every kernel. EROFS stays optional.
+- **Status:** Open.
+- **Current state:** `DiskImageBuilder` constructs GPT/FAT32 ESP images via `LTRData.DiscUtils` and accepts a preformatted `--data-part` ext4 image; live offline self-hosting has been verified using a formatted ext4 `virtio-blk` disk.
+- **Open decision:** Automate creation/pinning of a reproducible blank ext4 partition template (or implement a pure-C# ext4 writer) so `melody-builder dev --self-host` can provision durable ext4 disks with zero external Linux tools.
 
 ## Q6. Prebuilt Modules and Discovery
 
-- **Options:** Builder-resolved boot dependency/firmware list + `finit_module` vs bundling `libkmod.so` via `XenoAtom.Interop.libkmod`.
-- **Recommend:** Builder-resolved boot dependency/firmware list + `finit_module`; host-decompress modules. Add hotplug aliases later; `libkmod` only if needed.
-- **Validate:** Kernel release/signatures, built-ins/softdeps, `.ko.gz`/`.ko.xz`/`.ko.zst`, missing install-generated metadata, early storage dependencies and firmware paths.
+- **Status:** Implemented.
+- **Implementation:** Declarative `mkinitfs`-style feature profiles (`InitramfsFeatureCatalog`) + `KernelModulePlanner` pack compressed `.ko.*` payloads verbatim with filtered `modules.{dep,alias,softdep,builtin,order}`. Stage 1 `DeviceManager` subscribes to `NETLINK_KOBJECT_UEVENT`, runs multi-wave coldplug + runtime hotplug via `KernelModuleDatabase` `MODALIAS` matching, and enforces symlink-safe least-privilege `/dev` rules (`DeviceNodeRules`/`DeviceNodePolicyApplier`). `ModuleLoader` uses `MODULE_INIT_COMPRESSED_FILE` with a pooled `ArrayPool<byte>.Shared` sealed-`memfd` fallback when the kernel omits `CONFIG_MODULE_DECOMPRESS`.
 
 ## Q7. Graphics Scope and Host Acceleration
 
-- **Options:** Software Vulkan (Lavapipe) cross-host baseline + optional qualified hardware/Venus vs requiring host-GPU acceleration on Windows/macOS in V1.
-- **Recommend:** Single display host: Lavapipe offscreen → CPU copy → dumb-buffer KMS. Then qualify hardware/Venus and client surface sharing.
-- **Approve:** Software Vulkan as the native Windows/macOS V1 baseline. If “Vulkan access” requires host-GPU acceleration everywhere, feasibility remains unresolved.
-- **Validate:** Visible changing screenshots, input, fences, restart/hotplug and fallback when import/modifiers are unavailable. Existing `XenoAtom.Graphics` needs a DRM adapter.
+- **Status:** Implemented for software baseline; open for hardware GPU / Venus qualification.
+- **Implementation:** Single Stage 2 display host with `LavapipeDrmSwapchain` (`1280×720` Atomic KMS dumb-buffer scanout verified live on QEMU `virtio-gpu-pci`), `GbmVulkanSwapchain` + `VulkanDrmQualifier`, `DiagnosticSurfaceCanvas`, and V1b `SurfaceProtocol` with confined `DemoApp`.
+- **Remaining:** Live qualification of `GbmVulkanSwapchain` on physical Linux GPUs and QEMU Venus setups.
 
 ## Q8. Project Boundaries
 
-- **Options:** Single monorepo with independent project boundaries vs separate repos for `XenoAtom.Linux` / `XenoAtom.Qmp` immediately.
-- **Recommend:** Monorepo; independent Linux/QMP libraries. Keep guest sync/serial in Builder and host tools outside the guest build. JSON/BCL config first.
-- **Validate:** Bootstrap avoids graphics/SDK-hosting dependencies; project boundaries do not become speculative service abstractions.
+- **Status:** Implemented.
+- **Implementation:** Monorepo (`src/XenoAtom.Melody.slnx`) with independent `XenoAtom.Linux` (+ `XenoAtom.Linux.CodeGen`), `XenoAtom.Qmp` (+ `XenoAtom.Qmp.McpServer`), `XenoAtom.Melody`, `XenoAtom.Melody.Graphics`, `XenoAtom.Melody.Bootstrap`, `XenoAtom.Melody.System`, `XenoAtom.Melody.DemoApp`, and `XenoAtom.Melody.Builder`.
 
 ## Q9. QEMU Acquisition
 
-- **Options:** Pinned per-host QEMU bundles fetched on demand (+ system override) vs requiring user-installed QEMU.
-- **Recommend:** Lock per-host bundles/firmware; fetch for explicit image/run work, not plain build. Support imported offline cache and an explicit system-QEMU override.
-- **Approve:** A redistributable source/build pipeline for each host; upstream has no uniform official portable bundle.
-- **Validate:** Acceleration permissions and TCG fallback. No silent host virtualization changes or public QMP endpoints.
+- **Status:** Implemented.
+- **Implementation:** `QemuProvisioner` locates existing QEMU (`MELODY_QEMU_PATH`, `PATH`, standard Windows/macOS/Linux locations) or installs via `winget`, `brew`, `apt-get`, `apk`, `dnf`, or `pacman` during `melody-builder dev`. `QemuProfileBuilder.DetectHostAccelerationAvailable` probes `/dev/kvm` on Linux for automatic KVM→TCG fallback.
 
 ## Q10. Sandbox Baseline and `io_uring`
 
-- **Options:** Distinct host UIDs + Landlock ABI v6 (fail closed) + denied app `io_uring` vs immediate user/PID namespaces and exposed app `io_uring`.
-- **Recommend:** Strict Landlock ABI v6 profile, failing closed for untrusted apps; retain trusted serial recovery. Distinct host UIDs first; user/PID namespaces need mapping/reaper tests.
-- **Validate:** Policy holds without wrappers. Deny app `io_uring` initially; later restricted-ring and epoll profiles must preserve confinement.
+- **Status:** Implemented.
+- **Implementation:** Strict confinement via `xenolinux_spawn` (Landlock ABI v6+, seccomp, `no_new_privs`, `rlimits`, private temp, explicit FD allowlist, app `io_uring` denied) verified live with `XenoAtom.Melody.DemoApp`. User/PID namespaces remain optional future work.
 
 ## Q11. Offline SDK and Trust Closure
 
-- **Recommend:** Explicit supported managed graph, local `.nupkg` feed, writable cache, isolated workers, injected versions rather than Git/MinVer. ICU for SDK/System; invariant bootstrap only.
-- **Validate:** No shell/native-tool launch; include older-TFM packs required by sibling projects. Resolve `XenoAtom.ShaderCompiler`'s current `Silk.NET.Shaderc.Native` dependency through the pinned feed; inspect transitive outputs.
+- **Status:** Implemented.
+- **Implementation:** `GuestSourcePacker` + `OfflineBuildWorker` build the managed OS graph offline without a shell, Git, or network (`MinVerSkip=true`, `-m:1`, `NUGET_CERT_REVOCATION_MODE=offline`). Full ICU is included for Stage 2/SDK while `/init` uses invariant globalization. `XenoAtom.Melody.Graphics` uses `XenoAtom.Interop.*` with zero `Silk.NET.Shaderc.Native` dependency.
 
 ## Q12. Standalone UEFI Boot
 
-- **Options:** Minimal approved EFI loader (`BOOTX64.EFI`/`BOOTAA64.EFI`) passing initrd + cmdline vs EFI kernel stub relying on firmware NVRAM boot entries.
-- **Recommend:** Direct QEMU boot for development; an approved minimal EFI loader supplying initrd/command line for portable disks.
-- **Approve:** Loader artifact, trust/license/build path. A configured firmware entry alone is not a removable-media boot solution.
-- **Validate:** x64/arm64 boot with blank firmware variables, correct fallback path and kernel EFI support. Secure Boot/verified boot remains post-V1.
+- **Status:** Open.
+- **Current state:** `DiskImageBuilder` emits GPT + FAT32 ESP (`BOOTX64.EFI`/`BOOTAA64.EFI`) when given `--efi-loader`, and `QemuProfileBuilder` supports OVMF/AAVMF `pflash` code + per-VM writable NVRAM variables.
+- **Open decision:** Select, pin, and verify a minimal approved EFI loader (e.g. `systemd-boot` / Limine / minimal stub) passing kernel + initramfs + cmdline, and validate blank-NVRAM UEFI boot on both `x86_64` and `aarch64`.
 
 ## Q13. IPC Complexity and Revocation
 
-- **Options:** Bounded `SOCK_SEQPACKET` + `SCM_RIGHTS` first, adding shared rings where measured vs shared-memory rings everywhere from day one.
-- **Recommend:** Seqpacket RPC first; rings for measured trusted traffic; immutable blobs or bounded copies across hostile boundaries. Revocation applies only to mediated operations.
-- **Validate:** Credentials/FDs, malformed-input cleanup, backpressure, wakeups, wraparound, peer death and quotas on both architectures.
+- **Status:** Implemented.
+- **Implementation:** Bounded `SOCK_SEQPACKET` + `SCM_RIGHTS` (`SeqPacketChannel`, rejecting `MSG_TRUNC`/`MSG_CTRUNC` and closing all FDs on rejection) plus sealed `memfd` SPSC ring (`SharedMemoryRing`) with `ArrayPool<byte>.Shared` buffer pooling and clean peer-death teardown.
 
 ## Q14. Network, Time and Diagnostics
 
-- **Recommend:** Offline operation + loopback, monotonic deadlines, UTC RTC checks, kernel entropy/`virtio-rng` and bounded diagnostics. Defer DHCP/DNS management/NTP.
-- **Validate:** Build/dev tooling without a NIC; report invalid wall time rather than disabling certificate validation. Qualify native dump helpers and protect dumps/dev channels.
+- **Status:** Implemented.
+- **Implementation:** Offline `-nic none` default, loopback rtnetlink, `virtio-rng` entropy readiness, monotonic deadlines, bounded serial console streaming, and virtio-serial dev channel (`org.xenoatom.melody.dev`) with reconnectable `guest_inspect` telemetry. External networking/DHCP/DNS/NTP remain deferred post-V1.

@@ -2,26 +2,27 @@
 
 `XenoAtom.Linux` exposes Linux kernel UAPI, inspired by rustix's raw-Linux backend. V1 supports **64-bit little-endian x86_64 and aarch64**, Linux 6.12+, with explicit feature probing. “Modern” means FD-oriented APIs where available, not banning essential stable calls such as `read`, `write`, `mmap`, `futex`, or `ioctl`.
 
-## ABI and Ownership Rules
+## ABI, Code Generation, and Ownership Rules
 
-- Generate syscall numbers, ioctl requests, constants, sizes, offsets, and alignment from pinned UAPI headers **per architecture**. Stable kernel ABI does not imply identical layouts on every architecture.
+- `XenoAtom.Linux.CodeGen` pins Linux kernel syscall tables (`src/XenoAtom.Linux/Specs/syscall_64.tbl`, `syscall_generic.tbl`) and `uapi-spec.json` (104 managed syscalls, 35 native shim syscalls, per-arch `O_*` flags, 14 `_IOC` ioctl encodings, and 50 UAPI struct layouts/alignments/field offsets for `x86_64` and `aarch64`). Run `dotnet run --project src/XenoAtom.Linux.CodeGen -- verify --specs src/XenoAtom.Linux/Specs --repo .` (and `XenoAtom.Linux.CodeGen.Tests`) to enforce zero drift between C# bindings and native C headers.
 - Zero-initialize extensible structs; pass supported sizes and inspect returned masks. Query page size rather than assuming 4 KiB, especially on arm64.
 - Raw calls return a value or negative errno; recognize the kernel error range, not every pointer with its high bit set. `LinuxResult<T>` is a value type; throwing is opt-in.
-- Use a reference-owned FD (`SafeHandle`-style lifetime), not a copyable owning struct. Borrowed FDs carry a scoped lease; prevent disposal/FD-number reuse while calls or async operations are active. Ownership acquisition may allocate; the steady-state I/O path need not.
+- Use a reference-owned FD (`OwnedFd`, `SafeHandle`-style lifetime), not a copyable owning struct. Borrowed FDs carry a scoped `FdLease`; prevent disposal/FD-number reuse while calls or async operations are active. Steady-state I/O and streaming paths pool buffers via `ArrayPool<byte>.Shared` to avoid large-object-heap allocations.
 - Use `[LibraryImport]`, explicit unmanaged layouts and bounded UTF-8 paths. Reject embedded NULs and provide a terminator at the syscall boundary. Do not suppress GC transitions on potentially blocking calls.
 
 ## Freestanding Native Shim
 
-`src/native/xenoatom_linux` builds `libxenoatom_linux.so` per CPU architecture with a pinned compiler and UAPI headers. It imports no libc symbols; this **shim**, unlike `/init`, can be identical across musl/glibc images.
+`src/native/xenoatom_linux` builds `libxenoatom_linux.so` per CPU architecture (`-ffreestanding -nostdlib -fPIC -shared`, zero `DT_NEEDED`, versioned `XENOLINUX_1.0` symbol script). Because it imports no libc symbols, the same architecture binary works across musl and glibc images.
 
 | Export | Contract |
 | :--- | :--- |
+| `xenolinux_abi_version` | Returns ABI version (`1`) for runtime handshake validation |
 | `xenolinux_syscall0` … `xenolinux_syscall6` | Architecture-specific raw trampolines, Linux return convention; no `errno` TLS |
 | `xenolinux_spawn` | Versioned native launch specification, explicit input lifetime, child PID/pidfd and bounded setup-error reporting |
 
-`-nostdlib -ffreestanding` is not proof of independence: inspect undefined symbols, relocations and `DT_NEEDED` for compiler-emitted memory/atomic/stack helpers. Require a non-executable stack and supported hardening; verify exported ABI and deterministic output. Avoid arbitrary size/line-count promises.
+`-nostdlib -ffreestanding` is verified by `ElfInspector.AuditFreestandingShim` (zero `DT_NEEDED`, non-executable `PT_GNU_STACK`, `RELRO` + `BIND_NOW`, exact `XENOLINUX_1.0` exports).
 
-Package the shim under runtime-native assets for every supported RID, or install it at a fixed read-only image path with an explicit resolver. Musl and glibc RID entries may contain identical architecture bytes; do not assume NuGet selects one for the other. Bootstrap's initramfs must contain the shim before it can load disks.
+On Linux hosts, `XenoAtom.Linux.csproj` compiles `libxenoatom_linux.so` incrementally via its `BuildNativeLinuxShim` MSBuild target and copies/packs it under `runtimes/linux-<arch>/native/libxenoatom_linux.so` so `dotnet test` and NuGet consumers work with zero manual `LD_LIBRARY_PATH` setup. On Windows, macOS, and cross-arch image builds, `XenoAtom.Melody.Builder` cross-compiles the shim via cached Zig (`NativeShimBuilder`) and places it in `/lib/libxenoatom_linux.so` (with SONAME symlink `libxenoatom_linux.so.1`) inside the initramfs before disk mounts.
 
 ## Safe Spawn Boundary
 
@@ -53,7 +54,7 @@ Prefer distinct host UIDs plus mount/IPC/network isolation for the first profile
 
 | Namespace     | Initial Surface                                  |
 | :------------ | :----------------------------------------------- |
-| `.FileSystem` | `openat2`, `statx`, `getdents64`, `renameat2`, `unlinkat`, modern mount API, `mount_setattr`, sync primitives |
+| `.FileSystem` | `openat2`, `statx`, `getdents64`, `renameat2`, `unlinkat`, `fchmod`/`fchown`/`fchmodat`/`fchmodat2`/`fchownat` (with `AT_SYMLINK_NOFOLLOW`), modern mount API, `mount_setattr`, sync primitives |
 | `.IO`         | Ordinary I/O, `epoll_pwait2`, `eventfd`, timers, `memfd`, seals, mappings, `io_uring` |
 | `.Process`    | Native spawn, pidfd signaling/polling, `waitid`, limits, child setup, shutdown |
 | `.Security`   | Landlock, seccomp, Linux credential/capability setup; distinct from Melody capabilities |

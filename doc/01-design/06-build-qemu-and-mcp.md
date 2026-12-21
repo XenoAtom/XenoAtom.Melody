@@ -1,20 +1,21 @@
 # 06 — Build, QEMU & MCP Dev Loop
 
-Only the selected .NET SDK is preinstalled. C# tooling acquires pinned artifacts and invokes tools directly; no shell/Docker/WSL/native compiler prerequisite. First use needs network or an imported cache. These are **planned commands**, not existing scaffold features.
+Only the selected .NET 11 SDK is preinstalled. Pure C# tooling (`XenoAtom.Melody.Builder`) acquires pinned artifacts, cross-compiles native binaries via cached Zig, and launches QEMU directly on **Windows, Linux, and macOS** — no shell, Docker, WSL, or manual native compiler prerequisite. First use needs network or an imported `.melody-cache/`.
 
 ## Build Contract
 
-Run ordinary solution commands from `src` so its `global.json` participates in SDK selection.
+Run ordinary solution commands from `src` (or pass `src/XenoAtom.Melody.slnx`) so `src/global.json` participates in SDK selection.
 
 | Command | Contract |
 | :--- | :--- |
-| `dotnet build -c Release` | Managed projects only; NuGet access needed unless dependencies are cached. No hidden OS-image/QEMU download or NativeAOT publish |
-| `dotnet test -c Release` | Host-safe tests; clearly skip Linux-only integration tests and run them in Linux/QEMU CI |
-| `dotnet run --project XenoAtom.Melody.Builder -- dev` | End-to-end single command on Windows, Linux, and macOS: fetch pinned substrate/SDK/Zig, cross-build Stage 1 NativeAOT `/init` + `libxenoatom_linux.so` + Stage 2, pack self-contained `vmlinuz` + `initramfs.cpio.gz`, ensure QEMU (`winget`/`apt-get`/`apk`/`dnf`/`brew`), probe KVM/WHPX/HVF with TCG fallback, and boot windowed (or auto-headless when Linux has no display) with live serial output |
-| `dotnet run --project XenoAtom.Melody.Builder -- build` | Fetch/verify artifacts, assemble source/build closure, build shim if requested, pack image with supplied `/init` |
-| `dotnet run --project XenoAtom.Melody.Builder -- run` | Launch an explicit kernel/initrd or UEFI disk using a typed cross-platform QEMU profile |
+| `dotnet build -c Release -warnaserror` | Managed projects (plus incremental Linux `libxenoatom_linux.so` shim build on Linux hosts); no hidden OS-image/QEMU download or NativeAOT publish |
+| `dotnet test -c Release --no-build` | Cross-host tests; skips Linux-only or missing-ICD/QEMU tests cleanly on hosts that lack them; full Linux suite runs in `ubuntu-latest` CI |
+| `dotnet run --project src/XenoAtom.Melody.Builder -- dev` | End-to-end single command on Windows, Linux, and macOS: fetches pinned Alpine `v3.25` substrate, `.NET 11` runtime, and Zig `0.14.0`, cross-builds Stage 1 NativeAOT `/init` + `libxenoatom_linux.so` + Stage 2, packs self-contained `out/dev-<arch>/{vmlinuz,initramfs.cpio.gz}`, ensures QEMU (`winget`/`apt-get`/`apk`/`dnf`/`pacman`/`brew`), probes `/dev/kvm`/WHPX/HVF with TCG fallback, and boots windowed (or auto-headless on Linux without `DISPLAY`/`WAYLAND_DISPLAY`) with live serial streaming. Also wired as default F5 profile in `Properties/launchSettings.json` |
+| `dotnet run --project src/XenoAtom.Melody.Builder -- build` | Fetch/verify pinned packages, assemble compressed module tree + Alpine rootfs + shim + supplied `/init`, audit ELF64 closure, emit `vmlinuz` + `initramfs.cpio.gz` (and optional UEFI GPT/FAT32 disk) |
+| `dotnet run --project src/XenoAtom.Melody.Builder -- run` | Launch an explicit kernel/initrd or UEFI disk using a typed cross-platform QEMU profile |
+| `dotnet run --project src/XenoAtom.Melody.Builder -- lock --update` / `verify-lock` / `fetch` | Refresh or validate `substrate.lock.json` (root-seeded transitive closure) and populate `.melody-cache/` |
 
-Provide `fetch`, `--offline`, `--profile` and seed-rebuild modes. Fail offline cache misses without network retries. Record exact SDK/tool versions.
+All commands support `--offline` (failing cleanly on cache misses without network retries), `--arch x86_64|aarch64`, and `--lock` / `--cache` overrides.
 
 ## Image Pipeline
 
@@ -42,16 +43,13 @@ flowchart LR
 - Lock headers, compiler flags and ABI data; normalize ordering/timestamps/ownership/compression/build paths. Compare output before claiming reproducibility.
 - Match initramfs compression to the kernel; uncompressed/gzip may be needed. Kernel 6.12 alone does not guarantee `.cpio.zst`.
 
-### NativeAOT Is a Delivery Gate
+### Cross-OS NativeAOT & Native Shim Builds
 
-Official NativeAOT does **not** support general Windows/macOS-to-Linux publishing. Setting `CppLinker=zig` supplies neither a supported cross-OS compiler pack nor a complete target sysroot.[^aot]
+`XenoAtom.Melody.Builder` cross-builds both native guest artifacts directly from Windows, Linux, or macOS using the pinned Zig `0.14.0` toolchain (`.zip` on Windows; `.tar.xz` with `tar -xJf` → `tar -I unxz` → `busybox tar -xJf` extraction on Unix):
 
-- **Shim:** Pinned Zig/Clang cross-build, with ABI/binary checks.
-- **`/init`:** Recommended default: verified first-party Linux-CI seed per RID/libc, with source/build recipe.
-- **Local seed rebuild:** Builder-managed Linux QEMU appliance containing SDK/compiler/sysroot. Larger/slower, but no manual prerequisites or native tools inside Melody.
-- **Direct cross-link:** Experimental until compiler packs, libraries, linker/debug tools and both architectures pass clean-host tests.
-
-Approve seed delivery in [Q3](07-open-questions.md#q3-nativeaot-seed-on-windowsmacos); it is separate from first-boot managed self-hosting.
+- **Freestanding shim (`NativeShimBuilder`):** Compiles `src/native/xenoatom_linux/` with `zig cc -target <arch>-linux-musl -nostdlib -ffreestanding -fPIC -shared` and verifies zero `DT_NEEDED`, non-executable stack, RELRO+NOW, and `XENOLINUX_1.0` exports via `ElfInspector.AuditFreestandingShim`.
+- **Stage 1 NativeAOT `/init` (`NativeAotCrossBuilder`):** Extracts `ld-musl-<arch>.so.1` and `libgcc_s.so.1` directly from the cached Alpine `musl` and `libgcc` `.apk` packages, compiles a host-native Zig linker wrapper (`melody-zig-cc-<arch>`), and invokes `dotnet publish -r linux-musl-<arch> -p:PublishAot=true -p:DisableUnsupportedError=true -p:LinkerFlavor=lld` with `-nodefaultlibs -Wl,-dynamic-linker,/lib/ld-musl-<arch>.so.1`. `ValidateBootstrapElf` verifies the resulting ~4.5 MiB ELF64 PIE carries the exact `PT_INTERP` and `DT_NEEDED: libc.musl-<arch>.so.1` required for `dlopen(libxenoatom_linux.so)` at runtime (verified on both Windows and Linux hosts, booting live in QEMU).[^aot]
+- **Release seeds:** For CI reproducibility and immutable release builds, Linux CI can still publish and pin verified `/init` seeds alongside `substrate.lock.json`.
 
 ## Storage and UEFI
 
@@ -90,9 +88,9 @@ Use virtio-serial for portable sync; 9p/virtiofs are optional. Require TCG corre
 
 ### Tool Acquisition and Control Security
 
-QEMU has no uniform official portable bundle across hosts.[^qemu-download] Lock approved platform builds/dependencies/firmware/licenses, or produce first-party bundles. System QEMU is an explicit unverified override.
+Upstream QEMU has no uniform official portable bundle across all hosts.[^qemu-download] `QemuProvisioner` locates an existing install (`MELODY_QEMU_PATH`, `PATH`, `C:\Program Files\qemu`, `/opt/homebrew/bin`, `/usr/bin`, `/usr/local/bin`, `/usr/libexec`) and, in `melody-builder dev` (when online and unless `--no-install-qemu` is passed), automatically installs QEMU via the host's official package manager (`winget` on Windows, `brew` on macOS, or `apt-get`/`apk`/`dnf`/`pacman` on Linux).
 
-Prefer protected local/inherited IPC. Loopback TCP is not authentication; QMP can control the VM and write host files. Keep control channels private and restrict output paths to runner-owned locations.
+`QemuProfileBuilder.DetectHostAccelerationAvailable` probes `/dev/kvm` read/write access on Linux so `accel=auto` selects KVM when permitted and falls back cleanly to TCG otherwise. On Unix hosts, `MelodyDevOrchestrator` keeps per-VM `AF_UNIX` socket directories under the 108-byte `sun_path` limit (shortening to `/tmp/melody-vm-<hash>` when workspace paths are deep) and falls back to headless mode if neither `DISPLAY` nor `WAYLAND_DISPLAY` is set. On Windows, control channels bind strictly to loopback `127.0.0.1` (`QmpClient` also guards against peer EOF racing an already-received reply such as `quit`). Keep control channels private and restrict output paths to runner-owned locations.
 
 ## QMP and MCP
 
@@ -115,15 +113,13 @@ The dev channel is admin-equivalent: enable explicitly, bind to the VM session, 
 
 ## Milestones and Acceptance Gates
 
-| Phase | Exit Evidence |
-| :--- | :--- |
-| **M1 — Foundations** | Managed build on each host; ABI tests in Linux x64/arm64; QMP negotiation/events/disconnect tests; approved QEMU/seed acquisition path |
-| **M2 — Boot** | Prebuilt kernel boots NativeAOT PID 1; modules/firmware and feature probes pass; serial recovery, child reaping, entropy and shutdown work |
-| **M3 — Self-host** | No shell/network/Git/native compiler: cold offline source build and app compile/run; failed build and power-loss-safe generation recovery tested |
-| **M4 — Graphics/input** | Lavapipe → dumb-buffer KMS → visible QMP capture on all host profiles; key/pointer/hotplug/restart tests; hardware/Venus separately qualified |
-| **M5 — Isolation/persistence** | Strict sandbox/IPC denial and quota tests; measured shared-memory path; durable storage and clean-firmware standalone UEFI boot; repeated reboot/rollback |
-
-No V1 sign-off while native-seed delivery, persistent storage, shell-free guest build, or standalone UEFI remains unproven.
+| Phase | Status | Exit Evidence |
+| :--- | :--- | :--- |
+| **M1 — Foundations** | **Implemented & verified** | 19-project `-warnaserror` build on Windows & Linux CI (`ubuntu-latest`); `XenoAtom.Linux.CodeGen` zero-drift syscall/struct checks; `XenoAtom.Linux.Tests` (52/52 on Linux without `LD_LIBRARY_PATH`); `XenoAtom.Qmp.Tests` (35/35); `NativeAotCrossBuilder` + `QemuProvisioner` |
+| **M2 — Boot & PnP** | **Implemented & verified** | Alpine `v3.25` (`Linux 7.3.10-0-lts`, Landlock ABI v11) boots NativeAOT PID 1; 261 compressed `.ko.gz` modules packed; `DeviceManager` coldplug + live QMP `device_add` hotplug (`virtio-net-pci`, `usb-kbd`); least-privilege `/dev` rules; serial recovery, orphan reaping, `SIGCHLD` reset, entropy, and shutdown |
+| **M3 — Self-host** | **Implemented & verified (x64)** | Cold offline source build in QEMU WHPX on ext4 (`-m:1`, `NUGET_CERT_REVOCATION_MODE=offline`, no shell/Git/network/native compiler) stages and confirms a generation; warm reboot skips build on matching identity; fast `--prebuilt` dev mode via `melody-builder dev` |
+| **M4 — Graphics/input** | **Implemented & verified (x64)** | `LavapipeDrmSwapchain` (`Mesa 26.3.2`, `llvmpipe LLVM 23.1.6`, `Vulkan 1.4.360`) → dumb-buffer Atomic KMS `1280×720` scanout + QMP capture; `evdev` keyboard/tablet + hotplug; `GbmVulkanSwapchain` + `VulkanDrmQualifier` ready for hardware/Venus qualification |
+| **M5 — Isolation/persistence** | **Partially verified** | Strict Landlock/seccomp confinement, `SOCK_SEQPACKET` + `SCM_RIGHTS`, sealed `memfd` SPSC ring, and confined V1b `DemoApp` verified live in QEMU; **remaining open gates:** durable ext4 provisioning without host formatter ([Q5](07-open-questions.md#q5-persistent-storage-with-a-managed-builder)), standalone clean-firmware UEFI disk boot ([Q12](07-open-questions.md#q12-standalone-uefi-boot)), and live `aarch64` QEMU acceptance |
 
 [^aot]: [Microsoft NativeAOT cross-compilation support](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/cross-compile).
 [^efi]: [Linux EFI stub and initrd/load options](https://www.kernel.org/doc/html/latest/admin-guide/efi-stub.html).

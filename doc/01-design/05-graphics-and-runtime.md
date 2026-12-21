@@ -42,10 +42,9 @@ Venus is an optional qualified profile: QEMU, virglrenderer, guest Mesa/kernel, 
 - Select devices through sysfs/DRM capabilities, not fixed `card0`/`renderD128` names. Only the display host holds primary-node/master authority; clients may receive a separately authorized render-node grant.
 - Keep kernel/build logs on serial. Where a Linux VT/fbcon exists, manage its graphics handoff and restore text on failure; do not assume a `simpledrm`/native DRM transition preserves the device.
 - Handle hotplug/mode loss, master loss and restart. Release old generation device FDs before the replacement tries to become master.
-- Local `XenoAtom.Graphics/SwapchainSource.cs` exposes window-system sources, not DRM. Bring up offscreen rendering and a minimal KMS adapter explicitly; external-memory/fence integration is work, not an existing `Graphics` feature.
-- `XenoAtom.Terminal.UI` is a candidate for developer UI logic; it is not itself a DRM rasterizer. A graphics text/input adapter remains necessary.
+- `XenoAtom.Melody.Graphics` implements the direct DRM Atomic KMS + Vulkan stack directly over `XenoAtom.Interop.libdrm`, `XenoAtom.Interop.libgbm`, and `XenoAtom.Interop.vulkan` (`DisplaySwapchainFactory`, `LavapipeDrmSwapchain`, `GbmVulkanSwapchain`, `VulkanDrmQualifier`, `DiagnosticSurfaceCanvas`, and `SurfaceProtocol`). On `virtio-gpu-pci` with Alpine `v3.25` (`Mesa 26.3.2`, `llvmpipe LLVM 23.1.6`, `Vulkan 1.4.360`), `DisplaySwapchainFactory` probes GBM/Venus qualification and falls back cleanly to `LavapipeDrmSwapchain` (`1280×720` scanout). Headless CI runners without a Vulkan ICD skip native Vulkan readback tests cleanly (`VK_ERROR_INCOMPATIBLE_DRIVER`).
 
-**V1a:** One trusted display process with diagnostic UI. **V1b:** A confined client and surface protocol; use immutable/copyable software buffers if dma-buf sharing is unavailable. GPU clients need dimensions/format/modifier/planes plus acquire/release fences, quotas and peer-death cleanup. Multi-process zero-copy is qualified separately from first pixels.
+**V1a (implemented):** Trusted Stage 2 display host (`Melody.System`) with `DiagnosticSurfaceCanvas` and interactive keyboard/pointer console UI. **V1b (implemented):** Confined `XenoAtom.Melody.DemoApp` client submitting `128×64` sealed `memfd` surfaces over `SOCK_SEQPACKET` + `SCM_RIGHTS` (`SurfaceProtocol`). Multi-process zero-copy `dma-buf` hardware scanout remains separately qualified when a hardware/Venus GPU passes `VulkanDrmQualifier`.
 
 ## Input
 
@@ -59,7 +58,7 @@ Venus is an optional qualified profile: QEMU, virglrenderer, guest Mesa/kernel, 
 | Topic | Design |
 | :--- | :--- |
 | Shared pages | Read-only file-backed CoreCLR/JIT/assembly/R2R pages can be shared when processes use the same files. Heaps, mutable runtime state, generated JIT code and many relocations remain per-process |
-| NativeAOT seed | Publish per RID/libc in a supported Linux environment; dynamically linked dependencies must be in initramfs. NativeAOT does not mean static or thread-free |
+| NativeAOT seed | Cross-built per RID/libc directly from Windows, Linux, or macOS via `NativeAotCrossBuilder` (cached Zig + Alpine `musl`/`libgcc` APKs), producing a dynamically linked musl PIE (`/lib/ld-musl-<arch>.so.1`); dynamically linked dependencies must be in initramfs. NativeAOT does not mean static or thread-free |
 | Updates | Restart the generation/process for reliable OS replacement. Collectible `AssemblyLoadContext` is cooperative, not a sandbox or a guarantee of native library unloading |
 | Performance | Measure cold/warm build, startup, private/proportional memory and frame times. Do not promise fixed RSS or millisecond timings before profiling |
 

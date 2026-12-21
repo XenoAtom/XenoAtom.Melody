@@ -8,12 +8,14 @@ flowchart BT
     N["Native substrate: libc, .NET support libs, Vulkan / Mesa / DRM / GBM"]
     L["XenoAtom.Linux + freestanding syscall / spawn shim"]
     I["XenoAtom.Interop: native graphics APIs"]
-    M["XenoAtom.Melody: capabilities, IPC, runtime, devices, graphics"]
+    M["XenoAtom.Melody: capabilities, IPC, runtime, devices"]
+    G["XenoAtom.Melody.Graphics: DRM/KMS, Vulkan, UI, surface protocol"]
     B["Melody.Bootstrap: permanent NativeAOT PID 1"]
     S["Melody.System: CoreCLR broker + initial service host"]
-    A["Confined .NET applications"]
+    A["Confined .NET applications (Melody.DemoApp)"]
     K --> L --> M --> S
-    K --> N --> I --> M
+    K --> N --> I --> G --> S
+    L --> G
     N --> B
     L --> B
     N --> S
@@ -46,30 +48,35 @@ Keep one primary feed and an alternate-libc compatibility job. APIs/IL stay port
 - Verify initramfs decompression, boot/storage/input drivers, DRM/KMS, namespaces, cgroups v2, seccomp, and Landlock. EROFS and `io_uring` are probed, not assumed.
 - If compiled-in Landlock is inactive, qualify an `lsm=` boot setting preserving the other required LSMs. Missing facilities require another **prebuilt** flavor/feed, not a custom rebuild or silent downgrade. See [boot probes](02-boot-and-self-hosting.md#kernel-and-early-system-contract).
 
-## Proposed Projects
+## Implemented Projects
 
-Extend the existing `.slnx` as milestones need projects; all target `net11.0`. Linux/QMP stay independent of Melody.
+All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatible>true</IsAotCompatible>` on libraries and zero warnings (`-warnaserror`). `XenoAtom.Linux` and `XenoAtom.Qmp` remain independent of Melody.
 
 | Project / Area | Responsibility |
 | :--- | :--- |
-| `src/native/xenoatom_linux` | Freestanding C/assembly shim; stable versioned ABI; separately built |
-| `XenoAtom.Linux` / `.Tests` | Linux UAPI, owned FDs, spawn, ABI tests and Linux integration tests |
-| `XenoAtom.Melody` / `.Tests` | Core libraries; policy, protocol and generation tests |
-| `XenoAtom.Melody.Bootstrap` | NativeAOT PID 1; IL build on any host, native publish in a qualified Linux environment |
-| `XenoAtom.Melody.System` | CoreCLR executable; initial broker/display/dev UI host |
-| `XenoAtom.Qmp` / `.Tests` | QMP framing, negotiation, commands, events; no Melody guest protocol |
-| `XenoAtom.Qmp.McpServer` | Host MCP adapter; stdio first; AOT only after SDK compatibility is tested |
-| `XenoAtom.Melody.Builder` | Host orchestration, archives/images, QEMU process, serial and Melody guest channel |
+| `src/native/xenoatom_linux` | Freestanding (`-nostdlib`, zero `DT_NEEDED`) C/assembly syscall & safe-spawn shim (`libxenoatom_linux.so`) for `x86_64` and `aarch64`; compiled incrementally by `XenoAtom.Linux.csproj` on Linux and cross-compiled via cached Zig in `XenoAtom.Melody.Builder` |
+| `XenoAtom.Linux` / `.Tests` | Linux 6.12+ UAPI, owned FDs (`OwnedFd`), safe spawn, `io_uring`, Landlock, seccomp, netlink, DRM/evdev bindings, ABI and Linux integration tests |
+| `XenoAtom.Linux.CodeGen` / `.Tests` | Spec-driven generator & drift verifier (`src/XenoAtom.Linux/Specs/syscall_64.tbl`, `syscall_generic.tbl`, `uapi-spec.json`) validating managed and native syscalls, ioctls, and UAPI struct layouts |
+| `XenoAtom.Melody` / `.Tests` | Core OS libraries: capability broker, policy engine, `SOCK_SEQPACKET` + `SCM_RIGHTS` IPC, sealed `memfd` SPSC ring, atomic generation store, offline build worker, `DeviceManager` / `ModuleLoader`, `evdev` input, and guest dev-channel protocol |
+| `XenoAtom.Melody.Bootstrap` / `.Tests` | Permanent Stage 1 NativeAOT PID 1 (`/init`); cross-published directly from Windows, Linux, or macOS via cached Zig + Alpine `musl`/`libgcc` |
+| `XenoAtom.Melody.Graphics` / `.Tests` | Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain`, `GbmVulkanSwapchain`, `VulkanDrmQualifier`), interactive V1 diagnostic UI, and V1b client surface protocol |
+| `XenoAtom.Melody.System` / `.Tests` | Stage 2 CoreCLR OS Core: broker, display/input host, offline `.NET 11` SDK self-test, confined app launcher, and virtio-serial guest dev channel |
+| `XenoAtom.Melody.DemoApp` | Capability-confined V1b sample application verifying sealed `memfd` surface handoff and sandbox denial |
+| `XenoAtom.Qmp` / `.Tests` | Pure C# AOT-compatible QMP framing, negotiation, correlated commands, events, and pure-C# PPM→PNG fallback; no Melody guest protocol |
+| `XenoAtom.Qmp.McpServer` / `.Tests` | Host MCP server built on official `ModelContextProtocol` 2.5.0 (`vm_*`, `guest_*` tools over stdio) |
+| `XenoAtom.Melody.Builder` / `.Tests` | Pure C# CLI (`dev`, `build`, `run`, `fetch`, `lock`, `verify-lock`, `build-shim`, `pack`), SHA-256 cache, Alpine `.apk` extractor, `mkinitfs`-style module planner, ELF64 auditor, Zig cross-builder (`NativeAotCrossBuilder` + `NativeShimBuilder`), CPIO/GPT/FAT32 packers, and cross-host QEMU runner/provisioner |
 
 Do not put `QemuProcess`, source sync, or Melody telemetry in the protocol-only `XenoAtom.Qmp` library.
 
 ### Namespace Map
 
-| Assembly          | Namespaces                                       |
-| :---------------- | :----------------------------------------------- |
-| `XenoAtom.Linux`  | Root: errors/FD ownership; `.FileSystem`, `.IO`, `.Process`, `.Security`, `.Net`, `.Devices` |
-| `XenoAtom.Melody` | `.Capabilities`, `.Ipc`, `.Runtime`, `.Devices`, `.Graphics`, `.Input`, `.Diagnostics` |
-| Host tools        | Match assembly names; keep image building, VM lifecycle, and transport adapters internal until reuse is proven |
+| Assembly | Namespaces |
+| :--- | :--- |
+| `XenoAtom.Linux` | Root: errors/FD ownership; `.FileSystem`, `.IO`, `.Process`, `.Security`, `.Net`, `.Devices` |
+| `XenoAtom.Linux.CodeGen` | Root: spec models, syscall `.tbl` parser, C#/C emitters, drift verifier |
+| `XenoAtom.Melody` | `.Capabilities`, `.Ipc`, `.Runtime`, `.Devices`, `.Input`, `.Diagnostics` |
+| `XenoAtom.Melody.Graphics` | Root: swapchain factory/blitting; `.Drm`, `.Vulkan`, `.Ui`, `.Protocol` |
+| Host tools (`Builder`, `Qmp`, `Qmp.McpServer`) | Match assembly names (`XenoAtom.Melody.Builder.{Alpine,Cache,Dev,Disk,Elf,Initramfs,Kernel,Native,Packaging,Qemu,Substrate}`) |
 
 Use JSON + source-generated `System.Text.Json` for manifests; no extra configuration parser. Defer `XenoAtom.Melody.Net` until external networking exists (`XenoAtom.Linux.Net` already covers Unix sockets, uevents, and loopback rtnetlink).
 
@@ -77,13 +84,11 @@ Use JSON + source-generated `System.Text.Json` for manifests; no extra configura
 
 | Scope | Policy |
 | :--- | :--- |
-| Managed OS runtime | Microsoft BCL and reviewed `xoofx`/`XenoAtom.*` code only; audit the **transitive runtime graph**, not package names |
-| Guest build environment | Pinned official SDK, required targeting packs, approved build tasks/generators and first-party sources; run under a separate unprivileged build identity |
-| Native substrate | Exact approved binaries and licenses: kernel/firmware, libc/loader, CLR support libraries, Vulkan loader/ICDs, Mesa, libdrm/GBM and selected shader compiler |
-| Host tooling | `XenoAtom.UnixTools`, `LTRData.DiscUtils.Core`/`.Fat`, official `ModelContextProtocol`, test/versioning tools, approved compression/toolchain packages; never implicitly copied into OS services |
+| Managed OS runtime | Microsoft BCL and reviewed `xoofx`/`XenoAtom.*` code only (`XenoAtom.Interop.vulkan`, `XenoAtom.Interop.libdrm`, `XenoAtom.Interop.libgbm`, `XenoAtom.Collections`, `XenoAtom.Allocators`); zero `Silk.NET.Shaderc.Native` or unreviewed third-party dependencies |
+| Guest build environment | Pinned official `.NET 11.0.101` Linux musl SDK, targeting packs, approved build tasks/generators, and first-party sources; runs under an unprivileged isolated build worker |
+| Native substrate | Pinned Alpine Linux `v3.25` packages (`substrate.lock.json`): `linux-lts` / `linux-virt` `7.3.10-r0`, `musl 1.2.6`, `libgcc`/`libstdc++ 15.2.0`, `icu 78.3`, `openssl 3.5.10`, `mesa 26.3.2`, `llvm23-libs 23.1.6`, `libdrm 2.4.134`, `vulkan-loader 1.4.360` |
+| Host tooling | `XenoAtom.UnixTools`, `XenoAtom.CommandLine`, `XenoAtom.Logging`, `LTRData.DiscUtils.Core`/`.Fat`, `ZstdSharp.Port`, official `ModelContextProtocol` 2.5.0, Zig `0.14.0`; never implicitly copied into OS services |
 
-Select XenoAtom graphics, shader, collection, logging, CLI and terminal libraries as needed. Local `XenoAtom.ShaderCompiler.csproj` references `Silk.NET.Shaderc.Native`; replace that implicit native input with the approved substrate artifact. Graphics also needs a DRM adapter ([05](05-graphics-and-runtime.md)).
-
-`substrate.lock.json` records hashes, authenticated origin, dependencies, licenses and build provenance. Hashes alone do not establish trust. Audit outputs and archive paths; downloaded code and guest build tasks are executable supply-chain inputs.
+`substrate.lock.json` records SHA-256/SHA-512 hashes, authenticated HTTPS origins, transitive dependency closures, licenses, and provenance. `SubstrateLockManager.UpdateAsync` re-resolves closures strictly from root packages so obsolete transitive packages are dropped cleanly across Alpine release upgrades.
 
 [^alpine-config]: Alpine's upstream flavor configs: [virtual](https://github.com/alpinelinux/aports/blob/master/main/linux-lts/virt.x86_64.config) and [LTS](https://github.com/alpinelinux/aports/blob/master/main/linux-lts/lts.x86_64.config). These moving references explain the distinction; image builds must use a pinned package revision.
