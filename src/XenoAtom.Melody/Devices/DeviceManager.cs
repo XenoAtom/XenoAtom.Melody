@@ -145,6 +145,117 @@ public sealed class DeviceManager : IDisposable
         //    new child devices appear in /sys/devices & Netlink (e.g. virtio_blk, virtio_gpu, virtio_input, usb-hid) ->
         //    subsequent waves load child drivers and configure every resulting /dev node & symlink.
         TimeSpan settle = waveSettleDelay ?? (LinuxRuntimeInfo.IsSupportedLinuxTarget ? TimeSpan.FromMilliseconds(75) : TimeSpan.Zero);
+        int wavesExecuted = RunColdplugWaves(
+            sysfsRoot,
+            devRoot,
+            settle,
+            ref modulesLoaded,
+            ref modulesFailed,
+            ref nodesConfigured,
+            ref symlinksEnsured,
+            warnings);
+
+        if (_moduleLoader.UsedUserspaceDecompressionFallback)
+        {
+            warnings.Add("Running kernel lacks CONFIG_MODULE_DECOMPRESS; loaded .ko.gz modules via in-memory memfd decompression fallback.");
+        }
+
+        int totalModaliases;
+        lock (_stateLock)
+        {
+            totalModaliases = _attemptedModaliases.Count;
+        }
+
+        return new DeviceManagerReport(
+            ColdplugWaves: wavesExecuted,
+            ModaliasScanned: totalModaliases,
+            ModulesLoaded: modulesLoaded,
+            ModulesFailed: modulesFailed,
+            NodesConfigured: nodesConfigured,
+            SymlinksEnsured: symlinksEnsured,
+            UeventSubscribed: subscribed,
+            Warnings: warnings);
+    }
+
+    /// <summary>
+    /// Reloads the <see cref="KernelModuleDatabase"/> (for example after bind-mounting <c>/lib/firmware</c> and an
+    /// expanded <c>/lib/modules</c> tree from the OS image) and runs a fresh multi-wave sysfs coldplug pass so
+    /// firmware-dependent drivers (such as bare-metal GPU modules <c>amdgpu</c>, <c>i915</c>, <c>xe</c>, and
+    /// <c>nouveau</c>) load only once firmware microcode is available.
+    /// </summary>
+    /// <param name="modulesRootDirectory">Optional explicit modules directory; defaults to <c>/lib/modules/&lt;release&gt;</c>.</param>
+    /// <param name="waveSettleDelay">Optional settle delay between coldplug waves (defaults to 150 ms on Linux).</param>
+    /// <returns>Summary report for the post-reload coldplug pass.</returns>
+    public DeviceManagerReport ReloadModulesAndColdplug(
+        string? modulesRootDirectory = null,
+        TimeSpan? waveSettleDelay = null)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+        var warnings = new List<string>();
+        int modulesLoaded = 0;
+        int modulesFailed = 0;
+        int nodesConfigured = 0;
+        int symlinksEnsured = 0;
+
+        string? resolvedModulesDir = modulesRootDirectory ?? ResolveCurrentKernelModulesDirectory();
+        if (!string.IsNullOrWhiteSpace(resolvedModulesDir))
+        {
+            KernelModuleDatabase? db = KernelModuleDatabase.TryLoadFromDirectory(resolvedModulesDir);
+            if (db is not null)
+            {
+                _moduleLoader.AttachDatabase(db);
+                _logger?.Info("devices", $"Reloaded module database '{resolvedModulesDir}' ({db.Entries.Count} module(s), {db.Aliases.Count} alias(es), {db.SoftDeps.Count} softdep(s), {db.Builtins.Count} builtin(s)).");
+            }
+            else
+            {
+                warnings.Add($"Kernel module database not found under '{resolvedModulesDir}'.");
+            }
+        }
+
+        lock (_stateLock)
+        {
+            _attemptedModaliases.Clear();
+        }
+
+        TimeSpan settle = waveSettleDelay ?? (LinuxRuntimeInfo.IsSupportedLinuxTarget ? TimeSpan.FromMilliseconds(150) : TimeSpan.Zero);
+        int wavesExecuted = RunColdplugWaves(
+            _sysfsRoot,
+            _devRoot,
+            settle,
+            ref modulesLoaded,
+            ref modulesFailed,
+            ref nodesConfigured,
+            ref symlinksEnsured,
+            warnings);
+
+        int totalModaliases;
+        lock (_stateLock)
+        {
+            totalModaliases = _attemptedModaliases.Count;
+        }
+
+        return new DeviceManagerReport(
+            ColdplugWaves: wavesExecuted,
+            ModaliasScanned: totalModaliases,
+            ModulesLoaded: modulesLoaded,
+            ModulesFailed: modulesFailed,
+            NodesConfigured: nodesConfigured,
+            SymlinksEnsured: symlinksEnsured,
+            UeventSubscribed: _ueventMonitor.IsSubscribed,
+            Warnings: warnings);
+    }
+
+    private int RunColdplugWaves(
+        string sysfsRoot,
+        string devRoot,
+        TimeSpan settle,
+        ref int modulesLoaded,
+        ref int modulesFailed,
+        ref int nodesConfigured,
+        ref int symlinksEnsured,
+        List<string> warnings)
+    {
         var configuredDevNames = new HashSet<string>(StringComparer.Ordinal);
         int wavesExecuted = 0;
 
@@ -210,26 +321,7 @@ public sealed class DeviceManager : IDisposable
             }
         }
 
-        if (_moduleLoader.UsedUserspaceDecompressionFallback)
-        {
-            warnings.Add("Running kernel lacks CONFIG_MODULE_DECOMPRESS; loaded .ko.gz modules via in-memory memfd decompression fallback.");
-        }
-
-        int totalModaliases;
-        lock (_stateLock)
-        {
-            totalModaliases = _attemptedModaliases.Count;
-        }
-
-        return new DeviceManagerReport(
-            ColdplugWaves: wavesExecuted,
-            ModaliasScanned: totalModaliases,
-            ModulesLoaded: modulesLoaded,
-            ModulesFailed: modulesFailed,
-            NodesConfigured: nodesConfigured,
-            SymlinksEnsured: symlinksEnsured,
-            UeventSubscribed: subscribed,
-            Warnings: warnings);
+        return wavesExecuted;
     }
 
     /// <summary>

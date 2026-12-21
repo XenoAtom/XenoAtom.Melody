@@ -607,10 +607,11 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
             chosenModifier = slot.Modifier;
             return slot;
         }
-        catch (SwapchainQualificationException) when (modifiers.Count > 1 && modifiers.Contains(DrmFormatModifiers.Linear))
+        catch (Exception ex) when (ShouldRetryWithLinearModifier(ex, modifiers))
         {
             // Retry explicitly with linear modifier when a driver picks a multi-plane/disjoint compressed
-            // modifier (such as Intel CCS or AMD DCC) that fails single-GEM import or atomic TEST_ONLY.
+            // modifier (such as Intel CCS or AMD DCC) that fails single-GEM import, Vulkan image/memory bind,
+            // or atomic TEST_ONLY.
             ulong[] linearOnly = [DrmFormatModifiers.Linear];
             var linearSlot = CreateScanoutSlot(vk, kmsOutput, drmFd, gbmDevice, format, vkFormat, linearOnly, createExportSemaphore);
             if (!kmsOutput.TestAtomicCommit(linearSlot.FramebufferId, allowModeset: true))
@@ -623,6 +624,11 @@ public sealed unsafe class GbmVulkanSwapchain : IDisplaySwapchain
             return linearSlot;
         }
     }
+
+    internal static bool ShouldRetryWithLinearModifier(Exception exception, IReadOnlyList<ulong> modifiers) =>
+        (exception is SwapchainQualificationException or vulkan.VulkanException) &&
+        modifiers.Count > 1 &&
+        modifiers.Contains(DrmFormatModifiers.Linear);
 
     private static GbmSlot CreateScanoutSlot(
         VulkanContext vk,

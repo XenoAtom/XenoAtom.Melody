@@ -144,6 +144,34 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             {
                 _logger.Warn("bootstrap", $"Failed to bind-mount '{osFirmware}' onto /lib/firmware: {fwBind.Error}");
             }
+            else
+            {
+                _logger.Info("bootstrap", "Mounted read-only firmware store onto /lib/firmware.");
+            }
+        }
+
+        // Bind-mount any OS-hosted kernel module tree (for example bare-metal drm-hw GPU drivers
+        // deferred until /lib/firmware is live) and run a post-firmware coldplug wave so amdgpu/i915/xe/nouveau
+        // probe with full microcode available.
+        string osModules = Path.Combine(OsMountPoint, "lib", "modules");
+        if (Directory.Exists(osModules))
+        {
+            MountStepResult modBind = EarlySystemInit.BindMount(osModules, "/lib/modules", readOnly: true);
+            if (!modBind.Succeeded)
+            {
+                _logger.Warn("bootstrap", $"Failed to bind-mount '{osModules}' onto /lib/modules: {modBind.Error}");
+            }
+            else
+            {
+                DeviceManagerReport postReport = _deviceManager.ReloadModulesAndColdplug();
+                _logger.Info(
+                    "bootstrap",
+                    $"Post-firmware coldplug ready: waves={postReport.ColdplugWaves} modules_loaded={postReport.ModulesLoaded} modules_failed={postReport.ModulesFailed} dev_nodes={postReport.NodesConfigured}");
+                foreach (string warning in postReport.Warnings)
+                {
+                    _logger.Warn("devices", warning);
+                }
+            }
         }
 
         _osImageDevice = osDev;

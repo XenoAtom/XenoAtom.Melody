@@ -246,6 +246,26 @@ public sealed class VulkanQualificationTests
     }
 
     [TestMethod]
+    public void GbmVulkanSwapchain_ShouldRetryWithLinearModifier_HandlesQualificationAndVulkanExceptions()
+    {
+        const ulong amdDcc = 0x0200000000000002UL;
+        ulong[] tiledAndLinear = [amdDcc, DrmFormatModifiers.Linear];
+        ulong[] linearOnly = [DrmFormatModifiers.Linear];
+        ulong[] tiledOnly = [amdDcc];
+
+        Assert.IsTrue(GbmVulkanSwapchain.ShouldRetryWithLinearModifier(
+            new SwapchainQualificationException("multi-plane"), tiledAndLinear));
+        Assert.IsTrue(GbmVulkanSwapchain.ShouldRetryWithLinearModifier(
+            new vulkan.VulkanException(vulkan.VK_ERROR_INITIALIZATION_FAILED, "vkBindImageMemory"), tiledAndLinear));
+        Assert.IsFalse(GbmVulkanSwapchain.ShouldRetryWithLinearModifier(
+            new vulkan.VulkanException(vulkan.VK_ERROR_INITIALIZATION_FAILED, "vkBindImageMemory"), linearOnly));
+        Assert.IsFalse(GbmVulkanSwapchain.ShouldRetryWithLinearModifier(
+            new SwapchainQualificationException("no linear"), tiledOnly));
+        Assert.IsFalse(GbmVulkanSwapchain.ShouldRetryWithLinearModifier(
+            new InvalidOperationException("unrelated"), tiledAndLinear));
+    }
+
+    [TestMethod]
     public void DmaBufSurfaceImporter_ValidateForVulkanImport_EnforcesFormatModifierExtensionsAndSingleFd()
     {
         var vkCaps = CreateQualifiedVulkanDevice(type: vulkan.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);

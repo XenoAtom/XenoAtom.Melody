@@ -11,6 +11,7 @@ using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Graphics;
 using XenoAtom.Melody.Graphics.Compositor;
+using XenoAtom.Melody.Graphics.Vulkan;
 using XenoAtom.Melody.Input;
 using XenoAtom.Melody.Runtime;
 
@@ -300,7 +301,8 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             GenerationId = _generationId,
             KernelSummary = kernelSummary,
             RuntimeVersion = $".NET {Environment.Version}",
-            DrmModeDescription = FormatDrmModeDescription(swapchain.Metrics),
+            DrmModeDescription = FormatDrmModeDescription(swapchain),
+            DisplayDiagnosticNote = FormatDisplayDiagnosticNote(swapchain, fallbacks),
             SelfBuildStatus = BuildCombinedStatusLine(_selfTestStatus, _demoAppStatus),
         };
 
@@ -1325,9 +1327,53 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             $"Linux {f.KernelRelease} (LLv{f.LandlockAbiVersion} seccomp={(f.SeccompSupported ? "Y" : "N")} uring={(f.IoUringSupported ? "Y" : "N")})");
     }
 
-    private static string FormatDrmModeDescription(in DisplayMetrics m) => m.RefreshHz > 0
-        ? string.Create(CultureInfo.InvariantCulture, $"{m.Width}x{m.Height}@{m.RefreshHz}Hz ({m.BackendName})")
-        : string.Create(CultureInfo.InvariantCulture, $"{m.Width}x{m.Height} ({m.BackendName})");
+    internal static string FormatDrmModeDescription(IDisplaySwapchain swapchain)
+    {
+        ArgumentNullException.ThrowIfNull(swapchain);
+        DisplayMetrics m = swapchain.Metrics;
+        string? driverName = swapchain switch
+        {
+            GbmVulkanSwapchain gbm => gbm.KmsOutput.Device.NodeInfo.DriverName,
+            LavapipeDrmSwapchain { KmsOutput: { } kms } => kms.Device.NodeInfo.DriverName,
+            _ => null,
+        };
+
+        string backendPart = !string.IsNullOrWhiteSpace(driverName)
+            ? $"{driverName} / {m.BackendName}"
+            : m.BackendName;
+
+        return m.RefreshHz > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"{m.Width}x{m.Height}@{m.RefreshHz}Hz ({backendPart})")
+            : string.Create(CultureInfo.InvariantCulture, $"{m.Width}x{m.Height} ({backendPart})");
+    }
+
+    internal static string FormatDisplayDiagnosticNote(IDisplaySwapchain swapchain, IReadOnlyList<string> fallbacks)
+    {
+        ArgumentNullException.ThrowIfNull(swapchain);
+        if (fallbacks.Count == 0)
+        {
+            return swapchain.BackendKind == DisplayBackendKind.GbmVulkanDrm
+                ? "HW zero-copy active"
+                : string.Empty;
+        }
+
+        // Prefer a specific non-CPU/hardware rejection reason over generic llvmpipe messages when multiple ICDs exist.
+        foreach (string reason in fallbacks)
+        {
+            if (string.IsNullOrWhiteSpace(reason))
+            {
+                continue;
+            }
+
+            if (!reason.StartsWith("[llvmpipe", StringComparison.OrdinalIgnoreCase) &&
+                !reason.StartsWith("No Vulkan physical device qualified", StringComparison.OrdinalIgnoreCase))
+            {
+                return reason;
+            }
+        }
+
+        return fallbacks[0];
+    }
 
     private static string BuildCombinedStatusLine(string selfTestStatus, string demoStatus) =>
         $"SDK:{selfTestStatus} | DEMO:{demoStatus}";

@@ -168,6 +168,23 @@ public sealed class DiagnosticRendererTests
         Assert.IsTrue(CountDifferingPixels(frameA, frameB) > 100);
     }
 
+    [TestMethod]
+    public void DiagnosticSurfaceCanvas_RendersDisplayDiagnosticNoteWhenPresent()
+    {
+        const int width = 1280;
+        const int height = 720;
+
+        var withoutNote = new DiagnosticDashboardState { DisplayDiagnosticNote = string.Empty };
+        var withNote = new DiagnosticDashboardState { DisplayDiagnosticNote = "simpledrm lacks VK_EXT_physical_device_drm" };
+
+        var frameA = new byte[width * height * 4];
+        var frameB = new byte[width * height * 4];
+        DiagnosticSurfaceCanvas.RenderDashboard(frameA, width, height, withoutNote);
+        DiagnosticSurfaceCanvas.RenderDashboard(frameB, width, height, withNote);
+
+        Assert.IsGreaterThan(100, CountDifferingPixels(frameA, frameB), "DisplayDiagnosticNote should visibly render on the dashboard.");
+    }
+
     private static bool HasNonZeroPixels(ReadOnlySpan<byte> rgba)
     {
         for (int i = 0; i < rgba.Length; i += 4)

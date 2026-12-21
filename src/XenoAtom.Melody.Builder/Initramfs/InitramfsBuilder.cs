@@ -265,7 +265,15 @@ public sealed class InitramfsBuilder
     /// plus filtered <c>modules.dep</c>, <c>modules.alias</c>, <c>modules.softdep</c>, <c>modules.builtin</c>, and
     /// <c>modules.order</c>) under <c>/lib/modules/&lt;kernelRelease&gt;/</c> for plug-and-play <c>MODALIAS</c> loading.
     /// </summary>
-    public void AddKernelModulePackage(KernelModulePackageSet packageSet)
+    public void AddKernelModulePackage(KernelModulePackageSet packageSet) =>
+        AddKernelModulePackage(packageSet, writeBootModulesList: true);
+
+    /// <summary>
+    /// Installs a productized <see cref="KernelModulePackageSet"/> under <c>/lib/modules/&lt;kernelRelease&gt;/</c>,
+    /// optionally writing <c>/etc/melody/boot-modules.list</c> (set <paramref name="writeBootModulesList"/> to
+    /// <see langword="false"/> when packing post-firmware modules into an EROFS OS image).
+    /// </summary>
+    public void AddKernelModulePackage(KernelModulePackageSet packageSet, bool writeBootModulesList)
     {
         ArgumentNullException.ThrowIfNull(packageSet);
         var kernelRelease = packageSet.KernelRelease;
@@ -288,15 +296,18 @@ public sealed class InitramfsBuilder
         AddOrReplaceFile($"{baseDir}/modules.builtin", Encoding.UTF8.GetBytes(packageSet.ModulesBuiltinContent), Mode0644);
         AddOrReplaceFile($"{baseDir}/modules.order", Encoding.UTF8.GetBytes(packageSet.ModulesOrderContent), Mode0644);
 
-        var loadList = new StringBuilder();
-        loadList.Append("# Explicit Stage 1 early boot modules (hardware drivers are autoloaded via MODALIAS)\n");
-        foreach (var relPath in packageSet.EarlyBootModuleRelativePaths)
+        if (writeBootModulesList)
         {
-            KernelModulePlanner.ValidateModulePath(relPath);
-            loadList.Append(baseDir).Append('/').Append(relPath.TrimStart('/')).Append('\n');
-        }
+            var loadList = new StringBuilder();
+            loadList.Append("# Explicit Stage 1 early boot modules (hardware drivers are autoloaded via MODALIAS)\n");
+            foreach (var relPath in packageSet.EarlyBootModuleRelativePaths)
+            {
+                KernelModulePlanner.ValidateModulePath(relPath);
+                loadList.Append(baseDir).Append('/').Append(relPath.TrimStart('/')).Append('\n');
+            }
 
-        AddOrReplaceFile("/etc/melody/boot-modules.list", Encoding.UTF8.GetBytes(loadList.ToString()), Mode0644);
+            AddOrReplaceFile("/etc/melody/boot-modules.list", Encoding.UTF8.GetBytes(loadList.ToString()), Mode0644);
+        }
     }
 
     /// <summary>

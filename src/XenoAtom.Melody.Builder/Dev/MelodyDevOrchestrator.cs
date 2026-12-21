@@ -640,23 +640,33 @@ public static class MelodyDevOrchestrator
         }
 
         var release = releases[0].Name;
-        var selectedFeatures = (options.Features is { Count: > 0 } ? options.Features : selectedFlavor.Features).ToList();
-        if (!selectedFeatures.Any(f => string.Equals(f, "erofs", StringComparison.OrdinalIgnoreCase)))
-        {
-            selectedFeatures.Add("erofs");
-        }
-        if (options.IncludeHardwareGpuSupport &&
-            !selectedFeatures.Any(f => string.Equals(f, "drm-hw", StringComparison.OrdinalIgnoreCase)))
-        {
-            selectedFeatures.Add("drm-hw");
-        }
-        var modulePackageSet = KernelModulePlanner.BuildPackageSet(
+        var requestedFeatures = options.Features is { Count: > 0 } ? options.Features : selectedFlavor.Features;
+        var (bootFeatures, osFeatures) = PartitionModuleFeatures(requestedFeatures, options.IncludeHardwareGpuSupport);
+        var bootModulePackageSet = KernelModulePlanner.BuildPackageSet(
             kernelFs,
             release,
-            selectedFeatures,
+            bootFeatures,
             selectedFlavor.BootModules);
-        bootInitramfs.AddKernelModulePackage(modulePackageSet);
-        logger.Info($"Packaged {modulePackageSet.Modules.Count} compressed kernel module(s) for '{release}'.");
+        bootInitramfs.AddKernelModulePackage(bootModulePackageSet);
+
+        int totalPackagedModules = bootModulePackageSet.Modules.Count;
+        if (osFeatures is not null)
+        {
+            // Keep firmware-dependent bare-metal GPU modules (drm-hw: amdgpu, i915, xe, nouveau, ARM64)
+            // in melody-os.erofs alongside /lib/firmware so Stage 1 only loads them after /lib/firmware is bind-mounted.
+            var osModulePackageSet = KernelModulePlanner.BuildPackageSet(
+                kernelFs,
+                release,
+                osFeatures,
+                selectedFlavor.BootModules);
+            osBuilder.AddKernelModulePackage(osModulePackageSet, writeBootModulesList: false);
+            totalPackagedModules = osModulePackageSet.Modules.Count;
+            logger.Info($"Packaged {bootModulePackageSet.Modules.Count} early-boot module(s) in initramfs + {osModulePackageSet.Modules.Count} total module(s) (with drm-hw) in melody-os.erofs for '{release}'.");
+        }
+        else
+        {
+            logger.Info($"Packaged {bootModulePackageSet.Modules.Count} compressed kernel module(s) for '{release}'.");
+        }
 
         var filteredPackages = FilterPackagesForImageProfile(archLock.Packages, options.IncludeHardwareGpuSupport, options.GpuMode);
 
@@ -803,10 +813,65 @@ public static class MelodyDevOrchestrator
             finalInitramfsPath,
             initPath,
             release,
-            modulePackageSet.Modules.Count,
+            totalPackagedModules,
             finalOsImagePath,
             uefiLoaderPath,
             standaloneDiskPath);
+    }
+
+    /// <summary>
+    /// Partitions requested initramfs feature profiles into early-boot initramfs features and optional
+    /// post-firmware OS-image features. Bare-metal GPU drivers (<c>drm-hw</c>) are deferred to the EROFS OS
+    /// image so they load only after <c>/lib/firmware</c> is bind-mounted in Stage 1.
+    /// </summary>
+    internal static (IReadOnlyList<string> BootFeatures, IReadOnlyList<string>? OsFeatures) PartitionModuleFeatures(
+        IEnumerable<string> requestedFeatures,
+        bool includeHardwareGpuSupport)
+    {
+        ArgumentNullException.ThrowIfNull(requestedFeatures);
+        var bootFeatures = new List<string>();
+        bool hasErofs = false;
+        bool hasDrmHw = includeHardwareGpuSupport;
+
+        foreach (var raw in requestedFeatures)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                continue;
+            }
+
+            var feature = raw.Trim();
+            if (string.Equals(feature, "drm-hw", StringComparison.OrdinalIgnoreCase))
+            {
+                hasDrmHw = true;
+                continue;
+            }
+
+            if (string.Equals(feature, "erofs", StringComparison.OrdinalIgnoreCase))
+            {
+                hasErofs = true;
+            }
+
+            if (!bootFeatures.Any(f => string.Equals(f, feature, StringComparison.OrdinalIgnoreCase)))
+            {
+                bootFeatures.Add(feature);
+            }
+        }
+
+        if (!hasErofs)
+        {
+            bootFeatures.Add("erofs");
+        }
+
+        if (!hasDrmHw)
+        {
+            return (bootFeatures, null);
+        }
+
+        var osFeatures = new List<string>(bootFeatures.Count + 1);
+        osFeatures.AddRange(bootFeatures);
+        osFeatures.Add("drm-hw");
+        return (bootFeatures, osFeatures);
     }
 
     internal static string BuildStandaloneUefiCommandLine(MelodyDevOptions options)

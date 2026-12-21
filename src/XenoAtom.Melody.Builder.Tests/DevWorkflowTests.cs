@@ -581,6 +581,50 @@ public sealed class DevWorkflowTests
         Assert.IsTrue(plan.Arguments.Any(a => a.Contains("loglevel=3", StringComparison.Ordinal)));
     }
 
+    [TestMethod]
+    public void DevOrchestrator_PartitionModuleFeatures_DefersDrmHwToOsImage()
+    {
+        var (swBoot, swOs) = MelodyDevOrchestrator.PartitionModuleFeatures(
+            ["base", "usb", "drm"],
+            includeHardwareGpuSupport: false);
+        CollectionAssert.AreEquivalent(new[] { "base", "usb", "drm", "erofs" }, swBoot.ToArray());
+        Assert.IsNull(swOs);
+
+        var (hwBoot, hwOs) = MelodyDevOrchestrator.PartitionModuleFeatures(
+            ["base", "usb", "drm"],
+            includeHardwareGpuSupport: true);
+        Assert.IsFalse(hwBoot.Contains("drm-hw", StringComparer.OrdinalIgnoreCase), "drm-hw must not be packed into early-boot initramfs before /lib/firmware is mounted.");
+        Assert.IsTrue(hwBoot.Contains("erofs", StringComparer.OrdinalIgnoreCase));
+        Assert.IsNotNull(hwOs);
+        Assert.IsTrue(hwOs.Contains("drm-hw", StringComparer.OrdinalIgnoreCase));
+        Assert.IsTrue(hwOs.Contains("usb", StringComparer.OrdinalIgnoreCase));
+
+        // Explicit drm-hw in --features is also deferred to melody-os.erofs.
+        var (explicitBoot, explicitOs) = MelodyDevOrchestrator.PartitionModuleFeatures(
+            ["base", "drm", "drm-hw"],
+            includeHardwareGpuSupport: false);
+        Assert.IsFalse(explicitBoot.Contains("drm-hw", StringComparer.OrdinalIgnoreCase));
+        Assert.IsNotNull(explicitOs);
+        Assert.IsTrue(explicitOs.Contains("drm-hw", StringComparer.OrdinalIgnoreCase));
+
+        // OS-image module packing must not write /etc/melody/boot-modules.list when writeBootModulesList is false.
+        var osFs = new UnixInMemoryFileSystem();
+        var osBuilder = new InitramfsBuilder(osFs, initializeSkeleton: false);
+        var pkgSet = new XenoAtom.Melody.Builder.Kernel.KernelModulePackageSet
+        {
+            KernelRelease = "7.3.10-0-lts",
+            Modules = [new("amdgpu", "kernel/drivers/gpu/drm/amd/amdgpu/amdgpu.ko.gz", [0x1F, 0x8B])],
+            ModulesDepContent = "kernel/drivers/gpu/drm/amd/amdgpu/amdgpu.ko.gz:\n",
+            ModulesAliasContent = "alias pci:v00001002d*sv*sd*bc03sc00i00* amdgpu\n",
+            ModulesSoftDepContent = string.Empty,
+            ModulesBuiltinContent = string.Empty,
+            ModulesOrderContent = "kernel/drivers/gpu/drm/amd/amdgpu/amdgpu.ko.gz\n",
+        };
+        osBuilder.AddKernelModulePackage(pkgSet, writeBootModulesList: false);
+        Assert.IsTrue(osFs.TryGetEntry("/lib/modules/7.3.10-0-lts/kernel/drivers/gpu/drm/amd/amdgpu/amdgpu.ko.gz", out _));
+        Assert.IsFalse(osFs.TryGetEntry("/etc/melody/boot-modules.list", out _));
+    }
+
     private static PaxTarEntry FileEntry(string path, byte[] bytes, UnixFileMode mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead)
         => new(TarEntryType.RegularFile, path) { DataStream = new MemoryStream(bytes), Mode = mode };
 

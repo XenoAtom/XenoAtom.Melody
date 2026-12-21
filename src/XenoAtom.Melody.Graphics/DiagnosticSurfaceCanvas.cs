@@ -215,6 +215,11 @@ public static class DiagnosticSurfaceCanvas
         state.PingCount.TryFormat(scratch, out written, provider: CultureInfo.InvariantCulture);
         DrawKeyValue(rgbaBuffer, width, height, lx, ly, "PING COUNT:", scratch[..written], palette, s, leftClip); ly += lineStep;
         DrawKeyValue(rgbaBuffer, width, height, lx, ly, "THEME:", DiagnosticDashboardState.GetThemeDisplayName(state.Theme), palette, s, leftClip);
+        if (!string.IsNullOrEmpty(state.DisplayDiagnosticNote))
+        {
+            ly += lineStep;
+            DrawKeyValueWrapped(rgbaBuffer, width, height, lx, ly, "GPU NOTE:", state.DisplayDiagnosticNote, palette, s, leftClip, lineStep, maxLines: 2);
+        }
 
         // 5. Right Panel: Interactive Controls & Live Input Monitor
         FillRect(rgbaBuffer, width, height, layout.RightPanelRect, palette.PanelBg);
@@ -487,6 +492,49 @@ public static class DiagnosticSurfaceCanvas
         DrawTextClipped(rgbaBuffer, width, height, x, y, label, palette.TextMuted, scale, clip);
         int valX = x + (12 * BitmapFont8x8.GlyphWidth * scale);
         DrawTextClipped(rgbaBuffer, width, height, valX, y, value, palette.TextPrimary, scale, clip);
+    }
+
+    private static void DrawKeyValueWrapped(
+        Span<byte> rgbaBuffer,
+        int width,
+        int height,
+        int x,
+        int y,
+        string label,
+        ReadOnlySpan<char> value,
+        in Palette palette,
+        int scale,
+        DiagnosticRect clip,
+        int lineStep,
+        int maxLines)
+    {
+        DrawTextClipped(rgbaBuffer, width, height, x, y, label, palette.TextMuted, scale, clip);
+        int valX = x + (12 * BitmapFont8x8.GlyphWidth * scale);
+        int glyphW = BitmapFont8x8.GlyphWidth * scale;
+        int availChars = glyphW > 0 ? Math.Max(1, (clip.X + clip.Width - valX) / glyphW) : value.Length;
+
+        int lineY = y;
+        for (int line = 0; line < maxLines && !value.IsEmpty; line++)
+        {
+            if (lineY + (BitmapFont8x8.GlyphHeight * scale) > clip.Y + clip.Height)
+            {
+                break;
+            }
+
+            int take = Math.Min(value.Length, availChars);
+            if (take < value.Length && line + 1 < maxLines)
+            {
+                int space = value[..take].LastIndexOf(' ');
+                if (space > availChars / 2)
+                {
+                    take = space;
+                }
+            }
+
+            DrawTextClipped(rgbaBuffer, width, height, valX, lineY, value[..take], palette.Accent, scale, clip);
+            value = value[take..].TrimStart();
+            lineY += lineStep;
+        }
     }
 
     private static void DrawButton(

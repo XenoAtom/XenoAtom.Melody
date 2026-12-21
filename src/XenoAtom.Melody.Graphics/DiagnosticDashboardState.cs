@@ -78,6 +78,9 @@ public sealed class DiagnosticDashboardState
     /// <summary>Gets or sets the active DRM output mode description.</summary>
     public string DrmModeDescription { get; set; } = "1280x720@60Hz (Atomic KMS)";
 
+    /// <summary>Gets or sets an optional concise display/GPU status or fallback diagnostic note.</summary>
+    public string DisplayDiagnosticNote { get; set; } = string.Empty;
+
     /// <summary>Gets or sets the .NET runtime version summary.</summary>
     public string RuntimeVersion { get; set; } = $".NET {Environment.Version}";
 

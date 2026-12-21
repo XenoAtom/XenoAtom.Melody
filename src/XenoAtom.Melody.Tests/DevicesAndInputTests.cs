@@ -454,6 +454,99 @@ public sealed class DevicesAndInputTests
         }
     }
 
+    [TestMethod]
+    public void DeviceManager_ReloadModulesAndColdplug_DefersHardwareGpuUntilPostFirmwareDatabase()
+    {
+        string tempRoot = Directory.CreateTempSubdirectory("melody-devmgr-postfw-").FullName;
+        try
+        {
+            string sysRoot = Path.Combine(tempRoot, "sys");
+            string devRoot = Path.Combine(tempRoot, "dev");
+            string bootModRoot = Path.Combine(tempRoot, "boot-modules", "7.3.10-0-lts");
+            string osModRoot = Path.Combine(tempRoot, "os-modules", "7.3.10-0-lts");
+            Directory.CreateDirectory(Path.Combine(sysRoot, "bus", "pci", "devices", "pci_0000_00_02_0"));
+            Directory.CreateDirectory(Path.Combine(sysRoot, "bus", "pci", "devices", "pci_0000_c4_00_0"));
+            Directory.CreateDirectory(devRoot);
+            Directory.CreateDirectory(bootModRoot);
+            Directory.CreateDirectory(osModRoot);
+
+            // Virtio boot device + AMD Radeon 780M (Phoenix) PCI display device present at boot.
+            File.WriteAllText(Path.Combine(sysRoot, "bus", "pci", "devices", "pci_0000_00_02_0", "modalias"), "pci:v00001AF4d00001050sv00001AF4sd00001100bc03sc00i00\n");
+            File.WriteAllText(Path.Combine(sysRoot, "bus", "pci", "devices", "pci_0000_c4_00_0", "modalias"), "pci:v00001002d000015BFsv00001002sd00000123bc03sc00i00\n");
+
+            // Phase 1 boot initramfs modules omit drm-hw (amdgpu) so it never probes before /lib/firmware is mounted.
+            File.WriteAllText(Path.Combine(bootModRoot, "modules.dep"), """
+                kernel/drivers/virtio/virtio_pci.ko.gz:
+                """);
+            File.WriteAllText(Path.Combine(bootModRoot, "modules.alias"), """
+                alias pci:v00001AF4d*sv*sd*bc*sc*i* virtio_pci
+                """);
+
+            // Phase 2 OS EROFS modules include amdgpu + its dependency once /lib/firmware is bind-mounted.
+            File.WriteAllText(Path.Combine(osModRoot, "modules.dep"), """
+                kernel/drivers/virtio/virtio_pci.ko.gz:
+                kernel/drivers/gpu/drm/ttm/ttm.ko.gz:
+                kernel/drivers/gpu/drm/amd/amdgpu/amdgpu.ko.gz: kernel/drivers/gpu/drm/ttm/ttm.ko.gz
+                """);
+            File.WriteAllText(Path.Combine(osModRoot, "modules.alias"), """
+                alias pci:v00001AF4d*sv*sd*bc*sc*i* virtio_pci
+                alias pci:v00001002d*sv*sd*bc03sc00i00* amdgpu
+                """);
+
+            var loadedModules = new List<string>();
+            var appliedNodes = new Dictionary<string, (uint Mode, uint Uid, uint Gid)>(StringComparer.Ordinal);
+            var loader = new ModuleLoader(path =>
+            {
+                loadedModules.Add(path);
+                if (path.EndsWith("amdgpu.ko.gz", StringComparison.Ordinal))
+                {
+                    // Simulate amdgpu creating primary card0 and renderD128 once loaded with firmware present.
+                    Directory.CreateDirectory(Path.Combine(sysRoot, "class", "drm", "card0"));
+                    Directory.CreateDirectory(Path.Combine(sysRoot, "class", "drm", "renderD128"));
+                    File.WriteAllText(Path.Combine(sysRoot, "class", "drm", "card0", "uevent"), "DEVNAME=dri/card0\nMAJOR=226\nMINOR=0\n");
+                    File.WriteAllText(Path.Combine(sysRoot, "class", "drm", "renderD128", "uevent"), "DEVNAME=dri/renderD128\nMAJOR=226\nMINOR=128\n");
+                }
+
+                return LinuxResult.Success;
+            });
+            var applier = new DeviceNodePolicyApplier((path, mode, uid, gid) =>
+            {
+                appliedNodes[Path.GetRelativePath(devRoot, path).Replace('\\', '/')] = (mode, uid, gid);
+                return LinuxResult.Success;
+            });
+
+            using var manager = new DeviceManager(loader, applier);
+
+            // Phase 1: early boot coldplug loads virtio_pci, does NOT touch amdgpu.
+            DeviceManagerReport phase1 = manager.InitializeAndColdplug(
+                modulesRootDirectory: bootModRoot,
+                bootModulesListPath: null,
+                sysfsRoot: sysRoot,
+                devRoot: devRoot,
+                waveSettleDelay: TimeSpan.Zero);
+
+            Assert.AreEqual(1, phase1.ModulesLoaded);
+            Assert.IsFalse(loadedModules.Any(p => p.Contains("amdgpu", StringComparison.Ordinal)));
+
+            // Phase 2: after bind-mounting /lib/firmware + /lib/modules from melody-os.erofs, reload & coldplug loads amdgpu!
+            DeviceManagerReport phase2 = manager.ReloadModulesAndColdplug(
+                modulesRootDirectory: osModRoot,
+                waveSettleDelay: TimeSpan.Zero);
+
+            Assert.IsTrue(loadedModules.Any(p => p.EndsWith("ttm.ko.gz", StringComparison.Ordinal)));
+            Assert.IsTrue(loadedModules.Any(p => p.EndsWith("amdgpu.ko.gz", StringComparison.Ordinal)));
+            Assert.AreEqual(0, phase2.ModulesFailed);
+            Assert.IsTrue(appliedNodes.TryGetValue("dri/card0", out var cardAttrs));
+            Assert.AreEqual((0x1B0u, 0u, SystemDeviceGroups.Video), cardAttrs);
+            Assert.IsTrue(appliedNodes.TryGetValue("dri/renderD128", out var renderAttrs));
+            Assert.AreEqual((0x1B0u, 0u, SystemDeviceGroups.Render), renderAttrs);
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
     private static byte[] SerializeEvents(params InputEvent[] events)
     {
         int size = Marshal.SizeOf<InputEvent>();
