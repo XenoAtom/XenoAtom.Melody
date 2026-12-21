@@ -118,6 +118,15 @@ public sealed class MelodyDevOptions
     /// <summary>Gets or sets whether to pack bare-metal GPU drivers (<c>drm-hw</c>) and pinned <c>gpu-firmware</c> blobs into the image.</summary>
     public bool IncludeHardwareGpuSupport { get; set; }
 
+    /// <summary>Gets or sets whether to build and boot a standalone UEFI GPT disk image via OVMF/AAVMF (no direct <c>-kernel</c>/<c>-initrd</c> flags).</summary>
+    public bool UseUefiDiskBoot { get; set; }
+
+    /// <summary>Gets or sets an optional explicit OVMF/AAVMF UEFI firmware code image path for <see cref="UseUefiDiskBoot"/>.</summary>
+    public string? FirmwareCodePath { get; set; }
+
+    /// <summary>Gets or sets an optional explicit OVMF/AAVMF UEFI NVRAM template path for <see cref="UseUefiDiskBoot"/>.</summary>
+    public string? FirmwareVarsPath { get; set; }
+
     /// <summary>Gets or sets whether to print verbose Linux kernel boot messages to serial (<c>loglevel=3</c> is set when <see langword="false"/>).</summary>
     public bool VerboseKernel { get; set; }
 }
@@ -131,13 +140,17 @@ public sealed class MelodyDevOptions
 /// <param name="KernelRelease">Packed kernel module release string.</param>
 /// <param name="ModuleCount">Number of compressed kernel modules packed.</param>
 /// <param name="OsImagePath">Path to the demand-paged read-only EROFS OS image (<c>melody-os.erofs</c>).</param>
+/// <param name="UefiLoaderPath">Optional path to the built freestanding UEFI loader (<c>BOOTX64.EFI</c>/<c>BOOTAA64.EFI</c>).</param>
+/// <param name="StandaloneDiskImagePath">Optional path to the built standalone UEFI GPT disk image (<c>melody-uefi.img</c>).</param>
 public sealed record MelodyDevBuildResult(
     string KernelPath,
     string InitramfsPath,
     string InitBinaryPath,
     string KernelRelease,
     int ModuleCount,
-    string? OsImagePath = null);
+    string? OsImagePath = null,
+    string? UefiLoaderPath = null,
+    string? StandaloneDiskImagePath = null);
 
 /// <summary>
 /// End-to-end orchestrator for <c>melody-builder dev</c>: fetches pinned substrate artifacts,
@@ -220,6 +233,9 @@ public static class MelodyDevOrchestrator
         var kernelPath = Path.Combine(outDir, "vmlinuz");
         var initramfsPath = Path.Combine(outDir, "initramfs.cpio.zst");
         var osImagePath = Path.Combine(outDir, "melody-os.erofs");
+        var uefiDiskPath = !string.IsNullOrWhiteSpace(options.DiskImagePath) && options.UseUefiDiskBoot
+            ? Path.GetFullPath(options.DiskImagePath)
+            : Path.Combine(outDir, "melody-uefi.img");
 
         if (!options.NoBuild)
         {
@@ -227,7 +243,19 @@ public static class MelodyDevOrchestrator
             kernelPath = buildResult.KernelPath;
             initramfsPath = buildResult.InitramfsPath;
             osImagePath = buildResult.OsImagePath ?? osImagePath;
+            if (!string.IsNullOrWhiteSpace(buildResult.StandaloneDiskImagePath))
+            {
+                uefiDiskPath = buildResult.StandaloneDiskImagePath;
+            }
             output.WriteLine($"Built Melody dev image ({buildResult.KernelRelease}, {buildResult.ModuleCount} modules): {outDir}");
+        }
+        else if (options.UseUefiDiskBoot)
+        {
+            if (!File.Exists(uefiDiskPath))
+            {
+                throw new FileNotFoundException(
+                    $"Cannot run with --uefi --no-build because standalone UEFI disk image '{uefiDiskPath}' does not exist. Run with --uefi first.");
+            }
         }
         else
         {
@@ -294,65 +322,116 @@ public static class MelodyDevOrchestrator
             }
         }
 
-        string? diskPath = options.DiskImagePath;
-        if (string.IsNullOrWhiteSpace(diskPath) && options.Persistent)
-        {
-            diskPath = Path.Combine(outDir, "melody-disk.img");
-        }
+        var vmDir = ResolveVmStateDirectory(outDir, hostPlatform);
+        QemuProfileOptions qemuOptions;
 
-        string? effectiveOsImage = File.Exists(osImagePath) ? osImagePath : null;
-        string extraCmdline = "melody.mode=dev melody.dev_channel=1";
-        if (effectiveOsImage is not null)
+        if (options.UseUefiDiskBoot)
         {
-            extraCmdline += " melody.os=auto";
-        }
-        if (!string.IsNullOrWhiteSpace(diskPath))
-        {
-            diskPath = Path.GetFullPath(diskPath);
-            if (!File.Exists(diskPath))
+            var firmware = QemuFirmwareLocator.FindFirmware(
+                options.TargetArchitecture,
+                hostPlatform,
+                qemuPath,
+                options.FirmwareCodePath,
+                options.FirmwareVarsPath);
+            if (firmware is null)
             {
-                ArgumentOutOfRangeException.ThrowIfLessThan(options.DiskSizeMiB, 128, nameof(options.DiskSizeMiB));
-                Directory.CreateDirectory(Path.GetDirectoryName(diskPath)!);
-                using (var fs = new FileStream(diskPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                    fs.SetLength((long)options.DiskSizeMiB * 1024L * 1024L);
-                }
-                output.WriteLine($"Created blank {options.DiskSizeMiB} MiB persistent disk image: {diskPath}");
+                error.WriteLine($"ERROR: Could not locate UEFI firmware (OVMF/AAVMF) for {options.TargetArchitecture} on {hostPlatform}.");
+                error.WriteLine("Hint: Pass --firmware-code <path> (and optionally --firmware-vars <path>), or install OVMF/QEMU EDK2 firmware.");
+                return 1;
             }
 
-            // Use melody.install=auto when an EROFS OS disk is also attached so read-only melody-os is skipped automatically.
-            extraCmdline += effectiveOsImage is not null ? " melody.install=auto" : " melody.install=/dev/vda";
+            var vmVarsPath = QemuFirmwareLocator.PreparePerVmVars(firmware, vmDir, resetBlankNvram: true);
+            logger.Info($"Standalone UEFI boot: disk='{uefiDiskPath}', firmware='{firmware.CodePath}' (blank NVRAM='{vmVarsPath ?? "combined"}').");
+
+            qemuOptions = new QemuProfileOptions
+            {
+                TargetArchitecture = options.TargetArchitecture,
+                HostPlatform = hostPlatform,
+                Accelerator = options.Accelerator,
+                HostAccelerationAvailable = hostAccelAvailable,
+                QemuExecutablePath = qemuPath,
+                FirmwareCodePath = firmware.CodePath,
+                FirmwareVarsPath = vmVarsPath,
+                DiskImagePath = uefiDiskPath,
+                DisableSata = true,
+                VmStateDirectory = vmDir,
+                MemoryMiB = options.MemoryMiB,
+                CpuCount = options.CpuCount,
+                Headless = effectiveHeadless,
+                GpuMode = options.GpuMode,
+                VenusHostAvailable = venusHostAvailable,
+                DisplayWidth = options.DisplayWidth,
+                DisplayHeight = options.DisplayHeight,
+                Offline = true,
+                EnableDevChannel = true,
+                QmpPort = options.QmpPort,
+                SerialPort = options.SerialPort,
+                DevChannelPort = options.DevChannelPort,
+            };
+        }
+        else
+        {
+            string? diskPath = options.DiskImagePath;
+            if (string.IsNullOrWhiteSpace(diskPath) && options.Persistent)
+            {
+                diskPath = Path.Combine(outDir, "melody-disk.img");
+            }
+
+            string? effectiveOsImage = File.Exists(osImagePath) ? osImagePath : null;
+            string extraCmdline = "melody.mode=dev melody.dev_channel=1";
+            if (effectiveOsImage is not null)
+            {
+                extraCmdline += " melody.os=auto";
+            }
+            if (!string.IsNullOrWhiteSpace(diskPath))
+            {
+                diskPath = Path.GetFullPath(diskPath);
+                if (!File.Exists(diskPath))
+                {
+                    ArgumentOutOfRangeException.ThrowIfLessThan(options.DiskSizeMiB, 128, nameof(options.DiskSizeMiB));
+                    Directory.CreateDirectory(Path.GetDirectoryName(diskPath)!);
+                    using (var fs = new FileStream(diskPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        fs.SetLength((long)options.DiskSizeMiB * 1024L * 1024L);
+                    }
+                    output.WriteLine($"Created blank {options.DiskSizeMiB} MiB persistent disk image: {diskPath}");
+                }
+
+                // Use melody.install=auto when an EROFS OS disk is also attached so read-only melody-os is skipped automatically.
+                extraCmdline += effectiveOsImage is not null ? " melody.install=auto" : " melody.install=/dev/vda";
+            }
+
+            qemuOptions = new QemuProfileOptions
+            {
+                TargetArchitecture = options.TargetArchitecture,
+                HostPlatform = hostPlatform,
+                Accelerator = options.Accelerator,
+                HostAccelerationAvailable = hostAccelAvailable,
+                QemuExecutablePath = qemuPath,
+                KernelPath = kernelPath,
+                InitramfsPath = initramfsPath,
+                OsImagePath = effectiveOsImage,
+                DiskImagePath = diskPath,
+                DisableSata = true,
+                QuietKernel = !options.VerboseKernel,
+                ExtraKernelCommandLine = extraCmdline,
+                VmStateDirectory = vmDir,
+                MemoryMiB = options.MemoryMiB,
+                CpuCount = options.CpuCount,
+                Headless = effectiveHeadless,
+                GpuMode = options.GpuMode,
+                VenusHostAvailable = venusHostAvailable,
+                DisplayWidth = options.DisplayWidth,
+                DisplayHeight = options.DisplayHeight,
+                Offline = true,
+                EnableDevChannel = true,
+                QmpPort = options.QmpPort,
+                SerialPort = options.SerialPort,
+                DevChannelPort = options.DevChannelPort,
+            };
         }
 
-        var vmDir = ResolveVmStateDirectory(outDir, hostPlatform);
-        var plan = QemuProfileBuilder.Build(new QemuProfileOptions
-        {
-            TargetArchitecture = options.TargetArchitecture,
-            HostPlatform = hostPlatform,
-            Accelerator = options.Accelerator,
-            HostAccelerationAvailable = hostAccelAvailable,
-            QemuExecutablePath = qemuPath,
-            KernelPath = kernelPath,
-            InitramfsPath = initramfsPath,
-            OsImagePath = effectiveOsImage,
-            DiskImagePath = diskPath,
-            DisableSata = true,
-            QuietKernel = !options.VerboseKernel,
-            ExtraKernelCommandLine = extraCmdline,
-            VmStateDirectory = vmDir,
-            MemoryMiB = options.MemoryMiB,
-            CpuCount = options.CpuCount,
-            Headless = effectiveHeadless,
-            GpuMode = options.GpuMode,
-            VenusHostAvailable = venusHostAvailable,
-            DisplayWidth = options.DisplayWidth,
-            DisplayHeight = options.DisplayHeight,
-            Offline = true,
-            EnableDevChannel = true,
-            QmpPort = options.QmpPort,
-            SerialPort = options.SerialPort,
-            DevChannelPort = options.DevChannelPort,
-        });
+        var plan = QemuProfileBuilder.Build(qemuOptions);
 
         output.WriteLine($"Launching Melody OS in QEMU ({plan.ResolvedAccelerator}, gpu={plan.ResolvedGpuMode}, {(effectiveHeadless ? "headless" : $"{options.DisplayWidth}x{options.DisplayHeight} window")})...");
         output.WriteLine($"  QEMU:        {plan.ExecutablePath}");
@@ -641,13 +720,72 @@ public static class MelodyDevOrchestrator
         string erofsMiB = (erofsResult.TotalBytes / (1024.0 * 1024.0)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
         logger.Info($"Emitted tiny boot initramfs ({initrdMiB} MiB zstd) + read-only EROFS OS image ({erofsMiB} MiB, {erofsResult.FileCount} files, {erofsResult.SymlinkCount} symlinks).");
 
+        string? uefiLoaderPath = null;
+        string? standaloneDiskPath = null;
+        if (options.UseUefiDiskBoot)
+        {
+            var efiFileName = options.TargetArchitecture == TargetArchitecture.Arm64 ? "BOOTAA64.EFI" : "BOOTX64.EFI";
+            uefiLoaderPath = Path.Combine(outDir, efiFileName);
+            var uefiBootSourceDir = Path.Combine(repoRoot, "src", "native", "melody_boot");
+            logger.Info($"Cross-building freestanding UEFI loader '{efiFileName}' using Zig...");
+            var uefiBootResult = await NativeUefiBootBuilder.BuildAsync(new NativeUefiBootBuildOptions
+            {
+                SourceDirectory = uefiBootSourceDir,
+                OutputFilePath = uefiLoaderPath,
+                TargetArchitecture = options.TargetArchitecture,
+                ZigExecutablePath = resolvedZig,
+                VerifyPeAudit = true,
+            }, cancellationToken).ConfigureAwait(false);
+            string efiKiB = (new FileInfo(uefiLoaderPath).Length / 1024.0).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+            logger.Info($"Built verified UEFI loader '{efiFileName}' ({efiKiB} KiB, {uefiBootResult.PeAudit?.Machine}/{uefiBootResult.PeAudit?.Subsystem}).");
+
+            standaloneDiskPath = !string.IsNullOrWhiteSpace(options.DiskImagePath)
+                ? Path.GetFullPath(options.DiskImagePath)
+                : Path.Combine(outDir, "melody-uefi.img");
+
+            var consoleDev = options.TargetArchitecture == TargetArchitecture.Arm64 ? "ttyAMA0" : "ttyS0";
+            var cmdline = $"console={consoleDev} rdinit=/init";
+            if (!options.VerboseKernel)
+            {
+                cmdline += " loglevel=3";
+            }
+
+            cmdline += " melody.mode=dev melody.dev_channel=1 melody.os=auto";
+            long blankDataBytes = 0;
+            if (options.Persistent || !string.IsNullOrWhiteSpace(options.DiskImagePath))
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(options.DiskSizeMiB, 128, nameof(options.DiskSizeMiB));
+                blankDataBytes = (long)options.DiskSizeMiB * 1024L * 1024L;
+                cmdline += " melody.install=auto";
+            }
+
+            var efiBytes = await File.ReadAllBytesAsync(uefiLoaderPath, cancellationToken).ConfigureAwait(false);
+            var initramfsBytes = await File.ReadAllBytesAsync(finalInitramfsPath, cancellationToken).ConfigureAwait(false);
+            var diskResult = DiskImageBuilder.BuildToFile(standaloneDiskPath, new DiskImageBuildOptions
+            {
+                Architecture = options.TargetArchitecture,
+                EspSizeBytes = 64L * 1024L * 1024L,
+                EfiLoaderBytes = efiBytes,
+                KernelBytes = kernelImage,
+                InitramfsBytes = initramfsBytes,
+                InitramfsEspPath = "/melody/initramfs.cpio.zst",
+                KernelCommandLine = cmdline,
+                OsPartitionImagePath = finalOsImagePath,
+                BlankDataPartitionSizeBytes = blankDataBytes,
+            });
+            string diskMiB = (diskResult.TotalSizeBytes / (1024.0 * 1024.0)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+            logger.Info($"Emitted standalone UEFI GPT disk image '{standaloneDiskPath}' ({diskMiB} MiB, ESP + MelodyOS EROFS{(diskResult.HasDataPartition ? " + blank MelodyData" : "")}).");
+        }
+
         return new MelodyDevBuildResult(
             finalKernelPath,
             finalInitramfsPath,
             initPath,
             release,
             modulePackageSet.Modules.Count,
-            finalOsImagePath);
+            finalOsImagePath,
+            uefiLoaderPath,
+            standaloneDiskPath);
     }
 
     internal static IReadOnlyList<LockedApkPackage> FilterPackagesForImageProfile(

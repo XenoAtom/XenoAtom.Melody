@@ -6,6 +6,7 @@
 
 ## ✨ Architecture & Projects
 
+- **`src/native/melody_boot/`** — Freestanding UEFI chainloader (~16 KiB `BOOTX64.EFI` / `BOOTAA64.EFI` compiled via pinned Zig `0.14.0`, PE-audited via `LibObjectFile.PE`) handing `initramfs.cpio.zst` to Linux's `CONFIG_EFI_STUB` via `EFI_LOAD_FILE2_PROTOCOL`.
 - **`src/native/xenoatom_linux/`** — Freestanding (`-nostdlib`, zero `DT_NEEDED`) C/assembly Linux syscall & safe `clone3`+`execveat` spawn shim (`libxenoatom_linux.so`) for `x86_64` and `aarch64`.
 - **`XenoAtom.Linux`** (+ `XenoAtom.Linux.CodeGen`) — Modern Linux 6.12+ kernel UAPI bindings (libc-independent, `XenoAtom.Linux.IO` / `.FileSystem` / `.Process` / `.Security` / `.Net` / `.Devices`, `io_uring`, Landlock ABI v6+, seccomp, `openat2`, `pidfd`, `memfd`, `SCM_RIGHTS`), verified against pinned Linux `v7.3` `.tbl` syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/`) with zero drift.
 - **`XenoAtom.Melody`** — Core OS libraries: capability broker & policy engine, bounded `SOCK_SEQPACKET` + sealed `memfd` SPSC ring IPC, atomic generation store & rollback, isolated offline build worker, prebuilt module loader & PnP `DeviceManager`, pure-C# GPT + pinned `mke2fs`/`mkfs.fat` `MelodyInstaller`, `evdev` input, and guest dev-channel host.
@@ -26,6 +27,7 @@ dotnet run --project src/XenoAtom.Melody.Builder -- dev
 This automatically fetches the pinned Alpine `v3.25` kernel/packages, `.NET 11` runtime, and Zig toolchain into `.melody-cache/`, cross-builds Stage 1 NativeAOT `/init` and `libxenoatom_linux.so`, builds the layered `XenoAtom.Melody.App` `.NET 11` shared framework, Stage 2 (`Melody.System`), and distributed `Melody.DemoApp` (`/melody/apps/melody.demo/`), emits a production split image (`out/dev-<arch>/{vmlinuz,initramfs.cpio.zst,melody-os.erofs}` — ~10 MiB zstd boot initramfs + demand-paged read-only EROFS OS rootfs), ensures QEMU is installed (`winget` / `apt-get` / `apk` / `dnf` / `brew`), and opens a `1280×720` QEMU display window with live serial output in your terminal.
 
 Useful flags:
+- `--uefi` — build and boot a standalone GPT UEFI disk image (`melody-uefi.img`) under blank-NVRAM OVMF/AAVMF with zero `-kernel`/`-initrd` QEMU flags (combine with `--persistent` for a 3-partition ESP + EROFS + ext4 disk)
 - `--no-build` — re-launch the previously built image immediately
 - `--no-run` — build `out/dev-<arch>/` without launching QEMU
 - `--persistent` / `--disk <path>` (`--disk-size <MiB>`) — attach a persistent `virtio-blk` disk initialized on first boot by the Melody Installer (GPT + FAT32 ESP + ext4 `MelodyData` via pinned `mke2fs`)

@@ -297,6 +297,197 @@ public sealed class MelodyInstaller
         }
     }
 
+    /// <summary>
+    /// Formats an existing unformatted <c>MelodyData</c> partition as <c>ext4</c> without modifying the GPT
+    /// table or any sibling <c>MelodyEFI</c>/<c>MelodyOS</c> partitions, mounts it onto <paramref name="mountPoint"/>,
+    /// and seeds staged OS files and shared frameworks.
+    /// </summary>
+    public async Task<MelodyInstallResult> FormatExistingDataPartitionAsync(
+        string targetDiskPath,
+        string dataPartitionPath,
+        string mountPoint = "/melody",
+        string? stageSourceDirectory = "/melody",
+        bool allowOverwrite = false,
+        string? mke2fsPath = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetDiskPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(dataPartitionPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(mountPoint);
+
+        string espPartPath = BlockDeviceDiscovery.GetPartitionDevicePath(targetDiskPath, 1);
+        if (!File.Exists(dataPartitionPath))
+        {
+            return new MelodyInstallResult(false, targetDiskPath, espPartPath, dataPartitionPath, $"Data partition '{dataPartitionPath}' does not exist.");
+        }
+
+        string? mke2fs = ResolveTool(mke2fsPath, DefaultMke2fsCandidates);
+        if (mke2fs is null)
+        {
+            return new MelodyInstallResult(false, targetDiskPath, espPartPath, dataPartitionPath, "Required ext4 formatter 'mke2fs' was not found in /sbin or /usr/sbin.");
+        }
+
+        if (!allowOverwrite && !IsPartitionBlank(dataPartitionPath))
+        {
+            return new MelodyInstallResult(false, targetDiskPath, espPartPath, dataPartitionPath, $"Refusing to format non-blank partition '{dataPartitionPath}' without explicit overwrite confirmation.");
+        }
+
+        string? tempStageDir = null;
+        string? copySourceDir = null;
+        if (!string.IsNullOrWhiteSpace(stageSourceDirectory) && Directory.Exists(stageSourceDirectory))
+        {
+            bool samePath = string.Equals(
+                Path.GetFullPath(stageSourceDirectory).TrimEnd(Path.DirectorySeparatorChar, '/'),
+                Path.GetFullPath(mountPoint).TrimEnd(Path.DirectorySeparatorChar, '/'),
+                StringComparison.Ordinal);
+            if (samePath)
+            {
+                tempStageDir = Path.Combine(Directory.Exists("/run") ? "/run" : Path.GetTempPath(), "melody-install-stage-" + Guid.NewGuid().ToString("N")[..8]);
+                CopyDirectoryRecursive(stageSourceDirectory, tempStageDir);
+                copySourceDir = tempStageDir;
+            }
+            else
+            {
+                copySourceDir = stageSourceDirectory;
+            }
+        }
+
+        try
+        {
+            _logger?.Info("installer", $"Formatting standalone MelodyData partition '{dataPartitionPath}' (ext4) via '{mke2fs}'...");
+            var (extExit, extOut) = await _commandRunner.RunAsync(
+                mke2fs,
+                [mke2fs, "-t", "ext4", "-F", "-L", "MelodyData", "-q", dataPartitionPath],
+                cancellationToken).ConfigureAwait(false);
+            if (extExit != 0)
+            {
+                return new MelodyInstallResult(false, targetDiskPath, espPartPath, dataPartitionPath, $"mke2fs failed on '{dataPartitionPath}' (exit={extExit}): {extOut}");
+            }
+
+            if (!_platform.MountExt4(dataPartitionPath, mountPoint, out string? mountErr))
+            {
+                return new MelodyInstallResult(false, targetDiskPath, espPartPath, dataPartitionPath, $"Failed to mount freshly formatted '{dataPartitionPath}' on '{mountPoint}': {mountErr}");
+            }
+
+            foreach (string subDir in new[] { "apps", "bin", "config", "shared", "state" })
+            {
+                Directory.CreateDirectory(Path.Combine(mountPoint, subDir));
+            }
+
+            int copiedFiles = 0;
+            if (copySourceDir is not null && Directory.Exists(copySourceDir))
+            {
+                copiedFiles = CopyDirectoryRecursive(copySourceDir, mountPoint);
+            }
+
+            copiedFiles += SyncPersistentSharedFrameworks(
+                persistentSharedRoot: Path.Combine(mountPoint, "shared"),
+                runtimeSharedRoot: MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot);
+
+            _platform.SyncMount(mountPoint);
+
+            string summary = $"Formatted standalone MelodyData partition '{dataPartitionPath}' as ext4 on '{mountPoint}' (copied={copiedFiles} file(s)).";
+            _logger?.Info("installer", summary);
+            return new MelodyInstallResult(true, targetDiskPath, espPartPath, dataPartitionPath, summary, Layout: null, CopiedFiles: copiedFiles);
+        }
+        finally
+        {
+            if (tempStageDir is not null && Directory.Exists(tempStageDir))
+            {
+                try
+                {
+                    Directory.Delete(tempStageDir, recursive: true);
+                }
+                catch
+                {
+                    // Best-effort temp cleanup.
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="devicePath"/> contains an ext2/3/4 superblock magic (<c>0xEF53</c>) at byte offset <c>1080</c>.
+    /// </summary>
+    public static bool HasExt4Superblock(string devicePath)
+    {
+        try
+        {
+            if (!File.Exists(devicePath))
+            {
+                return false;
+            }
+
+            Span<byte> buf = stackalloc byte[2];
+            using var fs = new FileStream(devicePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            fs.Seek(1024 + 0x38, SeekOrigin.Begin);
+            if (fs.Read(buf) < 2)
+            {
+                return false;
+            }
+
+            return System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(buf) == 0xEF53;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when the leading 8 KiB of <paramref name="devicePath"/> are all zero bytes.
+    /// </summary>
+    public static bool IsPartitionBlank(string devicePath)
+    {
+        try
+        {
+            if (!File.Exists(devicePath))
+            {
+                return false;
+            }
+
+            byte[] buf = ArrayPool<byte>.Shared.Rent(8192);
+            try
+            {
+                using var fs = new FileStream(devicePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                int total = 0;
+                while (total < 8192)
+                {
+                    int read = fs.Read(buf, total, 8192 - total);
+                    if (read <= 0)
+                    {
+                        break;
+                    }
+
+                    total += read;
+                }
+
+                if (total == 0)
+                {
+                    return false;
+                }
+
+                for (int i = 0; i < total; i++)
+                {
+                    if (buf[i] != 0)
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buf);
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static string? ResolveTool(string? explicitPath, string[] candidates)
     {
         if (!string.IsNullOrWhiteSpace(explicitPath))

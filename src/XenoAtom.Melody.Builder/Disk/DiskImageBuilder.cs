@@ -42,6 +42,16 @@ public sealed class DiskImageBuildOptions
     public static readonly Guid LinuxFilesystemDataGuid = new("0FC63DAF-8483-4772-8E79-3D69D8477DE4");
 
     /// <summary>
+    /// Discoverable Partitions Specification Linux root (x86-64) type GUID (<c>4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709</c>).
+    /// </summary>
+    public static readonly Guid LinuxRootX64Guid = new("4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709");
+
+    /// <summary>
+    /// Discoverable Partitions Specification Linux root (ARM64) type GUID (<c>B921B045-1DF0-41C3-AF44-4C6F280D3FAE</c>).
+    /// </summary>
+    public static readonly Guid LinuxRootArm64Guid = new("B921B045-1DF0-41C3-AF44-4C6F280D3FAE");
+
+    /// <summary>
     /// Minimum ESP size (36 MiB) required to guarantee FAT32 formatting rather than FAT16.
     /// </summary>
     public const long MinimumEspSizeBytes = 36L * 1024 * 1024;
@@ -93,17 +103,38 @@ public sealed class DiskImageBuildOptions
     public Dictionary<string, byte[]> ExtraEspFiles { get; } = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Gets or sets an optional preformatted ext4/data partition image stream to place into GPT Partition 2.
+    /// Gets or sets optional read-only OS image stream (e.g. <c>melody-os.erofs</c>) placed into GPT Partition 2 (<c>MelodyOS</c>).
+    /// </summary>
+    public Stream? OsPartitionImageStream { get; set; }
+
+    /// <summary>
+    /// Gets or sets optional path to a read-only OS image file (e.g. <c>melody-os.erofs</c>) placed into GPT Partition 2 (<c>MelodyOS</c>).
+    /// </summary>
+    public string? OsPartitionImagePath { get; set; }
+
+    /// <summary>
+    /// Gets or sets the GPT partition name for the read-only OS image partition. Defaults to <c>MelodyOS</c>.
+    /// </summary>
+    public string OsPartitionName { get; set; } = "MelodyOS";
+
+    /// <summary>
+    /// Gets or sets an optional preformatted ext4/data partition image stream to place into the <c>MelodyData</c> GPT partition.
     /// </summary>
     public Stream? DataPartitionImageStream { get; set; }
 
     /// <summary>
-    /// Gets or sets an optional path to a preformatted ext4/data partition image file to place into GPT Partition 2.
+    /// Gets or sets an optional path to a preformatted ext4/data partition image file to place into the <c>MelodyData</c> GPT partition.
     /// </summary>
     public string? DataPartitionImagePath { get; set; }
 
     /// <summary>
-    /// Gets or sets the GPT partition name for Partition 2 when a data partition image is provided.
+    /// Gets or sets an optional size in bytes for a blank zeroed <c>MelodyData</c> partition formatted on first boot
+    /// by Stage 1 <c>MelodyInstaller</c> (mutually exclusive with <see cref="DataPartitionImageStream"/> and <see cref="DataPartitionImagePath"/>).
+    /// </summary>
+    public long BlankDataPartitionSizeBytes { get; set; }
+
+    /// <summary>
+    /// Gets or sets the GPT partition name for the persistent data partition. Defaults to <c>MelodyData</c>.
     /// </summary>
     public string DataPartitionName { get; set; } = "MelodyData";
 }
@@ -115,9 +146,12 @@ public sealed class DiskImageBuildOptions
 /// <param name="EspFirstSector">First LBA sector of the EFI System Partition.</param>
 /// <param name="EspLastSector">Last LBA sector (inclusive) of the EFI System Partition.</param>
 /// <param name="EfiBootBinaryPath">ESP path of the fallback UEFI loader binary.</param>
-/// <param name="HasDataPartition">Whether GPT Partition 2 was created and populated.</param>
-/// <param name="DataPartitionFirstSector">First LBA sector of Partition 2, if present.</param>
-/// <param name="DataPartitionLastSector">Last LBA sector (inclusive) of Partition 2, if present.</param>
+/// <param name="HasDataPartition">Whether the <c>MelodyData</c> partition was created.</param>
+/// <param name="DataPartitionFirstSector">First LBA sector of the data partition, if present.</param>
+/// <param name="DataPartitionLastSector">Last LBA sector (inclusive) of the data partition, if present.</param>
+/// <param name="HasOsPartition">Whether the read-only <c>MelodyOS</c> EROFS partition was created.</param>
+/// <param name="OsPartitionFirstSector">First LBA sector of the OS partition, if present.</param>
+/// <param name="OsPartitionLastSector">Last LBA sector (inclusive) of the OS partition, if present.</param>
 public sealed record DiskImageBuildResult(
     long TotalSizeBytes,
     long EspFirstSector,
@@ -125,7 +159,10 @@ public sealed record DiskImageBuildResult(
     string EfiBootBinaryPath,
     bool HasDataPartition,
     long? DataPartitionFirstSector,
-    long? DataPartitionLastSector);
+    long? DataPartitionLastSector,
+    bool HasOsPartition = false,
+    long? OsPartitionFirstSector = null,
+    long? OsPartitionLastSector = null);
 
 /// <summary>
 /// Pure C# UEFI GPT + FAT32 raw disk image builder powered by <c>LTRData.DiscUtils.Core</c> and <c>LTRData.DiscUtils.Fat</c>.
@@ -234,14 +271,38 @@ public static class DiskImageBuilder
         if (options.KernelCommandLine?.IndexOfAny(['\r', '\n', '\0']) >= 0)
             throw new ArgumentException("Kernel command line must be a single line.", nameof(options));
 
+        if (options.OsPartitionImageStream is not null && !string.IsNullOrWhiteSpace(options.OsPartitionImagePath))
+        {
+            throw new ArgumentException("Specify either OsPartitionImageStream or OsPartitionImagePath, not both.", nameof(options));
+        }
+
         if (options.DataPartitionImageStream is not null && !string.IsNullOrWhiteSpace(options.DataPartitionImagePath))
         {
             throw new ArgumentException("Specify either DataPartitionImageStream or DataPartitionImagePath, not both.", nameof(options));
         }
 
+        if (options.BlankDataPartitionSizeBytes < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "BlankDataPartitionSizeBytes cannot be negative.");
+        }
+
+        if (options.BlankDataPartitionSizeBytes > 0 &&
+            (options.DataPartitionImageStream is not null || !string.IsNullOrWhiteSpace(options.DataPartitionImagePath)))
+        {
+            throw new ArgumentException("BlankDataPartitionSizeBytes cannot be combined with DataPartitionImageStream or DataPartitionImagePath.", nameof(options));
+        }
+
+        Stream? openedOsStream = null;
         Stream? openedDataStream = null;
         try
         {
+            var osStream = options.OsPartitionImageStream;
+            if (osStream is null && !string.IsNullOrWhiteSpace(options.OsPartitionImagePath))
+            {
+                openedOsStream = File.OpenRead(options.OsPartitionImagePath);
+                osStream = openedOsStream;
+            }
+
             var dataStream = options.DataPartitionImageStream;
             if (dataStream is null && !string.IsNullOrWhiteSpace(options.DataPartitionImagePath))
             {
@@ -252,11 +313,25 @@ public static class DiskImageBuilder
             long espStartSector = AlignmentSectors; // 1 MiB
             long espSectorCount = AlignUp(options.EspSizeBytes, AlignmentSectors * SectorSize) / SectorSize;
             long espEndSector = espStartSector + espSectorCount - 1;
+            long nextFreeSector = AlignUp(espEndSector + 1, AlignmentSectors);
+
+            long? osStartSector = null;
+            long? osEndSector = null;
+            if (osStream is not null)
+            {
+                if (ReferenceEquals(osStream, rawStream) || !osStream.CanRead || !osStream.CanSeek)
+                    throw new ArgumentException("OS partition image must be a separate readable, seekable stream.", nameof(options));
+                if (osStream.Length <= 0)
+                    throw new ArgumentException("OS partition image stream must not be empty.", nameof(options));
+
+                osStartSector = nextFreeSector;
+                var osSectorCount = AlignUp(osStream.Length, AlignmentSectors * SectorSize) / SectorSize;
+                osEndSector = checked(osStartSector.Value + osSectorCount - 1);
+                nextFreeSector = AlignUp(osEndSector.Value + 1, AlignmentSectors);
+            }
 
             long? dataStartSector = null;
             long? dataEndSector = null;
-            long totalSectors = espEndSector + 1 + TrailingGptBackupSectors;
-
             if (dataStream is not null)
             {
                 if (ReferenceEquals(dataStream, rawStream) || !dataStream.CanRead || !dataStream.CanSeek)
@@ -266,11 +341,21 @@ public static class DiskImageBuilder
                     throw new ArgumentException("Data partition image stream must not be empty.", nameof(options));
                 }
 
-                dataStartSector = AlignUp(espEndSector + 1, AlignmentSectors);
+                dataStartSector = nextFreeSector;
                 var dataSectorCount = AlignUp(dataStream.Length, AlignmentSectors * SectorSize) / SectorSize;
                 dataEndSector = checked(dataStartSector.Value + dataSectorCount - 1);
-                totalSectors = checked(dataEndSector.Value + 1 + TrailingGptBackupSectors);
+                nextFreeSector = AlignUp(dataEndSector.Value + 1, AlignmentSectors);
             }
+            else if (options.BlankDataPartitionSizeBytes > 0)
+            {
+                dataStartSector = nextFreeSector;
+                var dataSectorCount = AlignUp(options.BlankDataPartitionSizeBytes, AlignmentSectors * SectorSize) / SectorSize;
+                dataEndSector = checked(dataStartSector.Value + dataSectorCount - 1);
+                nextFreeSector = AlignUp(dataEndSector.Value + 1, AlignmentSectors);
+            }
+
+            long lastPartitionEnd = dataEndSector ?? osEndSector ?? espEndSector;
+            long totalSectors = checked(lastPartitionEnd + 1 + TrailingGptBackupSectors);
 
             var totalBytes = checked(totalSectors * SectorSize);
             // Rebuilding into a reused stream must not retain old free-space data.
@@ -287,6 +372,19 @@ public static class DiskImageBuilder
                     DiskImageBuildOptions.EfiSystemPartitionGuid,
                     0,
                     "MelodyEFI");
+
+                if (osStartSector.HasValue && osEndSector.HasValue)
+                {
+                    var osTypeGuid = options.Architecture == TargetArchitecture.Arm64
+                        ? DiskImageBuildOptions.LinuxRootArm64Guid
+                        : DiskImageBuildOptions.LinuxRootX64Guid;
+                    gpt.Create(
+                        osStartSector.Value,
+                        osEndSector.Value,
+                        osTypeGuid,
+                        0,
+                        options.OsPartitionName);
+                }
 
                 if (dataStartSector.HasValue && dataEndSector.HasValue)
                 {
@@ -335,39 +433,19 @@ public static class DiskImageBuilder
                 }
             }
 
-            // Copy preformatted ext4/data partition image directly into Partition 2 raw byte range.
+            // UEFI 2.10 §5.2.3 Protective MBR: DiscUtils writes legacy StartingLBA=63, which
+            // EDK2/OVMF PartitionDxe rejects. Overwrite LBA 0 with a spec-compliant Protective MBR
+            // (OSType=0xEE, StartingLBA=1, SizeInLBA=min(totalSectors - 1, uint.MaxValue)).
+            WriteProtectiveMbr(rawStream, totalSectors);
+
+            if (osStream is not null && osStartSector.HasValue && osEndSector.HasValue)
+            {
+                CopyPartitionStream(rawStream, osStream, osStartSector.Value, osEndSector.Value, "OS");
+            }
+
             if (dataStream is not null && dataStartSector.HasValue && dataEndSector.HasValue)
             {
-                var partitionOffsetBytes = dataStartSector.Value * SectorSize;
-                var partitionMaxBytes = (dataEndSector.Value - dataStartSector.Value + 1) * SectorSize;
-                if (dataStream.Length > partitionMaxBytes)
-                {
-                    throw new InvalidOperationException("Data partition image exceeds allocated GPT partition size.");
-                }
-
-                if (dataStream.CanSeek)
-                {
-                    dataStream.Position = 0;
-                }
-
-                rawStream.Position = partitionOffsetBytes;
-                var remaining = dataStream.Length;
-                var buffer = ArrayPool<byte>.Shared.Rent(65536);
-                try
-                {
-                    while (remaining > 0)
-                    {
-                        var read = dataStream.Read(buffer, 0, (int)Math.Min(remaining, buffer.Length));
-                        if (read == 0) throw new InvalidDataException("Data partition image ended before its declared length.");
-                        rawStream.Write(buffer, 0, read);
-                        remaining -= read;
-                    }
-                }
-                finally
-                {
-                    ArrayPool<byte>.Shared.Return(buffer);
-                }
-                if (dataStream.ReadByte() != -1) throw new InvalidDataException("Data partition image exceeded its declared length.");
+                CopyPartitionStream(rawStream, dataStream, dataStartSector.Value, dataEndSector.Value, "Data");
             }
 
             rawStream.Flush();
@@ -379,12 +457,74 @@ public static class DiskImageBuilder
                 EfiBootBinaryPath: GetFallbackEfiBinaryPath(options.Architecture),
                 HasDataPartition: dataStartSector.HasValue,
                 DataPartitionFirstSector: dataStartSector,
-                DataPartitionLastSector: dataEndSector);
+                DataPartitionLastSector: dataEndSector,
+                HasOsPartition: osStartSector.HasValue,
+                OsPartitionFirstSector: osStartSector,
+                OsPartitionLastSector: osEndSector);
         }
         finally
         {
             openedDataStream?.Dispose();
+            openedOsStream?.Dispose();
         }
+    }
+
+    private static void WriteProtectiveMbr(Stream rawStream, long totalSectors)
+    {
+        Span<byte> pmbr = stackalloc byte[SectorSize];
+        pmbr.Clear();
+        pmbr[446 + 0] = 0x00; // BootIndicator
+        pmbr[446 + 1] = 0x00; // StartingCHS: head 0
+        pmbr[446 + 2] = 0x02; // StartingCHS: sector 2 (LBA 1)
+        pmbr[446 + 3] = 0x00; // StartingCHS: cylinder 0
+        pmbr[446 + 4] = 0xEE; // OSType = GPT Protective
+        pmbr[446 + 5] = 0xFF; // EndingCHS
+        pmbr[446 + 6] = 0xFF;
+        pmbr[446 + 7] = 0xFF;
+        BinaryPrimitives.WriteUInt32LittleEndian(pmbr.Slice(446 + 8, 4), 1u);
+        ulong spanSectors = (ulong)(totalSectors - 1);
+        uint pmbrSize = spanSectors > uint.MaxValue ? uint.MaxValue : (uint)spanSectors;
+        BinaryPrimitives.WriteUInt32LittleEndian(pmbr.Slice(446 + 12, 4), pmbrSize);
+        pmbr[510] = 0x55;
+        pmbr[511] = 0xAA;
+
+        rawStream.Position = 0;
+        rawStream.Write(pmbr);
+    }
+
+    private static void CopyPartitionStream(Stream rawStream, Stream source, long startSector, long endSector, string label)
+    {
+        var partitionOffsetBytes = startSector * SectorSize;
+        var partitionMaxBytes = (endSector - startSector + 1) * SectorSize;
+        if (source.Length > partitionMaxBytes)
+        {
+            throw new InvalidOperationException($"{label} partition image exceeds allocated GPT partition size.");
+        }
+
+        if (source.CanSeek)
+        {
+            source.Position = 0;
+        }
+
+        rawStream.Position = partitionOffsetBytes;
+        var remaining = source.Length;
+        var buffer = ArrayPool<byte>.Shared.Rent(65536);
+        try
+        {
+            while (remaining > 0)
+            {
+                var read = source.Read(buffer, 0, (int)Math.Min(remaining, buffer.Length));
+                if (read == 0) throw new InvalidDataException($"{label} partition image ended before its declared length.");
+                rawStream.Write(buffer, 0, read);
+                remaining -= read;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        if (source.ReadByte() != -1) throw new InvalidDataException($"{label} partition image exceeded its declared length.");
     }
 
     private static string GetDefaultCommandLine(TargetArchitecture arch) => arch switch

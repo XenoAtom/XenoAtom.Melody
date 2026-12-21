@@ -350,6 +350,70 @@ public sealed class StorageInstallerTests
     }
 
     [TestMethod]
+    public async Task MelodyInstaller_FormatExistingDataPartition_FormatsBlankAndRefusesNonBlank()
+    {
+        string tempDir = Directory.CreateTempSubdirectory("melody-inst-part3-").FullName;
+        try
+        {
+            string diskPath = Path.Combine(tempDir, "vda");
+            string part3Path = Path.Combine(tempDir, "vda3");
+            string fakeMke2fs = Path.Combine(tempDir, "mke2fs");
+            string stageDir = Path.Combine(tempDir, "stage");
+            string mountDir = Path.Combine(tempDir, "mnt");
+            File.WriteAllText(fakeMke2fs, string.Empty);
+            Directory.CreateDirectory(Path.Combine(stageDir, "bin", "gen-uefi"));
+            File.WriteAllText(Path.Combine(stageDir, "bin", "gen-uefi", "boot-record.json"), "{}");
+
+            // Create blank 16 KiB partition file
+            File.WriteAllBytes(part3Path, new byte[16384]);
+            Assert.IsTrue(MelodyInstaller.IsPartitionBlank(part3Path));
+            Assert.IsFalse(MelodyInstaller.HasExt4Superblock(part3Path));
+
+            var runner = new FakeInstallerCommandRunner();
+            var platform = new FakeInstallerStoragePlatform(512L * 1024 * 1024);
+            var installer = new MelodyInstaller(runner, platform, new BoundedRingLogger(32, TextWriter.Null));
+
+            MelodyInstallResult ok = await installer.FormatExistingDataPartitionAsync(
+                diskPath,
+                part3Path,
+                mountDir,
+                stageDir,
+                allowOverwrite: false,
+                mke2fsPath: fakeMke2fs);
+
+            Assert.IsTrue(ok.Succeeded, ok.Message);
+            Assert.AreEqual(1, runner.Invocations.Count);
+            Assert.AreEqual(fakeMke2fs, runner.Invocations[0].Executable);
+            Assert.IsTrue(platform.Mounted);
+            Assert.IsTrue(platform.Synced);
+            Assert.IsFalse(platform.ReReadCalled, "Must not modify GPT when formatting an existing MelodyData partition.");
+            Assert.IsTrue(File.Exists(Path.Combine(mountDir, "bin", "gen-uefi", "boot-record.json")));
+
+            // Write ext4 superblock magic (0xEF53 at offset 1024 + 0x38 = 1080) and confirm safety gate refuses overwrite
+            byte[] ext4Buf = new byte[4096];
+            ext4Buf[1024 + 0x38] = 0x53;
+            ext4Buf[1024 + 0x39] = 0xEF;
+            File.WriteAllBytes(part3Path, ext4Buf);
+            Assert.IsTrue(MelodyInstaller.HasExt4Superblock(part3Path));
+            Assert.IsFalse(MelodyInstaller.IsPartitionBlank(part3Path));
+
+            MelodyInstallResult refused = await installer.FormatExistingDataPartitionAsync(
+                diskPath,
+                part3Path,
+                mountDir,
+                stageDir,
+                allowOverwrite: false,
+                mke2fsPath: fakeMke2fs);
+            Assert.IsFalse(refused.Succeeded);
+            StringAssert.Contains(refused.Message, "Refusing to format non-blank partition");
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void BootConfig_ParsesInstallTargetAndForceFlags()
     {
         BootConfig cfg = BootConfig.Parse("console=ttyS0 melody.install=/dev/vda melody.install_force=1");

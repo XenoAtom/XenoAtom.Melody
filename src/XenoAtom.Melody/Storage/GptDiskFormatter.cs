@@ -92,13 +92,44 @@ public sealed record GptInspectionResult(
     bool BackupHeaderValid)
 {
     /// <summary>
+    /// Gets the <c>MelodyOS</c> read-only EROFS partition if present on this GPT disk.
+    /// </summary>
+    public GptPartitionRecord? MelodyOsPartition =>
+        Kind == DiskPartitionTableKind.Gpt && PrimaryHeaderValid
+            ? Partitions.FirstOrDefault(static p =>
+                string.Equals(p.Name, "MelodyOS", StringComparison.Ordinal) &&
+                (p.TypeGuid == GptDiskFormatter.LinuxRootX64TypeGuid ||
+                 p.TypeGuid == GptDiskFormatter.LinuxRootArm64TypeGuid ||
+                 p.TypeGuid == GptDiskFormatter.LinuxFilesystemDataTypeGuid))
+            : null;
+
+    /// <summary>
+    /// Gets the <c>MelodyData</c> persistent ext4 partition if present on this GPT disk.
+    /// </summary>
+    public GptPartitionRecord? MelodyDataPartition =>
+        Kind == DiskPartitionTableKind.Gpt && PrimaryHeaderValid
+            ? Partitions.FirstOrDefault(static p =>
+                p.TypeGuid == GptDiskFormatter.LinuxFilesystemDataTypeGuid &&
+                string.Equals(p.Name, "MelodyData", StringComparison.Ordinal))
+            : null;
+
+    /// <summary>
+    /// Gets a value indicating whether the disk contains Melody's standalone <c>MelodyEFI</c> + <c>MelodyOS</c> GPT layout.
+    /// </summary>
+    public bool HasStandaloneMelodyOsLayout =>
+        Kind == DiskPartitionTableKind.Gpt &&
+        PrimaryHeaderValid &&
+        Partitions.Any(static p => p.TypeGuid == GptDiskFormatter.EfiSystemPartitionTypeGuid && string.Equals(p.Name, "MelodyEFI", StringComparison.Ordinal)) &&
+        MelodyOsPartition is not null;
+
+    /// <summary>
     /// Gets a value indicating whether the disk contains Melody's standard <c>MelodyEFI</c> and <c>MelodyData</c> GPT partitions.
     /// </summary>
     public bool HasMelodyLayout =>
         Kind == DiskPartitionTableKind.Gpt &&
         PrimaryHeaderValid &&
         Partitions.Any(static p => p.TypeGuid == GptDiskFormatter.EfiSystemPartitionTypeGuid && string.Equals(p.Name, "MelodyEFI", StringComparison.Ordinal)) &&
-        Partitions.Any(static p => p.TypeGuid == GptDiskFormatter.LinuxFilesystemDataTypeGuid && string.Equals(p.Name, "MelodyData", StringComparison.Ordinal));
+        MelodyDataPartition is not null;
 }
 
 /// <summary>
@@ -127,6 +158,12 @@ public static class GptDiskFormatter
 
     /// <summary>Standard GPT Linux Filesystem Data type GUID (<c>0FC63DAF-8483-4772-8E79-3D69D8477DE4</c>).</summary>
     public static readonly Guid LinuxFilesystemDataTypeGuid = new("0FC63DAF-8483-4772-8E79-3D69D8477DE4");
+
+    /// <summary>Discoverable Partitions Linux root (x86-64) type GUID (<c>4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709</c>).</summary>
+    public static readonly Guid LinuxRootX64TypeGuid = new("4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709");
+
+    /// <summary>Discoverable Partitions Linux root (ARM64) type GUID (<c>B921B045-1DF0-41C3-AF44-4C6F280D3FAE</c>).</summary>
+    public static readonly Guid LinuxRootArm64TypeGuid = new("B921B045-1DF0-41C3-AF44-4C6F280D3FAE");
 
     private static readonly byte[] GptSignature = "EFI PART"u8.ToArray();
     private static readonly uint[] Crc32Table = BuildCrc32Table();

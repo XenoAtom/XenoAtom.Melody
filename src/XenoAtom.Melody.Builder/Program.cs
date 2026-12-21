@@ -144,6 +144,9 @@ public static class Program
         var gpuModeStr = "sw";
         var includeHwGpu = false;
         var verboseKernel = false;
+        var devUefi = false;
+        string? devFirmwareCode = null;
+        string? devFirmwareVars = null;
 
         // run options
         string? qemuPath = null;
@@ -203,6 +206,9 @@ public static class Program
                 { "disk-size=", "Size in MiB when creating a new blank persistent disk image (default 1024) {MIB}", (int v) => devDiskSizeMiB = v },
                 { "gpu=", "QEMU GPU mode: sw (virtio-gpu + Lavapipe), venus (virtio-gpu-gl + Venus), or auto (default sw) {MODE}", v => gpuModeStr = v },
                 { "hw-gpu", "Include bare-metal GPU kernel modules (drm-hw: i915, xe, amdgpu, nouveau, ARM64) and pinned /lib/firmware GPU microcode", v => includeHwGpu = v is not null },
+                { "uefi", "Build and boot a standalone UEFI GPT disk image via OVMF/AAVMF (no direct -kernel/-initrd QEMU flags)", v => devUefi = v is not null },
+                { "firmware-code=", "Explicit OVMF/AAVMF read-only UEFI firmware code path for --uefi {PATH}", v => devFirmwareCode = v },
+                { "firmware-vars=", "Explicit OVMF/AAVMF blank NVRAM template path for --uefi {PATH}", v => devFirmwareVars = v },
                 { "verbose-kernel", "Emit full kernel dmesg boot output to serial instead of loglevel=3", v => verboseKernel = v is not null },
                 new HelpOption(),
                 async (ctx, _) =>
@@ -237,6 +243,9 @@ public static class Program
                             Accelerator = accel,
                             GpuMode = gpuMode,
                             IncludeHardwareGpuSupport = includeHwGpu,
+                            UseUefiDiskBoot = devUefi,
+                            FirmwareCodePath = devFirmwareCode,
+                            FirmwareVarsPath = devFirmwareVars,
                             VerboseKernel = verboseKernel,
                             DisplayWidth = devDisplayWidth,
                             DisplayHeight = devDisplayHeight,
