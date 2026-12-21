@@ -557,15 +557,22 @@ public sealed class QmpClient : IAsyncDisposable
         using var operationCts = CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, _lifetimeToken);
         CancellationToken effectiveToken = operationCts.Token;
         var pending = new PendingCommand();
-        if (!_pendingCommands.TryAdd(id, pending))
+        lock (_stateLock)
         {
-            throw new QmpProtocolException($"Duplicate internal QMP command id '{id}'.");
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (!_isConnected)
+            {
+                throw CreateDisconnectedException();
+            }
+
+            if (!_pendingCommands.TryAdd(id, pending))
+            {
+                throw new QmpProtocolException($"Duplicate internal QMP command id '{id}'.");
+            }
         }
 
         try
         {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-            if (!_isConnected) throw CreateDisconnectedException();
             await _writeLock.WaitAsync(effectiveToken).ConfigureAwait(false);
             try
             {
@@ -591,7 +598,10 @@ public sealed class QmpClient : IAsyncDisposable
                 _writeLock.Release();
             }
 
-            QmpRawResponse response = await pending.Completion.Task.WaitAsync(effectiveToken).ConfigureAwait(false);
+            // Wait only on caller cancellation/timeout here: OnTransportFault already completes
+            // every still-pending command via FailAllPending. Linking _lifetimeToken into WaitAsync
+            // would race with a valid response immediately followed by peer EOF (e.g., QMP 'quit').
+            QmpRawResponse response = await pending.Completion.Task.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
             if (response.Fault is not null) throw response.Fault;
             if (response.ErrorClass is not null)
             {

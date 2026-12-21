@@ -328,4 +328,26 @@ public sealed class QmpClientTests
             }
         }
     }
+
+    [TestMethod]
+    public async Task ExecuteAsync_ReturnsValidResponse_WhenPeerClosesImmediatelyAfterReply()
+    {
+        // Regression test: when a peer (such as QEMU handling 'quit') sends a valid reply and
+        // immediately sends EOF, ExecuteAsync must deliver the reply instead of racing with
+        // lifetime cancellation on transport EOF.
+        for (int iteration = 0; iteration < 25; iteration++)
+        {
+            await using var server = new MockQmpServer(async (conn, cmd, id, _, ct) =>
+            {
+                await conn.SendReturnAsync(id, """{"running": false, "status": "shutdown"}""", ct);
+                // Immediately half-close the server send direction after flushing the response line.
+                conn.Stream.Socket.Shutdown(SocketShutdown.Send);
+            });
+
+            await using var client = await QmpClient.ConnectAsync(server.EndPoint);
+            QmpVmStatus status = await client.QueryStatusAsync();
+            Assert.IsFalse(status.Running);
+            Assert.AreEqual("shutdown", status.Status);
+        }
+    }
 }
