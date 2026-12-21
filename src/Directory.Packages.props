@@ -25,6 +25,5 @@
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
     <PackageVersion Include="ModelContextProtocol" Version="2.5.0" />
     <PackageVersion Include="XenoAtom.UnixTools" Version="1.0.0" />
-    <PackageVersion Include="ZstdSharp.Port" Version="0.8.4" />
   </ItemGroup>
 </Project>

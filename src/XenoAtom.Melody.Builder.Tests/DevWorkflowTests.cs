@@ -404,6 +404,142 @@ public sealed class DevWorkflowTests
         });
     }
 
+    [TestMethod]
+    public void ErofsImageBuilder_WritesDeterministicValidSuperblockInodesDirentsSymlinksAndHardlinks()
+    {
+        var fs = new UnixInMemoryFileSystem();
+        fs.CreateDirectory("/usr/lib", createIntermediateDirectories: true);
+        fs.CreateDirectory("/usr/many", createIntermediateDirectories: true);
+
+        byte[] largePayload = new byte[9000];
+        for (int i = 0; i < largePayload.Length; i++) largePayload[i] = (byte)(i * 31);
+
+        var fileA = fs.CreateFile("/usr/lib/libtest.so", new UnixFileContent(largePayload), createIntermediateDirectories: true);
+        fileA.Mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
+        fs.CreateFile("/usr/lib/empty.txt", new UnixFileContent([]), createIntermediateDirectories: true);
+        fs.CreateSymbolicLink("/usr/lib/libtest.so.1", "libtest.so", createIntermediateDirectories: true);
+        fs.CreateHardLink("/usr/lib/libtest-hard.so", fileA);
+
+        // Create 220 files in /usr/many to exercise multi-block directory splitting (> 4096 bytes).
+        for (int i = 0; i < 220; i++)
+        {
+            fs.CreateFile($"/usr/many/entry-{i:D3}.bin", new UnixFileContent([(byte)i]), createIntermediateDirectories: true);
+        }
+
+        using var ms1 = new MemoryStream();
+        using var ms2 = new MemoryStream();
+        var res1 = ErofsImageBuilder.WriteTo(fs, ms1, new ErofsBuildOptions { VolumeName = "melody-os" });
+        var res2 = ErofsImageBuilder.WriteTo(fs, ms2, new ErofsBuildOptions { VolumeName = "melody-os" });
+
+        byte[] img1 = ms1.ToArray();
+        byte[] img2 = ms2.ToArray();
+        Assert.IsTrue(img1.AsSpan().SequenceEqual(img2), "EROFS image generation must be byte-for-byte deterministic.");
+        Assert.AreEqual(res1.TotalBytes, img1.Length);
+        Assert.AreEqual(0, img1.Length % ErofsImageBuilder.BlockSize);
+        Assert.AreEqual(222, res1.FileCount); // libtest.so (deduped hardlink) + empty.txt + 220 entries
+        Assert.AreEqual(1, res1.SymlinkCount);
+        Assert.AreEqual(4, res1.DirectoryCount); // /, /usr, /usr/lib, /usr/many
+
+        // Validate EROFS superblock at offset 1024
+        ReadOnlySpan<byte> sb = img1.AsSpan(ErofsImageBuilder.SuperblockOffset, 128);
+        Assert.AreEqual(ErofsImageBuilder.SuperblockMagic, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(sb[0..4]));
+        Assert.AreEqual((byte)12, sb[12]); // blkszbits = 12 (4096)
+        Assert.AreEqual((ushort)0, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(sb[14..16])); // root_nid = 0
+        Assert.AreEqual((ulong)res1.InodeCount, System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(sb[16..24]));
+        Assert.AreEqual(res1.TotalBlocks, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(sb[36..40]));
+        Assert.AreEqual(1u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(sb[40..44])); // meta_blkaddr = 1
+        Assert.AreEqual("melody-os", Encoding.UTF8.GetString(sb[64..73]));
+
+        // Validate root directory inode (at block 1, offset 0) and sorted "." / ".." / "usr" dirents
+        ReadOnlySpan<byte> rootIno = img1.AsSpan(ErofsImageBuilder.BlockSize, 64);
+        Assert.AreEqual((ushort)1, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(rootIno[0..2])); // extended + FLAT_PLAIN
+        Assert.AreEqual((ushort)0x4000, (ushort)(System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(rootIno[4..6]) & 0xF000)); // S_IFDIR
+        uint rootBlk = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(rootIno[16..20]);
+        Assert.IsGreaterThan(1u, rootBlk);
+        ReadOnlySpan<byte> rootDirBlk = img1.AsSpan((int)rootBlk * ErofsImageBuilder.BlockSize, ErofsImageBuilder.BlockSize);
+        ushort firstNameOff = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(rootDirBlk[8..10]);
+        Assert.AreEqual((ushort)(3 * 12), firstNameOff); // ".", "..", "usr"
+    }
+
+    [TestMethod]
+    public void InitramfsBuilder_ZstdCompressionRoundTripsDeterministically()
+    {
+        var builder = new InitramfsBuilder();
+        builder.AddOrReplaceFile("/hello.txt", "melody-zstd"u8.ToArray(), UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
+        using var ms1 = new MemoryStream();
+        using var ms2 = new MemoryStream();
+        builder.WriteTo(ms1, new InitramfsBuildOptions { Compression = InitramfsCompression.Zstd });
+        builder.WriteTo(ms2, new InitramfsBuildOptions { Compression = InitramfsCompression.Zstd });
+        Assert.IsTrue(ms1.ToArray().AsSpan().SequenceEqual(ms2.ToArray()), "Zstd initramfs must be deterministic.");
+
+        ms1.Position = 0;
+        using var decomp = new ZstandardStream(ms1, CompressionMode.Decompress);
+        using var reader = new CpioReader(decomp);
+        bool foundHello = false;
+        while (reader.TryGetNextEntry(out var entry))
+        {
+            if (entry.Name == "hello.txt")
+            {
+                foundHello = true;
+                using var content = new MemoryStream();
+                entry.DataStream!.CopyTo(content);
+                Assert.AreEqual("melody-zstd", Encoding.UTF8.GetString(content.ToArray()));
+            }
+            else
+            {
+                entry.DataStream?.CopyTo(Stream.Null);
+            }
+        }
+
+        Assert.IsTrue(foundHello);
+    }
+
+    [TestMethod]
+    public void DevOrchestrator_FilterPackagesAndQemuProfile_OptimizeFastBoot()
+    {
+        var packages = new List<XenoAtom.Melody.Builder.Substrate.LockedApkPackage>
+        {
+            new() { Name = "musl" },
+            new() { Name = "mesa-vulkan-swrast" },
+            new() { Name = "mesa-vulkan-virtio" },
+            new() { Name = "mesa-dri-gallium" },
+            new() { Name = "mesa-vulkan-intel" },
+            new() { Name = "mesa-vulkan-ati" },
+            new() { Name = "mesa-vulkan-nouveau" },
+        };
+
+        var swNames = MelodyDevOrchestrator.FilterPackagesForImageProfile(packages, includeHardwareGpuSupport: false, QemuGpuMode.Software)
+            .Select(static p => p.Name).ToArray();
+        CollectionAssert.AreEquivalent(new[] { "musl", "mesa-vulkan-swrast", "mesa-vulkan-virtio" }, swNames);
+
+        var venusNames = MelodyDevOrchestrator.FilterPackagesForImageProfile(packages, includeHardwareGpuSupport: false, QemuGpuMode.Venus)
+            .Select(static p => p.Name).ToArray();
+        CollectionAssert.AreEquivalent(new[] { "musl", "mesa-vulkan-swrast", "mesa-vulkan-virtio", "mesa-dri-gallium" }, venusNames);
+
+        var hwNames = MelodyDevOrchestrator.FilterPackagesForImageProfile(packages, includeHardwareGpuSupport: true, QemuGpuMode.Software)
+            .Select(static p => p.Name).ToArray();
+        Assert.AreEqual(packages.Count, hwNames.Length);
+
+        var plan = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            TargetArchitecture = TargetArchitecture.X64,
+            HostPlatform = HostPlatform.Linux,
+            HostArchitecture = System.Runtime.InteropServices.Architecture.X64,
+            HostAccelerationAvailable = false,
+            VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-fastboot-vm"),
+            KernelPath = "/tmp/vmlinuz",
+            InitramfsPath = "/tmp/initramfs.cpio.zst",
+            OsImagePath = "/tmp/melody-os.erofs",
+            DisableSata = true,
+            QuietKernel = true,
+        });
+
+        Assert.IsTrue(plan.Arguments.Contains("q35,accel=tcg,sata=off"));
+        Assert.IsTrue(plan.Arguments.Contains("virtio-blk-pci,drive=os0,serial=melody-os"));
+        Assert.IsTrue(plan.Arguments.Any(a => a.Contains("loglevel=3", StringComparison.Ordinal)));
+    }
+
     private static PaxTarEntry FileEntry(string path, byte[] bytes, UnixFileMode mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead)
         => new(TarEntryType.RegularFile, path) { DataStream = new MemoryStream(bytes), Mode = mode };
 

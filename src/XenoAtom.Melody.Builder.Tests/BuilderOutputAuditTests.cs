@@ -16,7 +16,6 @@ using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Initramfs;
 using XenoAtom.Melody.Builder.Kernel;
 using XenoAtom.Melody.Builder.Qemu;
-using ZstdSharp;
 
 namespace XenoAtom.Melody.Builder.Tests;
 
@@ -74,7 +73,7 @@ public sealed class BuilderOutputAuditTests
         foreach (var zstd in new[] { false, true })
         {
             using var buffer = new MemoryStream();
-            using (Stream compressor = zstd ? new CompressionStream(buffer, 1, leaveOpen: true) :
+            using (Stream compressor = zstd ? new ZstandardStream(buffer, CompressionLevel.Fastest, leaveOpen: true) :
                        new GZipStream(buffer, CompressionLevel.Fastest, leaveOpen: true))
                 compressor.Write(new byte[4096]);
             Assert.ThrowsExactly<InvalidDataException>(() => KernelModulePlanner.DecompressModule(

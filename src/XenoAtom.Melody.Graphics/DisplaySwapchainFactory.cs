@@ -90,9 +90,14 @@ public static class DisplaySwapchainFactory
                 }
                 catch (SwapchainQualificationException ex)
                 {
-                    // If strict explicit IN_FENCE_FD/SYNC_FD sync failed under default policy on a real HW/Venus GPU,
-                    // retry once with render-fence-synchronized zero-copy GBM before falling back to CPU Lavapipe.
-                    if (qualificationPolicy is null)
+                    // Retry with render-fence-synchronized zero-copy GBM ONLY if a hardware/Venus GPU failed solely on
+                    // explicit IN_FENCE_FD / SYNC_FD sync — skip redundant Vulkan/LLVM re-initialization when only CPU Lavapipe exists.
+                    bool onlyExplicitSyncFailure = ex.FailureReasons.Any(static r =>
+                        r.Contains("IN_FENCE_FD", StringComparison.OrdinalIgnoreCase) ||
+                        r.Contains("SYNC_FD", StringComparison.OrdinalIgnoreCase) ||
+                        r.Contains("explicit sync", StringComparison.OrdinalIgnoreCase));
+
+                    if (qualificationPolicy is null && onlyExplicitSyncFailure)
                     {
                         try
                         {

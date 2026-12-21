@@ -283,6 +283,19 @@ public static class EarlySystemInit
             return new MountStepResult(targetPath, fsType, false, srcRes.Error);
         }
 
+        if ((attrFlags & MountAttrFlags.ReadOnly) != 0)
+        {
+            LinuxResult roRes = LinuxFs.FsConfig(
+                fsLease.Fd,
+                FsConfigCommand.SetFlag,
+                "ro"u8,
+                ReadOnlySpan<byte>.Empty);
+            if (roRes.IsError)
+            {
+                return new MountStepResult(targetPath, fsType, false, roRes.Error);
+            }
+        }
+
         LinuxResult createRes = LinuxFs.FsConfig(fsLease.Fd, FsConfigCommand.CmdCreate, ReadOnlySpan<byte>.Empty);
         if (createRes.IsError)
         {
@@ -310,6 +323,74 @@ public static class EarlySystemInit
         }
 
         return new MountStepResult(targetPath, fsType, true, LinuxError.None);
+    }
+
+    /// <summary>
+    /// Bind-mounts an existing directory <paramref name="sourcePath"/> onto <paramref name="targetPath"/>
+    /// using the Linux Mount API (<c>open_tree(OPEN_TREE_CLONE)</c> + optional <c>mount_setattr(RDONLY)</c> + <c>move_mount</c>).
+    /// </summary>
+    /// <param name="sourcePath">Existing source directory (for example <c>/mnt/os/usr</c>).</param>
+    /// <param name="targetPath">Destination mountpoint directory (for example <c>/usr</c>).</param>
+    /// <param name="readOnly">When <see langword="true"/> (default), marks the bind mount read-only.</param>
+    /// <returns>The mount result.</returns>
+    public static MountStepResult BindMount(
+        string sourcePath,
+        string targetPath,
+        bool readOnly = true)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetPath);
+
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            return new MountStepResult(targetPath, "bind", false, LinuxError.OperationNotSupported);
+        }
+
+        try
+        {
+            Directory.CreateDirectory(targetPath);
+        }
+        catch (IOException)
+        {
+        }
+
+        var treeRes = LinuxFs.OpenTree(
+            BorrowedFd.AtFdCwd,
+            Encoding.UTF8.GetBytes(sourcePath),
+            OpenTreeFlags.Clone | OpenTreeFlags.CloExec);
+        if (treeRes.IsError)
+        {
+            return new MountStepResult(targetPath, "bind", false, treeRes.Error);
+        }
+
+        using OwnedFd treeFd = treeRes.Value;
+        using FdLease treeLease = treeFd.Borrow();
+
+        if (readOnly)
+        {
+            var attr = new MountAttr
+            {
+                AttrSet = MountAttrFlags.ReadOnly | MountAttrFlags.NoSuid | MountAttrFlags.NoDev,
+            };
+            LinuxResult attrRes = LinuxFs.MountSetAttr(
+                treeLease.Fd,
+                ReadOnlySpan<byte>.Empty,
+                0x1000u /* AT_EMPTY_PATH */,
+                in attr);
+            if (attrRes.IsError)
+            {
+                return new MountStepResult(targetPath, "bind", false, attrRes.Error);
+            }
+        }
+
+        LinuxResult moveRes = LinuxFs.MoveMount(
+            treeLease.Fd,
+            ReadOnlySpan<byte>.Empty,
+            BorrowedFd.AtFdCwd,
+            Encoding.UTF8.GetBytes(targetPath),
+            MoveMountFlags.FromEmptyPath);
+
+        return FromMountResult(targetPath, "bind", moveRes);
     }
 
     /// <summary>

@@ -19,7 +19,8 @@ public sealed record BlockDeviceInfo(
     string Model,
     string Vendor,
     GptInspectionResult Inspection,
-    IReadOnlyList<string> Partitions)
+    IReadOnlyList<string> Partitions,
+    string Serial = "")
 {
     /// <summary>Gets the disk size in mebibytes.</summary>
     public long SizeMiB => SizeBytes / (1024L * 1024L);
@@ -80,6 +81,11 @@ public static class BlockDeviceDiscovery
             bool isRemovable = ReadSysInt64(Path.Combine(dir, "removable")) != 0;
             string model = ReadSysText(Path.Combine(dir, "device", "model"));
             string vendor = ReadSysText(Path.Combine(dir, "device", "vendor"));
+            string serial = ReadSysText(Path.Combine(dir, "serial"));
+            if (string.IsNullOrEmpty(serial))
+            {
+                serial = ReadSysText(Path.Combine(dir, "device", "serial"));
+            }
             string devicePath = $"{devRoot.TrimEnd('/')}/{name}";
 
             var partitions = new List<string>();
@@ -95,7 +101,7 @@ public static class BlockDeviceDiscovery
             }
 
             GptInspectionResult inspection = ProbeDiskInspection(devicePath, sizeBytes);
-            result.Add(new BlockDeviceInfo(name, devicePath, sizeBytes, isReadOnly, isRemovable, model, vendor, inspection, partitions));
+            result.Add(new BlockDeviceInfo(name, devicePath, sizeBytes, isReadOnly, isRemovable, model, vendor, inspection, partitions, serial));
         }
 
         return result;

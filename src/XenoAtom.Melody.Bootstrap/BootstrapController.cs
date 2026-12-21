@@ -158,9 +158,16 @@ public sealed class BootstrapController
             _logger.Warn("devices", warning);
         }
 
+        // 2b. Mount read-only EROFS OS image (/mnt/os -> bind /usr) when configured (melody.os=auto|<dev>).
+        bool osImageOk = _platform.MountOsImage(_config);
+        if (!osImageOk)
+        {
+            _logger.Error("bootstrap", "Read-only OS image mount failed.");
+        }
+
         // 3. Mount persistent storage (never auto-format on failure).
-        bool storageOk = _platform.MountPersistentStorage(_config);
-        if (!storageOk)
+        bool storageOk = osImageOk && _platform.MountPersistentStorage(_config);
+        if (osImageOk && !storageOk)
         {
             _logger.Error("bootstrap", "Persistent storage mount failed; refusing to auto-format.");
         }

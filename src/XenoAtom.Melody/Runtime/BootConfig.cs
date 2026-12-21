@@ -53,7 +53,8 @@ public sealed class BootConfig
         string? rootDevice = null,
         IReadOnlyDictionary<string, string>? rawParameters = null,
         string? installTarget = null,
-        bool installForce = false)
+        bool installForce = false,
+        string? osImageDevice = null)
     {
         Mode = mode;
         Prebuilt = prebuilt ?? (mode != MelodyBootMode.SelfHost);
@@ -64,6 +65,7 @@ public sealed class BootConfig
         RootDevice = string.IsNullOrWhiteSpace(rootDevice) ? null : rootDevice;
         InstallTarget = string.IsNullOrWhiteSpace(installTarget) ? null : installTarget;
         InstallForce = installForce;
+        OsImageDevice = string.IsNullOrWhiteSpace(osImageDevice) ? null : osImageDevice;
         _rawParameters = rawParameters is null
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : new Dictionary<string, string>(rawParameters, StringComparer.Ordinal);
@@ -118,6 +120,12 @@ public sealed class BootConfig
     /// </summary>
     public bool InstallForce { get; }
 
+    /// <summary>
+    /// Gets the optional read-only EROFS OS image block device (<c>melody.os=/dev/vda</c> or <c>melody.os=auto</c>).
+    /// When set, Stage 1 mounts the read-only OS image onto <c>/mnt/os</c> and bind-mounts <c>/usr</c> for demand-paged execution.
+    /// </summary>
+    public string? OsImageDevice { get; }
+
     /// <summary>Gets all raw parsed command-line key/value tokens.</summary>
     public IReadOnlyDictionary<string, string> RawParameters => _rawParameters;
 
@@ -170,6 +178,7 @@ public sealed class BootConfig
         string? rootDevice = null;
         string? installTarget = null;
         bool installForce = false;
+        string? osImageDevice = null;
 
         foreach (string token in tokens)
         {
@@ -273,6 +282,14 @@ public sealed class BootConfig
                 case "melody.install_force":
                     installForce = ParseBoolFlag(value);
                     break;
+
+                case "melody.os":
+                    if (!string.IsNullOrWhiteSpace(value))
+                    {
+                        osImageDevice = value;
+                    }
+
+                    break;
             }
         }
 
@@ -286,7 +303,8 @@ public sealed class BootConfig
             rootDevice: rootDevice,
             rawParameters: raw,
             installTarget: installTarget,
-            installForce: installForce);
+            installForce: installForce,
+            osImageDevice: osImageDevice);
     }
 
     private static bool ParseBoolFlag(string value) =>

@@ -143,9 +143,27 @@ public sealed class QemuProfileOptions
     public string? ExtraKernelCommandLine { get; set; }
 
     /// <summary>
+    /// Gets or sets an optional read-only EROFS OS image path attached via <c>virtio-blk-pci</c>
+    /// (<c>readonly=on,serial=melody-os</c>) so Stage 1 mounts <c>/usr</c> demand-paged from block storage.
+    /// </summary>
+    public string? OsImagePath { get; set; }
+
+    /// <summary>
     /// Gets or sets an optional raw disk image path attached via <c>virtio-blk-pci</c>.
     /// </summary>
     public string? DiskImagePath { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether to disable the unused ICH9 AHCI SATA controller on x64 <c>q35</c> (<c>sata=off</c>),
+    /// avoiding ~350 ms of empty 6-port SATA link-down probing during Stage 1 coldplug.
+    /// </summary>
+    public bool DisableSata { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether to append <c>loglevel=3</c> to the kernel command line to reduce synchronous
+    /// serial console boot output while still printing kernel errors and all Melody Stage 1/2 logs.
+    /// </summary>
+    public bool QuietKernel { get; set; }
 
     /// <summary>
     /// Gets or sets an optional read-only UEFI firmware code path (OVMF_CODE.fd / AAVMF_CODE.fd).
@@ -323,6 +341,10 @@ public static class QemuProfileBuilder
         var machine = isX64
             ? (accel == "whpx" ? "q35,accel=whpx,kernel-irqchip=off" : $"q35,accel={accel}")
             : $"virt,accel={accel}";
+        if (isX64 && options.DisableSata)
+        {
+            machine += ",sata=off";
+        }
         if (resolvedGpuMode == QemuGpuMode.Venus && options.HostPlatform == HostPlatform.Linux)
         {
             machine += ",memory-backend=melody-ram";
@@ -330,7 +352,7 @@ public static class QemuProfileBuilder
         var cpu = accel switch
         {
             "kvm" or "hvf" => "host",
-            "whpx" => "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,+xsave,+avx",
+            "whpx" => "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,+xsave,+avx,+rdrand",
             _ => "max",
         };
         var consoleDevice = isX64 ? "ttyS0" : "ttyAMA0";
@@ -401,6 +423,10 @@ public static class QemuProfileBuilder
             }
 
             var cmdline = $"console={consoleDevice} rdinit=/init";
+            if (options.QuietKernel)
+            {
+                cmdline += " loglevel=3";
+            }
             if (!string.IsNullOrWhiteSpace(options.ExtraKernelCommandLine))
             {
                 cmdline = $"{cmdline} {options.ExtraKernelCommandLine.Trim()}";
@@ -408,6 +434,15 @@ public static class QemuProfileBuilder
 
             args.Add("-append");
             args.Add(cmdline);
+        }
+
+        // Optional read-only EROFS OS rootfs image (demand-paged /usr + prebuilt generations)
+        if (!string.IsNullOrWhiteSpace(options.OsImagePath))
+        {
+            args.Add("-drive");
+            args.Add($"id=os0,if=none,format=raw,readonly=on,file={EscapeOptionPath(options.OsImagePath)}");
+            args.Add("-device");
+            args.Add("virtio-blk-pci,drive=os0,serial=melody-os");
         }
 
         // Optional virtio-blk disk image

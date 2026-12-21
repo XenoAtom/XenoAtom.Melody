@@ -12,7 +12,6 @@ using System.Text;
 using XenoAtom.Melody.Builder.Alpine;
 using XenoAtom.Melody.Builder.Elf;
 using XenoAtom.UnixTools;
-using ZstdSharp;
 
 namespace XenoAtom.Melody.Builder.Kernel;
 
@@ -728,7 +727,7 @@ public sealed class KernelModulePlanner
         else if (relativePath.EndsWith(".ko.zst", StringComparison.OrdinalIgnoreCase))
         {
             using var input = new MemoryStream(compressedOrRawBytes, writable: false);
-            using var zstd = new DecompressionStream(input);
+            using var zstd = new ZstandardStream(input, CompressionMode.Decompress);
             using var output = new MemoryStream();
             CopyLimited(zstd, output, maximumBytes);
             outputBytes = output.ToArray();

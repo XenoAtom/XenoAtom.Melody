@@ -58,6 +58,13 @@ public interface IBootstrapPlatform
     /// <returns>The number of kernel uevents processed.</returns>
     int PollHotplugEvents();
 
+    /// <summary>
+    /// Mounts the optional read-only EROFS OS rootfs image (<c>melody.os=&lt;dev|auto&gt;</c> or <c>serial=melody-os</c>)
+    /// onto <c>/mnt/os</c> and bind-mounts <c>/usr</c> so OS libraries and the .NET runtime demand-page directly from block storage.
+    /// Returns <see langword="true"/> when mounted or when no external OS image is configured.
+    /// </summary>
+    bool MountOsImage(BootConfig config) => true;
+
     /// <summary>Mounts persistent storage beneath <c>/melody</c> if configured (never auto-formats on failure).</summary>
     bool MountPersistentStorage(BootConfig config);
 

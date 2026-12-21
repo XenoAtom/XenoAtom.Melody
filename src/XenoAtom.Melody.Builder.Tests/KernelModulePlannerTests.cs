@@ -6,7 +6,6 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using XenoAtom.Melody.Builder.Kernel;
-using ZstdSharp;
 
 namespace XenoAtom.Melody.Builder.Tests;
 
@@ -81,7 +80,7 @@ public sealed class KernelModulePlannerTests
         byte[] zstBytes;
         using (var ms = new MemoryStream())
         {
-            using (var zstd = new CompressionStream(ms, level: 1, leaveOpen: true))
+            using (var zstd = new ZstandardStream(ms, CompressionLevel.Fastest, leaveOpen: true))
             {
                 zstd.Write(fakeElf);
             }

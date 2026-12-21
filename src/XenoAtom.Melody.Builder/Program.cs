@@ -143,11 +143,13 @@ public static class Program
         var devDiskSizeMiB = 1024;
         var gpuModeStr = "sw";
         var includeHwGpu = false;
+        var verboseKernel = false;
 
         // run options
         string? qemuPath = null;
         string? runKernelPath = null;
         string? runInitramfsPath = null;
+        string? runOsImagePath = null;
         string? runDiskPath = null;
         string? runVmDir = null;
         var runMemoryMiB = 1024;
@@ -201,6 +203,7 @@ public static class Program
                 { "disk-size=", "Size in MiB when creating a new blank persistent disk image (default 1024) {MIB}", (int v) => devDiskSizeMiB = v },
                 { "gpu=", "QEMU GPU mode: sw (virtio-gpu + Lavapipe), venus (virtio-gpu-gl + Venus), or auto (default sw) {MODE}", v => gpuModeStr = v },
                 { "hw-gpu", "Include bare-metal GPU kernel modules (drm-hw: i915, xe, amdgpu, nouveau, ARM64) and pinned /lib/firmware GPU microcode", v => includeHwGpu = v is not null },
+                { "verbose-kernel", "Emit full kernel dmesg boot output to serial instead of loglevel=3", v => verboseKernel = v is not null },
                 new HelpOption(),
                 async (ctx, _) =>
                 {
@@ -234,6 +237,7 @@ public static class Program
                             Accelerator = accel,
                             GpuMode = gpuMode,
                             IncludeHardwareGpuSupport = includeHwGpu,
+                            VerboseKernel = verboseKernel,
                             DisplayWidth = devDisplayWidth,
                             DisplayHeight = devDisplayHeight,
                             QmpPort = qmpPort,
@@ -708,6 +712,7 @@ public static class Program
                 { "qemu=", "Explicit path to qemu-system binary {PATH}", v => qemuPath = v },
                 { "kernel=", "Kernel image path for direct boot {PATH}", v => runKernelPath = v },
                 { "initrd=", "Initramfs path for direct boot {PATH}", v => runInitramfsPath = v },
+                { "os-image=", "Read-only EROFS OS rootfs image path (melody-os.erofs) {PATH}", v => runOsImagePath = v },
                 { "disk=", "Raw GPT disk image path {PATH}", v => runDiskPath = v },
                 { "firmware-code=", "UEFI firmware code image {PATH}", v => firmwareCodePath = v },
                 { "firmware-vars=", "Private writable UEFI variables image {PATH}", v => firmwareVarsPath = v },
@@ -744,6 +749,7 @@ public static class Program
                         QemuExecutablePath = qemuPath,
                         KernelPath = runKernelPath,
                         InitramfsPath = runInitramfsPath,
+                        OsImagePath = runOsImagePath,
                         DiskImagePath = runDiskPath,
                         FirmwareCodePath = firmwareCodePath,
                         FirmwareVarsPath = firmwareVarsPath,

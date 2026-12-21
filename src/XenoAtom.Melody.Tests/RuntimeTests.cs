@@ -501,6 +501,11 @@ public sealed class RuntimeTests
 
         var selfPrebuilt = new BootConfig(MelodyBootMode.SelfHost, prebuilt: true);
         Assert.IsFalse(selfPrebuilt.CanSelfHostRebuild);
+
+        var osCfg = BootConfig.Parse("console=ttyS0 melody.os=auto melody.mode=dev");
+        Assert.AreEqual("auto", osCfg.OsImageDevice);
+        var osExplicit = BootConfig.Parse("melody.os=/dev/vda");
+        Assert.AreEqual("/dev/vda", osExplicit.OsImageDevice);
     }
 
     [TestMethod]

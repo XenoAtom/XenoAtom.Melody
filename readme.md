@@ -13,7 +13,7 @@
 - **`XenoAtom.Melody.Graphics`** — Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain` cross-host baseline, qualified `GbmVulkanSwapchain` zero-copy `dma-buf` path, interactive V1 diagnostic console UI, and V1b client surface protocol).
 - **`XenoAtom.Melody.System`** & **`XenoAtom.Melody.DemoApp`** — Stage 2 CoreCLR OS Core (broker, display/input host, guest telemetry) and a distributed capability-confined V1b app under `/melody/apps/melody.demo/` reusing the layered `/usr/dotnet/shared/XenoAtom.Melody.App/` shared framework.
 - **`XenoAtom.Qmp`** & **`XenoAtom.Qmp.McpServer`** — Pure C# AOT-compatible QEMU Machine Protocol client (with pure-C# PPM→PNG fallback) and MCP server built on the official `ModelContextProtocol` 2.5.0 SDK.
-- **`XenoAtom.Melody.Builder`** — Pure C# image builder, SHA-256 verified substrate fetcher (`substrate.lock.json`), Alpine `.apk` extractor, ELF64 auditor, `modules.dep` planner, CPIO initramfs packer (`XenoAtom.UnixTools`), GPT/FAT32 UEFI disk builder (`LTRData.DiscUtils`), Zig shim cross-builder, and cross-host QEMU runner.
+- **`XenoAtom.Melody.Builder`** — Pure C# image builder, SHA-256 verified substrate fetcher (`substrate.lock.json`), Alpine `.apk` extractor, ELF64 auditor, `modules.dep` planner, Zstd CPIO initramfs packer (`XenoAtom.UnixTools` + `.NET 11` `ZstandardStream`), deterministic read-only EROFS OS image builder (`ErofsImageBuilder`), GPT/FAT32 UEFI disk builder (`LTRData.DiscUtils`), Zig shim cross-builder, and cross-host QEMU runner.
 
 ## 🚀 Quick Start (Run Melody OS in QEMU)
 
@@ -23,14 +23,15 @@ Boot Melody OS in a single command on **Windows, Linux (Ubuntu/Debian/Alpine/Fed
 dotnet run --project src/XenoAtom.Melody.Builder -- dev
 ```
 
-This automatically fetches the pinned Alpine `v3.25` kernel/packages, `.NET 11` runtime, and Zig toolchain into `.melody-cache/`, cross-builds Stage 1 NativeAOT `/init` and `libxenoatom_linux.so`, builds the layered `XenoAtom.Melody.App` `.NET 11` shared framework, Stage 2 (`Melody.System`), and distributed `Melody.DemoApp` (`/melody/apps/melody.demo/`), packs `out/dev-<arch>/vmlinuz` + `initramfs.cpio.gz`, ensures QEMU is installed (`winget` / `apt-get` / `apk` / `dnf` / `brew`), and opens a `1280×720` QEMU display window with live serial output in your terminal.
+This automatically fetches the pinned Alpine `v3.25` kernel/packages, `.NET 11` runtime, and Zig toolchain into `.melody-cache/`, cross-builds Stage 1 NativeAOT `/init` and `libxenoatom_linux.so`, builds the layered `XenoAtom.Melody.App` `.NET 11` shared framework, Stage 2 (`Melody.System`), and distributed `Melody.DemoApp` (`/melody/apps/melody.demo/`), emits a production split image (`out/dev-<arch>/{vmlinuz,initramfs.cpio.zst,melody-os.erofs}` — ~10 MiB zstd boot initramfs + demand-paged read-only EROFS OS rootfs), ensures QEMU is installed (`winget` / `apt-get` / `apk` / `dnf` / `brew`), and opens a `1280×720` QEMU display window with live serial output in your terminal.
 
 Useful flags:
 - `--no-build` — re-launch the previously built image immediately
 - `--no-run` — build `out/dev-<arch>/` without launching QEMU
 - `--persistent` / `--disk <path>` (`--disk-size <MiB>`) — attach a persistent `virtio-blk` disk initialized on first boot by the Melody Installer (GPT + FAT32 ESP + ext4 `MelodyData` via pinned `mke2fs`)
 - `--gpu sw|venus|auto` — select portable `virtio-gpu-pci` + Lavapipe (`sw`, default), Linux QEMU `virtio-gpu-gl-pci` + Mesa Venus (`venus`), or host-probed `auto`
-- `--hw-gpu` — include bare-metal GPU kernel modules (`drm-hw`: `i915`, `xe`, `amdgpu`, `nouveau`, ARM64 SoC GPUs) and pinned `/lib/firmware` GPU microcode
+- `--hw-gpu` — include bare-metal GPU kernel modules (`drm-hw`: `i915`, `xe`, `amdgpu`, `nouveau`, ARM64 SoC GPUs), bare-metal Vulkan ICDs, and pinned `/lib/firmware` GPU microcode
+- `--verbose-kernel` — print full Linux kernel `dmesg` boot output to serial instead of `loglevel=3`
 - `--headless` — run without a GUI window (also auto-enabled on Linux when `DISPLAY`/`WAYLAND_DISPLAY` are unset)
 - `--arch aarch64` — target ARM64 instead of `x86_64`
 

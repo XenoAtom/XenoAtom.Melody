@@ -163,6 +163,7 @@ public sealed class StorageInstallerTests
             File.WriteAllText(Path.Combine(vdaSys, "removable"), "0\n");
             File.WriteAllText(Path.Combine(vdaSys, "queue", "logical_block_size"), "512\n");
             File.WriteAllText(Path.Combine(vdaSys, "device", "model"), "VirtIO Block\n");
+            File.WriteAllText(Path.Combine(vdaSys, "serial"), "melody-os\n");
 
             string vdaDev = Path.Combine(devRoot, "vda");
             using (var fs = File.Create(vdaDev))
@@ -176,6 +177,7 @@ public sealed class StorageInstallerTests
             Assert.AreEqual(Path.GetFullPath(vdaDev), Path.GetFullPath(disks[0].DevicePath));
             Assert.AreEqual(512L * 1024 * 1024, disks[0].SizeBytes);
             Assert.AreEqual("VirtIO Block", disks[0].Model);
+            Assert.AreEqual("melody-os", disks[0].Serial);
             Assert.AreEqual(DiskPartitionTableKind.Blank, disks[0].Inspection.Kind);
             Assert.IsFalse(disks[0].IsReadOnly);
 

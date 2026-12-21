@@ -43,6 +43,7 @@ public static class InitramfsFeatureCatalog
         "hid",
         "drm",
         "network",
+        "erofs",
         "ext4",
         "vfat",
     ];
@@ -155,6 +156,12 @@ public static class InitramfsFeatureCatalog
                     "kernel/drivers/net/virtio_net*",
                     "kernel/drivers/net/ethernet/intel/e1000/*",
                     "kernel/drivers/net/ethernet/intel/e1000e/*",
+                ]),
+            new(
+                "erofs",
+                "EROFS read-only demand-paged OS rootfs filesystem driver",
+                [
+                    "kernel/fs/erofs/*",
                 ]),
             new(
                 "ext4",

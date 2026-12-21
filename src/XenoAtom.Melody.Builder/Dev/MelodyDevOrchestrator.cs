@@ -116,22 +116,27 @@ public sealed class MelodyDevOptions
 
     /// <summary>Gets or sets whether to pack bare-metal GPU drivers (<c>drm-hw</c>) and pinned <c>gpu-firmware</c> blobs into the image.</summary>
     public bool IncludeHardwareGpuSupport { get; set; }
+
+    /// <summary>Gets or sets whether to print verbose Linux kernel boot messages to serial (<c>loglevel=3</c> is set when <see langword="false"/>).</summary>
+    public bool VerboseKernel { get; set; }
 }
 
 /// <summary>
 /// Artifacts produced by building a dev image in <see cref="MelodyDevOrchestrator"/>.
 /// </summary>
 /// <param name="KernelPath">Path to <c>vmlinuz</c>.</param>
-/// <param name="InitramfsPath">Path to <c>initramfs.cpio.gz</c>.</param>
+/// <param name="InitramfsPath">Path to tiny zstd boot <c>initramfs.cpio.zst</c>.</param>
 /// <param name="InitBinaryPath">Path to the built Stage 1 NativeAOT <c>init</c>.</param>
 /// <param name="KernelRelease">Packed kernel module release string.</param>
 /// <param name="ModuleCount">Number of compressed kernel modules packed.</param>
+/// <param name="OsImagePath">Path to the demand-paged read-only EROFS OS image (<c>melody-os.erofs</c>).</param>
 public sealed record MelodyDevBuildResult(
     string KernelPath,
     string InitramfsPath,
     string InitBinaryPath,
     string KernelRelease,
-    int ModuleCount);
+    int ModuleCount,
+    string? OsImagePath = null);
 
 /// <summary>
 /// End-to-end orchestrator for <c>melody-builder dev</c>: fetches pinned substrate artifacts,
@@ -142,6 +147,39 @@ public sealed record MelodyDevBuildResult(
 public static class MelodyDevOrchestrator
 {
     private const string DevGenerationPrefix = "dev";
+
+    /// <summary>
+    /// Minimal Alpine packages included in the tiny Stage 1 boot <c>initramfs.cpio.zst</c> so NativeAOT
+    /// <c>/init</c> and first-boot <c>MelodyInstaller</c> (<c>mke2fs</c>/<c>mkfs.fat</c>) run before/without
+    /// unpacking the full <c>/usr</c> OS payload into RAM.
+    /// </summary>
+    private static readonly HashSet<string> BootInitramfsPackages = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "musl",
+        "libgcc",
+        "ca-certificates-bundle",
+        "e2fsprogs",
+        "e2fsprogs-libs",
+        "dosfstools",
+        "libblkid",
+        "libuuid",
+        "libcom_err",
+        "libeconf",
+    };
+
+    /// <summary>
+    /// Bare-metal hardware GPU Vulkan ICD packages (~78 MiB uncompressed on x64) that are only packed when
+    /// <c>--hw-gpu</c> is enabled, avoiding unused driver payload and probe noise on QEMU software/Venus VMs.
+    /// </summary>
+    private static readonly HashSet<string> BareMetalGpuIcdPackages = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "mesa-vulkan-intel",
+        "mesa-vulkan-ati",
+        "mesa-vulkan-nouveau",
+        "mesa-vulkan-panfrost",
+        "mesa-vulkan-freedreno",
+        "mesa-vulkan-broadcom",
+    };
 
     private static readonly UnixFileMode Mode0755 =
         UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
@@ -179,17 +217,24 @@ public static class MelodyDevOrchestrator
 
         var outDir = Path.GetFullPath(options.OutputDirectory);
         var kernelPath = Path.Combine(outDir, "vmlinuz");
-        var initramfsPath = Path.Combine(outDir, "initramfs.cpio.gz");
+        var initramfsPath = Path.Combine(outDir, "initramfs.cpio.zst");
+        var osImagePath = Path.Combine(outDir, "melody-os.erofs");
 
         if (!options.NoBuild)
         {
             var buildResult = await BuildDevImageAsync(options, zigResolver, logger, cancellationToken).ConfigureAwait(false);
             kernelPath = buildResult.KernelPath;
             initramfsPath = buildResult.InitramfsPath;
+            osImagePath = buildResult.OsImagePath ?? osImagePath;
             output.WriteLine($"Built Melody dev image ({buildResult.KernelRelease}, {buildResult.ModuleCount} modules): {outDir}");
         }
         else
         {
+            if (!File.Exists(initramfsPath) && File.Exists(Path.Combine(outDir, "initramfs.cpio.gz")))
+            {
+                initramfsPath = Path.Combine(outDir, "initramfs.cpio.gz");
+            }
+
             if (!File.Exists(kernelPath) || !File.Exists(initramfsPath))
             {
                 throw new FileNotFoundException(
@@ -254,7 +299,12 @@ public static class MelodyDevOrchestrator
             diskPath = Path.Combine(outDir, "melody-disk.img");
         }
 
+        string? effectiveOsImage = File.Exists(osImagePath) ? osImagePath : null;
         string extraCmdline = "melody.mode=dev melody.dev_channel=1";
+        if (effectiveOsImage is not null)
+        {
+            extraCmdline += " melody.os=auto";
+        }
         if (!string.IsNullOrWhiteSpace(diskPath))
         {
             diskPath = Path.GetFullPath(diskPath);
@@ -269,7 +319,8 @@ public static class MelodyDevOrchestrator
                 output.WriteLine($"Created blank {options.DiskSizeMiB} MiB persistent disk image: {diskPath}");
             }
 
-            extraCmdline += " melody.install=/dev/vda";
+            // Use melody.install=auto when an EROFS OS disk is also attached so read-only melody-os is skipped automatically.
+            extraCmdline += effectiveOsImage is not null ? " melody.install=auto" : " melody.install=/dev/vda";
         }
 
         var vmDir = ResolveVmStateDirectory(outDir, hostPlatform);
@@ -282,7 +333,10 @@ public static class MelodyDevOrchestrator
             QemuExecutablePath = qemuPath,
             KernelPath = kernelPath,
             InitramfsPath = initramfsPath,
+            OsImagePath = effectiveOsImage,
             DiskImagePath = diskPath,
+            DisableSata = true,
+            QuietKernel = !options.VerboseKernel,
             ExtraKernelCommandLine = extraCmdline,
             VmStateDirectory = vmDir,
             MemoryMiB = options.MemoryMiB,
@@ -443,9 +497,17 @@ public static class MelodyDevOrchestrator
             VerifyElfAudit = true,
         }, cancellationToken).ConfigureAwait(false);
 
-        // 3. Extract kernel, compressed modules, and Alpine native rootfs
-        var rootFs = new UnixInMemoryFileSystem();
-        var initramfs = new InitramfsBuilder(rootFs, initializeSkeleton: true);
+        // 3. Build production split layout:
+        //    - Tiny boot initramfs (initramfs.cpio.zst): /init + libxenoatom_linux.so + minimal Stage 1 ELF closure
+        //      + installer tools (mke2fs/mkfs.fat) + compressed kernel modules (including erofs.ko.gz).
+        //    - Read-only demand-paged EROFS OS image (melody-os.erofs): full /usr (Alpine runtime libs + .NET 11 +
+        //      XenoAtom.Melody.App/<ver>/) + prebuilt /melody/bin/gen-<id>/ + /melody/apps/melody.demo/ + optional GPU firmware.
+        var bootRootFs = new UnixInMemoryFileSystem();
+        var bootInitramfs = new InitramfsBuilder(bootRootFs, initializeSkeleton: true);
+        bootRootFs.CreateDirectory("/mnt/os", createIntermediateDirectories: true).Mode = Mode0755;
+
+        var osRootFs = new UnixInMemoryFileSystem();
+        var osBuilder = new InitramfsBuilder(osRootFs, initializeSkeleton: false);
 
         var kernelFs = new UnixInMemoryFileSystem();
         await using (var kernelStream = File.OpenRead(kernelPackagePath))
@@ -463,6 +525,10 @@ public static class MelodyDevOrchestrator
 
         var release = releases[0].Name;
         var selectedFeatures = (options.Features is { Count: > 0 } ? options.Features : selectedFlavor.Features).ToList();
+        if (!selectedFeatures.Any(f => string.Equals(f, "erofs", StringComparison.OrdinalIgnoreCase)))
+        {
+            selectedFeatures.Add("erofs");
+        }
         if (options.IncludeHardwareGpuSupport &&
             !selectedFeatures.Any(f => string.Equals(f, "drm-hw", StringComparison.OrdinalIgnoreCase)))
         {
@@ -473,18 +539,35 @@ public static class MelodyDevOrchestrator
             release,
             selectedFeatures,
             selectedFlavor.BootModules);
-        initramfs.AddKernelModulePackage(modulePackageSet);
+        bootInitramfs.AddKernelModulePackage(modulePackageSet);
         logger.Info($"Packaged {modulePackageSet.Modules.Count} compressed kernel module(s) for '{release}'.");
 
-        foreach (var pkg in archLock.Packages)
+        var filteredPackages = FilterPackagesForImageProfile(archLock.Packages, options.IncludeHardwareGpuSupport, options.GpuMode);
+
+        // Populate tiny boot initramfs with Stage 1's minimal native packages, and full OS EROFS with the complete userland.
+        var auditMergedFs = new UnixInMemoryFileSystem();
+        var auditBuilder = new InitramfsBuilder(auditMergedFs, initializeSkeleton: true);
+
+        foreach (var pkg in filteredPackages)
         {
-            await using var pkgStream = File.OpenRead(cachedPackages[pkg.Name]);
-            ApkExtractor.ExtractToFileSystem(pkgStream, rootFs, new ApkExtractionOptions
+            var extractOpts = new ApkExtractionOptions
             {
                 StripDocumentationAndHeaders = true,
                 AllowAbsoluteSymlinks = true,
                 AllowOverwrite = false,
-            });
+            };
+
+            if (BootInitramfsPackages.Contains(pkg.Name))
+            {
+                await using var bootPkgStream = File.OpenRead(cachedPackages[pkg.Name]);
+                ApkExtractor.ExtractToFileSystem(bootPkgStream, bootRootFs, extractOpts);
+            }
+
+            await using var osPkgStream = File.OpenRead(cachedPackages[pkg.Name]);
+            ApkExtractor.ExtractToFileSystem(osPkgStream, osRootFs, extractOpts);
+
+            await using var auditPkgStream = File.OpenRead(cachedPackages[pkg.Name]);
+            ApkExtractor.ExtractToFileSystem(auditPkgStream, auditMergedFs, extractOpts);
         }
 
         if (options.IncludeHardwareGpuSupport &&
@@ -496,7 +579,7 @@ public static class MelodyDevOrchestrator
                 logger.Info($"Ensuring bare-metal GPU firmware package '{fwPkg.Name}-{fwPkg.Version}'...");
                 var fwPath = await cache.EnsureArtifactAsync(fwPkg.Url, fwPkg.Sha256, null, cancellationToken).ConfigureAwait(false);
                 await using var fwStream = File.OpenRead(fwPath);
-                ApkExtractor.ExtractToFileSystem(fwStream, rootFs, new ApkExtractionOptions
+                ApkExtractor.ExtractToFileSystem(fwStream, osRootFs, new ApkExtractionOptions
                 {
                     StripDocumentationAndHeaders = true,
                     AllowAbsoluteSymlinks = true,
@@ -505,20 +588,30 @@ public static class MelodyDevOrchestrator
             }
         }
 
-        initramfs.SetNativeShim(await File.ReadAllBytesAsync(shimPath, cancellationToken).ConfigureAwait(false));
-        initramfs.SetInitBinary(await File.ReadAllBytesAsync(initPath, cancellationToken).ConfigureAwait(false));
+        byte[] shimBytes = await File.ReadAllBytesAsync(shimPath, cancellationToken).ConfigureAwait(false);
+        byte[] initBytes = await File.ReadAllBytesAsync(initPath, cancellationToken).ConfigureAwait(false);
+        bootInitramfs.SetNativeShim(shimBytes);
+        bootInitramfs.SetInitBinary(initBytes);
+        auditBuilder.SetNativeShim(shimBytes);
+        auditBuilder.SetInitBinary(initBytes);
 
-        // 4. Audit native ELF closure of Alpine rootfs + /init + libxenoatom_linux.so
-        var closureAudit = ElfInspector.AuditNativeClosure(rootFs);
-        if (!closureAudit.IsValid)
+        // 4. Audit native ELF closure on BOTH the tiny boot initramfs (pre-EROFS) and the full merged OS rootfs.
+        var bootClosureAudit = ElfInspector.AuditNativeClosure(bootRootFs);
+        if (!bootClosureAudit.IsValid)
         {
-            throw new InvalidDataException("Native ELF closure audit failed:" + Environment.NewLine + string.Join(Environment.NewLine, closureAudit.Violations));
+            throw new InvalidDataException("Boot initramfs ELF closure audit failed:" + Environment.NewLine + string.Join(Environment.NewLine, bootClosureAudit.Violations));
+        }
+
+        var mergedClosureAudit = ElfInspector.AuditNativeClosure(auditMergedFs);
+        if (!mergedClosureAudit.IsValid)
+        {
+            throw new InvalidDataException("Merged OS rootfs ELF closure audit failed:" + Environment.NewLine + string.Join(Environment.NewLine, mergedClosureAudit.Violations));
         }
 
         // 5. Pack .NET 11 runtime subset, layered XenoAtom.Melody.App shared framework,
-        //    content-addressed Stage 2 generation + integrity manifest, and distributed DemoApp.
+        //    content-addressed Stage 2 generation + integrity manifest, and distributed DemoApp into melody-os.erofs.
         PackManagedOsIntoInitramfs(
-            initramfs,
+            osBuilder,
             sdkTarballPath,
             sdkArtifact.Version,
             sdkRid,
@@ -527,18 +620,51 @@ public static class MelodyDevOrchestrator
             DevGenerationPrefix,
             logger);
 
-        // 7. Write vmlinuz and initramfs.cpio.gz atomically
+        // 6. Write vmlinuz, tiny zstd initramfs.cpio.zst, and demand-paged melody-os.erofs atomically.
         var finalKernelPath = Path.Combine(outDir, "vmlinuz");
-        var finalInitramfsPath = Path.Combine(outDir, "initramfs.cpio.gz");
+        var finalInitramfsPath = Path.Combine(outDir, "initramfs.cpio.zst");
+        var finalOsImagePath = Path.Combine(outDir, "melody-os.erofs");
         WriteFileAtomic(finalKernelPath, kernelImage);
-        initramfs.WriteToFile(finalInitramfsPath, new InitramfsBuildOptions { CompressGzip = true });
+        bootInitramfs.WriteToFile(finalInitramfsPath, new InitramfsBuildOptions { Compression = InitramfsCompression.Zstd });
+        var erofsResult = ErofsImageBuilder.WriteToFile(osRootFs, finalOsImagePath, new ErofsBuildOptions { VolumeName = "melody-os" });
+
+        string initrdMiB = (new FileInfo(finalInitramfsPath).Length / (1024.0 * 1024.0)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+        string erofsMiB = (erofsResult.TotalBytes / (1024.0 * 1024.0)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+        logger.Info($"Emitted tiny boot initramfs ({initrdMiB} MiB zstd) + read-only EROFS OS image ({erofsMiB} MiB, {erofsResult.FileCount} files, {erofsResult.SymlinkCount} symlinks).");
 
         return new MelodyDevBuildResult(
             finalKernelPath,
             finalInitramfsPath,
             initPath,
             release,
-            modulePackageSet.Modules.Count);
+            modulePackageSet.Modules.Count,
+            finalOsImagePath);
+    }
+
+    internal static IReadOnlyList<LockedApkPackage> FilterPackagesForImageProfile(
+        IReadOnlyList<LockedApkPackage> packages,
+        bool includeHardwareGpuSupport,
+        QemuGpuMode gpuMode)
+    {
+        ArgumentNullException.ThrowIfNull(packages);
+        bool keepGallium = includeHardwareGpuSupport || gpuMode != QemuGpuMode.Software;
+        var filtered = new List<LockedApkPackage>(packages.Count);
+        foreach (var pkg in packages)
+        {
+            if (!includeHardwareGpuSupport && BareMetalGpuIcdPackages.Contains(pkg.Name))
+            {
+                continue;
+            }
+
+            if (!keepGallium && string.Equals(pkg.Name, "mesa-dri-gallium", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            filtered.Add(pkg);
+        }
+
+        return filtered;
     }
 
     /// <summary>

@@ -40,6 +40,7 @@
               "hid",
               "drm",
               "network",
+              "erofs",
               "ext4",
               "vfat"
             ],
@@ -62,6 +63,7 @@
               "hid",
               "drm",
               "network",
+              "erofs",
               "ext4",
               "vfat"
             ],
@@ -638,6 +640,7 @@
               "hid",
               "drm",
               "network",
+              "erofs",
               "ext4",
               "vfat"
             ],
@@ -660,6 +663,7 @@
               "hid",
               "drm",
               "network",
+              "erofs",
               "ext4",
               "vfat"
             ],

@@ -452,21 +452,21 @@ public sealed class ModuleLoader
 
         // Never set IgnoreVerMagic or IgnoreModVersions — preserve kernel release & signature enforcement!
         bool isGzip = modulePath.EndsWith(".ko.gz", StringComparison.OrdinalIgnoreCase);
-        bool isCompressed = isGzip ||
-            modulePath.EndsWith(".ko.xz", StringComparison.OrdinalIgnoreCase) ||
-            modulePath.EndsWith(".ko.zst", StringComparison.OrdinalIgnoreCase);
+        bool isZstd = modulePath.EndsWith(".ko.zst", StringComparison.OrdinalIgnoreCase);
+        bool isCompressed = isGzip || isZstd ||
+            modulePath.EndsWith(".ko.xz", StringComparison.OrdinalIgnoreCase);
 
         ModuleInitFlags flags = isCompressed ? ModuleInitFlags.CompressedFile : ModuleInitFlags.None;
         LinuxResult result = KernelModule.FinitModule(lease.Fd, ReadOnlySpan<byte>.Empty, flags);
 
         // Primary contract: kernel supports CONFIG_MODULE_DECOMPRESS (MODULE_INIT_COMPRESSED_FILE).
-        // Compatibility fallback: if a distro kernel (e.g. Alpine linux-lts) ships .ko.gz
+        // Compatibility fallback: if a distro kernel (e.g. Alpine linux-lts) ships .ko.gz or .ko.zst
         // without CONFIG_MODULE_DECOMPRESS=y, finit_module returns EOPNOTSUPP or EINVAL.
-        // Stream-decompress .ko.gz into a read-only memfd and load via finit_module without touching disk.
-        if (isGzip && result.IsError &&
+        // Stream-decompress into a sealed read-only memfd and load via finit_module without touching disk.
+        if ((isGzip || isZstd) && result.IsError &&
             (result.Error == LinuxError.OperationNotSupported || result.Error == LinuxError.InvalidArgument))
         {
-            LinuxResult fallbackResult = LoadGzipModuleViaMemFd(modulePath);
+            LinuxResult fallbackResult = LoadCompressedModuleViaMemFd(modulePath, isZstd);
             if (fallbackResult.IsSuccess || fallbackResult.Error == LinuxError.FileExists)
             {
                 Volatile.Write(ref _usedUserspaceDecompressionFallback, 1);
@@ -478,7 +478,7 @@ public sealed class ModuleLoader
         return result;
     }
 
-    private static LinuxResult LoadGzipModuleViaMemFd(string modulePath)
+    private static LinuxResult LoadCompressedModuleViaMemFd(string modulePath, bool isZstd)
     {
         var memRes = MemFd.Create("melody-kmod"u8, MemFdFlags.CloExec | MemFdFlags.AllowSealing | MemFdFlags.NoExecSeal);
         if (memRes.IsError)
@@ -499,12 +499,14 @@ public sealed class ModuleLoader
             using (FdLease writeLease = writableMemFd.Borrow())
             {
                 using var compressedStream = new FileStream(modulePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                using var gzip = new GZipStream(compressedStream, CompressionMode.Decompress);
+                using Stream decompressor = isZstd
+                    ? new ZstandardStream(compressedStream, CompressionMode.Decompress)
+                    : new GZipStream(compressedStream, CompressionMode.Decompress);
 
                 long totalWritten = 0;
                 bool checkedElf = false;
                 int read;
-                while ((read = gzip.Read(buffer, 0, buffer.Length)) > 0)
+                while ((read = decompressor.Read(buffer, 0, buffer.Length)) > 0)
                 {
                     if (!checkedElf)
                     {

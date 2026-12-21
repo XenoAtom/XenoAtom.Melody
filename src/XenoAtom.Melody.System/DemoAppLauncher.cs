@@ -313,6 +313,7 @@ public sealed class DemoAppLauncher
                     [
                         _options.DotnetRoot,
                         MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot,
+                        "/mnt/os",
                         "/usr/lib",
                         "/lib",
                         "/etc",

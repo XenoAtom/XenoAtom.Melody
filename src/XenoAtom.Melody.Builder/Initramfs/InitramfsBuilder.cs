@@ -14,6 +14,21 @@ using XenoAtom.UnixTools;
 namespace XenoAtom.Melody.Builder.Initramfs;
 
 /// <summary>
+/// Compression algorithm applied to a Linux initramfs CPIO archive.
+/// </summary>
+public enum InitramfsCompression
+{
+    /// <summary>Uncompressed <c>initramfs.cpio</c>.</summary>
+    None = 0,
+
+    /// <summary>Gzip-compressed <c>initramfs.cpio.gz</c>.</summary>
+    Gzip = 1,
+
+    /// <summary>Zstandard-compressed <c>initramfs.cpio.zst</c> (requires <c>CONFIG_RD_ZSTD=y</c>, ~4–5× faster kernel unpack than gzip).</summary>
+    Zstd = 2,
+}
+
+/// <summary>
 /// Options controlling deterministic initramfs assembly.
 /// </summary>
 public sealed class InitramfsBuildOptions
@@ -39,9 +54,19 @@ public sealed class InitramfsBuildOptions
     public string? KernelRelease { get; set; }
 
     /// <summary>
+    /// Gets or sets the compression algorithm for the output initramfs archive (defaults to <see cref="InitramfsCompression.None"/>).
+    /// Setting <see cref="CompressGzip"/> to <see langword="true"/> selects <see cref="InitramfsCompression.Gzip"/>.
+    /// </summary>
+    public InitramfsCompression Compression { get; set; } = InitramfsCompression.None;
+
+    /// <summary>
     /// Gets or sets whether to emit gzip-compressed output (<c>initramfs.cpio.gz</c>) instead of raw <c>initramfs.cpio</c>.
     /// </summary>
-    public bool CompressGzip { get; set; }
+    public bool CompressGzip
+    {
+        get => Compression == InitramfsCompression.Gzip;
+        set => Compression = value ? InitramfsCompression.Gzip : (Compression == InitramfsCompression.Gzip ? InitramfsCompression.None : Compression);
+    }
 }
 
 /// <summary>
@@ -347,14 +372,23 @@ public sealed class InitramfsBuilder
 
         NormalizeTree(FileSystem.RootDirectory, options);
 
-        if (options.CompressGzip)
+        switch (options.Compression)
         {
-            using var gzip = new GZipStream(outputStream, CompressionLevel.Optimal, leaveOpen: true);
-            WriteArchive(gzip);
-        }
-        else
-        {
-            WriteArchive(outputStream);
+            case InitramfsCompression.Gzip:
+            {
+                using var gzip = new GZipStream(outputStream, CompressionLevel.Optimal, leaveOpen: true);
+                WriteArchive(gzip);
+                break;
+            }
+            case InitramfsCompression.Zstd:
+            {
+                using var zstd = new ZstandardStream(outputStream, CompressionLevel.Optimal, leaveOpen: true);
+                WriteArchive(zstd);
+                break;
+            }
+            default:
+                WriteArchive(outputStream);
+                break;
         }
     }
 
