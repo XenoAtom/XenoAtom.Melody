@@ -159,7 +159,7 @@ Until Stage 2 is ready, PID 1 counts panics, not individual records or oopses. P
 | `melody.test_crash=system-start` | Crash Stage 2 on purpose before it is ready, each time, to test the [rollback](#generations-and-recovery) |
 | `melody.test_crash=system-ready` | Crash Stage 2 on purpose one second after it is ready, once per boot, to test its restart and the [crash reports](#crash-reports) |
 
-With `system-start,<generation>` or `system-ready,<generation>`, only the Stage 2 of that generation crashes. `melody-builder dev --append` sets these switches.
+With `system-start,<generation>` or `system-ready,<generation>`, only the Stage 2 of that generation crashes. `melody-builder dev --append` sets these switches, and the [boot tests](06-build-qemu-and-mcp.md#boot-tests) use them.
 
 Without UEFI, such as with the direct boot of QEMU, only the console shows the panic.
 

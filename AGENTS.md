@@ -21,6 +21,8 @@ dotnet build -c Release
 dotnet test -c Release
 ```
 
+With QEMU installed, `dotnet test` also boots Melody in VMs (`src/XenoAtom.Melody.VmTests/`, see `doc/01-design/06-build-qemu-and-mcp.md`). Skip that in a quick run with `--filter "TestCategory!=VM"`; run it after changes to PID 1, System, the log service or the image.
+
 All tests must pass and docs must be updated before submitting.
 
 ## Contribution Rules (Do/Don't)

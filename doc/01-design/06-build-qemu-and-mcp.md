@@ -9,7 +9,7 @@ Run ordinary solution commands from `src` (or pass `src/XenoAtom.Melody.slnx`) s
 | Command | Contract |
 | :--- | :--- |
 | `dotnet build -c Release -warnaserror` | Managed projects (plus incremental Linux `libxenoatom_linux.so` shim build on Linux hosts); no hidden OS-image/QEMU download or NativeAOT publish |
-| `dotnet test -c Release --no-build` | Cross-host tests; skips Linux-only or missing-ICD/QEMU tests cleanly on hosts that lack them; full Linux suite runs in `ubuntu-latest` CI |
+| `dotnet test -c Release --no-build` | Cross-host tests and, with QEMU, the [boot tests](#boot-tests), whose first run downloads the pinned artifacts like `dev`; skips Linux-only or missing-ICD/QEMU tests cleanly on hosts that lack them; full Linux suite runs in `ubuntu-latest` CI |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- dev` | End-to-end single command on Windows, Linux, and macOS: fetches pinned Alpine `v3.25` substrate, `.NET 11` runtime, and Zig `0.14.0`, cross-builds Stage 1 NativeAOT `/init` + `libxenoatom_linux.so` + Stage 2, emits a production split image (`out/dev-<arch>/{vmlinuz,initramfs.cpio.zst,melody-os.erofs}` — ~10 MiB zstd boot initramfs + demand-paged read-only EROFS OS image), ensures QEMU (`winget`/`apt-get`/`apk`/`dnf`/`pacman`/`brew`), probes `/dev/kvm`/WHPX/HVF with TCG fallback (`+rdrand`, `sata=off`, `loglevel=3`, `--verbose-kernel` opt-in), and boots windowed (or auto-headless on Linux without `DISPLAY`/`WAYLAND_DISPLAY`) with live serial streaming. Pass `--persistent` (or `--disk <path> --disk-size <MiB>`) to attach a persistent `virtio-blk` disk formatted on first boot by the in-guest Melody Installer (`melody.install=auto`). `--append "<arguments>"` adds to the end of the kernel command line. Also wired as default F5 profile in `Properties/launchSettings.json` |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- usb` | Build a flashable UEFI image for bare metal, with GPU drivers and firmware; `--test-qemu` boots it in QEMU. See [Storage and UEFI](#storage-and-uefi) |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- build` | Fetch/verify pinned packages, assemble compressed module tree + Alpine rootfs + shim + supplied `/init`, audit ELF64 closure, emit `vmlinuz` + `initramfs.cpio.gz` (and optional UEFI GPT/FAT32 disk); pass `--with-managed-os` to also pack the prebuilt `.NET 11` runtime, content-addressed `XenoAtom.Melody.App`, Stage 2 host generation + `generation-manifest.json`, and `/melody/apps/melody.demo/` |
@@ -109,6 +109,43 @@ Use virtio-serial for portable sync; 9p/virtiofs are optional. Require TCG corre
 Upstream QEMU has no uniform official portable bundle across all hosts.[^qemu-download] `QemuProvisioner` locates an existing install (`MELODY_QEMU_PATH`, `PATH`, `C:\Program Files\qemu`, `/opt/homebrew/bin`, `/usr/bin`, `/usr/local/bin`, `/usr/libexec`) and, in `melody-builder dev` (when online and unless `--no-install-qemu` is passed), automatically installs QEMU via the host's official package manager (`winget` on Windows, `brew` on macOS, or `apt-get`/`apk`/`dnf`/`pacman` on Linux).
 
 `QemuProfileBuilder.DetectHostAccelerationAvailable` probes `/dev/kvm` read/write access on Linux so `accel=auto` selects KVM when permitted and falls back cleanly to TCG otherwise. On Unix hosts, `MelodyDevOrchestrator` keeps per-VM `AF_UNIX` socket directories under the 108-byte `sun_path` limit (shortening to `/tmp/melody-vm-<hash>` when workspace paths are deep) and falls back to headless mode if neither `DISPLAY` nor `WAYLAND_DISPLAY` is set. On Windows, control channels bind strictly to loopback `127.0.0.1` (`QmpClient` also guards against peer EOF racing an already-received reply such as `quit`). Keep control channels private and restrict output paths to runner-owned locations.
+
+## Boot Tests
+
+`XenoAtom.Melody.VmTests` builds an image of the current sources, starts it in QEMU exactly like `dev`, and checks a boot from a blank disk, a power cut, a crash of Stage 2 and the rollback of a bad update. All of it is part of `dotnet test`:
+
+```sh
+cd src
+dotnet test -c Release                               # everything
+dotnet test XenoAtom.Melody.VmTests -c Release       # only the boot tests
+dotnet test -c Release --filter "TestCategory!=VM"   # everything else
+```
+
+| Variable | Effect |
+| :--- | :--- |
+| `MELODY_VM_TESTS=0` | The boot tests are inconclusive, as without QEMU |
+| `MELODY_VM_IMAGE=<folder>` | Use the image in the output folder of `dev` instead of building one. The test of the rollback still builds its update |
+| `MELODY_VM_COUNT=<n>` | How many VMs run at the same time. The default is 3, and they need 4.5 GiB of memory |
+
+A test is a method in a class that derives from `VmTest`:
+
+```csharp
+using VmDisk disk = VmDisk.CreateBlank();
+await using (MelodyVm vm = await MelodyVm.StartAsync(new() { Disk = disk }))
+{
+    await vm.Console.WaitForAsync("Confirmed active generation");
+} // Ends QEMU at once, like a power cut
+
+await using MelodyVm again = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.recovery=1"] });
+await again.Console.WaitForAsync("melody-recovery> ");
+string status = await again.Console.RunAsync("status");
+```
+
+- **Waits:** Wait for a text, never for a time. `WaitForAsync` continues after its last match, so a second wait for the same text means its next occurrence. It fails after 60 seconds (six times longer with TCG), or at once when QEMU ends or the kernel panics, and shows the last 60 lines of the console.
+- **Failures:** A test that fails leaves `serial.log` and `screenshot.png` of each VM in `out/vm-tests/tests/<class>.<test>/` until the next run, and attaches them to its result.
+- **Faults:** The [kernel parameters for tests](02-boot-and-self-hosting.md#failures-of-pid-1) crash Stage 2 or open the recovery console. `VmImage.BuildAsync("label")` builds the same sources as another generation.
+- **Isolation:** Each VM has its own ports, disk and folder. A checkout runs the boot tests once at a time: a second run waits. The image is built in `out/vm-tests/artifacts` and not in `obj/` of the projects, which `dotnet test` uses at the same time.
+- **Interrupted runs:** `QemuRunner` writes the process id and start time of QEMU to `qemu.pid`. The next run ends the QEMU processes that are still there, and no others.
 
 ## QMP and MCP
 

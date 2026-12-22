@@ -59,6 +59,8 @@ dotnet build -c Release -warnaserror
 dotnet test -c Release --no-build
 ```
 
+With QEMU installed, this also [boots Melody in virtual machines](doc/01-design/06-build-qemu-and-mcp.md#boot-tests). Add `--filter "TestCategory!=VM"` to skip that.
+
 Verify Linux `v7.3` syscall specs and pinned Alpine `v3.25` substrate hashes:
 
 ```sh
