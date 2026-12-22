@@ -49,9 +49,12 @@ public sealed class LogServiceHostTests
     {
         var host = new LogServiceHost();
         LogServiceHost.Source source = EndSource(host, 7, sent: true);
-        host.Dispose();
+        LogServiceHost.Source? late;
+        using (host.OpenSource(out late)) host.Dispose();
         Assert.IsTrue(source.Socket.IsClosed);
         Assert.IsNull(host.OpenSource(out _), "No process gets a socket that nobody reads.");
+        host.Register(late!, new LogSource("late", "gen", "process", 8));
+        Assert.IsTrue(late!.Socket.IsClosed);
         host.Stop();
     }
 

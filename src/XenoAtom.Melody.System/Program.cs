@@ -61,8 +61,8 @@ public static class Program
             _ = SystemTestCrash.CrashWhenReadyAsync(bootConfig, host.GenerationId, () => host.IsReadySignaled, logService.Kill, cts.Token);
             int exitCode = await host.RunAsync(cts.Token).ConfigureAwait(false);
             // PID 1 asked, so the machine stops. System also ends by itself, for a rebuild: then the boot goes on, and the service ends
-            // when it sees the end of this process.
-            if (cts.IsCancellationRequested) logService.Stop();
+            // when it sees the end of this process. PID 1 also stops a System that did not get ready, and the boot then goes on too.
+            if (cts.IsCancellationRequested && host.IsReadySignaled) logService.Stop();
             return exitCode;
         }
         catch (Exception ex)

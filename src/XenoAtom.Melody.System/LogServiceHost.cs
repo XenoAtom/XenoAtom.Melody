@@ -83,6 +83,12 @@ internal sealed class LogServiceHost : IDisposable
         lock (_lock)
         {
             source.Identity = identity;
+            if (_stopped)
+            {
+                source.Dispose();
+                return;
+            }
+
             _sources.Add(source);
             Send(source);
         }
