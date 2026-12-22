@@ -190,11 +190,17 @@ public static unsafe class UnixSocket
     /// <summary><c>SOL_SOCKET</c> socket option level (1 on x86_64 and aarch64).</summary>
     public const int SolSocket = 1;
 
+    /// <summary><c>SO_TYPE</c> socket option (3).</summary>
+    public const int SoType = 3;
+
     /// <summary><c>SO_PEERCRED</c> socket option (17 on x86_64 and aarch64).</summary>
     public const int SoPeerCred = 17;
 
     /// <summary><c>SO_PEERPIDFD</c> socket option (77 on x86_64 and aarch64).</summary>
     public const int SoPeerPidFd = 77;
+
+    /// <summary><c>SO_PASSRIGHTS</c> socket option (83 on x86_64 and aarch64, Linux 6.16).</summary>
+    public const int SoPassRights = 83;
 
     /// <summary><c>SCM_RIGHTS</c> ancillary control message type (1).</summary>
     public const int ScmRights = 1;
@@ -269,6 +275,19 @@ public static unsafe class UnixSocket
         return LinuxResult.FromRaw(LinuxSyscall.Syscall5(LinuxSyscallId.SetSockOpt, socketFd.RawFd, SolSocket, SoSndBufForce, (nint)(&bytes), sizeof(int)));
     }
 
+    /// <summary>
+    /// Sets whether the peer of <paramref name="socketFd"/> can send descriptors to it, with <c>SO_PASSRIGHTS</c>. When it cannot, its <see cref="SendMsg"/> with
+    /// descriptors fails with <see cref="LinuxError.OperationNotPermitted"/>. By default it can.
+    /// </summary>
+    /// <param name="socketFd">The socket that receives.</param>
+    /// <param name="isAllowed">Whether descriptors can come.</param>
+    /// <returns><see cref="LinuxResult.Success"/>, or <see cref="LinuxError.ProtocolNotAvailable"/> before Linux 6.16.</returns>
+    public static LinuxResult SetPassRights(BorrowedFd socketFd, bool isAllowed)
+    {
+        int value = isAllowed ? 1 : 0;
+        return LinuxResult.FromRaw(LinuxSyscall.Syscall5(LinuxSyscallId.SetSockOpt, socketFd.RawFd, SolSocket, SoPassRights, (nint)(&value), sizeof(int)));
+    }
+
     /// <summary>Binds a UNIX domain socket to a filesystem path or abstract name (when starting with a NUL byte).</summary>
     public static LinuxResult Bind(BorrowedFd socketFd, ReadOnlySpan<byte> address)
     {
@@ -309,6 +328,17 @@ public static unsafe class UnixSocket
     /// <summary>Shuts down read/write halves of a socket via <c>shutdown(2)</c>.</summary>
     public static LinuxResult Shutdown(BorrowedFd socketFd, ShutdownHow how) =>
         LinuxResult.FromRaw(LinuxSyscall.Syscall2(LinuxSyscallId.Shutdown, socketFd.RawFd, (int)how));
+
+    /// <summary>Queries the type of a socket via <c>getsockopt(SOL_SOCKET, SO_TYPE)</c>.</summary>
+    /// <param name="socketFd">The descriptor. It can be of any kind.</param>
+    /// <returns>The type without flags, or <see cref="LinuxError.NotASocket"/> if the descriptor is something else.</returns>
+    public static LinuxResult<SocketType> GetSocketType(BorrowedFd socketFd)
+    {
+        int type = 0;
+        uint len = sizeof(int);
+        nint raw = LinuxSyscall.Syscall5(LinuxSyscallId.GetSockOpt, socketFd.RawFd, SolSocket, SoType, (nint)(&type), (nint)(&len));
+        return LinuxError.TryGetError(raw, out var err) ? err : LinuxResult<SocketType>.Success((SocketType)type);
+    }
 
     /// <summary>
     /// Queries peer process credentials via <c>getsockopt(SOL_SOCKET, SO_PEERCRED)</c>.
