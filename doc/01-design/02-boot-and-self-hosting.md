@@ -141,7 +141,7 @@ Without UEFI, such as with the direct boot of QEMU, only the console shows the p
 - **Admission:** One background thread receives one crash at a time. It accepts up to five per component in any 60 seconds and tracks up to 256 active components. It rejects the rest. The supervisor chooses the component's cgroup, not the process.
 - **Time:** The deadline starts at acceptance. It cannot interrupt filesystem operations or bound the wait in the queue. The reporter closes the socket before flushing files. Supervision never joins the reporter, but shutdown still syncs the disk and can lose a report in progress.
 - **Cut dumps:** Small mappings come first. The reporter saves whole Zstandard frames up to the compressed size limit. If a limit cuts the dump or the kernel stops early, the report marks it incomplete.
-- **Failures:** Boot continues if reporting cannot start. A failed dump does not prevent a short report. Files are flushed before publication; the next write removes interrupted `.partial` files.
+- **Failures:** Boot continues if reporting cannot start. A failed dump does not prevent a short report. Files are flushed before publication. The kernel log and process dump writers can run at the same time, so each removes only its own interrupted `.partial` files.
 - **Reading:** `crashes` in the recovery console lists the reports, those of the kernel included, and shows the newest one. Reports and dumps hold data of the process: [only root can read them](04-capabilities-and-security.md#spawn-confinement).
 
 ## Filesystem and Persistence

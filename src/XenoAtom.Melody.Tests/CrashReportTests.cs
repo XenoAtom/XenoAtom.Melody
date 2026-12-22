@@ -230,6 +230,23 @@ public sealed class CrashReportTests
     }
 
     [TestMethod]
+    public void KernelAndProcessReportsDoNotRemoveEachOthersPendingWrites()
+    {
+        var store = new CrashReportStore(_root);
+        string process = store.Prepare("app", 42);
+        using var dump = store.CreateDump(process);
+        dump.Write("memory"u8);
+        string kernel = store.Prepare(KernelCrashLog.Component, 0);
+        Assert.AreEqual("000002-kernel-0", kernel);
+        Assert.AreEqual(process + ".core.zst", dump.Complete().Name);
+
+        string partial = Path.Combine(_root, kernel + ".txt.partial");
+        File.WriteAllText(partial, "writing");
+        Assert.AreEqual("000003-app-43", store.Prepare("app", 43));
+        Assert.IsTrue(File.Exists(partial));
+    }
+
+    [TestMethod]
     public void Store_CleansUpAFailedPublishWithoutReplacingAnExistingReport()
     {
         var store = new CrashReportStore(_root);

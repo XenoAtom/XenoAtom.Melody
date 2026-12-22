@@ -15,7 +15,7 @@ namespace XenoAtom.Melody.Diagnostics;
 
 /// <summary>
 /// A directory of crash reports and full dumps, which only root can read. Each file name starts with a number that grows, so
-/// that the order does not depend on the clock. One thread writes to it.
+/// that the order does not depend on the clock. The kernel log and the process dump receiver each have one writer.
 /// </summary>
 internal sealed class CrashReportStore
 {
@@ -65,6 +65,7 @@ internal sealed class CrashReportStore
     internal string Prepare(string component, int pid)
     {
         CreatePrivateDirectory(_directory);
+        bool kernel = component == KernelCrashLog.Component && pid == 0;
         long last = 0;
         foreach (string path in Directory.EnumerateFiles(_directory))
         {
@@ -72,8 +73,11 @@ internal sealed class CrashReportStore
             bool partial = name.EndsWith(PartialExtension, StringComparison.Ordinal);
             if (partial) name = name[..^PartialExtension.Length];
             if (!TryParse(name, out long number, out _)) continue;
-            if (partial) File.Delete(path);
-            else last = Math.Max(last, number);
+            // The other writer may still be streaming a dump or publishing a report. Reserve its number, not its file.
+            if (partial && kernel == name.EndsWith($"-{KernelCrashLog.Component}-0{ReportExtension}", StringComparison.Ordinal))
+                File.Delete(path);
+            else
+                last = Math.Max(last, number);
         }
 
         if (last == long.MaxValue) throw new IOException("Crash report numbers exhausted.");
