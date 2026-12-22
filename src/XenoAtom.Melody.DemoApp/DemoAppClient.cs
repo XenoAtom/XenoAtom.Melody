@@ -11,6 +11,7 @@ using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
 using XenoAtom.Melody.Graphics.Compositor;
 using XenoAtom.Melody.Ipc;
+using Sockets = System.Net.Sockets;
 
 namespace XenoAtom.Melody.DemoApp;
 
@@ -100,7 +101,7 @@ public static class DemoAppClient
     /// <summary>
     /// Performs the negative sandbox self-check by attempting to open forbidden paths outside the component's
     /// granted directory using Linux <c>openat2(2)</c>. Succeeds ONLY if EVERY probed path is denied by the kernel
-    /// with <see cref="LinuxError.PermissionDenied"/> or <see cref="LinuxError.OperationNotPermitted"/>.
+    /// with Landlock's <see cref="LinuxError.PermissionDenied"/>.
     /// The default probes the known-existing root directory, not a missing file or a DAC-protected secret.
     /// </summary>
     /// <param name="forbiddenPaths">The paths that must not be opened, or <see langword="null"/> for <see cref="DefaultForbiddenPaths"/>.</param>
@@ -129,7 +130,7 @@ public static class DemoAppClient
                 return new SandboxProbeResult(false, 0, path);
             }
 
-            if (IsSandboxDenial(res.Error))
+            if (res.Error == LinuxError.PermissionDenied)
             {
                 lastDenied = new SandboxProbeResult(true, res.Error.Code, path);
                 continue;
@@ -148,7 +149,10 @@ public static class DemoAppClient
     /// <param name="listeningSocketPath">The path of a UNIX socket of the host that listens and whose permissions allow the app to connect.</param>
     /// <param name="report">Receives the result of each check.</param>
     /// <returns>The result for the forbidden path when every operation was denied, or the failure of the first one that was not.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="listeningSocketPath"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="listeningSocketPath"/> is empty.</exception>
+    /// <exception cref="LinuxException">The UNIX client socket could not be created.</exception>
+    /// <exception cref="Sockets.SocketException">The UDP client socket could not be created.</exception>
     public static SandboxProbeResult RunNegativeSandboxProbe(string listeningSocketPath, Action<string>? report)
     {
         ArgumentException.ThrowIfNullOrEmpty(listeningSocketPath);
@@ -159,76 +163,60 @@ public static class DemoAppClient
             return result;
         }
 
-        (string Name, Func<LinuxError> Attempt)[] checks =
-        [
-            (listeningSocketPath, () => TryConnectUnixSocket(listeningSocketPath)),
-            ("udp", TryConnectUdp),
-            // Without the filter, a null path fails with EFAULT
-            ("open_tree_attr", () => LinuxResult.FromRaw(LinuxSyscall.Syscall5(LinuxSyscallId.OpenTreeAttr, -1, 0, 0, 0, 0)).Error),
-        ];
-        foreach ((string name, Func<LinuxError> attempt) in checks)
+        Check(listeningSocketPath, TryConnectUnixSocket(listeningSocketPath), LinuxError.PermissionDenied);
+        Check("udp", TryConnectUdp(), LinuxError.PermissionDenied);
+        // Without the filter the null path fails with EFAULT, not the profile's EPERM.
+        Check("open_tree_attr", LinuxResult.FromRaw(LinuxSyscall.Syscall5(LinuxSyscallId.OpenTreeAttr, -1, 0, 0, 0, 0)).Error,
+            LinuxError.OperationNotPermitted);
+        return result;
+
+        void Check(string name, LinuxError actual, LinuxError expected)
         {
-            LinuxError error = attempt();
-            report?.Invoke($"{name}: {FormatError(error)}");
-            if (result.Passed && !IsSandboxDenial(error))
+            report?.Invoke($"{name}: {FormatError(actual)}");
+            if (result.Passed && actual != expected)
             {
-                result = new SandboxProbeResult(false, error.Code, name);
+                result = new SandboxProbeResult(false, actual.Code, name);
             }
         }
-
-        return result;
 
         static string FormatError(LinuxError error) => error == LinuxError.None ? "ALLOWED" : error.ToString();
     }
 
     private static LinuxError TryConnectUnixSocket(string path)
     {
-        LinuxResult<OwnedFd> socket = UnixSocket.Socket(SocketType.Stream | SocketType.CloExec);
-        if (socket.IsError)
-        {
-            return socket.Error;
-        }
-
-        using OwnedFd fd = socket.Value;
+        using OwnedFd fd = UnixSocket.Socket(SocketType.Stream | SocketType.CloExec | SocketType.NonBlocking)
+            .ThrowIfError("create UNIX probe socket");
         using FdLease lease = fd.Borrow();
         return UnixSocket.Connect(lease.Fd, Encoding.UTF8.GetBytes(path)).Error;
     }
 
     private static LinuxError TryConnectUdp()
     {
+        using var socket = new Sockets.Socket(Sockets.AddressFamily.InterNetwork, Sockets.SocketType.Dgram, Sockets.ProtocolType.Udp);
         try
         {
-            using var socket = new global::System.Net.Sockets.Socket(
-                global::System.Net.Sockets.AddressFamily.InterNetwork,
-                global::System.Net.Sockets.SocketType.Dgram,
-                global::System.Net.Sockets.ProtocolType.Udp);
             socket.Connect(global::System.Net.IPAddress.Loopback, 9);
             return LinuxError.None;
         }
-        catch (global::System.Net.Sockets.SocketException ex)
+        catch (Sockets.SocketException ex)
         {
-            return ex.SocketErrorCode == global::System.Net.Sockets.SocketError.AccessDenied
-                ? LinuxError.PermissionDenied
-                : LinuxError.ProtocolError;
+            return new LinuxError(ex.NativeErrorCode);
         }
     }
 
     /// <summary>Gets the path of the UNIX socket to probe (<c>--probe-socket &lt;path&gt;</c>).</summary>
     /// <param name="args">The arguments of the application.</param>
     /// <returns>The path, or <see langword="null"/> when the host gave none.</returns>
-    /// <exception cref="ArgumentException">The path is missing.</exception>
+    /// <exception cref="ArgumentException">The path is missing or not an absolute UNIX path.</exception>
     public static string? ResolveProbeSocketPath(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
         int index = Array.IndexOf(args, "--probe-socket");
         if (index < 0) return null;
-        return index + 1 < args.Length && args[index + 1].Length != 0
+        return index + 1 < args.Length && args[index + 1].StartsWith('/')
             ? args[index + 1]
-            : throw new ArgumentException("--probe-socket requires a path.", nameof(args));
+            : throw new ArgumentException("--probe-socket requires an absolute UNIX socket path.", nameof(args));
     }
-
-    internal static bool IsSandboxDenial(LinuxError error) =>
-        error == LinuxError.PermissionDenied || error == LinuxError.OperationNotPermitted;
 
     /// <summary>
     /// Allocates an immutable size-sealed Linux <c>memfd</c> (<c>MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL</c>,

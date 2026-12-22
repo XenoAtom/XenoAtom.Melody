@@ -46,13 +46,13 @@ The demo's startup socket is a launch-bound bearer capability, not authenticated
 by the socketpair creator's `SO_PEERCRED`. Its binary protocol checks exact message
 types, correlation IDs, flags, lengths and FD counts. The compositor accepts only
 immutable, non-executable sealed memfd backing for this protocol, verified before
-ownership transfer with `Detach`. The sandbox diagnostic must be refused the
-known-existing root directory, a UNIX socket on which the launcher listens and whose
-permissions allow every user, a UDP socket and the `open_tree_attr` syscall. Missing
-files and non-Linux simulation do not count as a denial.
+ownership transfer with `Detach`. The demo expects `EACCES` when opening `/` or
+connecting to the launcher's public UNIX socket or a UDP port, and `EPERM` for
+`open_tree_attr`. The launcher closes and unlinks its socket after verification,
+before the live session.
 
-`LogLandlockDenials` copies what Landlock refuses to the log with `LandlockDenialLog`.
-The confinement does not depend on it: a kernel without the tracepoints only gives a warning.
+`LogLandlockDenials` enables [best-effort tracing](../../doc/01-design/04-capabilities-and-security.md).
+Missing tracepoints produce a warning, not a change to confinement.
 
 ## Verification and integration limits
 

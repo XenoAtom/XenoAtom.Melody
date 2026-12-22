@@ -16,6 +16,7 @@ using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Graphics.Compositor;
 using XenoAtom.Melody.Ipc;
 using XenoAtom.Melody.Runtime;
+using Sockets = System.Net.Sockets;
 
 namespace XenoAtom.Melody.SystemHost;
 
@@ -89,12 +90,6 @@ public sealed record DemoAppLiveSession(int Width, int Height, TimeSpan FrameInt
 /// </summary>
 public sealed class DemoAppLauncher
 {
-    /// <summary>
-    /// A named UNIX socket on which the launcher listens while it verifies the demo app. Its permissions allow every user to
-    /// connect, so that only Landlock can refuse it to the app.
-    /// </summary>
-    internal const string ProbeSocketPath = "/run/melody-demo-probe.sock";
-
     /// <summary>The surface of the demo app shown by the host.</summary>
     public const uint SurfaceId = 1;
 
@@ -284,7 +279,7 @@ public sealed class DemoAppLauncher
         OwnedFd childSocketFd = pairRes.Value.Second;
         OwnedFd? stderrReadFd = null;
         OwnedFd? stderrWriteFd = null;
-        OwnedFd? probeSocketFd = null;
+        Sockets.Socket? probeSocket = null;
         SeqPacketChannel? brokerChannel = null;
         SupervisedProcess? process = null;
         ComponentInstanceBinding? binding = null;
@@ -303,7 +298,8 @@ public sealed class DemoAppLauncher
                 (stderrReadFd, stderrWriteFd) = stderrPipeRes.Value;
             }
 
-            probeSocketFd = ListenOnProbeSocket();
+            string probePath = $"/run/melody-demo-probe-{Guid.NewGuid():N}.sock";
+            probeSocket = ListenOnProbeSocket(probePath);
 
             string demoDir = Path.GetDirectoryName(Path.GetFullPath(demoDll)) ?? "/melody/bin";
             var env = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -341,7 +337,7 @@ public sealed class DemoAppLauncher
                         "--ipc-fd",
                         DemoAppIpcCodec.DefaultIpcFd.ToString(CultureInfo.InvariantCulture),
                         "--probe-socket",
-                        ProbeSocketPath,
+                        probePath,
                         .. live is null ? Array.Empty<string>() : ["--live", string.Create(CultureInfo.InvariantCulture, $"{live.Width}x{live.Height}")],
                     ],
                     Environment = env,
@@ -416,6 +412,10 @@ public sealed class DemoAppLauncher
                 checkPeerAlive,
                 logger: _logger).ConfigureAwait(false);
 
+            // The probe runs before Hello. Do not retain the listener throughout a live session.
+            probeSocket.Dispose();
+            probeSocket = null;
+
             if (ipcResult.Succeeded && live is not null)
             {
                 ipcResult = ipcResult with { Summary = FormatVerifiedSummary(ipcResult) };
@@ -467,6 +467,7 @@ public sealed class DemoAppLauncher
         }
         finally
         {
+            probeSocket?.Dispose();
             // Even a cleanly exited parent can leave descendants in its cgroup.
             // Stop/reap first; neither a lease nor a duplicated surface FD revokes a child.
             try
@@ -486,28 +487,21 @@ public sealed class DemoAppLauncher
                 childSocketFd.Dispose();
                 stderrReadFd?.Dispose();
                 stderrWriteFd?.Dispose();
-                if (probeSocketFd is not null)
-                {
-                    probeSocketFd.Dispose();
-                    _ = LinuxFs.UnlinkAt(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(ProbeSocketPath));
-                }
                 process?.Dispose();
             }
         }
     }
 
-    private static OwnedFd ListenOnProbeSocket()
+    internal static Sockets.Socket ListenOnProbeSocket(string path)
     {
-        byte[] path = Encoding.UTF8.GetBytes(ProbeSocketPath);
-        OwnedFd socket = UnixSocket.Socket(SocketType.Stream | SocketType.CloExec).ThrowIfError("create demo probe socket");
+        // A bound UnixDomainSocketEndPoint owns its pathname until Dispose, including on setup failure.
+        var socket = new Sockets.Socket(Sockets.AddressFamily.Unix, Sockets.SocketType.Stream, Sockets.ProtocolType.Unspecified);
         try
         {
-            using FdLease lease = socket.Borrow();
-            _ = LinuxFs.UnlinkAt(BorrowedFd.AtFdCwd, path); // Left by a host that was killed
-            UnixSocket.Bind(lease.Fd, path).ThrowIfError("bind demo probe socket");
-            // Only root can replace an entry of /run, so this cannot be another file
-            LinuxFs.FchmodAt(BorrowedFd.AtFdCwd, path, 0x1B6 /* 0666 */).ThrowIfError("chmod demo probe socket");
-            UnixSocket.Listen(lease.Fd, 1).ThrowIfError("listen on demo probe socket");
+            socket.Bind(new Sockets.UnixDomainSocketEndPoint(path));
+            // DAC must allow the demo user to connect so that the probe measures Landlock.
+            LinuxFs.FchmodAt(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), 0x1B6 /* 0666 */).ThrowIfError("chmod demo probe socket");
+            socket.Listen(1);
             return socket;
         }
         catch
@@ -622,7 +616,7 @@ public sealed class DemoAppLauncher
 
         // Send HelloAck (status 0 = ok, 1 = sandbox probe failed).
         bool sandboxPassed = hello.SandboxProbePassed && hello.ProbedPath == "/" &&
-            (hello.SandboxProbeErrno == LinuxError.PermissionDenied.Code || hello.SandboxProbeErrno == LinuxError.OperationNotPermitted.Code);
+            hello.SandboxProbeErrno == LinuxError.PermissionDenied.Code;
         uint helloStatus = sandboxPassed ? 0u : 1u;
         byte[] helloAckPayload = DemoAppIpcCodec.EncodeHelloAck(clientId, helloStatus);
         if (!TrySendWithRetry(channel, DemoAppIpcCodec.MsgHelloAck, helloMsg.Header.CorrelationId, helloAckPayload, deadline, cancellationToken))

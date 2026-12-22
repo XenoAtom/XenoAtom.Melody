@@ -47,14 +47,48 @@ public sealed class DemoAppProtocolTests
     [TestMethod]
     public void SandboxProbe_DoesNotTreatMissingFilesOrUnsupportedHostsAsConfinement()
     {
-        Assert.IsFalse(DemoAppClient.IsSandboxDenial(LinuxError.NoSuchFileOrDirectory));
-        Assert.IsTrue(DemoAppClient.IsSandboxDenial(LinuxError.PermissionDenied));
-        Assert.IsTrue(DemoAppClient.IsSandboxDenial(LinuxError.OperationNotPermitted));
         CollectionAssert.AreEqual(new[] { "/" }, DemoAppClient.DefaultForbiddenPaths.ToArray());
+        Assert.IsNull(DemoAppClient.ResolveProbeSocketPath([]));
+        Assert.AreEqual("/run/host.sock", DemoAppClient.ResolveProbeSocketPath(["--probe-socket", "/run/host.sock"]));
+        Assert.ThrowsExactly<ArgumentException>(() => DemoAppClient.ResolveProbeSocketPath(["--probe-socket"]));
+        Assert.ThrowsExactly<ArgumentException>(() => DemoAppClient.ResolveProbeSocketPath(["--probe-socket", "--live", "640x360"]));
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
         {
             Assert.IsFalse(DemoAppClient.RunNegativeSandboxProbe().Passed);
             Assert.IsFalse(DemoAppClient.RunNegativeSandboxProbe("/run/probe.sock", report: null).Passed);
+            return;
+        }
+
+        string missing = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var result = DemoAppClient.RunNegativeSandboxProbe([missing]);
+        Assert.IsFalse(result.Passed);
+        Assert.AreEqual(LinuxError.NoSuchFileOrDirectory.Code, result.ObservedErrno);
+    }
+
+    [TestMethod]
+    public void ProbeSocketOwnsOnlyThePathItBoundAndRemovesItOnDispose()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
+            Assert.Inconclusive("Requires Linux pathname sockets.");
+
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = Path.Combine(root.FullName, "probe.sock");
+            using (var listener = DemoAppLauncher.ListenOnProbeSocket(path))
+            {
+                Assert.ThrowsExactly<global::System.Net.Sockets.SocketException>(() => DemoAppLauncher.ListenOnProbeSocket(path));
+                using var client = UnixSocket.Socket(SocketType.Stream | SocketType.CloExec | SocketType.NonBlocking).ThrowIfError();
+                using var lease = client.Borrow();
+                UnixSocket.Connect(lease.Fd, global::System.Text.Encoding.UTF8.GetBytes(path)).ThrowIfError();
+            }
+
+            Assert.IsFalse(File.Exists(path));
+            using var next = DemoAppLauncher.ListenOnProbeSocket(path);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
         }
     }
 
@@ -344,7 +378,12 @@ public sealed class DemoAppProtocolTests
     [TestMethod]
     public async Task EndToEndIpcRoundTrip_RejectsSandboxProbeFailureAndUnsealedSurface()
     {
-        // Case 1: Sandbox probe failed (forbidden path was NOT denied) -> broker rejects Hello immediately!
+        // Reject both an explicit failure and a claimed success with the wrong errno for Landlock.
+        foreach (var probe in new[]
+        {
+            new SandboxProbeResult(false, 0, "/etc/shadow"),
+            new SandboxProbeResult(true, LinuxError.OperationNotPermitted.Code, "/"),
+        })
         {
             var (brokerTransport, clientTransport) = InMemorySeqPacketPair.Create();
             using var brokerChannel = new SeqPacketChannel(brokerTransport);
@@ -357,7 +396,7 @@ public sealed class DemoAppProtocolTests
             Task<DemoAppExecutionResult> clientTask = DemoAppClient.RunProtocolSessionAsync(
                 clientChannel,
                 TimeSpan.FromSeconds(5),
-                sandboxProbe: () => new SandboxProbeResult(false, 0, "/etc/shadow"),
+                sandboxProbe: () => probe,
                 surfaceFdFactory: _ => OwnedFd.CreateForTesting(101, _ => 0));
 
             DemoAppRunResult brokerResult = await brokerTask;
