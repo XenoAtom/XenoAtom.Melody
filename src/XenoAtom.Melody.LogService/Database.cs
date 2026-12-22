@@ -73,9 +73,19 @@ internal sealed unsafe class Statement(Database database, sqlite3_stmt handle) :
 {
     private sqlite3_stmt _handle = handle;
 
+    // In "using var s = db.Prepare(...).Bind(...)" disposal starts only after the last bind.
+    // Leaving the native statement alive would keep even a closed connection and its locks alive.
+    private void CheckBinding(int result)
+    {
+        if (result == SQLITE_OK) return;
+        DatabaseException error = database.CreateError(result);
+        Dispose();
+        throw error;
+    }
+
     internal Statement Bind(int index, long value)
     {
-        database.Check(sqlite3_bind_int64(_handle, index, value));
+        CheckBinding(sqlite3_bind_int64(_handle, index, value));
         return this;
     }
 
@@ -87,7 +97,7 @@ internal sealed unsafe class Statement(Database database, sqlite3_stmt handle) :
         fixed (byte* text = utf8)
         {
             // A null pointer would be a NULL. -1 is SQLITE_TRANSIENT: SQLite copies the text.
-            database.Check(sqlite3_bind_text(_handle, index, text is null ? &empty : text, utf8.Length, (delegate* unmanaged[Cdecl]<void*, void>)(nint)(-1)));
+            CheckBinding(sqlite3_bind_text(_handle, index, text is null ? &empty : text, utf8.Length, (delegate* unmanaged[Cdecl]<void*, void>)(nint)(-1)));
         }
 
         return this;
@@ -95,7 +105,7 @@ internal sealed unsafe class Statement(Database database, sqlite3_stmt handle) :
 
     internal Statement BindNull(int index)
     {
-        database.Check(sqlite3_bind_null(_handle, index));
+        CheckBinding(sqlite3_bind_null(_handle, index));
         return this;
     }
 

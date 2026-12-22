@@ -279,6 +279,22 @@ public sealed class LogStoreTests
     }
 
     [TestMethod]
+    public void AFailedBindDoesNotKeepTheDatabaseLocked()
+    {
+        using (var database = new Database(FilePath))
+        {
+            database.Execute("CREATE TABLE sample(id INTEGER); BEGIN EXCLUSIVE");
+            Assert.Throws<DatabaseException>(() =>
+            {
+                using Statement insert = database.Prepare("INSERT INTO sample VALUES(?)").Bind(2, 1);
+            });
+        }
+
+        using var reopened = new Database(FilePath);
+        Assert.AreEqual(0, reopened.GetInt64("SELECT count(*) FROM sample"));
+    }
+
+    [TestMethod]
     public void ACorruptBootTimeDoesNotCrashAQuery()
     {
         using (LogStore store = Open("boot-1")) store.AddOwn(LogLevel.Info, "from-before");
