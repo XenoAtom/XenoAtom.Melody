@@ -41,6 +41,11 @@ public sealed class KernelLog : IDisposable
     /// <summary>The start of the line of a fatal error, as the kernel saves it: facility 1 (user), level 2 (critical).</summary>
     internal const string FatalPrefix = "<10>";
 
+    // No write waits, so this is only for a thread that never comes back: a fatal error must still be written.
+    private static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(1);
+
+    // Keeps the lines of a message together.
+    private readonly Lock _lock = new();
     private readonly OwnedFd _device;
     private readonly byte[] _source;
 
@@ -138,7 +143,8 @@ public sealed class KernelLog : IDisposable
     public void Write(LogLevel level, string text)
     {
         if (!_device.TryBorrow(out FdLease lease)) return;
-        using (lease)
+        bool isLocked = _lock.TryEnter(LockTimeout);
+        try
         {
             foreach (byte[] record in FormatRecords(level, _source, text))
             {
@@ -148,6 +154,11 @@ public sealed class KernelLog : IDisposable
                 while (result.Error == LinuxError.Interrupted && retries-- > 0);
                 if (result.IsError) return;
             }
+        }
+        finally
+        {
+            if (isLocked) _lock.Exit();
+            lease.Dispose();
         }
     }
 
