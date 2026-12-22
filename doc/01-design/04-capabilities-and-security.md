@@ -21,7 +21,7 @@ Melody uses **capability-oriented policy over Linux**, not a claim that Linux be
 | GPU surface | dma-buf plus explicit fence and metadata | Buffer access, not trusted contents or revocation; validate dimensions, format, planes, offsets, strides and lifetime |
 | Device | Pre-opened DRM/input FD | Device ioctls expose substantial authority. Primary DRM/input stay privileged; render-node access is an explicit trusted graphics profile |
 | Service | Connected `AF_UNIX/SOCK_SEQPACKET` | Bounded typed RPC, with rights bound to the connection; no ambient discovery directory |
-| Network | Dedicated net namespace and socket grants | No external interfaces/routes or inherited network sockets by default. Landlock TCP ports are not an IP/UDP/DNS firewall |
+| Network | Dedicated net namespace and socket grants | No external interfaces/routes or inherited network sockets by default. Landlock also refuses to bind, connect or send over TCP and UDP. Its rights select ports, not addresses, so they are a second layer and not a firewall |
 
 ## Spawn Confinement
 
@@ -37,9 +37,10 @@ flowchart LR
 The detailed ordering and user-namespace barrier are in [03](03-linux-uapi.md#safe-spawn-boundary).
 
 - Give components a minimal filesystem view: read-only runtime/native libraries and their generation, private temp/state, and narrowly selected devices. Avoid shared UIDs, broad `/proc`, host-root dirfds, ambient sockets and writable loader paths.
-- Strict profiles require Landlock ABI v6, for filesystem/device rights and abstract-socket/signal scoping. The rights added by later ABIs, such as connecting to pathname UNIX sockets (v9), are not used yet. Probe availability; fail closed for untrusted components rather than silently omitting rights.
+- Confined components require Landlock ABI v10. Their ruleset restricts every right of that version: files and devices, TCP and UDP ports, signals, and UNIX sockets, abstract or named. The rules then give back access to files only. A component can therefore connect to the named sockets it created, and to no other, whatever the file permissions say. On an older kernel the launch fails; no right is silently omitted.
+- The host logs what Landlock refuses in the `landlock` category (`LandlockDenialLog`). It reads the Landlock tracepoints of the kernel through a private trace instance, limited to 20 lines per second. The `landlock_enforce_domain` line gives the process of a domain, and each `landlock_deny_*` line gives the domain, the missing right and the object. Denials by seccomp are not logged.
 - Landlock does not retroactively confine pre-opened files. `IOCTL_DEV` rights attach when a device is opened; a pre-opened device grant does not gain a per-ioctl sandbox merely by passing it to a confined child.[^landlock]
-- Apply seccomp before exec, allowing the tested CLR/libc needs but denying privilege-changing operations, tracing and unrestricted namespace creation. Keep `io_uring` policy consistent with [03](03-linux-uapi.md#io_uring-optional-performance-explicit-authority).
+- Apply seccomp before exec, allowing the tested CLR/libc needs but denying kernel and system administration, mounts, namespaces, key rings and access to other processes with `EPERM`. Every syscall of the pinned tables is either denied or reviewed as allowed, which a test checks, and a syscall newer than the tables fails with `ENOSYS`. Keep `io_uring` policy consistent with [03](03-linux-uapi.md#io_uring-optional-performance-explicit-authority).
 - Enforce cgroup memory/CPU/pids limits, FD limits, and IPC/buffer quotas. Bound logs and crash dumps. Resource exhaustion is part of the isolation model.
 - Launch with an environment allowlist. Do not inherit `LD_PRELOAD`, loader search paths, CLR profiling/startup hooks, or arbitrary .NET host overrides from editable source/config.
 
@@ -91,7 +92,7 @@ flowchart LR
 
 ## Security Acceptance
 
-Authorization and confinement are implemented in `XenoAtom.Melody` (`CapabilityBroker`, `PolicyCatalog`, `SeqPacketChannel`, `SharedRingChannel`) and `XenoAtom.Melody.System` (`DefaultPolicyFactory`, `DemoAppLauncher`), and exercised by unit/Linux integration tests plus live QEMU verification of the confined `XenoAtom.Melody.DemoApp` (sealed `memfd` surface handoff, live frames rendered with software Vulkan without any device access, and verified sandbox denial of ambient paths on Linux `7.3.10-0-lts` with Landlock ABI v11 and seccomp).
+Authorization and confinement are implemented in `XenoAtom.Melody` (`CapabilityBroker`, `PolicyCatalog`, `SeqPacketChannel`, `SharedRingChannel`) and `XenoAtom.Melody.System` (`DefaultPolicyFactory`, `DemoAppLauncher`), and exercised by unit/Linux integration tests plus live QEMU verification of the confined `XenoAtom.Melody.DemoApp` (sealed `memfd` surface handoff, live frames rendered with software Vulkan without any device access, and verified denial of ambient paths, of a named UNIX socket open to every user, of UDP and of a mount syscall on Linux `7.3.10-0-lts` with Landlock ABI v11 and seccomp).
 
 Test authorization independently of wrapper usage: filesystem/device/network denial, credential/endpoint routing, attenuation, revocation semantics, FD leaks, quota exhaustion, malformed/truncated IPC, ring wraparound, peer death and unavailable kernel features. Run the same suite with the pinned runtime and every supported substrate.
 

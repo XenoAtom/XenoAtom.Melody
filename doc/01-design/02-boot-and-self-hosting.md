@@ -37,7 +37,7 @@ V1 uses a pinned distro kernel/module/firmware set. **No kernel/module compilati
 | Area | Required Behavior |
 | :--- | :--- |
 | Kernel facilities | Include initial `/dev/console` and `/dev/null`; mount procfs, sysfs, devtmpfs, devpts, shm, run/private temp and cgroup v2; verify required controllers |
-| Sandbox | Probe Landlock ABI (v6 minimum for the strict V1 profile), active LSM, seccomp, namespaces, `openat2`, and pidfds. Missing enforcement blocks untrusted apps; recovery may run trusted diagnostics only[^landlock] |
+| Sandbox | Probe Landlock ABI (v10 minimum for confined components), active LSM, seccomp, namespaces, `openat2`, and pidfds. Missing enforcement blocks untrusted apps; recovery may run trusted diagnostics only[^landlock] |
 | Optional acceleration | Probe `io_uring` setup/opcodes and policy; use `epoll_pwait2` + ordinary I/O when unavailable. Probe EROFS only if the selected storage profile needs it |
 | Storage and display | Validate actual mount support and DRM/KMS capabilities, not merely `uname`. Keep serial recovery if disks, firmware, or graphics fail |
 | Clock | UTC RTC/virtual RTC initializes wall time; verify/report implausible time. Use monotonic clocks for deadlines. No NTP in V1 |
@@ -125,13 +125,13 @@ flowchart TD
 | `/usr/dotnet/shared/XenoAtom.Melody.App` *(only after upgrade)* | RAM symlinks | `tmpfs` | `size=1m,nodev,nosuid,noexec` | Mounted dynamically only when `/melody/shared/` holds older persisted framework versions; symlinks both `/mnt/os/.../<booted>` and `/melody/shared/.../<older>` so rolled-back generations resolve their exact original framework closure |
 | `/melody` | `MelodyData` (direct: partition 2, UEFI: partition 3) or RAM (stateless) | `ext4` (persistent) / `rootfs` (stateless) | `nosuid,nodev` | Supervisor-owned `bin/gen-<id>/` (`XenoAtom.Melody.System.*` + `generation-manifest.json`, `boot-record.json`), `apps/<id>/` (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, `melody-app.json`), `shared/XenoAtom.Melody.App/<ver>/`, `config/` (`install-manifest.json`, policies), and per-app `state/` *(optional `src/`, `obj/`, `packages/` only when `melody.mode=selfhost` is used; GPT Partition 1 is the FAT32 `MelodyEFI` ESP, kept unmounted during normal runtime)* |
 
-### Confined App Filesystem View (Landlock ABI v6+)
+### Confined App Filesystem View (Landlock)
 
 Distributed applications under `/melody/apps/<id>/` (such as `melody.demo`, UID/GID `65534`) execute with `no_new_privs`, `CLONE_NEWNET`, seccomp, and a strict Landlock ruleset:
 
 - **Read-only:** `/usr/dotnet`, `/usr/lib`, `/usr/share/icu`, `/usr/share/vulkan`, `/lib`, `/etc`, `/mnt/os`, `/melody/shared`, their own `/melody/apps/<id>/` directory, `/proc`, `/sys/devices/system/cpu`, `/sys/fs/cgroup`, and `/dev/{null,zero,urandom}`.
 - **Read-write:** Only their own broker-granted private directory under `/melody/state/`.
-- **Denied (`EACCES`):** `/melody/bin`, `/melody/config`, sibling apps under `/melody/apps/*`, `/init`, `/sbin`, and raw device nodes (`/dev/dri`, `/dev/input`, `/dev/vda`, `/dev/vdb`, `/dev/virtio-ports`).
+- **Denied (`EACCES`):** `/melody/bin`, `/melody/config`, sibling apps under `/melody/apps/*`, `/init`, `/sbin`, and raw device nodes (`/dev/dri`, `/dev/input`, `/dev/vda`, `/dev/vdb`, `/dev/virtio-ports`), and connecting to a named UNIX socket that the component did not create, in any directory.
 
 The initramfs stays the root, with the payload mounts beneath it. Linux 7.0 made `pivot_root` work from the initramfs, so switching to a read-only root is possible, but not implemented.[^nullfs] Tmpfs payload profiles are explicitly **nonpersistent**.
 
