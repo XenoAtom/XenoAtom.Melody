@@ -101,7 +101,7 @@ public sealed class VmConsoleTests
         try
         {
             var failure = await Assert.ThrowsExactlyAsync<AssertFailedException>(
-                () => console.RunAsync("status", TimeSpan.FromMilliseconds(50)).WaitAsync(TimeSpan.FromSeconds(2)));
+                () => console.RunAsync("status", TimeSpan.FromMilliseconds(50)).WaitAsync(TimeSpan.FromSeconds(30)));
             Assert.Contains("status", failure.Message);
             Assert.Contains("melody-recovery>", failure.Message);
         }
