@@ -99,6 +99,7 @@ public sealed class UeventMonitor : IDisposable
     private readonly TimeProvider _timeProvider;
     private MessageReceiver? _receive;
     private LinuxError? _pendingLoss;
+    private long _pendingLossTimestamp;
     private long? _lastLossTimestamp;
     private readonly Dictionary<string, DeviceNodeInfo> _devices = new(StringComparer.Ordinal);
     private OwnedFd? _socketFd;
@@ -116,6 +117,19 @@ public sealed class UeventMonitor : IDisposable
     {
         _receive = receive;
         _timeProvider = timeProvider;
+    }
+
+    /// <summary>Why a drain stopped.</summary>
+    private enum DrainEnd
+    {
+        /// <summary>The queue was read empty.</summary>
+        Empty,
+
+        /// <summary>The number of messages or the time of a poll was used up. The rest waits for the next poll.</summary>
+        Limit,
+
+        /// <summary>The socket failed.</summary>
+        Error,
     }
 
     /// <summary>Reads one message without waiting, with the results of <see cref="NetlinkSocket.Receive"/>.</summary>
@@ -141,6 +155,12 @@ public sealed class UeventMonitor : IDisposable
 
     /// <summary>Filters live messages by subsystem, or accepts all when <see langword="null"/>. Does not filter snapshots.</summary>
     public string? SubsystemFilter { get; init; }
+
+    /// <summary>
+    /// Gets the time after which a poll stops reading and leaves the other messages for the next one, or <see langword="null"/>
+    /// for no limit in time. A poll handles at least one message. The handlers of <see cref="EventsLost"/> are not part of it.
+    /// </summary>
+    public TimeSpan? DrainTimeLimit { get; init; }
 
     /// <summary>Gets a value indicating whether the monitor currently holds an open Netlink uevent socket.</summary>
     public bool IsSubscribed => _socketFd is not null && !_socketFd.IsClosed;
@@ -281,8 +301,9 @@ public sealed class UeventMonitor : IDisposable
     }
 
     /// <summary>
-    /// Drains the queued kernel uevents, at most a bounded number so the caller goes on during a flood, then raises
-    /// <see cref="EventsLost"/> when some were lost.
+    /// Drains the queued kernel uevents, at most a bounded number and within <see cref="DrainTimeLimit"/> so the caller goes
+    /// on during a flood, then raises <see cref="EventsLost"/> when some were lost. When the queue is not empty yet, it waits
+    /// for the polls that empty it, for at most a second.
     /// Ignores messages from nonzero Netlink ports.
     /// </summary>
     /// <returns>The number of kernel messages that updated the inventory.</returns>
@@ -295,30 +316,43 @@ public sealed class UeventMonitor : IDisposable
             return 0;
         }
 
-        int count = Drain(_receive, out bool emptied);
+        bool wasPending = _pendingLoss is not null;
+        int count = Drain(_receive, out DrainEnd end);
 
         // After an overrun the kernel drops every message until the queue was read empty, and does not say so again.
         // Only a snapshot read after that is complete, so the loss stays pending when the drain stopped before.
-        if (_pendingLoss is { } loss &&
-            (_lastLossTimestamp is not { } last || _timeProvider.GetElapsedTime(last) >= MinLossInterval))
+        if (_pendingLoss is { } loss)
         {
-            EventsLost?.Invoke(loss);
-            _lastLossTimestamp = _timeProvider.GetTimestamp();
-            if (emptied) _pendingLoss = null;
+            if (!wasPending) _pendingLossTimestamp = _timeProvider.GetTimestamp();
+
+            // The next polls can empty the queue, and one snapshot is then enough. A flood may never let them.
+            bool ready = end != DrainEnd.Limit || _timeProvider.GetElapsedTime(_pendingLossTimestamp) >= MinLossInterval;
+            if (ready && (_lastLossTimestamp is not { } last || _timeProvider.GetElapsedTime(last) >= MinLossInterval))
+            {
+                EventsLost?.Invoke(loss);
+                _lastLossTimestamp = _timeProvider.GetTimestamp();
+                if (end == DrainEnd.Empty) _pendingLoss = null;
+            }
         }
 
         return count;
     }
 
-    private int Drain(MessageReceiver receive, out bool emptied)
+    private int Drain(MessageReceiver receive, out DrainEnd end)
     {
-        emptied = false;
+        end = DrainEnd.Limit;
+        long start = _timeProvider.GetTimestamp();
         byte[] buffer = ArrayPool<byte>.Shared.Rent(MaxMessageBytes);
         int count = 0;
         try
         {
             for (int received = 0; received < MaxMessagesPerPoll; received++)
             {
+                if (received > 0 && DrainTimeLimit is { } limit && _timeProvider.GetElapsedTime(start) >= limit)
+                {
+                    break;
+                }
+
                 LinuxResult<int> res = receive(buffer.AsSpan(0, MaxMessageBytes), out SockAddrNl sender);
 
                 // Reject non-kernel Netlink senders (kernel uevents always have nl_pid == 0).
@@ -343,7 +377,7 @@ public sealed class UeventMonitor : IDisposable
 
                 if (res.Error == LinuxError.TryAgain)
                 {
-                    emptied = true;
+                    end = DrainEnd.Empty;
                     break;
                 }
 
@@ -352,6 +386,7 @@ public sealed class UeventMonitor : IDisposable
                 _pendingLoss ??= res.Error;
                 if (res.Error != LinuxError.NoBufferSpace && res.Error != LinuxError.MessageTooLong)
                 {
+                    end = DrainEnd.Error;
                     break;
                 }
             }

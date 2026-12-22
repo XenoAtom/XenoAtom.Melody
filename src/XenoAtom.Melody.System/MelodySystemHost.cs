@@ -1087,7 +1087,8 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             return;
         }
 
-        _ueventMonitor = new UeventMonitor { SubsystemFilter = "input" };
+        // The loop that polls it also draws the frames.
+        _ueventMonitor = new UeventMonitor { SubsystemFilter = "input", DrainTimeLimit = TimeSpan.FromMilliseconds(4) };
         _ueventMonitor.DeviceChanged += change => _inputManager.HandleUeventChange(change, _frameInputScratch);
         _ueventMonitor.EventsLost += ReconcileInputAfterLoss;
 

@@ -128,11 +128,14 @@ public sealed class HotplugLossTests
             Assert.AreEqual(UeventMonitor.MaxMessagesPerPoll, kernel.Received - before);
         }
 
-        Assert.AreEqual(1, losses.Count);
-        kernel.Time.Advance(UeventMonitor.MinLossInterval);
-        monitor.PollPendingEvents();
-        monitor.PollPendingEvents();
-        Assert.AreEqual(2, losses.Count);
+        Assert.AreEqual(0, losses.Count, "The next polls could still empty the queue.");
+        for (int i = 1; i <= 2; i++)
+        {
+            kernel.Time.Advance(UeventMonitor.MinLossInterval);
+            monitor.PollPendingEvents();
+            monitor.PollPendingEvents();
+            Assert.AreEqual(i, losses.Count);
+        }
 
         // The snapshots read during the flood were incomplete, so the end of the flood asks for a last one.
         kernel.Flood = false;
@@ -143,6 +146,47 @@ public sealed class HotplugLossTests
         Assert.AreEqual(3, losses.Count);
         kernel.Time.Advance(UeventMonitor.MinLossInterval);
         monitor.PollPendingEvents();
+        Assert.AreEqual(3, losses.Count);
+    }
+
+    [TestMethod]
+    public void DrainTimeLimit_SpreadsAFullQueueOverPollsAndAsksForSysfsOnce()
+    {
+        var kernel = new FakeKernel { ReceiveTime = TimeSpan.FromMilliseconds(1) };
+        var losses = new List<LinuxError>();
+        using var monitor = new UeventMonitor(kernel.Receive, kernel.Time) { DrainTimeLimit = TimeSpan.FromMilliseconds(4) };
+        monitor.EventsLost += losses.Add;
+        kernel.Fail(LinuxError.NoBufferSpace);
+        for (int i = 0; i < 9; i++) kernel.Send("add", $"/devices/{i}", $"{i}");
+
+        Assert.AreEqual(3, monitor.PollPendingEvents());
+        Assert.AreEqual(4, monitor.PollPendingEvents());
+        Assert.AreEqual(0, losses.Count);
+        Assert.AreEqual(2, monitor.PollPendingEvents());
+        Assert.AreEqual(9, monitor.GetDevices().Count);
+        CollectionAssert.AreEqual(new[] { LinuxError.NoBufferSpace }, losses);
+
+        kernel.Time.Advance(TimeSpan.FromMinutes(1));
+        monitor.PollPendingEvents();
+        Assert.AreEqual(1, losses.Count);
+    }
+
+    [TestMethod]
+    public void DrainTimeLimit_BoundsEveryPollOfASteadyFlood()
+    {
+        var kernel = new FakeKernel { Flood = true, ReceiveTime = TimeSpan.FromMilliseconds(1) };
+        var losses = new List<LinuxError>();
+        using var monitor = new UeventMonitor(kernel.Receive, kernel.Time) { DrainTimeLimit = TimeSpan.FromMilliseconds(4) };
+        monitor.EventsLost += losses.Add;
+
+        // 1,000 polls take 4 seconds, and sysfs is read a second after the first loss, then every second.
+        for (int i = 0; i < 1000; i++)
+        {
+            long start = kernel.Time.GetTimestamp();
+            monitor.PollPendingEvents();
+            Assert.AreEqual(TimeSpan.FromMilliseconds(4), kernel.Time.GetElapsedTime(start));
+        }
+
         Assert.AreEqual(3, losses.Count);
     }
 
@@ -460,6 +504,9 @@ public sealed class HotplugLossTests
         /// <summary>Gets or sets whether messages are lost and sent faster than they are read.</summary>
         public bool Flood { get; set; }
 
+        /// <summary>Gets or sets the time that passes while a message is read.</summary>
+        public TimeSpan ReceiveTime { get; set; }
+
         public int Received { get; private set; }
 
         public int Waiting => _queue.Count;
@@ -488,6 +535,7 @@ public sealed class HotplugLossTests
         {
             sender = default;
             Received++;
+            Time.Advance(ReceiveTime);
             if (Flood)
             {
                 if (Received % 100 == 1) return LinuxError.NoBufferSpace;
