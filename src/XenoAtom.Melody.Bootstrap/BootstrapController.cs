@@ -210,7 +210,7 @@ public sealed class BootstrapController
                 if (action == RecoveryAction.Installed)
                 {
                     storageOk = true;
-                    _platform.StartLogService();
+                    SuperviseLogService(start: true);
                 }
 
                 if (action is RecoveryAction.Installed or RecoveryAction.GenerationSelected) prepareGeneration = false;
@@ -277,7 +277,7 @@ public sealed class BootstrapController
             if (!wasEntered) BootstrapLog.Info(BootEvents.RootEntered, "Entered the read-only system root.");
             if (!_platform.MountPersistentStorage(_config)) return false;
             BootstrapLog.Info(BootEvents.StorageMounted, "Mounted /melody.");
-            _platform.StartLogService();
+            SuperviseLogService(start: true);
             return true;
         }
         catch (Exception ex)
@@ -508,9 +508,23 @@ public sealed class BootstrapController
         }
     }
 
+    // A failure here is neither a failed mount nor a failed launch of Stage 2.
+    private void SuperviseLogService(bool start = false)
+    {
+        try
+        {
+            if (start) _platform.StartLogService();
+            else _platform.PollLogService();
+        }
+        catch (Exception ex)
+        {
+            BootstrapLog.Error(ex, "Cannot supervise the log service.");
+        }
+    }
+
     private void PollServices()
     {
-        _platform.PollLogService();
+        SuperviseLogService();
         int count = _platform.PollHotplugEvents();
         if (count > 0)
         {

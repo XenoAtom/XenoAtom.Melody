@@ -463,6 +463,29 @@ public sealed class BootstrapControllerTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ALogFailureDoesNotInterruptBoot(bool onStart)
+    {
+        string root = Directory.CreateTempSubdirectory("melody-log-boot-").FullName;
+        try
+        {
+            var store = new GenerationStore(root);
+            InstallFakeGeneration(store, "gen");
+            store.RecordPendingGeneration("gen");
+            var platform = new FakeBootstrapPlatform(store) { FailLogStart = onStart, FailLogPoll = !onStart };
+            var controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1"), store, platform,
+                new StringReader(string.Empty), TextWriter.Null);
+            platform.OnLaunchSystem = (id, _) => new FakeSystemHandle(99, id, true, onAfterReady: () => controller.RequestShutdown());
+
+            await controller.RunAsync();
+            Assert.AreEqual(1, platform.ConfirmedBoots);
+            Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
     public async Task ShutdownCancelsPendingRecoveryReadAndStillSyncs()
     {
         string root = Directory.CreateTempSubdirectory("melody-shutdown-").FullName;
@@ -787,9 +810,20 @@ public sealed class BootstrapControllerTests
         public int LogServiceStarts { get; private set; }
         public int LogServicePolls { get; private set; }
 
-        public void StartLogService() => LogServiceStarts++;
+        public bool FailLogStart { get; set; }
+        public bool FailLogPoll { get; set; }
 
-        public void PollLogService() => LogServicePolls++;
+        public void StartLogService()
+        {
+            LogServiceStarts++;
+            if (FailLogStart) throw new IOException("start failed");
+        }
+
+        public void PollLogService()
+        {
+            LogServicePolls++;
+            if (FailLogPoll) throw new LinuxException(LinuxError.BadFileDescriptor, "wait for component exit");
+        }
 
         public bool SyncedFilesystems { get; private set; }
         public RebootCommand? ExecutedReboot { get; private set; }

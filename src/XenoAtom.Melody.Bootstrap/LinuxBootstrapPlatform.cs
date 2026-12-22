@@ -124,17 +124,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     }
 
     /// <inheritdoc />
-    public void StartLogService()
-    {
-        try
-        {
-            LogService?.Start(CrashReporter.IsDiskMount("/melody"), _kernelRelease ?? string.Empty);
-        }
-        catch (LinuxException ex)
-        {
-            BootstrapLog.Error(ex, "The log service cannot start.");
-        }
-    }
+    public void StartLogService() => LogService?.Start(CrashReporter.IsDiskMount("/melody"), _kernelRelease ?? string.Empty);
 
     /// <inheritdoc />
     public void PollLogService() => LogService?.Poll();

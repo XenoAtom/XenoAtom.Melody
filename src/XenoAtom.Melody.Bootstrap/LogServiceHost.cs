@@ -121,11 +121,23 @@ internal sealed class LogServiceHost : IDisposable
     /// <summary>Starts the service again if it ended.</summary>
     internal void Poll()
     {
-        if (_process is not null && _process.TryPollExit(out ProcessExitStatus status))
+        if (_process is not null)
         {
+            string reason;
+            try
+            {
+                if (!_process.TryPollExit(out ProcessExitStatus status)) return;
+                reason = $"exitCode={status.ExitCode}";
+            }
+            catch (LinuxException ex)
+            {
+                // A failed pidfd is no longer useful for supervision. Close it before trying again.
+                reason = ex.Message;
+            }
+
             Release();
             if (Environment.TickCount64 - _startedAt > MaxRestartDelay.TotalMilliseconds) _restartDelay = TimeSpan.FromSeconds(1);
-            Log.Error($"The log service ended (exitCode={status.ExitCode}). It starts again in {_restartDelay.TotalSeconds} s.");
+            Log.Error($"The log service ended ({reason}). Uncommitted messages may have been lost. It starts again in {_restartDelay.TotalSeconds} s.");
             ScheduleRestart();
         }
 
