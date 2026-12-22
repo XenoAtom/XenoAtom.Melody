@@ -24,6 +24,7 @@ public static class SystemLog
     private const int MemoryCapacity = 512 * 1024;
 
     private static MemoryLogWriter? _memory;
+    private static LogManagerConfig? _config;
 
     /// <summary>Starts logging. Loggers obtained before this call work after it.</summary>
     /// <param name="console">Receives one line for each message.</param>
@@ -50,6 +51,7 @@ public static class SystemLog
             config.RootLogger.Writers.Add(new ConsoleLogWriter(console));
             LogManager.Initialize(config);
             _memory = memory;
+            _config = config;
             return true;
         }
         catch (Exception ex)
@@ -61,10 +63,29 @@ public static class SystemLog
         }
     }
 
+    /// <summary>Changes which messages are logged. It does nothing before <see cref="Start"/>.</summary>
+    /// <param name="logger">The name of a logger, which also applies to those whose names begin with it and a dot, or an empty text for all others.</param>
+    /// <param name="level">The lowest level that is logged. The log service still gets only messages from <see cref="LogLevel.Info"/>.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="logger"/> is null.</exception>
+    public static void SetLevel(string logger, LogLevel level)
+    {
+        ArgumentNullException.ThrowIfNull(logger);
+        if (_config is not { } config) return;
+        lock (config)
+        {
+            (logger.Length == 0 ? config.RootLogger : config.GetLoggerConfig(logger)).MinimumLevel = level;
+            config.ApplyChanges();
+        }
+    }
+
     /// <summary>Stops logging. The latest messages stay available.</summary>
     /// <param name="timeout">The maximum time to wait for the writers.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is negative or too long.</exception>
-    public static void Stop(TimeSpan timeout) => LogManager.Shutdown(timeout);
+    public static void Stop(TimeSpan timeout)
+    {
+        _config = null;
+        LogManager.Shutdown(timeout);
+    }
 
     /// <summary>Gets the latest messages, from the oldest to the newest, as consecutive <see cref="LogRecord"/> values.</summary>
     public static byte[] GetRecentRecords() => _memory?.ToArray() ?? [];
