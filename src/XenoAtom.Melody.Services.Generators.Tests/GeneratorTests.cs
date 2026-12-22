@@ -39,12 +39,12 @@ public sealed class GeneratorTests
             {
                 public override string Id => "sample.clock";
 
-                public override global::System.Collections.Generic.IReadOnlyList<global::XenoAtom.JsonRpc.JsonRpcContractInfo> Provides { get; } =
+                public override global::System.Collections.Generic.IReadOnlyList<global::XenoAtom.JsonRpc.JsonRpcContractInfo> Provides => field ??=
                 [
                     global::XenoAtom.JsonRpc.JsonRpcContract<global::Contracts.IClock>.Info,
                 ];
 
-                public override global::System.Collections.Generic.IReadOnlyList<global::XenoAtom.Melody.Services.Generated.UsedContract> Uses { get; } =
+                public override global::System.Collections.Generic.IReadOnlyList<global::XenoAtom.Melody.Services.Generated.UsedContract> Uses => field ??=
                 [
                     new(global::XenoAtom.JsonRpc.JsonRpcContract<global::Contracts.INetwork>.Info, IsOptional: false),
                     new(global::XenoAtom.JsonRpc.JsonRpcContract<global::Contracts.IClock2>.Info, IsOptional: true),
