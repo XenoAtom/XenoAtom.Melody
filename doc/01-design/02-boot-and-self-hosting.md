@@ -89,7 +89,7 @@ When a process of Melody ends with a crash signal, `CrashReporter` in PID 1 writ
 | :--- | :--- | :--- |
 | Kept | For each crash | With `melody.crash_dumps=1` on the kernel command line, and only when `/melody` is on a disk |
 | Content | Component, generation, process, signal and address, time, registers of the crashed thread, mapped files | The core dump, compressed with Zstandard |
-| Place | `/melody/crash` when `/melody` is on a disk, otherwise `/run/melody-crash`, which a restart of the machine clears | `/melody/crash` |
+| Place | `/melody/crash` once a disk is mounted on `/melody`, otherwise `/run/melody-crash`, which a restart of the machine clears | `/melody/crash` |
 | Name | `<number>-<component>-<pid>.txt`; the number grows with each report | The same with `.core.zst` |
 | Size | At most 64 Ki characters | At most 256 MiB and a quarter of the free space |
 | Count | 5 for each component, 50 in total | 2 |
@@ -98,6 +98,7 @@ When a process of Melody ends with a crash signal, `CrashReporter` in PID 1 writ
 - **Bounds:** A dump that reaches a limit is cut, and the report says that it is incomplete. The small mappings, such as the stacks, come first. PID 1 receives one crash at a time and reports at most five of a component in a minute; it rejects the others.
 - **Independence:** The reporter has a thread of its own, so the supervision of Stage 2 does not wait for it. When it cannot start or write, the failure is logged and the system goes on.
 - **Component:** Its name comes from the cgroup of the process, which only its supervisor can choose, not from the name or the arguments of the process.
+- **Stop:** When the system stops during a dump, the process is killed and the dump is cut, so its report can be lost.
 - **Reading:** `crashes` in the recovery console lists the reports and shows the newest one. Reports and dumps hold data of the process: [only root can read them](04-capabilities-and-security.md#spawn-confinement).
 
 ## Filesystem and Persistence

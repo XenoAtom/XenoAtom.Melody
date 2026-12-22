@@ -63,6 +63,36 @@ public enum StatxAtFlags : int
 }
 
 /// <summary>
+/// File attributes of <c>statx(2)</c> (<c>STATX_ATTR_*</c>).
+/// </summary>
+[Flags]
+public enum StatxAttributes : ulong
+{
+    /// <summary>No attribute.</summary>
+    None = 0,
+    /// <summary>The filesystem compresses the file (<c>STATX_ATTR_COMPRESSED</c>).</summary>
+    Compressed = 0x00000004,
+    /// <summary>The file is immutable (<c>STATX_ATTR_IMMUTABLE</c>).</summary>
+    Immutable = 0x00000010,
+    /// <summary>The file only accepts appends (<c>STATX_ATTR_APPEND</c>).</summary>
+    Append = 0x00000020,
+    /// <summary>Backups skip the file (<c>STATX_ATTR_NODUMP</c>).</summary>
+    NoDump = 0x00000040,
+    /// <summary>The file needs a key to be decrypted (<c>STATX_ATTR_ENCRYPTED</c>).</summary>
+    Encrypted = 0x00000800,
+    /// <summary>The directory triggers an automount (<c>STATX_ATTR_AUTOMOUNT</c>).</summary>
+    AutoMount = 0x00001000,
+    /// <summary>The file is the root of a mount (<c>STATX_ATTR_MOUNT_ROOT</c>).</summary>
+    MountRoot = 0x00002000,
+    /// <summary>The file is protected by fs-verity (<c>STATX_ATTR_VERITY</c>).</summary>
+    Verity = 0x00100000,
+    /// <summary>The file is in the DAX state (<c>STATX_ATTR_DAX</c>).</summary>
+    Dax = 0x00200000,
+    /// <summary>The file supports atomic writes (<c>STATX_ATTR_WRITE_ATOMIC</c>).</summary>
+    WriteAtomic = 0x00400000,
+}
+
+/// <summary>
 /// Linux kernel UAPI <c>struct statx_timestamp</c> (16 bytes).
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
@@ -91,7 +121,7 @@ public unsafe struct StatxBuffer
     public uint BlockSize;
 
     /// <summary>Extra file attributes bitmask (<c>stx_attributes</c>).</summary>
-    public ulong Attributes;
+    public StatxAttributes Attributes;
 
     /// <summary>Number of hard links (<c>stx_nlink</c>).</summary>
     public uint NLink;
@@ -117,7 +147,7 @@ public unsafe struct StatxBuffer
     public ulong Blocks;
 
     /// <summary>Supported attribute bits mask (<c>stx_attributes_mask</c>).</summary>
-    public ulong AttributesMask;
+    public StatxAttributes AttributesMask;
 
     /// <summary>Last access timestamp (<c>stx_atime</c>).</summary>
     public StatxTimestamp AccessTime;

@@ -324,6 +324,15 @@ public sealed class CrashReportTests
     }
 
     [TestMethod]
+    public void Reporter_DoesNotTakeMemoryOrAPlainDirectoryForADisk()
+    {
+        RequireLinux();
+        Assert.IsFalse(CrashReporter.IsDiskMount("/proc"));
+        Assert.IsFalse(CrashReporter.IsDiskMount(_root));
+        Assert.IsFalse(CrashReporter.IsDiskMount(_root + "/missing"));
+    }
+
+    [TestMethod]
     public void Reporter_ReadsTheProcessFromProc()
     {
         RequireLinux();

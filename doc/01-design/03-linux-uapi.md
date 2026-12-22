@@ -69,7 +69,7 @@ PID 1 writes `@@/run/melody-crash/coredump.sock` to `/proc/sys/kernel/core_patte
 - **Path:** The kernel resolves it from the root of PID 1 with its own credentials and follows no symlink. The filesystem, network namespace and Landlock rules of the crashed process do not apply. The kernel accepts the setting only from the mount namespace of PID 1.
 - **Peer check:** PID 1 accepts only a peer whose pidfd says `PIDFD_COREDUMPED`, thus a process that crashed.
 - **`RLIMIT_CORE` has no effect** in this mode, so Melody does not set it. PID 1 bounds the dump.
-- **Lifetime:** `PidFd.WaitForExit` returns once the dump ends or PID 1 closes the connection. `SIGKILL` and `cgroup.kill` interrupt a dump, so a stop takes no longer than without one.
+- **Lifetime:** `PidFd.WaitForExit` returns once the dump ends or PID 1 closes the connection. `SIGKILL` and `cgroup.kill` interrupt a dump. `SIGTERM` does not, so a stop first waits its whole grace period.
 - **Losses:** When 16 crashes wait already, or nothing listens, the process ends without a dump. The exit status holds its signal in every case.
 - **PID 1 is not dumpable** (`PR_SET_DUMPABLE`): it would wait for itself instead of ending with a kernel panic. `execve` resets this for its children.
 

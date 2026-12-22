@@ -120,18 +120,17 @@ public sealed class CrashReporter : IDisposable
     {
         string[] directories = DirectoryOverride is { } single ? [single] : [PersistentDirectory, VolatileDirectory];
         var text = new StringBuilder();
-        string? newest = null;
+        var newest = new List<string>();
         foreach (string directory in directories)
         {
-            foreach (string path in new CrashReportStore(directory).ListReports())
-            {
-                newest ??= path;
-                text.Append(path).Append('\n');
-            }
+            IReadOnlyList<string> reports = new CrashReportStore(directory).ListReports();
+            if (reports.Count > 0) newest.Add(reports[0]);
+            foreach (string path in reports) text.Append(path).Append('\n');
         }
 
-        if (newest is null) return "No crash reports.";
-        return text.Append('\n').Append(File.ReadAllText(newest)).ToString().TrimEnd();
+        // The numbers only order the reports of one directory.
+        if (newest.MaxBy(File.GetLastWriteTimeUtc) is not { } last) return "No crash reports.";
+        return text.Append('\n').Append(File.ReadAllText(last)).ToString().TrimEnd();
     }
 
     /// <summary>Creates the socket and the thread that serves it.</summary>
@@ -219,7 +218,7 @@ public sealed class CrashReporter : IDisposable
     /// <summary>Takes the core dump of a crashed process from the kernel, closes the connection and writes the report.</summary>
     internal void Receive(OwnedFd connection, CrashReport report)
     {
-        string directory = DirectoryOverride ?? (IsOnDisk("/melody") ? PersistentDirectory : VolatileDirectory);
+        string directory = DirectoryOverride ?? (IsDiskMount("/melody") ? PersistentDirectory : VolatileDirectory);
         bool fullDump = _fullDumps && directory != VolatileDirectory;
         using var stream = new CoreDumpStream(connection, fullDump ? DumpTimeout : ReportTimeout);
         if (!TryCount(report.Component))
@@ -370,10 +369,13 @@ public sealed class CrashReporter : IDisposable
         return null;
     }
 
-    // The filesystems in memory have no device, thus the major number 0.
-    private static bool IsOnDisk(string path) =>
+    /// <summary>
+    /// Tells whether a disk is mounted on <paramref name="path"/>. Without a mount, it is a directory of the read-only image.
+    /// The filesystems in memory have no device, thus the major number 0.
+    /// </summary>
+    internal static bool IsDiskMount(string path) =>
         LinuxFs.Statx(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), StatxAtFlags.None, StatxMask.BasicStats, out StatxBuffer stat).IsSuccess &&
-        stat.DevMajor != 0;
+        (stat.Attributes & StatxAttributes.MountRoot) != 0 && stat.DevMajor != 0;
 }
 
 /// <summary>
