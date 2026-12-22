@@ -333,15 +333,15 @@ public sealed class SpawnOptions
     public BorrowedFd CgroupFd { get; set; } = BorrowedFd.Invalid;
 
     /// <summary>
-    /// Gets or sets an optional mount namespace FD, for example from <see cref="FileSystem.OpenTreeFlags.Namespace"/>. The child joins it
-    /// with <c>setns(2)</c>, which moves its root and its working directory to the root of that namespace, before every other step:
-    /// <see cref="ExecutablePath"/> and <see cref="WorkingDirectory"/> are paths of the joined namespace.
+    /// Gets or sets an optional mount namespace FD, for example from <see cref="FileSystem.OpenTreeFlags.Namespace"/>.
+    /// Before dropping credentials, the child calls <c>setns(2)</c>, which resets its root and working directory.
+    /// This does not change the object named by an explicit <see cref="ExecutableDirOrFileFd"/>.
     /// </summary>
     public BorrowedFd MountNamespaceFd { get; set; } = BorrowedFd.Invalid;
 
     /// <summary>
-    /// Gets or sets an optional working directory, which the child enters with <c>chdir(2)</c> after it took the credentials of
-    /// <see cref="Uid"/> and <see cref="Gid"/>. They need search permission on it.
+    /// Gets or sets an optional working directory. The child needs search permission to enter it with
+    /// <c>chdir(2)</c> in its final mount namespace and with its final credentials.
     /// </summary>
     public string? WorkingDirectory { get; set; }
 

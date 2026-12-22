@@ -40,30 +40,43 @@ internal sealed class ComponentFileView : IDisposable
 
     /// <summary>Builds the view of <paramref name="spec"/>.</summary>
     /// <param name="spec">The launch specification. Missing runtime paths are skipped; granted directories must exist.</param>
-    /// <param name="cgroupPath">The cgroup of the component, the only one it sees, as the root of its cgroup filesystem.</param>
-    /// <exception cref="ArgumentException">A path is relative, or would show the whole image.</exception>
+    /// <param name="cgroupFd">The same cgroup directory as for <c>CLONE_INTO_CGROUP</c>, required for <c>/sys/fs/cgroup</c>.</param>
+    /// <exception cref="ArgumentException">A path is relative or would include a reserved system view.</exception>
     /// <exception cref="LinuxException">A path could not be opened, or the kernel refused a mount or a rule.</exception>
+    /// <exception cref="IOException">A nested runtime link changed during setup.</exception>
     /// <exception cref="PlatformNotSupportedException">The kernel cannot create a mount namespace from a tree (Linux 7.0).</exception>
-    public static ComponentFileView Create(ComponentLaunchSpec spec, string cgroupPath)
+    public static ComponentFileView Create(ComponentLaunchSpec spec, BorrowedFd cgroupFd)
     {
         ArgumentNullException.ThrowIfNull(spec);
-        ArgumentException.ThrowIfNullOrWhiteSpace(cgroupPath);
 
         // Ordinal order puts a directory before what is beneath it, which is then mounted over it.
         var entries = new SortedDictionary<string, Entry>(StringComparer.Ordinal);
-        var links = new List<(string Path, string Target)>();
+        var links = new Dictionary<string, string>(StringComparer.Ordinal);
         OwnedFd? ruleset = null;
         try
         {
-            foreach (string path in spec.ReadOnlyRuntimePaths)
+            // Open a granted directory just once and never through a link. A second name for the same path
+            // can add rights but must not extend them to submounts excluded by another grant.
+            foreach (var group in spec.Grant.Directories.Values.GroupBy(static grant => Normalize(grant.HostPath), StringComparer.Ordinal))
             {
-                if (!string.IsNullOrWhiteSpace(path)) AddRuntimePath(entries, links, Normalize(path), cgroupPath);
+                LandlockAccessFs access = LandlockAccessFs.None;
+                bool recursive = true;
+                foreach (ResolvedDirectoryGrant grant in group)
+                {
+                    access |= ComponentSupervisor.MapDirectoryRightsToLandlock(grant.Rights);
+                    recursive &= !grant.NoCrossMount;
+                }
+                if (access == LandlockAccessFs.None) continue;
+
+                string path = group.Key;
+                using OwnedFd source = OpenSource(path, OpenFlags.Directory).ThrowIfError($"open granted directory '{path}'");
+                using FdLease lease = source.Borrow();
+                entries.Add(path, new Entry(CloneTree(lease.Fd, path, recursive), FileKind.Directory, access));
             }
 
-            foreach (ResolvedDirectoryGrant grant in spec.Grant.Directories.Values)
+            foreach (string path in spec.ReadOnlyRuntimePaths)
             {
-                LandlockAccessFs access = ComponentSupervisor.MapDirectoryRightsToLandlock(grant.Rights);
-                if (access != LandlockAccessFs.None) AddDirectoryGrant(entries, Normalize(grant.HostPath), access, !grant.NoCrossMount);
+                if (!string.IsNullOrWhiteSpace(path)) AddRuntimePath(entries, links, Normalize(path, runtime: true), cgroupFd);
             }
 
             ruleset = CreateRuleset();
@@ -89,34 +102,57 @@ internal sealed class ComponentFileView : IDisposable
     }
 
     private static void AddRuntimePath(
-        SortedDictionary<string, Entry> entries, List<(string Path, string Target)> links, string path, string cgroupPath)
+        SortedDictionary<string, Entry> entries, Dictionary<string, string> links, string path, BorrowedFd cgroupFd, int depth = 0)
     {
-        if (path == ProcPath)
+        if (entries.TryGetValue(path, out Entry? entry))
         {
-            Add(entries, path, new Entry(CreateProc(), FileKind.Directory, LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir));
+            entry.Access |= RuntimeAccess(path, entry.Kind);
+            return;
+        }
+        if (links.ContainsKey(path)) return;
+        if (path is ProcPath or CgroupPath)
+        {
+            OwnedFd tree = path == ProcPath ? CreateProc() : CloneTree(cgroupFd, path, recursive: false);
+            entries.Add(path, new Entry(tree, FileKind.Directory, LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir));
             return;
         }
 
-        LinuxResult<OwnedFd> opened = OpenSource(path == CgroupPath ? cgroupPath : path);
-        if (opened.Error == LinuxError.TooManySymbolicLinks && File.ResolveLinkTarget(path, returnFinalTarget: true) is { } target)
-        {
-            // Only the runtime list may use distribution aliases such as /lib -> /usr/lib. The view has the same alias.
-            links.Add((path, Normalize(target.FullName)));
-            path = links[^1].Target;
-            opened = OpenSource(path);
-        }
+        // O_PATH | O_NOFOLLOW pins a final alias such as /lib. Read that link, not a second lookup of its name.
+        LinuxResult<OwnedFd> opened = OpenSource(path, OpenFlags.NoFollow);
         if (opened.Error == LinuxError.NoSuchFileOrDirectory) return;
 
         using OwnedFd source = opened.ThrowIfError($"open runtime path '{path}'");
         using FdLease lease = source.Borrow();
         LinuxFs.Statx(lease.Fd, [], StatxAtFlags.EmptyPath, StatxMask.Type, out var stat).ThrowIfError($"statx runtime path '{path}'");
+        if ((stat.Mode & 0xF000) == 0xA000 /* S_IFLNK */)
+        {
+            if (depth >= 40) throw new LinuxException(LinuxError.TooManySymbolicLinks, $"resolve runtime path '{path}'");
+            string target = ReadLink(lease.Fd, path);
+            AddRuntimePath(entries, links, target, cgroupFd, depth + 1);
+            if (entries.ContainsKey(target) || links.ContainsKey(target)) links.Add(path, target);
+            return;
+        }
+
         FileKind kind = (stat.Mode & 0xF000) switch
         {
             0x4000 /* S_IFDIR */ => FileKind.Directory,
             0x2000 /* S_IFCHR */ => FileKind.Device,
             _ => FileKind.File,
         };
+        entries.Add(path, new Entry(CloneTree(lease.Fd, path, recursive: true), kind, RuntimeAccess(path, kind)));
+    }
 
+    private static string ReadLink(BorrowedFd fd, string path)
+    {
+        Span<byte> buffer = stackalloc byte[LinuxPath.MaxPathBytes];
+        int length = LinuxFs.ReadLinkAt(fd, [], buffer).ThrowIfError($"read runtime link '{path}'");
+        if (length == buffer.Length) throw new LinuxException(LinuxError.NameTooLong, $"read runtime link '{path}'");
+        string target = Encoding.UTF8.GetString(buffer[..length]);
+        return Normalize(Path.GetFullPath(target, path[..(path.LastIndexOf('/') + 1)]), runtime: true);
+    }
+
+    private static LandlockAccessFs RuntimeAccess(string path, FileKind kind)
+    {
         LandlockAccessFs access = LandlockAccessFs.ReadFile;
         if (path == "/dev/null")
         {
@@ -128,27 +164,7 @@ internal sealed class ComponentFileView : IDisposable
             if (!IsBeneath(path, ProcPath) && !IsBeneath(path, "/sys") && !IsBeneath(path, "/dev")) access |= LandlockAccessFs.Execute;
         }
 
-        // Landlock rules cover the filesystems mounted below a path, so the view shows them too.
-        Add(entries, path, new Entry(CloneTree(lease.Fd, path, recursive: true), kind, access));
-    }
-
-    private static void AddDirectoryGrant(SortedDictionary<string, Entry> entries, string path, LandlockAccessFs access, bool recursive)
-    {
-        using OwnedFd source = OpenSource(path, OpenFlags.Directory).ThrowIfError($"open granted directory '{path}'");
-        using FdLease lease = source.Borrow();
-        Add(entries, path, new Entry(CloneTree(lease.Fd, path, recursive), FileKind.Directory, access));
-    }
-
-    private static void Add(SortedDictionary<string, Entry> entries, string path, Entry entry)
-    {
-        if (entries.TryGetValue(path, out Entry? existing))
-        {
-            existing.Access |= entry.Access;
-            entry.Tree.Dispose();
-            return;
-        }
-
-        entries.Add(path, entry);
+        return access;
     }
 
     // No port rules, and no RESOLVE_UNIX even in a writable directory. Connections within a domain are exempt from
@@ -166,7 +182,7 @@ internal sealed class ComponentFileView : IDisposable
     }
 
     private static OwnedFd CreateNamespace(
-        SortedDictionary<string, Entry> entries, List<(string Path, string Target)> links, OwnedFd ruleset)
+        SortedDictionary<string, Entry> entries, Dictionary<string, string> links, OwnedFd ruleset)
     {
         using OwnedFd root = CreateRoot();
         using FdLease rootLease = root.Borrow();
@@ -180,7 +196,12 @@ internal sealed class ComponentFileView : IDisposable
                 .ThrowIfError($"restrict the mount of '{path}'");
             Landlock.AddPathBeneathRule(rulesetLease.Fd, tree.Fd, entry.Access).ThrowIfError($"landlock_add_rule '{path}'");
 
-            using OwnedFd target = OpenOrCreate(rootLease.Fd, path, entry.Kind == FileKind.Directory);
+            // Only the tmpfs is ours to populate. A missing target below a mount is an error, even if
+            // that mount is writable (e.g. a NoCrossMount grant with a covered directory on the host).
+            bool directory = entry.Kind == FileKind.Directory;
+            using OwnedFd target = HasMountedParent(path)
+                ? OpenNested(rootLease.Fd, path, directory ? OpenFlags.Directory : default)
+                : OpenOrCreate(rootLease.Fd, path, directory);
             using FdLease targetLease = target.Borrow();
             LinuxFs.MoveMount(tree.Fd, [], targetLease.Fd, [], MoveMountFlags.FromEmptyPath | MoveMountFlags.ToEmptyPath)
                 .ThrowIfError($"mount '{path}' in the view");
@@ -188,11 +209,20 @@ internal sealed class ComponentFileView : IDisposable
 
         foreach ((string path, string target) in links)
         {
+            if (HasMountedParent(path))
+            {
+                // A link in a mounted directory must already be there and point to the path we granted.
+                using var link = OpenNested(rootLease.Fd, path, OpenFlags.NoFollow);
+                using var lease = link.Borrow();
+                if (ReadLink(lease.Fd, path) != target)
+                    throw new IOException($"The runtime link '{path}' changed while preparing the component.");
+                continue;
+            }
             int separator = path.LastIndexOf('/');
             using OwnedFd parent = OpenOrCreate(rootLease.Fd, path[..separator], directory: true);
             using FdLease parentLease = parent.Borrow();
-            LinuxResult link = LinuxFs.SymlinkAt(Encoding.UTF8.GetBytes(target), parentLease.Fd, Encoding.UTF8.GetBytes(path[(separator + 1)..]));
-            if (link.Error != LinuxError.FileExists) link.ThrowIfError($"link '{path}' in the view");
+            LinuxFs.SymlinkAt(Encoding.UTF8.GetBytes(target), parentLease.Fd, Encoding.UTF8.GetBytes(path[(separator + 1)..]))
+                .ThrowIfError($"link '{path}' in the view");
         }
 
         var seal = new MountAttr { AttrSet = MountAttrFlags.ReadOnly, Propagation = MountPropagation.Private };
@@ -203,6 +233,13 @@ internal sealed class ComponentFileView : IDisposable
         if (mountNamespace.Error == LinuxError.InvalidArgument)
             throw new PlatformNotSupportedException("Confined components require OPEN_TREE_NAMESPACE (Linux 7.0 or later).");
         return mountNamespace.ThrowIfError("create the mount namespace of the view");
+
+        bool HasMountedParent(string path)
+        {
+            for (int i = path.LastIndexOf('/'); i > 0; i = path.LastIndexOf('/', i - 1))
+                if (entries.ContainsKey(path[..i])) return true;
+            return false;
+        }
     }
 
     // Only holds mountpoints and links, and is read-only once it does.
@@ -229,16 +266,22 @@ internal sealed class ComponentFileView : IDisposable
         LinuxFs.OpenTree(source, [], OpenTreeFlags.EmptyPath | OpenTreeFlags.Clone | OpenTreeFlags.CloExec |
             (recursive ? OpenTreeFlags.Recursive : OpenTreeFlags.None)).ThrowIfError($"clone the mount of '{path}'");
 
-    private static LinuxResult<OwnedFd> OpenSource(string path, OpenFlags flags = default)
+    private static LinuxResult<OwnedFd> OpenSource(string path, OpenFlags flags)
     {
         var how = OpenHow.Create(OpenFlags.Path | OpenFlags.CloExec | flags, resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
         return LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
     }
 
-    // Walks one name at a time and never through a link, whose absolute target would be a path of the supervisor.
+    // Never follow a link, whose absolute target would be a path of the supervisor.
+    private static OwnedFd OpenNested(BorrowedFd root, string path, OpenFlags flags)
+    {
+        var how = OpenHow.Create(OpenFlags.Path | OpenFlags.CloExec | flags, resolve: ResolveFlags.Beneath | ResolveFlags.NoSymlinks);
+        return LinuxFs.OpenAt2(root, Encoding.UTF8.GetBytes(path[1..]), in how).ThrowIfError($"open nested mountpoint of '{path}'");
+    }
+
     private static OwnedFd OpenOrCreate(BorrowedFd root, string path, bool directory)
     {
-        OwnedFd current = Open(root, "."u8, directory: true).ThrowIfError("open the root of the view");
+        OwnedFd current = OpenTarget(root, "."u8, directory: true).ThrowIfError("open the root of the view");
         string[] names = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
         for (int i = 0; i < names.Length; i++)
         {
@@ -246,39 +289,43 @@ internal sealed class ComponentFileView : IDisposable
             using FdLease lease = parent.Borrow();
             byte[] name = Encoding.UTF8.GetBytes(names[i]);
             bool isDirectory = directory || i < names.Length - 1;
-            LinuxResult<OwnedFd> next = Open(lease.Fd, name, isDirectory);
+            LinuxResult<OwnedFd> next = OpenTarget(lease.Fd, name, isDirectory);
             if (next.Error == LinuxError.NoSuchFileOrDirectory)
             {
                 if (isDirectory)
                 {
                     LinuxFs.MkdirAt(lease.Fd, name).ThrowIfError($"create the mountpoint of '{path}'");
+                    // The supervisor's umask must not prevent the component from reaching its grants.
+                    LinuxFs.FchmodAt(lease.Fd, name, 0x1ED /* 0755 */).ThrowIfError($"set mountpoint mode for '{path}'");
                 }
                 else
                 {
                     var create = OpenHow.Create(OpenFlags.Create | OpenFlags.Exclusive | OpenFlags.CloExec, mode: 0x124 /* 0444 */);
                     LinuxFs.OpenAt2(lease.Fd, name, in create).ThrowIfError($"create the mountpoint of '{path}'").Dispose();
                 }
-                next = Open(lease.Fd, name, isDirectory);
+                next = OpenTarget(lease.Fd, name, isDirectory);
             }
             current = next.ThrowIfError($"open the mountpoint of '{path}'");
         }
         return current;
 
-        static LinuxResult<OwnedFd> Open(BorrowedFd parent, ReadOnlySpan<byte> name, bool directory)
+        static LinuxResult<OwnedFd> OpenTarget(BorrowedFd parent, ReadOnlySpan<byte> name, bool directory)
         {
             var how = OpenHow.Create(OpenFlags.Path | OpenFlags.CloExec | (directory ? OpenFlags.Directory : default),
-                resolve: ResolveFlags.Beneath | ResolveFlags.NoSymlinks);
+                resolve: ResolveFlags.Beneath | ResolveFlags.NoSymlinks | ResolveFlags.NoCrossMount);
             return LinuxFs.OpenAt2(parent, name, in how);
         }
     }
 
-    private static string Normalize(string path)
+    private static string Normalize(string path, bool runtime = false)
     {
         if (!path.StartsWith('/')) throw new ArgumentException($"The path '{path}' of a component must be absolute.", nameof(path));
         path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        // The second view of the image has the same inodes as the root, and Landlock rules follow inodes: granting either
-        // one, or a directory above it, would grant the whole image.
-        if (path == "/" || IsBeneath(path, RootFileSystem.ImagePath) || IsBeneath(RootFileSystem.ImagePath, path))
+        // Procfs and the cgroup tree come from private sources, never from their host paths.
+        if (runtime && path is ProcPath or CgroupPath) return path;
+        // The second view of the image has the same inodes as the root, and Landlock rules follow inodes.
+        if (path == "/" || IsBeneath(path, RootFileSystem.ImagePath) || IsBeneath(RootFileSystem.ImagePath, path) ||
+            IsBeneath(path, ProcPath) || IsBeneath(path, CgroupPath) || IsBeneath(CgroupPath, path))
             throw new ArgumentException($"A component cannot be granted '{path}'.", nameof(path));
         return path;
     }

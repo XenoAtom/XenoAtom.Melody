@@ -50,7 +50,7 @@ public sealed class SelfTestConfinementTests
     [TestMethod]
     public async Task ProductionAdapter_UsesPolicyQuotaDedicatedIdentityAndOnlyPrivateScratch()
     {
-        var options = new DotNetSelfTestOptions();
+        var options = new DotNetSelfTestOptions { DotnetRoot = "/opt/sdk", DotnetExecutable = "/opt/sdk/dotnet" };
         var broker = new CapabilityBroker(DefaultPolicyFactory.CreateDefaultPolicyCatalog("gen-sdk"));
         var runner = new RecordingRunner();
         var adapter = new DotNetSelfTestService.ConfinedSelfTestProcessRunner(options, broker, "gen-sdk", runner);
@@ -69,6 +69,7 @@ public sealed class SelfTestConfinementTests
         Assert.AreEqual(DefaultPolicyFactory.SelfTestComponentId, runner.Invocation.Environment["MELODY_COMPONENT"]);
         CollectionAssert.AreEqual(new[] { work }, runner.Invocation.WritablePaths.ToArray());
         Assert.AreEqual(options.DotnetExecutable, runner.Invocation.ExecutablePath);
+        Assert.AreEqual(options.DotnetRoot, runner.Invocation.DotnetRoot);
 
         broker.UpdateCatalog(DefaultPolicyFactory.CreateDefaultPolicyCatalog("gen-new"));
         await Assert.ThrowsExactlyAsync<UnauthorizedAccessException>(() => adapter.RunAsync(invocation));

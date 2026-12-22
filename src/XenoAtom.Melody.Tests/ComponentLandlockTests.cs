@@ -34,7 +34,7 @@ public sealed class ComponentLandlockTests
     [TestMethod]
     public void SupervisorEnforcesTheRuntimeAndDataGrantsWithoutGivingSocketOrPortRights()
     {
-        RequireLandlock();
+        ComponentFileViewTests.RequireView();
         var root = Directory.CreateTempSubdirectory();
         try
         {
@@ -53,7 +53,7 @@ public sealed class ComponentLandlockTests
             server.Bind(endpoint);
             server.Listen();
             using var view = new ComponentSupervisor().CreateFileView(
-                Spec(data, alias, config, "/dev/null", "/dev/zero", "/proc", Path.Combine(root.FullName, "optional")), "/sys/fs/cgroup");
+                Spec(data, alias, config, "/dev/null", "/dev/zero", "/proc", Path.Combine(root.FullName, "optional")), BorrowedFd.Invalid);
             using var pin = view.LandlockRuleset.Pin();
             ExceptionDispatchInfo? failure = null;
             var thread = new Thread(() =>
@@ -116,16 +116,6 @@ public sealed class ComponentLandlockTests
             if (result.IsSuccess) result.Value.Dispose();
             Assert.AreEqual(expected, result.Error, $"{path} ({flags})");
         }
-    }
-
-    private static void RequireLandlock()
-    {
-        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget || !Landlock.ProbeAbiVersion().TryGetValue(out int abi) ||
-            abi < ComponentSupervisor.RequiredLandlockAbi)
-        {
-            Assert.Inconclusive($"Requires Landlock ABI v{ComponentSupervisor.RequiredLandlockAbi}.");
-        }
-        if (LinuxProcess.GetEuid() != 0) Assert.Inconclusive("Requires root to prepare the mounts of the rules.");
     }
 
     private static ComponentLaunchSpec Spec(string data, params string[] runtime) => new()

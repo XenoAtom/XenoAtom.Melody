@@ -59,14 +59,9 @@ public sealed class RootFileSystemTests
     [TestMethod]
     public void BuildWorker_CanReadItsInputsAndWriteItsStageButCannotOpenEitherRoot()
     {
+        ComponentFileViewTests.RequireView();
         RunInPrivateMountNamespace(root =>
         {
-            var abi = Landlock.ProbeAbiVersion();
-            if (abi.IsError || abi.Value < ComponentSupervisor.RequiredLandlockAbi)
-            {
-                Assert.Inconclusive($"Requires Landlock ABI {ComponentSupervisor.RequiredLandlockAbi}.");
-            }
-
             Directory.CreateDirectory(root + "/melody/bin");
             MakeReadOnly(root);
             RootEntryResult pivot = RootFileSystem.PivotTo(root);
@@ -80,7 +75,10 @@ public sealed class RootFileSystemTests
 
             File.WriteAllText("/melody/src/input", "input");
             // Restrict only this disposable thread, using the worker's actual ruleset and a real second root view.
-            using ComponentFileView view = new ComponentSupervisor().CreateFileView(BuildWorkerSpec(), "/sys/fs/cgroup");
+            using var group = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/sys/fs/cgroup"u8,
+                OpenHow.Create(OpenFlags.Directory | OpenFlags.CloExec)).ThrowIfError();
+            using var groupLease = group.Borrow();
+            using ComponentFileView view = new ComponentSupervisor().CreateFileView(BuildWorkerSpec(), groupLease.Fd);
             using FdLease lease = view.LandlockRuleset.Borrow();
             Landlock.RestrictSelf(lease.Fd).ThrowIfError("restrict worker test thread");
             Assert.AreEqual("input", File.ReadAllText("/melody/src/input"));

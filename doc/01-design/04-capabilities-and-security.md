@@ -61,13 +61,14 @@ flowchart LR
 
 - **Never attached to the host:** The tree is made of detached mounts and becomes a namespace in one call (Linux 7.0). No mount appears in the namespace of the supervisor, and all of them are private, so no mount event propagates in either direction.
 - **Lifetime:** Only the processes of the component keep the namespace. The supervisor closes its descriptor after the start, and the kernel closes it when the supervisor crashes. Nothing has to be unmounted, however the component ends.
-- **Options:** Every mount is `nosuid`. It is read-only unless the grant can write, `nodev` unless it is one of the devices, and `noexec` unless the grant can execute, which also refuses executable file mappings. A runtime path includes the filesystems mounted beneath it, as its Landlock rule does. A directory grant without mount crossing does not.
-- **Refused grants:** `/`, `/mnt/os`, and any path above or beneath `/mnt/os` are an error: Landlock rules follow inodes, and both views of the image have the same ones. A link in the runtime list, such as `/lib` on some distributions, stays a link to a mounted path.
+- **Options:** Every mount is `nosuid`, read-only unless the grant can write, `nodev` except for individual devices, and `noexec` unless the grant can execute. These restrictions apply recursively and never clear stricter source flags.
+- **Overlaps:** Rights at the same normalized path add up. Runtime paths and grants include submounts unless a grant at that path sets `NoCrossMount`: then the view shows the underlying directory instead. Explicit child mounts go on top, at existing mountpoints only. Landlock adds rights from ancestors across mounts; a child rule cannot subtract them.
+- **Refused grants:** Neither `/` nor any path at, above or below `/mnt/os` is allowed: both image views share inodes. Only runtime paths may name a final link such as `/lib`; its target goes through the same checks. Only the exact runtime entries below can request procfs and the cgroup tree, never host directories inside or above them.
 - **`/proc`:** An instance with `subset=pid` has no global files, such as `/proc/sys`, `/proc/cmdline` and `/proc/kallsyms`. With `hidepid=ptraceable` it lists only the processes that the component could trace, which its Landlock domain limits to its own. This needs no PID namespace. .NET takes its limits from the cgroup and from system calls.
-- **`/sys/fs/cgroup`:** Only the cgroup of the component, where .NET finds the memory and CPU limits.
+- **`/sys/fs/cgroup`:** Only the component's cgroup, mounted from the same directory FD used for `CLONE_INTO_CGROUP`. .NET finds its memory and CPU limits there.
 - **`/`:** It has no Landlock rule, because a rule covers everything beneath its directory and would extend every grant. A component can resolve paths through it but not list it.
 
-The demo app checks each layer at startup by an error that only this layer gives. The launcher first checks that the hidden paths exist for the system, so a missing path cannot pass for a hidden one:
+The demo app checks each layer at startup by an error that only this layer gives. The launcher first opens each hidden path on the system, so neither a missing path nor a dangling link can pass for a hidden one:
 
 | Operation | Expected | Layer |
 | :--- | :--- | :--- |

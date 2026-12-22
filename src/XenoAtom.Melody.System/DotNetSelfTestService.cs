@@ -491,7 +491,7 @@ public sealed class DotNetSelfTestService
     }
 
     /// <summary>
-    /// Reuses the existing Linux build runner's Landlock, seccomp, private network namespace,
+    /// Reuses the Linux build runner's file view, Landlock, seccomp, private network namespace,
     /// cgroup limits, bounded capture and stop/reap logic. There is no unconfined fallback.
     /// </summary>
     internal sealed class ConfinedSelfTestProcessRunner(
@@ -521,9 +521,9 @@ public sealed class DotNetSelfTestService
                 environment, invocation.WorkingDirectory, options.WorkerUid, options.WorkerGid,
                 grant.Quota, invocation.Timeout, invocation.MaxOutputChars)
             {
+                DotnetRoot = options.DotnetRoot,
                 WritablePaths = [workDir],
-                ReadOnlyPaths = Directory.Exists(options.PackagesFeedDirectory)
-                    ? [options.DotnetRoot, options.PackagesFeedDirectory] : [options.DotnetRoot],
+                ReadOnlyPaths = Directory.Exists(options.PackagesFeedDirectory) ? [options.PackagesFeedDirectory] : [],
             };
             BuildProcessResult result = await _runner.RunAsync(build, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();

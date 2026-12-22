@@ -153,8 +153,9 @@ A confined component starts in a mount namespace of its own, which contains only
 | `/proc` | An instance of its own: its processes, without the global files | `ro,nosuid,nodev,noexec` |
 | `/dev/null`, `/dev/zero`, `/dev/urandom` | The devices; only `/dev/null` can be written | `ro,nosuid,noexec` |
 | `/melody/state/melody.demo` | Its private data, and its working directory | `rw,nosuid,nodev,noexec` |
+| `/run/melody-demo-probe-*.sock` | One socket for the Landlock check; the listener closes before the live session | `ro,nosuid,nodev,noexec` |
 
-The build worker sees the same runtime with its sources and its package feed read-only, and its work and staging directories writable. Stage 2 keeps the view of the system. In a stateless boot the data is on a tmpfs and **not persistent**.
+The build worker sees its configured SDK and runtime dependencies, not the demo, Vulkan manifests or probe socket. Its sources, package feed and NuGet configuration are read-only; only its work and staging directories are writable. Stage 2 keeps the system view. In a stateless boot the data is on a tmpfs and **not persistent**.
 
 Durable V1 needs ownership, symlinks, case sensitivity, atomic rename and `fsync`. FAT32 is an ESP/archive carrier, not the build filesystem. First-boot installation is handled by `MelodyInstaller` (resolved in [Q5](07-open-questions.md#q5-persistent-storage-with-a-managed-builder)): `GptDiskFormatter` writes a pure-C# GPT table (`MelodyEFI` + `MelodyData`), triggers `BLKFLSBUF`+`BLKRRPART` via `LinuxBlockDevice`, invokes pinned Alpine `v3.25` `/sbin/mkfs.fat` and `/sbin/mke2fs` directly through `xenolinux_spawn` (zero `/bin/sh`), mounts Partition 2 onto `/melody`, migrates staged generations/symlinks, and writes `/melody/config/install-manifest.json`. For a [standalone UEFI disk](06-build-qemu-and-mcp.md#storage-and-uefi), the host has already written the GPT, ESP and OS. Stage 1 initializes only a verified blank `MelodyData` partition, using the same seeding and manifest steps. Never auto-format state after a mount failure.
 

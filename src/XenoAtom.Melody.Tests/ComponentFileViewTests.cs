@@ -9,11 +9,13 @@ using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
+using XenoAtom.Linux.Net;
 using XenoAtom.Linux.Process;
 using XenoAtom.Linux.Security;
 using XenoAtom.Melody.Capabilities;
 using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Runtime;
+using Sockets = System.Net.Sockets;
 
 namespace XenoAtom.Melody.Tests;
 
@@ -31,11 +33,24 @@ public sealed class ComponentFileViewTests
     [DataRow("/mnt/os")]
     [DataRow("/mnt/os/melody/bin")]
     [DataRow("usr/lib")]
-    public void ThePathsOfTheWholeImageAndRelativePathsAreRefused(string path)
+    [DataRow("/proc/sys")]
+    [DataRow("/sys")]
+    [DataRow("/sys/fs")]
+    [DataRow("/sys/fs/cgroup/other")]
+    public void RelativePathsAndSystemViewsAreRefused(string path)
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Requires Linux paths.");
-        Assert.ThrowsExactly<ArgumentException>(() => ComponentFileView.Create(Spec([path]), Cgroup));
-        Assert.ThrowsExactly<ArgumentException>(() => ComponentFileView.Create(Spec([], (path, DirectoryRights.Read)), Cgroup));
+        Assert.ThrowsExactly<ArgumentException>(() => ComponentFileView.Create(Spec([path]), BorrowedFd.Invalid).Dispose());
+        Assert.ThrowsExactly<ArgumentException>(() => ComponentFileView.Create(Spec([], (path, DirectoryRights.Read)), BorrowedFd.Invalid).Dispose());
+    }
+
+    [TestMethod]
+    [DataRow("/proc")]
+    [DataRow(Cgroup)]
+    public void DirectoryGrantsCannotReplaceThePrivateFilesystems(string path)
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Requires Linux paths.");
+        Assert.ThrowsExactly<ArgumentException>(() => ComponentFileView.Create(Spec([], (path, DirectoryRights.ReadWrite)), BorrowedFd.Invalid).Dispose());
     }
 
     [TestMethod]
@@ -50,7 +65,7 @@ public sealed class ComponentFileViewTests
             Assert.AreEqual(LinuxError.NotADirectory, OpenError());
 
             LinuxError OpenError() => Assert.ThrowsExactly<LinuxException>(() =>
-                ComponentFileView.Create(Spec([], (path, DirectoryRights.ReadWrite)), Cgroup)).Error;
+                ComponentFileView.Create(Spec([], (path, DirectoryRights.ReadWrite)), BorrowedFd.Invalid).Dispose()).Error;
         });
     }
 
@@ -68,9 +83,17 @@ public sealed class ComponentFileViewTests
             File.CreateSymbolicLink(root + "/alias", "runtime");
             string[] hostMounts = Mounts();
 
+            string group = Directory.CreateDirectory(root + "/group").FullName;
+            File.WriteAllText(group + "/memory.max", "1234");
+            using var cgroup = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(group),
+                OpenHow.Create(OpenFlags.Directory | OpenFlags.CloExec)).ThrowIfError();
+            using var pin = cgroup.Borrow();
+            Directory.Move(group, group + "-old");
+            Directory.CreateDirectory(group);
+
             using var view = new ComponentSupervisor().CreateFileView(Spec(
                 [root + "/alias", root + "/config", root + "/missing", "/proc", Cgroup, "/dev/null", "/dev/zero"],
-                (root + "/data", DirectoryRights.ReadWrite), (root + "/runtime/nested", DirectoryRights.Read | DirectoryRights.Write)), Cgroup);
+                (root + "/data", DirectoryRights.ReadWrite), (root + "/runtime/nested", DirectoryRights.Read | DirectoryRights.Write)), pin.Fd);
 
             RunInView(view, landlock: false, () =>
             {
@@ -105,6 +128,7 @@ public sealed class ComponentFileViewTests
                 CheckOpen("/dev/zero", OpenFlags.ReadOnly);
                 CheckOpen("/proc/sys", OpenFlags.ReadOnly, LinuxError.NoSuchFileOrDirectory);
                 CheckOpen("/proc/self/status", OpenFlags.ReadOnly);
+                Assert.AreEqual("1234", File.ReadAllText(Cgroup + "/memory.max"));
             });
 
             Assert.IsTrue(File.Exists(root + "/data/new"), "The view shows the granted directory itself, not a copy.");
@@ -124,7 +148,7 @@ public sealed class ComponentFileViewTests
             File.WriteAllText(root + "/runtime/library", "library");
             File.WriteAllText(root + "/unlisted/file", "file");
             using var view = new ComponentSupervisor().CreateFileView(Spec([root + "/runtime", "/proc", "/dev/null", "/dev/zero"],
-                (root + "/data", DirectoryRights.ReadWrite), (root + "/unlisted", DirectoryRights.Read)), Cgroup);
+                (root + "/data", DirectoryRights.ReadWrite), (root + "/unlisted", DirectoryRights.Read)), BorrowedFd.Invalid);
             RunInView(view, landlock: true, () =>
             {
                 CheckOpen(root + "/runtime/library", OpenFlags.ReadOnly);
@@ -160,7 +184,7 @@ public sealed class ComponentFileViewTests
                     File.WriteAllText(root + name + "/overlay/file", "file");
                 }
 
-                using var view = ComponentFileView.Create(Spec([root + "/runtime"], (root + "/data", DirectoryRights.ReadWrite)), Cgroup);
+                using var view = ComponentFileView.Create(Spec([root + "/runtime"], (root + "/data", DirectoryRights.ReadWrite)), BorrowedFd.Invalid);
                 RunInView(view, landlock: false, () =>
                 {
                     CheckOpen(root + "/runtime/overlay/file", OpenFlags.ReadOnly);
@@ -168,6 +192,131 @@ public sealed class ComponentFileViewTests
                     CheckOpen(root + "/data/overlay/file", OpenFlags.ReadOnly, LinuxError.NoSuchFileOrDirectory);
                 });
             });
+        });
+    }
+
+    [TestMethod]
+    public void RuntimeAliasesUseTheSameMountsEvenInsideAnotherRuntimePath()
+    {
+        RequireView();
+        WithDirectory(root =>
+        {
+            string runtime = Directory.CreateDirectory(root + "/runtime").FullName;
+            Directory.CreateSymbolicLink(runtime + "/alias", "../target");
+            Directory.CreateSymbolicLink(root + "/processes", "/proc");
+            Directory.CreateSymbolicLink(root + "/chain", "processes");
+            Directory.CreateSymbolicLink(root + "/missing", "nowhere");
+            Directory.CreateDirectory(root + "/target");
+            File.WriteAllText(root + "/target/file", "file");
+
+            using var view = ComponentFileView.Create(Spec(
+                [runtime + "/alias", runtime, root + "/chain", runtime + "/alias", root + "/missing"]), BorrowedFd.Invalid);
+            RunInView(view, landlock: true, () =>
+            {
+                CheckOpen(runtime + "/alias/file", OpenFlags.ReadOnly);
+                Assert.IsFalse(Path.Exists(root + "/missing"));
+                CheckOpen(root + "/chain/self/status", OpenFlags.ReadOnly);
+                CheckOpen(root + "/processes/sys", OpenFlags.ReadOnly, LinuxError.NoSuchFileOrDirectory);
+            });
+        });
+    }
+
+    [TestMethod]
+    public void ALoopOrAnAliasForTheImageFailsBeforeTheViewIsPublished()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Requires Linux paths.");
+        WithDirectory(root =>
+        {
+            string loop = root + "/loop";
+            Directory.CreateSymbolicLink(loop, "loop");
+            Directory.CreateSymbolicLink(root + "/image", "/mnt/os");
+            var error = Assert.ThrowsExactly<LinuxException>(() => ComponentFileView.Create(Spec([loop]), BorrowedFd.Invalid).Dispose());
+            Assert.AreEqual(LinuxError.TooManySymbolicLinks, error.Error);
+            Assert.ThrowsExactly<ArgumentException>(() => ComponentFileView.Create(Spec([root + "/image"]), BorrowedFd.Invalid).Dispose());
+        });
+    }
+
+    [TestMethod]
+    public void NoCrossMountWinsAtOnePathAndAnExplicitRecursiveGrantIncludesSubmounts()
+    {
+        RequireView();
+        WithDirectory(root => RunInPrivateNamespace(() =>
+        {
+            string data = root + "/data";
+            string overlay = data + "/overlay";
+            Assert.IsTrue(EarlySystemInit.MountVirtualFs(overlay, "tmpfs", MountAttrFlags.NoSuid).Succeeded);
+            File.WriteAllText(overlay + "/file", "file");
+            File.WriteAllText(data + "/local", "file");
+            using var merged = ComponentFileView.Create(Spec([data, data + "/."], (data + "/", DirectoryRights.Write)), BorrowedFd.Invalid);
+            RunInView(merged, landlock: true, () =>
+            {
+                CheckOpen(data, OpenFlags.Directory);
+                CheckOpen(data + "/local", OpenFlags.ReadWrite);
+                CheckOpen(overlay + "/file", OpenFlags.ReadOnly, LinuxError.NoSuchFileOrDirectory);
+            });
+
+            // A separate child entry is mounted on the existing directory. The parent's Landlock rule
+            // also applies, but the child's read-only mount still refuses writes.
+            using var nested = ComponentFileView.Create(Spec([overlay], (data, DirectoryRights.ReadWrite)), BorrowedFd.Invalid);
+            RunInView(nested, landlock: true, () =>
+            {
+                CheckOpen(overlay + "/file", OpenFlags.ReadOnly);
+                CheckOpen(overlay + "/file", OpenFlags.WriteOnly, LinuxError.ReadOnlyFileSystem);
+            });
+
+            using var recursive = ComponentFileView.Create(Spec([], "/bin/sh", null,
+                [(data, DirectoryRights.ReadWrite)], noCrossMount: false), BorrowedFd.Invalid);
+            RunInView(recursive, landlock: true, () => CheckOpen(overlay + "/file", OpenFlags.ReadWrite));
+        }));
+    }
+
+    [TestMethod]
+    public void MissingNestedMountpointsAreNotCreatedInTheGrantedDirectory()
+    {
+        RequireView();
+        WithDirectory(root =>
+        {
+            string data = root + "/data";
+            string overlay = data + "/overlay";
+            Directory.CreateDirectory(overlay);
+            RunInPrivateNamespace(() =>
+            {
+                Assert.IsTrue(EarlySystemInit.MountVirtualFs(overlay, "tmpfs", MountAttrFlags.NoSuid).Succeeded);
+                Directory.CreateDirectory(overlay + "/other");
+                Directory.CreateDirectory(root + "/target");
+                Directory.CreateSymbolicLink(overlay + "/link", "../../target");
+                var alias = Spec([overlay + "/link"], (data, DirectoryRights.ReadWrite));
+                var missing = Assert.ThrowsExactly<LinuxException>(() => ComponentFileView.Create(alias, BorrowedFd.Invalid).Dispose());
+                Assert.AreEqual(LinuxError.NoSuchFileOrDirectory, missing.Error);
+
+                var spec = Spec([overlay + "/other"], (data, DirectoryRights.ReadWrite));
+                var error = Assert.ThrowsExactly<LinuxException>(() => ComponentFileView.Create(spec, BorrowedFd.Invalid).Dispose());
+                Assert.AreEqual(LinuxError.NoSuchFileOrDirectory, error.Error);
+            });
+            Assert.IsEmpty(Directory.GetFileSystemEntries(overlay));
+        });
+    }
+
+    [TestMethod]
+    public void AProbeSocketCanBeMountedAloneAndOnlyLandlockRefusesTheConnection()
+    {
+        RequireView();
+        WithDirectory(root =>
+        {
+            string path = root + "/host.sock";
+            using var listener = new Sockets.Socket(Sockets.AddressFamily.Unix, Sockets.SocketType.Stream, Sockets.ProtocolType.Unspecified);
+            listener.Bind(new Sockets.UnixDomainSocketEndPoint(path));
+            listener.Listen(1);
+            using var view = ComponentFileView.Create(Spec([path]), BorrowedFd.Invalid);
+            RunInView(view, landlock: false, () => Assert.AreEqual(LinuxError.None, Connect()));
+            RunInView(view, landlock: true, () => Assert.AreEqual(LinuxError.PermissionDenied, Connect()));
+
+            LinuxError Connect()
+            {
+                using var client = UnixSocket.Socket(SocketType.Stream | SocketType.CloExec | SocketType.NonBlocking).ThrowIfError();
+                using var lease = client.Borrow();
+                return UnixSocket.Connect(lease.Fd, Encoding.UTF8.GetBytes(path)).Error;
+            }
         });
     }
 
@@ -187,7 +336,7 @@ public sealed class ComponentFileViewTests
             ulong[] before = ListMountNamespaces();
 
             ComponentLaunchSpec Component(string executable) =>
-                Spec(["/bin", "/usr/bin", "/lib", "/usr/lib", "/proc", Cgroup], executable, workingDirectory: root + "/data", (root + "/data", DirectoryRights.ReadWrite));
+                Spec(["/bin", "/usr/bin", "/lib", "/usr/lib", "/proc", Cgroup], executable, workingDirectory: root + "/data", [(root + "/data", DirectoryRights.ReadWrite)]);
 
             using (SupervisedProcess process = supervisor.Launch(Component("/bin/sh")))
             {
@@ -201,14 +350,25 @@ public sealed class ComponentFileViewTests
             }
             CollectionAssert.AreEquivalent(before, ListMountNamespaces(), "after a stop");
 
-            Assert.ThrowsExactly<LinuxException>(() => supervisor.Launch(Component("/bin/missing")).Dispose());
+            using (SupervisedProcess process = supervisor.Launch(Component("/bin/true")))
+            {
+                Assert.IsFalse(process.WaitForReadiness(TimeSpan.FromSeconds(2)));
+                Assert.IsTrue(SpinWait.SpinUntil(() => process.TryPollExit(out _), 2_000));
+                process.StopAndReap(TimeSpan.Zero);
+            }
+            CollectionAssert.AreEquivalent(before, ListMountNamespaces(), "after exit before readiness");
+
+            var error = Assert.ThrowsExactly<LinuxException>(() => supervisor.Launch(Component("/bin/missing")).Dispose());
+            Assert.AreEqual(LinuxError.NoSuchFileOrDirectory, error.Error);
+            StringAssert.Contains(error.Message, "Exec");
             Assert.IsEmpty(NamespaceDescriptors());
             CollectionAssert.AreEquivalent(before, ListMountNamespaces(), "after a failed start");
             CollectionAssert.AreEqual(hostMounts, Mounts());
+            Directory.Delete(manager.RootPath);
         });
     }
 
-    private static string[] NamespaceDescriptors() =>
+    internal static string[] NamespaceDescriptors() =>
         Directory.GetFiles("/proc/self/fd").Select(static fd =>
         {
             try { return File.ResolveLinkTarget(fd, false)?.Name ?? ""; }
@@ -290,7 +450,7 @@ public sealed class ComponentFileViewTests
         }
     }
 
-    private static void RequireView()
+    internal static void RequireView()
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget || LinuxProcess.GetEuid() != 0) Assert.Inconclusive("Requires Linux and root.");
         KernelFeatures features = KernelFeatureProbe.Probe();
@@ -302,10 +462,10 @@ public sealed class ComponentFileViewTests
         Spec(runtime, "/bin/sh", null, grants);
 
     private static ComponentLaunchSpec Spec(
-        string[] runtime, string executable, string? workingDirectory, params (string Path, DirectoryRights Rights)[] grants) => new()
+        string[] runtime, string executable, string? workingDirectory, (string Path, DirectoryRights Rights)[] grants, bool noCrossMount = true) => new()
     {
         Grant = new CapabilityGrant("app", "gen", "App.dll", IsolationProfile.App, NetworkIsolationMode.None, ResourceQuota.DefaultApp, true,
-            grants.ToDictionary(static grant => grant.Path, static grant => new ResolvedDirectoryGrant(grant.Path, grant.Path, grant.Rights, true, true)),
+            grants.ToDictionary(static grant => grant.Path, grant => new ResolvedDirectoryGrant(grant.Path, grant.Path, grant.Rights, true, noCrossMount)),
             new Dictionary<string, ResolvedDeviceGrant>(), new HashSet<string>()),
         ExecutablePath = executable,
         Arguments = [executable, "-c", "echo > started; exec sleep 60"],

@@ -421,6 +421,8 @@ public sealed class ComponentLaunchSpec
     /// <summary>Gets or sets the approved <see cref="CapabilityGrant"/> for the component.</summary>
     public required CapabilityGrant Grant { get; init; }
 
+    internal bool IsConfined => Grant.Profile != IsolationProfile.System || Grant.RequireLandlock;
+
     /// <summary>Gets or sets the executable path (for example <c>/usr/dotnet/dotnet</c>).</summary>
     public required string ExecutablePath { get; init; }
 
@@ -434,10 +436,13 @@ public sealed class ComponentLaunchSpec
     /// Gets or sets optional runtime paths. With the directories of <see cref="Grant"/>, they are all that a confined component can
     /// see. Files are readable and, outside procfs, sysfs and device paths, executable. <c>/dev/null</c> is also writable, <c>/proc</c> is
     /// an instance with only the processes of the component, and <c>/sys/fs/cgroup</c> is its own cgroup.
+    /// The last two paths are reserved: specify them here, not as directory grants. At the same path rights add up,
+    /// but a grant with <see cref="ResolvedDirectoryGrant.NoCrossMount"/> excludes submounts.
     /// </summary>
-    public IReadOnlyList<string> ReadOnlyRuntimePaths { get; init; } =
+    public IReadOnlyList<string> ReadOnlyRuntimePaths { get; init; } = ["/usr/dotnet", .. RuntimeDependencies];
+
+    internal static IReadOnlyList<string> RuntimeDependencies { get; } =
     [
-        "/usr/dotnet",
         "/usr/lib",
         "/lib",
         "/etc",
@@ -714,40 +719,39 @@ public sealed class ComponentSupervisor
         ArgumentNullException.ThrowIfNull(spec.Grant);
         ArgumentException.ThrowIfNullOrWhiteSpace(spec.ExecutablePath);
         ArgumentNullException.ThrowIfNull(spec.Arguments);
-        BorrowedFd groupFd = cgroupFd ?? BorrowedFd.Invalid;
-        BorrowedFd rulesetFd = landlockRulesetFd ?? BorrowedFd.Invalid;
-        BorrowedFd readyFd = readinessWriteFd ?? BorrowedFd.Invalid;
-        BorrowedFd namespaceFd = mountNamespaceFd ?? BorrowedFd.Invalid;
+        if (spec.IsConfined) ThrowIfLandlockUnsupported(spec.Grant.ComponentId);
 
-        bool isConfined = spec.Grant.Profile != IsolationProfile.System || spec.Grant.RequireLandlock;
-
-        if (isConfined)
-        {
-            ThrowIfLandlockUnsupported(spec.Grant.ComponentId);
-            if (!rulesetFd.IsValid || !groupFd.IsValid || !namespaceFd.IsValid)
-                throw new InvalidOperationException("Confined components require a Landlock ruleset, cgroup placement and a mount namespace.");
-            if (spec.Uid == 0 || spec.Gid == 0)
-                throw new UnauthorizedAccessException("Confined components must use an unprivileged UID and GID.");
-        }
-
-        // Always build environment strictly from explicit allowlist (never inherit parent env).
+        var fdMappings = new List<FdMapping>(spec.ExtraFdMappings);
         var envDict = new Dictionary<string, string>(spec.Environment, StringComparer.Ordinal)
         {
             ["MELODY_GENERATION"] = spec.Grant.GenerationId,
             ["MELODY_COMPONENT"] = spec.Grant.ComponentId,
         };
-        if (readyFd.IsValid)
+        if (readinessWriteFd is { IsValid: true } readyFd)
         {
             envDict["MELODY_READY_FD"] = ReadinessChildFd.ToString(CultureInfo.InvariantCulture);
+            fdMappings.Add(new FdMapping(readyFd, ReadinessChildFd, KeepCloExec: false));
         }
 
-        IReadOnlyList<string> cleanEnv = EnvironmentAllowlist.Build(envDict);
+        return BuildSpawnOptionsCore(spec, architecture, cgroupFd ?? BorrowedFd.Invalid, landlockRulesetFd ?? BorrowedFd.Invalid,
+            mountNamespaceFd ?? BorrowedFd.Invalid, envDict, fdMappings);
+    }
 
+    // The worker has a diagnostics pipe instead of a readiness protocol. Both launchers use the same confinement.
+    internal static SpawnOptions BuildSpawnOptionsCore(
+        ComponentLaunchSpec spec, LinuxArchitecture architecture, BorrowedFd groupFd, BorrowedFd rulesetFd,
+        BorrowedFd namespaceFd, IReadOnlyDictionary<string, string> environment, IReadOnlyList<FdMapping> fdMappings)
+    {
         SpawnFlags flags = SpawnFlags.CloseOtherFds | SpawnFlags.ResetSignals;
         CloneFlags cloneFlags = SupervisedCloneFlags;
 
-        if (isConfined)
+        if (spec.IsConfined)
         {
+            if (!rulesetFd.IsValid || !groupFd.IsValid || !namespaceFd.IsValid)
+                throw new InvalidOperationException("Confined components require a Landlock ruleset, cgroup placement and a mount namespace.");
+            if (spec.Uid == 0 || spec.Gid == 0)
+                throw new UnauthorizedAccessException("Confined components must use an unprivileged UID and GID.");
+
             flags |= SpawnFlags.DropCapabilities | SpawnFlags.SetUidGid | SpawnFlags.DropSupplementaryGroups;
             cloneFlags |= CloneFlags.NewIpc | CloneFlags.NewUts;
             // Never inherit the host network, including for loopback-only components.
@@ -759,24 +763,18 @@ public sealed class ComponentSupervisor
             cloneFlags |= CloneFlags.IntoCgroup;
         }
 
-        var fdMappings = new List<FdMapping>(spec.ExtraFdMappings);
-        if (readyFd.IsValid)
-        {
-            fdMappings.Add(new FdMapping(readyFd, ReadinessChildFd, KeepCloExec: false));
-        }
-
         var rlimits = new List<RLimitEntry>
         {
             new(RLimitResource.NoFile, (ulong)spec.Grant.Quota.MaxOpenFiles, (ulong)spec.Grant.Quota.MaxOpenFiles),
         };
 
-        SeccompFilter? seccomp = isConfined ? SeccompProfiles.BuildConfinedProfile(architecture) : null;
+        SeccompFilter? seccomp = spec.IsConfined ? SeccompProfiles.BuildConfinedProfile(architecture) : null;
 
         return new SpawnOptions
         {
             ExecutablePath = spec.ExecutablePath,
             Arguments = spec.Arguments,
-            Environment = cleanEnv,
+            Environment = EnvironmentAllowlist.Build(environment),
             Flags = flags,
             CloneFlags = cloneFlags,
             CgroupFd = groupFd,
@@ -852,12 +850,15 @@ public sealed class ComponentSupervisor
     }
 
     /// <summary>
-    /// Launches a supervised component on Linux with cgroup v2 limits, a mount namespace with only its files, a Landlock ruleset,
-    /// seccomp profile, strict environment allowlist, and a generation-bound readiness pipe.
+    /// Launches a supervised component on Linux with an allowlisted environment and a generation-bound readiness pipe.
+    /// Confined components require cgroup v2 limits, a private file view, Landlock and seccomp. Stage 2 keeps the system view.
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="spec"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">A path is relative or would include a reserved system view.</exception>
     /// <exception cref="PlatformNotSupportedException">The platform or kernel cannot support the requested launch.</exception>
     /// <exception cref="LinuxException">A granted directory could not be opened or kernel setup or spawn failed.</exception>
+    /// <exception cref="IOException">Cgroup setup failed or a nested runtime link changed during setup.</exception>
+    /// <exception cref="UnauthorizedAccessException">Credentials, environment or filesystem access were refused.</exception>
     public SupervisedProcess Launch(ComponentLaunchSpec spec)
     {
         ArgumentNullException.ThrowIfNull(spec);
@@ -866,7 +867,7 @@ public sealed class ComponentSupervisor
             throw new PlatformNotSupportedException("Launching Linux processes requires a supported 64-bit Linux host.");
         }
 
-        bool isConfined = spec.Grant.Profile != IsolationProfile.System || spec.Grant.RequireLandlock;
+        bool isConfined = spec.IsConfined;
         string cgroupName = $"{spec.Grant.ComponentId}-{Guid.NewGuid().ToString("N")[..8]}";
         string? cgroupPath = null;
         OwnedFd? cgroupFd = null;
@@ -892,9 +893,11 @@ public sealed class ComponentSupervisor
                 // System component may start before cgroup subtree delegation is available.
             }
 
+            using FdPin? cgPin = cgroupFd?.Pin();
             if (isConfined)
             {
-                files = CreateFileView(spec, cgroupPath ?? throw new InvalidOperationException("Confined components require cgroup v2 placement."));
+                if (cgPin is null) throw new InvalidOperationException("Confined components require cgroup v2 placement.");
+                files = ComponentFileView.Create(spec, cgPin.Fd);
             }
 
             var pipeRes = LinuxIO.Pipe2(PipeFlags.CloExec | PipeFlags.NonBlocking);
@@ -925,7 +928,6 @@ public sealed class ComponentSupervisor
                     .ThrowIfError("open /dev/null for standard FDs");
             }
 
-            using FdPin? cgPin = cgroupFd?.Pin();
             using FdPin? llPin = files?.LandlockRuleset.Pin();
             using FdPin? namespacePin = files?.MountNamespace.Pin();
             using FdPin? nullPin = devNullFd?.Pin();
@@ -984,10 +986,10 @@ public sealed class ComponentSupervisor
         }
     }
 
-    internal ComponentFileView CreateFileView(ComponentLaunchSpec spec, string cgroupPath)
+    internal ComponentFileView CreateFileView(ComponentLaunchSpec spec, BorrowedFd cgroupFd)
     {
         ThrowIfLandlockUnsupported(spec.Grant.ComponentId);
-        return ComponentFileView.Create(spec, cgroupPath);
+        return ComponentFileView.Create(spec, cgroupFd);
     }
 
     /// <summary>
