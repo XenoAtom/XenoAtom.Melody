@@ -44,6 +44,72 @@ public sealed class LinuxIntegrationTests
     }
 
     [TestMethod]
+    public unsafe void Linux_Netlink_AFullQueueIsReportedOnceThenReadUntilEmpty()
+    {
+        RequireLinux();
+        const uint group = 1;
+        var userSock = (NetlinkProtocol)2; // NETLINK_USERSOCK: multicast messages between processes, with the same queues as uevents.
+        var created = NetlinkSocket.Create(userSock, group);
+        if (created.Error == LinuxError.OperationNotPermitted) Assert.Inconclusive("Requires CAP_NET_ADMIN.");
+        using var receiver = created.ThrowIfError();
+        using var sender = NetlinkSocket.Create(userSock).ThrowIfError();
+        using var receiverLease = receiver.Borrow();
+        using var senderLease = sender.Borrow();
+        int receiverFd = receiverLease.RawFd;
+        int senderFd = senderLease.RawFd;
+        byte[] buffer = new byte[1024];
+
+        Assert.AreEqual(LinuxError.TryAgain, Receive().Error);
+
+        int defaultCount = Overrun();
+        NetlinkSocket.SetReceiveBufferSize(receiverLease.Fd, 1024 * 1024).ThrowIfError();
+        Assert.IsTrue(Overrun() > 4 * defaultCount);
+
+        // A message larger than the buffer is lost, and the next one is read.
+        Send(2048);
+        Send(16);
+        Assert.AreEqual(LinuxError.MessageTooLong, Receive().Error);
+        Assert.AreEqual(16, Receive().ThrowIfError());
+
+        LinuxResult<int> Receive() => NetlinkSocket.Receive(new BorrowedFd(receiverFd), buffer, out _);
+
+        int Overrun()
+        {
+            for (int i = 0; i < 20_000; i++) Send(512);
+            Assert.AreEqual(LinuxError.NoBufferSpace, Receive().Error);
+
+            // Until the queue was read empty, what is sent is lost without another error.
+            Assert.AreEqual(512, Receive().ThrowIfError());
+            Send(16);
+            int count = 1;
+            LinuxResult<int> received;
+            while ((received = Receive()).IsSuccess)
+            {
+                Assert.AreEqual(512, received.Value);
+                count++;
+            }
+
+            Assert.AreEqual(LinuxError.TryAgain, received.Error);
+            Send(16);
+            Assert.AreEqual(16, Receive().ThrowIfError());
+            return count;
+        }
+
+        void Send(int length)
+        {
+            byte[] message = new byte[length];
+            var destination = new SockAddrNl { Family = (ushort)SocketDomain.Netlink, Groups = group };
+            fixed (byte* data = message)
+            {
+                nint raw = LinuxSyscall.Syscall6(LinuxSyscallId.SendTo, senderFd, (nint)data, length, 0, (nint)(&destination), sizeof(SockAddrNl));
+
+                // The message is also sent to port 0, the kernel, which does not listen to this protocol.
+                Assert.IsTrue(LinuxError.TryGetError(raw, out var error) && error == LinuxError.ConnectionRefused, $"{raw}");
+            }
+        }
+    }
+
+    [TestMethod]
     public void Linux_FsConfig_EmptyStringIsNotANullPointer()
     {
         RequireLinux();

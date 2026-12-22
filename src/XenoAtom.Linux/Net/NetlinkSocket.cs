@@ -104,6 +104,9 @@ public struct NlMsgError
 /// </summary>
 public static unsafe class NetlinkSocket
 {
+    /// <summary><c>SO_RCVBUFFORCE</c> socket option (33 on x86_64 and aarch64).</summary>
+    public const int SoRcvBufForce = 33;
+
     /// <summary>
     /// Creates and binds a Netlink socket for <paramref name="protocol"/> and multicast <paramref name="groups"/>.
     /// </summary>
@@ -175,7 +178,34 @@ public static unsafe class NetlinkSocket
         }
     }
 
+    /// <summary>
+    /// Sets the size of the receive queue beyond <c>net.core.rmem_max</c> with <c>SO_RCVBUFFORCE</c>, which needs
+    /// <c>CAP_NET_ADMIN</c>. It is a limit, not an allocation: the kernel doubles it and charges each queued message with its overhead.
+    /// </summary>
+    /// <param name="socketFd">The Netlink socket.</param>
+    /// <param name="bytes">The size in bytes.</param>
+    /// <returns><see cref="LinuxResult.Success"/>, or <see cref="LinuxError.OperationNotPermitted"/> without the capability.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="bytes"/> is zero or negative.</exception>
+    public static LinuxResult SetReceiveBufferSize(BorrowedFd socketFd, int bytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bytes);
+        return LinuxResult.FromRaw(LinuxSyscall.Syscall5(
+            LinuxSyscallId.SetSockOpt,
+            socketFd.RawFd,
+            UnixSocket.SolSocket,
+            SoRcvBufForce,
+            (nint)(&bytes),
+            sizeof(int)));
+    }
+
     /// <summary>Receives a Netlink datagram into <paramref name="buffer"/> and returns the sender's <see cref="SockAddrNl"/>.</summary>
+    /// <returns>
+    /// The length of the datagram, or an error. Only <see cref="LinuxError.TryAgain"/> means that the queue is empty.
+    /// Two errors mean that a message was lost and that the next one can be read:
+    /// <see cref="LinuxError.NoBufferSpace"/>, when the queue was full, and <see cref="LinuxError.MessageTooLong"/>, when the
+    /// datagram did not fit in <paramref name="buffer"/>. The kernel reports a full queue once, then drops every multicast
+    /// message until the queue was read empty.
+    /// </returns>
     public static LinuxResult<int> Receive(
         BorrowedFd socketFd,
         Span<byte> buffer,
