@@ -295,6 +295,16 @@ public sealed class LogStoreTests
     }
 
     [TestMethod]
+    public void ADatabaseSymlinkCannotRedirectTheLog()
+    {
+        if (!OperatingSystem.IsLinux()) Assert.Inconclusive("Needs Linux.");
+        string target = Path.Combine(_directory, "other");
+        File.CreateSymbolicLink(FilePath, target);
+        using (LogStore store = Open("boot-1")) store.AddOwn(LogLevel.Info, "private");
+        Assert.IsFalse(File.Exists(target));
+    }
+
+    [TestMethod]
     public void ACorruptBootTimeDoesNotCrashAQuery()
     {
         using (LogStore store = Open("boot-1")) store.AddOwn(LogLevel.Info, "from-before");

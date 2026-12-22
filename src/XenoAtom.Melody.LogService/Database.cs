@@ -27,7 +27,7 @@ internal sealed unsafe class Database : IDisposable
 
     internal Database(string path)
     {
-        int result = sqlite3_open_v2(path, out _handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, default(ReadOnlySpan<char>));
+        int result = sqlite3_open_v2(path, out _handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, default(ReadOnlySpan<char>));
         if (result == SQLITE_OK) return;
         DatabaseException error = CreateError(result);
         Dispose();
