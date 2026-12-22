@@ -490,6 +490,20 @@
       "aarch64": { "size": 88, "alignment": 8, "fieldOffsets": { "mask": 0, "cgroupid": 8, "pid": 16, "exit_code": 60, "coredump_mask": 64, "supported_mask": 80 } }
     },
     {
+      "name": "struct coredump_req",
+      "csharpType": "XenoAtom.Linux.Process.CoreDumpRequest",
+      "header": "uapi/linux/coredump.h",
+      "x86_64": { "size": 16, "alignment": 8, "fieldOffsets": { "size": 0, "size_ack": 4, "mask": 8 } },
+      "aarch64": { "size": 16, "alignment": 8, "fieldOffsets": { "size": 0, "size_ack": 4, "mask": 8 } }
+    },
+    {
+      "name": "struct coredump_ack",
+      "csharpType": "XenoAtom.Linux.Process.CoreDumpAck",
+      "header": "uapi/linux/coredump.h",
+      "x86_64": { "size": 16, "alignment": 8, "fieldOffsets": { "size": 0, "spare": 4, "mask": 8 } },
+      "aarch64": { "size": 16, "alignment": 8, "fieldOffsets": { "size": 0, "spare": 4, "mask": 8 } }
+    },
+    {
       "name": "struct pollfd",
       "csharpType": "XenoAtom.Linux.IO.PollFd",
       "header": "uapi/asm-generic/poll.h",

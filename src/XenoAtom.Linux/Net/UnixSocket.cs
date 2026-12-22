@@ -193,6 +193,9 @@ public static unsafe class UnixSocket
     /// <summary><c>SO_PEERCRED</c> socket option (17 on x86_64 and aarch64).</summary>
     public const int SoPeerCred = 17;
 
+    /// <summary><c>SO_PEERPIDFD</c> socket option (77 on x86_64 and aarch64).</summary>
+    public const int SoPeerPidFd = 77;
+
     /// <summary><c>SCM_RIGHTS</c> ancillary control message type (1).</summary>
     public const int ScmRights = 1;
 
@@ -312,6 +315,26 @@ public static unsafe class UnixSocket
         }
 
         return len == sizeof(UCred) ? LinuxResult<UCred>.Success(cred) : LinuxError.ProtocolError;
+    }
+
+    /// <summary>
+    /// Opens a pidfd of the peer process via <c>getsockopt(SOL_SOCKET, SO_PEERPIDFD)</c>. Like <see cref="GetPeerCredentials"/>,
+    /// it names the process that connected or created the socket, not one that inherited it.
+    /// </summary>
+    /// <param name="socketFd">The connected socket.</param>
+    /// <returns>The pidfd, which is <c>CLOEXEC</c>, or the kernel error.</returns>
+    public static LinuxResult<OwnedFd> GetPeerPidFd(BorrowedFd socketFd)
+    {
+        int pidFd = -1;
+        uint len = sizeof(int);
+        nint raw = LinuxSyscall.Syscall5(
+            LinuxSyscallId.GetSockOpt,
+            socketFd.RawFd,
+            SolSocket,
+            SoPeerPidFd,
+            (nint)(&pidFd),
+            (nint)(&len));
+        return LinuxError.TryGetError(raw, out var err) ? err : LinuxResult<OwnedFd>.Success(new OwnedFd(pidFd));
     }
 
     /// <summary>
