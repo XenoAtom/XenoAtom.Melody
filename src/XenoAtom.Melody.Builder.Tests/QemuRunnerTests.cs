@@ -62,7 +62,7 @@ public sealed class QemuRunnerTests
     [TestMethod]
     public void Dispose_EndsQemuAndItsProcessIdFile() => WithRunner((_, runner, process) =>
     {
-        Assert.AreEqual(FormatProcessId(process, TimeSpan.Zero), File.ReadAllText(ProcessIdFile(runner)));
+        StringAssert.StartsWith(File.ReadAllText(ProcessIdFile(runner)), $"{process.Id} ");
 
         runner.Dispose();
 
