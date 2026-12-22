@@ -88,7 +88,52 @@ public sealed class LogServerTests
             Assert.HasCount(2, ReplayKernel(directory, "6,0,1000,-;first", "6,1,1000,-;second"));
             string[] lines = ReplayKernel(directory, "6,3,1000,-;fourth");
             Assert.HasCount(4, lines);
-            Assert.AreEqual(1, lines.Count(static line => line.EndsWith("The kernel overwrote unread messages.", StringComparison.Ordinal)));
+            Assert.AreEqual(1, CountWarnings(lines));
+
+            // Each gap once, and not what was stored before the kernel overwrote it.
+            lines = ReplayKernel(directory, "6,2,1000,-;third", "6,3,1000,-;fourth", "6,7,1000,-;eighth", "6,8,1000,-;ninth");
+            Assert.HasCount(7, lines);
+            Assert.AreEqual(2, CountWarnings(lines));
+
+            static int CountWarnings(string[] lines) => lines.Count(static line => line.EndsWith(LogStore.OverwrittenText, StringComparison.Ordinal));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [TestMethod]
+    public void AnAnswerHasTheWholeKernelLogAlsoRightAfterTheStart()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Needs Linux.");
+        string directory = Directory.CreateTempSubdirectory("melody-kernel-").FullName;
+        try
+        {
+            using var store = new LogStore(new LogStoreOptions(directory, 1024 * 1024, "boot", "6.0"));
+            (OwnedFd client, OwnedFd control) = UnixSocket.SocketPair().ThrowIfError("control");
+            (OwnedFd writer, OwnedFd kernel) = UnixSocket.SocketPair(SocketType.SeqPacket | SocketType.NonBlocking | SocketType.CloExec).ThrowIfError("kernel");
+            using (client)
+            using (writer)
+            using (var server = new LogServer(store, control, kernel))
+            using (FdPin source = writer.Pin())
+            using (FdPin service = client.Pin())
+            {
+                // As many as the socket takes.
+                int count = 0;
+                while (UnixSocket.SendMsg(source.Fd, Encoding.UTF8.GetBytes($"6,{count},{count},-;number-{count}")).IsSuccess) count++;
+                Assert.IsGreaterThan(LogServer.MaxMessagesPerTurn, count);
+                UnixSocket.SendMsg(service.Fd, LogServiceProtocol.EncodeQuery(new LogQuery(1, 0, false, 1))).ThrowIfError("ask");
+                UnixSocket.SendMsg(service.Fd, [(byte)LogControl.Stop]).ThrowIfError("stop");
+                server.Run();
+
+                var text = new StringBuilder();
+                byte[] buffer = new byte[LogServiceProtocol.MaxPacketSize];
+                for (string part = "start"; part.Length > 0; text.Append(part))
+                {
+                    using UnixRecvResult packet = UnixSocket.RecvMsg(service.Fd, buffer, maxFds: 0, MsgFlags.DontWait).ThrowIfError("get the answer");
+                    Assert.IsTrue(LogServiceProtocol.TryDecodeAnswer(buffer.AsSpan(0, packet.BytesReceived), 1, out part));
+                }
+
+                StringAssert.EndsWith(text.ToString(), $"number-{count - 1}\n");
+            }
         }
         finally { Directory.Delete(directory, recursive: true); }
     }

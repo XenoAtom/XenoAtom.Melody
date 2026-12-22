@@ -19,8 +19,10 @@ namespace XenoAtom.Melody.LogService;
 internal sealed class LogServer : IDisposable
 {
     // A source with more to say waits for its next turn.
-    private const int MaxMessagesPerTurn = 256;
+    internal const int MaxMessagesPerTurn = 256;
     private const int CommitDelayMs = 1000;
+    // System waits 3 seconds for an answer.
+    private const int AnswerTimeoutMs = 1000;
     private const int StopTimeoutMs = 2000;
     // PID 1 gives the service 2 seconds after the end of System.
     private const int CloseTimeoutMs = 1000;
@@ -36,7 +38,7 @@ internal sealed class LogServer : IDisposable
     private readonly List<Source> _sources = [];
     private readonly byte[] _buffer = new byte[LogServiceProtocol.MaxPacketSize];
     private bool _readKernel;
-    private bool _kernelRead;
+    private long _lastRead = -1;
 
     /// <summary>Initializes a server that owns its descriptors but not the store.</summary>
     internal LogServer(LogStore store, OwnedFd control, OwnedFd? kernelLog)
@@ -144,15 +146,24 @@ internal sealed class LogServer : IDisposable
     // System waits for the answer, so this may wait for System.
     private void Answer(LogQuery query)
     {
-        ReadSources();
+        // Right after the start, the kernel log has more than one turn reads.
+        long end = Environment.TickCount64 + AnswerTimeoutMs;
+        bool more;
+        do
+        {
+            more = ReadSources();
+            StoreKernel(Environment.TickCount64);
+        }
+        while (more && Environment.TickCount64 < end);
+
         // The last message of PID 1 or System may still get a line, which then becomes a message of its own.
-        StoreKernel(Environment.TickCount64, all: true);
+        if (!more) StoreKernel(Environment.TickCount64, all: true);
         foreach (string line in _store.Query(query))
         {
             for (int start = 0; start < line.Length; start += MaxAnswerLength)
             {
-                string end = start + MaxAnswerLength >= line.Length ? "\n" : string.Empty;
-                if (!Send(string.Concat(line.AsSpan(start, Math.Min(MaxAnswerLength, line.Length - start)), end))) return;
+                string lineEnd = start + MaxAnswerLength >= line.Length ? "\n" : string.Empty;
+                if (!Send(string.Concat(line.AsSpan(start, Math.Min(MaxAnswerLength, line.Length - start)), lineEnd))) return;
             }
         }
 
@@ -269,28 +280,21 @@ internal sealed class LogServer : IDisposable
             if (result.IsError)
             {
                 if (result.Error == LinuxError.TryAgain) return false;
-                // The kernel overwrote messages before they were read. The next read continues with the oldest one it still has.
-                if (result.Error == LinuxError.Interrupted) continue;
-                if (result.Error == LinuxError.BrokenPipe)
-                {
-                    ReportOverwritten();
-                    continue;
-                }
+                // BrokenPipe: the kernel overwrote records before they were read. The next read continues with the oldest one it still has.
+                if (result.Error == LinuxError.Interrupted || result.Error == LinuxError.BrokenPipe) continue;
                 _readKernel = false;
                 _store.AddOwn(LogLevel.Error, $"The kernel log cannot be read: {result.Error}");
                 return false;
             }
 
             if (!KernelRecord.TryParse(_buffer.AsSpan(0, result.Value), out KernelRecord record)) continue;
-            // The numbers start at 0. What the kernel overwrote before the first read is not an error of the read.
-            if (!_kernelRead && record.Sequence > _store.KernelSequence + 1) ReportOverwritten();
-            _kernelRead = true;
+            // The numbers start at 0 and have no gaps. What the kernel overwrote after it was stored is not lost.
+            if (record.Sequence > Math.Max(_lastRead, _store.KernelSequence) + 1) _store.AddOwn(LogLevel.Warn, LogStore.OverwrittenText);
+            _lastRead = record.Sequence;
             if (record.Sequence > _store.KernelSequence) _kernelReader.Add(in record, Environment.TickCount64);
         }
 
         return true;
-
-        void ReportOverwritten() => _store.AddOwn(LogLevel.Warn, LogStore.OverwrittenText);
     }
 
     private void StoreKernel(long now, bool all = false)

@@ -242,6 +242,24 @@ public sealed class LogStoreTests
     }
 
     [TestMethod]
+    public void MessagesOverTheLimitAreNotStoredByTheNextService()
+    {
+        using (LogStore first = Open("boot"))
+        {
+            var reader = new KernelLogReader();
+            Read(reader, "6,0,1,-;stored");
+            AddKernel(first, reader, all: true);
+
+            // The rate limit refused all messages up to this one, and the service says so.
+            first.AddKernel([], DateTime.UtcNow, 12_000);
+            first.AddOwn(LogLevel.Warn, "messages were left out");
+        }
+
+        using LogStore second = Open("boot");
+        Assert.AreEqual(12_000, second.KernelSequence);
+    }
+
+    [TestMethod]
     public void AKernelBatchThatDoesNotFitIsStoredAfterOldMessagesWereRemoved()
     {
         using LogStore store = Open("boot-1", 256 * 1024);

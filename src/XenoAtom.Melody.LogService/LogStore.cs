@@ -246,7 +246,12 @@ internal sealed class LogStore : IDisposable
                 if (message.Level > level) level = message.Level;
             }
 
-            if (count > 0)
+            if (count == 0)
+            {
+                // The rate limit refused them all. The next service must not store them after all: the next commit has their number.
+                if (sequence > KernelSequence) _pendingKernelSequence = Math.Max(_pendingKernelSequence, sequence);
+            }
+            else
             {
                 if (!Begin(level)) return;
                 foreach ((StoredSource source, KernelMessage message) in messages)
