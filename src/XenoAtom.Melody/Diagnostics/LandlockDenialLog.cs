@@ -51,13 +51,6 @@ public sealed class LandlockDenialLog : IDisposable
         "landlock_deny_scope_abstract_unix_socket",
     ];
 
-    /// <summary>
-    /// .NET writes the name of each thread to <c>/proc/&lt;pid&gt;/task/&lt;tid&gt;/comm</c>, which the read-only access to <c>/proc</c> refuses
-    /// without any effect on the component. The kernel leaves out these denials only: a write (<c>blockers_access</c> is
-    /// <c>LANDLOCK_ACCESS_FS_WRITE_FILE</c>) to that file. A quiet rule of Landlock cannot do it: it does not apply to the tracepoints.
-    /// </summary>
-    private const string FileDenialFilter = "!(pathname ~ \"/proc/*/task/*/comm\" && blockers_access == 2)";
-
     private readonly BoundedRingLogger _logger;
     private readonly string _instancePath;
     private readonly byte[] _buffer = new byte[MaxLineBytes];
@@ -283,9 +276,6 @@ public sealed class LandlockDenialLog : IDisposable
         _tracefs = mount.Value;
 
         LinuxResult result = WriteControl(lease.Fd, "buffer_size_kb", "64"u8); // Per CPU
-        if (result.IsError) return result;
-
-        result = WriteControl(lease.Fd, "events/landlock/landlock_deny_access_fs/filter", Encoding.ASCII.GetBytes(FileDenialFilter));
         if (result.IsError) return result;
 
         foreach (string name in Events)
