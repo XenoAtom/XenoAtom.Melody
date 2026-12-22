@@ -30,35 +30,52 @@ public sealed record KernelCrash(string Reason, DateTimeOffset Time, string Log)
     {
         get
         {
-            string? fault = null, panic = null;
-            foreach (string line in Log.Split('\n'))
+            const string InitPrefix = "melody-init: ";
+            ReadOnlySpan<char> fault = default, panic = default;
+            ReadOnlySpan<char> log = Log;
+            foreach (Range range in log.Split('\n'))
             {
-                // <10>[    1.234567] message
-                int end = line.IndexOf("] ", StringComparison.Ordinal);
-                string message = end < 0 ? line : line[(end + 2)..];
-                if (line.StartsWith(KernelLog.FatalPrefix, StringComparison.Ordinal)) return message;
-                if (message.StartsWith(PanicMessage, StringComparison.Ordinal)) panic = message;
-                // Other processes can have faults too: the last one is the closest to the panic.
-                else if (message.Contains("]: segfault at ", StringComparison.Ordinal)) fault = message;
+                // Only facility 0 is the kernel. In particular PID 1 logs the causes of earlier panics as user messages.
+                ReadOnlySpan<char> line = log[range];
+                bool fatal = line.StartsWith(KernelLog.FatalPrefix, StringComparison.Ordinal);
+                if (!fatal && line is not ['<', >= '0' and <= '7', '>', ..]) continue;
+                ReadOnlySpan<char> message = line[(fatal ? KernelLog.FatalPrefix.Length : 3)..];
+                // The timestamp is optional (printk.time=0).
+                if (message.StartsWith('['))
+                {
+                    int end = message.IndexOf("] ", StringComparison.Ordinal);
+                    if (end >= 0) message = message[(end + 2)..];
+                }
+
+                if (fatal)
+                {
+                    if (message.StartsWith(InitPrefix, StringComparison.Ordinal) && message.Length > InitPrefix.Length &&
+                        !char.IsWhiteSpace(message[InitPrefix.Length])) return CleanCause(message);
+                }
+                else if (message.StartsWith(PanicMessage, StringComparison.Ordinal)) panic = message;
+                else if (message.Contains("[1]: segfault at ", StringComparison.Ordinal)) fault = message;
             }
 
-            return (panic is not null && panic.Contains("Attempted to kill init", StringComparison.Ordinal) ? fault : null) ?? panic ?? "unknown cause";
+            if (!fault.IsEmpty && panic.Contains("Attempted to kill init", StringComparison.Ordinal)) return CleanCause(fault);
+            return panic.IsEmpty ? "unknown cause" : CleanCause(panic);
         }
     }
+
+    // Recovery also prints the cause directly, outside the log writers.
+    private static string CleanCause(ReadOnlySpan<char> message) => Clean(message[..Math.Min(message.Length, 1024)].ToString());
 
     /// <summary>Formats the report. The end of the log, which matters most, is kept when it is too long.</summary>
     internal string Format()
     {
         string head = string.Create(CultureInfo.InvariantCulture,
-            $"Melody crash report\n\ncomponent   {KernelCrashLog.Component}\nreason      {Reason}\ntime        {Time.UtcDateTime:yyyy-MM-dd'T'HH:mm:ss'Z'}\ncause       {Clean(Cause)}\n\nkernel log\n");
-        string log = Clean(Log);
-        int kept = Math.Min(log.Length, CrashReport.MaxLength - head.Length);
-        return string.Concat(head, log.AsSpan(log.Length - kept));
+            $"Melody crash report\n\ncomponent   {KernelCrashLog.Component}\nreason      {Reason}\ntime        {Time.UtcDateTime:yyyy-MM-dd'T'HH:mm:ss'Z'}\ncause       {Cause}\n\nkernel log\n");
+        int kept = Math.Min(Log.Length, CrashReport.MaxLength - head.Length);
+        return head + Clean(Log[^kept..]);
     }
 
     private static string Clean(string text) => string.Create(text.Length, text, static (span, value) =>
     {
-        for (int i = 0; i < span.Length; i++) span[i] = char.IsControl(value[i]) && value[i] != '\n' ? ' ' : value[i];
+        for (int i = 0; i < span.Length; i++) span[i] = (char.IsControl(value[i]) && value[i] != '\n') || value[i] is '\u2028' or '\u2029' ? ' ' : value[i];
     });
 }
 

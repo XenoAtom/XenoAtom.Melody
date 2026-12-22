@@ -105,7 +105,7 @@ When PID 1 ends, the kernel panics, saves the end of its log and restarts after 
 
 1. PID 1 writes an unhandled exception to `/dev/kmsg` before it ends. For a native fault, the kernel logs the address and the offset in `init`.
 2. On UEFI machines, the kernel writes the last 10 KiB or more of its log to the firmware variables (`efi-pstore`). PID 1 loads that module first, because Alpine leaves it disabled.
-3. The next boot reads the records from `/sys/fs/pstore`, logs the cause and shows them with `crashes`.
+3. The next boot reads the records from `/sys/fs/pstore` and shows them with `crashes`. It logs PID 1's fatal message or fault, falling back to the kernel panic line rather than a fault from another process or a previous boot.
 4. When Stage 2 is ready, PID 1 moves the records to `/melody/crash` and erases them from the firmware variables. Until then, their number tells how many boots failed in a row.
 
 | Failures in a row | What PID 1 does |

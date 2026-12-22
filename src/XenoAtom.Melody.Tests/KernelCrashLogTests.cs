@@ -70,6 +70,34 @@ public sealed class KernelCrashLogTests
     }
 
     [TestMethod]
+    [DataRow("<11>[    1.0] melody-init: [crash] An earlier boot failed: init[1]: segfault at 1")]
+    [DataRow("<6>[    1.0] app[70]: segfault at 1")]
+    [DataRow("<10>[    1.0] other: unrelated critical message")]
+    [DataRow("<10>[    1.0] melody-init:    at TruncatedStack()")]
+    public void EarlierErrorsAreNotTheCauseOfTheCurrentPanic(string earlier)
+    {
+        const string Panic = "Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000006";
+        var crash = new KernelCrash("Panic", FirstBoot, $"{earlier}\n<0>[    2.0] {Panic}\n");
+        Assert.AreEqual(Panic, crash.Cause);
+    }
+
+    [TestMethod]
+    [DataRow("<10>melody-init: [bootstrap] message", "melody-init: [bootstrap] message")]
+    [DataRow("<0>Kernel panic - not syncing: fault", "Kernel panic - not syncing: fault")]
+    [DataRow("<10>[    1.0] melody-init: bad\r\u001b\u2028\u2029text", "melody-init: bad    text")]
+    public void CauseIsSafeForRecoveryWithOrWithoutKernelTimestamps(string line, string cause)
+        => Assert.AreEqual(cause, new KernelCrash("Panic", FirstBoot, line).Cause);
+
+    [TestMethod]
+    public void ALongCauseCannotOverflowTheReport()
+    {
+        var crash = new KernelCrash("Panic", FirstBoot, "<10>[    1.0] melody-init: " + new string('x', 100_000) + "\nend\n");
+        Assert.IsLessThanOrEqualTo(1024, crash.Cause.Length);
+        Assert.AreEqual(CrashReport.MaxLength, crash.Format().Length);
+        StringAssert.EndsWith(crash.Format(), "end\n");
+    }
+
+    [TestMethod]
     public void EachBootIsAFailureOfItsOwn()
     {
         // An oops then the panic it causes, in one boot. The next boot uses the same names.
