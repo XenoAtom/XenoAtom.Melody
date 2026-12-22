@@ -822,15 +822,6 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         using FdPin? pin = console?.Pin();
         List<FdMapping> descriptors = pin is null ? [] : [new(pin.Fd, 0), new(pin.Fd, 1), new(pin.Fd, 2)];
 
-        LogServiceHost.Source? logSource = null;
-        using OwnedFd? logSocket = LogService?.OpenSource(out logSource);
-        using FdPin? logPin = logSocket?.Pin();
-        if (logPin is not null)
-        {
-            descriptors.Add(new(logPin.Fd, LogServiceProtocol.SourceFd));
-            env[LogServiceWriter.SocketEnvironmentVariable] = LogServiceProtocol.SourceFd.ToString(CultureInfo.InvariantCulture);
-        }
-
         var spec = new ComponentLaunchSpec
         {
             Grant = grant,
@@ -844,22 +835,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
         // Every component of a generation ends before PID 1 launches the next one, so this is the generation of all of them.
         if (_crashReporter is not null) _crashReporter.GenerationId = generationId;
-        SupervisedProcess process;
-        try
-        {
-            process = _supervisor.Launch(spec);
-        }
-        catch
-        {
-            logSource?.Dispose();
-            throw;
-        }
-
-        if (logSource is not null) LogService!.Register(logSource, new LogSource(spec.Grant.ComponentId, generationId, "XenoAtom.Melody.System", process.Pid));
-        return new SupervisedSystemProcessHandle(process, _cgroupManager, () =>
-        {
-            if (logSource is not null) LogService!.Close(logSource);
-        });
+        return new SupervisedSystemProcessHandle(_supervisor.Launch(spec), _cgroupManager);
     }
 
     // Ends PID 1 like a defect would, to check on a machine that the reason survives the restart.
@@ -971,11 +947,9 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     {
         private readonly SupervisedProcess _process;
         private readonly CgroupManager _cgroupManager;
-        private readonly Action _ended;
 
-        public SupervisedSystemProcessHandle(SupervisedProcess process, CgroupManager cgroupManager, Action ended)
+        public SupervisedSystemProcessHandle(SupervisedProcess process, CgroupManager cgroupManager)
         {
-            _ended = ended;
             _process = process;
             _cgroupManager = cgroupManager;
         }
@@ -1004,8 +978,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             finally
             {
                 // Even if Stage 2's own group failed to drain, try every component it left behind.
-                try { _cgroupManager.KillAndRemoveAllCgroups(TimeSpan.FromSeconds(3)); }
-                finally { _ended(); }
+                _cgroupManager.KillAndRemoveAllCgroups(TimeSpan.FromSeconds(3));
             }
         }
 

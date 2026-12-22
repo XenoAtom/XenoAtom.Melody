@@ -92,10 +92,10 @@ PID 1 and Stage 2 log with `XenoAtom.Logging`. `SystemLog.Start` configures the 
 | :--- | :--- | :--- | :--- |
 | Console | Both | Every message | Serial output |
 | Memory | Both | The latest 512 KiB | `logs` in the recovery console shows those of PID 1 |
-| `/dev/kmsg` | PID 1 | `Info` and above; up to 5 KiB per message, continuations indented | One log with the messages of the kernel, whose end survives a panic |
-| [Log service](#log-service) | Stage 2 | `Info` and above; up to 32 KiB per message | The stored log of all processes, across restarts. It reads the messages of PID 1 in the kernel log |
+| `/dev/kmsg` | Both | `Info` and above; up to 5 KiB per message, continuations indented | One log with the messages of the kernel, which the [log service](#log-service) stores. Its end survives a panic |
 
-- **Synchronous:** A message is with every writer when the call returns, so the last one before a crash is not lost in a queue. The log service gets it through a socket and stores it later.
+- **Synchronous:** A message is with every writer when the call returns, so the last one before a crash is not lost in a queue. It stays in the kernel log until the log service stores it.
+- **Name:** The kernel log shows `melody-init` for PID 1 and `melody-system[604]` for Stage 2, with its process id, because it can start several times in one boot.
 - **Never required:** A writer that cannot be opened is left out. A writer that fails does not stop the others, and no failure of the log reaches the boot.
 - **Steps:** `BootEvents` numbers the steps of a boot. The number follows the category (for example, `[bootstrap] #4`) on the console and in the kernel log, so a crash report shows how far the boot came.
 
@@ -106,8 +106,8 @@ PID 1 and Stage 2 log with `XenoAtom.Logging`. `SystemLog.Start` configures the 
 ```mermaid
 flowchart LR
     I["PID 1"] -->|"messages"| K["Kernel: /dev/kmsg"]
-    S["Stage 2"] -->|"messages"| L["melody-log"]
-    K --> L
+    S["Stage 2"] -->|"messages"| K
+    K --> L["melody-log"]
     I -->|"sources, queries, stop"| L
     L --> D[("/melody/log/system.db")]
 ```
@@ -115,7 +115,7 @@ flowchart LR
 - **Start:** PID 1 starts it once `/melody` is mounted, before a build or Stage 2, and again after an installation. If it ends, PID 1 starts it again after 1 second, then after up to 1 minute if it keeps failing. The boot never waits for it, and goes on without it.
 - **Sources:** Each source has a `SOCK_SEQPACKET` pair of its own. PID 1 creates the pair and tells the service which process has it, so a source cannot claim to be another one. PID 1 also keeps the receiving end: messages wait there before the service starts and while it restarts. PID 1 keeps up to eight ended sources with unread messages. It warns before dropping the oldest socket.
 - **Never blocks:** A source does not wait for the service. When its socket is full, the next packet that fits reports how many messages were lost. A source may store 10,000 messages in 30 seconds. The service reports losses and skipped messages at the end of the window, when the source closes or at shutdown.
-- **Kernel log:** PID 1 passes `/dev/kmsg` open for reading. The service stores the messages of the kernel and of PID 1 from `Info`, each with a limit of its own. It decodes the bytes that `/dev/kmsg` escapes and joins the lines of one message: a message of PID 1 is complete when the next one begins, or 200 ms after its last line. It commits the kernel sequence number with the messages, and never a number inside a message, so a restart neither loses nor repeats one, even after trimming.
+- **Kernel log:** PID 1 passes `/dev/kmsg` open for reading. The service stores the messages of the kernel, of PID 1 and of Stage 2 from `Info`, each with a limit of its own. It decodes the bytes that `/dev/kmsg` escapes and joins the lines of one message: a message of a process is complete when its next one begins, or 200 ms after its last line. It commits the kernel sequence number with the messages, and never a number inside a message, so a restart neither loses nor repeats one, even after trimming.
 - **Stop:** Before the final sync of a reboot, PID 1 has the service store what is left and mark the boot as ended. A boot without that mark did not end normally.
 - **Confinement:** It runs as user 901 with Landlock, seccomp, no network and 96 MiB of memory. It can write only in `/melody/log`, which no app can read.
 
@@ -152,7 +152,7 @@ Until Stage 2 is ready, PID 1 counts panics, not individual records or oopses. P
 
 | Kernel parameter | Effect |
 | :--- | :--- |
-| `panic=10 printk.devkmsg=on` | Set by the builder: restart after a panic, and do not limit the rate of `/dev/kmsg` |
+| `panic=10 printk.devkmsg=on log_buf_len=2M` | Set by the builder: restart after a panic, do not limit the rate of `/dev/kmsg`, and keep 2 MiB of the kernel log for the log service |
 | `efi_pstore.pstore_disable=1` | Never write to the firmware variables, for a machine whose firmware does not support it. A failure then leaves no record, and the machine keeps restarting |
 | `melody.recovery=1` | Open the recovery console after mounting `/melody`, before starting a generation. It opens at most once per boot, and `retry` continues |
 | `melody.test_crash=managed` or `native` | Crash PID 1 on purpose instead of starting Stage 2, to test all this |

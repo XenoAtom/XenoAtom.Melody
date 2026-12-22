@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Globalization;
 using System.Runtime.InteropServices;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
@@ -23,7 +24,10 @@ public static class Program
     /// </summary>
     public static async Task<int> Main()
     {
-        _ = SystemLog.Start(Console.Out, service: LogServiceWriter.FromEnvironment());
+        // The log service reads the kernel log, also when it starts later. The process id tells one System of this boot from the next.
+        KernelLog? kernelLog = KernelLog.TryOpen(string.Create(CultureInfo.InvariantCulture, $"{KernelLog.SystemSource}[{Environment.ProcessId}]"));
+        _ = SystemLog.Start(Console.Out, kernelLog);
+        if (kernelLog is null) Log.Warn("The kernel log is not available: the messages of this process are not stored.");
         AppDomain.CurrentDomain.UnhandledException += static (_, e) => Log.Fatal(e.ExceptionObject, "Unhandled exception.");
         var options = new MelodySystemHostOptions
         {
