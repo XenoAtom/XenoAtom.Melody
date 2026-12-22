@@ -60,13 +60,19 @@ public interface IBootstrapPlatform
     int PollHotplugEvents();
 
     /// <summary>
-    /// Mounts the optional read-only EROFS OS rootfs image (<c>melody.os=&lt;dev|auto&gt;</c> or <c>serial=melody-os</c>)
-    /// onto <c>/mnt/os</c> and bind-mounts <c>/usr</c> so OS libraries and the .NET runtime demand-page directly from block storage.
-    /// Returns <see langword="true"/> when mounted or when no external OS image is configured.
+    /// Makes the system image the read-only root, before anything is started from it. The EROFS OS image
+    /// (<c>melody.os=&lt;dev|auto&gt;</c> or <c>serial=melody-os</c>) replaces the initramfs. Without an OS image, an initramfs that
+    /// contains the system becomes read-only.
     /// </summary>
-    bool MountOsImage(BootConfig config) => true;
+    /// <returns>
+    /// <see langword="false"/> when the OS image is missing or cannot be the root: the system stays in the writable initramfs, for
+    /// the recovery console.
+    /// </returns>
+    bool EnterSystemRoot(BootConfig config);
 
-    /// <summary>Mounts persistent storage beneath <c>/melody</c> if configured (never auto-formats on failure).</summary>
+    /// <summary>
+    /// Mounts the writable <c>/melody</c>: persistent storage if configured (never auto-formats on failure), otherwise a tmpfs.
+    /// </summary>
     bool MountPersistentStorage(BootConfig config);
 
     /// <summary>Lists detected block storage devices for the interactive Stage 1 installer/recovery console.</summary>
