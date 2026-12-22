@@ -4,7 +4,7 @@
 
 ## ABI, Code Generation, and Ownership Rules
 
-- `XenoAtom.Linux.CodeGen` pins upstream Linux `v7.3` kernel syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`) and `uapi-spec.json` (152 managed syscalls, three of them `x86_64` only, 36 native shim syscalls, per-arch `O_*` flags, 15 `_IOC` ioctl encodings, and 53 UAPI struct layouts/alignments/field offsets for `x86_64` and `aarch64`). Checked-in generated sources carry explicit `.g.*` filenames and top-of-file provenance headers (`src/XenoAtom.Linux/SyscallNumbers.g.cs`, `src/native/xenoatom_linux/arch_x86_64.g.h`, `src/native/xenoatom_linux/arch_aarch64.g.h`). Regenerate in place via `dotnet run --project src/XenoAtom.Linux.CodeGen -- generate --specs src/XenoAtom.Linux.CodeGen/Specs --repo .` and verify zero drift via `verify` / `XenoAtom.Linux.CodeGen.Tests`.
+- `XenoAtom.Linux.CodeGen` pins upstream Linux `v7.3` kernel syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`) and `uapi-spec.json` (152 managed syscalls, three of them `x86_64` only, 36 native shim syscalls, per-arch `O_*` flags, 15 `_IOC` ioctl encodings, and 55 UAPI struct layouts/alignments/field offsets for `x86_64` and `aarch64`). Checked-in generated sources carry explicit `.g.*` filenames and top-of-file provenance headers (`src/XenoAtom.Linux/SyscallNumbers.g.cs`, `src/native/xenoatom_linux/arch_x86_64.g.h`, `src/native/xenoatom_linux/arch_aarch64.g.h`). Regenerate in place via `dotnet run --project src/XenoAtom.Linux.CodeGen -- generate --specs src/XenoAtom.Linux.CodeGen/Specs --repo .` and verify zero drift via `verify` / `XenoAtom.Linux.CodeGen.Tests`.
 - Zero-initialize extensible structs; pass supported sizes and inspect returned masks. Query page size rather than assuming 4 KiB, especially on arm64.
 - Raw calls return a value or negative errno; recognize the kernel error range, not every pointer with its high bit set. `LinuxResult<T>` is a value type; throwing is opt-in.
 - Use a reference-owned FD (`OwnedFd`, `SafeHandle`-style lifetime), not a copyable owning struct. Borrowed FDs carry a scoped `FdLease`; prevent disposal/FD-number reuse while calls or async operations are active. Steady-state I/O and streaming paths pool buffers via `ArrayPool<byte>.Shared` to avoid large-object-heap allocations.
@@ -58,6 +58,21 @@ Prefer distinct host UIDs plus mount/IPC/network isolation for the first profile
 
 `XenoAtom.Linux` leaves these flags to the caller; without them, a child is a normal one that its parent reaps with `PidFd.WaitId`.
 
+### Core Dumps
+
+PID 1 writes `@@/run/melody-crash/coredump.sock` to `/proc/sys/kernel/core_pattern`. For each crash, the kernel then connects to that `AF_UNIX` socket itself:[^coredump]
+
+1. The kernel sends a `coredump_req` with the modes it supports. The crashed process waits for the answer.
+2. PID 1 checks the peer and sends a `coredump_ack`: `COREDUMP_KERNEL` to receive the dump or `COREDUMP_REJECT` to refuse it. It does not request `COREDUMP_WAIT`.
+3. The kernel sends a four-byte mark. After a successful acknowledgment requesting a dump, the kernel writes the ELF core. For a short report PID 1 reads only the headers and the first thread's notes, then closes the connection.
+
+- **Path:** The kernel resolves it from the root of PID 1 with its own credentials and follows no symlink. The filesystem, network namespace and Landlock rules of the crashed process do not apply. The kernel accepts the setting only from the mount namespace of PID 1.
+- **Peer check:** `SO_PEERCRED` and `SO_PEERPIDFD` identify the same process. PID 1 requires `PIDFD_COREDUMPED` from `PIDFD_GET_INFO`. It keeps the generation and `/proc/<pid>` data only if that pidfd still identifies the same PID after the reads. Otherwise the component is unknown.
+- **`RLIMIT_CORE` has no effect** in this mode, so Melody does not set it. PID 1 bounds the dump.
+- **Lifetime:** `PidFd.WaitForExit` returns once the dump ends or PID 1 closes the connection. `SIGKILL` and `cgroup.kill` interrupt a dump. `SIGTERM` does not, so a stop first waits its whole grace period.
+- **Losses:** The listener requests a backlog of 16. The kernel connects without blocking; if the queue is full or nothing listens, the process ends without a dump.
+- **PID 1 is not dumpable** (`PR_SET_DUMPABLE`): it would wait for itself instead of ending with a kernel panic. `execve` resets this for its children.
+
 ## Runtime Coexistence
 
 | Area | Rule |
@@ -74,9 +89,9 @@ Prefer distinct host UIDs plus mount/IPC/network isolation for the first profile
 | :------------ | :----------------------------------------------- |
 | `.FileSystem` | `openat2`, `statx`, `getdents64`, `renameat2`, `unlinkat`, `fchmod`/`fchown`/`fchmodat`/`fchmodat2`/`fchownat` (with `AT_SYMLINK_NOFOLLOW`), modern mount API, `mount_setattr`, sync primitives |
 | `.IO`         | Ordinary I/O, `ppoll`, `epoll_pwait2`, `eventfd`, timers, `memfd`, seals, mappings, `io_uring` |
-| `.Process`    | Native spawn, pidfd signaling/polling, `PIDFD_GET_INFO`, `waitid`, limits, child setup, shutdown |
+| `.Process`    | Native spawn, pidfd signaling/polling, `PIDFD_GET_INFO`, `waitid`, coredump socket protocol, limits, child setup, shutdown |
 | `.Security`   | Landlock, seccomp, Linux credential/capability setup; distinct from Melody capabilities |
-| `.Net`        | Unix sockets/ancillary FDs, rtnetlink, uevents; bounded multipart parsing and resynchronization |
+| `.Net`        | Unix sockets/ancillary FDs, peer credentials and pidfd, rtnetlink, uevents; bounded multipart parsing and resynchronization |
 | `.Devices`    | Typed/versioned DRM, evdev, dma-buf/fence and module-loading ioctls; no generic unchecked struct casts |
 
 Use `openat2` resolution flags in the caller's policy; the Linux layer must not invent authority. Exclude legacy convenience APIs where a better interface exists, not necessary kernel functionality.
@@ -109,5 +124,6 @@ No `liburing` dependency is required to map SQ/CQ rings, but correctness is a su
 Windows/macOS can build managed code and the shim and run codec/layout tests, but cannot validate Linux semantics. Run native ABI comparison and integration suites in Linux/QEMU on both architectures and both libc substrates. Cover spawn failure cleanup, inheritance, concurrent FD disposal, sandbox denial, async cancellation, and kernel-feature absence. Record skipped host-only tests distinctly. The tests of a confined build worker need root and a cgroup to write to: run them in a disposable VM with Linux 7.1 or later and `MELODY_TEST_CGROUP_ROOT=/sys/fs/cgroup`.
 
 [^autokill]: [`CLONE_AUTOREAP`, `CLONE_NNP` and `CLONE_PIDFD_AUTOKILL`](https://lwn.net/Articles/1059673/); [checks in `kernel/fork.c`](https://github.com/torvalds/linux/blob/v7.3/kernel/fork.c).
+[^coredump]: [`core_pattern` in the sysctl documentation](https://docs.kernel.org/7.3/admin-guide/sysctl/kernel.html#core-pattern), [`include/uapi/linux/coredump.h`](https://github.com/torvalds/linux/blob/v7.3/include/uapi/linux/coredump.h) and [`fs/coredump.c`](https://github.com/torvalds/linux/blob/v7.3/fs/coredump.c).
 [^userns]: [Linux user namespace mapping and synchronization rules](https://man7.org/linux/man-pages/man7/user_namespaces.7.html).
 [^uring]: [`io_uring_register` restrictions](https://man7.org/linux/man-pages/man2/io_uring_register.2.html), [seccomp filter scope](https://docs.kernel.org/7.3/userspace-api/seccomp_filter.html), and [task-level `io_uring` restrictions](https://lwn.net/Articles/1054225/).
