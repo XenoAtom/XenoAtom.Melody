@@ -54,6 +54,26 @@ public sealed class SystemLogTests
     }
 
     [TestMethod]
+    public void CategoryAndUnicodeSeparatorsCannotStartAnotherLine()
+    {
+        using var console = new StringWriter { NewLine = "\n" };
+        using var logs = new TestLog(console);
+        Logger logger = LogManager.GetLogger("name\n\u001b" + new string('x', 100));
+        logger.Info("first\u2028[boot] second\u2029third");
+        string recent = SystemLog.FormatRecent();
+        StringAssert.EndsWith(recent, $"[name  {new string('x', 58)}] first [boot] second third");
+        Assert.AreEqual(recent + "\n", console.ToString());
+    }
+
+    [TestMethod]
+    public void StepsSurviveFormatting()
+    {
+        using var logs = new TestLog();
+        Log.Info(new LogEventId(4, "Boot.DevicesReady"), "ready");
+        StringAssert.EndsWith(SystemLog.FormatRecent(), "[boot] #4 ready");
+    }
+
+    [TestMethod]
     public void AFailingConsoleDoesNotReachTheCaller()
     {
         var console = new StringWriter();
@@ -72,6 +92,19 @@ public sealed class SystemLogTests
         StringAssert.Contains(console.ToString(), "Logging cannot start");
         Log.Info("still there");
         Assert.AreEqual("still there", logs.Entries[^1].Message);
+    }
+
+    [TestMethod]
+    public void AFailingFallbackConsoleDoesNotEscapeStartup()
+    {
+        using var logs = new TestLog();
+        using var console = new FailingWriter();
+        Assert.IsFalse(SystemLog.Start(console));
+    }
+
+    private sealed class FailingWriter : StringWriter
+    {
+        public override void WriteLine(string? value) => throw new InvalidOperationException();
     }
 
     [TestMethod]

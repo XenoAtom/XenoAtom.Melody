@@ -96,7 +96,7 @@ PID 1 and Stage 2 log with `XenoAtom.Logging`. `SystemLog.Start` configures the 
 
 - **Synchronous:** A message is with every writer when the call returns, so the last one before a crash is not lost in a queue.
 - **Never required:** A writer that cannot be opened is left out. A writer that fails does not stop the others, and no failure of the log reaches the boot.
-- **Steps:** `BootEvents` numbers the steps of a boot. The last one in a crash report tells how far the boot came.
+- **Steps:** `BootEvents` numbers the steps of a boot. The number follows the category (for example, `[bootstrap] #4`) on the console and in the kernel log, so a crash report shows how far the boot came.
 - **Lifetime:** Messages are in memory only. A restart loses them, except for the end of the kernel log after a panic.
 
 ### Failures of PID 1

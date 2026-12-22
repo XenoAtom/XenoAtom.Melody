@@ -92,14 +92,16 @@ public static class SystemLog
     /// </summary>
     internal static string Format(LogMessage message, bool includeTime)
     {
-        const int MaxTextLength = 1024, MaxExceptionLength = 16 * 1024;
+        const int MaxCategoryLength = 64, MaxTextLength = 1024, MaxExceptionLength = 16 * 1024;
         var line = new StringBuilder(160);
         if (includeTime)
         {
             line.Append(CultureInfo.InvariantCulture, $"[{(long)(message.MonotonicTime ?? TimeSpan.Zero).TotalMilliseconds,8}ms] [{Tag(message.Level)}] ");
         }
 
-        line.Append('[').Append(message.LoggerName).Append("] ");
+        AppendClean(line.Append('['), message.LoggerName[..Math.Min(message.LoggerName.Length, MaxCategoryLength)]);
+        line.Append("] ");
+        if (!message.EventId.IsEmpty) line.Append(CultureInfo.InvariantCulture, $"#{message.EventId.Id} ");
         AppendClean(line, message.Text[..Math.Min(message.Text.Length, MaxTextLength)]);
         if (message.ExceptionText is { Length: > 0 } exception)
         {
@@ -126,7 +128,7 @@ public static class SystemLog
 
     private static void AppendClean(StringBuilder builder, ReadOnlySpan<char> text)
     {
-        foreach (char c in text) builder.Append(char.IsControl(c) ? ' ' : c);
+        foreach (char c in text) builder.Append(char.IsControl(c) || c is '\u2028' or '\u2029' ? ' ' : c);
     }
 
     private static void TryWriteLine(TextWriter console, string text)
@@ -135,8 +137,9 @@ public static class SystemLog
         {
             console.WriteLine(text);
         }
-        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        catch (Exception)
         {
+            // This is the last fallback, outside the protection of XenoAtom.Logging.
         }
     }
 
