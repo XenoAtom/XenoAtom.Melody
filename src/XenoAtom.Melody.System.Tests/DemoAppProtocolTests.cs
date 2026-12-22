@@ -50,9 +50,22 @@ public sealed class DemoAppProtocolTests
         Assert.IsFalse(DemoAppClient.IsSandboxDenial(LinuxError.NoSuchFileOrDirectory));
         Assert.IsTrue(DemoAppClient.IsSandboxDenial(LinuxError.PermissionDenied));
         Assert.IsTrue(DemoAppClient.IsSandboxDenial(LinuxError.OperationNotPermitted));
-        CollectionAssert.AreEqual(new[] { "/" }, DemoAppClient.DefaultForbiddenPaths.ToArray());
+        // The broker checks that the app reports "/", the last path.
+        Assert.AreEqual("/", DemoAppClient.DefaultForbiddenPaths[^1]);
+        CollectionAssert.Contains(DemoAppClient.DefaultForbiddenPaths.ToArray(), "/mnt/os");
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
             Assert.IsFalse(DemoAppClient.RunNegativeSandboxProbe().Passed);
+    }
+
+    [TestMethod]
+    public void DemoApp_ReadOnlyPathsNeverContainTheRootOrAForbiddenPath()
+    {
+        IReadOnlyList<string> granted = DemoAppLauncher.GetReadOnlyRuntimePaths("/usr/dotnet", "/melody/apps/melody.demo");
+        foreach (string forbidden in DemoAppClient.DefaultForbiddenPaths)
+        {
+            // A grant opens the granted directory and everything below it.
+            Assert.IsFalse(granted.Any(path => path == "/" || path == forbidden || forbidden.StartsWith(path + "/", StringComparison.Ordinal)), forbidden);
+        }
     }
 
     [TestMethod]
