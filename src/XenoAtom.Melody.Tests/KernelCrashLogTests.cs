@@ -190,15 +190,28 @@ public sealed class KernelCrashLogTests
     }
 
     [TestMethod]
-    public void UnreadableRecordDoesNotHideOrEraseOtherFailures()
+    public void AnUnreadableRecordDoesNotHideOrEraseOtherFailures()
     {
-        WriteRecord("dmesg-efi_pstore-1", "Panic#1 Part1\n" + new string('x', 100_000), FirstBoot);
+        WriteRecord("dmesg-efi_pstore-1", "Panic#1 Part1\nfirst", FirstBoot);
         WriteRecord("dmesg-efi_pstore-2", "Panic#1 Part1\nsecond", SecondBoot);
+        string unreadable = Path.Combine(Pstore, "dmesg-efi_pstore-1");
         var log = new KernelCrashLog(Pstore, Run);
-        Assert.Throws<IOException>(log.Read);
+        using (new FileStream(unreadable, FileMode.Open, FileAccess.Read, FileShare.None)) Assert.Throws<IOException>(log.Read);
         Assert.AreEqual("second\n", log.Crashes.Single().Log);
         log.SaveAndClear(Disk);
-        Assert.AreEqual("dmesg-efi_pstore-1", Path.GetFileName(Directory.GetFiles(Pstore).Single()));
+        Assert.AreEqual(unreadable, Directory.GetFiles(Pstore).Single());
+    }
+
+    [TestMethod]
+    public void AnOversizedRecordIsCutAndErased()
+    {
+        WriteRecord("dmesg-efi_pstore-1", "Panic#1 Part1\n<0>Kernel panic - not syncing: fault\n" + new string('x', 100_000), FirstBoot);
+        var log = new KernelCrashLog(Pstore, Run);
+        log.Read();
+        Assert.AreEqual("Kernel panic - not syncing: fault", log.Crashes.Single().Cause);
+        Assert.IsLessThanOrEqualTo(16 * 1024, log.Crashes.Single().Log.Length);
+        log.SaveAndClear(Disk);
+        Assert.IsEmpty(Directory.GetFiles(Pstore));
     }
 
     [TestMethod]

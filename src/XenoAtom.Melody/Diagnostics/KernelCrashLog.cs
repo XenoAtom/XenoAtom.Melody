@@ -143,11 +143,12 @@ public sealed class KernelCrashLog
     public void Read()
     {
         if (_readRecords.Count != 0 || !Directory.Exists(_pstore)) return;
-        // Bound both the number and size of parts PID 1 takes from firmware, even for damaged records.
-        const int MaxParts = 256, MaxPartLength = 4096;
+        // Bound both the number and size of parts PID 1 takes from firmware, even for damaged records. The kernel writes parts of
+        // about 2 KiB. A larger one is cut, because a record that is never read is never erased.
+        const int MaxParts = 256, MaxPartLength = 16 * 1024;
         var files = new List<(DateTime Time, string Text)>();
         var paths = new List<string>();
-        char[] buffer = new char[MaxPartLength + 1];
+        char[] buffer = new char[MaxPartLength];
         Exception? failure = null;
         int count = 0;
         foreach (string path in Directory.EnumerateFiles(_pstore, "dmesg-*"))
@@ -165,7 +166,6 @@ public sealed class KernelCrashLog
                 {
                     using var reader = File.OpenText(path);
                     int length = reader.ReadBlock(buffer, 0, buffer.Length);
-                    if (length > MaxPartLength) throw new IOException($"Oversized pstore record: {path}.");
                     files.Add((File.GetLastWriteTimeUtc(path), new string(buffer, 0, length)));
                 }
                 paths.Add(path);
