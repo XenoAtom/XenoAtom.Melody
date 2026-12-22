@@ -34,7 +34,7 @@ linked or generation-mismatched policy denies all components. Policy is bound to
 the running generation; it is not silently rebound.
 
 The production SDK self-test authorizes its private work root and quota before
-using `LinuxConfinedBuildProcessRunner`. This provides Landlock v6, seccomp,
+using `LinuxConfinedBuildProcessRunner`. This provides Landlock, seccomp,
 network isolation, cgroups, bounded capture and stop/reap cleanup, without an
 unconfined `Process.Start` fallback. Its UID/GID defaults to 65533, distinct from
 the demo's 65534. Explicit process-runner injection is a trusted host-test seam.
@@ -46,8 +46,13 @@ The demo's startup socket is a launch-bound bearer capability, not authenticated
 by the socketpair creator's `SO_PEERCRED`. Its binary protocol checks exact message
 types, correlation IDs, flags, lengths and FD counts. The compositor accepts only
 immutable, non-executable sealed memfd backing for this protocol, verified before
-ownership transfer with `Detach`. The sandbox diagnostic probes the known-existing
-root directory; missing files and non-Linux simulation do not count as a denial.
+ownership transfer with `Detach`. The demo expects `EACCES` when opening `/` or
+connecting to the launcher's public UNIX socket or a UDP port, and `EPERM` for
+`open_tree_attr`. The launcher closes and unlinks its socket after verification,
+before the live session.
+
+`LogLandlockDenials` enables [best-effort tracing](../../doc/01-design/04-capabilities-and-security.md).
+Missing tracepoints produce a warning, not a change to confinement.
 
 ## Verification and integration limits
 

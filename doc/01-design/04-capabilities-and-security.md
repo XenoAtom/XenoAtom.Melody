@@ -21,7 +21,7 @@ Melody uses **capability-oriented policy over Linux**, not a claim that Linux be
 | GPU surface | dma-buf plus explicit fence and metadata | Buffer access, not trusted contents or revocation; validate dimensions, format, planes, offsets, strides and lifetime |
 | Device | Pre-opened DRM/input FD | Device ioctls expose substantial authority. Primary DRM/input stay privileged; render-node access is an explicit trusted graphics profile |
 | Service | Connected `AF_UNIX/SOCK_SEQPACKET` | Bounded typed RPC, with rights bound to the connection; no ambient discovery directory |
-| Network | Dedicated net namespace and socket grants | No external interfaces/routes or inherited network sockets by default. Landlock TCP ports are not an IP/UDP/DNS firewall |
+| Network | Dedicated net namespace and socket grants | No external interfaces/routes or inherited network sockets by default. Landlock also refuses to bind, connect or send over TCP and UDP. Its rights select ports, not addresses, so they are a second layer and not a firewall |
 
 ## Spawn Confinement
 
@@ -37,9 +37,11 @@ flowchart LR
 The detailed ordering and user-namespace barrier are in [03](03-linux-uapi.md#safe-spawn-boundary).
 
 - Give components a minimal filesystem view: read-only runtime/native libraries and their generation, private temp/state, and narrowly selected devices. Avoid shared UIDs, broad `/proc`, host-root dirfds, ambient sockets and writable loader paths.
-- Strict profiles require Landlock ABI v6, for filesystem/device rights and abstract-socket/signal scoping. The rights added by later ABIs, such as connecting to pathname UNIX sockets (v9), are not used yet. Probe availability; fail closed for untrusted components rather than silently omitting rights.
+- The supervisor requires Landlock ABI v10 for UDP, handles every right of that ABI and grants only filesystem access. ABI v11 is not required: the launcher already sets `no_new_privs`. The launch fails if a granted directory is missing or the ABI is too old. Optional runtime paths may be absent.
+- No TCP or UDP ports are granted. Signals and abstract UNIX sockets are scoped to the domain. For pathname UNIX sockets, `RESOLVE_UNIX` blocks connections outside the domain, even in a granted directory. It does not block connections within the domain, but creating a socket file separately requires `MAKE_SOCK`. Melody's `create` grant covers only regular files and directories.
+- `LandlockDenialLog` reads a dedicated tracefs instance, not the audit log. The host writes a burst of up to 20 lines, then two lines per second, including the summaries that count the events not shown. A kernel event filter leaves out one kind of denial: .NET writing the names of its threads to `/proc/<pid>/task/<tid>/comm`. The trace is best effort, not a record of seccomp refusals.
 - Landlock does not retroactively confine pre-opened files. `IOCTL_DEV` rights attach when a device is opened; a pre-opened device grant does not gain a per-ioctl sandbox merely by passing it to a confined child.[^landlock]
-- Apply seccomp before exec, allowing the tested CLR/libc needs but denying privilege-changing operations, tracing and unrestricted namespace creation. Keep `io_uring` policy consistent with [03](03-linux-uapi.md#io_uring-optional-performance-explicit-authority).
+- Before exec, seccomp denies kernel administration, mounts, namespace creation, key rings and selected cross-process operations with `EPERM`. `clone3` returns `ENOSYS` so libc can fall back to flag-checked `clone`. Numbers above the pinned tables also return `ENOSYS` for supported ABIs. `SeccompProfileTests` checks the compiled filter against the reviewed list on both architectures. Keep `io_uring` policy consistent with [03](03-linux-uapi.md#io_uring-optional-performance-explicit-authority).
 - Enforce cgroup memory/CPU/pids limits, FD limits, and IPC/buffer quotas. Bound logs and [crash reports](02-boot-and-self-hosting.md#crash-reports). Resource exhaustion is part of the isolation model.
 - Reports can expose command lines and register values; full dumps also contain process memory. Root owns the directories (`0700`) and files (`0600`). Landlock denies apps access to them and to the [coredump socket](03-linux-uapi.md#core-dumps).
 - Launch with an environment allowlist. Do not inherit `LD_PRELOAD`, loader search paths, CLR profiling/startup hooks, or arbitrary .NET host overrides from editable source/config.
@@ -92,7 +94,7 @@ flowchart LR
 
 ## Security Acceptance
 
-Authorization and confinement are implemented in `XenoAtom.Melody` (`CapabilityBroker`, `PolicyCatalog`, `SeqPacketChannel`, `SharedRingChannel`) and `XenoAtom.Melody.System` (`DefaultPolicyFactory`, `DemoAppLauncher`), and exercised by unit/Linux integration tests plus live QEMU verification of the confined `XenoAtom.Melody.DemoApp` (sealed `memfd` surface handoff, live frames rendered with software Vulkan without any device access, and verified sandbox denial of ambient paths on Linux `7.3.10-0-lts` with Landlock ABI v11 and seccomp).
+Authorization and confinement are implemented in `XenoAtom.Melody` (`CapabilityBroker`, `PolicyCatalog`, `SeqPacketChannel`, `SharedRingChannel`) and `XenoAtom.Melody.System` (`DefaultPolicyFactory`, `DemoAppLauncher`), and exercised by unit/Linux integration tests plus live QEMU verification of the confined `XenoAtom.Melody.DemoApp` (sealed `memfd` surface handoff, live frames rendered with software Vulkan without any device access, and verified denial of ambient paths, of a named UNIX socket open to every user, of UDP and of a mount syscall on Linux `7.3.10-0-lts` with Landlock ABI v11 and seccomp).
 
 Test authorization independently of wrapper usage: filesystem/device/network denial, credential/endpoint routing, attenuation, revocation semantics, FD leaks, quota exhaustion, malformed/truncated IPC, ring wraparound, peer death and unavailable kernel features. Run the same suite with the pinned runtime and every supported substrate.
 

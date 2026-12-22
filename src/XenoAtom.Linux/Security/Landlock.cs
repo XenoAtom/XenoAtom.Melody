@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace XenoAtom.Linux.Security;
 
 /// <summary>
-/// Landlock filesystem access rights bitmask (<c>LANDLOCK_ACCESS_FS_*</c>, ABI v1–v6).
+/// Landlock filesystem access rights bitmask (<c>LANDLOCK_ACCESS_FS_*</c>, ABI v1–v11).
 /// </summary>
 [Flags]
 public enum LandlockAccessFs : ulong
@@ -42,6 +42,11 @@ public enum LandlockAccessFs : ulong
     Truncate = 1UL << 14,
     /// <summary>Invoke <c>ioctl(2)</c> on newly opened device files (ABI v5, <c>LANDLOCK_ACCESS_FS_IOCTL_DEV</c>).</summary>
     IoctlDev = 1UL << 15,
+    /// <summary>
+    /// Connect or send to a named UNIX socket created outside of the Landlock domain (ABI v9, <c>LANDLOCK_ACCESS_FS_RESOLVE_UNIX</c>).
+    /// This right does not restrict sockets created within the domain. Creating a socket file requires <see cref="MakeSock"/>.
+    /// </summary>
+    ResolveUnix = 1UL << 16,
 
     /// <summary>All ABI v1 filesystem rights.</summary>
     AllV1 = (1UL << 13) - 1,
@@ -49,8 +54,10 @@ public enum LandlockAccessFs : ulong
     AllV2 = (1UL << 14) - 1,
     /// <summary>All ABI v3/v4 filesystem rights.</summary>
     AllV3 = (1UL << 15) - 1,
-    /// <summary>All ABI v5/v6 filesystem rights (including <see cref="IoctlDev"/>).</summary>
+    /// <summary>All ABI v5–v8 filesystem rights (including <see cref="IoctlDev"/>).</summary>
     AllV5 = (1UL << 16) - 1,
+    /// <summary>All ABI v9–v11 filesystem rights (including <see cref="ResolveUnix"/>).</summary>
+    AllV9 = (1UL << 17) - 1,
     /// <summary>Common read-only directory and file access rights.</summary>
     ReadOnly = Execute | ReadFile | ReadDir,
 }
@@ -67,8 +74,17 @@ public enum LandlockAccessNet : ulong
     BindTcp = 1UL << 0,
     /// <summary>Connect a TCP socket to a remote port (ABI v4, <c>LANDLOCK_ACCESS_NET_CONNECT_TCP</c>).</summary>
     ConnectTcp = 1UL << 1,
-    /// <summary>All ABI v4+ network rights.</summary>
+    /// <summary>
+    /// Bind a UDP socket to a local port (ABI v10, <c>LANDLOCK_ACCESS_NET_BIND_UDP</c>).
+    /// Port 0 allows the ephemeral ports, including the one that a socket gets when it connects or sends without being bound.
+    /// </summary>
+    BindUdp = 1UL << 2,
+    /// <summary>Connect a UDP socket, or send a datagram, to a remote port (ABI v10, <c>LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP</c>).</summary>
+    ConnectSendUdp = 1UL << 3,
+    /// <summary>All ABI v4–v9 network rights.</summary>
     AllV4 = BindTcp | ConnectTcp,
+    /// <summary>All ABI v10/v11 network rights.</summary>
+    AllV10 = AllV4 | BindUdp | ConnectSendUdp,
 }
 
 /// <summary>
@@ -88,7 +104,49 @@ public enum LandlockScope : ulong
 }
 
 /// <summary>
-/// Linux kernel UAPI <c>struct landlock_ruleset_attr</c> (24 bytes in ABI v6 / Linux 6.12+; 8 bytes in v1–v3, 16 bytes in v4–v5).
+/// Flags of <c>landlock_add_rule(2)</c> (<c>LANDLOCK_ADD_RULE_*</c>).
+/// </summary>
+[Flags]
+public enum LandlockAddRuleFlags : uint
+{
+    /// <summary>No flags.</summary>
+    None = 0,
+    /// <summary>
+    /// Suppress audit messages, not tracepoints, when this is the innermost denying layer and all its denied rights
+    /// are quiet for the object of the rule (ABI v10, <c>LANDLOCK_ADD_RULE_QUIET</c>). The rule may allow no rights.
+    /// </summary>
+    Quiet = 1u << 0,
+}
+
+/// <summary>
+/// Flags of <c>landlock_restrict_self(2)</c> (<c>LANDLOCK_RESTRICT_SELF_*</c>). The <c>Log</c> flags select the denials that
+/// the kernel sends to its audit log: they have no effect on the enforcement nor on the Landlock tracepoints.
+/// </summary>
+[Flags]
+public enum LandlockRestrictSelfFlags : uint
+{
+    /// <summary>No flags: only the denials of the program that calls <c>landlock_restrict_self(2)</c> are logged, until it executes another one.</summary>
+    None = 0,
+    /// <summary>Do not log the denials that precede an <c>execve(2)</c> (ABI v7, <c>LANDLOCK_RESTRICT_SELF_LOG_SAME_EXEC_OFF</c>).</summary>
+    LogSameExecOff = 1u << 0,
+    /// <summary>Log the denials that follow an <c>execve(2)</c> (ABI v7, <c>LANDLOCK_RESTRICT_SELF_LOG_NEW_EXEC_ON</c>).</summary>
+    LogNewExecOn = 1u << 1,
+    /// <summary>
+    /// Do not log the denials of the domains nested later in this one (ABI v7, <c>LANDLOCK_RESTRICT_SELF_LOG_SUBDOMAINS_OFF</c>).
+    /// It can be used with <see cref="BorrowedFd.Invalid"/> instead of a ruleset.
+    /// </summary>
+    LogSubdomainsOff = 1u << 2,
+    /// <summary>Apply the ruleset to every thread of the process instead of the calling thread only (ABI v8, <c>LANDLOCK_RESTRICT_SELF_TSYNC</c>).</summary>
+    ThreadSync = 1u << 3,
+    /// <summary>
+    /// Set <c>no_new_privs</c> if, and only if, the ruleset is enforced: no earlier <c>PR_SET_NO_NEW_PRIVS</c> is needed
+    /// (ABI v11, <c>LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS</c>).
+    /// </summary>
+    NoNewPrivs = 1u << 4,
+}
+
+/// <summary>
+/// Linux kernel UAPI <c>struct landlock_ruleset_attr</c>: 8 bytes in ABI v1–v3, 16 bytes in v4–v5, 24 bytes in v6–v9 and 48 bytes in v10–v11.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct LandlockRulesetAttr
@@ -101,6 +159,21 @@ public struct LandlockRulesetAttr
 
     /// <summary>Bitmask of restricted IPC scopes (ABI v6+, <c>scoped</c>).</summary>
     public LandlockScope Scoped;
+
+    /// <summary>
+    /// Subset of <see cref="HandledAccessFs"/> whose denials are not audited for the objects of the rules added with
+    /// <see cref="LandlockAddRuleFlags.Quiet"/> (ABI v10+, <c>quiet_access_fs</c>).
+    /// </summary>
+    public LandlockAccessFs QuietAccessFs;
+
+    /// <summary>
+    /// Subset of <see cref="HandledAccessNet"/> whose denials are not audited for the ports of the rules added with
+    /// <see cref="LandlockAddRuleFlags.Quiet"/> (ABI v10+, <c>quiet_access_net</c>).
+    /// </summary>
+    public LandlockAccessNet QuietAccessNet;
+
+    /// <summary>Subset of <see cref="Scoped"/> whose denials are not audited (ABI v10+, <c>quiet_scoped</c>).</summary>
+    public LandlockScope QuietScoped;
 }
 
 /// <summary>
@@ -122,18 +195,21 @@ public struct LandlockPathBeneathAttr
 [StructLayout(LayoutKind.Sequential)]
 public struct LandlockNetPortAttr
 {
-    /// <summary>Allowed TCP access rights on <see cref="Port"/> (<c>allowed_access</c>).</summary>
+    /// <summary>Allowed TCP and UDP access rights on <see cref="Port"/> (<c>allowed_access</c>).</summary>
     public LandlockAccessNet AllowedAccess;
 
-    /// <summary>TCP port number in host byte order (<c>port</c>).</summary>
+    /// <summary>Port number in host byte order (<c>port</c>).</summary>
     public ulong Port;
 }
 
 /// <summary>
-/// Linux Landlock LSM system call wrappers supporting ABI versions 1 through 6 (Linux 6.12+).
+/// Linux Landlock LSM system call wrappers supporting ABI versions 1 through 11 (Linux 7.3).
 /// </summary>
 public static unsafe class Landlock
 {
+    /// <summary>The newest Landlock ABI version supported by these bindings (Linux 7.3).</summary>
+    public const int LatestAbiVersion = 11;
+
     private const uint LandlockCreateRulesetVersion = 1u << 0;
     private const uint LandlockRulePathBeneath = 1u;
     private const uint LandlockRuleNetPort = 2u;
@@ -157,14 +233,32 @@ public static unsafe class Landlock
         1 => LandlockAccessFs.AllV1,
         2 => LandlockAccessFs.AllV2,
         3 or 4 => LandlockAccessFs.AllV3,
-        >= 5 => LandlockAccessFs.AllV5,
+        >= 5 and <= 8 => LandlockAccessFs.AllV5,
+        >= 9 => LandlockAccessFs.AllV9,
     };
+
+    /// <summary>
+    /// Returns the bitmask of <see cref="LandlockAccessNet"/> rights supported by the specified Landlock ABI version.
+    /// </summary>
+    public static LandlockAccessNet GetSupportedAccessNet(int abiVersion) => abiVersion switch
+    {
+        < 4 => LandlockAccessNet.None,
+        <= 9 => LandlockAccessNet.AllV4,
+        _ => LandlockAccessNet.AllV10,
+    };
+
+    /// <summary>
+    /// Returns the bitmask of <see cref="LandlockScope"/> restrictions supported by the specified Landlock ABI version.
+    /// </summary>
+    public static LandlockScope GetSupportedScope(int abiVersion) =>
+        abiVersion >= 6 ? LandlockScope.AllV6 : LandlockScope.None;
 
     /// <summary>
     /// Returns the struct byte size to pass to <c>landlock_create_ruleset(2)</c> for a given Landlock ABI version.
     /// </summary>
     public static int GetRulesetAttrSizeForAbi(int abiVersion) => abiVersion switch
     {
+        >= 10 => 48,
         >= 6 => 24,
         >= 4 => 16,
         >= 1 => 8,
@@ -173,18 +267,22 @@ public static unsafe class Landlock
 
     /// <summary>
     /// Creates a new Landlock ruleset FD via <c>landlock_create_ruleset(2)</c>, sizing <paramref name="attr"/>
-    /// according to <paramref name="abiVersion"/> (or passing the full 24-byte ABI v6 struct by default).
+    /// according to <paramref name="abiVersion"/>.
     /// </summary>
     /// <param name="attr">Ruleset attributes describing handled filesystem/network/scope rights.</param>
-    /// <param name="abiVersion">Target Landlock ABI version (default 6 for Linux 6.12+).</param>
-    /// <returns>An <see cref="OwnedFd"/> referencing the created ruleset, or a <see cref="LinuxError"/>.</returns>
-    public static LinuxResult<OwnedFd> CreateRuleset(in LandlockRulesetAttr attr, int abiVersion = 6)
+    /// <param name="abiVersion">Target Landlock ABI version.</param>
+    /// <returns>
+    /// An <see cref="OwnedFd"/> referencing the created ruleset, or a <see cref="LinuxError"/>:
+    /// <see cref="LinuxError.OperationNotSupported"/> when <paramref name="attr"/> uses what <paramref name="abiVersion"/> does not have.
+    /// </returns>
+    public static LinuxResult<OwnedFd> CreateRuleset(in LandlockRulesetAttr attr, int abiVersion = LatestAbiVersion)
     {
         int size = GetRulesetAttrSizeForAbi(abiVersion);
         if (size <= 0 ||
             (attr.HandledAccessFs & ~GetSupportedAccessFs(abiVersion)) != 0 ||
-            (abiVersion < 4 && attr.HandledAccessNet != 0) ||
-            (abiVersion < 6 && attr.Scoped != 0))
+            (attr.HandledAccessNet & ~GetSupportedAccessNet(abiVersion)) != 0 ||
+            (attr.Scoped & ~GetSupportedScope(abiVersion)) != 0 ||
+            (abiVersion < 10 && (attr.QuietAccessFs != 0 || attr.QuietAccessNet != 0 || attr.QuietScoped != 0)))
         {
             return LinuxError.OperationNotSupported;
         }
@@ -202,7 +300,17 @@ public static unsafe class Landlock
     public static LinuxResult AddPathBeneathRule(
         BorrowedFd rulesetFd,
         BorrowedFd parentFd,
-        LandlockAccessFs allowedAccess)
+        LandlockAccessFs allowedAccess) =>
+        AddPathBeneathRule(rulesetFd, parentFd, allowedAccess, LandlockAddRuleFlags.None);
+
+    /// <summary>
+    /// Adds a <c>LANDLOCK_RULE_PATH_BENEATH</c> rule with <paramref name="flags"/> to <paramref name="rulesetFd"/> via <c>landlock_add_rule(2)</c>.
+    /// </summary>
+    public static LinuxResult AddPathBeneathRule(
+        BorrowedFd rulesetFd,
+        BorrowedFd parentFd,
+        LandlockAccessFs allowedAccess,
+        LandlockAddRuleFlags flags)
     {
         var attr = new LandlockPathBeneathAttr
         {
@@ -215,17 +323,27 @@ public static unsafe class Landlock
             rulesetFd.RawFd,
             (nint)LandlockRulePathBeneath,
             (nint)(&attr),
-            0);
+            (nint)(uint)flags);
         return LinuxResult.FromRaw(raw);
     }
 
     /// <summary>
-    /// Adds a <c>LANDLOCK_RULE_NET_PORT</c> TCP port rule (ABI v4+) to <paramref name="rulesetFd"/> via <c>landlock_add_rule(2)</c>.
+    /// Adds a <c>LANDLOCK_RULE_NET_PORT</c> port rule (ABI v4+) to <paramref name="rulesetFd"/> via <c>landlock_add_rule(2)</c>.
     /// </summary>
     public static LinuxResult AddNetPortRule(
         BorrowedFd rulesetFd,
         ushort port,
-        LandlockAccessNet allowedAccess)
+        LandlockAccessNet allowedAccess) =>
+        AddNetPortRule(rulesetFd, port, allowedAccess, LandlockAddRuleFlags.None);
+
+    /// <summary>
+    /// Adds a <c>LANDLOCK_RULE_NET_PORT</c> port rule (ABI v4+) with <paramref name="flags"/> to <paramref name="rulesetFd"/> via <c>landlock_add_rule(2)</c>.
+    /// </summary>
+    public static LinuxResult AddNetPortRule(
+        BorrowedFd rulesetFd,
+        ushort port,
+        LandlockAccessNet allowedAccess,
+        LandlockAddRuleFlags flags)
     {
         var attr = new LandlockNetPortAttr
         {
@@ -238,7 +356,7 @@ public static unsafe class Landlock
             rulesetFd.RawFd,
             (nint)LandlockRuleNetPort,
             (nint)(&attr),
-            0);
+            (nint)(uint)flags);
         return LinuxResult.FromRaw(raw);
     }
 
@@ -247,5 +365,15 @@ public static unsafe class Landlock
     /// Requires <c>PR_SET_NO_NEW_PRIVS</c> or <c>CAP_SYS_ADMIN</c>.
     /// </summary>
     public static LinuxResult RestrictSelf(BorrowedFd rulesetFd) =>
-        LinuxResult.FromRaw(LinuxSyscall.Syscall2(LinuxSyscallId.LandlockRestrictSelf, rulesetFd.RawFd, 0));
+        RestrictSelf(rulesetFd, LandlockRestrictSelfFlags.None);
+
+    /// <summary>
+    /// Enforces <paramref name="rulesetFd"/> via <c>landlock_restrict_self(2)</c> with <paramref name="flags"/>.
+    /// Requires <c>PR_SET_NO_NEW_PRIVS</c>, <c>CAP_SYS_ADMIN</c> or <see cref="LandlockRestrictSelfFlags.NoNewPrivs"/>.
+    /// </summary>
+    /// <param name="rulesetFd">The ruleset, or <see cref="BorrowedFd.Invalid"/> to only set <see cref="LandlockRestrictSelfFlags.LogSubdomainsOff"/>, alone or with <see cref="LandlockRestrictSelfFlags.ThreadSync"/>.</param>
+    /// <param name="flags">The flags. A kernel with an older ABI fails with <see cref="LinuxError.InvalidArgument"/> for the ones it does not know.</param>
+    /// <returns><see cref="LinuxResult.Success"/>, or the error of the kernel.</returns>
+    public static LinuxResult RestrictSelf(BorrowedFd rulesetFd, LandlockRestrictSelfFlags flags) =>
+        LinuxResult.FromRaw(LinuxSyscall.Syscall2(LinuxSyscallId.LandlockRestrictSelf, rulesetFd.RawFd, (nint)(uint)flags));
 }

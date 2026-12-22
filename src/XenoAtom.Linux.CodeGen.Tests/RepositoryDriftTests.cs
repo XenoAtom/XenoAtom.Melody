@@ -17,8 +17,8 @@ public sealed class RepositoryDriftTests
             "Syscall drift detected against pinned Linux .tbl tables:" + Environment.NewLine +
             string.Join(Environment.NewLine, result.Mismatches.Select(static m => $"  [{m.Architecture}] {m.Symbol}: expected={m.Expected}, actual={m.Actual} ({m.Message})")));
 
-        Assert.AreEqual(110, result.CheckedCSharpX64Count);
-        Assert.AreEqual(110, result.CheckedCSharpArm64Count);
+        Assert.AreEqual(152, result.CheckedCSharpX64Count);
+        Assert.AreEqual(149, result.CheckedCSharpArm64Count);
         Assert.AreEqual(36, result.CheckedNativeX64Count);
         Assert.AreEqual(36, result.CheckedNativeArm64Count);
     }
@@ -87,8 +87,8 @@ public sealed class RepositoryDriftTests
         Assert.AreEqual(8, epoll.AArch64.Alignment);
 
         var landlock = structsByName["struct landlock_ruleset_attr"];
-        Assert.AreEqual(24, landlock.X86_64.Size);
-        Assert.AreEqual(24, landlock.AArch64.Size);
+        Assert.AreEqual(48, landlock.X86_64.Size);
+        Assert.AreEqual(48, landlock.AArch64.Size);
     }
 
     [TestMethod]

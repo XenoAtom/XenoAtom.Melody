@@ -13,7 +13,7 @@ namespace XenoAtom.Melody.Capabilities;
 /// </summary>
 public enum IsolationProfile
 {
-    /// <summary>Confined application profile (unprivileged, Landlock v6, seccomp, no ambient access).</summary>
+    /// <summary>Confined application profile (unprivileged, Landlock, seccomp, no ambient access).</summary>
     [JsonStringEnumMemberName("app")]
     App = 0,
 

@@ -38,7 +38,7 @@ V1 uses a pinned distro kernel/module/firmware set. **No kernel/module compilati
 | Area | Required Behavior |
 | :--- | :--- |
 | Kernel facilities | Include initial `/dev/console` and `/dev/null`; mount procfs, sysfs, devtmpfs, devpts, shm, run/private temp and cgroup v2; verify required controllers |
-| Sandbox | Probe Landlock ABI (v6 minimum for the strict V1 profile), active LSM, seccomp, namespaces, `openat2`, and [lifetimes bound to a pidfd](03-linux-uapi.md#process-lifetime). Missing enforcement blocks untrusted apps; recovery may run trusted diagnostics only[^landlock] |
+| Sandbox | Probe Landlock ABI (v10 minimum for confined components), active LSM, seccomp, namespaces, `openat2`, and [lifetimes bound to a pidfd](03-linux-uapi.md#process-lifetime). Missing enforcement blocks untrusted apps; recovery may run trusted diagnostics only[^landlock] |
 | Optional acceleration | Probe `io_uring` setup/opcodes and policy; use `epoll_pwait2` + ordinary I/O when unavailable. Probe EROFS only if the selected storage profile needs it |
 | Storage and display | Validate actual mount support and DRM/KMS capabilities, not merely `uname`. Keep serial recovery if disks, firmware, or graphics fail |
 | Clock | UTC RTC/virtual RTC initializes wall time; verify/report implausible time. Use monotonic clocks for deadlines. No NTP in V1 |
@@ -160,13 +160,14 @@ With no separate OS image, a complete initramfs (`melody-builder build --with-ma
 | `/usr/dotnet/shared/XenoAtom.Melody.App` *(only after upgrade)* | RAM symlinks | `tmpfs` | `ro,size=1m,nodev,nosuid,noexec` after populating | Mounted dynamically only when `/melody/shared/` holds older persisted framework versions; symlinks both `/mnt/os/.../<booted>` and `/melody/shared/.../<older>` so rolled-back generations resolve their exact original framework closure |
 | `/melody` | `MelodyData` (direct: partition 2, UEFI: partition 3) or RAM (stateless) | `ext4` (persistent) / `tmpfs` (stateless) | `nosuid,nodev` | Supervisor-owned `bin/gen-<id>/` (`XenoAtom.Melody.System.*` + `generation-manifest.json`, `boot-record.json`), `apps/<id>/` (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, `melody-app.json`), `shared/XenoAtom.Melody.App/<ver>/`, `config/` (`install-manifest.json`, policies), `crash/` (`0700`, [crash reports](#crash-reports), persistent disk only), and per-app `state/` *(optional `src/`, `obj/`, `packages/` only when `melody.mode=selfhost` is used; GPT Partition 1 is the FAT32 `MelodyEFI` ESP, kept unmounted during normal runtime)* |
 
-### Confined App Filesystem View (Landlock ABI v6+)
+### Confined App Filesystem View (Landlock)
 
-Distributed applications under `/melody/apps/<id>/` (such as `melody.demo`, UID/GID `65534`) execute with `no_new_privs`, `CLONE_NEWNET`, seccomp, and a strict Landlock ruleset:
+The demo app (`melody.demo`, UID/GID `65534`) runs with `no_new_privs`, `CLONE_NEWNET`, seccomp, and these Landlock grants:
 
-- **Read-only:** `/usr/dotnet`, `/usr/lib`, `/usr/share/icu`, `/usr/share/vulkan`, `/lib`, `/etc`, `/melody/shared` when present, their own `/melody/apps/<id>/` directory, `/proc`, `/sys/devices/system/cpu`, `/sys/fs/cgroup`, and `/dev/{zero,urandom}`.
-- **Read-write:** Their own broker-granted private data directory under `/melody/state/` and `/dev/null`.
-- **Denied:** The demo requires a permission error opening each of `/melody/bin`, `/sbin`, `/mnt/os/melody/bin`, `/mnt/os` and `/`, and reports the last denial to the broker. A missing path does not count. Other apps' directories, `/run`, crash reports, system configuration and raw device nodes are not granted.
+- **Read and execute:** `/usr/dotnet`, `/usr/lib`, `/usr/share/icu`, `/usr/share/vulkan`, `/lib`, `/etc`, `/melody/shared` when present, and the app directory `/melody/apps/melody.demo`.
+- **Read only:** `/proc`, `/sys/devices/system/cpu`, `/sys/fs/cgroup`, `/dev/zero` and `/dev/urandom`.
+- **Read and write:** Its private `/melody/state/melody.demo` directory and `/dev/null`.
+- **Denied (`EACCES`):** Opening any other path for I/O, such as other apps' directories, `/run`, crash reports, system configuration and raw device nodes. The demo requires this error for each of `/melody/bin`, `/sbin`, `/mnt/os/melody/bin`, `/mnt/os` and `/`, and reports the last one to the broker. A missing path does not count. See [component confinement](04-capabilities-and-security.md) for socket and port rules.
 
 Landlock rules apply to inodes. Never grant the image root: `/mnt/os` aliases `/`. Granted subtrees such as `/usr/dotnet` remain accessible through their image aliases, including the booted framework below the rollback overlay. The isolated build worker gets its runtime, sources and package feed plus writable work and staging directories, not either root. Stateless tmpfs data is **nonpersistent**.
 

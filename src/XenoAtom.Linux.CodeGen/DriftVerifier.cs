@@ -210,18 +210,17 @@ public static partial class DriftVerifier
         List<DriftMismatch> mismatches)
     {
         var specByCSharp = bundle.Spec.Syscalls.ToDictionary(static s => s.CSharpName, StringComparer.Ordinal);
+        var x64ByCSharp = specByCSharp.Where(static s => s.Value.IsDefinedOn("x86_64")).ToDictionary(StringComparer.Ordinal);
+        var arm64ByCSharp = specByCSharp.Where(static s => s.Value.IsDefinedOn("aarch64")).ToDictionary(StringComparer.Ordinal);
         if (!parsed.EnumOrder.SequenceEqual(bundle.Spec.Syscalls.Select(static s => s.CSharpName)))
         {
             mismatches.Add(new DriftMismatch(filePath, "common", "LinuxSyscallId", "specification order",
                 "changed enum order", "LinuxSyscallId numeric identities no longer match the specification order."));
         }
 
-        // 1. Verify every spec syscall exists in enum, X64, Arm64, GetX64, and GetArm64 with exact .tbl numbers.
+        // 1. Verify every spec syscall exists in the enum, and in the constants and dispatcher of each architecture that defines it, with exact .tbl numbers.
         foreach (var syscall in bundle.Spec.Syscalls)
         {
-            int expectedX64 = bundle.X86_64Table.ByName[syscall.Name].Number;
-            int expectedArm64 = bundle.AArch64Table.ByName[syscall.Name].Number;
-
             if (!parsed.EnumMembers.TryGetValue(syscall.CSharpName, out string? enumDoc))
             {
                 mismatches.Add(new DriftMismatch(
@@ -235,51 +234,8 @@ public static partial class DriftVerifier
                     $"XML doc for LinuxSyscallId.{syscall.CSharpName} references '{enumDoc}' instead of '{syscall.Name}'."));
             }
 
-            VerifyCSharpConst(
-                filePath,
-                "x86_64",
-                "X64",
-                syscall,
-                expectedX64,
-                parsed.X64Constants,
-                mismatches);
-
-            VerifyCSharpConst(
-                filePath,
-                "aarch64",
-                "Arm64",
-                syscall,
-                expectedArm64,
-                parsed.Arm64Constants,
-                mismatches);
-
-            string expectedX64Target = $"X64.{syscall.CSharpName}";
-            if (!parsed.GetX64SwitchArms.TryGetValue(syscall.CSharpName, out string? actualX64Target))
-            {
-                mismatches.Add(new DriftMismatch(
-                    filePath, "x86_64", $"GetX64({syscall.CSharpName})", expectedX64Target, "<missing>",
-                    $"Missing GetX64 switch arm for LinuxSyscallId.{syscall.CSharpName}."));
-            }
-            else if (!string.Equals(actualX64Target, expectedX64Target, StringComparison.Ordinal))
-            {
-                mismatches.Add(new DriftMismatch(
-                    filePath, "x86_64", $"GetX64({syscall.CSharpName})", expectedX64Target, actualX64Target,
-                    $"GetX64 maps LinuxSyscallId.{syscall.CSharpName} to '{actualX64Target}' instead of '{expectedX64Target}'."));
-            }
-
-            string expectedArm64Target = $"Arm64.{syscall.CSharpName}";
-            if (!parsed.GetArm64SwitchArms.TryGetValue(syscall.CSharpName, out string? actualArm64Target))
-            {
-                mismatches.Add(new DriftMismatch(
-                    filePath, "aarch64", $"GetArm64({syscall.CSharpName})", expectedArm64Target, "<missing>",
-                    $"Missing GetArm64 switch arm for LinuxSyscallId.{syscall.CSharpName}."));
-            }
-            else if (!string.Equals(actualArm64Target, expectedArm64Target, StringComparison.Ordinal))
-            {
-                mismatches.Add(new DriftMismatch(
-                    filePath, "aarch64", $"GetArm64({syscall.CSharpName})", expectedArm64Target, actualArm64Target,
-                    $"GetArm64 maps LinuxSyscallId.{syscall.CSharpName} to '{actualArm64Target}' instead of '{expectedArm64Target}'."));
-            }
+            VerifyCSharpArchitecture(filePath, "X64", syscall, bundle.X86_64Table, parsed.X64Constants, parsed.GetX64SwitchArms, mismatches);
+            VerifyCSharpArchitecture(filePath, "Arm64", syscall, bundle.AArch64Table, parsed.Arm64Constants, parsed.GetArm64SwitchArms, mismatches);
         }
 
         // 2. Flag any extra symbols in SyscallNumbers.cs not listed in uapi-spec.json (and still check doc-mapped numbers if possible).
@@ -293,16 +249,49 @@ public static partial class DriftVerifier
             }
         }
 
-        VerifyNoUnexpectedCSharpConstants(filePath, "x86_64", "X64", parsed.X64Constants, specByCSharp, bundle.X86_64Table, mismatches);
-        VerifyNoUnexpectedCSharpConstants(filePath, "aarch64", "Arm64", parsed.Arm64Constants, specByCSharp, bundle.AArch64Table, mismatches);
-        foreach (var (method, arms) in new[] { ("GetX64", parsed.GetX64SwitchArms), ("GetArm64", parsed.GetArm64SwitchArms) })
+        VerifyNoUnexpectedCSharpConstants(filePath, "x86_64", "X64", parsed.X64Constants, x64ByCSharp, bundle.X86_64Table, mismatches);
+        VerifyNoUnexpectedCSharpConstants(filePath, "aarch64", "Arm64", parsed.Arm64Constants, arm64ByCSharp, bundle.AArch64Table, mismatches);
+        foreach (var (method, arms, expected) in new[] { ("GetX64", parsed.GetX64SwitchArms, x64ByCSharp), ("GetArm64", parsed.GetArm64SwitchArms, arm64ByCSharp) })
         {
             foreach (string symbol in arms.Keys)
             {
-                if (!specByCSharp.ContainsKey(symbol))
+                if (!expected.ContainsKey(symbol))
                     mismatches.Add(new DriftMismatch(filePath, "common", $"{method}({symbol})",
                         "<not in uapi-spec.json>", arms[symbol], $"Unexpected switch arm '{symbol}' in {method}."));
             }
+        }
+    }
+
+    private static void VerifyCSharpArchitecture(
+        string filePath,
+        string className,
+        UapiSyscallSpec syscall,
+        SyscallTable table,
+        Dictionary<string, ParsedCSharpConst> constants,
+        Dictionary<string, string> switchArms,
+        List<DriftMismatch> mismatches)
+    {
+        string arch = table.Architecture;
+        if (!syscall.IsDefinedOn(arch))
+        {
+            return; // A constant or switch arm for it is reported as unexpected.
+        }
+
+        VerifyCSharpConst(filePath, arch, className, syscall, table.ByName[syscall.Name].Number, constants, mismatches);
+
+        string method = $"Get{className}";
+        string expectedTarget = $"{className}.{syscall.CSharpName}";
+        if (!switchArms.TryGetValue(syscall.CSharpName, out string? actualTarget))
+        {
+            mismatches.Add(new DriftMismatch(
+                filePath, arch, $"{method}({syscall.CSharpName})", expectedTarget, "<missing>",
+                $"Missing {method} switch arm for LinuxSyscallId.{syscall.CSharpName}."));
+        }
+        else if (!string.Equals(actualTarget, expectedTarget, StringComparison.Ordinal))
+        {
+            mismatches.Add(new DriftMismatch(
+                filePath, arch, $"{method}({syscall.CSharpName})", expectedTarget, actualTarget,
+                $"{method} maps LinuxSyscallId.{syscall.CSharpName} to '{actualTarget}' instead of '{expectedTarget}'."));
         }
     }
 

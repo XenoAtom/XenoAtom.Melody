@@ -101,8 +101,8 @@ public static class DefaultPolicyFactory
     /// <summary>
     /// Builds the strict built-in V1 <see cref="PolicyCatalog"/> enforcing least privilege:
     /// <list type="bullet">
-    /// <item><description><c>melody.demo</c>: <see cref="IsolationProfile.App"/>, <see cref="NetworkIsolationMode.None"/>, Landlock ABI v6 required, zero devices, only its private <c>app-data</c> directory and <c>melody.graphics</c> service.</description></item>
-    /// <item><description><c>melody.selftest</c>: <see cref="IsolationProfile.App"/>, <see cref="NetworkIsolationMode.None"/>, Landlock ABI v6 required, zero devices, zero services, only its isolated <c>selftest-work</c> directory.</description></item>
+    /// <item><description><c>melody.demo</c>: <see cref="IsolationProfile.App"/>, <see cref="NetworkIsolationMode.None"/>, Landlock required, zero devices, only its private <c>app-data</c> directory and <c>melody.graphics</c> service.</description></item>
+    /// <item><description><c>melody.selftest</c>: <see cref="IsolationProfile.App"/>, <see cref="NetworkIsolationMode.None"/>, Landlock required, zero devices, zero services, only its isolated <c>selftest-work</c> directory.</description></item>
     /// </list>
     /// </summary>
     /// <param name="generationId">Active OS generation identifier bound to the policy snapshot.</param>
@@ -147,7 +147,7 @@ public static class DefaultPolicyFactory
             devices: [],
             allowedServices: [GraphicsServiceName],
             maxQuota: ResourceQuota.DefaultApp,
-            requireLandlockV6: true);
+            requireLandlock: true);
 
         var selfTestRule = new PolicyRule(
             componentId: SelfTestComponentId,
@@ -166,7 +166,7 @@ public static class DefaultPolicyFactory
             devices: [],
             allowedServices: [],
             maxQuota: ResourceQuota.DefaultApp,
-            requireLandlockV6: true);
+            requireLandlock: true);
 
         return new PolicyCatalog(generationId, [demoRule, selfTestRule]);
     }

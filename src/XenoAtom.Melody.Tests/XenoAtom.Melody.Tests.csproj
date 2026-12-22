@@ -12,8 +12,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\XenoAtom.Linux.CodeGen\XenoAtom.Linux.CodeGen.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Builder\XenoAtom.Melody.Builder.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\XenoAtom.Linux.CodeGen\Specs\*" LinkBase="Specs" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
