@@ -13,7 +13,7 @@ This directory contains the freestanding C + inline assembly shim used by `XenoA
 
 - The input specification and every referenced buffer must remain valid and immutable until the call returns. Hold leases for every input FD; raw numbers alone cannot prevent concurrent close/reuse.
 - Only independent child processes, the flags of Linux 7.1 named above, and the documented namespace flags are accepted. The exit signal is `SIGCHLD`, or 0 with `CLONE_AUTOREAP`.
-- `CLONE_PIDFD_AUTOKILL` requires `CLONE_AUTOREAP`, and `CLONE_NNP` or `CAP_SYS_ADMIN`. The child dies when the last copy of the returned pidfd is closed. `waitid` never returns an auto-reaped child: read its exit status with `PIDFD_GET_INFO`.
+- `CLONE_PIDFD_AUTOKILL` requires `CLONE_AUTOREAP`, and `CLONE_NNP` or `CAP_SYS_ADMIN`. Last close of the returned pidfd sends `SIGKILL`. On setup failure the launcher waits up to three seconds for an auto-reaped child to hang up, closes the pidfd and returns the original setup error. `waitid` never returns an auto-reaped child: read its exit status with `PIDFD_GET_INFO`.
 - Shared FD/filesystem tables, `CLONE_PARENT`, and `CLONE_NEWPID` are rejected; a PID-namespace reaper is not implemented.
 - Mount operations require `CLONE_NEWNS`. Explicit `put_old_path` is resolved before the pivot; the old root is detached through a temporary anchored FD, not a path reinterpreted in the new root.
 - `CLOSE_OTHER_FDS` closes **all** ungranted descriptors, including stdio. Supply explicit mappings for inherited stdio. Source cycles, self-maps and executable/Landlock FD collisions use private CLOEXEC copies.

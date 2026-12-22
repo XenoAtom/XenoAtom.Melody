@@ -87,11 +87,12 @@ public static unsafe class KernelFeatureProbe
         nint pidfdRaw = LinuxSyscall.Syscall2(LinuxSyscallId.PidFdOpen, -1, unchecked((nint)0xFFFFFFFF));
         bool pidfd = !IsEnosys(pidfdRaw);
 
-        // Probe the clone3 flags with a NULL pidfd address: the kernel checks the flags first (EINVAL when it does not know
-        // them), then fails to store the pidfd (EFAULT) before the child can run.
+        // Probe the clone3 flags with a pidfd address that is never writable: the kernel checks the flags first (EINVAL when
+        // it does not know them), then fails to store the pidfd (EFAULT) before a child can run.
         var cloneArgs = new CloneArgs
         {
-            Flags = (ulong)(CloneFlags.PidFd | CloneFlags.AutoReap | CloneFlags.NoNewPrivs | CloneFlags.PidFdAutoKill),
+            Flags = (ulong)(CloneFlags.PidFd | CloneFlags.ClearSigHand | CloneFlags.AutoReap | CloneFlags.NoNewPrivs | CloneFlags.PidFdAutoKill),
+            PidFd = ulong.MaxValue,
         };
         nint autoKillRaw = LinuxSyscall.Syscall2(LinuxSyscallId.Clone3, (nint)(&cloneArgs), sizeof(CloneArgs));
         bool pidfdAutoKill = LinuxError.TryGetError(autoKillRaw, out var autoKillError) && autoKillError == LinuxError.BadAddress;

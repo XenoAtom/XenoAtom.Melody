@@ -79,8 +79,15 @@ static int gone(int pidfd, int timeout_ms) {
     return poll(&p, 1, timeout_ms) == 1 && (p.revents & POLLHUP) != 0;
 }
 
-/* A supervisor killed with SIGKILL, which runs no cleanup, takes its child with it. */
-static void test_autokill(void) {
+static volatile sig_atomic_t notified;
+
+static void record_sigchld(int sig) {
+    (void)sig;
+    notified = 1;
+}
+
+/* The lifetime follows the supervisor whether it exits normally or dies without cleanup. */
+static void test_supervisor_exit(int crash) {
     int status;
     int channel[2];
     assert(pipe2(channel, O_CLOEXEC) == 0);
@@ -91,18 +98,32 @@ static void test_autokill(void) {
         xenolinux_spawn_result result;
         if (xenolinux_spawn(&s, &result) != 0) _exit(1);
         if (write(channel[1], &result.pid, sizeof(result.pid)) != sizeof(result.pid)) _exit(1);
-        for (;;) pause();
+        raise(SIGSTOP);
+        _exit(0);
     }
+    close(channel[1]);
     int pid = -1;
     assert(read(channel[0], &pid, sizeof(pid)) == sizeof(pid));
+    assert(waitpid(supervisor, &status, WUNTRACED) == supervisor && WIFSTOPPED(status));
     int observer = (int)syscall(SYS_pidfd_open, pid, 0);
     assert(observer >= 0 && !gone(observer, 200));
-    assert(kill(supervisor, SIGKILL) == 0);
-    assert(waitpid(supervisor, &status, 0) == supervisor && WIFSIGNALED(status));
+    assert(kill(supervisor, crash ? SIGKILL : SIGCONT) == 0);
+    assert(waitpid(supervisor, &status, 0) == supervisor);
+    assert(crash ? WIFSIGNALED(status) : WIFEXITED(status) && WEXITSTATUS(status) == 0);
     assert(gone(observer, 10000));
     close(observer);
     close(channel[0]);
-    close(channel[1]);
+}
+
+static void test_autokill(void) {
+    test_supervisor_exit(0);
+    test_supervisor_exit(1);
+
+    int status;
+    /* A runtime SIGCHLD handler must not see the supervisor's auto-reaped children. */
+    struct sigaction action = {0}, previous;
+    action.sa_handler = record_sigchld;
+    assert(sigaction(SIGCHLD, &action, &previous) == 0);
 
     /* The launcher returns after the end of a child that failed its setup, and leaves no zombie. */
     xenolinux_spawn_spec s = sleeper_spec();
@@ -114,11 +135,13 @@ static void test_autokill(void) {
     /* Closing the pidfd ends the child, and no wait returns it. */
     s = sleeper_spec();
     assert(xenolinux_spawn(&s, &result) == 0);
-    observer = (int)syscall(SYS_pidfd_open, result.pid, 0);
+    int observer = (int)syscall(SYS_pidfd_open, result.pid, 0);
     assert(observer >= 0);
     close(result.pidfd);
     assert(gone(observer, 10000));
     assert(waitpid(-1, &status, __WALL) == -1 && errno == ECHILD);
+    assert(!notified);
+    assert(sigaction(SIGCHLD, &previous, NULL) == 0);
     close(observer);
 }
 

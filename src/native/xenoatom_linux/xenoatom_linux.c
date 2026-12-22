@@ -45,7 +45,6 @@ _Static_assert(offsetof(xenolinux_spawn_spec, seccomp_insns) == 160, "seccomp_in
 #define XL_EPERM   1
 #define XL_EINTR   4
 #define XL_ESRCH   3
-#define XL_ECHILD  10
 #define XL_EIO     5
 #define XL_EBADF   9
 #define XL_EINVAL  22
@@ -269,32 +268,25 @@ static int32_t xl_write_proc_file(int32_t proc_fd, const char* leaf, const char*
     return err;
 }
 
-/* Returns once the killed child is gone, so the caller can remove its cgroup. */
-static void xl_reap_pidfd(int32_t pidfd) {
-    uint8_t siginfo[128];
-    xl_memzero(siginfo, sizeof(siginfo));
-    for (;;) {
-        intptr_t r = xl_raw_syscall5(
-            XL_SYS_waitid,
-            (intptr_t)XL_P_PIDFD,
-            (intptr_t)pidfd,
-            (intptr_t)siginfo,
-            (intptr_t)XL_WEXITED,
-            0);
-        if (xl_is_err(r) && xl_to_errno(r) == XL_EINTR) {
-            continue;
-        }
-        if (!xl_is_err(r) || xl_to_errno(r) != XL_ECHILD) {
-            return;
-        }
-        break;
+/* Preserve the setup error even if the child is stuck in the kernel after SIGKILL. */
+static void xl_abort_spawn(int32_t pidfd, uint64_t clone_flags) {
+    (void)xl_raw_syscall4(XL_SYS_pidfd_send_signal, pidfd, XL_SIGKILL, 0, 0);
+    intptr_t r;
+    if (clone_flags & XL_CLONE_AUTOREAP) {
+        /* Only POLLHUP means reaped. Raw Linux ppoll writes back the remaining time on EINTR. */
+        struct xl_pollfd pfd = { pidfd, 0, 0 };
+        struct { int64_t sec, nsec; } timeout = { 3, 0 };
+        do {
+            r = xl_raw_syscall5(XL_SYS_ppoll, (intptr_t)&pfd, 1, (intptr_t)&timeout, 0, 0);
+        } while (r == -XL_EINTR);
+    } else {
+        /* Normal children must still be reaped by the parent. */
+        uint8_t siginfo[128];
+        do {
+            r = xl_raw_syscall5(XL_SYS_waitid, XL_P_PIDFD, pidfd, (intptr_t)siginfo, XL_WEXITED, 0);
+        } while (r == -XL_EINTR);
     }
-
-    /* waitid never returns a CLONE_AUTOREAP child. POLLHUP, reported without being
-     * requested, tells that the kernel released it. */
-    struct xl_pollfd pfd = { pidfd, 0, 0 };
-    while (xl_to_errno(xl_raw_syscall5(XL_SYS_ppoll, (intptr_t)&pfd, 1, 0, 0, 0)) == XL_EINTR) {
-    }
+    xl_close_quiet(pidfd);
 }
 
 __attribute__((noreturn))
@@ -963,9 +955,7 @@ int32_t xenolinux_spawn(const xenolinux_spawn_spec* spec, xenolinux_spawn_result
             int32_t final_err = (map_err != 0) ? map_err : werr;
             uint32_t stage = (map_err != 0) ? XENOLINUX_STAGE_USERNS_MAP : XENOLINUX_STAGE_USERNS_BARRIER;
             xl_close_quiet(err_pipe[0]);
-            (void)xl_raw_syscall4(XL_SYS_pidfd_send_signal, (intptr_t)pidfd, (intptr_t)XL_SIGKILL, 0, 0);
-            xl_reap_pidfd(pidfd);
-            xl_close_quiet(pidfd);
+            xl_abort_spawn(pidfd, cargs.flags);
             out_result->failed_stage = stage;
             out_result->error_number = final_err;
             return -final_err;
@@ -980,9 +970,7 @@ int32_t xenolinux_spawn(const xenolinux_spawn_spec* spec, xenolinux_spawn_result
     xl_close_quiet(err_pipe[0]);
 
     if (rerr != 0) {
-        (void)xl_raw_syscall4(XL_SYS_pidfd_send_signal, (intptr_t)pidfd, (intptr_t)XL_SIGKILL, 0, 0);
-        xl_reap_pidfd(pidfd);
-        xl_close_quiet(pidfd);
+        xl_abort_spawn(pidfd, cargs.flags);
         out_result->failed_stage = XENOLINUX_STAGE_PIPE;
         out_result->error_number = rerr;
         return -rerr;
@@ -990,9 +978,7 @@ int32_t xenolinux_spawn(const xenolinux_spawn_spec* spec, xenolinux_spawn_result
 
     if (got > 0) {
         /* Child failed during setup or execveat; wait and reap it cleanly */
-        (void)xl_raw_syscall4(XL_SYS_pidfd_send_signal, (intptr_t)pidfd, (intptr_t)XL_SIGKILL, 0, 0);
-        xl_reap_pidfd(pidfd);
-        xl_close_quiet(pidfd);
+        xl_abort_spawn(pidfd, cargs.flags);
         if (got == sizeof(pkt)) {
             out_result->failed_stage = pkt.stage;
             out_result->error_number = pkt.error_number;

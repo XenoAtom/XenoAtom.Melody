@@ -597,12 +597,25 @@ public static unsafe class LinuxSpawn
                 catch
                 {
                     // Allocation failure must not abandon an unsupervised child.
-                    var borrowed = new BorrowedFd(result.PidFd);
-                    _ = PidFd.SendSignal(borrowed, 9);
-                    LinuxResult<SigInfo> waited;
-                    do { waited = PidFd.WaitId(borrowed); } while (waited.Error == LinuxError.Interrupted);
-                    if (pidFd is null) _ = LinuxSyscall.CloseRaw(result.PidFd);
-                    else pidFd.Dispose();
+                    try
+                    {
+                        var borrowed = new BorrowedFd(result.PidFd);
+                        _ = PidFd.SendSignal(borrowed, 9);
+                        if ((options.CloneFlags & CloneFlags.AutoReap) != 0)
+                        {
+                            _ = PidFd.WaitForReap(borrowed, TimeSpan.FromSeconds(3));
+                        }
+                        else
+                        {
+                            LinuxResult<SigInfo> waited;
+                            do { waited = PidFd.WaitId(borrowed); } while (waited.Error == LinuxError.Interrupted);
+                        }
+                    }
+                    finally
+                    {
+                        if (pidFd is null) _ = LinuxSyscall.CloseRaw(result.PidFd);
+                        else pidFd.Dispose();
+                    }
                     throw;
                 }
             }
