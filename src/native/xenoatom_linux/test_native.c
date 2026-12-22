@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +28,7 @@ CHECK_SYSCALL(chdir); CHECK_SYSCALL(fchdir); CHECK_SYSCALL(openat); CHECK_SYSCAL
 CHECK_SYSCALL(umount2); CHECK_SYSCALL(pivot_root); CHECK_SYSCALL(capget); CHECK_SYSCALL(capset);
 CHECK_SYSCALL(prlimit64); CHECK_SYSCALL(seccomp); CHECK_SYSCALL(execveat); CHECK_SYSCALL(clone3);
 CHECK_SYSCALL(pidfd_send_signal); CHECK_SYSCALL(waitid); CHECK_SYSCALL(close_range);
-CHECK_SYSCALL(landlock_restrict_self); CHECK_SYSCALL(exit_group);
+CHECK_SYSCALL(landlock_restrict_self); CHECK_SYSCALL(ppoll); CHECK_SYSCALL(exit_group);
 _Static_assert(XL_O_CLOEXEC == O_CLOEXEC && XL_O_PATH == O_PATH, "open flags");
 _Static_assert(XL_CLONE_NEWUSER == CLONE_NEWUSER && XL_CLONE_NEWNS == CLONE_NEWNS, "namespace flags");
 _Static_assert(XL_CLONE_PIDFD == CLONE_PIDFD && XL_CLONE_CLEAR_SIGHAND == CLONE_CLEAR_SIGHAND, "clone flags");
@@ -35,6 +36,15 @@ _Static_assert(XL_PR_SET_PDEATHSIG == PR_SET_PDEATHSIG && XL_PR_CAPBSET_DROP == 
 _Static_assert(XL_PR_SET_NO_NEW_PRIVS == PR_SET_NO_NEW_PRIVS, "no_new_privs");
 _Static_assert(XL_MS_PRIVATE == MS_PRIVATE && XL_MS_REC == MS_REC, "mount flags");
 _Static_assert(XL_SECCOMP_SET_MODE_FILTER == SECCOMP_SET_MODE_FILTER, "seccomp operation");
+
+/* Values of the v7.3 UAPI headers, which the headers of the build host can predate. */
+#ifdef CLONE_AUTOREAP
+_Static_assert(XL_CLONE_AUTOREAP == CLONE_AUTOREAP && XL_CLONE_NNP == CLONE_NNP, "clone flags of Linux 7.1");
+_Static_assert(XL_CLONE_PIDFD_AUTOKILL == CLONE_PIDFD_AUTOKILL, "autokill flag");
+#endif
+_Static_assert(sizeof(struct xl_pollfd) == sizeof(struct pollfd), "pollfd size");
+_Static_assert(offsetof(struct xl_pollfd, revents) == offsetof(struct pollfd, revents), "pollfd revents");
+#define AUTOKILL_FLAGS (XL_CLONE_AUTOREAP | XL_CLONE_NNP | XL_CLONE_PIDFD_AUTOKILL)
 
 static xenolinux_spawn_spec base_spec(void) {
     static const char* const args[] = { "/bin/true", NULL };
@@ -53,7 +63,69 @@ static xenolinux_spawn_spec base_spec(void) {
     return s;
 }
 
+static xenolinux_spawn_spec sleeper_spec(void) {
+    static const char* const args[] = { "/proc/self/exe", "child-sleep", NULL };
+    xenolinux_spawn_spec s = base_spec();
+    s.exec_path = "/proc/self/exe";
+    s.argv = args;
+    s.clone_flags = AUTOKILL_FLAGS;
+    s.exit_signal = 0;
+    return s;
+}
+
+/* True when the process of the pidfd was reaped within the timeout. */
+static int gone(int pidfd, int timeout_ms) {
+    struct pollfd p = { pidfd, 0, 0 };
+    return poll(&p, 1, timeout_ms) == 1 && (p.revents & POLLHUP) != 0;
+}
+
+/* A supervisor killed with SIGKILL, which runs no cleanup, takes its child with it. */
+static void test_autokill(void) {
+    int status;
+    int channel[2];
+    assert(pipe2(channel, O_CLOEXEC) == 0);
+    pid_t supervisor = fork();
+    assert(supervisor >= 0);
+    if (supervisor == 0) {
+        xenolinux_spawn_spec s = sleeper_spec();
+        xenolinux_spawn_result result;
+        if (xenolinux_spawn(&s, &result) != 0) _exit(1);
+        if (write(channel[1], &result.pid, sizeof(result.pid)) != sizeof(result.pid)) _exit(1);
+        for (;;) pause();
+    }
+    int pid = -1;
+    assert(read(channel[0], &pid, sizeof(pid)) == sizeof(pid));
+    int observer = (int)syscall(SYS_pidfd_open, pid, 0);
+    assert(observer >= 0 && !gone(observer, 200));
+    assert(kill(supervisor, SIGKILL) == 0);
+    assert(waitpid(supervisor, &status, 0) == supervisor && WIFSIGNALED(status));
+    assert(gone(observer, 10000));
+    close(observer);
+    close(channel[0]);
+    close(channel[1]);
+
+    /* The launcher returns after the end of a child that failed its setup, and leaves no zombie. */
+    xenolinux_spawn_spec s = sleeper_spec();
+    xenolinux_spawn_result result;
+    s.exec_path = "/definitely/missing/xenoatom-test";
+    assert(xenolinux_spawn(&s, &result) == -ENOENT && result.failed_stage == XENOLINUX_STAGE_EXEC);
+    assert(waitpid(-1, &status, __WALL | WNOHANG) == -1 && errno == ECHILD);
+
+    /* Closing the pidfd ends the child, and no wait returns it. */
+    s = sleeper_spec();
+    assert(xenolinux_spawn(&s, &result) == 0);
+    observer = (int)syscall(SYS_pidfd_open, result.pid, 0);
+    assert(observer >= 0);
+    close(result.pidfd);
+    assert(gone(observer, 10000));
+    assert(waitpid(-1, &status, __WALL) == -1 && errno == ECHILD);
+    close(observer);
+}
+
 int main(int argc, char** argv) {
+    if (argc > 1 && strcmp(argv[1], "child-sleep") == 0) {
+        for (;;) pause();
+    }
     if (argc > 1 && strcmp(argv[1], "child-pivot") == 0) {
         /* This helper is exec'd in its own user + private mount namespaces.
          * No mount changes can propagate to the host. */
@@ -96,6 +168,13 @@ int main(int argc, char** argv) {
     assert(xl_validate_spec(&s) == EINVAL);
     s = base_spec();
     s.exit_signal = 0;
+    assert(xl_validate_spec(&s) == EINVAL);
+    s = sleeper_spec();
+    assert(xl_validate_spec(&s) == 0);
+    s.exit_signal = SIGCHLD; /* Only valid without CLONE_AUTOREAP. */
+    assert(xl_validate_spec(&s) == EINVAL);
+    s = base_spec();
+    s.clone_flags = XL_CLONE_PIDFD_AUTOKILL | XL_CLONE_NNP; /* Needs CLONE_AUTOREAP. */
     assert(xl_validate_spec(&s) == EINVAL);
     s = base_spec();
     s.flags |= XENOLINUX_SPAWN_FLAG_PIVOT_ROOT;
@@ -216,6 +295,16 @@ int main(int argc, char** argv) {
         if (WEXITSTATUS(status) == 77) puts("SKIP: tmpfs mounts denied in user namespace.");
         else assert(WEXITSTATUS(status) == 0);
         close(result.pidfd);
+    }
+    s = sleeper_spec();
+    rc = xenolinux_spawn(&s, &result);
+    if (rc == -EINVAL && result.failed_stage == XENOLINUX_STAGE_CLONE3) {
+        puts("SKIP: CLONE_PIDFD_AUTOKILL requires Linux 7.1.");
+    } else {
+        assert(rc == 0);
+        close(result.pidfd);
+        test_autokill();
+        puts("PASS: a child ends with its supervisor (CLONE_PIDFD_AUTOKILL).");
     }
     puts("PASS: native ABI, validation, spawn, exec-failure cleanup and FD remapping.");
     return 0;

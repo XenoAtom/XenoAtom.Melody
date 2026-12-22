@@ -348,6 +348,104 @@ public sealed class LinuxIntegrationTests
     }
 
     [TestMethod]
+    public void Linux_PidFdGetInfo_ReportsTheProcessThenItsExitStatus()
+    {
+        RequireLinux();
+        using var self = PidFd.Open(Environment.ProcessId).ThrowIfError("pidfd_open");
+        using var selfLease = self.Borrow();
+        var probe = PidFd.GetInfo(selfLease.Fd, PidFdInfoMask.Exit);
+        if (probe.IsError) Assert.Inconclusive($"PIDFD_GET_INFO unavailable: {probe.Error}");
+        Assert.AreEqual((uint)Environment.ProcessId, probe.Value.Pid);
+        Assert.IsFalse(probe.Value.Mask.HasFlag(PidFdInfoMask.Exit));
+
+        using var child = SpawnShell("exit 75", CloneFlags.None);
+        using var pid = child.PidFd!.Borrow();
+        Assert.IsNull(PidFd.WaitForExit(pid.Fd, TimeSpan.FromMilliseconds(200)).ThrowIfError("wait for a zombie"));
+        Assert.AreEqual(75, PidFd.WaitId(pid.Fd).ThrowIfError("waitid").Status);
+        var status = PidFd.WaitForExit(pid.Fd, Timeout.InfiniteTimeSpan);
+        if (status.Error == LinuxError.OperationNotSupported) Assert.Inconclusive("PIDFD_INFO_EXIT requires Linux 6.15.");
+        Assert.AreEqual(75, status.ThrowIfError("exit status")!.Value.ExitCode);
+    }
+
+    private const CloneFlags AutoKillFlags = CloneFlags.AutoReap | CloneFlags.NoNewPrivs | CloneFlags.PidFdAutoKill;
+
+    [TestMethod]
+    public void Linux_Spawn_WithoutKernelSupport_ReportsTheCloneStage()
+    {
+        RequireLinux();
+        if (KernelFeatureProbe.Probe().PidFdAutoKillSupported) Assert.Inconclusive("This kernel has CLONE_PIDFD_AUTOKILL.");
+        using var child = LinuxSpawn.Spawn(new SpawnOptions { ExecutablePath = "/bin/true", Arguments = ["/bin/true"], CloneFlags = AutoKillFlags });
+        Assert.AreEqual((SpawnStage.Clone3, LinuxError.InvalidArgument), (child.FailedStage, child.Error));
+    }
+
+    [TestMethod]
+    public void Linux_AutoReapedChild_ReportsItsExitOnlyThroughThePidfd()
+    {
+        RequireAutoKill();
+        using (var child = SpawnShell("exit 75", AutoKillFlags))
+        {
+            using var pid = child.PidFd!.Borrow();
+            Assert.AreEqual(75, PidFd.WaitForExit(pid.Fd, TimeSpan.FromSeconds(10)).ThrowIfError()!.Value.ExitCode);
+            Assert.AreEqual(LinuxError.NoChildProcesses, PidFd.WaitId(pid.Fd).Error);
+            Assert.AreEqual(75, PidFd.WaitForExit(pid.Fd, TimeSpan.Zero).ThrowIfError()!.Value.ExitCode, "The status stays readable.");
+        }
+
+        using (var child = SpawnShell("while :; do sleep 1; done", AutoKillFlags))
+        {
+            using var pid = child.PidFd!.Borrow();
+            Assert.IsNull(PidFd.WaitForExit(pid.Fd, TimeSpan.FromMilliseconds(50)).ThrowIfError());
+            PidFd.SendSignal(pid.Fd, 15).ThrowIfError();
+            Assert.AreEqual(143, PidFd.WaitForExit(pid.Fd, TimeSpan.FromSeconds(10)).ThrowIfError()!.Value.ExitCode);
+        }
+
+        using (var child = SpawnShell("grep -q '^NoNewPrivs:.*1' /proc/self/status", AutoKillFlags))
+        {
+            using var pid = child.PidFd!.Borrow();
+            Assert.AreEqual(0, PidFd.WaitForExit(pid.Fd, TimeSpan.FromSeconds(10)).ThrowIfError()!.Value.ExitCode);
+        }
+
+        using var missing = LinuxSpawn.Spawn(new SpawnOptions { ExecutablePath = "/missing", Arguments = ["/missing"], CloneFlags = AutoKillFlags });
+        Assert.AreEqual((SpawnStage.Exec, LinuxError.NoSuchFileOrDirectory), (missing.FailedStage, missing.Error));
+    }
+
+    [TestMethod]
+    public void Linux_ClosingTheClonePidfd_KillsTheChild_ButNoOtherPidfdDoes()
+    {
+        RequireAutoKill();
+        using var child = SpawnShell("while :; do sleep 1; done", AutoKillFlags);
+        using var observer = PidFd.Open(child.Pid).ThrowIfError("pidfd_open");
+        PidFd.Open(child.Pid).ThrowIfError("pidfd_open").Dispose();
+        using var pid = observer.Borrow();
+        // Children spawned meanwhile hold a copy of the pidfd only until they execute their program.
+        using var sibling = SpawnShell("while :; do sleep 1; done", AutoKillFlags);
+        Assert.IsNull(PidFd.WaitForExit(pid.Fd, TimeSpan.FromMilliseconds(100)).ThrowIfError());
+
+        child.Dispose();
+        Assert.AreEqual(9, PidFd.WaitForExit(pid.Fd, TimeSpan.FromSeconds(10)).ThrowIfError()!.Value.Signal);
+        using var siblingPid = sibling.PidFd!.Borrow();
+        Assert.IsNull(PidFd.WaitForExit(siblingPid.Fd, TimeSpan.Zero).ThrowIfError());
+    }
+
+    private static void RequireAutoKill()
+    {
+        RequireLinux();
+        if (!KernelFeatureProbe.Probe().PidFdAutoKillSupported) Assert.Inconclusive("CLONE_PIDFD_AUTOKILL requires Linux 7.1.");
+    }
+
+    private static SpawnResult SpawnShell(string script, CloneFlags flags)
+    {
+        var child = LinuxSpawn.Spawn(new SpawnOptions
+        {
+            ExecutablePath = "/bin/sh",
+            Arguments = ["/bin/sh", "-c", script],
+            Environment = ["PATH=/usr/bin:/bin"],
+            CloneFlags = flags,
+        });
+        Assert.IsTrue(child.IsSuccess, $"Spawn failed at {child.FailedStage} with {child.Error}");
+        return child;
+    }
+
+    [TestMethod]
     public void Linux_IoUring_NopRoundTrip_OrSafeFallback()
     {
         RequireLinux();

@@ -33,6 +33,18 @@ public enum CloneFlags : ulong
     ClearSigHand = 0x100000000UL,
     /// <summary>Spawn child directly into the cgroup referenced by <c>cgroup</c> FD (<c>CLONE_INTO_CGROUP</c>).</summary>
     IntoCgroup = 0x200000000UL,
+    /// <summary>
+    /// The kernel reaps the child when it exits, without a zombie or a <c>SIGCHLD</c> (<c>CLONE_AUTOREAP</c>, Linux 7.1).
+    /// <c>waitid(2)</c> never returns the child: read its status with <see cref="Process.PidFd.WaitForExit"/>.
+    /// </summary>
+    AutoReap = 0x400000000UL,
+    /// <summary>Set <c>no_new_privs</c> on the child from its creation (<c>CLONE_NNP</c>, Linux 7.1).</summary>
+    NoNewPrivs = 0x800000000UL,
+    /// <summary>
+    /// Kill the child with <c>SIGKILL</c> when the last reference to the pidfd returned by <c>clone3(2)</c> is closed
+    /// (<c>CLONE_PIDFD_AUTOKILL</c>, Linux 7.1). Requires <see cref="AutoReap"/>, and <see cref="NoNewPrivs"/> or <c>CAP_SYS_ADMIN</c>.
+    /// </summary>
+    PidFdAutoKill = 0x1000000000UL,
 }
 
 /// <summary>
@@ -186,7 +198,7 @@ public unsafe struct XenolinuxSpawnSpec
     public ulong Flags;
     /// <summary>Clone namespace/cgroup flags bitmask.</summary>
     public ulong CloneFlags;
-    /// <summary>Child exit signal (for example <c>SIGCHLD = 17</c>).</summary>
+    /// <summary>Child exit signal: 0 with <see cref="CloneFlags.AutoReap"/>, else <c>SIGCHLD = 17</c>.</summary>
     public int ExitSignal;
     /// <summary>Parent-death signal when <see cref="SpawnFlags.SetParentDeathSignal"/> is set.</summary>
     public int PDeathSignal;
@@ -320,9 +332,6 @@ public sealed class SpawnOptions
     /// <summary>Gets or sets the <c>clone3(2)</c> namespace/cgroup flags.</summary>
     public CloneFlags CloneFlags { get; set; } = CloneFlags.None;
 
-    /// <summary>Gets or sets the child exit signal. The launcher requires <c>SIGCHLD = 17</c>.</summary>
-    public int ExitSignal { get; set; } = 17;
-
     /// <summary>Gets or sets the parent-death signal when <see cref="SpawnFlags.SetParentDeathSignal"/> is enabled.</summary>
     public int ParentDeathSignal { get; set; } = 9;
 
@@ -389,7 +398,11 @@ public sealed class SpawnResult : IDisposable
     /// <summary>Gets the child PID on success, or <c>-1</c> on failure.</summary>
     public int Pid { get; }
 
-    /// <summary>Gets the owned <see cref="OwnedFd"/> pidfd referencing the child on success, or <see langword="null"/> on failure.</summary>
+    /// <summary>
+    /// Gets the owned <see cref="OwnedFd"/> pidfd referencing the child on success, or <see langword="null"/> on failure.
+    /// With <see cref="CloneFlags.PidFdAutoKill"/>, closing it kills the child, also when a finalizer closes it: keep it
+    /// referenced as long as the child must run, and do not duplicate it or send it to another process.
+    /// </summary>
     public OwnedFd? PidFd { get; }
 
     /// <summary>Gets the native spawn stage at which failure occurred.</summary>
@@ -398,7 +411,7 @@ public sealed class SpawnResult : IDisposable
     /// <summary>Gets the Linux error code on failure, or <see cref="LinuxError.None"/> on success.</summary>
     public LinuxError Error { get; }
 
-    /// <summary>Disposes <see cref="PidFd"/> if present.</summary>
+    /// <summary>Disposes <see cref="PidFd"/> if present, which kills a child spawned with <see cref="CloneFlags.PidFdAutoKill"/>.</summary>
     public void Dispose() => PidFd?.Dispose();
 }
 
@@ -416,7 +429,8 @@ public static unsafe class LinuxSpawn
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentOutOfRangeException">An identity mapping has an invalid range.</exception>
     /// <remarks>Hold leases for every borrowed FD until return. Do not mutate options during this call.
-    /// Only SIGCHLD child processes are supported; PID namespaces require a separate reaper design.</remarks>
+    /// A child reports its exit with SIGCHLD, or to nobody with <see cref="CloneFlags.AutoReap"/>. PID namespaces require
+    /// a separate reaper design.</remarks>
     public static SpawnResult Spawn(SpawnOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -543,7 +557,7 @@ public static unsafe class LinuxSpawn
                 AbiVersion = LinuxSyscall.ExpectedAbiVersion,
                 Flags = (ulong)options.Flags,
                 CloneFlags = (ulong)options.CloneFlags,
-                ExitSignal = options.ExitSignal,
+                ExitSignal = (options.CloneFlags & CloneFlags.AutoReap) != 0 ? 0 : 17, // SIGCHLD
                 PDeathSignal = options.ParentDeathSignal,
                 CgroupFd = options.CgroupFd.RawFd,
                 ExecDirOrFileFd = options.ExecutableDirOrFileFd.RawFd,
@@ -610,10 +624,11 @@ public static unsafe class LinuxSpawn
     {
         const CloneFlags allowed = CloneFlags.PidFd | CloneFlags.ClearSigHand | CloneFlags.IntoCgroup |
             CloneFlags.NewMount | CloneFlags.NewCgroup | CloneFlags.NewUts | CloneFlags.NewIpc |
-            CloneFlags.NewUser | CloneFlags.NewNet;
+            CloneFlags.NewUser | CloneFlags.NewNet | CloneFlags.AutoReap | CloneFlags.NoNewPrivs | CloneFlags.PidFdAutoKill;
         if (((ulong)options.Flags & ~0xFFFUL) != 0 || (options.CloneFlags & ~allowed) != 0 ||
             ((uint)options.SeccompFlags & ~7u) != 0 ||
-            options.ExitSignal != 17 || mappings.Length > 256 || limits.Length > 32 ||
+            mappings.Length > 256 || limits.Length > 32 ||
+            (options.CloneFlags & (CloneFlags.PidFdAutoKill | CloneFlags.AutoReap)) == CloneFlags.PidFdAutoKill ||
             ((options.Flags & SpawnFlags.SetParentDeathSignal) != 0 && options.ParentDeathSignal is < 1 or > 64) ||
             ((options.CloneFlags & CloneFlags.IntoCgroup) != 0 && !options.CgroupFd.IsValid) ||
             ((options.Flags & (SpawnFlags.PivotRoot | SpawnFlags.MountPrivateRoot)) != 0 && (options.CloneFlags & CloneFlags.NewMount) == 0) ||

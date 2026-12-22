@@ -45,6 +45,7 @@ _Static_assert(offsetof(xenolinux_spawn_spec, seccomp_insns) == 160, "seccomp_in
 #define XL_EPERM   1
 #define XL_EINTR   4
 #define XL_ESRCH   3
+#define XL_ECHILD  10
 #define XL_EIO     5
 #define XL_EBADF   9
 #define XL_EINVAL  22
@@ -66,15 +67,20 @@ _Static_assert(offsetof(xenolinux_spawn_spec, seccomp_insns) == 160, "seccomp_in
 #define XL_CLONE_NEWUSER        0x10000000ULL
 #define XL_CLONE_CLEAR_SIGHAND  0x100000000ULL
 #define XL_CLONE_INTO_CGROUP    0x200000000ULL
+#define XL_CLONE_AUTOREAP       0x400000000ULL
+#define XL_CLONE_NNP            0x800000000ULL
+#define XL_CLONE_PIDFD_AUTOKILL 0x1000000000ULL
 
 /* Only independent processes in tested namespaces. In particular no CLONE_FILES,
  * CLONE_FS, CLONE_PARENT, or CLONE_NEWPID (no namespace-init/reaper contract). */
 #define XL_CLONE_NEWNS 0x00020000ULL
 #define XL_CLONE_ALLOWED_MASK (XL_CLONE_PIDFD | XL_CLONE_CLEAR_SIGHAND | \
-    XL_CLONE_INTO_CGROUP | XL_CLONE_NEWNS | XL_CLONE_NEWUSER | \
+    XL_CLONE_INTO_CGROUP | XL_CLONE_AUTOREAP | XL_CLONE_NNP | XL_CLONE_PIDFD_AUTOKILL | \
+    XL_CLONE_NEWNS | XL_CLONE_NEWUSER | \
     0x02000000ULL | 0x04000000ULL | 0x08000000ULL | 0x40000000ULL)
 
 #define XL_SIGKILL 9
+#define XL_SIGCHLD 17
 #define XL_SIGSTOP 19
 #define XL_SIG_SETMASK 2
 
@@ -135,6 +141,14 @@ struct xl_sock_fprog {
     uint32_t pad1;
     const void* filter;
 };
+
+struct xl_pollfd {
+    int32_t fd;
+    int16_t events;
+    int16_t revents;
+};
+
+_Static_assert(sizeof(struct xl_pollfd) == 8, "pollfd must be 8 bytes");
 
 struct xl_err_packet {
     uint32_t stage;
@@ -255,6 +269,7 @@ static int32_t xl_write_proc_file(int32_t proc_fd, const char* leaf, const char*
     return err;
 }
 
+/* Returns once the killed child is gone, so the caller can remove its cgroup. */
 static void xl_reap_pidfd(int32_t pidfd) {
     uint8_t siginfo[128];
     xl_memzero(siginfo, sizeof(siginfo));
@@ -269,7 +284,16 @@ static void xl_reap_pidfd(int32_t pidfd) {
         if (xl_is_err(r) && xl_to_errno(r) == XL_EINTR) {
             continue;
         }
+        if (!xl_is_err(r) || xl_to_errno(r) != XL_ECHILD) {
+            return;
+        }
         break;
+    }
+
+    /* waitid never returns a CLONE_AUTOREAP child. POLLHUP, reported without being
+     * requested, tells that the kernel released it. */
+    struct xl_pollfd pfd = { pidfd, 0, 0 };
+    while (xl_to_errno(xl_raw_syscall5(XL_SYS_ppoll, (intptr_t)&pfd, 1, 0, 0, 0)) == XL_EINTR) {
     }
 }
 
@@ -298,7 +322,15 @@ static int32_t xl_validate_spec(const xenolinux_spawn_spec* spec) {
         return XL_EINVAL;
     }
     if ((spec->clone_flags & ~XL_CLONE_ALLOWED_MASK) != 0 ||
-        (spec->flags & ~0xFFFULL) != 0 || spec->exit_signal != 17) {
+        (spec->flags & ~0xFFFULL) != 0) {
+        return XL_EINVAL;
+    }
+    /* An auto-reaped child reports to nobody; any other child must be waitable. */
+    int autoreap = (spec->clone_flags & XL_CLONE_AUTOREAP) != 0;
+    if (spec->exit_signal != (autoreap ? 0 : XL_SIGCHLD)) {
+        return XL_EINVAL;
+    }
+    if ((spec->clone_flags & XL_CLONE_PIDFD_AUTOKILL) != 0 && !autoreap) {
         return XL_EINVAL;
     }
     if ((spec->flags & XENOLINUX_SPAWN_FLAG_SET_PDEATHSIG) != 0 &&

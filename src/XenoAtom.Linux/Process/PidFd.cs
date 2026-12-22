@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using XenoAtom.Linux.Devices;
+using XenoAtom.Linux.IO;
 
 namespace XenoAtom.Linux.Process;
 
@@ -92,11 +94,14 @@ public unsafe struct SigInfo
 }
 
 /// <summary>
-/// Linux <c>pidfd_open(2)</c>, <c>pidfd_send_signal(2)</c>, and <c>waitid(P_PIDFD, ...)</c> wrappers.
+/// Linux <c>pidfd_open(2)</c>, <c>pidfd_send_signal(2)</c>, <c>waitid(P_PIDFD, ...)</c> and <c>PIDFD_GET_INFO</c> wrappers.
 /// </summary>
 public static unsafe class PidFd
 {
     private const int P_PIDFD = 3;
+
+    /// <summary><c>PIDFD_GET_INFO</c>: <c>_IOWR(0xFF, 11, struct pidfd_info)</c>.</summary>
+    public static readonly uint IoctlGetInfo = LinuxIoctl.IoWR<PidFdInfo>(0xFF, 11);
 
     /// <summary>Opens a process file descriptor for <paramref name="pid"/> via <c>pidfd_open(2)</c>.</summary>
     public static LinuxResult<OwnedFd> Open(int pid, PidFdOpenFlags flags = PidFdOpenFlags.None)
@@ -131,5 +136,62 @@ public static unsafe class PidFd
             (int)options,
             0);
         return LinuxError.TryGetError(raw, out var err) ? err : LinuxResult<SigInfo>.Success(info);
+    }
+
+    /// <summary>Reads information about the process identified by <paramref name="pidFd"/> via <c>PIDFD_GET_INFO</c>.</summary>
+    /// <param name="pidFd">The pidfd.</param>
+    /// <param name="request">The fields to request. The kernel can return others too.</param>
+    /// <returns>The information, whose <see cref="PidFdInfo.Mask"/> tells the valid fields, or the kernel error:
+    /// <c>ESRCH</c> when the process was reaped and <see cref="PidFdInfoMask.Exit"/> is not requested, or while it is being reaped.</returns>
+    public static LinuxResult<PidFdInfo> GetInfo(BorrowedFd pidFd, PidFdInfoMask request)
+    {
+        var info = new PidFdInfo { Mask = request };
+        var result = LinuxIoctl.InvokeReadWrite(pidFd, IoctlGetInfo, ref info);
+        return result.IsError ? result.Error : LinuxResult<PidFdInfo>.Success(info);
+    }
+
+    /// <summary>
+    /// Waits until the process identified by <paramref name="pidFd"/> was reaped, and returns how it ended. The status stays
+    /// readable as long as a pidfd of the process is open.
+    /// </summary>
+    /// <param name="pidFd">The pidfd.</param>
+    /// <param name="timeout">The longest time to wait: <see cref="TimeSpan.Zero"/> only checks, <see cref="Timeout.InfiniteTimeSpan"/> waits without limit.</param>
+    /// <returns>The exit status, <see langword="null"/> when the timeout elapsed first, or the kernel error.</returns>
+    /// <remarks>
+    /// This is how to wait for a child spawned with <see cref="CloneFlags.AutoReap"/>. Any other child stays a zombie until its
+    /// parent reaps it with <see cref="WaitId"/>, and this method does not return its status before.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is negative and not <see cref="Timeout.InfiniteTimeSpan"/>.</exception>
+    public static LinuxResult<ProcessExitStatus?> WaitForExit(BorrowedFd pidFd, TimeSpan timeout)
+    {
+        bool infinite = timeout == Timeout.InfiniteTimeSpan;
+        if (!infinite) ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero);
+
+        long start = Environment.TickCount64;
+        bool reaped = false;
+        while (true)
+        {
+            var info = GetInfo(pidFd, PidFdInfoMask.Exit);
+            if (info.IsSuccess)
+            {
+                if ((info.Value.Mask & PidFdInfoMask.Exit) != 0) return LinuxResult<ProcessExitStatus?>.Success(info.Value.ExitStatus);
+            }
+            else if (info.Error != LinuxError.NoSuchProcess) // Being reaped right now: the status is there on the next call.
+            {
+                return info.Error;
+            }
+
+            // The kernel records the status before it releases the process, except before Linux 6.15, which has none to give.
+            if (reaped) return LinuxError.OperationNotSupported;
+
+            TimeSpan? remaining = infinite ? null : timeout - TimeSpan.FromMilliseconds(Environment.TickCount64 - start);
+            if (remaining <= TimeSpan.Zero) return LinuxResult<ProcessExitStatus?>.Success(null);
+
+            // Request no event: POLLIN already tells of a zombie, POLLHUP comes once the process was reaped.
+            PollFd poll = new(pidFd, PollEvents.None);
+            var polled = Poll.Wait(new Span<PollFd>(ref poll), remaining);
+            if (polled.IsError && polled.Error != LinuxError.Interrupted) return polled.Error;
+            reaped = (poll.ReturnedEvents & PollEvents.HangUp) != 0;
+        }
     }
 }
