@@ -26,6 +26,7 @@ public static class Program
             Logger = logger,
             RunStartupVerification = true,
             ShowDemoApp = true,
+            LogLandlockDenials = true,
             ExitOnRebuildRequest = true,
         };
 
