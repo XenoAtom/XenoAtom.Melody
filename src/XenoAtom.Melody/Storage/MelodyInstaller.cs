@@ -90,6 +90,10 @@ public interface IInstallerStoragePlatform
     /// <summary>Ensures kernel support for <c>ext4</c> is loaded and mounts <paramref name="devicePath"/> at <paramref name="mountPoint"/>.</summary>
     bool MountExt4(string devicePath, string mountPoint, out string? error);
 
+    /// <summary>Detaches the newly mounted filesystem if populating it failed.</summary>
+    /// <exception cref="LinuxException">The mount could not be detached.</exception>
+    void DetachMount(string mountPoint);
+
     /// <summary>Synchronizes the mounted filesystem at <paramref name="mountPoint"/>.</summary>
     void SyncMount(string mountPoint);
 }
@@ -259,6 +263,7 @@ public sealed class MelodyInstaller
         // Preserve staged initramfs files before mounting over the source directory.
         string? tempStageDir = null;
         string? copySourceDir = null;
+        bool mounted = false;
         try
         {
             if (!string.IsNullOrWhiteSpace(options.StageSourceDirectory) && Directory.Exists(options.StageSourceDirectory))
@@ -319,6 +324,7 @@ public sealed class MelodyInstaller
                 return new MelodyInstallResult(false, diskPath, espPath, dataPath, $"Failed to mount freshly formatted '{dataPath}' on '{options.MountPoint}': {mountErr}", layout);
             }
 
+            mounted = true;
             foreach (string subDir in new[] { "apps", "bin", "config", "shared", "state" })
             {
                 Directory.CreateDirectory(Path.Combine(options.MountPoint, subDir));
@@ -342,6 +348,11 @@ public sealed class MelodyInstaller
             string summary = $"Installed Melody OS onto '{diskPath}' (ESP={espPath} {layout.EspPartition.SizeBytes / (1024UL * 1024UL)} MiB FAT32, Data={dataPath} {layout.DataPartition.SizeBytes / (1024UL * 1024UL)} MiB ext4, copied={copiedFiles} file(s)).";
             _logger?.Info("installer", summary);
             return new MelodyInstallResult(true, diskPath, espPath, dataPath, summary, layout, copiedFiles);
+        }
+        catch when (mounted)
+        {
+            _platform.DetachMount(options.MountPoint);
+            throw;
         }
         finally
         {
@@ -557,7 +568,7 @@ public sealed class MelodyInstaller
 
     /// <summary>
     /// Synchronizes immutable <c>XenoAtom.Melody.App</c> shared framework versions bidirectionally between
-    /// the booted initramfs (<paramref name="runtimeSharedRoot"/>) and persistent storage
+    /// the booted runtime (<paramref name="runtimeSharedRoot"/>) and persistent storage
     /// (<paramref name="persistentSharedRoot"/>) without overwriting existing immutable version directories:
     /// <list type="bullet">
     /// <item><description>Copies newly booted framework versions into persistent storage so future rollbacks retain them.</description></item>
@@ -880,6 +891,10 @@ public sealed class LinuxInstallerStoragePlatform : IInstallerStoragePlatform
         error = res.Succeeded ? null : res.Error.ToString();
         return res.Succeeded;
     }
+
+    /// <inheritdoc />
+    public void DetachMount(string mountPoint) =>
+        LinuxFs.Umount2(Encoding.UTF8.GetBytes(mountPoint), UmountFlags.Detach).ThrowIfError($"detach {mountPoint}");
 
     /// <inheritdoc />
     public void SyncMount(string mountPoint)

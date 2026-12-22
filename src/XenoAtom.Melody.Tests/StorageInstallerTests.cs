@@ -237,6 +237,36 @@ public sealed class StorageInstallerTests
     }
 
     [TestMethod]
+    public async Task MelodyInstaller_DetachesFreshMountWhenSeedingFails()
+    {
+        string dir = Directory.CreateTempSubdirectory("melody-seed-failure-").FullName;
+        try
+        {
+            const long diskSize = 256L << 20;
+            string disk = Path.Combine(dir, "vda");
+            using (var file = File.Create(disk)) file.SetLength(diskSize);
+            string tool = Path.Combine(dir, "mkfs");
+            File.WriteAllText(tool, "");
+            string stage = Directory.CreateDirectory(Path.Combine(dir, "stage")).FullName;
+            File.WriteAllText(Path.Combine(stage, "bin"), "conflicts with the bin directory");
+            var platform = new FakeInstallerStoragePlatform(diskSize);
+            var installer = new MelodyInstaller(new FakeInstallerCommandRunner(), platform);
+
+            await Assert.ThrowsAsync<Exception>(() => installer.InstallAsync(new MelodyInstallOptions
+            {
+                TargetDiskPath = disk,
+                MountPoint = Path.Combine(dir, "melody"),
+                StageSourceDirectory = stage,
+                Mke2fsPath = tool,
+                MkfsFatPath = tool,
+            }));
+            Assert.IsTrue(platform.Detached);
+            Assert.IsFalse(platform.Mounted);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [TestMethod]
     public async Task MelodyInstaller_BlankDisk_WritesGptInvokesFormattersDirectlyAndPopulatesMount()
     {
         string tempDir = Directory.CreateTempSubdirectory("melody-inst-ok-").FullName;
@@ -609,6 +639,14 @@ public sealed class StorageInstallerTests
             Mounted = true;
             error = null;
             return true;
+        }
+
+        public bool Detached { get; private set; }
+
+        public void DetachMount(string mountPoint)
+        {
+            Detached = true;
+            Mounted = false;
         }
 
         public void SyncMount(string mountPoint) => Synced = true;

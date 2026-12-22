@@ -67,7 +67,7 @@ public interface IBootstrapPlatform
     /// <see langword="false"/> when the OS image is missing or cannot be the root: the system stays in the writable initramfs, for
     /// the recovery console.
     /// </returns>
-    bool EnterSystemRoot(BootConfig config) => true;
+    bool EnterSystemRoot(BootConfig config);
 
     /// <summary>
     /// Mounts the writable <c>/melody</c>: persistent storage if configured (never auto-formats on failure), otherwise a tmpfs.

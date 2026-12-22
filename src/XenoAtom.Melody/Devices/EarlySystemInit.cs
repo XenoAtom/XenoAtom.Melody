@@ -61,8 +61,10 @@ public sealed class EarlySystemInitReport
 /// Performs Stage 1 Linux kernel filesystem mounting, kernel feature probing, UTC RTC sanity checking,
 /// blocking <c>getrandom(2)</c> entropy readiness waiting, and loopback (<c>lo</c>) bring-up.
 /// </summary>
-public static class EarlySystemInit
+public sealed class EarlySystemInit
 {
+    private readonly Dictionary<string, MountStepResult> _mounted = new(StringComparer.Ordinal);
+
     private static readonly DateTimeOffset MinPlausibleUtc = new(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset MaxPlausibleUtc = new(2100, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
@@ -92,10 +94,11 @@ public static class EarlySystemInit
     /// Runs Stage 1 early system initialization: mounts <c>/proc</c>, <c>/sys</c>, <c>/dev</c>, <c>/dev/pts</c>,
     /// <c>/dev/shm</c>, <c>/run</c>, <c>/tmp</c> (<c>nodev,nosuid,noexec</c>), and cgroup v2 (<c>/sys/fs/cgroup</c>);
     /// probes kernel features; checks UTC clock sanity; waits for <c>getrandom(2)</c> entropy; and brings up <c>lo</c>.
+    /// Another call on the same instance only repeats the mounts that failed.
     /// </summary>
     /// <param name="bringUpLoopback">Whether to bring up the loopback (<c>lo</c>) interface via <see cref="RtNetlink"/>.</param>
     /// <returns>An <see cref="EarlySystemInitReport"/> summarizing every step.</returns>
-    public static EarlySystemInitReport Initialize(bool bringUpLoopback = true)
+    public EarlySystemInitReport Initialize(bool bringUpLoopback)
     {
         var mounts = new List<MountStepResult>(8);
         var warnings = new List<string>();
@@ -104,14 +107,26 @@ public static class EarlySystemInit
         {
             MountAttrFlags hardenedVolatile = MountAttrFlags.NoDev | MountAttrFlags.NoSuid | MountAttrFlags.NoExec;
 
-            mounts.Add(MountVirtualFs("/proc", "proc", hardenedVolatile));
-            mounts.Add(MountVirtualFs("/sys", "sysfs", hardenedVolatile));
-            mounts.Add(MountVirtualFs("/dev", "devtmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoExec));
-            mounts.Add(MountVirtualFs("/dev/pts", "devpts", MountAttrFlags.NoSuid | MountAttrFlags.NoExec));
-            mounts.Add(MountVirtualFs("/dev/shm", "tmpfs", hardenedVolatile, sizeOption: "size=128m"));
-            mounts.Add(MountVirtualFs("/run", "tmpfs", hardenedVolatile, sizeOption: "size=64m"));
-            mounts.Add(MountVirtualFs("/tmp", "tmpfs", hardenedVolatile, sizeOption: "size=256m"));
-            mounts.Add(MountVirtualFs("/sys/fs/cgroup", "cgroup2", hardenedVolatile));
+            // PID 1 already mounted procfs to read the kernel command line.
+            mounts.Add(EnsureProcMounted());
+            bool sysMounted = Mount("/sys", "sysfs", hardenedVolatile);
+            // A child mounted before its parent would disappear below that parent on retry.
+            if (Mount("/dev", "devtmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoExec))
+            {
+                Mount("/dev/pts", "devpts", MountAttrFlags.NoSuid | MountAttrFlags.NoExec);
+                Mount("/dev/shm", "tmpfs", hardenedVolatile, "size=128m");
+            }
+
+            Mount("/run", "tmpfs", hardenedVolatile, "size=64m");
+            Mount("/tmp", "tmpfs", hardenedVolatile, "size=256m");
+            if (sysMounted) Mount("/sys/fs/cgroup", "cgroup2", hardenedVolatile);
+
+            bool Mount(string path, string type, MountAttrFlags flags, string? size = null)
+            {
+                MountStepResult result = EnsureVirtualFs(path, type, flags, size);
+                mounts.Add(result);
+                return result.Succeeded;
+            }
 
             foreach (MountStepResult m in mounts)
             {
@@ -121,10 +136,11 @@ public static class EarlySystemInit
                 }
             }
 
-            // Ensure standard /dev symlinks (/dev/fd, /dev/stdin, /dev/stdout, /dev/stderr),
-            // sticky permissions on /tmp and /dev/shm, and baseline pseudo-device modes.
-            var devApplier = new DeviceNodePolicyApplier();
-            devApplier.EnsureBaseDevEnvironment("/dev");
+            if (warnings.Count == 0)
+            {
+                // Configure nodes and sticky directories only on the mounted filesystems.
+                new DeviceNodePolicyApplier().EnsureBaseDevEnvironment("/dev");
+            }
         }
 
         KernelFeatures features = KernelFeatureProbe.Probe();
@@ -169,9 +185,17 @@ public static class EarlySystemInit
         };
     }
 
+    internal MountStepResult EnsureVirtualFs(string path, string type, MountAttrFlags flags, string? size = null)
+    {
+        if (_mounted.TryGetValue(path, out var mounted)) return mounted;
+
+        MountStepResult result = MountVirtualFs(path, type, flags, size);
+        if (result.Succeeded) _mounted.Add(path, result);
+        return result;
+    }
+
     /// <summary>
     /// Mounts a single virtual filesystem via the Linux Mount API (<c>fsopen</c> / <c>fsconfig</c> / <c>fsmount</c> / <c>move_mount</c>).
-    /// Treats <c>EBUSY</c> (already mounted by kernel/initramfs) as success.
     /// </summary>
     public static MountStepResult MountVirtualFs(
         string targetPath,
