@@ -205,17 +205,17 @@ public static class SeccompProfiles
         // path (libc falls back on ENOSYS) while retaining ordinary thread creation.
         builder.DenyWithErrno(LinuxSyscallId.Clone3, LinuxError.FunctionNotImplemented);
 
-        var instructions = builder.Build().Instructions.ToArray().ToList();
-        instructions.RemoveAt(instructions.Count - 1);
         uint newest = (uint)SyscallNumbers.GetNumber(NewestClassifiedSyscall, architecture);
-        instructions.Add(SockFilter.Jump(0x25, newest, 0, 1)); // nr > newest
-        instructions.Add(SockFilter.Stmt(0x06, Seccomp.ReturnErrno(LinuxError.FunctionNotImplemented)));
-        instructions.Add(SockFilter.Jump(0x15, (uint)SyscallNumbers.GetNumber(LinuxSyscallId.Clone, architecture), 0, 3));
-        instructions.Add(SockFilter.Stmt(0x20, 16)); // low word of args[0]
-        instructions.Add(SockFilter.Jump(0x45, 0x7E020000, 0, 1)); // CLONE_NEW* namespace flags
-        instructions.Add(SockFilter.Stmt(0x06, Seccomp.ReturnErrno(LinuxError.OperationNotPermitted)));
-        instructions.Add(SockFilter.Stmt(0x06, (uint)SeccompReturn.Allow));
-        return new SeccompFilter(instructions.ToArray());
+        uint clone = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.Clone, architecture);
+        return builder.Build(
+        [
+            SockFilter.Jump(0x25, newest, 0, 1), // nr > newest
+            SockFilter.Stmt(0x06, Seccomp.ReturnErrno(LinuxError.FunctionNotImplemented)),
+            SockFilter.Jump(0x15, clone, 0, 3),
+            SockFilter.Stmt(0x20, 16), // low word of args[0]
+            SockFilter.Jump(0x45, 0x7E020000, 0, 1), // CLONE_NEW* namespace flags
+            SockFilter.Stmt(0x06, Seccomp.ReturnErrno(LinuxError.OperationNotPermitted)),
+        ]);
     }
 }
 

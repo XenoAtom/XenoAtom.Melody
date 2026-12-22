@@ -188,6 +188,20 @@ public sealed class SyscallAndCodecTests
     }
 
     [TestMethod]
+    public void SeccompFilterBuilder_IncludesExtraChecksBeforeDefaultAndCountsThemAgainstTheLimit()
+    {
+        var builder = new SeccompFilterBuilder(LinuxArchitecture.X64, (uint)SeccompReturn.Allow).Kill(LinuxSyscallId.Mount);
+        SockFilter[] checks = [SockFilter.Jump(0x25, 1000, 0, 1), SockFilter.Stmt(0x06, (uint)SeccompReturn.Trap)];
+        SeccompFilter filter = builder.Build(checks);
+        SeccompFilter plain = builder.Build();
+        Assert.AreEqual(plain.Count + checks.Length, filter.Count);
+        Assert.IsTrue(plain.Instructions[..^1].SequenceEqual(filter.Instructions[..(plain.Count - 1)]));
+        Assert.IsTrue(filter.Instructions[^3..^1].SequenceEqual(checks));
+        Assert.AreEqual((uint)SeccompReturn.Allow, filter.Instructions[^1].K);
+        Assert.ThrowsExactly<InvalidOperationException>(() => builder.Build(new SockFilter[Seccomp.MaxInstructions - plain.Count + 1]));
+    }
+
+    [TestMethod]
     public void UnixSocket_ScmRightsCmsgFramingAndParsing()
     {
         // Verify 64-bit CMSG_ALIGN / CMSG_SPACE / CMSG_LEN math for 1..4 FDs
