@@ -146,6 +146,7 @@ public sealed class BootstrapController
 
         // Mount and prepare the generation once, including after a retry from the recovery console.
         bool storageOk = false, prepareGeneration = false;
+        bool recoveryAsked = _config.StartInRecovery;
         while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
         {
             if (!storageOk)
@@ -171,6 +172,10 @@ public sealed class BootstrapController
                     ? "Storage is unavailable; refusing to launch from an unmounted tree."
                     : "The system root is unavailable; staying in the initramfs.");
             }
+            else if (recoveryAsked)
+            {
+                decision = new GenerationLaunchDecision(null, null, false, false, true, "Asked on the kernel command line.");
+            }
             else
             {
                 if (prepareGeneration)
@@ -187,6 +192,8 @@ public sealed class BootstrapController
 
             if (decision.EnterRecovery || decision.GenerationId is null || decision.GenerationDirectory is null)
             {
+                // Whatever opened the console, who asked for it has seen it.
+                recoveryAsked = false;
                 RecoveryAction action = await EnterRecoveryConsoleAsync(decision.Reason, cancellationToken).ConfigureAwait(false);
                 if (action == RecoveryAction.Reboot)
                 {

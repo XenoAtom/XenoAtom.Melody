@@ -154,7 +154,12 @@ Until Stage 2 is ready, PID 1 counts panics, not individual records or oopses. P
 | :--- | :--- |
 | `panic=10 printk.devkmsg=on` | Set by the builder: restart after a panic, and do not limit the rate of `/dev/kmsg` |
 | `efi_pstore.pstore_disable=1` | Never write to the firmware variables, for a machine whose firmware does not support it. A failure then leaves no record, and the machine keeps restarting |
-| `melody.test_crash=managed` or `native` | Crash PID 1 on purpose after the early mounts, to test all this |
+| `melody.recovery=1` | Open the recovery console after mounting `/melody`, before starting a generation. It opens at most once per boot, and `retry` continues |
+| `melody.test_crash=managed` or `native` | Crash PID 1 on purpose instead of starting Stage 2, to test all this |
+| `melody.test_crash=system-start` | Crash Stage 2 on purpose before it is ready, each time, to test the [rollback](#generations-and-recovery) |
+| `melody.test_crash=system-ready` | Crash Stage 2 on purpose one second after it is ready, once per boot, to test its restart and the [crash reports](#crash-reports) |
+
+With `system-start,<generation>` or `system-ready,<generation>`, only the Stage 2 of that generation crashes. `melody-builder dev --append` sets these switches.
 
 Without UEFI, such as with the direct boot of QEMU, only the console shows the panic.
 

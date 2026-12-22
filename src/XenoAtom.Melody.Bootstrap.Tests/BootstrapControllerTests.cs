@@ -417,6 +417,42 @@ public sealed class BootstrapControllerTests
     }
 
     [TestMethod]
+    [DataRow("retry\nretry\n", false)]
+    [DataRow("retry\nretry\n", true)]
+    public async Task RecoveryAskedOnTheCommandLineOpensOnceAndRetryBoots(string input, bool storageFailsFirst)
+    {
+        string root = Directory.CreateTempSubdirectory("melody-asked-recovery-").FullName;
+        try
+        {
+            var store = new GenerationStore(root);
+            InstallFakeGeneration(store, "gen");
+            store.RecordPendingGeneration("gen");
+            var output = new StringWriter();
+            int mounts = 0, promptsAtLaunch = 0;
+            BootstrapController? controller = null;
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                OnMountPersistentStorage = () => ++mounts > 1 || !storageFailsFirst,
+                OnLaunchSystem = (id, _) =>
+                {
+                    promptsAtLaunch = output.ToString().Split("melody-recovery> ").Length - 1;
+                    return new FakeSystemHandle(99, id, becomesReady: true, onAfterReady: () => controller!.RequestShutdown());
+                },
+            };
+            controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1 melody.recovery=1"), store, platform, new StringReader(input), output);
+
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.AreEqual(1, promptsAtLaunch);
+            Assert.AreEqual(storageFailsFirst, !output.ToString().Contains("Asked on the kernel command line.", StringComparison.Ordinal));
+            CollectionAssert.AreEqual(new[] { "gen" }, platform.LaunchedGenerations);
+            Assert.AreEqual(1, platform.ConfirmedBoots);
+            Assert.AreEqual("gen", store.LoadBootRecord(out _).ConfirmedGenerationId);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
     public async Task RecoveryCommandFailureDoesNotTerminateRecovery()
     {
         var output = new StringWriter();

@@ -57,7 +57,9 @@ public sealed class BootConfig
         string? osImageDevice = null,
         bool crashDumpsEnabled = false,
         bool efiCrashLogEnabled = true,
-        string? testCrash = null)
+        string? testCrash = null,
+        string? testCrashGeneration = null,
+        bool startInRecovery = false)
     {
         Mode = mode;
         Prebuilt = prebuilt ?? (mode != MelodyBootMode.SelfHost);
@@ -72,6 +74,8 @@ public sealed class BootConfig
         CrashDumpsEnabled = crashDumpsEnabled;
         EfiCrashLogEnabled = efiCrashLogEnabled;
         TestCrash = string.IsNullOrWhiteSpace(testCrash) ? null : testCrash;
+        TestCrashGeneration = string.IsNullOrWhiteSpace(testCrashGeneration) ? null : testCrashGeneration;
+        StartInRecovery = startInRecovery;
         _rawParameters = rawParameters is null
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : new Dictionary<string, string>(rawParameters, StringComparer.Ordinal);
@@ -145,10 +149,23 @@ public sealed class BootConfig
     public bool EfiCrashLogEnabled { get; }
 
     /// <summary>
-    /// Gets how PID 1 must crash instead of starting the system, to check that the reason survives the restart
-    /// (<c>melody.test_crash=managed|native</c>).
+    /// Gets which crash the boot must have, to check what follows it (<c>melody.test_crash=</c>). With <c>managed</c> or
+    /// <c>native</c>, PID 1 crashes instead of starting Stage 2. With <c>system-start</c>, Stage 2 crashes before it is ready, each
+    /// time. With <c>system-ready</c>, it crashes one second after it is ready, once per boot.
     /// </summary>
     public string? TestCrash { get; }
+
+    /// <summary>
+    /// Gets the only generation whose Stage 2 crashes (<c>melody.test_crash=system-start,&lt;generation&gt;</c>), or
+    /// <see langword="null"/> when each one does.
+    /// </summary>
+    public string? TestCrashGeneration { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether PID 1 opens its recovery console after it mounted <c>/melody</c>, before it starts a
+    /// generation (<c>melody.recovery=1</c>). The <c>retry</c> command continues the boot.
+    /// </summary>
+    public bool StartInRecovery { get; }
 
     /// <summary>Gets all raw parsed command-line key/value tokens.</summary>
     public IReadOnlyDictionary<string, string> RawParameters => _rawParameters;
@@ -206,6 +223,8 @@ public sealed class BootConfig
         bool crashDumps = false;
         bool efiCrashLog = true;
         string? testCrash = null;
+        string? testCrashGeneration = null;
+        bool startInRecovery = false;
 
         foreach (string token in tokens)
         {
@@ -320,7 +339,18 @@ public sealed class BootConfig
                     break;
 
                 case "melody.test_crash":
-                    if (value is "managed" or "native") testCrash = value;
+                    int separator = value.IndexOf(',');
+                    string crash = separator < 0 ? value : value[..separator];
+                    if (value is "managed" or "native" || crash is "system-start" or "system-ready")
+                    {
+                        testCrash = crash;
+                        testCrashGeneration = separator < 0 ? null : value[(separator + 1)..];
+                    }
+
+                    break;
+
+                case "melody.recovery":
+                    startInRecovery = ParseBoolFlag(value);
                     break;
 
                 case "melody.os":
@@ -347,7 +377,9 @@ public sealed class BootConfig
             osImageDevice: osImageDevice,
             crashDumpsEnabled: crashDumps,
             efiCrashLogEnabled: efiCrashLog,
-            testCrash: testCrash);
+            testCrash: testCrash,
+            testCrashGeneration: testCrashGeneration,
+            startInRecovery: startInRecovery);
     }
 
     private static bool ParseBoolFlag(string value) =>

@@ -814,7 +814,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
         Directory.CreateDirectory("/run/melody-system");
 
-        if (config.TestCrash is { } crash) CrashForTest(crash);
+        if (config.TestCrash is "managed" or "native") CrashForTest(config.TestCrash);
 
         // Leave PID 1's recovery streams alone. Map a devtmpfs console directly to the child,
         // even if open returned 0, 1 or 2. ComponentSupervisor supplies /dev/null without a console.

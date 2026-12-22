@@ -5,6 +5,7 @@
 using System.Runtime.InteropServices;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.SystemHost;
 
@@ -34,6 +35,8 @@ public static class Program
 
         try
         {
+            BootConfig bootConfig = BootConfig.LoadFromProcCmdline();
+            SystemTestCrash.CrashAtStart(bootConfig, ReadinessSignaler.ReadGenerationIdFromEnvironment());
             await using var host = new MelodySystemHost(options);
             using var cts = new CancellationTokenSource();
             using PosixSignalRegistration? sigTerm = TryRegisterSignal(PosixSignal.SIGTERM, () =>
@@ -47,6 +50,7 @@ public static class Program
                 cts.Cancel();
             });
 
+            _ = SystemTestCrash.CrashWhenReadyAsync(bootConfig, host.GenerationId, () => host.IsReadySignaled, cts.Token);
             return await host.RunAsync(cts.Token).ConfigureAwait(false);
         }
         catch (Exception ex)
