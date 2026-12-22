@@ -114,7 +114,7 @@ flowchart LR
 
 - **Start:** PID 1 starts it once `/melody` is mounted, before a build or Stage 2, and again after an installation. If it ends, PID 1 starts it again after 1 second, then after up to 1 minute if it keeps failing. The boot never waits for it, and goes on without it.
 - **Sources:** Each source has a `SOCK_SEQPACKET` pair of its own. PID 1 creates the pair and tells the service which process has it, so a source cannot claim to be another one. PID 1 also keeps the receiving end: messages wait there before the service starts and while it restarts. PID 1 keeps up to eight ended sources with unread messages. It warns before dropping the oldest socket.
-- **Never blocks:** A source does not wait for the service. When its socket is full, messages are lost and their number is logged. A source may store 10,000 messages in 30 seconds.
+- **Never blocks:** A source does not wait for the service. When its socket is full, the next packet that fits reports how many messages were lost. A source may store 10,000 messages in 30 seconds. The service reports losses and skipped messages at the end of the window, when the source closes or at shutdown.
 - **Kernel:** PID 1 passes `/dev/kmsg` open for reading. The service stores the messages of the kernel itself from `Info`, not the copies of those of PID 1.
 - **Stop:** Before the final sync of a reboot, PID 1 has the service store what is left and mark the boot as ended. A boot without that mark did not end normally.
 - **Confinement:** It runs as user 901 with Landlock, seccomp, no network and 96 MiB of memory. It can write only in `/melody/log`, which no app can read.

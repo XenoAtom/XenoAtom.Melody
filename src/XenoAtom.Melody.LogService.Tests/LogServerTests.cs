@@ -109,6 +109,31 @@ public sealed class LogServerTests
     }
 
     [TestMethod]
+    public void AStopReportsSuppressionEvenForAnOpenSource()
+    {
+        using var service = new Service();
+        (OwnedFd writer, OwnedFd receiver) = UnixSocket.SocketPair().ThrowIfError("create a socket pair");
+        using (writer)
+        using (FdPin pin = writer.Pin())
+        {
+            service.AddSource(new LogSource("noisy", "", "noisy", 7), receiver);
+            service.Start();
+            using var log = new XenoAtom.Melody.Tests.TestLog();
+            LogManager.GetLogger("test").Info("repeated");
+            byte[] packet = [0, 0, 0, 0, .. SystemLog.GetRecentRecords()];
+            for (int i = 0; i < RateLimit.MaxMessages; i++) Assert.IsTrue(UnixSocket.SendMsg(pin.Fd, packet).IsSuccess);
+            // Even the loss header of a suppressed message must not generate a log row per packet.
+            packet[0] = 1;
+            for (int i = 0; i < 10; i++) Assert.IsTrue(UnixSocket.SendMsg(pin.Fd, packet).IsSuccess);
+            service.Stop();
+        }
+
+        string[] lines = service.ReadLines();
+        Assert.AreEqual(1, lines.Count(static line => line.Contains("10 messages were left out", StringComparison.Ordinal)));
+        Assert.AreEqual(1, lines.Count(static line => line.Contains("10 messages were lost", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
     public void AnInvalidMessageHarmsNoOtherSource()
     {
         using var service = new Service();

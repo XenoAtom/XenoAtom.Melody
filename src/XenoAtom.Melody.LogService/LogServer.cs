@@ -57,6 +57,20 @@ internal sealed class LogServer : IDisposable
         while (true)
         {
             long now = Environment.TickCount64;
+            // A quiet source need not send another packet just to report what it lost.
+            long reportAt = long.MaxValue;
+            foreach (Source source in _sources)
+            {
+                if (source.Lost == 0 && !source.Limit.HasSuppressed) continue;
+                if (now >= source.Limit.WindowEnd) ReportLoss(source);
+                else reportAt = Math.Min(reportAt, source.Limit.WindowEnd);
+            }
+            if (_kernelLimit.HasSuppressed)
+            {
+                if (now >= _kernelLimit.WindowEnd) ReportSuppressed(_kernelSource!, _kernelLimit.Reset());
+                else reportAt = Math.Min(reportAt, _kernelLimit.WindowEnd);
+            }
+
             if (_store.HasPending && commitAt == long.MaxValue) commitAt = now + CommitDelayMs;
             if (_store.HasPendingError || now >= commitAt)
             {
@@ -64,7 +78,8 @@ internal sealed class LogServer : IDisposable
                 commitAt = _store.HasPending ? Environment.TickCount64 + CommitDelayMs : long.MaxValue;
             }
 
-            Wait(commitAt == long.MaxValue ? null : TimeSpan.FromMilliseconds(Math.Max(commitAt - Environment.TickCount64, 0)));
+            long wakeAt = Math.Min(reportAt, commitAt);
+            Wait(wakeAt == long.MaxValue ? null : TimeSpan.FromMilliseconds(Math.Max(wakeAt - Environment.TickCount64, 0)));
             switch (ReadControl())
             {
                 case ControlResult.Stop:
@@ -157,9 +172,15 @@ internal sealed class LogServer : IDisposable
     private void DrainSources()
     {
         long end = Environment.TickCount64 + StopTimeoutMs;
-        while (ReadSources() && Environment.TickCount64 < end)
+        while (ReadSources())
         {
+            if (Environment.TickCount64 < end) continue;
+            _store.AddOwn(LogLevel.Warn, "The log service ran out of time while stopping. Unread messages may be lost.");
+            break;
         }
+
+        foreach (Source source in _sources) ReportLoss(source);
+        if (_kernelSource is not null) ReportSuppressed(_kernelSource, _kernelLimit.Reset());
     }
 
     /// <returns><see langword="true"/> if a source may have more messages.</returns>
@@ -175,7 +196,7 @@ internal sealed class LogServer : IDisposable
                     break;
                 case SourceResult.Closed:
                     // Its last messages may have been over the limit.
-                    ReportSuppressed(_sources[i].Stored, _sources[i].Limit.Reset());
+                    ReportLoss(_sources[i]);
                     _store.RemoveSource(_sources[i].Stored);
                     _sources[i].Dispose();
                     _sources.RemoveAt(i);
@@ -211,9 +232,11 @@ internal sealed class LogServer : IDisposable
                 continue;
             }
 
-            uint lost = BinaryPrimitives.ReadUInt32LittleEndian(data);
-            if (lost > 0) AddNote(source.Stored, string.Create(CultureInfo.InvariantCulture, $"{lost} messages were lost: the log service was too slow or not running."));
-            if (source.Limit.TryTake(out int suppressed)) _store.Add(source.Stored, in record);
+            // The loss header comes from the source. It must not bypass the rate limit by creating a row per packet.
+            long now = Environment.TickCount64;
+            if (source.Lost != 0 && now >= source.Limit.WindowEnd) ReportLoss(source);
+            source.Lost += BinaryPrimitives.ReadUInt32LittleEndian(data);
+            if (source.Limit.TryTake(now, out int suppressed)) _store.Add(source.Stored, in record);
             ReportSuppressed(source.Stored, suppressed);
         }
 
@@ -257,6 +280,14 @@ internal sealed class LogServer : IDisposable
         AddNote(source.Stored, "The source sent a message that is not valid. More of them are ignored.");
     }
 
+    private void ReportLoss(Source source)
+    {
+        ReportSuppressed(source.Stored, source.Limit.Reset());
+        if (source.Lost == 0) return;
+        AddNote(source.Stored, string.Create(CultureInfo.InvariantCulture, $"{source.Lost} messages were lost: the log service was too slow or not running."));
+        source.Lost = 0;
+    }
+
     private void ReportSuppressed(StoredSource source, int count)
     {
         if (count > 0) AddNote(source, string.Create(CultureInfo.InvariantCulture, $"{count} messages were left out: more than {RateLimit.MaxMessages} in {RateLimit.WindowMs / 1000} seconds."));
@@ -291,6 +322,8 @@ internal sealed class LogServer : IDisposable
 
         internal bool InvalidReported { get; set; }
 
+        internal long Lost { get; set; }
+
         public void Dispose()
         {
             _pin.Dispose();
@@ -306,8 +339,11 @@ internal sealed class RateLimit
     internal const int MaxMessages = 10_000;
     internal const int WindowMs = 30_000;
 
-    private long _windowEnd;
     private int _count;
+
+    internal long WindowEnd { get; private set; }
+
+    internal bool HasSuppressed => _count > MaxMessages;
 
     /// <summary>Counts a message.</summary>
     /// <param name="suppressed">How many were refused in the window that just ended.</param>
@@ -317,10 +353,10 @@ internal sealed class RateLimit
     internal bool TryTake(long now, out int suppressed)
     {
         suppressed = 0;
-        if (now >= _windowEnd)
+        if (now >= WindowEnd)
         {
             suppressed = Reset();
-            _windowEnd = now + WindowMs;
+            WindowEnd = now + WindowMs;
         }
 
         return ++_count <= MaxMessages;
