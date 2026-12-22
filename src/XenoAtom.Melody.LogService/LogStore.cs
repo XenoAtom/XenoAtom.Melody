@@ -251,7 +251,9 @@ internal sealed class LogStore : IDisposable
                 if (!Begin(level)) return;
                 foreach ((StoredSource source, KernelMessage message) in messages)
                 {
-                    if (!IsStored(message)) Insert(source, bootStart + message.Time, message.Time, message.Level, message.Logger, message.Text, message.EventId, message.Exception);
+                    // The database may have opened after the reader joined an already committed first line to new continuations.
+                    if (message.After(KernelSequence) is { } remaining)
+                        Insert(source, bootStart + remaining.Time, remaining.Time, remaining.Level, remaining.Logger, remaining.Text, remaining.EventId, remaining.Exception);
                 }
 
                 _pendingKernelSequence = sequence;

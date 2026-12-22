@@ -209,6 +209,39 @@ public sealed class LogStoreTests
     }
 
     [TestMethod]
+    [DataRow(0)]
+    [DataRow(1)]
+    public void ADelayedDatabaseOpenDoesNotRepeatCommittedMessageLines(int lastCommitted)
+    {
+        string[] records =
+        [
+            "11,0,1,-;melody-system[604]: first-line",
+            "11,1,2,-;melody-system[604]:     second-line",
+            "11,2,3,-;melody-system[604]:     third-line",
+        ];
+        using (LogStore first = Open("boot-1"))
+        {
+            var reader = new KernelLogReader();
+            Read(reader, records[..(lastCommitted + 1)]);
+            AddKernel(first, reader, all: true);
+        }
+
+        string moved = _directory + "-moved";
+        Directory.Move(_directory, moved);
+        using var delayed = new LogStore(new LogStoreOptions(_directory, 1024 * 1024, "boot-1", "6.0", RetryDelayMs: 0));
+        Assert.AreEqual(-1, delayed.KernelSequence);
+        var again = new KernelLogReader();
+        Read(again, records);
+        Directory.Move(moved, _directory);
+        AddKernel(delayed, again, all: true);
+
+        string log = string.Join('\n', delayed.Query(new LogQuery(1, 0, false, 100)));
+        foreach (string line in new[] { "first-line", "second-line", "third-line" })
+            Assert.AreEqual(1, log.Split(line).Length - 1, log);
+        Assert.AreEqual(2, delayed.KernelSequence);
+    }
+
+    [TestMethod]
     public void AKernelBatchThatDoesNotFitIsStoredAfterOldMessagesWereRemoved()
     {
         using LogStore store = Open("boot-1", 256 * 1024);

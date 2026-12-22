@@ -94,7 +94,9 @@ internal sealed class KernelMessage
     internal const string InitComponent = "melody.init";
     internal const string SystemComponent = "melody.system";
 
-    private StringBuilder? _lines;
+    // Keep each continuation's sequence: the database can reopen after these records were joined, revealing that a prefix
+    // was already committed by an earlier service. The remaining lines must then be stored without repeating that prefix.
+    private List<KernelRecord>? _lines;
 
     internal KernelMessage(string component, int processId, in KernelRecord record, string logger, int? eventId, string text)
     {
@@ -127,7 +129,7 @@ internal sealed class KernelMessage
     internal string Text { get; }
 
     /// <summary>Gets the lines after the first, which are those of an exception, or the rest of a long text.</summary>
-    internal string? Exception => _lines?.ToString();
+    internal string? Exception => _lines is null ? null : string.Join('\n', _lines.Select(static line => line.Text));
 
     /// <summary>Gets the number of the first record.</summary>
     internal long FirstSequence { get; }
@@ -140,9 +142,29 @@ internal sealed class KernelMessage
 
     internal void AddLine(in KernelRecord record, string line)
     {
-        if (_lines is null) _lines = new StringBuilder(line);
-        else _lines.Append('\n').Append(line);
+        (_lines ??= []).Add(record with { Text = line });
         LastSequence = record.Sequence;
+    }
+
+    /// <summary>
+    /// Gets the part after a committed sequence, or <see langword="null"/> when every line is already stored. If the first line
+    /// was committed, the first remaining continuation becomes a message of its own, just as when reading after that sequence.
+    /// </summary>
+    internal KernelMessage? After(long sequence)
+    {
+        if (LastSequence <= sequence) return null;
+        if (FirstSequence > sequence) return this;
+
+        KernelMessage? remaining = null;
+        // A message whose first and last sequences differ necessarily has continuations.
+        foreach (KernelRecord line in _lines!)
+        {
+            if (line.Sequence <= sequence) continue;
+            if (remaining is null) remaining = new KernelMessage(Component, ProcessId, in line, string.Empty, null, line.Text);
+            else remaining.AddLine(in line, line.Text);
+        }
+
+        return remaining;
     }
 
     /// <summary>Formats the message as the log service does.</summary>
