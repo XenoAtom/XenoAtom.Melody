@@ -111,7 +111,7 @@ When PID 1 ends, the kernel panics, saves the end of its log and restarts after 
 | Failures in a row | What PID 1 does |
 | :--- | :--- |
 | 1 | Boots normally |
-| 2 | Stops in the recovery console after mounting `/melody` |
+| 2 | Stops after mounting `/melody`, before building or spending a generation launch attempt |
 | 3 or more | Stops in the recovery console before loading other drivers |
 
 `retry` in the console continues the boot.

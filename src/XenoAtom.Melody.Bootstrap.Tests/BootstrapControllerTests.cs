@@ -269,6 +269,50 @@ public sealed class BootstrapControllerTests
     }
 
     [TestMethod]
+    [DataRow(false, "retry", 0, "new")]
+    [DataRow(true, "retry", 1, "new")]
+    [DataRow(true, "rollback", 0, "old")]
+    public async Task CrashRecoveryPrecedesBuildAndDoesNotSpendALaunchAttempt(bool selfHost, string command, int builds, string generation)
+    {
+        string root = Directory.CreateTempSubdirectory("melody-crash-retry-").FullName;
+        try
+        {
+            var store = new GenerationStore(root, defaultMaxAttempts: 1);
+            if (!selfHost || command == "rollback")
+            {
+                InstallFakeGeneration(store, "old");
+                store.ConfirmActiveGeneration("old");
+                InstallFakeGeneration(store, "new");
+                store.RecordPendingGeneration("new");
+            }
+
+            var panic = new KernelCrash("Panic", DateTimeOffset.UnixEpoch, "");
+            BootstrapController? controller = null;
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                PreviousCrashes = [panic, panic],
+                SourceIdentity = "new",
+                OnLaunchSystem = (id, _) => new FakeSystemHandle(99, id, becomesReady: true, onAfterReady: () => controller!.RequestShutdown()),
+            };
+            int prompts = 0;
+            var input = new CallbackReader(() =>
+            {
+                Assert.IsEmpty(platform.BuildCalls);
+                Assert.AreEqual(0, store.LoadBootRecord(out _).PendingAttempts);
+                return ++prompts == 1 ? command : "poweroff";
+            });
+            controller = new BootstrapController(selfHost ? BootConfig.Parse("melody.mode=selfhost") : new BootConfig(),
+                store, platform, input, new StringWriter());
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.AreEqual(1, prompts);
+            Assert.AreEqual(builds, platform.BuildCalls.Count);
+            CollectionAssert.AreEqual(new[] { generation }, platform.LaunchedGenerations);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
     public async Task ABootThatNeverGetsReadyIsNotConfirmed()
     {
         string root = Directory.CreateTempSubdirectory("melody-not-ready-").FullName;

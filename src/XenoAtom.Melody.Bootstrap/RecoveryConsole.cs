@@ -27,6 +27,9 @@ public enum RecoveryAction
 
     /// <summary>The installer has already mounted and populated <c>/melody</c>.</summary>
     Installed = 4,
+
+    /// <summary>The operator chose a generation by rebuilding or rolling back.</summary>
+    GenerationSelected = 5,
 }
 
 /// <summary>
@@ -194,7 +197,7 @@ public sealed class RecoveryConsole
                         {
                             await _output.WriteLineAsync("Rebuild succeeded; returning to supervision loop.").ConfigureAwait(false);
                             await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
-                            return RecoveryAction.RetryLaunch;
+                            return RecoveryAction.GenerationSelected;
                         }
 
                         break;
@@ -206,7 +209,7 @@ public sealed class RecoveryConsole
                         {
                             await _output.WriteLineAsync("Rollback selected; returning to supervision loop.").ConfigureAwait(false);
                             await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
-                            return RecoveryAction.RetryLaunch;
+                            return RecoveryAction.GenerationSelected;
                         }
 
                         break;

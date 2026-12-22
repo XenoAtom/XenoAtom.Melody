@@ -145,35 +145,42 @@ public sealed class BootstrapController
         BootstrapLog.Info(BootEvents.Starting, $"Melody OS Stage 1 PID 1 starting (mode={_config.Mode}, prebuilt={_config.Prebuilt}, grace={_config.GraceSeconds}s, dev_channel={_config.DevChannelEnabled}).");
 
         // Mount and prepare the generation once, including after a retry from the recovery console.
-        bool storageOk = false;
+        bool storageOk = false, prepareGeneration = false;
         while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
         {
             if (!storageOk)
             {
                 storageOk = MountSystem();
-                if (storageOk && _config.CanSelfHostRebuild)
-                {
-                    await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
-                }
-                else if (storageOk)
-                {
-                    BootstrapLog.Info($"Booting prebuilt managed OS generation (mode={_config.Mode}).");
-                }
+                prepareGeneration = storageOk;
             }
 
             ReapOrphans();
             if (_deviceManagerReport is not null) PumpHotplugEvents();
 
-            GenerationLaunchDecision decision = storageOk
-                ? _generationStore.SelectGenerationToLaunch(_options.RequiredSystemFiles)
-                : new GenerationLaunchDecision(null, null, false, false, true, _rootEntered
-                    ? "Storage is unavailable; refusing to launch from an unmounted tree."
-                    : "The system root is unavailable; staying in the initramfs.");
+            // Selecting a pending generation spends one of its launch attempts, even if we never launch it.
+            GenerationLaunchDecision decision;
             if (IsCrashLoop(MaxFailedBoots))
             {
                 _crashLoopReported = true;
                 decision = new GenerationLaunchDecision(null, null, false, false, true,
                     $"The last {_platform.PreviousCrashes.Count(static c => c.IsPanic)} boots failed: {_platform.PreviousCrashes.Last(static c => c.IsPanic).Cause}");
+            }
+            else if (!storageOk)
+            {
+                decision = new GenerationLaunchDecision(null, null, false, false, true, _rootEntered
+                    ? "Storage is unavailable; refusing to launch from an unmounted tree."
+                    : "The system root is unavailable; staying in the initramfs.");
+            }
+            else
+            {
+                if (prepareGeneration)
+                {
+                    prepareGeneration = false;
+                    if (_config.CanSelfHostRebuild) await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
+                    else BootstrapLog.Info($"Booting prebuilt managed OS generation (mode={_config.Mode}).");
+                }
+
+                decision = _generationStore.SelectGenerationToLaunch(_options.RequiredSystemFiles);
             }
 
             BootstrapLog.Info(decision.Reason);
@@ -200,10 +207,8 @@ public sealed class BootstrapController
 
                 // A successful installation already mounted the operator's disk. Do not mount the
                 // configured (possibly missing) device or another tmpfs over it.
-                if (action == RecoveryAction.Installed)
-                {
-                    storageOk = true;
-                }
+                if (action == RecoveryAction.Installed) storageOk = true;
+                if (action is RecoveryAction.Installed or RecoveryAction.GenerationSelected) prepareGeneration = false;
 
                 continue;
             }
