@@ -32,6 +32,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     private readonly ComponentSupervisor _supervisor;
     private readonly BoundedRingLogger _logger;
     private readonly DeviceManager _deviceManager;
+    private CrashReporter? _crashReporter;
     private readonly EarlySystemInit _earlySystem = new();
     private string? _kernelRelease;
     private string? _osImageDevice;
@@ -66,8 +67,29 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         ArgumentNullException.ThrowIfNull(config);
         EarlySystemInitReport report = _earlySystem.Initialize(bringUpLoopback: true);
         _kernelRelease = report.KernelFeatures.KernelRelease;
+        if (_crashReporter is null && report.Mounts.All(static mount => mount.Succeeded)) StartCrashReporter(config);
         return report;
     }
+
+    private void StartCrashReporter(BootConfig config)
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return;
+        var reporter = new CrashReporter(_logger, config.CrashDumpsEnabled);
+        try
+        {
+            reporter.Start();
+            _crashReporter = reporter;
+        }
+        catch (Exception ex)
+        {
+            // This includes failure to start the background thread. Reporting is never required to boot.
+            reporter.Dispose();
+            _logger.Error("crash", $"Crash reports are unavailable: {ex.Message}");
+        }
+    }
+
+    /// <inheritdoc />
+    public string DescribeCrashes() => _crashReporter?.Describe() ?? "Crash reports are unavailable.";
 
     /// <inheritdoc />
     public DeviceManagerReport InitializeDeviceManager(string moduleListPath) =>
@@ -704,7 +726,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             profile: IsolationProfile.System,
             network: NetworkIsolationMode.LoopbackOnly,
             quota: ResourceQuota.DefaultSystem,
-            requireLandlockV6: false,
+            requireLandlock: false,
             directories: new Dictionary<string, ResolvedDirectoryGrant>(StringComparer.Ordinal),
             devices: new Dictionary<string, ResolvedDeviceGrant>(StringComparer.Ordinal),
             services: new HashSet<string>(StringComparer.Ordinal));
@@ -744,6 +766,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             ExtraFdMappings = consoleFds,
         };
 
+        // Every component of a generation ends before PID 1 launches the next one, so this is the generation of all of them.
+        if (_crashReporter is not null) _crashReporter.GenerationId = generationId;
         return new SupervisedSystemProcessHandle(_supervisor.Launch(spec), _cgroupManager);
     }
 

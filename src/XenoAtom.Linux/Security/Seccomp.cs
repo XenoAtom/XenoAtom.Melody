@@ -222,21 +222,30 @@ public sealed class SeccompFilterBuilder
     /// </summary>
     /// <returns>The compiled <see cref="SeccompFilter"/>.</returns>
     /// <exception cref="InvalidOperationException">Thrown if the generated program exceeds 4096 instructions.</exception>
-    public SeccompFilter Build()
+    public SeccompFilter Build() => Build([]);
+
+    /// <summary>
+    /// Compiles the filter with additional classic BPF checks after the explicit syscall rules and before the default return.
+    /// </summary>
+    /// <param name="beforeDefault">Instructions for unmatched syscalls. The accumulator holds the syscall number on entry.
+    /// Fall through to return the configured default action. The caller is responsible for valid instructions and jumps.</param>
+    /// <returns>The compiled <see cref="SeccompFilter"/>.</returns>
+    /// <exception cref="InvalidOperationException">The complete program exceeds <see cref="Seccomp.MaxInstructions"/>.</exception>
+    public SeccompFilter Build(ReadOnlySpan<SockFilter> beforeDefault)
     {
         uint auditArch = _architecture == LinuxArchitecture.Arm64
             ? (uint)SeccompAuditArch.Arm64
             : (uint)SeccompAuditArch.X64;
 
         // x32 shares AUDIT_ARCH_X86_64 but is not a supported syscall ABI.
-        int expectedCount = 4 + (_architecture == LinuxArchitecture.X64 ? 2 : 0) + (_rules.Count * 2) + 1;
+        long expectedCount = 4 + (_architecture == LinuxArchitecture.X64 ? 2 : 0) + (_rules.Count * 2L) + beforeDefault.Length + 1;
         if (expectedCount > Seccomp.MaxInstructions)
         {
             throw new InvalidOperationException(
                 $"Seccomp BPF program requires {expectedCount} instructions, exceeding Linux BPF_MAXINSNS ({Seccomp.MaxInstructions}).");
         }
 
-        var insns = new List<SockFilter>(expectedCount)
+        var insns = new List<SockFilter>((int)expectedCount)
         {
             // [0] A = seccomp_data.arch
             SockFilter.Stmt(BpfLd | BpfW | BpfAbs, OffsetArch),
@@ -266,7 +275,7 @@ public sealed class SeccompFilterBuilder
             insns.Add(SockFilter.Stmt(BpfRet | BpfK, pair.Value));
         }
 
-        // Default fallback action
+        insns.AddRange(beforeDefault);
         insns.Add(SockFilter.Stmt(BpfRet | BpfK, _defaultAction));
         return new SeccompFilter(insns.ToArray());
     }

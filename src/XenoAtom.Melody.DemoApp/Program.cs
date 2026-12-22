@@ -38,15 +38,19 @@ public static class Program
         using var socketFd = new OwnedFd(rawIpcFd);
         using var channel = new SeqPacketChannel(socketFd);
 
+        Func<SandboxProbeResult>? sandboxProbe = DemoAppClient.ResolveProbeSocketPath(args) is { } probeSocket
+            ? () => DemoAppClient.RunNegativeSandboxProbe(probeSocket, check => Console.Error.WriteLine($"Sandbox probe: {check}"))
+            : null;
         TimeSpan timeout = TimeSpan.FromSeconds(10);
         DemoAppExecutionResult result = DemoAppClient.ResolveLiveSize(args) is { } size
             ? await DemoAppClient.RunProtocolSessionAsync(
                 channel,
                 timeout,
+                sandboxProbe: sandboxProbe,
                 width: size.Width,
                 height: size.Height,
                 liveSourceFactory: () => CreateLiveSource(size.Width, size.Height)).ConfigureAwait(false)
-            : await DemoAppClient.RunProtocolSessionAsync(channel, timeout).ConfigureAwait(false);
+            : await DemoAppClient.RunProtocolSessionAsync(channel, timeout, sandboxProbe: sandboxProbe).ConfigureAwait(false);
 
         if (!result.Succeeded)
         {

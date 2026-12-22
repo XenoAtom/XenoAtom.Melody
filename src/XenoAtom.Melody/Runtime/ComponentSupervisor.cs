@@ -74,15 +74,112 @@ public static class EnvironmentAllowlist
 
 /// <summary>
 /// Builds audited classic BPF seccomp profiles for Melody components.
-/// Denies <c>io_uring_*</c>, kernel module loading, mount manipulation, reboot, namespace switching,
-/// and capability mutation for confined profiles.
 /// </summary>
+/// <remarks>
+/// The confined profile denies by name what an application has no use for: kernel and system administration, mounts,
+/// namespaces, access to other processes, key rings and <c>io_uring</c>. The kernel checks most of these operations again,
+/// but a denied syscall cannot reach them at all. Every other syscall of the pinned Linux tables was reviewed and is allowed:
+/// a test fails when the tables contain one that is in neither group.
+/// </remarks>
 public static class SeccompProfiles
 {
+    /// <summary>
+    /// The newest syscall classified by the confined profile. The kernel adds syscalls in increasing order, with the same number
+    /// on every architecture, so what follows is unknown to this profile and is reported as not implemented.
+    /// </summary>
+    internal const LinuxSyscallId NewestClassifiedSyscall = LinuxSyscallId.Fchroot;
+
+    /// <summary>The syscalls that the confined profile denies on every architecture.</summary>
+    internal static ReadOnlySpan<LinuxSyscallId> DeniedSyscalls =>
+    [
+        // Rings: their operations are not seen by seccomp.
+        LinuxSyscallId.IoUringSetup,
+        LinuxSyscallId.IoUringEnter,
+        LinuxSyscallId.IoUringRegister,
+
+        // Kernel code: modules, kexec, eBPF.
+        LinuxSyscallId.InitModule,
+        LinuxSyscallId.FinitModule,
+        LinuxSyscallId.DeleteModule,
+        LinuxSyscallId.KexecLoad,
+        LinuxSyscallId.KexecFileLoad,
+        LinuxSyscallId.Bpf,
+
+        // Mounts and root directory.
+        LinuxSyscallId.Mount,
+        LinuxSyscallId.Umount2,
+        LinuxSyscallId.PivotRoot,
+        LinuxSyscallId.Chroot,
+        LinuxSyscallId.Fchroot,
+        LinuxSyscallId.FsOpen,
+        LinuxSyscallId.FsConfig,
+        LinuxSyscallId.FsMount,
+        LinuxSyscallId.FsPick,
+        LinuxSyscallId.MoveMount,
+        LinuxSyscallId.OpenTree,
+        LinuxSyscallId.OpenTreeAttr,
+        LinuxSyscallId.MountSetAttr,
+
+        // Namespaces, credentials and execution domain. The flags of clone are filtered separately.
+        LinuxSyscallId.Unshare,
+        LinuxSyscallId.SetNs,
+        LinuxSyscallId.ListNs,
+        LinuxSyscallId.CapSet,
+        LinuxSyscallId.LsmSetSelfAttr,
+        LinuxSyscallId.Personality,
+
+        // Other processes, and the memory faults of this one.
+        LinuxSyscallId.Ptrace,
+        LinuxSyscallId.ProcessVmReadV,
+        LinuxSyscallId.ProcessVmWriteV,
+        LinuxSyscallId.ProcessMadvise,
+        LinuxSyscallId.ProcessMRelease,
+        LinuxSyscallId.PidFdGetFd,
+        LinuxSyscallId.Kcmp,
+        LinuxSyscallId.MovePages,
+        LinuxSyscallId.MigratePages,
+        LinuxSyscallId.PerfEventOpen,
+        LinuxSyscallId.UserFaultFd,
+
+        // Key rings are not isolated by a namespace.
+        LinuxSyscallId.AddKey,
+        LinuxSyscallId.RequestKey,
+        LinuxSyscallId.KeyCtl,
+
+        // Files opened without a path, and events of a whole mount.
+        LinuxSyscallId.OpenByHandleAt,
+        LinuxSyscallId.FanotifyInit,
+
+        // System administration.
+        LinuxSyscallId.Reboot,
+        LinuxSyscallId.SwapOn,
+        LinuxSyscallId.SwapOff,
+        LinuxSyscallId.QuotaCtl,
+        LinuxSyscallId.QuotaCtlFd,
+        LinuxSyscallId.Acct,
+        LinuxSyscallId.Syslog,
+        LinuxSyscallId.VHangup,
+        LinuxSyscallId.SetHostName,
+        LinuxSyscallId.SetDomainName,
+        LinuxSyscallId.SetTimeOfDay,
+        LinuxSyscallId.ClockSetTime,
+    ];
+
+    /// <summary>The syscalls that the confined profile also denies on x86-64, the only architecture that has them.</summary>
+    internal static ReadOnlySpan<LinuxSyscallId> DeniedX64Syscalls =>
+    [
+        LinuxSyscallId.Iopl,
+        LinuxSyscallId.IoPerm,
+        LinuxSyscallId.ModifyLdt,
+    ];
+
     /// <summary>
     /// Builds the confined seccomp BPF filter for <see cref="IsolationProfile.App"/> and
     /// <see cref="IsolationProfile.BuildWorker"/> components targeting <paramref name="architecture"/>.
     /// </summary>
+    /// <remarks>
+    /// A denied syscall fails with <c>EPERM</c>. <c>clone3</c>, and any syscall newer than the pinned tables, fail with <c>ENOSYS</c>.
+    /// </remarks>
     /// <param name="architecture">Target 64-bit Linux architecture.</param>
     /// <returns>An immutable compiled <see cref="SeccompFilter"/>.</returns>
     public static SeccompFilter BuildConfinedProfile(LinuxArchitecture architecture)
@@ -92,50 +189,34 @@ public static class SeccompProfiles
             defaultAction: (uint)SeccompReturn.Allow,
             archMismatchAction: (uint)SeccompReturn.KillProcess);
 
-        LinuxSyscallId[] denied =
-        [
-            LinuxSyscallId.IoUringSetup,
-            LinuxSyscallId.IoUringEnter,
-            LinuxSyscallId.IoUringRegister,
-            LinuxSyscallId.FinitModule,
-            LinuxSyscallId.DeleteModule,
-            LinuxSyscallId.Reboot,
-            LinuxSyscallId.Mount,
-            LinuxSyscallId.Umount2,
-            LinuxSyscallId.PivotRoot,
-            LinuxSyscallId.FsOpen,
-            LinuxSyscallId.FsConfig,
-            LinuxSyscallId.FsMount,
-            LinuxSyscallId.MoveMount,
-            LinuxSyscallId.OpenTree,
-            LinuxSyscallId.MountSetAttr,
-            LinuxSyscallId.Unshare,
-            LinuxSyscallId.SetNs,
-            LinuxSyscallId.CapSet,
-        ];
-
-        foreach (LinuxSyscallId syscall in denied)
+        foreach (LinuxSyscallId syscall in DeniedSyscalls)
         {
             builder.DenyWithErrno(syscall, LinuxError.OperationNotPermitted);
         }
 
-        // Linux UAPI numbers not exposed by the low-level wrapper yet (x86-64 / asm-generic).
-        int[] additionalDenied = architecture == LinuxArchitecture.X64
-            ? [101, 175, 298, 310, 311, 321, 323, 438]
-            : [117, 105, 241, 270, 271, 280, 282, 438];
-        foreach (int number in additionalDenied)
-            builder.AddRule(number, Seccomp.ReturnErrno(LinuxError.OperationNotPermitted));
+        if (architecture == LinuxArchitecture.X64)
+        {
+            foreach (LinuxSyscallId syscall in DeniedX64Syscalls)
+            {
+                builder.DenyWithErrno(syscall, LinuxError.OperationNotPermitted);
+            }
+        }
+
         // clone3 hides flags behind a pointer; require the inspectable legacy clone
         // path (libc falls back on ENOSYS) while retaining ordinary thread creation.
-        builder.AddRule(435, Seccomp.ReturnErrno(LinuxError.FunctionNotImplemented));
-        var instructions = builder.Build().Instructions.ToArray().ToList();
-        instructions.RemoveAt(instructions.Count - 1);
-        instructions.Add(SockFilter.Jump(0x15, architecture == LinuxArchitecture.X64 ? 56u : 220u, 0, 3));
-        instructions.Add(SockFilter.Stmt(0x20, 16)); // low word of args[0]
-        instructions.Add(SockFilter.Jump(0x45, 0x7E020000, 0, 1)); // CLONE_NEW* namespace flags
-        instructions.Add(SockFilter.Stmt(0x06, Seccomp.ReturnErrno(LinuxError.OperationNotPermitted)));
-        instructions.Add(SockFilter.Stmt(0x06, (uint)SeccompReturn.Allow));
-        return new SeccompFilter(instructions.ToArray());
+        builder.DenyWithErrno(LinuxSyscallId.Clone3, LinuxError.FunctionNotImplemented);
+
+        uint newest = (uint)SyscallNumbers.GetNumber(NewestClassifiedSyscall, architecture);
+        uint clone = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.Clone, architecture);
+        return builder.Build(
+        [
+            SockFilter.Jump(0x25, newest, 0, 1), // nr > newest
+            SockFilter.Stmt(0x06, Seccomp.ReturnErrno(LinuxError.FunctionNotImplemented)),
+            SockFilter.Jump(0x15, clone, 0, 3),
+            SockFilter.Stmt(0x20, 16), // low word of args[0]
+            SockFilter.Jump(0x45, 0x7E020000, 0, 1), // CLONE_NEW* namespace flags
+            SockFilter.Stmt(0x06, Seccomp.ReturnErrno(LinuxError.OperationNotPermitted)),
+        ]);
     }
 }
 
@@ -349,7 +430,8 @@ public sealed class ComponentLaunchSpec
     /// <summary>Gets or sets the explicit allowlisted environment variables.</summary>
     public IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>();
 
-    /// <summary>Gets or sets additional read-only runtime paths to allow in Landlock (for example <c>/usr/dotnet</c>, <c>/usr/lib</c>, <c>/lib</c>).</summary>
+    /// <summary>Gets or sets optional runtime paths. Files are readable and, outside procfs, sysfs and device paths, executable.
+    /// The special entry <c>/dev/null</c> also grants write access.</summary>
     public IReadOnlyList<string> ReadOnlyRuntimePaths { get; init; } =
     [
         "/usr/dotnet",
@@ -566,13 +648,19 @@ public sealed class SupervisedProcess : IDisposable
 
 /// <summary>
 /// Launches and supervises Melody components via <see cref="LinuxSpawn"/> with strict environment allowlisting,
-/// cgroup v2 resource limits, fail-closed Landlock ABI v6 confinement, seccomp filtering, a lifetime bound to the pidfd,
+/// cgroup v2 resource limits, fail-closed Landlock confinement, seccomp filtering, a lifetime bound to the pidfd,
 /// and clean cgroup teardown.
 /// </summary>
 public sealed class ComponentSupervisor
 {
     /// <summary>Target child file descriptor slot used for the generation-bound readiness pipe.</summary>
     public const int ReadinessChildFd = 3;
+
+    /// <summary>
+    /// The minimum Landlock ABI version required to launch a confined component: the first one with every right that its ruleset
+    /// restricts. The kernel shipped by Melody has a newer one, so an older kernel is an error and not a reason to restrict less.
+    /// </summary>
+    public const int RequiredLandlockAbi = 10;
 
     /// <summary>
     /// Clone flags of every process Melody starts: the kernel kills it when its supervisor closes the pidfd or ends, even by a
@@ -598,7 +686,7 @@ public sealed class ComponentSupervisor
 
     /// <summary>
     /// Constructs a validated <see cref="SpawnOptions"/> for <paramref name="spec"/> without executing <c>clone3</c>,
-    /// enforcing environment allowlisting, fail-closed Landlock ABI v6 checking, seccomp profile attachment,
+    /// enforcing environment allowlisting, a fail-closed check of the Landlock ABI, seccomp profile attachment,
     /// and resource limits.
     /// </summary>
     /// <param name="spec">Component launch specification.</param>
@@ -608,7 +696,7 @@ public sealed class ComponentSupervisor
     /// <param name="readinessWriteFd">Optional readiness pipe write end FD mapped to child FD 3.</param>
     /// <param name="workingDirectoryFd">Opened working directory FD, required when the specification names a working directory.</param>
     /// <returns>The configured <see cref="SpawnOptions"/>.</returns>
-    /// <exception cref="PlatformNotSupportedException">Thrown when Landlock ABI v6 is required for an untrusted profile but unavailable (fail-closed).</exception>
+    /// <exception cref="PlatformNotSupportedException">The kernel does not support <see cref="RequiredLandlockAbi"/> and the component is confined (fail-closed).</exception>
     /// <exception cref="InvalidOperationException">A required confinement or working-directory descriptor is missing.</exception>
     /// <exception cref="UnauthorizedAccessException">A confined component requests root credentials or a forbidden environment variable.</exception>
     public SpawnOptions BuildSpawnOptions(
@@ -630,17 +718,11 @@ public sealed class ComponentSupervisor
         if (spec.WorkingDirectory is not null && !workdirFd.IsValid)
             throw new InvalidOperationException("The requested working directory must be opened before spawning.");
 
-        bool isConfined = spec.Grant.Profile != IsolationProfile.System || spec.Grant.RequireLandlockV6;
+        bool isConfined = spec.Grant.Profile != IsolationProfile.System || spec.Grant.RequireLandlock;
 
-        // Fail closed for untrusted/confined profiles when Landlock ABI v6 is required and unavailable.
         if (isConfined)
         {
-            int abi = _landlockAbiProber();
-            if (abi < 6)
-            {
-                throw new PlatformNotSupportedException(
-                    $"Component '{spec.Grant.ComponentId}' requires Landlock ABI v6 (fail-closed), but kernel reported ABI {abi}.");
-            }
+            ThrowIfLandlockUnsupported(spec.Grant.ComponentId);
             if (!rulesetFd.IsValid || !groupFd.IsValid)
                 throw new InvalidOperationException("Confined components require both a Landlock ruleset and cgroup placement.");
             if (spec.Uid == 0 || spec.Gid == 0)
@@ -768,9 +850,12 @@ public sealed class ComponentSupervisor
     }
 
     /// <summary>
-    /// Launches a supervised component on Linux with cgroup v2 limits, Landlock ABI v6 ruleset,
+    /// Launches a supervised component on Linux with cgroup v2 limits, a Landlock ruleset,
     /// seccomp profile, strict environment allowlist, and a generation-bound readiness pipe.
     /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="spec"/> is <see langword="null"/>.</exception>
+    /// <exception cref="PlatformNotSupportedException">The platform or Landlock ABI cannot support the requested launch.</exception>
+    /// <exception cref="LinuxException">A granted directory could not be opened or kernel setup or spawn failed.</exception>
     public SupervisedProcess Launch(ComponentLaunchSpec spec)
     {
         ArgumentNullException.ThrowIfNull(spec);
@@ -779,7 +864,7 @@ public sealed class ComponentSupervisor
             throw new PlatformNotSupportedException("Launching Linux processes requires a supported 64-bit Linux host.");
         }
 
-        bool isConfined = spec.Grant.Profile != IsolationProfile.System || spec.Grant.RequireLandlockV6;
+        bool isConfined = spec.Grant.Profile != IsolationProfile.System || spec.Grant.RequireLandlock;
         string cgroupName = $"{spec.Grant.ComponentId}-{Guid.NewGuid().ToString("N")[..8]}";
         string? cgroupPath = null;
         OwnedFd? cgroupFd = null;
@@ -792,6 +877,11 @@ public sealed class ComponentSupervisor
 
         try
         {
+            if (isConfined)
+            {
+                landlockFd = CreateLandlockRuleset(spec);
+            }
+
             try
             {
                 cgroupPath = _cgroupManager.CreateAndConfigureCgroup(cgroupName, spec.Grant.Quota, out cgroupFd);
@@ -799,11 +889,6 @@ public sealed class ComponentSupervisor
             catch (IOException) when (!isConfined)
             {
                 // System component may start before cgroup subtree delegation is available.
-            }
-
-            if (isConfined)
-            {
-                landlockFd = CreateLandlockRuleset(spec);
             }
 
             var pipeRes = LinuxIO.Pipe2(PipeFlags.CloExec | PipeFlags.NonBlocking);
@@ -903,43 +988,39 @@ public sealed class ComponentSupervisor
 
     internal OwnedFd CreateLandlockRuleset(ComponentLaunchSpec spec)
     {
-        int abi = _landlockAbiProber();
-        if (abi < 6)
-        {
-            throw new PlatformNotSupportedException(
-                $"Component '{spec.Grant.ComponentId}' requires Landlock ABI v6 (fail-closed), but kernel reported ABI {abi}.");
-        }
+        ThrowIfLandlockUnsupported(spec.Grant.ComponentId);
 
-        int effectiveAbi = Math.Min(abi, 6);
+        // No port rules, and no RESOLVE_UNIX even in a writable directory. Connections within a
+        // domain are exempt from RESOLVE_UNIX; creating a socket file would still require MAKE_SOCK.
         var attr = new LandlockRulesetAttr
         {
-            HandledAccessFs = Landlock.GetSupportedAccessFs(effectiveAbi),
-            HandledAccessNet = effectiveAbi >= 4 ? LandlockAccessNet.AllV4 : LandlockAccessNet.None,
-            Scoped = effectiveAbi >= 6 ? LandlockScope.AllV6 : LandlockScope.None,
+            HandledAccessFs = Landlock.GetSupportedAccessFs(RequiredLandlockAbi),
+            HandledAccessNet = Landlock.GetSupportedAccessNet(RequiredLandlockAbi),
+            Scoped = Landlock.GetSupportedScope(RequiredLandlockAbi),
         };
 
-        OwnedFd ruleset = Landlock.CreateRuleset(in attr, effectiveAbi).ThrowIfError("landlock_create_ruleset");
+        OwnedFd ruleset = Landlock.CreateRuleset(in attr, RequiredLandlockAbi).ThrowIfError("landlock_create_ruleset");
         try
         {
             using FdLease rulesetLease = ruleset.Borrow();
 
-            foreach (string roPath in spec.ReadOnlyRuntimePaths)
+            foreach (string path in spec.ReadOnlyRuntimePaths)
             {
-                LandlockAccessFs pathRights = string.Equals(roPath, "/dev/null", StringComparison.Ordinal)
-                    ? (LandlockAccessFs.ReadFile | LandlockAccessFs.WriteFile) & attr.HandledAccessFs
-                    : (roPath.StartsWith("/proc", StringComparison.Ordinal) || roPath.StartsWith("/sys", StringComparison.Ordinal) || roPath.StartsWith("/dev/", StringComparison.Ordinal))
-                        ? (LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir) & attr.HandledAccessFs
-                        : LandlockAccessFs.ReadOnly & attr.HandledAccessFs;
-                AddPathRuleIfExists(rulesetLease.Fd, roPath, pathRights, resolveTrustedLink: true);
+                AddRuntimeRuleIfPresent(rulesetLease.Fd, path);
             }
 
             foreach (ResolvedDirectoryGrant dir in spec.Grant.Directories.Values)
             {
-                LandlockAccessFs access = MapDirectoryRightsToLandlock(dir.Rights) & attr.HandledAccessFs;
-                if (access != LandlockAccessFs.None)
-                {
-                    AddPathRuleIfExists(rulesetLease.Fd, dir.HostPath, access);
-                }
+                LandlockAccessFs access = MapDirectoryRightsToLandlock(dir.Rights);
+                if (access == LandlockAccessFs.None) continue;
+
+                // Unlike optional runtime paths, directory grants must exist and must name directories.
+                var how = OpenHow.Create(OpenFlags.Path | OpenFlags.Directory | OpenFlags.CloExec,
+                    resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
+                using OwnedFd fd = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(dir.HostPath), in how)
+                    .ThrowIfError($"open Landlock directory '{dir.HostPath}'");
+                using FdLease lease = fd.Borrow();
+                Landlock.AddPathBeneathRule(rulesetLease.Fd, lease.Fd, access).ThrowIfError("landlock_add_rule");
             }
 
             return ruleset;
@@ -951,57 +1032,39 @@ public sealed class ComponentSupervisor
         }
     }
 
-    private const LandlockAccessFs LandlockFileOnlyMask =
-        LandlockAccessFs.Execute |
-        LandlockAccessFs.WriteFile |
-        LandlockAccessFs.ReadFile |
-        LandlockAccessFs.Truncate |
-        LandlockAccessFs.IoctlDev;
-
-    private static void AddPathRuleIfExists(BorrowedFd rulesetFd, string path, LandlockAccessFs access, bool resolveTrustedLink = false)
+    private static void AddRuntimeRuleIfPresent(BorrowedFd rulesetFd, string path)
     {
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return;
-        }
+        if (string.IsNullOrWhiteSpace(path)) return;
 
-        bool isDirectory = Directory.Exists(path);
-        bool isFile = !isDirectory && File.Exists(path);
-        if (!isDirectory && !isFile)
-        {
-            return;
-        }
-
-        // Distribution runtime aliases such as /lib -> /usr/lib are trusted
-        // launcher configuration, not capability paths supplied by components.
-        if (resolveTrustedLink)
-        {
-            FileSystemInfo info = isDirectory ? new DirectoryInfo(path) : new FileInfo(path);
-            path = info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path;
-            isDirectory = Directory.Exists(path);
-        }
-
-        LandlockAccessFs effectiveAccess = isDirectory ? access : access & LandlockFileOnlyMask;
-        if (effectiveAccess == LandlockAccessFs.None)
-        {
-            return;
-        }
-
-        OpenHow how = OpenHow.Create(OpenFlags.Path | OpenFlags.CloExec | OpenFlags.NoFollow,
+        // Only the launcher's runtime list may use distribution aliases such as /lib -> /usr/lib.
+        var how = OpenHow.Create(OpenFlags.Path | OpenFlags.CloExec,
             resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
-        var openRes = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
-        if (openRes.TryGetValue(out OwnedFd? pathFd))
+        var opened = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
+        if (opened.Error == LinuxError.TooManySymbolicLinks && File.ResolveLinkTarget(path, returnFinalTarget: true) is { } target)
         {
-            using (pathFd)
-            using (FdLease pathLease = pathFd.Borrow())
-            {
-                Landlock.AddPathBeneathRule(rulesetFd, pathLease.Fd, effectiveAccess).ThrowIfError("landlock_add_rule");
-            }
+            opened = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(target.FullName), in how);
+        }
+        if (opened.Error == LinuxError.NoSuchFileOrDirectory) return;
+
+        using OwnedFd fd = opened.ThrowIfError($"open Landlock runtime path '{path}'");
+        using FdLease lease = fd.Borrow();
+        LinuxFs.Statx(lease.Fd, [], StatxAtFlags.EmptyPath, StatxMask.Type, out var stat).ThrowIfError("statx Landlock runtime path");
+        LandlockAccessFs access = LandlockAccessFs.ReadFile;
+        if (path == "/dev/null")
+        {
+            access |= LandlockAccessFs.WriteFile;
         }
         else
         {
-            throw new LinuxException(openRes.Error, "open Landlock path");
+            if ((stat.Mode & 0xF000) == 0x4000 /* S_IFDIR */) access |= LandlockAccessFs.ReadDir;
+            if (!path.StartsWith("/proc", StringComparison.Ordinal) && !path.StartsWith("/sys", StringComparison.Ordinal) &&
+                !path.StartsWith("/dev/", StringComparison.Ordinal))
+            {
+                access |= LandlockAccessFs.Execute;
+            }
         }
+
+        Landlock.AddPathBeneathRule(rulesetFd, lease.Fd, access).ThrowIfError("landlock_add_rule");
     }
 
     /// <summary>
@@ -1041,6 +1104,16 @@ public sealed class ComponentSupervisor
         }
 
         return access;
+    }
+
+    private void ThrowIfLandlockUnsupported(string componentId)
+    {
+        int abi = _landlockAbiProber();
+        if (abi < RequiredLandlockAbi)
+        {
+            throw new PlatformNotSupportedException(
+                $"Component '{componentId}' requires Landlock ABI v{RequiredLandlockAbi} (fail-closed), but kernel reported ABI {abi}.");
+        }
     }
 
     private static int ProbeLandlockAbi() =>

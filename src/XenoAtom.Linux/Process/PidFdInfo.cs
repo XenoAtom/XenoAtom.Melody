@@ -29,6 +29,24 @@ public enum PidFdInfoMask : ulong
 }
 
 /// <summary>
+/// Core dump state of a process (<c>PIDFD_COREDUMP*</c>), in <see cref="PidFdInfo.CoreDumpState"/>.
+/// </summary>
+[Flags]
+public enum PidFdCoreDumpState : uint
+{
+    /// <summary>No state.</summary>
+    None = 0,
+    /// <summary>The process crashed and the kernel started its core dump (<c>PIDFD_COREDUMPED</c>).</summary>
+    Dumped = 1U << 0,
+    /// <summary>A crash of the process generates no core dump (<c>PIDFD_COREDUMP_SKIP</c>).</summary>
+    Skip = 1U << 1,
+    /// <summary>The core dump is done as the user of the process (<c>PIDFD_COREDUMP_USER</c>).</summary>
+    User = 1U << 2,
+    /// <summary>The core dump is done as root and only for root (<c>PIDFD_COREDUMP_ROOT</c>).</summary>
+    Root = 1U << 3,
+}
+
+/// <summary>
 /// Linux kernel UAPI <c>struct pidfd_info</c> of Linux 7.3 (88 bytes, identical on <c>x86_64</c> and <c>aarch64</c>).
 /// A field is valid only when <see cref="Mask"/> has its bit.
 /// </summary>
@@ -63,11 +81,11 @@ public struct PidFdInfo
     public uint FileSystemGid;
     /// <summary>Exit status in the encoding of <c>wait(2)</c> (<c>exit_code</c>).</summary>
     public ProcessExitStatus ExitStatus;
-    /// <summary>Core dump state, <c>PIDFD_COREDUMP*</c> bits (<c>coredump_mask</c>).</summary>
-    public uint CoreDumpMask;
+    /// <summary>Core dump state (<c>coredump_mask</c>).</summary>
+    public PidFdCoreDumpState CoreDumpState;
     /// <summary>Signal that caused the core dump (<c>coredump_signal</c>).</summary>
     public uint CoreDumpSignal;
-    /// <summary>Signal code of the core dump (<c>coredump_code</c>).</summary>
+    /// <summary>Signal code of the core dump (<c>coredump_code</c>), the bits of a signed <c>si_code</c>.</summary>
     public uint CoreDumpCode;
     private uint _coreDumpPad;
     /// <summary>Fields the running kernel knows (<c>supported_mask</c>).</summary>

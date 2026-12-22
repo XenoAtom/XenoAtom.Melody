@@ -62,9 +62,9 @@ public sealed class RootFileSystemTests
         RunInPrivateMountNamespace(root =>
         {
             var abi = Landlock.ProbeAbiVersion();
-            if (abi.IsError || abi.Value < 6)
+            if (abi.IsError || abi.Value < ComponentSupervisor.RequiredLandlockAbi)
             {
-                Assert.Inconclusive("Requires Landlock ABI 6.");
+                Assert.Inconclusive($"Requires Landlock ABI {ComponentSupervisor.RequiredLandlockAbi}.");
             }
 
             Directory.CreateDirectory(root + "/melody/bin");

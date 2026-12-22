@@ -20,11 +20,17 @@ public sealed class SyscallAndCodecTests
         foreach (var id in allIds)
         {
             int x64 = SyscallNumbers.GetNumber(id, LinuxArchitecture.X64);
-            int arm64 = SyscallNumbers.GetNumber(id, LinuxArchitecture.Arm64);
-
             Assert.IsGreaterThanOrEqualTo(0, x64, $"x64 number for {id}");
-            Assert.IsGreaterThanOrEqualTo(0, arm64, $"arm64 number for {id}");
             Assert.IsTrue(x64Set.Add(x64), $"Duplicate x64 syscall number {x64} for {id}");
+
+            if (id is LinuxSyscallId.Iopl or LinuxSyscallId.IoPerm or LinuxSyscallId.ModifyLdt)
+            {
+                Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => SyscallNumbers.GetNumber(id, LinuxArchitecture.Arm64));
+                continue;
+            }
+
+            int arm64 = SyscallNumbers.GetNumber(id, LinuxArchitecture.Arm64);
+            Assert.IsGreaterThanOrEqualTo(0, arm64, $"arm64 number for {id}");
             Assert.IsTrue(arm64Set.Add(arm64), $"Duplicate arm64 syscall number {arm64} for {id}");
         }
 
@@ -186,6 +192,20 @@ public sealed class SyscallAndCodecTests
         Assert.AreEqual(0u, insns[3].K);
         // Last instruction: default action (SECCOMP_RET_ERRNO | EPERM)
         Assert.AreEqual(Seccomp.ReturnErrno(LinuxError.OperationNotPermitted), insns[^1].K);
+    }
+
+    [TestMethod]
+    public void SeccompFilterBuilder_IncludesExtraChecksBeforeDefaultAndCountsThemAgainstTheLimit()
+    {
+        var builder = new SeccompFilterBuilder(LinuxArchitecture.X64, (uint)SeccompReturn.Allow).Kill(LinuxSyscallId.Mount);
+        SockFilter[] checks = [SockFilter.Jump(0x25, 1000, 0, 1), SockFilter.Stmt(0x06, (uint)SeccompReturn.Trap)];
+        SeccompFilter filter = builder.Build(checks);
+        SeccompFilter plain = builder.Build();
+        Assert.AreEqual(plain.Count + checks.Length, filter.Count);
+        Assert.IsTrue(plain.Instructions[..^1].SequenceEqual(filter.Instructions[..(plain.Count - 1)]));
+        Assert.IsTrue(filter.Instructions[^3..^1].SequenceEqual(checks));
+        Assert.AreEqual((uint)SeccompReturn.Allow, filter.Instructions[^1].K);
+        Assert.ThrowsExactly<InvalidOperationException>(() => builder.Build(new SockFilter[Seccomp.MaxInstructions - plain.Count + 1]));
     }
 
     [TestMethod]

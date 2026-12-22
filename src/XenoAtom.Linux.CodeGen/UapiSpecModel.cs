@@ -120,6 +120,18 @@ public sealed class UapiSyscallSpec
     /// <summary>Gets or sets the subsystem category (for example, <c>io</c>, <c>filesystem</c>, <c>process</c>, <c>security</c>).</summary>
     [JsonPropertyName("category"), JsonRequired]
     public string Category { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the only architecture that defines the syscall (<c>x86_64</c> or <c>aarch64</c>),
+    /// or <see langword="null"/> when both define it.
+    /// </summary>
+    [JsonPropertyName("architecture")]
+    public string? Architecture { get; set; }
+
+    /// <summary>Determines whether <paramref name="architecture"/> defines the syscall.</summary>
+    /// <param name="architecture">The Linux architecture name (<c>x86_64</c> or <c>aarch64</c>).</param>
+    /// <returns><see langword="true"/> if the syscall has a number on this architecture.</returns>
+    public bool IsDefinedOn(string architecture) => Architecture is null || Architecture == architecture;
 }
 
 /// <summary>

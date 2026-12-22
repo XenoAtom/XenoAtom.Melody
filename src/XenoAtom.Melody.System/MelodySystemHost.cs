@@ -55,6 +55,9 @@ public sealed class MelodySystemHostOptions
     /// <summary>Gets or sets whether to attach Linux <c>UeventMonitor</c> and <c>/dev/input/event*</c> readers (defaults to Linux runtime).</summary>
     public bool EnableLinuxInputDevices { get; set; } = LinuxRuntimeInfo.IsSupportedLinuxTarget;
 
+    /// <summary>Gets or sets whether to log what Landlock refuses to confined components with <see cref="LandlockDenialLog"/> (requires root on Linux 7.3).</summary>
+    public bool LogLandlockDenials { get; set; }
+
     /// <summary>Gets or sets whether to automatically run startup SDK self-test and confined demo verification in the background.</summary>
     public bool RunStartupVerification { get; set; }
 
@@ -113,6 +116,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
     private MelodyDiagnosticRenderer? _renderer;
     private InputManager? _inputManager;
     private UeventMonitor? _ueventMonitor;
+    private LandlockDenialLog? _landlockDenials;
     private KernelFeatures _kernelFeatures;
     private IReadOnlyList<string> _displayFallbackReasons = [];
 
@@ -328,6 +332,16 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             InitializeLinuxInput();
         }
 
+        if (_options.LogLandlockDenials)
+        {
+            LinuxResult<LandlockDenialLog> denials = LandlockDenialLog.TryStart(_logger);
+            if (!denials.TryGetValue(out _landlockDenials))
+            {
+                // The confinement does not depend on it
+                _logger.Warn("landlock", $"The Landlock denials are not logged: {denials.Error}.");
+            }
+        }
+
         // 4. Render initial frame #1 so pixels are present before readiness confirmation.
         lock (_stateLock)
         {
@@ -512,6 +526,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
 
         _frameInputScratch.Clear();
         _ueventMonitor?.PollPendingEvents();
+        _landlockDenials?.Poll();
         if (_options.EnableLinuxInputDevices && LinuxRuntimeInfo.IsSupportedLinuxTarget)
         {
             _inputManager.PollAll(_frameInputScratch);
@@ -1234,11 +1249,14 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         // 2. Clean up all client surfaces before releasing display resources.
         Cleanup(_surfaceTable.Dispose);
 
-        // 3. Close input device FDs and Netlink uevent socket.
+        // 3. Close input device FDs, Netlink uevent socket and Landlock trace.
         Cleanup(() => _inputManager?.Dispose());
         _inputManager = null;
         Cleanup(() => _ueventMonitor?.Dispose());
         _ueventMonitor = null;
+        Cleanup(() => _landlockDenials?.Poll());
+        Cleanup(() => _landlockDenials?.Dispose());
+        _landlockDenials = null;
 
         // 4. Dispose renderer -> swapchain -> KMS output -> DRM device (restores CRTC & drops DRM master).
         lock (_stateLock)
@@ -1340,7 +1358,8 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             rawParameters: parsed.RawParameters,
             installTarget: parsed.InstallTarget,
             installForce: parsed.InstallForce,
-            osImageDevice: parsed.OsImageDevice);
+            osImageDevice: parsed.OsImageDevice,
+            crashDumpsEnabled: parsed.CrashDumpsEnabled);
     }
 
     private static string FormatKernelSummary(in KernelFeatures f)
@@ -1508,6 +1527,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         SwapchainOptions = source.SwapchainOptions,
         SwapchainOverride = source.SwapchainOverride,
         EnableLinuxInputDevices = source.EnableLinuxInputDevices,
+        LogLandlockDenials = source.LogLandlockDenials,
         RunStartupVerification = source.RunStartupVerification,
         ExitOnRebuildRequest = source.ExitOnRebuildRequest,
         FrameInterval = source.FrameInterval,

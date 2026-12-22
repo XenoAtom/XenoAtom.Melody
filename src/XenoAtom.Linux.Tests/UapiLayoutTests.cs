@@ -99,9 +99,17 @@ public sealed class UapiLayoutTests
         Assert.AreEqual(8, OffsetOf<PidFdInfo>(nameof(PidFdInfo.CgroupId)));
         Assert.AreEqual(16, OffsetOf<PidFdInfo>(nameof(PidFdInfo.Pid)));
         Assert.AreEqual(60, OffsetOf<PidFdInfo>(nameof(PidFdInfo.ExitStatus)));
-        Assert.AreEqual(64, OffsetOf<PidFdInfo>(nameof(PidFdInfo.CoreDumpMask)));
+        Assert.AreEqual(64, OffsetOf<PidFdInfo>(nameof(PidFdInfo.CoreDumpState)));
+        Assert.AreEqual(68, OffsetOf<PidFdInfo>(nameof(PidFdInfo.CoreDumpSignal)));
+        Assert.AreEqual(72, OffsetOf<PidFdInfo>(nameof(PidFdInfo.CoreDumpCode)));
         Assert.AreEqual(80, OffsetOf<PidFdInfo>(nameof(PidFdInfo.Supported)));
         Assert.AreEqual(0xC058FF0Bu, PidFd.IoctlGetInfo);
+
+        Assert.AreEqual(16, Unsafe.SizeOf<CoreDumpRequest>());
+        Assert.AreEqual(4, OffsetOf<CoreDumpRequest>(nameof(CoreDumpRequest.AckSize)));
+        Assert.AreEqual(8, OffsetOf<CoreDumpRequest>(nameof(CoreDumpRequest.Mask)));
+        Assert.AreEqual(16, Unsafe.SizeOf<CoreDumpAck>());
+        Assert.AreEqual(8, OffsetOf<CoreDumpAck>(nameof(CoreDumpAck.Mask)));
 
         Assert.AreEqual(8, Unsafe.SizeOf<PollFd>());
         Assert.AreEqual(4, OffsetOf<PollFd>(nameof(PollFd.Events)));
@@ -132,14 +140,22 @@ public sealed class UapiLayoutTests
     }
 
     [TestMethod]
-    public void SecurityAndNetStructs_MatchLinux612Uapi()
+    public void SecurityAndNetStructs_MatchLinuxUapi()
     {
-        Assert.AreEqual(24, Unsafe.SizeOf<LandlockRulesetAttr>());
+        Assert.AreEqual(48, Unsafe.SizeOf<LandlockRulesetAttr>());
+        Assert.AreEqual(8, OffsetOf<LandlockRulesetAttr>(nameof(LandlockRulesetAttr.HandledAccessNet)));
+        Assert.AreEqual(16, OffsetOf<LandlockRulesetAttr>(nameof(LandlockRulesetAttr.Scoped)));
+        Assert.AreEqual(24, OffsetOf<LandlockRulesetAttr>(nameof(LandlockRulesetAttr.QuietAccessFs)));
+        Assert.AreEqual(32, OffsetOf<LandlockRulesetAttr>(nameof(LandlockRulesetAttr.QuietAccessNet)));
+        Assert.AreEqual(40, OffsetOf<LandlockRulesetAttr>(nameof(LandlockRulesetAttr.QuietScoped)));
         Assert.AreEqual(8, Landlock.GetRulesetAttrSizeForAbi(1));
         Assert.AreEqual(8, Landlock.GetRulesetAttrSizeForAbi(3));
         Assert.AreEqual(16, Landlock.GetRulesetAttrSizeForAbi(4));
         Assert.AreEqual(16, Landlock.GetRulesetAttrSizeForAbi(5));
         Assert.AreEqual(24, Landlock.GetRulesetAttrSizeForAbi(6));
+        Assert.AreEqual(24, Landlock.GetRulesetAttrSizeForAbi(9));
+        Assert.AreEqual(48, Landlock.GetRulesetAttrSizeForAbi(10));
+        Assert.AreEqual(48, Landlock.GetRulesetAttrSizeForAbi(Landlock.LatestAbiVersion));
 
         Assert.AreEqual(12, Unsafe.SizeOf<LandlockPathBeneathAttr>());
         Assert.AreEqual(0, OffsetOf<LandlockPathBeneathAttr>(nameof(LandlockPathBeneathAttr.AllowedAccess)));

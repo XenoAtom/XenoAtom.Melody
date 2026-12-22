@@ -46,7 +46,7 @@ public readonly record struct KernelFeatures
     /// <summary>Gets the <see cref="IoUringFeatures"/> flags reported when <see cref="IoUringSupported"/> is <see langword="true"/>.</summary>
     public IoUringFeatures IoUringFeatures { get; init; }
 
-    /// <summary>Gets the active Landlock ABI version (0 if Landlock is disabled or unavailable; 6+ on Linux 6.12+).</summary>
+    /// <summary>Gets the active Landlock ABI version (0 if Landlock is disabled or unavailable; 11 on Linux 7.3).</summary>
     public int LandlockAbiVersion { get; init; }
 
     /// <summary>Gets a value indicating whether <c>seccomp(2)</c> filter mode is supported.</summary>
