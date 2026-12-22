@@ -37,7 +37,7 @@ flowchart LR
 The detailed ordering and user-namespace barrier are in [03](03-linux-uapi.md#safe-spawn-boundary).
 
 - Give components a minimal filesystem view: read-only runtime/native libraries and their generation, private temp/state, and narrowly selected devices. Avoid shared UIDs, broad `/proc`, host-root dirfds, ambient sockets and writable loader paths.
-- Strict profiles require Landlock ABI v6 (introduced in Linux 6.12), including filesystem/device rights and abstract-socket/signal scoping. Probe availability; fail closed for untrusted components rather than silently omitting rights.
+- Strict profiles require Landlock ABI v6, for filesystem/device rights and abstract-socket/signal scoping. The rights added by later ABIs, such as connecting to pathname UNIX sockets (v9), are not used yet. Probe availability; fail closed for untrusted components rather than silently omitting rights.
 - Landlock does not retroactively confine pre-opened files. `IOCTL_DEV` rights attach when a device is opened; a pre-opened device grant does not gain a per-ioctl sandbox merely by passing it to a confined child.[^landlock]
 - Apply seccomp before exec, allowing the tested CLR/libc needs but denying privilege-changing operations, tracing and unrestricted namespace creation. Keep `io_uring` policy consistent with [03](03-linux-uapi.md#io_uring-optional-performance-explicit-authority).
 - Enforce cgroup memory/CPU/pids limits, FD limits, and IPC/buffer quotas. Bound logs and crash dumps. Resource exhaustion is part of the isolation model.
@@ -48,7 +48,7 @@ Example **request**, resolved by trusted policy (not a grant):
 ```json
 {
   "id": "melody.demo",
-  "entry": "Melody.Demo.dll",
+  "entry": "XenoAtom.Melody.DemoApp.dll",
   "use": {
     "directories": [{ "name": "app-data", "rights": ["read", "write"] }],
     "services": ["melody.graphics"]
@@ -91,12 +91,12 @@ flowchart LR
 
 ## Security Acceptance
 
-Authorization and confinement are implemented in `XenoAtom.Melody` (`CapabilityBroker`, `PolicyCatalog`, `SeqPacketChannel`, `SharedMemoryRing`) and `XenoAtom.Melody.System` (`DefaultPolicyFactory`, `DemoAppLauncher`), and exercised by unit/Linux integration tests plus live QEMU verification of the confined `XenoAtom.Melody.DemoApp` (sealed `memfd` surface handoff, live frames rendered with software Vulkan without any device access, and verified sandbox denial of ambient paths on Linux `7.3.10-0-lts` with Landlock ABI v11 and seccomp).
+Authorization and confinement are implemented in `XenoAtom.Melody` (`CapabilityBroker`, `PolicyCatalog`, `SeqPacketChannel`, `SharedRingChannel`) and `XenoAtom.Melody.System` (`DefaultPolicyFactory`, `DemoAppLauncher`), and exercised by unit/Linux integration tests plus live QEMU verification of the confined `XenoAtom.Melody.DemoApp` (sealed `memfd` surface handoff, live frames rendered with software Vulkan without any device access, and verified sandbox denial of ambient paths on Linux `7.3.10-0-lts` with Landlock ABI v11 and seccomp).
 
 Test authorization independently of wrapper usage: filesystem/device/network denial, credential/endpoint routing, attenuation, revocation semantics, FD leaks, quota exhaustion, malformed/truncated IPC, ring wraparound, peer death and unavailable kernel features. Run the same suite with the pinned runtime and every supported substrate.
 
 Package trust is not code confinement. MSBuild generators and local OS edits can intentionally change the trusted OS. Dev-channel access is admin-equivalent and must be disabled in non-dev images; see [06](06-build-qemu-and-mcp.md).
 
 [^unix]: [Unix socket credentials and descriptor passing](https://man7.org/linux/man-pages/man7/unix.7.html).
-[^landlock]: [Linux 6.12 Landlock rights and limitations](https://docs.kernel.org/6.12/userspace-api/landlock.html).
-[^seals]: [Non-executable memfd semantics](https://docs.kernel.org/6.12/userspace-api/mfd_noexec.html), [file seal definitions](https://man7.org/linux/man-pages/man2/F_GET_SEALS.2const.html), and the [Linux 6.12 implementation](https://github.com/torvalds/linux/blob/v6.12/mm/memfd.c).
+[^landlock]: [Linux Landlock rights and limitations](https://docs.kernel.org/7.3/userspace-api/landlock.html).
+[^seals]: [Non-executable memfd semantics](https://docs.kernel.org/7.3/userspace-api/mfd_noexec.html), [file seal definitions](https://man7.org/linux/man-pages/man2/F_GET_SEALS.2const.html), and the [Linux implementation](https://github.com/torvalds/linux/blob/v7.3/mm/memfd.c).

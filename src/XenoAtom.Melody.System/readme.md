@@ -69,8 +69,3 @@ and dev prebuilt images, rebuild requests are rejected cleanly with an explicit
 error instead of exiting with code 75. When `CanSelfHostRebuild` is active, Stage
 2 exits with code 75 and Stage 1 `BootstrapController` intercepts exit 75 to run
 the isolated rebuild and stage a new pending generation.
-
-**Dashboard integration gap:** System advertises a SELF-TEST click target, but the
-shared Graphics canvas only draws PING, CYCLE THEME and REBUILD. A visible
-self-test button needs a shared Graphics layout/rendering change; F5 already
-triggers the self-test. The current click test does not qualify button visibility.

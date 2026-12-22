@@ -18,9 +18,9 @@ Tracks V1 architecture decisions, what has been **resolved and implemented**, an
 | **[Q8](#q8-project-boundaries)** | Project boundaries | **Implemented** | Monorepo `src/XenoAtom.Melody.slnx` (19 projects); `XenoAtom.Linux` (+ `CodeGen`) and `XenoAtom.Qmp` (+ `McpServer`) remain independent of Melody |
 | **[Q9](#q9-qemu-acquisition)** | QEMU acquisition | **Implemented** | `QemuProvisioner` locates existing QEMU or auto-installs via `winget` (Windows), `brew` (macOS), or `apt-get`/`apk`/`dnf`/`pacman` (Linux); `MELODY_QEMU_PATH` and `--qemu` supported |
 | **[Q10](#q10-sandbox-baseline-and-io_uring)** | Sandbox baseline & `io_uring` | **Implemented** | Landlock ABI v6+ (verified ABI v11 on Linux `7.3.10`), seccomp, `no_new_privs`, `rlimits`, FD allowlist, and denied app `io_uring` verified live with `DemoApp`; user/PID namespaces remain optional |
-| **[Q11](#q11-offline-sdk-and-trust-closure)** | Offline SDK & trust closure | **Implemented** | `GuestSourcePacker` + `OfflineBuildWorker` run shell-free offline restore/build with local `.nupkg` feed, `MinVerSkip`, ICU for Stage 2/SDK, invariant globalization for `/init`, and zero `Silk.NET.Shaderc.Native` |
+| **[Q11](#q11-offline-sdk-and-trust-closure)** | Offline SDK & trust closure | **Implemented** | `GuestSourcePacker` + `IsolatedBuildWorker` run shell-free offline restore/build with local `.nupkg` feed, `MinVerSkip`, ICU for Stage 2/SDK, invariant globalization for `/init`, and zero `Silk.NET.Shaderc.Native` |
 | **[Q12](#q12-standalone-uefi-boot)** | Standalone UEFI disk boot | **Implemented** | Freestanding UEFI chainloader (`src/native/melody_boot/melody_boot.c`, ~16 KiB `BOOTX64.EFI`/`BOOTAA64.EFI` built with pinned Zig `0.14.0` and audited via `LibObjectFile.PE`), single-disk 3-partition GPT (`MelodyEFI` FAT32 + `MelodyOS` EROFS + optional `MelodyData` ext4) with UEFI 2.10 Protective MBR, automatic Stage 1 GPT/EROFS partition discovery & Partition 3 first-boot ext4 formatting, `QemuFirmwareLocator`, and `melody-builder dev --uefi` verified live under blank-NVRAM OVMF (cold + warm reboot to `DemoApp PASS`) |
-| **[Q13](#q13-ipc-complexity-and-revocation)** | IPC & shared rings | **Implemented** | Bounded `SOCK_SEQPACKET` + `SCM_RIGHTS` (`SeqPacketChannel`) plus sealed `memfd` SPSC ring (`SharedMemoryRing`) with `ArrayPool<byte>.Shared` pooling and full teardown on peer death |
+| **[Q13](#q13-ipc-complexity-and-revocation)** | IPC & shared rings | **Implemented** | Bounded `SOCK_SEQPACKET` + `SCM_RIGHTS` (`SeqPacketChannel`) plus sealed `memfd` SPSC ring (`SharedRingChannel`) with `ArrayPool<byte>.Shared` pooling and full teardown on peer death |
 | **[Q14](#q14-network-time-and-diagnostics)** | Network, time, diagnostics | **Implemented** | Offline `-nic none`, loopback rtnetlink, `virtio-rng` entropy check, monotonic deadlines, bounded serial logs, and virtio-serial dev channel (`guest_inspect` with reconnect) |
 
 ---
@@ -41,7 +41,7 @@ Tracks V1 architecture decisions, what has been **resolved and implemented**, an
 ## Q3. NativeAOT Seed on Windows/macOS
 
 - **Status:** Implemented (Windows, Linux, and macOS).
-- **Implementation:** `NativeAotCrossBuilder` extracts `ld-musl-<arch>.so.1` and `libgcc_s.so.1` from the cached Alpine `.apk` files and compiles a host-native Zig linker wrapper (`melody-zig-cc-<arch>`), cross-publishing a ~4.5 MiB dynamically linked musl PIE `/init` directly from Windows, Linux, or macOS without WSL or Docker. Verified end-to-end on both Windows and Linux hosts.
+- **Implementation:** `NativeAotCrossBuilder` extracts `ld-musl-<arch>.so.1` and `libgcc_s.so.1` from the cached Alpine `.apk` files and compiles a host-native Zig linker wrapper (`melody-zig-cc-<arch>`), cross-publishing a ~5.5 MiB dynamically linked musl PIE `/init` directly from Windows, Linux, or macOS without WSL or Docker. Verified end-to-end on both Windows and Linux hosts.
 - **Remaining:** Live `aarch64` cross-link + QEMU boot test; optional Linux-CI pinned release seed artifacts.
 
 ## Q4. PID 1 and Stage 2 Hosting
@@ -89,7 +89,7 @@ Tracks V1 architecture decisions, what has been **resolved and implemented**, an
 ## Q11. Offline SDK and Trust Closure
 
 - **Status:** Implemented.
-- **Implementation:** `GuestSourcePacker` + `OfflineBuildWorker` build the managed OS graph offline without a shell, Git, or network (`MinVerSkip=true`, `-m:1`, `NUGET_CERT_REVOCATION_MODE=offline`). Full ICU is included for Stage 2/SDK while `/init` uses invariant globalization. `XenoAtom.Melody.Graphics` uses `XenoAtom.Interop.*` with zero `Silk.NET.Shaderc.Native` dependency.
+- **Implementation:** `GuestSourcePacker` + `IsolatedBuildWorker` build the managed OS graph offline without a shell, Git, or network (`MinVerSkip=true`, `-m:1`, `NUGET_CERT_REVOCATION_MODE=offline`). Full ICU is included for Stage 2/SDK while `/init` uses invariant globalization. `XenoAtom.Melody.Graphics` uses `XenoAtom.Interop.*` with zero `Silk.NET.Shaderc.Native` dependency.
 
 ## Q12. Standalone UEFI Boot
 
@@ -102,7 +102,7 @@ Tracks V1 architecture decisions, what has been **resolved and implemented**, an
 ## Q13. IPC Complexity and Revocation
 
 - **Status:** Implemented.
-- **Implementation:** Bounded `SOCK_SEQPACKET` + `SCM_RIGHTS` (`SeqPacketChannel`, rejecting `MSG_TRUNC`/`MSG_CTRUNC` and closing all FDs on rejection) plus sealed `memfd` SPSC ring (`SharedMemoryRing`) with `ArrayPool<byte>.Shared` buffer pooling and clean peer-death teardown.
+- **Implementation:** Bounded `SOCK_SEQPACKET` + `SCM_RIGHTS` (`SeqPacketChannel`, rejecting `MSG_TRUNC`/`MSG_CTRUNC` and closing all FDs on rejection) plus sealed `memfd` SPSC ring (`SharedRingChannel`) with `ArrayPool<byte>.Shared` buffer pooling and clean peer-death teardown.
 
 ## Q14. Network, Time and Diagnostics
 

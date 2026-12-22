@@ -1,14 +1,14 @@
 # XenoAtom.Melody [![ci](https://github.com/XenoAtom/XenoAtom.Melody/actions/workflows/ci.yml/badge.svg)](https://github.com/XenoAtom/XenoAtom.Melody/actions/workflows/ci.yml)
 
-<img align="right" width="160px" height="160px" src="https://raw.githubusercontent.com/xoofx/XenoAtom.Melody/main/img/XenoAtom.Melody.png">
+<img align="right" width="160px" height="160px" src="https://raw.githubusercontent.com/XenoAtom/XenoAtom.Melody/main/img/XenoAtom.Melody.png">
 
-**Melody** (`XenoAtom.Melody`) is an experimental modern operating system built with C# and .NET 11 on top of a modern Linux kernel (6.12+).
+**Melody** (`XenoAtom.Melody`) is an experimental modern operating system built with C# and .NET 11 on top of a prebuilt Linux 7.3 kernel (Alpine `linux-lts`).
 
 ## ✨ Architecture & Projects
 
 - **`src/native/melody_boot/`** — Freestanding UEFI chainloader (~16 KiB `BOOTX64.EFI` / `BOOTAA64.EFI` compiled via pinned Zig `0.14.0`, PE-audited via `LibObjectFile.PE`) handing `initramfs.cpio.zst` to Linux's `CONFIG_EFI_STUB` via `EFI_LOAD_FILE2_PROTOCOL`.
 - **`src/native/xenoatom_linux/`** — Freestanding (`-nostdlib`, zero `DT_NEEDED`) C/assembly Linux syscall & safe `clone3`+`execveat` spawn shim (`libxenoatom_linux.so`) for `x86_64` and `aarch64`.
-- **`XenoAtom.Linux`** (+ `XenoAtom.Linux.CodeGen`) — Modern Linux 6.12+ kernel UAPI bindings (libc-independent, `XenoAtom.Linux.IO` / `.FileSystem` / `.Process` / `.Security` / `.Net` / `.Devices`, `io_uring`, Landlock ABI v6+, seccomp, `openat2`, `pidfd`, `memfd`, `SCM_RIGHTS`), verified against pinned Linux `v7.3` `.tbl` syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/`) with zero drift.
+- **`XenoAtom.Linux`** (+ `XenoAtom.Linux.CodeGen`) — Linux kernel UAPI bindings (libc-independent, `XenoAtom.Linux.IO` / `.FileSystem` / `.Process` / `.Security` / `.Net` / `.Devices`, `io_uring`, Landlock ABI v1–v6, seccomp, `openat2`, `pidfd`, `memfd`, `SCM_RIGHTS`), verified against pinned Linux `v7.3` `.tbl` syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/`) with zero drift.
 - **`XenoAtom.Melody`** — Core OS libraries: capability broker & policy engine, bounded `SOCK_SEQPACKET` + sealed `memfd` SPSC ring IPC, atomic generation store & rollback, isolated offline build worker, prebuilt module loader & PnP `DeviceManager`, pure-C# GPT + pinned `mke2fs`/`mkfs.fat` `MelodyInstaller`, `evdev` input, and guest dev-channel host.
 - **`XenoAtom.Melody.Bootstrap`** — Stage 1 permanent NativeAOT PID 1 (`/init`) supervisor, self-hosting orchestrator, orphan reaper, and serial recovery console.
 - **`XenoAtom.Melody.Graphics`** — Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain` cross-host baseline, qualified `GbmVulkanSwapchain` zero-copy `dma-buf` path, interactive V1 diagnostic console UI, and V1b client surface protocol).

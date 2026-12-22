@@ -4,7 +4,7 @@
 
 ```mermaid
 flowchart BT
-    K["Prebuilt Linux 6.12+ kernel + matching modules / firmware"]
+    K["Prebuilt Linux 7.3 kernel + matching modules / firmware"]
     N["Native substrate: libc, .NET support libs, Vulkan / Mesa / DRM / GBM"]
     L["XenoAtom.Linux + freestanding syscall / spawn shim"]
     I["XenoAtom.Interop: native graphics APIs"]
@@ -55,16 +55,16 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | Project / Area | Responsibility |
 | :--- | :--- |
 | `src/native/xenoatom_linux` | Freestanding (`-nostdlib`, zero `DT_NEEDED`) C/assembly syscall & safe-spawn shim (`libxenoatom_linux.so`) for `x86_64` and `aarch64`; compiled incrementally by `XenoAtom.Linux.csproj` on Linux and cross-compiled via cached Zig in `XenoAtom.Melody.Builder` |
-| `XenoAtom.Linux` / `.Tests` | Linux 6.12+ UAPI, owned FDs (`OwnedFd`), safe spawn, `io_uring`, Landlock, seccomp, netlink, DRM/evdev bindings, ABI and Linux integration tests |
+| `XenoAtom.Linux` / `.Tests` | Linux UAPI with runtime feature probing, owned FDs (`OwnedFd`), safe spawn, `io_uring`, Landlock, seccomp, netlink, DRM/evdev bindings, ABI and Linux integration tests |
 | `XenoAtom.Linux.CodeGen` / `.Tests` | Spec-driven generator & drift verifier (`src/XenoAtom.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`, `uapi-spec.json` pinned to Linux `v7.3`) validating managed and native syscalls, ioctls, and UAPI struct layouts |
 | `XenoAtom.Melody` / `.Tests` | Core OS libraries: capability broker, policy engine, `SOCK_SEQPACKET` + `SCM_RIGHTS` IPC, sealed `memfd` SPSC ring, atomic generation store, offline build worker, `DeviceManager` / `ModuleLoader`, `evdev` input, and guest dev-channel protocol |
 | `XenoAtom.Melody.Bootstrap` / `.Tests` | Permanent Stage 1 NativeAOT PID 1 (`/init`); cross-published directly from Windows, Linux, or macOS via cached Zig + Alpine `musl`/`libgcc` |
-| `XenoAtom.Melody.Graphics` / `.Tests` | Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain`, `GbmVulkanSwapchain`, `VulkanDrmQualifier`), interactive V1 diagnostic UI, and V1b client surface protocol |
+| `XenoAtom.Melody.Graphics` / `.Tests` | Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain`, `GbmVulkanSwapchain`, `VulkanQualification`), interactive V1 diagnostic UI, and V1b client surface protocol |
 | `XenoAtom.Melody.System` / `.Tests` | Stage 2 CoreCLR OS Core: broker, display/input host, offline `.NET 11` SDK self-test, confined app launcher, and virtio-serial guest dev channel |
 | `XenoAtom.Melody.DemoApp` | Capability-confined V1b sample application: verifies the sealed `memfd` surface handoff and the sandbox denial, then shows a live 3D scene rendered with `XenoAtom.Graphics` |
 | `XenoAtom.Qmp` / `.Tests` | Pure C# AOT-compatible QMP framing, negotiation, correlated commands, events, and pure-C# PPM→PNG fallback; no Melody guest protocol |
 | `XenoAtom.Qmp.McpServer` / `.Tests` | Host MCP server built on official `ModelContextProtocol` 2.5.0 (`vm_*`, `guest_*` tools over stdio) |
-| `XenoAtom.Melody.Builder` / `.Tests` | Pure C# CLI (`dev`, `build`, `run`, `fetch`, `lock`, `verify-lock`, `build-shim`, `pack`), SHA-256 cache, Alpine `.apk` extractor, `mkinitfs`-style module planner, ELF64 auditor, Zig cross-builder (`NativeAotCrossBuilder` + `NativeShimBuilder`), CPIO/GPT/FAT32 packers, and cross-host QEMU runner/provisioner |
+| `XenoAtom.Melody.Builder` / `.Tests` | Pure C# CLI (`dev`, `usb`, `build`, `run`, `fetch`, `lock`, `verify-lock`, `build-shim`, `pack`), SHA-256 cache, Alpine `.apk` extractor, `mkinitfs`-style module planner, ELF64 auditor, Zig cross-builder (`NativeAotCrossBuilder` + `NativeShimBuilder`), CPIO/GPT/FAT32 packers, and cross-host QEMU runner/provisioner |
 
 Do not put `QemuProcess`, source sync, or Melody telemetry in the protocol-only `XenoAtom.Qmp` library.
 
@@ -74,9 +74,9 @@ Do not put `QemuProcess`, source sync, or Melody telemetry in the protocol-only 
 | :--- | :--- |
 | `XenoAtom.Linux` | Root: errors/FD ownership; `.FileSystem`, `.IO`, `.Process`, `.Security`, `.Net`, `.Devices` |
 | `XenoAtom.Linux.CodeGen` | Root: spec models, syscall `.tbl` parser, C#/C emitters, drift verifier |
-| `XenoAtom.Melody` | `.Capabilities`, `.Ipc`, `.Runtime`, `.Devices`, `.Input`, `.Diagnostics` |
-| `XenoAtom.Melody.Graphics` | Root: swapchain factory/blitting; `.Drm`, `.Vulkan`, `.Ui`, `.Protocol` |
-| Host tools (`Builder`, `Qmp`, `Qmp.McpServer`) | Match assembly names (`XenoAtom.Melody.Builder.{Alpine,Cache,Dev,Disk,Elf,Initramfs,Kernel,Native,Packaging,Qemu,Substrate}`) |
+| `XenoAtom.Melody` | `.Capabilities`, `.Ipc`, `.Runtime`, `.Devices`, `.Storage`, `.Input`, `.Diagnostics` |
+| `XenoAtom.Melody.Graphics` | Root: swapchain factory, blitting, diagnostic UI; `.Drm`, `.Vulkan`, `.Compositor` |
+| Host tools (`Builder`, `Qmp`, `Qmp.McpServer`) | Match assembly names (`XenoAtom.Melody.Builder.{Alpine,Cache,Dev,Disk,Elf,Initramfs,Kernel,Native,Packaging,Qemu,Runtime,Substrate}`) |
 
 Use JSON + source-generated `System.Text.Json` for manifests; no extra configuration parser. Defer `XenoAtom.Melody.Net` until external networking exists (`XenoAtom.Linux.Net` already covers Unix sockets, uevents, and loopback rtnetlink).
 
