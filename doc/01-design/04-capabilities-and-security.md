@@ -40,7 +40,8 @@ The detailed ordering and user-namespace barrier are in [03](03-linux-uapi.md#sa
 - Strict profiles require Landlock ABI v6, for filesystem/device rights and abstract-socket/signal scoping. The rights added by later ABIs, such as connecting to pathname UNIX sockets (v9), are not used yet. Probe availability; fail closed for untrusted components rather than silently omitting rights.
 - Landlock does not retroactively confine pre-opened files. `IOCTL_DEV` rights attach when a device is opened; a pre-opened device grant does not gain a per-ioctl sandbox merely by passing it to a confined child.[^landlock]
 - Apply seccomp before exec, allowing the tested CLR/libc needs but denying privilege-changing operations, tracing and unrestricted namespace creation. Keep `io_uring` policy consistent with [03](03-linux-uapi.md#io_uring-optional-performance-explicit-authority).
-- Enforce cgroup memory/CPU/pids limits, FD limits, and IPC/buffer quotas. Bound logs and crash dumps. Resource exhaustion is part of the isolation model.
+- Enforce cgroup memory/CPU/pids limits, FD limits, and IPC/buffer quotas. Bound logs and [crash reports](02-boot-and-self-hosting.md#crash-reports). Resource exhaustion is part of the isolation model.
+- Crash reports and dumps hold the memory of a process. Their directories (`0700`) and files (`0600`) belong to root, and Landlock denies them and the coredump socket to apps. PID 1 also refuses a client of that socket that did not crash.
 - Launch with an environment allowlist. Do not inherit `LD_PRELOAD`, loader search paths, CLR profiling/startup hooks, or arbitrary .NET host overrides from editable source/config.
 
 Example **request**, resolved by trusted policy (not a grant):

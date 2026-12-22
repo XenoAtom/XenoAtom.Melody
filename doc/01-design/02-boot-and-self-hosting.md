@@ -74,11 +74,30 @@ Pin the image SDK despite repository `latestMinor` roll-forward. `InvariantGloba
 - **Durability:** Stage on the destination filesystem, validate, flush files/directories, then rename into `gen-<id>`. One atomic record tracks pending/confirmed/previous/attempts; two symlinks are not a transaction.
 - **Activation:** Launch the resolved immutable generation, not mutable `current`. Confirm the inherited generation-bound readiness endpoint after required broker/display checks; deadlines account for cold/TCG boots.
 - **Rollback:** Retain the confirmed generation, bound retries and handle later crashes. Before a restart, PID 1 [kills and removes the cgroups](03-linux-uapi.md#process-lifetime) of Stage 2 and of its components, which releases their devices. Test power loss during activation.
-- **Limits:** Code/config rollback does not undo user state; avoid incompatible migrations. First-boot failure has no predecessor: enter immutable serial recovery (`status`, `logs`, `disks`, `install <dev>`, `rebuild`, `rollback`, `reboot`, `poweroff`).
-- **PID 1 duties:** Watch Stage 2 through its pidfd, reap orphans, bound early logs, sync on shutdown, and use runtime-compatible signal handling. The kernel reaps the processes that Melody starts, so `waitid(P_ALL)` only returns orphans.
+- **Limits:** Code/config rollback does not undo user state; avoid incompatible migrations. First-boot failure has no predecessor: enter immutable serial recovery (`status`, `logs`, `crashes`, `disks`, `install <dev>`, `rebuild`, `rollback`, `reboot`, `poweroff`).
+- **PID 1 duties:** Watch Stage 2 through its pidfd, reap orphans, bound early logs, receive [crash reports](#crash-reports), sync on shutdown, and use runtime-compatible signal handling. The kernel reaps the processes that Melody starts, so `waitid(P_ALL)` only returns orphans.
 - **Prebuilt default & production split rootfs:** Standard and dev images split early boot from the OS payload: a tiny **~10 MiB** `zstd`-compressed boot initramfs (`initramfs.cpio.zst`, produced with `.NET 11` `ZstandardStream`, unpacking in ~200 ms) starts NativeAOT PID 1 `/init` in under 1 s, mounts the pure-C#-built read-only **EROFS** OS image (`melody-os.erofs`, `melody.os=auto`) at `/mnt/os`, and bind-mounts `/usr` read-only via `open_tree`/`mount_setattr`/`move_mount` so `.NET 11`, `XenoAtom.Melody.App`, and Mesa/LLVM demand-page directly from block storage instead of copying hundreds of megabytes into tmpfs RAM. Prebuilt generations boot to `DemoApp PASS` in ~3.5 s on QEMU WHPX without compiling on boot. Opt-in cold/warm offline self-hosting (`melody.mode=selfhost`, `IsolatedBuildWorker` with `-m:1`, `NUGET_CERT_REVOCATION_MODE=offline`) also remains verified when sources and SDK are explicitly installed.
 
 Build diagnostics are serial-first; a framebuffer banner cannot require Vulkan to report a broken build.
+
+## Crash Reports
+
+When a process of Melody ends with a crash signal, `CrashReporter` in PID 1 writes a line to the log and keeps a short report. PID 1 receives the core dump [from the kernel](03-linux-uapi.md#core-dumps), so no helper process starts, and a crash of Stage 2 is reported like that of an app. A crash of PID 1 itself is a kernel panic, without a report.
+
+| | Report | Full dump |
+| :--- | :--- | :--- |
+| Kept | For each crash | With `melody.crash_dumps=1` on the kernel command line, and only when `/melody` is on a disk |
+| Content | Component, generation, process, signal and address, time, registers of the crashed thread, mapped files | The core dump, compressed with Zstandard |
+| Place | `/melody/crash` when `/melody` is on a disk, otherwise `/run/melody-crash`, which a restart of the machine clears | `/melody/crash` |
+| Name | `<number>-<component>-<pid>.txt`; the number grows with each report | The same with `.core.zst` |
+| Size | At most 64 Ki characters | At most 256 MiB and a quarter of the free space |
+| Count | 5 for each component, 50 in total | 2 |
+| Time | 3 seconds | 10 seconds |
+
+- **Bounds:** A dump that reaches a limit is cut, and the report says that it is incomplete. The small mappings, such as the stacks, come first. PID 1 receives one crash at a time and reports at most five of a component in a minute; it rejects the others.
+- **Independence:** The reporter has a thread of its own, so the supervision of Stage 2 does not wait for it. When it cannot start or write, the failure is logged and the system goes on.
+- **Component:** Its name comes from the cgroup of the process, which only its supervisor can choose, not from the name or the arguments of the process.
+- **Reading:** `crashes` in the recovery console lists the reports and shows the newest one. Reports and dumps hold data of the process: [only root can read them](04-capabilities-and-security.md#spawn-confinement).
 
 ## Filesystem and Persistence
 
@@ -117,13 +136,13 @@ flowchart TD
 | `/dev` | kernel | `devtmpfs` | `nosuid,noexec` | Least-privilege device nodes (`0666` pseudo, `0660` `video`/`render`/`input`/`audio`/`disk`/`kvm`/`plugdev`, `0600` `virtio-ports`) plus `/dev/{fd,stdin,stdout,stderr,virtio-ports/*,char/*,block/*}` |
 | `/dev/pts` | kernel | `devpts` | `nosuid,noexec` | Pseudo-terminal devices |
 | `/dev/shm` | RAM | `tmpfs` | `size=128m,nodev,nosuid,noexec` (`1777`) | POSIX shared memory |
-| `/run` | RAM | `tmpfs` | `size=64m,nodev,nosuid,noexec` | Volatile Stage 1/2 runtime state (`/run/melody-system`) |
+| `/run` | RAM | `tmpfs` | `size=64m,nodev,nosuid,noexec` | Volatile Stage 1/2 runtime state (`/run/melody-system`), the coredump socket and volatile crash reports (`/run/melody-crash`, `0700`) |
 | `/tmp` | RAM | `tmpfs` | `size=256m,nodev,nosuid,noexec` (`1777`) | Volatile temporary files |
 | `/mnt/os` | raw `melody-os.erofs` or GPT `MelodyOS` | `erofs` | `ro,nosuid,nodev` (~385 MiB on disk) | Immutable read-only OS image (`usr/`, `melody/` seed, optional `lib/firmware/`) demand-paged directly from block storage |
 | `/usr` | `/mnt/os/usr` | bind (`erofs`) | `ro,nosuid,nodev` | All native runtime libraries (`/usr/lib`), shared data (`/usr/share`), pinned `.NET 11` runtime (`/usr/dotnet/shared/Microsoft.NETCore.App/11.0.x/`), and content-addressed `XenoAtom.Melody.App/0.1.0-g<hash8>/` |
 | `/lib/firmware` *(only `--hw-gpu`)* | `/mnt/os/lib/firmware` | bind (`erofs`) | `ro,nosuid,nodev` | Pinned bare-metal Intel/AMD/NVIDIA GPU microcode blobs |
 | `/usr/dotnet/shared/XenoAtom.Melody.App` *(only after upgrade)* | RAM symlinks | `tmpfs` | `size=1m,nodev,nosuid,noexec` | Mounted dynamically only when `/melody/shared/` holds older persisted framework versions; symlinks both `/mnt/os/.../<booted>` and `/melody/shared/.../<older>` so rolled-back generations resolve their exact original framework closure |
-| `/melody` | `MelodyData` (direct: partition 2, UEFI: partition 3) or RAM (stateless) | `ext4` (persistent) / `rootfs` (stateless) | `nosuid,nodev` | Supervisor-owned `bin/gen-<id>/` (`XenoAtom.Melody.System.*` + `generation-manifest.json`, `boot-record.json`), `apps/<id>/` (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, `melody-app.json`), `shared/XenoAtom.Melody.App/<ver>/`, `config/` (`install-manifest.json`, policies), and per-app `state/` *(optional `src/`, `obj/`, `packages/` only when `melody.mode=selfhost` is used; GPT Partition 1 is the FAT32 `MelodyEFI` ESP, kept unmounted during normal runtime)* |
+| `/melody` | `MelodyData` (direct: partition 2, UEFI: partition 3) or RAM (stateless) | `ext4` (persistent) / `rootfs` (stateless) | `nosuid,nodev` | Supervisor-owned `bin/gen-<id>/` (`XenoAtom.Melody.System.*` + `generation-manifest.json`, `boot-record.json`), `apps/<id>/` (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, `melody-app.json`), `shared/XenoAtom.Melody.App/<ver>/`, `config/` (`install-manifest.json`, policies), `crash/` (`0700`, [crash reports](#crash-reports), persistent disk only), and per-app `state/` *(optional `src/`, `obj/`, `packages/` only when `melody.mode=selfhost` is used; GPT Partition 1 is the FAT32 `MelodyEFI` ESP, kept unmounted during normal runtime)* |
 
 ### Confined App Filesystem View (Landlock ABI v6+)
 
@@ -131,7 +150,7 @@ Distributed applications under `/melody/apps/<id>/` (such as `melody.demo`, UID/
 
 - **Read-only:** `/usr/dotnet`, `/usr/lib`, `/usr/share/icu`, `/usr/share/vulkan`, `/lib`, `/etc`, `/mnt/os`, `/melody/shared`, their own `/melody/apps/<id>/` directory, `/proc`, `/sys/devices/system/cpu`, `/sys/fs/cgroup`, and `/dev/{null,zero,urandom}`.
 - **Read-write:** Only their own broker-granted private directory under `/melody/state/`.
-- **Denied (`EACCES`):** `/melody/bin`, `/melody/config`, sibling apps under `/melody/apps/*`, `/init`, `/sbin`, and raw device nodes (`/dev/dri`, `/dev/input`, `/dev/vda`, `/dev/vdb`, `/dev/virtio-ports`).
+- **Denied (`EACCES`):** `/melody/bin`, `/melody/config`, `/melody/crash`, `/run`, sibling apps under `/melody/apps/*`, `/init`, `/sbin`, and raw device nodes (`/dev/dri`, `/dev/input`, `/dev/vda`, `/dev/vdb`, `/dev/virtio-ports`).
 
 The initramfs stays the root, with the payload mounts beneath it. Linux 7.0 made `pivot_root` work from the initramfs, so switching to a read-only root is possible, but not implemented.[^nullfs] Tmpfs payload profiles are explicitly **nonpersistent**.
 
