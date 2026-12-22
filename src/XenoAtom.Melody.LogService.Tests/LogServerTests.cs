@@ -1,0 +1,227 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Text;
+using XenoAtom.Linux;
+using XenoAtom.Linux.IO;
+using XenoAtom.Linux.Net;
+using XenoAtom.Logging;
+using XenoAtom.Melody.Diagnostics;
+
+namespace XenoAtom.Melody.LogService.Tests;
+
+[TestClass]
+public sealed class LogServerTests
+{
+    [TestMethod]
+    [DataRow("6,339,5140900,-;NET: Registered protocol family 10\n SUBSYSTEM=net\n", LogLevel.Info, 5140900, "NET: Registered protocol family 10")]
+    [DataRow("4,1,7,c,caller=T1;a;b", LogLevel.Warn, 7, "a;b")]
+    [DataRow("0,1,7,-;", LogLevel.Fatal, 7, "")]
+    public void AMessageOfTheKernelIsParsed(string data, LogLevel level, long microseconds, string text)
+    {
+        Assert.IsTrue(KernelRecord.TryParse(Encoding.UTF8.GetBytes(data), out KernelRecord record));
+        Assert.AreEqual(new KernelRecord(level, TimeSpan.FromMicroseconds(microseconds), text), record);
+    }
+
+    [TestMethod]
+    [DataRow("14,339,5140900,-;melody-init: from PID 1")]
+    [DataRow("")]
+    [DataRow("6")]
+    [DataRow("6;no time")]
+    [DataRow("-1,1,1,-;text")]
+    [DataRow("x,1,1,-;text")]
+    public void OtherKernelRecordsAreLeftOut(string data) => Assert.IsFalse(KernelRecord.TryParse(Encoding.UTF8.GetBytes(data), out _));
+
+    [TestMethod]
+    public void TheRateLimitTellsHowManyMessagesItRefused()
+    {
+        var limit = new RateLimit();
+        for (int i = 0; i < RateLimit.MaxMessages; i++) Assert.IsTrue(limit.TryTake(1000, out _));
+        for (int i = 0; i < 5; i++) Assert.IsFalse(limit.TryTake(1000 + RateLimit.WindowMs - 1, out _));
+        Assert.IsTrue(limit.TryTake(1000 + RateLimit.WindowMs, out int suppressed));
+        Assert.AreEqual(5, suppressed);
+        Assert.AreEqual(0, limit.Reset());
+    }
+
+    [TestMethod]
+    public void ThePacketsSurviveARoundTrip()
+    {
+        var source = new LogSource("melody.system", "gen-1", "XenoAtom.Melody.System", 42);
+        Assert.IsTrue(LogServiceProtocol.TryDecodeSource(LogServiceProtocol.EncodeSource(source), out LogSource decodedSource));
+        Assert.AreEqual(source, decodedSource);
+
+        var query = new LogQuery(7, -1, true, 100);
+        Assert.IsTrue(LogServiceProtocol.TryDecodeQuery(LogServiceProtocol.EncodeQuery(query), out LogQuery decodedQuery));
+        Assert.AreEqual(query, decodedQuery);
+
+        byte[] answer = LogServiceProtocol.EncodeAnswer(7, "réponse");
+        Assert.IsTrue(LogServiceProtocol.TryDecodeAnswer(answer, 7, out string text));
+        Assert.AreEqual("réponse", text);
+        Assert.IsFalse(LogServiceProtocol.TryDecodeAnswer(answer, 8, out _));
+        Assert.IsFalse(LogServiceProtocol.TryDecodeSource(answer, out _));
+        Assert.IsFalse(LogServiceProtocol.TryDecodeQuery([], out _));
+    }
+
+    [TestMethod]
+    public void AStopStoresWhatTheSourcesSent()
+    {
+        using var service = new Service();
+        // As in PID 1, the messages are sent before the service has the socket, or even runs.
+        LogServiceWriter writer = service.CreateWriter(out OwnedFd receiver);
+        SystemLog.Stop(TimeSpan.FromSeconds(5));
+        Assert.IsTrue(SystemLog.Start(TextWriter.Null, service: writer));
+        Logger logger = LogManager.GetLogger("test");
+        logger.Debug("too detailed");
+        logger.Info("early");
+        service.AddSource(new LogSource("melody.init", "", "init", 1), receiver);
+        service.Start();
+        logger.Warn("late");
+        // Closes the socket: the service still has to read the rest.
+        SystemLog.Stop(TimeSpan.FromSeconds(5));
+        service.Stop();
+
+        string[] lines = service.ReadLines();
+        Assert.HasCount(3, lines, string.Join('\n', lines));
+        StringAssert.EndsWith(lines[0], "ended normally.");
+        StringAssert.EndsWith(lines[1], "[INF] [melody.init] [test] early");
+        StringAssert.EndsWith(lines[2], "[WRN] [melody.init] [test] late");
+    }
+
+    [TestMethod]
+    public void AFullSocketDoesNotBlockAndTheLossIsReported()
+    {
+        using var service = new Service();
+        LogServiceWriter writer = service.CreateWriter(out OwnedFd receiver);
+        SystemLog.Stop(TimeSpan.FromSeconds(5));
+        Assert.IsTrue(SystemLog.Start(TextWriter.Null, service: writer));
+        Logger logger = LogManager.GetLogger("test");
+        for (int i = 0; i < 5000; i++) logger.Info("a message that nobody reads yet");
+        service.AddSource(new LogSource("melody.init", "", "init", 1), receiver);
+        service.Start();
+        Assert.IsTrue(service.WaitFor("nobody reads"));
+        logger.Info("after the loss");
+        Assert.IsTrue(service.WaitFor("after the loss"));
+        SystemLog.Stop(TimeSpan.FromSeconds(5));
+        service.Stop();
+
+        Assert.IsTrue(service.ReadLines().Any(static line => line.Contains("messages were lost: the log service was too slow", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    public void AnInvalidMessageHarmsNoOtherSource()
+    {
+        using var service = new Service();
+        (OwnedFd bad, OwnedFd badReceiver) = UnixSocket.SocketPair().ThrowIfError("create a socket pair");
+        service.AddSource(new LogSource("bad", "", "bad", 66), badReceiver);
+        LogServiceWriter writer = service.CreateWriter(out OwnedFd receiver);
+        service.AddSource(new LogSource("good", "", "good", 7), receiver);
+        service.Start();
+        using (bad)
+        using (FdPin pin = bad.Pin())
+        {
+            foreach (byte[] packet in (byte[][])[[1], [0, 0, 0, 0, 1, 2, 3], new byte[LogServiceProtocol.MaxPacketSize + 1]])
+                Assert.IsTrue(UnixSocket.SendMsg(pin.Fd, packet).IsSuccess);
+        }
+
+        SystemLog.Stop(TimeSpan.FromSeconds(5));
+        Assert.IsTrue(SystemLog.Start(TextWriter.Null, service: writer));
+        LogManager.GetLogger("test").Info("still here");
+        SystemLog.Stop(TimeSpan.FromSeconds(5));
+        service.Stop();
+
+        string[] lines = service.ReadLines();
+        Assert.IsTrue(lines.Any(static line => line.EndsWith("still here", StringComparison.Ordinal)));
+        Assert.AreEqual(1, lines.Count(static line => line.Contains("bad (66): The source sent a message that is not valid", StringComparison.Ordinal)));
+    }
+
+    /// <summary>A server on its own thread, with this test as PID 1.</summary>
+    private sealed class Service : IDisposable
+    {
+        private readonly string _directory;
+        private readonly OwnedFd _control;
+        private readonly OwnedFd _serviceControl;
+        private Thread? _thread;
+        private int _queries;
+
+        internal Service()
+        {
+            if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Needs Linux.");
+            _directory = Directory.CreateTempSubdirectory("melody-log-").FullName;
+            (_control, _serviceControl) = UnixSocket.SocketPair().ThrowIfError("create a socket pair");
+        }
+
+        internal LogServiceWriter CreateWriter(out OwnedFd receiver)
+        {
+            (OwnedFd send, receiver) = UnixSocket.SocketPair().ThrowIfError("create a socket pair");
+            return new LogServiceWriter(send);
+        }
+
+        internal void AddSource(LogSource source, OwnedFd receiver)
+        {
+            using (receiver)
+            using (FdPin control = _control.Pin())
+            using (FdPin socket = receiver.Pin())
+            {
+                Assert.IsTrue(UnixSocket.SendMsg(control.Fd, LogServiceProtocol.EncodeSource(source), [socket.Fd]).IsSuccess);
+            }
+        }
+
+        internal void Start()
+        {
+            _thread = new Thread(() =>
+            {
+                using LogStore store = Open("boot-1");
+                using var server = new LogServer(store, _serviceControl, kernelLog: null);
+                server.Run();
+            });
+            _thread.Start();
+        }
+
+        internal bool WaitFor(string text)
+        {
+            using FdPin control = _control.Pin();
+            byte[] buffer = new byte[LogServiceProtocol.MaxPacketSize];
+            for (int attempt = 0; attempt < 100; attempt++)
+            {
+                int id = ++_queries;
+                Assert.IsTrue(UnixSocket.SendMsg(control.Fd, LogServiceProtocol.EncodeQuery(new LogQuery(id, 0, false, 1000))).IsSuccess);
+                bool found = false;
+                while (true)
+                {
+                    using UnixRecvResult packet = UnixSocket.RecvMsg(control.Fd, buffer, maxFds: 0).ThrowIfError("receive the answer");
+                    Assert.IsTrue(LogServiceProtocol.TryDecodeAnswer(buffer.AsSpan(0, packet.BytesReceived), id, out string part));
+                    if (part.Length == 0) break;
+                    found |= part.Contains(text, StringComparison.Ordinal);
+                }
+
+                if (found) return true;
+                Thread.Sleep(20);
+            }
+
+            return false;
+        }
+
+        internal void Stop()
+        {
+            using (FdPin control = _control.Pin()) Assert.IsTrue(UnixSocket.SendMsg(control.Fd, [(byte)LogControl.Stop]).IsSuccess);
+            Assert.IsTrue(_thread!.Join(TimeSpan.FromSeconds(10)), "The service did not stop.");
+        }
+
+        internal string[] ReadLines()
+        {
+            using LogStore store = Open("boot-2");
+            return [.. store.Query(new LogQuery(1, -1, false, 1000))];
+        }
+
+        public void Dispose()
+        {
+            _control.Dispose();
+            _thread?.Join(TimeSpan.FromSeconds(10));
+            _serviceControl.Dispose();
+            Directory.Delete(_directory, recursive: true);
+        }
+
+        private LogStore Open(string bootId) => new(new LogStoreOptions(_directory, 16 * 1024 * 1024, bootId, "6.0"));
+    }
+}

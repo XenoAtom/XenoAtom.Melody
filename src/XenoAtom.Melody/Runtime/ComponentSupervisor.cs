@@ -11,6 +11,7 @@ using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Process;
 using XenoAtom.Linux.Security;
 using XenoAtom.Melody.Capabilities;
+using XenoAtom.Melody.Diagnostics;
 
 namespace XenoAtom.Melody.Runtime;
 
@@ -32,7 +33,7 @@ public static class EnvironmentAllowlist
             "DOTNET_CLI_HOME" or "NUGET_PACKAGES" or "NUGET_SCRATCH" or "NUGET_CERT_REVOCATION_MODE" or "DOTNET_CLI_TELEMETRY_OPTOUT" or
             "DOTNET_SKIP_FIRST_TIME_EXPERIENCE" or "DOTNET_NOLOGO" or "DOTNET_EnableWriteXorExecute" or
             "DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER" or "MSBUILDDISABLENODEREUSE" or
-            "MELODY_GENERATION" or "MELODY_COMPONENT" or "MELODY_READY_FD" or "MELODY_DEV_CHANNEL" or "MELODY_BOOT_MODE");
+            "MELODY_GENERATION" or "MELODY_COMPONENT" or "MELODY_READY_FD" or LogServiceWriter.SocketEnvironmentVariable or "MELODY_DEV_CHANNEL" or "MELODY_BOOT_MODE");
     }
 
     /// <summary>

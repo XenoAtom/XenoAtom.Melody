@@ -84,6 +84,24 @@ public interface IBootstrapPlatform
     /// </summary>
     bool MountPersistentStorage(BootConfig config);
 
+    /// <summary>
+    /// Starts the log service on the mounted <c>/melody</c>. Call it again after another file system is mounted there. A failure is
+    /// only logged.
+    /// </summary>
+    void StartLogService()
+    {
+    }
+
+    /// <summary>Starts the log service again if it ended.</summary>
+    void PollLogService()
+    {
+    }
+
+    /// <summary>Gets the latest messages that the log service stored, for the Stage 1 recovery console.</summary>
+    /// <param name="boot">0 for this boot, -1 for the one before.</param>
+    /// <param name="warningsOnly">Leaves out the messages below a warning.</param>
+    string QueryLog(int boot, bool warningsOnly) => "The log service is unavailable on this platform.";
+
     /// <summary>Lists detected block storage devices for the interactive Stage 1 installer/recovery console.</summary>
     string DescribeBlockDevices() => "Block device enumeration is unavailable on this platform.";
 

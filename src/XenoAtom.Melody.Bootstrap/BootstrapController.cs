@@ -155,7 +155,7 @@ public sealed class BootstrapController
             }
 
             ReapOrphans();
-            if (_deviceManagerReport is not null) PumpHotplugEvents();
+            if (_deviceManagerReport is not null) PollServices();
 
             // Selecting a pending generation spends one of its launch attempts, even if we never launch it.
             GenerationLaunchDecision decision;
@@ -207,7 +207,12 @@ public sealed class BootstrapController
 
                 // A successful installation already mounted the operator's disk. Do not mount the
                 // configured (possibly missing) device or another tmpfs over it.
-                if (action == RecoveryAction.Installed) storageOk = true;
+                if (action == RecoveryAction.Installed)
+                {
+                    storageOk = true;
+                    _platform.StartLogService();
+                }
+
                 if (action is RecoveryAction.Installed or RecoveryAction.GenerationSelected) prepareGeneration = false;
 
                 continue;
@@ -272,6 +277,7 @@ public sealed class BootstrapController
             if (!wasEntered) BootstrapLog.Info(BootEvents.RootEntered, "Entered the read-only system root.");
             if (!_platform.MountPersistentStorage(_config)) return false;
             BootstrapLog.Info(BootEvents.StorageMounted, "Mounted /melody.");
+            _platform.StartLogService();
             return true;
         }
         catch (Exception ex)
@@ -369,7 +375,7 @@ public sealed class BootstrapController
             while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
             {
                 ReapOrphans();
-                PumpHotplugEvents();
+                PollServices();
 
                 if (process.TryPollExit(out int exitCode))
                 {
@@ -463,7 +469,8 @@ public sealed class BootstrapController
             },
             _platform.DescribeBlockDevices,
             _platform.InstallToDiskAsync,
-            _platform.DescribeCrashes);
+            _platform.DescribeCrashes,
+            _platform.QueryLog);
 
         return await console.RunAsync(reason, cancellationToken).ConfigureAwait(false);
     }
@@ -501,8 +508,9 @@ public sealed class BootstrapController
         }
     }
 
-    private void PumpHotplugEvents()
+    private void PollServices()
     {
+        _platform.PollLogService();
         int count = _platform.PollHotplugEvents();
         if (count > 0)
         {

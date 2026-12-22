@@ -253,6 +253,22 @@ public static unsafe class UnixSocket
         return LinuxResult<(OwnedFd, OwnedFd)>.Success((new OwnedFd(fds[0]), new OwnedFd(fds[1])));
     }
 
+    /// <summary>
+    /// Sets how much can wait in the peer of <paramref name="socketFd"/> beyond <c>net.core.wmem_max</c> with <c>SO_SNDBUFFORCE</c>,
+    /// which needs <c>CAP_NET_ADMIN</c>. It is a limit, not an allocation: the kernel doubles it and charges each queued message
+    /// with its overhead.
+    /// </summary>
+    /// <param name="socketFd">The socket that sends.</param>
+    /// <param name="bytes">The size in bytes.</param>
+    /// <returns><see cref="LinuxResult.Success"/>, or <see cref="LinuxError.OperationNotPermitted"/> without the capability.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="bytes"/> is zero or negative.</exception>
+    public static LinuxResult SetSendBufferSize(BorrowedFd socketFd, int bytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bytes);
+        const int SoSndBufForce = 32;
+        return LinuxResult.FromRaw(LinuxSyscall.Syscall5(LinuxSyscallId.SetSockOpt, socketFd.RawFd, SolSocket, SoSndBufForce, (nint)(&bytes), sizeof(int)));
+    }
+
     /// <summary>Binds a UNIX domain socket to a filesystem path or abstract name (when starting with a NUL byte).</summary>
     public static LinuxResult Bind(BorrowedFd socketFd, ReadOnlySpan<byte> address)
     {

@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MSTest" />
+    <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XenoAtom.Melody.LogService\XenoAtom.Melody.LogService.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
+    <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\XenoAtom.Melody.Tests\TestLog.cs" Link="TestLog.cs" />
+  </ItemGroup>
+
+</Project>

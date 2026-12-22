@@ -1,0 +1,235 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Buffers;
+using System.Text;
+using XenoAtom.Logging;
+using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Tests;
+
+namespace XenoAtom.Melody.LogService.Tests;
+
+[TestClass]
+public sealed class LogStoreTests
+{
+    private static readonly LogSource Init = new("melody.init", "", "init", 1);
+    private readonly string _directory = Directory.CreateTempSubdirectory("melody-log-").FullName;
+
+    [AssemblyInitialize]
+    public static void Initialize(TestContext context)
+    {
+        // Windows has a SQLite library of its own.
+        if (OperatingSystem.IsWindows()) Database.LibraryName = "winsqlite3.dll";
+    }
+
+    [TestCleanup]
+    public void Cleanup() => Directory.Delete(_directory, recursive: true);
+
+    [TestMethod]
+    public void AMessageKeepsAllItsParts()
+    {
+        using var log = new TestLog();
+        LogManager.GetLogger("network").Error(new LogEventId(42, "LinkLost"), new InvalidOperationException("no carrier"),
+            new LogProperties { { "Attempts", 3 }, { "Final", true } }, "The link eth0 is down.");
+        using LogStore store = Open("boot-1");
+        StoredSource source = store.AddSource(Init);
+        Assert.AreEqual(OperationStatus.Done, LogRecord.Read(SystemLog.GetRecentRecords(), out LogRecord record, out _));
+
+        store.Add(source, in record);
+        store.Dispose();
+
+        using var database = new Database(FilePath);
+        using Statement row = database.Prepare("SELECT level, logger, event_id, event, text, exception, properties, abs(time - unixepoch() * 1000000) < 60000000 FROM log");
+        Assert.IsTrue(row.Step());
+        Assert.AreEqual((long)LogLevel.Error, row.GetInt64(0));
+        Assert.AreEqual("network", row.GetText(1));
+        Assert.AreEqual(42, row.GetInt64(2));
+        Assert.AreEqual("LinkLost", row.GetText(3));
+        Assert.AreEqual("The link eth0 is down.", row.GetText(4));
+        StringAssert.Contains(row.GetText(5), "no carrier");
+        Assert.AreEqual("""{"Attempts":3,"Final":true}""", row.GetText(6));
+        Assert.AreEqual(1, row.GetInt64(7), "The time is the one of the message.");
+    }
+
+    [TestMethod]
+    public void AQueryShowsTheLatestMessagesInTheOrderOfTheirTime()
+    {
+        using LogStore store = Open("boot-1");
+        StoredSource init = store.AddSource(Init);
+        StoredSource kernel = store.AddSource(new LogSource("kernel", "", "kernel", 0));
+        Add(store, init, 5, LogLevel.Info, "five");
+        Add(store, init, 6, LogLevel.Warn, "six");
+        // The kernel log arrives later, in one block.
+        Add(store, kernel, 4, LogLevel.Error, "four");
+        Add(store, kernel, 1, LogLevel.Info, "one");
+
+        string[] all = [.. store.Query(new LogQuery(1, 0, WarningsOnly: false, 3))];
+        string[] warnings = [.. store.Query(new LogQuery(2, 0, WarningsOnly: true, 100))];
+
+        StringAssert.EndsWith(all[0], "is running.");
+        CollectionAssert.AreEqual(new[] { "four", "five", "six" }, all.Skip(1).Select(static line => line.Split(' ')[^1]).ToArray());
+        CollectionAssert.AreEqual(new[] { "four", "six" }, warnings.Skip(1).Select(static line => line.Split(' ')[^1]).ToArray());
+        StringAssert.Contains(all[1], "[ERR] [kernel]");
+    }
+
+    [TestMethod]
+    [DataRow(true, "ended normally.")]
+    [DataRow(false, "did not end normally.")]
+    public void TheBootBeforeTellsHowItEnded(bool stopped, string expected)
+    {
+        using (LogStore first = Open("boot-1"))
+        {
+            Add(first, first.AddSource(Init), 1, LogLevel.Info, "from-before");
+            if (stopped) first.End();
+        }
+
+        using LogStore second = Open("boot-2");
+        Add(second, second.AddSource(Init), 1, LogLevel.Info, "from-now");
+
+        string[] lines = [.. second.Query(new LogQuery(1, -1, false, 100))];
+        StringAssert.EndsWith(lines[0], expected);
+        Assert.HasCount(2, lines);
+        StringAssert.EndsWith(lines[1], "from-before");
+        CollectionAssert.AreEqual(new[] { "The log has no such boot." }, second.Query(new LogQuery(1, -2, false, 100)).ToArray());
+    }
+
+    [TestMethod]
+    public void ARestartInTheSameBootContinuesTheSameSources()
+    {
+        using (LogStore first = Open("boot-1")) Add(first, first.AddSource(Init), 7, LogLevel.Info, "first");
+
+        using LogStore second = Open("boot-1");
+        StoredSource source = second.AddSource(Init);
+        Assert.AreEqual(TimeSpan.FromSeconds(7), second.GetLastTime(source));
+        Add(second, source, 8, LogLevel.Info, "second");
+        Assert.HasCount(3, second.Query(new LogQuery(1, 0, false, 100)).ToArray());
+        second.Dispose();
+
+        using var database = new Database(FilePath);
+        Assert.AreEqual(1, database.GetInt64("SELECT count(*) FROM boot"));
+        Assert.AreEqual(1, database.GetInt64("SELECT count(*) FROM source WHERE component='melody.init'"));
+    }
+
+    [TestMethod]
+    public void AnErrorAsksForACommitAtOnce()
+    {
+        using LogStore store = Open("boot-1");
+        StoredSource source = store.AddSource(Init);
+        Add(store, source, 1, LogLevel.Info, "info");
+        Assert.IsTrue(store.HasPending);
+        Assert.IsFalse(store.HasPendingError);
+        Add(store, source, 2, LogLevel.Error, "error");
+        Assert.IsTrue(store.HasPendingError);
+        store.Commit();
+        Assert.IsFalse(store.HasPending);
+    }
+
+    [TestMethod]
+    public void TheOldestMessagesGoFirst()
+    {
+        const long MaxBytes = 1024 * 1024;
+        string text = new('x', 1000);
+        using (LogStore first = Open("boot-1", MaxBytes)) Add(first, first.AddSource(Init), 1, LogLevel.Info, "the-oldest");
+        using (LogStore store = Open("boot-2", MaxBytes))
+        {
+            StoredSource source = store.AddSource(Init);
+            for (int i = 0; i < 5000; i++)
+            {
+                Add(store, source, i, LogLevel.Info, text);
+                if (i % 100 == 0) store.Commit();
+            }
+
+            Add(store, source, 5000, LogLevel.Info, "the-newest");
+        }
+
+        Assert.IsLessThan(MaxBytes * 2, new FileInfo(FilePath).Length);
+        using var database = new Database(FilePath);
+        Assert.AreEqual(1, database.GetInt64("SELECT count(*) FROM boot"), "A boot without messages goes with them.");
+        Assert.IsGreaterThan(100, database.GetInt64("SELECT count(*) FROM log"));
+        Assert.AreEqual(1, database.GetInt64("SELECT count(*) FROM log WHERE text='the-newest'"));
+        Assert.AreEqual("ok", GetText(database, "PRAGMA integrity_check"));
+    }
+
+    [TestMethod]
+    public void ABatchLargerThanTheStoreLosesMessagesButNotTheStore()
+    {
+        using LogStore store = Open("boot-1", 256 * 1024);
+        StoredSource source = store.AddSource(Init);
+        string text = new('x', 10_000);
+        for (int i = 0; i < 1000; i++) Add(store, source, i, LogLevel.Info, text);
+        Add(store, source, 1000, LogLevel.Info, "the-newest");
+
+        string[] lines = [.. store.Query(new LogQuery(1, 0, false, 1000))];
+        Assert.IsTrue(lines.Any(static line => line.EndsWith("the-newest", StringComparison.Ordinal)));
+        Assert.IsTrue(lines.Any(static line => line.Contains("messages were lost", StringComparison.Ordinal)));
+        Assert.IsFalse(File.Exists(FilePath + LogStore.DamagedSuffix));
+    }
+
+    [TestMethod]
+    [DataRow("this is not a database, but it is longer than the header of one: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")]
+    [DataRow(null)]
+    public void AForeignOrDamagedDatabaseIsSetAside(string? content)
+    {
+        if (content is not null)
+        {
+            File.WriteAllText(FilePath, content);
+        }
+        else
+        {
+            using var other = new Database(FilePath);
+            other.Execute("CREATE TABLE other(id INTEGER)");
+        }
+
+        using LogStore store = Open("boot-1");
+        Add(store, store.AddSource(Init), 1, LogLevel.Info, "stored");
+        StringAssert.EndsWith(store.Query(new LogQuery(1, 0, false, 100)).Last(), "stored");
+        Assert.IsTrue(File.Exists(FilePath + LogStore.DamagedSuffix));
+    }
+
+    [TestMethod]
+    public void DamageFoundWhileRunningStartsANewDatabase()
+    {
+        string text = new('x', 1000);
+        using (LogStore first = Open("boot-1"))
+        {
+            StoredSource source = first.AddSource(Init);
+            for (int i = 0; i < 2000; i++) Add(first, source, i, LogLevel.Info, text);
+        }
+
+        // Everything but the first page, which opening the database reads.
+        using (FileStream file = File.OpenWrite(FilePath))
+        {
+            file.Position = 4096;
+            file.Write(Enumerable.Repeat((byte)0xA5, (int)file.Length - 4096).ToArray());
+        }
+
+        using LogStore store = Open("boot-2");
+        Add(store, store.AddSource(Init), 1, LogLevel.Info, "stored");
+        StringAssert.EndsWith(store.Query(new LogQuery(1, 0, false, 100)).Last(), "stored");
+        Assert.IsTrue(File.Exists(FilePath + LogStore.DamagedSuffix));
+    }
+
+    [TestMethod]
+    public void WithoutADirectoryNothingFails()
+    {
+        using var store = new LogStore(new LogStoreOptions(Path.Combine(_directory, "missing"), 1024 * 1024, "boot-1", "6.0"));
+        Add(store, store.AddSource(Init), 1, LogLevel.Error, "lost");
+        store.Commit();
+        CollectionAssert.AreEqual(new[] { "The log cannot be read." }, store.Query(new LogQuery(1, 0, false, 100)).ToArray());
+        store.End();
+    }
+
+    private string FilePath => Path.Combine(_directory, LogStore.FileName);
+
+    private LogStore Open(string bootId, long maxBytes = 16 * 1024 * 1024) => new(new LogStoreOptions(_directory, maxBytes, bootId, "6.0"));
+
+    private static void Add(LogStore store, StoredSource source, int seconds, LogLevel level, string text) =>
+        store.Add(source, DateTime.UtcNow, TimeSpan.FromSeconds(seconds), level, "test", text);
+
+    private static string? GetText(Database database, string sql)
+    {
+        using Statement statement = database.Prepare(sql);
+        return statement.Step() ? statement.GetText(0) : null;
+    }
+}

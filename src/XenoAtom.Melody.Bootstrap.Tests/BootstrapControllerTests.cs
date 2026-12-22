@@ -379,6 +379,7 @@ public sealed class BootstrapControllerTests
 
             Assert.AreEqual(1, mounts);
             CollectionAssert.AreEqual(new[] { "installed" }, platform.LaunchedGenerations);
+            Assert.AreEqual(1, platform.LogServiceStarts, "The log service needs a mounted /melody.");
         }
         finally { Directory.Delete(root, true); }
     }
@@ -447,6 +448,21 @@ public sealed class BootstrapControllerTests
     }
 
     [TestMethod]
+    [DataRow("logs 0", "0 False")]
+    [DataRow("logs -1 warnings", "-1 True")]
+    [DataRow("logs 1", "Usage: logs")]
+    [DataRow("logs -1 errors", "Usage: logs")]
+    public async Task RecoveryShowsTheStoredLog(string command, string expected)
+    {
+        var output = new StringWriter();
+        var console = new RecoveryConsole(new StringReader(command + "\npoweroff\n"), output,
+            () => "status",
+            _ => throw new IOException("build unavailable"), () => (false, "none"), logProvider: (boot, warningsOnly) => $"{boot} {warningsOnly}");
+        Assert.AreEqual(RecoveryAction.PowerOff, await console.RunAsync("test"));
+        StringAssert.Contains(output.ToString(), expected);
+    }
+
+    [TestMethod]
     public async Task ShutdownCancelsPendingRecoveryReadAndStillSyncs()
     {
         string root = Directory.CreateTempSubdirectory("melody-shutdown-").FullName;
@@ -512,6 +528,8 @@ public sealed class BootstrapControllerTests
             Assert.AreEqual(3L, controller.TotalReapedChildren);
             Assert.AreEqual(2L, controller.TotalHotplugEvents);
             Assert.IsGreaterThan(0, platform.HotplugPollCalls);
+            Assert.AreEqual(1, platform.LogServiceStarts);
+            Assert.IsGreaterThan(0, platform.LogServicePolls);
             Assert.IsTrue(platform.SyncedFilesystems);
             Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
 
@@ -766,6 +784,13 @@ public sealed class BootstrapControllerTests
         public int PendingOrphansToReap { get; set; }
         public int PendingHotplugEvents { get; set; }
         public int HotplugPollCalls { get; private set; }
+        public int LogServiceStarts { get; private set; }
+        public int LogServicePolls { get; private set; }
+
+        public void StartLogService() => LogServiceStarts++;
+
+        public void PollLogService() => LogServicePolls++;
+
         public bool SyncedFilesystems { get; private set; }
         public RebootCommand? ExecutedReboot { get; private set; }
         public List<string> BuildCalls { get; } = [];

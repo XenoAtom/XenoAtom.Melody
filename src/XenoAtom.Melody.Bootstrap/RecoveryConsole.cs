@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Globalization;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
@@ -47,6 +48,7 @@ public sealed class RecoveryConsole
     private readonly Func<string>? _disksProvider;
     private readonly Func<string, bool, CancellationToken, Task<(bool Succeeded, string Message)>>? _installHandler;
     private readonly Func<string>? _crashesProvider;
+    private readonly Func<int, bool, string>? _logProvider;
 
     /// <summary>
     /// Initializes a new <see cref="RecoveryConsole"/>.
@@ -59,7 +61,8 @@ public sealed class RecoveryConsole
         Func<(bool Succeeded, string Message)> rollbackHandler,
         Func<string>? disksProvider = null,
         Func<string, bool, CancellationToken, Task<(bool Succeeded, string Message)>>? installHandler = null,
-        Func<string>? crashesProvider = null)
+        Func<string>? crashesProvider = null,
+        Func<int, bool, string>? logProvider = null)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
@@ -75,6 +78,7 @@ public sealed class RecoveryConsole
         _disksProvider = disksProvider;
         _installHandler = installHandler;
         _crashesProvider = crashesProvider;
+        _logProvider = logProvider;
     }
 
     /// <summary>
@@ -120,7 +124,8 @@ public sealed class RecoveryConsole
                     case "help":
                         await _output.WriteLineAsync("Available commands:").ConfigureAwait(false);
                         await _output.WriteLineAsync("  status        - Show boot record, active generation, and kernel features").ConfigureAwait(false);
-                        await _output.WriteLineAsync("  logs          - Show the latest log messages").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  logs          - Show the latest messages of PID 1").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  logs <boot> [warnings] - Show the stored messages of all processes: 0 for this boot, -1 for the one before").ConfigureAwait(false);
                         await _output.WriteLineAsync("  crashes       - List crash reports and show the newest one").ConfigureAwait(false);
                         await _output.WriteLineAsync("  disks         - List detected block storage devices and partition status").ConfigureAwait(false);
                         await _output.WriteLineAsync("  retry         - Retry the failed boot step without rebuilding or rolling back").ConfigureAwait(false);
@@ -181,7 +186,7 @@ public sealed class RecoveryConsole
                         break;
 
                     case "logs":
-                        await _output.WriteLineAsync(SystemLog.FormatRecent(100)).ConfigureAwait(false);
+                        await _output.WriteLineAsync(FormatLogs(parts)).ConfigureAwait(false);
                         break;
 
                     case "crashes":
@@ -239,5 +244,18 @@ public sealed class RecoveryConsole
         }
 
         return RecoveryAction.Exit;
+    }
+
+    // Without a boot, the messages come from the memory of PID 1: this works even when nothing else does.
+    private string FormatLogs(string[] command)
+    {
+        if (command.Length == 1) return SystemLog.FormatRecent(100);
+        if (command.Length > 3 || !int.TryParse(command[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int boot) || boot > 0 ||
+            (command.Length == 3 && !command[2].Equals("warnings", StringComparison.OrdinalIgnoreCase)))
+        {
+            return "Usage: logs [<boot> [warnings]], where <boot> is 0 for this boot and -1 for the one before.";
+        }
+
+        return _logProvider?.Invoke(boot, command.Length == 3) ?? "The log service is unavailable.";
     }
 }

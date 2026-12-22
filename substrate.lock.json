@@ -540,6 +540,16 @@
             "apkChecksum": "Q1IO928B\u002Bkr9SsFu0VqshoXDZYd0w=",
             "license": "GPL-3.0-or-later",
             "purpose": "FAT32 EFI System Partition formatter (mkfs.fat) for Melody Installer"
+          },
+          {
+            "name": "sqlite-libs",
+            "version": "3.54.1-r1",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/sqlite-libs-3.54.1-r1.apk",
+            "sha256": "043c7afb6f3397f4d21f11cb5ddcd00de36a9b2d82477c73dee37b46b9bad236",
+            "apkChecksum": "Q15LPCagr7Jg8ZFyTwQ2ytnlWh4Yo=",
+            "license": "blessing",
+            "purpose": "SQLite database engine of the log service"
           }
         ],
         "optionalPackages": {
@@ -1160,6 +1170,16 @@
             "apkChecksum": "Q1E7vGz26JnrCVBIDMkrE0ryPuA1E=",
             "license": "GPL-3.0-or-later",
             "purpose": "FAT32 EFI System Partition formatter (mkfs.fat) for Melody Installer"
+          },
+          {
+            "name": "sqlite-libs",
+            "version": "3.54.1-r1",
+            "repository": "main",
+            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/sqlite-libs-3.54.1-r1.apk",
+            "sha256": "77338193d8602310a5b9ce34cba8c195af92831ef1aaf2edd14fb691d2da8425",
+            "apkChecksum": "Q18pAAlDcs00dP6tIIbI3ZBSQIlSU=",
+            "license": "blessing",
+            "purpose": "SQLite database engine of the log service"
           }
         ],
         "optionalPackages": {

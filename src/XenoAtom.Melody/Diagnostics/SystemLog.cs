@@ -11,8 +11,8 @@ using XenoAtom.Logging.Writers;
 namespace XenoAtom.Melody.Diagnostics;
 
 /// <summary>
-/// Configures XenoAtom.Logging for the processes of the system: the console, the latest messages in memory and, for PID 1, the
-/// kernel log.
+/// Configures XenoAtom.Logging for the processes of the system: the console, the latest messages in memory, the log service and,
+/// for PID 1, the kernel log.
 /// </summary>
 /// <remarks>
 /// Logging is synchronous: a message is on the console and in the kernel log when the log call returns, so a crash that follows
@@ -28,9 +28,10 @@ public static class SystemLog
     /// <summary>Starts logging. Loggers obtained before this call work after it.</summary>
     /// <param name="console">Receives one line for each message.</param>
     /// <param name="kernelLog">Receives the messages from <see cref="LogLevel.Info"/>, or <see langword="null"/>.</param>
+    /// <param name="service">Sends the messages to the log service, or <see langword="null"/>.</param>
     /// <returns><see langword="false"/> if logging cannot start. Log calls then do nothing.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="console"/> is null.</exception>
-    public static bool Start(TextWriter console, KernelLog? kernelLog = null)
+    public static bool Start(TextWriter console, KernelLog? kernelLog = null, LogServiceWriter? service = null)
     {
         ArgumentNullException.ThrowIfNull(console);
         try
@@ -42,9 +43,10 @@ public static class SystemLog
                 ErrorHandler = error => kernelLog?.Write(LogLevel.Error, $"A log writer failed: {error.Exception.Message}"),
             };
             config.RootLogger.MinimumLevel = LogLevel.Debug;
-            // Memory and the kernel first: a console can block.
+            // The console last: it can block.
             config.RootLogger.Writers.Add(memory);
             if (kernelLog is not null) config.RootLogger.Writers.Add(new KernelLogWriter(kernelLog));
+            if (service is not null) config.RootLogger.Writers.Add(service);
             config.RootLogger.Writers.Add(new ConsoleLogWriter(console));
             LogManager.Initialize(config);
             _memory = memory;
@@ -116,7 +118,7 @@ public static class SystemLog
         return line.ToString();
     }
 
-    private static string Tag(LogLevel level) => level switch
+    internal static string Tag(LogLevel level) => level switch
     {
         LogLevel.Trace => "TRC",
         LogLevel.Debug => "DBG",

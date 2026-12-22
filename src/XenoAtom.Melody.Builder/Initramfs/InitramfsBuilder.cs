@@ -76,7 +76,7 @@ public sealed class InitramfsBuildOptions
 /// </summary>
 public sealed class InitramfsBuilder
 {
-    private static readonly UnixFileMode Mode0755 =
+    internal static readonly UnixFileMode Mode0755 =
         UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
         UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
         UnixFileMode.OtherRead | UnixFileMode.OtherExecute;

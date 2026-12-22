@@ -22,7 +22,7 @@ public static class Program
     /// </summary>
     public static async Task<int> Main()
     {
-        _ = SystemLog.Start(Console.Out);
+        _ = SystemLog.Start(Console.Out, service: LogServiceWriter.FromEnvironment());
         AppDomain.CurrentDomain.UnhandledException += static (_, e) => Log.Fatal(e.ExceptionObject, "Unhandled exception.");
         var options = new MelodySystemHostOptions
         {

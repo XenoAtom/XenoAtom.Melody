@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using XenoAtom.Linux;
@@ -64,6 +65,9 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         _deviceManager = deviceManager ?? new DeviceManager(moduleLoader: moduleLoader);
     }
 
+    /// <summary>The log service, or <see langword="null"/> to run without one.</summary>
+    internal LogServiceHost? LogService { get; init; }
+
     /// <inheritdoc />
     public EarlySystemInitReport InitializeEarlySystem(BootConfig config)
     {
@@ -73,20 +77,20 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         if (_crashReporter is null && report.Mounts.All(static mount => mount.Succeeded))
         {
             StartCrashReporter(config);
-            ReadKernelCrashes(config, report.KernelFeatures.KernelRelease);
+            ReadKernelCrashes(config);
         }
 
         return report;
     }
 
     // Before the devices: their drivers are the most likely to bring the kernel down.
-    private void ReadKernelCrashes(BootConfig config, string? kernelRelease)
+    private void ReadKernelCrashes(BootConfig config)
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return;
         try
         {
             string? unavailable = config.EfiCrashLogEnabled
-                ? _kernelCrashes.Enable(_deviceManager.ModuleLoader, kernelRelease ?? string.Empty)
+                ? _kernelCrashes.Enable(_deviceManager.ModuleLoader, _kernelRelease ?? string.Empty)
                 : "disabled on the kernel command line";
             if (unavailable is not null) CrashLog.Warn($"The log of a kernel panic will not survive a restart: {unavailable}.");
             _kernelCrashes.Read();
@@ -118,6 +122,25 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             CrashLog.Error(ex, "The kernel failures of the earlier boots cannot be saved.");
         }
     }
+
+    /// <inheritdoc />
+    public void StartLogService()
+    {
+        try
+        {
+            LogService?.Start(CrashReporter.IsDiskMount("/melody"), _kernelRelease ?? string.Empty);
+        }
+        catch (LinuxException ex)
+        {
+            BootstrapLog.Error(ex, "The log service cannot start.");
+        }
+    }
+
+    /// <inheritdoc />
+    public void PollLogService() => LogService?.Poll();
+
+    /// <inheritdoc />
+    public string QueryLog(int boot, bool warningsOnly) => LogService?.Query(boot, warningsOnly) ?? "The log service is unavailable.";
 
     private void StartCrashReporter(BootConfig config)
     {
@@ -807,7 +830,16 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         // even if open returned 0, 1 or 2. ComponentSupervisor supplies /dev/null without a console.
         using OwnedFd? console = OpenSystemConsole();
         using FdPin? pin = console?.Pin();
-        FdMapping[] consoleFds = pin is null ? [] : [new(pin.Fd, 0), new(pin.Fd, 1), new(pin.Fd, 2)];
+        List<FdMapping> descriptors = pin is null ? [] : [new(pin.Fd, 0), new(pin.Fd, 1), new(pin.Fd, 2)];
+
+        LogServiceHost.Source? logSource = null;
+        using OwnedFd? logSocket = LogService?.OpenSource(out logSource);
+        using FdPin? logPin = logSocket?.Pin();
+        if (logPin is not null)
+        {
+            descriptors.Add(new(logPin.Fd, LogServiceProtocol.SourceFd));
+            env[LogServiceWriter.SocketEnvironmentVariable] = LogServiceProtocol.SourceFd.ToString(CultureInfo.InvariantCulture);
+        }
 
         var spec = new ComponentLaunchSpec
         {
@@ -817,12 +849,27 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             Environment = env,
             Uid = 0,
             Gid = 0,
-            ExtraFdMappings = consoleFds,
+            ExtraFdMappings = descriptors,
         };
 
         // Every component of a generation ends before PID 1 launches the next one, so this is the generation of all of them.
         if (_crashReporter is not null) _crashReporter.GenerationId = generationId;
-        return new SupervisedSystemProcessHandle(_supervisor.Launch(spec), _cgroupManager);
+        SupervisedProcess process;
+        try
+        {
+            process = _supervisor.Launch(spec);
+        }
+        catch
+        {
+            logSource?.Dispose();
+            throw;
+        }
+
+        if (logSource is not null) LogService!.Register(logSource, new LogSource(spec.Grant.ComponentId, generationId, "XenoAtom.Melody.System", process.Pid));
+        return new SupervisedSystemProcessHandle(process, _cgroupManager, () =>
+        {
+            if (logSource is not null) LogService!.Close(logSource);
+        });
     }
 
     // Ends PID 1 like a defect would, to check on a machine that the reason survives the restart.
@@ -899,6 +946,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             return;
         }
 
+        // The log is on /melody, so its last messages must be there before the sync.
+        LogService?.Stop();
         SyncFilesystems();
         LinuxResult result = LinuxProcess.Reboot(command);
         if (result.IsError && !_rebootFailed)
@@ -932,9 +981,11 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     {
         private readonly SupervisedProcess _process;
         private readonly CgroupManager _cgroupManager;
+        private readonly Action _ended;
 
-        public SupervisedSystemProcessHandle(SupervisedProcess process, CgroupManager cgroupManager)
+        public SupervisedSystemProcessHandle(SupervisedProcess process, CgroupManager cgroupManager, Action ended)
         {
+            _ended = ended;
             _process = process;
             _cgroupManager = cgroupManager;
         }
@@ -963,7 +1014,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             finally
             {
                 // Even if Stage 2's own group failed to drain, try every component it left behind.
-                _cgroupManager.KillAndRemoveAllCgroups(TimeSpan.FromSeconds(3));
+                try { _cgroupManager.KillAndRemoveAllCgroups(TimeSpan.FromSeconds(3)); }
+                finally { _ended(); }
             }
         }
 

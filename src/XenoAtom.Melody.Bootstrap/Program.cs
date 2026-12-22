@@ -27,7 +27,8 @@ public static class Program
         // The kernel log first, without XenoAtom.Logging: whatever ends PID 1, the kernel panics and saves it for the next boot.
         KernelLog? kernelLog = KernelLog.TryOpen("melody-init");
         AppDomain.CurrentDomain.UnhandledException += (_, e) => kernelLog?.Write(LogLevel.Fatal, FormatUnhandledException(e.ExceptionObject));
-        _ = SystemLog.Start(Console.Out, kernelLog);
+        using var logService = new LogServiceHost();
+        _ = SystemLog.Start(Console.Out, kernelLog, logService.CreateWriter());
 
         // Mount /proc before reading /proc/cmdline so kernel boot flags (melody.*) are visible at PID 1.
         _ = EarlySystemInit.EnsureProcMounted();
@@ -35,7 +36,7 @@ public static class Program
 
         var generationStore = new GenerationStore("/melody/bin", config.MaxAttempts);
         var buildOptions = new BuildWorkerOptions();
-        var platform = new LinuxBootstrapPlatform(generationStore, buildOptions);
+        var platform = new LinuxBootstrapPlatform(generationStore, buildOptions) { LogService = logService };
 
         var controller = new BootstrapController(
             config,
