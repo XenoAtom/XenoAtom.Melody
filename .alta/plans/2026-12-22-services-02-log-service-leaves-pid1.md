@@ -164,9 +164,9 @@ Boot tests, with `vm.LogsAsync(boot, warningsOnly)` over the development channel
 
 Unit tests: escaped bytes, two names with kernel records in between, a message cut into three records, an open message at a commit, the same copy imported twice, a copy that ends in the middle of a line, a copy with a wrong first line.
 
-- [ ] All tests above pass, and the tests of plan 1 still do.
-- [ ] `grep -ri logservice src/XenoAtom.Melody.Bootstrap` finds nothing.
-- [ ] By hand: `melody-builder dev`, then the tool `guest_logs` shows PID 1, System and the kernel in the order of time.
+- [x] All tests above pass, and the tests of plan 1 still do.
+- [x] `grep -ri logservice src/XenoAtom.Melody.Bootstrap` finds nothing.
+- [x] By hand: `melody-builder dev`, then the tool `guest_logs` shows PID 1, System and the kernel in the order of time.
 
 ## Parts for sub-sessions
 
