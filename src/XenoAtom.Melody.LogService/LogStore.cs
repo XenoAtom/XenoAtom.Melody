@@ -44,7 +44,6 @@ internal sealed class LogStore : IDisposable
     private const int PageSize = 4096;
     private const long RetryDelayMs = 10_000;
     private const long FlushIntervalMs = 10_000;
-    private const int SortedMessages = 5000;
 
     private const string Schema = """
         CREATE TABLE boot(
@@ -256,15 +255,16 @@ internal sealed class LogStore : IDisposable
         lines.Add(string.Create(CultureInfo.InvariantCulture,
             $"The boot of {DateTime.UnixEpoch.AddMicroseconds(boots.GetInt64(1)):yyyy-MM-dd HH:mm:ss} UTC (kernel {boots.GetText(2)}) {state}."));
 
-        // Sources arrive one after the other: the messages of the kernel come in one block when the service starts. So the latest
-        // messages are among the last ones stored, but not in this order. Without the inner limit, this would sort the whole boot.
+        // A whole kernel backlog can arrive after the newest error. Select by time across the boot,
+        // keeping only rowids and sort keys in the top-N sort, not thousands of 32 KiB messages.
         using Statement messages = _database.Prepare($"""
-            SELECT * FROM (
-                SELECT l.monotonic, l.level, s.component, l.logger, l.event_id, l.text, l.exception, l.id
-                FROM log l JOIN source s ON s.id = l.source
+            SELECT l.monotonic, l.level, s.component, l.logger, l.event_id, l.text, l.exception
+            FROM log l JOIN source s ON s.id = l.source
+            WHERE l.id IN (
+                SELECT l.id FROM log l JOIN source s ON s.id = l.source
                 WHERE s.boot = ?{(query.WarningsOnly ? " AND l.level >= 4" : "")}
-                ORDER BY l.id DESC LIMIT {SortedMessages})
-            ORDER BY 1 DESC, 8 DESC LIMIT ?
+                ORDER BY l.monotonic DESC, l.id DESC LIMIT ?)
+            ORDER BY l.monotonic DESC, l.id DESC
             """).Bind(1, boot).Bind(2, Math.Clamp(query.Count, 1, 1000));
         var found = new List<string>();
         while (messages.Step())

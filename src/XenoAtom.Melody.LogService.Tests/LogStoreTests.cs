@@ -53,6 +53,19 @@ public sealed class LogStoreTests
     }
 
     [TestMethod]
+    public void ADelayedSourceCannotHideLaterMessages()
+    {
+        using LogStore store = Open("boot-1");
+        StoredSource init = store.AddSource(Init);
+        StoredSource other = store.AddSource(new LogSource("other", "", "other", 2));
+        Add(store, init, 6000, LogLevel.Error, "latest");
+        for (int i = 0; i < 5000; i++) Add(store, other, i, LogLevel.Info, "older");
+
+        string[] lines = [.. store.Query(new LogQuery(1, 0, false, 2))];
+        StringAssert.EndsWith(lines[^1], "latest");
+    }
+
+    [TestMethod]
     public void AQueryShowsTheLatestMessagesInTheOrderOfTheirTime()
     {
         using LogStore store = Open("boot-1");
