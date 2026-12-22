@@ -72,6 +72,16 @@ public sealed class MelodyVm : IAsyncDisposable
     internal string Folder { get; }
 
     /// <summary>
+    /// Gets the address of the development channel.
+    /// </summary>
+    internal string DevChannelEndpoint => _runner.Plan.DevChannelEndpoint!;
+
+    /// <summary>
+    /// Gets the number of the QEMU process, or <see langword="null"/> after the end of the machine.
+    /// </summary>
+    internal int? ProcessId => _runner.ProcessId;
+
+    /// <summary>
     /// Gets the file with the text of the console. It is complete after the end of the machine.
     /// </summary>
     internal string SerialLogPath => Path.Combine(Folder, "serial.log");
@@ -123,10 +133,11 @@ public sealed class MelodyVm : IAsyncDisposable
     /// </summary>
     /// <returns>The generation, the display and the services.</returns>
     /// <exception cref="OperationCanceledException">System did not answer. It answers once its generation is confirmed.</exception>
+    /// <exception cref="AssertFailedException">QEMU ended. The message has the last lines of the console.</exception>
     public async Task<GuestInspectResult> InspectAsync()
     {
         using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
-        var stream = await ConnectAsync(_runner.Plan.DevChannelEndpoint!, timeout.Token);
+        var stream = await ConnectAsync(DevChannelEndpoint, timeout.Token);
         await using var client = new MelodyGuestChannelClient(stream);
         return await client.InspectAsync(cancellationToken: timeout.Token);
     }
@@ -259,37 +270,43 @@ public sealed class MelodyVm : IAsyncDisposable
 
                 // Or it answers, and this QEMU ends without its serial log.
                 while (runner.IsRunning && !File.Exists(plan.SerialLogPath)) await Task.Delay(10, timeout.Token);
-                if (runner.IsRunning) return qmp;
+                if (runner.IsRunning)
+                {
+                    var connected = qmp;
+                    qmp = null;
+                    return connected;
+                }
             }
             catch (Exception exception) when (exception is SocketException or IOException or QmpException ||
                                               (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested))
             {
-                if (clock.Elapsed > StartTimeout)
-                {
-                    if (qmp is not null) await qmp.DisposeAsync();
-                    throw new TimeoutException($"QEMU did not answer within {StartTimeout.TotalSeconds:0} s.", exception);
-                }
+                if (clock.Elapsed > StartTimeout) throw new TimeoutException($"QEMU did not answer within {StartTimeout.TotalSeconds:0} s.", exception);
+            }
+            finally
+            {
+                if (qmp is not null) await qmp.DisposeAsync();
             }
 
-            if (qmp is not null) await qmp.DisposeAsync();
             await Task.Delay(10, cancellationToken);
         }
 
         return null;
     }
 
-    private static async Task<Stream> ConnectAsync(string endpoint, CancellationToken cancellationToken)
+    private async Task<Stream> ConnectAsync(string endpoint, CancellationToken cancellationToken)
     {
         EndPoint address = Path.IsPathFullyQualified(endpoint) ? new UnixDomainSocketEndPoint(endpoint) : IPEndPoint.Parse(endpoint);
         var socket = new Socket(address.AddressFamily, SocketType.Stream, address is IPEndPoint ? ProtocolType.Tcp : ProtocolType.Unspecified);
         try
         {
             await socket.ConnectAsync(address, cancellationToken);
+            Console.ThrowIfEnded(); // Another program can have the port of a QEMU that ended.
             return new NetworkStream(socket, ownsSocket: true);
         }
-        catch
+        catch (Exception exception)
         {
             socket.Dispose();
+            if (exception is SocketException) Console.ThrowIfEnded();
             throw;
         }
     }
