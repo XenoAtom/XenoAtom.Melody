@@ -108,10 +108,11 @@ public sealed class DevWorkflowTests
     public void DevOrchestrator_ResolveVmStateDirectoryShortensLongUnixSocketPaths()
     {
         var deepOut = Path.Combine(Path.GetTempPath(), new string('a', 40), new string('b', 40), "out");
-        var linuxVmDir = MelodyDevOrchestrator.ResolveVmStateDirectory(deepOut, HostPlatform.Linux);
+        var options = new MelodyDevOptions { LockPath = "", CacheDirectory = "", OutputDirectory = deepOut };
+        var linuxVmDir = MelodyDevOrchestrator.ResolveVmStateDirectory(options, HostPlatform.Linux);
         Assert.IsTrue(Encoding.UTF8.GetByteCount(Path.Combine(linuxVmDir, "serial.sock")) <= 96);
 
-        var winVmDir = MelodyDevOrchestrator.ResolveVmStateDirectory(deepOut, HostPlatform.Windows);
+        var winVmDir = MelodyDevOrchestrator.ResolveVmStateDirectory(options, HostPlatform.Windows);
         Assert.AreEqual(Path.Combine(Path.GetFullPath(deepOut), "vm"), winVmDir);
     }
 

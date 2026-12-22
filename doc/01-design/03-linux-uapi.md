@@ -121,7 +121,9 @@ No `liburing` dependency is required to map SQ/CQ rings, but correctness is a su
 
 ## Verification
 
-Windows/macOS can build managed code and the shim and run codec/layout tests, but cannot validate Linux semantics. Run native ABI comparison and integration suites in Linux/QEMU on both architectures and both libc substrates. Cover spawn failure cleanup, inheritance, concurrent FD disposal, sandbox denial, async cancellation, and kernel-feature absence. Record skipped host-only tests distinctly. The tests of a confined build worker need root and a cgroup to write to: run them in a disposable VM with Linux 7.1 or later and `MELODY_TEST_CGROUP_ROOT=/sys/fs/cgroup`.
+Windows/macOS can build managed code and the shim and run codec/layout tests, but cannot validate Linux semantics. Run native ABI comparison and integration suites in Linux/QEMU on both architectures and both libc substrates. Cover spawn failure cleanup, inheritance, concurrent FD disposal, sandbox denial, async cancellation, and kernel-feature absence. Record skipped host-only tests distinctly.
+
+Many of these tests need root, a cgroup to write to and Linux 7.1 or later. The [boot tests](06-build-qemu-and-mcp.md#boot-tests) run them in a disposable VM with the x86_64 kernel of Melody, on every host with QEMU. To run them on another machine that can be thrown away, set `MELODY_TEST_CGROUP_ROOT=/sys/fs/cgroup`.
 
 [^autokill]: [`CLONE_AUTOREAP`, `CLONE_NNP` and `CLONE_PIDFD_AUTOKILL`](https://lwn.net/Articles/1059673/); [checks in `kernel/fork.c`](https://github.com/torvalds/linux/blob/v7.3/kernel/fork.c).
 [^coredump]: [`core_pattern` in the sysctl documentation](https://docs.kernel.org/7.3/admin-guide/sysctl/kernel.html#core-pattern), [`include/uapi/linux/coredump.h`](https://github.com/torvalds/linux/blob/v7.3/include/uapi/linux/coredump.h) and [`fs/coredump.c`](https://github.com/torvalds/linux/blob/v7.3/fs/coredump.c).

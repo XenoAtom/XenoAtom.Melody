@@ -9,8 +9,8 @@ Run ordinary solution commands from `src` (or pass `src/XenoAtom.Melody.slnx`) s
 | Command | Contract |
 | :--- | :--- |
 | `dotnet build -c Release -warnaserror` | Managed projects (plus incremental Linux `libxenoatom_linux.so` shim build on Linux hosts); no hidden OS-image/QEMU download or NativeAOT publish |
-| `dotnet test -c Release --no-build` | Cross-host tests; skips Linux-only or missing-ICD/QEMU tests cleanly on hosts that lack them; full Linux suite runs in `ubuntu-latest` CI |
-| `dotnet run --project src/XenoAtom.Melody.Builder -- dev` | End-to-end single command on Windows, Linux, and macOS: fetches pinned Alpine `v3.25` substrate, `.NET 11` runtime, and Zig `0.14.0`, cross-builds Stage 1 NativeAOT `/init` + `libxenoatom_linux.so` + Stage 2, emits a production split image (`out/dev-<arch>/{vmlinuz,initramfs.cpio.zst,melody-os.erofs}` — ~10 MiB zstd boot initramfs + demand-paged read-only EROFS OS image), ensures QEMU (`winget`/`apt-get`/`apk`/`dnf`/`pacman`/`brew`), probes `/dev/kvm`/WHPX/HVF with TCG fallback (`+rdrand`, `sata=off`, `loglevel=3`, `--verbose-kernel` opt-in), and boots windowed (or auto-headless on Linux without `DISPLAY`/`WAYLAND_DISPLAY`) with live serial streaming. Pass `--persistent` (or `--disk <path> --disk-size <MiB>`) to attach a persistent `virtio-blk` disk formatted on first boot by the in-guest Melody Installer (`melody.install=auto`). Also wired as default F5 profile in `Properties/launchSettings.json` |
+| `dotnet test -c Release --no-build` | Cross-host tests and, with QEMU, the [boot tests](#boot-tests), whose first run downloads the pinned artifacts like `dev`; skips Linux-only or missing-ICD/QEMU tests cleanly on hosts that lack them; full Linux suite runs in `ubuntu-latest` CI |
+| `dotnet run --project src/XenoAtom.Melody.Builder -- dev` | End-to-end single command on Windows, Linux, and macOS: fetches pinned Alpine `v3.25` substrate, `.NET 11` runtime, and Zig `0.14.0`, cross-builds Stage 1 NativeAOT `/init` + `libxenoatom_linux.so` + Stage 2, emits a production split image (`out/dev-<arch>/{vmlinuz,initramfs.cpio.zst,melody-os.erofs}` — ~10 MiB zstd boot initramfs + demand-paged read-only EROFS OS image), ensures QEMU (`winget`/`apt-get`/`apk`/`dnf`/`pacman`/`brew`), probes `/dev/kvm`/WHPX/HVF with TCG fallback (`+rdrand`, `sata=off`, `loglevel=3`, `--verbose-kernel` opt-in), and boots windowed (or auto-headless on Linux without `DISPLAY`/`WAYLAND_DISPLAY`) with live serial streaming. Pass `--persistent` (or `--disk <path> --disk-size <MiB>`) to attach a persistent `virtio-blk` disk formatted on first boot by the in-guest Melody Installer (`melody.install=auto`). `--append "<arguments>"` adds to the end of the kernel command line. Also wired as default F5 profile in `Properties/launchSettings.json` |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- usb` | Build a flashable UEFI image for bare metal, with GPU drivers and firmware; `--test-qemu` boots it in QEMU. See [Storage and UEFI](#storage-and-uefi) |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- build` | Fetch/verify pinned packages, assemble compressed module tree + Alpine rootfs + shim + supplied `/init`, audit ELF64 closure, emit `vmlinuz` + `initramfs.cpio.gz` (and optional UEFI GPT/FAT32 disk); pass `--with-managed-os` to also pack the prebuilt `.NET 11` runtime, content-addressed `XenoAtom.Melody.App`, Stage 2 host generation + `generation-manifest.json`, and `/melody/apps/melody.demo/` |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- run` | Launch an explicit kernel/initrd or UEFI disk using a typed cross-platform QEMU profile |
@@ -71,7 +71,7 @@ melody-builder dev --arch aarch64 --uefi --disk ./arm64.img --no-run
 melody-builder dev --arch aarch64 --uefi --disk ./arm64.img --no-build
 ```
 
-- **Disk ownership:** A UEFI build refuses to replace *any* existing image, including `out/dev-<arch>/melody-uefi.img`. Use a new path to rebuild. A custom `--disk` implies persistence on creation. The minimum `--disk-size` is 128 MiB for UEFI data (130 MiB for a direct-boot disk including the ESP and GPT margins). `--no-build` checks the existing GPT, target architecture and fallback loader; it cannot change the ESP command line, resize the disk or add a partition. `--persistent` then requires an existing third partition.
+- **Disk ownership:** A UEFI build refuses to replace *any* existing image, including `out/dev-<arch>/melody-uefi.img`. Use a new path to rebuild. A custom `--disk` implies persistence on creation. The minimum `--disk-size` is 128 MiB for UEFI data (130 MiB for a direct-boot disk including the ESP and GPT margins). `--no-build` checks the existing GPT, target architecture and fallback loader; it cannot change the ESP command line (so it rejects `--append`), resize the disk or add a partition. `--persistent` then requires an existing third partition.
 - **First boot:** With `melody.install=auto`, Stage 1 selects the writable parent of the mounted `MelodyOS`, not another disk. It verifies both GPT copies and reads the entire data partition before formatting a blank `MelodyData`. This one-time check scales with partition size. A later boot mounts ext4 directly. Neither `melody.install_force=1` nor the recovery installer will repartition a recognized standalone disk.
 - **Firmware:** Auto-discovery looks for matching raw split OVMF/AAVMF files beside QEMU and in system firmware directories. To override, use `--firmware-code <path> --firmware-vars <clean-template>`; known code names can infer a sibling template. ARM64 `virt` needs **two 64 MiB** pflash files and uses `ttyAMA0` (x64: `ttyS0`). Under the VM lock the runner refreshes `vm/uefi-vars.fd` from the template, then boots `virtio-blk` with `bootindex=1` and no `-kernel`, `-initrd` or `-append`. Use a clean template without custom boot entries. This unsigned loader does not implement Secure Boot.
 - **Flashable bare-metal USB image (`melody-builder usb`):** Emits a ready-to-flash UEFI GPT raw image (`out/usb-<arch>/melody-usb-<arch>.img`) preconfigured for real hardware: bare-metal GPU kernel modules (`drm-hw`: `i915`, `xe`, `amdgpu`, `nouveau`, ARM64 SoC GPUs) + pinned `/lib/firmware` microcode + Vulkan ICDs, `melody.mode=standard` (no dev channel), `console=tty0` ahead of serial (`ttyS0`/`ttyAMA0`), and a default 512 MiB blank `MelodyData` partition (omit with `--stateless`, customize with `--disk-size <MiB>`). Write the `.img` directly to a USB drive (`dd`, Rufus DD-image mode, or BalenaEtcher) and boot via UEFI (disable Secure Boot). `GptDiskFormatter.Inspect` validates both primary and image-end backup GPT copies even when flashed onto a larger physical USB stick (`Primary.AlternateLBA < lastLba`), while still rejecting truncated images; Stage 1 waits up to 10 s for slower USB `xhci -> usb-storage -> sd_mod` enumeration and binds `melody.install=auto` strictly to the USB drive's own `MelodyData` partition without touching internal host disks. Pass `--test-qemu` (or `--no-build --test-qemu`) to verify booting off emulated xHCI USB 3.0 (`qemu-xhci` + `usb-storage`) under blank-NVRAM OVMF/AAVMF.
@@ -94,7 +94,7 @@ The builder generates a typed argument vector, not one “universal” command:
 
 | Profile Item | Required Selection |
 | :--- | :--- |
-| Machine/CPU | x64 `q35` versus arm64 `virt`; accelerator-compatible CPU; TCG fallback |
+| Machine/CPU | x64 `q35` versus arm64 `virt`; accelerator-compatible CPU with the features of x86-64-v3, for which the libraries of .NET 11 are compiled; TCG fallback |
 | Boot | Correct kernel format, initramfs compression, `rdinit=/init`, [`panic=10 printk.devkmsg=on`](02-boot-and-self-hosting.md#failures-of-pid-1); `ttyS0` on the x64 profile versus the actual arm64 UART (commonly `ttyAMA0`) |
 | Devices | virtio block, one selected GPU, keyboard/tablet, virtio-serial, virtio-rng; verify guest modules before launch |
 | State | Read-only substrate where applicable; private writable data/firmware state per VM; no shared writable image between runs |
@@ -109,6 +109,45 @@ Use virtio-serial for portable sync; 9p/virtiofs are optional. Require TCG corre
 Upstream QEMU has no uniform official portable bundle across all hosts.[^qemu-download] `QemuProvisioner` locates an existing install (`MELODY_QEMU_PATH`, `PATH`, `C:\Program Files\qemu`, `/opt/homebrew/bin`, `/usr/bin`, `/usr/local/bin`, `/usr/libexec`) and, in `melody-builder dev` (when online and unless `--no-install-qemu` is passed), automatically installs QEMU via the host's official package manager (`winget` on Windows, `brew` on macOS, or `apt-get`/`apk`/`dnf`/`pacman` on Linux).
 
 `QemuProfileBuilder.DetectHostAccelerationAvailable` probes `/dev/kvm` read/write access on Linux so `accel=auto` selects KVM when permitted and falls back cleanly to TCG otherwise. On Unix hosts, `MelodyDevOrchestrator` keeps per-VM `AF_UNIX` socket directories under the 108-byte `sun_path` limit (shortening to `/tmp/melody-vm-<hash>` when workspace paths are deep) and falls back to headless mode if neither `DISPLAY` nor `WAYLAND_DISPLAY` is set. On Windows, control channels bind strictly to loopback `127.0.0.1` (`QmpClient` also guards against peer EOF racing an already-received reply such as `quit`). Keep control channels private and restrict output paths to runner-owned locations.
+
+## Boot Tests
+
+`XenoAtom.Melody.VmTests` builds an image of the current sources, starts it in QEMU exactly like `dev`, and checks a boot from a blank disk, a power cut, a crash of Stage 2 and the rollback of a bad update. It also runs the tests that need Linux and root on the x86_64 kernel of Melody. All of it is part of `dotnet test`:
+
+```sh
+cd src
+dotnet test -c Release                               # everything
+dotnet test XenoAtom.Melody.VmTests -c Release       # only the boot tests
+dotnet test -c Release --filter "TestCategory!=VM"   # everything else
+```
+
+| Variable | Effect |
+| :--- | :--- |
+| `MELODY_VM_TESTS=0` | The boot tests are inconclusive, as without QEMU |
+| `MELODY_VM_IMAGE=<folder>` | Use the image in the output folder of `dev` instead of building one. The test of the rollback still builds its update |
+| `MELODY_VM_COUNT=<n>` | How many VMs run at the same time. The default is 3, and they need up to 7 GiB of memory |
+| `MELODY_VM_TIMEOUT_FACTOR=<n>` | Multiplies the limits of the waits (60 seconds) and of the build of an image (10 minutes), for a slow PC or a slow first download |
+
+A test is a method in a class that derives from `VmTest`:
+
+```csharp
+using VmDisk disk = VmDisk.CreateBlank();
+await using (MelodyVm vm = await MelodyVm.StartAsync(new() { Disk = disk }))
+{
+    await vm.Console.WaitForAsync("Confirmed active generation");
+} // Ends QEMU at once, like a power cut
+
+await using MelodyVm again = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.recovery=1"] });
+await again.Console.WaitForAsync("melody-recovery> ");
+string status = await again.Console.RunAsync("status");
+```
+
+- **Waits:** Wait for a text, never for a time. `WaitForAsync` continues after its last match, so a second wait for the same text means its next occurrence. It fails after 60 seconds (six times longer with TCG), or at once when QEMU ends or the kernel panics, and shows the last 60 lines of the console. `RunAsync` uses one deadline for connecting to the serial input, typing the command and waiting for its reply; its timeout shows the console too.
+- **Failures:** A test that fails leaves `serial.log` and `screenshot.png` of each VM in `out/vm-tests/tests/<class>.<test>/` until the next run, and attaches them to its result.
+- **Faults:** The [kernel parameters for tests](02-boot-and-self-hosting.md#failures-of-pid-1) crash Stage 2 or open the recovery console. `VmImage.BuildAsync("label")` builds the same sources as another generation.
+- **Isolation:** Each VM has its own ports, disk and folder. A checkout runs the boot tests once at a time: a second run waits. The image is built in `out/vm-tests/artifacts` and not in `obj/` of the projects, which `dotnet test` uses at the same time.
+- **Interrupted runs:** `QemuRunner` writes the process id and start time of QEMU to `qemu.pid`. The next run ends the QEMU processes that are still there, and no others.
+- **Linux tests:** `LinuxTestImage` packs the kernel of the image, BusyBox, a reduced .NET SDK and the output of the test projects into one initramfs, which runs them as PID 1. BusyBox is in the `linux-tests` package group of `substrate.lock.json`, which no image of Melody contains. The projects are the `LinuxTestProject` items of `XenoAtom.Melody.VmTests.csproj`. A test that is inconclusive there for an unexpected reason is a failure.
 
 ## QMP and MCP
 

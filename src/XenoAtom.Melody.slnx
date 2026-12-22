@@ -49,4 +49,5 @@
   <Project Path="XenoAtom.Qmp.McpServer.Tests/XenoAtom.Qmp.McpServer.Tests.csproj" />
   <Project Path="XenoAtom.Melody.Builder/XenoAtom.Melody.Builder.csproj" />
   <Project Path="XenoAtom.Melody.Builder.Tests/XenoAtom.Melody.Builder.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.VmTests/XenoAtom.Melody.VmTests.csproj" />
 </Solution>

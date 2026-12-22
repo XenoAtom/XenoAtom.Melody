@@ -95,8 +95,9 @@ public sealed class AlpineArchitectureLock
     public List<LockedApkPackage> Packages { get; set; } = [];
 
     /// <summary>
-    /// Gets or sets optional named pinned package groups (for example <c>gpu-firmware</c> for bare-metal
-    /// Intel/AMD/NVIDIA GPU microcode) that are verified by <c>verify-lock</c> and packed only when requested.
+    /// Gets or sets optional named pinned package groups that are verified by <c>verify-lock</c> and packed only when requested:
+    /// <c>gpu-firmware</c> for bare-metal Intel/AMD/NVIDIA GPU microcode, and <c>linux-tests</c> for the image that runs the tests
+    /// on the kernel of Melody. An image of Melody never contains the latter.
     /// </summary>
     public Dictionary<string, List<LockedApkPackage>>? OptionalPackages { get; set; }
 }

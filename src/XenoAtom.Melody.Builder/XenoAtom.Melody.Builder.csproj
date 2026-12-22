@@ -10,6 +10,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="XenoAtom.Melody.Builder.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.VmTests" />
     <Compile Include="..\XenoAtom.Melody\Storage\ProtectiveMbr.cs" Link="Disk\ProtectiveMbr.cs" />
     <PackageReference Include="LibObjectFile" />
     <PackageReference Include="LTRData.DiscUtils.Core" />

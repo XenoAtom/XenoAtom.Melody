@@ -366,7 +366,9 @@ public static class QemuProfileBuilder
         var cpu = accel switch
         {
             "kvm" or "hvf" => "host",
-            "whpx" => "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,+xsave,+avx,+rdrand",
+            // WHPX has no "host" model. The libraries of .NET 11 are compiled for x86-64-v3: without all of its features, the runtime
+            // ignores that code and compiles the methods again at each start.
+            "whpx" => "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,+xsave,+avx,+rdrand,+avx2,+bmi1,+bmi2,+f16c,+fma,+abm,+movbe",
             _ => "max",
         };
         var consoleDevice = isX64 ? "ttyS0" : "ttyAMA0";

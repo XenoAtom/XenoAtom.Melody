@@ -4,6 +4,7 @@
 
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,6 +18,9 @@ namespace XenoAtom.Melody.Builder.Qemu;
 /// </summary>
 public sealed class QemuRunner : IAsyncDisposable, IDisposable
 {
+    private const string LockFileName = ".runner.lock";
+    private const string ProcessIdFileName = "qemu.pid";
+
     private readonly QemuLaunchPlan _plan;
     private Process? _process;
     private bool _disposed;
@@ -76,7 +80,7 @@ public sealed class QemuRunner : IAsyncDisposable, IDisposable
         HostPathSafety.RejectLinks(_plan.VmStateDirectory);
         if (OperatingSystem.IsWindows()) Directory.CreateDirectory(_plan.VmStateDirectory);
         else Directory.CreateDirectory(_plan.VmStateDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        var lockPath = Path.Combine(_plan.VmStateDirectory, ".runner.lock");
+        var lockPath = Path.Combine(_plan.VmStateDirectory, LockFileName);
         HostPathSafety.RejectLinks(lockPath);
         _stateLock ??= new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         if (FirmwareTemplate is not null)
@@ -131,16 +135,20 @@ public sealed class QemuRunner : IAsyncDisposable, IDisposable
             };
         }
 
+        var started = false;
         try
         {
-            if (!process.Start())
+            started = process.Start();
+            if (!started)
                 throw new InvalidOperationException($"Failed to start QEMU process '{_plan.ExecutablePath}'.");
+            WriteProcessId(process);
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
             _process = process;
         }
         catch
         {
+            if (started) Kill(process, TimeSpan.FromSeconds(3));
             process.Dispose();
             _stateLock.Dispose();
             _stateLock = null;
@@ -203,6 +211,7 @@ public sealed class QemuRunner : IAsyncDisposable, IDisposable
         }
         finally
         {
+            DeleteProcessIdIfEnded(process);
             process.Dispose();
             _process = null;
             CleanupStaleSockets();
@@ -224,22 +233,9 @@ public sealed class QemuRunner : IAsyncDisposable, IDisposable
         _process = null;
         if (process is not null)
         {
-            try
-            {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                    process.WaitForExit(3000);
-                }
-            }
-            catch
-            {
-                // Ignore teardown errors during Dispose.
-            }
-            finally
-            {
-                process.Dispose();
-            }
+            Kill(process, TimeSpan.FromSeconds(3));
+            DeleteProcessIdIfEnded(process);
+            process.Dispose();
         }
 
         CleanupStaleSockets();
@@ -257,6 +253,125 @@ public sealed class QemuRunner : IAsyncDisposable, IDisposable
 
         _disposed = true;
         await StopAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Ends the QEMU process that an interrupted program left running in a VM directory.
+    /// </summary>
+    /// <remarks>
+    /// The number of a process can belong to another program later. So a process is ended only when its name and its start time are
+    /// those of the QEMU process that was started here, and when no runner uses the directory.
+    /// </remarks>
+    /// <param name="vmStateDirectory">The directory of the VM, as in <see cref="QemuLaunchPlan.VmStateDirectory"/>.</param>
+    /// <returns><see langword="false"/> when a runner still uses the directory, or its QEMU process did not end.</returns>
+    internal static bool StopLeftover(string vmStateDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(vmStateDirectory);
+        if (!Directory.Exists(vmStateDirectory)) return true;
+
+        FileStream stateLock;
+        try
+        {
+            stateLock = new FileStream(Path.Combine(vmStateDirectory, LockFileName), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException)
+        {
+            return false; // The runner of this VM is still there.
+        }
+
+        using (stateLock)
+        {
+            var processIdPath = Path.Combine(vmStateDirectory, ProcessIdFileName);
+            if (!File.Exists(processIdPath)) return true;
+
+            var parts = File.ReadAllText(processIdPath).Split(' ', StringSplitOptions.TrimEntries);
+            if (parts.Length != 2 || !int.TryParse(parts[0], CultureInfo.InvariantCulture, out var processId) ||
+                !long.TryParse(parts[1], CultureInfo.InvariantCulture, out var startTicks))
+            {
+                return true;
+            }
+
+            Process process;
+            try
+            {
+                process = Process.GetProcessById(processId);
+            }
+            catch (ArgumentException)
+            {
+                File.Delete(processIdPath);
+                return true;
+            }
+
+            using (process)
+            {
+                if (!IsQemuStartedAt(process, new DateTime(startTicks, DateTimeKind.Utc))) return true;
+                Kill(process, TimeSpan.FromSeconds(5));
+                DeleteProcessIdIfEnded(processIdPath, process);
+                return process.HasExited;
+            }
+        }
+    }
+
+    private static bool IsQemuStartedAt(Process process, DateTime startTimeUtc)
+    {
+        try
+        {
+            // Linux computes the start time from the time of the boot, which is not exact.
+            return process.ProcessName.StartsWith("qemu-system", StringComparison.OrdinalIgnoreCase) &&
+                   (process.StartTime.ToUniversalTime() - startTimeUtc).Duration() < TimeSpan.FromSeconds(1);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return false; // It ended meanwhile, or belongs to another user.
+        }
+    }
+
+    private void WriteProcessId(Process process)
+    {
+        DateTime startTime;
+        try
+        {
+            startTime = process.StartTime;
+        }
+        catch (InvalidOperationException) when (process.HasExited)
+        {
+            return; // Nothing is left to end. The caller reads why it ended.
+        }
+
+        File.WriteAllText(
+            Path.Combine(_plan.VmStateDirectory, ProcessIdFileName),
+            string.Create(CultureInfo.InvariantCulture, $"{process.Id} {startTime.ToUniversalTime().Ticks}"));
+    }
+
+    private void DeleteProcessIdIfEnded(Process process)
+        => DeleteProcessIdIfEnded(Path.Combine(_plan.VmStateDirectory, ProcessIdFileName), process);
+
+    private static void DeleteProcessIdIfEnded(string processIdPath, Process process)
+    {
+        try
+        {
+            if (process.HasExited) File.Delete(processIdPath);
+        }
+        catch
+        {
+            // A file that stays is harmless: the start time in it matches no other process.
+        }
+    }
+
+    private static void Kill(Process process, TimeSpan timeout)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                process.WaitForExit(timeout);
+            }
+        }
+        catch
+        {
+            // Best-effort teardown.
+        }
     }
 
     private void CleanupStaleSockets()

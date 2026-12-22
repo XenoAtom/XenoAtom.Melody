@@ -33,7 +33,7 @@ flowchart LR
 
 Each step is one plan. Tick it here when its own plan is `done`.
 
-- [ ] 1. [Boot tests](2026-12-22-services-01-boot-tests.md): one command starts the whole system in QEMU and checks it.
+- [x] 1. [Boot tests](2026-12-22-services-01-boot-tests.md): one command starts the whole system in QEMU and checks it.
 - [ ] 2. [The log service leaves PID 1](2026-12-22-services-02-log-service-leaves-pid1.md): PID 1 starts System and nothing else.
 - [ ] 3. [XenoAtom.JsonRpc 1.0](../../../XenoAtom.JsonRpc/.alta/plans/2026-12-22-json-rpc-1-0.md), in its own repository: contracts in C#, generated clients and services, on NuGet.
 - [ ] 4. [Writing a service](2026-12-22-services-04-writing-a-service.md): attributes, base library, SDK and tests without a machine.

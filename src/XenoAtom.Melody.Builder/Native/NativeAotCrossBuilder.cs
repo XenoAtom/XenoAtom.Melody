@@ -75,6 +75,7 @@ public static class NativeAotCrossBuilder
     /// <param name="muslApkPath">Path to the verified cached Alpine <c>musl-*.apk</c>.</param>
     /// <param name="libgccApkPath">Path to the verified cached Alpine <c>libgcc-*.apk</c>.</param>
     /// <param name="toolsDir">Cache directory for extracted sysroot libraries and the compiled linker wrapper.</param>
+    /// <param name="artifactsDirectory">Folder for the intermediate files (<c>--artifacts-path</c>), or <see langword="null"/> to use <c>bin/</c> and <c>obj/</c> of the projects.</param>
     /// <param name="offline">When <see langword="true"/>, passes <c>--no-restore</c> to avoid network access.</param>
     /// <param name="logger">Logger for progress output.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -87,6 +88,7 @@ public static class NativeAotCrossBuilder
         string muslApkPath,
         string libgccApkPath,
         string toolsDir,
+        string? artifactsDirectory,
         bool offline,
         Logger logger,
         CancellationToken cancellationToken = default)
@@ -117,7 +119,10 @@ public static class NativeAotCrossBuilder
 
         // Remove stale native binary so MSBuild LinkNative always links with the current musl wrapper.
         var projectDir = Path.GetDirectoryName(Path.GetFullPath(projectPath))!;
-        var staleNativeBinary = Path.Combine(projectDir, "bin", "Release", "net11.0", rid, "native", assemblyName);
+        var binDir = artifactsDirectory is null
+            ? Path.Combine(projectDir, "bin", "Release", "net11.0", rid)
+            : Path.Combine(Path.GetFullPath(artifactsDirectory), "bin", assemblyName, $"release_{rid}");
+        var staleNativeBinary = Path.Combine(binDir, "native", assemblyName);
         if (File.Exists(staleNativeBinary))
         {
             File.Delete(staleNativeBinary);
@@ -140,6 +145,7 @@ public static class NativeAotCrossBuilder
             "-p:RestoreIgnoreFailedSources=true",
             "-o", publishDir,
         };
+        AddArtifactsDirectory(args, artifactsDirectory);
         if (offline)
         {
             args.Add("--no-restore");
@@ -193,6 +199,7 @@ public static class NativeAotCrossBuilder
         string repoRoot,
         string outputDirectory,
         TargetArchitecture architecture,
+        string? artifactsDirectory,
         bool offline,
         Logger logger,
         CancellationToken cancellationToken = default)
@@ -217,6 +224,7 @@ public static class NativeAotCrossBuilder
             Path.Combine(repoRoot, "src", "XenoAtom.Melody.System", "XenoAtom.Melody.System.csproj"),
             systemDir,
             architecture,
+            artifactsDirectory,
             offline,
             logger,
             cancellationToken).ConfigureAwait(false);
@@ -226,6 +234,7 @@ public static class NativeAotCrossBuilder
             Path.Combine(repoRoot, "src", "XenoAtom.Melody.DemoApp", "XenoAtom.Melody.DemoApp.csproj"),
             demoAppDir,
             architecture,
+            artifactsDirectory,
             offline,
             logger,
             cancellationToken).ConfigureAwait(false);
@@ -241,6 +250,7 @@ public static class NativeAotCrossBuilder
         string projectPath,
         string outputDirectory,
         TargetArchitecture architecture,
+        string? artifactsDirectory,
         bool offline,
         Logger logger,
         CancellationToken cancellationToken = default)
@@ -273,6 +283,7 @@ public static class NativeAotCrossBuilder
             "-p:RestoreIgnoreFailedSources=true",
             "-o", Path.GetFullPath(outputDirectory),
         };
+        AddArtifactsDirectory(args, artifactsDirectory);
         if (offline)
         {
             args.Add("--no-restore");
@@ -281,6 +292,13 @@ public static class NativeAotCrossBuilder
         var dotnetExe = ResolveDotNetExecutable();
         var projectDir = Path.GetDirectoryName(Path.GetFullPath(projectPath))!;
         await RunProcessAsync(dotnetExe, args, projectDir, env, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static void AddArtifactsDirectory(List<string> args, string? artifactsDirectory)
+    {
+        if (artifactsDirectory is null) return;
+        args.Add("--artifacts-path");
+        args.Add(Path.GetFullPath(artifactsDirectory));
     }
 
     /// <summary>
@@ -576,7 +594,7 @@ public static class NativeAotCrossBuilder
         throw new InvalidDataException($"Symlink loop resolving Alpine sysroot file '{path}'.");
     }
 
-    private static async Task RunProcessAsync(
+    internal static async Task RunProcessAsync(
         string fileName,
         IReadOnlyList<string> args,
         string workingDirectory,
@@ -605,6 +623,10 @@ public static class NativeAotCrossBuilder
             }
         }
 
+        // "dotnet test" sets this for everything that it starts. A new node of MSBuild then inherits the pipes below. It stays for the
+        // next build, so the pipes would not end with the command, and the wait for their end neither.
+        psi.Environment.Remove("MSBUILDENSURESTDOUTFORTASKPROCESSES");
+
         using var process = new Process { StartInfo = psi };
         var output = new StringBuilder();
         var error = new StringBuilder();
@@ -618,7 +640,18 @@ public static class NativeAotCrossBuilder
 
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
-        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException exception)
+        {
+            // On a busy computer this can miss a node of MSBuild: its parent is the build server, which can end by itself before its
+            // children are listed. Such a node ends by itself too.
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            process.WaitForExit(TimeSpan.FromSeconds(10)); // Without the pipes, which another process can still hold.
+            throw new OperationCanceledException($"Command '{fileName} {string.Join(' ', args.Take(4))}...' was canceled.", exception, cancellationToken);
+        }
 
         if (process.ExitCode != 0)
         {

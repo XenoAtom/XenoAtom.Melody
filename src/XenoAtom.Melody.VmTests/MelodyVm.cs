@@ -1,0 +1,361 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using XenoAtom.Melody.Builder.Dev;
+using XenoAtom.Melody.Builder.Qemu;
+using XenoAtom.Qmp;
+using XenoAtom.Qmp.McpServer;
+
+namespace XenoAtom.Melody.VmTests;
+
+/// <summary>
+/// A picture of the screen of a virtual machine.
+/// </summary>
+/// <param name="Path">The PNG file.</param>
+/// <param name="ColorCount">The number of different colors. A screen that shows nothing has one.</param>
+public sealed record VmScreenshot(string Path, int ColorCount);
+
+/// <summary>
+/// One QEMU process that runs Melody with the settings of <c>melody-builder dev</c>.
+/// </summary>
+/// <example>
+/// <code>
+/// using VmDisk disk = VmDisk.CreateBlank();
+/// await using MelodyVm vm = await MelodyVm.StartAsync(new() { Disk = disk });
+/// await vm.Console.WaitForAsync("Confirmed active generation");
+/// </code>
+/// </example>
+public sealed class MelodyVm : IAsyncDisposable
+{
+    private const int MaxStartAttempts = 5;
+    private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(30);
+
+    private readonly VmTestFolder _testFolder;
+    private readonly QemuRunner _runner;
+    private readonly QmpClient _qmp;
+    private readonly int _timeoutFactor;
+    private int _screenshotCount;
+    private int _disposed;
+
+    private MelodyVm(VmTestFolder testFolder, string folder, QemuRunner runner, QmpClient qmp, StringBuilder errors, VmOptions options)
+    {
+        _testFolder = testFolder;
+        _runner = runner;
+        _qmp = qmp;
+        _timeoutFactor = VmRun.Current.TimeoutFactor * (runner.Plan.ResolvedAccelerator == "tcg" ? 6 : 1);
+        Folder = folder;
+        Console = new VmConsole(runner.Plan.SerialLogPath, new VmConsole.Settings
+        {
+            WhyEnded = () => runner.IsRunning ? null : $"QEMU has ended. {ReadErrors(errors)}".TrimEnd(),
+            ConnectInputAsync = token => ConnectAsync(runner.Plan.SerialEndpoint, token),
+            ExpectPanic = options.ExpectPanic,
+            TimeoutFactor = _timeoutFactor,
+            CancellationToken = testFolder.CancellationToken,
+        });
+    }
+
+    /// <summary>
+    /// Gets the serial console.
+    /// </summary>
+    public VmConsole Console { get; }
+
+    /// <summary>
+    /// Gets the folder with the files of this machine.
+    /// </summary>
+    internal string Folder { get; }
+
+    /// <summary>
+    /// Gets the address of the development channel.
+    /// </summary>
+    internal string DevChannelEndpoint => _runner.Plan.DevChannelEndpoint!;
+
+    /// <summary>
+    /// Gets the number of the QEMU process, or <see langword="null"/> after the end of the machine.
+    /// </summary>
+    internal int? ProcessId => _runner.ProcessId;
+
+    /// <summary>
+    /// Gets the file with the text of the console. It is complete after the end of the machine.
+    /// </summary>
+    internal string SerialLogPath => Path.Combine(Folder, "serial.log");
+
+    /// <summary>
+    /// Gets the file with the last screen, in the format that QEMU writes. It exists after the end of the machine.
+    /// </summary>
+    internal string LastScreenPath => Path.Combine(Folder, "screen.ppm");
+
+    /// <summary>
+    /// Starts a machine. Waits before that until fewer machines run than <c>MELODY_VM_COUNT</c> allows, which is three by default.
+    /// </summary>
+    /// <param name="options">The options.</param>
+    /// <returns>The machine. Its kernel has just started.</returns>
+    /// <remarks>A test ends its machine before it starts the next one. Tests that hold one and wait for another could wait for each other.</remarks>
+    /// <exception cref="InvalidOperationException">QEMU ended at once, or a machine of this test still runs.</exception>
+    public static async Task<MelodyVm> StartAsync(VmOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var testFolder = VmTestFolder.Current;
+        if (testFolder.HasRunningVm) throw new InvalidOperationException("A machine of this test still runs. End it before you start another one.");
+        var image = options.Image ?? await VmImage.Default;
+
+        await VmRun.Current.Slots.WaitAsync(testFolder.CancellationToken);
+        try
+        {
+            var vm = await StartCoreAsync(options, image, testFolder);
+            testFolder.Add(vm);
+            return vm;
+        }
+        catch
+        {
+            VmRun.Current.Slots.Release();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Resets the machine, like its reset button. The disk keeps what was written, the memory is lost.
+    /// </summary>
+    public async Task ResetAsync()
+    {
+        using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
+        await _qmp.SystemResetAsync(timeout.Token);
+    }
+
+    /// <summary>
+    /// Asks System for its state through the development channel.
+    /// </summary>
+    /// <returns>The generation, the display and the services.</returns>
+    /// <exception cref="OperationCanceledException">System did not answer. It answers once its generation is confirmed.</exception>
+    /// <exception cref="AssertFailedException">QEMU ended. The message has the last lines of the console.</exception>
+    public async Task<GuestInspectResult> InspectAsync()
+    {
+        using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
+        var stream = await ConnectAsync(DevChannelEndpoint, timeout.Token);
+        await using var client = new MelodyGuestChannelClient(stream);
+        return await client.InspectAsync(cancellationToken: timeout.Token);
+    }
+
+    /// <summary>
+    /// Takes a picture of the screen.
+    /// </summary>
+    /// <returns>The picture, in the folder of the test.</returns>
+    public async Task<VmScreenshot> ScreenshotAsync()
+    {
+        using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
+        var path = Path.Combine(Folder, $"screenshot-{++_screenshotCount}.png");
+        var screen = Path.ChangeExtension(path, ".ppm");
+        await _qmp.ScreendumpAsync(screen, cancellationToken: timeout.Token);
+        var pixels = await File.ReadAllBytesAsync(screen, timeout.Token);
+        File.Delete(screen);
+        await File.WriteAllBytesAsync(path, PpmToPngConverter.Convert(pixels), timeout.Token);
+        return new VmScreenshot(path, CountColors(pixels));
+    }
+
+    /// <summary>
+    /// Ends the machine at once, like a power cut.
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try
+        {
+            try
+            {
+                await TryKeepLastScreenAsync();
+                await _qmp.DisposeAsync();
+                await Console.DisposeAsync();
+            }
+            finally
+            {
+                await _runner.StopAsync(TimeSpan.FromSeconds(30));
+                await _runner.DisposeAsync();
+            }
+
+            KeepSerialLog();
+        }
+        finally
+        {
+            VmRun.Current.Slots.Release();
+        }
+    }
+
+    internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    private static async Task<MelodyVm> StartCoreAsync(VmOptions options, VmImage image, VmTestFolder testFolder)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var folder = testFolder.NewVmFolder();
+            var ports = options.FindPorts(3);
+            var devOptions = VmRun.Current.CreateOptions(Path.GetDirectoryName(image.Files.KernelPath)!);
+            devOptions.VmStateDirectory = folder;
+            devOptions.DiskImagePath = options.Disk?.Path;
+            devOptions.ExtraKernelArguments = string.Join(' ', options.KernelArguments);
+            devOptions.MemoryMiB = options.MemoryMiB;
+            devOptions.CpuCount = options.CpuCount;
+            (devOptions.QmpPort, devOptions.SerialPort, devOptions.DevChannelPort) = (ports[0], ports[1], ports[2]);
+
+            var reason = new StringWriter();
+            var launch = await MelodyDevOrchestrator.PrepareLaunchAsync(devOptions, image.Files, TextWriter.Null, reason, VmRun.Log, testFolder.CancellationToken)
+                ?? throw new InvalidOperationException(reason.ToString());
+
+            var errors = new StringBuilder();
+            var runner = new QemuRunner(launch.Plan) { FirmwareTemplate = launch.Firmware };
+            try
+            {
+                runner.Start(onStandardError: line => { lock (errors) errors.AppendLine(line); });
+                if (await TryConnectQmpAsync(runner, testFolder.CancellationToken) is { } qmp) return new MelodyVm(testFolder, folder, runner, qmp, errors, options);
+
+                var exitCode = await runner.WaitForExitAsync(testFolder.CancellationToken);
+                var message = ReadErrors(errors);
+                if (attempt == MaxStartAttempts || !IsPortTaken(message))
+                    throw new InvalidOperationException($"QEMU ended with exit code {exitCode} before the machine started. {message}");
+            }
+            catch
+            {
+                await runner.DisposeAsync();
+                throw;
+            }
+
+            await runner.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// Finds ports that nobody uses. Another program can take one before QEMU does.
+    /// </summary>
+    internal static int[] FindFreePorts(int count)
+    {
+        var listeners = Enumerable.Range(0, count).Select(static _ => new TcpListener(IPAddress.Loopback, 0)).ToArray();
+        try
+        {
+            foreach (var listener in listeners) listener.Start();
+            return [.. listeners.Select(static listener => ((IPEndPoint)listener.LocalEndpoint).Port)];
+        }
+        finally
+        {
+            foreach (var listener in listeners) listener.Dispose();
+        }
+    }
+
+    private static bool IsPortTaken(string errors)
+        => errors.Contains("Failed to find an available port", StringComparison.Ordinal) || errors.Contains("Failed to bind socket", StringComparison.Ordinal);
+
+    // Returns null when QEMU has ended.
+    private static async Task<QmpClient?> TryConnectQmpAsync(QemuRunner runner, CancellationToken cancellationToken)
+    {
+        var plan = runner.Plan;
+        var clock = Stopwatch.StartNew();
+        while (runner.IsRunning)
+        {
+            // When another machine took the port first, that one can accept the connection and never answer. This QEMU ends then.
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(ConnectTimeout);
+            QmpClient? qmp = null;
+            try
+            {
+                var connection = Path.IsPathFullyQualified(plan.QmpEndpoint)
+                    ? QmpClient.ConnectUnixAsync(plan.QmpEndpoint, cancellationToken: timeout.Token)
+                    : QmpClient.ConnectTcpAsync("127.0.0.1", IPEndPoint.Parse(plan.QmpEndpoint).Port, cancellationToken: timeout.Token);
+                while (!connection.IsCompleted && runner.IsRunning) await Task.WhenAny(connection, Task.Delay(20, cancellationToken));
+                if (!connection.IsCompleted) await timeout.CancelAsync();
+                qmp = await connection;
+
+                // Or it answers, and this QEMU ends without its serial log.
+                while (runner.IsRunning && !File.Exists(plan.SerialLogPath)) await Task.Delay(10, timeout.Token);
+                if (runner.IsRunning)
+                {
+                    var connected = qmp;
+                    qmp = null;
+                    return connected;
+                }
+            }
+            catch (Exception exception) when (exception is SocketException or IOException or QmpException ||
+                                              (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+            {
+                if (clock.Elapsed > StartTimeout) throw new TimeoutException($"QEMU did not answer within {StartTimeout.TotalSeconds:0} s.", exception);
+            }
+            finally
+            {
+                if (qmp is not null) await qmp.DisposeAsync();
+            }
+
+            await Task.Delay(10, cancellationToken);
+        }
+
+        return null;
+    }
+
+    private async Task<Stream> ConnectAsync(string endpoint, CancellationToken cancellationToken)
+    {
+        EndPoint address = Path.IsPathFullyQualified(endpoint) ? new UnixDomainSocketEndPoint(endpoint) : IPEndPoint.Parse(endpoint);
+        var socket = new Socket(address.AddressFamily, SocketType.Stream, address is IPEndPoint ? ProtocolType.Tcp : ProtocolType.Unspecified);
+        try
+        {
+            await socket.ConnectAsync(address, cancellationToken);
+            Console.ThrowIfEnded(); // Another program can have the port of a QEMU that ended.
+            return new NetworkStream(socket, ownsSocket: true);
+        }
+        catch (Exception exception)
+        {
+            socket.Dispose();
+            if (exception is SocketException) Console.ThrowIfEnded();
+            throw;
+        }
+    }
+
+    private static string ReadErrors(StringBuilder errors)
+    {
+        lock (errors) return errors.ToString().Trim();
+    }
+
+    // P6, the width, the height, the largest value, and then three bytes for each pixel.
+    private static int CountColors(ReadOnlySpan<byte> screen)
+    {
+        var header = screen;
+        for (var line = 0; line < 3; line++) header = header[(header.IndexOf((byte)'\n') + 1)..];
+
+        var colors = new HashSet<int>();
+        for (; header.Length >= 3; header = header[3..]) colors.Add(header[0] << 16 | header[1] << 8 | header[2]);
+        return colors.Count;
+    }
+
+    private CancellationTokenSource CreateTimeout(TimeSpan timeout)
+    {
+        var source = CancellationTokenSource.CreateLinkedTokenSource(_testFolder.CancellationToken);
+        source.CancelAfter(timeout);
+        return source;
+    }
+
+    // Nobody knows yet whether the test passes, so the end of each machine keeps its screen.
+    private async Task TryKeepLastScreenAsync()
+    {
+        if (!_runner.IsRunning) return;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await _qmp.ScreendumpAsync(LastScreenPath, cancellationToken: timeout.Token);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or IOException or QmpException or ObjectDisposedException)
+        {
+            // The console is still there to explain a failure.
+        }
+    }
+
+    // On Linux and macOS, the folder of the sockets is elsewhere when the path of this one is too long for them.
+    private void KeepSerialLog()
+    {
+        var stateFolder = _runner.Plan.VmStateDirectory;
+        if (string.Equals(stateFolder, Folder, StringComparison.OrdinalIgnoreCase)) return;
+        _ = Console.Text;
+        if (File.Exists(_runner.Plan.SerialLogPath)) File.Copy(_runner.Plan.SerialLogPath, SerialLogPath, overwrite: true);
+        VmTestFolder.Delete(stateFolder);
+    }
+}

@@ -143,6 +143,39 @@ public sealed class CacheCliAndPackagingAuditTests
     }
 
     [TestMethod]
+    public async Task Lock_UpdateKeepsBusyBoxOnlyInTheGroupThatNamesIt()
+    {
+        var manifest = CreateManifest();
+        manifest.Alpine.MirrorBaseUrl = "https://example.invalid/alpine/v3.25";
+        var arch = manifest.Alpine.Architectures["x86_64"];
+        arch.OptionalPackages = new Dictionary<string, List<LockedApkPackage>>(StringComparer.Ordinal)
+        {
+            ["linux-tests"] = [new LockedApkPackage { Name = "busybox", Version = "1.0.0-r0", Repository = "main", Purpose = "Shell" }],
+        };
+
+        var responses = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            ["https://example.invalid/alpine/v3.25/main/x86_64/APKINDEX.tar.gz"] = BuildApkIndexArchive(string.Join('\n',
+            [
+                "C:Q1kernel==", "P:linux-virt", "V:7.3.10-r0", "A:x86_64", "L:GPL-2.0-only", "",
+                "C:Q1sample==", "P:sample", "V:1.2.6-r7", "A:x86_64", "L:MIT", "D:busybox", "",
+                "C:Q1busybox==", "P:busybox", "V:1.38.0-r13", "A:x86_64", "L:GPL-2.0-only", "",
+            ])),
+            ["https://example.invalid/alpine/v3.25/main/x86_64/linux-virt-7.3.10-r0.apk"] = "kernel-apk"u8.ToArray(),
+            ["https://example.invalid/alpine/v3.25/main/x86_64/sample-1.2.6-r7.apk"] = "sample-apk"u8.ToArray(),
+            ["https://example.invalid/alpine/v3.25/main/x86_64/busybox-1.38.0-r13.apk"] = "busybox-apk"u8.ToArray(),
+        };
+        using var handler = new MapResponseHandler(responses);
+        using var http = new HttpClient(handler);
+        await SubstrateLockManager.UpdateAsync(manifest, http);
+
+        CollectionAssert.AreEqual(new[] { "sample" }, arch.Packages.Select(static p => p.Name).ToArray());
+        var busyBox = arch.OptionalPackages["linux-tests"].Single();
+        Assert.AreEqual("1.38.0-r13", busyBox.Version);
+        Assert.AreEqual("Shell", busyBox.Purpose);
+    }
+
+    [TestMethod]
     public void Packer_ExcludesNestedNugetConfigAndHostSolutionReferences()
     {
         AuditRegressionTests.WithDirectory(root =>

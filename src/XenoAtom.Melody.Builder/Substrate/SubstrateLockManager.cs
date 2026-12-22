@@ -443,7 +443,9 @@ public static class SubstrateLockManager
                         optRoots = groupPackages.Select(p => p.Name).ToList();
                     }
 
-                    var optResolved = feed.ResolveClosure(optRoots, excludedPackages);
+                    // A group can name a package that the image must not contain, such as BusyBox for the Linux tests.
+                    var optExcluded = excludedPackages.Except(optRoots, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+                    var optResolved = feed.ResolveClosure(optRoots, optExcluded);
                     var optUpdated = new List<LockedApkPackage>(optResolved.Count);
                     foreach (var entry in optResolved)
                     {
