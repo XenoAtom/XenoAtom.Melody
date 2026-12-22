@@ -206,6 +206,14 @@ internal sealed class KernelLogReader
     /// <param name="now">The time in milliseconds, of any clock that never goes back.</param>
     internal void Add(in KernelRecord record, long now)
     {
+        if (_last >= 0 && record.Sequence > _last + 1)
+        {
+            // The missing records can contain the start of another message. A continuation after the gap cannot be attributed
+            // to any message that was open before it.
+            foreach (KernelMessage earlier in _open.Values) earlier.OpenSince = null;
+            _open.Clear();
+        }
+
         _last = record.Sequence;
         if (record.Level < LogLevel.Info) return;
         if (record.Facility == 0)

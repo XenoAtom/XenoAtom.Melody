@@ -207,6 +207,21 @@ public sealed class KernelLogReaderTests
     }
 
     [TestMethod]
+    public void ASequenceGapDoesNotJoinALineToAnOlderMessage()
+    {
+        Add("11,1,1000,-;melody-system[604]: before the overwrite");
+        // The missing records can include the first line of another message from this same process.
+        Add("11,4,4000,-;melody-system[604]:     after the overwrite");
+
+        IReadOnlyList<KernelMessage> messages = _reader.Take(Now, all: true, out long sequence);
+        Assert.HasCount(2, messages);
+        Assert.AreEqual("before the overwrite", messages[0].Text);
+        Assert.IsNull(messages[0].Exception);
+        Assert.AreEqual("after the overwrite", messages[1].Text);
+        Assert.AreEqual(4, sequence);
+    }
+
+    [TestMethod]
     public void ALineWithoutItsMessageIsKept()
     {
         Add("14,1,1,-;melody-init: cut");
