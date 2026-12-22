@@ -127,11 +127,12 @@ flowchart TD
 
 ### Confined App Filesystem View (Landlock)
 
-Distributed applications under `/melody/apps/<id>/` (such as `melody.demo`, UID/GID `65534`) execute with `no_new_privs`, `CLONE_NEWNET`, seccomp, and a strict Landlock ruleset:
+The demo app (`melody.demo`, UID/GID `65534`) runs with `no_new_privs`, `CLONE_NEWNET`, seccomp, and these Landlock grants:
 
-- **Read-only:** `/usr/dotnet`, `/usr/lib`, `/usr/share/icu`, `/usr/share/vulkan`, `/lib`, `/etc`, `/mnt/os`, `/melody/shared`, their own `/melody/apps/<id>/` directory, `/proc`, `/sys/devices/system/cpu`, `/sys/fs/cgroup`, and `/dev/{null,zero,urandom}`.
-- **Read-write:** Only their own broker-granted private directory under `/melody/state/`.
-- **Denied (`EACCES`):** `/melody/bin`, `/melody/config`, sibling apps under `/melody/apps/*`, `/init`, `/sbin`, and raw device nodes (`/dev/dri`, `/dev/input`, `/dev/vda`, `/dev/vdb`, `/dev/virtio-ports`), and connecting to a named UNIX socket that the component did not create, in any directory.
+- **Read and execute:** `/usr/dotnet`, `/usr/lib`, `/usr/share/icu`, `/usr/share/vulkan`, `/lib`, `/etc`, `/mnt/os`, `/melody/shared` and the app directory `/melody/apps/melody.demo`, where present.
+- **Read only:** `/proc`, `/sys/devices/system/cpu`, `/sys/fs/cgroup`, `/dev/zero` and `/dev/urandom`.
+- **Read and write:** Its private `/melody/state/melody.demo` directory and `/dev/null`.
+- **Denied (`EACCES`):** Opening other paths for I/O, including `/`, `/melody/bin`, `/melody/config`, sibling app directories and raw display, input and disk devices. See [component confinement](04-capabilities-and-security.md) for socket and port rules.
 
 The initramfs stays the root, with the payload mounts beneath it. Linux 7.0 made `pivot_root` work from the initramfs, so switching to a read-only root is possible, but not implemented.[^nullfs] Tmpfs payload profiles are explicitly **nonpersistent**.
 
