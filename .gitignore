@@ -65,6 +65,8 @@ BenchmarkDotNet.Artifacts/
 project.lock.json
 project.fragment.lock.json
 artifacts/
+# The pages of CodeAlta at the root are part of the repository
+!/artifacts/
 
 # ASP.NET Scaffolding
 ScaffoldingReadMe.txt
