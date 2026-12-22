@@ -132,12 +132,18 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         {
             // This includes failure to start the background thread. Reporting is never required to boot.
             reporter.Dispose();
-            CrashLog.Error($"Crash reports are unavailable: {ex.Message}");
+            CrashLog.Error($"Cannot receive process dumps: {ex.Message}");
         }
     }
 
     /// <inheritdoc />
-    public string DescribeCrashes() => _crashReporter?.Describe() ?? "Crash reports are unavailable.";
+    public string DescribeCrashes()
+    {
+        if (_crashReporter is not null) return _crashReporter.Describe();
+        // Reading existing reports (including kernel panics) does not require the coredump socket.
+        using var reader = new CrashReporter();
+        return reader.Describe();
+    }
 
     /// <inheritdoc />
     public DeviceManagerReport InitializeDeviceManager(string moduleListPath) =>

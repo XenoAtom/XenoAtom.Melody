@@ -144,7 +144,7 @@ Without UEFI, such as with the direct boot of QEMU, only the console shows the p
 - **Time:** The deadline starts at acceptance. It cannot interrupt filesystem operations or bound the wait in the queue. The reporter closes the socket before flushing files. Supervision never joins the reporter, but shutdown still syncs the disk and can lose a report in progress.
 - **Cut dumps:** Small mappings come first. The reporter saves whole Zstandard frames up to the compressed size limit. If a limit cuts the dump or the kernel stops early, the report marks it incomplete.
 - **Failures:** Boot continues if reporting cannot start. A failed dump does not prevent a short report. Files are flushed before publication. The kernel log and process dump writers can run at the same time, so each removes only its own interrupted `.partial` files.
-- **Reading:** `crashes` in the recovery console lists the reports, those of the kernel included, and shows the newest one. Reports and dumps hold data of the process: [only root can read them](04-capabilities-and-security.md#spawn-confinement).
+- **Reading:** `crashes` in the recovery console lists the reports, those of the kernel included, and shows the newest one even if the process dump listener could not start. Reports and dumps hold data of the process: [only root can read them](04-capabilities-and-security.md#spawn-confinement).
 
 ## Filesystem and Persistence
 

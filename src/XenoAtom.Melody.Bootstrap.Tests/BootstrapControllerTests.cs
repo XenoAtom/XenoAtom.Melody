@@ -427,6 +427,15 @@ public sealed class BootstrapControllerTests
     }
 
     [TestMethod]
+    public void RecoveryCanReadReportsWithoutAProcessDumpListener()
+    {
+        if (Directory.Exists(CrashReporter.PersistentDirectory) || Directory.Exists(CrashReporter.VolatileDirectory))
+            Assert.Inconclusive("Do not read crash reports from the host.");
+        var platform = new LinuxBootstrapPlatform(new GenerationStore(Path.GetTempPath()), new BuildWorkerOptions());
+        Assert.AreEqual("No crash reports.", platform.DescribeCrashes());
+    }
+
+    [TestMethod]
     public async Task RecoveryShowsTheCrashReports()
     {
         var output = new StringWriter();
