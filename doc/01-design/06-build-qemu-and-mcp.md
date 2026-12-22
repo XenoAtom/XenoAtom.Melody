@@ -112,7 +112,7 @@ Upstream QEMU has no uniform official portable bundle across all hosts.[^qemu-do
 
 ## Boot Tests
 
-`XenoAtom.Melody.VmTests` builds an image of the current sources, starts it in QEMU exactly like `dev`, and checks a boot from a blank disk, a power cut, a crash of Stage 2 and the rollback of a bad update. All of it is part of `dotnet test`:
+`XenoAtom.Melody.VmTests` builds an image of the current sources, starts it in QEMU exactly like `dev`, and checks a boot from a blank disk, a power cut, a crash of Stage 2 and the rollback of a bad update. It also runs the tests that need Linux and root on the x86_64 kernel of Melody. All of it is part of `dotnet test`:
 
 ```sh
 cd src
@@ -125,7 +125,7 @@ dotnet test -c Release --filter "TestCategory!=VM"   # everything else
 | :--- | :--- |
 | `MELODY_VM_TESTS=0` | The boot tests are inconclusive, as without QEMU |
 | `MELODY_VM_IMAGE=<folder>` | Use the image in the output folder of `dev` instead of building one. The test of the rollback still builds its update |
-| `MELODY_VM_COUNT=<n>` | How many VMs run at the same time. The default is 3, and they need 4.5 GiB of memory |
+| `MELODY_VM_COUNT=<n>` | How many VMs run at the same time. The default is 3, and they need up to 7 GiB of memory |
 
 A test is a method in a class that derives from `VmTest`:
 
@@ -146,6 +146,7 @@ string status = await again.Console.RunAsync("status");
 - **Faults:** The [kernel parameters for tests](02-boot-and-self-hosting.md#failures-of-pid-1) crash Stage 2 or open the recovery console. `VmImage.BuildAsync("label")` builds the same sources as another generation.
 - **Isolation:** Each VM has its own ports, disk and folder. A checkout runs the boot tests once at a time: a second run waits. The image is built in `out/vm-tests/artifacts` and not in `obj/` of the projects, which `dotnet test` uses at the same time.
 - **Interrupted runs:** `QemuRunner` writes the process id and start time of QEMU to `qemu.pid`. The next run ends the QEMU processes that are still there, and no others.
+- **Linux tests:** `LinuxTestImage` packs the kernel of the image, BusyBox, a reduced .NET SDK and the output of the test projects into one initramfs, which runs them as PID 1. BusyBox is in the `linux-tests` package group of `substrate.lock.json`, which no image of Melody contains. The projects are the `LinuxTestProject` items of `XenoAtom.Melody.VmTests.csproj`. A test that is inconclusive there for an unexpected reason is a failure.
 
 ## QMP and MCP
 
