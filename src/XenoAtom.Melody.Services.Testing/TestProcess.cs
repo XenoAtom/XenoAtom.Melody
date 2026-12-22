@@ -1,0 +1,101 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.JsonRpc;
+using XenoAtom.Linux;
+using XenoAtom.Melody.Services.Control;
+using XenoAtom.Melody.Services.Generated;
+
+namespace XenoAtom.Melody.Services.Testing;
+
+/// <summary>One run of the service: its loop and its host, and the end that System has on a real machine.</summary>
+internal sealed class TestProcess
+{
+    private const int MaxAttachments = 16;
+
+    private readonly TestPlatform _platform;
+    private readonly ServiceLoop _loop;
+    private readonly JsonRpcConnection _control;
+    private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    internal TestProcess(MelodyServiceInfo service, TestPlatform platform, TestDescriptors descriptors, TestOutput output, ServiceLoop machineLoop, IMelodySystem system)
+    {
+        _platform = platform;
+        _loop = ServiceLoop.Start(service.Id);
+        output.Follow(_loop);
+        (IJsonRpcTransport own, OwnedFd other) = descriptors.CreatePair(MaxAttachments);
+        Host = new ServiceHost(service, _loop, platform.CreateTransport(_loop, other, MaxAttachments), platform);
+        _control = new JsonRpcConnection(own, new JsonRpcOptions
+        {
+            Context = machineLoop,
+            IsTracingEnabled = false,
+            OnFailure = failure => platform.Report("test machine", Logging.LogLevel.Error, $"{failure.Method} failed.", failure.Exception),
+        });
+        _control.Serve(system);
+        Contract = _control.GetClient<IMelodyProcess>();
+    }
+
+    internal ServiceHost Host { get; }
+
+    internal IMelodyProcess Contract { get; }
+
+    /// <summary>Gets a task that ends when the service is ready, or when it can never be.</summary>
+    internal Task Ready => _ready.Task;
+
+    internal async Task StartAsync(StartInfo info)
+    {
+        try
+        {
+            Host.Start();
+            _control.Start();
+            await Contract.StartAsync(info, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (JsonRpcException exception)
+        {
+            // In the same process, the test can see the exception itself, with its stack.
+            Exception reason = await Host.Ended.ConfigureAwait(false) ?? exception;
+            _loop.Stop();
+            throw new InvalidOperationException($"The service '{info.Id}' cannot start: {reason.Message}", reason);
+        }
+        finally
+        {
+            _ready.TrySetResult();
+        }
+    }
+
+    internal async Task StopAsync()
+    {
+        try
+        {
+            if (!Host.Ended.IsCompleted) await Contract.StopAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (JsonRpcException exception)
+        {
+            Exception reason = await Host.Ended.ConfigureAwait(false) ?? exception;
+            throw new InvalidOperationException($"The service '{Host.Service.Id}' failed while it stopped: {reason.Message}", reason);
+        }
+        finally
+        {
+            await EndAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Ends the thread in the middle of what it does, and then all connections, without a word to anybody.</summary>
+    internal async Task CrashAsync()
+    {
+        _loop.Abort();
+        await _loop.Ended.ConfigureAwait(false);
+        await _platform.CrashAsync().ConfigureAwait(false);
+        await _control.CloseAsync().ConfigureAwait(false);
+        _ready.TrySetResult();
+    }
+
+    private async Task EndAsync()
+    {
+        await Host.Ended.ConfigureAwait(false);
+        await _control.CloseAsync().ConfigureAwait(false);
+        _loop.Stop();
+        await _loop.Ended.ConfigureAwait(false);
+    }
+}

@@ -15,7 +15,9 @@ namespace XenoAtom.Melody.Services;
 /// <param name="options">The settings of the connections.</param>
 /// <param name="platform">Creates the two ends.</param>
 /// <param name="loop">The loop that reads.</param>
-internal sealed class ContractConnection(JsonRpcContractInfo contract, Func<JsonRpcContractInfo, OwnedFd, Task> open, JsonRpcOptions options, ServicePlatform platform, ServiceLoop loop)
+/// <param name="getFailure">Tells why there is no service anymore, or <see langword="null"/>.</param>
+internal sealed class ContractConnection(JsonRpcContractInfo contract, Func<JsonRpcContractInfo, OwnedFd, Task> open, JsonRpcOptions options, ServicePlatform platform, ServiceLoop loop,
+    Func<JsonRpcException?>? getFailure = null)
     : IJsonRpcConnectionProvider
 {
     private readonly Lock _gate = new();
@@ -30,6 +32,7 @@ internal sealed class ContractConnection(JsonRpcContractInfo contract, Func<Json
         {
             if (_isClosed) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, $"{contract.Name} cannot be called anymore, because this side has stopped.");
             if (_connection is { Closed.IsCancellationRequested: false }) return _connection;
+            if (getFailure?.Invoke() is { } failure) throw failure;
             (IJsonRpcTransport own, other) = platform.CreatePair(loop, ServicePlatform.GetMaxAttachments(contract));
             _connection = connection = new JsonRpcConnection(own, options);
         }

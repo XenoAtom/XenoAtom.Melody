@@ -7,6 +7,7 @@
     <!-- Build & Test -->
     <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.13.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
     <PackageVersion Include="MinVer" Version="8.0.0" />
     <PackageVersion Include="MSTest" Version="4.5.3" />
     <PackageVersion Include="XenoAtom.ShaderCompiler.Build" Version="2.0.0" />

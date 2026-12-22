@@ -32,6 +32,7 @@
   <Project Path="XenoAtom.Melody.Tests/XenoAtom.Melody.Tests.csproj" />
   <Project Path="XenoAtom.Melody.Services/XenoAtom.Melody.Services.csproj" />
   <Project Path="XenoAtom.Melody.Services.Tests/XenoAtom.Melody.Services.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.Services.Testing/XenoAtom.Melody.Services.Testing.csproj" />
   <Project Path="XenoAtom.Melody.Services.Generators/XenoAtom.Melody.Services.Generators.csproj" />
   <Project Path="XenoAtom.Melody.Services.Generators.Tests/XenoAtom.Melody.Services.Generators.Tests.csproj" />
   <Project Path="XenoAtom.Melody.Bootstrap/XenoAtom.Melody.Bootstrap.csproj" />

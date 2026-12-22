@@ -64,6 +64,9 @@ public sealed partial class ServiceLoop : SynchronizationContext
     /// <summary>Gets a task that ends with the loop.</summary>
     public Task Ended => _ended.Task;
 
+    /// <summary>Gets the loop of this thread, or <see langword="null"/>.</summary>
+    internal static ServiceLoop? OfThread => t_current;
+
     /// <summary>Gets how often another thread had to wake the loop.</summary>
     internal long WakeCount => _poller.WakeCount;
 
