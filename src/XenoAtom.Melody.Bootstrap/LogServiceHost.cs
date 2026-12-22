@@ -21,7 +21,7 @@ namespace XenoAtom.Melody.Bootstrap;
 /// </summary>
 /// <remarks>
 /// PID 1 never depends on the service. It keeps the receiving end of the sockets of all sources, so that messages wait there while
-/// the service does not run. One thread uses this class, except for the writers it creates.
+/// the service does not run. One thread uses this class.
 /// </remarks>
 internal sealed class LogServiceHost : IDisposable
 {
@@ -53,18 +53,6 @@ internal sealed class LogServiceHost : IDisposable
     private string _kernelRelease = string.Empty;
 
     internal LogServiceHost() => _supervisor = new ComponentSupervisor(_cgroups);
-
-    /// <summary>
-    /// Creates the writer of this process. Its messages wait in the socket until the service runs.
-    /// </summary>
-    /// <returns>The writer, or <see langword="null"/> if the kernel refuses the socket.</returns>
-    internal LogServiceWriter? CreateWriter()
-    {
-        OwnedFd? socket = OpenSource(out Source? source);
-        if (socket is null) return null;
-        Register(source!, new LogSource("melody.init", string.Empty, "init", Environment.ProcessId));
-        return new LogServiceWriter(socket);
-    }
 
     /// <summary>Creates the socket of a process that is about to start.</summary>
     /// <returns>The sending end for that process, or <see langword="null"/>. It then has no <paramref name="source"/>.</returns>

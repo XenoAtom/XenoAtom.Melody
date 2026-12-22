@@ -21,30 +21,76 @@ public sealed class LogServerTests
         string directory = Directory.CreateTempSubdirectory("melody-kernel-").FullName;
         try
         {
-            RunOnce("6,10,100,-;first", "6,11,90,-;second");
-            RunOnce("6,10,100,-;first", "6,11,90,-;second", "6,12,90,-;same-time", "6,13,80,-;earlier");
+            ReplayKernel(directory, "6,0,100,-;first", "6,1,90,-;second");
+            ReplayKernel(directory, "6,0,100,-;first", "6,1,90,-;second", "6,2,90,-;same-time", "6,3,80,-;earlier");
             using var database = new Database(Path.Combine(directory, LogStore.FileName));
             Assert.AreEqual(4, database.GetInt64("SELECT count(*) FROM log"));
             Assert.AreEqual(4, database.GetInt64("SELECT count(DISTINCT text) FROM log"));
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
 
-        void RunOnce(params string[] records)
+    [TestMethod]
+    public void TheMessagesOfPid1AndSystemComeFromTheKernelLog()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Needs Linux.");
+        string directory = Directory.CreateTempSubdirectory("melody-kernel-").FullName;
+        try
         {
-            using var store = new LogStore(new LogStoreOptions(directory, 1024 * 1024, "boot", "6.0"));
-            (OwnedFd client, OwnedFd control) = UnixSocket.SocketPair().ThrowIfError("control");
-            (OwnedFd writer, OwnedFd kernel) = UnixSocket.SocketPair(SocketType.SeqPacket | SocketType.NonBlocking | SocketType.CloExec).ThrowIfError("kernel");
-            using (client)
-            using (writer)
-            using (var server = new LogServer(store, control, kernel))
-            using (FdPin service = client.Pin())
-            using (FdPin source = writer.Pin())
-            {
-                foreach (string record in records) Assert.IsTrue(UnixSocket.SendMsg(source.Fd, Encoding.UTF8.GetBytes(record)).IsSuccess);
-                Assert.IsTrue(UnixSocket.SendMsg(service.Fd, [(byte)LogControl.Stop]).IsSuccess);
-                server.Run();
-            }
+            string[] lines = ReplayKernel(directory,
+                "14,0,1000,-;melody-init: [boot] #1 Melody starts.",
+                "11,1,2000,-;melody-system[604]: [display] The display cannot start.",
+                "6,2,3000,-;usb 1-1: new device\n SUBSYSTEM=usb",
+                @"11,3,4000,-;melody-system[604]:     System.IO.IOException: d\xc3\xa9faut",
+                "14,4,5000,-;systemd[1]: another process");
+            CollectionAssert.AreEqual(
+                new[]
+                {
+                    "[       1ms] [INF] [melody.init] [boot] #1 Melody starts.",
+                    "[       2ms] [ERR] [melody.system] [display] The display cannot start.\n    System.IO.IOException: défaut",
+                    "[       3ms] [INF] [kernel] usb 1-1: new device",
+                },
+                lines);
         }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [TestMethod]
+    public void MessagesThatTheKernelOverwroteAreReported()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Needs Linux.");
+        string directory = Directory.CreateTempSubdirectory("melody-kernel-").FullName;
+        try
+        {
+            Assert.HasCount(1, ReplayKernel(directory, "6,0,1000,-;first"));
+            Assert.HasCount(2, ReplayKernel(directory, "6,0,1000,-;first", "6,1,1000,-;second"));
+            string[] lines = ReplayKernel(directory, "6,3,1000,-;fourth");
+            Assert.HasCount(4, lines);
+            Assert.AreEqual(1, lines.Count(static line => line.EndsWith("The kernel overwrote unread messages.", StringComparison.Ordinal)));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    /// <summary>Runs a service once, with these records in the kernel log.</summary>
+    /// <returns>The messages in the store.</returns>
+    private static string[] ReplayKernel(string directory, params string[] records)
+    {
+        using var store = new LogStore(new LogStoreOptions(directory, 1024 * 1024, "boot", "6.0"));
+        (OwnedFd client, OwnedFd control) = UnixSocket.SocketPair().ThrowIfError("control");
+        (OwnedFd writer, OwnedFd kernel) = UnixSocket.SocketPair(SocketType.SeqPacket | SocketType.NonBlocking | SocketType.CloExec).ThrowIfError("kernel");
+        using (client)
+        using (writer)
+        using (var server = new LogServer(store, control, kernel))
+        using (FdPin service = client.Pin())
+        using (FdPin source = writer.Pin())
+        {
+            foreach (string record in records) Assert.IsTrue(UnixSocket.SendMsg(source.Fd, Encoding.UTF8.GetBytes(record)).IsSuccess);
+            Assert.IsTrue(UnixSocket.SendMsg(service.Fd, [(byte)LogControl.Stop]).IsSuccess);
+            server.Run();
+        }
+
+        using var reopened = new LogStore(new LogStoreOptions(directory, 1024 * 1024, "boot", "6.0"));
+        return [.. reopened.Query(new LogQuery(1, 0, false, 1000)).Skip(1)];
     }
 
     [TestMethod]

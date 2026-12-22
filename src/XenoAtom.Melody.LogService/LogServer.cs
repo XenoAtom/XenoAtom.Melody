@@ -28,11 +28,13 @@ internal sealed class LogServer : IDisposable
     private readonly FdPin _controlPin;
     private readonly OwnedFd? _kernelLog;
     private readonly FdPin? _kernelPin;
-    private readonly StoredSource? _kernelSource;
-    private readonly RateLimit _kernelLimit = new();
+    private readonly KernelLogReader _kernelReader = new();
+    // The kernel, PID 1, and each System of this boot. They write few messages, but must not push out those of each other.
+    private readonly Dictionary<(string Component, int ProcessId), KernelSource> _kernelSources = [];
     private readonly List<Source> _sources = [];
     private readonly byte[] _buffer = new byte[LogServiceProtocol.MaxPacketSize];
     private bool _readKernel;
+    private bool _kernelRead;
 
     /// <summary>Initializes a server that owns its descriptors but not the store.</summary>
     internal LogServer(LogStore store, OwnedFd control, OwnedFd? kernelLog)
@@ -43,7 +45,6 @@ internal sealed class LogServer : IDisposable
         _kernelLog = kernelLog;
         if (kernelLog is null) return;
         _kernelPin = kernelLog.Pin();
-        _kernelSource = store.AddSource(new LogSource("kernel", string.Empty, "kernel", 0));
         _readKernel = true;
     }
 
@@ -54,6 +55,7 @@ internal sealed class LogServer : IDisposable
         while (true)
         {
             long now = Environment.TickCount64;
+            StoreKernel(now);
             // A quiet source need not send another packet just to report what it lost.
             long reportAt = long.MaxValue;
             foreach (Source source in _sources)
@@ -62,10 +64,11 @@ internal sealed class LogServer : IDisposable
                 if (now >= source.Limit.WindowEnd) ReportLoss(source);
                 else reportAt = Math.Min(reportAt, source.Limit.WindowEnd);
             }
-            if (_kernelLimit.HasSuppressed)
+            foreach (KernelSource source in _kernelSources.Values)
             {
-                if (now >= _kernelLimit.WindowEnd) ReportSuppressed(_kernelSource!, _kernelLimit.Reset());
-                else reportAt = Math.Min(reportAt, _kernelLimit.WindowEnd);
+                if (!source.Limit.HasSuppressed) continue;
+                if (now >= source.Limit.WindowEnd) ReportSuppressed(source.Stored, source.Limit.Reset());
+                else reportAt = Math.Min(reportAt, source.Limit.WindowEnd);
             }
 
             _store.FlushIfDue(now);
@@ -76,7 +79,7 @@ internal sealed class LogServer : IDisposable
                 commitAt = _store.HasPending ? Environment.TickCount64 + CommitDelayMs : long.MaxValue;
             }
 
-            long wakeAt = Math.Min(_store.FlushAt, Math.Min(reportAt, commitAt));
+            long wakeAt = Math.Min(Math.Min(_store.FlushAt, _kernelReader.DueAt), Math.Min(reportAt, commitAt));
             Wait(wakeAt == long.MaxValue ? null : TimeSpan.FromMilliseconds(Math.Max(wakeAt - Environment.TickCount64, 0)));
             switch (ReadControl())
             {
@@ -138,6 +141,8 @@ internal sealed class LogServer : IDisposable
     private void Answer(LogQuery query)
     {
         ReadSources();
+        // The last message of PID 1 or System may still get a line, which then becomes a message of its own.
+        StoreKernel(Environment.TickCount64, all: true);
         foreach (string line in _store.Query(query))
         {
             for (int start = 0; start < line.Length; start += MaxAnswerLength)
@@ -177,8 +182,9 @@ internal sealed class LogServer : IDisposable
             break;
         }
 
+        StoreKernel(Environment.TickCount64, all: true);
         foreach (Source source in _sources) ReportLoss(source);
-        if (_kernelSource is not null) ReportSuppressed(_kernelSource, _kernelLimit.Reset());
+        foreach (KernelSource source in _kernelSources.Values) ReportSuppressed(source.Stored, source.Limit.Reset());
     }
 
     /// <returns><see langword="true"/> if a source may have more messages.</returns>
@@ -253,7 +259,7 @@ internal sealed class LogServer : IDisposable
                 if (result.Error == LinuxError.Interrupted) continue;
                 if (result.Error == LinuxError.BrokenPipe)
                 {
-                    _store.AddOwn(LogLevel.Warn, "The kernel overwrote unread messages.");
+                    ReportOverwritten();
                     continue;
                 }
                 _readKernel = false;
@@ -261,18 +267,36 @@ internal sealed class LogServer : IDisposable
                 return false;
             }
 
-            if (!KernelRecord.TryParse(_buffer.AsSpan(0, result.Value), out KernelRecord record) ||
-                record.Facility != 0 || record.Level < LogLevel.Info || record.Sequence <= _store.KernelSequence) continue;
-            if (_kernelLimit.TryTake(out int suppressed))
-            {
-                DateTime time = DateTime.UtcNow.AddMilliseconds(-Environment.TickCount64) + record.Time;
-                _store.Add(_kernelSource!, time, record.Time, record.Level, string.Empty, record.Text, record.Sequence);
-            }
-
-            ReportSuppressed(_kernelSource!, suppressed);
+            if (!KernelRecord.TryParse(_buffer.AsSpan(0, result.Value), out KernelRecord record)) continue;
+            // The numbers start at 0. What the kernel overwrote before the first read is not an error of the read.
+            if (!_kernelRead && record.Sequence > _store.KernelSequence + 1) ReportOverwritten();
+            _kernelRead = true;
+            if (record.Sequence > _store.KernelSequence) _kernelReader.Add(in record, Environment.TickCount64);
         }
 
         return true;
+
+        void ReportOverwritten() => _store.AddOwn(LogLevel.Warn, "The kernel overwrote unread messages.");
+    }
+
+    private void StoreKernel(long now, bool all = false)
+    {
+        IReadOnlyList<KernelMessage> messages = _kernelReader.Take(now, all, out long sequence);
+        if (messages.Count == 0) return;
+        var accepted = new List<(StoredSource, KernelMessage)>(messages.Count);
+        foreach (KernelMessage message in messages)
+        {
+            if (!_kernelSources.TryGetValue((message.Component, message.ProcessId), out KernelSource? source))
+            {
+                source = new KernelSource(_store.AddSource(LogStore.GetKernelSource(message)));
+                _kernelSources.Add((message.Component, message.ProcessId), source);
+            }
+
+            if (source.Limit.TryTake(now, out int suppressed)) accepted.Add((source.Stored, message));
+            ReportSuppressed(source.Stored, suppressed);
+        }
+
+        _store.AddKernel(accepted, DateTime.UtcNow.AddMilliseconds(-Environment.TickCount64), sequence);
     }
 
     // Once per source: one that sends nothing else must not fill the log.
@@ -311,6 +335,13 @@ internal sealed class LogServer : IDisposable
         Empty,
         More,
         Closed,
+    }
+
+    private sealed class KernelSource(StoredSource stored)
+    {
+        internal StoredSource Stored { get; } = stored;
+
+        internal RateLimit Limit { get; } = new();
     }
 
     private sealed class Source(StoredSource stored, OwnedFd socket) : IDisposable

@@ -160,7 +160,15 @@ internal sealed class LogStore : IDisposable
 
     internal void RemoveSource(StoredSource source) => _sources.Remove(source);
 
-    /// <summary>The number of the latest message of the kernel in the store. It stays when that message is removed.</summary>
+    /// <summary>Gets the source of a message of the kernel log. The kernel log does not tell the generation of System.</summary>
+    internal static LogSource GetKernelSource(KernelMessage message) => new(message.Component, string.Empty, message.Component switch
+    {
+        KernelMessage.InitComponent => "init",
+        KernelMessage.SystemComponent => "XenoAtom.Melody.System",
+        _ => "kernel",
+    }, message.ProcessId);
+
+    /// <summary>The number of the kernel log up to which the store has all messages. It stays when they are removed.</summary>
     internal long KernelSequence { get; private set; } = -1;
 
     internal void Add(StoredSource source, scoped in LogRecord record)
@@ -199,24 +207,58 @@ internal sealed class LogStore : IDisposable
         _lost++;
     }
 
-    internal void Add(StoredSource source, DateTime time, TimeSpan monotonicTime, LogLevel level, string logger, string text, long kernelSequence = -1)
+    internal void Add(StoredSource source, DateTime time, TimeSpan monotonicTime, LogLevel level, string logger, string text)
     {
         bool added = false;
         Run(() =>
         {
-            // The database may only just have reopened, after the server checked the cursor.
-            if (kernelSequence >= 0 && kernelSequence <= KernelSequence)
-            {
-                added = true;
-                return;
-            }
             if (!Begin(level)) return;
             Insert(source, time, monotonicTime, level, logger, text);
-            if (kernelSequence >= 0) _pendingKernelSequence = kernelSequence;
             _pending++;
             added = true;
         });
         if (!added) _lost++;
+    }
+
+    /// <summary>
+    /// Adds messages of the kernel log and the number up to which they are complete, in one transaction. Whatever commits it, a
+    /// service that starts again neither loses nor repeats one.
+    /// </summary>
+    /// <param name="messages">The messages, each with its source.</param>
+    /// <param name="bootStart">The time that the messages count from.</param>
+    /// <param name="sequence">The number that <see cref="KernelLogReader.Take"/> gave with the messages.</param>
+    internal void AddKernel(IReadOnlyList<(StoredSource Source, KernelMessage Message)> messages, DateTime bootStart, long sequence)
+    {
+        bool added = false;
+        Run(() =>
+        {
+            LogLevel level = LogLevel.Trace;
+            int count = 0;
+            foreach ((_, KernelMessage message) in messages)
+            {
+                if (IsStored(message)) continue;
+                count++;
+                if (message.Level > level) level = message.Level;
+            }
+
+            if (count > 0)
+            {
+                if (!Begin(level)) return;
+                foreach ((StoredSource source, KernelMessage message) in messages)
+                {
+                    if (!IsStored(message)) Insert(source, bootStart + message.Time, message.Time, message.Level, message.Logger, message.Text, message.EventId, message.Exception);
+                }
+
+                _pendingKernelSequence = sequence;
+                _pending += count;
+            }
+
+            added = true;
+        });
+        if (!added) _lost += messages.Count;
+
+        // The database may only just have reopened, after the server compared the numbers.
+        bool IsStored(KernelMessage message) => message.LastSequence <= KernelSequence;
     }
 
     /// <summary>Adds a message of the service itself.</summary>
@@ -507,10 +549,13 @@ internal sealed class LogStore : IDisposable
         _durable = durable;
     }
 
-    private void Insert(StoredSource source, DateTime time, TimeSpan monotonicTime, LogLevel level, string logger, string text)
+    private void Insert(StoredSource source, DateTime time, TimeSpan monotonicTime, LogLevel level, string logger, string text, int? eventId = null, string? exception = null)
     {
-        _insert!.Bind(1, source.Id).Bind(2, ToMicroseconds(time)).Bind(3, (long)monotonicTime.TotalMicroseconds).Bind(4, (int)level).Bind(5, logger)
-            .BindNull(6).BindNull(7).Bind(8, text).BindNull(9).BindNull(10).Step();
+        Statement insert = _insert!;
+        insert.Bind(1, source.Id).Bind(2, ToMicroseconds(time)).Bind(3, (long)monotonicTime.TotalMicroseconds).Bind(4, (int)level).Bind(5, logger);
+        if (eventId is int id) insert.Bind(6, id);
+        else insert.BindNull(6);
+        insert.BindNull(7).Bind(8, text).Bind(9, exception).BindNull(10).Step();
     }
 
     // SQLite uses the freed pages again, so the file keeps its size without a vacuum.

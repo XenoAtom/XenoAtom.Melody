@@ -93,7 +93,7 @@ PID 1 and Stage 2 log with `XenoAtom.Logging`. `SystemLog.Start` configures the 
 | Console | Both | Every message | Serial output |
 | Memory | Both | The latest 512 KiB | `logs` in the recovery console shows those of PID 1 |
 | `/dev/kmsg` | PID 1 | `Info` and above; up to 5 KiB per message, continuations indented | One log with the messages of the kernel, whose end survives a panic |
-| [Log service](#log-service) | Both | `Info` and above; up to 32 KiB per message | The stored log of all processes, across restarts |
+| [Log service](#log-service) | Stage 2 | `Info` and above; up to 32 KiB per message | The stored log of all processes, across restarts. It reads the messages of PID 1 in the kernel log |
 
 - **Synchronous:** A message is with every writer when the call returns, so the last one before a crash is not lost in a queue. The log service gets it through a socket and stores it later.
 - **Never required:** A writer that cannot be opened is left out. A writer that fails does not stop the others, and no failure of the log reaches the boot.
@@ -105,9 +105,9 @@ PID 1 and Stage 2 log with `XenoAtom.Logging`. `SystemLog.Start` configures the 
 
 ```mermaid
 flowchart LR
-    I["PID 1"] -->|"messages"| L["melody-log"]
-    S["Stage 2"] -->|"messages"| L
-    K["Kernel: /dev/kmsg"] --> L
+    I["PID 1"] -->|"messages"| K["Kernel: /dev/kmsg"]
+    S["Stage 2"] -->|"messages"| L["melody-log"]
+    K --> L
     I -->|"sources, queries, stop"| L
     L --> D[("/melody/log/system.db")]
 ```
@@ -115,7 +115,7 @@ flowchart LR
 - **Start:** PID 1 starts it once `/melody` is mounted, before a build or Stage 2, and again after an installation. If it ends, PID 1 starts it again after 1 second, then after up to 1 minute if it keeps failing. The boot never waits for it, and goes on without it.
 - **Sources:** Each source has a `SOCK_SEQPACKET` pair of its own. PID 1 creates the pair and tells the service which process has it, so a source cannot claim to be another one. PID 1 also keeps the receiving end: messages wait there before the service starts and while it restarts. PID 1 keeps up to eight ended sources with unread messages. It warns before dropping the oldest socket.
 - **Never blocks:** A source does not wait for the service. When its socket is full, the next packet that fits reports how many messages were lost. A source may store 10,000 messages in 30 seconds. The service reports losses and skipped messages at the end of the window, when the source closes or at shutdown.
-- **Kernel:** PID 1 passes `/dev/kmsg` open for reading. The service stores the messages of the kernel itself from `Info`, not the copies of those of PID 1. It commits the kernel sequence number with the messages so a restart skips those already stored, even after trimming.
+- **Kernel log:** PID 1 passes `/dev/kmsg` open for reading. The service stores the messages of the kernel and of PID 1 from `Info`, each with a limit of its own. It decodes the bytes that `/dev/kmsg` escapes and joins the lines of one message: a message of PID 1 is complete when the next one begins, or 200 ms after its last line. It commits the kernel sequence number with the messages, and never a number inside a message, so a restart neither loses nor repeats one, even after trimming.
 - **Stop:** Before the final sync of a reboot, PID 1 has the service store what is left and mark the boot as ended. A boot without that mark did not end normally.
 - **Confinement:** It runs as user 901 with Landlock, seccomp, no network and 96 MiB of memory. It can write only in `/melody/log`, which no app can read.
 
