@@ -15,13 +15,13 @@ namespace XenoAtom.Melody.LogService.Tests;
 public sealed class LogServerTests
 {
     [TestMethod]
-    [DataRow("6,339,5140900,-;NET: Registered protocol family 10\n SUBSYSTEM=net\n", LogLevel.Info, 5140900, "NET: Registered protocol family 10")]
-    [DataRow("4,1,7,c,caller=T1;a;b", LogLevel.Warn, 7, "a;b")]
-    [DataRow("0,1,7,-;", LogLevel.Fatal, 7, "")]
-    public void AMessageOfTheKernelIsParsed(string data, LogLevel level, long microseconds, string text)
+    [DataRow("6,339,5140900,-;NET: Registered protocol family 10\n SUBSYSTEM=net\n", LogLevel.Info, 339, 5140900, "NET: Registered protocol family 10")]
+    [DataRow("4,1,7,c,caller=T1;a;b", LogLevel.Warn, 1, 7, "a;b")]
+    [DataRow("0,1,7,-;", LogLevel.Fatal, 1, 7, "")]
+    public void AMessageOfTheKernelIsParsed(string data, LogLevel level, long sequence, long microseconds, string text)
     {
         Assert.IsTrue(KernelRecord.TryParse(Encoding.UTF8.GetBytes(data), out KernelRecord record));
-        Assert.AreEqual(new KernelRecord(level, TimeSpan.FromMicroseconds(microseconds), text), record);
+        Assert.AreEqual(new KernelRecord(sequence, level, TimeSpan.FromMicroseconds(microseconds), text), record);
     }
 
     [TestMethod]
@@ -31,7 +31,42 @@ public sealed class LogServerTests
     [DataRow("6;no time")]
     [DataRow("-1,1,1,-;text")]
     [DataRow("x,1,1,-;text")]
+    [DataRow("6,-1,1,-;text")]
+    [DataRow("6,2,9223372036854775807,-;text")]
     public void OtherKernelRecordsAreLeftOut(string data) => Assert.IsFalse(KernelRecord.TryParse(Encoding.UTF8.GetBytes(data), out _));
+
+    [TestMethod]
+    public void KernelReplayUsesSequenceNumbersNotTimestamps()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Needs Linux.");
+        string directory = Directory.CreateTempSubdirectory("melody-kernel-").FullName;
+        try
+        {
+            RunOnce("6,10,100,-;first", "6,11,90,-;second");
+            RunOnce("6,10,100,-;first", "6,11,90,-;second", "6,12,90,-;same-time", "6,13,80,-;earlier");
+            using var database = new Database(Path.Combine(directory, LogStore.FileName));
+            Assert.AreEqual(4, database.GetInt64("SELECT count(*) FROM log"));
+            Assert.AreEqual(4, database.GetInt64("SELECT count(DISTINCT text) FROM log"));
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+
+        void RunOnce(params string[] records)
+        {
+            using var store = new LogStore(new LogStoreOptions(directory, 1024 * 1024, "boot", "6.0"));
+            (OwnedFd client, OwnedFd control) = UnixSocket.SocketPair().ThrowIfError("control");
+            (OwnedFd writer, OwnedFd kernel) = UnixSocket.SocketPair(SocketType.SeqPacket | SocketType.NonBlocking | SocketType.CloExec).ThrowIfError("kernel");
+            using (client)
+            using (writer)
+            using (var server = new LogServer(store, control, kernel))
+            using (FdPin service = client.Pin())
+            using (FdPin source = writer.Pin())
+            {
+                foreach (string record in records) Assert.IsTrue(UnixSocket.SendMsg(source.Fd, Encoding.UTF8.GetBytes(record)).IsSuccess);
+                Assert.IsTrue(UnixSocket.SendMsg(service.Fd, [(byte)LogControl.Stop]).IsSuccess);
+                server.Run();
+            }
+        }
+    }
 
     [TestMethod]
     public void TheRateLimitTellsHowManyMessagesItRefused()

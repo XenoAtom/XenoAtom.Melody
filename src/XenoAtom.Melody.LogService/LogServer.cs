@@ -30,7 +30,6 @@ internal sealed class LogServer : IDisposable
     private readonly FdPin? _kernelPin;
     private readonly StoredSource? _kernelSource;
     private readonly RateLimit _kernelLimit = new();
-    private readonly TimeSpan _kernelStart;
     private readonly List<Source> _sources = [];
     private readonly byte[] _buffer = new byte[LogServiceProtocol.MaxPacketSize];
     private bool _readKernel;
@@ -45,8 +44,6 @@ internal sealed class LogServer : IDisposable
         if (kernelLog is null) return;
         _kernelPin = kernelLog.Pin();
         _kernelSource = store.AddSource(new LogSource("kernel", string.Empty, "kernel", 0));
-        // After a restart of the service, the kernel gives its log from the start again.
-        _kernelStart = store.GetLastTime(_kernelSource);
         _readKernel = true;
     }
 
@@ -252,18 +249,23 @@ internal sealed class LogServer : IDisposable
             {
                 if (result.Error == LinuxError.TryAgain) return false;
                 // The kernel overwrote messages before they were read. The next read continues with the oldest one it still has.
-                if (result.Error == LinuxError.BrokenPipe || result.Error == LinuxError.Interrupted) continue;
+                if (result.Error == LinuxError.Interrupted) continue;
+                if (result.Error == LinuxError.BrokenPipe)
+                {
+                    _store.AddOwn(LogLevel.Warn, "The kernel overwrote unread messages.");
+                    continue;
+                }
                 _readKernel = false;
                 _store.AddOwn(LogLevel.Error, $"The kernel log cannot be read: {result.Error}");
                 return false;
             }
 
             if (!KernelRecord.TryParse(_buffer.AsSpan(0, result.Value), out KernelRecord record) ||
-                record.Level < LogLevel.Info || record.Time <= _kernelStart) continue;
+                record.Level < LogLevel.Info || record.Sequence <= _store.KernelSequence) continue;
             if (_kernelLimit.TryTake(out int suppressed))
             {
                 DateTime time = DateTime.UtcNow.AddMilliseconds(-Environment.TickCount64) + record.Time;
-                _store.Add(_kernelSource!, time, record.Time, record.Level, string.Empty, record.Text);
+                _store.Add(_kernelSource!, time, record.Time, record.Level, string.Empty, record.Text, record.Sequence);
             }
 
             ReportSuppressed(_kernelSource!, suppressed);

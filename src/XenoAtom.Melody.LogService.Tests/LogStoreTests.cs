@@ -123,7 +123,6 @@ public sealed class LogStoreTests
 
         using LogStore second = Open("boot-1");
         StoredSource source = second.AddSource(Init);
-        Assert.AreEqual(TimeSpan.FromSeconds(7), second.GetLastTime(source));
         Add(second, source, 8, LogLevel.Info, "second");
         Assert.HasCount(3, second.Query(new LogQuery(1, 0, false, 100)).ToArray());
         second.Dispose();

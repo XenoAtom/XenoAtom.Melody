@@ -9,7 +9,7 @@ using XenoAtom.Logging;
 namespace XenoAtom.Melody.LogService;
 
 /// <summary>A message of the kernel, as <c>/dev/kmsg</c> gives it.</summary>
-internal readonly record struct KernelRecord(LogLevel Level, TimeSpan Time, string Text)
+internal readonly record struct KernelRecord(long Sequence, LogLevel Level, TimeSpan Time, string Text)
 {
     /// <summary>
     /// Parses <c>priority,sequence,microseconds,flags[,...];text</c>. Lines after the first describe the device and are left out.
@@ -21,9 +21,9 @@ internal readonly record struct KernelRecord(LogLevel Level, TimeSpan Time, stri
         int separator = data.IndexOf((byte)';');
         if (separator < 0) return false;
         ReadOnlySpan<byte> prefix = data[..separator];
-        if (!TryReadNumber(ref prefix, out long priority) || !TryReadNumber(ref prefix, out _) || !TryReadNumber(ref prefix, out long microseconds)) return false;
+        if (!TryReadNumber(ref prefix, out long priority) || !TryReadNumber(ref prefix, out long sequence) || !TryReadNumber(ref prefix, out long microseconds)) return false;
         // The facility is above the 3 bits of the level. 0 is the kernel.
-        if (priority is < 0 or > 7) return false;
+        if (priority is < 0 or > 7 || sequence < 0 || microseconds is < 0 or > long.MaxValue / TimeSpan.TicksPerMicrosecond) return false;
 
         ReadOnlySpan<byte> text = data[(separator + 1)..];
         int end = text.IndexOf((byte)'\n');
@@ -36,7 +36,7 @@ internal readonly record struct KernelRecord(LogLevel Level, TimeSpan Time, stri
             <= 6 => LogLevel.Info,
             _ => LogLevel.Debug,
         };
-        record = new KernelRecord(level, TimeSpan.FromMicroseconds(microseconds), Encoding.UTF8.GetString(text));
+        record = new KernelRecord(sequence, level, TimeSpan.FromMicroseconds(microseconds), Encoding.UTF8.GetString(text));
         return true;
     }
 

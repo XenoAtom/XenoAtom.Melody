@@ -124,17 +124,9 @@ internal sealed class LogStore : IDisposable
 
     internal void RemoveSource(StoredSource source) => _sources.Remove(source);
 
-    /// <summary>Gets the time since boot of the latest message of a source, or <see cref="TimeSpan.MinValue"/>.</summary>
-    internal TimeSpan GetLastTime(StoredSource source)
-    {
-        TimeSpan last = TimeSpan.MinValue;
-        Run(() =>
-        {
-            using Statement statement = _database!.Prepare("SELECT monotonic FROM log WHERE source=? ORDER BY id DESC LIMIT 1").Bind(1, source.Id);
-            if (statement.StepOnce(out long microseconds)) last = TimeSpan.FromMicroseconds(microseconds);
-        });
-        return last;
-    }
+    // Keep the cursor even after trimming the last kernel message.
+    internal long KernelSequence { get; private set; } = -1;
+    private long _pendingKernelSequence = -1;
 
     internal void Add(StoredSource source, scoped in LogRecord record)
     {
@@ -172,13 +164,20 @@ internal sealed class LogStore : IDisposable
         _lost++;
     }
 
-    internal void Add(StoredSource source, DateTime time, TimeSpan monotonicTime, LogLevel level, string logger, string text)
+    internal void Add(StoredSource source, DateTime time, TimeSpan monotonicTime, LogLevel level, string logger, string text, long kernelSequence = -1)
     {
         bool added = false;
         Run(() =>
         {
+            // The database may only just have reopened, after the server checked the cursor.
+            if (kernelSequence >= 0 && kernelSequence <= KernelSequence)
+            {
+                added = true;
+                return;
+            }
             if (!Begin(level)) return;
             Insert(source, time, monotonicTime, level, logger, text);
+            if (kernelSequence >= 0) _pendingKernelSequence = kernelSequence;
             _pending++;
             added = true;
         });
@@ -204,7 +203,16 @@ internal sealed class LogStore : IDisposable
                     string.Create(CultureInfo.InvariantCulture, $"{_lost} messages were lost: the log could not be written."));
             }
 
+            if (_pendingKernelSequence >= 0)
+            {
+                using Statement cursor = _database.Prepare("INSERT OR REPLACE INTO kernel_cursor(boot, sequence) VALUES(?, ?)")
+                    .Bind(1, _boot).Bind(2, _pendingKernelSequence);
+                cursor.Step();
+            }
+
             _database.Execute("COMMIT");
+            if (_pendingKernelSequence >= 0) KernelSequence = _pendingKernelSequence;
+            _pendingKernelSequence = -1;
             if (_durable) _flushedAt = Environment.TickCount64;
             _lost = 0;
             _pending = 0;
@@ -319,6 +327,7 @@ internal sealed class LogStore : IDisposable
     {
         Report(error);
         _lost += _pending;
+        _pendingKernelSequence = -1;
         _pending = 0;
         _pendingError = false;
         try
@@ -393,7 +402,13 @@ internal sealed class LogStore : IDisposable
             throw new DatabaseException(SQLITE_NOTADB, "not a log of this version");
         }
 
-        database.Execute("PRAGMA optimize=0x10002");
+        database.Execute("""
+            CREATE TABLE IF NOT EXISTS kernel_cursor(
+                boot INTEGER PRIMARY KEY REFERENCES boot(id) ON DELETE CASCADE,
+                sequence INTEGER NOT NULL
+            ) STRICT;
+            PRAGMA optimize=0x10002;
+            """);
         _insert = database.Prepare("""
             INSERT INTO log(source, time, monotonic, level, logger, event_id, event, text, exception, properties)
             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -411,6 +426,8 @@ internal sealed class LogStore : IDisposable
             while (boot.Step()) _boot = boot.GetInt64(0);
         }
 
+        using Statement cursor = database.Prepare("SELECT sequence FROM kernel_cursor WHERE boot=?").Bind(1, _boot);
+        KernelSequence = cursor.StepOnce(out long sequence) ? sequence : -1;
         foreach (StoredSource source in _sources) Register(source);
     }
 
