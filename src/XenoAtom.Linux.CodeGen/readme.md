@@ -47,6 +47,7 @@ The summary hashes the same normalized bytes written to disk, including the fina
 ## Validation and Verification Boundaries
 
 - The spec requires both supported architectures, their exact ABI sets and C# architecture symbols, and non-null metadata collections. Duplicate/unknown JSON properties, missing required values, non-local table filenames, unusable C# identifiers, inconsistent architecture metadata, invalid struct sizes/offsets and mismatched ioctl payload sizes are errors. Optional `fieldOffsets` may be omitted, but cannot be explicitly null.
+- A managed syscall that only one architecture has names it with the optional `architecture` (`"x86_64"` or `"aarch64"`). It must be in the table of that architecture and not in the other one, and `SyscallNumbers.GetNumber` throws for the other one.
 - `syscallTable` is a portable `.tbl` basename with an identifier stem, not a path. Spec directories and the files inside them are trusted local inputs; this is not a filesystem sandbox.
 - Table parsing validates all rows, including excluded ABIs. Numbers and names must be unique within each ABI and across the selected ABIs; the same number or name may legitimately occur in different, mutually exclusive ABIs.
 - `verify` checks syscall constants, enum order, both architecture dispatchers and their complete switch mappings. It accepts whitespace/comments, decimal/hex/binary C# integer literals, and expression-bodied or block-bodied switches. C macros also accept octal literals, integer suffixes, parentheses and continued lines.

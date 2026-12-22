@@ -20,11 +20,17 @@ public sealed class SyscallAndCodecTests
         foreach (var id in allIds)
         {
             int x64 = SyscallNumbers.GetNumber(id, LinuxArchitecture.X64);
-            int arm64 = SyscallNumbers.GetNumber(id, LinuxArchitecture.Arm64);
-
             Assert.IsGreaterThanOrEqualTo(0, x64, $"x64 number for {id}");
-            Assert.IsGreaterThanOrEqualTo(0, arm64, $"arm64 number for {id}");
             Assert.IsTrue(x64Set.Add(x64), $"Duplicate x64 syscall number {x64} for {id}");
+
+            if (id is LinuxSyscallId.Iopl or LinuxSyscallId.IoPerm or LinuxSyscallId.ModifyLdt)
+            {
+                Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => SyscallNumbers.GetNumber(id, LinuxArchitecture.Arm64));
+                continue;
+            }
+
+            int arm64 = SyscallNumbers.GetNumber(id, LinuxArchitecture.Arm64);
+            Assert.IsGreaterThanOrEqualTo(0, arm64, $"arm64 number for {id}");
             Assert.IsTrue(arm64Set.Add(arm64), $"Duplicate arm64 syscall number {arm64} for {id}");
         }
 

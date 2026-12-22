@@ -51,8 +51,8 @@ public sealed class CodeEmissionTests
             "arch_aarch64.g.h");
 
         Assert.IsTrue(result.IsClean, string.Join(Environment.NewLine, result.Mismatches.Select(static m => m.Message)));
-        Assert.AreEqual(bundle.Spec.Syscalls.Count, result.CheckedCSharpX64Count);
-        Assert.AreEqual(bundle.Spec.Syscalls.Count, result.CheckedCSharpArm64Count);
+        Assert.AreEqual(bundle.Spec.Syscalls.Count(static s => s.IsDefinedOn("x86_64")), result.CheckedCSharpX64Count);
+        Assert.AreEqual(bundle.Spec.Syscalls.Count(static s => s.IsDefinedOn("aarch64")), result.CheckedCSharpArm64Count);
         Assert.AreEqual(bundle.Spec.NativeShimSyscalls.Count, result.CheckedNativeX64Count);
         Assert.AreEqual(bundle.Spec.NativeShimSyscalls.Count, result.CheckedNativeArm64Count);
     }
@@ -93,7 +93,7 @@ public sealed class CodeEmissionTests
             using (var doc = JsonDocument.Parse(File.ReadAllText(summaryPath, Encoding.UTF8)))
             {
                 Assert.AreEqual("7.3", doc.RootElement.GetProperty("kernelVersion").GetString());
-                Assert.AreEqual(109, doc.RootElement.GetProperty("managedSyscallCount").GetInt32());
+                Assert.AreEqual(151, doc.RootElement.GetProperty("managedSyscallCount").GetInt32());
                 Assert.AreEqual(35, doc.RootElement.GetProperty("nativeShimSyscallCount").GetInt32());
                 var hashes = doc.RootElement.GetProperty("generatedFilesSha256");
                 Assert.AreEqual(64, hashes.GetProperty("SyscallNumbers.g.cs").GetString()!.Length);

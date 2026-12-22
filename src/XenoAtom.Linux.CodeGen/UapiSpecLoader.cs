@@ -211,6 +211,11 @@ public static class UapiSpecLoader
                 throw new InvalidDataException($"'{source}': Syscall '{syscall.Name}' must specify a non-empty category.");
             }
 
+            if (syscall.Architecture is not (null or "x86_64" or "aarch64"))
+            {
+                throw new InvalidDataException($"'{source}': Syscall '{syscall.Name}' has unknown architecture '{syscall.Architecture}'.");
+            }
+
             if (!seenKernelNames.Add(syscall.Name))
             {
                 throw new InvalidDataException($"'{source}': Duplicate syscall name '{syscall.Name}' in syscalls.");
@@ -460,14 +465,15 @@ public static class UapiSpecLoader
     {
         foreach (var syscall in spec.Syscalls)
         {
-            if (!x64Table.ByName.ContainsKey(syscall.Name))
+            foreach (var table in new[] { x64Table, arm64Table })
             {
-                throw new InvalidDataException($"'{source}': Managed syscall '{syscall.Name}' was not found in x86_64 syscall table.");
-            }
-
-            if (!arm64Table.ByName.ContainsKey(syscall.Name))
-            {
-                throw new InvalidDataException($"'{source}': Managed syscall '{syscall.Name}' was not found in aarch64 syscall table.");
+                bool expected = syscall.IsDefinedOn(table.Architecture);
+                if (table.ByName.ContainsKey(syscall.Name) != expected)
+                {
+                    throw new InvalidDataException(expected
+                        ? $"'{source}': Managed syscall '{syscall.Name}' was not found in {table.Architecture} syscall table."
+                        : $"'{source}': Managed syscall '{syscall.Name}' is specific to {syscall.Architecture} but was found in {table.Architecture} syscall table.");
+                }
             }
         }
 
