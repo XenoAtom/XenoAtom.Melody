@@ -1,0 +1,94 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Text.RegularExpressions;
+
+namespace XenoAtom.Melody.VmTests;
+
+/// <summary>
+/// The start of Melody, and how it goes on after a power cut, a crash and a bad update.
+/// </summary>
+[TestClass]
+public sealed partial class BootTests : VmTest
+{
+    [TestMethod]
+    public async Task Boots_a_blank_disk()
+    {
+        using var disk = VmDisk.CreateBlank();
+        await using var vm = await MelodyVm.StartAsync(new() { Disk = disk });
+
+        var generation = (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value;
+
+        if ((await VmImage.Default).GenerationId is { } built) Assert.AreEqual(built, generation);
+        var state = await vm.InspectAsync();
+        Assert.AreEqual(generation, state.Generation);
+        var screenshot = await vm.ScreenshotAsync();
+        Assert.IsGreaterThan(1, screenshot.ColorCount, "The screen shows nothing.");
+
+        await vm.ResetAsync();
+        await vm.Console.WaitForAsync("Detected existing Melody GPT installation");
+        Assert.AreEqual(generation, (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value);
+    }
+
+    [TestMethod]
+    public async Task Keeps_its_logs_after_a_power_cut()
+    {
+        using var disk = VmDisk.CreateBlank();
+        await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk }))
+        {
+            await vm.Console.WaitForAsync("Confirmed active generation");
+
+            // The log service writes once per second, and makes it survive a power cut every 10 seconds.
+            await Task.Delay(TimeSpan.FromSeconds(15));
+        } // Ends QEMU at once, like a power cut
+
+        await using var again = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.recovery=1"] });
+        await again.Console.WaitForAsync("melody-recovery> ");
+        var logs = await again.Console.RunAsync("logs -1");
+        Assert.Contains("Confirmed active generation", logs);
+    }
+
+    [TestMethod]
+    public async Task Starts_System_again_after_a_crash()
+    {
+        using var disk = VmDisk.CreateBlank();
+        await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=system-ready"] }))
+        {
+            await vm.Console.WaitForAsync("Confirmed active generation");
+            await vm.Console.WaitForAsync("exited unexpectedly");
+            await vm.Console.WaitForAsync("Confirmed active generation");
+        }
+
+        await using var again = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.recovery=1"] });
+        await again.Console.WaitForAsync("melody-recovery> ");
+        var crashes = await again.Console.RunAsync("crashes");
+        Assert.Contains("-melody.system-", crashes);
+        Assert.Contains("SIGABRT", crashes);
+    }
+
+    [TestMethod]
+    public async Task Goes_back_when_a_new_generation_fails()
+    {
+        using var disk = VmDisk.CreateBlank();
+        string good;
+        await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk }))
+        {
+            good = (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value;
+        }
+
+        var update = await VmImage.BuildAsync("update");
+        Assert.AreNotEqual(good, update.GenerationId);
+        await using var updated = await MelodyVm.StartAsync(new()
+        {
+            Image = update,
+            Disk = disk,
+            KernelArguments = [$"melody.test_crash=system-start,{update.GenerationId}"],
+        });
+        for (var attempt = 1; attempt <= 3; attempt++) await updated.Console.WaitForAsync("exited before readiness");
+        Assert.AreEqual(good, (await updated.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value);
+    }
+
+    [GeneratedRegex("Confirmed active generation '([^']+)'")]
+    private static partial Regex ConfirmedGeneration();
+}

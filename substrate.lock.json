@@ -614,6 +614,28 @@
               "license": "custom",
               "purpose": "NVIDIA GPU microcode firmware (/lib/firmware/nvidia)"
             }
+          ],
+          "linux-tests": [
+            {
+              "name": "musl",
+              "version": "1.2.6-r7",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/musl-1.2.6-r7.apk",
+              "sha256": "0edad905e671af26699520066eef10cb49d07345fe4d9752c16aa1219f9cd664",
+              "apkChecksum": "Q1VPLhJlEs16glt3PVwsn8AmZb1OI=",
+              "license": "MIT",
+              "purpose": "Transitive native runtime dependency"
+            },
+            {
+              "name": "busybox",
+              "version": "1.38.0-r13",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/busybox-1.38.0-r13.apk",
+              "sha256": "c052b732278c0ddae64ae49c1e1c0c0243a2657402a3dbd2028d6e75f24b1c8b",
+              "apkChecksum": "Q1WsTQpK2oadSZMeBMM/nYCq\u002BiZBo=",
+              "license": "GPL-2.0-only",
+              "purpose": "Shell and commands of the image that runs the Linux tests"
+            }
           ]
         }
       },
@@ -1203,6 +1225,28 @@
               "apkChecksum": "Q1hrQD/ptgy7eRKlp2MoMjTznn7iY=",
               "license": "custom",
               "purpose": "NVIDIA GPU microcode firmware (/lib/firmware/nvidia)"
+            }
+          ],
+          "linux-tests": [
+            {
+              "name": "musl",
+              "version": "1.2.6-r7",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/musl-1.2.6-r7.apk",
+              "sha256": "1940044c6e276d36caa76b930eed6b091509c0e016c8bad63ca7f39937bc25ec",
+              "apkChecksum": "Q1EVK6a/LfaIEHoluXydk9i7ETVQs=",
+              "license": "MIT",
+              "purpose": "Transitive native runtime dependency"
+            },
+            {
+              "name": "busybox",
+              "version": "1.38.0-r13",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/busybox-1.38.0-r13.apk",
+              "sha256": "ddae26ba793cbfcea0a9617e116537aa0d79c297b87cf3a9bdf4c56a89e2ff8e",
+              "apkChecksum": "Q1XcFTQwHXPB8ekym6IqIcFwABqsQ=",
+              "license": "GPL-2.0-only",
+              "purpose": "Shell and commands of the image that runs the Linux tests"
             }
           ]
         }

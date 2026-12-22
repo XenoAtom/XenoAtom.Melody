@@ -672,6 +672,25 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
+    [DataRow("quiet", null, null, false)]
+    [DataRow("melody.recovery=1", null, null, true)]
+    [DataRow("melody.recovery=0", null, null, false)]
+    [DataRow("melody.test_crash=native", "native", null, false)]
+    [DataRow("melody.test_crash=native,dev-1a2b3c4d", null, null, false)]
+    [DataRow("melody.test_crash=system-start", "system-start", null, false)]
+    [DataRow("melody.test_crash=system-start,dev-1a2b3c4d", "system-start", "dev-1a2b3c4d", false)]
+    [DataRow("melody.test_crash=system-ready,", "system-ready", null, false)]
+    [DataRow("melody.test_crash=system-ready,dev-1a2b3c4d melody.recovery=1", "system-ready", "dev-1a2b3c4d", true)]
+    [DataRow("melody.test_crash=system-other", null, null, false)]
+    public void BootConfig_ReadsTheSwitchesForTests(string commandLine, string? testCrash, string? generation, bool recovery)
+    {
+        BootConfig config = BootConfig.Parse(commandLine);
+        Assert.AreEqual(testCrash, config.TestCrash);
+        Assert.AreEqual(generation, config.TestCrashGeneration);
+        Assert.AreEqual(recovery, config.StartInRecovery);
+    }
+
+    [TestMethod]
     public void BootConfig_ConstructorAndParse_MatchDefaultsAndCanSelfHostRebuild()
     {
         var ctorStd = new BootConfig(MelodyBootMode.Standard);

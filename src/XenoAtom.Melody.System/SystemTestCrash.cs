@@ -1,0 +1,70 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.Logging;
+using XenoAtom.Melody.Runtime;
+
+namespace XenoAtom.Melody.SystemHost;
+
+/// <summary>
+/// Crashes Stage 2 on purpose when <c>melody.test_crash=system-start</c> or <c>system-ready</c> asks, to check that PID 1 reports
+/// the crash and starts Stage 2 again or goes back to the previous generation.
+/// </summary>
+internal static class SystemTestCrash
+{
+    // On a tmpfs, so a new boot crashes again.
+    internal const string MarkerPath = "/run/melody-test-crash";
+
+    private static readonly Logger Log = LogManager.GetLogger("system");
+
+    /// <summary>
+    /// Crashes the process at once if <c>system-start</c> asks.
+    /// </summary>
+    public static void CrashAtStart(BootConfig config, string generationId)
+    {
+        if (IsAsked(config, "system-start", generationId)) Crash("system-start");
+    }
+
+    /// <summary>
+    /// Crashes the process one second after Stage 2 is ready if <c>system-ready</c> asks, once per boot.
+    /// </summary>
+    public static async Task CrashWhenReadyAsync(BootConfig config, string generationId, Func<bool> isReady, CancellationToken cancellationToken)
+    {
+        if (!IsAsked(config, "system-ready", generationId)) return;
+        try
+        {
+            if (!TryClaim(MarkerPath)) return;
+            while (!isReady()) await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Error(ex, $"Cannot create '{MarkerPath}', so there is no test crash.");
+            return;
+        }
+
+        Crash("system-ready");
+    }
+
+    internal static bool IsAsked(BootConfig config, string crash, string generationId) =>
+        config.TestCrash == crash && (config.TestCrashGeneration is null || config.TestCrashGeneration == generationId);
+
+    // Only the first Stage 2 of a boot creates the file.
+    internal static bool TryClaim(string markerPath)
+    {
+        if (File.Exists(markerPath)) return false;
+        using FileStream marker = new(markerPath, FileMode.CreateNew);
+        return true;
+    }
+
+    private static void Crash(string kind)
+    {
+        Log.Warn($"Crashing Stage 2 as melody.test_crash={kind} asks.");
+        Environment.FailFast($"Test crash of Stage 2 ({kind}).");
+    }
+}

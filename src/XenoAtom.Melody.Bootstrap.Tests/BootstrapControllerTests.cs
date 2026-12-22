@@ -417,6 +417,42 @@ public sealed class BootstrapControllerTests
     }
 
     [TestMethod]
+    [DataRow("retry\nretry\n", false)]
+    [DataRow("retry\nretry\n", true)]
+    public async Task RecoveryAskedOnTheCommandLineOpensOnceAndRetryBoots(string input, bool storageFailsFirst)
+    {
+        string root = Directory.CreateTempSubdirectory("melody-asked-recovery-").FullName;
+        try
+        {
+            var store = new GenerationStore(root);
+            InstallFakeGeneration(store, "gen");
+            store.RecordPendingGeneration("gen");
+            var output = new StringWriter();
+            int mounts = 0, promptsAtLaunch = 0;
+            BootstrapController? controller = null;
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                OnMountPersistentStorage = () => ++mounts > 1 || !storageFailsFirst,
+                OnLaunchSystem = (id, _) =>
+                {
+                    promptsAtLaunch = output.ToString().Split("melody-recovery> ").Length - 1;
+                    return new FakeSystemHandle(99, id, becomesReady: true, onAfterReady: () => controller!.RequestShutdown());
+                },
+            };
+            controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1 melody.recovery=1"), store, platform, new StringReader(input), output);
+
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.AreEqual(1, promptsAtLaunch);
+            Assert.AreEqual(storageFailsFirst, !output.ToString().Contains("Asked on the kernel command line.", StringComparison.Ordinal));
+            CollectionAssert.AreEqual(new[] { "gen" }, platform.LaunchedGenerations);
+            Assert.AreEqual(1, platform.ConfirmedBoots);
+            Assert.AreEqual("gen", store.LoadBootRecord(out _).ConfirmedGenerationId);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
     public async Task RecoveryCommandFailureDoesNotTerminateRecovery()
     {
         var output = new StringWriter();
@@ -1053,15 +1089,16 @@ public sealed class BootstrapControllerTests
             XenoAtom.Melody.Storage.MelodyInstaller.SyncPersistentSharedFrameworks(persistentShared, bootAShared);
             Assert.IsTrue(File.Exists(Path.Combine(persistentShared, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-g11111111", "XenoAtom.Melody.dll")));
 
-            var store = new GenerationStore(persistentBin, defaultMaxAttempts: 1);
+            // The frameworks are those of this test, and not those that the host may have in /usr/dotnet/shared.
+            var storeOfBootA = new GenerationStore(persistentBin, defaultMaxAttempts: 1) { SharedFrameworksRoot = bootAShared };
             string genAStage = Path.Combine(tempRoot, "stage-a");
             CreateVerifiedGenerationTree(genAStage, "gen-a", "0.1.0-g11111111", "XenoAtom.Melody.dll", melodyShaA);
-            store.StageAndInstallGeneration("gen-a", genAStage, [
+            storeOfBootA.StageAndInstallGeneration("gen-a", genAStage, [
                 "XenoAtom.Melody.System.dll",
                 "XenoAtom.Melody.System.runtimeconfig.json",
                 "XenoAtom.Melody.System.deps.json",
             ]);
-            store.ConfirmActiveGeneration("gen-a");
+            storeOfBootA.ConfirmActiveGeneration("gen-a");
 
             // Boot B: newer image ships 0.1.0-g22222222 + gen-b. Sync mirrors 0.1.0-g22222222 to /melody/shared
             // AND exposes 0.1.0-g11111111 back into Boot B's runtime shared root!
@@ -1079,6 +1116,7 @@ public sealed class BootstrapControllerTests
             CreateVerifiedGenerationTree(genBStage, "gen-b", "0.1.0-g22222222", "XenoAtom.Melody.dll", melodyShaB);
 
             // Stage Boot B as pending upgrade against existing persistent disk.
+            var store = new GenerationStore(persistentBin, defaultMaxAttempts: 1) { SharedFrameworksRoot = bootBShared };
             Assert.IsTrue(LinuxBootstrapPlatform.StageBootImageUpgradeIfNewer(store, "gen-b", genBStage));
 
             // Re-calling with gen-b does not duplicate or overwrite; Boot B fails to become ready -> rollback launches gen-a!

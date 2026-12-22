@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MSTest" />
+    <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XenoAtom.Melody.Builder\XenoAtom.Melody.Builder.csproj" />
+    <ProjectReference Include="..\XenoAtom.Qmp\XenoAtom.Qmp.csproj" />
+    <ProjectReference Include="..\XenoAtom.Qmp.McpServer\XenoAtom.Qmp.McpServer.csproj" />
+  </ItemGroup>
+
+  <!-- The test projects that also run as root on the kernel of Melody. LinuxTestImage takes their output, so they are built first. -->
+  <ItemGroup>
+    <LinuxTestProject Include="..\XenoAtom.Linux.Tests\XenoAtom.Linux.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.Tests\XenoAtom.Melody.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.Bootstrap.Tests\XenoAtom.Melody.Bootstrap.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.LogService.Tests\XenoAtom.Melody.LogService.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.System.Tests\XenoAtom.Melody.System.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.Graphics.Tests\XenoAtom.Melody.Graphics.Tests.csproj" />
+    <ProjectReference Include="@(LinuxTestProject)" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
+    <AssemblyMetadata Include="@(LinuxTestProject->'LinuxTestProject:%(Filename)')" Value="true" />
+  </ItemGroup>
+
+</Project>
