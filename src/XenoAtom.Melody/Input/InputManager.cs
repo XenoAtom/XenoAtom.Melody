@@ -16,6 +16,7 @@ namespace XenoAtom.Melody.Input;
 public sealed class InputManager : IDisposable
 {
     private readonly Dictionary<string, EvdevReader> _readers = new(StringComparer.Ordinal);
+    private readonly Func<string, EvdevReader?> _open;
     private int _displayWidth;
     private int _displayHeight;
     private int _disposed;
@@ -29,6 +30,14 @@ public sealed class InputManager : IDisposable
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(displayHeight);
         _displayWidth = displayWidth;
         _displayHeight = displayHeight;
+        _open = OpenReader;
+    }
+
+    /// <summary>Initializes a manager that opens devices with <paramref name="open"/>, for tests.</summary>
+    internal InputManager(Func<string, EvdevReader?> open)
+        : this()
+    {
+        _open = open;
     }
 
     /// <summary>Gets the number of currently attached <see cref="EvdevReader"/> instances.</summary>
@@ -78,7 +87,7 @@ public sealed class InputManager : IDisposable
     public bool TryAttachDeviceNode(string devicePath)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (!IsEventNodePath(devicePath) || !LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        if (!IsEventNodePath(devicePath))
         {
             return false;
         }
@@ -88,17 +97,26 @@ public sealed class InputManager : IDisposable
             return true;
         }
 
-        OpenHow how = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.NonBlocking | OpenFlags.CloExec | OpenFlags.NoFollow,
-            resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
-        var openRes = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(devicePath), in how);
-        if (openRes.IsError)
+        if (_open(devicePath) is not { } reader)
         {
             return false;
         }
 
-        var reader = new EvdevReader(devicePath, _displayWidth, _displayHeight, openRes.Value);
         _readers[devicePath] = reader;
         return true;
+    }
+
+    private EvdevReader? OpenReader(string devicePath)
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            return null;
+        }
+
+        OpenHow how = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.NonBlocking | OpenFlags.CloExec | OpenFlags.NoFollow,
+            resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
+        var openRes = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(devicePath), in how);
+        return openRes.IsError ? null : new EvdevReader(devicePath, _displayWidth, _displayHeight, openRes.Value);
     }
 
     /// <summary>
@@ -141,8 +159,10 @@ public sealed class InputManager : IDisposable
         {
             DetachDevice(fullPath, disconnectEvents);
         }
-        else if (change.Kind == DeviceChangeKind.Added)
+        else
         {
+            // A change can also need a reader: a sysfs scan may see a device next to the one it replaces, whose removal
+            // then detaches the reader of their common name before the event of the new device.
             TryAttachDeviceNode(fullPath);
         }
     }

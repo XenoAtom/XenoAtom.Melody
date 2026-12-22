@@ -524,10 +524,9 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             throw new InvalidOperationException("MelodySystemHost.Initialize() must be called before StepOnce().");
         }
 
+        _frameInputScratch.Clear();
         _ueventMonitor?.PollPendingEvents();
         _landlockDenials?.Poll();
-
-        _frameInputScratch.Clear();
         if (_options.EnableLinuxInputDevices && LinuxRuntimeInfo.IsSupportedLinuxTarget)
         {
             _inputManager.PollAll(_frameInputScratch);
@@ -1103,8 +1102,10 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             return;
         }
 
-        _ueventMonitor = new UeventMonitor();
-        _ueventMonitor.DeviceChanged += change => _inputManager.HandleUeventChange(change);
+        // The loop that polls it also draws the frames.
+        _ueventMonitor = new UeventMonitor { SubsystemFilter = "input", DrainTimeLimit = TimeSpan.FromMilliseconds(4) };
+        _ueventMonitor.DeviceChanged += change => _inputManager.HandleUeventChange(change, _frameInputScratch);
+        _ueventMonitor.EventsLost += ReconcileInputAfterLoss;
 
         LinuxResult subRes = _ueventMonitor.Subscribe();
         if (subRes.IsError)
@@ -1131,6 +1132,12 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         }
 
         _logger.Info("input", $"Input subsystem initialized ({_inputManager.DeviceCount} evdev device(s) attached).");
+    }
+
+    private void ReconcileInputAfterLoss(LinuxError cause)
+    {
+        DeviceInventoryChanges changes = _ueventMonitor!.EnumerateSysfsColdplug(["input"]);
+        _logger.Warn("input", $"Hotplug events were lost ({cause}). Read the input devices again from sysfs: {changes.Added} added, {changes.Changed} changed, {changes.Removed} removed, {_inputManager!.DeviceCount} evdev device(s) attached.");
     }
 
     private Task EnsureTeardownAsync()
