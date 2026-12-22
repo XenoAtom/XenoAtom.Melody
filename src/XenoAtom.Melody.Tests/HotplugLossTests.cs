@@ -102,6 +102,18 @@ public sealed class HotplugLossTests
     }
 
     [TestMethod]
+    public void Monitor_CannotBeUsedAfterDisposal()
+    {
+        var kernel = new FakeKernel();
+        var monitor = kernel.CreateMonitor(out _);
+        monitor.Dispose();
+        monitor.Dispose();
+        Assert.ThrowsExactly<ObjectDisposedException>(() => monitor.Subscribe());
+        Assert.ThrowsExactly<ObjectDisposedException>(() => monitor.PollPendingEvents());
+        Assert.AreEqual(0, kernel.Received);
+    }
+
+    [TestMethod]
     public void SteadyFlood_EndsEachPollAndAsksForSysfsAtMostOncePerInterval()
     {
         var kernel = new FakeKernel { Flood = true };
@@ -184,6 +196,83 @@ public sealed class HotplugLossTests
         DeviceNodeInfo device = monitor.GetDevices()[0];
         Assert.AreEqual("input", device.Subsystem);
         Assert.AreEqual(sequence, device.LastSeqNum);
+    }
+
+    [TestMethod]
+    public void DeviceManager_TracksBusDevicesWithoutANode()
+    {
+        using var sysfs = new FakeSysfs();
+        var kernel = new FakeKernel();
+        var applier = new DeviceNodePolicyApplier((_, _, _, _) => LinuxResult.Success);
+        using var manager = new DeviceManager(new ModuleLoader(_ => LinuxResult.Success), applier, new UeventMonitor(kernel.Receive, kernel.Time));
+        manager.InitializeAndColdplug(sysfs.CreateModules(), bootModulesListPath: null, sysfs.Sys, sysfs.Dev, TimeSpan.Zero);
+
+        string device = Directory.CreateDirectory(Path.Combine(sysfs.Sys, "bus", "virtio", "devices", "virtio9")).FullName;
+        File.WriteAllText(Path.Combine(device, "uevent"), "MODALIAS=virtio:d00000001v00001AF4\n");
+        kernel.Fail(LinuxError.NoBufferSpace);
+        manager.PollHotplugEvents();
+        Assert.AreEqual("virtio:d00000001v00001AF4", manager.UeventMonitor.GetDevices("virtio").Single().Modalias);
+
+        Directory.Delete(device, recursive: true);
+        kernel.Time.Advance(UeventMonitor.MinLossInterval);
+        kernel.Fail(LinuxError.NoBufferSpace);
+        manager.PollHotplugEvents();
+        Assert.AreEqual(0, manager.UeventMonitor.GetDevices().Count);
+    }
+
+    [TestMethod]
+    public void DeviceManager_LossInsideAWaveCountsItsModuleAndDiscoversTheDriverChild()
+    {
+        using var sysfs = new FakeSysfs();
+        var kernel = new FakeKernel();
+        sysfs.AddDevice("input", "event1", "input/event1", 13, 65);
+        var loader = new ModuleLoader(_ =>
+        {
+            sysfs.AddDevice("input", "event2", "input/event2", 13, 66);
+            return LinuxResult.Success;
+        });
+        var applier = new DeviceNodePolicyApplier((_, _, _, _) =>
+        {
+            sysfs.AddBusDevice("virtio", "virtio9", "virtio:d00000001v00001AF4");
+            return LinuxResult.Success;
+        });
+        using var manager = new DeviceManager(loader, applier, new UeventMonitor(kernel.Receive, kernel.Time));
+        kernel.Fail(LinuxError.NoBufferSpace);
+        var report = manager.InitializeAndColdplug(sysfs.CreateModules(), null, sysfs.Sys, sysfs.Dev, TimeSpan.Zero);
+
+        Assert.AreEqual(1, report.ModulesLoaded);
+        Assert.AreEqual(2, report.ColdplugWaves);
+        Assert.AreEqual(2, report.NodesConfigured);
+        Assert.AreEqual(2, manager.UeventMonitor.GetDevices("input").Count);
+    }
+
+    [TestMethod]
+    public void DeviceManager_ReloadWhileALossIsPendingUsesTheNewDatabaseAndKeepsTheSocket()
+    {
+        using var sysfs = new FakeSysfs();
+        var kernel = new FakeKernel();
+        var logger = new BoundedRingLogger();
+        var loaded = new List<string>();
+        var loader = new ModuleLoader(path => { loaded.Add(Path.GetFileName(path)); return LinuxResult.Success; });
+        var applier = new DeviceNodePolicyApplier((_, _, _, _) => LinuxResult.Success);
+        using var manager = new DeviceManager(loader, applier, new UeventMonitor(kernel.Receive, kernel.Time), logger);
+        sysfs.AddBusDevice("virtio", "virtio9", "virtio:d00000001v00001AF4");
+        manager.InitializeAndColdplug(Path.Combine(sysfs.Sys, "early"), null, sysfs.Sys, sysfs.Dev, TimeSpan.Zero);
+        kernel.Fail(LinuxError.NoBufferSpace);
+        manager.PollHotplugEvents();
+        kernel.Fail(LinuxError.NoBufferSpace);
+        manager.PollHotplugEvents();
+
+        sysfs.AddDevice("input", "event1", "input/event1", 13, 65);
+        var report = manager.ReloadModulesAndColdplug(sysfs.CreateModules(), TimeSpan.Zero);
+        Assert.AreEqual(1, report.ModulesLoaded);
+        Assert.AreEqual(1, logger.GetRecentEntries().Count(e => e.Message.Contains("lost", StringComparison.Ordinal)));
+        sysfs.RemoveDevice("input", "event1");
+        kernel.Time.Advance(UeventMonitor.MinLossInterval);
+        manager.PollHotplugEvents();
+        Assert.AreEqual(0, manager.UeventMonitor.GetDevices("input").Count);
+        Assert.AreEqual(2, logger.GetRecentEntries().Count(e => e.Message.Contains("lost", StringComparison.Ordinal)));
+        CollectionAssert.AreEqual(new[] { "virtio_net.ko.gz" }, loaded);
     }
 
     [TestMethod]

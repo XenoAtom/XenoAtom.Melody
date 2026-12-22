@@ -172,7 +172,7 @@ public sealed class UeventMonitor : IDisposable
     }
 
     /// <summary>
-    /// Enumerates the device nodes of <c>/sys/class/&lt;subsystem&gt;</c> for <paramref name="subsystems"/>
+    /// Enumerates the devices of <c>/sys/class/&lt;subsystem&gt;</c> for <paramref name="subsystems"/>
     /// and reconciles them into the device inventory, as <see cref="ApplyColdplugSnapshot"/> does.
     /// </summary>
     /// <param name="subsystems">Subsystems to scan (for example <c>["input", "drm", "block"]</c>).</param>
@@ -210,7 +210,7 @@ public sealed class UeventMonitor : IDisposable
         var current = new Dictionary<string, DeviceNodeInfo>(StringComparer.Ordinal);
         foreach (DeviceNodeInfo device in snapshot)
         {
-            // A device can be listed twice, such as a disk in /sys/class/block and /sys/block.
+            // A device can be listed under its bus and under its class.
             if (!string.IsNullOrWhiteSpace(device.DevPath)) current.TryAdd(device.DevPath, device);
         }
 
@@ -235,7 +235,7 @@ public sealed class UeventMonitor : IDisposable
                 DeviceNodeInfo info = device;
                 if (_devices.TryGetValue(device.DevPath, out DeviceNodeInfo? tracked))
                 {
-                    info = device with { LastSeqNum = tracked.LastSeqNum, Modalias = device.Modalias ?? tracked.Modalias };
+                    info = device with { LastSeqNum = tracked.LastSeqNum };
                     if (info == tracked) continue;
                 }
                 else

@@ -16,7 +16,7 @@ internal static class SysfsDeviceScanner
     private const int MaxScanDepth = 16;
 
     /// <summary>
-    /// Scans every device of <paramref name="sysfsRoot"/> for its module aliases and its device node.
+    /// Scans every device of <paramref name="sysfsRoot"/> for its module aliases and its properties.
     /// </summary>
     public static void Scan(string sysfsRoot, List<string> modaliases, List<DeviceNodeInfo> deviceNodes)
     {
@@ -33,23 +33,10 @@ internal static class SysfsDeviceScanner
         }
 
         // Fast flat scan of /sys/class/*/* — Linux exposes every character/block/DRM/input/tty/virtio-ports
-        // device node directly here.
+        // device node directly here, partitions included.
         foreach (string subsystemDir in GetDirectories(Path.Combine(sysfsRoot, "class")))
         {
             ScanClass(Path.GetFileName(subsystemDir), sysfsRoot, modaliases, deviceNodes);
-        }
-
-        // Also scan /sys/block/* for block devices and their partition subdirectories (e.g. vda/vda1).
-        foreach (string blockDir in GetDirectories(Path.Combine(sysfsRoot, "block")))
-        {
-            ReadDevice(blockDir, sysfsRoot, "block", modaliases, deviceNodes);
-            foreach (string childDir in GetDirectories(blockDir))
-            {
-                if (File.Exists(Path.Combine(childDir, "partition")))
-                {
-                    ReadDevice(childDir, sysfsRoot, "block", modaliases, deviceNodes);
-                }
-            }
         }
 
         // Fallback to bounded recursive /sys/devices scan only when /sys/bus is absent (e.g. minimal/synthetic sysfs).
@@ -110,8 +97,8 @@ internal static class SysfsDeviceScanner
     }
 
     /// <summary>
-    /// Reads one device directory: adds its module aliases to <paramref name="modaliases"/>, and to
-    /// <paramref name="deviceNodes"/> its node when it has one (<c>DEVNAME</c>). A device that vanishes meanwhile is skipped.
+    /// Reads one device directory: its module aliases, and the device itself, with or without a <c>/dev</c> node.
+    /// A device that vanishes meanwhile is skipped.
     /// </summary>
     public static void ReadDevice(
         string dirPath,
@@ -120,6 +107,14 @@ internal static class SysfsDeviceScanner
         List<string> modaliases,
         List<DeviceNodeInfo> deviceNodes)
     {
+        // Read every attribute from the same device, even when the class link gets another target meanwhile.
+        try
+        {
+            dirPath = new DirectoryInfo(dirPath).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? dirPath;
+        }
+        catch (IOException) { return; }
+        catch (UnauthorizedAccessException) { return; }
+
         string? modalias = null;
         string modaliasFile = Path.Combine(dirPath, "modalias");
         if (File.Exists(modaliasFile))
@@ -212,21 +207,17 @@ internal static class SysfsDeviceScanner
                 }
             }
 
-            if (!string.IsNullOrWhiteSpace(devName))
+            string relative = Path.GetRelativePath(Path.GetFullPath(sysfsRoot), dirPath).Replace('\\', '/');
+            if (!relative.StartsWith("../", StringComparison.Ordinal) && relative != "..")
             {
-                string resolved = new DirectoryInfo(dirPath).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? dirPath;
-                string relative = Path.GetRelativePath(Path.GetFullPath(sysfsRoot), resolved).Replace('\\', '/');
-                if (!relative.StartsWith("../", StringComparison.Ordinal) && relative != "..")
-                {
-                    deviceNodes.Add(new DeviceNodeInfo(
-                        "/" + relative,
-                        subsystem ?? string.Empty,
-                        devName,
-                        major,
-                        minor,
-                        LastSeqNum: 0,
-                        Modalias: modalias));
-                }
+                deviceNodes.Add(new DeviceNodeInfo(
+                    "/" + relative,
+                    subsystem ?? string.Empty,
+                    string.IsNullOrWhiteSpace(devName) ? null : devName,
+                    major,
+                    minor,
+                    LastSeqNum: 0,
+                    Modalias: modalias));
             }
         }
         catch (IOException)

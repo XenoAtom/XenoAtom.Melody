@@ -42,7 +42,9 @@ public sealed class DeviceManager : IDisposable
     private readonly ModuleLoader _moduleLoader;
     private readonly DeviceNodePolicyApplier _policyApplier;
     private readonly BoundedRingLogger? _logger;
-    private readonly HashSet<string> _attemptedModaliases = new(StringComparer.Ordinal);
+
+    // The coldplug that runs. Events and losses handled during it count in its report.
+    private ColdplugPass? _coldplug;
 
     // Held while events are drained and while a sysfs snapshot is read and applied: an event handled between the two would be undone.
     private readonly object _hotplugLock = new();
@@ -94,11 +96,7 @@ public sealed class DeviceManager : IDisposable
         _sysfsRoot = sysfsRoot;
         _devRoot = devRoot;
 
-        var warnings = new List<string>();
-        int modulesLoaded = 0;
-        int modulesFailed = 0;
-        int nodesConfigured = 0;
-        int symlinksEnsured = 0;
+        var pass = new ColdplugPass();
 
         // 1. Load /lib/modules/<release>/ metadata (modules.dep, modules.alias, modules.softdep, modules.builtin).
         if (_moduleLoader.Database is null)
@@ -114,7 +112,7 @@ public sealed class DeviceManager : IDisposable
                 }
                 else
                 {
-                    warnings.Add($"Kernel module database not found under '{resolvedModulesDir}'.");
+                    pass.Warnings.Add($"Kernel module database not found under '{resolvedModulesDir}'.");
                 }
             }
         }
@@ -127,7 +125,7 @@ public sealed class DeviceManager : IDisposable
             subscribed = subRes.IsSuccess;
             if (!subscribed)
             {
-                warnings.Add($"Failed to subscribe to NETLINK_KOBJECT_UEVENT: {subRes.Error}");
+                pass.Warnings.Add($"Failed to subscribe to NETLINK_KOBJECT_UEVENT: {subRes.Error}");
             }
         }
 
@@ -138,7 +136,7 @@ public sealed class DeviceManager : IDisposable
         if (!string.IsNullOrWhiteSpace(bootModulesListPath) && File.Exists(bootModulesListPath))
         {
             ModuleLoadReport bootReport = _moduleLoader.LoadFromBootList(bootModulesListPath);
-            CountModuleLoadResults(bootReport, ref modulesLoaded, ref modulesFailed, warnings);
+            pass.CountModules(bootReport);
         }
 
         // 5. Multi-wave coldplug convergence:
@@ -146,36 +144,7 @@ public sealed class DeviceManager : IDisposable
         //    new child devices appear in /sys/devices & Netlink (e.g. virtio_blk, virtio_gpu, virtio_input, usb-hid) ->
         //    subsequent waves load child drivers and configure every resulting /dev node & symlink.
         TimeSpan settle = waveSettleDelay ?? (LinuxRuntimeInfo.IsSupportedLinuxTarget ? TimeSpan.FromMilliseconds(75) : TimeSpan.Zero);
-        int wavesExecuted = RunColdplugWaves(
-            sysfsRoot,
-            devRoot,
-            settle,
-            ref modulesLoaded,
-            ref modulesFailed,
-            ref nodesConfigured,
-            ref symlinksEnsured,
-            warnings);
-
-        if (_moduleLoader.UsedUserspaceDecompressionFallback)
-        {
-            warnings.Add("Running kernel lacks CONFIG_MODULE_DECOMPRESS; loaded .ko.gz modules via in-memory memfd decompression fallback.");
-        }
-
-        int totalModaliases;
-        lock (_hotplugLock)
-        {
-            totalModaliases = _attemptedModaliases.Count;
-        }
-
-        return new DeviceManagerReport(
-            ColdplugWaves: wavesExecuted,
-            ModaliasScanned: totalModaliases,
-            ModulesLoaded: modulesLoaded,
-            ModulesFailed: modulesFailed,
-            NodesConfigured: nodesConfigured,
-            SymlinksEnsured: symlinksEnsured,
-            UeventSubscribed: subscribed,
-            Warnings: warnings);
+        return RunColdplugWaves(pass, settle, subscribed);
     }
 
     /// <summary>
@@ -193,11 +162,7 @@ public sealed class DeviceManager : IDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-        var warnings = new List<string>();
-        int modulesLoaded = 0;
-        int modulesFailed = 0;
-        int nodesConfigured = 0;
-        int symlinksEnsured = 0;
+        var pass = new ColdplugPass();
 
         string? resolvedModulesDir = modulesRootDirectory ?? ResolveCurrentKernelModulesDirectory();
         if (!string.IsNullOrWhiteSpace(resolvedModulesDir))
@@ -210,163 +175,102 @@ public sealed class DeviceManager : IDisposable
             }
             else
             {
-                warnings.Add($"Kernel module database not found under '{resolvedModulesDir}'.");
+                pass.Warnings.Add($"Kernel module database not found under '{resolvedModulesDir}'.");
             }
-        }
-
-        lock (_hotplugLock)
-        {
-            _attemptedModaliases.Clear();
         }
 
         TimeSpan settle = waveSettleDelay ?? (LinuxRuntimeInfo.IsSupportedLinuxTarget ? TimeSpan.FromMilliseconds(150) : TimeSpan.Zero);
-        int wavesExecuted = RunColdplugWaves(
-            _sysfsRoot,
-            _devRoot,
-            settle,
-            ref modulesLoaded,
-            ref modulesFailed,
-            ref nodesConfigured,
-            ref symlinksEnsured,
-            warnings);
-
-        int totalModaliases;
-        lock (_hotplugLock)
-        {
-            totalModaliases = _attemptedModaliases.Count;
-        }
-
-        return new DeviceManagerReport(
-            ColdplugWaves: wavesExecuted,
-            ModaliasScanned: totalModaliases,
-            ModulesLoaded: modulesLoaded,
-            ModulesFailed: modulesFailed,
-            NodesConfigured: nodesConfigured,
-            SymlinksEnsured: symlinksEnsured,
-            UeventSubscribed: _ueventMonitor.IsSubscribed,
-            Warnings: warnings);
+        return RunColdplugWaves(pass, settle, _ueventMonitor.IsSubscribed);
     }
 
-    private int RunColdplugWaves(
-        string sysfsRoot,
-        string devRoot,
-        TimeSpan settle,
-        ref int modulesLoaded,
-        ref int modulesFailed,
-        ref int nodesConfigured,
-        ref int symlinksEnsured,
-        List<string> warnings)
+    private DeviceManagerReport RunColdplugWaves(ColdplugPass pass, TimeSpan settle, bool subscribed)
     {
-        var configuredDevNames = new HashSet<string>(StringComparer.Ordinal);
-        int wavesExecuted = 0;
-
-        for (int wave = 1; wave <= MaxColdplugWaves; wave++)
+        lock (_hotplugLock)
         {
-            wavesExecuted = wave;
-            int before = modulesLoaded;
-            _ = ApplySysfsState(sysfsRoot, devRoot, configuredDevNames, ref modulesLoaded, ref modulesFailed, ref nodesConfigured, ref symlinksEnsured, warnings);
-            int waveLoaded = modulesLoaded - before;
-
-            // Drain any Netlink uevents triggered by drivers loaded in this wave.
-            int drained = PollHotplugEvents();
-
-            if (waveLoaded == 0 && drained == 0)
+            _coldplug = pass;
+            try
             {
-                break;
+                int waves = 0;
+                while (waves < MaxColdplugWaves)
+                {
+                    waves++;
+                    int before = pass.ModulesLoaded;
+                    ApplySysfsState(pass);
+                    int drained = PollHotplugEvents();
+                    if (pass.ModulesLoaded == before && drained == 0) break;
+
+                    if (settle > TimeSpan.Zero && waves < MaxColdplugWaves)
+                    {
+                        Thread.Sleep(settle);
+                        PollHotplugEvents();
+                    }
+                }
+
+                if (_moduleLoader.UsedUserspaceDecompressionFallback)
+                {
+                    pass.Warnings.Add("Running kernel lacks CONFIG_MODULE_DECOMPRESS; loaded .ko.gz modules via in-memory memfd decompression fallback.");
+                }
+
+                return new DeviceManagerReport(waves, pass.Aliases.Count, pass.ModulesLoaded, pass.ModulesFailed,
+                    pass.ConfiguredNames.Count, pass.SymlinksEnsured, subscribed, pass.Warnings);
             }
-
-            if (settle > TimeSpan.Zero && wave < MaxColdplugWaves)
+            finally
             {
-                Thread.Sleep(settle);
-                // Drain events that arrived during the brief settle window.
-                _ = PollHotplugEvents();
+                _coldplug = null;
             }
         }
-
-        return wavesExecuted;
     }
 
     /// <summary>
-    /// Reads sysfs once and makes the rest agree with it: loads the modules of new aliases, updates the inventory, and applies
-    /// the rights and symlinks of every <c>/dev</c> node. It never drains events, those it causes stay queued.
+    /// Reads sysfs once and makes the rest agree with it: updates the inventory, loads the modules of the aliases the pass
+    /// has not tried, and applies the rights and symlinks of every <c>/dev</c> node. Called with <see cref="_hotplugLock"/>
+    /// held. It never drains events, those it causes stay queued.
     /// </summary>
-    private DeviceInventoryChanges ApplySysfsState(
-        string sysfsRoot,
-        string devRoot,
-        HashSet<string> configuredDevNames,
-        ref int modulesLoaded,
-        ref int modulesFailed,
-        ref int nodesConfigured,
-        ref int symlinksEnsured,
-        List<string> warnings)
+    private void ApplySysfsState(ColdplugPass pass, LinuxError? loss = null)
     {
-        lock (_hotplugLock)
+        var aliases = new List<string>();
+        var devices = new List<DeviceNodeInfo>();
+        SysfsDeviceScanner.Scan(_sysfsRoot, aliases, devices);
+        DeviceInventoryChanges changes = _ueventMonitor.ApplyColdplugSnapshot(devices, _sysfsRoot);
+        int before = pass.ModulesLoaded;
+        foreach (string alias in aliases)
         {
-            var discoveredModaliases = new List<string>();
-            var discoveredNodes = new List<DeviceNodeInfo>();
-            SysfsDeviceScanner.Scan(sysfsRoot, discoveredModaliases, discoveredNodes);
+            if (pass.Aliases.Add(alias)) pass.CountModules(_moduleLoader.LoadModalias(alias));
+        }
 
-            foreach (string modalias in discoveredModaliases)
+        // Reapply even unchanged nodes: devtmpfs may have recreated one with the same name and number.
+        var configured = new HashSet<string>(StringComparer.Ordinal);
+        foreach (DeviceNodeInfo node in _ueventMonitor.GetDevices())
+        {
+            if (node.DevName is not { } name || !configured.Add(name)) continue;
+            if (ApplyNodePolicy(node) is { } links && pass.ConfiguredNames.Add(name))
             {
-                if (_attemptedModaliases.Add(modalias))
-                {
-                    CountModuleLoadResults(_moduleLoader.LoadModalias(modalias), ref modulesLoaded, ref modulesFailed, warnings);
-                }
+                pass.SymlinksEnsured += links;
             }
+        }
 
-            DeviceInventoryChanges changes = _ueventMonitor.ApplyColdplugSnapshot(discoveredNodes, sysfsRoot);
-            foreach (DeviceNodeInfo node in discoveredNodes)
-            {
-                if (string.IsNullOrEmpty(node.DevName) || !configuredDevNames.Add(node.DevName))
-                {
-                    continue;
-                }
-
-                if (ApplyNodePolicy(node, sysfsRoot, devRoot) is { } links)
-                {
-                    nodesConfigured++;
-                    symlinksEnsured += links;
-                }
-            }
-
-            return changes;
+        if (loss is { } cause)
+        {
+            _logger?.Warn("devices", $"Hotplug events were lost ({cause}). Read the devices again from sysfs: {changes.Added} added, {changes.Changed} changed, {changes.Removed} removed, {pass.ModulesLoaded - before} module(s) loaded, {configured.Count} /dev node(s) configured.");
         }
     }
 
     /// <summary>
-    /// Brings the device state back in line with sysfs after the kernel dropped events. Runs after the drain that noticed the loss.
+    /// Brings the device state back in line with sysfs after the kernel dropped events. Raised by a poll, after its drain.
     /// </summary>
     private void ReconcileAfterLoss(LinuxError cause)
     {
-        int modulesLoaded = 0;
-        int modulesFailed = 0;
-        int nodesConfigured = 0;
-        int symlinksEnsured = 0;
-        var warnings = new List<string>();
-        DeviceInventoryChanges changes = ApplySysfsState(
-            _sysfsRoot,
-            _devRoot,
-            new HashSet<string>(StringComparer.Ordinal),
-            ref modulesLoaded,
-            ref modulesFailed,
-            ref nodesConfigured,
-            ref symlinksEnsured,
-            warnings);
-
-        _logger?.Warn("devices", $"Hotplug events were lost ({cause}). Read the devices again from sysfs: {changes.Added} added, {changes.Changed} changed, {changes.Removed} removed, {modulesLoaded} module(s) loaded, {nodesConfigured} /dev node(s) configured.");
-        foreach (string warning in warnings)
+        ColdplugPass pass = _coldplug ?? new ColdplugPass();
+        ApplySysfsState(pass, cause);
+        if (_coldplug is null)
         {
-            _logger?.Warn("devices", warning);
+            foreach (string warning in pass.Warnings) _logger?.Warn("devices", warning);
         }
     }
 
-    private int? ApplyNodePolicy(DeviceNodeInfo node, string sysfsRoot, string devRoot)
+    private int? ApplyNodePolicy(DeviceNodeInfo node)
     {
-        if (_policyApplier.ApplyDevice(node, sysfsRoot, devRoot) is not { } applied)
-        {
-            return null;
-        }
-
+        if (_policyApplier.ApplyDevice(node, _sysfsRoot, _devRoot) is not { } applied) return null;
         if (applied.AttributeResult.IsError && applied.AttributeResult.Error != LinuxError.NoSuchFileOrDirectory)
         {
             _logger?.Warn("devices", $"Failed to apply /dev policy to '/dev/{node.DevName}': {applied.AttributeResult.Error}");
@@ -397,32 +301,30 @@ public sealed class DeviceManager : IDisposable
     }
 
     /// <summary>
-    /// Drains all pending kernel hotplug uevents from <c>NETLINK_KOBJECT_UEVENT</c>, automatically loading
+    /// Drains a bounded batch of kernel hotplug uevents from <c>NETLINK_KOBJECT_UEVENT</c>, automatically loading
     /// matching drivers for any <c>MODALIAS</c>, applying <c>/dev</c> permissions/symlinks for added nodes,
     /// and cleaning up symlinks for removed devices. When the kernel dropped events, it then does the same for the devices
     /// of sysfs, once.
     /// </summary>
-    /// <returns>The number of kernel uevents processed.</returns>
+    /// <returns>The number of kernel messages that updated the inventory.</returns>
     public int PollHotplugEvents()
     {
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            return 0;
-        }
-
         lock (_hotplugLock)
         {
-            return _ueventMonitor.PollPendingEvents();
+            return _disposed == 0 ? _ueventMonitor.PollPendingEvents() : 0;
         }
     }
 
     /// <summary>
-    /// Processes a single parsed <see cref="UeventMessage"/> directly (used by <see cref="UeventMonitor"/> and unit tests).
+    /// Processes a single parsed <see cref="UeventMessage"/> under the same lock as hotplug polling.
     /// </summary>
     public bool ProcessHotplugMessage(UeventMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
-        return _ueventMonitor.ProcessUevent(message);
+        lock (_hotplugLock)
+        {
+            return _ueventMonitor.ProcessUevent(message);
+        }
     }
 
     private void HandleDeviceChanged(DeviceChangeEvent change)
@@ -453,13 +355,14 @@ public sealed class DeviceManager : IDisposable
         if (!string.IsNullOrWhiteSpace(message.Modalias) && _moduleLoader.Database is not null)
         {
             ModuleLoadReport report = _moduleLoader.LoadModalias(message.Modalias);
+            _coldplug?.CountModules(report);
             foreach (ModuleLoadItemResult item in report.Items)
             {
                 if (item.Loaded && !item.AlreadyLoaded)
                 {
                     _logger?.Info("devices", $"Hotplug autoloaded '{Path.GetFileName(item.ModulePath)}' for modalias '{message.Modalias}'.");
                 }
-                else if (!item.Loaded)
+                else if (!item.Loaded && _coldplug is null)
                 {
                     _logger?.Warn("devices", $"Hotplug failed to load '{item.ModulePath}' for modalias '{message.Modalias}': {item.Error}");
                 }
@@ -478,7 +381,7 @@ public sealed class DeviceManager : IDisposable
                 message.SeqNum ?? 0,
                 message.Modalias);
 
-            _ = ApplyNodePolicy(node, _sysfsRoot, _devRoot);
+            _ = ApplyNodePolicy(node);
         }
     }
 
@@ -506,25 +409,29 @@ public sealed class DeviceManager : IDisposable
         return null;
     }
 
-    private void CountModuleLoadResults(
-        ModuleLoadReport report,
-        ref int loadedCount,
-        ref int failedCount,
-        List<string> warnings)
+    /// <summary>What a coldplug, or the reconciliation after a loss, tried and did.</summary>
+    private sealed class ColdplugPass
     {
-        foreach (ModuleLoadItemResult item in report.Items)
+        public readonly HashSet<string> Aliases = new(StringComparer.Ordinal);
+        public readonly HashSet<string> ConfiguredNames = new(StringComparer.Ordinal);
+        public readonly List<string> Warnings = [];
+        public int ModulesLoaded;
+        public int ModulesFailed;
+        public int SymlinksEnsured;
+
+        public void CountModules(ModuleLoadReport report)
         {
-            if (item.Loaded)
+            foreach (ModuleLoadItemResult item in report.Items)
             {
-                if (!item.AlreadyLoaded)
+                if (!item.Loaded)
                 {
-                    loadedCount++;
+                    ModulesFailed++;
+                    Warnings.Add($"Failed to load kernel module '{item.ModulePath}': {item.Error}");
                 }
-            }
-            else
-            {
-                failedCount++;
-                warnings.Add($"Failed to load kernel module '{item.ModulePath}': {item.Error}");
+                else if (!item.AlreadyLoaded)
+                {
+                    ModulesLoaded++;
+                }
             }
         }
     }
@@ -537,9 +444,12 @@ public sealed class DeviceManager : IDisposable
             return;
         }
 
-        _ueventMonitor.UeventReceived -= HandleLiveUevent;
-        _ueventMonitor.DeviceChanged -= HandleDeviceChanged;
-        _ueventMonitor.EventsLost -= ReconcileAfterLoss;
-        _ueventMonitor.Dispose();
+        lock (_hotplugLock)
+        {
+            _ueventMonitor.UeventReceived -= HandleLiveUevent;
+            _ueventMonitor.DeviceChanged -= HandleDeviceChanged;
+            _ueventMonitor.EventsLost -= ReconcileAfterLoss;
+            _ueventMonitor.Dispose();
+        }
     }
 }
