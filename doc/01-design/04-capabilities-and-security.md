@@ -28,7 +28,7 @@ Melody uses **capability-oriented policy over Linux**, not a claim that Linux be
 ```mermaid
 flowchart LR
     P["Approved policy"] --> S["Native launcher"]
-    S --> N["Private mounts / identity / cgroup / FD allowlist"]
+    S --> N["Own mount namespace / identity / cgroup / FD allowlist"]
     N --> D["Drop setup authority + no_new_privs"]
     D --> L["Landlock + tested seccomp profile"]
     L --> E["Execute component"]
@@ -36,15 +36,48 @@ flowchart LR
 
 The detailed ordering and user-namespace barrier are in [03](03-linux-uapi.md#safe-spawn-boundary).
 
-- Give components a minimal filesystem view: read-only runtime/native libraries and their generation, private temp/state, and narrowly selected devices. Avoid shared UIDs, broad `/proc`, host-root dirfds, ambient sockets and writable loader paths.
+- Give components a [minimal filesystem view](#component-file-view). Avoid shared UIDs, host-root dirfds, ambient sockets and writable loader paths.
 - The supervisor requires Landlock ABI v10 for UDP, handles every right of that ABI and grants only filesystem access. ABI v11 is not required: the launcher already sets `no_new_privs`. The launch fails if a granted directory is missing or the ABI is too old. Optional runtime paths may be absent.
 - No TCP or UDP ports are granted. Signals and abstract UNIX sockets are scoped to the domain. For pathname UNIX sockets, `RESOLVE_UNIX` blocks connections outside the domain, even in a granted directory. It does not block connections within the domain, but creating a socket file separately requires `MAKE_SOCK`. Melody's `create` grant covers only regular files and directories.
-- `LandlockDenialLog` reads a dedicated tracefs instance, not the audit log. The host writes a burst of up to 20 lines, then two lines per second, including the summaries that count the events not shown. A kernel event filter leaves out one kind of denial: .NET writing the names of its threads to `/proc/<pid>/task/<tid>/comm`. The trace is best effort, not a record of seccomp refusals.
+- `LandlockDenialLog` reads a dedicated tracefs instance, not the audit log. The host writes a burst of up to 20 lines, then two lines per second, including the summaries that count the events not shown. What a mount refuses, such as .NET writing the names of its threads to the read-only `/proc`, is not a Landlock denial. The trace is best effort, not a record of seccomp refusals.
 - Landlock does not retroactively confine pre-opened files. `IOCTL_DEV` rights attach when a device is opened; a pre-opened device grant does not gain a per-ioctl sandbox merely by passing it to a confined child.[^landlock]
 - Before exec, seccomp denies kernel administration, mounts, namespace creation, key rings and selected cross-process operations with `EPERM`. `clone3` returns `ENOSYS` so libc can fall back to flag-checked `clone`. Numbers above the pinned tables also return `ENOSYS` for supported ABIs. `SeccompProfileTests` checks the compiled filter against the reviewed list on both architectures. Keep `io_uring` policy consistent with [03](03-linux-uapi.md#io_uring-optional-performance-explicit-authority).
 - Enforce cgroup memory/CPU/pids limits, FD limits, and IPC/buffer quotas. Bound logs and [crash reports](02-boot-and-self-hosting.md#crash-reports). Resource exhaustion is part of the isolation model.
-- Reports can expose command lines and register values; full dumps also contain process memory. Root owns the directories (`0700`) and files (`0600`). Landlock denies apps access to them and to the [coredump socket](03-linux-uapi.md#core-dumps).
+- Reports can expose command lines and register values; full dumps also contain process memory. Root owns the directories (`0700`) and files (`0600`). A confined component has neither them nor the [coredump socket](03-linux-uapi.md#core-dumps) in [its view](#component-file-view), and no Landlock rule for them.
 - Launch with an environment allowlist. Do not inherit `LD_PRELOAD`, loader search paths, CLR profiling/startup hooks, or arbitrary .NET host overrides from editable source/config.
+
+### Component File View
+
+What a component was not granted does not exist for it. `ComponentFileView` turns the launch specification (`ReadOnlyRuntimePaths` and `Grant.Directories`) into a mount namespace and a Landlock ruleset, in one pass over one list. The mounts are the first layer, and Landlock is the second: it still refuses what a mount would show by mistake.
+
+```mermaid
+flowchart LR
+    L["Runtime paths + granted directories"] --> T["One detached mount per entry"]
+    T --> R["Landlock rule on that mount"]
+    T --> V["Tree on a small tmpfs"]
+    V -->|"open_tree(OPEN_TREE_NAMESPACE)"| N["New mount namespace"]
+    N -->|"setns in the launcher"| C["Component"]
+    R -->|"landlock_restrict_self"| C
+```
+
+- **Never attached to the host:** The tree is made of detached mounts and becomes a namespace in one call (Linux 7.0). No mount appears in the namespace of the supervisor, and all of them are private, so no mount event propagates in either direction.
+- **Lifetime:** Only the processes of the component keep the namespace. The supervisor closes its descriptor after the start, and the kernel closes it when the supervisor crashes. Nothing has to be unmounted, however the component ends.
+- **Options:** Every mount is `nosuid`, read-only unless the grant can write, `nodev` except for individual devices, and `noexec` unless the grant can execute. These restrictions apply recursively and never clear stricter source flags.
+- **Overlaps:** Rights at the same normalized path add up. Runtime paths and grants include submounts unless a grant at that path sets `NoCrossMount`: then the view shows the underlying directory instead. Explicit child mounts go on top, at existing mountpoints only. Landlock adds rights from ancestors across mounts; a child rule cannot subtract them.
+- **Refused grants:** Neither `/` nor any path at, above or below `/mnt/os` is allowed: both image views share inodes. Only runtime paths may name a final link such as `/lib`; its target goes through the same checks. Only the exact runtime entries below can request procfs and the cgroup tree, never host directories inside or above them.
+- **`/proc`:** An instance with `subset=pid` has no global files, such as `/proc/sys`, `/proc/cmdline` and `/proc/kallsyms`. With `hidepid=ptraceable` it lists only the processes that the component could trace, which its Landlock domain limits to its own. This needs no PID namespace. .NET takes its limits from the cgroup and from system calls.
+- **`/sys/fs/cgroup`:** Only the component's cgroup, mounted from the same directory FD used for `CLONE_INTO_CGROUP`. .NET finds its memory and CPU limits there.
+- **`/`:** It has no Landlock rule, because a rule covers everything beneath its directory and would extend every grant. A component can resolve paths through it but not list it.
+
+The demo app checks each layer at startup by an error that only this layer gives. The launcher first opens each hidden path on the system, so neither a missing path nor a dangling link can pass for a hidden one:
+
+| Operation | Expected | Layer |
+| :--- | :--- | :--- |
+| Open `/melody/bin`, `/sbin`, `/mnt/os`, `/mnt/os/melody/bin`, `/dev/shm`, `/proc/sys` or `/proc/1` | `ENOENT` | Mount namespace |
+| Create a file in the directory of the app | `EROFS` | Read-only mount |
+| Create and delete a file in its data | allowed | Grant |
+| Open `/`, connect to a visible UNIX socket that every user may use, connect over UDP | `EACCES` | Landlock |
+| Call `open_tree_attr` | `EPERM` | seccomp |
 
 Example **request**, resolved by trusted policy (not a grant):
 
@@ -94,7 +127,7 @@ flowchart LR
 
 ## Security Acceptance
 
-Authorization and confinement are implemented in `XenoAtom.Melody` (`CapabilityBroker`, `PolicyCatalog`, `SeqPacketChannel`, `SharedRingChannel`) and `XenoAtom.Melody.System` (`DefaultPolicyFactory`, `DemoAppLauncher`), and exercised by unit/Linux integration tests plus live QEMU verification of the confined `XenoAtom.Melody.DemoApp` (sealed `memfd` surface handoff, live frames rendered with software Vulkan without any device access, and verified denial of ambient paths, of a named UNIX socket open to every user, of UDP and of a mount syscall on Linux `7.3.10-0-lts` with Landlock ABI v11 and seccomp).
+Authorization and confinement are implemented in `XenoAtom.Melody` (`CapabilityBroker`, `PolicyCatalog`, `SeqPacketChannel`, `SharedRingChannel`) and `XenoAtom.Melody.System` (`DefaultPolicyFactory`, `DemoAppLauncher`), and exercised by unit/Linux integration tests plus live QEMU verification of the confined `XenoAtom.Melody.DemoApp` (sealed `memfd` surface handoff, live frames rendered with software Vulkan without any device access, and a [check of each layer of the sandbox](#component-file-view) on Linux `7.3.10-0-lts` with Landlock ABI v11 and seccomp).
 
 Test authorization independently of wrapper usage: filesystem/device/network denial, credential/endpoint routing, attenuation, revocation semantics, FD leaks, quota exhaustion, malformed/truncated IPC, ring wraparound, peer death and unavailable kernel features. Run the same suite with the pinned runtime and every supported substrate.
 

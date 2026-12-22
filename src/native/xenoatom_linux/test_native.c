@@ -24,8 +24,8 @@ CHECK_SYSCALL(dup3); CHECK_SYSCALL(pipe2); CHECK_SYSCALL(socketpair); CHECK_SYSC
 CHECK_SYSCALL(rt_sigaction); CHECK_SYSCALL(rt_sigprocmask); CHECK_SYSCALL(prctl);
 CHECK_SYSCALL(getpid); CHECK_SYSCALL(getppid); CHECK_SYSCALL(getgroups); CHECK_SYSCALL(setgroups);
 CHECK_SYSCALL(setresuid); CHECK_SYSCALL(setresgid); CHECK_SYSCALL(setsid);
-CHECK_SYSCALL(chdir); CHECK_SYSCALL(fchdir); CHECK_SYSCALL(openat); CHECK_SYSCALL(mount);
-CHECK_SYSCALL(umount2); CHECK_SYSCALL(pivot_root); CHECK_SYSCALL(capget); CHECK_SYSCALL(capset);
+CHECK_SYSCALL(chdir); CHECK_SYSCALL(openat); CHECK_SYSCALL(setns);
+CHECK_SYSCALL(capget); CHECK_SYSCALL(capset);
 CHECK_SYSCALL(prlimit64); CHECK_SYSCALL(seccomp); CHECK_SYSCALL(execveat); CHECK_SYSCALL(clone3);
 CHECK_SYSCALL(pidfd_send_signal); CHECK_SYSCALL(waitid); CHECK_SYSCALL(close_range);
 CHECK_SYSCALL(landlock_restrict_self); CHECK_SYSCALL(ppoll); CHECK_SYSCALL(exit_group);
@@ -34,7 +34,6 @@ _Static_assert(XL_CLONE_NEWUSER == CLONE_NEWUSER && XL_CLONE_NEWNS == CLONE_NEWN
 _Static_assert(XL_CLONE_PIDFD == CLONE_PIDFD && XL_CLONE_CLEAR_SIGHAND == CLONE_CLEAR_SIGHAND, "clone flags");
 _Static_assert(XL_PR_SET_PDEATHSIG == PR_SET_PDEATHSIG && XL_PR_CAPBSET_DROP == PR_CAPBSET_DROP, "prctl flags");
 _Static_assert(XL_PR_SET_NO_NEW_PRIVS == PR_SET_NO_NEW_PRIVS, "no_new_privs");
-_Static_assert(XL_MS_PRIVATE == MS_PRIVATE && XL_MS_REC == MS_REC, "mount flags");
 _Static_assert(XL_SECCOMP_SET_MODE_FILTER == SECCOMP_SET_MODE_FILTER, "seccomp operation");
 
 /* Values of the v7.3 UAPI headers, which the headers of the build host can predate. */
@@ -44,6 +43,10 @@ _Static_assert(XL_CLONE_PIDFD_AUTOKILL == CLONE_PIDFD_AUTOKILL, "autokill flag")
 #endif
 _Static_assert(sizeof(struct xl_pollfd) == sizeof(struct pollfd), "pollfd size");
 _Static_assert(offsetof(struct xl_pollfd, revents) == offsetof(struct pollfd, revents), "pollfd revents");
+#ifndef OPEN_TREE_NAMESPACE
+#define OPEN_TREE_NAMESPACE (1 << 1)
+#endif
+_Static_assert(OPEN_TREE_NAMESPACE == 2, "open_tree flag of Linux 7.0");
 #define AUTOKILL_FLAGS (XL_CLONE_AUTOREAP | XL_CLONE_NNP | XL_CLONE_PIDFD_AUTOKILL)
 
 static xenolinux_spawn_spec base_spec(void) {
@@ -55,7 +58,7 @@ static xenolinux_spawn_spec base_spec(void) {
     s.flags = XENOLINUX_SPAWN_FLAG_CLOSE_OTHER_FDS |
         XENOLINUX_SPAWN_FLAG_SET_NO_NEW_PRIVS | XENOLINUX_SPAWN_FLAG_RESET_SIGNALS;
     s.exit_signal = SIGCHLD;
-    s.cgroup_fd = s.workdir_fd = s.landlock_ruleset_fd = -1;
+    s.cgroup_fd = s.mount_namespace_fd = s.landlock_ruleset_fd = -1;
     s.exec_dir_or_file_fd = AT_FDCWD;
     s.exec_path = "/bin/true";
     s.argv = args;
@@ -149,29 +152,35 @@ int main(int argc, char** argv) {
     if (argc > 1 && strcmp(argv[1], "child-sleep") == 0) {
         for (;;) pause();
     }
-    if (argc > 1 && strcmp(argv[1], "child-pivot") == 0) {
-        /* This helper is exec'd in its own user + private mount namespaces.
-         * No mount changes can propagate to the host. */
-        char root[] = "/tmp/xenolinux-pivot-XXXXXX";
+    if (argc > 1 && strcmp(argv[1], "child-namespace") == 0) {
+        /* This helper is exec'd in its own user + mount namespaces: its mounts do not reach the host. */
+        char root[] = "/tmp/xenolinux-view-XXXXXX";
+        char work[64];
         assert(mkdtemp(root) != NULL);
         if (mount("tmpfs", root, "tmpfs", MS_NOSUID | MS_NODEV, "size=1m") != 0) {
             assert(rmdir(root) == 0);
             return 77; /* Host policy may forbid user-namespace mounts. */
         }
-        char old[128];
-        snprintf(old, sizeof(old), "%s/old", root);
-        assert(mkdir(old, 0700) == 0);
-        xenolinux_spawn_spec nested = base_spec();
-        nested.clone_flags = CLONE_NEWNS;
-        nested.flags |= XENOLINUX_SPAWN_FLAG_MOUNT_PRIVATE_ROOT | XENOLINUX_SPAWN_FLAG_PIVOT_ROOT;
-        nested.new_root_path = root;
-        nested.put_old_path = old; /* Original absolute path, not a path in the new root. */
-        nested.exec_path = "/missing";
+        snprintf(work, sizeof(work), "%s/work", root);
+        assert(mkdir(work, 0755) == 0);
+        int view = (int)syscall(SYS_open_tree, AT_FDCWD, root, OPEN_TREE_NAMESPACE | O_CLOEXEC);
+        int view_error = errno;
+        assert(umount2(root, MNT_DETACH) == 0 && rmdir(root) == 0);
+        if (view < 0) {
+            assert(view_error == EINVAL);
+            return 78;
+        }
+
+        /* The program and the working directory are looked up in the namespace, where only /work exists. */
         xenolinux_spawn_result result;
-        int rc = xenolinux_spawn(&nested, &result);
-        assert(umount2(root, MNT_DETACH) == 0);
-        assert(rmdir(root) == 0);
-        assert(rc == -ENOENT && result.failed_stage == XENOLINUX_STAGE_EXEC);
+        xenolinux_spawn_spec nested = base_spec();
+        nested.mount_namespace_fd = view;
+        nested.working_directory = "/work";
+        assert(xenolinux_spawn(&nested, &result) == -ENOENT && result.failed_stage == XENOLINUX_STAGE_EXEC);
+        nested.working_directory = "/tmp";
+        assert(xenolinux_spawn(&nested, &result) == -ENOENT && result.failed_stage == XENOLINUX_STAGE_CHDIR);
+        nested.mount_namespace_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        assert(xenolinux_spawn(&nested, &result) == -EINVAL && result.failed_stage == XENOLINUX_STAGE_MOUNT);
         return 0;
     }
     if (argc > 1 && strcmp(argv[1], "child-signals") == 0) {
@@ -200,9 +209,8 @@ int main(int argc, char** argv) {
     s.clone_flags = XL_CLONE_PIDFD_AUTOKILL | XL_CLONE_NNP; /* Needs CLONE_AUTOREAP. */
     assert(xl_validate_spec(&s) == EINVAL);
     s = base_spec();
-    s.flags |= XENOLINUX_SPAWN_FLAG_PIVOT_ROOT;
-    s.new_root_path = "/unused";
-    assert(xl_validate_spec(&s) == EINVAL);
+    s.mount_namespace_fd = 1 << 20;
+    assert(xl_validate_spec(&s) == EBADF);
     s = base_spec();
     s.flags |= XENOLINUX_SPAWN_FLAG_WRITE_SETGROUPS_DENY;
     assert(xl_validate_spec(&s) == EINVAL);
@@ -300,22 +308,22 @@ int main(int argc, char** argv) {
         close(result.pidfd);
     }
 
-    const char* const pivot_args[] = { "/proc/self/exe", "child-pivot", NULL };
+    const char* const namespace_args[] = { "/proc/self/exe", "child-namespace", NULL };
     s = base_spec();
     s.clone_flags = CLONE_NEWUSER | CLONE_NEWNS;
-    s.flags |= XENOLINUX_SPAWN_FLAG_WRITE_SETGROUPS_DENY |
-        XENOLINUX_SPAWN_FLAG_SET_UID_GID | XENOLINUX_SPAWN_FLAG_MOUNT_PRIVATE_ROOT;
+    s.flags |= XENOLINUX_SPAWN_FLAG_WRITE_SETGROUPS_DENY | XENOLINUX_SPAWN_FLAG_SET_UID_GID;
     s.uid_map = uid_map; s.uid_map_len = strlen(uid_map);
     s.gid_map = gid_map; s.gid_map_len = strlen(gid_map);
-    s.exec_path = "/proc/self/exe"; s.argv = pivot_args;
+    s.exec_path = "/proc/self/exe"; s.argv = namespace_args;
     rc = xenolinux_spawn(&s, &result);
     if (rc == -EPERM || rc == -EACCES) {
-        puts("SKIP: private user-namespace pivot setup denied by host policy.");
+        puts("SKIP: private user namespaces denied by host policy.");
     } else {
         assert(rc == 0);
         assert(waitpid(result.pid, &status, 0) == result.pid);
         assert(WIFEXITED(status));
         if (WEXITSTATUS(status) == 77) puts("SKIP: tmpfs mounts denied in user namespace.");
+        else if (WEXITSTATUS(status) == 78) puts("SKIP: OPEN_TREE_NAMESPACE requires Linux 7.0.");
         else assert(WEXITSTATUS(status) == 0);
         close(result.pidfd);
     }

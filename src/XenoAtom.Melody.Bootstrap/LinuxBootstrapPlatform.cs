@@ -539,7 +539,10 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         {
             foreach (string version in Directory.EnumerateDirectories(image))
             {
-                Directory.CreateSymbolicLink(Path.Combine(runtime, Path.GetFileName(version)), version);
+                // A mount and not a link: the image view is hidden from the components that load the framework.
+                MountStepResult mount = EarlySystemInit.BindMount(
+                    version, Path.Combine(runtime, Path.GetFileName(version)), readOnly: true, recursive: false);
+                if (!mount.Succeeded) throw new LinuxException(mount.Error, $"mount framework {version}");
             }
 
             MelodyInstaller.SyncPersistentSharedFrameworks();

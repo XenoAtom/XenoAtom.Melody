@@ -38,19 +38,21 @@ public static class Program
         using var socketFd = new OwnedFd(rawIpcFd);
         using var channel = new SeqPacketChannel(socketFd);
 
-        Func<SandboxProbeResult>? sandboxProbe = DemoAppClient.ResolveProbeSocketPath(args) is { } probeSocket
-            ? () => DemoAppClient.RunNegativeSandboxProbe(probeSocket, check => Console.Error.WriteLine($"Sandbox probe: {check}"))
-            : null;
+        SandboxProbeTargets probeTargets = DemoAppClient.ResolveProbeTargets(args);
+        Func<SandboxProbeResult> sandboxProbe =
+            () => DemoAppClient.RunSandboxProbe(probeTargets, check => Console.Error.WriteLine($"Sandbox probe: {check}"));
+        // .NET derives them from the cgroup of the app, which it finds through its own /proc and /sys/fs/cgroup.
+        Console.Error.WriteLine($"Runtime limits: {Environment.ProcessorCount} CPUs, {GC.GetGCMemoryInfo().TotalAvailableMemoryBytes >> 20} MiB");
         TimeSpan timeout = TimeSpan.FromSeconds(10);
         DemoAppExecutionResult result = DemoAppClient.ResolveLiveSize(args) is { } size
             ? await DemoAppClient.RunProtocolSessionAsync(
                 channel,
+                sandboxProbe,
                 timeout,
-                sandboxProbe: sandboxProbe,
                 width: size.Width,
                 height: size.Height,
                 liveSourceFactory: () => CreateLiveSource(size.Width, size.Height)).ConfigureAwait(false)
-            : await DemoAppClient.RunProtocolSessionAsync(channel, timeout, sandboxProbe: sandboxProbe).ConfigureAwait(false);
+            : await DemoAppClient.RunProtocolSessionAsync(channel, sandboxProbe, timeout).ConfigureAwait(false);
 
         if (!result.Succeeded)
         {

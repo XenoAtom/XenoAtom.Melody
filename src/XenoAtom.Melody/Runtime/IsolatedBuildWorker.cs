@@ -9,7 +9,6 @@ using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Process;
-using XenoAtom.Linux.Security;
 using XenoAtom.Melody.Capabilities;
 
 namespace XenoAtom.Melody.Runtime;
@@ -93,6 +92,8 @@ public sealed record BuildProcessInvocation(
     TimeSpan Timeout,
     int MaxOutputBytes)
 {
+    /// <summary>Gets the SDK directory to mount for this invocation. Environment variables do not grant paths.</summary>
+    public string DotnetRoot { get; init; } = "/usr/dotnet";
     /// <summary>Gets filesystem trees the worker may read in addition to its runtime.</summary>
     public IReadOnlyList<string> ReadOnlyPaths { get; init; } = [];
     /// <summary>Gets private worker-owned trees for intermediate and staged output.</summary>
@@ -265,7 +266,8 @@ public sealed class IsolatedBuildWorker
 
         string projectPath = Path.GetFullPath(Path.Combine(sourceRoot, relProject.Replace('/', Path.DirectorySeparatorChar)));
         string canonicalSource = Path.TrimEndingDirectorySeparator(sourceRoot) + Path.DirectorySeparatorChar;
-        if (!projectPath.StartsWith(canonicalSource, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!projectPath.StartsWith(canonicalSource, comparison))
         {
             return new BuildWorkerResult(false, generationId, null, sw.ElapsedMilliseconds, $"Build target '{relProject}' escapes source directory.");
         }
@@ -287,6 +289,10 @@ public sealed class IsolatedBuildWorker
             Directory.CreateDirectory(env["NUGET_SCRATCH"]);
             Directory.CreateDirectory(stagingDir);
 
+            string[] inputs = nugetConfigPath.StartsWith(canonicalSource, comparison)
+                ? [sourceRoot, _options.PackagesFeedDirectory]
+                : [sourceRoot, _options.PackagesFeedDirectory, nugetConfigPath];
+
             // Step 1: Offline locked restore
             var restoreInvocation = new BuildProcessInvocation(
                 _options.DotnetExecutable,
@@ -299,7 +305,8 @@ public sealed class IsolatedBuildWorker
                 _options.StepTimeout,
                 _options.MaxDiagnosticBytes)
             {
-                ReadOnlyPaths = [sourceRoot, _options.PackagesFeedDirectory],
+                DotnetRoot = _options.DotnetRoot,
+                ReadOnlyPaths = inputs,
                 WritablePaths = [workDir, stagingDir],
             };
 
@@ -327,7 +334,8 @@ public sealed class IsolatedBuildWorker
                 _options.StepTimeout,
                 _options.MaxDiagnosticBytes)
             {
-                ReadOnlyPaths = [sourceRoot, _options.PackagesFeedDirectory],
+                DotnetRoot = _options.DotnetRoot,
+                ReadOnlyPaths = inputs,
                 WritablePaths = [workDir, stagingDir],
             };
 
@@ -402,7 +410,7 @@ public sealed class IsolatedBuildWorker
 
 /// <summary>
 /// Linux implementation of <see cref="IBuildProcessRunner"/> launching the build worker via
-/// <see cref="LinuxSpawn"/> under an unprivileged, zero-network, seccomp-filtered, cgroup-limited profile.
+/// <see cref="LinuxSpawn"/> under an unprivileged, zero-network, seccomp-filtered, cgroup-limited profile, with only its inputs and outputs in its mount namespace.
 /// </summary>
 public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
 {
@@ -418,6 +426,8 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
 
     /// <inheritdoc />
     /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
+    /// <exception cref="ArgumentException">An input path is invalid or names a reserved system view.</exception>
+    /// <exception cref="PlatformNotSupportedException">The platform or kernel cannot support a confined worker.</exception>
     /// <exception cref="LinuxException">Worker setup or termination failed.</exception>
     /// <exception cref="TimeoutException">The worker or its descendants did not drain after being killed.</exception>
     /// <exception cref="IOException">A required cgroup or filesystem operation failed.</exception>
@@ -443,9 +453,6 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
         OwnedFd? cgroupFd = null;
         OwnedFd? pipeRead = null;
         OwnedFd? pipeWrite = null;
-        OwnedFd? landlockFd = null;
-        OwnedFd? workdirFd = null;
-        OwnedFd? devNullFd = null;
         SpawnResult? child = null;
         bool reaped = false;
 
@@ -453,19 +460,6 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
         {
             cgroupPath = _cgroupManager.CreateAndConfigureCgroup(cgroupName, invocation.Quota, out cgroupFd);
             if (cgroupFd is null) throw new InvalidOperationException("Build workers require cgroup v2 placement.");
-            var supervisor = new ComponentSupervisor(_cgroupManager);
-            ComponentLaunchSpec confinement = CreateConfinementSpec(invocation);
-            landlockFd = supervisor.CreateLandlockRuleset(confinement);
-            foreach (string path in invocation.WritablePaths)
-            {
-                using var directory = new SecureDirectory(path);
-                directory.SetOwnerRecursively(invocation.WorkerUid, invocation.WorkerGid);
-            }
-            var workdirHow = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec,
-                resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
-            workdirFd = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(invocation.WorkingDirectory), in workdirHow)
-                .ThrowIfError("open build working directory");
-
             var pipeRes = LinuxIO.Pipe2(PipeFlags.CloExec | PipeFlags.NonBlocking);
             if (pipeRes.IsError)
             {
@@ -474,61 +468,13 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
 
             (pipeRead, pipeWrite) = pipeRes.Value;
 
-            var argv = new List<string>(invocation.Arguments.Count + 1) { invocation.ExecutablePath };
-            argv.AddRange(invocation.Arguments);
-
-            IReadOnlyList<string> env = EnvironmentAllowlist.Build(invocation.Environment);
-            SeccompFilter seccomp = SeccompProfiles.BuildConfinedProfile(LinuxRuntimeInfo.CurrentArchitecture);
-
-            var nullHow = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.CloExec,
-                resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
-            devNullFd = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/dev/null"u8, in nullHow).ThrowIfError("open /dev/null for build stdin");
-
-            using FdPin? cgPin = cgroupFd?.Pin();
-            using FdLease writeLease = pipeWrite.Borrow();
-            using FdPin landlockPin = landlockFd.Pin();
-            using FdPin workdirPin = workdirFd.Pin();
-            using FdPin devNullPin = devNullFd.Pin();
-
-            CloneFlags cloneFlags = ComponentSupervisor.SupervisedCloneFlags | CloneFlags.NewNet | CloneFlags.NewIpc | CloneFlags.NewUts;
-            if (cgPin is not null)
-            {
-                cloneFlags |= CloneFlags.IntoCgroup;
-            }
-
-            var spawnOpts = new SpawnOptions
-            {
-                ExecutablePath = invocation.ExecutablePath,
-                Arguments = argv,
-                Environment = env,
-                Flags = SpawnFlags.CloseOtherFds | SpawnFlags.ResetSignals |
-                        SpawnFlags.DropCapabilities | SpawnFlags.SetUidGid | SpawnFlags.DropSupplementaryGroups,
-                CloneFlags = cloneFlags,
-                CgroupFd = cgPin is not null ? cgPin.Fd : BorrowedFd.Invalid,
-                LandlockRulesetFd = landlockPin.Fd,
-                WorkdirFd = workdirPin.Fd,
-                Uid = invocation.WorkerUid,
-                Gid = invocation.WorkerGid,
-                KeepCapabilitiesMask = 0,
-                FdMappings =
-                [
-                    new FdMapping(devNullPin.Fd, 0, KeepCloExec: false),
-                    new FdMapping(writeLease.Fd, 1, KeepCloExec: false),
-                    new FdMapping(writeLease.Fd, 2, KeepCloExec: false),
-                ],
-                RLimits =
-                [
-                    new RLimitEntry(RLimitResource.NoFile, (ulong)invocation.Quota.MaxOpenFiles, (ulong)invocation.Quota.MaxOpenFiles),
-                ],
-                SeccompFilter = seccomp,
-            };
-
-            cancellationToken.ThrowIfCancellationRequested();
-            child = LinuxSpawn.Spawn(spawnOpts);
-            writeLease.Dispose();
+            // The child alone must keep the namespace while the build runs. Drop all setup leases on return from spawn.
+            using (var group = cgroupFd.Borrow())
+            using (var write = pipeWrite.Borrow())
+                child = SpawnWorker(invocation, group.Fd, write.Fd, cancellationToken);
             pipeWrite.Dispose();
             pipeWrite = null;
-            cgroupFd?.Dispose();
+            cgroupFd.Dispose();
             cgroupFd = null;
 
             if (!child.IsSuccess || child.PidFd is null)
@@ -613,9 +559,6 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
             }
             finally
             {
-                devNullFd?.Dispose();
-                landlockFd?.Dispose();
-                workdirFd?.Dispose();
                 pipeWrite?.Dispose();
                 pipeRead?.Dispose();
                 cgroupFd?.Dispose();
@@ -624,6 +567,36 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
                     _cgroupManager.KillAndRemoveCgroup(cgroupPath, TimeSpan.FromSeconds(2));
             }
         }
+    }
+
+    private SpawnResult SpawnWorker(BuildProcessInvocation invocation, BorrowedFd cgroupFd, BorrowedFd pipeWrite, CancellationToken cancellationToken)
+    {
+        var supervisor = new ComponentSupervisor(_cgroupManager);
+        ComponentLaunchSpec confinement = CreateConfinementSpec(invocation);
+        using var files = supervisor.CreateFileView(confinement, cgroupFd);
+        foreach (string path in invocation.WritablePaths)
+        {
+            using var directory = new SecureDirectory(path);
+            directory.SetOwnerRecursively(invocation.WorkerUid, invocation.WorkerGid);
+        }
+
+        var nullHow = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.CloExec,
+            resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
+        using var devNullFd = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/dev/null"u8, in nullHow).ThrowIfError("open /dev/null for build stdin");
+
+        using var ruleset = files.LandlockRuleset.Borrow();
+        using var mounts = files.MountNamespace.Borrow();
+        using var input = devNullFd.Borrow();
+        var spawnOpts = ComponentSupervisor.BuildSpawnOptionsCore(confinement, LinuxRuntimeInfo.CurrentArchitecture,
+            cgroupFd, ruleset.Fd, mounts.Fd, confinement.Environment,
+            [
+                new FdMapping(input.Fd, 0, KeepCloExec: false),
+                new FdMapping(pipeWrite, 1, KeepCloExec: false),
+                new FdMapping(pipeWrite, 2, KeepCloExec: false),
+            ]);
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return LinuxSpawn.Spawn(spawnOpts);
     }
 
     internal static ComponentLaunchSpec CreateConfinementSpec(BuildProcessInvocation invocation)
@@ -642,21 +615,8 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
             ExecutablePath = invocation.ExecutablePath,
             Arguments = [invocation.ExecutablePath, .. invocation.Arguments],
             Environment = invocation.Environment,
-            ReadOnlyRuntimePaths =
-            [
-                "/usr/dotnet",
-                "/usr/lib",
-                "/lib",
-                "/etc",
-                "/usr/share/icu",
-                "/proc",
-                "/sys/devices/system/cpu",
-                "/sys/fs/cgroup",
-                "/dev/null",
-                "/dev/zero",
-                "/dev/urandom",
-                .. invocation.ReadOnlyPaths,
-            ],
+            WorkingDirectory = invocation.WorkingDirectory,
+            ReadOnlyRuntimePaths = [invocation.DotnetRoot, .. ComponentLaunchSpec.RuntimeDependencies, .. invocation.ReadOnlyPaths],
             Uid = invocation.WorkerUid,
             Gid = invocation.WorkerGid,
         };

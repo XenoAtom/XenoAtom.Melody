@@ -16,7 +16,7 @@ public static unsafe partial class LinuxSyscall
     /// <summary>
     /// Expected ABI version exported by <c>xenolinux_abi_version</c>.
     /// </summary>
-    public const uint ExpectedAbiVersion = 1u;
+    public const uint ExpectedAbiVersion = 2u;
 
     private static string? _explicitLibraryPath;
 

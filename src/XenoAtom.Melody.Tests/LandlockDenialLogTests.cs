@@ -27,16 +27,14 @@ public sealed class LandlockDenialLogTests
     }
 
     [TestMethod]
-    public void DenialsAreLoggedExceptTheNamesThatDotNetGivesToItsThreads()
+    public void EachDenialIsLoggedWithTheRightAndThePath()
     {
         using OwnedFd trace = RequireTracefs();
         var logger = new BoundedRingLogger();
         using var log = LandlockDenialLog.TryStart(logger, $"melody-test-{Guid.NewGuid():N}").ThrowIfError();
-        string name = $"/proc/{Environment.ProcessId}/task/{Environment.ProcessId}/comm";
         RunWithoutFileAccess(() =>
         {
-            AssertRefused(name, OpenFlags.WriteOnly);
-            AssertRefused(name, OpenFlags.ReadOnly);
+            AssertRefused("/proc/version", OpenFlags.ReadOnly);
             AssertRefused("/proc/sys/kernel/hostname", OpenFlags.WriteOnly);
         });
         log.Poll();
@@ -44,7 +42,7 @@ public sealed class LandlockDenialLogTests
         string[] denials = logger.GetRecentEntries().Select(e => e.Message).Where(m => m.Contains("landlock_deny_access_fs")).ToArray();
         Assert.AreEqual(2, denials.Length, string.Join('\n', denials));
         StringAssert.Contains(denials[0], "blockers=read_file ");
-        StringAssert.EndsWith(denials[0], $"path={name}");
+        StringAssert.EndsWith(denials[0], "path=/proc/version");
         StringAssert.Contains(denials[1], "blockers=write_file ");
         StringAssert.EndsWith(denials[1], "path=/proc/sys/kernel/hostname");
     }

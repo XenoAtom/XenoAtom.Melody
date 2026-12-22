@@ -50,9 +50,9 @@ public sealed class DemoAppLauncherOptions
 /// <summary>
 /// Structured outcome of running the confined V1b <c>XenoAtom.Melody.DemoApp</c> session.
 /// </summary>
-/// <param name="Succeeded">Whether policy authorization, confinement, negative sandbox probe, IPC handshake, surface validation, and clean exit all succeeded.</param>
+/// <param name="Succeeded">Whether policy authorization, confinement, sandbox probe, IPC handshake, surface validation, and clean exit all succeeded.</param>
 /// <param name="SandboxProbePassed">Whether the confined app confirmed that unauthorized path access was denied by the kernel.</param>
-/// <param name="SandboxProbeErrno">Linux errno observed during the negative sandbox self-check.</param>
+/// <param name="SandboxProbeErrno">Linux errno observed by the sandbox probe.</param>
 /// <param name="ProbedPath">Forbidden path probed by the confined app.</param>
 /// <param name="SurfaceValidated">Whether the submitted sealed <c>memfd</c> surface passed <see cref="CompositorSurfaceTable"/> validation.</param>
 /// <param name="SurfaceWidth">Validated surface width in pixels.</param>
@@ -83,13 +83,20 @@ public sealed record DemoAppLiveSession(int Width, int Height, TimeSpan FrameInt
 
 /// <summary>
 /// Launches <c>XenoAtom.Melody.DemoApp</c> strictly confined under <see cref="CapabilityBroker"/> and
-/// <see cref="ComponentSupervisor"/> (Landlock + seccomp + isolated namespaces + cgroup v2 +
-/// <c>SOCK_SEQPACKET</c> capability FD), verifies its negative sandbox probe, validates its submitted
+/// <see cref="ComponentSupervisor"/> (its own file view + Landlock + seccomp + isolated namespaces + cgroup v2 +
+/// <c>SOCK_SEQPACKET</c> capability FD), verifies the result of its sandbox probe, validates its submitted
 /// sealed <c>memfd</c> <see cref="ClientSurfaceDescriptor"/> in <see cref="CompositorSurfaceTable"/>,
 /// and enforces clean teardown and lease revocation.
 /// </summary>
 public sealed class DemoAppLauncher
 {
+    /// <summary>
+    /// Paths of the system that the app must not find: the generations, the tools, the view of the OS image, which has the same inodes as
+    /// <c>/</c>, and what its own <c>/proc</c> leaves out. The launcher checks that they exist, so that the app proves its view.
+    /// </summary>
+    internal static readonly IReadOnlyList<string> HiddenPaths =
+        ["/melody/bin", "/sbin", "/mnt/os", "/mnt/os/melody/bin", "/dev/shm", "/proc/sys", "/proc/1"];
+
     /// <summary>The surface of the demo app shown by the host.</summary>
     public const uint SurfaceId = 1;
 
@@ -279,7 +286,6 @@ public sealed class DemoAppLauncher
         OwnedFd childSocketFd = pairRes.Value.Second;
         OwnedFd? stderrReadFd = null;
         OwnedFd? stderrWriteFd = null;
-        Sockets.Socket? probeSocket = null;
         SeqPacketChannel? brokerChannel = null;
         SupervisedProcess? process = null;
         ComponentInstanceBinding? binding = null;
@@ -298,8 +304,10 @@ public sealed class DemoAppLauncher
                 (stderrReadFd, stderrWriteFd) = stderrPipeRes.Value;
             }
 
+            CheckHiddenPaths(HiddenPaths);
+            // Mount just the socket, not its parent. The listener owns the pathname, even on a failed launch.
             string probePath = $"/run/melody-demo-probe-{Guid.NewGuid():N}.sock";
-            probeSocket = ListenOnProbeSocket(probePath);
+            using var probeSocket = ListenOnProbeSocket(probePath);
 
             string demoDir = Path.GetDirectoryName(Path.GetFullPath(demoDll)) ?? "/melody/bin";
             var env = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -338,10 +346,11 @@ public sealed class DemoAppLauncher
                         DemoAppIpcCodec.DefaultIpcFd.ToString(CultureInfo.InvariantCulture),
                         "--probe-socket",
                         probePath,
+                        .. HiddenPaths.SelectMany(static path => new[] { "--hidden-path", path }),
                         .. live is null ? Array.Empty<string>() : ["--live", string.Create(CultureInfo.InvariantCulture, $"{live.Width}x{live.Height}")],
                     ],
                     Environment = env,
-                    ReadOnlyRuntimePaths = GetReadOnlyRuntimePaths(_options.DotnetRoot, demoDir),
+                    ReadOnlyRuntimePaths = [.. GetReadOnlyRuntimePaths(_options.DotnetRoot, demoDir), probePath],
                     Uid = _options.UnprivilegedUid,
                     Gid = _options.UnprivilegedGid,
                     WorkingDirectory = appDataDir,
@@ -350,6 +359,7 @@ public sealed class DemoAppLauncher
 
                 process = _supervisor.Launch(launchSpec);
                 _logger?.Info("demo", $"DemoApp started (pid={process.Pid}).");
+                if (_logger is not null) LogFileView(_logger, process);
             }
 
             // Close parent's copy of child's socket and stderr write ends immediately after spawn.
@@ -395,9 +405,7 @@ public sealed class DemoAppLauncher
                 checkPeerAlive,
                 logger: _logger).ConfigureAwait(false);
 
-            // The probe runs before Hello. Do not retain the listener throughout a live session.
-            probeSocket.Dispose();
-            probeSocket = null;
+            probeSocket.Dispose(); // The probe runs before Hello, not throughout the live session.
 
             if (ipcResult.Succeeded && live is not null)
             {
@@ -450,7 +458,6 @@ public sealed class DemoAppLauncher
         }
         finally
         {
-            probeSocket?.Dispose();
             // Even a cleanly exited parent can leave descendants in its cgroup.
             // Stop/reap first; neither a lease nor a duplicated surface FD revokes a child.
             try
@@ -475,6 +482,37 @@ public sealed class DemoAppLauncher
         }
     }
 
+    internal static void CheckHiddenPaths(IReadOnlyList<string> paths)
+    {
+        // Follow the last link as the app will. Path.Exists also counts a dangling link.
+        var how = OpenHow.Create(OpenFlags.Path | OpenFlags.CloExec);
+        foreach (string path in paths)
+        {
+            LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how)
+                .ThrowIfError($"open sandbox check path '{path}' on the system").Dispose();
+        }
+    }
+
+    // What the kernel shows for the process, not what the app says of itself.
+    private static void LogFileView(BoundedRingLogger logger, SupervisedProcess process)
+    {
+        try
+        {
+            string proc = $"/proc/{process.Pid}";
+            string mounts = string.Join("; ", File.ReadLines(proc + "/mountinfo").Select(static line => line.Split(' '))
+                .Select(static fields => $"{fields[4]} {fields[5].Replace(",relatime", "", StringComparison.Ordinal)}"));
+            string names = string.Join(' ', Directory.EnumerateFileSystemEntries(proc + "/root/").Select(Path.GetFileName).Order(StringComparer.Ordinal));
+            // An auto-reaped app can already have exited and its numeric PID can be reused.
+            if (process.TryPollExit(out _)) return;
+            logger.Info("demo", $"DemoApp mounts: {mounts}");
+            logger.Info("demo", $"DemoApp root: {names}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.Warn("demo", $"DemoApp file view is not available: {ex.Message}");
+        }
+    }
+
     internal static Sockets.Socket ListenOnProbeSocket(string path)
     {
         // A bound UnixDomainSocketEndPoint owns its pathname until Dispose, including on setup failure.
@@ -496,7 +534,7 @@ public sealed class DemoAppLauncher
 
     /// <summary>
     /// Gets what the app may read besides its own data: the runtime, its libraries and data, and its own directory.
-    /// Never add <c>/</c> or <c>/mnt/os</c>, which is the same inode: Landlock would open the whole system.
+    /// The app sees nothing else.
     /// </summary>
     internal static IReadOnlyList<string> GetReadOnlyRuntimePaths(string dotnetRoot, string appDirectory) =>
     [
@@ -604,7 +642,7 @@ public sealed class DemoAppLauncher
 
         long deadline = Environment.TickCount64 + (long)Math.Max(100, timeout.TotalMilliseconds);
 
-        // 1. Receive Hello carrying the negative sandbox self-check result.
+        // 1. Receive Hello carrying the result of the sandbox probe.
         using SeqPacketMessage? helloMsg = await ReceiveNextMessageAsync(channel, deadline, checkPeerAlive, cancellationToken).ConfigureAwait(false);
         if (helloMsg is null)
         {
@@ -631,8 +669,8 @@ public sealed class DemoAppLauncher
 
         if (!sandboxPassed)
         {
-            logger?.Error("demo", $"Confined demo app negative sandbox probe FAILED for '{hello.ProbedPath}' (errno={hello.SandboxProbeErrno})!");
-            return new DemoAppRunResult(false, false, hello.SandboxProbeErrno, hello.ProbedPath, false, 0, 0, 0, -1, $"FAIL: SANDBOX PROBE DID NOT DENY '{hello.ProbedPath}'");
+            logger?.Error("demo", $"Sandbox probe of the demo app FAILED for '{hello.ProbedPath}' (errno={hello.SandboxProbeErrno})!");
+            return new DemoAppRunResult(false, false, hello.SandboxProbeErrno, hello.ProbedPath, false, 0, 0, 0, -1, $"FAIL: SANDBOX PROBE FAILED FOR '{hello.ProbedPath}' (errno={hello.SandboxProbeErrno})");
         }
 
         // 2. Receive SubmitSurface with 1 sealed memfd descriptor via SCM_RIGHTS.

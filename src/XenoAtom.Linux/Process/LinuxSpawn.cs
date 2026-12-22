@@ -94,9 +94,9 @@ public enum SpawnStage : uint
     UserNsMap = 4,
     /// <summary>Parent/child user namespace barrier synchronization failed.</summary>
     UserNsBarrier = 5,
-    /// <summary>Mount propagation or <c>pivot_root</c> failed.</summary>
+    /// <summary>Joining the mount namespace with <c>setns(2)</c> failed.</summary>
     Mount = 6,
-    /// <summary><c>fchdir(2)</c> failed.</summary>
+    /// <summary><c>chdir(2)</c> to the working directory failed.</summary>
     Chdir = 7,
     /// <summary><c>prlimit64(2)</c> failed.</summary>
     RLimit = 8,
@@ -138,18 +138,14 @@ public enum SpawnFlags : ulong
     DropCapabilities = 1UL << 4,
     /// <summary>Execute <see cref="SpawnOptions.ExecutableDirOrFileFd"/> directly using <c>AT_EMPTY_PATH</c>.</summary>
     ExecEmptyPath = 1UL << 5,
-    /// <summary>Apply recursive <c>MS_PRIVATE</c> mount propagation to <c>/</c> inside child mount namespace.</summary>
-    MountPrivateRoot = 1UL << 6,
-    /// <summary>Switch child root mount via <c>pivot_root</c>.</summary>
-    PivotRoot = 1UL << 7,
     /// <summary>Create a new session via <c>setsid(2)</c>.</summary>
-    NewSession = 1UL << 8,
+    NewSession = 1UL << 6,
     /// <summary>Configure <c>PR_SET_PDEATHSIG</c> in child.</summary>
-    SetParentDeathSignal = 1UL << 9,
+    SetParentDeathSignal = 1UL << 7,
     /// <summary>Write <c>deny\n</c> to <c>/proc/&lt;pid&gt;/setgroups</c> before <c>gid_map</c> in a user namespace.</summary>
-    WriteSetgroupsDeny = 1UL << 10,
+    WriteSetgroupsDeny = 1UL << 8,
     /// <summary>Clear supplementary groups via <c>setgroups(0, NULL)</c> in child.</summary>
-    DropSupplementaryGroups = 1UL << 11,
+    DropSupplementaryGroups = 1UL << 9,
 }
 
 /// <summary>
@@ -185,14 +181,14 @@ public struct XenolinuxRLimitEntry
 }
 
 /// <summary>
-/// Native ABI <c>xenolinux_spawn_spec</c> (176 bytes, identical on <c>x86_64</c> and <c>aarch64</c>).
+/// Native ABI <c>xenolinux_spawn_spec</c> (168 bytes, identical on <c>x86_64</c> and <c>aarch64</c>).
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct XenolinuxSpawnSpec
 {
-    /// <summary>Must equal <c>sizeof(XenolinuxSpawnSpec)</c> (176).</summary>
+    /// <summary>Must equal <c>sizeof(XenolinuxSpawnSpec)</c> (168).</summary>
     public uint StructSize;
-    /// <summary>Must equal <see cref="LinuxSyscall.ExpectedAbiVersion"/> (1).</summary>
+    /// <summary>Must equal <see cref="LinuxSyscall.ExpectedAbiVersion"/> (2).</summary>
     public uint AbiVersion;
     /// <summary>Spawn flags bitmask.</summary>
     public ulong Flags;
@@ -212,14 +208,12 @@ public unsafe struct XenolinuxSpawnSpec
     public byte** Argv;
     /// <summary>NULL-terminated array of NUL-terminated UTF-8 environment strings.</summary>
     public byte** Envp;
-    /// <summary>Working directory FD for <c>fchdir(2)</c>, or <c>-1</c>.</summary>
-    public int WorkdirFd;
+    /// <summary>Mount namespace FD that the child joins with <c>setns(2)</c>, or <c>-1</c>.</summary>
+    public int MountNamespaceFd;
     /// <summary>Landlock ruleset FD for <c>landlock_restrict_self(2)</c>, or <c>-1</c>.</summary>
     public int LandlockRulesetFd;
-    /// <summary>Optional NUL-terminated new root path for <c>pivot_root</c>.</summary>
-    public byte* NewRootPath;
-    /// <summary>Optional NUL-terminated put-old path for <c>pivot_root</c>.</summary>
-    public byte* PutOldPath;
+    /// <summary>Optional NUL-terminated UTF-8 path for <c>chdir(2)</c>, or <see langword="null"/>.</summary>
+    public byte* WorkingDirectory;
     /// <summary>Pointer to <see cref="XenolinuxFdMap"/> array.</summary>
     public XenolinuxFdMap* FdMaps;
     /// <summary>Count of entries in <see cref="FdMaps"/>.</summary>
@@ -338,17 +332,21 @@ public sealed class SpawnOptions
     /// <summary>Gets or sets the cgroup v2 directory FD when <see cref="CloneFlags.IntoCgroup"/> is enabled.</summary>
     public BorrowedFd CgroupFd { get; set; } = BorrowedFd.Invalid;
 
-    /// <summary>Gets or sets an optional working directory FD for <c>fchdir(2)</c>.</summary>
-    public BorrowedFd WorkdirFd { get; set; } = BorrowedFd.Invalid;
+    /// <summary>
+    /// Gets or sets an optional mount namespace FD, for example from <see cref="FileSystem.OpenTreeFlags.Namespace"/>.
+    /// Before dropping credentials, the child calls <c>setns(2)</c>, which resets its root and working directory.
+    /// This does not change the object named by an explicit <see cref="ExecutableDirOrFileFd"/>.
+    /// </summary>
+    public BorrowedFd MountNamespaceFd { get; set; } = BorrowedFd.Invalid;
+
+    /// <summary>
+    /// Gets or sets an optional working directory. The child needs search permission to enter it with
+    /// <c>chdir(2)</c> in its final mount namespace and with its final credentials.
+    /// </summary>
+    public string? WorkingDirectory { get; set; }
 
     /// <summary>Gets or sets an optional Landlock ruleset FD applied via <c>landlock_restrict_self(2)</c>.</summary>
     public BorrowedFd LandlockRulesetFd { get; set; } = BorrowedFd.Invalid;
-
-    /// <summary>Gets or sets the new root directory path when <see cref="SpawnFlags.PivotRoot"/> is set.</summary>
-    public string? NewRootPath { get; set; }
-
-    /// <summary>Gets or sets the optional old-root mount target path for <see cref="SpawnFlags.PivotRoot"/>.</summary>
-    public string? PutOldPath { get; set; }
 
     /// <summary>Gets or sets the child file descriptor remappings.</summary>
     public IReadOnlyList<FdMapping> FdMappings { get; set; } = [];
@@ -469,23 +467,13 @@ public static unsafe class LinuxSpawn
                 return new SpawnResult(-1, null, SpawnStage.Validate, envErr);
             }
 
-            byte* newRootPtr = null;
-            if (!string.IsNullOrEmpty(options.NewRootPath))
+            byte* workingDirectoryPtr = null;
+            if (options.WorkingDirectory is not null)
             {
-                newRootPtr = AllocUtf8Z(options.NewRootPath, allowEmpty: false, allocations, out var rootErr, isPath: true);
-                if (rootErr != LinuxError.None)
+                workingDirectoryPtr = AllocUtf8Z(options.WorkingDirectory, allowEmpty: false, allocations, out var directoryErr, isPath: true);
+                if (directoryErr != LinuxError.None)
                 {
-                    return new SpawnResult(-1, null, SpawnStage.Validate, rootErr);
-                }
-            }
-
-            byte* putOldPtr = null;
-            if (!string.IsNullOrEmpty(options.PutOldPath))
-            {
-                putOldPtr = AllocUtf8Z(options.PutOldPath, allowEmpty: false, allocations, out var oldErr, isPath: true);
-                if (oldErr != LinuxError.None)
-                {
-                    return new SpawnResult(-1, null, SpawnStage.Validate, oldErr);
+                    return new SpawnResult(-1, null, SpawnStage.Validate, directoryErr);
                 }
             }
 
@@ -564,10 +552,9 @@ public static unsafe class LinuxSpawn
                 ExecPath = execPathPtr,
                 Argv = argvPtr,
                 Envp = envpPtr,
-                WorkdirFd = options.WorkdirFd.RawFd,
+                MountNamespaceFd = options.MountNamespaceFd.RawFd,
                 LandlockRulesetFd = options.LandlockRulesetFd.RawFd,
-                NewRootPath = newRootPtr,
-                PutOldPath = putOldPtr,
+                WorkingDirectory = workingDirectoryPtr,
                 FdMaps = fdMapsPtr,
                 FdMapCount = (uint)fdMappings.Length,
                 RLimitCount = (uint)rlimits.Length,
@@ -638,14 +625,12 @@ public static unsafe class LinuxSpawn
         const CloneFlags allowed = CloneFlags.PidFd | CloneFlags.ClearSigHand | CloneFlags.IntoCgroup |
             CloneFlags.NewMount | CloneFlags.NewCgroup | CloneFlags.NewUts | CloneFlags.NewIpc |
             CloneFlags.NewUser | CloneFlags.NewNet | CloneFlags.AutoReap | CloneFlags.NoNewPrivs | CloneFlags.PidFdAutoKill;
-        if (((ulong)options.Flags & ~0xFFFUL) != 0 || (options.CloneFlags & ~allowed) != 0 ||
+        if (((ulong)options.Flags & ~0x3FFUL) != 0 || (options.CloneFlags & ~allowed) != 0 ||
             ((uint)options.SeccompFlags & ~7u) != 0 ||
             mappings.Length > 256 || limits.Length > 32 ||
             (options.CloneFlags & (CloneFlags.PidFdAutoKill | CloneFlags.AutoReap)) == CloneFlags.PidFdAutoKill ||
             ((options.Flags & SpawnFlags.SetParentDeathSignal) != 0 && options.ParentDeathSignal is < 1 or > 64) ||
             ((options.CloneFlags & CloneFlags.IntoCgroup) != 0 && !options.CgroupFd.IsValid) ||
-            ((options.Flags & (SpawnFlags.PivotRoot | SpawnFlags.MountPrivateRoot)) != 0 && (options.CloneFlags & CloneFlags.NewMount) == 0) ||
-            ((options.Flags & SpawnFlags.PivotRoot) != 0 && string.IsNullOrEmpty(options.NewRootPath)) ||
             ((options.Flags & SpawnFlags.WriteSetgroupsDeny) != 0 && (options.CloneFlags & CloneFlags.NewUser) == 0) ||
             ((options.Flags & SpawnFlags.ExecEmptyPath) != 0 && (!options.ExecutableDirOrFileFd.IsValid || options.ExecutablePath != string.Empty)) ||
             ((options.Flags & SpawnFlags.SetUidGid) != 0 && (options.Uid == uint.MaxValue || options.Gid == uint.MaxValue)))

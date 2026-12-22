@@ -317,6 +317,54 @@ public sealed class LinuxIntegrationTests
     }
 
     [TestMethod]
+    public void Linux_Spawn_JoinsTheMountNamespaceBeforeItResolvesPaths()
+    {
+        RequireLinux();
+        string root = Directory.CreateTempSubdirectory("xenoatom-view-").FullName;
+        try
+        {
+            Directory.CreateDirectory(root + "/work");
+            var created = LinuxFs.OpenTree(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(root), OpenTreeFlags.Namespace | OpenTreeFlags.CloExec);
+            bool supported = KernelFeatureProbe.Probe().OpenTreeNamespaceSupported;
+            Assert.AreEqual(!supported, created.Error == LinuxError.InvalidArgument, created.Error.ToString());
+            if (created.IsError) Assert.Inconclusive($"OPEN_TREE_NAMESPACE requires Linux 7.0 and CAP_SYS_ADMIN: {created.Error}");
+            using OwnedFd view = created.Value;
+            using FdPin pin = view.Pin();
+            Assert.AreEqual((SpawnStage.Exec, LinuxError.NoSuchFileOrDirectory), Spawn("/work"));
+            Assert.AreEqual((SpawnStage.Chdir, LinuxError.NoSuchFileOrDirectory), Spawn(root));
+
+            (SpawnStage, LinuxError) Spawn(string workingDirectory)
+            {
+                using var child = LinuxSpawn.Spawn(new SpawnOptions
+                {
+                    ExecutablePath = "/bin/true", Arguments = ["/bin/true"], MountNamespaceFd = pin.Fd, WorkingDirectory = workingDirectory,
+                });
+                return (child.FailedStage, child.Error);
+            }
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [TestMethod]
+    public void Linux_Spawn_StartsInTheWorkingDirectory()
+    {
+        RequireLinux();
+        string root = Directory.CreateTempSubdirectory("xenoatom-cwd-").FullName;
+        try
+        {
+            using var child = LinuxSpawn.Spawn(new SpawnOptions
+            {
+                ExecutablePath = "/bin/sh", Arguments = ["/bin/sh", "-c", "echo > started"], WorkingDirectory = root,
+            });
+            Assert.IsTrue(child.IsSuccess, $"{child.FailedStage}: {child.Error}");
+            using var pid = child.PidFd!.Borrow();
+            PidFd.WaitId(pid.Fd).ThrowIfError();
+            Assert.IsTrue(File.Exists(root + "/started"));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [TestMethod]
     public void Linux_Pipe2_MemFd_Seals_AndEpollRoundTrip()
     {
         RequireLinux();

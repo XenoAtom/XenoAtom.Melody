@@ -26,7 +26,7 @@ public static class DemoAppIpcCodec
     /// <summary>Environment variable name optionally carrying the inherited IPC socket FD.</summary>
     public const string IpcFdEnvVar = "MELODY_IPC_FD";
 
-    /// <summary>Client -> Broker handshake message carrying negative sandbox self-check results.</summary>
+    /// <summary>Client -> Broker handshake message carrying the result of the sandbox probe.</summary>
     public const ushort MsgHello = 0x0101;
 
     /// <summary>Broker -> Client handshake acknowledgment assigning a compositor client ID.</summary>

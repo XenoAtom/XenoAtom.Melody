@@ -18,7 +18,7 @@ namespace XenoAtom.Melody.Tests;
 public sealed class RuntimeTests
 {
     [TestMethod]
-    public void SpawnOptionsRequireAndForwardTheRequestedWorkingDirectory()
+    public void SpawnOptions_OfTheSystemComponentKeepTheSystemView()
     {
         var spec = new ComponentLaunchSpec
         {
@@ -28,9 +28,9 @@ public sealed class RuntimeTests
             ExecutablePath = "/usr/dotnet/dotnet", Arguments = ["/usr/dotnet/dotnet"], WorkingDirectory = "/source",
         };
         var supervisor = new ComponentSupervisor();
-        Assert.ThrowsExactly<InvalidOperationException>(() => supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64));
-        var options = supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64, workingDirectoryFd: BorrowedFd.FromRaw(12));
-        Assert.AreEqual(12, options.WorkdirFd.RawFd);
+        var options = supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64);
+        Assert.AreEqual("/source", options.WorkingDirectory);
+        Assert.IsFalse(options.MountNamespaceFd.IsValid);
         Assert.IsTrue(options.CloneFlags.HasFlag(ComponentSupervisor.SupervisedCloneFlags), "Stage 2 lives as long as its pidfd too.");
         Assert.IsFalse(options.CgroupFd.IsValid);
         Assert.IsFalse(options.LandlockRulesetFd.IsValid);
@@ -239,6 +239,7 @@ public sealed class RuntimeTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
+    [DoNotParallelize] // Counts the namespace descriptors held by the runner.
     public async Task ConfinedBuildRunner_TerminatesWorkerAndDescendants(bool cancel)
     {
         RequireAutoKill();
@@ -256,7 +257,7 @@ public sealed class RuntimeTests
                 "/bin/sh", ["-c", "sleep 30 & echo $$ > worker; wait"], new Dictionary<string, string> { ["PATH"] = "/bin:/usr/bin" },
                 work, 65534, 65534, ResourceQuota.DefaultBuildWorker, TimeSpan.FromSeconds(cancel ? 15 : 1), 4096)
             {
-                ReadOnlyPaths = ["/bin", "/usr/bin"],
+                ReadOnlyPaths = ["/bin", "/usr/bin"], // The default paths have the libraries of the shell.
                 WritablePaths = [work],
             };
             using var cancellation = new CancellationTokenSource();
@@ -265,8 +266,11 @@ public sealed class RuntimeTests
             if (cancel)
             {
                 Assert.IsTrue(SpinWait.SpinUntil(() => run.IsCompleted || (File.Exists(marker) && new FileInfo(marker).Length > 0), 10_000));
+                // The worker can write the marker before its parent returns from spawn.
+                bool released = SpinWait.SpinUntil(() => ComponentFileViewTests.NamespaceDescriptors().Length == 0, 2_000);
                 cancellation.Cancel();
                 await Assert.ThrowsAsync<OperationCanceledException>(() => run);
+                Assert.IsTrue(released, "Only the running worker should keep its mount namespace.");
             }
             else
             {
@@ -548,8 +552,11 @@ public sealed class RuntimeTests
         // Succeeds with full confinement otherwise.
         var supervisor = new ComponentSupervisor(landlockAbiProber: () => ComponentSupervisor.RequiredLandlockAbi);
         Assert.ThrowsExactly<InvalidOperationException>(() => supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64));
-        SpawnOptions spawn = supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64,
-            cgroupFd: BorrowedFd.FromRaw(5), landlockRulesetFd: BorrowedFd.FromRaw(6), readinessWriteFd: BorrowedFd.FromRaw(7));
+        Assert.ThrowsExactly<InvalidOperationException>(() => supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64,
+            cgroupFd: BorrowedFd.FromRaw(5), landlockRulesetFd: BorrowedFd.FromRaw(6)), "The system view must never be the default.");
+        SpawnOptions spawn = supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64, cgroupFd: BorrowedFd.FromRaw(5),
+            landlockRulesetFd: BorrowedFd.FromRaw(6), readinessWriteFd: BorrowedFd.FromRaw(7), mountNamespaceFd: BorrowedFd.FromRaw(8));
+        Assert.AreEqual(8, spawn.MountNamespaceFd.RawFd);
         Assert.IsTrue(spawn.Flags.HasFlag(SpawnFlags.CloseOtherFds));
         Assert.IsTrue(spawn.CloneFlags.HasFlag(CloneFlags.PidFdAutoKill | CloneFlags.AutoReap));
         Assert.IsTrue(spawn.CloneFlags.HasFlag(CloneFlags.NoNewPrivs));
@@ -578,6 +585,9 @@ public sealed class RuntimeTests
                 SourceDirectory = srcDir,
                 WorkRootDirectory = objDir,
                 PackagesFeedDirectory = "/melody/packages",
+                DotnetRoot = "/opt/sdk",
+                DotnetExecutable = "/opt/sdk/dotnet",
+                NuGetConfigPath = Path.Combine(tempRoot, "offline.config"),
             };
 
             var invocations = new List<BuildProcessInvocation>();
@@ -613,7 +623,7 @@ public sealed class RuntimeTests
             CollectionAssert.Contains(invocations[1].Arguments.ToList(), "-p:NuGetAudit=false");
 
             // Verify environment: has DOTNET_ROOT, writable caches, NO invariant globalization exported to SDK!
-            Assert.AreEqual("/usr/dotnet", invocations[0].Environment["DOTNET_ROOT"]);
+            Assert.AreEqual(options.DotnetRoot, invocations[0].Environment["DOTNET_ROOT"]);
             Assert.AreEqual("1", invocations[0].Environment["DOTNET_CLI_TELEMETRY_OPTOUT"]);
             Assert.IsFalse(invocations[0].Environment.ContainsKey("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"));
             foreach (var invocation in invocations)
@@ -623,7 +633,12 @@ public sealed class RuntimeTests
                 Assert.IsTrue(confinement.Grant.RequireLandlock);
                 Assert.AreEqual(NetworkIsolationMode.None, confinement.Grant.Network);
                 Assert.IsFalse(confinement.Grant.Directories.Values.Any(d => d.HostPath == srcDir));
-                CollectionAssert.Contains(confinement.ReadOnlyRuntimePaths.ToList(), srcDir);
+                var inputs = confinement.ReadOnlyRuntimePaths.ToList();
+                CollectionAssert.Contains(inputs, srcDir);
+                CollectionAssert.Contains(inputs, options.DotnetRoot);
+                CollectionAssert.DoesNotContain(inputs, "/usr/dotnet");
+                CollectionAssert.Contains(inputs, options.NuGetConfigPath);
+                Assert.AreEqual(srcDir, confinement.WorkingDirectory);
                 Assert.AreEqual(2, confinement.Grant.Directories.Count);
             }
 

@@ -28,18 +28,19 @@ _Static_assert(sizeof(struct xl_kernel_sigaction) == 32, "kernel sigaction must 
 _Static_assert(offsetof(struct xl_kernel_sigaction, sa_mask) == 24, "kernel signal mask offset mismatch");
 _Static_assert(sizeof(xenolinux_fd_map) == 16, "xenolinux_fd_map must be 16 bytes");
 _Static_assert(sizeof(xenolinux_rlimit_entry) == 24, "xenolinux_rlimit_entry must be 24 bytes");
-_Static_assert(sizeof(xenolinux_spawn_spec) == 176, "xenolinux_spawn_spec must be 176 bytes");
+_Static_assert(sizeof(xenolinux_spawn_spec) == 168, "xenolinux_spawn_spec must be 168 bytes");
 _Static_assert(sizeof(xenolinux_spawn_result) == 16, "xenolinux_spawn_result must be 16 bytes");
 _Static_assert(offsetof(xenolinux_spawn_spec, flags) == 8, "flags offset mismatch");
 _Static_assert(offsetof(xenolinux_spawn_spec, clone_flags) == 16, "clone_flags offset mismatch");
 _Static_assert(offsetof(xenolinux_spawn_spec, exec_path) == 40, "exec_path offset mismatch");
-_Static_assert(offsetof(xenolinux_spawn_spec, workdir_fd) == 64, "workdir_fd offset mismatch");
-_Static_assert(offsetof(xenolinux_spawn_spec, fd_maps) == 88, "fd_maps offset mismatch");
-_Static_assert(offsetof(xenolinux_spawn_spec, rlimits) == 104, "rlimits offset mismatch");
-_Static_assert(offsetof(xenolinux_spawn_spec, uid) == 112, "uid offset mismatch");
-_Static_assert(offsetof(xenolinux_spawn_spec, uid_map) == 120, "uid_map offset mismatch");
-_Static_assert(offsetof(xenolinux_spawn_spec, keep_caps_mask) == 152, "keep_caps_mask offset mismatch");
-_Static_assert(offsetof(xenolinux_spawn_spec, seccomp_insns) == 160, "seccomp_insns offset mismatch");
+_Static_assert(offsetof(xenolinux_spawn_spec, mount_namespace_fd) == 64, "mount_namespace_fd offset mismatch");
+_Static_assert(offsetof(xenolinux_spawn_spec, working_directory) == 72, "working_directory offset mismatch");
+_Static_assert(offsetof(xenolinux_spawn_spec, fd_maps) == 80, "fd_maps offset mismatch");
+_Static_assert(offsetof(xenolinux_spawn_spec, rlimits) == 96, "rlimits offset mismatch");
+_Static_assert(offsetof(xenolinux_spawn_spec, uid) == 104, "uid offset mismatch");
+_Static_assert(offsetof(xenolinux_spawn_spec, uid_map) == 112, "uid_map offset mismatch");
+_Static_assert(offsetof(xenolinux_spawn_spec, keep_caps_mask) == 144, "keep_caps_mask offset mismatch");
+_Static_assert(offsetof(xenolinux_spawn_spec, seccomp_insns) == 152, "seccomp_insns offset mismatch");
 
 /* Linux kernel constants (architecture-identical across x86_64 and aarch64) */
 #define XL_EPERM   1
@@ -85,10 +86,6 @@ _Static_assert(offsetof(xenolinux_spawn_spec, seccomp_insns) == 160, "seccomp_in
 
 #define XL_P_PIDFD 3
 #define XL_WEXITED 4
-
-#define XL_MS_REC     0x4000UL
-#define XL_MS_PRIVATE (1UL << 18)
-#define XL_MNT_DETACH 2
 
 #define XL_PR_SET_PDEATHSIG       1
 #define XL_PR_CAPBSET_READ        23
@@ -314,7 +311,7 @@ static int32_t xl_validate_spec(const xenolinux_spawn_spec* spec) {
         return XL_EINVAL;
     }
     if ((spec->clone_flags & ~XL_CLONE_ALLOWED_MASK) != 0 ||
-        (spec->flags & ~0xFFFULL) != 0) {
+        (spec->flags & ~0x3FFULL) != 0) {
         return XL_EINVAL;
     }
     /* An auto-reaped child reports to nobody; any other child must be waitable. */
@@ -327,10 +324,6 @@ static int32_t xl_validate_spec(const xenolinux_spawn_spec* spec) {
     }
     if ((spec->flags & XENOLINUX_SPAWN_FLAG_SET_PDEATHSIG) != 0 &&
         (spec->pdeath_signal < 1 || spec->pdeath_signal > 64)) {
-        return XL_EINVAL;
-    }
-    if ((spec->flags & (XENOLINUX_SPAWN_FLAG_MOUNT_PRIVATE_ROOT | XENOLINUX_SPAWN_FLAG_PIVOT_ROOT)) != 0 &&
-        (spec->clone_flags & XL_CLONE_NEWNS) == 0) {
         return XL_EINVAL;
     }
     if ((spec->flags & XENOLINUX_SPAWN_FLAG_WRITE_SETGROUPS_DENY) != 0 &&
@@ -357,7 +350,7 @@ static int32_t xl_validate_spec(const xenolinux_spawn_spec* spec) {
     }
     /* Check supplied FDs before creating setup channels, which might otherwise
      * reuse an invalid input number and accidentally make it valid. */
-    int32_t inputs[] = { spec->exec_dir_or_file_fd, spec->workdir_fd, spec->landlock_ruleset_fd, spec->cgroup_fd };
+    int32_t inputs[] = { spec->exec_dir_or_file_fd, spec->mount_namespace_fd, spec->landlock_ruleset_fd, spec->cgroup_fd };
     for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); i++) {
         if (inputs[i] >= 0 && xl_is_err(xl_raw_syscall3(XL_SYS_fcntl, inputs[i], XL_F_GETFD, 0))) {
             return XL_EBADF;
@@ -379,9 +372,6 @@ static int32_t xl_validate_spec(const xenolinux_spawn_spec* spec) {
         return XL_EINVAL;
     }
     if (spec->seccomp_insn_count > 0 && !spec->seccomp_insns) {
-        return XL_EINVAL;
-    }
-    if ((spec->flags & XENOLINUX_SPAWN_FLAG_PIVOT_ROOT) != 0 && !spec->new_root_path) {
         return XL_EINVAL;
     }
 
@@ -456,61 +446,12 @@ static void xl_child_main(
         }
     }
 
-    /* Step 4: Mount propagation / root confinement */
-    if ((spec->flags & XENOLINUX_SPAWN_FLAG_MOUNT_PRIVATE_ROOT) != 0) {
-        r = xl_raw_syscall5(
-            XL_SYS_mount,
-            0,
-            (intptr_t)"/",
-            0,
-            (intptr_t)(XL_MS_REC | XL_MS_PRIVATE),
-            0);
+    /* Step 4: Join the prepared mount namespace. The kernel moves the root and the working
+     * directory to the root of the namespace. */
+    if (spec->mount_namespace_fd >= 0) {
+        r = xl_raw_syscall2(XL_SYS_setns, (intptr_t)spec->mount_namespace_fd, (intptr_t)XL_CLONE_NEWNS);
         if (xl_is_err(r)) {
             xl_child_fail(err_fd, XENOLINUX_STAGE_MOUNT, xl_to_errno(r));
-        }
-    }
-
-    if ((spec->flags & XENOLINUX_SPAWN_FLAG_PIVOT_ROOT) != 0) {
-        if (spec->put_old_path != NULL && spec->put_old_path[0] != '\0') {
-            /* Anchor the old root before pivoting: put_old_path is expressed in
-             * the original namespace and need not resolve after the pivot. */
-            intptr_t old_root = xl_raw_syscall4(XL_SYS_openat, XL_AT_FDCWD, (intptr_t)"/", XL_O_PATH | XL_O_CLOEXEC, 0);
-            if (xl_is_err(old_root)) {
-                xl_child_fail(err_fd, XENOLINUX_STAGE_MOUNT, xl_to_errno(old_root));
-            }
-            r = xl_raw_syscall2(XL_SYS_pivot_root, (intptr_t)spec->new_root_path, (intptr_t)spec->put_old_path);
-            if (xl_is_err(r)) {
-                xl_child_fail(err_fd, XENOLINUX_STAGE_MOUNT, xl_to_errno(r));
-            }
-            r = xl_raw_syscall1(XL_SYS_fchdir, old_root);
-            if (xl_is_err(r)) {
-                xl_child_fail(err_fd, XENOLINUX_STAGE_MOUNT, xl_to_errno(r));
-            }
-            r = xl_raw_syscall2(XL_SYS_umount2, (intptr_t)".", (intptr_t)XL_MNT_DETACH);
-            if (xl_is_err(r)) {
-                xl_child_fail(err_fd, XENOLINUX_STAGE_MOUNT, xl_to_errno(r));
-            }
-            xl_close_quiet((int32_t)old_root);
-            r = xl_raw_syscall1(XL_SYS_chdir, (intptr_t)"/");
-            if (xl_is_err(r)) xl_child_fail(err_fd, XENOLINUX_STAGE_MOUNT, xl_to_errno(r));
-        } else {
-            /* Standard containerless pivot_root(".", ".") pattern */
-            r = xl_raw_syscall1(XL_SYS_chdir, (intptr_t)spec->new_root_path);
-            if (xl_is_err(r)) {
-                xl_child_fail(err_fd, XENOLINUX_STAGE_MOUNT, xl_to_errno(r));
-            }
-            r = xl_raw_syscall2(XL_SYS_pivot_root, (intptr_t)".", (intptr_t)".");
-            if (xl_is_err(r)) {
-                xl_child_fail(err_fd, XENOLINUX_STAGE_MOUNT, xl_to_errno(r));
-            }
-            r = xl_raw_syscall2(XL_SYS_umount2, (intptr_t)".", (intptr_t)XL_MNT_DETACH);
-            if (xl_is_err(r)) {
-                xl_child_fail(err_fd, XENOLINUX_STAGE_MOUNT, xl_to_errno(r));
-            }
-            r = xl_raw_syscall1(XL_SYS_chdir, (intptr_t)"/");
-            if (xl_is_err(r)) {
-                xl_child_fail(err_fd, XENOLINUX_STAGE_MOUNT, xl_to_errno(r));
-            }
         }
     }
 
@@ -527,14 +468,6 @@ static void xl_child_main(
             0);
         if (xl_is_err(r)) {
             xl_child_fail(err_fd, XENOLINUX_STAGE_RLIMIT, xl_to_errno(r));
-        }
-    }
-
-    /* Change working directory before FD remapping closes workdir_fd */
-    if (spec->workdir_fd >= 0) {
-        r = xl_raw_syscall1(XL_SYS_fchdir, (intptr_t)spec->workdir_fd);
-        if (xl_is_err(r)) {
-            xl_child_fail(err_fd, XENOLINUX_STAGE_CHDIR, xl_to_errno(r));
         }
     }
 
@@ -733,6 +666,15 @@ static void xl_child_main(
         r = xl_raw_syscall2(XL_SYS_capset, (intptr_t)&hdr, (intptr_t)next);
         if (xl_is_err(r)) {
             xl_child_fail(err_fd, XENOLINUX_STAGE_CAPABILITIES, xl_to_errno(r));
+        }
+    }
+
+    /* Resolve the working directory in the namespace and with the credentials of the program,
+     * so that it cannot start in a directory that it could not open. */
+    if (spec->working_directory != NULL) {
+        r = xl_raw_syscall1(XL_SYS_chdir, (intptr_t)spec->working_directory);
+        if (xl_is_err(r)) {
+            xl_child_fail(err_fd, XENOLINUX_STAGE_CHDIR, xl_to_errno(r));
         }
     }
 

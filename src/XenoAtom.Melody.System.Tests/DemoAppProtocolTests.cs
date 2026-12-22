@@ -45,26 +45,68 @@ public sealed class DemoAppProtocolTests
     }
 
     [TestMethod]
-    public void SandboxProbe_DoesNotTreatMissingFilesOrUnsupportedHostsAsConfinement()
+    public void SandboxProbe_TargetsAreRequired()
     {
-        // The broker checks that the app reports "/", the last path.
-        CollectionAssert.AreEqual(new[] { "/melody/bin", "/sbin", "/mnt/os/melody/bin", "/mnt/os", "/" },
-            DemoAppClient.DefaultForbiddenPaths.ToArray());
-        Assert.IsNull(DemoAppClient.ResolveProbeSocketPath([]));
-        Assert.AreEqual("/run/host.sock", DemoAppClient.ResolveProbeSocketPath(["--probe-socket", "/run/host.sock"]));
-        Assert.ThrowsExactly<ArgumentException>(() => DemoAppClient.ResolveProbeSocketPath(["--probe-socket"]));
-        Assert.ThrowsExactly<ArgumentException>(() => DemoAppClient.ResolveProbeSocketPath(["--probe-socket", "--live", "640x360"]));
-        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        var targets = DemoAppClient.ResolveProbeTargets(
+            ["--ipc-fd", "4", "--probe-socket", "/run/host.sock", "--hidden-path", "/sbin", "--hidden-path", "/mnt/os", "--live", "640x360"]);
+        Assert.AreEqual("/run/host.sock", targets.ListeningSocketPath);
+        CollectionAssert.AreEqual(new[] { "/sbin", "/mnt/os" }, targets.HiddenPaths.ToArray());
+        Assert.AreEqual(Environment.CurrentDirectory, targets.DataDirectory);
+        Assert.AreEqual(AppContext.BaseDirectory, targets.ReadOnlyDirectory);
+        foreach (string[] args in new string[][]
         {
-            Assert.IsFalse(DemoAppClient.RunNegativeSandboxProbe().Passed);
-            Assert.IsFalse(DemoAppClient.RunNegativeSandboxProbe("/run/probe.sock", report: null).Passed);
-            return;
+            [], ["--probe-socket", "/a"], ["--hidden-path", "/a"], ["--hidden-path", "/a", "--probe-socket"],
+            ["--hidden-path", "/a", "--probe-socket", "--live"], ["--probe-socket", "/a", "--hidden-path", "b"],
+        })
+        {
+            Assert.ThrowsExactly<ArgumentException>(() => DemoAppClient.ResolveProbeTargets(args));
         }
+    }
 
-        string missing = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        var result = DemoAppClient.RunNegativeSandboxProbe([missing]);
-        Assert.IsFalse(result.Passed);
-        Assert.AreEqual(LinuxError.NoSuchFileOrDirectory.Code, result.ObservedErrno);
+    [TestMethod]
+    public void SandboxProbe_FailsWithoutASandbox()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            string missing = Path.Combine(root.FullName, "missing");
+            var visible = new SandboxProbeTargets([missing, root.FullName], missing, root.FullName, root.FullName);
+            if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
+            {
+                Assert.AreEqual(new SandboxProbeResult(false, 0, "/"), DemoAppClient.RunSandboxProbe(visible));
+                return;
+            }
+
+            // The first path that the process can open is the failure, whatever the other checks give.
+            var report = new List<string>();
+            Assert.AreEqual(new SandboxProbeResult(false, 0, root.FullName), DemoAppClient.RunSandboxProbe(visible, report.Add));
+            CollectionAssert.Contains(report, $"open {missing}: {LinuxError.NoSuchFileOrDirectory}");
+            CollectionAssert.Contains(report, "open /: ALLOWED");
+            Assert.IsEmpty(root.EnumerateFileSystemInfos(), "Even a failed probe must not leave a file behind.");
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void HiddenPathMustResolveForTheLauncher()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Requires Linux paths.");
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            string target = root.CreateSubdirectory("target").FullName;
+            string alias = Path.Combine(root.FullName, "alias");
+            Directory.CreateSymbolicLink(alias, target);
+            DemoAppLauncher.CheckHiddenPaths([alias]);
+            Directory.Delete(target);
+            var error = Assert.ThrowsExactly<LinuxException>(() => DemoAppLauncher.CheckHiddenPaths([root.FullName, alias]));
+            Assert.AreEqual(LinuxError.NoSuchFileOrDirectory, error.Error);
+            StringAssert.Contains(error.Message, alias);
+        }
+        finally { root.Delete(recursive: true); }
     }
 
     [TestMethod]
@@ -95,7 +137,7 @@ public sealed class DemoAppProtocolTests
     }
 
     [TestMethod]
-    public void DemoApp_ReadOnlyPathsNeverContainTheRootOrAForbiddenPath()
+    public void DemoApp_ReadOnlyPathsNeverContainTheRootOrAHiddenPath()
     {
         IReadOnlyList<string> granted = DemoAppLauncher.GetReadOnlyRuntimePaths("/usr/dotnet", "/melody/apps/melody.demo");
         CollectionAssert.AreEquivalent(new[]
@@ -104,7 +146,7 @@ public sealed class DemoAppProtocolTests
             "/proc", "/sys/devices/system/cpu", "/sys/fs/cgroup", "/dev/null", "/dev/zero", "/dev/urandom",
             "/melody/apps/melody.demo",
         }, granted.ToArray());
-        foreach (string forbidden in DemoAppClient.DefaultForbiddenPaths)
+        foreach (string forbidden in DemoAppLauncher.HiddenPaths.Except(["/proc/sys", "/proc/1"]).Append("/"))
         {
             // A grant opens the granted directory and everything below it.
             Assert.IsFalse(granted.Any(path => path == "/" || path == forbidden || forbidden.StartsWith(path + "/", StringComparison.Ordinal)), forbidden);
@@ -122,8 +164,8 @@ public sealed class DemoAppProtocolTests
         cts.Cancel();
         bool probed = false;
         await Assert.ThrowsExactlyAsync<OperationCanceledException>(() =>
-            DemoAppClient.RunProtocolSessionAsync(client, TimeSpan.FromSeconds(1), cts.Token,
-                sandboxProbe: () => { probed = true; return default; }));
+            DemoAppClient.RunProtocolSessionAsync(client, () => { probed = true; return default; },
+            TimeSpan.FromSeconds(1), cts.Token));
         await Assert.ThrowsExactlyAsync<OperationCanceledException>(() =>
             DemoAppLauncher.HandleClientSessionAsync(broker, table, 1, TimeSpan.FromSeconds(1), cts.Token));
         Assert.IsFalse(probed);
@@ -143,8 +185,8 @@ public sealed class DemoAppProtocolTests
             Assert.AreEqual(SeqPacketStatus.Ok, broker.TrySend(DemoAppIpcCodec.MsgHelloAck, 1,
                 DemoAppIpcCodec.EncodeHelloAck(1, 0), [borrowed.Fd], 0, out _));
         }
-        DemoAppExecutionResult result = await DemoAppClient.RunProtocolSessionAsync(client, TimeSpan.FromSeconds(1),
-            sandboxProbe: () => new SandboxProbeResult(true, 13, "/"));
+        DemoAppExecutionResult result = await DemoAppClient.RunProtocolSessionAsync(client, () => new SandboxProbeResult(true, 13, "/"),
+            TimeSpan.FromSeconds(1));
         Assert.IsFalse(result.Succeeded);
         Assert.AreEqual(1, closed);
     }
@@ -185,8 +227,8 @@ public sealed class DemoAppProtocolTests
         using var table = new CompositorSurfaceTable();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         Task<DemoAppRunResult> server = DemoAppLauncher.HandleClientSessionAsync(broker, table, 1, TimeSpan.FromSeconds(4), timeout.Token);
-        DemoAppExecutionResult result = await DemoAppClient.RunProtocolSessionAsync(client, TimeSpan.FromSeconds(4), timeout.Token,
-            sandboxProbe: () => new SandboxProbeResult(true, 13, "/"));
+        DemoAppExecutionResult result = await DemoAppClient.RunProtocolSessionAsync(client, () => new SandboxProbeResult(true, 13, "/"),
+            TimeSpan.FromSeconds(4), timeout.Token);
         Assert.IsTrue(result.Succeeded, result.Message);
         Assert.IsTrue((await server).Succeeded);
         Assert.IsTrue(table.TryGetSurface(1, 1, out ClientSurfaceEntry? entry));
@@ -284,9 +326,8 @@ public sealed class DemoAppProtocolTests
             logger: null);
 
         Task<DemoAppExecutionResult> clientTask = DemoAppClient.RunProtocolSessionAsync(
-            clientChannel,
-            timeout: TimeSpan.FromSeconds(5),
-            sandboxProbe: () => new SandboxProbeResult(true, LinuxError.PermissionDenied.Code, "/"),
+            clientChannel, () => new SandboxProbeResult(true, LinuxError.PermissionDenied.Code, "/"),
+            TimeSpan.FromSeconds(5),
             surfaceFdFactory: pixels =>
             {
                 capturedPixels = pixels;
@@ -344,8 +385,8 @@ public sealed class DemoAppProtocolTests
             return SurfaceValidationResult.Ok(width * height * 4);
         };
 
-        Task<DemoAppExecutionResult> clientTask = DemoAppClient.RunProtocolSessionAsync(client, TimeSpan.FromSeconds(5), stop.Token,
-            sandboxProbe: () => new SandboxProbeResult(true, LinuxError.PermissionDenied.Code, "/"),
+        Task<DemoAppExecutionResult> clientTask = DemoAppClient.RunProtocolSessionAsync(client, () => new SandboxProbeResult(true, LinuxError.PermissionDenied.Code, "/"),
+            TimeSpan.FromSeconds(5), stop.Token,
             surfaceFdFactory: pixels => { submitted.Add(pixels[0]); return OwnedFd.CreateForTesting(100, _ => 0); },
             width, height, liveSourceFactory: () => source);
         DemoAppRunResult verified = await DemoAppLauncher.HandleClientSessionCoreAsync(broker, table, 1, TimeSpan.FromSeconds(5), stop.Token, null, register, null);
@@ -414,8 +455,8 @@ public sealed class DemoAppProtocolTests
 
             Task<DemoAppExecutionResult> clientTask = DemoAppClient.RunProtocolSessionAsync(
                 clientChannel,
+                () => probe,
                 TimeSpan.FromSeconds(5),
-                sandboxProbe: () => probe,
                 surfaceFdFactory: _ => OwnedFd.CreateForTesting(101, _ => 0));
 
             DemoAppRunResult brokerResult = await brokerTask;
@@ -457,8 +498,8 @@ public sealed class DemoAppProtocolTests
 
             Task<DemoAppExecutionResult> clientTask = DemoAppClient.RunProtocolSessionAsync(
                 clientChannel,
+                () => new SandboxProbeResult(true, LinuxError.PermissionDenied.Code, "/"),
                 TimeSpan.FromSeconds(5),
-                sandboxProbe: () => new SandboxProbeResult(true, LinuxError.PermissionDenied.Code, "/"),
                 surfaceFdFactory: _ => OwnedFd.CreateForTesting(102, _ => 0));
 
             DemoAppRunResult brokerResult = await brokerTask;

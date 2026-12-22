@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define XENOLINUX_ABI_VERSION 1u
+#define XENOLINUX_ABI_VERSION 2u
 #define XENOLINUX_MAX_FD_MAPS 256u
 #define XENOLINUX_MAX_TARGET_FD 65535
 #define XENOLINUX_MAX_RLIMITS 32u
@@ -53,12 +53,10 @@ typedef enum xenolinux_spawn_stage {
 #define XENOLINUX_SPAWN_FLAG_SET_UID_GID              (1ULL << 3)
 #define XENOLINUX_SPAWN_FLAG_DROP_CAPS                (1ULL << 4)
 #define XENOLINUX_SPAWN_FLAG_EXEC_EMPTY_PATH          (1ULL << 5)
-#define XENOLINUX_SPAWN_FLAG_MOUNT_PRIVATE_ROOT       (1ULL << 6)
-#define XENOLINUX_SPAWN_FLAG_PIVOT_ROOT               (1ULL << 7)
-#define XENOLINUX_SPAWN_FLAG_NEW_SESSION              (1ULL << 8)
-#define XENOLINUX_SPAWN_FLAG_SET_PDEATHSIG            (1ULL << 9)
-#define XENOLINUX_SPAWN_FLAG_WRITE_SETGROUPS_DENY     (1ULL << 10)
-#define XENOLINUX_SPAWN_FLAG_DROP_SUPPLEMENTARY_GROUPS (1ULL << 11)
+#define XENOLINUX_SPAWN_FLAG_NEW_SESSION              (1ULL << 6)
+#define XENOLINUX_SPAWN_FLAG_SET_PDEATHSIG            (1ULL << 7)
+#define XENOLINUX_SPAWN_FLAG_WRITE_SETGROUPS_DENY     (1ULL << 8)
+#define XENOLINUX_SPAWN_FLAG_DROP_SUPPLEMENTARY_GROUPS (1ULL << 9)
 
 /**
  * Flags for xenolinux_fd_map.flags.
@@ -90,7 +88,11 @@ typedef struct xenolinux_rlimit_entry {
 
 /**
  * Versioned native spawn specification passed to xenolinux_spawn.
- * Fixed layout on 64-bit little-endian x86_64 and aarch64 (176 bytes).
+ * Fixed layout on 64-bit little-endian x86_64 and aarch64 (168 bytes).
+ *
+ * mount_namespace_fd names the mount namespace that the child joins, or -1 to stay in the one of the
+ * parent. Every path is resolved after that: exec_path, and working_directory (NULL to keep the root of the
+ * joined namespace, or the inherited directory), which must be reachable with the credentials of the child.
  */
 typedef struct xenolinux_spawn_spec {
     uint32_t struct_size;
@@ -104,10 +106,9 @@ typedef struct xenolinux_spawn_spec {
     const char* exec_path;
     const char* const* argv;
     const char* const* envp;
-    int32_t workdir_fd;
+    int32_t mount_namespace_fd;
     int32_t landlock_ruleset_fd;
-    const char* new_root_path;
-    const char* put_old_path;
+    const char* working_directory;
     const xenolinux_fd_map* fd_maps;
     uint32_t fd_map_count;
     uint32_t rlimit_count;

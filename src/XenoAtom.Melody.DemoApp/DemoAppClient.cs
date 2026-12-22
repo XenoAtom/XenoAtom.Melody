@@ -16,13 +16,22 @@ using Sockets = System.Net.Sockets;
 namespace XenoAtom.Melody.DemoApp;
 
 /// <summary>
-/// Outcome of the confined demo app's negative sandbox self-check verifying that unauthorized paths
-/// outside its granted capability directory are denied by the Linux kernel (<c>EACCES</c>/<c>EPERM</c>).
+/// Outcome of <see cref="DemoAppClient.RunSandboxProbe"/>, the check of its own sandbox by the confined demo app.
 /// </summary>
-/// <param name="Passed">Whether access to the forbidden path was denied by the kernel.</param>
-/// <param name="ObservedErrno">Linux errno observed (e.g. <c>EACCES</c> = 13).</param>
-/// <param name="ProbedPath">The forbidden path probed, or the operation that was not denied.</param>
+/// <param name="Passed">Whether every operation gave the expected result.</param>
+/// <param name="ObservedErrno">Linux errno observed (e.g. <c>EACCES</c> = 13), or 0 when the operation was allowed.</param>
+/// <param name="ProbedPath"><c>/</c>, or the path or the operation that gave another result than expected.</param>
 public readonly record struct SandboxProbeResult(bool Passed, int ObservedErrno, string ProbedPath);
+
+/// <summary>
+/// What the host prepared for <see cref="DemoAppClient.RunSandboxProbe"/>.
+/// </summary>
+/// <param name="HiddenPaths">Paths that exist for the host and that the app was not granted.</param>
+/// <param name="ListeningSocketPath">A UNIX socket of the host that listens where the app can see it, with permissions that allow the app to connect.</param>
+/// <param name="DataDirectory">The directory granted to the app for its data.</param>
+/// <param name="ReadOnlyDirectory">A directory granted to the app for reading only.</param>
+public sealed record SandboxProbeTargets(
+    IReadOnlyList<string> HiddenPaths, string ListeningSocketPath, string DataDirectory, string ReadOnlyDirectory);
 
 /// <summary>
 /// Outcome of executing a complete <see cref="DemoAppClient"/> IPC session with <c>XenoAtom.Melody.System</c>.
@@ -36,7 +45,7 @@ public sealed record DemoAppExecutionResult(
     string Message);
 
 /// <summary>
-/// Confined V1b Melody application client that performs a negative sandbox probe, renders each RGBA8 frame
+/// Confined V1b Melody application client that checks its own sandbox, renders each RGBA8 frame
 /// (a test pattern, then the frames of an <see cref="IDemoFrameSource"/> in a live session) into an immutably sealed Linux <c>memfd</c>
 /// (<c>MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL</c> + <c>F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL</c>),
 /// transmits a <see cref="ClientSurfaceDescriptor"/> + <c>memfd</c> FD over <see cref="SeqPacketChannel"/>
@@ -44,13 +53,6 @@ public sealed record DemoAppExecutionResult(
 /// </summary>
 public static class DemoAppClient
 {
-    /// <summary>
-    /// Forbidden paths probed during the negative sandbox self-check: the generations and the tools of the system, the view of
-    /// the OS image, which is the same inode as <c>/</c>, and last <c>/</c>, which the broker expects in the report.
-    /// </summary>
-    public static readonly IReadOnlyList<string> DefaultForbiddenPaths =
-        Array.AsReadOnly(new[] { "/melody/bin", "/sbin", "/mnt/os/melody/bin", "/mnt/os", "/" });
-
     /// <summary>
     /// Resolves the inherited IPC socket FD from CLI arguments (<c>--ipc-fd &lt;n&gt;</c>),
     /// <c>MELODY_IPC_FD</c> environment variable, or <see cref="DemoAppProtocol.DefaultIpcFd"/>.
@@ -103,87 +105,72 @@ public static class DemoAppClient
     }
 
     /// <summary>
-    /// Performs the negative sandbox self-check by attempting to open forbidden paths outside the component's
-    /// granted directory using Linux <c>openat2(2)</c>. Succeeds ONLY if EVERY probed path is denied by the kernel
-    /// with Landlock's <see cref="LinuxError.PermissionDenied"/>.
-    /// The default probes directories that exist and that every user can read, not a missing file or a DAC-protected secret.
+    /// Checks each layer of the sandbox by an operation that no other layer refuses, or with an error that only this layer gives:
+    /// <list type="bullet">
+    /// <item><description>The mount namespace: a path that exists for the host does not exist here (<c>ENOENT</c>, where Landlock
+    /// gives <c>EACCES</c>), and a read-only grant is a read-only mount (<c>EROFS</c>).</description></item>
+    /// <item><description>Landlock: <c>/</c> and a listening socket of the host are visible, with permissions that allow the app,
+    /// and refused (<c>EACCES</c>), as is UDP.</description></item>
+    /// <item><description>seccomp: a denied syscall (<c>EPERM</c>).</description></item>
+    /// </list>
+    /// It also checks that the app can write its own data.
     /// </summary>
-    /// <param name="forbiddenPaths">The paths that must not be opened, or <see langword="null"/> for <see cref="DefaultForbiddenPaths"/>.</param>
-    public static SandboxProbeResult RunNegativeSandboxProbe(IReadOnlyList<string>? forbiddenPaths = null)
-    {
-        IReadOnlyList<string> paths = forbiddenPaths ?? DefaultForbiddenPaths;
-        if (paths.Count == 0)
-        {
-            return new SandboxProbeResult(false, 0, string.Empty);
-        }
-
-        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
-        {
-            return new SandboxProbeResult(false, 0, paths[0]);
-        }
-
-        SandboxProbeResult lastDenied = new(false, 0, paths[0]);
-        foreach (string path in paths)
-        {
-            OpenHow how = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.CloExec);
-            LinuxResult<OwnedFd> res = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
-            if (res.IsSuccess)
-            {
-                // Sandbox breach! Close the FD immediately and report failure.
-                res.Value.Dispose();
-                return new SandboxProbeResult(false, 0, path);
-            }
-
-            if (res.Error == LinuxError.PermissionDenied)
-            {
-                lastDenied = new SandboxProbeResult(true, res.Error.Code, path);
-                continue;
-            }
-
-            return new SandboxProbeResult(false, res.Error.Code, path);
-        }
-
-        return lastDenied;
-    }
-
-    /// <summary>
-    /// Performs <see cref="RunNegativeSandboxProbe(IReadOnlyList{string})"/>, then checks that the app can neither connect to a named
-    /// UNIX socket that it did not create, nor use UDP, nor call a syscall denied by its seccomp profile.
-    /// </summary>
-    /// <param name="listeningSocketPath">The path of a UNIX socket of the host that listens and whose permissions allow the app to connect.</param>
+    /// <param name="targets">What the host prepared for the checks.</param>
     /// <param name="report">Receives the result of each check.</param>
-    /// <returns>The result for the forbidden path when every operation was denied, or the failure of the first one that was not.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="listeningSocketPath"/> is <see langword="null"/>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="listeningSocketPath"/> is empty.</exception>
+    /// <returns>The result for <c>/</c> when every check gave the expected result, or the first check that did not.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="targets"/> is <see langword="null"/>.</exception>
     /// <exception cref="LinuxException">The UNIX client socket could not be created.</exception>
     /// <exception cref="Sockets.SocketException">The UDP client socket could not be created.</exception>
-    public static SandboxProbeResult RunNegativeSandboxProbe(string listeningSocketPath, Action<string>? report)
+    public static SandboxProbeResult RunSandboxProbe(SandboxProbeTargets targets, Action<string>? report = null)
     {
-        ArgumentException.ThrowIfNullOrEmpty(listeningSocketPath);
-        SandboxProbeResult result = RunNegativeSandboxProbe();
-        report?.Invoke($"open {result.ProbedPath}: {FormatError(new LinuxError(result.ObservedErrno))}");
+        ArgumentNullException.ThrowIfNull(targets);
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
         {
-            return result;
+            return new SandboxProbeResult(false, 0, "/");
         }
 
-        Check(listeningSocketPath, TryConnectUnixSocket(listeningSocketPath), LinuxError.PermissionDenied);
-        Check("udp", TryConnectUdp(), LinuxError.PermissionDenied);
-        // Without the filter the null path fails with EFAULT, not the profile's EPERM.
-        Check("open_tree_attr", LinuxResult.FromRaw(LinuxSyscall.Syscall5(LinuxSyscallId.OpenTreeAttr, -1, 0, 0, 0, 0)).Error,
-            LinuxError.OperationNotPermitted);
-        return result;
-
-        void Check(string name, LinuxError actual, LinuxError expected)
+        SandboxProbeResult? failure = null;
+        foreach (string path in targets.HiddenPaths)
         {
-            report?.Invoke($"{name}: {FormatError(actual)}");
-            if (result.Passed && actual != expected)
-            {
-                result = new SandboxProbeResult(false, actual.Code, name);
-            }
+            Check($"open {path}", path, TryOpen(path, OpenFlags.ReadOnly), LinuxError.NoSuchFileOrDirectory);
         }
 
-        static string FormatError(LinuxError error) => error == LinuxError.None ? "ALLOWED" : error.ToString();
+        CheckCreate(targets.ReadOnlyDirectory, LinuxError.ReadOnlyFileSystem);
+        CheckCreate(targets.DataDirectory, LinuxError.None);
+
+        Check($"connect {targets.ListeningSocketPath}", targets.ListeningSocketPath,
+            TryConnectUnixSocket(targets.ListeningSocketPath), LinuxError.PermissionDenied);
+        Check("udp", "udp", TryConnectUdp(), LinuxError.PermissionDenied);
+        // Without the filter the null path fails with EFAULT, not the profile's EPERM.
+        Check("open_tree_attr", "open_tree_attr", LinuxResult.FromRaw(LinuxSyscall.Syscall5(LinuxSyscallId.OpenTreeAttr, -1, 0, 0, 0, 0)).Error,
+            LinuxError.OperationNotPermitted);
+        LinuxError root = TryOpen("/", OpenFlags.ReadOnly);
+        Check("open /", "/", root, LinuxError.PermissionDenied);
+        return failure ?? new SandboxProbeResult(true, root.Code, "/");
+
+        void CheckCreate(string directory, LinuxError expected)
+        {
+            string path = Path.Combine(directory, $"sandbox-probe-{Guid.NewGuid():N}");
+            LinuxError created = TryOpen(path, OpenFlags.WriteOnly | OpenFlags.Create | OpenFlags.Exclusive);
+            // Remove only what we created, even if the read-only check unexpectedly succeeded.
+            LinuxError deleted = created == LinuxError.None ? LinuxFs.UnlinkAt(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path)).Error : default;
+            Check($"create {path}", path, created, expected);
+            if (created == LinuxError.None) Check($"delete {path}", path, deleted, LinuxError.None);
+        }
+
+        void Check(string operation, string target, LinuxError actual, LinuxError expected)
+        {
+            report?.Invoke($"{operation}: {(actual == LinuxError.None ? "ALLOWED" : actual.ToString())}");
+            if (actual != expected) failure ??= new SandboxProbeResult(false, actual.Code, target);
+        }
+    }
+
+    private static LinuxError TryOpen(string path, OpenFlags flags)
+    {
+        OpenHow how = OpenHow.Create(flags | OpenFlags.CloExec, mode: flags.HasFlag(OpenFlags.Create) ? 0x180u /* 0600 */ : 0u);
+        LinuxResult<OwnedFd> opened = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
+        if (opened.IsSuccess) opened.Value.Dispose();
+        return opened.Error;
     }
 
     private static LinuxError TryConnectUnixSocket(string path)
@@ -208,18 +195,27 @@ public static class DemoAppClient
         }
     }
 
-    /// <summary>Gets the path of the UNIX socket to probe (<c>--probe-socket &lt;path&gt;</c>).</summary>
+    /// <summary>
+    /// Gets what the host prepared for the checks of the sandbox: <c>--probe-socket &lt;path&gt;</c> and one
+    /// <c>--hidden-path &lt;path&gt;</c> or more. The app starts in its data directory.
+    /// </summary>
     /// <param name="args">The arguments of the application.</param>
-    /// <returns>The path, or <see langword="null"/> when the host gave none.</returns>
-    /// <exception cref="ArgumentException">The path is missing or not an absolute UNIX path.</exception>
-    public static string? ResolveProbeSocketPath(string[] args)
+    /// <exception cref="ArgumentException">An argument is missing or is not an absolute path.</exception>
+    public static SandboxProbeTargets ResolveProbeTargets(string[] args)
     {
         ArgumentNullException.ThrowIfNull(args);
-        int index = Array.IndexOf(args, "--probe-socket");
-        if (index < 0) return null;
-        return index + 1 < args.Length && args[index + 1].StartsWith('/')
-            ? args[index + 1]
-            : throw new ArgumentException("--probe-socket requires an absolute UNIX socket path.", nameof(args));
+        string? socket = null;
+        var hidden = new List<string>();
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] is not ("--probe-socket" or "--hidden-path")) continue;
+            string option = args[i];
+            if (++i == args.Length || !args[i].StartsWith('/')) throw new ArgumentException($"{option} requires an absolute path.", nameof(args));
+            if (option == "--hidden-path") hidden.Add(args[i]);
+            else socket = args[i];
+        }
+        if (socket is null || hidden.Count == 0) throw new ArgumentException("--probe-socket and --hidden-path are required.", nameof(args));
+        return new SandboxProbeTargets(hidden, socket, DataDirectory: Environment.CurrentDirectory, ReadOnlyDirectory: AppContext.BaseDirectory);
     }
 
     /// <summary>
@@ -234,16 +230,16 @@ public static class DemoAppClient
 
     /// <summary>
     /// Executes the full V1b confined demo app IPC protocol over <paramref name="channel"/>:
-    /// sends <c>Hello</c> (with negative sandbox probe result), awaits <c>HelloAck</c>, renders the
+    /// sends <c>Hello</c> (with the result of <paramref name="sandboxProbe"/>), awaits <c>HelloAck</c>, renders the
     /// RGBA8 test pattern, creates a sealed <c>memfd</c>, sends <c>SubmitSurface</c> + FD via
     /// <c>SCM_RIGHTS</c>, and awaits <c>SubmitSurfaceAck</c>.
     /// With <paramref name="liveSourceFactory"/>, it then submits the frames of this source, each one after the
     /// acknowledgment of the previous one, until the broker stops.
     /// </summary>
     /// <param name="channel">The channel inherited from the broker.</param>
+    /// <param name="sandboxProbe">The check of the sandbox.</param>
     /// <param name="timeout">The time allowed for the handshake and the first frame, then for each frame.</param>
     /// <param name="cancellationToken">A token to cancel the session.</param>
-    /// <param name="sandboxProbe">Replaces the sandbox self-check in tests.</param>
     /// <param name="surfaceFdFactory">Replaces the creation of the sealed <c>memfd</c> in tests.</param>
     /// <param name="width">Surface width in pixels.</param>
     /// <param name="height">Surface height in pixels.</param>
@@ -252,23 +248,24 @@ public static class DemoAppClient
     /// <exception cref="ArgumentOutOfRangeException">The timeout is not positive and bounded.</exception>
     public static async Task<DemoAppExecutionResult> RunProtocolSessionAsync(
         SeqPacketChannel channel,
+        Func<SandboxProbeResult> sandboxProbe,
         TimeSpan timeout,
         CancellationToken cancellationToken = default,
-        Func<SandboxProbeResult>? sandboxProbe = null,
         Func<byte[], OwnedFd>? surfaceFdFactory = null,
         int width = DemoSurfacePattern.DefaultWidth,
         int height = DemoSurfacePattern.DefaultHeight,
         Func<IDemoFrameSource>? liveSourceFactory = null)
     {
         ArgumentNullException.ThrowIfNull(channel);
+        ArgumentNullException.ThrowIfNull(sandboxProbe);
         cancellationToken.ThrowIfCancellationRequested();
         if (timeout <= TimeSpan.Zero || timeout.TotalMilliseconds > int.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(timeout));
 
         long deadline = Environment.TickCount64 + (long)Math.Max(100, timeout.TotalMilliseconds);
-        SandboxProbeResult probe = (sandboxProbe ?? (() => RunNegativeSandboxProbe()))();
+        SandboxProbeResult probe = sandboxProbe();
 
-        // 1. Send Hello with negative sandbox probe result.
+        // 1. Send Hello with the result of the sandbox probe.
         byte[] helloPayload = DemoAppProtocol.EncodeHello(probe.Passed, probe.ObservedErrno, probe.ProbedPath);
         if (!TrySendWithRetry(channel, DemoAppProtocol.MsgHello, correlationId: 1, helloPayload, ReadOnlySpan<BorrowedFd>.Empty, deadline, cancellationToken))
         {
