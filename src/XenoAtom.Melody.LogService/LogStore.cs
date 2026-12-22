@@ -321,6 +321,9 @@ internal sealed class LogStore : IDisposable
             {
                 if (_database.InTransaction) _database.Execute("ROLLBACK");
                 DeleteOldest();
+                // Registration can have been part of the rolled-back batch. Its rowid could now be
+                // reused for a different process, so resolve every live source again before retrying.
+                foreach (StoredSource source in _sources) Register(source);
                 return;
             }
         }

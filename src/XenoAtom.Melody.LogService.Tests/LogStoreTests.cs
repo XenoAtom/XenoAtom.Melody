@@ -152,6 +152,23 @@ public sealed class LogStoreTests
     }
 
     [TestMethod]
+    public void AFullTransactionCannotReassignASource()
+    {
+        using LogStore store = Open("boot-1", 256 * 1024);
+        store.AddOwn(LogLevel.Info, "service started");
+        StoredSource init = store.AddSource(Init);
+        // Force SQLITE_FULL after the source row has been inserted into the current batch.
+        store.AddOwn(LogLevel.Info, new string('x', 2 * 1024 * 1024));
+        StoredSource other = store.AddSource(new LogSource("other", "", "other", 2));
+        Add(store, init, 1, LogLevel.Info, "from-init");
+        Add(store, other, 2, LogLevel.Info, "from-other");
+
+        string[] lines = [.. store.Query(new LogQuery(1, 0, false, 10))];
+        Assert.IsTrue(lines.Any(static line => line.EndsWith("[melody.init] [test] from-init", StringComparison.Ordinal)));
+        Assert.IsTrue(lines.Any(static line => line.EndsWith("[other] [test] from-other", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
     public void ABatchLargerThanTheStoreLosesMessagesButNotTheStore()
     {
         using LogStore store = Open("boot-1", 256 * 1024);
