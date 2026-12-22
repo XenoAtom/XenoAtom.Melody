@@ -33,6 +33,9 @@ public sealed class OwnedFdConverter : JsonConverter<OwnedFd>
     public override void Write(Utf8JsonWriter writer, OwnedFd value, JsonSerializerOptions options)
     {
         ArgumentNullException.ThrowIfNull(writer);
+
+        // Here only this call fails. The transport would find it later, and then the whole connection ends.
+        ObjectDisposedException.ThrowIf(value.IsClosed, value);
         writer.WriteStartObject();
         writer.WriteNumber("$fd"u8, JsonRpcAttachments.Add(value));
         writer.WriteEndObject();

@@ -58,8 +58,21 @@ public sealed class PacketTransport : IJsonRpcTransport
     /// <remarks>
     /// It tries at once, and waits on the loop only when the socket is full. A packet leaves completely or not at all, so a call that could not be sent has certainly not run.
     /// </remarks>
-    public ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken) =>
-        TrySend(message) ? ValueTask.CompletedTask : WaitAndSendAsync(message, cancellationToken);
+    public ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken)
+    {
+        // A cancelled call ends while its message still waits here, and its caller can then close the descriptors.
+        FdPin[] descriptors = Pin(message.Attachments);
+        bool isWaiting = false;
+        try
+        {
+            isWaiting = !TrySend(message.Json.Span, descriptors);
+        }
+        finally
+        {
+            if (!isWaiting) Release(descriptors);
+        }
+        return isWaiting ? WaitAndSendAsync(message.Json, descriptors, cancellationToken) : ValueTask.CompletedTask;
+    }
 
     /// <inheritdoc />
     /// <remarks>Only <see cref="DisposeAsync"/> or the other side ends a receive that waits, and not the token.</remarks>
@@ -100,16 +113,16 @@ public sealed class PacketTransport : IJsonRpcTransport
         _closed.TrySetResult();
     }
 
-    private bool TrySend(in JsonRpcMessage message)
+    private bool TrySend(ReadOnlySpan<byte> json, FdPin[] descriptors)
     {
         if (!_socket.TryBorrow(out FdLease socket)) throw CreateNotSent("The connection is closed.");
         using (socket)
         {
+            Span<BorrowedFd> borrowed = stackalloc BorrowedFd[descriptors.Length];
+            for (int i = 0; i < descriptors.Length; i++) borrowed[i] = descriptors[i].Fd;
             while (true)
             {
-                LinuxResult<int> sent = message.Attachments.Count == 0
-                    ? UnixSocket.SendMsg(socket.Fd, message.Json.Span, default, MsgFlags.DontWait)
-                    : SendWithDescriptors(socket.Fd, message);
+                LinuxResult<int> sent = UnixSocket.SendMsg(socket.Fd, json, borrowed, MsgFlags.DontWait);
                 if (sent.IsSuccess) return true;
                 if (sent.Error == LinuxError.TryAgain) return false;
                 if (sent.Error == LinuxError.Interrupted) continue;
@@ -122,37 +135,46 @@ public sealed class PacketTransport : IJsonRpcTransport
         }
     }
 
-    private static LinuxResult<int> SendWithDescriptors(BorrowedFd socket, in JsonRpcMessage message)
-    {
-        var pins = new FdPin?[message.Attachments.Count];
-        try
-        {
-            Span<BorrowedFd> descriptors = stackalloc BorrowedFd[pins.Length];
-            for (int i = 0; i < pins.Length; i++)
-            {
-                var descriptor = message.Attachments[i] as OwnedFd ?? throw new InvalidOperationException($"Only an {nameof(OwnedFd)} can be sent with a message.");
-                pins[i] = descriptor.Pin();
-                descriptors[i] = pins[i]!.Fd;
-            }
-            return UnixSocket.SendMsg(socket, message.Json.Span, descriptors, MsgFlags.DontWait);
-        }
-        finally
-        {
-            foreach (FdPin? pin in pins) pin?.Dispose();
-        }
-    }
-
-    private async ValueTask WaitAndSendAsync(JsonRpcMessage message, CancellationToken cancellationToken)
+    private async ValueTask WaitAndSendAsync(ReadOnlyMemory<byte> json, FdPin[] descriptors, CancellationToken cancellationToken)
     {
         await _loop.SwitchAsync();
         try
         {
-            while (!TrySend(message)) await GetWatch().WaitAsync(EpollEvents.Out, cancellationToken).ConfigureAwait(false);
+            while (!TrySend(json.Span, descriptors)) await GetWatch().WaitAsync(EpollEvents.Out, cancellationToken).ConfigureAwait(false);
         }
         catch (ObjectDisposedException exception)
         {
             throw CreateNotSent("The connection is closed.", exception);
         }
+        finally
+        {
+            Release(descriptors);
+        }
+    }
+
+    /// <summary>Keeps descriptors open, also when their owner closes them.</summary>
+    private static FdPin[] Pin(IReadOnlyList<IDisposable> attachments)
+    {
+        if (attachments.Count == 0) return [];
+        var pins = new FdPin[attachments.Count];
+        try
+        {
+            for (int i = 0; i < pins.Length; i++)
+            {
+                pins[i] = (attachments[i] as OwnedFd ?? throw new InvalidOperationException($"Only an {nameof(OwnedFd)} can be sent with a message.")).Pin();
+            }
+            return pins;
+        }
+        catch
+        {
+            Release(pins);
+            throw;
+        }
+    }
+
+    private static void Release(FdPin?[] pins)
+    {
+        foreach (FdPin? pin in pins) pin?.Dispose();
     }
 
     private async ValueTask<JsonRpcMessage?> ContinueOnLoopAndReceiveAsync(int maxBytes)

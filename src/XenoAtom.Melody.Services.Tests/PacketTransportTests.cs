@@ -119,6 +119,54 @@ public sealed class PacketTransportTests
     }
 
     [TestMethod]
+    public async Task CancelledCall_WhoseDescriptorIsClosed_StillLeavesWithIt()
+    {
+        string text = new('x', 60_000);
+        int room = await CountPacketsAsync(text.Length);
+        var service = new Files();
+        (JsonRpcConnection client, JsonRpcConnection server) = Connect<IFiles>(service);
+        client.Start();
+        IFiles files = client.GetClient<IFiles>();
+
+        // The other side does not read yet. The last call does not fit anymore, so it waits in the transport.
+        Task<string>[] calls = [.. Enumerable.Range(0, room).Select(_ => files.EchoAsync(text))];
+        using var cancellation = new CancellationTokenSource();
+        OwnedFd file = Files.Create("mine");
+        Task<string> cancelled = files.GetNameAsync(text, file, cancellation.Token);
+        await cancellation.CancelAsync();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => cancelled.WaitAsync(s_timeout));
+        file.Dispose();
+
+        server.Start();
+        foreach (Task<string> call in calls) Assert.AreEqual(text, await call.WaitAsync(s_timeout));
+        Assert.AreEqual("next", await files.EchoAsync("next").WaitAsync(s_timeout));
+        Assert.HasCount(1, service.Names);
+        StringAssert.Contains(service.Names[0], "mine");
+        await client.CloseAsync();
+        await server.CloseAsync();
+    }
+
+    [TestMethod]
+    public async Task ClosedDescriptor_FailsOnlyItsCall()
+    {
+        (JsonRpcConnection client, JsonRpcConnection server) = Connect<IFiles>(new Files());
+        client.Start();
+        server.Start();
+        IFiles files = client.GetClient<IFiles>();
+
+        OwnedFd closed = Files.Create("closed");
+        closed.Dispose();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => files.GetNameAsync("", closed).WaitAsync(s_timeout));
+        Assert.AreEqual("next", await files.EchoAsync("next").WaitAsync(s_timeout));
+
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => files.OpenAsync("closed", isClosed: true).WaitAsync(s_timeout));
+        Assert.AreEqual(JsonRpcErrorCodes.InternalError, exception.Code);
+        using (OwnedFd open = await files.OpenAsync("open", isClosed: false).WaitAsync(s_timeout)) StringAssert.Contains(Files.GetName(open), "open");
+        await client.CloseAsync();
+        await server.CloseAsync();
+    }
+
+    [TestMethod]
     public async Task FullSocket_MakesTheSenderWait()
     {
         (PacketTransport one, PacketTransport two) = CreatePair();
@@ -279,6 +327,32 @@ public sealed class PacketTransportTests
         Assert.IsTrue(exception.MayHaveRun);
         Assert.AreEqual("again", await echo.EchoAsync("again").WaitAsync(s_timeout));
         await provider.CloseAsync();
+    }
+
+    /// <summary>Connects a client with a service. Neither side has started.</summary>
+    private (JsonRpcConnection Client, JsonRpcConnection Server) Connect<T>(T service) where T : class
+    {
+        (PacketTransport one, PacketTransport two) = CreatePair(maxAttachments: 16);
+        var server = new JsonRpcConnection(two, new JsonRpcOptions { Context = _loop });
+        server.Serve(service);
+        return (new JsonRpcConnection(one), server);
+    }
+
+    /// <summary>Counts how many packets of a size fit into a socket that nobody reads.</summary>
+    private async Task<int> CountPacketsAsync(int size)
+    {
+        (PacketTransport one, PacketTransport two) = CreatePair();
+        int count = 0;
+        ValueTask waiting;
+        while ((waiting = one.SendAsync(new JsonRpcMessage(new byte[size], []), default)).IsCompleted)
+        {
+            await waiting;
+            count++;
+        }
+        await one.DisposeAsync();
+        await two.DisposeAsync();
+        await Assert.ThrowsExactlyAsync<JsonRpcException>(() => waiting.AsTask().WaitAsync(s_timeout));
+        return count;
     }
 
     private (PacketTransport One, PacketTransport Two) CreatePair(int maxAttachments = 0) => CreatePair(_loop, maxAttachments);
