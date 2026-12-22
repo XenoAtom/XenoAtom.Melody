@@ -145,6 +145,7 @@ public static class Program
         var devUefi = false;
         string? devFirmwareCode = null;
         string? devFirmwareVars = null;
+        string? devAppend = null;
 
         // usb options
         string? usbOutDir = null;
@@ -219,6 +220,7 @@ public static class Program
                 { "firmware-code=", "Explicit OVMF/AAVMF read-only UEFI firmware code path for --uefi {PATH}", v => devFirmwareCode = v },
                 { "firmware-vars=", "Explicit OVMF/AAVMF blank NVRAM template path for --uefi {PATH}", v => devFirmwareVars = v },
                 { "verbose-kernel", "Emit full kernel dmesg boot output to serial instead of loglevel=3", v => verboseKernel = v is not null },
+                { "append=", "Arguments added at the end of the kernel command line, for example \"melody.recovery=1\" {ARGUMENTS}", v => devAppend = v },
                 new HelpOption(),
                 async (ctx, _) =>
                 {
@@ -268,8 +270,9 @@ public static class Program
                             Persistent = devPersistent,
                             DiskImagePath = devDiskPath,
                             DiskSizeMiB = devDiskSizeMiB ?? 1024,
+                            ExtraKernelArguments = devAppend,
                         },
-                        EnsureCachedZigAsync,
+                        ZigProvisioner.EnsureCachedZigAsync,
                         ctx.Out,
                         ctx.Error,
                         logger,
@@ -360,7 +363,7 @@ public static class Program
 
                     var exitCode = await MelodyDevOrchestrator.RunAsync(
                         usbOptions,
-                        EnsureCachedZigAsync,
+                        ZigProvisioner.EnsureCachedZigAsync,
                         ctx.Out,
                         ctx.Error,
                         logger,
@@ -534,7 +537,7 @@ public static class Program
                 {
                     var targetArch = ParseTargetArchitecture(arch);
                     var toolsDir = Path.Combine(Path.GetFullPath(cacheDir), "tools");
-                    var resolvedZig = await EnsureCachedZigAsync(zigPath, lockPath, cacheDir, toolsDir, offline, logger, cancellationToken).ConfigureAwait(false);
+                    var resolvedZig = await ZigProvisioner.EnsureCachedZigAsync(zigPath, lockPath, cacheDir, toolsDir, offline, logger, cancellationToken).ConfigureAwait(false);
                     var result = await NativeShimBuilder.BuildAsync(new NativeShimBuildOptions
                     {
                         SourceDirectory = shimSourceDir,
@@ -654,7 +657,7 @@ public static class Program
                         shimSourceDir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(lockPath))!, "src", "native", "xenoatom_linux");
                         var builtShimPath = Path.Combine(outputDir, "libxenoatom_linux.so");
                         var toolsDir = Path.Combine(Path.GetFullPath(cacheDir), "tools");
-                        var resolvedZig = await EnsureCachedZigAsync(zigPath, lockPath, cacheDir, toolsDir, offline, logger, cancellationToken).ConfigureAwait(false);
+                        var resolvedZig = await ZigProvisioner.EnsureCachedZigAsync(zigPath, lockPath, cacheDir, toolsDir, offline, logger, cancellationToken).ConfigureAwait(false);
                         await NativeShimBuilder.BuildAsync(new NativeShimBuildOptions
                         {
                             SourceDirectory = shimSourceDir,
@@ -926,149 +929,5 @@ public static class Program
         }
 
         return Path.Combine(Directory.GetCurrentDirectory(), "substrate.lock.json");
-    }
-
-    private static async Task<string?> EnsureCachedZigAsync(
-        string? explicitZigPath,
-        string lockPath,
-        string cacheDir,
-        string toolsDir,
-        bool offline,
-        Logger logger,
-        CancellationToken cancellationToken)
-    {
-        if (!string.IsNullOrWhiteSpace(explicitZigPath))
-        {
-            return NativeShimBuilder.FindZigExecutable(explicitZigPath, null);
-        }
-
-        var hostRid = NativeShimBuilder.GetCurrentHostRid();
-        if (File.Exists(lockPath))
-        {
-            var manifest = SubstrateLockManager.Load(lockPath);
-            if (manifest.ZigToolchain.TryGetValue(hostRid, out var zig))
-            {
-                var extractRoot = Path.Combine(toolsDir, $"zig-{zig.Version}-{hostRid}");
-                var readyMarker = Path.Combine(extractRoot, ".extracted");
-                if (File.Exists(readyMarker))
-                {
-                    var cached = NativeShimBuilder.FindZigExecutable(null, extractRoot);
-                    if (cached is not null)
-                    {
-                        return cached;
-                    }
-                }
-
-                using var http = new HttpClient();
-                var cache = new ArtifactCache(cacheDir, offline, http);
-                var archivePath = await cache.EnsureArtifactAsync(zig.Url, zig.Sha256, zig.Sha512, cancellationToken).ConfigureAwait(false);
-                var isZip = archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
-                var isTarXz = archivePath.EndsWith(".tar.xz", StringComparison.OrdinalIgnoreCase);
-                if (isZip || isTarXz)
-                {
-                    logger.Info($"Extracting cached Zig {zig.Version} ({hostRid}) into '{extractRoot}'...");
-                    var stagingDir = extractRoot + ".tmp." + Guid.NewGuid().ToString("N");
-                    Directory.CreateDirectory(stagingDir);
-                    try
-                    {
-                        var fullStaging = Path.GetFullPath(stagingDir);
-                        if (isZip)
-                        {
-                            using var archive = ZipFile.OpenRead(archivePath);
-                            foreach (var entry in archive.Entries)
-                            {
-                                if (string.IsNullOrEmpty(entry.Name))
-                                {
-                                    continue;
-                                }
-
-                                var destPath = Path.GetFullPath(Path.Combine(fullStaging, entry.FullName));
-                                if (!destPath.StartsWith(fullStaging + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                                {
-                                    throw new InvalidDataException($"Zig archive entry escapes staging directory: '{entry.FullName}'.");
-                                }
-
-                                Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
-                                entry.ExtractToFile(destPath, overwrite: true);
-                            }
-                        }
-                        else
-                        {
-                            await ExtractTarXzAsync(archivePath, fullStaging, cancellationToken).ConfigureAwait(false);
-                        }
-
-                        await File.WriteAllTextAsync(Path.Combine(fullStaging, ".extracted"), zig.Sha256, cancellationToken).ConfigureAwait(false);
-                        if (Directory.Exists(extractRoot))
-                        {
-                            Directory.Delete(extractRoot, recursive: true);
-                        }
-
-                        Directory.CreateDirectory(Path.GetDirectoryName(extractRoot)!);
-                        Directory.Move(fullStaging, extractRoot);
-                    }
-                    finally
-                    {
-                        if (Directory.Exists(stagingDir))
-                        {
-                            Directory.Delete(stagingDir, recursive: true);
-                        }
-                    }
-
-                    return NativeShimBuilder.FindZigExecutable(null, extractRoot);
-                }
-            }
-        }
-
-        return NativeShimBuilder.FindZigExecutable(null, toolsDir);
-    }
-
-    private static async Task ExtractTarXzAsync(string archivePath, string destinationDir, CancellationToken cancellationToken)
-    {
-        var attempts = new (string FileName, string[] Args)[]
-        {
-            ("tar", ["-xJf", archivePath, "-C", destinationDir]),
-            ("tar", ["-I", "unxz", "-xf", archivePath, "-C", destinationDir]),
-            ("busybox", ["tar", "-xJf", archivePath, "-C", destinationDir]),
-        };
-
-        string? lastError = null;
-        foreach (var (fileName, args) in attempts)
-        {
-            try
-            {
-                var psi = new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = fileName,
-                    UseShellExecute = false,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true,
-                };
-                foreach (var arg in args)
-                {
-                    psi.ArgumentList.Add(arg);
-                }
-
-                using var proc = System.Diagnostics.Process.Start(psi);
-                if (proc is null)
-                {
-                    continue;
-                }
-
-                var stderr = await proc.StandardError.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
-                await proc.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-                if (proc.ExitCode == 0)
-                {
-                    return;
-                }
-
-                lastError = stderr.Trim();
-            }
-            catch (Win32Exception ex)
-            {
-                lastError = ex.Message;
-            }
-        }
-
-        throw new InvalidOperationException($"Failed to extract '{archivePath}' (install 'xz'/'xz-utils' if missing): {lastError}");
     }
 }
