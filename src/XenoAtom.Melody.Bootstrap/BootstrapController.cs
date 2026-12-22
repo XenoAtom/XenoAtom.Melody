@@ -57,6 +57,7 @@ public sealed class BootstrapController
 
     private EarlySystemInitReport? _earlyInitReport;
     private DeviceManagerReport? _deviceManagerReport;
+    private bool _rootEntered;
     private volatile int _shutdownRequested;
     private RebootCommand _requestedShutdownCommand;
     private string? _activeGenerationId;
@@ -137,60 +138,31 @@ public sealed class BootstrapController
     {
         _logger.Info("bootstrap", $"Melody OS Stage 1 PID 1 starting (mode={_config.Mode}, prebuilt={_config.Prebuilt}, grace={_config.GraceSeconds}s, dev_channel={_config.DevChannelEnabled}).");
 
-        // 1. Early kernel mounts, feature probes, RTC check, entropy wait, loopback bring-up.
-        _earlyInitReport = _platform.InitializeEarlySystem(_config);
-        _logger.Info(
-            "bootstrap",
-            $"Kernel release='{_earlyInitReport.KernelFeatures.KernelRelease}' landlock_abi={_earlyInitReport.KernelFeatures.LandlockAbiVersion} seccomp={_earlyInitReport.KernelFeatures.SeccompSupported} io_uring={_earlyInitReport.KernelFeatures.IoUringSupported} entropy={_earlyInitReport.EntropyReady} lo={_earlyInitReport.LoopbackUp}");
-
-        foreach (string warning in _earlyInitReport.Warnings)
-        {
-            _logger.Warn("bootstrap", warning);
-        }
-
-        // 2. Initialize plug-and-play DeviceManager (subscribe uevents -> coldplug MODALIAS -> /dev rights & symlinks).
-        _deviceManagerReport = _platform.InitializeDeviceManager(_options.BootModulesListPath);
-        _logger.Info(
-            "bootstrap",
-            $"DeviceManager ready: waves={_deviceManagerReport.ColdplugWaves} modaliases={_deviceManagerReport.ModaliasScanned} modules_loaded={_deviceManagerReport.ModulesLoaded} modules_failed={_deviceManagerReport.ModulesFailed} dev_nodes={_deviceManagerReport.NodesConfigured} symlinks={_deviceManagerReport.SymlinksEnsured} hotplug={_deviceManagerReport.UeventSubscribed}");
-        foreach (string warning in _deviceManagerReport.Warnings)
-        {
-            _logger.Warn("devices", warning);
-        }
-
-        // 2b. Mount read-only EROFS OS image (/mnt/os -> bind /usr) when configured (melody.os=auto|<dev>).
-        bool osImageOk = _platform.MountOsImage(_config);
-        if (!osImageOk)
-        {
-            _logger.Error("bootstrap", "Read-only OS image mount failed.");
-        }
-
-        // 3. Mount persistent storage (never auto-format on failure).
-        bool storageOk = osImageOk && _platform.MountPersistentStorage(_config);
-        if (osImageOk && !storageOk)
-        {
-            _logger.Error("bootstrap", "Persistent storage mount failed; refusing to auto-format.");
-        }
-
-        // 4. Optional opt-in self-hosting build (only when melody.mode=selfhost without melody.prebuilt=1).
-        if (storageOk && _config.CanSelfHostRebuild)
-        {
-            await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
-        }
-        else if (storageOk)
-        {
-            _logger.Info("bootstrap", $"Booting prebuilt managed OS generation (mode={_config.Mode}).");
-        }
-
-        // 5. Main supervision + automatic rollback + orphan reaping + plug-and-play hotplug + recovery loop.
+        // Mount and prepare the generation once, including after a retry from the recovery console.
+        bool storageOk = false;
         while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
         {
+            if (!storageOk)
+            {
+                storageOk = MountSystem();
+                if (storageOk && _config.CanSelfHostRebuild)
+                {
+                    await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
+                }
+                else if (storageOk)
+                {
+                    _logger.Info("bootstrap", $"Booting prebuilt managed OS generation (mode={_config.Mode}).");
+                }
+            }
+
             ReapOrphans();
-            PumpHotplugEvents();
+            if (_deviceManagerReport is not null) PumpHotplugEvents();
 
             GenerationLaunchDecision decision = storageOk
                 ? _generationStore.SelectGenerationToLaunch(_options.RequiredSystemFiles)
-                : new GenerationLaunchDecision(null, null, false, false, true, "Persistent storage is unavailable; refusing to launch from an unmounted tree.");
+                : new GenerationLaunchDecision(null, null, false, false, true, _rootEntered
+                    ? "Storage is unavailable; refusing to launch from an unmounted tree."
+                    : "The system root is unavailable; staying in the initramfs.");
             _logger.Info("bootstrap", decision.Reason);
 
             if (decision.EnterRecovery || decision.GenerationId is null || decision.GenerationDirectory is null)
@@ -213,15 +185,75 @@ public sealed class BootstrapController
                     break;
                 }
 
-                if (!storageOk) storageOk = _platform.MountPersistentStorage(_config);
+                // A successful installation already mounted the operator's disk. Do not mount the
+                // configured (possibly missing) device or another tmpfs over it.
+                if (action == RecoveryAction.Installed)
+                {
+                    storageOk = true;
+                }
+
                 continue;
             }
 
             await SuperviseGenerationOnceAsync(decision.GenerationId, decision.GenerationDirectory, cancellationToken).ConfigureAwait(false);
         }
 
-        // 6. Clean PID 1 shutdown: reap any stragglers, sync filesystems, invoke reboot(2) if requested.
         return 0;
+    }
+
+    // Only advance after each step succeeds. In particular a retry after the pivot must never
+    // initialize devices or mount the OS image again from the new root.
+    private bool MountSystem()
+    {
+        try
+        {
+            if (_earlyInitReport is null)
+            {
+                EarlySystemInitReport early = _platform.InitializeEarlySystem(_config);
+                _logger.Info(
+                    "bootstrap",
+                    $"Kernel release='{early.KernelFeatures.KernelRelease}' landlock_abi={early.KernelFeatures.LandlockAbiVersion} seccomp={early.KernelFeatures.SeccompSupported} io_uring={early.KernelFeatures.IoUringSupported} entropy={early.EntropyReady} lo={early.LoopbackUp}");
+                foreach (string warning in early.Warnings)
+                {
+                    _logger.Warn("bootstrap", warning);
+                }
+
+                if (early.Mounts.Any(static m => !m.Succeeded))
+                {
+                    // open_tree would otherwise clone an ordinary directory backed by the initramfs.
+                    _logger.Error("bootstrap", "Required early filesystems are unavailable.");
+                    return false;
+                }
+
+                _earlyInitReport = early;
+            }
+
+            if (_deviceManagerReport is null)
+            {
+                _deviceManagerReport = _platform.InitializeDeviceManager(_options.BootModulesListPath);
+                _logger.Info(
+                    "bootstrap",
+                    $"DeviceManager ready: waves={_deviceManagerReport.ColdplugWaves} modaliases={_deviceManagerReport.ModaliasScanned} modules_loaded={_deviceManagerReport.ModulesLoaded} modules_failed={_deviceManagerReport.ModulesFailed} dev_nodes={_deviceManagerReport.NodesConfigured} symlinks={_deviceManagerReport.SymlinksEnsured} hotplug={_deviceManagerReport.UeventSubscribed}");
+                foreach (string warning in _deviceManagerReport.Warnings)
+                {
+                    _logger.Warn("devices", warning);
+                }
+            }
+
+            _rootEntered = _rootEntered || _platform.EnterSystemRoot(_config);
+            if (!_rootEntered)
+            {
+                _logger.Error("bootstrap", "The read-only system root is unavailable.");
+                return false;
+            }
+
+            return _platform.MountPersistentStorage(_config);
+        }
+        catch (Exception ex)
+        {
+            _logger.Error("bootstrap", $"Mounting the system failed: {ex.Message}");
+            return false;
+        }
     }
 
     private async Task<bool> EnsureSourceGenerationBuiltAsync(CancellationToken cancellationToken)

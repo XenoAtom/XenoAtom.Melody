@@ -23,11 +23,14 @@ public enum RecoveryAction
 
     /// <summary>Input stream closed (EOF) or canceled.</summary>
     Exit = 3,
+
+    /// <summary>The installer has already mounted and populated <c>/melody</c>.</summary>
+    Installed = 4,
 }
 
 /// <summary>
 /// Immutable PID 1 serial recovery console entered when no healthy OS generation can be launched.
-/// Supports <c>help</c>, <c>status</c>, <c>logs</c>, <c>crashes</c>, <c>disks</c>, <c>install</c>, <c>rebuild</c>, <c>rollback</c>, <c>reboot</c>, and <c>poweroff</c>.
+/// Supports <c>help</c>, <c>status</c>, <c>logs</c>, <c>crashes</c>, <c>disks</c>, <c>retry</c>, <c>install</c>, <c>rebuild</c>, <c>rollback</c>, <c>reboot</c>, and <c>poweroff</c>.
 /// </summary>
 public sealed class RecoveryConsole
 {
@@ -82,7 +85,7 @@ public sealed class RecoveryConsole
         await _output.WriteLineAsync("============================================================").ConfigureAwait(false);
         await _output.WriteLineAsync("MELODY OS STAGE 1 RECOVERY CONSOLE").ConfigureAwait(false);
         await _output.WriteLineAsync($"Reason: {reason}").ConfigureAwait(false);
-        await _output.WriteLineAsync("Commands: status | logs | crashes | disks | install <dev> | rebuild | rollback | reboot | poweroff | help").ConfigureAwait(false);
+        await _output.WriteLineAsync("Commands: status | logs | crashes | disks | retry | install <dev> | rebuild | rollback | reboot | poweroff | help").ConfigureAwait(false);
         await _output.WriteLineAsync("============================================================").ConfigureAwait(false);
         await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
 
@@ -119,12 +122,16 @@ public sealed class RecoveryConsole
                         await _output.WriteLineAsync("  logs          - Show recent bounded ring logger entries").ConfigureAwait(false);
                         await _output.WriteLineAsync("  crashes       - List crash reports and show the newest one").ConfigureAwait(false);
                         await _output.WriteLineAsync("  disks         - List detected block storage devices and partition status").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  retry         - Retry the failed boot step without rebuilding or rolling back").ConfigureAwait(false);
                         await _output.WriteLineAsync("  install <dev> - Erase a writable whole disk and install Melody (standalone MelodyOS disks are protected)").ConfigureAwait(false);
                         await _output.WriteLineAsync("  rebuild       - Run isolated offline build and attempt boot").ConfigureAwait(false);
                         await _output.WriteLineAsync("  rollback      - Roll back to previous known-good generation").ConfigureAwait(false);
                         await _output.WriteLineAsync("  reboot        - Sync filesystems and restart system").ConfigureAwait(false);
                         await _output.WriteLineAsync("  poweroff      - Sync filesystems and power off system").ConfigureAwait(false);
                         break;
+
+                    case "retry":
+                        return RecoveryAction.RetryLaunch;
 
                     case "disks":
                         await _output.WriteLineAsync(_disksProvider?.Invoke() ?? "Disk enumeration is unavailable.").ConfigureAwait(false);
@@ -163,7 +170,7 @@ public sealed class RecoveryConsole
                         {
                             await _output.WriteLineAsync("Installation succeeded; launching installed Melody OS.").ConfigureAwait(false);
                             await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
-                            return RecoveryAction.RetryLaunch;
+                            return RecoveryAction.Installed;
                         }
 
                         break;

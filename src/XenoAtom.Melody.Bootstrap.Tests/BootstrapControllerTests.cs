@@ -101,6 +101,183 @@ public sealed class BootstrapControllerTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ReadErrorWhileMountingTheSystemOpensRecovery(bool failsOnRoot)
+    {
+        string root = Directory.CreateTempSubdirectory("melody-damaged-image-").FullName;
+        try
+        {
+            var store = new GenerationStore(root);
+            InstallFakeGeneration(store, "old");
+            store.ConfirmActiveGeneration("old");
+            Func<bool> damaged = static () => throw new IOException("damaged image");
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                OnEnterSystemRoot = failsOnRoot ? damaged : null,
+                OnMountPersistentStorage = failsOnRoot ? null : damaged,
+            };
+            var output = new StringWriter();
+            var controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1"), store, platform,
+                new BoundedRingLogger(16), new StringReader("logs\npoweroff\n"), output);
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.AreEqual(0, platform.LaunchedGenerations.Count);
+            Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
+            StringAssert.Contains(output.ToString(), "damaged image");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    public async Task EarlyMountAndColdplugFailuresRecoverBeforeEnteringTheRoot()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-early-retry-").FullName;
+        try
+        {
+            var steps = new List<string>();
+            var store = new GenerationStore(root);
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                OnEarlyMounts = () =>
+                {
+                    steps.Add("early");
+                    return steps.Count == 1 ? [new MountStepResult("/run", "tmpfs", false, LinuxError.NoSpaceLeft)] : [];
+                },
+                OnColdplug = () =>
+                {
+                    steps.Add("coldplug");
+                    if (steps.Count == 3) throw new IOException("unreadable module database");
+                },
+                OnEnterSystemRoot = () => { steps.Add("root"); return true; },
+                OnMountPersistentStorage = () => { steps.Add("storage"); return false; },
+            };
+            var controller = new BootstrapController(new BootConfig(), store, platform, new BoundedRingLogger(16),
+                new StringReader("retry\nretry\npoweroff\n"), new StringWriter());
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            CollectionAssert.AreEqual(new[] { "early", "early", "coldplug", "coldplug", "root", "storage" }, steps);
+            Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    public void ModuleComparison_RequiresBothDatabasesAndDetectsExtraModules()
+    {
+        string dir = Directory.CreateTempSubdirectory("melody-modules-").FullName;
+        try
+        {
+            string boot = Path.Combine(dir, "boot.dep");
+            string image = Path.Combine(dir, "image.dep");
+            File.WriteAllText(boot, "a.ko:\n");
+            Assert.ThrowsExactly<FileNotFoundException>(() => LinuxBootstrapPlatform.HaveSameContent(boot, image));
+            File.Copy(boot, image);
+            Assert.IsTrue(LinuxBootstrapPlatform.HaveSameContent(boot, image));
+            File.AppendAllText(image, "b.ko: a.ko\n");
+            Assert.IsFalse(LinuxBootstrapPlatform.HaveSameContent(boot, image));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task RetryFromRecoveryResumesAtTheFailedMountAndRunsSelfHost(bool failsOnRoot)
+    {
+        string root = Directory.CreateTempSubdirectory("melody-root-retry-").FullName;
+        try
+        {
+            var store = new GenerationStore(root);
+            int roots = 0, mounts = 0;
+            BootstrapController? controller = null;
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                SourceIdentity = "new",
+                OnEnterSystemRoot = () => ++roots > 1 || !failsOnRoot,
+                OnMountPersistentStorage = () => ++mounts > 1 || failsOnRoot,
+                OnLaunchSystem = (id, _) =>
+                {
+                    controller!.RequestShutdown();
+                    return new FakeSystemHandle(99, id, becomesReady: true);
+                },
+            };
+            controller = new BootstrapController(BootConfig.Parse("melody.mode=selfhost"), store, platform,
+                new BoundedRingLogger(16), new StringReader("retry\n"), new StringWriter());
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.AreEqual(failsOnRoot ? 2 : 1, roots);
+            Assert.AreEqual(failsOnRoot ? 1 : 2, mounts);
+            CollectionAssert.AreEqual(new[] { "new" }, platform.BuildCalls);
+            CollectionAssert.AreEqual(new[] { "new" }, platform.LaunchedGenerations);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    public async Task RecoveryInstallLaunchesFromTheFreshMountWithoutRemountingTheFailedDevice()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-recovery-mount-").FullName;
+        try
+        {
+            var store = new GenerationStore(root);
+            int mounts = 0;
+            BootstrapController? controller = null;
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                OnMountPersistentStorage = () => { mounts++; return false; },
+                OnInstall = () =>
+                {
+                    InstallFakeGeneration(store, "installed");
+                    store.ConfirmActiveGeneration("installed");
+                },
+                OnLaunchSystem = (id, _) =>
+                {
+                    controller!.RequestShutdown();
+                    return new FakeSystemHandle(99, id, becomesReady: true);
+                },
+            };
+            controller = new BootstrapController(BootConfig.Parse("melody.root=/dev/missing"), store, platform,
+                new BoundedRingLogger(16), new StringReader("install /dev/vdb\nYES\n"), new StringWriter());
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.AreEqual(1, mounts);
+            CollectionAssert.AreEqual(new[] { "installed" }, platform.LaunchedGenerations);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    public async Task RelaunchFromRecoveryEntersTheSystemRootBeforeItMountsStorage()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-root-retry-").FullName;
+        try
+        {
+            var store = new GenerationStore(root);
+            InstallFakeGeneration(store, "old");
+            store.ConfirmActiveGeneration("old");
+            InstallFakeGeneration(store, "new");
+            store.ConfirmActiveGeneration("new");
+            var steps = new List<string>();
+            BootstrapController? controller = null;
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                OnEnterSystemRoot = () => { steps.Add("root"); return steps.Count > 1; },
+                OnMountPersistentStorage = () => { steps.Add("storage"); return true; },
+                OnLaunchSystem = (id, _) =>
+                {
+                    controller!.RequestShutdown();
+                    return new FakeSystemHandle(99, id, becomesReady: true);
+                },
+            };
+            controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1"), store, platform,
+                new BoundedRingLogger(16), new StringReader("rollback\n"), new StringWriter());
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            CollectionAssert.AreEqual(new[] { "root", "root", "storage" }, steps);
+            CollectionAssert.AreEqual(new[] { "old" }, platform.LaunchedGenerations);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
     public async Task RecoveryCommandFailureDoesNotTerminateRecovery()
     {
         var output = new StringWriter();
@@ -459,9 +636,12 @@ public sealed class BootstrapControllerTests
         public Func<string, CancellationToken, Task<BuildWorkerResult>>? CustomBuildHandler { get; set; }
         public Func<string, string, ISystemProcessHandle>? OnLaunchSystem { get; set; }
 
+        public Func<IReadOnlyList<MountStepResult>>? OnEarlyMounts { get; set; }
+        public Action? OnColdplug { get; set; }
+
         public EarlySystemInitReport InitializeEarlySystem(BootConfig config) => new()
         {
-            Mounts = [],
+            Mounts = OnEarlyMounts?.Invoke() ?? [],
             KernelFeatures = new KernelFeatures
             {
                 KernelRelease = "6.12.21-melody-test",
@@ -478,8 +658,11 @@ public sealed class BootstrapControllerTests
             LoopbackUp = true,
         };
 
-        public DeviceManagerReport InitializeDeviceManager(string moduleListPath) =>
-            new(ColdplugWaves: 1, ModaliasScanned: 0, ModulesLoaded: 0, ModulesFailed: 0, NodesConfigured: 0, SymlinksEnsured: 0, UeventSubscribed: true, Warnings: []);
+        public DeviceManagerReport InitializeDeviceManager(string moduleListPath)
+        {
+            OnColdplug?.Invoke();
+            return new(ColdplugWaves: 1, ModaliasScanned: 0, ModulesLoaded: 0, ModulesFailed: 0, NodesConfigured: 0, SymlinksEnsured: 0, UeventSubscribed: true, Warnings: []);
+        }
 
         public int PollHotplugEvents()
         {
@@ -489,7 +672,19 @@ public sealed class BootstrapControllerTests
             return n;
         }
 
-        public bool MountPersistentStorage(BootConfig config) => MountSucceeded;
+        public Func<bool>? OnEnterSystemRoot { get; set; }
+        public Func<bool>? OnMountPersistentStorage { get; set; }
+        public Action? OnInstall { get; set; }
+
+        public Task<(bool Succeeded, string Message)> InstallToDiskAsync(string targetDiskPath, bool allowOverwrite, CancellationToken cancellationToken)
+        {
+            OnInstall?.Invoke();
+            return Task.FromResult((OnInstall is not null, "install"));
+        }
+
+        public bool EnterSystemRoot(BootConfig config) => OnEnterSystemRoot?.Invoke() ?? true;
+
+        public bool MountPersistentStorage(BootConfig config) => OnMountPersistentStorage?.Invoke() ?? MountSucceeded;
 
         public string? ComputeSourceIdentity(BootConfig config) => SourceIdentity;
 
@@ -820,7 +1015,7 @@ public sealed class BootstrapControllerTests
                 });
 
             RecoveryAction action = await console.RunAsync("Simulated disk prompt");
-            Assert.AreEqual(RecoveryAction.RetryLaunch, action);
+            Assert.AreEqual(RecoveryAction.Installed, action);
             Assert.AreEqual("/dev/vda", installedDevice);
 
             string text = output.ToString();
