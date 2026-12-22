@@ -48,7 +48,7 @@ internal sealed class LogServer : IDisposable
         _readKernel = true;
     }
 
-    /// <summary>Runs until PID 1 stops the service, or is gone.</summary>
+    /// <summary>Runs until System stops the service, or is gone.</summary>
     internal void Run()
     {
         long commitAt = long.MaxValue;
@@ -137,7 +137,7 @@ internal sealed class LogServer : IDisposable
         }
     }
 
-    // PID 1 waits for the answer, so this may wait for PID 1.
+    // System waits for the answer, so this may wait for System.
     private void Answer(LogQuery query)
     {
         ReadSources();

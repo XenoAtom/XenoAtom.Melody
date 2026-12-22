@@ -379,7 +379,6 @@ public sealed class BootstrapControllerTests
 
             Assert.AreEqual(1, mounts);
             CollectionAssert.AreEqual(new[] { "installed" }, platform.LaunchedGenerations);
-            Assert.AreEqual(1, platform.LogServiceStarts, "The log service needs a mounted /melody.");
         }
         finally { Directory.Delete(root, true); }
     }
@@ -503,29 +502,6 @@ public sealed class BootstrapControllerTests
     }
 
     [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task ALogFailureDoesNotInterruptBoot(bool onStart)
-    {
-        string root = Directory.CreateTempSubdirectory("melody-log-boot-").FullName;
-        try
-        {
-            var store = new GenerationStore(root);
-            InstallFakeGeneration(store, "gen");
-            store.RecordPendingGeneration("gen");
-            var platform = new FakeBootstrapPlatform(store) { FailLogStart = onStart, FailLogPoll = !onStart };
-            var controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1"), store, platform,
-                new StringReader(string.Empty), TextWriter.Null);
-            platform.OnLaunchSystem = (id, _) => new FakeSystemHandle(99, id, true, onAfterReady: () => controller.RequestShutdown());
-
-            await controller.RunAsync();
-            Assert.AreEqual(1, platform.ConfirmedBoots);
-            Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
-        }
-        finally { Directory.Delete(root, true); }
-    }
-
-    [TestMethod]
     public async Task ShutdownCancelsPendingRecoveryReadAndStillSyncs()
     {
         string root = Directory.CreateTempSubdirectory("melody-shutdown-").FullName;
@@ -538,7 +514,6 @@ public sealed class BootstrapControllerTests
                 reader, new StringWriter());
             Task run = controller.RunAsync();
             await reader.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await platform.PolledInRecovery.Task.WaitAsync(TimeSpan.FromSeconds(3));
             controller.RequestShutdown();
             await run.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.IsTrue(platform.SyncedFilesystems);
@@ -592,8 +567,6 @@ public sealed class BootstrapControllerTests
             Assert.AreEqual(3L, controller.TotalReapedChildren);
             Assert.AreEqual(2L, controller.TotalHotplugEvents);
             Assert.IsGreaterThan(0, platform.HotplugPollCalls);
-            Assert.AreEqual(1, platform.LogServiceStarts);
-            Assert.IsGreaterThan(0, platform.LogServicePolls);
             Assert.IsTrue(platform.SyncedFilesystems);
             Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
 
@@ -848,25 +821,6 @@ public sealed class BootstrapControllerTests
         public int PendingOrphansToReap { get; set; }
         public int PendingHotplugEvents { get; set; }
         public int HotplugPollCalls { get; private set; }
-        public int LogServiceStarts { get; private set; }
-        public int LogServicePolls { get; private set; }
-
-        public bool FailLogStart { get; set; }
-        public bool FailLogPoll { get; set; }
-        public TaskCompletionSource PolledInRecovery { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public void StartLogService()
-        {
-            LogServiceStarts++;
-            if (FailLogStart) throw new IOException("start failed");
-        }
-
-        public void PollLogService()
-        {
-            if (++LogServicePolls > 1) PolledInRecovery.TrySetResult();
-            if (FailLogPoll) throw new LinuxException(LinuxError.BadFileDescriptor, "wait for component exit");
-        }
-
         public bool SyncedFilesystems { get; private set; }
         public RebootCommand? ExecutedReboot { get; private set; }
         public List<string> BuildCalls { get; } = [];

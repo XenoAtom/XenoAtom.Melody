@@ -50,10 +50,8 @@ public sealed class RecoveryConsole
     private readonly Func<string>? _crashesProvider;
     private readonly Func<bool, string?>? _logProvider;
 
-    internal Func<Task<string?>, Task<string?>> WaitForInput { get; init; } = static read => read;
-
     private Task<string?> ReadLineAsync(CancellationToken cancellationToken) =>
-        WaitForInput(Task.Run(_input.ReadLine, CancellationToken.None).WaitAsync(cancellationToken));
+        Task.Run(_input.ReadLine, CancellationToken.None).WaitAsync(cancellationToken);
 
     /// <summary>
     /// Initializes a new <see cref="RecoveryConsole"/>.

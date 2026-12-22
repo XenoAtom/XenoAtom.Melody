@@ -10,7 +10,7 @@ using XenoAtom.Melody.Diagnostics;
 namespace XenoAtom.Melody.LogService;
 
 /// <summary>
-/// The log service. PID 1 starts it with a control socket and the kernel log, and starts it again if it fails.
+/// The log service. System starts it with a control socket and the kernel log, and starts it again if it fails.
 /// </summary>
 public static class Program
 {
@@ -21,7 +21,7 @@ public static class Program
     {
         if (args.Length != 4 || !int.TryParse(args[3], NumberStyles.None, CultureInfo.InvariantCulture, out int maxMiB) || !LinuxRuntimeInfo.IsSupportedLinuxTarget)
         {
-            Console.Error.WriteLine("melody-log: only PID 1 starts the log service.");
+            Console.Error.WriteLine("melody-log: only System starts the log service.");
             return 2;
         }
 

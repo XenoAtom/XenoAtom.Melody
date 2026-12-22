@@ -5,8 +5,9 @@
 using XenoAtom.Linux;
 using XenoAtom.Linux.Net;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.SystemHost;
 
-namespace XenoAtom.Melody.Bootstrap.Tests;
+namespace XenoAtom.Melody.System.Tests;
 
 [TestClass]
 public sealed class LogServiceHostTests

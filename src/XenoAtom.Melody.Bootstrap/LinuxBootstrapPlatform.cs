@@ -65,9 +65,6 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         _deviceManager = deviceManager ?? new DeviceManager(moduleLoader: moduleLoader);
     }
 
-    /// <summary>The log service, or <see langword="null"/> to run without one.</summary>
-    internal LogServiceHost? LogService { get; init; }
-
     /// <inheritdoc />
     public EarlySystemInitReport InitializeEarlySystem(BootConfig config)
     {
@@ -122,12 +119,6 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             CrashLog.Error(ex, "The kernel failures of the earlier boots cannot be saved.");
         }
     }
-
-    /// <inheritdoc />
-    public void StartLogService() => LogService?.Start(CrashReporter.IsDiskMount("/melody"), _kernelRelease ?? string.Empty);
-
-    /// <inheritdoc />
-    public void PollLogService() => LogService?.Poll();
 
     /// <inheritdoc />
     public string? DescribeLog(bool warningsOnly)
@@ -926,8 +917,6 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             return;
         }
 
-        // The log is on /melody, so its last messages must be there before the sync.
-        LogService?.Stop();
         SyncFilesystems();
         LinuxResult result = LinuxProcess.Reboot(command);
         if (result.IsError && !_rebootFailed)

@@ -84,19 +84,6 @@ public interface IBootstrapPlatform
     /// </summary>
     bool MountPersistentStorage(BootConfig config);
 
-    /// <summary>
-    /// Starts the log service on the mounted <c>/melody</c>. Call it again after another file system is mounted there. A failure is
-    /// only logged.
-    /// </summary>
-    void StartLogService()
-    {
-    }
-
-    /// <summary>Starts the log service again if it ended.</summary>
-    void PollLogService()
-    {
-    }
-
     /// <summary>Gets the latest messages of this boot from the kernel log, for the Stage 1 recovery console.</summary>
     /// <param name="warningsOnly">Leaves out the messages below a warning.</param>
     /// <returns>The messages of the kernel, PID 1 and Stage 2, or <see langword="null"/> without a kernel log.</returns>

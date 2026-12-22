@@ -127,7 +127,7 @@ public sealed class LogServerTests
     public void AStopStoresWhatTheSourcesSent()
     {
         using var service = new Service();
-        // As in PID 1, the messages are sent before the service has the socket, or even runs.
+        // As with System, the messages are sent before the service has the socket, or even runs.
         LogServiceWriter writer = service.CreateWriter(out OwnedFd receiver);
         SystemLog.Stop(TimeSpan.FromSeconds(5));
         Assert.IsTrue(SystemLog.Start(TextWriter.Null, service: writer));
@@ -220,7 +220,7 @@ public sealed class LogServerTests
         Assert.AreEqual(1, lines.Count(static line => line.Contains("bad (66): The source sent a message that is not valid", StringComparison.Ordinal)));
     }
 
-    /// <summary>A server on its own thread, with this test as PID 1.</summary>
+    /// <summary>A server on its own thread, with this test as System.</summary>
     private sealed class Service : IDisposable
     {
         private readonly string _directory;

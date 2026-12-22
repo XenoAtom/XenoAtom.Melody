@@ -64,10 +64,10 @@ Kernel, PID 1 and System each get their own rate limit (10,000 messages in 30 se
 | Today, in PID 1 | Now, in System |
 | :--- | :--- |
 | `Poll()` from the loop of PID 1 | From a timer, every 250 ms. A lock protects the class, because the development channel asks from another thread. |
-| Group `/sys/fs/cgroup/melody-log` | `/sys/fs/cgroup/melody-last/melody.log` |
+| Group `/sys/fs/cgroup/melody-log` | `/sys/fs/cgroup/melody-last/melody.log-<number>` |
 | The kernel kills the service with its parent | Not any more: `ComponentLaunchSpec.OutlivesParent = true` leaves out the flag `PidFdAutoKill` |
-| `CreateWriter()` for the messages of PID 1 | Removed |
-| PID 1 says whether `/melody` is on a disk | `new DriveInfo("/melody").DriveFormat != "tmpfs"` |
+| `CreateWriter()` for the messages of PID 1 | Removed. The sockets for other sources stay, with their tests, for plan 5. |
+| PID 1 says whether `/melody` is on a disk | `CrashReporter.IsDiskMount("/melody")`, the check of the crash reports |
 
 This class is temporary. Plan 5 replaces it with the service manager, so it changes only as much as this table says.
 

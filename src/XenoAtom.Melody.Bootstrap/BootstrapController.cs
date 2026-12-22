@@ -156,7 +156,7 @@ public sealed class BootstrapController
             }
 
             ReapOrphans();
-            if (_deviceManagerReport is not null) PollServices();
+            if (_deviceManagerReport is not null) PollHotplug();
 
             // Selecting a pending generation spends one of its launch attempts, even if we never launch it.
             GenerationLaunchDecision decision;
@@ -214,11 +214,7 @@ public sealed class BootstrapController
 
                 // A successful installation already mounted the operator's disk. Do not mount the
                 // configured (possibly missing) device or another tmpfs over it.
-                if (action == RecoveryAction.Installed)
-                {
-                    storageOk = true;
-                    SuperviseLogService(start: true);
-                }
+                if (action == RecoveryAction.Installed) storageOk = true;
 
                 if (action is RecoveryAction.Installed or RecoveryAction.GenerationSelected) prepareGeneration = false;
 
@@ -284,7 +280,6 @@ public sealed class BootstrapController
             if (!wasEntered) BootstrapLog.Info(BootEvents.RootEntered, "Entered the read-only system root.");
             if (!_platform.MountPersistentStorage(_config)) return false;
             BootstrapLog.Info(BootEvents.StorageMounted, "Mounted /melody.");
-            SuperviseLogService(start: true);
             return true;
         }
         catch (Exception ex)
@@ -336,7 +331,7 @@ public sealed class BootstrapController
         }
 
         BuildLog.Info($"Building managed OS generation '{sourceIdentity}' via isolated worker...");
-        BuildWorkerResult result = await WaitWithLogServiceAsync(_platform.RunBuildAsync(sourceIdentity, cancellationToken)).ConfigureAwait(false);
+        BuildWorkerResult result = await _platform.RunBuildAsync(sourceIdentity, cancellationToken).ConfigureAwait(false);
         ReapOrphans();
 
         if (!result.Succeeded)
@@ -359,7 +354,7 @@ public sealed class BootstrapController
             Volatile.Write(ref _activeGenerationId, generationId);
             SupervisorLog.Info(BootEvents.SystemStarted, $"Spawned Stage 2 generation '{generationId}' (pid={process.Pid}); awaiting readiness within {_config.GraceSeconds}s.");
 
-            bool ready = await WaitWithLogServiceAsync(process.WaitForReadinessAsync(_config.GracePeriod, cancellationToken)).ConfigureAwait(false);
+            bool ready = await process.WaitForReadinessAsync(_config.GracePeriod, cancellationToken).ConfigureAwait(false);
             ReapOrphans();
 
             if (!ready || process.TryPollExit(out _))
@@ -382,7 +377,7 @@ public sealed class BootstrapController
             while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
             {
                 ReapOrphans();
-                PollServices();
+                PollHotplug();
 
                 if (process.TryPollExit(out int exitCode))
                 {
@@ -458,7 +453,7 @@ public sealed class BootstrapController
                     return (false, "Source directory is missing or empty.");
                 }
 
-                BuildWorkerResult res = await WaitWithLogServiceAsync(_platform.RunBuildAsync(id, ct)).ConfigureAwait(false);
+                BuildWorkerResult res = await _platform.RunBuildAsync(id, ct).ConfigureAwait(false);
                 if (!res.Succeeded)
                 {
                     return (false, $"Rebuild failed ({res.DurationMs}ms): {SummarizeDiagnostics(res.Diagnostics)}");
@@ -477,24 +472,9 @@ public sealed class BootstrapController
             _platform.DescribeBlockDevices,
             _platform.InstallToDiskAsync,
             _platform.DescribeCrashes,
-            _platform.DescribeLog)
-        {
-            WaitForInput = WaitWithLogServiceAsync,
-        };
+            _platform.DescribeLog);
 
         return await console.RunAsync(reason, cancellationToken).ConfigureAwait(false);
-    }
-
-    // Poll on this same control flow, never concurrently with a query, installation or shutdown.
-    private async Task<T> WaitWithLogServiceAsync<T>(Task<T> operation)
-    {
-        while (!operation.IsCompleted)
-        {
-            if (await Task.WhenAny(operation, Task.Delay(TimeSpan.FromSeconds(1))).ConfigureAwait(false) == operation) break;
-            SuperviseLogService();
-        }
-
-        return await operation.ConfigureAwait(false);
     }
 
     private string BuildStatusReport()
@@ -530,23 +510,8 @@ public sealed class BootstrapController
         }
     }
 
-    // A failure here is neither a failed mount nor a failed launch of Stage 2.
-    internal void SuperviseLogService(bool start = false)
+    private void PollHotplug()
     {
-        try
-        {
-            if (start) _platform.StartLogService();
-            else _platform.PollLogService();
-        }
-        catch (Exception ex)
-        {
-            BootstrapLog.Error(ex, "Cannot supervise the log service.");
-        }
-    }
-
-    private void PollServices()
-    {
-        SuperviseLogService();
         int count = _platform.PollHotplugEvents();
         if (count > 0)
         {

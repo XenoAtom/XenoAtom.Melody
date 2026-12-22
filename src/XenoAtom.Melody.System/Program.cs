@@ -41,6 +41,10 @@ public static class Program
         {
             BootConfig bootConfig = BootConfig.LoadFromProcCmdline();
             SystemTestCrash.CrashAtStart(bootConfig, ReadinessSignaler.ReadGenerationIdFromEnvironment());
+            // First, so that the log has what happens to the display and the devices. Without Stop, the service sees the end of this
+            // process and stores what is left.
+            var logService = new LogServiceHost();
+            logService.Start();
             await using var host = new MelodySystemHost(options);
             using var cts = new CancellationTokenSource();
             using PosixSignalRegistration? sigTerm = TryRegisterSignal(PosixSignal.SIGTERM, () =>
@@ -55,7 +59,10 @@ public static class Program
             });
 
             _ = SystemTestCrash.CrashWhenReadyAsync(bootConfig, host.GenerationId, () => host.IsReadySignaled, cts.Token);
-            return await host.RunAsync(cts.Token).ConfigureAwait(false);
+            int exitCode = await host.RunAsync(cts.Token).ConfigureAwait(false);
+            // PID 1 asked, so the machine stops. System also ends by itself, for a rebuild: then the boot goes on.
+            if (cts.IsCancellationRequested) logService.Stop();
+            return exitCode;
         }
         catch (Exception ex)
         {

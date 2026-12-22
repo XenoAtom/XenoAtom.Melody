@@ -101,22 +101,22 @@ PID 1 and Stage 2 log with `XenoAtom.Logging`. `SystemLog.Start` configures the 
 
 ### Log Service
 
-`melody-log` (`XenoAtom.Melody.LogService`) stores the messages of PID 1, Stage 2 and the kernel in one SQLite database, `/melody/log/system.db`. It is a NativeAOT program of the OS image, separate from PID 1, so that no fault of the storage or of SQLite reaches PID 1.
+`melody-log` (`XenoAtom.Melody.LogService`) stores the messages of PID 1, Stage 2 and the kernel in one SQLite database, `/melody/log/system.db`. It is a NativeAOT program of the OS image, separate from Stage 2, so that no fault of the storage or of SQLite reaches it. PID 1 does not know that it exists.
 
 ```mermaid
 flowchart LR
     I["PID 1"] -->|"messages"| K["Kernel: /dev/kmsg"]
     S["Stage 2"] -->|"messages"| K
     K --> L["melody-log"]
-    I -->|"sources, queries, stop"| L
+    S -->|"starts, asks, stops"| L
     L --> D[("/melody/log/system.db")]
 ```
 
-- **Start:** PID 1 starts it once `/melody` is mounted, before a build or Stage 2, and again after an installation. If it ends, PID 1 starts it again after 1 second, then after up to 1 minute if it keeps failing. The boot never waits for it, and goes on without it.
-- **Sources:** Each source has a `SOCK_SEQPACKET` pair of its own. PID 1 creates the pair and tells the service which process has it, so a source cannot claim to be another one. PID 1 also keeps the receiving end: messages wait there before the service starts and while it restarts. PID 1 keeps up to eight ended sources with unread messages. It warns before dropping the oldest socket.
+- **Start:** Stage 2 starts it before the display and the devices. If it ends, Stage 2 starts it again after 1 second, then after up to 1 minute if it keeps failing. Stage 2 never waits for it to start, and goes on without it.
+- **Sources:** A process that does not write to the kernel log gets a `SOCK_SEQPACKET` pair of its own. No process of the image uses one yet. Stage 2 creates the pair and tells the service which process has it, so a source cannot claim to be another one. Stage 2 also keeps the receiving end: messages wait there before the service starts and while it restarts. It keeps up to eight ended sources with unread messages, and warns before dropping the oldest socket.
 - **Never blocks:** A source does not wait for the service. When its socket is full, the next packet that fits reports how many messages were lost. A source may store 10,000 messages in 30 seconds. The service reports losses and skipped messages at the end of the window, when the source closes or at shutdown.
-- **Kernel log:** PID 1 passes `/dev/kmsg` open for reading. The service stores the messages of the kernel, of PID 1 and of Stage 2 from `Info`, each with a limit of its own. It decodes the bytes that `/dev/kmsg` escapes and joins the lines of one message: a message of a process is complete when its next one begins, or 200 ms after its last line. It commits the kernel sequence number with the messages, and never a number inside a message, so a restart neither loses nor repeats one, even after trimming.
-- **Stop:** Before the final sync of a reboot, PID 1 has the service store what is left and mark the boot as ended. A boot without that mark did not end normally.
+- **Kernel log:** Stage 2 passes `/dev/kmsg` open for reading. The service stores the messages of the kernel, of PID 1 and of Stage 2 from `Info`, each with a limit of its own. It decodes the bytes that `/dev/kmsg` escapes and joins the lines of one message: a message of a process is complete when its next one begins, or 200 ms after its last line. It commits the kernel sequence number with the messages, and never a number inside a message, so a restart neither loses nor repeats one, even after trimming.
+- **Stop:** When PID 1 stops Stage 2, Stage 2 has the service store what is left and mark the boot as ended. A boot without that mark did not end normally.
 - **Confinement:** It runs as user 901 with Landlock, seccomp, no network and 96 MiB of memory. It can write only in `/melody/log`, which no app can read.
 
 | Property of the database | Choice | Reason |
@@ -127,7 +127,7 @@ flowchart LR
 | Size | 256 MiB on a disk, 16 MiB in memory, and at most a tenth of the file system. The oldest messages go first | Freed pages are used again, so the file needs no vacuum |
 | Damage | The file is renamed to `system.db.damaged` and a new one starts | A log must not stop the logging |
 
-In a stateless boot the database is in memory, and lost at the restart. A first boot from a USB stick with a data partition stores the log there, including the messages from before the partition was formatted. An installation starts a new database on the new disk. It gets the messages that no service has read yet, such as those of a boot that could not mount its storage, but not those that are already in another database.
+In a stateless boot the database is in memory, and lost at the restart. A first boot from a USB stick with a data partition stores the log there, including the messages from before the partition was formatted. An installation starts a new database on the new disk, with all messages of this boot that the kernel log still has.
 
 In the recovery console, `logs` reads the kernel log and works without the service. It shows the last 100 messages of this boot: what PID 1, Stage 2 and the kernel said before the failure. `logs warnings` shows only warnings and errors. The console has no access to the boots before.
 
