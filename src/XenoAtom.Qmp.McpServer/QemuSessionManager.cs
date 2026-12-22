@@ -683,7 +683,6 @@ public sealed class QemuSessionManager : IAsyncDisposable
 
     private async Task<QmpClient> RequireQmpClientAsync(CancellationToken cancellationToken)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         await TryAutoAttachConfiguredEndpointsLockedAsync(cancellationToken).ConfigureAwait(false);
 
         QmpClient? qmp = _qmpClient;
@@ -697,7 +696,6 @@ public sealed class QemuSessionManager : IAsyncDisposable
 
     private async Task<MelodyGuestChannelClient> RequireGuestChannelAsync(CancellationToken cancellationToken)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         await TryAutoAttachConfiguredEndpointsLockedAsync(cancellationToken).ConfigureAwait(false);
 
         MelodyGuestChannelClient? guest = _guestChannel;
@@ -1115,7 +1113,8 @@ public sealed class QemuSessionManager : IAsyncDisposable
         {
             await _lifecycleLock.WaitAsync(cts.Token).ConfigureAwait(false);
             acquired = true;
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            // Disposal cancels the operations already started. A waiter that gets the lock before it sees that must end the same way.
+            cts.Token.ThrowIfCancellationRequested();
             return new SessionLease(_lifecycleLock, cts);
         }
         catch
