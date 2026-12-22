@@ -232,6 +232,15 @@ public sealed class LogStoreTests
     }
 
     [TestMethod]
+    public void ACorruptBootTimeDoesNotCrashAQuery()
+    {
+        using (LogStore store = Open("boot-1")) store.AddOwn(LogLevel.Info, "from-before");
+        using (var database = new Database(FilePath)) database.Execute("UPDATE boot SET started=9223372036854775807");
+        using LogStore next = Open("boot-2");
+        StringAssert.EndsWith(next.Query(new LogQuery(1, -1, false, 10)).Last(), "from-before");
+    }
+
+    [TestMethod]
     public void DamageFoundWhileRunningStartsANewDatabase()
     {
         string text = new('x', 1000);

@@ -252,8 +252,12 @@ internal sealed class LogStore : IDisposable
 
         long boot = boots.GetInt64(0);
         string state = boot == _boot ? "is running" : boots.GetText(3) is null ? "did not end normally" : "ended normally";
-        lines.Add(string.Create(CultureInfo.InvariantCulture,
-            $"The boot of {DateTime.UnixEpoch.AddMicroseconds(boots.GetInt64(1)):yyyy-MM-dd HH:mm:ss} UTC (kernel {boots.GetText(2)}) {state}."));
+        long started = boots.GetInt64(1);
+        string time = started >= -DateTime.UnixEpoch.Ticks / TimeSpan.TicksPerMicrosecond &&
+                      started <= (DateTime.MaxValue.Ticks - DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerMicrosecond
+            ? DateTime.UnixEpoch.AddTicks(started * TimeSpan.TicksPerMicrosecond).ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture)
+            : "unknown time";
+        lines.Add($"The boot of {time} (kernel {boots.GetText(2)}) {state}.");
 
         // A whole kernel backlog can arrive after the newest error. Select by time across the boot,
         // keeping only rowids and sort keys in the top-N sort, not thousands of 32 KiB messages.
