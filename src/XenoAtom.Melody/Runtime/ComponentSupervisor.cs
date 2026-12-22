@@ -373,7 +373,8 @@ public sealed class ComponentLaunchSpec
     /// <summary>Gets or sets the explicit allowlisted environment variables.</summary>
     public IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>();
 
-    /// <summary>Gets or sets additional read-only runtime paths to allow in Landlock (for example <c>/usr/dotnet</c>, <c>/usr/lib</c>, <c>/lib</c>).</summary>
+    /// <summary>Gets or sets optional runtime paths. Files are readable and, outside procfs, sysfs and device paths, executable.
+    /// The special entry <c>/dev/null</c> also grants write access.</summary>
     public IReadOnlyList<string> ReadOnlyRuntimePaths { get; init; } =
     [
         "/usr/dotnet",
@@ -788,6 +789,9 @@ public sealed class ComponentSupervisor
     /// Launches a supervised component on Linux with cgroup v2 limits, a Landlock ruleset,
     /// seccomp profile, strict environment allowlist, and a generation-bound readiness pipe.
     /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="spec"/> is <see langword="null"/>.</exception>
+    /// <exception cref="PlatformNotSupportedException">The platform or Landlock ABI cannot support the requested launch.</exception>
+    /// <exception cref="LinuxException">A granted directory could not be opened or kernel setup or spawn failed.</exception>
     public SupervisedProcess Launch(ComponentLaunchSpec spec)
     {
         ArgumentNullException.ThrowIfNull(spec);
@@ -808,6 +812,11 @@ public sealed class ComponentSupervisor
 
         try
         {
+            if (isConfined)
+            {
+                landlockFd = CreateLandlockRuleset(spec);
+            }
+
             try
             {
                 cgroupPath = _cgroupManager.CreateAndConfigureCgroup(cgroupName, spec.Grant.Quota, out cgroupFd);
@@ -815,11 +824,6 @@ public sealed class ComponentSupervisor
             catch (IOException) when (!isConfined)
             {
                 // System component may start before cgroup subtree delegation is available.
-            }
-
-            if (isConfined)
-            {
-                landlockFd = CreateLandlockRuleset(spec);
             }
 
             var pipeRes = LinuxIO.Pipe2(PipeFlags.CloExec | PipeFlags.NonBlocking);
@@ -927,8 +931,8 @@ public sealed class ComponentSupervisor
     {
         ThrowIfLandlockUnsupported(spec.Grant.ComponentId);
 
-        // Every right is restricted, and the rules below give back only the access to files. Without a rule, a component cannot
-        // use TCP or UDP, nor connect to a named UNIX socket that it did not create, even in a directory granted to it.
+        // No port rules, and no RESOLVE_UNIX even in a writable directory. Connections within a
+        // domain are exempt from RESOLVE_UNIX; creating a socket file would still require MAKE_SOCK.
         var attr = new LandlockRulesetAttr
         {
             HandledAccessFs = Landlock.GetSupportedAccessFs(RequiredLandlockAbi),
@@ -941,23 +945,23 @@ public sealed class ComponentSupervisor
         {
             using FdLease rulesetLease = ruleset.Borrow();
 
-            foreach (string roPath in spec.ReadOnlyRuntimePaths)
+            foreach (string path in spec.ReadOnlyRuntimePaths)
             {
-                LandlockAccessFs pathRights = string.Equals(roPath, "/dev/null", StringComparison.Ordinal)
-                    ? (LandlockAccessFs.ReadFile | LandlockAccessFs.WriteFile) & attr.HandledAccessFs
-                    : (roPath.StartsWith("/proc", StringComparison.Ordinal) || roPath.StartsWith("/sys", StringComparison.Ordinal) || roPath.StartsWith("/dev/", StringComparison.Ordinal))
-                        ? (LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir) & attr.HandledAccessFs
-                        : LandlockAccessFs.ReadOnly & attr.HandledAccessFs;
-                AddPathRuleIfExists(rulesetLease.Fd, roPath, pathRights, resolveTrustedLink: true);
+                AddRuntimeRuleIfPresent(rulesetLease.Fd, path);
             }
 
             foreach (ResolvedDirectoryGrant dir in spec.Grant.Directories.Values)
             {
-                LandlockAccessFs access = MapDirectoryRightsToLandlock(dir.Rights) & attr.HandledAccessFs;
-                if (access != LandlockAccessFs.None)
-                {
-                    AddPathRuleIfExists(rulesetLease.Fd, dir.HostPath, access);
-                }
+                LandlockAccessFs access = MapDirectoryRightsToLandlock(dir.Rights);
+                if (access == LandlockAccessFs.None) continue;
+
+                // Unlike optional runtime paths, directory grants must exist and must name directories.
+                var how = OpenHow.Create(OpenFlags.Path | OpenFlags.Directory | OpenFlags.CloExec,
+                    resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
+                using OwnedFd fd = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(dir.HostPath), in how)
+                    .ThrowIfError($"open Landlock directory '{dir.HostPath}'");
+                using FdLease lease = fd.Borrow();
+                Landlock.AddPathBeneathRule(rulesetLease.Fd, lease.Fd, access).ThrowIfError("landlock_add_rule");
             }
 
             return ruleset;
@@ -969,58 +973,39 @@ public sealed class ComponentSupervisor
         }
     }
 
-    private const LandlockAccessFs LandlockFileOnlyMask =
-        LandlockAccessFs.Execute |
-        LandlockAccessFs.WriteFile |
-        LandlockAccessFs.ReadFile |
-        LandlockAccessFs.Truncate |
-        LandlockAccessFs.IoctlDev |
-        LandlockAccessFs.ResolveUnix;
-
-    private static void AddPathRuleIfExists(BorrowedFd rulesetFd, string path, LandlockAccessFs access, bool resolveTrustedLink = false)
+    private static void AddRuntimeRuleIfPresent(BorrowedFd rulesetFd, string path)
     {
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return;
-        }
+        if (string.IsNullOrWhiteSpace(path)) return;
 
-        bool isDirectory = Directory.Exists(path);
-        bool isFile = !isDirectory && File.Exists(path);
-        if (!isDirectory && !isFile)
-        {
-            return;
-        }
-
-        // Distribution runtime aliases such as /lib -> /usr/lib are trusted
-        // launcher configuration, not capability paths supplied by components.
-        if (resolveTrustedLink)
-        {
-            FileSystemInfo info = isDirectory ? new DirectoryInfo(path) : new FileInfo(path);
-            path = info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path;
-            isDirectory = Directory.Exists(path);
-        }
-
-        LandlockAccessFs effectiveAccess = isDirectory ? access : access & LandlockFileOnlyMask;
-        if (effectiveAccess == LandlockAccessFs.None)
-        {
-            return;
-        }
-
-        OpenHow how = OpenHow.Create(OpenFlags.Path | OpenFlags.CloExec | OpenFlags.NoFollow,
+        // Only the launcher's runtime list may use distribution aliases such as /lib -> /usr/lib.
+        var how = OpenHow.Create(OpenFlags.Path | OpenFlags.CloExec,
             resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
-        var openRes = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
-        if (openRes.TryGetValue(out OwnedFd? pathFd))
+        var opened = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
+        if (opened.Error == LinuxError.TooManySymbolicLinks && File.ResolveLinkTarget(path, returnFinalTarget: true) is { } target)
         {
-            using (pathFd)
-            using (FdLease pathLease = pathFd.Borrow())
-            {
-                Landlock.AddPathBeneathRule(rulesetFd, pathLease.Fd, effectiveAccess).ThrowIfError("landlock_add_rule");
-            }
+            opened = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(target.FullName), in how);
+        }
+        if (opened.Error == LinuxError.NoSuchFileOrDirectory) return;
+
+        using OwnedFd fd = opened.ThrowIfError($"open Landlock runtime path '{path}'");
+        using FdLease lease = fd.Borrow();
+        LinuxFs.Statx(lease.Fd, [], StatxAtFlags.EmptyPath, StatxMask.Type, out var stat).ThrowIfError("statx Landlock runtime path");
+        LandlockAccessFs access = LandlockAccessFs.ReadFile;
+        if (path == "/dev/null")
+        {
+            access |= LandlockAccessFs.WriteFile;
         }
         else
         {
-            throw new LinuxException(openRes.Error, "open Landlock path");
+            if ((stat.Mode & 0xF000) == 0x4000 /* S_IFDIR */) access |= LandlockAccessFs.ReadDir;
+            if (!path.StartsWith("/proc", StringComparison.Ordinal) && !path.StartsWith("/sys", StringComparison.Ordinal) &&
+                !path.StartsWith("/dev/", StringComparison.Ordinal))
+            {
+                access |= LandlockAccessFs.Execute;
+            }
         }
+
+        Landlock.AddPathBeneathRule(rulesetFd, lease.Fd, access).ThrowIfError("landlock_add_rule");
     }
 
     /// <summary>

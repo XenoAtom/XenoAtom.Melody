@@ -319,8 +319,18 @@ public sealed class RuntimeTests
 
         // Fail closed when the kernel lacks a right that the ruleset of a confined app restricts.
         var oldKernelSupervisor = new ComponentSupervisor(landlockAbiProber: () => ComponentSupervisor.RequiredLandlockAbi - 1);
-        Assert.ThrowsExactly<PlatformNotSupportedException>(() =>
+        var error = Assert.ThrowsExactly<PlatformNotSupportedException>(() =>
             oldKernelSupervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64));
+        StringAssert.Contains(error.Message, "melody.demo");
+        StringAssert.Contains(error.Message, "requires Landlock ABI v10");
+        StringAssert.Contains(error.Message, "reported ABI 9");
+        if (LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            // The ABI error should be reported even without a writable cgroup subtree.
+            var supervisorWithoutCgroups = new ComponentSupervisor(new CgroupManager("/dev/null/cgroup"), () => 9);
+            Assert.AreEqual(error.Message, Assert.ThrowsExactly<PlatformNotSupportedException>(() =>
+                supervisorWithoutCgroups.Launch(spec)).Message);
+        }
 
         // Succeeds with full confinement otherwise.
         var supervisor = new ComponentSupervisor(landlockAbiProber: () => ComponentSupervisor.RequiredLandlockAbi);
