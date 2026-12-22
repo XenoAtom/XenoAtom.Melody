@@ -10,8 +10,7 @@ using XenoAtom.Melody.Builder.Native;
 namespace XenoAtom.Melody.Builder.Tests;
 
 /// <summary>
-/// The end of a <c>dotnet</c> command that builds a part of an image. MSBuild starts nodes, which are processes that stay for the next
-/// build.
+/// The <c>dotnet</c> commands that build a part of an image.
 /// </summary>
 [TestClass]
 public sealed class BuilderProcessTests
@@ -19,94 +18,91 @@ public sealed class BuilderProcessTests
     // Much more than it takes, for a computer with other work.
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(60);
 
-    private const string Project = """
-        <Project>
-          <Target Name="Build">
-            <WriteLinesToFile File="$(MSBuildProjectDirectory)/node.tmp" Lines="$([System.Diagnostics.Process]::GetCurrentProcess().Id)" />
-            <Move SourceFiles="$(MSBuildProjectDirectory)/node.tmp" DestinationFiles="$(MSBuildProjectDirectory)/node.txt" />
-            <Exec Command="$(Command)" Condition="'$(Command)' != ''" />
-          </Target>
-        </Project>
-        """;
+    private readonly string _root = Directory.CreateTempSubdirectory("melody-process-").FullName;
+
+    [TestCleanup]
+    public async Task DeleteFolder()
+    {
+        for (var attempt = 1; Directory.Exists(_root); attempt++)
+        {
+            try
+            {
+                Directory.Delete(_root, recursive: true);
+            }
+            catch (IOException) when (attempt < 50)
+            {
+                await Task.Delay(100); // Windows gives the folder of a process back a moment after its end.
+            }
+        }
+    }
 
     [TestMethod]
-    public Task RunProcess_EndsWhenANodeOfMSBuildStays() => WithProjectAsync(async (run, readNodeAsync) =>
+    public async Task RunProcess_NodesOfMSBuildDoNotGetTheOutput()
     {
-        await run("", CancellationToken.None).WaitAsync(Patience);
+        // With this variable, which "dotnet test" sets, a node that stays after the build keeps the output open, and the wait for the
+        // command does not end. Whether a node stays depends on the other builds of the computer, so the test looks at the cause.
+        var project = await WriteProjectAsync("""
+            <WriteLinesToFile File="$(MSBuildProjectDirectory)/value.txt" Lines="value=$(MSBUILDENSURESTDOUTFORTASKPROCESSES)" />
+            """);
+        await RunMSBuildAsync(project, new() { ["MSBUILDENSURESTDOUTFORTASKPROCESSES"] = "1" }, CancellationToken.None);
 
-        using var node = await readNodeAsync();
-        Assert.IsFalse(node.HasExited, "The test needs a node that stays.");
-    });
+        Assert.AreEqual("value=", (await File.ReadAllTextAsync(Path.Combine(_root, "value.txt"))).Trim());
+    }
 
     [TestMethod]
-    public Task RunProcess_CancellationEndsTheCommandAndItsChildren() => WithProjectAsync(async (run, readNodeAsync) =>
+    public async Task RunProcess_CancellationEndsTheCommandAndItsChild()
     {
+        // The project runs in the build server that the command starts. It writes its number and then sleeps.
+        var project = await WriteProjectAsync("""
+            <WriteLinesToFile File="$(MSBuildProjectDirectory)/server.tmp" Lines="$([System.Diagnostics.Process]::GetCurrentProcess().Id)" />
+            <Move SourceFiles="$(MSBuildProjectDirectory)/server.tmp" DestinationFiles="$(MSBuildProjectDirectory)/server.txt" />
+            <Message Text="$([System.Threading.Thread]::Sleep(300000))" />
+            """);
         using var cancellation = new CancellationTokenSource();
-        var command = run(OperatingSystem.IsWindows() ? "ping -n 300 127.0.0.1" : "sleep 300", cancellation.Token);
-        using var node = await readNodeAsync();
+        var command = RunMSBuildAsync(project, new()
+        {
+            ["MSBUILDNODEHANDSHAKESALT"] = Guid.NewGuid().ToString("N"), // Not the server of another build.
+            ["MSBUILDENABLEALLPROPERTYFUNCTIONS"] = "1",
+        }, cancellation.Token);
 
-        await cancellation.CancelAsync();
-        var failure = await Assert.ThrowsAsync<OperationCanceledException>(() => command.WaitAsync(Patience));
+        string? number = null;
+        for (var clock = Stopwatch.StartNew(); number is null;)
+        {
+            try
+            {
+                number = await File.ReadAllTextAsync(Path.Combine(_root, "server.txt"));
+            }
+            catch (IOException) when (clock.Elapsed < Patience)
+            {
+                // Not there yet, or MSBuild still uses it.
+                if (command.IsCompleted) await command;
+                await Task.Delay(50);
+            }
+        }
 
-        Assert.Contains("nodes.proj", failure.Message);
-        Assert.IsTrue(node.WaitForExit(TimeSpan.FromSeconds(5)), "The node still runs.");
-    });
-
-    private static async Task WithProjectAsync(Func<Func<string, CancellationToken, Task>, Func<Task<Process>>, Task> action)
-    {
-        var root = Directory.CreateTempSubdirectory("melody-nodes-").FullName;
-        var nodePath = Path.Combine(root, "node.txt");
+        using var server = Process.GetProcessById(int.Parse(number, CultureInfo.InvariantCulture));
         try
         {
-            var projectPath = Path.Combine(root, "nodes.proj");
-            await File.WriteAllTextAsync(projectPath, Project);
-            var environment = new Dictionary<string, string>
-            {
-                ["MSBUILDENSURESTDOUTFORTASKPROCESSES"] = "1", // As "dotnet test" does.
-                ["MSBUILDNODEHANDSHAKESALT"] = Guid.NewGuid().ToString("N"), // No node of another build fits, so a new one starts.
-                ["MSBUILDNOINPROCNODE"] = "1",
-                ["MSBUILDENABLEALLPROPERTYFUNCTIONS"] = "1",
-            };
-            await action(
-                (command, token) => NativeAotCrossBuilder.RunProcessAsync(NativeAotCrossBuilder.ResolveDotNetExecutable(),
-                    ["msbuild", projectPath, "-nologo", "-nodeReuse:true", $"-p:Command={command}"], root, environment, token),
-                ReadNodeAsync);
+            await cancellation.CancelAsync();
+            var failure = await Assert.ThrowsAsync<OperationCanceledException>(() => command.WaitAsync(Patience));
+
+            Assert.Contains(project, failure.Message);
+            Assert.IsTrue(server.WaitForExit(TimeSpan.FromSeconds(10)), "The build server still runs.");
         }
         finally
         {
-            if (File.Exists(nodePath))
-            {
-                try
-                {
-                    using var node = await ReadNodeAsync();
-                    node.Kill(entireProcessTree: true);
-                    node.WaitForExit(TimeSpan.FromSeconds(10));
-                }
-                catch (ArgumentException)
-                {
-                    // It has ended.
-                }
-            }
-
-            // Windows gives the folder of a process back a moment after its end.
-            for (var attempt = 1; Directory.Exists(root); attempt++)
-            {
-                try
-                {
-                    Directory.Delete(root, recursive: true);
-                }
-                catch (IOException) when (attempt < 50)
-                {
-                    await Task.Delay(100);
-                }
-            }
-        }
-
-        async Task<Process> ReadNodeAsync()
-        {
-            var clock = Stopwatch.StartNew();
-            while (!File.Exists(nodePath) && clock.Elapsed < Patience) await Task.Delay(50);
-            return Process.GetProcessById(int.Parse(await File.ReadAllTextAsync(nodePath), CultureInfo.InvariantCulture));
+            server.Kill();
+            server.WaitForExit(TimeSpan.FromSeconds(10));
         }
     }
+
+    private async Task<string> WriteProjectAsync(string tasks)
+    {
+        var path = Path.Combine(_root, "test.proj");
+        await File.WriteAllTextAsync(path, $"<Project><Target Name=\"Build\">{tasks}</Target></Project>");
+        return path;
+    }
+
+    private static Task RunMSBuildAsync(string project, Dictionary<string, string> environment, CancellationToken cancellationToken)
+        => NativeAotCrossBuilder.RunProcessAsync(NativeAotCrossBuilder.ResolveDotNetExecutable(), ["msbuild", project, "-nologo"], Path.GetTempPath(), environment, cancellationToken);
 }

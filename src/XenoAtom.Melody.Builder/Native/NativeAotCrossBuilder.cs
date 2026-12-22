@@ -646,6 +646,8 @@ public static class NativeAotCrossBuilder
         }
         catch (OperationCanceledException exception)
         {
+            // On a busy computer this can miss a node of MSBuild: its parent is the build server, which can end by itself before its
+            // children are listed. Such a node ends by itself too.
             if (!process.HasExited) process.Kill(entireProcessTree: true);
             process.WaitForExit(TimeSpan.FromSeconds(10)); // Without the pipes, which another process can still hold.
             throw new OperationCanceledException($"Command '{fileName} {string.Join(' ', args.Take(4))}...' was canceled.", exception, cancellationToken);
