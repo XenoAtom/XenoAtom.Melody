@@ -122,7 +122,7 @@ flowchart LR
 | Property of the database | Choice | Reason |
 | :--- | :--- | :--- |
 | Journal | Write-ahead log, exclusive lock | Few flushes, and no shared memory: only the service opens the file |
-| Flushes | `synchronous=NORMAL`, and `FULL` for the start of a boot, for an error and every 10 seconds while messages arrive | A power failure or a panic can undo the commits since the last flush, but does not damage the database |
+| Flushes | `synchronous=NORMAL`, and `FULL` for the start of a boot and for errors. A checkpoint flushes outstanding commits after 10 seconds, even if logging goes quiet | A power failure or a panic can undo the commits since the last flush, but does not damage the database |
 | Transactions | At most one per second, at once after an error | Each message on its own would wear the disk |
 | Size | 256 MiB on a disk, 16 MiB in memory. The oldest messages go first | Freed pages are used again, so the file needs no vacuum |
 | Damage | The file is renamed to `system.db.damaged` and a new one starts | A log must not stop the logging |

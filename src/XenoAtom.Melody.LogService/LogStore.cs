@@ -110,6 +110,24 @@ internal sealed class LogStore : IDisposable
     /// <summary>Messages wait for <see cref="Commit"/>.</summary>
     internal bool HasPending => _pending > 0 || _lost > 0;
 
+    internal long FlushAt { get; private set; } = long.MaxValue;
+
+    // NORMAL commits can be followed by silence. A checkpoint syncs the WAL without
+    // manufacturing a log message just to force a FULL commit.
+    internal void FlushIfDue(long now)
+    {
+        if (now < FlushAt) return;
+        Commit();
+        if (now < FlushAt) return;
+        FlushAt = now + RetryDelayMs;
+        Run(() =>
+        {
+            if (_database!.GetInt64("PRAGMA wal_checkpoint(PASSIVE)") != 0) return;
+            _flushedAt = Environment.TickCount64;
+            FlushAt = long.MaxValue;
+        });
+    }
+
     /// <summary>An error waits for <see cref="Commit"/>, which should not be delayed: the machine may be about to fail.</summary>
     internal bool HasPendingError => _pending > 0 && _pendingError;
 
@@ -213,7 +231,11 @@ internal sealed class LogStore : IDisposable
             _database.Execute("COMMIT");
             if (_pendingKernelSequence >= 0) KernelSequence = _pendingKernelSequence;
             _pendingKernelSequence = -1;
-            if (_durable) _flushedAt = Environment.TickCount64;
+            if (_durable)
+            {
+                _flushedAt = Environment.TickCount64;
+                FlushAt = long.MaxValue;
+            }
             _lost = 0;
             _pending = 0;
             _pendingError = false;
@@ -383,6 +405,7 @@ internal sealed class LogStore : IDisposable
             PRAGMA locking_mode=EXCLUSIVE;
             PRAGMA page_size={PageSize};
             PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=FULL;
             PRAGMA journal_size_limit=4194304;
             PRAGMA foreign_keys=ON;
             PRAGMA trusted_schema=OFF;
@@ -390,8 +413,10 @@ internal sealed class LogStore : IDisposable
             PRAGMA temp_store=MEMORY;
             PRAGMA max_page_count={_maxPages + _maxPages / 8 + 256};
             """));
-        // The default. A boot must be known even if it fails at once.
+        // The default synchronous setting varies between SQLite builds.
         _durable = true;
+        _flushedAt = null;
+        FlushAt = long.MaxValue;
 
         if (database.GetInt64("SELECT count(*) FROM sqlite_schema") == 0)
         {
@@ -460,6 +485,7 @@ internal sealed class LogStore : IDisposable
         {
             SetDurable(isError || _flushedAt is null || Environment.TickCount64 - _flushedAt >= FlushIntervalMs);
             _database.Execute("BEGIN IMMEDIATE");
+            if (!_durable && _flushedAt is long last) FlushAt = last + FlushIntervalMs;
         }
 
         _pendingError |= isError;

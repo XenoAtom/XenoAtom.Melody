@@ -68,6 +68,7 @@ internal sealed class LogServer : IDisposable
                 else reportAt = Math.Min(reportAt, _kernelLimit.WindowEnd);
             }
 
+            _store.FlushIfDue(now);
             if (_store.HasPending && commitAt == long.MaxValue) commitAt = now + CommitDelayMs;
             if (_store.HasPendingError || now >= commitAt)
             {
@@ -75,7 +76,7 @@ internal sealed class LogServer : IDisposable
                 commitAt = _store.HasPending ? Environment.TickCount64 + CommitDelayMs : long.MaxValue;
             }
 
-            long wakeAt = Math.Min(reportAt, commitAt);
+            long wakeAt = Math.Min(_store.FlushAt, Math.Min(reportAt, commitAt));
             Wait(wakeAt == long.MaxValue ? null : TimeSpan.FromMilliseconds(Math.Max(wakeAt - Environment.TickCount64, 0)));
             switch (ReadControl())
             {

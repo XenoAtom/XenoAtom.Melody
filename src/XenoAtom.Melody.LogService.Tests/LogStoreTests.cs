@@ -147,6 +147,34 @@ public sealed class LogStoreTests
     }
 
     [TestMethod]
+    public void AnIdleLogStillFlushesTheLastNormalCommit()
+    {
+        using LogStore store = Open("boot-1");
+        long start = Environment.TickCount64;
+        store.AddOwn(LogLevel.Info, "first");
+        store.Commit();
+        Assert.AreEqual(long.MaxValue, store.FlushAt);
+        store.AddOwn(LogLevel.Info, new string('x', 64 * 1024));
+        store.Commit();
+
+        long deadline = store.FlushAt;
+        Assert.IsGreaterThanOrEqualTo(start + 10_000, deadline);
+        Assert.IsLessThanOrEqualTo(Environment.TickCount64 + 10_000, deadline);
+        long before = new FileInfo(FilePath).Length;
+        store.FlushIfDue(deadline - 1);
+        Assert.AreEqual(before, new FileInfo(FilePath).Length);
+        store.FlushIfDue(deadline);
+        Assert.AreEqual(long.MaxValue, store.FlushAt);
+        Assert.IsGreaterThan(before, new FileInfo(FilePath).Length, "The checkpoint reached the database file.");
+
+        store.AddOwn(LogLevel.Info, "ordinary");
+        store.Commit();
+        store.AddOwn(LogLevel.Error, "urgent");
+        store.Commit();
+        Assert.AreEqual(long.MaxValue, store.FlushAt, "A FULL error commit also flushed the preceding messages.");
+    }
+
+    [TestMethod]
     public void TheOldestMessagesGoFirst()
     {
         const long MaxBytes = 1024 * 1024;
