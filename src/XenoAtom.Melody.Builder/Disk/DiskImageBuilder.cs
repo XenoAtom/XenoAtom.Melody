@@ -585,9 +585,9 @@ public static class DiskImageBuilder
 
     private static string GetDefaultCommandLine(TargetArchitecture arch) => arch switch
     {
-        TargetArchitecture.X64 => $"console=ttyS0 rdinit=/init quiet {KernelCommandLine.CrashDiagnostics}",
-        TargetArchitecture.Arm64 => $"console=ttyAMA0 rdinit=/init quiet {KernelCommandLine.CrashDiagnostics}",
-        _ => $"rdinit=/init {KernelCommandLine.CrashDiagnostics}",
+        TargetArchitecture.X64 => $"console=ttyS0 rdinit=/init quiet {KernelCommandLine.Diagnostics}",
+        TargetArchitecture.Arm64 => $"console=ttyAMA0 rdinit=/init quiet {KernelCommandLine.Diagnostics}",
+        _ => $"rdinit=/init {KernelCommandLine.Diagnostics}",
     };
 
     private static string BuildLoaderConfig(TargetArchitecture arch, string initramfsPath, string cmdline)

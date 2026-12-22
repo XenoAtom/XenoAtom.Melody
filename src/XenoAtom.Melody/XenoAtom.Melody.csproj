@@ -38,6 +38,8 @@
     <InternalsVisibleTo Include="XenoAtom.Melody.Bootstrap.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.LogService" />
     <InternalsVisibleTo Include="XenoAtom.Melody.LogService.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.System" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.System.Tests" />
     <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
   </ItemGroup>
 

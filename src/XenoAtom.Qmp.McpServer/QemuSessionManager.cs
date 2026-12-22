@@ -594,6 +594,22 @@ public sealed class QemuSessionManager : IAsyncDisposable
     }
 
     /// <summary>
+    /// Reads the messages that the Melody guest stored for a boot, over the <c>virtio-serial</c> channel.
+    /// </summary>
+    /// <param name="boot">0 for the running boot, -1 for the one before.</param>
+    /// <param name="warningsOnly">Whether to leave out the messages below a warning.</param>
+    /// <param name="count">The maximum number of messages. The guest returns at most 1000.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <returns>The <see cref="GuestLogsResult"/>.</returns>
+    public async Task<GuestLogsResult> ReadGuestLogsAsync(int boot = 0, bool warningsOnly = false, int count = 100, CancellationToken cancellationToken = default)
+    {
+        using var lease = await EnterSessionAsync(cancellationToken).ConfigureAwait(false);
+        cancellationToken = lease.Token;
+        MelodyGuestChannelClient guest = await RequireGuestChannelAsync(cancellationToken).ConfigureAwait(false);
+        return await guest.LogsAsync(boot, warningsOnly, count, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Synchronizes a bounded list of workspace files over the dev channel with path/symlink escape rejection and SHA-256 verification.
     /// Disabled unless <see cref="McpServerConfig.EnableDevChannel"/> is explicitly enabled.
     /// </summary>

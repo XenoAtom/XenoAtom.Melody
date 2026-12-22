@@ -85,22 +85,17 @@ public interface IBootstrapPlatform
     bool MountPersistentStorage(BootConfig config);
 
     /// <summary>
-    /// Starts the log service on the mounted <c>/melody</c>. Call it again after another file system is mounted there. A failure is
-    /// only logged.
+    /// Copies the kernel log to the mounted <c>/melody</c>, for the messages that no process stores while Stage 2 does not run. It does
+    /// nothing if the log has no message after the last copy. A failure is only logged.
     /// </summary>
-    void StartLogService()
+    void CopyKernelLog()
     {
     }
 
-    /// <summary>Starts the log service again if it ended.</summary>
-    void PollLogService()
-    {
-    }
-
-    /// <summary>Gets the latest messages that the log service stored, for the Stage 1 recovery console.</summary>
-    /// <param name="boot">0 for this boot, -1 for the one before.</param>
+    /// <summary>Gets the latest messages of this boot from the kernel log, for the Stage 1 recovery console.</summary>
     /// <param name="warningsOnly">Leaves out the messages below a warning.</param>
-    string QueryLog(int boot, bool warningsOnly) => "The log service is unavailable on this platform.";
+    /// <returns>The messages of the kernel, PID 1 and Stage 2, or <see langword="null"/> without a kernel log.</returns>
+    string? DescribeLog(bool warningsOnly) => null;
 
     /// <summary>Lists detected block storage devices for the interactive Stage 1 installer/recovery console.</summary>
     string DescribeBlockDevices() => "Block device enumeration is unavailable on this platform.";

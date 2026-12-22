@@ -36,11 +36,14 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     private static readonly Logger CrashLog = LogManager.GetLogger("crash");
     private static readonly Logger DevicesLog = LogManager.GetLogger("devices");
     private static readonly Logger InstallerLog = LogManager.GetLogger("installer");
+    private static readonly Logger SupervisorLog = LogManager.GetLogger("supervisor");
     private readonly DeviceManager _deviceManager;
     private CrashReporter? _crashReporter;
     private readonly KernelCrashLog _kernelCrashes = new();
     private readonly EarlySystemInit _earlySystem = new();
     private string? _kernelRelease;
+    private KernelLogCopy? _kernelLogCopy;
+    private string? _kernelLogCopyError;
     private string? _osImageDevice;
     private bool _reloadImageModules;
     private bool _rebootFailed;
@@ -64,9 +67,6 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         _supervisor = new ComponentSupervisor(_cgroupManager);
         _deviceManager = deviceManager ?? new DeviceManager(moduleLoader: moduleLoader);
     }
-
-    /// <summary>The log service, or <see langword="null"/> to run without one.</summary>
-    internal LogServiceHost? LogService { get; init; }
 
     /// <inheritdoc />
     public EarlySystemInitReport InitializeEarlySystem(BootConfig config)
@@ -124,13 +124,54 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     }
 
     /// <inheritdoc />
-    public void StartLogService() => LogService?.Start(CrashReporter.IsDiskMount("/melody"), _kernelRelease ?? string.Empty);
+    public string? DescribeLog(bool warningsOnly)
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return null;
+        try
+        {
+            using OwnedFd device = KernelLog.OpenReader();
+            using FdPin pin = device.Pin();
+            return KernelLog.FormatLatest(pin.Fd, 100, warningsOnly);
+        }
+        catch (LinuxException ex)
+        {
+            BootstrapLog.Warn($"The kernel log cannot be shown: {ex.Message}");
+            return null;
+        }
+    }
 
     /// <inheritdoc />
-    public void PollLogService() => LogService?.Poll();
+    public void CopyKernelLog()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget || !CrashReporter.IsMount("/melody", out _)) return;
+        try
+        {
+            _kernelLogCopy ??= CreateKernelLogCopy();
+            _kernelLogCopy.Update();
+            _kernelLogCopyError = null;
+        }
+        catch (Exception ex)
+        {
+            // PID 1 tries again every few seconds while it waits.
+            if (ex.Message == _kernelLogCopyError) return;
+            _kernelLogCopyError = ex.Message;
+            BootstrapLog.Error($"The kernel log cannot be copied to /melody: {ex.Message}");
+        }
+    }
 
-    /// <inheritdoc />
-    public string QueryLog(int boot, bool warningsOnly) => LogService?.Query(boot, warningsOnly) ?? "The log service is unavailable.";
+    private KernelLogCopy CreateKernelLogCopy()
+    {
+        long started = (long)(DateTime.UtcNow - DateTime.UnixEpoch).TotalMilliseconds - Environment.TickCount64;
+        var header = new KernelLogCopyHeader(File.ReadAllText("/proc/sys/kernel/random/boot_id").Trim(), _kernelRelease ?? "unknown", Math.Max(started, 0));
+        // Open as long as PID 1 runs: it continues after the last record that was copied.
+        OwnedFd log = KernelLog.OpenReader();
+        return new KernelLogCopy(KernelLogCopyHeader.DirectoryPath, KernelLogCopyHeader.ReaderGroupId, header, (fromStart, onRecord) =>
+        {
+            using FdPin pin = log.Pin();
+            if (fromStart) KernelLog.Rewind(pin.Fd);
+            KernelLog.Read(pin.Fd, onRecord);
+        });
+    }
 
     private void StartCrashReporter(BootConfig config)
     {
@@ -822,15 +863,6 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         using FdPin? pin = console?.Pin();
         List<FdMapping> descriptors = pin is null ? [] : [new(pin.Fd, 0), new(pin.Fd, 1), new(pin.Fd, 2)];
 
-        LogServiceHost.Source? logSource = null;
-        using OwnedFd? logSocket = LogService?.OpenSource(out logSource);
-        using FdPin? logPin = logSocket?.Pin();
-        if (logPin is not null)
-        {
-            descriptors.Add(new(logPin.Fd, LogServiceProtocol.SourceFd));
-            env[LogServiceWriter.SocketEnvironmentVariable] = LogServiceProtocol.SourceFd.ToString(CultureInfo.InvariantCulture);
-        }
-
         var spec = new ComponentLaunchSpec
         {
             Grant = grant,
@@ -844,22 +876,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
         // Every component of a generation ends before PID 1 launches the next one, so this is the generation of all of them.
         if (_crashReporter is not null) _crashReporter.GenerationId = generationId;
-        SupervisedProcess process;
-        try
-        {
-            process = _supervisor.Launch(spec);
-        }
-        catch
-        {
-            logSource?.Dispose();
-            throw;
-        }
-
-        if (logSource is not null) LogService!.Register(logSource, new LogSource(spec.Grant.ComponentId, generationId, "XenoAtom.Melody.System", process.Pid));
-        return new SupervisedSystemProcessHandle(process, _cgroupManager, () =>
-        {
-            if (logSource is not null) LogService!.Close(logSource);
-        });
+        return new SupervisedSystemProcessHandle(_supervisor.Launch(spec), _cgroupManager);
     }
 
     // Ends PID 1 like a defect would, to check on a machine that the reason survives the restart.
@@ -936,13 +953,12 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             return;
         }
 
-        // The log is on /melody, so its last messages must be there before the sync.
-        LogService?.Stop();
+        // The last messages of this boot. PID 1 tries again every second when the kernel refuses.
+        if (!_rebootFailed) CopyKernelLog();
         SyncFilesystems();
         LinuxResult result = LinuxProcess.Reboot(command);
         if (result.IsError && !_rebootFailed)
         {
-            // PID 1 tries again every second.
             _rebootFailed = true;
             BootstrapLog.Error($"The kernel refused {command.ToString()}: {result.Error}");
         }
@@ -969,13 +985,16 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
     private sealed class SupervisedSystemProcessHandle : ISystemProcessHandle
     {
+        // What these services do last must not delay the next start for long.
+        private static readonly TimeSpan LastServicesTimeout = TimeSpan.FromSeconds(2);
+
+        // The services that end after Stage 2. PID 1 knows their group, and not which ones they are.
+        private readonly CgroupManager _lastServices = new(CgroupManager.LastCgroupRoot);
         private readonly SupervisedProcess _process;
         private readonly CgroupManager _cgroupManager;
-        private readonly Action _ended;
 
-        public SupervisedSystemProcessHandle(SupervisedProcess process, CgroupManager cgroupManager, Action ended)
+        public SupervisedSystemProcessHandle(SupervisedProcess process, CgroupManager cgroupManager)
         {
-            _ended = ended;
             _process = process;
             _cgroupManager = cgroupManager;
         }
@@ -1004,8 +1023,15 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             finally
             {
                 // Even if Stage 2's own group failed to drain, try every component it left behind.
-                try { _cgroupManager.KillAndRemoveAllCgroups(TimeSpan.FromSeconds(3)); }
-                finally { _ended(); }
+                try
+                {
+                    _cgroupManager.KillAndRemoveAllCgroups(TimeSpan.FromSeconds(3));
+                }
+                finally
+                {
+                    if (!_lastServices.WaitUntilEmpty(LastServicesTimeout)) SupervisorLog.Warn("A service did not end after Stage 2, so it is killed.");
+                    _lastServices.KillAndRemoveAllCgroups(TimeSpan.FromSeconds(1));
+                }
             }
         }
 

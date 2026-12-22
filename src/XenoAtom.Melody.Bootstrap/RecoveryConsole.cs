@@ -48,7 +48,10 @@ public sealed class RecoveryConsole
     private readonly Func<string>? _disksProvider;
     private readonly Func<string, bool, CancellationToken, Task<(bool Succeeded, string Message)>>? _installHandler;
     private readonly Func<string>? _crashesProvider;
-    private readonly Func<int, bool, string>? _logProvider;
+    private readonly Func<bool, string?>? _logProvider;
+
+    /// <summary>Gets or sets what to do each time before the console waits for a command.</summary>
+    internal Action? BeforeInput { get; init; }
 
     internal Func<Task<string?>, Task<string?>> WaitForInput { get; init; } = static read => read;
 
@@ -67,7 +70,7 @@ public sealed class RecoveryConsole
         Func<string>? disksProvider = null,
         Func<string, bool, CancellationToken, Task<(bool Succeeded, string Message)>>? installHandler = null,
         Func<string>? crashesProvider = null,
-        Func<int, bool, string>? logProvider = null)
+        Func<bool, string?>? logProvider = null)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
@@ -101,6 +104,7 @@ public sealed class RecoveryConsole
 
         while (!cancellationToken.IsCancellationRequested)
         {
+            BeforeInput?.Invoke();
             await _output.WriteAsync("melody-recovery> ").ConfigureAwait(false);
             await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
 
@@ -128,8 +132,7 @@ public sealed class RecoveryConsole
                     case "help":
                         await _output.WriteLineAsync("Available commands:").ConfigureAwait(false);
                         await _output.WriteLineAsync("  status        - Show boot record, active generation, and kernel features").ConfigureAwait(false);
-                        await _output.WriteLineAsync("  logs          - Show the latest messages of PID 1").ConfigureAwait(false);
-                        await _output.WriteLineAsync("  logs <boot> [warnings] - Show the stored messages of all processes: 0 for this boot, -1 for the one before").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  logs [warnings] - Show the latest messages of this boot: PID 1, Stage 2 and the kernel").ConfigureAwait(false);
                         await _output.WriteLineAsync("  crashes       - List crash reports and show the newest one").ConfigureAwait(false);
                         await _output.WriteLineAsync("  disks         - List detected block storage devices and partition status").ConfigureAwait(false);
                         await _output.WriteLineAsync("  retry         - Retry the failed boot step without rebuilding or rolling back").ConfigureAwait(false);
@@ -249,16 +252,16 @@ public sealed class RecoveryConsole
         return RecoveryAction.Exit;
     }
 
-    // Without a boot, the messages come from the memory of PID 1: this works even when nothing else does.
+    // The kernel log shows what Stage 2 said before it failed. Without it, the memory of PID 1 always works.
     private string FormatLogs(string[] command)
     {
-        if (command.Length == 1) return SystemLog.FormatRecent(100);
-        if (command.Length > 3 || !int.TryParse(command[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int boot) || boot > 0 ||
-            (command.Length == 3 && !command[2].Equals("warnings", StringComparison.OrdinalIgnoreCase)))
-        {
-            return "Usage: logs [<boot> [warnings]], where <boot> is 0 for this boot and -1 for the one before.";
-        }
-
-        return _logProvider?.Invoke(boot, command.Length == 3) ?? "The log service is unavailable.";
+        ReadOnlySpan<string> arguments = command.AsSpan(1);
+        bool warningsOnly = arguments is [.., var last] && last.Equals("warnings", StringComparison.OrdinalIgnoreCase);
+        if (warningsOnly) arguments = arguments[..^1];
+        int boot = 0;
+        if (arguments.Length > 1 || (arguments.Length == 1 && !int.TryParse(arguments[0], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out boot)) || boot > 0)
+            return "Usage: logs [warnings]";
+        if (boot < 0) return "This console only shows the log of this boot. Stage 2 has those of the boots before.";
+        return _logProvider?.Invoke(warningsOnly) ?? SystemLog.FormatRecent(100);
     }
 }

@@ -4,7 +4,6 @@
 
 using System.Buffers;
 using System.Globalization;
-using System.Text;
 using System.Text.Json;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
@@ -18,7 +17,8 @@ namespace XenoAtom.Melody.LogService;
 /// <param name="BootId">The identifier that the kernel gave to this boot.</param>
 /// <param name="Kernel">The release of the kernel.</param>
 /// <param name="RetryDelayMs">How long to wait after the database could not be opened.</param>
-internal sealed record LogStoreOptions(string Directory, long MaxBytes, string BootId, string Kernel, long RetryDelayMs = 10_000)
+/// <param name="CopyDirectory">Where PID 1 keeps the kernel logs of the last boots, or <see langword="null"/>.</param>
+internal sealed record LogStoreOptions(string Directory, long MaxBytes, string BootId, string Kernel, long RetryDelayMs = 10_000, string? CopyDirectory = null)
 {
     /// <summary>
     /// Limits <paramref name="maxBytes"/> to a tenth of the file system. SQLite needs free space even to delete messages, so a log
@@ -62,6 +62,8 @@ internal sealed class LogStore : IDisposable
     private const int PageSize = 4096;
     private const long FlushIntervalMs = 10_000;
 
+    internal const string OverwrittenText = "The kernel overwrote unread messages.";
+
     private const string Schema = """
         CREATE TABLE boot(
             id INTEGER PRIMARY KEY,
@@ -102,6 +104,8 @@ internal sealed class LogStore : IDisposable
     private readonly long _maxPages;
     private readonly List<StoredSource> _sources = [];
     private readonly StoredSource _self;
+    // The boots that have a copy of their kernel log. Their identifiers are valid GUIDs.
+    private readonly List<string> _copiedBoots = [];
     private readonly ArrayBufferWriter<byte> _json = new();
     private readonly Utf8JsonWriter _jsonWriter;
     private Database? _database;
@@ -161,7 +165,15 @@ internal sealed class LogStore : IDisposable
 
     internal void RemoveSource(StoredSource source) => _sources.Remove(source);
 
-    /// <summary>The number of the latest message of the kernel in the store. It stays when that message is removed.</summary>
+    /// <summary>Gets the source of a message of the kernel log. The kernel log does not tell the generation of System.</summary>
+    internal static LogSource GetKernelSource(KernelMessage message) => new(message.Component, string.Empty, message.Component switch
+    {
+        KernelMessage.InitComponent => "init",
+        KernelMessage.SystemComponent => "XenoAtom.Melody.System",
+        _ => "kernel",
+    }, message.ProcessId);
+
+    /// <summary>The number of the kernel log up to which the store has all messages. It stays when they are removed.</summary>
     internal long KernelSequence { get; private set; } = -1;
 
     internal void Add(StoredSource source, scoped in LogRecord record)
@@ -200,24 +212,65 @@ internal sealed class LogStore : IDisposable
         _lost++;
     }
 
-    internal void Add(StoredSource source, DateTime time, TimeSpan monotonicTime, LogLevel level, string logger, string text, long kernelSequence = -1)
+    internal void Add(StoredSource source, DateTime time, TimeSpan monotonicTime, LogLevel level, string logger, string text)
     {
         bool added = false;
         Run(() =>
         {
-            // The database may only just have reopened, after the server checked the cursor.
-            if (kernelSequence >= 0 && kernelSequence <= KernelSequence)
-            {
-                added = true;
-                return;
-            }
             if (!Begin(level)) return;
             Insert(source, time, monotonicTime, level, logger, text);
-            if (kernelSequence >= 0) _pendingKernelSequence = kernelSequence;
             _pending++;
             added = true;
         });
         if (!added) _lost++;
+    }
+
+    /// <summary>
+    /// Adds messages of the kernel log and the number up to which they are complete, in one transaction. Whatever commits it, a
+    /// service that starts again neither loses nor repeats one.
+    /// </summary>
+    /// <param name="messages">The messages, each with its source.</param>
+    /// <param name="bootStart">The time that the messages count from.</param>
+    /// <param name="sequence">The number that <see cref="KernelLogReader.Take"/> gave with the messages.</param>
+    internal void AddKernel(IReadOnlyList<(StoredSource Source, KernelMessage Message)> messages, DateTime bootStart, long sequence)
+    {
+        bool added = false;
+        Run(() =>
+        {
+            LogLevel level = LogLevel.Trace;
+            int count = 0;
+            foreach ((_, KernelMessage message) in messages)
+            {
+                if (IsStored(message)) continue;
+                count++;
+                if (message.Level > level) level = message.Level;
+            }
+
+            if (count == 0)
+            {
+                // The rate limit refused them all. The next service must not store them after all: the next commit has their number.
+                if (sequence > KernelSequence) _pendingKernelSequence = Math.Max(_pendingKernelSequence, sequence);
+            }
+            else
+            {
+                if (!Begin(level)) return;
+                foreach ((StoredSource source, KernelMessage message) in messages)
+                {
+                    // The database may have opened after the reader joined an already committed first line to new continuations.
+                    if (message.After(KernelSequence) is { } remaining)
+                        Insert(source, bootStart + remaining.Time, remaining.Time, remaining.Level, remaining.Logger, remaining.Text, remaining.EventId, remaining.Exception);
+                }
+
+                _pendingKernelSequence = sequence;
+                _pending += count;
+            }
+
+            added = true;
+        });
+        if (!added) _lost += messages.Count;
+
+        // The database may only just have reopened, after the server compared the numbers.
+        bool IsStored(KernelMessage message) => message.LastSequence <= KernelSequence;
     }
 
     /// <summary>Adds a message of the service itself.</summary>
@@ -290,7 +343,9 @@ internal sealed class LogStore : IDisposable
     {
         // The attempt before may have failed halfway.
         lines.Clear();
-        using Statement boots = _database!.Prepare("SELECT id, started, kernel, ended FROM boot ORDER BY id DESC LIMIT 1 OFFSET ?").Bind(1, -(long)query.Boot);
+        // The copy of an earlier boot can be stored after the start of this one.
+        using Statement boots = _database!.Prepare("SELECT id, started, kernel, ended FROM boot ORDER BY id = ? DESC, id DESC LIMIT 1 OFFSET ?")
+            .Bind(1, _boot).Bind(2, -(long)query.Boot);
         if (query.Boot > 0 || !boots.Step())
         {
             lines.Add("The log has no such boot.");
@@ -319,14 +374,8 @@ internal sealed class LogStore : IDisposable
         var found = new List<string>();
         while (messages.Step())
         {
-            var line = new StringBuilder();
-            line.Append(CultureInfo.InvariantCulture, $"[{messages.GetInt64(0) / 1000,8}ms] [{SystemLog.Tag((LogLevel)messages.GetInt64(1))}] [{messages.GetText(2)}] ");
-            // The kernel has no loggers.
-            if (messages.GetText(3) is { Length: > 0 } logger) line.Append('[').Append(logger.Replace('\n', ' ')).Append("] ");
-            if (messages.GetText(4) is { } eventId) line.Append('#').Append(eventId).Append(' ');
-            line.Append(messages.GetText(5)!.Replace('\n', ' '));
-            if (messages.GetText(6) is { } exception) line.Append("\n    ").Append(exception.TrimEnd().ReplaceLineEndings("\n    "));
-            found.Add(SystemLog.CleanLines(line.ToString()));
+            found.Add(SystemLog.Format(messages.GetInt64(0) / 1000, (LogLevel)messages.GetInt64(1), messages.GetText(2)!, messages.GetText(3)!,
+                messages.GetText(4), messages.GetText(5)!, messages.GetText(6)));
         }
 
         found.Reverse();
@@ -453,6 +502,14 @@ internal sealed class LogStore : IDisposable
         _freeCount = database.Prepare("PRAGMA freelist_count");
         _deleteOldest = database.Prepare("DELETE FROM log WHERE id <= (SELECT min(id) + (max(id) - min(id)) / 20 FROM log)");
 
+        // A restart may import enough old messages to trim every message of this boot. Protect its row and its sequence before
+        // importing, even if PID 1 could not create its copy. A new boot still gets its row after the older copies.
+        using (Statement current = database.Prepare("SELECT id FROM boot WHERE boot_id=?").Bind(1, _options.BootId))
+            current.StepOnce(out _boot);
+
+        // Before the row of a new boot: a query for an earlier boot counts the rows.
+        ImportCopies();
+
         // The service can start more than once in a boot.
         using (Statement boot = database.Prepare("""
             INSERT INTO boot(boot_id, started, kernel) VALUES(?, ?, ?)
@@ -469,21 +526,91 @@ internal sealed class LogStore : IDisposable
         foreach (StoredSource source in _sources) Register(source);
     }
 
-    private void Register(StoredSource stored)
+    // What PID 1 copied while no service stored it: a System that never started, or the last messages before a reboot. The copy of
+    // this boot has what the kernel may have overwritten since.
+    private void ImportCopies()
     {
-        LogSource source = stored.Source;
-        using Statement find = _database!.Prepare("SELECT id FROM source WHERE boot=? AND component=? AND generation=? AND process=? AND pid=?")
-            .Bind(1, _boot).Bind(2, source.Component).Bind(3, source.Generation).Bind(4, source.Process).Bind(5, source.ProcessId);
-        if (find.StepOnce(out long id))
+        _copiedBoots.Clear();
+        if (_options.CopyDirectory is null) return;
+        List<KernelLogCopyFile> copies = KernelLogCopyFile.List(_options.CopyDirectory, static error => Console.Error.WriteLine($"melody-log: {error}"));
+        _copiedBoots.AddRange(copies.Select(static copy => copy.Header.BootId));
+        // The limit can be lower than before, or the service ended after a commit.
+        RemoveOldest();
+        foreach (KernelLogCopyFile copy in copies.OrderBy(copy => copy.Header.BootId == _options.BootId))
         {
-            stored.Id = id;
-            return;
+            try
+            {
+                Import(copy);
+            }
+            catch (Exception ex) when (ex is not DatabaseException { Code: SQLITE_CORRUPT or SQLITE_NOTADB })
+            {
+                // An old message must not prevent the new ones. The next start continues with this copy.
+                Report(ex);
+                if (_database!.InTransaction) _database.Execute("ROLLBACK");
+            }
+        }
+    }
+
+    private void Import(KernelLogCopyFile copy)
+    {
+        KernelLogCopyHeader header = copy.Header;
+        long boot = 0, last = -1;
+        using (Statement find = _database!.Prepare("SELECT id, kernel_sequence FROM boot WHERE boot_id=?").Bind(1, header.BootId))
+        {
+            while (find.Step()) (boot, last) = (find.GetInt64(0), find.GetInt64(1));
         }
 
+        foreach ((IReadOnlyList<KernelMessage> messages, long sequence, bool hasGap) in copy.Read(last))
+        {
+            // Everything of this copy is stored.
+            if (sequence <= last) return;
+            _database.Execute("BEGIN IMMEDIATE");
+            if (boot == 0)
+            {
+                using Statement add = _database.Prepare("INSERT INTO boot(boot_id, started, kernel) VALUES(?, ?, ?)")
+                    .Bind(1, header.BootId).Bind(2, ToMicroseconds(header.Started)).Bind(3, header.Kernel);
+                add.Step();
+                boot = _database.LastInsertedId;
+            }
+
+            // Only for this transaction: RemoveOldest also removes sources without messages.
+            var sources = new Dictionary<LogSource, StoredSource>();
+            if (hasGap)
+            {
+                TimeSpan time = messages.Count > 0 ? messages[0].Time : TimeSpan.Zero;
+                Insert(GetSource(_self.Source), header.Started + time, time, LogLevel.Warn, "log", OverwrittenText);
+            }
+
+            foreach (KernelMessage message in messages)
+            {
+                Insert(GetSource(GetKernelSource(message)), header.Started + message.Time, message.Time, message.Level, message.Logger, message.Text, message.EventId, message.Exception);
+            }
+
+            using (Statement update = _database.Prepare("UPDATE boot SET kernel_sequence=? WHERE id=?").Bind(1, sequence).Bind(2, boot)) update.Step();
+            _database.Execute("COMMIT");
+            last = sequence;
+            RemoveOldest();
+
+            StoredSource GetSource(LogSource source)
+            {
+                if (!sources.TryGetValue(source, out StoredSource? stored)) sources.Add(source, stored = new StoredSource(source) { Id = FindOrAddSource(boot, source) });
+                return stored;
+            }
+        }
+    }
+
+    private void Register(StoredSource stored) => stored.Id = FindOrAddSource(_boot, stored.Source);
+
+    private long FindOrAddSource(long boot, LogSource source)
+    {
+        using Statement find = _database!.Prepare("SELECT id FROM source WHERE boot=? AND component=? AND generation=? AND process=? AND pid=?")
+            .Bind(1, boot).Bind(2, source.Component).Bind(3, source.Generation).Bind(4, source.Process).Bind(5, source.ProcessId);
+        if (find.StepOnce(out long id)) return id;
+
         using Statement add = _database.Prepare("INSERT INTO source(boot, component, generation, process, pid) VALUES(?, ?, ?, ?, ?)")
-            .Bind(1, _boot).Bind(2, source.Component).Bind(3, source.Generation).Bind(4, source.Process).Bind(5, source.ProcessId);
+            .Bind(1, boot).Bind(2, source.Component).Bind(3, source.Generation).Bind(4, source.Process).Bind(5, source.ProcessId);
         add.Step();
-        stored.Id = _database.LastInsertedId;
+        return _database.LastInsertedId;
     }
 
     /// <summary>Starts a transaction, or continues the current one.</summary>
@@ -514,10 +641,13 @@ internal sealed class LogStore : IDisposable
         _durable = durable;
     }
 
-    private void Insert(StoredSource source, DateTime time, TimeSpan monotonicTime, LogLevel level, string logger, string text)
+    private void Insert(StoredSource source, DateTime time, TimeSpan monotonicTime, LogLevel level, string logger, string text, int? eventId = null, string? exception = null)
     {
-        _insert!.Bind(1, source.Id).Bind(2, ToMicroseconds(time)).Bind(3, (long)monotonicTime.TotalMicroseconds).Bind(4, (int)level).Bind(5, logger)
-            .BindNull(6).BindNull(7).Bind(8, text).BindNull(9).BindNull(10).Step();
+        Statement insert = _insert!;
+        insert.Bind(1, source.Id).Bind(2, ToMicroseconds(time)).Bind(3, (long)monotonicTime.TotalMicroseconds).Bind(4, (int)level).Bind(5, logger);
+        if (eventId is int id) insert.Bind(6, id);
+        else insert.BindNull(6);
+        insert.BindNull(7).Bind(8, text).Bind(9, exception).BindNull(10).Step();
     }
 
     // SQLite uses the freed pages again, so the file keeps its size without a vacuum.
@@ -532,10 +662,12 @@ internal sealed class LogStore : IDisposable
 
         if (!removed) return;
         string live = string.Join(',', _sources.Select(static source => source.Id));
+        // Without its row, the copy of a boot would be read again, as a new boot.
+        string copied = string.Join(',', _copiedBoots.Select(static boot => $"'{boot}'"));
         _database!.Execute(string.Create(CultureInfo.InvariantCulture, $"""
             BEGIN IMMEDIATE;
             DELETE FROM source WHERE id NOT IN ({live}) AND NOT EXISTS (SELECT 1 FROM log WHERE log.source = source.id);
-            DELETE FROM boot WHERE id <> {_boot} AND NOT EXISTS (SELECT 1 FROM source WHERE source.boot = boot.id);
+            DELETE FROM boot WHERE id <> {_boot} AND boot_id NOT IN ({copied}) AND NOT EXISTS (SELECT 1 FROM source WHERE source.boot = boot.id);
             COMMIT
             """));
     }

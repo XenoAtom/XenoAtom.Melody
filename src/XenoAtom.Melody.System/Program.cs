@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Globalization;
 using System.Runtime.InteropServices;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
@@ -23,7 +24,10 @@ public static class Program
     /// </summary>
     public static async Task<int> Main()
     {
-        _ = SystemLog.Start(Console.Out, service: LogServiceWriter.FromEnvironment());
+        // The log service reads the kernel log, also when it starts later. The process id tells one System of this boot from the next.
+        KernelLog? kernelLog = KernelLog.TryOpen(string.Create(CultureInfo.InvariantCulture, $"{KernelLog.SystemSource}[{Environment.ProcessId}]"));
+        _ = SystemLog.Start(Console.Out, kernelLog);
+        if (kernelLog is null) Log.Warn("The kernel log is not available: the messages of this process are not stored.");
         AppDomain.CurrentDomain.UnhandledException += static (_, e) => Log.Fatal(e.ExceptionObject, "Unhandled exception.");
         var options = new MelodySystemHostOptions
         {
@@ -37,6 +41,10 @@ public static class Program
         {
             BootConfig bootConfig = BootConfig.LoadFromProcCmdline();
             SystemTestCrash.CrashAtStart(bootConfig, ReadinessSignaler.ReadGenerationIdFromEnvironment());
+            // First, so that the log has what happens to the display and the devices.
+            using var logService = new LogServiceHost();
+            logService.Start();
+            options.LogQuery = logService.Query;
             await using var host = new MelodySystemHost(options);
             using var cts = new CancellationTokenSource();
             using PosixSignalRegistration? sigTerm = TryRegisterSignal(PosixSignal.SIGTERM, () =>
@@ -50,8 +58,13 @@ public static class Program
                 cts.Cancel();
             });
 
-            _ = SystemTestCrash.CrashWhenReadyAsync(bootConfig, host.GenerationId, () => host.IsReadySignaled, cts.Token);
-            return await host.RunAsync(cts.Token).ConfigureAwait(false);
+            _ = SystemTestCrash.CrashWhenReadyAsync(bootConfig, host.GenerationId, () => host.IsReadySignaled, logService.Kill, cts.Token);
+            await SystemTestCrash.HangAtStartAsync(bootConfig, host.GenerationId, cts.Token).ConfigureAwait(false);
+            int exitCode = await host.RunAsync(cts.Token).ConfigureAwait(false);
+            // PID 1 asked, so the machine stops. System also ends by itself, for a rebuild: then the boot goes on, and the service ends
+            // when it sees the end of this process. PID 1 also stops a System that did not get ready, and the boot then goes on too.
+            if (cts.IsCancellationRequested && host.IsReadySignaled) logService.Stop();
+            return exitCode;
         }
         catch (Exception ex)
         {

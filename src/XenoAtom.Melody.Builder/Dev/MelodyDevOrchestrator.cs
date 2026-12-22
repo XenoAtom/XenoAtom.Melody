@@ -985,7 +985,7 @@ public static class MelodyDevOrchestrator
         var consoleArg = options.EnableFramebufferConsole
             ? $"console=tty0 console={consoleDev}"
             : $"console={consoleDev}";
-        var cmdline = $"{consoleArg} rdinit=/init {KernelCommandLine.CrashDiagnostics}";
+        var cmdline = $"{consoleArg} rdinit=/init {KernelCommandLine.Diagnostics}";
         if (!options.VerboseKernel)
         {
             cmdline += " loglevel=3";

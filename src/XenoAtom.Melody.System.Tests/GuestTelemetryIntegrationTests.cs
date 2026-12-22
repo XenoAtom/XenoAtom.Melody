@@ -127,6 +127,7 @@ public sealed class GuestTelemetryIntegrationTests
                 EnableLinuxInputDevices = false,
                 ExitOnRebuildRequest = true,
                 FrameInterval = TimeSpan.FromMilliseconds(10),
+                LogQuery = static (boot, warningsOnly, count) => $"boot={boot} warnings={warningsOnly} count={count}",
             });
 
             using var runCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -177,6 +178,8 @@ public sealed class GuestTelemetryIntegrationTests
             }
 
             CollectionAssert.AreEquivalent(new[] { "ping", "cycle-theme", "self-test", "rebuild" }, buttonIds.ToArray());
+
+            Assert.AreEqual("boot=-1 warnings=True count=7", (await mcpClient.LogsAsync(-1, warningsOnly: true, count: 7, runCts.Token)).Text);
 
             // 2. guest_sync stages files atomically with SHA-256 verification.
             McpSyncResult sync = await mcpClient.SyncFilesAsync(

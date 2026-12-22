@@ -23,6 +23,28 @@ public sealed class SystemTestCrashTests
     }
 
     [TestMethod]
+    [DataRow("melody.test_crash=log-service,dev-2")]
+    [DataRow("melody.test_crash=system-start")]
+    [DataRow("quiet")]
+    public async Task TheLogServiceIsOnlyKilledWhenAsked(string commandLine)
+    {
+        // The other generation never becomes ready here, so a wait for it would not end.
+        await SystemTestCrash.CrashWhenReadyAsync(BootConfig.Parse(commandLine), "dev-1", static () => false, static () => Assert.Fail("Nobody asked."), CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [TestMethod]
+    public async Task AHangEndsWhenPid1StopsTheProcess()
+    {
+        using var stop = new CancellationTokenSource();
+        Assert.IsTrue(SystemTestCrash.HangAtStartAsync(BootConfig.Parse("melody.test_crash=system-start"), "dev-1", stop.Token).IsCompletedSuccessfully);
+        Task hang = SystemTestCrash.HangAtStartAsync(BootConfig.Parse("melody.test_crash=system-hang"), "dev-1", stop.Token);
+        Assert.IsFalse(hang.IsCompleted);
+        await stop.CancelAsync();
+        await hang.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [TestMethod]
     public void OnlyTheFirstProcessOfABootCrashes()
     {
         string marker = Path.Combine(Path.GetTempPath(), $"melody-test-crash-{Guid.NewGuid():N}");

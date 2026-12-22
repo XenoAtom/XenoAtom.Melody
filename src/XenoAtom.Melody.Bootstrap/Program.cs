@@ -25,10 +25,9 @@ public static class Program
     public static async Task<int> Main()
     {
         // The kernel log first, without XenoAtom.Logging: whatever ends PID 1, the kernel panics and saves it for the next boot.
-        KernelLog? kernelLog = KernelLog.TryOpen("melody-init");
+        KernelLog? kernelLog = KernelLog.TryOpen(KernelLog.InitSource);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => kernelLog?.Write(LogLevel.Fatal, FormatUnhandledException(e.ExceptionObject));
-        using var logService = new LogServiceHost();
-        _ = SystemLog.Start(Console.Out, kernelLog, logService.CreateWriter());
+        _ = SystemLog.Start(Console.Out, kernelLog);
 
         // Mount /proc before reading /proc/cmdline so kernel boot flags (melody.*) are visible at PID 1.
         _ = EarlySystemInit.EnsureProcMounted();
@@ -36,7 +35,7 @@ public static class Program
 
         var generationStore = new GenerationStore("/melody/bin", config.MaxAttempts);
         var buildOptions = new BuildWorkerOptions();
-        var platform = new LinuxBootstrapPlatform(generationStore, buildOptions) { LogService = logService };
+        var platform = new LinuxBootstrapPlatform(generationStore, buildOptions);
 
         var controller = new BootstrapController(
             config,
@@ -105,10 +104,11 @@ public static class Program
     private static async Task KeepInitAliveAsync(LinuxBootstrapPlatform platform, BootstrapController controller)
     {
         Log.Error("PID 1 cannot exit. Remaining alive to reap children and handle reboot signals.");
-        while (true)
+        for (int second = 0; ; second++)
         {
+            // Also why PID 1 cannot continue: nobody else stores it before the power is cut.
+            if (second % 10 == 0) platform.CopyKernelLog();
             platform.ReapOrphanedChildren();
-            controller.SuperviseLogService();
             _ = platform.PollHotplugEvents();
             if (controller.RequestedShutdownCommand is { } command) platform.ExecuteReboot(command);
             await Task.Delay(TimeSpan.FromSeconds(1)).ConfigureAwait(false);

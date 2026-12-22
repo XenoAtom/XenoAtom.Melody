@@ -238,7 +238,7 @@ The last step. The property `MelodyRuntimeAsync=false` disappears from `XenoAtom
 | `A_new_device_gets_its_rights` | A USB mouse is added over QMP (`device_add`): `IDevices` reports it, and its file has the group `input` and mode 0660 |
 | `Crash_and_device_services_can_restart` | Both are killed. A crash and a new device right after that are not lost. |
 
-The boot tests of the plans 1 and 2 that typed `logs -1` or `crashes` in the console call `ILog` and `ICrash`.
+The boot tests of the plans 1 and 2 that called `vm.LogsAsync` or typed `crashes` in the console call `ILog` and `ICrash`.
 
 - [ ] All tests pass, on Windows, on Melody's kernel and in QEMU.
 - [ ] `XenoAtom.Melody.Bootstrap` contains none of these names: `CrashReporter`, `MelodyInstaller`, `IsolatedBuildWorker`, `LogService`.

@@ -5,8 +5,9 @@
 using XenoAtom.Linux;
 using XenoAtom.Linux.Net;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.SystemHost;
 
-namespace XenoAtom.Melody.Bootstrap.Tests;
+namespace XenoAtom.Melody.System.Tests;
 
 [TestClass]
 public sealed class LogServiceHostTests
@@ -41,6 +42,20 @@ public sealed class LogServiceHostTests
         Assert.IsFalse(sources[^1].Socket.IsClosed);
         host.Stop();
         Assert.IsTrue(sources.All(static source => source.Socket.IsClosed));
+    }
+
+    [TestMethod]
+    public void DisposeClosesTheSocketsWithoutAStop()
+    {
+        var host = new LogServiceHost();
+        LogServiceHost.Source source = EndSource(host, 7, sent: true);
+        LogServiceHost.Source? late;
+        using (host.OpenSource(out late)) host.Dispose();
+        Assert.IsTrue(source.Socket.IsClosed);
+        Assert.IsNull(host.OpenSource(out _), "No process gets a socket that nobody reads.");
+        host.Register(late!, new LogSource("late", "gen", "process", 8));
+        Assert.IsTrue(late!.Socket.IsClosed);
+        host.Stop();
     }
 
     [TestMethod]
