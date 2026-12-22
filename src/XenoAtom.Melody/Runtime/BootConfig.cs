@@ -130,7 +130,7 @@ public sealed class BootConfig
 
     /// <summary>
     /// Gets a value indicating whether a crash also leaves a full core dump, which holds the memory of the process
-    /// (<c>melody.crash_dumps=1</c>). It needs persistent storage. A crash always leaves a short report.
+    /// (<c>melody.crash_dumps=1</c>). It needs persistent storage. Short reports do not depend on this option.
     /// </summary>
     public bool CrashDumpsEnabled { get; }
 

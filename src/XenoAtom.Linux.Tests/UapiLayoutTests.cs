@@ -100,6 +100,8 @@ public sealed class UapiLayoutTests
         Assert.AreEqual(16, OffsetOf<PidFdInfo>(nameof(PidFdInfo.Pid)));
         Assert.AreEqual(60, OffsetOf<PidFdInfo>(nameof(PidFdInfo.ExitStatus)));
         Assert.AreEqual(64, OffsetOf<PidFdInfo>(nameof(PidFdInfo.CoreDumpState)));
+        Assert.AreEqual(68, OffsetOf<PidFdInfo>(nameof(PidFdInfo.CoreDumpSignal)));
+        Assert.AreEqual(72, OffsetOf<PidFdInfo>(nameof(PidFdInfo.CoreDumpCode)));
         Assert.AreEqual(80, OffsetOf<PidFdInfo>(nameof(PidFdInfo.Supported)));
         Assert.AreEqual(0xC058FF0Bu, PidFd.IoctlGetInfo);
 

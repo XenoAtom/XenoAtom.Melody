@@ -26,7 +26,7 @@ internal sealed class CrashReport
     internal string Component { get; set; } = UnknownComponent;
 
     /// <summary>Gets the generation that runs.</summary>
-    internal string? GenerationId { get; init; }
+    internal string? GenerationId { get; set; }
 
     /// <summary>Gets the process ID.</summary>
     internal required int Pid { get; init; }

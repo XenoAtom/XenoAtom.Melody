@@ -22,7 +22,7 @@ internal sealed class ElfCoreSummary
     // include/uapi/linux/elf.h and elf-em.h, Linux 7.3.
     private const int EhdrSize = 64, PhdrSize = 56;
     private const ushort EtCore = 4, EmX64 = 62, EmArm64 = 183;
-    private const uint PtNote = 4, NtPrStatus = 1, NtSigInfo = 0x53494749, NtFile = 0x46494C45;
+    private const uint PtNote = 4, NtPrStatus = 1, NtPrPsInfo = 3, NtAuxV = 6, NtSigInfo = 0x53494749, NtFile = 0x46494C45;
 
     // struct elf_prstatus of include/linux/elfcore.h: pr_pid, and pr_reg after elf_prstatus_common.
     private const int PrStatusPidOffset = 32, PrStatusRegistersOffset = 112;
@@ -52,6 +52,9 @@ internal sealed class ElfCoreSummary
     /// <summary>Gets the architecture of the process.</summary>
     internal string Architecture { get; }
 
+    /// <summary>Smallest complete file described by the ELF headers. A killed writer can give us a clean EOF before this.</summary>
+    internal long MinimumLength { get; private set; }
+
     /// <summary>Gets the names of <see cref="Registers"/>.</summary>
     internal IReadOnlyList<string> RegisterNames { get; }
 
@@ -79,6 +82,8 @@ internal sealed class ElfCoreSummary
         if (!header.StartsWith("\u007fELF"u8) || header[4] != 2 || header[5] != 1 ||
             BinaryPrimitives.ReadUInt16LittleEndian(header[16..]) != EtCore || machine is not (EmX64 or EmArm64) ||
             BinaryPrimitives.ReadUInt64LittleEndian(header[32..]) != EhdrSize ||
+            BinaryPrimitives.ReadUInt16LittleEndian(header[52..]) != EhdrSize ||
+            BinaryPrimitives.ReadUInt16LittleEndian(header[54..]) != PhdrSize ||
             BinaryPrimitives.ReadUInt32LittleEndian(note) != PtNote)
         {
             throw new InvalidDataException("The core dump does not start with the ELF header of a supported architecture and its notes.");
@@ -86,13 +91,31 @@ internal sealed class ElfCoreSummary
 
         ulong notesOffset = BinaryPrimitives.ReadUInt64LittleEndian(note[8..]);
         ulong remaining = BinaryPrimitives.ReadUInt64LittleEndian(note[32..]);
-        if (notesOffset < EhdrSize + PhdrSize || notesOffset > MaxNotesOffset)
+        ushort count = BinaryPrimitives.ReadUInt16LittleEndian(header[56..]);
+        if (notesOffset < EhdrSize + PhdrSize || notesOffset > MaxNotesOffset ||
+            (notesOffset - EhdrSize) % PhdrSize != 0 || count != Math.Min((notesOffset - EhdrSize) / PhdrSize, ushort.MaxValue))
         {
             throw new InvalidDataException($"The notes of the core dump are at an unsupported offset ({notesOffset}).");
         }
 
         var summary = machine == EmX64 ? new ElfCoreSummary("x86_64", X64Registers) : new ElfCoreSummary("aarch64", Arm64Registers);
-        Skip(stream, (int)notesOffset - header.Length);
+        summary.MinimumLength = SegmentEnd(notesOffset, remaining);
+        // elf_core_dump writes the segments consecutively; the last program header gives the end of the memory.
+        if (count > 1)
+        {
+            Skip(stream, (int)notesOffset - header.Length - PhdrSize);
+            Span<byte> last = header[EhdrSize..];
+            stream.ReadExactly(last);
+            long end = SegmentEnd(BinaryPrimitives.ReadUInt64LittleEndian(last[8..]), BinaryPrimitives.ReadUInt64LittleEndian(last[32..]));
+            summary.MinimumLength = Math.Max(summary.MinimumLength, end);
+        }
+
+        // Extended numbering adds one Elf64_Shdr after the memory.
+        if (count == ushort.MaxValue)
+        {
+            summary.MinimumLength = Math.Max(summary.MinimumLength, SegmentEnd(BinaryPrimitives.ReadUInt64LittleEndian(header[40..]), 64));
+        }
+
         summary.ReadNotes(stream, remaining);
         return summary;
     }
@@ -108,29 +131,44 @@ internal sealed class ElfCoreSummary
         return null;
     }
 
+    private static long SegmentEnd(ulong offset, ulong size)
+    {
+        if (offset > long.MaxValue || size > long.MaxValue - offset) throw new InvalidDataException("Invalid core dump segment range.");
+        return (long)(offset + size);
+    }
+
     private void ReadNotes(Stream stream, ulong remaining)
     {
-        Span<byte> header = stackalloc byte[12];
-        while (remaining >= (ulong)header.Length)
+        // write_note_info in fs/binfmt_elf.c: exactly these CORE notes precede the other regsets.
+        // NT_FILE is optional. Never scan an unbounded note segment or skip a large unknown payload.
+        ReadOnlySpan<uint> types = [NtPrStatus, NtPrPsInfo, NtSigInfo, NtAuxV, NtFile];
+        Span<byte> header = stackalloc byte[20]; // Elf64_Nhdr and "CORE\0" padded to four bytes
+        foreach (uint expected in types)
         {
+            if (remaining == 0 && expected == NtFile) return;
+            if (remaining < (ulong)header.Length) throw new InvalidDataException("The core dump notes are truncated.");
             stream.ReadExactly(header);
-            ulong nameBytes = Align(BinaryPrimitives.ReadUInt32LittleEndian(header));
             uint size = BinaryPrimitives.ReadUInt32LittleEndian(header[4..]);
             uint type = BinaryPrimitives.ReadUInt32LittleEndian(header[8..]);
-            ulong noteBytes = nameBytes + Align(size);
+            if (expected == NtFile && type != NtFile) return;
+            ulong padded = ((ulong)size + 3) & ~3UL;
             remaining -= (ulong)header.Length;
-            if (noteBytes > remaining || noteBytes > int.MaxValue) throw new InvalidDataException("A note of the core dump is larger than its segment.");
-            if (type == NtPrStatus && ThreadId != 0) return; // The next thread.
-
-            remaining -= noteBytes;
-            Skip(stream, (int)nameBytes);
-            if (type is not (NtPrStatus or NtSigInfo or NtFile) || size > MaxNoteBytes)
+            if (type != expected || BinaryPrimitives.ReadUInt32LittleEndian(header) != 5 || !header[12..].StartsWith("CORE\0"u8) ||
+                padded > remaining || (type != NtFile && padded > MaxNoteBytes))
             {
-                Skip(stream, (int)Align(size));
+                throw new InvalidDataException("Invalid core dump note type or size.");
+            }
+
+            // The kernel can legitimately send a file list larger than our report budget.
+            if (padded > MaxNoteBytes) return;
+            remaining -= padded;
+            if (type is NtPrPsInfo or NtAuxV)
+            {
+                Skip(stream, (int)padded);
                 continue;
             }
 
-            byte[] note = new byte[(int)Align(size)];
+            byte[] note = new byte[(int)padded];
             stream.ReadExactly(note);
             ReadOnlySpan<byte> data = note.AsSpan(0, (int)size);
             switch (type)
@@ -138,12 +176,13 @@ internal sealed class ElfCoreSummary
                 case NtPrStatus:
                     ReadThread(data);
                     break;
-                case NtSigInfo when data.Length >= Marshal.SizeOf<SigInfo>():
-                    Signal = MemoryMarshal.Read<SigInfo>(data);
+                case NtSigInfo:
+                    if (!MemoryMarshal.TryRead(data, out SigInfo signal)) throw new InvalidDataException("Truncated signal information.");
+                    Signal = signal;
                     break;
                 case NtFile:
                     ReadFiles(data);
-                    return; // The last note about the process: only more registers follow.
+                    break;
             }
         }
     }
@@ -169,10 +208,11 @@ internal sealed class ElfCoreSummary
     private void ReadFiles(ReadOnlySpan<byte> note)
     {
         const int HeaderBytes = 16, EntryBytes = 24;
-        if (note.Length < HeaderBytes) return;
+        if (note.Length < HeaderBytes) throw new InvalidDataException("The file list of the core dump is truncated.");
         ulong count = BinaryPrimitives.ReadUInt64LittleEndian(note);
         ulong pageSize = BinaryPrimitives.ReadUInt64LittleEndian(note[8..]);
-        if (count > (ulong)(note.Length - HeaderBytes) / EntryBytes) throw new InvalidDataException("The file list of the core dump is truncated.");
+        if (pageSize == 0 || count > (ulong)(note.Length - HeaderBytes) / (EntryBytes + 1))
+            throw new InvalidDataException("Invalid page size or file count in the core dump.");
 
         var files = new List<CrashMappedFile>((int)count);
         ReadOnlySpan<byte> names = note[(HeaderBytes + (int)count * EntryBytes)..];
@@ -181,7 +221,7 @@ internal sealed class ElfCoreSummary
         for (int i = 0; i < (int)count; i++)
         {
             int end = names.IndexOf((byte)0);
-            if (end < 0) break;
+            if (end < 0) throw new InvalidDataException("Unterminated file name in the core dump.");
             ReadOnlySpan<byte> name = names[..end];
             // A file has several consecutive mappings: share its name.
             if (path.Length == 0 || !name.SequenceEqual(previous)) path = Encoding.UTF8.GetString(name);
@@ -189,17 +229,16 @@ internal sealed class ElfCoreSummary
             names = names[(end + 1)..];
 
             ReadOnlySpan<byte> entry = note.Slice(HeaderBytes + i * EntryBytes, EntryBytes);
-            files.Add(new CrashMappedFile(
-                BinaryPrimitives.ReadUInt64LittleEndian(entry),
-                BinaryPrimitives.ReadUInt64LittleEndian(entry[8..]),
-                unchecked(BinaryPrimitives.ReadUInt64LittleEndian(entry[16..]) * pageSize),
-                path));
+            ulong start = BinaryPrimitives.ReadUInt64LittleEndian(entry);
+            ulong limit = BinaryPrimitives.ReadUInt64LittleEndian(entry[8..]);
+            ulong pages = BinaryPrimitives.ReadUInt64LittleEndian(entry[16..]);
+            if (limit <= start || pages > (ulong.MaxValue - (limit - start - 1)) / pageSize)
+                throw new InvalidDataException("Invalid mapped file range in the core dump.");
+            files.Add(new CrashMappedFile(start, limit, pages * pageSize, path));
         }
 
         Files = files;
     }
-
-    private static ulong Align(uint length) => ((ulong)length + 3) & ~3UL;
 
     private static void Skip(Stream stream, int count)
     {

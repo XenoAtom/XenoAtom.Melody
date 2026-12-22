@@ -85,8 +85,8 @@ public struct PidFdInfo
     public PidFdCoreDumpState CoreDumpState;
     /// <summary>Signal that caused the core dump (<c>coredump_signal</c>).</summary>
     public uint CoreDumpSignal;
-    /// <summary>Signal code of the core dump (<c>coredump_code</c>).</summary>
-    public int CoreDumpCode;
+    /// <summary>Signal code of the core dump (<c>coredump_code</c>), the bits of a signed <c>si_code</c>.</summary>
+    public uint CoreDumpCode;
     private uint _coreDumpPad;
     /// <summary>Fields the running kernel knows (<c>supported_mask</c>).</summary>
     public PidFdInfoMask Supported;

@@ -12,6 +12,7 @@ using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
 using XenoAtom.Linux.Process;
+using XenoAtom.Melody.Capabilities;
 using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.Diagnostics;
@@ -21,8 +22,8 @@ namespace XenoAtom.Melody.Diagnostics;
 /// short report of each crash. PID 1 runs it: it survives the crash of Stage 2.
 /// </summary>
 /// <remarks>
-/// A thread of its own takes one crash after the other, each within a time limit, so neither a slow disk nor a process that
-/// crashes all the time delays the caller. The crashed process waits meanwhile, and <c>SIGKILL</c> still ends it at once.
+/// One background thread receives crashes in turn. Socket reads share a deadline; queued connections and blocking
+/// filesystem operations can take longer. The crashed process waits for the transfer unless interrupted by <c>SIGKILL</c>.
 /// </remarks>
 public sealed class CrashReporter : IDisposable
 {
@@ -42,7 +43,7 @@ public sealed class CrashReporter : IDisposable
 
     private readonly BoundedRingLogger _logger;
     private readonly bool _fullDumps;
-    private readonly Dictionary<string, (long Start, int Count)> _recent = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Queue<long>> _recent = new(StringComparer.Ordinal);
     private OwnedFd? _listener;
     private volatile string? _generationId;
     private volatile bool _disposed;
@@ -50,6 +51,7 @@ public sealed class CrashReporter : IDisposable
     /// <summary>Initializes a new <see cref="CrashReporter"/>.</summary>
     /// <param name="logger">The logger that gets one line for each crash.</param>
     /// <param name="fullDumps">Whether to keep full core dumps too, when <c>/melody</c> is on a disk.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="logger"/> is null.</exception>
     public CrashReporter(BoundedRingLogger logger, bool fullDumps = false)
     {
         ArgumentNullException.ThrowIfNull(logger);
@@ -73,14 +75,19 @@ public sealed class CrashReporter : IDisposable
     /// <summary>Gets or sets the largest full dump.</summary>
     internal long MaxDumpBytes { get; set; } = CrashReportStore.MaxDumpBytes;
 
-    /// <summary>Gets or sets the directory of the reports instead of the usual ones, for tests.</summary>
-    internal string? DirectoryOverride { get; set; }
+    /// <summary>Gets the directory that replaces the one on the disk, for tests. It counts as a mounted disk.</summary>
+    internal string? DirectoryOverride { get; init; }
+
+    /// <summary>Gets the directory of the reports in memory. Tests replace it.</summary>
+    internal string RunDirectory { get; init; } = VolatileDirectory;
 
     /// <summary>
     /// Listens on the socket and makes the kernel send it every core dump. The calling process gives no core dump itself from
     /// then on: it could not receive it, and would wait for itself instead of ending.
     /// </summary>
     /// <exception cref="PlatformNotSupportedException">The host is not a supported Linux.</exception>
+    /// <exception cref="InvalidOperationException">The reporter is already listening.</exception>
+    /// <exception cref="ObjectDisposedException">The reporter has been disposed.</exception>
     /// <exception cref="LinuxException">The socket cannot be created.</exception>
     /// <exception cref="IOException">The kernel does not support the coredump socket protocol, or its settings cannot be written.</exception>
     /// <exception cref="UnauthorizedAccessException">The process is not root.</exception>
@@ -91,15 +98,16 @@ public sealed class CrashReporter : IDisposable
         CrashReportStore.CreatePrivateDirectory(VolatileDirectory);
         Listen(SocketPath);
 
-        // A cut dump keeps the small mappings, such as the stacks, when they come first.
-        if (_fullDumps) File.WriteAllText("/proc/sys/kernel/core_sort_vma", "1");
         try
         {
+            // A cut dump keeps the small mappings, such as the stacks, when they come first.
+            if (_fullDumps) File.WriteAllText("/proc/sys/kernel/core_sort_vma", "1");
             File.WriteAllText("/proc/sys/kernel/core_pattern", "@@" + SocketPath);
         }
-        catch (IOException ex)
+        catch
         {
-            throw new IOException($"The kernel refuses the coredump socket (it requires Linux 6.17 or later): {ex.Message}", ex);
+            Dispose();
+            throw;
         }
     }
 
@@ -116,9 +124,12 @@ public sealed class CrashReporter : IDisposable
     }
 
     /// <summary>Lists the reports and shows the newest one, for the recovery console.</summary>
+    /// <exception cref="IOException">A report could not be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to a report was denied.</exception>
+    /// <exception cref="LinuxException">The report could not be opened safely.</exception>
     public string Describe()
     {
-        string[] directories = DirectoryOverride is { } single ? [single] : [PersistentDirectory, VolatileDirectory];
+        string[] directories = [DirectoryOverride ?? PersistentDirectory, RunDirectory];
         var text = new StringBuilder();
         var newest = new List<string>();
         foreach (string directory in directories)
@@ -130,28 +141,31 @@ public sealed class CrashReporter : IDisposable
 
         // The numbers only order the reports of one directory.
         if (newest.MaxBy(File.GetLastWriteTimeUtc) is not { } last) return "No crash reports.";
-        return text.Append('\n').Append(File.ReadAllText(last)).ToString().TrimEnd();
+        using var reader = new StreamReader(SecureDirectory.OpenReadPath(last));
+        char[] buffer = new char[CrashReport.MaxLength];
+        int length = reader.ReadBlock(buffer, 0, buffer.Length);
+        return text.Append('\n').Append(buffer, 0, length).ToString().TrimEnd();
     }
 
     /// <summary>Creates the socket and the thread that serves it.</summary>
     internal void Listen(string socketPath)
     {
-        File.Delete(socketPath);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_listener is not null) throw new InvalidOperationException("The crash reporter is already listening.");
         OwnedFd listener = UnixSocket.Socket(SocketType.Stream | SocketType.CloExec).ThrowIfError("create the coredump socket");
         try
         {
             using FdLease lease = listener.Borrow();
             UnixSocket.Bind(lease.Fd, Encoding.UTF8.GetBytes(socketPath)).ThrowIfError("bind the coredump socket");
             UnixSocket.Listen(lease.Fd, Backlog).ThrowIfError("listen on the coredump socket");
+            _listener = listener;
+            new Thread(() => Serve(listener)) { IsBackground = true, Name = "crash-reporter" }.Start();
         }
         catch
         {
             listener.Dispose();
             throw;
         }
-
-        _listener = listener;
-        new Thread(() => Serve(listener)) { IsBackground = true, Name = "crash-reporter" }.Start();
     }
 
     private void Serve(OwnedFd listener)
@@ -165,8 +179,7 @@ public sealed class CrashReporter : IDisposable
                     using FdLease lease = listener.Borrow();
                     LinuxResult<OwnedFd> accepted = UnixSocket.Accept4(lease.Fd, SocketType.CloExec | SocketType.NonBlocking);
                     if (accepted.IsError && (_disposed || accepted.Error == LinuxError.Interrupted)) continue;
-                    using OwnedFd connection = accepted.ThrowIfError("accept a core dump");
-                    Receive(connection);
+                    Receive(accepted.ThrowIfError("accept a core dump"));
                 }
                 catch (Exception ex)
                 {
@@ -178,19 +191,19 @@ public sealed class CrashReporter : IDisposable
         }
     }
 
-    private void Receive(OwnedFd connection)
+    private CrashReport? ReadPeer(BorrowedFd socket)
     {
-        using FdLease lease = connection.Borrow();
-        UCred peer = UnixSocket.GetPeerCredentials(lease.Fd).ThrowIfError("identify a crashed process");
-        using OwnedFd pidFd = UnixSocket.GetPeerPidFd(lease.Fd).ThrowIfError("open a crashed process");
+        UCred peer = UnixSocket.GetPeerCredentials(socket).ThrowIfError("identify a crashed process");
+        using OwnedFd pidFd = UnixSocket.GetPeerPidFd(socket).ThrowIfError("open a crashed process");
         using FdLease pidLease = pidFd.Borrow();
 
         // Exit keeps the information available when the process was killed meanwhile.
         PidFdInfo info = PidFd.GetInfo(pidLease.Fd, PidFdInfoMask.CoreDump | PidFdInfoMask.Exit).ThrowIfError("read the state of a crashed process");
-        if ((info.CoreDumpState & PidFdCoreDumpState.Dumped) == 0)
+        const PidFdInfoMask required = PidFdInfoMask.CoreDump | PidFdInfoMask.CoreDumpSignal | PidFdInfoMask.CoreDumpCode;
+        if ((info.Mask & required) != required || (info.CoreDumpState & PidFdCoreDumpState.Dumped) == 0)
         {
             _logger.Warn("crash", $"Refused a connection to the coredump socket from pid {peer.Pid}, which did not crash.");
-            return;
+            return null;
         }
 
         var report = new CrashReport
@@ -198,79 +211,105 @@ public sealed class CrashReporter : IDisposable
             Pid = peer.Pid,
             Uid = peer.Uid,
             Signal = (int)info.CoreDumpSignal,
-            SignalCode = info.CoreDumpCode,
+            SignalCode = unchecked((int)info.CoreDumpCode),
             Time = DateTimeOffset.UtcNow,
             Uptime = TimeSpan.FromMilliseconds(Environment.TickCount64),
-            GenerationId = GenerationId,
         };
 
-        // The process waits for the acknowledgment, so /proc/<pid> is its own as long as it still exists afterwards.
+        // SO_PEERCRED and SO_PEERPIDFD refer to the same struct pid. The numeric pid can be reused after SIGKILL:
+        // never read an already reaped peer, and only keep /proc data if the same pidfd still identifies it afterwards.
+        if ((info.Mask & PidFdInfoMask.Pid) == 0 || info.Pid != peer.Pid) return report;
+        report.GenerationId = GenerationId;
         ReadProcess(report, $"/proc/{peer.Pid.ToString(CultureInfo.InvariantCulture)}");
-        if (PidFd.GetInfo(pidLease.Fd, PidFdInfoMask.Pid).IsError)
-        {
-            report.Component = CrashReport.UnknownComponent;
-            report.Name = report.CommandLine = report.Threads = report.ResidentMemory = null;
-        }
-
-        Receive(connection, report);
+        ValidateProcess(report, pidLease.Fd);
+        return report;
     }
 
-    /// <summary>Takes the core dump of a crashed process from the kernel, closes the connection and writes the report.</summary>
-    internal void Receive(OwnedFd connection, CrashReport report)
+    internal static void ValidateProcess(CrashReport report, BorrowedFd pidFd)
     {
-        string directory = DirectoryOverride ?? (IsDiskMount("/melody") ? PersistentDirectory : VolatileDirectory);
-        bool fullDump = _fullDumps && directory != VolatileDirectory;
-        using var stream = new CoreDumpStream(connection, fullDump ? DumpTimeout : ReportTimeout);
-        if (!TryCount(report.Component))
-        {
-            try
-            {
-                stream.Accept(CoreDumpMode.Reject);
-            }
-            catch (Exception ex) when (ex is IOException or LinuxException or TimeoutException)
-            {
-                // Closing the connection rejects the dump too.
-            }
+        var current = PidFd.GetInfo(pidFd, PidFdInfoMask.Pid);
+        if (current.IsSuccess && (current.Value.Mask & PidFdInfoMask.Pid) != 0 && current.Value.Pid == report.Pid) return;
 
-            connection.Dispose();
-            return;
-        }
+        report.Component = CrashReport.UnknownComponent;
+        report.GenerationId = report.Name = report.CommandLine = report.Threads = report.ResidentMemory = null;
+    }
 
-        var store = new CrashReportStore(directory);
+    /// <summary>Takes a core dump, closes the connection and writes the report. Tests provide the peer of a simulated kernel.</summary>
+    internal void Receive(OwnedFd connection, CrashReport? report = null)
+    {
+        long start = Stopwatch.GetTimestamp();
+        CrashReportStore store;
+        bool onDisk;
         string? name = null;
         CrashDumpFile? dump = null;
         try
         {
-            try
+            // Use one lease for both peer identification and the transfer. Disposing an OwnedFd alone does not close
+            // a leased socket, so release both before flushing the files.
+            using (connection)
             {
-                name = store.Prepare(report.Component, report.Pid);
-                if (fullDump) stream.Copy = (dump = store.CreateDump(name, MaxDumpBytes)).Input;
-                stream.Accept(CoreDumpMode.Kernel);
-                report.Core = ElfCoreSummary.Read(stream);
-                if (dump is not null) CopyRest(stream, dump, report);
-            }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or LinuxException or TimeoutException or UnauthorizedAccessException)
-            {
-                // The process was killed, the kernel gave up or the disk is full. What is known stays worth a report.
-                report.Incomplete = ex.Message;
-            }
-            finally
-            {
-                // The process ends now, whatever the disk does next.
-                connection.Dispose();
-            }
+                using FdLease socket = connection.Borrow();
+                report ??= ReadPeer(socket.Fd);
+                if (report is null) return;
 
-            if (dump is not null && stream.Position > 0) report.Dump = CompleteDump(dump, stream.Position);
-            string path = store.Write(name ?? store.Prepare(report.Component, report.Pid), report);
-            _logger.Error("crash", $"{report.Summarize()} Report: {path}");
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            _logger.Error("crash", $"{report.Summarize()} The report cannot be written: {ex.Message}");
+                bool accept = TryCount(report.Component, Environment.TickCount64);
+                onDisk = accept && (DirectoryOverride is not null || IsDiskMount("/melody"));
+                store = new CrashReportStore(onDisk ? DirectoryOverride ?? PersistentDirectory : RunDirectory);
+                bool fullDump = onDisk && _fullDumps;
+                using var stream = new CoreDumpStream(socket.Fd, start, fullDump ? DumpTimeout : ReportTimeout);
+                try
+                {
+                    stream.Accept(accept ? CoreDumpMode.Kernel : CoreDumpMode.Reject);
+                    if (!accept) return;
+
+                    if (fullDump) stream.Copy = dump = TryOpenDump(store, report, out name);
+                    report.Core = ElfCoreSummary.Read(stream);
+                    if (dump is not null) CopyRest(stream, dump, report);
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or LinuxException or TimeoutException)
+                {
+                    if (!accept) return; // Closing the socket also rejects the dump.
+                    report.Incomplete = ex.Message;
+                }
+            }
         }
         finally
         {
-            dump?.Dispose();
+            if (dump is not null && report is not null) report.Dump = CompleteDump(dump);
+        }
+
+        if (!TryWriteReport(store, name, report) && onDisk)
+            TryWriteReport(new CrashReportStore(RunDirectory), null, report);
+    }
+
+    private CrashDumpFile? TryOpenDump(CrashReportStore store, CrashReport report, out string? name)
+    {
+        name = null;
+        try
+        {
+            name = store.Prepare(report.Component, report.Pid);
+            return store.CreateDump(name, MaxDumpBytes);
+        }
+        catch (Exception ex) when (IsStorageError(ex))
+        {
+            // A failed full dump must not cost us the notes.
+            report.Dump = $"not kept: {ex.Message}";
+            return null;
+        }
+    }
+
+    private bool TryWriteReport(CrashReportStore store, string? name, CrashReport report)
+    {
+        try
+        {
+            string path = store.Write(name ?? store.Prepare(report.Component, report.Pid), report);
+            _logger.Error("crash", $"{report.Summarize()} Report: {path}");
+            return true;
+        }
+        catch (Exception ex) when (IsStorageError(ex))
+        {
+            _logger.Error("crash", $"{report.Summarize()} The report cannot be written: {ex.Message}");
+            return false;
         }
     }
 
@@ -279,12 +318,14 @@ public sealed class CrashReporter : IDisposable
         byte[] buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
         try
         {
-            while (stream.Read(buffer) > 0)
+            while (dump.Error is null && !dump.IsFull && stream.Read(buffer) > 0)
             {
-                if (!dump.IsFull) continue;
-                report.Incomplete = "the full dump reached its size limit";
-                return;
+                // CoreDumpStream copies each read into the dump, including the headers and notes.
             }
+
+            if (dump.IsFull) report.Incomplete = "the full dump reached its size limit";
+            else if (dump.Error is null && report.Core is { } core && stream.Position < core.MinimumLength)
+                report.Incomplete = "the full dump ended early";
         }
         finally
         {
@@ -292,36 +333,50 @@ public sealed class CrashReporter : IDisposable
         }
     }
 
-    private static string CompleteDump(CrashDumpFile dump, long received)
+    private static bool IsStorageError(Exception ex) => ex is IOException or UnauthorizedAccessException or LinuxException;
+
+    private static string CompleteDump(CrashDumpFile dump)
     {
         try
         {
-            (string name, long bytes) = dump.Complete();
-            return string.Create(CultureInfo.InvariantCulture, $"{name}, {bytes} bytes for {received} bytes of core dump");
+            using (dump)
+            {
+                (string name, long bytes) = dump.Complete();
+                return string.Create(CultureInfo.InvariantCulture, $"{name}, {bytes} bytes for {dump.BytesKept} bytes of core dump");
+            }
         }
-        catch (IOException ex)
+        catch (Exception ex) when (IsStorageError(ex))
         {
             return $"not kept: {ex.Message}";
         }
     }
 
     // A component that keeps crashing must not keep PID 1 busy or fill the log.
-    private bool TryCount(string component)
+    internal bool TryCount(string component, long now)
     {
-        (long start, int count) = _recent.GetValueOrDefault(component);
-        if (count == 0 || Stopwatch.GetElapsedTime(start) > TimeSpan.FromMinutes(1))
+        const int Minute = 60_000;
+        if (!_recent.TryGetValue(component, out Queue<long>? times))
         {
-            if (_recent.Count >= 256) _recent.Clear();
-            (start, count) = (Stopwatch.GetTimestamp(), 0);
+            // Do not reset the quotas of active components when the table fills.
+            if (_recent.Count >= 256)
+            {
+                foreach (var pair in _recent)
+                {
+                    if (now - pair.Value.Last() >= Minute) _recent.Remove(pair.Key);
+                }
+
+                if (_recent.Count >= 256) return false;
+            }
+
+            _recent[component] = times = new Queue<long>(MaxReportsPerMinute);
         }
 
-        _recent[component] = (start, ++count);
-        if (count == MaxReportsPerMinute + 1)
-        {
-            _logger.Warn("crash", $"Component '{component}' keeps crashing: no more reports of it for a minute.");
-        }
-
-        return count <= MaxReportsPerMinute;
+        while (times.TryPeek(out long oldest) && now - oldest >= Minute) times.Dequeue();
+        if (times.Count == MaxReportsPerMinute) return false;
+        times.Enqueue(now);
+        if (times.Count == MaxReportsPerMinute)
+            _logger.Warn("crash", $"Component '{component}' keeps crashing: the report limit for one minute has been reached.");
+        return true;
     }
 
     /// <summary>Reads what <c>/proc</c> tells about a process. What cannot be read stays unknown.</summary>
@@ -363,7 +418,9 @@ public sealed class CrashReporter : IDisposable
             if (!line.StartsWith(Prefix, StringComparison.Ordinal)) continue;
             string name = line[Prefix.Length..].Split('/')[0];
             int suffix = name.LastIndexOf('-');
-            return suffix > 0 && name.Length - suffix == 9 ? name[..suffix] : name;
+            if (suffix <= 0 || name.Length - suffix != 9 || name.AsSpan(suffix + 1).ContainsAnyExcept("0123456789abcdefABCDEF")) return null;
+            string component = name[..suffix];
+            return ComponentManifest.IsValidLogicalName(component) ? component : null;
         }
 
         return null;
@@ -380,26 +437,27 @@ public sealed class CrashReporter : IDisposable
 
 /// <summary>
 /// The connection of the kernel for one core dump: the request and acknowledge protocol of <c>include/uapi/linux/coredump.h</c>,
-/// then the bytes of the core dump. The time limit covers the whole connection.
+/// then the bytes of the core dump. All socket reads share one deadline.
 /// </summary>
 internal sealed class CoreDumpStream : Stream
 {
     private const int MaxRequestBytes = 4096;
 
-    private readonly OwnedFd _connection;
+    private readonly BorrowedFd _connection;
     private readonly TimeSpan _timeout;
-    private readonly long _start = Stopwatch.GetTimestamp();
+    private readonly long _start;
     private long _position;
 
     /// <summary>Initializes a stream over a non-blocking socket, which the caller keeps.</summary>
-    internal CoreDumpStream(OwnedFd connection, TimeSpan timeout)
+    internal CoreDumpStream(BorrowedFd connection, long start, TimeSpan timeout)
     {
         _connection = connection;
+        _start = start;
         _timeout = timeout;
     }
 
-    /// <summary>Gets or sets a stream that gets a copy of all the bytes of the core dump.</summary>
-    internal Stream? Copy { get; set; }
+    /// <summary>Gets or sets the optional copy of the core dump.</summary>
+    internal CrashDumpFile? Copy { get; set; }
 
     /// <summary>Answers the request of the kernel with <paramref name="mode"/>.</summary>
     /// <exception cref="IOException">The process was killed, or the kernel does not support or accept the mode.</exception>
@@ -418,11 +476,8 @@ internal sealed class CoreDumpStream : Stream
         ReceiveExactly(new byte[(int)request.Size - known]);
 
         var ack = new CoreDumpAck { Size = (uint)Marshal.SizeOf<CoreDumpAck>(), Mask = mode };
-        using (FdLease lease = _connection.Borrow())
-        {
-            int sent = UnixSocket.SendMsg(lease.Fd, MemoryMarshal.AsBytes(new ReadOnlySpan<CoreDumpAck>(in ack))).ThrowIfError("answer a coredump request");
-            if (sent != Marshal.SizeOf<CoreDumpAck>()) throw new IOException("The answer to a coredump request was not sent whole.");
-        }
+        int sent = UnixSocket.SendMsg(_connection, MemoryMarshal.AsBytes(new ReadOnlySpan<CoreDumpAck>(in ack))).ThrowIfError("answer a coredump request");
+        if (sent != Marshal.SizeOf<CoreDumpAck>()) throw new IOException("The answer to a coredump request was not sent whole.");
 
         CoreDumpMark mark = default;
         ReceiveExactly(MemoryMarshal.AsBytes(new Span<CoreDumpMark>(ref mark)));
@@ -453,18 +508,17 @@ internal sealed class CoreDumpStream : Stream
 
     private int Receive(Span<byte> buffer)
     {
-        using FdLease lease = _connection.Borrow();
         while (true)
         {
             TimeSpan remaining = _timeout - Stopwatch.GetElapsedTime(_start);
             if (remaining <= TimeSpan.Zero) throw new TimeoutException("the core dump reached its time limit");
 
-            LinuxResult<int> read = LinuxIO.Read(lease.Fd, buffer);
+            LinuxResult<int> read = LinuxIO.Read(_connection, buffer);
             if (read.IsSuccess) return read.Value;
             if (read.Error == LinuxError.Interrupted) continue;
             if (read.Error != LinuxError.TryAgain) throw new LinuxException(read.Error, "read a core dump");
 
-            var poll = new PollFd(lease.Fd, PollEvents.In);
+            var poll = new PollFd(_connection, PollEvents.In);
             LinuxResult<int> polled = Poll.Wait(new Span<PollFd>(ref poll), remaining);
             if (polled.IsError && polled.Error != LinuxError.Interrupted) throw new LinuxException(polled.Error, "wait for a core dump");
         }

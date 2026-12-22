@@ -67,7 +67,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         ArgumentNullException.ThrowIfNull(config);
         EarlySystemInitReport report = _earlySystem.Initialize(bringUpLoopback: true);
         _kernelRelease = report.KernelFeatures.KernelRelease;
-        StartCrashReporter(config);
+        if (_crashReporter is null && report.Mounts.All(static mount => mount.Succeeded)) StartCrashReporter(config);
         return report;
     }
 
@@ -80,9 +80,9 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             reporter.Start();
             _crashReporter = reporter;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or LinuxException)
+        catch (Exception ex)
         {
-            // The system runs without crash reports rather than not at all.
+            // This includes failure to start the background thread. Reporting is never required to boot.
             reporter.Dispose();
             _logger.Error("crash", $"Crash reports are unavailable: {ex.Message}");
         }

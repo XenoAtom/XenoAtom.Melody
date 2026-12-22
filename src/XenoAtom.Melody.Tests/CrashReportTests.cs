@@ -71,6 +71,65 @@ public sealed class CrashReportTests
     }
 
     [TestMethod]
+    public void CoreSummary_RejectsOversizedNotesAndInvalidMappings()
+    {
+        byte[] core = BuildCore(x64: true);
+        int files = FileNoteOffset(core);
+        Assert.IsGreaterThan(NotesOffset, files);
+
+        Reject64(64 + 32, 0); // No notes.
+        Reject64(64 + 32, ulong.MaxValue);
+        Reject64(64 + 56 + 8, ulong.MaxValue); // The load segment wraps.
+        Reject64(files + 8, 0);
+        Reject64(files + 32, ulong.MaxValue); // Offset in pages.
+        Reject64(files + 24, 1); // End before start.
+
+        BinaryPrimitives.WriteUInt64LittleEndian(core.AsSpan(64 + 32), int.MaxValue);
+        BinaryPrimitives.WriteUInt32LittleEndian(core.AsSpan(NotesOffset), 512 * 1024 * 1024);
+        Assert.ThrowsExactly<InvalidDataException>(() => ElfCoreSummary.Read(new MemoryStream(core)));
+
+        void Reject64(int offset, ulong value)
+        {
+            byte[] damaged = [.. core];
+            BinaryPrimitives.WriteUInt64LittleEndian(damaged.AsSpan(offset), value);
+            Assert.ThrowsExactly<InvalidDataException>(() => ElfCoreSummary.Read(new MemoryStream(damaged)), $"offset {offset}");
+        }
+    }
+
+    [TestMethod]
+    public void CoreSummary_StopsAfterTheRequiredNotesWhenTheKernelOmitsFiles()
+    {
+        byte[] core = BuildCore(x64: true);
+        int files = FileNoteOffset(core);
+        // Replace NT_FILE with a register note, without providing its body.
+        BinaryPrimitives.WriteUInt32LittleEndian(core.AsSpan(files - 12), 2);
+        ElfCoreSummary summary = ElfCoreSummary.Read(new MemoryStream(core, 0, files));
+        Assert.AreEqual(130, summary.ThreadId);
+        Assert.IsEmpty(summary.Files);
+        Assert.AreEqual(core.Length, summary.MinimumLength);
+
+        // A declared file note cannot run past the end of PT_NOTE, even if it exceeds the allocation cap.
+        BinaryPrimitives.WriteUInt32LittleEndian(core.AsSpan(files - 12), 0x46494C45);
+        BinaryPrimitives.WriteUInt32LittleEndian(core.AsSpan(files - 16), uint.MaxValue);
+        Assert.ThrowsExactly<InvalidDataException>(() => ElfCoreSummary.Read(new MemoryStream(core)));
+    }
+
+    [TestMethod]
+    public void CoreSummary_Arm64UsesTheWholeRegisterSetAndTheFilePageSize()
+    {
+        byte[] core = BuildCore(x64: false);
+        int files = FileNoteOffset(core);
+        BinaryPrimitives.WriteUInt64LittleEndian(core.AsSpan(files + 8), 65536);
+        Span<byte> registers = core.AsSpan(NotesOffset + 20 + 112);
+        for (int i = 0; i < 34; i++) BinaryPrimitives.WriteUInt64LittleEndian(registers[(8 * i)..], (ulong)i + 1);
+
+        ElfCoreSummary summary = ElfCoreSummary.Read(new MemoryStream(core));
+        CollectionAssert.AreEqual(new[] { "x29", "x30", "sp", "pc", "pstate" }, summary.RegisterNames.Skip(29).ToArray());
+        CollectionAssert.AreEqual(new ulong[] { 30, 31, 32, 33, 34 }, summary.Registers.Skip(29).ToArray());
+        Assert.AreEqual("/usr/lib/libtest.so+0x30234", summary.Locate(0x7000_0000_1234));
+    }
+
+    [TestMethod]
     public void Report_NamesTheComponentTheSignalAndTheLocation()
     {
         CrashReport report = CreateReport();
@@ -117,7 +176,9 @@ public sealed class CrashReportTests
     [TestMethod]
     [DataRow("0::/melody/melody.demo-0a1b2c3d\n", "melody.demo")]
     [DataRow("0::/melody/build-worker-0a1b2c3d/nested\n", "build-worker")]
-    [DataRow("0::/melody/short-name\n", "short-name")]
+    [DataRow("0::/melody/short-name\n", null)]
+    [DataRow("0::/melody/melody.demo-ghijklmn\n", null)]
+    [DataRow("0::/melody/-12345678\n", null)]
     [DataRow("0::/\n", null)]
     [DataRow("0::/other/melody/melody.demo-0a1b2c3d\n", null)]
     [DataRow("", null)]
@@ -150,6 +211,49 @@ public sealed class CrashReportTests
     }
 
     [TestMethod]
+    public void Store_OnlyManagesItsOwnFilesAndKeepsLongComponentsDistinct()
+    {
+        var store = new CrashReportStore(_root);
+        string prefix = new('a', 70);
+        foreach (string file in new[] { "other.partial", "123-not-a-report.txt", "9223372036854775807-invalid.txt" })
+            File.WriteAllText(Path.Combine(_root, file), "unrelated");
+        File.WriteAllText(Path.Combine(_root, "000001-app-1.txt.partial"), "interrupted");
+        string first = store.Prepare(prefix + "1", 1);
+        Assert.AreEqual($"000001-{prefix}1-1", first);
+        Assert.IsFalse(File.Exists(Path.Combine(_root, "000001-app-1.txt.partial")));
+        Assert.IsTrue(File.Exists(Path.Combine(_root, "other.partial")));
+
+        store.Write(first, CreateReport());
+        for (int i = 0; i < 5; i++) store.Write(store.Prepare(prefix + "2", i), CreateReport());
+        Assert.HasCount(6, store.ListReports());
+        Assert.AreEqual(first + ".txt", Path.GetFileName(store.ListReports()[^1]));
+    }
+
+    [TestMethod]
+    public void Store_CleansUpAFailedPublishWithoutReplacingAnExistingReport()
+    {
+        var store = new CrashReportStore(_root);
+        string name = store.Prepare("app", 1);
+        string path = Path.Combine(_root, name + ".txt");
+        File.WriteAllText(path, "previous");
+        Assert.Throws<IOException>(() => store.Write(name, CreateReport()));
+        Assert.AreEqual("previous", File.ReadAllText(path));
+        Assert.IsFalse(File.Exists(path + ".partial"));
+    }
+
+    [TestMethod]
+    public void Store_RefusesALinkInPlaceOfThePrivateDirectory()
+    {
+        RequireLinux();
+        string target = Directory.CreateDirectory(Path.Combine(_root, "elsewhere")).FullName;
+        string link = Path.Combine(_root, "crash");
+        Directory.CreateSymbolicLink(link, target);
+        var store = new CrashReportStore(link);
+        Assert.Throws<UnauthorizedAccessException>(() => store.Prepare("app", 1));
+        Assert.IsEmpty(Directory.GetFiles(target));
+    }
+
+    [TestMethod]
     public void Store_KeepsTwoDumpsAndRemovesInterruptedWrites()
     {
         var store = new CrashReportStore(_root);
@@ -158,7 +262,7 @@ public sealed class CrashReportTests
         {
             string name = store.Prepare("app", i);
             using CrashDumpFile dump = store.CreateDump(name);
-            dump.Input.Write("memory"u8);
+            dump.Write("memory"u8);
             Assert.AreEqual(name + ".core.zst", dump.Complete().Name);
             store.Write(name, CreateReport());
         }
@@ -175,10 +279,45 @@ public sealed class CrashReportTests
     }
 
     [TestMethod]
+    public void Store_NeverExceedsItsCompressedByteBudget()
+    {
+        var store = new CrashReportStore(_root);
+        string name = store.Prepare("app", 1);
+        using var dump = store.CreateDump(name, maxBytes: 4096);
+        byte[] data = new byte[2048];
+        new Random(23).NextBytes(data);
+        dump.Write(data);
+        dump.Write(data.AsSpan(0, 1000));
+        new Random(24).NextBytes(data);
+        dump.Write(data);
+        Assert.IsTrue(dump.IsFull);
+        Assert.IsLessThanOrEqualTo(4096L, dump.Complete().Bytes);
+    }
+
+    [TestMethod]
+    public void Store_DoesNotPublishAnEmptyDumpWhenThereIsNoSpace()
+    {
+        var store = new CrashReportStore(_root);
+        string name = store.Prepare("app", 1);
+        using (var dump = store.CreateDump(name, maxBytes: 0))
+        {
+            dump.Write("memory"u8);
+            Assert.IsTrue(dump.IsFull);
+            Assert.Throws<IOException>(() => dump.Complete());
+        }
+
+        Assert.IsEmpty(Directory.GetFiles(_root));
+        store.Write(name, CreateReport());
+        Assert.HasCount(1, store.ListReports());
+    }
+
+    [TestMethod]
     public void BootConfig_EnablesFullDumpsOnlyOnRequest()
     {
         Assert.IsFalse(BootConfig.Parse("melody.mode=dev").CrashDumpsEnabled);
         Assert.IsTrue(BootConfig.Parse("melody.crash_dumps=1").CrashDumpsEnabled);
+        Assert.IsFalse(BootConfig.Parse("melody.crash_dumps").CrashDumpsEnabled);
+        Assert.IsFalse(BootConfig.Parse("melody.crash_dumps=0").CrashDumpsEnabled);
     }
 
     [TestMethod]
@@ -187,7 +326,7 @@ public sealed class CrashReportTests
         RequireLinux();
         using var kernel = new FakeKernel(BuildCore(x64: true, memoryBytes: 64 * 1024 * 1024));
         var logger = new BoundedRingLogger(8);
-        using var reporter = new CrashReporter(logger) { DirectoryOverride = _root };
+        using var reporter = new CrashReporter(logger) { DirectoryOverride = _root, RunDirectory = Path.Combine(_root, "run") };
         reporter.Receive(kernel.Server, CreateReport());
         Assert.AreEqual(CoreDumpMode.Kernel, kernel.WaitForEnd());
         Assert.IsLessThan(4 * 1024 * 1024, kernel.Sent, "The process does not wait for the transfer of its memory.");
@@ -201,6 +340,24 @@ public sealed class CrashReportTests
             Assert.AreEqual(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
             Assert.AreEqual(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(_root));
         }
+    }
+
+    [TestMethod]
+    public void Reporter_ClosesTheSocketBeforePublishingTheReport()
+    {
+        RequireLinux();
+        using var kernel = new FakeKernel(BuildCore(x64: true));
+        using var reporter = new CrashReporter(new BoundedRingLogger(8)) { DirectoryOverride = _root };
+        bool closedBeforePublish = false;
+        using var connection = OwnedFd.CreateForTesting(kernel.Server.DangerousGetRawFd(), _ =>
+        {
+            kernel.Server.Dispose();
+            closedBeforePublish = !Directory.EnumerateFiles(_root).Any();
+            return 0;
+        });
+        reporter.Receive(connection, CreateReport());
+        Assert.IsTrue(closedBeforePublish);
+        Assert.HasCount(1, Directory.GetFiles(_root, "*.txt"));
     }
 
     [TestMethod]
@@ -228,9 +385,11 @@ public sealed class CrashReportTests
         byte[] cut = Decompress("000002-melody.demo-123.core.zst");
         Assert.IsLessThan(core.Length, cut.Length);
         CollectionAssert.AreEqual(core[..cut.Length], cut);
-        Assert.IsLessThan(2L * 1024 * 1024, new FileInfo(Path.Combine(_root, "000002-melody.demo-123.core.zst")).Length);
+        Assert.IsGreaterThan(NotesOffset, cut.Length);
+        Assert.IsLessThanOrEqualTo(reporter.MaxDumpBytes, new FileInfo(Path.Combine(_root, "000002-melody.demo-123.core.zst")).Length);
         string report = File.ReadAllText(Path.Combine(_root, "000002-melody.demo-123.txt"));
         StringAssert.Contains(report, "size limit");
+        StringAssert.Contains(report, $"for {cut.Length} bytes of core dump");
         StringAssert.Contains(report, "libtest.so+0x3234");
 
         byte[] Decompress(string name)
@@ -241,6 +400,66 @@ public sealed class CrashReportTests
             stream.CopyTo(copy);
             return copy.ToArray();
         }
+    }
+
+    [TestMethod]
+    public void Reporter_MarksAnEarlyEndOfMemoryAndKeepsThePrefix()
+    {
+        RequireLinux();
+        using var reporter = new CrashReporter(new BoundedRingLogger(8), fullDumps: true) { DirectoryOverride = _root };
+        byte[] cut = BuildCore(x64: true)[..^32];
+        using var kernel = new FakeKernel(cut);
+        reporter.Receive(kernel.Server, CreateReport());
+        string text = File.ReadAllText(Directory.GetFiles(_root, "*.txt").Single());
+        StringAssert.Contains(text, "incomplete");
+        StringAssert.Contains(text, "libtest.so+0x3234");
+        StringAssert.Contains(text, $"for {cut.Length} bytes of core dump");
+    }
+
+    [TestMethod]
+    public void Reporter_WritesTheNotesEvenWhenTheDumpFileCannotBeCreated()
+    {
+        RequireLinux();
+        using var reporter = new CrashReporter(new BoundedRingLogger(8), fullDumps: true) { DirectoryOverride = _root };
+        Directory.CreateDirectory(Path.Combine(_root, "000001-melody.demo-123.core.zst.partial"));
+        using var kernel = new FakeKernel(BuildCore(x64: true));
+        reporter.Receive(kernel.Server, CreateReport());
+        string text = File.ReadAllText(Directory.GetFiles(_root, "*.txt").Single());
+        StringAssert.Contains(text, "not kept");
+        StringAssert.Contains(text, "libtest.so+0x3234");
+        Assert.IsEmpty(Directory.GetFiles(_root, "*.zst"));
+    }
+
+    [TestMethod]
+    public void Reporter_UsesVolatileStorageIfTheDiskDirectoryIsBlocked()
+    {
+        RequireLinux();
+        string blocked = Path.Combine(_root, "crash");
+        File.WriteAllText(blocked, "keep");
+        var logger = new BoundedRingLogger(8);
+        using var reporter = new CrashReporter(logger, fullDumps: true) { DirectoryOverride = blocked, RunDirectory = _root };
+        using var kernel = new FakeKernel(BuildCore(x64: true));
+        reporter.Receive(kernel.Server, CreateReport());
+        Assert.AreEqual("keep", File.ReadAllText(blocked));
+        StringAssert.Contains(File.ReadAllText(Directory.GetFiles(_root, "*.txt").Single()), "libtest.so+0x3234");
+        StringAssert.Contains(logger.FormatRecentLogs(), "The report cannot be written");
+        Assert.IsEmpty(Directory.GetFiles(_root, "*.zst"));
+    }
+
+    [TestMethod]
+    public void Reporter_UsesTheDumpDeadlineAndKeepsItsNotes()
+    {
+        RequireLinux();
+        using var reporter = new CrashReporter(new BoundedRingLogger(8), fullDumps: true)
+        {
+            DirectoryOverride = _root, DumpTimeout = TimeSpan.FromMilliseconds(250),
+        };
+        using var kernel = new FakeKernel(BuildCore(x64: false), keepOpen: true);
+        reporter.Receive(kernel.Server, CreateReport());
+        string text = File.ReadAllText(Directory.GetFiles(_root, "*.txt").Single());
+        StringAssert.Contains(text, "time limit");
+        StringAssert.Contains(text, "registers (aarch64)");
+        Assert.HasCount(1, Directory.GetFiles(_root, "*.zst"));
     }
 
     [TestMethod]
@@ -298,6 +517,31 @@ public sealed class CrashReportTests
     }
 
     [TestMethod]
+    public void Reporter_EnforcesARollingMinuteEvenWhenTheHistoryIsFull()
+    {
+        using var reporter = new CrashReporter(new BoundedRingLogger(8));
+        Assert.IsTrue(reporter.TryCount("app", 0));
+        for (int i = 0; i < 4; i++) Assert.IsTrue(reporter.TryCount("app", 59_000));
+        Assert.IsFalse(reporter.TryCount("app", 59_999));
+        Assert.IsTrue(reporter.TryCount("app", 60_000));
+        Assert.IsFalse(reporter.TryCount("app", 60_001));
+        for (int i = 0; i < 300; i++) _ = reporter.TryCount($"other{i}", 60_001);
+        Assert.IsFalse(reporter.TryCount("app", 60_002));
+        Assert.IsTrue(reporter.TryCount("new", 120_002));
+    }
+
+    [TestMethod]
+    public void Reporter_DoesNotDeleteAnExistingFileToBindItsSocket()
+    {
+        RequireLinux();
+        using var reporter = new CrashReporter(new BoundedRingLogger(8));
+        string path = Path.Combine(_root, "coredump.sock");
+        File.WriteAllText(path, "keep");
+        Assert.Throws<LinuxException>(() => reporter.Listen(path));
+        Assert.AreEqual("keep", File.ReadAllText(path));
+    }
+
+    [TestMethod]
     public void Reporter_RefusesAProcessThatDidNotCrash()
     {
         RequireLinux();
@@ -305,6 +549,7 @@ public sealed class CrashReportTests
         using var reporter = new CrashReporter(logger) { DirectoryOverride = Path.Combine(_root, "reports") };
         string path = Path.Combine(_root, "coredump.sock");
         reporter.Listen(path);
+        Assert.ThrowsExactly<InvalidOperationException>(() => reporter.Listen(path));
         for (int i = 0; i < 2; i++)
         {
             using OwnedFd client = UnixSocket.Socket(SocketType.Stream | SocketType.CloExec).ThrowIfError();
@@ -321,6 +566,19 @@ public sealed class CrashReportTests
 
         Assert.IsFalse(Directory.Exists(Path.Combine(_root, "reports")));
         Assert.AreEqual(2, logger.GetRecentEntries().Count(static e => e.Message.Contains("did not crash", StringComparison.Ordinal)));
+        reporter.Dispose();
+        Assert.ThrowsExactly<ObjectDisposedException>(() => reporter.Listen(path));
+    }
+
+    [TestMethod]
+    public void Reporter_RecoveryBoundsTheReportReadFromDisk()
+    {
+        using var reporter = new CrashReporter(new BoundedRingLogger(8)) { DirectoryOverride = _root, RunDirectory = Path.Combine(_root, "run") };
+        string path = Path.Combine(_root, "000001-app-1.txt");
+        File.WriteAllText(path, new string('x', CrashReport.MaxLength) + "trailing bytes");
+        string description = reporter.Describe();
+        StringAssert.Contains(description, path);
+        Assert.IsFalse(description.Contains("trailing bytes", StringComparison.Ordinal));
     }
 
     [TestMethod]
@@ -330,6 +588,28 @@ public sealed class CrashReportTests
         Assert.IsFalse(CrashReporter.IsDiskMount("/proc"));
         Assert.IsFalse(CrashReporter.IsDiskMount(_root));
         Assert.IsFalse(CrashReporter.IsDiskMount(_root + "/missing"));
+    }
+
+    [TestMethod]
+    public void Reporter_DiscardsProcDataWhenTheOriginalPeerWasReaped()
+    {
+        RequireLinux();
+        using var child = LinuxSpawn.Spawn(new SpawnOptions { ExecutablePath = "/bin/true", Arguments = ["/bin/true"] });
+        Assert.IsNotNull(child.PidFd, $"Spawn failed: {child.Error}");
+        using FdLease lease = child.PidFd.Borrow();
+        PidFd.WaitId(lease.Fd).ThrowIfError("waitid");
+        Assert.IsTrue(PidFd.GetInfo(lease.Fd, PidFdInfoMask.Pid).IsError);
+        CrashReport report = CreateReport();
+        report.Threads = "1";
+        report.CommandLine = "another process";
+        report.ResidentMemory = "2 kB";
+        CrashReporter.ValidateProcess(report, lease.Fd);
+        Assert.AreEqual(CrashReport.UnknownComponent, report.Component);
+        Assert.IsNull(report.Name);
+        Assert.IsNull(report.CommandLine);
+        Assert.IsNull(report.Threads);
+        Assert.IsNull(report.ResidentMemory);
+        Assert.IsNull(report.GenerationId);
     }
 
     [TestMethod]
@@ -343,8 +623,12 @@ public sealed class CrashReportTests
         Assert.IsGreaterThan(1, int.Parse(report.Threads!));
         StringAssert.EndsWith(report.ResidentMemory, "kB");
 
+        report = CreateReport();
+        report.Component = CrashReport.UnknownComponent;
+        report.Name = null;
         CrashReporter.ReadProcess(report, "/proc/0");
-        Assert.AreEqual("melody.demo", CreateReport().Component);
+        Assert.AreEqual(CrashReport.UnknownComponent, report.Component);
+        Assert.IsNull(report.Name);
     }
 
     private static void RequireLinux()
@@ -366,6 +650,9 @@ public sealed class CrashReportTests
     };
 
     private const int NotesOffset = 64 + 2 * 56;
+
+    // Little-endian NT_FILE type followed by the padded note name.
+    private static int FileNoteOffset(byte[] core) => core.AsSpan().IndexOf("ELIFCORE\0"u8) + 12;
 
     /// <summary>Builds a core dump as <c>elf_core_dump</c> of fs/binfmt_elf.c writes it: two threads, and the notes of the process after the first.</summary>
     private static byte[] BuildCore(bool x64, int memoryBytes = 4096, string path = "/usr/lib/libtest.so", int files = 1, ulong? fileCount = null)
@@ -395,9 +682,15 @@ public sealed class CrashReportTests
         BinaryPrimitives.WriteUInt16LittleEndian(core.AsSpan(16), 4);
         BinaryPrimitives.WriteUInt16LittleEndian(core.AsSpan(18), (ushort)(x64 ? 62 : 183));
         BinaryPrimitives.WriteUInt64LittleEndian(core.AsSpan(32), 64);
+        BinaryPrimitives.WriteUInt16LittleEndian(core.AsSpan(52), 64);
+        BinaryPrimitives.WriteUInt16LittleEndian(core.AsSpan(54), 56);
+        BinaryPrimitives.WriteUInt16LittleEndian(core.AsSpan(56), 2);
         BinaryPrimitives.WriteUInt32LittleEndian(core.AsSpan(64), 4);
         BinaryPrimitives.WriteUInt64LittleEndian(core.AsSpan(64 + 8), NotesOffset);
         BinaryPrimitives.WriteUInt64LittleEndian(core.AsSpan(64 + 32), (ulong)notes.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(core.AsSpan(64 + 56), 1);
+        BinaryPrimitives.WriteUInt64LittleEndian(core.AsSpan(64 + 56 + 8), (ulong)(NotesOffset + notes.Length));
+        BinaryPrimitives.WriteUInt64LittleEndian(core.AsSpan(64 + 56 + 32), (ulong)memoryBytes);
         notes.ToArray().CopyTo(core, NotesOffset);
         new Random(1).NextBytes(core.AsSpan(NotesOffset + (int)notes.Length));
         return core;

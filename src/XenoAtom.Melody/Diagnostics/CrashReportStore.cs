@@ -2,9 +2,14 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Buffers;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
+using XenoAtom.Linux;
+using XenoAtom.Linux.FileSystem;
+using XenoAtom.Linux.Process;
+using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.Diagnostics;
 
@@ -27,7 +32,7 @@ internal sealed class CrashReportStore
     internal const long MaxDumpBytes = 256L * 1024 * 1024;
 
     private const string ReportExtension = ".txt", DumpExtension = ".core.zst", PartialExtension = ".partial";
-    private const int MaxComponentLength = 64;
+    private const int MaxComponentLength = 128;
 
     private readonly string _directory;
 
@@ -45,6 +50,14 @@ internal sealed class CrashReportStore
 
         const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
         Directory.CreateDirectory(path, OwnerOnly);
+        // Both parents (/run and /melody) belong to PID 1. Do not chmod a link target or trust another owner's directory.
+        if (OperatingSystem.IsLinux() &&
+            (LinuxFs.Statx(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), StatxAtFlags.SymlinkNoFollow,
+                StatxMask.Type | StatxMask.Uid, out StatxBuffer stat).IsError || !stat.IsDirectory || stat.Uid != LinuxProcess.GetEuid()))
+        {
+            throw new UnauthorizedAccessException($"Expected a private crash directory at '{path}'.");
+        }
+
         File.SetUnixFileMode(path, OwnerOnly);
     }
 
@@ -56,10 +69,14 @@ internal sealed class CrashReportStore
         foreach (string path in Directory.EnumerateFiles(_directory))
         {
             string name = Path.GetFileName(path);
-            if (name.EndsWith(PartialExtension, StringComparison.Ordinal)) File.Delete(path);
-            else if (TryParse(name, out long number, out _)) last = Math.Max(last, number);
+            bool partial = name.EndsWith(PartialExtension, StringComparison.Ordinal);
+            if (partial) name = name[..^PartialExtension.Length];
+            if (!TryParse(name, out long number, out _)) continue;
+            if (partial) File.Delete(path);
+            else last = Math.Max(last, number);
         }
 
+        if (last == long.MaxValue) throw new IOException("Crash report numbers exhausted.");
         return string.Create(CultureInfo.InvariantCulture, $"{last + 1:D6}-{FileNamePart(component)}-{pid}");
     }
 
@@ -68,7 +85,7 @@ internal sealed class CrashReportStore
     /// <param name="maxBytes">The largest size on the disk. A quarter of the free space also limits it.</param>
     internal CrashDumpFile CreateDump(string name, long maxBytes = MaxDumpBytes)
     {
-        Remove(List(DumpExtension).Skip(MaxDumps - 1));
+        foreach (string path in List(DumpExtension).Skip(MaxDumps - 1)) File.Delete(path);
         long free = new DriveInfo(Path.GetFullPath(_directory)).AvailableFreeSpace;
         return new CrashDumpFile(Path.Combine(_directory, name + DumpExtension), PartialExtension, Math.Min(maxBytes, free / 4));
     }
@@ -78,13 +95,23 @@ internal sealed class CrashReportStore
     internal string Write(string name, CrashReport report)
     {
         string path = Path.Combine(_directory, name + ReportExtension);
-        using (FileStream stream = CreateFile(path + PartialExtension))
+        string partial = path + PartialExtension;
+        FileStream stream = CreateFile(partial);
+        try
         {
-            stream.Write(Encoding.UTF8.GetBytes(report.Format()));
-            stream.Flush(flushToDisk: true);
-        }
+            using (stream)
+            {
+                stream.Write(Encoding.UTF8.GetBytes(report.Format()));
+                stream.Flush(flushToDisk: true);
+            }
 
-        File.Move(path + PartialExtension, path);
+            File.Move(partial, path);
+        }
+        catch
+        {
+            File.Delete(partial);
+            throw;
+        }
 
         var kept = new Dictionary<string, int>(StringComparer.Ordinal);
         int total = 0;
@@ -95,6 +122,13 @@ internal sealed class CrashReportStore
             if (count <= MaxReportsPerComponent && ++total <= MaxReports) continue;
             File.Delete(existing);
             File.Delete(existing[..^ReportExtension.Length] + DumpExtension);
+        }
+
+        // Flushing the files alone does not persist the new directory entries for the dump and its report.
+        if (OperatingSystem.IsLinux())
+        {
+            using var directory = new SecureDirectory(_directory);
+            directory.Flush();
         }
 
         return path;
@@ -122,25 +156,24 @@ internal sealed class CrashReportStore
             .ToList();
     }
 
-    private static void Remove(IEnumerable<string> paths)
-    {
-        foreach (string path in paths) File.Delete(path);
-    }
-
     // <number>-<component>-<pid>.<extension>
     private static bool TryParse(string fileName, out long number, out string component)
     {
         component = string.Empty;
-        int first = fileName.IndexOf('-');
-        int last = fileName.LastIndexOf('-');
-        if (first < 0 || !long.TryParse(fileName.AsSpan(0, first), NumberStyles.None, CultureInfo.InvariantCulture, out number))
-        {
-            number = 0;
-            return false;
-        }
+        number = 0;
+        ReadOnlySpan<char> name = fileName;
+        if (name.EndsWith(ReportExtension, StringComparison.Ordinal)) name = name[..^ReportExtension.Length];
+        else if (name.EndsWith(DumpExtension, StringComparison.Ordinal)) name = name[..^DumpExtension.Length];
+        else return false;
 
-        if (last > first) component = fileName[(first + 1)..last];
-        return true;
+        int first = name.IndexOf('-');
+        int last = name.LastIndexOf('-');
+        if (first < 6 || last <= first + 1 || last - first - 1 > MaxComponentLength ||
+            !long.TryParse(name[..first], NumberStyles.None, CultureInfo.InvariantCulture, out number) || number == 0 ||
+            !int.TryParse(name[(last + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out _)) return false;
+
+        component = name[(first + 1)..last].ToString();
+        return component.All(static c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
     }
 
     private static string FileNamePart(string component) =>
@@ -159,7 +192,7 @@ internal sealed class CrashDumpFile : IDisposable
     private readonly string _partialPath;
     private readonly long _maxBytes;
     private readonly FileStream _file;
-    private readonly ZstandardStream _compressor;
+    private ZstandardEncoder? _encoder;
     private bool _completed;
 
     internal CrashDumpFile(string path, string partialExtension, long maxBytes)
@@ -168,19 +201,51 @@ internal sealed class CrashDumpFile : IDisposable
         _partialPath = path + partialExtension;
         _maxBytes = maxBytes;
         _file = CrashReportStore.CreateFile(_partialPath);
-        _compressor = new ZstandardStream(_file, CompressionLevel.Fastest, leaveOpen: true);
     }
 
-    /// <summary>Gets the stream that takes the core dump.</summary>
-    internal Stream Input => _compressor;
+    /// <summary>Gets the uncompressed length of the saved prefix.</summary>
+    internal long BytesKept { get; private set; }
 
-    /// <summary>Gets a value indicating whether the file has no room left. The compressor can still hold the last blocks.</summary>
-    internal bool IsFull => _file.Position >= _maxBytes;
+    /// <summary>Gets a value indicating whether a frame did not fit.</summary>
+    internal bool IsFull { get; private set; }
+
+    /// <summary>Gets the write error, if any. A failed write must not interrupt reading the ELF notes.</summary>
+    internal string? Error { get; private set; }
+
+    internal void Write(ReadOnlySpan<byte> data)
+    {
+        if (data.IsEmpty || IsFull || Error is not null) return;
+        _encoder ??= new ZstandardEncoder(quality: 1);
+
+        // Concatenated Zstandard frames: only write a whole frame that fits. Even a cut file decompresses to a valid prefix.
+        int capacity = (int)Math.Min(ZstandardEncoder.GetMaxCompressedLength(data.Length), _maxBytes - _file.Position);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(capacity);
+        try
+        {
+            if (_encoder.Compress(data, buffer.AsSpan(0, capacity), out _, out int written, isFinalBlock: true) != OperationStatus.Done)
+            {
+                IsFull = true;
+                return;
+            }
+
+            _file.Write(buffer.AsSpan(0, written));
+            BytesKept += data.Length;
+            _encoder.Reset();
+        }
+        catch (IOException ex)
+        {
+            Error = ex.Message;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
 
     /// <summary>Ends the file, keeps it and returns its name and size.</summary>
     internal (string Name, long Bytes) Complete()
     {
-        _compressor.Dispose();
+        if (Error is not null || BytesKept == 0) throw new IOException(Error ?? "No core dump data was saved.");
         long bytes = _file.Position;
         _file.Flush(flushToDisk: true);
         _file.Dispose();
@@ -192,17 +257,15 @@ internal sealed class CrashDumpFile : IDisposable
     /// <summary>Deletes the file unless <see cref="Complete"/> succeeded.</summary>
     public void Dispose()
     {
+        _encoder?.Dispose();
         if (_completed) return;
         try
         {
-            _compressor.Dispose();
+            _file.Dispose();
         }
-        catch (IOException)
+        finally
         {
-            // A full disk: the file is deleted anyway.
+            File.Delete(_partialPath);
         }
-
-        _file.Dispose();
-        File.Delete(_partialPath);
     }
 }
