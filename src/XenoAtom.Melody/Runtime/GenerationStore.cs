@@ -124,6 +124,9 @@ public sealed class GenerationStore
     /// <summary>Gets the supervisor-owned root directory path.</summary>
     public string RootDirectory => _rootDirectory;
 
+    /// <summary>Gets the folder with the shared frameworks that a generation manifest is verified against.</summary>
+    internal string SharedFrameworksRoot { get; init; } = MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot;
+
     /// <summary>Gets the full path to <c>boot-record.json</c>.</summary>
     public string BootRecordPath => Path.Combine(_rootDirectory, BootRecordFileName);
 
@@ -690,7 +693,7 @@ public sealed class GenerationStore
         return parent.OpenDirectory(name);
     }
 
-    private static void ValidateStagedTree(string stagedRoot, IReadOnlyList<string> requiredRelativeFiles)
+    private void ValidateStagedTree(string stagedRoot, IReadOnlyList<string> requiredRelativeFiles)
     {
         using var root = new SecureDirectory(stagedRoot);
         ValidateTree(root);
@@ -723,7 +726,7 @@ public sealed class GenerationStore
             using var manifestStream = SecureDirectory.OpenReadPath(manifestCandidate);
             using var reader = new StreamReader(manifestStream);
             MelodyGenerationManifest manifest = MelodyGenerationManifest.Parse(reader.ReadToEnd());
-            manifest.VerifyIntegrity(stagedRoot, MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot);
+            manifest.VerifyIntegrity(stagedRoot, SharedFrameworksRoot);
         }
     }
 
