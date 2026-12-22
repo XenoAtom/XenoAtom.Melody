@@ -113,6 +113,44 @@ public sealed class KernelCrashLogTests
     }
 
     [TestMethod]
+    public void MissingFirstPartDoesNotAttachALaterBootToAnEarlierOne()
+    {
+        List<KernelCrash> crashes = KernelCrashLog.Parse([
+            (FirstBoot, "Panic#1 Part1\n<0>Kernel panic - not syncing: first"),
+            (SecondBoot, "Panic#1 Part2\n<10>melody-init: second"),
+            (SecondBoot, "Panic#1 Part3\nstart"),
+        ]);
+        Assert.AreEqual(2, crashes.Count);
+        Assert.AreEqual("Kernel panic - not syncing: first", crashes[0].Cause);
+        Assert.AreEqual("melody-init: second", crashes[1].Cause);
+        Assert.AreEqual(SecondBoot, crashes[1].Time.UtcDateTime);
+    }
+
+    [TestMethod]
+    public void SlowWritesWithoutARebootGapStillCountAsOnePanic()
+    {
+        KernelCrash crash = KernelCrashLog.Parse([
+            (FirstBoot, "Panic#1 Part1\nend"),
+            (FirstBoot.AddSeconds(6), "Panic#1 Part2\nmiddle"),
+            (FirstBoot.AddSeconds(12), "Panic#1 Part3\nstart"),
+        ]).Single();
+        Assert.AreEqual("start\nmiddle\nend\n", crash.Log);
+    }
+
+    [TestMethod]
+    public void CorruptHeadersCannotTriggerCrashRecovery()
+    {
+        Assert.IsEmpty(KernelCrashLog.Parse([
+            (FirstBoot, "Panic Part1\nnot a record"),
+            (FirstBoot, "Panic#bad Part1\nnot a record"),
+            (FirstBoot, "Panic#1 Part0\nnot a record"),
+            (FirstBoot, "Panic#1 Part1"),
+            (FirstBoot, "Panic#1 Part1\n"),
+            (FirstBoot, "Panic\r#1 Part1\nnot a record"),
+        ]));
+    }
+
+    [TestMethod]
     public void ReportsMoveToTheDiskWhenTheBootSucceeds()
     {
         WriteRecord("dmesg-efi_pstore-1", "Panic#1 Part1\nfirst", FirstBoot);

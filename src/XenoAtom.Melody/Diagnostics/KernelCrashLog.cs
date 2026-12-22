@@ -200,27 +200,30 @@ public sealed class KernelCrashLog
         foreach ((DateTime time, string text) in files)
         {
             int end = text.IndexOf('\n');
-            string header = end < 0 ? text : text[..end];
+            if (end <= 0 || end == text.Length - 1) continue;
+            ReadOnlySpan<char> header = text.AsSpan(0, end);
+            int hash = header.IndexOf('#');
             int space = header.IndexOf(" Part", StringComparison.Ordinal);
-            if (space <= 0 || !int.TryParse(header.AsSpan(space + 5), NumberStyles.None, CultureInfo.InvariantCulture, out int part)) continue;
-            parts.Add((time, header[..space], part, end < 0 ? string.Empty : text[(end + 1)..]));
+            if (hash < 0 || space <= hash || header[..hash] is not ("Panic" or "Oops") ||
+                !uint.TryParse(header[(hash + 1)..space], NumberStyles.None, CultureInfo.InvariantCulture, out _) ||
+                !int.TryParse(header[(space + 5)..], NumberStyles.None, CultureInfo.InvariantCulture, out int part) || part < 1) continue;
+            parts.Add((time, text[..space], part, text[(end + 1)..]));
         }
 
-        var crashes = new List<(DateTime Time, string Crash, List<string> Parts)>();
-        // Two boots can use the same names: part 1 starts another failure.
+        var crashes = new List<(string Crash, List<(DateTime Time, string Text)> Parts)>();
+        // Two boots reuse the same names. Even if part 1 is missing, never reach back past the panic=10 reboot delay.
         foreach ((DateTime time, string crash, int part, string text) in parts.OrderBy(static p => p.Time).ThenBy(static p => p.Part))
         {
-            int index = part == 1 ? -1 : crashes.FindLastIndex(c => c.Crash == crash);
-            if (index < 0) crashes.Add((time, crash, [text]));
-            else crashes[index].Parts.Add(text);
+            int index = part == 1 ? -1 : crashes.FindLastIndex(c => c.Crash == crash && time - c.Parts[^1].Time < TimeSpan.FromSeconds(10));
+            if (index < 0) crashes.Add((crash, [(time, text)]));
+            else crashes[index].Parts.Add((time, text));
         }
 
         return crashes.ConvertAll(static c =>
         {
-            c.Parts.Reverse();
             var log = new StringBuilder();
-            foreach (string part in c.Parts) log.Append(part.TrimEnd('\n')).Append('\n');
-            return new KernelCrash(c.Crash.Split('#')[0], new DateTimeOffset(c.Time, TimeSpan.Zero), log.ToString());
+            for (int i = c.Parts.Count - 1; i >= 0; i--) log.Append(c.Parts[i].Text.TrimEnd('\n')).Append('\n');
+            return new KernelCrash(c.Crash.Split('#')[0], new DateTimeOffset(c.Parts[0].Time, TimeSpan.Zero), log.ToString());
         });
     }
 }
