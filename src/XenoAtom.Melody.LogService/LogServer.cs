@@ -61,7 +61,7 @@ internal sealed class LogServer : IDisposable
             if (_store.HasPendingError || now >= commitAt)
             {
                 _store.Commit();
-                commitAt = long.MaxValue;
+                commitAt = _store.HasPending ? Environment.TickCount64 + CommitDelayMs : long.MaxValue;
             }
 
             Wait(commitAt == long.MaxValue ? null : TimeSpan.FromMilliseconds(Math.Max(commitAt - Environment.TickCount64, 0)));

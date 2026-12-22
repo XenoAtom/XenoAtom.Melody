@@ -109,7 +109,7 @@ internal sealed class LogStore : IDisposable
     }
 
     /// <summary>Messages wait for <see cref="Commit"/>.</summary>
-    internal bool HasPending => _pending > 0;
+    internal bool HasPending => _pending > 0 || _lost > 0;
 
     /// <summary>An error waits for <see cref="Commit"/>, which should not be delayed: the machine may be about to fail.</summary>
     internal bool HasPendingError => _pending > 0 && _pendingError;
@@ -193,10 +193,12 @@ internal sealed class LogStore : IDisposable
     /// <summary>Stores the messages added so far, then removes the oldest ones when there are too many.</summary>
     internal void Commit()
     {
-        if (_pending == 0) return;
+        if (!HasPending) return;
         Run(() =>
         {
-            if (!_database!.InTransaction) return;
+            // The final batch may have rolled back. Do not rely on another source writing a message
+            // to open a transaction for the loss report.
+            if (!_database!.InTransaction && (_lost == 0 || !Begin(LogLevel.Warn))) return;
             if (_lost > 0)
             {
                 Insert(_self, DateTime.UtcNow, TimeSpan.FromMilliseconds(Environment.TickCount64), LogLevel.Warn, "log",

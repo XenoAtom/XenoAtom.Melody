@@ -169,6 +169,20 @@ public sealed class LogStoreTests
     }
 
     [TestMethod]
+    public void AFailedLastWriteStillLeavesALossReport()
+    {
+        using (LogStore store = Open("boot-1", 256 * 1024))
+        {
+            store.AddOwn(LogLevel.Info, new string('x', 2 * 1024 * 1024));
+            Assert.IsTrue(store.HasPending, "The service needs to wake even if no more messages arrive.");
+            store.End();
+        }
+
+        using var database = new Database(FilePath);
+        Assert.AreEqual(1, database.GetInt64("SELECT count(*) FROM log WHERE text LIKE '1 messages were lost:%'"));
+    }
+
+    [TestMethod]
     public void ABatchLargerThanTheStoreLosesMessagesButNotTheStore()
     {
         using LogStore store = Open("boot-1", 256 * 1024);
