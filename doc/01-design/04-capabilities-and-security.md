@@ -16,7 +16,7 @@ Melody uses **capability-oriented policy over Linux**, not a claim that Linux be
 | Resource | Kernel Mechanism | Actual Boundary |
 | :--- | :--- | :--- |
 | Directory | Directory FD, broker `openat2` with beneath/no-magic-link policy, optional no-symlink/no-cross-mount policy | Resolution flags protect that operation only. Raw directory FDs need process-wide mount/DAC/Landlock restrictions too |
-| Process | pidfd | Stable process reference, not unlimited authority: signaling/access still have permission checks; waiting is normally for children. Offer brokered monitor/signal methods rather than `pidfd_getfd` to apps |
+| Process | pidfd | Stable process reference, not unlimited authority: signaling/access still have permission checks; waiting is normally for children. The pidfd of a process that Melody started also [keeps it alive](03-linux-uapi.md#process-lifetime), so it never leaves the supervisor. Offer brokered monitor/signal methods rather than `pidfd_getfd` to apps |
 | Memory | Size-sealed memfd or immutable sealed blob | Size seals prevent truncation, not modification or all mapping faults. Validate size/type/seals before mapping |
 | GPU surface | dma-buf plus explicit fence and metadata | Buffer access, not trusted contents or revocation; validate dimensions, format, planes, offsets, strides and lifetime |
 | Device | Pre-opened DRM/input FD | Device ioctls expose substantial authority. Primary DRM/input stay privileged; render-node access is an explicit trusted graphics profile |

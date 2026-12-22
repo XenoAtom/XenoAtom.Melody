@@ -646,6 +646,10 @@ public sealed class MelodyInstaller
 public sealed class LinuxInstallerCommandRunner : IInstallerCommandRunner
 {
     /// <inheritdoc />
+    /// <exception cref="OperationCanceledException">Cancellation was requested and no formatter is running.</exception>
+    /// <exception cref="IOException">The output pipe could not be opened.</exception>
+    /// <exception cref="LinuxException">The formatter could not be killed or observed.</exception>
+    /// <exception cref="TimeoutException">The formatter's exit could not be confirmed after SIGKILL.</exception>
     public async Task<(int ExitCode, string Output)> RunAsync(
         string executablePath,
         IReadOnlyList<string> arguments,
@@ -653,6 +657,7 @@ public sealed class LinuxInstallerCommandRunner : IInstallerCommandRunner
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executablePath);
         ArgumentNullException.ThrowIfNull(arguments);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var pipeRes = LinuxIO.Pipe2(PipeFlags.CloExec | PipeFlags.NonBlocking);
         if (!pipeRes.TryGetValue(out var pipe))
@@ -661,43 +666,28 @@ public sealed class LinuxInstallerCommandRunner : IInstallerCommandRunner
         }
 
         using OwnedFd readEnd = pipe.ReadEnd;
-        OwnedFd? writeEnd = pipe.WriteEnd;
-        OwnedFd? devNull = null;
-        var nullOpen = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/dev/null"u8, OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.CloExec));
-        if (nullOpen.TryGetValue(out OwnedFd? openedNull))
-        {
-            devNull = openedNull;
-        }
-
         SpawnResult? spawnResult = null;
+        bool reaped = false;
         try
         {
-            var mappings = new List<FdMapping>(3);
+            // Close the parent's write end immediately after spawn so reads can reach EOF.
+            using (OwnedFd writeEnd = pipe.WriteEnd)
             using (FdLease writeLease = writeEnd.Borrow())
             {
-                if (devNull is not null)
-                {
-                    using FdLease nullLease = devNull.Borrow();
-                    mappings.Add(new FdMapping(nullLease.Fd, 0, KeepCloExec: false));
-                    mappings.Add(new FdMapping(writeLease.Fd, 1, KeepCloExec: false));
-                    mappings.Add(new FdMapping(writeLease.Fd, 2, KeepCloExec: false));
-                    spawnResult = SpawnDirect(executablePath, arguments, mappings);
-                }
-                else
-                {
-                    mappings.Add(new FdMapping(writeLease.Fd, 1, KeepCloExec: false));
-                    mappings.Add(new FdMapping(writeLease.Fd, 2, KeepCloExec: false));
-                    spawnResult = SpawnDirect(executablePath, arguments, mappings);
-                }
+                var nullOpen = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/dev/null"u8, OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.CloExec));
+                using var devNull = nullOpen.TryGetValue(out var opened) ? opened : null;
+                using var nullPin = devNull?.Pin();
+                var mappings = new List<FdMapping>(3);
+                if (nullPin is not null) mappings.Add(new FdMapping(nullPin.Fd, 0, KeepCloExec: false));
+                mappings.Add(new FdMapping(writeLease.Fd, 1, KeepCloExec: false));
+                mappings.Add(new FdMapping(writeLease.Fd, 2, KeepCloExec: false));
+                cancellationToken.ThrowIfCancellationRequested();
+                spawnResult = SpawnDirect(executablePath, arguments, mappings);
             }
-
-            // Close parent's write end so read reaches EOF when the child exits.
-            writeEnd.Dispose();
-            writeEnd = null;
 
             if (!spawnResult.IsSuccess || spawnResult.PidFd is null)
             {
-                return (-1, $"Failed to spawn '{executablePath}' at {spawnResult.FailedStage}: {spawnResult.Error}");
+                return (-1, $"Failed to spawn '{executablePath}' at {ComponentSupervisor.DescribeSpawnFailure(spawnResult)}");
             }
 
             var output = new StringBuilder();
@@ -711,37 +701,26 @@ public sealed class LinuxInstallerCommandRunner : IInstallerCommandRunner
                         DrainPipe(readLease.Fd, buf, output);
                     }
 
-                    LinuxResult<SigInfo> waitRes;
+                    LinuxResult<ProcessExitStatus?> waitRes;
                     using (FdLease pidLease = spawnResult.PidFd.Borrow())
                     {
-                        waitRes = PidFd.WaitId(pidLease.Fd, WaitIdOptions.Exited | WaitIdOptions.NoHang);
+                        waitRes = PidFd.WaitForExit(pidLease.Fd, TimeSpan.Zero);
                     }
 
-                    if (waitRes.IsSuccess && waitRes.Value.Pid > 0)
+                    if (waitRes.IsError)
                     {
+                        return (-1, $"Waiting for '{executablePath}' failed: {waitRes.Error}");
+                    }
+
+                    if (waitRes.Value is { } status)
+                    {
+                        reaped = true;
                         using (FdLease readLease = readEnd.Borrow())
                         {
                             DrainPipe(readLease.Fd, buf, output);
                         }
 
-                        int exitCode = waitRes.Value.ChildCode == ChildWaitCode.Exited ? waitRes.Value.Status : 128 + waitRes.Value.Status;
-                        return (exitCode, output.ToString().Trim());
-                    }
-
-                    if (waitRes.IsError && waitRes.Error != LinuxError.Interrupted)
-                    {
-                        return (-1, $"waitid(P_PIDFD) failed for '{executablePath}': {waitRes.Error}");
-                    }
-
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        using (FdLease pidLease = spawnResult.PidFd.Borrow())
-                        {
-                            _ = PidFd.SendSignal(pidLease.Fd, 9);
-                            _ = PidFd.WaitId(pidLease.Fd, WaitIdOptions.Exited);
-                        }
-
-                        cancellationToken.ThrowIfCancellationRequested();
+                        return (status.ExitCode, output.ToString().Trim());
                     }
 
                     await Task.Delay(25, cancellationToken).ConfigureAwait(false);
@@ -754,9 +733,8 @@ public sealed class LinuxInstallerCommandRunner : IInstallerCommandRunner
         }
         finally
         {
-            writeEnd?.Dispose();
-            devNull?.Dispose();
-            spawnResult?.Dispose();
+            // A cancellation or failure must not look complete while the tool may still write to disk.
+            ComponentSupervisor.FinishChild(spawnResult, reaped);
         }
     }
 
@@ -767,7 +745,8 @@ public sealed class LinuxInstallerCommandRunner : IInstallerCommandRunner
             ExecutablePath = executablePath,
             Arguments = arguments.ToArray(),
             Environment = ["PATH=/sbin:/usr/sbin:/bin:/usr/bin"],
-            Flags = SpawnFlags.CloseOtherFds | SpawnFlags.SetNoNewPrivs | SpawnFlags.ResetSignals,
+            Flags = SpawnFlags.CloseOtherFds | SpawnFlags.ResetSignals,
+            CloneFlags = ComponentSupervisor.SupervisedCloneFlags,
             FdMappings = mappings.ToArray(),
         };
         return LinuxSpawn.Spawn(opts);

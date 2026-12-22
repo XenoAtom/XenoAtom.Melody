@@ -25,6 +25,12 @@ public readonly record struct KernelFeatures
     /// <summary>Gets a value indicating whether <c>pidfd_open(2)</c> is implemented by the kernel.</summary>
     public bool PidFdSupported { get; init; }
 
+    /// <summary>
+    /// Gets a value indicating whether <c>clone3(2)</c> implements <see cref="CloneFlags.AutoReap"/>,
+    /// <see cref="CloneFlags.NoNewPrivs"/> and <see cref="CloneFlags.PidFdAutoKill"/> (Linux 7.1).
+    /// </summary>
+    public bool PidFdAutoKillSupported { get; init; }
+
     /// <summary>Gets a value indicating whether <c>close_range(2)</c> is implemented by the kernel.</summary>
     public bool CloseRangeSupported { get; init; }
 
@@ -81,6 +87,16 @@ public static unsafe class KernelFeatureProbe
         nint pidfdRaw = LinuxSyscall.Syscall2(LinuxSyscallId.PidFdOpen, -1, unchecked((nint)0xFFFFFFFF));
         bool pidfd = !IsEnosys(pidfdRaw);
 
+        // Probe the clone3 flags with a pidfd address that is never writable: the kernel checks the flags first (EINVAL when
+        // it does not know them), then fails to store the pidfd (EFAULT) before a child can run.
+        var cloneArgs = new CloneArgs
+        {
+            Flags = (ulong)(CloneFlags.PidFd | CloneFlags.ClearSigHand | CloneFlags.AutoReap | CloneFlags.NoNewPrivs | CloneFlags.PidFdAutoKill),
+            PidFd = ulong.MaxValue,
+        };
+        nint autoKillRaw = LinuxSyscall.Syscall2(LinuxSyscallId.Clone3, (nint)(&cloneArgs), sizeof(CloneArgs));
+        bool pidfdAutoKill = LinuxError.TryGetError(autoKillRaw, out var autoKillError) && autoKillError == LinuxError.BadAddress;
+
         // Probe close_range with invalid range (first > last): returns EINVAL without closing anything.
         nint closeRangeRaw = LinuxSyscall.Syscall3(LinuxSyscallId.CloseRange, 10, 5, 0);
         bool closeRange = !IsEnosys(closeRangeRaw);
@@ -125,6 +141,7 @@ public static unsafe class KernelFeatureProbe
             OpenAt2Supported = openAt2,
             Clone3Supported = clone3,
             PidFdSupported = pidfd,
+            PidFdAutoKillSupported = pidfdAutoKill,
             CloseRangeSupported = closeRange,
             EpollPWait2Supported = epollPWait2,
             MemFdNoExecSealSupported = memfdNoExecSeal,

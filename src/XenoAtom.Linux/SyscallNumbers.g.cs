@@ -169,6 +169,8 @@ public enum LinuxSyscallId
     EpollCtl,
     /// <summary><c>epoll_pwait2</c></summary>
     EpollPWait2,
+    /// <summary><c>ppoll</c></summary>
+    PPoll,
     /// <summary><c>eventfd2</c></summary>
     EventFd2,
     /// <summary><c>timerfd_create</c></summary>
@@ -381,6 +383,8 @@ public static class SyscallNumbers
         public const int ReadLinkAt = 267;
         /// <summary><c>__NR_fchmodat</c></summary>
         public const int FchmodAt = 268;
+        /// <summary><c>__NR_ppoll</c></summary>
+        public const int PPoll = 271;
         /// <summary><c>__NR_unshare</c></summary>
         public const int Unshare = 272;
         /// <summary><c>__NR_splice</c></summary>
@@ -530,6 +534,8 @@ public static class SyscallNumbers
         public const int PRead64 = 67;
         /// <summary><c>__NR_pwrite64</c></summary>
         public const int PWrite64 = 68;
+        /// <summary><c>__NR_ppoll</c></summary>
+        public const int PPoll = 73;
         /// <summary><c>__NR_signalfd4</c></summary>
         public const int SignalFd4 = 74;
         /// <summary><c>__NR_splice</c></summary>
@@ -794,6 +800,7 @@ public static class SyscallNumbers
         LinuxSyscallId.EpollCreate1 => X64.EpollCreate1,
         LinuxSyscallId.EpollCtl => X64.EpollCtl,
         LinuxSyscallId.EpollPWait2 => X64.EpollPWait2,
+        LinuxSyscallId.PPoll => X64.PPoll,
         LinuxSyscallId.EventFd2 => X64.EventFd2,
         LinuxSyscallId.TimerFdCreate => X64.TimerFdCreate,
         LinuxSyscallId.TimerFdSetTime => X64.TimerFdSetTime,
@@ -908,6 +915,7 @@ public static class SyscallNumbers
         LinuxSyscallId.EpollCreate1 => Arm64.EpollCreate1,
         LinuxSyscallId.EpollCtl => Arm64.EpollCtl,
         LinuxSyscallId.EpollPWait2 => Arm64.EpollPWait2,
+        LinuxSyscallId.PPoll => Arm64.PPoll,
         LinuxSyscallId.EventFd2 => Arm64.EventFd2,
         LinuxSyscallId.TimerFdCreate => Arm64.TimerFdCreate,
         LinuxSyscallId.TimerFdSetTime => Arm64.TimerFdSetTime,
