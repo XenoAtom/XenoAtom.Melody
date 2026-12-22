@@ -272,7 +272,7 @@ public sealed class MelodyInstaller
                     Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.MountPoint)))
                 {
                     tempStageDir = Path.Combine(Directory.Exists("/run") ? "/run" : Path.GetTempPath(), "melody-install-stage-" + Guid.NewGuid().ToString("N"));
-                    CopyDirectoryRecursive(copySourceDir, tempStageDir);
+                    CopyDirectoryRecursive(copySourceDir, tempStageDir, installing: true);
                     copySourceDir = tempStageDir;
                 }
             }
@@ -332,7 +332,7 @@ public sealed class MelodyInstaller
             int copiedFiles = 0;
             if (copySourceDir is not null && Directory.Exists(copySourceDir))
             {
-                copiedFiles = CopyDirectoryRecursive(copySourceDir, options.MountPoint);
+                copiedFiles = CopyDirectoryRecursive(copySourceDir, options.MountPoint, installing: true);
             }
 
             // Persist the booted image's immutable shared framework version(s) onto /melody/shared/
@@ -470,12 +470,12 @@ public sealed class MelodyInstaller
     private static string EscapeJson(string value) =>
         value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
 
-    private static int CopyDirectoryRecursive(string sourceDir, string destinationDir)
+    private static int CopyDirectoryRecursive(string sourceDir, string destinationDir, bool installing = false)
     {
         byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
         try
         {
-            return CopyDirectoryRecursiveCore(sourceDir, destinationDir, buffer);
+            return CopyDirectoryRecursiveCore(sourceDir, destinationDir, buffer, installing);
         }
         finally
         {
@@ -483,7 +483,7 @@ public sealed class MelodyInstaller
         }
     }
 
-    private static int CopyDirectoryRecursiveCore(string sourceDir, string destinationDir, byte[] buffer)
+    private static int CopyDirectoryRecursiveCore(string sourceDir, string destinationDir, byte[] buffer, bool installing = false)
     {
         Directory.CreateDirectory(destinationDir);
         int copied = 0;
@@ -491,7 +491,8 @@ public sealed class MelodyInstaller
         foreach (string entry in Directory.EnumerateFileSystemEntries(sourceDir))
         {
             string name = Path.GetFileName(entry);
-            if (string.Equals(name, "lost+found", StringComparison.Ordinal))
+            // Never copy a live SQLite database or its WAL. Only the root of the staged tree is /melody.
+            if (name == "lost+found" || (installing && name == "log"))
             {
                 continue;
             }

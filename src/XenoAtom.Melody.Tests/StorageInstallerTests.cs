@@ -291,6 +291,11 @@ public sealed class StorageInstallerTests
             File.WriteAllText(Path.Combine(stageDir, "apps", "melody.demo", "XenoAtom.Melody.DemoApp.dll"), "demo-app");
             File.WriteAllText(Path.Combine(stageDir, "apps", "melody.demo", "melody-app.json"), "{}");
 
+            Directory.CreateDirectory(Path.Combine(stageDir, "log"));
+            File.WriteAllText(Path.Combine(stageDir, "log", "system.db"), "live database");
+            File.WriteAllText(Path.Combine(stageDir, "log", "system.db-wal"), "live WAL");
+            Directory.CreateDirectory(Path.Combine(stageDir, "apps", "log"));
+
             string mountDir = Path.Combine(tempDir, "melody");
             var runner = new FakeInstallerCommandRunner();
             var platform = new FakeInstallerStoragePlatform(diskSize);
@@ -328,6 +333,8 @@ public sealed class StorageInstallerTests
             Assert.IsTrue(File.Exists(Path.Combine(mountDir, "bin", "gen-v1", "XenoAtom.Melody.System.dll")));
             Assert.IsTrue(File.Exists(Path.Combine(mountDir, "apps", "melody.demo", "XenoAtom.Melody.DemoApp.dll")));
             Assert.IsTrue(File.Exists(Path.Combine(mountDir, "apps", "melody.demo", "melody-app.json")));
+            Assert.IsFalse(Directory.Exists(Path.Combine(mountDir, "log")));
+            Assert.IsTrue(Directory.Exists(Path.Combine(mountDir, "apps", "log")));
             Assert.IsTrue(Directory.Exists(Path.Combine(mountDir, "shared")));
             string manifestPath = Path.Combine(mountDir, "config", "install-manifest.json");
             Assert.IsTrue(File.Exists(manifestPath));
