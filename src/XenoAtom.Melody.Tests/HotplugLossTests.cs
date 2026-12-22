@@ -7,6 +7,7 @@ using XenoAtom.Linux;
 using XenoAtom.Linux.Net;
 using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Input;
 
 namespace XenoAtom.Melody.Tests;
 
@@ -196,6 +197,35 @@ public sealed class HotplugLossTests
         DeviceNodeInfo device = monitor.GetDevices()[0];
         Assert.AreEqual("input", device.Subsystem);
         Assert.AreEqual(sequence, device.LastSeqNum);
+    }
+
+    [TestMethod]
+    public void Input_ADeviceKeepsItsReaderWhenItTookANameDuringTheScan()
+    {
+        using var sysfs = new FakeSysfs();
+        var kernel = new FakeKernel();
+        using var monitor = new UeventMonitor(kernel.Receive, kernel.Time) { SubsystemFilter = "input" };
+        var opened = new List<string>();
+        using var input = new InputManager(path => { opened.Add(path); return new EvdevReader(path); });
+        var events = new List<MelodyInputEvent>();
+        monitor.DeviceChanged += change => input.HandleUeventChange(change, events);
+        monitor.EventsLost += _ => monitor.EnumerateSysfsColdplug(["input"], sysfs.Sys);
+        sysfs.AddDevice("input", "old", "input/event1", 13, 65);
+        monitor.EnumerateSysfsColdplug(["input"], sysfs.Sys);
+
+        // The scan lists the new device and still the old one, whose events come after it.
+        sysfs.AddDevice("input", "new", "input/event1", 13, 65);
+        kernel.Fail(LinuxError.NoBufferSpace);
+        monitor.PollPendingEvents();
+        kernel.Send("remove", "/class/input/old", "input/event1", 13, 65);
+        kernel.Send("add", "/class/input/new", "input/event1", 13, 65);
+        kernel.Send("add", "/devices/other", "other", subsystem: "mem");
+        Assert.AreEqual(2, monitor.PollPendingEvents());
+
+        Assert.AreEqual("/class/input/new", monitor.GetDevices().Single().DevPath);
+        CollectionAssert.AreEqual(new[] { "/dev/input/event1", "/dev/input/event1" }, opened);
+        Assert.AreEqual(1, input.DeviceCount);
+        Assert.AreEqual(MelodyInputEventKind.DeviceDisconnected, events.Single().Kind);
     }
 
     [TestMethod]

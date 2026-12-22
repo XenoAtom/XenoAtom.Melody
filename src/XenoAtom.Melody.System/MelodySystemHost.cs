@@ -510,9 +510,8 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             throw new InvalidOperationException("MelodySystemHost.Initialize() must be called before StepOnce().");
         }
 
-        _ueventMonitor?.PollPendingEvents();
-
         _frameInputScratch.Clear();
+        _ueventMonitor?.PollPendingEvents();
         if (_options.EnableLinuxInputDevices && LinuxRuntimeInfo.IsSupportedLinuxTarget)
         {
             _inputManager.PollAll(_frameInputScratch);
@@ -1088,8 +1087,8 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             return;
         }
 
-        _ueventMonitor = new UeventMonitor();
-        _ueventMonitor.DeviceChanged += change => _inputManager.HandleUeventChange(change);
+        _ueventMonitor = new UeventMonitor { SubsystemFilter = "input" };
+        _ueventMonitor.DeviceChanged += change => _inputManager.HandleUeventChange(change, _frameInputScratch);
         _ueventMonitor.EventsLost += ReconcileInputAfterLoss;
 
         LinuxResult subRes = _ueventMonitor.Subscribe();

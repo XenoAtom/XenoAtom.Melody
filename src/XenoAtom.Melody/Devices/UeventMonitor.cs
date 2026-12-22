@@ -141,6 +141,9 @@ public sealed class UeventMonitor : IDisposable
     /// </summary>
     public event Action<LinuxError>? EventsLost;
 
+    /// <summary>Gets the only subsystem whose messages are processed, or <see langword="null"/> for all of them.</summary>
+    public string? SubsystemFilter { get; init; }
+
     /// <summary>Gets a value indicating whether the monitor currently holds an open Netlink uevent socket.</summary>
     public bool IsSubscribed => _socketFd is not null && !_socketFd.IsClosed;
 
@@ -367,7 +370,8 @@ public sealed class UeventMonitor : IDisposable
     public bool ProcessUevent(UeventMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
-        if (string.IsNullOrWhiteSpace(message.DevPath) || string.IsNullOrWhiteSpace(message.Action))
+        if (string.IsNullOrWhiteSpace(message.DevPath) || string.IsNullOrWhiteSpace(message.Action) ||
+            (SubsystemFilter is not null && SubsystemFilter != message.Subsystem))
         {
             return false;
         }
