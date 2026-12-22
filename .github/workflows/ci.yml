@@ -18,3 +18,16 @@ jobs:
       # No NuGet API key: dotnet-releaser exchanges the OIDC token for a short-lived key (nuget.trusted_publishing in src/dotnet-releaser.toml).
       - name: "Build, Test, Pack and Publish"
         uses: xoofx/.github/.github/actions/dotnet-releaser-action@main
+
+  # The compiler does not report a span that is used after an await with runtime async. This build does (CS4007).
+  without-runtime-async:
+    permissions:
+      contents: read
+    runs-on: 'ubuntu-latest'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '11.0.x'
+      - run: dotnet build -c Release -p:MelodyRuntimeAsync=false
+        working-directory: src

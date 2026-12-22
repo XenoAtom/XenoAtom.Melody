@@ -1,6 +1,6 @@
 ---
 title: "Services 4: writing a service in C#"
-status: draft
+status: in-progress
 created: 2026-12-22
 summary: A service becomes a C# interface, a class and one line in Program.cs. The build writes its manifest, and a normal test runs it on Windows without a machine. The image does not change yet, plan 5 starts the first service.
 ---
@@ -300,7 +300,7 @@ Members that are empty are left out. The C# types of this file (`ServiceManifest
 
 ## Steps
 
-- [ ] 1. **The library and runtime async.** `src/Directory.Build.targets` turns on runtime async as in the overview. For projects with `<UsesContracts>true</UsesContracts>` it also references `XenoAtom.JsonRpc`, in one of two ways ([below](#the-library-from-a-package-or-from-a-folder)). `MelodyRuntimeAsync` is `false` in the projects that are part of a NativeAOT program until plan 6: `XenoAtom.Linux`, `XenoAtom.Melody`, `XenoAtom.Melody.Bootstrap`, `XenoAtom.Melody.LogService`. Add `ArrayInsteadOfSpanAttribute` and the second build in `ci.yml`.
+- [x] 1. **The library and runtime async.** `src/Directory.Build.targets` turns on runtime async as in the overview. For projects with `<UsesContracts>true</UsesContracts>` it also references `XenoAtom.JsonRpc`, in one of two ways ([below](#the-library-from-a-package-or-from-a-folder)). `MelodyRuntimeAsync` is `false` in the projects that are part of a NativeAOT program until plan 6: `XenoAtom.Linux`, `XenoAtom.Melody`, `XenoAtom.Melody.Bootstrap`, `XenoAtom.Melody.LogService`. Add `ArrayInsteadOfSpanAttribute` and the second build in `ci.yml`.
 - [ ] 2. **`XenoAtom.Melody.Services`, public types only:** attributes, the two control contracts, `ServiceContext`, `IServiceStart`, `IServiceStop`, `Watched<T>`, `MelodyHost`, `MelodyClient`. From here on, the parts below work at the same time.
 - [ ] 3. **The loop**, with both ways to wait, and its time provider.
 - [ ] 4. **The packets:** `PacketTransport`, `OwnedFdConverter`, `UnixSocket.SetPassRights`.
