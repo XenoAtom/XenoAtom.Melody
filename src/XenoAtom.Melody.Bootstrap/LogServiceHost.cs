@@ -166,24 +166,31 @@ internal sealed class LogServiceHost : IDisposable
     /// <param name="count">The maximum number of messages.</param>
     internal string Query(int boot, bool warningsOnly, int count = 100)
     {
-        const string Unavailable = "The log service is not available.";
         Poll();
         if (_control is null) return Unavailable;
 
-        var query = new LogQuery(++_lastQuery, boot, warningsOnly, count);
         using FdPin control = _control.Pin();
-        byte[] buffer = new byte[LogServiceProtocol.MaxPacketSize];
-        if (UnixSocket.SendMsg(control.Fd, LogServiceProtocol.EncodeQuery(query), flags: MsgFlags.DontWait).IsError) return Unavailable;
+        return Query(control.Fd, new LogQuery(++_lastQuery, boot, warningsOnly, count));
+    }
 
+    private const string Unavailable = "The log service is not available.";
+
+    internal static string Query(BorrowedFd fd, LogQuery query)
+    {
+        byte[] buffer = new byte[LogServiceProtocol.MaxPacketSize];
+        if (UnixSocket.SendMsg(fd, LogServiceProtocol.EncodeQuery(query), flags: MsgFlags.DontWait).IsError) return Unavailable;
+
+        // A time limit alone doesn't bound how much a broken service can make PID 1 allocate.
+        int maxChars = Math.Clamp(query.Count, 1, 100) * (2 * LogServiceProtocol.MaxPacketSize);
         var text = new StringBuilder();
         long end = Environment.TickCount64 + (long)QueryTimeout.TotalMilliseconds;
         while (Environment.TickCount64 < end)
         {
-            LinuxResult<UnixRecvResult> received = UnixSocket.RecvMsg(control.Fd, buffer, maxFds: 0, MsgFlags.DontWait);
+            LinuxResult<UnixRecvResult> received = UnixSocket.RecvMsg(fd, buffer, maxFds: 0, MsgFlags.DontWait);
             if (received.IsError)
             {
                 if (received.Error != LinuxError.TryAgain && received.Error != LinuxError.Interrupted) return Unavailable;
-                _ = XenoAtom.Linux.IO.Poll.Wait([new PollFd(control.Fd, PollEvents.In)], TimeSpan.FromMilliseconds(Math.Max(end - Environment.TickCount64, 0)));
+                _ = XenoAtom.Linux.IO.Poll.Wait([new PollFd(fd, PollEvents.In)], TimeSpan.FromMilliseconds(Math.Max(end - Environment.TickCount64, 0)));
                 continue;
             }
 
@@ -193,7 +200,8 @@ internal sealed class LogServiceHost : IDisposable
             // An answer to the query before can still arrive.
             if (!LogServiceProtocol.TryDecodeAnswer(buffer.AsSpan(0, length), query.Id, out string part)) continue;
             if (part.Length == 0) return text.ToString().TrimEnd('\n');
-            text.Append(part);
+            if (part.Length > maxChars - text.Length) break;
+            text.Append(SystemLog.CleanLines(part));
         }
 
         return text.Append("(The log service did not finish its answer.)").ToString();

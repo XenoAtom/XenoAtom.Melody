@@ -43,6 +43,28 @@ public sealed class LogServiceHostTests
         Assert.IsTrue(sources.All(static source => source.Socket.IsClosed));
     }
 
+    [TestMethod]
+    public void AServiceCannotFloodTheAnswerOrControlTheTerminal()
+    {
+        (OwnedFd client, OwnedFd service) = UnixSocket.SocketPair().ThrowIfError("create a control pair");
+        using (client)
+        using (service)
+        using (FdPin control = client.Pin())
+        using (FdPin peer = service.Pin())
+        {
+            var query = new LogQuery(9, 0, false, 1);
+            byte[] answer = LogServiceProtocol.EncodeAnswer(query.Id, "\x1b[2J" + new string('x', 30_000));
+            for (int i = 0; i < 3; i++)
+                Assert.IsTrue(UnixSocket.SendMsg(peer.Fd, answer, flags: MsgFlags.DontWait).IsSuccess);
+            Assert.IsTrue(UnixSocket.SendMsg(peer.Fd, LogServiceProtocol.EncodeAnswer(query.Id, ""), flags: MsgFlags.DontWait).IsSuccess);
+
+            string text = LogServiceHost.Query(control.Fd, query);
+            Assert.IsFalse(text.Contains('\x1b'));
+            StringAssert.EndsWith(text, "(The log service did not finish its answer.)");
+            Assert.IsLessThan(70_000, text.Length);
+        }
+    }
+
     private static LogServiceHost.Source EndSource(LogServiceHost host, int pid, bool sent)
     {
         LogServiceHost.Source? source;
