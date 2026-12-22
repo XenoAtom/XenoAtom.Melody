@@ -49,8 +49,8 @@ immutable, non-executable sealed memfd backing for this protocol, verified befor
 ownership transfer with `Detach`. The demo checks
 [each layer of its sandbox](../../doc/01-design/04-capabilities-and-security.md#component-file-view)
 before its first message, and the launcher logs the mounts and the root directory of
-its process. The launcher closes and removes the UNIX socket of that check before the
-live session.
+its process. Only the probe socket is mounted from `/run`. The launcher closes the
+listener and removes its host pathname before the live session.
 
 `LogLandlockDenials` enables [best-effort tracing](../../doc/01-design/04-capabilities-and-security.md).
 Missing tracepoints produce a warning, not a change to confinement.

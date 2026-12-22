@@ -82,11 +82,31 @@ public sealed class DemoAppProtocolTests
             Assert.AreEqual(new SandboxProbeResult(false, 0, root.FullName), DemoAppClient.RunSandboxProbe(visible, report.Add));
             CollectionAssert.Contains(report, $"open {missing}: {LinuxError.NoSuchFileOrDirectory}");
             CollectionAssert.Contains(report, "open /: ALLOWED");
+            Assert.IsEmpty(root.EnumerateFileSystemInfos(), "Even a failed probe must not leave a file behind.");
         }
         finally
         {
             root.Delete(recursive: true);
         }
+    }
+
+    [TestMethod]
+    public void HiddenPathMustResolveForTheLauncher()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Requires Linux paths.");
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            string target = root.CreateSubdirectory("target").FullName;
+            string alias = Path.Combine(root.FullName, "alias");
+            Directory.CreateSymbolicLink(alias, target);
+            DemoAppLauncher.CheckHiddenPaths([alias]);
+            Directory.Delete(target);
+            var error = Assert.ThrowsExactly<LinuxException>(() => DemoAppLauncher.CheckHiddenPaths([root.FullName, alias]));
+            Assert.AreEqual(LinuxError.NoSuchFileOrDirectory, error.Error);
+            StringAssert.Contains(error.Message, alias);
+        }
+        finally { root.Delete(recursive: true); }
     }
 
     [TestMethod]

@@ -135,12 +135,8 @@ public static class DemoAppClient
             Check($"open {path}", path, TryOpen(path, OpenFlags.ReadOnly), LinuxError.NoSuchFileOrDirectory);
         }
 
-        const OpenFlags NewFile = OpenFlags.WriteOnly | OpenFlags.Create | OpenFlags.Exclusive;
-        string readOnlyFile = Path.Combine(targets.ReadOnlyDirectory, "sandbox-probe");
-        Check($"create {readOnlyFile}", readOnlyFile, TryOpen(readOnlyFile, NewFile), LinuxError.ReadOnlyFileSystem);
-        string dataFile = Path.Combine(targets.DataDirectory, $"sandbox-probe-{Guid.NewGuid():N}");
-        Check($"create {dataFile}", dataFile, TryOpen(dataFile, NewFile), LinuxError.None);
-        Check($"delete {dataFile}", dataFile, LinuxFs.UnlinkAt(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(dataFile)).Error, LinuxError.None);
+        CheckCreate(targets.ReadOnlyDirectory, LinuxError.ReadOnlyFileSystem);
+        CheckCreate(targets.DataDirectory, LinuxError.None);
 
         Check($"connect {targets.ListeningSocketPath}", targets.ListeningSocketPath,
             TryConnectUnixSocket(targets.ListeningSocketPath), LinuxError.PermissionDenied);
@@ -151,6 +147,16 @@ public static class DemoAppClient
         LinuxError root = TryOpen("/", OpenFlags.ReadOnly);
         Check("open /", "/", root, LinuxError.PermissionDenied);
         return failure ?? new SandboxProbeResult(true, root.Code, "/");
+
+        void CheckCreate(string directory, LinuxError expected)
+        {
+            string path = Path.Combine(directory, $"sandbox-probe-{Guid.NewGuid():N}");
+            LinuxError created = TryOpen(path, OpenFlags.WriteOnly | OpenFlags.Create | OpenFlags.Exclusive);
+            // Remove only what we created, even if the read-only check unexpectedly succeeded.
+            LinuxError deleted = created == LinuxError.None ? LinuxFs.UnlinkAt(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path)).Error : default;
+            Check($"create {path}", path, created, expected);
+            if (created == LinuxError.None) Check($"delete {path}", path, deleted, LinuxError.None);
+        }
 
         void Check(string operation, string target, LinuxError actual, LinuxError expected)
         {
