@@ -1090,6 +1090,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
 
         _ueventMonitor = new UeventMonitor();
         _ueventMonitor.DeviceChanged += change => _inputManager.HandleUeventChange(change);
+        _ueventMonitor.EventsLost += ReconcileInputAfterLoss;
 
         LinuxResult subRes = _ueventMonitor.Subscribe();
         if (subRes.IsError)
@@ -1116,6 +1117,12 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         }
 
         _logger.Info("input", $"Input subsystem initialized ({_inputManager.DeviceCount} evdev device(s) attached).");
+    }
+
+    private void ReconcileInputAfterLoss(LinuxError cause)
+    {
+        DeviceInventoryChanges changes = _ueventMonitor!.EnumerateSysfsColdplug(["input"]);
+        _logger.Warn("input", $"Hotplug events were lost ({cause}). Read the input devices again from sysfs: {changes.Added} added, {changes.Changed} changed, {changes.Removed} removed, {_inputManager!.DeviceCount} evdev device(s) attached.");
     }
 
     private Task EnsureTeardownAsync()

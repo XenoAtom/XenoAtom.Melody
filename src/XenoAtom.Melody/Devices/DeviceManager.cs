@@ -43,7 +43,9 @@ public sealed class DeviceManager : IDisposable
     private readonly DeviceNodePolicyApplier _policyApplier;
     private readonly BoundedRingLogger? _logger;
     private readonly HashSet<string> _attemptedModaliases = new(StringComparer.Ordinal);
-    private readonly object _stateLock = new();
+
+    // Held while events are drained and while a sysfs snapshot is read and applied: an event handled between the two would be undone.
+    private readonly object _hotplugLock = new();
 
     private string _sysfsRoot = "/sys";
     private string _devRoot = "/dev";
@@ -63,6 +65,8 @@ public sealed class DeviceManager : IDisposable
         _ueventMonitor = ueventMonitor ?? new UeventMonitor();
         _logger = logger;
         _ueventMonitor.UeventReceived += HandleLiveUevent;
+        _ueventMonitor.DeviceChanged += HandleDeviceChanged;
+        _ueventMonitor.EventsLost += ReconcileAfterLoss;
     }
 
     /// <summary>Gets the underlying <see cref="UeventMonitor"/>.</summary>
@@ -158,7 +162,7 @@ public sealed class DeviceManager : IDisposable
         }
 
         int totalModaliases;
-        lock (_stateLock)
+        lock (_hotplugLock)
         {
             totalModaliases = _attemptedModaliases.Count;
         }
@@ -210,7 +214,7 @@ public sealed class DeviceManager : IDisposable
             }
         }
 
-        lock (_stateLock)
+        lock (_hotplugLock)
         {
             _attemptedModaliases.Clear();
         }
@@ -227,7 +231,7 @@ public sealed class DeviceManager : IDisposable
             warnings);
 
         int totalModaliases;
-        lock (_stateLock)
+        lock (_hotplugLock)
         {
             totalModaliases = _attemptedModaliases.Count;
         }
@@ -259,48 +263,9 @@ public sealed class DeviceManager : IDisposable
         for (int wave = 1; wave <= MaxColdplugWaves; wave++)
         {
             wavesExecuted = wave;
-            int waveLoaded = 0;
-
-            // Scan sysfs for MODALIAS entries and device uevents.
-            var discoveredModaliases = new List<string>();
-            var discoveredNodes = new List<DeviceNodeInfo>();
-            SysfsDeviceScanner.Scan(sysfsRoot, discoveredModaliases, discoveredNodes);
-
-            foreach (string modalias in discoveredModaliases)
-            {
-                bool isNew;
-                lock (_stateLock)
-                {
-                    isNew = _attemptedModaliases.Add(modalias);
-                }
-
-                if (!isNew)
-                {
-                    continue;
-                }
-
-                ModuleLoadReport loadReport = _moduleLoader.LoadModalias(modalias);
-                int before = modulesLoaded;
-                CountModuleLoadResults(loadReport, ref modulesLoaded, ref modulesFailed, warnings);
-                waveLoaded += modulesLoaded - before;
-            }
-
-            // Reconcile coldplug nodes into UeventMonitor and apply /dev rights + symlinks.
-            _ueventMonitor.ApplyColdplugSnapshot(discoveredNodes);
-            foreach (DeviceNodeInfo node in discoveredNodes)
-            {
-                if (string.IsNullOrEmpty(node.DevName) || !configuredDevNames.Add(node.DevName))
-                {
-                    continue;
-                }
-
-                var applied = _policyApplier.ApplyDevice(node, sysfsRoot, devRoot);
-                if (applied is { } result)
-                {
-                    nodesConfigured++;
-                    symlinksEnsured += result.SymlinksEnsured;
-                }
-            }
+            int before = modulesLoaded;
+            _ = ApplySysfsState(sysfsRoot, devRoot, configuredDevNames, ref modulesLoaded, ref modulesFailed, ref nodesConfigured, ref symlinksEnsured, warnings);
+            int waveLoaded = modulesLoaded - before;
 
             // Drain any Netlink uevents triggered by drivers loaded in this wave.
             int drained = PollHotplugEvents();
@@ -319,6 +284,95 @@ public sealed class DeviceManager : IDisposable
         }
 
         return wavesExecuted;
+    }
+
+    /// <summary>
+    /// Reads sysfs once and makes the rest agree with it: loads the modules of new aliases, updates the inventory, and applies
+    /// the rights and symlinks of every <c>/dev</c> node. It never drains events, those it causes stay queued.
+    /// </summary>
+    private DeviceInventoryChanges ApplySysfsState(
+        string sysfsRoot,
+        string devRoot,
+        HashSet<string> configuredDevNames,
+        ref int modulesLoaded,
+        ref int modulesFailed,
+        ref int nodesConfigured,
+        ref int symlinksEnsured,
+        List<string> warnings)
+    {
+        lock (_hotplugLock)
+        {
+            var discoveredModaliases = new List<string>();
+            var discoveredNodes = new List<DeviceNodeInfo>();
+            SysfsDeviceScanner.Scan(sysfsRoot, discoveredModaliases, discoveredNodes);
+
+            foreach (string modalias in discoveredModaliases)
+            {
+                if (_attemptedModaliases.Add(modalias))
+                {
+                    CountModuleLoadResults(_moduleLoader.LoadModalias(modalias), ref modulesLoaded, ref modulesFailed, warnings);
+                }
+            }
+
+            DeviceInventoryChanges changes = _ueventMonitor.ApplyColdplugSnapshot(discoveredNodes, sysfsRoot);
+            foreach (DeviceNodeInfo node in discoveredNodes)
+            {
+                if (string.IsNullOrEmpty(node.DevName) || !configuredDevNames.Add(node.DevName))
+                {
+                    continue;
+                }
+
+                if (ApplyNodePolicy(node, sysfsRoot, devRoot) is { } links)
+                {
+                    nodesConfigured++;
+                    symlinksEnsured += links;
+                }
+            }
+
+            return changes;
+        }
+    }
+
+    /// <summary>
+    /// Brings the device state back in line with sysfs after the kernel dropped events. Runs after the drain that noticed the loss.
+    /// </summary>
+    private void ReconcileAfterLoss(LinuxError cause)
+    {
+        int modulesLoaded = 0;
+        int modulesFailed = 0;
+        int nodesConfigured = 0;
+        int symlinksEnsured = 0;
+        var warnings = new List<string>();
+        DeviceInventoryChanges changes = ApplySysfsState(
+            _sysfsRoot,
+            _devRoot,
+            new HashSet<string>(StringComparer.Ordinal),
+            ref modulesLoaded,
+            ref modulesFailed,
+            ref nodesConfigured,
+            ref symlinksEnsured,
+            warnings);
+
+        _logger?.Warn("devices", $"Hotplug events were lost ({cause}). Read the devices again from sysfs: {changes.Added} added, {changes.Changed} changed, {changes.Removed} removed, {modulesLoaded} module(s) loaded, {nodesConfigured} /dev node(s) configured.");
+        foreach (string warning in warnings)
+        {
+            _logger?.Warn("devices", warning);
+        }
+    }
+
+    private int? ApplyNodePolicy(DeviceNodeInfo node, string sysfsRoot, string devRoot)
+    {
+        if (_policyApplier.ApplyDevice(node, sysfsRoot, devRoot) is not { } applied)
+        {
+            return null;
+        }
+
+        if (applied.AttributeResult.IsError && applied.AttributeResult.Error != LinuxError.NoSuchFileOrDirectory)
+        {
+            _logger?.Warn("devices", $"Failed to apply /dev policy to '/dev/{node.DevName}': {applied.AttributeResult.Error}");
+        }
+
+        return applied.SymlinksEnsured;
     }
 
     /// <summary>
@@ -345,7 +399,8 @@ public sealed class DeviceManager : IDisposable
     /// <summary>
     /// Drains all pending kernel hotplug uevents from <c>NETLINK_KOBJECT_UEVENT</c>, automatically loading
     /// matching drivers for any <c>MODALIAS</c>, applying <c>/dev</c> permissions/symlinks for added nodes,
-    /// and cleaning up symlinks for removed devices.
+    /// and cleaning up symlinks for removed devices. When the kernel dropped events, it then does the same for the devices
+    /// of sysfs, once.
     /// </summary>
     /// <returns>The number of kernel uevents processed.</returns>
     public int PollHotplugEvents()
@@ -355,7 +410,10 @@ public sealed class DeviceManager : IDisposable
             return 0;
         }
 
-        return _ueventMonitor.PollPendingEvents();
+        lock (_hotplugLock)
+        {
+            return _ueventMonitor.PollPendingEvents();
+        }
     }
 
     /// <summary>
@@ -367,28 +425,23 @@ public sealed class DeviceManager : IDisposable
         return _ueventMonitor.ProcessUevent(message);
     }
 
+    private void HandleDeviceChanged(DeviceChangeEvent change)
+    {
+        if (change.Kind != DeviceChangeKind.Removed)
+        {
+            return;
+        }
+
+        int removed = _policyApplier.RemoveDeviceSymlinks(change.Device.DevPath);
+        if (removed > 0)
+        {
+            _logger?.Info("devices", $"Hot-unplug '{change.Device.DevPath}' ({change.Device.Subsystem}): removed {removed} /dev symlink(s).");
+        }
+    }
+
     private void HandleLiveUevent(UeventMessage message)
     {
         string? action = message.Action;
-        if (string.IsNullOrEmpty(action))
-        {
-            return;
-        }
-
-        if (string.Equals(action, "remove", StringComparison.Ordinal))
-        {
-            if (!string.IsNullOrEmpty(message.DevPath))
-            {
-                int removed = _policyApplier.RemoveDeviceSymlinks(message.DevPath);
-                if (removed > 0)
-                {
-                    _logger?.Info("devices", $"Hot-unplug '{message.DevPath}' ({message.Subsystem}): removed {removed} /dev symlink(s).");
-                }
-            }
-
-            return;
-        }
-
         if (!string.Equals(action, "add", StringComparison.Ordinal) &&
             !string.Equals(action, "change", StringComparison.Ordinal) &&
             !string.Equals(action, "bind", StringComparison.Ordinal))
@@ -425,11 +478,7 @@ public sealed class DeviceManager : IDisposable
                 message.SeqNum ?? 0,
                 message.Modalias);
 
-            var applied = _policyApplier.ApplyDevice(node, _sysfsRoot, _devRoot);
-            if (applied is { } result && result.AttributeResult.IsError && result.AttributeResult.Error != LinuxError.NoSuchFileOrDirectory)
-            {
-                _logger?.Warn("devices", $"Failed to apply /dev policy to '/dev/{message.DevName}': {result.AttributeResult.Error}");
-            }
+            _ = ApplyNodePolicy(node, _sysfsRoot, _devRoot);
         }
     }
 
@@ -489,6 +538,8 @@ public sealed class DeviceManager : IDisposable
         }
 
         _ueventMonitor.UeventReceived -= HandleLiveUevent;
+        _ueventMonitor.DeviceChanged -= HandleDeviceChanged;
+        _ueventMonitor.EventsLost -= ReconcileAfterLoss;
         _ueventMonitor.Dispose();
     }
 }
