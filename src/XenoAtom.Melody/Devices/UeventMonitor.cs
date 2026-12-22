@@ -88,8 +88,11 @@ public sealed class UeventMonitor : IDisposable
     /// <summary>Larger than a kernel message: 2 KiB of variables (<c>UEVENT_BUFFER_SIZE</c>), after an action and a path that are also in them.</summary>
     private const int MaxMessageBytes = 8192;
 
-    /// <summary>Ends a poll while messages arrive as fast as they are read.</summary>
-    internal const int MaxMessagesPerPoll = 4096;
+    /// <summary>
+    /// Ends a poll while messages arrive as fast as they are read. It is more than a full queue holds, where a message
+    /// takes at least 512 bytes, so one poll reads the queue empty after an overrun.
+    /// </summary>
+    internal const int MaxMessagesPerPoll = 2 * ReceiveBufferBytes / 512;
 
     /// <summary>Minimum time between two <see cref="EventsLost"/>, so a steady flood of messages does not turn into a steady scan of sysfs.</summary>
     internal static readonly TimeSpan MinLossInterval = TimeSpan.FromSeconds(1);
