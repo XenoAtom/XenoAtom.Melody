@@ -52,7 +52,8 @@ internal sealed class VmTestFolder
     /// </summary>
     public CancellationToken CancellationToken => _context.CancellationToken;
 
-    public static VmTestFolder? Find(TestContext context) => context.Properties[PropertyName] as VmTestFolder;
+    public static VmTestFolder? Find(TestContext context)
+        => context.Properties.TryGetValue(PropertyName, out var folder) ? (VmTestFolder?)folder : null;
 
     public static void Create(TestContext context)
     {
