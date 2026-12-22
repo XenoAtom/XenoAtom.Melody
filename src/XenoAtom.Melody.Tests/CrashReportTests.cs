@@ -1,0 +1,493 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Buffers.Binary;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Text;
+using XenoAtom.Linux;
+using XenoAtom.Linux.IO;
+using XenoAtom.Linux.Net;
+using XenoAtom.Linux.Process;
+using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Runtime;
+
+namespace XenoAtom.Melody.Tests;
+
+[TestClass]
+public sealed class CrashReportTests
+{
+    private const int SigAbrt = 6, SigSegv = 11, SigSys = 31;
+
+    private string _root = null!;
+
+    [TestInitialize]
+    public void CreateRoot() => _root = Directory.CreateTempSubdirectory("melody-crash-").FullName;
+
+    [TestCleanup]
+    public void DeleteRoot() => Directory.Delete(_root, recursive: true);
+
+    [TestMethod]
+    [DataRow(true, "x86_64", "rip", 16)]
+    [DataRow(false, "aarch64", "pc", 32)]
+    public void CoreSummary_ReadsTheCrashedThreadAndStopsBeforeTheMemory(bool x64, string architecture, string programCounter, int index)
+    {
+        byte[] core = BuildCore(x64, memoryBytes: 1024 * 1024);
+        var stream = new MemoryStream(core);
+        ElfCoreSummary summary = ElfCoreSummary.Read(stream);
+
+        Assert.AreEqual(architecture, summary.Architecture);
+        Assert.AreEqual(130, summary.ThreadId, "The first thread is the one that crashed.");
+        Assert.AreEqual(programCounter, summary.RegisterNames[index]);
+        Assert.AreEqual(summary.RegisterNames.Count, summary.Registers.Count);
+        Assert.AreEqual(0x7000_0000_1234UL, summary.Registers[index]);
+        Assert.AreEqual(SigSegv, summary.Signal!.Value.SignalNumber);
+        Assert.AreEqual("/usr/lib/libtest.so+0x3234", summary.Locate(0x7000_0000_1234));
+        Assert.IsNull(summary.Locate(0x7000_0000_2000), "The end of a mapping is exclusive.");
+        Assert.IsLessThan(8192L, stream.Position);
+    }
+
+    [TestMethod]
+    public void CoreSummary_RefusesWhatIsNotACoreDump()
+    {
+        byte[] core = BuildCore(x64: true);
+        foreach ((int offset, byte value) in new (int, byte)[] { (0, 0), (4, 1), (16, 2), (18, 3), (64, 1) })
+        {
+            byte[] changed = [.. core];
+            changed[offset] = value;
+            Assert.ThrowsExactly<InvalidDataException>(() => ElfCoreSummary.Read(new MemoryStream(changed)), $"offset {offset}");
+        }
+
+        // Notes far away, a note larger than its segment, a file list with more entries than bytes, and a stream that ends early.
+        byte[] far = [.. core];
+        BinaryPrimitives.WriteUInt64LittleEndian(far.AsSpan(64 + 8), ulong.MaxValue);
+        Assert.ThrowsExactly<InvalidDataException>(() => ElfCoreSummary.Read(new MemoryStream(far)));
+        byte[] large = [.. core];
+        BinaryPrimitives.WriteUInt32LittleEndian(large.AsSpan(NotesOffset + 4), uint.MaxValue);
+        Assert.ThrowsExactly<InvalidDataException>(() => ElfCoreSummary.Read(new MemoryStream(large)));
+        Assert.ThrowsExactly<InvalidDataException>(() => ElfCoreSummary.Read(new MemoryStream(BuildCore(x64: true, fileCount: ulong.MaxValue))));
+        Assert.ThrowsExactly<EndOfStreamException>(() => ElfCoreSummary.Read(new MemoryStream(core, 0, NotesOffset + 40)));
+    }
+
+    [TestMethod]
+    public void Report_NamesTheComponentTheSignalAndTheLocation()
+    {
+        CrashReport report = CreateReport();
+        report.Core = ElfCoreSummary.Read(new MemoryStream(BuildCore(x64: true)));
+        string text = report.Format();
+        StringAssert.Contains(text, "component   melody.demo\n");
+        StringAssert.Contains(text, "generation  gen-1\n");
+        StringAssert.Contains(text, "process     dotnet, pid 123, thread 130, uid 65534\n");
+        StringAssert.Contains(text, "signal      SIGSEGV (11), SEGV_MAPERR, address 0x100000010\n");
+        StringAssert.Contains(text, "time        2026-12-22T10:11:12.000Z, 5.0 s after the boot\n");
+        StringAssert.Contains(text, "  rip      0000700000001234  /usr/lib/libtest.so+0x3234\n");
+        Assert.AreEqual(
+            "Component 'melody.demo' of generation 'gen-1' crashed (pid=123): SIGSEGV (11), SEGV_MAPERR, address 0x100000010 at /usr/lib/libtest.so+0x3234.",
+            report.Summarize());
+    }
+
+    [TestMethod]
+    [DataRow(SigAbrt, -6, "SIGABRT (6), sent by pid 16")]
+    [DataRow(SigSegv, 0, "SIGSEGV (11), sent by pid 16")]
+    [DataRow(SigSegv, 0x80, "SIGSEGV (11), code 128")]
+    [DataRow(SigSys, 1, "SIGSYS (31), SYS_SECCOMP, system call 77")]
+    [DataRow(5, 1, "SIGTRAP (5), code 1")]
+    public void Report_DescribesTheSignal(int signal, int code, string expected)
+    {
+        CrashReport report = CreateReport(signal, code);
+        report.Core = ElfCoreSummary.Read(new MemoryStream(BuildCore(x64: true)));
+        StringAssert.Contains(report.Format(), $"signal      {expected}\n");
+    }
+
+    [TestMethod]
+    public void Report_IsBoundedAndHasNoControlCharactersOfTheProcess()
+    {
+        CrashReport report = CreateReport();
+        report.Name = "a\nsignal b\u001b[2J";
+        report.CommandLine = new string('x', 10_000);
+        report.Core = ElfCoreSummary.Read(new MemoryStream(BuildCore(x64: true, path: "/tmp/" + new string('y', 3000) + "\n", files: 200)));
+        string text = report.Format();
+        Assert.IsLessThanOrEqualTo(CrashReport.MaxLength, text.Length);
+        Assert.IsFalse(text.Contains('\u001b'));
+        Assert.AreEqual(1, text.Split('\n').Count(static line => line.StartsWith("signal", StringComparison.Ordinal)));
+        Assert.IsFalse(report.Summarize().Any(char.IsControl));
+    }
+
+    [TestMethod]
+    [DataRow("0::/melody/melody.demo-0a1b2c3d\n", "melody.demo")]
+    [DataRow("0::/melody/build-worker-0a1b2c3d/nested\n", "build-worker")]
+    [DataRow("0::/melody/short-name\n", "short-name")]
+    [DataRow("0::/\n", null)]
+    [DataRow("0::/other/melody/melody.demo-0a1b2c3d\n", null)]
+    [DataRow("", null)]
+    public void Component_ComesFromTheCgroup(string cgroup, string? expected) =>
+        Assert.AreEqual(expected, CrashReporter.ParseComponent(cgroup));
+
+    [TestMethod]
+    public void Store_KeepsTheNewestReportsOfEachComponent()
+    {
+        var store = new CrashReportStore(_root);
+        WriteReport("melody.system");
+        for (int i = 0; i < CrashReportStore.MaxReportsPerComponent + 3; i++) WriteReport("melody.demo");
+        string[] names = [.. store.ListReports().Select(static path => Path.GetFileName(path)!)];
+        Assert.HasCount(CrashReportStore.MaxReportsPerComponent + 1, names);
+        Assert.AreEqual("000009-melody.demo-123.txt", names[0], "The newest is the first.");
+        Assert.AreEqual("000001-melody.system-123.txt", names[^1]);
+
+        for (int i = 0; i < CrashReportStore.MaxReports + 5; i++) WriteReport($"app{i}");
+        Assert.HasCount(CrashReportStore.MaxReports, store.ListReports());
+
+        // The numbers go on in another instance, and a name cannot leave the directory.
+        Assert.AreEqual("000065-.._.._x-123", new CrashReportStore(_root).Prepare("../../x", 123));
+
+        void WriteReport(string component)
+        {
+            CrashReport report = CreateReport();
+            report.Component = component;
+            store.Write(store.Prepare(component, report.Pid), report);
+        }
+    }
+
+    [TestMethod]
+    public void Store_KeepsTwoDumpsAndRemovesInterruptedWrites()
+    {
+        var store = new CrashReportStore(_root);
+        File.WriteAllText(Path.Combine(_root, "000007-app-1.core.zst.partial"), "interrupted");
+        for (int i = 0; i < 4; i++)
+        {
+            string name = store.Prepare("app", i);
+            using CrashDumpFile dump = store.CreateDump(name);
+            dump.Input.Write("memory"u8);
+            Assert.AreEqual(name + ".core.zst", dump.Complete().Name);
+            store.Write(name, CreateReport());
+        }
+
+        using (store.CreateDump(store.Prepare("app", 5)))
+        {
+            // Never completed.
+        }
+
+        string[] files = [.. Directory.EnumerateFiles(_root).Select(static path => Path.GetFileName(path)!).Order(StringComparer.Ordinal)];
+        CollectionAssert.AreEqual(
+            new[] { "000001-app-0.txt", "000002-app-1.txt", "000003-app-2.txt", "000004-app-3.core.zst", "000004-app-3.txt" }, files,
+            "A new dump makes room first, also when it is then discarded.");
+    }
+
+    [TestMethod]
+    public void BootConfig_EnablesFullDumpsOnlyOnRequest()
+    {
+        Assert.IsFalse(BootConfig.Parse("melody.mode=dev").CrashDumpsEnabled);
+        Assert.IsTrue(BootConfig.Parse("melody.crash_dumps=1").CrashDumpsEnabled);
+    }
+
+    [TestMethod]
+    public void Reporter_ReportsWithoutReadingTheMemory()
+    {
+        RequireLinux();
+        using var kernel = new FakeKernel(BuildCore(x64: true, memoryBytes: 64 * 1024 * 1024));
+        var logger = new BoundedRingLogger(8);
+        using var reporter = new CrashReporter(logger) { DirectoryOverride = _root };
+        reporter.Receive(kernel.Server, CreateReport());
+        Assert.AreEqual(CoreDumpMode.Kernel, kernel.WaitForEnd());
+        Assert.IsLessThan(4 * 1024 * 1024, kernel.Sent, "The process does not wait for the transfer of its memory.");
+
+        string path = Directory.EnumerateFiles(_root).Single();
+        StringAssert.Contains(File.ReadAllText(path), "libtest.so+0x3234");
+        StringAssert.Contains(logger.FormatRecentLogs(), path);
+        StringAssert.Contains(reporter.Describe(), "melody.demo");
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.AreEqual(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+            Assert.AreEqual(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(_root));
+        }
+    }
+
+    [TestMethod]
+    public void Reporter_KeepsAFullDumpAndCutsItAtTheLimit()
+    {
+        RequireLinux();
+        byte[] core = BuildCore(x64: true, memoryBytes: 8 * 1024 * 1024);
+        using var reporter = new CrashReporter(new BoundedRingLogger(8), fullDumps: true) { DirectoryOverride = _root };
+        using (var kernel = new FakeKernel(core))
+        {
+            reporter.Receive(kernel.Server, CreateReport());
+            Assert.AreEqual(CoreDumpMode.Kernel, kernel.WaitForEnd());
+        }
+
+        CollectionAssert.AreEqual(core, Decompress("000001-melody.demo-123.core.zst"));
+        StringAssert.Contains(File.ReadAllText(Path.Combine(_root, "000001-melody.demo-123.txt")), $"for {core.Length} bytes of core dump");
+
+        reporter.MaxDumpBytes = 1024 * 1024;
+        using (var kernel = new FakeKernel(core))
+        {
+            reporter.Receive(kernel.Server, CreateReport());
+            kernel.WaitForEnd();
+        }
+
+        byte[] cut = Decompress("000002-melody.demo-123.core.zst");
+        Assert.IsLessThan(core.Length, cut.Length);
+        CollectionAssert.AreEqual(core[..cut.Length], cut);
+        Assert.IsLessThan(2L * 1024 * 1024, new FileInfo(Path.Combine(_root, "000002-melody.demo-123.core.zst")).Length);
+        string report = File.ReadAllText(Path.Combine(_root, "000002-melody.demo-123.txt"));
+        StringAssert.Contains(report, "size limit");
+        StringAssert.Contains(report, "libtest.so+0x3234");
+
+        byte[] Decompress(string name)
+        {
+            using var file = File.OpenRead(Path.Combine(_root, name));
+            using var stream = new ZstandardStream(file, CompressionMode.Decompress);
+            var copy = new MemoryStream();
+            stream.CopyTo(copy);
+            return copy.ToArray();
+        }
+    }
+
+    [TestMethod]
+    public void Reporter_KeepsAReportWhenTheProcessIsKilledOrStuck()
+    {
+        RequireLinux();
+        using var reporter = new CrashReporter(new BoundedRingLogger(8)) { DirectoryOverride = _root, ReportTimeout = TimeSpan.FromMilliseconds(200) };
+        using (var killed = new FakeKernel(core: null))
+        {
+            reporter.Receive(killed.Server, CreateReport());
+        }
+
+        using (var refused = new FakeKernel(BuildCore(x64: true), mark: CoreDumpMark.Conflicting))
+        {
+            reporter.Receive(refused.Server, CreateReport());
+        }
+
+        using (var stuck = new FakeKernel(BuildCore(x64: true)[..200], keepOpen: true))
+        {
+            reporter.Receive(stuck.Server, CreateReport());
+        }
+
+        string[] reports = [.. Directory.EnumerateFiles(_root).Order(StringComparer.Ordinal).Select(File.ReadAllText)];
+        Assert.HasCount(3, reports);
+        StringAssert.Contains(reports[0], "The process ended before its core dump.");
+        StringAssert.Contains(reports[1], "Conflicting");
+        StringAssert.Contains(reports[2], "time limit");
+        foreach (string report in reports) StringAssert.Contains(report, "SIGSEGV");
+    }
+
+    [TestMethod]
+    public void Reporter_RejectsTheDumpsOfAComponentThatKeepsCrashing()
+    {
+        RequireLinux();
+        var logger = new BoundedRingLogger(32);
+        using var reporter = new CrashReporter(logger) { DirectoryOverride = _root };
+        var modes = new List<CoreDumpMode>();
+        for (int i = 0; i < 8; i++) modes.Add(Crash("melody.demo"));
+        modes.Add(Crash("melody.system"));
+        CollectionAssert.AreEqual(
+            Enumerable.Repeat(CoreDumpMode.Kernel, 5).Concat(Enumerable.Repeat(CoreDumpMode.Reject, 3)).Append(CoreDumpMode.Kernel).ToArray(),
+            modes, "Another component still gets its report.");
+        Assert.HasCount(6, Directory.GetFiles(_root));
+        Assert.AreEqual(1, logger.GetRecentEntries().Count(static e => e.Message.Contains("keeps crashing", StringComparison.Ordinal)));
+
+        CoreDumpMode Crash(string component)
+        {
+            // A later kernel can send a larger request.
+            using var kernel = new FakeKernel(BuildCore(x64: true), requestBytes: 24);
+            CrashReport report = CreateReport();
+            report.Component = component;
+            reporter.Receive(kernel.Server, report);
+            return kernel.WaitForEnd();
+        }
+    }
+
+    [TestMethod]
+    public void Reporter_RefusesAProcessThatDidNotCrash()
+    {
+        RequireLinux();
+        var logger = new BoundedRingLogger(8);
+        using var reporter = new CrashReporter(logger) { DirectoryOverride = Path.Combine(_root, "reports") };
+        string path = Path.Combine(_root, "coredump.sock");
+        reporter.Listen(path);
+        for (int i = 0; i < 2; i++)
+        {
+            using OwnedFd client = UnixSocket.Socket(SocketType.Stream | SocketType.CloExec).ThrowIfError();
+            using FdLease lease = client.Borrow();
+            UnixSocket.Connect(lease.Fd, Encoding.UTF8.GetBytes(path)).ThrowIfError();
+            using OwnedFd peer = UnixSocket.GetPeerPidFd(lease.Fd).ThrowIfError();
+            using FdLease peerLease = peer.Borrow();
+            var info = PidFd.GetInfo(peerLease.Fd, PidFdInfoMask.CoreDump);
+            if (info.IsError || (info.Value.Mask & PidFdInfoMask.CoreDump) == 0) Assert.Inconclusive("Requires PIDFD_INFO_COREDUMP (Linux 6.16).");
+            Assert.AreEqual((uint)Environment.ProcessId, info.Value.Pid);
+
+            Assert.AreEqual(0, LinuxIO.Read(lease.Fd, new byte[16]).ThrowIfError(), "The connection is closed without a message.");
+        }
+
+        Assert.IsFalse(Directory.Exists(Path.Combine(_root, "reports")));
+        Assert.AreEqual(2, logger.GetRecentEntries().Count(static e => e.Message.Contains("did not crash", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    public void Reporter_ReadsTheProcessFromProc()
+    {
+        RequireLinux();
+        CrashReport report = CreateReport();
+        CrashReporter.ReadProcess(report, "/proc/self");
+        Assert.AreEqual(File.ReadAllText("/proc/self/comm").Trim(), report.Name);
+        Assert.IsFalse(string.IsNullOrEmpty(report.CommandLine));
+        Assert.IsGreaterThan(1, int.Parse(report.Threads!));
+        StringAssert.EndsWith(report.ResidentMemory, "kB");
+
+        CrashReporter.ReadProcess(report, "/proc/0");
+        Assert.AreEqual("melody.demo", CreateReport().Component);
+    }
+
+    private static void RequireLinux()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Requires Linux.");
+    }
+
+    private static CrashReport CreateReport(int signal = SigSegv, int code = 1) => new()
+    {
+        Component = "melody.demo",
+        GenerationId = "gen-1",
+        Pid = 123,
+        Uid = 65534,
+        Name = "dotnet",
+        Signal = signal,
+        SignalCode = code,
+        Time = new DateTimeOffset(2026, 12, 22, 10, 11, 12, TimeSpan.Zero),
+        Uptime = TimeSpan.FromSeconds(5),
+    };
+
+    private const int NotesOffset = 64 + 2 * 56;
+
+    /// <summary>Builds a core dump as <c>elf_core_dump</c> of fs/binfmt_elf.c writes it: two threads, and the notes of the process after the first.</summary>
+    private static byte[] BuildCore(bool x64, int memoryBytes = 4096, string path = "/usr/lib/libtest.so", int files = 1, ulong? fileCount = null)
+    {
+        var notes = new MemoryStream();
+        WriteNote(1, ThreadStatus(130, 0x7000_0000_1234));
+        WriteNote(3, new byte[136]);
+        byte[] signal = new byte[128];
+        BinaryPrimitives.WriteInt32LittleEndian(signal, SigSegv);
+        BinaryPrimitives.WriteInt32LittleEndian(signal.AsSpan(8), 1);
+        BinaryPrimitives.WriteInt32LittleEndian(signal.AsSpan(16), 16);
+        BinaryPrimitives.WriteInt32LittleEndian(signal.AsSpan(20), 1);
+        BinaryPrimitives.WriteInt32LittleEndian(signal.AsSpan(24), 77);
+        WriteNote(0x53494749, signal);
+        WriteNote(6, new byte[320]);
+
+        var list = new MemoryStream();
+        WriteWords(list, fileCount ?? (ulong)files, 4096);
+        for (int i = 0; i < files; i++) WriteWords(list, 0x7000_0000_1000 + (ulong)i * 0x1000, 0x7000_0000_2000 + (ulong)i * 0x1000, 3);
+        for (int i = 0; i < files; i++) list.Write(Encoding.UTF8.GetBytes((i == 0 ? path : path + i) + "\0"));
+        WriteNote(0x46494C45, list.ToArray());
+        WriteNote(2, new byte[512]);
+        WriteNote(1, ThreadStatus(123, 0x1111));
+
+        byte[] core = new byte[NotesOffset + (int)notes.Length + memoryBytes];
+        new byte[] { 0x7F, (byte)'E', (byte)'L', (byte)'F', 2, 1, 1 }.CopyTo(core, 0);
+        BinaryPrimitives.WriteUInt16LittleEndian(core.AsSpan(16), 4);
+        BinaryPrimitives.WriteUInt16LittleEndian(core.AsSpan(18), (ushort)(x64 ? 62 : 183));
+        BinaryPrimitives.WriteUInt64LittleEndian(core.AsSpan(32), 64);
+        BinaryPrimitives.WriteUInt32LittleEndian(core.AsSpan(64), 4);
+        BinaryPrimitives.WriteUInt64LittleEndian(core.AsSpan(64 + 8), NotesOffset);
+        BinaryPrimitives.WriteUInt64LittleEndian(core.AsSpan(64 + 32), (ulong)notes.Length);
+        notes.ToArray().CopyTo(core, NotesOffset);
+        new Random(1).NextBytes(core.AsSpan(NotesOffset + (int)notes.Length));
+        return core;
+
+        byte[] ThreadStatus(int threadId, ulong programCounter)
+        {
+            byte[] status = new byte[x64 ? 336 : 392];
+            BinaryPrimitives.WriteInt32LittleEndian(status.AsSpan(32), threadId);
+            BinaryPrimitives.WriteUInt64LittleEndian(status.AsSpan(112 + (x64 ? 16 : 32) * 8), programCounter);
+            return status;
+        }
+
+        void WriteNote(uint type, byte[] data)
+        {
+            Span<byte> header = stackalloc byte[20];
+            header.Clear();
+            BinaryPrimitives.WriteUInt32LittleEndian(header, 5);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[4..], (uint)data.Length);
+            BinaryPrimitives.WriteUInt32LittleEndian(header[8..], type);
+            "CORE"u8.CopyTo(header[12..]);
+            notes.Write(header);
+            notes.Write(data);
+            notes.Write(new byte[(4 - data.Length % 4) % 4]);
+        }
+
+        static void WriteWords(Stream stream, params ReadOnlySpan<ulong> words) => stream.Write(MemoryMarshal.AsBytes(words));
+    }
+
+    /// <summary>
+    /// The side of the kernel in the protocol of <c>coredump_sock_request</c>, fs/coredump.c. A test process cannot name its own
+    /// socket to the kernel: <c>kernel.core_pattern</c> is global, and only the first mount namespace can set a socket.
+    /// </summary>
+    private sealed class FakeKernel : IDisposable
+    {
+        private readonly OwnedFd _socket;
+        private readonly Task<CoreDumpMode> _run;
+
+        internal FakeKernel(byte[]? core, int requestBytes = 16, CoreDumpMark mark = CoreDumpMark.Accepted, bool keepOpen = false)
+        {
+            (_socket, Server) = UnixSocket.SocketPair(SocketType.Stream | SocketType.CloExec).ThrowIfError();
+            using (FdLease server = Server.Borrow())
+            {
+                LinuxIO.Fcntl(server.Fd, FcntlCommand.SetFl, (int)SocketType.NonBlocking).ThrowIfError();
+            }
+
+            _run = Task.Run(() => Run(core, requestBytes, mark, keepOpen));
+        }
+
+        internal OwnedFd Server { get; }
+
+        internal int Sent { get; private set; }
+
+        /// <summary>Waits until the kernel side is done, and returns the mode the server asked for.</summary>
+        internal CoreDumpMode WaitForEnd()
+        {
+            Assert.IsTrue(_run.Wait(TimeSpan.FromSeconds(10)));
+            return _run.Result;
+        }
+
+        private CoreDumpMode Run(byte[]? core, int requestBytes, CoreDumpMark mark, bool keepOpen)
+        {
+            using FdLease lease = _socket.Borrow();
+            if (core is null)
+            {
+                UnixSocket.Shutdown(lease.Fd, ShutdownHow.ReadWrite).ThrowIfError();
+                return CoreDumpMode.None;
+            }
+
+            byte[] request = new byte[requestBytes];
+            BinaryPrimitives.WriteInt32LittleEndian(request, requestBytes);
+            BinaryPrimitives.WriteInt32LittleEndian(request.AsSpan(4), 16);
+            request[8] = 0xF;
+            UnixSocket.SendMsg(lease.Fd, request).ThrowIfError();
+
+            byte[] ack = new byte[16];
+            Assert.AreEqual(16, LinuxIO.Read(lease.Fd, ack).ThrowIfError());
+            Assert.AreEqual(16, BinaryPrimitives.ReadInt32LittleEndian(ack));
+            Assert.AreEqual(0, BinaryPrimitives.ReadInt32LittleEndian(ack.AsSpan(4)));
+            var mode = (CoreDumpMode)BinaryPrimitives.ReadUInt64LittleEndian(ack.AsSpan(8));
+            UnixSocket.SendMsg(lease.Fd, BitConverter.GetBytes((uint)mark)).ThrowIfError();
+            if (mode == CoreDumpMode.Kernel && mark == CoreDumpMark.Accepted)
+            {
+                while (Sent < core.Length)
+                {
+                    var sent = UnixSocket.SendMsg(lease.Fd, core.AsSpan(Sent, Math.Min(4096, core.Length - Sent)));
+                    if (sent.IsError) break; // The server closed the connection.
+                    Sent += sent.Value;
+                }
+            }
+
+            if (!keepOpen) _ = UnixSocket.Shutdown(lease.Fd, ShutdownHow.Write);
+            return mode;
+        }
+
+        public void Dispose()
+        {
+            _ = _run.Wait(TimeSpan.FromSeconds(10));
+            _socket.Dispose();
+            Server.Dispose();
+        }
+    }
+}

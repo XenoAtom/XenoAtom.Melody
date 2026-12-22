@@ -112,6 +112,17 @@ public sealed class BootstrapControllerTests
     }
 
     [TestMethod]
+    public async Task RecoveryShowsTheCrashReports()
+    {
+        var output = new StringWriter();
+        var console = new RecoveryConsole(new StringReader("crashes\npoweroff\n"), output,
+            new BoundedRingLogger(16), () => "status",
+            _ => throw new IOException("build unavailable"), () => (false, "none"), crashesProvider: () => "component   melody.system");
+        Assert.AreEqual(RecoveryAction.PowerOff, await console.RunAsync("test"));
+        StringAssert.Contains(output.ToString(), "component   melody.system");
+    }
+
+    [TestMethod]
     public async Task ShutdownCancelsPendingRecoveryReadAndStillSyncs()
     {
         string root = Directory.CreateTempSubdirectory("melody-shutdown-").FullName;

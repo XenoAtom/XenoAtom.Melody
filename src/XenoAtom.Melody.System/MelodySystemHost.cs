@@ -1333,7 +1333,8 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             rawParameters: parsed.RawParameters,
             installTarget: parsed.InstallTarget,
             installForce: parsed.InstallForce,
-            osImageDevice: parsed.OsImageDevice);
+            osImageDevice: parsed.OsImageDevice,
+            crashDumpsEnabled: parsed.CrashDumpsEnabled);
     }
 
     private static string FormatKernelSummary(in KernelFeatures f)

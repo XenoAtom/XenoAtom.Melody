@@ -27,7 +27,7 @@ public enum RecoveryAction
 
 /// <summary>
 /// Immutable PID 1 serial recovery console entered when no healthy OS generation can be launched.
-/// Supports <c>help</c>, <c>status</c>, <c>logs</c>, <c>disks</c>, <c>install</c>, <c>rebuild</c>, <c>rollback</c>, <c>reboot</c>, and <c>poweroff</c>.
+/// Supports <c>help</c>, <c>status</c>, <c>logs</c>, <c>crashes</c>, <c>disks</c>, <c>install</c>, <c>rebuild</c>, <c>rollback</c>, <c>reboot</c>, and <c>poweroff</c>.
 /// </summary>
 public sealed class RecoveryConsole
 {
@@ -39,6 +39,7 @@ public sealed class RecoveryConsole
     private readonly Func<(bool Succeeded, string Message)> _rollbackHandler;
     private readonly Func<string>? _disksProvider;
     private readonly Func<string, bool, CancellationToken, Task<(bool Succeeded, string Message)>>? _installHandler;
+    private readonly Func<string>? _crashesProvider;
 
     /// <summary>
     /// Initializes a new <see cref="RecoveryConsole"/>.
@@ -51,7 +52,8 @@ public sealed class RecoveryConsole
         Func<CancellationToken, Task<(bool Succeeded, string Message)>> rebuildHandler,
         Func<(bool Succeeded, string Message)> rollbackHandler,
         Func<string>? disksProvider = null,
-        Func<string, bool, CancellationToken, Task<(bool Succeeded, string Message)>>? installHandler = null)
+        Func<string, bool, CancellationToken, Task<(bool Succeeded, string Message)>>? installHandler = null,
+        Func<string>? crashesProvider = null)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
@@ -68,6 +70,7 @@ public sealed class RecoveryConsole
         _rollbackHandler = rollbackHandler;
         _disksProvider = disksProvider;
         _installHandler = installHandler;
+        _crashesProvider = crashesProvider;
     }
 
     /// <summary>
@@ -79,7 +82,7 @@ public sealed class RecoveryConsole
         await _output.WriteLineAsync("============================================================").ConfigureAwait(false);
         await _output.WriteLineAsync("MELODY OS STAGE 1 RECOVERY CONSOLE").ConfigureAwait(false);
         await _output.WriteLineAsync($"Reason: {reason}").ConfigureAwait(false);
-        await _output.WriteLineAsync("Commands: status | logs | disks | install <dev> | rebuild | rollback | reboot | poweroff | help").ConfigureAwait(false);
+        await _output.WriteLineAsync("Commands: status | logs | crashes | disks | install <dev> | rebuild | rollback | reboot | poweroff | help").ConfigureAwait(false);
         await _output.WriteLineAsync("============================================================").ConfigureAwait(false);
         await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
 
@@ -114,6 +117,7 @@ public sealed class RecoveryConsole
                         await _output.WriteLineAsync("Available commands:").ConfigureAwait(false);
                         await _output.WriteLineAsync("  status        - Show boot record, active generation, and kernel features").ConfigureAwait(false);
                         await _output.WriteLineAsync("  logs          - Show recent bounded ring logger entries").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  crashes       - List crash reports and show the newest one").ConfigureAwait(false);
                         await _output.WriteLineAsync("  disks         - List detected block storage devices and partition status").ConfigureAwait(false);
                         await _output.WriteLineAsync("  install <dev> - Erase a writable whole disk and install Melody (standalone MelodyOS disks are protected)").ConfigureAwait(false);
                         await _output.WriteLineAsync("  rebuild       - Run isolated offline build and attempt boot").ConfigureAwait(false);
@@ -170,6 +174,10 @@ public sealed class RecoveryConsole
 
                     case "logs":
                         await _output.WriteLineAsync(_logger.FormatRecentLogs(100)).ConfigureAwait(false);
+                        break;
+
+                    case "crashes":
+                        await _output.WriteLineAsync(_crashesProvider?.Invoke() ?? "Crash reports are unavailable.").ConfigureAwait(false);
                         break;
 
                     case "rebuild":

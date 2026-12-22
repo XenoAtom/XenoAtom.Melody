@@ -54,7 +54,8 @@ public sealed class BootConfig
         IReadOnlyDictionary<string, string>? rawParameters = null,
         string? installTarget = null,
         bool installForce = false,
-        string? osImageDevice = null)
+        string? osImageDevice = null,
+        bool crashDumpsEnabled = false)
     {
         Mode = mode;
         Prebuilt = prebuilt ?? (mode != MelodyBootMode.SelfHost);
@@ -66,6 +67,7 @@ public sealed class BootConfig
         InstallTarget = string.IsNullOrWhiteSpace(installTarget) ? null : installTarget;
         InstallForce = installForce;
         OsImageDevice = string.IsNullOrWhiteSpace(osImageDevice) ? null : osImageDevice;
+        CrashDumpsEnabled = crashDumpsEnabled;
         _rawParameters = rawParameters is null
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : new Dictionary<string, string>(rawParameters, StringComparer.Ordinal);
@@ -126,6 +128,12 @@ public sealed class BootConfig
     /// </summary>
     public string? OsImageDevice { get; }
 
+    /// <summary>
+    /// Gets a value indicating whether a crash also leaves a full core dump, which holds the memory of the process
+    /// (<c>melody.crash_dumps=1</c>). It needs persistent storage. A crash always leaves a short report.
+    /// </summary>
+    public bool CrashDumpsEnabled { get; }
+
     /// <summary>Gets all raw parsed command-line key/value tokens.</summary>
     public IReadOnlyDictionary<string, string> RawParameters => _rawParameters;
 
@@ -179,6 +187,7 @@ public sealed class BootConfig
         string? installTarget = null;
         bool installForce = false;
         string? osImageDevice = null;
+        bool crashDumps = false;
 
         foreach (string token in tokens)
         {
@@ -283,6 +292,10 @@ public sealed class BootConfig
                     installForce = ParseBoolFlag(value);
                     break;
 
+                case "melody.crash_dumps":
+                    crashDumps = ParseBoolFlag(value);
+                    break;
+
                 case "melody.os":
                     if (!string.IsNullOrWhiteSpace(value))
                     {
@@ -304,7 +317,8 @@ public sealed class BootConfig
             rawParameters: raw,
             installTarget: installTarget,
             installForce: installForce,
-            osImageDevice: osImageDevice);
+            osImageDevice: osImageDevice,
+            crashDumpsEnabled: crashDumps);
     }
 
     private static bool ParseBoolFlag(string value) =>
