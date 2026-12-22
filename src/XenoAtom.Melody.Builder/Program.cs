@@ -702,6 +702,7 @@ public static class Program
                             repoRootForOs,
                             stage2Dir,
                             targetArch,
+                            artifactsDirectory: null,
                             offline,
                             logger,
                             cancellationToken).ConfigureAwait(false);

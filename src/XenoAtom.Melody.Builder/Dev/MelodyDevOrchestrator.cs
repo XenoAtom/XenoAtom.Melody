@@ -176,6 +176,12 @@ public sealed class MelodyDevOptions
     /// so another label gives another generation from the same sources.
     /// </summary>
     public string? GenerationLabel { get; set; }
+
+    /// <summary>
+    /// Gets or sets a folder for the intermediate files of the projects that the image is built from. Defaults to their <c>bin/</c> and
+    /// <c>obj/</c>. A build that runs while the same projects are built or tested needs its own.
+    /// </summary>
+    public string? ArtifactsDirectory { get; set; }
 }
 
 /// <summary>
@@ -679,6 +685,7 @@ public static class MelodyDevOrchestrator
                 muslApkPath,
                 libgccApkPath,
                 toolsDir,
+                options.ArtifactsDirectory,
                 options.Offline,
                 logger,
                 cancellationToken).ConfigureAwait(false);
@@ -689,6 +696,7 @@ public static class MelodyDevOrchestrator
             repoRoot,
             stage2StagingDir,
             options.TargetArchitecture,
+            options.ArtifactsDirectory,
             options.Offline,
             logger,
             cancellationToken).ConfigureAwait(false);
