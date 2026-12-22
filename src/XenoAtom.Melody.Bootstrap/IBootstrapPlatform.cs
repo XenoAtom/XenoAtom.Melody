@@ -30,7 +30,7 @@ public interface ISystemProcessHandle : IDisposable
     bool TryPollExit(out int exitCode);
 
     /// <summary>
-    /// Cleanly terminates Stage 2, tears down its cgroup, and reaps the child process.
+    /// Cleanly terminates Stage 2 and waits for its end, then tears down its cgroup and those of its components.
     /// </summary>
     void StopAndCleanup();
 }

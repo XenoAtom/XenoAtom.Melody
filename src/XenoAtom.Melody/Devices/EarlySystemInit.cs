@@ -49,12 +49,12 @@ public sealed class EarlySystemInitReport
     /// <summary>Gets or sets non-fatal warnings encountered during early initialization.</summary>
     public IReadOnlyList<string> Warnings { get; init; } = [];
 
-    /// <summary>Gets a value indicating whether Landlock ABI v6+ and seccomp are available for untrusted app confinement.</summary>
+    /// <summary>Gets a value indicating whether Landlock ABI v6+, seccomp and lifetimes bound to a pidfd are available for untrusted app confinement.</summary>
     public bool StrictConfinementSupported =>
         KernelFeatures.LandlockAbiVersion >= 6 &&
         KernelFeatures.SeccompSupported &&
         KernelFeatures.OpenAt2Supported &&
-        KernelFeatures.PidFdSupported;
+        KernelFeatures.PidFdAutoKillSupported;
 }
 
 /// <summary>

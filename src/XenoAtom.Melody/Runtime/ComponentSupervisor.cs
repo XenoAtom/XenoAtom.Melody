@@ -218,6 +218,21 @@ public sealed class CgroupManager
     }
 
     /// <summary>
+    /// Kills the processes of every component cgroup beneath <see cref="RootPath"/> and removes the cgroups.
+    /// PID 1 calls it when Stage 2 is gone: the kernel ended the components Stage 2 supervised, but not the processes they started.
+    /// </summary>
+    /// <param name="drainTimeout">The longest time to wait for each cgroup to drain.</param>
+    /// <exception cref="IOException">A cgroup cannot be killed.</exception>
+    public void KillAndRemoveAllCgroups(TimeSpan? drainTimeout = null)
+    {
+        if (!Directory.Exists(_rootPath)) return;
+        foreach (string cgroupPath in Directory.GetDirectories(_rootPath))
+        {
+            KillAndRemoveCgroup(cgroupPath, drainTimeout);
+        }
+    }
+
+    /// <summary>
     /// Kills all processes inside <paramref name="cgroupPath"/> via <c>cgroup.kill</c>,
     /// waits briefly for the cgroup to drain, and removes the empty cgroup directory.
     /// </summary>
@@ -324,14 +339,16 @@ public sealed class ComponentLaunchSpec
 /// <summary>
 /// Live handle to a supervised component process managed by <see cref="ComponentSupervisor"/>.
 /// </summary>
+/// <remarks>
+/// The component runs as long as its pidfd is open: disposing this handle, losing the last reference to it, or the end of the
+/// supervisor process for any reason makes the kernel kill the component.
+/// </remarks>
 public sealed class SupervisedProcess : IDisposable
 {
     private readonly OwnedFd? _pidFd;
     private readonly OwnedFd? _readinessReadFd;
     private readonly CgroupManager? _cgroupManager;
     private int _disposed;
-    private readonly object _exitLock = new();
-    private SigInfo? _exitInfo;
 
     /// <summary>
     /// Initializes a new <see cref="SupervisedProcess"/>.
@@ -366,7 +383,7 @@ public sealed class SupervisedProcess : IDisposable
     /// <summary>Gets the optional cgroup v2 path created for this component.</summary>
     public string? CgroupPath { get; }
 
-    /// <summary>Gets the owned <c>pidfd</c> monitoring this process, if available.</summary>
+    /// <summary>Gets the owned <c>pidfd</c> that keeps this process alive, if available. Never duplicate it or send it to another process.</summary>
     public OwnedFd? PidFdHandle => _pidFd;
 
     /// <summary>
@@ -432,18 +449,13 @@ public sealed class SupervisedProcess : IDisposable
     }
 
     /// <summary>
-    /// Non-blocking check via <c>waitid(P_PIDFD, ..., WEXITED | WNOHANG)</c> for whether the process has exited.
+    /// Checks without blocking whether the process has exited. The status stays available until this handle is disposed.
     /// </summary>
-    public bool TryPollExit(out SigInfo exitInfo)
-    {
-        lock (_exitLock)
-        {
-            if (_exitInfo is { } cached) { exitInfo = cached; return true; }
-            if (!TryPollExitCore(out exitInfo)) return false;
-            _exitInfo = exitInfo;
-            return true;
-        }
-    }
+    /// <param name="status">How the process ended, when this method returns <see langword="true"/>.</param>
+    /// <returns><see langword="true"/> when the process has exited.</returns>
+    /// <exception cref="LinuxException">The kernel cannot report the state of the process.</exception>
+    /// <exception cref="ObjectDisposedException">This handle was disposed.</exception>
+    public bool TryPollExit(out ProcessExitStatus status) => WaitForExit(TimeSpan.Zero, out status);
 
     internal static bool HasCompleteReadinessToken(string text, string generationId)
     {
@@ -452,28 +464,23 @@ public sealed class SupervisedProcess : IDisposable
             text.Contains("\n" + expected, StringComparison.Ordinal);
     }
 
-    private bool TryPollExitCore(out SigInfo exitInfo)
+    private bool WaitForExit(TimeSpan timeout, out ProcessExitStatus status)
     {
-        exitInfo = default;
+        status = default;
         if (_pidFd is null || !LinuxRuntimeInfo.IsSupportedLinuxTarget)
         {
             return false;
         }
 
         using FdLease lease = _pidFd.Borrow();
-        var waitRes = PidFd.WaitId(lease.Fd, WaitIdOptions.Exited | WaitIdOptions.NoHang);
-        if (waitRes.IsSuccess && waitRes.Value.Pid > 0)
-        {
-            exitInfo = waitRes.Value;
-            return true;
-        }
-
-        return waitRes.IsError && waitRes.Error == LinuxError.NoChildProcesses;
+        ProcessExitStatus? exited = PidFd.WaitForExit(lease.Fd, timeout).ThrowIfError("wait for component exit");
+        status = exited.GetValueOrDefault();
+        return exited.HasValue;
     }
 
     /// <summary>
-    /// Stops the component gracefully (<c>SIGTERM</c>), escalates to <c>SIGKILL</c> and cgroup teardown,
-    /// and reaps the process via <c>waitid(2)</c>.
+    /// Stops the component gracefully (<c>SIGTERM</c>), escalates to <c>SIGKILL</c>, waits until the kernel reaped it,
+    /// then kills what remains in its cgroup and removes the cgroup.
     /// </summary>
     public void StopAndReap(TimeSpan? gracefulTimeout = null)
     {
@@ -483,35 +490,10 @@ public sealed class SupervisedProcess : IDisposable
         {
             using FdLease lease = _pidFd.Borrow();
             _ = PidFd.SendSignal(lease.Fd, 15); // SIGTERM
-
-            long deadline = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
-            bool reaped = false;
-            while (Environment.TickCount64 < deadline)
-            {
-                var w = PidFd.WaitId(lease.Fd, WaitIdOptions.Exited | WaitIdOptions.NoHang);
-                if ((w.IsSuccess && w.Value.Pid > 0) || (w.IsError && w.Error == LinuxError.NoChildProcesses))
-                {
-                    reaped = true;
-                    break;
-                }
-
-                Thread.Sleep(25);
-            }
-
-            if (!reaped)
+            if (!WaitForExit(timeout, out _))
             {
                 _ = PidFd.SendSignal(lease.Fd, 9); // SIGKILL
-                if (CgroupPath is not null)
-                {
-                    _cgroupManager?.KillAndRemoveCgroup(CgroupPath, TimeSpan.FromSeconds(3));
-                }
-
-                LinuxResult<SigInfo> finalWait;
-                do
-                {
-                    finalWait = PidFd.WaitId(lease.Fd, WaitIdOptions.Exited);
-                }
-                while (finalWait.IsError && finalWait.Error == LinuxError.Interrupted);
+                WaitForExit(Timeout.InfiniteTimeSpan, out _);
             }
         }
 
@@ -536,13 +518,21 @@ public sealed class SupervisedProcess : IDisposable
 
 /// <summary>
 /// Launches and supervises Melody components via <see cref="LinuxSpawn"/> with strict environment allowlisting,
-/// cgroup v2 resource limits, fail-closed Landlock ABI v6 confinement, seccomp filtering, pidfd monitoring,
+/// cgroup v2 resource limits, fail-closed Landlock ABI v6 confinement, seccomp filtering, a lifetime bound to the pidfd,
 /// and clean cgroup teardown.
 /// </summary>
 public sealed class ComponentSupervisor
 {
     /// <summary>Target child file descriptor slot used for the generation-bound readiness pipe.</summary>
     public const int ReadinessChildFd = 3;
+
+    /// <summary>
+    /// Clone flags of every process Melody starts: the kernel kills it when its supervisor closes the pidfd or ends, even by a
+    /// crash, and reaps it. <c>PR_SET_PDEATHSIG</c> cannot do this: it follows the thread that spawned the child, and the .NET
+    /// thread pool retires its threads. <c>no_new_privs</c> is set from the start, so no process Melody starts can gain privileges.
+    /// </summary>
+    internal const CloneFlags SupervisedCloneFlags =
+        CloneFlags.PidFd | CloneFlags.ClearSigHand | CloneFlags.AutoReap | CloneFlags.PidFdAutoKill | CloneFlags.NoNewPrivs;
 
     private readonly CgroupManager _cgroupManager;
     private readonly Func<int> _landlockAbiProber;
@@ -622,15 +612,12 @@ public sealed class ComponentSupervisor
 
         IReadOnlyList<string> cleanEnv = EnvironmentAllowlist.Build(envDict);
 
-        // Do not set PR_SET_PDEATHSIG from managed .NET code: Linux binds PDEATHSIG to the
-        // spawning OS thread (not the parent process), so ThreadPool worker retirement would
-        // spuriously SIGKILL supervised children. Teardown is enforced via pidfd + cgroup.kill.
         SpawnFlags flags = SpawnFlags.CloseOtherFds | SpawnFlags.ResetSignals;
-        CloneFlags cloneFlags = CloneFlags.PidFd | CloneFlags.ClearSigHand;
+        CloneFlags cloneFlags = SupervisedCloneFlags;
 
         if (isConfined)
         {
-            flags |= SpawnFlags.SetNoNewPrivs | SpawnFlags.DropCapabilities | SpawnFlags.SetUidGid | SpawnFlags.DropSupplementaryGroups;
+            flags |= SpawnFlags.DropCapabilities | SpawnFlags.SetUidGid | SpawnFlags.DropSupplementaryGroups;
             cloneFlags |= CloneFlags.NewIpc | CloneFlags.NewUts;
             // Never inherit the host network, including for loopback-only components.
             cloneFlags |= CloneFlags.NewNet;
@@ -672,6 +659,12 @@ public sealed class ComponentSupervisor
             SeccompFilter = seccomp,
         };
     }
+
+    /// <summary>Describes why <paramref name="result"/> failed, naming the kernel requirement when the kernel rejects the clone flags.</summary>
+    internal static string DescribeSpawnFailure(SpawnResult result) =>
+        result is { FailedStage: SpawnStage.Clone3, Error: var error } && error == LinuxError.InvalidArgument
+            ? $"{result.FailedStage}: {error} (CLONE_AUTOREAP, CLONE_NNP and CLONE_PIDFD_AUTOKILL require Linux 7.1 or later)"
+            : $"{result.FailedStage}: {result.Error}";
 
     internal static IReadOnlyList<FdMapping> EnsureStandardFdMappings(
         IReadOnlyList<FdMapping> existingMappings,
@@ -798,7 +791,7 @@ public sealed class ComponentSupervisor
             SpawnResult result = LinuxSpawn.Spawn(spawnOpts);
             if (!result.IsSuccess || result.PidFd is null)
             {
-                throw new LinuxException(result.Error, $"xenolinux_spawn failed at stage {result.FailedStage}");
+                throw new LinuxException(result.Error, $"xenolinux_spawn failed at stage {DescribeSpawnFailure(result)}");
             }
 
             // Close parent copy of write end so EOF is observed immediately if child exits.

@@ -3,7 +3,6 @@
 // See license.txt file in the project root for full license information.
 
 using System.Runtime.InteropServices;
-using XenoAtom.Linux.Process;
 using XenoAtom.Melody.Diagnostics;
 
 namespace XenoAtom.Melody.SystemHost;
@@ -43,13 +42,6 @@ public static class Program
                 logger.Info("system", "Received SIGINT; initiating clean Stage 2 shutdown.");
                 cts.Cancel();
             });
-
-            // Stage 2 manages child processes exclusively via LinuxSpawn + PidFd.WaitId; reset SIGCHLD (17)
-            // back to SIG_DFL so .NET's System.Native SIGCHLD handler does not reap pidfd-tracked children.
-            if (OperatingSystem.IsLinux())
-            {
-                _ = LinuxProcess.ResetSignalToDefault(17);
-            }
 
             return await host.RunAsync(cts.Token).ConfigureAwait(false);
         }

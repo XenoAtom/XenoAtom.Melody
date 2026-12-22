@@ -101,19 +101,6 @@ public sealed class BootstrapControllerTests
     }
 
     [TestMethod]
-    public void OrphanReaperLeavesSupervisedExitForItsPidfd()
-    {
-        var children = new Queue<int>([12, 42, 13]);
-        var reaped = new List<int>();
-        int count = LinuxBootstrapPlatform.ReapUnownedChildren(
-            () => children.TryPeek(out int pid) ? pid : 0,
-            pid => { reaped.Add(pid); children.Dequeue(); return true; }, 42);
-        Assert.AreEqual(1, count);
-        CollectionAssert.AreEqual(new[] { 12 }, reaped);
-        Assert.AreEqual(42, children.Peek());
-    }
-
-    [TestMethod]
     public async Task RecoveryCommandFailureDoesNotTerminateRecovery()
     {
         var output = new StringWriter();
@@ -468,6 +455,7 @@ public sealed class BootstrapControllerTests
                 SeccompSupported = true,
                 OpenAt2Supported = true,
                 PidFdSupported = true,
+                PidFdAutoKillSupported = true,
             },
             ClockPlausible = true,
             ObservedUtcTime = DateTimeOffset.UtcNow,

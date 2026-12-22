@@ -4,7 +4,7 @@
 
 ## ABI, Code Generation, and Ownership Rules
 
-- `XenoAtom.Linux.CodeGen` pins upstream Linux `v7.3` kernel syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`) and `uapi-spec.json` (109 managed syscalls, 35 native shim syscalls, per-arch `O_*` flags, 14 `_IOC` ioctl encodings, and 51 UAPI struct layouts/alignments/field offsets for `x86_64` and `aarch64`). Checked-in generated sources carry explicit `.g.*` filenames and top-of-file provenance headers (`src/XenoAtom.Linux/SyscallNumbers.g.cs`, `src/native/xenoatom_linux/arch_x86_64.g.h`, `src/native/xenoatom_linux/arch_aarch64.g.h`). Regenerate in place via `dotnet run --project src/XenoAtom.Linux.CodeGen -- generate --specs src/XenoAtom.Linux.CodeGen/Specs --repo .` and verify zero drift via `verify` / `XenoAtom.Linux.CodeGen.Tests`.
+- `XenoAtom.Linux.CodeGen` pins upstream Linux `v7.3` kernel syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`) and `uapi-spec.json` (110 managed syscalls, 36 native shim syscalls, per-arch `O_*` flags, 15 `_IOC` ioctl encodings, and 53 UAPI struct layouts/alignments/field offsets for `x86_64` and `aarch64`). Checked-in generated sources carry explicit `.g.*` filenames and top-of-file provenance headers (`src/XenoAtom.Linux/SyscallNumbers.g.cs`, `src/native/xenoatom_linux/arch_x86_64.g.h`, `src/native/xenoatom_linux/arch_aarch64.g.h`). Regenerate in place via `dotnet run --project src/XenoAtom.Linux.CodeGen -- generate --specs src/XenoAtom.Linux.CodeGen/Specs --repo .` and verify zero drift via `verify` / `XenoAtom.Linux.CodeGen.Tests`.
 - Zero-initialize extensible structs; pass supported sizes and inspect returned masks. Query page size rather than assuming 4 KiB, especially on arm64.
 - Raw calls return a value or negative errno; recognize the kernel error range, not every pointer with its high bit set. `LinuxResult<T>` is a value type; throwing is opt-in.
 - Use a reference-owned FD (`OwnedFd`, `SafeHandle`-style lifetime), not a copyable owning struct. Borrowed FDs carry a scoped `FdLease`; prevent disposal/FD-number reuse while calls or async operations are active. Steady-state I/O and streaming paths pool buffers via `ArrayPool<byte>.Shared` to avoid large-object-heap allocations.
@@ -31,14 +31,31 @@ No managed callback, allocation, libc call, or runtime lock may occur in the chi
 The launcher is an audited state machine, not a single “race-free syscall”:
 
 1. **Prepare:** Validate/pin or copy argv, environment, paths, FD actions and policy into native-owned storage. Set CLOEXEC at FD creation. Prepare an error pipe, setup barrier, cgroup, and an executable FD. Coordinate signal masks/dispositions without changing live runtime handlers.
-2. **Clone:** Use `CLONE_PIDFD`, an explicit child-exit signal, and tested namespace flags; no `CLONE_VM`/`CLONE_VFORK` shortcut. The parent retains managed execution; only native code continues in the child.
+2. **Clone:** Use `CLONE_PIDFD`, the flags of the [process lifetime](#process-lifetime), and tested namespace flags; no `CLONE_VM`/`CLONE_VFORK` shortcut. The parent retains managed execution; only native code continues in the child.
 3. **Map identities:** If using `CLONE_NEWUSER`, the child waits at the barrier while the authorized parent writes `uid_map`/`gid_map` and the required `setgroups` policy. Drop supplementary groups in a valid order; a denied `setgroups` cannot later clear them. Any mapping failure terminates/reaps the child.[^userns]
 4. **Set up:** Apply private mount propagation and the component root, cgroup placement, limits, and working directory while the required setup authority still exists. Do not leak old-root, namespace, cgroup or executable-directory FDs.
 5. **Remap FDs:** Handle source/target cycles and reserved descriptors. Close everything except granted slots, stdio and setup channels; one indiscriminate `close_range` would close the grants too. Mark only intended inherited slots non-CLOEXEC.
 6. **Confine and exec:** Drop groups/UID/GID, bounding/ambient/effective Linux capabilities in the tested order; set `no_new_privs`; apply Landlock and seccomp; reset child signal state for the target. `execveat` the approved ELF, never a shell script. Report stage + errno on setup failure and exit natively.
-7. **Complete:** Error-pipe closure is not app readiness: observe pidfd/exit status and the separate readiness protocol. Kill/reap on cancellation, parent failure or timeout; release every temporary FD.
+7. **Complete:** Error-pipe closure is not app readiness: observe pidfd/exit status and the separate readiness protocol. Kill on cancellation or timeout; release every temporary FD.
 
 Prefer distinct host UIDs plus mount/IPC/network isolation for the first profile. User namespaces are optional after the handshake is tested. A child created with `CLONE_NEWPID` becomes its namespace's PID 1 and needs signal/reaping semantics; do not enable it for ordinary apps without a reaper design.
+
+### Process Lifetime
+
+`ComponentSupervisor`, `IsolatedBuildWorker` and `MelodyInstaller` start every process (Stage 2, apps, build workers, formatters) with three `clone3` flags of Linux 7.1, and fail with a clear error on an older kernel:[^autokill]
+
+| Flag | Effect |
+| :--- | :--- |
+| `CLONE_PIDFD_AUTOKILL` | The kernel sends `SIGKILL` to the process when the pidfd returned by `clone3` is closed, thus also when the supervisor crashes. Only this open file has the effect: a pidfd from `pidfd_open` does not |
+| `CLONE_AUTOREAP` | The kernel reaps the process, which `CLONE_PIDFD_AUTOKILL` requires. It sends no `SIGCHLD`, leaves no zombie, and `waitid` never returns it |
+| `CLONE_NNP` | `no_new_privs` is set from the start, including for Stage 2 |
+
+- **Exit status:** `PidFd.WaitForExit` waits for `POLLHUP` on the pidfd and reads the status with `PIDFD_GET_INFO`. The status stays readable as long as the pidfd is open.
+- **Ownership:** The supervisor holds the only lasting reference to the pidfd: it is `CLOEXEC`, and Melody neither duplicates nor sends it. A process spawned at the same time holds a copy until its `execveat`. A finalized handle also kills its process, so keep `SupervisedProcess` referenced.
+- **Descendants:** The kill reaches the threads of the process, not the processes it started. Those stay in the cgroup of the component, which its supervisor kills. When Stage 2 ends, PID 1 kills and removes every cgroup beneath `/sys/fs/cgroup/melody`.
+- **`PR_SET_PDEATHSIG` is not used:** it follows the thread that spawned the child, and the .NET thread pool retires its threads.
+
+`XenoAtom.Linux` leaves these flags to the caller; without them, a child is a normal one that its parent reaps with `PidFd.WaitId`.
 
 ## Runtime Coexistence
 
@@ -55,8 +72,8 @@ Prefer distinct host UIDs plus mount/IPC/network isolation for the first profile
 | Namespace     | Initial Surface                                  |
 | :------------ | :----------------------------------------------- |
 | `.FileSystem` | `openat2`, `statx`, `getdents64`, `renameat2`, `unlinkat`, `fchmod`/`fchown`/`fchmodat`/`fchmodat2`/`fchownat` (with `AT_SYMLINK_NOFOLLOW`), modern mount API, `mount_setattr`, sync primitives |
-| `.IO`         | Ordinary I/O, `epoll_pwait2`, `eventfd`, timers, `memfd`, seals, mappings, `io_uring` |
-| `.Process`    | Native spawn, pidfd signaling/polling, `waitid`, limits, child setup, shutdown |
+| `.IO`         | Ordinary I/O, `ppoll`, `epoll_pwait2`, `eventfd`, timers, `memfd`, seals, mappings, `io_uring` |
+| `.Process`    | Native spawn, pidfd signaling/polling, `PIDFD_GET_INFO`, `waitid`, limits, child setup, shutdown |
 | `.Security`   | Landlock, seccomp, Linux credential/capability setup; distinct from Melody capabilities |
 | `.Net`        | Unix sockets/ancillary FDs, rtnetlink, uevents; bounded multipart parsing and resynchronization |
 | `.Devices`    | Typed/versioned DRM, evdev, dma-buf/fence and module-loading ioctls; no generic unchecked struct casts |
@@ -90,5 +107,6 @@ No `liburing` dependency is required to map SQ/CQ rings, but correctness is a su
 
 Windows/macOS can build managed code and the shim and run codec/layout tests, but cannot validate Linux semantics. Run native ABI comparison and integration suites in Linux/QEMU on both architectures and both libc substrates. Cover spawn failure cleanup, inheritance, concurrent FD disposal, sandbox denial, async cancellation, and kernel-feature absence. Record skipped host-only tests distinctly.
 
+[^autokill]: [`CLONE_AUTOREAP`, `CLONE_NNP` and `CLONE_PIDFD_AUTOKILL`](https://lwn.net/Articles/1059673/); [checks in `kernel/fork.c`](https://github.com/torvalds/linux/blob/v7.3/kernel/fork.c).
 [^userns]: [Linux user namespace mapping and synchronization rules](https://man7.org/linux/man-pages/man7/user_namespaces.7.html).
 [^uring]: [`io_uring_register` restrictions](https://man7.org/linux/man-pages/man2/io_uring_register.2.html), [seccomp filter scope](https://docs.kernel.org/7.3/userspace-api/seccomp_filter.html), and [task-level `io_uring` restrictions](https://lwn.net/Articles/1054225/).

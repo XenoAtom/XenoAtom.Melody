@@ -485,7 +485,7 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
             using FdPin workdirPin = workdirFd.Pin();
             using FdPin devNullPin = devNullFd.Pin();
 
-            CloneFlags cloneFlags = CloneFlags.PidFd | CloneFlags.ClearSigHand | CloneFlags.NewNet | CloneFlags.NewIpc | CloneFlags.NewUts;
+            CloneFlags cloneFlags = ComponentSupervisor.SupervisedCloneFlags | CloneFlags.NewNet | CloneFlags.NewIpc | CloneFlags.NewUts;
             if (cgPin is not null)
             {
                 cloneFlags |= CloneFlags.IntoCgroup;
@@ -496,9 +496,7 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
                 ExecutablePath = invocation.ExecutablePath,
                 Arguments = argv,
                 Environment = env,
-                // Avoid PR_SET_PDEATHSIG from managed .NET ThreadPool threads (Linux binds it to
-                // the spawning OS thread, not the process); teardown uses pidfd + cgroup.kill.
-                Flags = SpawnFlags.CloseOtherFds | SpawnFlags.SetNoNewPrivs | SpawnFlags.ResetSignals |
+                Flags = SpawnFlags.CloseOtherFds | SpawnFlags.ResetSignals |
                         SpawnFlags.DropCapabilities | SpawnFlags.SetUidGid | SpawnFlags.DropSupplementaryGroups,
                 CloneFlags = cloneFlags,
                 CgroupFd = cgPin is not null ? cgPin.Fd : BorrowedFd.Invalid,
@@ -528,7 +526,7 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
 
             if (!spawnResult.IsSuccess || spawnResult.PidFd is null)
             {
-                return new BuildProcessResult(-1, $"Build worker spawn failed at {spawnResult.FailedStage}: {spawnResult.Error}", false);
+                return new BuildProcessResult(-1, $"Build worker spawn failed at {ComponentSupervisor.DescribeSpawnFailure(spawnResult)}", false);
             }
 
             var output = new StringBuilder();
@@ -563,15 +561,15 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
                         }
                     }
 
-                    var waitRes = PidFd.WaitId(pidLease.Fd, WaitIdOptions.Exited | WaitIdOptions.NoHang);
-                    if (waitRes.IsSuccess && waitRes.Value.Pid > 0)
+                    var waitRes = PidFd.WaitForExit(pidLease.Fd, TimeSpan.FromMilliseconds(25));
+                    if (waitRes.IsError)
                     {
-                        exitCode = waitRes.Value.ChildCode == ChildWaitCode.Exited ? waitRes.Value.Status : 128 + waitRes.Value.Status;
-                        break;
+                        return new BuildProcessResult(-1, output + $"\nWaiting for the build worker failed: {waitRes.Error}", false);
                     }
-                    if (waitRes.IsError && waitRes.Error != LinuxError.Interrupted)
+                    if (waitRes.Value is { } status)
                     {
-                        return new BuildProcessResult(-1, output + $"\nwaitid(P_PIDFD) failed: {waitRes.Error}", false);
+                        exitCode = status.ExitCode;
+                        break;
                     }
 
                     if (cancellationToken.IsCancellationRequested || Environment.TickCount64 >= deadline)
@@ -583,18 +581,10 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
                             _cgroupManager.KillAndRemoveCgroup(cgroupPath, TimeSpan.FromSeconds(2));
                         }
 
-                        LinuxResult<SigInfo> reaped;
-                        do
-                        {
-                            reaped = PidFd.WaitId(pidLease.Fd, WaitIdOptions.Exited);
-                        }
-                        while (reaped.IsError && reaped.Error == LinuxError.Interrupted);
-
+                        _ = PidFd.WaitForExit(pidLease.Fd, Timeout.InfiniteTimeSpan);
                         cancellationToken.ThrowIfCancellationRequested();
                         break;
                     }
-
-                    Thread.Sleep(25);
                 }
 
                 // Final pipe drain after exit.
@@ -624,9 +614,7 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
             {
                 using var pid = pidFd.Borrow();
                 _ = PidFd.SendSignal(pid.Fd, 9);
-                LinuxResult<SigInfo> wait;
-                do { wait = PidFd.WaitId(pid.Fd, WaitIdOptions.Exited); }
-                while (wait.IsError && wait.Error == LinuxError.Interrupted);
+                _ = PidFd.WaitForExit(pid.Fd, Timeout.InfiniteTimeSpan);
             }
             child?.Dispose();
             devNullFd?.Dispose();

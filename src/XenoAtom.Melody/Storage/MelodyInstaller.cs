@@ -697,7 +697,7 @@ public sealed class LinuxInstallerCommandRunner : IInstallerCommandRunner
 
             if (!spawnResult.IsSuccess || spawnResult.PidFd is null)
             {
-                return (-1, $"Failed to spawn '{executablePath}' at {spawnResult.FailedStage}: {spawnResult.Error}");
+                return (-1, $"Failed to spawn '{executablePath}' at {ComponentSupervisor.DescribeSpawnFailure(spawnResult)}");
             }
 
             var output = new StringBuilder();
@@ -711,37 +711,25 @@ public sealed class LinuxInstallerCommandRunner : IInstallerCommandRunner
                         DrainPipe(readLease.Fd, buf, output);
                     }
 
-                    LinuxResult<SigInfo> waitRes;
+                    LinuxResult<ProcessExitStatus?> waitRes;
                     using (FdLease pidLease = spawnResult.PidFd.Borrow())
                     {
-                        waitRes = PidFd.WaitId(pidLease.Fd, WaitIdOptions.Exited | WaitIdOptions.NoHang);
+                        waitRes = PidFd.WaitForExit(pidLease.Fd, TimeSpan.Zero);
                     }
 
-                    if (waitRes.IsSuccess && waitRes.Value.Pid > 0)
+                    if (waitRes.IsError)
+                    {
+                        return (-1, $"Waiting for '{executablePath}' failed: {waitRes.Error}");
+                    }
+
+                    if (waitRes.Value is { } status)
                     {
                         using (FdLease readLease = readEnd.Borrow())
                         {
                             DrainPipe(readLease.Fd, buf, output);
                         }
 
-                        int exitCode = waitRes.Value.ChildCode == ChildWaitCode.Exited ? waitRes.Value.Status : 128 + waitRes.Value.Status;
-                        return (exitCode, output.ToString().Trim());
-                    }
-
-                    if (waitRes.IsError && waitRes.Error != LinuxError.Interrupted)
-                    {
-                        return (-1, $"waitid(P_PIDFD) failed for '{executablePath}': {waitRes.Error}");
-                    }
-
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        using (FdLease pidLease = spawnResult.PidFd.Borrow())
-                        {
-                            _ = PidFd.SendSignal(pidLease.Fd, 9);
-                            _ = PidFd.WaitId(pidLease.Fd, WaitIdOptions.Exited);
-                        }
-
-                        cancellationToken.ThrowIfCancellationRequested();
+                        return (status.ExitCode, output.ToString().Trim());
                     }
 
                     await Task.Delay(25, cancellationToken).ConfigureAwait(false);
@@ -756,7 +744,17 @@ public sealed class LinuxInstallerCommandRunner : IInstallerCommandRunner
         {
             writeEnd?.Dispose();
             devNull?.Dispose();
-            spawnResult?.Dispose();
+            if (spawnResult?.PidFd is { } pidFd)
+            {
+                // After a cancellation, return only once the tool no longer writes to the disk.
+                using (FdLease pidLease = pidFd.Borrow())
+                {
+                    _ = PidFd.SendSignal(pidLease.Fd, 9);
+                    _ = PidFd.WaitForExit(pidLease.Fd, Timeout.InfiniteTimeSpan);
+                }
+
+                pidFd.Dispose();
+            }
         }
     }
 
@@ -767,7 +765,8 @@ public sealed class LinuxInstallerCommandRunner : IInstallerCommandRunner
             ExecutablePath = executablePath,
             Arguments = arguments.ToArray(),
             Environment = ["PATH=/sbin:/usr/sbin:/bin:/usr/bin"],
-            Flags = SpawnFlags.CloseOtherFds | SpawnFlags.SetNoNewPrivs | SpawnFlags.ResetSignals,
+            Flags = SpawnFlags.CloseOtherFds | SpawnFlags.ResetSignals,
+            CloneFlags = ComponentSupervisor.SupervisedCloneFlags,
             FdMappings = mappings.ToArray(),
         };
         return LinuxSpawn.Spawn(opts);

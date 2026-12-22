@@ -8,6 +8,7 @@ using XenoAtom.Linux.Security;
 using XenoAtom.Melody.Capabilities;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody.Tests;
 
@@ -28,6 +29,7 @@ public sealed class RuntimeTests
         Assert.ThrowsExactly<InvalidOperationException>(() => supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64));
         var options = supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64, workingDirectoryFd: BorrowedFd.FromRaw(12));
         Assert.AreEqual(12, options.WorkdirFd.RawFd);
+        Assert.IsTrue(options.CloneFlags.HasFlag(ComponentSupervisor.SupervisedCloneFlags), "Stage 2 lives as long as its pidfd too.");
         Assert.IsFalse(options.CgroupFd.IsValid);
         Assert.IsFalse(options.LandlockRulesetFd.IsValid);
         Assert.IsFalse(options.Environment.Any(e => e.StartsWith("MELODY_READY_FD=", StringComparison.Ordinal)));
@@ -161,6 +163,89 @@ public sealed class RuntimeTests
             Assert.IsFalse(Directory.Exists(Path.Combine(root, "app")));
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    public void KillAndRemoveAllCgroups_KillsEveryComponentCgroup()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-cgroup-test-").FullName;
+        try
+        {
+            string[] components = [Path.Combine(root, "melody.demo-1"), Path.Combine(root, "build-worker-2")];
+            foreach (string path in components)
+            {
+                Directory.CreateDirectory(path);
+                File.WriteAllText(Path.Combine(path, "cgroup.kill"), "");
+                File.WriteAllText(Path.Combine(path, "cgroup.events"), "populated 0\nfrozen 0\n");
+            }
+
+            new CgroupManager(root).KillAndRemoveAllCgroups();
+            foreach (string path in components) Assert.AreEqual("1", File.ReadAllText(Path.Combine(path, "cgroup.kill")));
+
+            new CgroupManager(Path.Combine(root, "missing")).KillAndRemoveAllCgroups();
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    public void SupervisedProcess_ReportsExitStatusesAndStops()
+    {
+        RequireAutoKill();
+        using (SupervisedProcess exits = StartShell("exit 75"))
+        {
+            ProcessExitStatus status;
+            Assert.IsTrue(SpinWait.SpinUntil(() => exits.TryPollExit(out status), 10_000));
+            Assert.IsTrue(exits.TryPollExit(out status), "The status stays available.");
+            Assert.AreEqual(75, status.ExitCode);
+            exits.StopAndReap();
+        }
+
+        using SupervisedProcess ignoresTerm = StartShell("trap '' TERM; while :; do sleep 0.1; done");
+        Assert.IsFalse(ignoresTerm.TryPollExit(out _));
+        Thread.Sleep(200);
+        ignoresTerm.StopAndReap(TimeSpan.FromMilliseconds(200));
+        Assert.IsTrue(ignoresTerm.TryPollExit(out ProcessExitStatus killed));
+        Assert.AreEqual(9, killed.Signal);
+    }
+
+    [TestMethod]
+    public async Task InstallerCommandRunner_ReturnsExitCodeAndEndsTheToolOnCancellation()
+    {
+        RequireAutoKill();
+        var runner = new LinuxInstallerCommandRunner();
+        Assert.AreEqual((3, "formatted"), await runner.RunAsync("/bin/sh", ["/bin/sh", "-c", "echo formatted; exit 3"], CancellationToken.None));
+
+        string pidFile = Path.GetTempFileName();
+        try
+        {
+            using var cancellation = new CancellationTokenSource();
+            Task run = runner.RunAsync("/bin/sh", ["/bin/sh", "-c", $"echo $$ > {pidFile}; while :; do sleep 0.1; done"], cancellation.Token);
+            string pid = "";
+            Assert.IsTrue(SpinWait.SpinUntil(() => (pid = File.ReadAllText(pidFile).Trim()).Length > 0, 10_000));
+            Assert.IsTrue(Directory.Exists($"/proc/{pid}"));
+            cancellation.Cancel();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => run);
+            Assert.IsFalse(Directory.Exists($"/proc/{pid}"), "The tool must not write to the disk after the cancellation.");
+        }
+        finally { File.Delete(pidFile); }
+    }
+
+    private static void RequireAutoKill()
+    {
+        if (!OperatingSystem.IsLinux() || !KernelFeatureProbe.Probe().PidFdAutoKillSupported) Assert.Inconclusive("Requires Linux 7.1.");
+    }
+
+    private static SupervisedProcess StartShell(string script)
+    {
+        SpawnResult child = LinuxSpawn.Spawn(new SpawnOptions
+        {
+            ExecutablePath = "/bin/sh",
+            Arguments = ["/bin/sh", "-c", script],
+            Environment = ["PATH=/usr/bin:/bin"],
+            CloneFlags = ComponentSupervisor.SupervisedCloneFlags,
+        });
+        Assert.IsTrue(child.IsSuccess, ComponentSupervisor.DescribeSpawnFailure(child));
+        return new SupervisedProcess("test", "test", child.Pid, child.PidFd, null, null, null);
     }
 
     [TestMethod]
@@ -363,7 +448,8 @@ public sealed class RuntimeTests
         SpawnOptions spawn = supervisorV6.BuildSpawnOptions(spec, LinuxArchitecture.X64,
             cgroupFd: BorrowedFd.FromRaw(5), landlockRulesetFd: BorrowedFd.FromRaw(6), readinessWriteFd: BorrowedFd.FromRaw(7));
         Assert.IsTrue(spawn.Flags.HasFlag(SpawnFlags.CloseOtherFds));
-        Assert.IsTrue(spawn.Flags.HasFlag(SpawnFlags.SetNoNewPrivs));
+        Assert.IsTrue(spawn.CloneFlags.HasFlag(CloneFlags.PidFdAutoKill | CloneFlags.AutoReap));
+        Assert.IsTrue(spawn.CloneFlags.HasFlag(CloneFlags.NoNewPrivs));
         Assert.IsTrue(spawn.Flags.HasFlag(SpawnFlags.DropCapabilities));
         Assert.IsTrue(spawn.CloneFlags.HasFlag(CloneFlags.NewNet));
         Assert.IsNotNull(spawn.SeccompFilter);
