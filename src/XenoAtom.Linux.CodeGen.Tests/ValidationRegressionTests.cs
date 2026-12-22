@@ -49,6 +49,7 @@ public sealed class ValidationRegressionTests
     [DataRow("enum-name")]
     [DataRow("class-name")]
     [DataRow("reserved-enum-field")]
+    [DataRow("unknown-syscall-arch")]
     [DataRow("missing-number")]
     [DataRow("null-field-offsets")]
     [DataRow("invalid-field-name")]
@@ -74,6 +75,7 @@ public sealed class ValidationRegressionTests
             case "enum-name": json["syscalls"]![0]!["csharpName"] = "LinuxSyscallId"; break;
             case "class-name": json["syscalls"]![0]!["csharpName"] = "X64"; break;
             case "reserved-enum-field": json["syscalls"]![0]!["csharpName"] = "value__"; break;
+            case "unknown-syscall-arch": json["syscalls"]![0]!["architecture"] = "riscv64"; break;
             case "missing-number": json["ioctls"]![0]!.AsObject().Remove("number"); break;
             case "null-field-offsets": layout["fieldOffsets"] = null; break;
             case "invalid-field-name": layout["fieldOffsets"]!["bad field"] = 0; break;

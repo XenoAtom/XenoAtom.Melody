@@ -7,6 +7,7 @@ using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.Net;
 using XenoAtom.Linux.Process;
+using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.Devices;
 
@@ -49,9 +50,9 @@ public sealed class EarlySystemInitReport
     /// <summary>Gets or sets non-fatal warnings encountered during early initialization.</summary>
     public IReadOnlyList<string> Warnings { get; init; } = [];
 
-    /// <summary>Gets a value indicating whether Landlock ABI v6+, seccomp and lifetimes bound to a pidfd are available for untrusted app confinement.</summary>
+    /// <summary>Gets a value indicating whether the kernel has what the confinement of untrusted apps requires: Landlock (<see cref="ComponentSupervisor.RequiredLandlockAbi"/>), seccomp, <c>openat2</c> and lifetimes bound to a pidfd.</summary>
     public bool StrictConfinementSupported =>
-        KernelFeatures.LandlockAbiVersion >= 6 &&
+        KernelFeatures.LandlockAbiVersion >= ComponentSupervisor.RequiredLandlockAbi &&
         KernelFeatures.SeccompSupported &&
         KernelFeatures.OpenAt2Supported &&
         KernelFeatures.PidFdAutoKillSupported;
@@ -144,9 +145,9 @@ public sealed class EarlySystemInit
         }
 
         KernelFeatures features = KernelFeatureProbe.Probe();
-        if (LinuxRuntimeInfo.IsSupportedLinuxTarget && features.LandlockAbiVersion < 6)
+        if (LinuxRuntimeInfo.IsSupportedLinuxTarget && features.LandlockAbiVersion < ComponentSupervisor.RequiredLandlockAbi)
         {
-            warnings.Add($"Landlock ABI v6 unavailable (reported ABI {features.LandlockAbiVersion}); untrusted apps will be blocked.");
+            warnings.Add($"Landlock ABI v{ComponentSupervisor.RequiredLandlockAbi} unavailable (reported ABI {features.LandlockAbiVersion}); untrusted apps will be blocked.");
         }
 
         DateTimeOffset now = DateTimeOffset.UtcNow;

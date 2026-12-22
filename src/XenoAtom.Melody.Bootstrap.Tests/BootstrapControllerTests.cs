@@ -635,7 +635,7 @@ public sealed class BootstrapControllerTests
             {
                 KernelRelease = "6.12.21-melody-test",
                 PageSize = 4096,
-                LandlockAbiVersion = 6,
+                LandlockAbiVersion = ComponentSupervisor.RequiredLandlockAbi,
                 SeccompSupported = true,
                 OpenAt2Supported = true,
                 PidFdSupported = true,

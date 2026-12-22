@@ -126,8 +126,8 @@ public sealed class PolicyRuleDocument
     /// <summary>Gets or sets the maximum allowed resource quota.</summary>
     public ResourceQuota MaxQuota { get; set; } = ResourceQuota.DefaultApp;
 
-    /// <summary>Gets or sets whether Landlock ABI v6 is mandatory (fail-closed) for this component.</summary>
-    public bool RequireLandlockV6 { get; set; } = true;
+    /// <summary>Gets or sets whether Landlock confinement is mandatory (fail-closed) for this component.</summary>
+    public bool RequireLandlock { get; set; } = true;
 }
 
 /// <summary>
@@ -165,7 +165,7 @@ public sealed class PolicyRule
     /// <param name="devices">Approved logical device mappings.</param>
     /// <param name="allowedServices">Approved logical service names.</param>
     /// <param name="maxQuota">Maximum resource quota ceiling.</param>
-    /// <param name="requireLandlockV6">Whether Landlock ABI v6 is strictly required.</param>
+    /// <param name="requireLandlock">Whether Landlock confinement is strictly required.</param>
     /// <exception cref="ArgumentException">Thrown when identifiers or paths are invalid.</exception>
     public PolicyRule(
         string componentId,
@@ -176,7 +176,7 @@ public sealed class PolicyRule
         IEnumerable<DevicePolicyEntry>? devices,
         IEnumerable<string>? allowedServices,
         ResourceQuota maxQuota,
-        bool requireLandlockV6 = true)
+        bool requireLandlock = true)
     {
         if (!ComponentManifest.IsValidLogicalName(componentId))
         {
@@ -207,7 +207,7 @@ public sealed class PolicyRule
         AllowedProfile = allowedProfile;
         AllowedNetwork = allowedNetwork;
         MaxQuota = maxQuota;
-        RequireLandlockV6 = requireLandlockV6;
+        RequireLandlock = requireLandlock;
 
         var directoryMap = new Dictionary<string, DirectoryPolicyEntry>(StringComparer.Ordinal);
         if (directories is not null)
@@ -303,8 +303,8 @@ public sealed class PolicyRule
     /// <summary>Gets the supervisor-imposed resource quota ceiling.</summary>
     public ResourceQuota MaxQuota { get; }
 
-    /// <summary>Gets a value indicating whether Landlock ABI v6 is strictly required.</summary>
-    public bool RequireLandlockV6 { get; }
+    /// <summary>Gets a value indicating whether Landlock confinement is strictly required.</summary>
+    public bool RequireLandlock { get; }
 
     /// <summary>Creates a <see cref="PolicyRule"/> from a <see cref="PolicyRuleDocument"/>.</summary>
     /// <param name="doc">The deserialized rule document.</param>
@@ -321,7 +321,7 @@ public sealed class PolicyRule
             doc.Devices,
             doc.AllowedServices,
             doc.MaxQuota ?? ResourceQuota.DefaultApp,
-            doc.RequireLandlockV6);
+            doc.RequireLandlock);
     }
 
     /// <summary>Converts this rule to a serializable <see cref="PolicyRuleDocument"/>.</summary>
@@ -335,7 +335,7 @@ public sealed class PolicyRule
         Devices = [.. _devices.Values],
         AllowedServices = [.. _allowedServices],
         MaxQuota = MaxQuota,
-        RequireLandlockV6 = RequireLandlockV6,
+        RequireLandlock = RequireLandlock,
     };
 }
 
@@ -483,7 +483,7 @@ public sealed class CapabilityGrant
         IsolationProfile profile,
         NetworkIsolationMode network,
         ResourceQuota quota,
-        bool requireLandlockV6,
+        bool requireLandlock,
         IReadOnlyDictionary<string, ResolvedDirectoryGrant> directories,
         IReadOnlyDictionary<string, ResolvedDeviceGrant> devices,
         IReadOnlySet<string> services)
@@ -494,7 +494,7 @@ public sealed class CapabilityGrant
         Profile = profile;
         Network = network;
         Quota = quota;
-        RequireLandlockV6 = requireLandlockV6;
+        RequireLandlock = requireLandlock;
         Directories = directories.ToFrozenDictionary(StringComparer.Ordinal);
         Devices = devices.ToFrozenDictionary(StringComparer.Ordinal);
         Services = services.ToFrozenSet(StringComparer.Ordinal);
@@ -518,8 +518,8 @@ public sealed class CapabilityGrant
     /// <summary>Gets the effective clamped resource quotas.</summary>
     public ResourceQuota Quota { get; }
 
-    /// <summary>Gets a value indicating whether Landlock ABI v6 is strictly required.</summary>
-    public bool RequireLandlockV6 { get; }
+    /// <summary>Gets a value indicating whether Landlock confinement is strictly required.</summary>
+    public bool RequireLandlock { get; }
 
     /// <summary>Gets the resolved directory grants keyed by logical name.</summary>
     public IReadOnlyDictionary<string, ResolvedDirectoryGrant> Directories { get; }
@@ -749,7 +749,7 @@ public static class CapabilityPolicyEvaluator
             profile: manifest.Isolation.Profile,
             network: manifest.Isolation.Network,
             quota: effectiveQuota,
-            requireLandlockV6: rule.RequireLandlockV6 || manifest.Isolation.Profile != IsolationProfile.System,
+            requireLandlock: rule.RequireLandlock || manifest.Isolation.Profile != IsolationProfile.System,
             directories: resolvedDirs,
             devices: resolvedDevices,
             services: resolvedServices);

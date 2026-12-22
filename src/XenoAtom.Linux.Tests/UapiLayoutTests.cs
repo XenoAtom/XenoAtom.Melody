@@ -132,14 +132,22 @@ public sealed class UapiLayoutTests
     }
 
     [TestMethod]
-    public void SecurityAndNetStructs_MatchLinux612Uapi()
+    public void SecurityAndNetStructs_MatchLinuxUapi()
     {
-        Assert.AreEqual(24, Unsafe.SizeOf<LandlockRulesetAttr>());
+        Assert.AreEqual(48, Unsafe.SizeOf<LandlockRulesetAttr>());
+        Assert.AreEqual(8, OffsetOf<LandlockRulesetAttr>(nameof(LandlockRulesetAttr.HandledAccessNet)));
+        Assert.AreEqual(16, OffsetOf<LandlockRulesetAttr>(nameof(LandlockRulesetAttr.Scoped)));
+        Assert.AreEqual(24, OffsetOf<LandlockRulesetAttr>(nameof(LandlockRulesetAttr.QuietAccessFs)));
+        Assert.AreEqual(32, OffsetOf<LandlockRulesetAttr>(nameof(LandlockRulesetAttr.QuietAccessNet)));
+        Assert.AreEqual(40, OffsetOf<LandlockRulesetAttr>(nameof(LandlockRulesetAttr.QuietScoped)));
         Assert.AreEqual(8, Landlock.GetRulesetAttrSizeForAbi(1));
         Assert.AreEqual(8, Landlock.GetRulesetAttrSizeForAbi(3));
         Assert.AreEqual(16, Landlock.GetRulesetAttrSizeForAbi(4));
         Assert.AreEqual(16, Landlock.GetRulesetAttrSizeForAbi(5));
         Assert.AreEqual(24, Landlock.GetRulesetAttrSizeForAbi(6));
+        Assert.AreEqual(24, Landlock.GetRulesetAttrSizeForAbi(9));
+        Assert.AreEqual(48, Landlock.GetRulesetAttrSizeForAbi(10));
+        Assert.AreEqual(48, Landlock.GetRulesetAttrSizeForAbi(Landlock.LatestAbiVersion));
 
         Assert.AreEqual(12, Unsafe.SizeOf<LandlockPathBeneathAttr>());
         Assert.AreEqual(0, OffsetOf<LandlockPathBeneathAttr>(nameof(LandlockPathBeneathAttr.AllowedAccess)));

@@ -30,6 +30,8 @@ public sealed class DriftRegressionTests
     [DataRow("wrong-dispatch")]
     [DataRow("early-return")]
     [DataRow("wrong-default")]
+    [DataRow("other-arch-const")]
+    [DataRow("other-arch-arm")]
     [DataRow("identifier-as-number")]
     [DataRow("enum-order")]
     public void Verifier_DoesNotSilentlySkipChangedSource(string mutation)
@@ -52,7 +54,9 @@ public sealed class DriftRegressionTests
             "conditional-code" => "#if false\n" + cs + "\n#endif",
             "wrong-dispatch" => cs.Replace("LinuxArchitecture.X64 => GetX64(syscall)", "LinuxArchitecture.X64 => GetArm64(syscall)"),
             "early-return" => cs.Replace("GetX64(LinuxSyscallId syscall) => syscall switch", "GetX64(LinuxSyscallId syscall) { return 0; }\nprivate static int Other(LinuxSyscallId syscall) => syscall switch"),
-            "wrong-default" => cs.Replace("_ => throw new ArgumentOutOfRangeException(nameof(syscall), syscall, \"Unknown Linux syscall identifier.\"),", "_ => X64.Read,"),
+            "wrong-default" => cs.Replace("_ => throw new ArgumentOutOfRangeException(nameof(syscall), syscall, \"Unknown Linux syscall identifier for this architecture.\"),", "_ => X64.Read,"),
+            "other-arch-const" => cs.Replace("public static class Arm64\n    {", "public static class Arm64\n    {\npublic const int Iopl = 172;"),
+            "other-arch-arm" => cs.Replace("LinuxSyscallId.Read => Arm64.Read,", "LinuxSyscallId.Read => Arm64.Read,\nLinuxSyscallId.Iopl => Arm64.Read,"),
             "identifier-as-number" => cs.Replace("public const int Read = 0;", "public const int Read = _0;"),
             "enum-order" => cs.Replace("    Read,", "    Temporary,").Replace("    Write,", "    Read,").Replace("    Temporary,", "    Write,"),
             _ => throw new InvalidOperationException(),

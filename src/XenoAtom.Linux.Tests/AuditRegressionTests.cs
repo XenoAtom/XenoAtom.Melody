@@ -21,6 +21,12 @@ public sealed class AuditRegressionTests
         Assert.AreEqual(LinuxError.OperationNotSupported, Landlock.CreateRuleset(network, 3).Error);
         var fs = new LandlockRulesetAttr { HandledAccessFs = LandlockAccessFs.IoctlDev };
         Assert.AreEqual(LinuxError.OperationNotSupported, Landlock.CreateRuleset(fs, 4).Error);
+        var unix = new LandlockRulesetAttr { HandledAccessFs = LandlockAccessFs.ResolveUnix };
+        Assert.AreEqual(LinuxError.OperationNotSupported, Landlock.CreateRuleset(unix, 8).Error);
+        var udp = new LandlockRulesetAttr { HandledAccessNet = LandlockAccessNet.BindUdp };
+        Assert.AreEqual(LinuxError.OperationNotSupported, Landlock.CreateRuleset(udp, 9).Error);
+        var quiet = new LandlockRulesetAttr { Scoped = LandlockScope.Signal, QuietScoped = LandlockScope.Signal };
+        Assert.AreEqual(LinuxError.OperationNotSupported, Landlock.CreateRuleset(quiet, 9).Error);
     }
 
     [TestMethod]

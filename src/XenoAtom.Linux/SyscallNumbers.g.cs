@@ -235,6 +235,90 @@ public enum LinuxSyscallId
     FchmodAt2,
     /// <summary><c>fchownat</c></summary>
     FchownAt,
+    /// <summary><c>init_module</c></summary>
+    InitModule,
+    /// <summary><c>kexec_file_load</c></summary>
+    KexecFileLoad,
+    /// <summary><c>kexec_load</c></summary>
+    KexecLoad,
+    /// <summary><c>chroot</c></summary>
+    Chroot,
+    /// <summary><c>fchroot</c></summary>
+    Fchroot,
+    /// <summary><c>fspick</c></summary>
+    FsPick,
+    /// <summary><c>open_tree_attr</c></summary>
+    OpenTreeAttr,
+    /// <summary><c>listns</c></summary>
+    ListNs,
+    /// <summary><c>clone</c></summary>
+    Clone,
+    /// <summary><c>ptrace</c></summary>
+    Ptrace,
+    /// <summary><c>process_vm_readv</c></summary>
+    ProcessVmReadV,
+    /// <summary><c>process_vm_writev</c></summary>
+    ProcessVmWriteV,
+    /// <summary><c>process_madvise</c></summary>
+    ProcessMadvise,
+    /// <summary><c>process_mrelease</c></summary>
+    ProcessMRelease,
+    /// <summary><c>pidfd_getfd</c></summary>
+    PidFdGetFd,
+    /// <summary><c>kcmp</c></summary>
+    Kcmp,
+    /// <summary><c>move_pages</c></summary>
+    MovePages,
+    /// <summary><c>migrate_pages</c></summary>
+    MigratePages,
+    /// <summary><c>bpf</c></summary>
+    Bpf,
+    /// <summary><c>perf_event_open</c></summary>
+    PerfEventOpen,
+    /// <summary><c>userfaultfd</c></summary>
+    UserFaultFd,
+    /// <summary><c>add_key</c></summary>
+    AddKey,
+    /// <summary><c>request_key</c></summary>
+    RequestKey,
+    /// <summary><c>keyctl</c></summary>
+    KeyCtl,
+    /// <summary><c>lsm_set_self_attr</c></summary>
+    LsmSetSelfAttr,
+    /// <summary><c>personality</c></summary>
+    Personality,
+    /// <summary><c>open_by_handle_at</c></summary>
+    OpenByHandleAt,
+    /// <summary><c>fanotify_init</c></summary>
+    FanotifyInit,
+    /// <summary><c>quotactl</c></summary>
+    QuotaCtl,
+    /// <summary><c>quotactl_fd</c></summary>
+    QuotaCtlFd,
+    /// <summary><c>swapon</c></summary>
+    SwapOn,
+    /// <summary><c>swapoff</c></summary>
+    SwapOff,
+    /// <summary><c>acct</c></summary>
+    Acct,
+    /// <summary><c>syslog</c></summary>
+    Syslog,
+    /// <summary><c>vhangup</c></summary>
+    VHangup,
+    /// <summary><c>sethostname</c></summary>
+    SetHostName,
+    /// <summary><c>setdomainname</c></summary>
+    SetDomainName,
+    /// <summary><c>settimeofday</c></summary>
+    SetTimeOfDay,
+    /// <summary><c>clock_settime</c></summary>
+    ClockSetTime,
+    /// <summary><c>iopl</c> (<c>x86_64</c> only)</summary>
+    Iopl,
+    /// <summary><c>ioperm</c> (<c>x86_64</c> only)</summary>
+    IoPerm,
+    /// <summary><c>modify_ldt</c> (<c>x86_64</c> only)</summary>
+    ModifyLdt,
 }
 
 /// <summary>
@@ -303,6 +387,8 @@ public static class SyscallNumbers
         public const int SetSockOpt = 54;
         /// <summary><c>__NR_getsockopt</c></summary>
         public const int GetSockOpt = 55;
+        /// <summary><c>__NR_clone</c></summary>
+        public const int Clone = 56;
         /// <summary><c>__NR_kill</c></summary>
         public const int Kill = 62;
         /// <summary><c>__NR_uname</c></summary>
@@ -325,8 +411,12 @@ public static class SyscallNumbers
         public const int Fchown = 93;
         /// <summary><c>__NR_sysinfo</c></summary>
         public const int SysInfo = 99;
+        /// <summary><c>__NR_ptrace</c></summary>
+        public const int Ptrace = 101;
         /// <summary><c>__NR_getuid</c></summary>
         public const int GetUid = 102;
+        /// <summary><c>__NR_syslog</c></summary>
+        public const int Syslog = 103;
         /// <summary><c>__NR_getgid</c></summary>
         public const int GetGid = 104;
         /// <summary><c>__NR_geteuid</c></summary>
@@ -347,28 +437,68 @@ public static class SyscallNumbers
         public const int CapGet = 125;
         /// <summary><c>__NR_capset</c></summary>
         public const int CapSet = 126;
+        /// <summary><c>__NR_personality</c></summary>
+        public const int Personality = 135;
+        /// <summary><c>__NR_vhangup</c></summary>
+        public const int VHangup = 153;
+        /// <summary><c>__NR_modify_ldt</c></summary>
+        public const int ModifyLdt = 154;
         /// <summary><c>__NR_pivot_root</c></summary>
         public const int PivotRoot = 155;
         /// <summary><c>__NR_prctl</c></summary>
         public const int Prctl = 157;
+        /// <summary><c>__NR_chroot</c></summary>
+        public const int Chroot = 161;
+        /// <summary><c>__NR_acct</c></summary>
+        public const int Acct = 163;
+        /// <summary><c>__NR_settimeofday</c></summary>
+        public const int SetTimeOfDay = 164;
         /// <summary><c>__NR_mount</c></summary>
         public const int Mount = 165;
         /// <summary><c>__NR_umount2</c></summary>
         public const int Umount2 = 166;
+        /// <summary><c>__NR_swapon</c></summary>
+        public const int SwapOn = 167;
+        /// <summary><c>__NR_swapoff</c></summary>
+        public const int SwapOff = 168;
         /// <summary><c>__NR_reboot</c></summary>
         public const int Reboot = 169;
+        /// <summary><c>__NR_sethostname</c></summary>
+        public const int SetHostName = 170;
+        /// <summary><c>__NR_setdomainname</c></summary>
+        public const int SetDomainName = 171;
+        /// <summary><c>__NR_iopl</c></summary>
+        public const int Iopl = 172;
+        /// <summary><c>__NR_ioperm</c></summary>
+        public const int IoPerm = 173;
+        /// <summary><c>__NR_init_module</c></summary>
+        public const int InitModule = 175;
         /// <summary><c>__NR_delete_module</c></summary>
         public const int DeleteModule = 176;
+        /// <summary><c>__NR_quotactl</c></summary>
+        public const int QuotaCtl = 179;
         /// <summary><c>__NR_gettid</c></summary>
         public const int GetTid = 186;
         /// <summary><c>__NR_getdents64</c></summary>
         public const int GetDents64 = 217;
+        /// <summary><c>__NR_clock_settime</c></summary>
+        public const int ClockSetTime = 227;
         /// <summary><c>__NR_exit_group</c></summary>
         public const int ExitGroup = 231;
         /// <summary><c>__NR_epoll_ctl</c></summary>
         public const int EpollCtl = 233;
+        /// <summary><c>__NR_kexec_load</c></summary>
+        public const int KexecLoad = 246;
         /// <summary><c>__NR_waitid</c></summary>
         public const int WaitId = 247;
+        /// <summary><c>__NR_add_key</c></summary>
+        public const int AddKey = 248;
+        /// <summary><c>__NR_request_key</c></summary>
+        public const int RequestKey = 249;
+        /// <summary><c>__NR_keyctl</c></summary>
+        public const int KeyCtl = 250;
+        /// <summary><c>__NR_migrate_pages</c></summary>
+        public const int MigratePages = 256;
         /// <summary><c>__NR_openat</c></summary>
         public const int OpenAt = 257;
         /// <summary><c>__NR_mkdirat</c></summary>
@@ -389,6 +519,8 @@ public static class SyscallNumbers
         public const int Unshare = 272;
         /// <summary><c>__NR_splice</c></summary>
         public const int Splice = 275;
+        /// <summary><c>__NR_move_pages</c></summary>
+        public const int MovePages = 279;
         /// <summary><c>__NR_timerfd_create</c></summary>
         public const int TimerFdCreate = 283;
         /// <summary><c>__NR_timerfd_settime</c></summary>
@@ -407,12 +539,24 @@ public static class SyscallNumbers
         public const int Dup3 = 292;
         /// <summary><c>__NR_pipe2</c></summary>
         public const int Pipe2 = 293;
+        /// <summary><c>__NR_perf_event_open</c></summary>
+        public const int PerfEventOpen = 298;
+        /// <summary><c>__NR_fanotify_init</c></summary>
+        public const int FanotifyInit = 300;
         /// <summary><c>__NR_prlimit64</c></summary>
         public const int PRLimit64 = 302;
+        /// <summary><c>__NR_open_by_handle_at</c></summary>
+        public const int OpenByHandleAt = 304;
         /// <summary><c>__NR_syncfs</c></summary>
         public const int SyncFs = 306;
         /// <summary><c>__NR_setns</c></summary>
         public const int SetNs = 308;
+        /// <summary><c>__NR_process_vm_readv</c></summary>
+        public const int ProcessVmReadV = 310;
+        /// <summary><c>__NR_process_vm_writev</c></summary>
+        public const int ProcessVmWriteV = 311;
+        /// <summary><c>__NR_kcmp</c></summary>
+        public const int Kcmp = 312;
         /// <summary><c>__NR_finit_module</c></summary>
         public const int FinitModule = 313;
         /// <summary><c>__NR_renameat2</c></summary>
@@ -423,8 +567,14 @@ public static class SyscallNumbers
         public const int GetRandom = 318;
         /// <summary><c>__NR_memfd_create</c></summary>
         public const int MemFdCreate = 319;
+        /// <summary><c>__NR_kexec_file_load</c></summary>
+        public const int KexecFileLoad = 320;
+        /// <summary><c>__NR_bpf</c></summary>
+        public const int Bpf = 321;
         /// <summary><c>__NR_execveat</c></summary>
         public const int ExecveAt = 322;
+        /// <summary><c>__NR_userfaultfd</c></summary>
+        public const int UserFaultFd = 323;
         /// <summary><c>__NR_copy_file_range</c></summary>
         public const int CopyFileRange = 326;
         /// <summary><c>__NR_statx</c></summary>
@@ -447,6 +597,8 @@ public static class SyscallNumbers
         public const int FsConfig = 431;
         /// <summary><c>__NR_fsmount</c></summary>
         public const int FsMount = 432;
+        /// <summary><c>__NR_fspick</c></summary>
+        public const int FsPick = 433;
         /// <summary><c>__NR_pidfd_open</c></summary>
         public const int PidFdOpen = 434;
         /// <summary><c>__NR_clone3</c></summary>
@@ -455,18 +607,34 @@ public static class SyscallNumbers
         public const int CloseRange = 436;
         /// <summary><c>__NR_openat2</c></summary>
         public const int OpenAt2 = 437;
+        /// <summary><c>__NR_pidfd_getfd</c></summary>
+        public const int PidFdGetFd = 438;
+        /// <summary><c>__NR_process_madvise</c></summary>
+        public const int ProcessMadvise = 440;
         /// <summary><c>__NR_epoll_pwait2</c></summary>
         public const int EpollPWait2 = 441;
         /// <summary><c>__NR_mount_setattr</c></summary>
         public const int MountSetAttr = 442;
+        /// <summary><c>__NR_quotactl_fd</c></summary>
+        public const int QuotaCtlFd = 443;
         /// <summary><c>__NR_landlock_create_ruleset</c></summary>
         public const int LandlockCreateRuleset = 444;
         /// <summary><c>__NR_landlock_add_rule</c></summary>
         public const int LandlockAddRule = 445;
         /// <summary><c>__NR_landlock_restrict_self</c></summary>
         public const int LandlockRestrictSelf = 446;
+        /// <summary><c>__NR_process_mrelease</c></summary>
+        public const int ProcessMRelease = 448;
         /// <summary><c>__NR_fchmodat2</c></summary>
         public const int FchmodAt2 = 452;
+        /// <summary><c>__NR_lsm_set_self_attr</c></summary>
+        public const int LsmSetSelfAttr = 460;
+        /// <summary><c>__NR_open_tree_attr</c></summary>
+        public const int OpenTreeAttr = 467;
+        /// <summary><c>__NR_listns</c></summary>
+        public const int ListNs = 470;
+        /// <summary><c>__NR_fchroot</c></summary>
+        public const int Fchroot = 472;
     }
 
     /// <summary>
@@ -504,6 +672,8 @@ public static class SyscallNumbers
         public const int Chdir = 49;
         /// <summary><c>__NR_fchdir</c></summary>
         public const int Fchdir = 50;
+        /// <summary><c>__NR_chroot</c></summary>
+        public const int Chroot = 51;
         /// <summary><c>__NR_fchmod</c></summary>
         public const int Fchmod = 52;
         /// <summary><c>__NR_fchmodat</c></summary>
@@ -516,8 +686,12 @@ public static class SyscallNumbers
         public const int OpenAt = 56;
         /// <summary><c>__NR_close</c></summary>
         public const int Close = 57;
+        /// <summary><c>__NR_vhangup</c></summary>
+        public const int VHangup = 58;
         /// <summary><c>__NR_pipe2</c></summary>
         public const int Pipe2 = 59;
+        /// <summary><c>__NR_quotactl</c></summary>
+        public const int QuotaCtl = 60;
         /// <summary><c>__NR_getdents64</c></summary>
         public const int GetDents64 = 61;
         /// <summary><c>__NR_lseek</c></summary>
@@ -554,18 +728,32 @@ public static class SyscallNumbers
         public const int TimerFdSetTime = 86;
         /// <summary><c>__NR_timerfd_gettime</c></summary>
         public const int TimerFdGetTime = 87;
+        /// <summary><c>__NR_acct</c></summary>
+        public const int Acct = 89;
         /// <summary><c>__NR_capget</c></summary>
         public const int CapGet = 90;
         /// <summary><c>__NR_capset</c></summary>
         public const int CapSet = 91;
+        /// <summary><c>__NR_personality</c></summary>
+        public const int Personality = 92;
         /// <summary><c>__NR_exit_group</c></summary>
         public const int ExitGroup = 94;
         /// <summary><c>__NR_waitid</c></summary>
         public const int WaitId = 95;
         /// <summary><c>__NR_unshare</c></summary>
         public const int Unshare = 97;
+        /// <summary><c>__NR_kexec_load</c></summary>
+        public const int KexecLoad = 104;
+        /// <summary><c>__NR_init_module</c></summary>
+        public const int InitModule = 105;
         /// <summary><c>__NR_delete_module</c></summary>
         public const int DeleteModule = 106;
+        /// <summary><c>__NR_clock_settime</c></summary>
+        public const int ClockSetTime = 112;
+        /// <summary><c>__NR_syslog</c></summary>
+        public const int Syslog = 116;
+        /// <summary><c>__NR_ptrace</c></summary>
+        public const int Ptrace = 117;
         /// <summary><c>__NR_kill</c></summary>
         public const int Kill = 129;
         /// <summary><c>__NR_rt_sigaction</c></summary>
@@ -584,8 +772,14 @@ public static class SyscallNumbers
         public const int SetGroups = 159;
         /// <summary><c>__NR_uname</c></summary>
         public const int Uname = 160;
+        /// <summary><c>__NR_sethostname</c></summary>
+        public const int SetHostName = 161;
+        /// <summary><c>__NR_setdomainname</c></summary>
+        public const int SetDomainName = 162;
         /// <summary><c>__NR_prctl</c></summary>
         public const int Prctl = 167;
+        /// <summary><c>__NR_settimeofday</c></summary>
+        public const int SetTimeOfDay = 170;
         /// <summary><c>__NR_getpid</c></summary>
         public const int GetPid = 172;
         /// <summary><c>__NR_getppid</c></summary>
@@ -628,18 +822,46 @@ public static class SyscallNumbers
         public const int RecvMsg = 212;
         /// <summary><c>__NR_munmap</c></summary>
         public const int Munmap = 215;
+        /// <summary><c>__NR_add_key</c></summary>
+        public const int AddKey = 217;
+        /// <summary><c>__NR_request_key</c></summary>
+        public const int RequestKey = 218;
+        /// <summary><c>__NR_keyctl</c></summary>
+        public const int KeyCtl = 219;
+        /// <summary><c>__NR_clone</c></summary>
+        public const int Clone = 220;
         /// <summary><c>__NR_mmap</c></summary>
         public const int Mmap = 222;
+        /// <summary><c>__NR_swapon</c></summary>
+        public const int SwapOn = 224;
+        /// <summary><c>__NR_swapoff</c></summary>
+        public const int SwapOff = 225;
         /// <summary><c>__NR_mprotect</c></summary>
         public const int Mprotect = 226;
+        /// <summary><c>__NR_migrate_pages</c></summary>
+        public const int MigratePages = 238;
+        /// <summary><c>__NR_move_pages</c></summary>
+        public const int MovePages = 239;
+        /// <summary><c>__NR_perf_event_open</c></summary>
+        public const int PerfEventOpen = 241;
         /// <summary><c>__NR_accept4</c></summary>
         public const int Accept4 = 242;
         /// <summary><c>__NR_prlimit64</c></summary>
         public const int PRLimit64 = 261;
+        /// <summary><c>__NR_fanotify_init</c></summary>
+        public const int FanotifyInit = 262;
+        /// <summary><c>__NR_open_by_handle_at</c></summary>
+        public const int OpenByHandleAt = 265;
         /// <summary><c>__NR_syncfs</c></summary>
         public const int SyncFs = 267;
         /// <summary><c>__NR_setns</c></summary>
         public const int SetNs = 268;
+        /// <summary><c>__NR_process_vm_readv</c></summary>
+        public const int ProcessVmReadV = 270;
+        /// <summary><c>__NR_process_vm_writev</c></summary>
+        public const int ProcessVmWriteV = 271;
+        /// <summary><c>__NR_kcmp</c></summary>
+        public const int Kcmp = 272;
         /// <summary><c>__NR_finit_module</c></summary>
         public const int FinitModule = 273;
         /// <summary><c>__NR_renameat2</c></summary>
@@ -650,12 +872,18 @@ public static class SyscallNumbers
         public const int GetRandom = 278;
         /// <summary><c>__NR_memfd_create</c></summary>
         public const int MemFdCreate = 279;
+        /// <summary><c>__NR_bpf</c></summary>
+        public const int Bpf = 280;
         /// <summary><c>__NR_execveat</c></summary>
         public const int ExecveAt = 281;
+        /// <summary><c>__NR_userfaultfd</c></summary>
+        public const int UserFaultFd = 282;
         /// <summary><c>__NR_copy_file_range</c></summary>
         public const int CopyFileRange = 285;
         /// <summary><c>__NR_statx</c></summary>
         public const int Statx = 291;
+        /// <summary><c>__NR_kexec_file_load</c></summary>
+        public const int KexecFileLoad = 294;
         /// <summary><c>__NR_pidfd_send_signal</c></summary>
         public const int PidFdSendSignal = 424;
         /// <summary><c>__NR_io_uring_setup</c></summary>
@@ -674,6 +902,8 @@ public static class SyscallNumbers
         public const int FsConfig = 431;
         /// <summary><c>__NR_fsmount</c></summary>
         public const int FsMount = 432;
+        /// <summary><c>__NR_fspick</c></summary>
+        public const int FsPick = 433;
         /// <summary><c>__NR_pidfd_open</c></summary>
         public const int PidFdOpen = 434;
         /// <summary><c>__NR_clone3</c></summary>
@@ -682,18 +912,34 @@ public static class SyscallNumbers
         public const int CloseRange = 436;
         /// <summary><c>__NR_openat2</c></summary>
         public const int OpenAt2 = 437;
+        /// <summary><c>__NR_pidfd_getfd</c></summary>
+        public const int PidFdGetFd = 438;
+        /// <summary><c>__NR_process_madvise</c></summary>
+        public const int ProcessMadvise = 440;
         /// <summary><c>__NR_epoll_pwait2</c></summary>
         public const int EpollPWait2 = 441;
         /// <summary><c>__NR_mount_setattr</c></summary>
         public const int MountSetAttr = 442;
+        /// <summary><c>__NR_quotactl_fd</c></summary>
+        public const int QuotaCtlFd = 443;
         /// <summary><c>__NR_landlock_create_ruleset</c></summary>
         public const int LandlockCreateRuleset = 444;
         /// <summary><c>__NR_landlock_add_rule</c></summary>
         public const int LandlockAddRule = 445;
         /// <summary><c>__NR_landlock_restrict_self</c></summary>
         public const int LandlockRestrictSelf = 446;
+        /// <summary><c>__NR_process_mrelease</c></summary>
+        public const int ProcessMRelease = 448;
         /// <summary><c>__NR_fchmodat2</c></summary>
         public const int FchmodAt2 = 452;
+        /// <summary><c>__NR_lsm_set_self_attr</c></summary>
+        public const int LsmSetSelfAttr = 460;
+        /// <summary><c>__NR_open_tree_attr</c></summary>
+        public const int OpenTreeAttr = 467;
+        /// <summary><c>__NR_listns</c></summary>
+        public const int ListNs = 470;
+        /// <summary><c>__NR_fchroot</c></summary>
+        public const int Fchroot = 472;
     }
 
     /// <summary>
@@ -702,7 +948,7 @@ public static class SyscallNumbers
     /// <param name="syscall">The architecture-independent syscall identifier.</param>
     /// <returns>The numeric syscall number for the current architecture.</returns>
     /// <exception cref="PlatformNotSupportedException">Thrown if the current CPU architecture is not x64 or arm64.</exception>
-    /// <exception cref="ArgumentOutOfRangeException">Thrown if <paramref name="syscall"/> is unknown.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown if <paramref name="syscall"/> is unknown or not defined on this architecture.</exception>
     public static int GetNumber(LinuxSyscallId syscall) =>
         GetNumber(syscall, LinuxRuntimeInfo.CurrentArchitecture);
 
@@ -713,7 +959,7 @@ public static class SyscallNumbers
     /// <param name="architecture">The target Linux CPU architecture.</param>
     /// <returns>The numeric syscall number for <paramref name="architecture"/>.</returns>
     /// <exception cref="PlatformNotSupportedException">Thrown if <paramref name="architecture"/> is not supported.</exception>
-    /// <exception cref="ArgumentOutOfRangeException">Thrown if <paramref name="syscall"/> is unknown.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown if <paramref name="syscall"/> is unknown or not defined on this architecture.</exception>
     public static int GetNumber(LinuxSyscallId syscall, LinuxArchitecture architecture) => architecture switch
     {
         LinuxArchitecture.X64 => GetX64(syscall),
@@ -833,7 +1079,49 @@ public static class SyscallNumbers
         LinuxSyscallId.FchmodAt => X64.FchmodAt,
         LinuxSyscallId.FchmodAt2 => X64.FchmodAt2,
         LinuxSyscallId.FchownAt => X64.FchownAt,
-        _ => throw new ArgumentOutOfRangeException(nameof(syscall), syscall, "Unknown Linux syscall identifier."),
+        LinuxSyscallId.InitModule => X64.InitModule,
+        LinuxSyscallId.KexecFileLoad => X64.KexecFileLoad,
+        LinuxSyscallId.KexecLoad => X64.KexecLoad,
+        LinuxSyscallId.Chroot => X64.Chroot,
+        LinuxSyscallId.Fchroot => X64.Fchroot,
+        LinuxSyscallId.FsPick => X64.FsPick,
+        LinuxSyscallId.OpenTreeAttr => X64.OpenTreeAttr,
+        LinuxSyscallId.ListNs => X64.ListNs,
+        LinuxSyscallId.Clone => X64.Clone,
+        LinuxSyscallId.Ptrace => X64.Ptrace,
+        LinuxSyscallId.ProcessVmReadV => X64.ProcessVmReadV,
+        LinuxSyscallId.ProcessVmWriteV => X64.ProcessVmWriteV,
+        LinuxSyscallId.ProcessMadvise => X64.ProcessMadvise,
+        LinuxSyscallId.ProcessMRelease => X64.ProcessMRelease,
+        LinuxSyscallId.PidFdGetFd => X64.PidFdGetFd,
+        LinuxSyscallId.Kcmp => X64.Kcmp,
+        LinuxSyscallId.MovePages => X64.MovePages,
+        LinuxSyscallId.MigratePages => X64.MigratePages,
+        LinuxSyscallId.Bpf => X64.Bpf,
+        LinuxSyscallId.PerfEventOpen => X64.PerfEventOpen,
+        LinuxSyscallId.UserFaultFd => X64.UserFaultFd,
+        LinuxSyscallId.AddKey => X64.AddKey,
+        LinuxSyscallId.RequestKey => X64.RequestKey,
+        LinuxSyscallId.KeyCtl => X64.KeyCtl,
+        LinuxSyscallId.LsmSetSelfAttr => X64.LsmSetSelfAttr,
+        LinuxSyscallId.Personality => X64.Personality,
+        LinuxSyscallId.OpenByHandleAt => X64.OpenByHandleAt,
+        LinuxSyscallId.FanotifyInit => X64.FanotifyInit,
+        LinuxSyscallId.QuotaCtl => X64.QuotaCtl,
+        LinuxSyscallId.QuotaCtlFd => X64.QuotaCtlFd,
+        LinuxSyscallId.SwapOn => X64.SwapOn,
+        LinuxSyscallId.SwapOff => X64.SwapOff,
+        LinuxSyscallId.Acct => X64.Acct,
+        LinuxSyscallId.Syslog => X64.Syslog,
+        LinuxSyscallId.VHangup => X64.VHangup,
+        LinuxSyscallId.SetHostName => X64.SetHostName,
+        LinuxSyscallId.SetDomainName => X64.SetDomainName,
+        LinuxSyscallId.SetTimeOfDay => X64.SetTimeOfDay,
+        LinuxSyscallId.ClockSetTime => X64.ClockSetTime,
+        LinuxSyscallId.Iopl => X64.Iopl,
+        LinuxSyscallId.IoPerm => X64.IoPerm,
+        LinuxSyscallId.ModifyLdt => X64.ModifyLdt,
+        _ => throw new ArgumentOutOfRangeException(nameof(syscall), syscall, "Unknown Linux syscall identifier for this architecture."),
     };
 
     private static int GetArm64(LinuxSyscallId syscall) => syscall switch
@@ -948,6 +1236,45 @@ public static class SyscallNumbers
         LinuxSyscallId.FchmodAt => Arm64.FchmodAt,
         LinuxSyscallId.FchmodAt2 => Arm64.FchmodAt2,
         LinuxSyscallId.FchownAt => Arm64.FchownAt,
-        _ => throw new ArgumentOutOfRangeException(nameof(syscall), syscall, "Unknown Linux syscall identifier."),
+        LinuxSyscallId.InitModule => Arm64.InitModule,
+        LinuxSyscallId.KexecFileLoad => Arm64.KexecFileLoad,
+        LinuxSyscallId.KexecLoad => Arm64.KexecLoad,
+        LinuxSyscallId.Chroot => Arm64.Chroot,
+        LinuxSyscallId.Fchroot => Arm64.Fchroot,
+        LinuxSyscallId.FsPick => Arm64.FsPick,
+        LinuxSyscallId.OpenTreeAttr => Arm64.OpenTreeAttr,
+        LinuxSyscallId.ListNs => Arm64.ListNs,
+        LinuxSyscallId.Clone => Arm64.Clone,
+        LinuxSyscallId.Ptrace => Arm64.Ptrace,
+        LinuxSyscallId.ProcessVmReadV => Arm64.ProcessVmReadV,
+        LinuxSyscallId.ProcessVmWriteV => Arm64.ProcessVmWriteV,
+        LinuxSyscallId.ProcessMadvise => Arm64.ProcessMadvise,
+        LinuxSyscallId.ProcessMRelease => Arm64.ProcessMRelease,
+        LinuxSyscallId.PidFdGetFd => Arm64.PidFdGetFd,
+        LinuxSyscallId.Kcmp => Arm64.Kcmp,
+        LinuxSyscallId.MovePages => Arm64.MovePages,
+        LinuxSyscallId.MigratePages => Arm64.MigratePages,
+        LinuxSyscallId.Bpf => Arm64.Bpf,
+        LinuxSyscallId.PerfEventOpen => Arm64.PerfEventOpen,
+        LinuxSyscallId.UserFaultFd => Arm64.UserFaultFd,
+        LinuxSyscallId.AddKey => Arm64.AddKey,
+        LinuxSyscallId.RequestKey => Arm64.RequestKey,
+        LinuxSyscallId.KeyCtl => Arm64.KeyCtl,
+        LinuxSyscallId.LsmSetSelfAttr => Arm64.LsmSetSelfAttr,
+        LinuxSyscallId.Personality => Arm64.Personality,
+        LinuxSyscallId.OpenByHandleAt => Arm64.OpenByHandleAt,
+        LinuxSyscallId.FanotifyInit => Arm64.FanotifyInit,
+        LinuxSyscallId.QuotaCtl => Arm64.QuotaCtl,
+        LinuxSyscallId.QuotaCtlFd => Arm64.QuotaCtlFd,
+        LinuxSyscallId.SwapOn => Arm64.SwapOn,
+        LinuxSyscallId.SwapOff => Arm64.SwapOff,
+        LinuxSyscallId.Acct => Arm64.Acct,
+        LinuxSyscallId.Syslog => Arm64.Syslog,
+        LinuxSyscallId.VHangup => Arm64.VHangup,
+        LinuxSyscallId.SetHostName => Arm64.SetHostName,
+        LinuxSyscallId.SetDomainName => Arm64.SetDomainName,
+        LinuxSyscallId.SetTimeOfDay => Arm64.SetTimeOfDay,
+        LinuxSyscallId.ClockSetTime => Arm64.ClockSetTime,
+        _ => throw new ArgumentOutOfRangeException(nameof(syscall), syscall, "Unknown Linux syscall identifier for this architecture."),
     };
 }

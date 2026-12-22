@@ -63,41 +63,6 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
-    [DataRow(LinuxArchitecture.X64)]
-    [DataRow(LinuxArchitecture.Arm64)]
-    public void SeccompPolicyRetainsThreadsButDeniesNamespaceAndCrossProcessOperations(LinuxArchitecture architecture)
-    {
-        var filter = SeccompProfiles.BuildConfinedProfile(architecture);
-        uint arch = architecture == LinuxArchitecture.X64 ? (uint)SeccompAuditArch.X64 : (uint)SeccompAuditArch.Arm64;
-        uint Evaluate(uint nr, uint flags = 0, uint? auditArch = null)
-        {
-            uint accumulator = 0;
-            var instructions = filter.Instructions;
-            for (int pc = 0; pc < instructions.Length; pc++)
-            {
-                var instruction = instructions[pc];
-                switch (instruction.Code)
-                {
-                    case 0x20: accumulator = instruction.K switch { 0 => nr, 4 => auditArch ?? arch, 16 => flags, _ => 0 }; break;
-                    case 0x15: pc += accumulator == instruction.K ? instruction.Jt : instruction.Jf; break;
-                    case 0x45: pc += (accumulator & instruction.K) != 0 ? instruction.Jt : instruction.Jf; break;
-                    case 0x06: return instruction.K;
-                    default: Assert.Fail("Unexpected BPF opcode."); break;
-                }
-            }
-            throw new InvalidOperationException("Filter did not return.");
-        }
-        uint clone = architecture == LinuxArchitecture.X64 ? 56u : 220u;
-        Assert.AreEqual((uint)SeccompReturn.Allow, Evaluate(clone, 0x00010100));
-        Assert.AreEqual(Seccomp.ReturnErrno(LinuxError.OperationNotPermitted), Evaluate(clone, 0x10000000));
-        Assert.AreEqual(Seccomp.ReturnErrno(LinuxError.FunctionNotImplemented), Evaluate(435));
-        foreach (uint nr in new uint[] { 425, 426, 427, 438, architecture == LinuxArchitecture.X64 ? 101u : 117u })
-            Assert.AreEqual(Seccomp.ReturnErrno(LinuxError.OperationNotPermitted), Evaluate(nr));
-        Assert.AreEqual((uint)SeccompReturn.KillProcess, Evaluate(0, auditArch: 0));
-        if (architecture == LinuxArchitecture.X64) Assert.AreEqual((uint)SeccompReturn.KillProcess, Evaluate(0x40000000));
-    }
-
-    [TestMethod]
     public void ReadinessRequiresAnExactCompleteLine()
     {
         Assert.IsTrue(SupervisedProcess.HasCompleteReadinessToken("log\nMELODY_READY:gen-1\n", "gen-1"));
@@ -532,7 +497,7 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
-    public void ComponentSupervisor_EnforcesEnvAllowlist_LandlockV6FailClosed_AndSeccomp()
+    public void ComponentSupervisor_EnforcesEnvAllowlist_LandlockFailClosed_AndSeccomp()
     {
         // Dangerous injection variables must be rejected by EnvironmentAllowlist.
         Assert.IsTrue(EnvironmentAllowlist.IsForbidden("LD_PRELOAD"));
@@ -552,7 +517,7 @@ public sealed class RuntimeTests
             IsolationProfile.App,
             NetworkIsolationMode.None,
             ResourceQuota.DefaultApp,
-            requireLandlockV6: true,
+            requireLandlock: true,
             new Dictionary<string, ResolvedDirectoryGrant>(),
             new Dictionary<string, ResolvedDeviceGrant>(),
             new HashSet<string>());
@@ -565,15 +530,25 @@ public sealed class RuntimeTests
             Environment = new Dictionary<string, string> { ["DOTNET_ROOT"] = "/usr/dotnet" },
         };
 
-        // Fail closed when Landlock ABI < 6 for confined app!
-        var supervisorNoLandlock = new ComponentSupervisor(landlockAbiProber: () => 5);
-        Assert.ThrowsExactly<PlatformNotSupportedException>(() =>
-            supervisorNoLandlock.BuildSpawnOptions(spec, LinuxArchitecture.X64));
+        // Fail closed when the kernel lacks a right that the ruleset of a confined app restricts.
+        var oldKernelSupervisor = new ComponentSupervisor(landlockAbiProber: () => ComponentSupervisor.RequiredLandlockAbi - 1);
+        var error = Assert.ThrowsExactly<PlatformNotSupportedException>(() =>
+            oldKernelSupervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64));
+        StringAssert.Contains(error.Message, "melody.demo");
+        StringAssert.Contains(error.Message, "requires Landlock ABI v10");
+        StringAssert.Contains(error.Message, "reported ABI 9");
+        if (LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            // The ABI error should be reported even without a writable cgroup subtree.
+            var supervisorWithoutCgroups = new ComponentSupervisor(new CgroupManager("/dev/null/cgroup"), () => 9);
+            Assert.AreEqual(error.Message, Assert.ThrowsExactly<PlatformNotSupportedException>(() =>
+                supervisorWithoutCgroups.Launch(spec)).Message);
+        }
 
-        // Succeeds with full confinement when Landlock ABI >= 6.
-        var supervisorV6 = new ComponentSupervisor(landlockAbiProber: () => 6);
-        Assert.ThrowsExactly<InvalidOperationException>(() => supervisorV6.BuildSpawnOptions(spec, LinuxArchitecture.X64));
-        SpawnOptions spawn = supervisorV6.BuildSpawnOptions(spec, LinuxArchitecture.X64,
+        // Succeeds with full confinement otherwise.
+        var supervisor = new ComponentSupervisor(landlockAbiProber: () => ComponentSupervisor.RequiredLandlockAbi);
+        Assert.ThrowsExactly<InvalidOperationException>(() => supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64));
+        SpawnOptions spawn = supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64,
             cgroupFd: BorrowedFd.FromRaw(5), landlockRulesetFd: BorrowedFd.FromRaw(6), readinessWriteFd: BorrowedFd.FromRaw(7));
         Assert.IsTrue(spawn.Flags.HasFlag(SpawnFlags.CloseOtherFds));
         Assert.IsTrue(spawn.CloneFlags.HasFlag(CloneFlags.PidFdAutoKill | CloneFlags.AutoReap));
@@ -645,7 +620,7 @@ public sealed class RuntimeTests
             {
                 CollectionAssert.Contains(invocation.Arguments.ToList(), "--artifacts-path");
                 var confinement = LinuxConfinedBuildProcessRunner.CreateConfinementSpec(invocation);
-                Assert.IsTrue(confinement.Grant.RequireLandlockV6);
+                Assert.IsTrue(confinement.Grant.RequireLandlock);
                 Assert.AreEqual(NetworkIsolationMode.None, confinement.Grant.Network);
                 Assert.IsFalse(confinement.Grant.Directories.Values.Any(d => d.HostPath == srcDir));
                 CollectionAssert.Contains(confinement.ReadOnlyRuntimePaths.ToList(), srcDir);

@@ -20,8 +20,13 @@ public sealed class GeneratedCompilationTests
             var checks = new StringBuilder("using XenoAtom.Linux;\n");
             foreach (var syscall in bundle.Spec.Syscalls)
             {
-                checks.AppendLine($"if (SyscallNumbers.GetNumber(LinuxSyscallId.{syscall.CSharpName}, LinuxArchitecture.X64) != {bundle.X86_64Table.ByName[syscall.Name].Number}) return 1;");
-                checks.AppendLine($"if (SyscallNumbers.GetNumber(LinuxSyscallId.{syscall.CSharpName}, LinuxArchitecture.Arm64) != {bundle.AArch64Table.ByName[syscall.Name].Number}) return 2;");
+                foreach (var (architecture, table) in new[] { ("X64", bundle.X86_64Table), ("Arm64", bundle.AArch64Table) })
+                {
+                    string call = $"SyscallNumbers.GetNumber(LinuxSyscallId.{syscall.CSharpName}, LinuxArchitecture.{architecture})";
+                    checks.AppendLine(syscall.IsDefinedOn(table.Architecture)
+                        ? $"if ({call} != {table.ByName[syscall.Name].Number}) return 1;"
+                        : $"try {{ {call}; return 2; }} catch (ArgumentOutOfRangeException) {{}}");
+                }
             }
             checks.AppendLine("try { SyscallNumbers.GetNumber((LinuxSyscallId)(-1), LinuxArchitecture.X64); return 3; } catch (ArgumentOutOfRangeException) {}");
             checks.AppendLine("try { SyscallNumbers.GetNumber(LinuxSyscallId.Read, LinuxArchitecture.Unknown); return 4; } catch (PlatformNotSupportedException) {}");

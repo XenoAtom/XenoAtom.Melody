@@ -38,7 +38,7 @@ public sealed class DefaultPolicyTests
         Assert.IsNotNull(result.Grant);
         Assert.AreEqual(IsolationProfile.App, result.Grant.Profile);
         Assert.AreEqual(NetworkIsolationMode.None, result.Grant.Network);
-        Assert.IsTrue(result.Grant.RequireLandlockV6);
+        Assert.IsTrue(result.Grant.RequireLandlock);
         Assert.AreEqual(ResourceQuota.DefaultApp.MemoryBytes, result.Grant.Quota.MemoryBytes);
         Assert.AreEqual(1, result.Grant.Directories.Count);
         Assert.AreEqual("/melody/state/melody.demo", result.Grant.Directories["app-data"].HostPath);
@@ -152,7 +152,7 @@ public sealed class DefaultPolicyTests
                     devices: [],
                     allowedServices: [],
                     maxQuota: ResourceQuota.DefaultApp,
-                    requireLandlockV6: true),
+                    requireLandlock: true),
             ]);
             File.WriteAllText(validPath, customCatalog.ToJson());
 

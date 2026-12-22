@@ -23,12 +23,14 @@ public static class CSharpSyscallEmitter
         var arm64Table = bundle.AArch64Table;
 
         var x64Ordered = spec.Syscalls
+            .Where(static s => s.IsDefinedOn("x86_64"))
             .Select(s => (Spec: s, Entry: x64Table.ByName[s.Name]))
             .OrderBy(static item => item.Entry.Number)
             .ThenBy(static item => item.Spec.CSharpName, StringComparer.Ordinal)
             .ToArray();
 
         var arm64Ordered = spec.Syscalls
+            .Where(static s => s.IsDefinedOn("aarch64"))
             .Select(s => (Spec: s, Entry: arm64Table.ByName[s.Name]))
             .OrderBy(static item => item.Entry.Number)
             .ThenBy(static item => item.Spec.CSharpName, StringComparer.Ordinal)
@@ -53,7 +55,8 @@ public static class CSharpSyscallEmitter
         sb.Append("{\n");
         foreach (var syscall in spec.Syscalls)
         {
-            sb.Append($"    /// <summary><c>{syscall.Name}</c></summary>\n");
+            string only = syscall.Architecture is null ? "" : $" (<c>{syscall.Architecture}</c> only)";
+            sb.Append($"    /// <summary><c>{syscall.Name}</c>{only}</summary>\n");
             sb.Append($"    {syscall.CSharpName},\n");
         }
         sb.Append("}\n\n");
@@ -98,7 +101,7 @@ public static class CSharpSyscallEmitter
         sb.Append("    /// <param name=\"syscall\">The architecture-independent syscall identifier.</param>\n");
         sb.Append("    /// <returns>The numeric syscall number for the current architecture.</returns>\n");
         sb.Append("    /// <exception cref=\"PlatformNotSupportedException\">Thrown if the current CPU architecture is not x64 or arm64.</exception>\n");
-        sb.Append("    /// <exception cref=\"ArgumentOutOfRangeException\">Thrown if <paramref name=\"syscall\"/> is unknown.</exception>\n");
+        sb.Append("    /// <exception cref=\"ArgumentOutOfRangeException\">Thrown if <paramref name=\"syscall\"/> is unknown or not defined on this architecture.</exception>\n");
         sb.Append("    public static int GetNumber(LinuxSyscallId syscall) =>\n");
         sb.Append("        GetNumber(syscall, LinuxRuntimeInfo.CurrentArchitecture);\n\n");
 
@@ -109,7 +112,7 @@ public static class CSharpSyscallEmitter
         sb.Append("    /// <param name=\"architecture\">The target Linux CPU architecture.</param>\n");
         sb.Append("    /// <returns>The numeric syscall number for <paramref name=\"architecture\"/>.</returns>\n");
         sb.Append("    /// <exception cref=\"PlatformNotSupportedException\">Thrown if <paramref name=\"architecture\"/> is not supported.</exception>\n");
-        sb.Append("    /// <exception cref=\"ArgumentOutOfRangeException\">Thrown if <paramref name=\"syscall\"/> is unknown.</exception>\n");
+        sb.Append("    /// <exception cref=\"ArgumentOutOfRangeException\">Thrown if <paramref name=\"syscall\"/> is unknown or not defined on this architecture.</exception>\n");
         sb.Append("    public static int GetNumber(LinuxSyscallId syscall, LinuxArchitecture architecture) => architecture switch\n");
         sb.Append("    {\n");
         sb.Append("        LinuxArchitecture.X64 => GetX64(syscall),\n");
@@ -119,20 +122,20 @@ public static class CSharpSyscallEmitter
 
         sb.Append("    private static int GetX64(LinuxSyscallId syscall) => syscall switch\n");
         sb.Append("    {\n");
-        foreach (var syscall in spec.Syscalls)
+        foreach (var syscall in spec.Syscalls.Where(static s => s.IsDefinedOn("x86_64")))
         {
             sb.Append($"        LinuxSyscallId.{syscall.CSharpName} => X64.{syscall.CSharpName},\n");
         }
-        sb.Append("        _ => throw new ArgumentOutOfRangeException(nameof(syscall), syscall, \"Unknown Linux syscall identifier.\"),\n");
+        sb.Append("        _ => throw new ArgumentOutOfRangeException(nameof(syscall), syscall, \"Unknown Linux syscall identifier for this architecture.\"),\n");
         sb.Append("    };\n\n");
 
         sb.Append("    private static int GetArm64(LinuxSyscallId syscall) => syscall switch\n");
         sb.Append("    {\n");
-        foreach (var syscall in spec.Syscalls)
+        foreach (var syscall in spec.Syscalls.Where(static s => s.IsDefinedOn("aarch64")))
         {
             sb.Append($"        LinuxSyscallId.{syscall.CSharpName} => Arm64.{syscall.CSharpName},\n");
         }
-        sb.Append("        _ => throw new ArgumentOutOfRangeException(nameof(syscall), syscall, \"Unknown Linux syscall identifier.\"),\n");
+        sb.Append("        _ => throw new ArgumentOutOfRangeException(nameof(syscall), syscall, \"Unknown Linux syscall identifier for this architecture.\"),\n");
         sb.Append("    };\n");
         sb.Append("}\n");
 

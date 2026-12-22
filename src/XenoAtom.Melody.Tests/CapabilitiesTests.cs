@@ -97,7 +97,7 @@ public sealed class CapabilitiesTests
             ],
             allowedServices: ["melody.graphics", "melody.audio"],
             maxQuota: new ResourceQuota(MemoryBytes: 256L * 1024 * 1024, CpuQuotaPercent: 100, MaxPids: 32, MaxOpenFiles: 128),
-            requireLandlockV6: true);
+            requireLandlock: true);
 
         return new PolicyCatalog(genId, [demoRule]);
     }
@@ -148,7 +148,7 @@ public sealed class CapabilitiesTests
         Assert.AreEqual(100, result.Grant.Quota.CpuQuotaPercent);
         Assert.AreEqual(32, result.Grant.Quota.MaxPids);
         Assert.AreEqual(128, result.Grant.Quota.MaxOpenFiles);
-        Assert.IsTrue(result.Grant.RequireLandlockV6);
+        Assert.IsTrue(result.Grant.RequireLandlock);
     }
 
     [TestMethod]
