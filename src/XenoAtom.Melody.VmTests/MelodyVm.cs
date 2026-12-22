@@ -49,7 +49,7 @@ public sealed class MelodyVm : IAsyncDisposable
         _testFolder = testFolder;
         _runner = runner;
         _qmp = qmp;
-        _timeoutFactor = runner.Plan.ResolvedAccelerator == "tcg" ? 6 : 1;
+        _timeoutFactor = VmRun.Current.TimeoutFactor * (runner.Plan.ResolvedAccelerator == "tcg" ? 6 : 1);
         Folder = folder;
         Console = new VmConsole(runner.Plan.SerialLogPath, new VmConsole.Settings
         {

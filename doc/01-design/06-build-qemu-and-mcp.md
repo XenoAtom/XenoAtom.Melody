@@ -126,6 +126,7 @@ dotnet test -c Release --filter "TestCategory!=VM"   # everything else
 | `MELODY_VM_TESTS=0` | The boot tests are inconclusive, as without QEMU |
 | `MELODY_VM_IMAGE=<folder>` | Use the image in the output folder of `dev` instead of building one. The test of the rollback still builds its update |
 | `MELODY_VM_COUNT=<n>` | How many VMs run at the same time. The default is 3, and they need up to 7 GiB of memory |
+| `MELODY_VM_TIMEOUT_FACTOR=<n>` | Multiplies the limits of the waits (60 seconds) and of the build of an image (10 minutes), for a slow PC or a slow first download |
 
 A test is a method in a class that derives from `VmTest`:
 

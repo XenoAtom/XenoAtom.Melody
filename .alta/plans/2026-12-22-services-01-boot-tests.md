@@ -132,6 +132,8 @@ poweroff -f
 - The tests are part of `dotnet test`. `[TestCategory("VM")]` on the class allows `dotnet test --filter TestCategory!=VM` for a quick run.
 - Without QEMU, or with `MELODY_VM_TESTS=0`, they are inconclusive, like `LiveQemuSmokeTests`. This is what happens on GitHub today.
 - `MELODY_VM_IMAGE=<folder>` uses an image that exists, instead of building one.
+- The build of an image may take 10 minutes. `MELODY_VM_TIMEOUT_FACTOR=<n>` multiplies this limit and those of the waits.
+- `dotnet test` sets `MSBUILDENSURESTDOUTFORTASKPROCESSES=1` for its children. A new node of MSBuild then keeps the output of the `dotnet publish` that started it open, and the build of the image never ended. `NativeAotCrossBuilder.RunProcessAsync` removes the variable.
 - Everything is written to `out/vm-tests/`, which git ignores. A test that fails leaves `serial.log` and a screenshot there and attaches both to its result.
 
 **Times measured on the development PC:**
@@ -173,6 +175,7 @@ A blank disk of 1 GiB needs 5 s more, because the installer first reads all of i
 - [x] Without QEMU, the tests are inconclusive and the run is green. Checked with a build that does not find QEMU, because other sessions used the installed one. The same with `MELODY_VM_TESTS=0`.
 - [x] `melody-builder dev` still works as before, by hand.
 - [x] After a test run was killed, its QEMU still runs. The next run ends it and no other process.
+- [x] With a new value of `MSBUILDNODEHANDSHAKESALT`, so that the build of the image starts its own nodes, all tests pass. Then ten complete runs in a row pass.
 
 ## Parts for sub-sessions
 
