@@ -1,6 +1,6 @@
 ---
 title: "Services 2: the log service leaves PID 1"
-status: in-progress
+status: done
 created: 2026-12-22
 summary: PID 1 and System write to the kernel log and nowhere else. System starts and watches the log service, which also stores what PID 1 said before it ran. After this plan PID 1 starts System and nothing else.
 ---
