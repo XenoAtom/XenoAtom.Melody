@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -33,6 +34,7 @@ public sealed class MelodyVm : IAsyncDisposable
 {
     private const int MaxStartAttempts = 5;
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(30);
 
     private readonly VmTestFolder _testFolder;
@@ -173,7 +175,7 @@ public sealed class MelodyVm : IAsyncDisposable
         for (var attempt = 1; ; attempt++)
         {
             var folder = testFolder.NewVmFolder();
-            var ports = FindFreePorts(3);
+            var ports = options.FindPorts(3);
             var devOptions = VmRun.Current.CreateOptions(Path.GetDirectoryName(image.Files.KernelPath)!);
             devOptions.VmStateDirectory = folder;
             devOptions.DiskImagePath = options.Disk?.Path;
@@ -208,8 +210,10 @@ public sealed class MelodyVm : IAsyncDisposable
         }
     }
 
-    // Another program can take a port between the search and the start of QEMU.
-    private static int[] FindFreePorts(int count)
+    /// <summary>
+    /// Finds ports that nobody uses. Another program can take one before QEMU does.
+    /// </summary>
+    internal static int[] FindFreePorts(int count)
     {
         var listeners = Enumerable.Range(0, count).Select(static _ => new TcpListener(IPAddress.Loopback, 0)).ToArray();
         try
@@ -230,34 +234,38 @@ public sealed class MelodyVm : IAsyncDisposable
     private static async Task<QmpClient?> TryConnectQmpAsync(QemuRunner runner, CancellationToken cancellationToken)
     {
         var plan = runner.Plan;
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(StartTimeout);
+        var clock = Stopwatch.StartNew();
         while (runner.IsRunning)
         {
-            Exception? failure = null;
+            // When another machine took the port first, that one can accept the connection and never answer. This QEMU ends then.
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(ConnectTimeout);
             QmpClient? qmp = null;
             try
             {
-                qmp = Path.IsPathFullyQualified(plan.QmpEndpoint)
-                    ? await QmpClient.ConnectUnixAsync(plan.QmpEndpoint, cancellationToken: timeout.Token)
-                    : await QmpClient.ConnectTcpAsync("127.0.0.1", ParseEndPoint(plan.QmpEndpoint).Port, cancellationToken: timeout.Token);
+                var connection = Path.IsPathFullyQualified(plan.QmpEndpoint)
+                    ? QmpClient.ConnectUnixAsync(plan.QmpEndpoint, cancellationToken: timeout.Token)
+                    : QmpClient.ConnectTcpAsync("127.0.0.1", IPEndPoint.Parse(plan.QmpEndpoint).Port, cancellationToken: timeout.Token);
+                while (!connection.IsCompleted && runner.IsRunning) await Task.WhenAny(connection, Task.Delay(20, cancellationToken));
+                if (!connection.IsCompleted) await timeout.CancelAsync();
+                qmp = await connection;
 
-                // Another machine answers when it took the port first. Then this QEMU ends without its serial log.
+                // Or it answers, and this QEMU ends without its serial log.
                 while (runner.IsRunning && !File.Exists(plan.SerialLogPath)) await Task.Delay(10, timeout.Token);
                 if (runner.IsRunning) return qmp;
             }
-            catch (Exception exception) when (exception is SocketException or IOException or QmpException)
+            catch (Exception exception) when (exception is SocketException or IOException or QmpException ||
+                                              (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested))
             {
-                failure = exception;
-            }
-            catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
-            {
-                if (qmp is not null) await qmp.DisposeAsync();
-                throw new TimeoutException($"QEMU did not answer within {StartTimeout.TotalSeconds:0} s.", exception);
+                if (clock.Elapsed > StartTimeout)
+                {
+                    if (qmp is not null) await qmp.DisposeAsync();
+                    throw new TimeoutException($"QEMU did not answer within {StartTimeout.TotalSeconds:0} s.", exception);
+                }
             }
 
             if (qmp is not null) await qmp.DisposeAsync();
-            if (failure is not null) await Task.Delay(10, cancellationToken);
+            await Task.Delay(10, cancellationToken);
         }
 
         return null;
@@ -265,7 +273,7 @@ public sealed class MelodyVm : IAsyncDisposable
 
     private static async Task<Stream> ConnectAsync(string endpoint, CancellationToken cancellationToken)
     {
-        EndPoint address = Path.IsPathFullyQualified(endpoint) ? new UnixDomainSocketEndPoint(endpoint) : ParseEndPoint(endpoint);
+        EndPoint address = Path.IsPathFullyQualified(endpoint) ? new UnixDomainSocketEndPoint(endpoint) : IPEndPoint.Parse(endpoint);
         var socket = new Socket(address.AddressFamily, SocketType.Stream, address is IPEndPoint ? ProtocolType.Tcp : ProtocolType.Unspecified);
         try
         {
@@ -278,8 +286,6 @@ public sealed class MelodyVm : IAsyncDisposable
             throw;
         }
     }
-
-    private static IPEndPoint ParseEndPoint(string endpoint) => IPEndPoint.Parse(endpoint);
 
     private static string ReadErrors(StringBuilder errors)
     {

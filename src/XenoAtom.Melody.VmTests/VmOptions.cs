@@ -38,4 +38,9 @@ public sealed record VmOptions
     /// Gets whether the test makes the kernel panic. Otherwise a panic ends each wait for the console with a failure.
     /// </summary>
     public bool ExpectPanic { get; init; }
+
+    /// <summary>
+    /// Gets what returns the ports for one attempt to start QEMU.
+    /// </summary>
+    internal Func<int, int[]> FindPorts { get; init; } = MelodyVm.FindFreePorts;
 }

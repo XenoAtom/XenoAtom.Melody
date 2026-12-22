@@ -25,6 +25,10 @@ public sealed partial class BootTests : VmTest
         Assert.AreEqual(generation, state.Generation);
         var screenshot = await vm.ScreenshotAsync();
         Assert.IsGreaterThan(1, screenshot.ColorCount, "The screen shows nothing.");
+
+        await vm.ResetAsync();
+        await vm.Console.WaitForAsync("Detected existing Melody GPT installation");
+        Assert.AreEqual(generation, (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value);
     }
 
     [TestMethod]
