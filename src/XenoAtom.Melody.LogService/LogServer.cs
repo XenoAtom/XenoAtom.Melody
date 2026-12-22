@@ -262,7 +262,7 @@ internal sealed class LogServer : IDisposable
             }
 
             if (!KernelRecord.TryParse(_buffer.AsSpan(0, result.Value), out KernelRecord record) ||
-                record.Level < LogLevel.Info || record.Sequence <= _store.KernelSequence) continue;
+                record.Facility != 0 || record.Level < LogLevel.Info || record.Sequence <= _store.KernelSequence) continue;
             if (_kernelLimit.TryTake(out int suppressed))
             {
                 DateTime time = DateTime.UtcNow.AddMilliseconds(-Environment.TickCount64) + record.Time;

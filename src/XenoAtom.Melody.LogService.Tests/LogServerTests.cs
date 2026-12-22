@@ -15,27 +15,6 @@ namespace XenoAtom.Melody.LogService.Tests;
 public sealed class LogServerTests
 {
     [TestMethod]
-    [DataRow("6,339,5140900,-;NET: Registered protocol family 10\n SUBSYSTEM=net\n", LogLevel.Info, 339, 5140900, "NET: Registered protocol family 10")]
-    [DataRow("4,1,7,c,caller=T1;a;b", LogLevel.Warn, 1, 7, "a;b")]
-    [DataRow("0,1,7,-;", LogLevel.Fatal, 1, 7, "")]
-    public void AMessageOfTheKernelIsParsed(string data, LogLevel level, long sequence, long microseconds, string text)
-    {
-        Assert.IsTrue(KernelRecord.TryParse(Encoding.UTF8.GetBytes(data), out KernelRecord record));
-        Assert.AreEqual(new KernelRecord(sequence, level, TimeSpan.FromMicroseconds(microseconds), text), record);
-    }
-
-    [TestMethod]
-    [DataRow("14,339,5140900,-;melody-init: from PID 1")]
-    [DataRow("")]
-    [DataRow("6")]
-    [DataRow("6;no time")]
-    [DataRow("-1,1,1,-;text")]
-    [DataRow("x,1,1,-;text")]
-    [DataRow("6,-1,1,-;text")]
-    [DataRow("6,2,9223372036854775807,-;text")]
-    public void OtherKernelRecordsAreLeftOut(string data) => Assert.IsFalse(KernelRecord.TryParse(Encoding.UTF8.GetBytes(data), out _));
-
-    [TestMethod]
     public void KernelReplayUsesSequenceNumbersNotTimestamps()
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Needs Linux.");

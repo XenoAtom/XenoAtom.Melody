@@ -4,7 +4,6 @@
 
 using System.Buffers;
 using System.Globalization;
-using System.Text;
 using System.Text.Json;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
@@ -319,14 +318,8 @@ internal sealed class LogStore : IDisposable
         var found = new List<string>();
         while (messages.Step())
         {
-            var line = new StringBuilder();
-            line.Append(CultureInfo.InvariantCulture, $"[{messages.GetInt64(0) / 1000,8}ms] [{SystemLog.Tag((LogLevel)messages.GetInt64(1))}] [{messages.GetText(2)}] ");
-            // The kernel has no loggers.
-            if (messages.GetText(3) is { Length: > 0 } logger) line.Append('[').Append(logger.Replace('\n', ' ')).Append("] ");
-            if (messages.GetText(4) is { } eventId) line.Append('#').Append(eventId).Append(' ');
-            line.Append(messages.GetText(5)!.Replace('\n', ' '));
-            if (messages.GetText(6) is { } exception) line.Append("\n    ").Append(exception.TrimEnd().ReplaceLineEndings("\n    "));
-            found.Add(SystemLog.CleanLines(line.ToString()));
+            found.Add(SystemLog.Format(messages.GetInt64(0) / 1000, (LogLevel)messages.GetInt64(1), messages.GetText(2)!, messages.GetText(3)!,
+                messages.GetText(4), messages.GetText(5)!, messages.GetText(6)));
         }
 
         found.Reverse();

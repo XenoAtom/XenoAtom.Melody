@@ -118,6 +118,19 @@ public static class SystemLog
         return line.ToString();
     }
 
+    /// <summary>Formats a message of any component as the log service shows it.</summary>
+    internal static string Format(long milliseconds, LogLevel level, string component, string logger, string? eventId, string text, string? exception)
+    {
+        var line = new StringBuilder(160);
+        line.Append(CultureInfo.InvariantCulture, $"[{milliseconds,8}ms] [{Tag(level)}] [{component}] ");
+        // The kernel has no loggers.
+        if (logger.Length > 0) line.Append('[').Append(logger.Replace('\n', ' ')).Append("] ");
+        if (eventId is not null) line.Append('#').Append(eventId).Append(' ');
+        line.Append(text.Replace('\n', ' '));
+        if (exception is not null) line.Append("\n    ").Append(exception.TrimEnd().ReplaceLineEndings("\n    "));
+        return CleanLines(line.ToString());
+    }
+
     internal static string Tag(LogLevel level) => level switch
     {
         LogLevel.Trace => "TRC",

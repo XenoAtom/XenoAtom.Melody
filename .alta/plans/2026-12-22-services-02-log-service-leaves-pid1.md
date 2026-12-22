@@ -1,6 +1,6 @@
 ---
 title: "Services 2: the log service leaves PID 1"
-status: draft
+status: in-progress
 created: 2026-12-22
 summary: PID 1 and System write to the kernel log and nowhere else. System starts and watches the log service, which also stores what PID 1 said before it ran. After this plan PID 1 starts System and nothing else.
 ---
@@ -52,8 +52,8 @@ PID 1 and System write to `/dev/kmsg` and to no socket. So no message has two wa
 `KernelRecord` moves from the log service to `XenoAtom.Melody/Diagnostics/`, because PID 1 will read the kernel log too. Three rules are new:
 
 1. **Decode.** `/dev/kmsg` shows every byte below 0x20 or above 0x7e, and `\`, as `\xNN`. An `é` arrives as `\xc3\xa9`.
-2. **Join.** The lines of one message are separate records, and records of the kernel can come between them. So one message per name stays open. It is stored when the next message of that name begins, 200 ms after its last line, or before a commit.
-3. **Never save a number too early.** A commit saves the number of the last record, and a restart continues after it. "Before a commit" in rule 2 makes sure that no open message is older than this number.
+2. **Join.** The lines of one message are separate records, and records of the kernel can come between them. So one message per name stays open. It is complete when the next message of that name begins, or 200 ms after its last line.
+3. **Never save a number too early.** A restart continues after the saved number. So the reader hands messages over only up to a number that no message crosses, and the store adds them together with this number. Then every commit is right, also one that `LogStore` makes by itself, and none has to cut a message.
 
 Kernel, PID 1 and System each get their own rate limit (10,000 messages in 30 seconds, as today).
 
@@ -132,7 +132,7 @@ public const string Diagnostics = "panic=10 printk.devkmsg=on log_buf_len=2M";
 
 After each step the system boots and all tests pass.
 
-- [ ] 1. **Read the kernel log.** Move `KernelRecord` and add decoding, the name with its process id, and joining, as `XenoAtom.Melody/Diagnostics/KernelLogReader.cs`. It gets bytes and a clock and makes no Linux call, so it is tested on Windows.
+- [x] 1. **Read the kernel log.** Move `KernelRecord` and add decoding, the name with its process id, and joining, as `XenoAtom.Melody/Diagnostics/KernelLogReader.cs`. It gets bytes and a clock and makes no Linux call, so it is tested on Windows.
 - [ ] 2. **PID 1 writes only there.** `LogServer.ReadKernel` stores the sources `melody.init` and `melody.system`. In the same commit PID 1 stops using its socket (`LogServiceHost.CreateWriter`), otherwise its messages are stored twice.
 - [ ] 3. **System writes only there.** `XenoAtom.Melody.System/Program.cs` opens `KernelLog.TryOpen($"melody-system[{Environment.ProcessId}]")` and gives it to `SystemLog.Start`. `LaunchSystem` no longer creates a socket for it. `KernelCommandLine.Diagnostics` comes with this step.
 - [ ] 4. **Move the log service.** `LogServiceHost` and its tests go to System, with the changes of the table. Remove from PID 1: `SuperviseLogService`, `WaitWithLogServiceAsync`, the log part of `PollServices`, `StartLogService`/`PollLogService`/`QueryLog` of `IBootstrapPlatform`, the stop in `ExecuteReboot`. Add the operation `logs`, `MelodyGuestChannelClient.LogsAsync` and the tool `guest_logs`.

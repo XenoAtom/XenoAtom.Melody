@@ -20,6 +20,12 @@ public sealed class KernelLog : IDisposable
     /// <summary>Path of the device. The initramfs contains it, so PID 1 can use it before it mounts anything.</summary>
     public const string DevicePath = "/dev/kmsg";
 
+    /// <summary>The name of PID 1 in the kernel log.</summary>
+    public const string InitSource = "melody-init";
+
+    /// <summary>The name of System in the kernel log. Its process id follows, because it can start several times in one boot.</summary>
+    public const string SystemSource = "melody-system";
+
     /// <summary>The kernel refuses a record of more than 1024 bytes, and one write is one record.</summary>
     internal const int MaxRecordBytes = 900;
 
