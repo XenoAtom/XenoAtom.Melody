@@ -175,7 +175,7 @@ A blank disk of 1 GiB needs 5 s more, because the installer first reads all of i
 - [x] Without QEMU, the tests are inconclusive and the run is green. Checked with a build that does not find QEMU, because other sessions used the installed one. The same with `MELODY_VM_TESTS=0`.
 - [x] `melody-builder dev` still works as before, by hand.
 - [x] After a test run was killed, its QEMU still runs. The next run ends it and no other process.
-- [x] With a new value of `MSBUILDNODEHANDSHAKESALT`, so that the build of the image starts its own nodes, all tests pass. Then ten complete runs in a row pass.
+- [x] The boot tests pass in eleven complete runs in a row. The first one had a new value of `MSBUILDNODEHANDSHAKESALT`, so that the build of the image starts its own nodes.
 
 ## Parts for sub-sessions
 
