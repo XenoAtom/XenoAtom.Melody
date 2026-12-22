@@ -101,6 +101,66 @@ public sealed class BootstrapControllerTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ReadErrorWhileMountingTheSystemOpensRecovery(bool failsOnRoot)
+    {
+        string root = Directory.CreateTempSubdirectory("melody-damaged-image-").FullName;
+        try
+        {
+            var store = new GenerationStore(root);
+            InstallFakeGeneration(store, "old");
+            store.ConfirmActiveGeneration("old");
+            Func<bool> damaged = static () => throw new IOException("damaged image");
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                OnEnterSystemRoot = failsOnRoot ? damaged : null,
+                OnMountPersistentStorage = failsOnRoot ? null : damaged,
+            };
+            var output = new StringWriter();
+            var controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1"), store, platform,
+                new BoundedRingLogger(16), new StringReader("logs\npoweroff\n"), output);
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.AreEqual(0, platform.LaunchedGenerations.Count);
+            Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
+            StringAssert.Contains(output.ToString(), "damaged image");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    public async Task RelaunchFromRecoveryEntersTheSystemRootBeforeItMountsStorage()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-root-retry-").FullName;
+        try
+        {
+            var store = new GenerationStore(root);
+            InstallFakeGeneration(store, "old");
+            store.ConfirmActiveGeneration("old");
+            InstallFakeGeneration(store, "new");
+            store.ConfirmActiveGeneration("new");
+            var steps = new List<string>();
+            BootstrapController? controller = null;
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                OnEnterSystemRoot = () => { steps.Add("root"); return steps.Count > 1; },
+                OnMountPersistentStorage = () => { steps.Add("storage"); return true; },
+                OnLaunchSystem = (id, _) =>
+                {
+                    controller!.RequestShutdown();
+                    return new FakeSystemHandle(99, id, becomesReady: true);
+                },
+            };
+            controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1"), store, platform,
+                new BoundedRingLogger(16), new StringReader("rollback\n"), new StringWriter());
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            CollectionAssert.AreEqual(new[] { "root", "root", "storage" }, steps);
+            CollectionAssert.AreEqual(new[] { "old" }, platform.LaunchedGenerations);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
     public void OrphanReaperLeavesSupervisedExitForItsPidfd()
     {
         var children = new Queue<int>([12, 42, 13]);
@@ -486,7 +546,12 @@ public sealed class BootstrapControllerTests
             return n;
         }
 
-        public bool MountPersistentStorage(BootConfig config) => MountSucceeded;
+        public Func<bool>? OnEnterSystemRoot { get; set; }
+        public Func<bool>? OnMountPersistentStorage { get; set; }
+
+        public bool EnterSystemRoot(BootConfig config) => OnEnterSystemRoot?.Invoke() ?? true;
+
+        public bool MountPersistentStorage(BootConfig config) => OnMountPersistentStorage?.Invoke() ?? MountSucceeded;
 
         public string? ComputeSourceIdentity(BootConfig config) => SourceIdentity;
 

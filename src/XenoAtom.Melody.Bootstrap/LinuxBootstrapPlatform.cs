@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
+using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Process;
 using XenoAtom.Melody.Capabilities;
 using XenoAtom.Melody.Devices;
@@ -23,7 +24,6 @@ namespace XenoAtom.Melody.Bootstrap;
 public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 {
     private const int PAll = 0;
-    private const string OsMountPoint = "/mnt/os";
     private const string OsDeviceSerial = "melody-os";
     private const uint ErofsMagic = 0xE0F5E1E2u;
 
@@ -33,8 +33,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     private readonly BoundedRingLogger _logger;
     private readonly DeviceManager _deviceManager;
     private ISystemProcessHandle? _activeSystem;
+    private string? _kernelRelease;
     private string? _osImageDevice;
-    private bool OsImageMounted => _osImageDevice is not null;
 
     /// <summary>
     /// Initializes a new <see cref="LinuxBootstrapPlatform"/>.
@@ -62,7 +62,9 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     public EarlySystemInitReport InitializeEarlySystem(BootConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
-        return EarlySystemInit.Initialize(bringUpLoopback: true);
+        EarlySystemInitReport report = EarlySystemInit.Initialize(bringUpLoopback: true);
+        _kernelRelease = report.KernelFeatures.KernelRelease;
+        return report;
     }
 
     /// <inheritdoc />
@@ -73,7 +75,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     public int PollHotplugEvents() => _deviceManager.PollHotplugEvents();
 
     /// <inheritdoc />
-    public bool MountOsImage(BootConfig config)
+    public bool EnterSystemRoot(BootConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
@@ -82,31 +84,38 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         }
 
         string? requested = config.OsImageDevice;
-        if (string.IsNullOrWhiteSpace(requested))
+        bool initramfsIsSystem = File.Exists(_buildOptions.DotnetExecutable);
+        string? osDev = null;
+        if (!string.IsNullOrWhiteSpace(requested) || !initramfsIsSystem)
         {
-            // Single-initramfs legacy image already ships /usr/dotnet/dotnet directly in initramfs.
-            if (File.Exists(_buildOptions.DotnetExecutable))
+            requested = string.IsNullOrWhiteSpace(requested) ? "auto" : requested;
+            osDev = ResolveOsImageDevice(requested);
+            if (osDev is null && !initramfsIsSystem)
             {
-                return true;
+                _logger.Error("bootstrap", $"Read-only EROFS OS image device '{requested}' not found.");
+                return false;
             }
-
-            requested = "auto";
         }
 
-        string? osDev = ResolveOsImageDevice(requested);
-        if (osDev is null)
-        {
-            if (File.Exists(_buildOptions.DotnetExecutable))
-            {
-                return true;
-            }
+        return osDev is null ? SealInitramfs() : SwitchToOsImage(osDev);
+    }
 
-            _logger.Error("bootstrap", $"Read-only EROFS OS image device '{requested}' not found.");
+    private bool SealInitramfs()
+    {
+        RootEntryResult root = RootFileSystem.SealInitramfs();
+        if (!root.Succeeded)
+        {
+            _logger.Error("bootstrap", $"Failed to make the initramfs read-only: {root.Error}.");
             return false;
         }
 
-        ModuleLoadReport fsReport = _deviceManager.EnsureFileSystemModuleLoaded("erofs");
-        foreach (ModuleLoadItemResult item in fsReport.Items)
+        _logger.Info("bootstrap", "Root is the initramfs, now read-only: this image has no separate OS image.");
+        return true;
+    }
+
+    private bool SwitchToOsImage(string osDev)
+    {
+        foreach (ModuleLoadItemResult item in _deviceManager.EnsureFileSystemModuleLoaded("erofs").Items)
         {
             if (!item.Loaded)
             {
@@ -116,85 +125,106 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
         MountStepResult osMount = EarlySystemInit.MountBlockDevice(
             osDev,
-            OsMountPoint,
+            RootFileSystem.ImagePath,
             fsType: "erofs",
             attrFlags: MountAttrFlags.ReadOnly | MountAttrFlags.NoSuid | MountAttrFlags.NoDev);
         if (!osMount.Succeeded)
         {
-            _logger.Error("bootstrap", $"Failed to mount EROFS OS image '{osDev}' on {OsMountPoint}: {osMount.Error}");
+            _logger.Error("bootstrap", $"Failed to mount EROFS OS image '{osDev}' on {RootFileSystem.ImagePath}: {osMount.Error}");
             return false;
         }
 
-        string osUsr = Path.Combine(OsMountPoint, "usr");
-        if (Directory.Exists(osUsr))
+        // The image can hold more modules than the initramfs: the ones that need firmware are only in the image.
+        // Compare while both are visible.
+        string modulesDep = $"/lib/modules/{_kernelRelease}/modules.dep";
+        bool moreModules;
+        try
         {
-            MountStepResult usrBind = EarlySystemInit.BindMount(osUsr, "/usr", readOnly: true);
-            if (!usrBind.Succeeded)
-            {
-                _logger.Error("bootstrap", $"Failed to bind-mount '{osUsr}' onto /usr: {usrBind.Error}");
-                return false;
-            }
+            moreModules = !HaveSameContent(modulesDep, RootFileSystem.ImagePath + modulesDep);
+        }
+        catch (IOException ex)
+        {
+            RootFileSystem.DetachImage();
+            _logger.Error("bootstrap", $"Cannot read the OS image '{osDev}', staying in the initramfs: {ex.Message}");
+            return false;
         }
 
-        string osFirmware = Path.Combine(OsMountPoint, "lib", "firmware");
-        if (Directory.Exists(osFirmware))
+        RootEntryResult root = RootFileSystem.SwitchToImage();
+        if (!root.Succeeded)
         {
-            MountStepResult fwBind = EarlySystemInit.BindMount(osFirmware, "/lib/firmware", readOnly: true);
-            if (!fwBind.Succeeded)
-            {
-                _logger.Warn("bootstrap", $"Failed to bind-mount '{osFirmware}' onto /lib/firmware: {fwBind.Error}");
-            }
-            else
-            {
-                _logger.Info("bootstrap", "Mounted read-only firmware store onto /lib/firmware.");
-            }
-        }
-
-        // Bind-mount any OS-hosted kernel module tree (for example bare-metal drm-hw GPU drivers
-        // deferred until /lib/firmware is live) and run a post-firmware coldplug wave so amdgpu/i915/xe/nouveau
-        // probe with full microcode available.
-        string osModules = Path.Combine(OsMountPoint, "lib", "modules");
-        if (Directory.Exists(osModules))
-        {
-            MountStepResult modBind = EarlySystemInit.BindMount(osModules, "/lib/modules", readOnly: true);
-            if (!modBind.Succeeded)
-            {
-                _logger.Warn("bootstrap", $"Failed to bind-mount '{osModules}' onto /lib/modules: {modBind.Error}");
-            }
-            else
-            {
-                DeviceManagerReport postReport = _deviceManager.ReloadModulesAndColdplug();
-                _logger.Info(
-                    "bootstrap",
-                    $"Post-firmware coldplug ready: waves={postReport.ColdplugWaves} modules_loaded={postReport.ModulesLoaded} modules_failed={postReport.ModulesFailed} dev_nodes={postReport.NodesConfigured}");
-                foreach (string warning in postReport.Warnings)
-                {
-                    _logger.Warn("devices", warning);
-                }
-            }
+            _logger.Error("bootstrap", $"Failed to switch to the OS image '{osDev}', staying in the initramfs: {root.Error}.");
+            return false;
         }
 
         _osImageDevice = osDev;
-        _logger.Info("bootstrap", $"Mounted read-only EROFS OS image '{osDev}' on {OsMountPoint} (/usr demand-paged).");
-
-        // On stateless boots (no persistent disk), stage the tiny /mnt/os/melody/ metadata (< 1 MiB)
-        // onto writable tmpfs /melody so GenerationStore can confirm boot-record.json cleanly.
-        if (string.IsNullOrWhiteSpace(config.InstallTarget) && string.IsNullOrWhiteSpace(config.RootDevice))
+        ReopenConsole();
+        if (root.Error is not null)
         {
-            StageStatelessFiles();
+            _logger.Warn("bootstrap", $"The initramfs still uses memory: {root.Error}.");
+        }
+
+        _logger.Info("bootstrap", $"Root is the read-only OS image '{osDev}' (EROFS); released {root.ReleasedBytes / 1024} KiB of the initramfs.");
+
+        if (moreModules)
+        {
+            DeviceManagerReport report = _deviceManager.ReloadModulesAndColdplug();
+            _logger.Info(
+                "bootstrap",
+                $"Coldplug with the modules of the OS image: waves={report.ColdplugWaves} modules_loaded={report.ModulesLoaded} modules_failed={report.ModulesFailed} dev_nodes={report.NodesConfigured}");
+            foreach (string warning in report.Warnings)
+            {
+                _logger.Warn("devices", warning);
+            }
         }
 
         return true;
     }
 
-    private void StageStatelessFiles()
+    // The kernel opened the standard streams on the /dev/console node of the initramfs. Stage 2 inherits them:
+    // give it the node of devtmpfs, so that no other process holds a file of the old root.
+    private void ReopenConsole()
     {
-        string osMelody = Path.Combine(OsMountPoint, "melody");
-        if (OsImageMounted && Directory.Exists(osMelody))
+        LinuxResult<OwnedFd> console = LinuxFs.OpenAt2(
+            BorrowedFd.AtFdCwd, "/dev/console"u8, OpenHow.Create(OpenFlags.ReadWrite | OpenFlags.CloExec));
+        if (console.IsError)
         {
-            CopyDirectorySimple(osMelody, "/melody");
+            _logger.Warn("bootstrap", $"Failed to open /dev/console in the new root: {console.Error}");
+            return;
+        }
+
+        using OwnedFd fd = console.Value;
+        using FdLease lease = fd.Borrow();
+        for (int stream = 0; stream <= 2; stream++)
+        {
+            LinuxResult<OwnedFd> replaced = LinuxIO.Dup3(lease.Fd, stream, DupFlags.None);
+            if (replaced.IsError)
+            {
+                _logger.Warn("bootstrap", $"Failed to replace the standard stream {stream}: {replaced.Error}");
+                continue;
+            }
+
+            // The standard streams stay open for the life of PID 1.
+            _ = replaced.Value.Detach();
         }
     }
+
+    // Without a persistent disk, /melody is a tmpfs that starts with the seed of the image (< 1 MiB).
+    private bool MountStatelessStorage()
+    {
+        MountStepResult melody = EarlySystemInit.MountVirtualFs("/melody", "tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev);
+        if (!melody.Succeeded)
+        {
+            _logger.Error("bootstrap", $"Failed to mount a tmpfs on /melody: {melody.Error}");
+            return false;
+        }
+
+        CopyDirectorySimple(StageSourceDirectory, "/melody");
+        return true;
+    }
+
+    internal static bool HaveSameContent(string first, string second) =>
+        File.Exists(first) && File.Exists(second) &&
+        File.ReadAllBytes(first).AsSpan().SequenceEqual(File.ReadAllBytes(second));
 
     private string? ResolveOsImageDevice(string requested)
     {
@@ -281,7 +311,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
         if (string.IsNullOrWhiteSpace(config.RootDevice))
         {
-            return true;
+            return !LinuxRuntimeInfo.IsSupportedLinuxTarget || MountStatelessStorage();
         }
 
         return MountExistingPersistentPartition(config.RootDevice);
@@ -297,6 +327,11 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         bool allowOverwrite,
         CancellationToken cancellationToken)
     {
+        if (!Directory.Exists(StageSourceDirectory))
+        {
+            return (false, "Refusing to install: no OS image is mounted, so there is nothing to install.");
+        }
+
         if (SelectInstallDisk(BlockDeviceDiscovery.EnumerateDisks(), targetDiskPath, _osImageDevice) is not { } disk ||
             disk.DevicePath != targetDiskPath || disk.Inspection.HasStandaloneMelodyOsLayout ||
             (_osImageDevice is not null && disk.Partitions.Contains(_osImageDevice)))
@@ -322,9 +357,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             () => _deviceManager.PollHotplugEvents()),
         _logger);
 
-    private string StageSourceDirectory => OsImageMounted && Directory.Exists(Path.Combine(OsMountPoint, "melody"))
-        ? Path.Combine(OsMountPoint, "melody")
-        : "/melody";
+    // Files that a new /melody starts with: the image keeps them below the filesystem mounted on /melody.
+    private const string StageSourceDirectory = RootFileSystem.ImagePath + "/melody";
 
     private bool MountOrInstallTargetDisk(BootConfig config)
     {
@@ -366,9 +400,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
         if (inspection.HasStandaloneMelodyOsLayout)
         {
-            StageStatelessFiles();
             _logger.Info("installer", $"Standalone Melody UEFI disk '{targetDisk}' has no MelodyData partition; continuing in stateless tmpfs mode.");
-            return true;
+            return MountStatelessStorage();
         }
 
         if (inspection.Kind != DiskPartitionTableKind.Blank && !force)
@@ -471,27 +504,21 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             return false;
         }
 
-        SyncSharedFrameworksWithReadOnlyOverlay();
+        SyncSharedFrameworks();
         return true;
     }
 
-    private void SyncSharedFrameworksWithReadOnlyOverlay()
+    private void SyncSharedFrameworks()
     {
-        if (!OsImageMounted)
-        {
-            _ = MelodyInstaller.SyncPersistentSharedFrameworks();
-            return;
-        }
-
-        string erofsFwRoot = Path.Combine(OsMountPoint, "usr", "dotnet", "shared", MelodySharedFrameworkInfo.DefaultFrameworkName);
+        string imageFwRoot = RootFileSystem.ImagePath + MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot + "/" + MelodySharedFrameworkInfo.DefaultFrameworkName;
         string runtimeFwRoot = Path.Combine(MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, MelodySharedFrameworkInfo.DefaultFrameworkName);
         string persistentFwRoot = Path.Combine(MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, MelodySharedFrameworkInfo.DefaultFrameworkName);
 
-        // 1. Copy any new booted framework version from read-only EROFS into writable /melody/shared/XenoAtom.Melody.App/.
-        if (Directory.Exists(erofsFwRoot))
+        // 1. Copy any new booted framework version from the read-only image into writable /melody/shared/XenoAtom.Melody.App/.
+        if (Directory.Exists(imageFwRoot))
         {
             Directory.CreateDirectory(persistentFwRoot);
-            foreach (string verDir in Directory.EnumerateDirectories(erofsFwRoot))
+            foreach (string verDir in Directory.EnumerateDirectories(imageFwRoot))
             {
                 string? verName = Path.GetFileName(verDir);
                 if (string.IsNullOrEmpty(verName))
@@ -520,7 +547,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             }
         }
 
-        // 2. If /melody/shared holds additional prior framework versions not present in read-only EROFS /usr,
+        // 2. If /melody/shared holds additional prior framework versions not present in the read-only /usr,
         //    mount a tiny tmpfs over /usr/dotnet/shared/XenoAtom.Melody.App containing symlinks to ALL versions
         //    so rolled-back generations resolve their exact original immutable framework closure!
         if (Directory.Exists(persistentFwRoot))
@@ -528,7 +555,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             var extraVersions = Directory.EnumerateDirectories(persistentFwRoot)
                 .Select(Path.GetFileName)
                 .Where(n => !string.IsNullOrEmpty(n) && !n.Contains(".tmp.", StringComparison.Ordinal) &&
-                            !Directory.Exists(Path.Combine(erofsFwRoot, n!)))
+                            !Directory.Exists(Path.Combine(imageFwRoot, n!)))
                 .Select(static n => n!)
                 .ToList();
 
@@ -541,9 +568,9 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
                     sizeOption: "size=1m");
                 if (tmpfsOverlay.Succeeded)
                 {
-                    if (Directory.Exists(erofsFwRoot))
+                    if (Directory.Exists(imageFwRoot))
                     {
-                        foreach (string verDir in Directory.EnumerateDirectories(erofsFwRoot))
+                        foreach (string verDir in Directory.EnumerateDirectories(imageFwRoot))
                         {
                             string verName = Path.GetFileName(verDir);
                             Directory.CreateSymbolicLink(Path.Combine(runtimeFwRoot, verName), verDir);
@@ -567,79 +594,44 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
     private bool MountExistingPersistentPartition(string devicePath)
     {
-        // Preserve any prebuilt generation staged in the booted image (/mnt/os/melody/bin or initramfs /melody/bin)
-        // before mounting /melody over it, so booting a newer OS image against an existing persistent disk activates
-        // it safely as a pending generation while preserving the previous confirmed generation for rollback.
-        string? stagedInitramfsBin = null;
-        string? stagedInitramfsGenId = null;
-        try
+        if (!MountExt4Partition(devicePath))
         {
-            string bootBinSource = OsImageMounted && Directory.Exists(Path.Combine(OsMountPoint, "melody", "bin"))
-                ? Path.Combine(OsMountPoint, "melody", "bin")
-                : "/melody/bin";
+            return false;
+        }
 
-            if (Directory.Exists(bootBinSource))
-            {
-                var bootStore = new GenerationStore(bootBinSource);
-                BootRecord bootRecord = bootStore.LoadBootRecord(out bool corrupted);
-                if (!corrupted && !string.IsNullOrWhiteSpace(bootRecord.ConfirmedGenerationId))
-                {
-                    string srcGenDir = bootStore.GetGenerationDirectory(bootRecord.ConfirmedGenerationId);
-                    if (Directory.Exists(srcGenDir))
-                    {
-                        stagedInitramfsGenId = bootRecord.ConfirmedGenerationId;
-                        if (OsImageMounted)
-                        {
-                            // EROFS stays mounted at /mnt/os across the /melody mount — no temp copy needed!
-                            stagedInitramfsBin = srcGenDir;
-                        }
-                        else
-                        {
-                            stagedInitramfsBin = Path.Combine("/run", "melody-upgrade-stage-" + Guid.NewGuid().ToString("N")[..8]);
-                            CopyDirectorySimple(srcGenDir, stagedInitramfsBin);
-                        }
-                    }
-                }
-            }
-
-            if (!MountExt4Partition(devicePath))
-            {
-                return false;
-            }
-
-            if (stagedInitramfsGenId is not null && stagedInitramfsBin is not null)
+        // Booting a newer image with an existing persistent disk stages the generation of the image as pending, and
+        // keeps the previous confirmed generation for rollback.
+        string imageBin = StageSourceDirectory + "/bin";
+        if (Directory.Exists(imageBin))
+        {
+            var imageStore = new GenerationStore(imageBin);
+            BootRecord imageRecord = imageStore.LoadBootRecord(out bool corrupted);
+            if (!corrupted && !string.IsNullOrWhiteSpace(imageRecord.ConfirmedGenerationId))
             {
                 StageBootImageUpgradeIfNewer(
                     _generationStore,
-                    stagedInitramfsGenId,
-                    stagedInitramfsBin,
+                    imageRecord.ConfirmedGenerationId,
+                    imageStore.GetGenerationDirectory(imageRecord.ConfirmedGenerationId),
                     _logger);
             }
+        }
 
-            // Ensure any newly bundled OS apps from /mnt/os/melody/apps/ exist on persistent /melody/apps/.
-            string osAppsDir = Path.Combine(OsMountPoint, "melody", "apps");
-            if (OsImageMounted && Directory.Exists(osAppsDir))
+        // Ensure any newly bundled apps of the image exist on persistent /melody/apps/.
+        string imageApps = StageSourceDirectory + "/apps";
+        if (Directory.Exists(imageApps))
+        {
+            Directory.CreateDirectory(MelodySharedFrameworkInfo.DefaultAppsDirectory);
+            foreach (string appSrc in Directory.EnumerateDirectories(imageApps))
             {
-                Directory.CreateDirectory(MelodySharedFrameworkInfo.DefaultAppsDirectory);
-                foreach (string appSrc in Directory.EnumerateDirectories(osAppsDir))
+                string appDest = Path.Combine(MelodySharedFrameworkInfo.DefaultAppsDirectory, Path.GetFileName(appSrc));
+                if (!Directory.Exists(appDest))
                 {
-                    string appDest = Path.Combine(MelodySharedFrameworkInfo.DefaultAppsDirectory, Path.GetFileName(appSrc));
-                    if (!Directory.Exists(appDest))
-                    {
-                        CopyDirectorySimple(appSrc, appDest);
-                    }
+                    CopyDirectorySimple(appSrc, appDest);
                 }
             }
+        }
 
-            return true;
-        }
-        finally
-        {
-            if (!OsImageMounted && stagedInitramfsBin is not null && Directory.Exists(stagedInitramfsBin))
-            {
-                try { Directory.Delete(stagedInitramfsBin, recursive: true); } catch { }
-            }
-        }
+        return true;
     }
 
     internal static bool StageBootImageUpgradeIfNewer(

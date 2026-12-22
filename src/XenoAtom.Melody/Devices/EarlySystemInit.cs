@@ -329,14 +329,16 @@ public static class EarlySystemInit
     /// Bind-mounts an existing directory <paramref name="sourcePath"/> onto <paramref name="targetPath"/>
     /// using the Linux Mount API (<c>open_tree(OPEN_TREE_CLONE)</c> + optional <c>mount_setattr(RDONLY)</c> + <c>move_mount</c>).
     /// </summary>
-    /// <param name="sourcePath">Existing source directory (for example <c>/mnt/os/usr</c>).</param>
-    /// <param name="targetPath">Destination mountpoint directory (for example <c>/usr</c>).</param>
-    /// <param name="readOnly">When <see langword="true"/> (default), marks the bind mount read-only.</param>
+    /// <param name="sourcePath">Existing source directory (for example <c>/dev</c>).</param>
+    /// <param name="targetPath">Destination mountpoint directory (for example <c>/mnt/os/dev</c>).</param>
+    /// <param name="readOnly">Whether to make the bind mount read-only.</param>
+    /// <param name="recursive">Whether to include the filesystems mounted below <paramref name="sourcePath"/>.</param>
     /// <returns>The mount result.</returns>
     public static MountStepResult BindMount(
         string sourcePath,
         string targetPath,
-        bool readOnly = true)
+        bool readOnly,
+        bool recursive)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetPath);
@@ -357,7 +359,7 @@ public static class EarlySystemInit
         var treeRes = LinuxFs.OpenTree(
             BorrowedFd.AtFdCwd,
             Encoding.UTF8.GetBytes(sourcePath),
-            OpenTreeFlags.Clone | OpenTreeFlags.CloExec);
+            OpenTreeFlags.Clone | OpenTreeFlags.CloExec | (recursive ? OpenTreeFlags.Recursive : OpenTreeFlags.None));
         if (treeRes.IsError)
         {
             return new MountStepResult(targetPath, "bind", false, treeRes.Error);
@@ -375,7 +377,7 @@ public static class EarlySystemInit
             LinuxResult attrRes = LinuxFs.MountSetAttr(
                 treeLease.Fd,
                 ReadOnlySpan<byte>.Empty,
-                0x1000u /* AT_EMPTY_PATH */,
+                (uint)(OpenTreeFlags.EmptyPath | (recursive ? OpenTreeFlags.Recursive : OpenTreeFlags.None)),
                 in attr);
             if (attrRes.IsError)
             {

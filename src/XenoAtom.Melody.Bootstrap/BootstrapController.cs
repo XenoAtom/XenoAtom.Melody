@@ -57,6 +57,7 @@ public sealed class BootstrapController
 
     private EarlySystemInitReport? _earlyInitReport;
     private DeviceManagerReport? _deviceManagerReport;
+    private bool _rootEntered;
     private volatile int _shutdownRequested;
     private RebootCommand _requestedShutdownCommand;
     private string? _activeGenerationId;
@@ -158,19 +159,8 @@ public sealed class BootstrapController
             _logger.Warn("devices", warning);
         }
 
-        // 2b. Mount read-only EROFS OS image (/mnt/os -> bind /usr) when configured (melody.os=auto|<dev>).
-        bool osImageOk = _platform.MountOsImage(_config);
-        if (!osImageOk)
-        {
-            _logger.Error("bootstrap", "Read-only OS image mount failed.");
-        }
-
-        // 3. Mount persistent storage (never auto-format on failure).
-        bool storageOk = osImageOk && _platform.MountPersistentStorage(_config);
-        if (osImageOk && !storageOk)
-        {
-            _logger.Error("bootstrap", "Persistent storage mount failed; refusing to auto-format.");
-        }
+        // 3. Leave the writable initramfs for the read-only root, then mount /melody.
+        bool storageOk = MountSystem();
 
         // 4. Optional opt-in self-hosting build (only when melody.mode=selfhost without melody.prebuilt=1).
         if (storageOk && _config.CanSelfHostRebuild)
@@ -213,7 +203,7 @@ public sealed class BootstrapController
                     break;
                 }
 
-                if (!storageOk) storageOk = _platform.MountPersistentStorage(_config);
+                if (!storageOk) storageOk = MountSystem();
                 continue;
             }
 
@@ -222,6 +212,39 @@ public sealed class BootstrapController
 
         // 6. Clean PID 1 shutdown: reap any stragglers, sync filesystems, invoke reboot(2) if requested.
         return 0;
+    }
+
+    // Runs again when the operator relaunches from recovery, and then only repeats what failed.
+    private bool MountSystem()
+    {
+        _rootEntered = _rootEntered || TryMount(_platform.EnterSystemRoot);
+        if (!_rootEntered)
+        {
+            _logger.Error("bootstrap", "The read-only system root is unavailable.");
+            return false;
+        }
+
+        if (!TryMount(_platform.MountPersistentStorage))
+        {
+            _logger.Error("bootstrap", "Persistent storage mount failed; refusing to auto-format.");
+            return false;
+        }
+
+        return true;
+    }
+
+    // A damaged disk shows up as an exception from any read. It must lead to the recovery console, not end PID 1.
+    private bool TryMount(Func<BootConfig, bool> mount)
+    {
+        try
+        {
+            return mount(_config);
+        }
+        catch (Exception ex)
+        {
+            _logger.Error("bootstrap", $"Mounting the system failed: {ex.Message}");
+            return false;
+        }
     }
 
     private async Task<bool> EnsureSourceGenerationBuiltAsync(CancellationToken cancellationToken)
