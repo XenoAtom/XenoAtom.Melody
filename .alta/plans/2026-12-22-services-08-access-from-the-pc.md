@@ -106,7 +106,7 @@ public interface IDeploy
 {
     Task SetFilesAsync(OwnedFd folder, CancellationToken cancellationToken = default);   // Called by melody.devlink when it starts
     Task<int> StartAsync(DeploymentRequest request, CancellationToken cancellationToken = default);
-    IAsyncEnumerable<DeploymentState> WatchAsync(int deployment, CancellationToken cancellationToken = default);
+    [Idempotent] IAsyncEnumerable<DeploymentState> WatchAsync(int deployment, CancellationToken cancellationToken = default);
     Task ConfirmAsync(int deployment, CancellationToken cancellationToken = default);
     Task RemoveAsync(string service, CancellationToken cancellationToken = default);     // The installed version returns
 }   // Each method: [RequiresPermission("deploy", PermissionLevel.Development)]
@@ -114,7 +114,7 @@ public interface IDeploy
 public sealed record DeploymentRequest(DeploymentKind Kind, string Id, DeployedFile[] Files);
 public enum DeploymentKind { Service, Generation }
 public sealed record DeployedFile(string Path, string Sha256, long Length);
-public sealed record DeploymentState(int Id, DeploymentStep Step, string? Error, LogEntry[] Messages, string? CrashReport);
+public sealed record DeploymentState(int Id, DeploymentStep Step, string? Error, LogEntry[] Messages, string? CrashReport);   // The last 16 KiB of messages, and the id for ICrash
 public enum DeploymentStep { Checking, Stopping, Starting, WaitingForPc, Done, Undone }
 ```
 
@@ -135,10 +135,10 @@ sequenceDiagram
     S-->>P: Done, with the messages since the start
 ```
 
-- **A deployment belongs to System, not to the connection.** It goes on when the connection breaks. The PC asks for number 12 when it is back.
+- **A deployment belongs to System, not to the connection.** It goes on when the connection breaks, and so does the stream of `WatchAsync` when the PC is back.
 - **It lives in memory:** `/run/melody/dev/<service>/<number>/`, a `tmpfs` of 256 MiB of its own. It must not be `noexec` as `/run` is, because native libraries and precompiled code are mapped from it. A reboot brings the installed version back. Whoever wants to keep the new one installs it as a package (plan 10).
 - **System computes the plan again** with `BootPlanBuilder` (plan 5) and refuses a deployment with an error, such as a client of a contract that would be missing.
-- **It is undone** when the service is not `Ready` after 10 s, or fails again within 3 s. The previous version returns, and the answer has the last messages and the crash report.
+- **It is undone** when the service is not `Ready` after 10 s, or fails again within 3 s. The previous version returns, and the answer has the last messages and names the crash report.
 - **It is also undone when the PC does not come back.** After a deployment of `melody.network`, `melody.devlink` or a generation, System waits 30 s for `ConfirmAsync`. The tools call it by themselves as soon as they are connected again.
 - **A service that the image does not know** gets what it requests and a user id from 990 to 999. The tool prints the line that the image needs: `[assembly: Grant("sample.hello", Uid = …, MemoryMiB = 64)]`.
 
@@ -220,7 +220,7 @@ The .NET SDK has [targets for devices](https://github.com/dotnet/sdk/blob/releas
 ### What disappears
 
 - The serial port `org.xenoatom.melody.rpc`, `RpcPort` and `VmTransport` of plan 5. `vm.Open<T>()` now uses `MelodyDevice`.
-- The serial port `org.xenoatom.melody.dev` with `GuestDevChannelHost`, `MelodyGuestChannelClient` and `melody.dev_channel`. `inspect` and `logs` have become contracts. `update` (plan 9) becomes `IDeploy.UpdateFromDiskAsync(disk, extraArguments)`, until plan 10 replaces it. `sync` and `rebuild`, which compile the system on the machine, become `melody.selfhost`, provided by System only with `melody.mode=selfhost`: `GetHashesAsync()`, `WriteFileAsync(path, bytes)` and `RebuildAsync()`, with the checks of `GuestDevChannelHost`.
+- The serial port `org.xenoatom.melody.dev` with `GuestDevChannelHost`, `MelodyGuestChannelClient` and `melody.dev_channel`. `inspect` and `logs` have become contracts. `update` (plan 9) becomes `IDeploy.UpdateFromDiskAsync(disk, extraArguments)`, until plan 10 replaces it. `sync` and `rebuild`, which compile the system on the machine, become `melody.selfhost`, provided by System only with `melody.mode=selfhost`: `ListFilesAsync()` (a stream of paths and hashes), `WriteFilesAsync(DeployedFile[])` for files that were sent with `PUT /files`, and `RebuildAsync()`, with the checks of `GuestDevChannelHost`.
 
 The test without a network card (plan 7) and those that look at the time before the network read the console.
 

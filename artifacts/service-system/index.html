@@ -357,6 +357,7 @@ public interface ITimeService
     Task SetTimeAsync(DateTimeOffset time, CancellationToken cancellationToken = default);
 
     /// &lt;summary&gt;Gives the state now, then each time it changes.&lt;/summary&gt;
+    [Idempotent] // When the service starts again, the stream goes on
     IAsyncEnumerable&lt;ClockState&gt; WatchStateAsync(CancellationToken cancellationToken = default);
 }
 
@@ -598,7 +599,7 @@ public interface ISurface : IAsyncDisposable
     [OneWay]
     Task PresentAsync(int image, OwnedFd rendered, CancellationToken cancellationToken = default);
 
-    IAsyncEnumerable&lt;SurfaceEvent&gt; WatchEventsAsync(CancellationToken cancellationToken = default);
+    IAsyncEnumerable&lt;SurfaceEvent&gt; ReadEventsAsync(CancellationToken cancellationToken = default);
 }
 
 public sealed record SurfaceImage(int Width, int Height, uint Format, ulong Modifier, ImagePlane[] Planes);
