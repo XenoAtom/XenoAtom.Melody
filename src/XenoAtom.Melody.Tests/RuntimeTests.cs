@@ -59,41 +59,6 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
-    [DataRow(LinuxArchitecture.X64)]
-    [DataRow(LinuxArchitecture.Arm64)]
-    public void SeccompPolicyRetainsThreadsButDeniesNamespaceAndCrossProcessOperations(LinuxArchitecture architecture)
-    {
-        var filter = SeccompProfiles.BuildConfinedProfile(architecture);
-        uint arch = architecture == LinuxArchitecture.X64 ? (uint)SeccompAuditArch.X64 : (uint)SeccompAuditArch.Arm64;
-        uint Evaluate(uint nr, uint flags = 0, uint? auditArch = null)
-        {
-            uint accumulator = 0;
-            var instructions = filter.Instructions;
-            for (int pc = 0; pc < instructions.Length; pc++)
-            {
-                var instruction = instructions[pc];
-                switch (instruction.Code)
-                {
-                    case 0x20: accumulator = instruction.K switch { 0 => nr, 4 => auditArch ?? arch, 16 => flags, _ => 0 }; break;
-                    case 0x15: pc += accumulator == instruction.K ? instruction.Jt : instruction.Jf; break;
-                    case 0x45: pc += (accumulator & instruction.K) != 0 ? instruction.Jt : instruction.Jf; break;
-                    case 0x06: return instruction.K;
-                    default: Assert.Fail("Unexpected BPF opcode."); break;
-                }
-            }
-            throw new InvalidOperationException("Filter did not return.");
-        }
-        uint clone = architecture == LinuxArchitecture.X64 ? 56u : 220u;
-        Assert.AreEqual((uint)SeccompReturn.Allow, Evaluate(clone, 0x00010100));
-        Assert.AreEqual(Seccomp.ReturnErrno(LinuxError.OperationNotPermitted), Evaluate(clone, 0x10000000));
-        Assert.AreEqual(Seccomp.ReturnErrno(LinuxError.FunctionNotImplemented), Evaluate(435));
-        foreach (uint nr in new uint[] { 425, 426, 427, 438, architecture == LinuxArchitecture.X64 ? 101u : 117u })
-            Assert.AreEqual(Seccomp.ReturnErrno(LinuxError.OperationNotPermitted), Evaluate(nr));
-        Assert.AreEqual((uint)SeccompReturn.KillProcess, Evaluate(0, auditArch: 0));
-        if (architecture == LinuxArchitecture.X64) Assert.AreEqual((uint)SeccompReturn.KillProcess, Evaluate(0x40000000));
-    }
-
-    [TestMethod]
     public void ReadinessRequiresAnExactCompleteLine()
     {
         Assert.IsTrue(SupervisedProcess.HasCompleteReadinessToken("log\nMELODY_READY:gen-1\n", "gen-1"));

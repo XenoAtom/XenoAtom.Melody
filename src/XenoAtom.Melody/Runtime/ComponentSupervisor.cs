@@ -73,15 +73,112 @@ public static class EnvironmentAllowlist
 
 /// <summary>
 /// Builds audited classic BPF seccomp profiles for Melody components.
-/// Denies <c>io_uring_*</c>, kernel module loading, mount manipulation, reboot, namespace switching,
-/// and capability mutation for confined profiles.
 /// </summary>
+/// <remarks>
+/// The confined profile denies by name what an application has no use for: kernel and system administration, mounts,
+/// namespaces, access to other processes, key rings and <c>io_uring</c>. The kernel checks most of these operations again,
+/// but a denied syscall cannot reach them at all. Every other syscall of the pinned Linux tables was reviewed and is allowed:
+/// a test fails when the tables contain one that is in neither group.
+/// </remarks>
 public static class SeccompProfiles
 {
+    /// <summary>
+    /// The newest syscall classified by the confined profile. The kernel adds syscalls in increasing order, with the same number
+    /// on every architecture, so what follows is unknown to this profile and is reported as not implemented.
+    /// </summary>
+    internal const LinuxSyscallId NewestClassifiedSyscall = LinuxSyscallId.Fchroot;
+
+    /// <summary>The syscalls that the confined profile denies on every architecture.</summary>
+    internal static ReadOnlySpan<LinuxSyscallId> DeniedSyscalls =>
+    [
+        // Rings: their operations are not seen by seccomp.
+        LinuxSyscallId.IoUringSetup,
+        LinuxSyscallId.IoUringEnter,
+        LinuxSyscallId.IoUringRegister,
+
+        // Kernel code: modules, kexec, eBPF.
+        LinuxSyscallId.InitModule,
+        LinuxSyscallId.FinitModule,
+        LinuxSyscallId.DeleteModule,
+        LinuxSyscallId.KexecLoad,
+        LinuxSyscallId.KexecFileLoad,
+        LinuxSyscallId.Bpf,
+
+        // Mounts and root directory.
+        LinuxSyscallId.Mount,
+        LinuxSyscallId.Umount2,
+        LinuxSyscallId.PivotRoot,
+        LinuxSyscallId.Chroot,
+        LinuxSyscallId.Fchroot,
+        LinuxSyscallId.FsOpen,
+        LinuxSyscallId.FsConfig,
+        LinuxSyscallId.FsMount,
+        LinuxSyscallId.FsPick,
+        LinuxSyscallId.MoveMount,
+        LinuxSyscallId.OpenTree,
+        LinuxSyscallId.OpenTreeAttr,
+        LinuxSyscallId.MountSetAttr,
+
+        // Namespaces, credentials and execution domain. The flags of clone are filtered separately.
+        LinuxSyscallId.Unshare,
+        LinuxSyscallId.SetNs,
+        LinuxSyscallId.ListNs,
+        LinuxSyscallId.CapSet,
+        LinuxSyscallId.LsmSetSelfAttr,
+        LinuxSyscallId.Personality,
+
+        // Other processes, and the memory faults of this one.
+        LinuxSyscallId.Ptrace,
+        LinuxSyscallId.ProcessVmReadV,
+        LinuxSyscallId.ProcessVmWriteV,
+        LinuxSyscallId.ProcessMadvise,
+        LinuxSyscallId.ProcessMRelease,
+        LinuxSyscallId.PidFdGetFd,
+        LinuxSyscallId.Kcmp,
+        LinuxSyscallId.MovePages,
+        LinuxSyscallId.MigratePages,
+        LinuxSyscallId.PerfEventOpen,
+        LinuxSyscallId.UserFaultFd,
+
+        // Key rings are not isolated by a namespace.
+        LinuxSyscallId.AddKey,
+        LinuxSyscallId.RequestKey,
+        LinuxSyscallId.KeyCtl,
+
+        // Files opened without a path, and events of a whole mount.
+        LinuxSyscallId.OpenByHandleAt,
+        LinuxSyscallId.FanotifyInit,
+
+        // System administration.
+        LinuxSyscallId.Reboot,
+        LinuxSyscallId.SwapOn,
+        LinuxSyscallId.SwapOff,
+        LinuxSyscallId.QuotaCtl,
+        LinuxSyscallId.QuotaCtlFd,
+        LinuxSyscallId.Acct,
+        LinuxSyscallId.Syslog,
+        LinuxSyscallId.VHangup,
+        LinuxSyscallId.SetHostName,
+        LinuxSyscallId.SetDomainName,
+        LinuxSyscallId.SetTimeOfDay,
+        LinuxSyscallId.ClockSetTime,
+    ];
+
+    /// <summary>The syscalls that the confined profile also denies on x86-64, the only architecture that has them.</summary>
+    internal static ReadOnlySpan<LinuxSyscallId> DeniedX64Syscalls =>
+    [
+        LinuxSyscallId.Iopl,
+        LinuxSyscallId.IoPerm,
+        LinuxSyscallId.ModifyLdt,
+    ];
+
     /// <summary>
     /// Builds the confined seccomp BPF filter for <see cref="IsolationProfile.App"/> and
     /// <see cref="IsolationProfile.BuildWorker"/> components targeting <paramref name="architecture"/>.
     /// </summary>
+    /// <remarks>
+    /// A denied syscall fails with <c>EPERM</c>. <c>clone3</c>, and any syscall newer than the pinned tables, fail with <c>ENOSYS</c>.
+    /// </remarks>
     /// <param name="architecture">Target 64-bit Linux architecture.</param>
     /// <returns>An immutable compiled <see cref="SeccompFilter"/>.</returns>
     public static SeccompFilter BuildConfinedProfile(LinuxArchitecture architecture)
@@ -91,45 +188,29 @@ public static class SeccompProfiles
             defaultAction: (uint)SeccompReturn.Allow,
             archMismatchAction: (uint)SeccompReturn.KillProcess);
 
-        LinuxSyscallId[] denied =
-        [
-            LinuxSyscallId.IoUringSetup,
-            LinuxSyscallId.IoUringEnter,
-            LinuxSyscallId.IoUringRegister,
-            LinuxSyscallId.FinitModule,
-            LinuxSyscallId.DeleteModule,
-            LinuxSyscallId.Reboot,
-            LinuxSyscallId.Mount,
-            LinuxSyscallId.Umount2,
-            LinuxSyscallId.PivotRoot,
-            LinuxSyscallId.FsOpen,
-            LinuxSyscallId.FsConfig,
-            LinuxSyscallId.FsMount,
-            LinuxSyscallId.MoveMount,
-            LinuxSyscallId.OpenTree,
-            LinuxSyscallId.MountSetAttr,
-            LinuxSyscallId.Unshare,
-            LinuxSyscallId.SetNs,
-            LinuxSyscallId.CapSet,
-        ];
-
-        foreach (LinuxSyscallId syscall in denied)
+        foreach (LinuxSyscallId syscall in DeniedSyscalls)
         {
             builder.DenyWithErrno(syscall, LinuxError.OperationNotPermitted);
         }
 
-        // Linux UAPI numbers not exposed by the low-level wrapper yet (x86-64 / asm-generic).
-        int[] additionalDenied = architecture == LinuxArchitecture.X64
-            ? [101, 175, 298, 310, 311, 321, 323, 438]
-            : [117, 105, 241, 270, 271, 280, 282, 438];
-        foreach (int number in additionalDenied)
-            builder.AddRule(number, Seccomp.ReturnErrno(LinuxError.OperationNotPermitted));
+        if (architecture == LinuxArchitecture.X64)
+        {
+            foreach (LinuxSyscallId syscall in DeniedX64Syscalls)
+            {
+                builder.DenyWithErrno(syscall, LinuxError.OperationNotPermitted);
+            }
+        }
+
         // clone3 hides flags behind a pointer; require the inspectable legacy clone
         // path (libc falls back on ENOSYS) while retaining ordinary thread creation.
-        builder.AddRule(435, Seccomp.ReturnErrno(LinuxError.FunctionNotImplemented));
+        builder.DenyWithErrno(LinuxSyscallId.Clone3, LinuxError.FunctionNotImplemented);
+
         var instructions = builder.Build().Instructions.ToArray().ToList();
         instructions.RemoveAt(instructions.Count - 1);
-        instructions.Add(SockFilter.Jump(0x15, architecture == LinuxArchitecture.X64 ? 56u : 220u, 0, 3));
+        uint newest = (uint)SyscallNumbers.GetNumber(NewestClassifiedSyscall, architecture);
+        instructions.Add(SockFilter.Jump(0x25, newest, 0, 1)); // nr > newest
+        instructions.Add(SockFilter.Stmt(0x06, Seccomp.ReturnErrno(LinuxError.FunctionNotImplemented)));
+        instructions.Add(SockFilter.Jump(0x15, (uint)SyscallNumbers.GetNumber(LinuxSyscallId.Clone, architecture), 0, 3));
         instructions.Add(SockFilter.Stmt(0x20, 16)); // low word of args[0]
         instructions.Add(SockFilter.Jump(0x45, 0x7E020000, 0, 1)); // CLONE_NEW* namespace flags
         instructions.Add(SockFilter.Stmt(0x06, Seccomp.ReturnErrno(LinuxError.OperationNotPermitted)));
