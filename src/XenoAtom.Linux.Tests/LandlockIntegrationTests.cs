@@ -140,6 +140,7 @@ public sealed class LandlockIntegrationTests
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
+            RedirectStandardError = true,
             ArgumentList = { typeof(LandlockIntegrationTests).Assembly.Location, "--landlock-tsync" },
         });
         Assert.IsNotNull(child);
@@ -149,7 +150,7 @@ public sealed class LandlockIntegrationTests
             Assert.Fail("Timed out waiting for the Landlock TSYNC check.");
         }
 
-        Assert.AreEqual(0, child.ExitCode);
+        Assert.AreEqual(0, child.ExitCode, child.StandardError.ReadToEnd());
         StringAssert.Contains(child.StandardOutput.ReadToEnd(), "TSYNC OK");
         Assert.AreEqual(original, LinuxProcess.GetNoNewPrivs().ThrowIfError(), "The test must not change the test runner's privileges.");
     }
@@ -165,17 +166,29 @@ public sealed class LandlockIntegrationTests
         });
         if (!LinuxProcess.GetNoNewPrivs().ThrowIfError()) return 1;
 
-        // Verify actual propagation even if the runner started with no_new_privs already set.
-        var how = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec);
-        using var root = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/"u8, how).ThrowIfError();
-        RunOnRestrictedThread(new LandlockRulesetAttr { HandledAccessFs = LandlockAccessFs.ReadDir },
+        // Verify actual propagation even if the runner started with no_new_privs already set. The restriction lasts until the
+        // process ends, so it must not refuse files: with code coverage, an exit handler opens the shared memory directory of .NET.
+        if (BindTcp() != SocketError.Success) return 2;
+        RunOnRestrictedThread(new LandlockRulesetAttr { HandledAccessNet = LandlockAccessNet.BindTcp },
             8, LandlockRestrictSelfFlags.ThreadSync, static () => { });
-        var opened = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/"u8, how);
-        if (opened.IsSuccess) opened.Value.Dispose();
-        if (opened.Error != LinuxError.PermissionDenied) return 2;
+        if (BindTcp() != SocketError.AccessDenied) return 3;
 
         Console.WriteLine("TSYNC OK");
         return 0;
+
+        static SocketError BindTcp()
+        {
+            using var socket = new Socket(AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Stream, ProtocolType.Tcp);
+            try
+            {
+                socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                return SocketError.Success;
+            }
+            catch (SocketException ex)
+            {
+                return ex.SocketErrorCode;
+            }
+        }
     }
 
     private static void RequireAbi(int minimum)
