@@ -250,7 +250,7 @@ A service sees nothing else that is new: its own folder and `/usr/dotnet` read-o
 
 ### `melody.log` becomes a service
 
-`XenoAtom.Melody.LogService` changes from a NativeAOT program to a project of the Melody SDK, with the class `LogService : ILog, IServiceStart, IServiceStop`. `LogStore`, `KernelRecord` and the parser of the packets stay as they are. `LogServer` uses `context.Loop.Watch` for its sources instead of its own `poll`.
+`XenoAtom.Melody.LogService` changes from a NativeAOT program to a project of the Melody SDK, with the class `LogService : ILog, IServiceStart, IServiceStop`. `LogStore`, the reader of the kernel log (`KernelLogReader` in `XenoAtom.Melody/Diagnostics`) and the parser of the packets stay as they are. `LogServer` uses `context.Loop.Watch` for its sources instead of its own `poll`.
 
 ```csharp
 [MelodyContract("melody.log", 1, Json = typeof(LogJson), MaxAttachments = 1)]
@@ -272,7 +272,7 @@ public interface ILog
 - **Writing stays as it is:** binary packets over descriptor 4, no RPC. A log call must not wait for anybody.
 - System creates the pair for each process before it starts, and gives the receiving end to `melody.log`. **It keeps a copy until the process has ended.** After a crash of the log service the next instance gets all of them again, and what was in the sockets is not lost.
 - The temporary `LogServiceHost` of plan 2 is deleted, with its launcher, its messages `Query`, `Answer` and `Stop`, and the NativeAOT build `melody-log`. The operation `logs` of the development channel calls `ILog.QueryAsync`.
-- Its group stays `melody-last/melody.log`, so PID 1 still waits for it at the end.
+- Its group stays in `melody-last` (`melody.log-<number>`), so PID 1 still waits for it at the end.
 
 ### The link between PID 1 and System
 
@@ -345,7 +345,7 @@ ServiceStatus log = (await services.ListAsync()).Single(s => s.Id == "melody.log
 | `A_bad_required_service_brings_back_the_other_copy` | With UEFI: copy B has a required service that always fails. A runs again, and its log names the service. |
 
 - [ ] All tests pass, with those of plans 1 and 2.
-- [ ] PID 1 does not grow: `init` is smaller than before, because `LogServiceHost` is gone, and it contains no JSON-RPC.
+- [ ] PID 1 does not grow: `init` is not larger than before (`LogServiceHost` left it in plan 2 already), and it contains no JSON-RPC.
 - [ ] The boot trace of the test VM shows `melody.log` ready less than 150 ms after its start. The boot is confirmed not later than before this plan, plus `melody.confirm_sec`. Write both figures in the document.
 
 ## Parts for sub-sessions

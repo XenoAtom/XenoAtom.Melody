@@ -146,7 +146,7 @@ After each step the system boots and all tests pass.
 - [x] 5. **End in the right order.** `OutlivesParent`, `LogServer` reads the rest when its connection closes, `CgroupManager.WaitUntilEmpty(TimeSpan)`, and `SupervisedSystemProcessHandle.StopAndCleanup` uses it for `melody-last`.
 - [x] 6. **Copy and import.** `XenoAtom.Melody.Bootstrap/KernelLogCopy.cs`, called by the controller at the moments listed above and in `ExecuteReboot` before the sync. The import in `LogStore`. The log service gets a read-only grant for `/melody/early-log`.
 - [x] 7. **Recovery console.** `logs` reads the kernel log through `KernelLogReader`.
-- [ ] 8. **Documents.** `doc/01-design/02-boot-and-self-hosting.md` (Logs, Log Service with a new diagram, Failures of PID 1, kernel parameters, filesystem layout), `06-build-qemu-and-mcp.md` (`logs`, `guest_logs`), `07-open-questions.md` (the role of PID 1).
+- [x] 8. **Documents.** `doc/01-design/02-boot-and-self-hosting.md` (Logs, Log Service with a new diagram, Failures of PID 1, kernel parameters, filesystem layout), `06-build-qemu-and-mcp.md` (`logs`, `guest_logs`), `07-open-questions.md` (the role of PID 1).
 
 ## How it is verified
 
@@ -155,7 +155,7 @@ Boot tests, with `vm.LogsAsync(boot, warningsOnly)` over the development channel
 | Test | What it does | What it must see |
 | :--- | :--- | :--- |
 | `Stores_what_PID_1_said_before_the_disk` | Boots | `[melody.init] [boot] #1` exactly once, and the message of the kernel with `log_buf_len: 2097152 bytes` |
-| `Keeps_the_last_words_of_System` | `melody.test_crash=system-ready` | After the second start: the fatal message of the first System, and `exited unexpectedly` of PID 1 |
+| `Keeps_the_last_words_of_System` | `melody.test_crash=system-ready` | After the second start: the last message of the first System, and `exited unexpectedly` of PID 1, each once |
 | `Keeps_the_log_of_a_boot_without_System` | `melody.test_crash=system-start` until the recovery console, power cut, normal boot | `logs -1` shows the messages of that boot |
 | `Starts_the_log_service_again` | `melody.test_crash=log-service`: System kills the service once, one second after it is ready | A message written while it was not running is stored, once |
 | `Keeps_its_logs_after_a_power_cut` | Test of plan 1, now with `vm.LogsAsync(-1)` instead of the recovery console | As before |
