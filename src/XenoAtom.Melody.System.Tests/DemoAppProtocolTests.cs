@@ -51,8 +51,8 @@ public sealed class DemoAppProtocolTests
         Assert.IsTrue(DemoAppClient.IsSandboxDenial(LinuxError.PermissionDenied));
         Assert.IsTrue(DemoAppClient.IsSandboxDenial(LinuxError.OperationNotPermitted));
         // The broker checks that the app reports "/", the last path.
-        Assert.AreEqual("/", DemoAppClient.DefaultForbiddenPaths[^1]);
-        CollectionAssert.Contains(DemoAppClient.DefaultForbiddenPaths.ToArray(), "/mnt/os");
+        CollectionAssert.AreEqual(new[] { "/melody/bin", "/sbin", "/mnt/os/melody/bin", "/mnt/os", "/" },
+            DemoAppClient.DefaultForbiddenPaths.ToArray());
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
             Assert.IsFalse(DemoAppClient.RunNegativeSandboxProbe().Passed);
     }
@@ -61,6 +61,12 @@ public sealed class DemoAppProtocolTests
     public void DemoApp_ReadOnlyPathsNeverContainTheRootOrAForbiddenPath()
     {
         IReadOnlyList<string> granted = DemoAppLauncher.GetReadOnlyRuntimePaths("/usr/dotnet", "/melody/apps/melody.demo");
+        CollectionAssert.AreEquivalent(new[]
+        {
+            "/usr/dotnet", "/melody/shared", "/usr/lib", "/lib", "/etc", "/usr/share/icu", "/usr/share/vulkan",
+            "/proc", "/sys/devices/system/cpu", "/sys/fs/cgroup", "/dev/null", "/dev/zero", "/dev/urandom",
+            "/melody/apps/melody.demo",
+        }, granted.ToArray());
         foreach (string forbidden in DemoAppClient.DefaultForbiddenPaths)
         {
             // A grant opens the granted directory and everything below it.

@@ -13,7 +13,7 @@ namespace XenoAtom.Melody.Devices;
 /// </summary>
 /// <param name="Succeeded">Whether <c>/</c> is now the read-only image.</param>
 /// <param name="Error">Why the root did not change, or what was left behind after it did. <see langword="null"/> when there is nothing to report.</param>
-/// <param name="ReleasedBytes">Memory released by deleting the files of the initramfs.</param>
+/// <param name="ReleasedBytes">Estimated drop in system-wide shared memory while deleting initramfs files.</param>
 public sealed record RootEntryResult(bool Succeeded, string? Error, long ReleasedBytes);
 
 /// <summary>
@@ -50,6 +50,7 @@ public static class RootFileSystem
     /// the caller continues in the initramfs.
     /// </remarks>
     /// <returns>The result. It succeeds with an error message when only the cleanup of the initramfs failed.</returns>
+    /// <exception cref="LinuxException">A failed image could not be detached.</exception>
     public static RootEntryResult SwitchToImage()
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
@@ -57,29 +58,23 @@ public static class RootFileSystem
             return Failed("a root can only be switched on Linux");
         }
 
-        // The files of the old root are deleted below: be certain that it is the initramfs.
-        if (!IsInitramfsRoot(File.ReadLines("/proc/self/mountinfo")))
-        {
-            DetachImage();
-            return Failed("the current root is not the initramfs");
-        }
-
-        RootEntryResult result = PivotTo(ImagePath, out OwnedFd? initramfs);
-        using (initramfs)
-        {
-            return result.Succeeded && result.Error is null ? DeleteInitramfsFiles(initramfs!) : result;
-        }
+        return PivotTo(ImagePath, deleteInitramfs: true);
     }
 
     /// <summary>
     /// Detaches the image mounted on <see cref="ImagePath"/> when it cannot be the root.
     /// </summary>
-    public static void DetachImage() => _ = LinuxFs.Umount2(Encoding.UTF8.GetBytes(ImagePath), UmountFlags.Detach);
+    /// <exception cref="LinuxException">The image could not be detached.</exception>
+    public static void DetachImage() => DetachImage(ImagePath);
+
+    private static void DetachImage(string path) =>
+        LinuxFs.Umount2(Encoding.UTF8.GetBytes(path), UmountFlags.Detach).ThrowIfError($"detach {path}");
 
     /// <summary>
     /// Makes the initramfs itself the read-only root, for an image that has no separate OS image. Its files stay in memory.
     /// </summary>
     /// <returns>The result. On failure <c>/</c> is still writable.</returns>
+    /// <exception cref="LinuxException">The image view could not be detached after sealing failed.</exception>
     public static RootEntryResult SealInitramfs()
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
@@ -104,80 +99,77 @@ public static class RootFileSystem
         return new RootEntryResult(true, null, 0);
     }
 
-    /// <summary>
-    /// Makes <paramref name="newRoot"/> the root of the mount namespace and detaches the previous one.
-    /// </summary>
-    /// <param name="newRoot">Mountpoint of the new root.</param>
-    /// <param name="oldRoot">The previous root directory, once it is detached.</param>
-    internal static RootEntryResult PivotTo(string newRoot, out OwnedFd? oldRoot)
+    // The namespace tests use the same pivot but must never delete the test runner's old root.
+    internal static RootEntryResult PivotTo(string newRoot, bool deleteInitramfs = false)
     {
-        oldRoot = null;
-        RootEntryResult Abandon(string error)
+        bool pivoted = false;
+        try
         {
-            _ = LinuxFs.Umount2(Encoding.UTF8.GetBytes(newRoot), UmountFlags.Detach);
-            return Failed(error);
-        }
-
-        foreach (string directory in RequiredDirectories)
-        {
-            if (!Directory.Exists(newRoot + directory))
+            if (deleteInitramfs && !IsInitramfsRoot(File.ReadLines("/proc/thread-self/mountinfo")))
             {
-                return Abandon($"the image has no '{directory}' directory");
+                return Failed("the current root is not the initramfs");
+            }
+
+            OpenHow how = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec);
+            using OwnedFd newRootFd = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(newRoot), in how)
+                .ThrowIfError("open the new root");
+            using FdLease image = newRootFd.Borrow();
+
+            // Validate every component before adding any mounts. A symlink in e.g. /mnt must not redirect
+            // a clone outside the read-only image, where detaching the image would not undo it.
+            foreach (string directory in RequiredDirectories)
+            {
+                using OwnedFd check = OpenDirectoryOnMount(image.Fd, Encoding.UTF8.GetBytes(directory[1..]))
+                    .ThrowIfError($"open image directory '{directory}'");
+            }
+
+            MountStepResult view = EarlySystemInit.BindMount(newRoot, newRoot + ImagePath, readOnly: true, recursive: false);
+            if (!view.Succeeded)
+            {
+                return Failed($"cannot mount '{ImagePath}' in the new root: {view.Error}");
+            }
+
+            foreach (string path in RuntimeMounts)
+            {
+                MountStepResult clone = EarlySystemInit.BindMount(path, newRoot + path, readOnly: false, recursive: true);
+                if (!clone.Succeeded)
+                {
+                    return Failed($"cannot mount '{path}' in the new root: {clone.Error}");
+                }
+            }
+
+            using OwnedFd oldRoot = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/"u8, in how).ThrowIfError("open the current root");
+            LinuxFs.Fchdir(image.Fd).ThrowIfError("enter the new root");
+            // Stack the old root on the new one. The current directory reaches it without a separate mountpoint.
+            LinuxResult pivot = LinuxFs.PivotRoot("."u8, "."u8);
+            if (pivot.IsError)
+            {
+                using FdLease previous = oldRoot.Borrow();
+                LinuxFs.Fchdir(previous.Fd).ThrowIfError("return to the old root");
+                return Failed($"pivot_root failed: {pivot.Error}");
+            }
+
+            pivoted = true;
+            LinuxFs.Umount2("."u8, UmountFlags.Detach).ThrowIfError("detach the old root");
+            return deleteInitramfs ? DeleteInitramfsFiles(oldRoot) : new RootEntryResult(true, null, 0);
+        }
+        catch (Exception ex) when (pivoted || ex is LinuxException or IOException or UnauthorizedAccessException)
+        {
+            // Once pivot_root has committed, cleanup failures are warnings, never a request to pivot again.
+            return new RootEntryResult(pivoted, ex.Message, 0);
+        }
+        finally
+        {
+            if (!pivoted)
+            {
+                DetachImage(newRoot);
             }
         }
-
-        // Mount clones instead of moving the mounts, so that a failure leaves the current root complete.
-        MountStepResult view = EarlySystemInit.BindMount(newRoot, newRoot + ImagePath, readOnly: true, recursive: false);
-        if (!view.Succeeded)
-        {
-            return Abandon($"cannot mount '{ImagePath}' in the new root: {view.Error}");
-        }
-
-        foreach (string path in RuntimeMounts)
-        {
-            MountStepResult clone = EarlySystemInit.BindMount(path, newRoot + path, readOnly: false, recursive: true);
-            if (!clone.Succeeded)
-            {
-                return Abandon($"cannot mount '{path}' in the new root: {clone.Error}");
-            }
-        }
-
-        OpenHow how = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec);
-        LinuxResult<OwnedFd> oldRootOpen = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/"u8, in how);
-        if (oldRootOpen.IsError)
-        {
-            return Abandon($"cannot open the current root: {oldRootOpen.Error}");
-        }
-
-        OwnedFd oldRootFd = oldRootOpen.Value;
-        using FdLease oldRootLease = oldRootFd.Borrow();
-        LinuxResult<OwnedFd> newRootOpen = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(newRoot), in how);
-        if (newRootOpen.IsError)
-        {
-            oldRootFd.Dispose();
-            return Abandon($"cannot open the new root: {newRootOpen.Error}");
-        }
-
-        using OwnedFd newRootFd = newRootOpen.Value;
-        using FdLease newRootLease = newRootFd.Borrow();
-        LinuxResult pivot = LinuxFs.Fchdir(newRootLease.Fd);
-        if (pivot.IsSuccess)
-        {
-            // Stacks the old root on the new one, where the current directory reaches it without a mountpoint.
-            pivot = LinuxFs.PivotRoot("."u8, "."u8);
-        }
-
-        if (pivot.IsError)
-        {
-            _ = LinuxFs.Fchdir(oldRootLease.Fd);
-            oldRootFd.Dispose();
-            return Abandon($"pivot_root failed: {pivot.Error}");
-        }
-
-        oldRoot = oldRootFd;
-        LinuxResult detach = LinuxFs.Umount2("."u8, UmountFlags.Detach);
-        return new RootEntryResult(true, detach.IsError ? $"cannot detach the old root: {detach.Error}" : null, 0);
     }
+
+    private static LinuxResult<OwnedFd> OpenDirectoryOnMount(BorrowedFd parent, ReadOnlySpan<byte> path) =>
+        LinuxFs.OpenAt2(parent, path, OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec,
+            resolve: ResolveFlags.NoCrossMount | ResolveFlags.NoSymlinks));
 
     /// <summary>
     /// Finds whether the root mount of a <c>mountinfo</c> file is the initramfs, which the kernel always names <c>rootfs</c>.
@@ -192,8 +184,13 @@ public static class RootFileSystem
             int separator = Array.IndexOf(fields, "-");
             if (separator > 4 && separator + 1 < fields.Length && fields[4] == "/")
             {
-                // The last mount listed on "/" is the visible one.
-                initramfs = fields[separator + 1] == "rootfs";
+                // Never delete a subtree or guess which of several mounts on "/" is visible.
+                if (initramfs || fields[3] != "/" || fields[separator + 1] != "rootfs")
+                {
+                    return false;
+                }
+
+                initramfs = true;
             }
         }
 
@@ -201,39 +198,43 @@ public static class RootFileSystem
     }
 
     // Detaching the initramfs frees nothing: PID 1 still runs from it, which keeps its tmpfs and every file of it alive.
-    // Once deleted, only the files that PID 1 has mapped stay in memory.
-    private static RootEntryResult DeleteInitramfsFiles(OwnedFd initramfs)
+    // Once unlinked, only mapped or open files remain (including PID 1's original console node).
+    internal static RootEntryResult DeleteInitramfsFiles(OwnedFd initramfs)
     {
         long before = ReadSharedMemoryBytes();
         string? error = null;
-        using FdLease lease = initramfs.Borrow();
-        foreach (string entry in Directory.EnumerateFileSystemEntries($"/proc/self/fd/{lease.RawFd}"))
+        DeleteContents(initramfs, ref error);
+        return new RootEntryResult(true, error, Math.Max(0, before - ReadSharedMemoryBytes()));
+    }
+
+    private static void DeleteContents(OwnedFd directory, ref string? error)
+    {
+        using FdLease parent = directory.Borrow();
+        foreach (string entry in Directory.EnumerateFileSystemEntries($"/proc/thread-self/fd/{parent.RawFd}"))
         {
-            // Only empty mountpoints remain in these directories.
-            if (Path.GetFileName(entry) is "proc" or "sys" or "dev" or "run" or "tmp" or "mnt")
+            // unlinkat never follows a link. Only descend via a new FD on this mount, not even
+            // through a bind mount of the same device. Never reopen the child by its full path.
+            byte[] name = Encoding.UTF8.GetBytes(Path.GetFileName(entry));
+            LinuxResult remove = LinuxFs.UnlinkAt(parent.Fd, name);
+            if (remove.Error == LinuxError.IsADirectory)
             {
-                continue;
+                var open = OpenDirectoryOnMount(parent.Fd, name);
+                if (open.IsError)
+                {
+                    error ??= $"cannot open '{entry}': {open.Error}";
+                    continue;
+                }
+
+                using OwnedFd child = open.Value;
+                DeleteContents(child, ref error);
+                remove = LinuxFs.UnlinkAt(parent.Fd, name, UnlinkAtFlags.RemoveDir);
             }
 
-            try
+            if (remove.IsError)
             {
-                if (File.GetAttributes(entry) is var attributes &&
-                    (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory)
-                {
-                    Directory.Delete(entry, recursive: true);
-                }
-                else
-                {
-                    File.Delete(entry);
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                error ??= $"cannot delete the files of the initramfs: {ex.Message}";
+                error ??= $"cannot delete '{entry}': {remove.Error}";
             }
         }
-
-        return new RootEntryResult(true, error, Math.Max(0, before - ReadSharedMemoryBytes()));
     }
 
     private static long ReadSharedMemoryBytes()

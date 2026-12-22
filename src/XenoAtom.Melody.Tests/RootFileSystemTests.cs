@@ -7,6 +7,7 @@ using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.Process;
+using XenoAtom.Linux.Security;
 using XenoAtom.Melody.Builder.Initramfs;
 using XenoAtom.Melody.Capabilities;
 using XenoAtom.Melody.Devices;
@@ -32,19 +33,67 @@ public sealed class RootFileSystemTests
     [TestMethod]
     public void ComponentGrants_NeverContainTheRootOrTheViewOfTheImage()
     {
-        var invocation = new BuildProcessInvocation("/usr/dotnet/dotnet", [], new Dictionary<string, string>(), "/", 1, 1,
-            ResourceQuota.DefaultBuildWorker, TimeSpan.FromSeconds(1), 1);
-        IReadOnlyList<string> worker = LinuxConfinedBuildProcessRunner.CreateConfinementSpec(invocation).ReadOnlyRuntimePaths;
-        IReadOnlyList<string> component = new ComponentLaunchSpec
+        ComponentLaunchSpec worker = BuildWorkerSpec();
+        var component = new ComponentLaunchSpec { Grant = worker.Grant, ExecutablePath = "/x", Arguments = [] };
+        string[] runtime =
+        [
+            "/usr/dotnet", "/usr/lib", "/lib", "/etc", "/usr/share/icu", "/proc", "/sys/devices/system/cpu",
+            "/sys/fs/cgroup", "/dev/null", "/dev/zero", "/dev/urandom",
+        ];
+        CollectionAssert.AreEquivalent(runtime, component.ReadOnlyRuntimePaths.ToArray());
+        CollectionAssert.AreEquivalent(new[] { "/melody/src", "/melody/packages" }.Concat(runtime).ToArray(),
+            worker.ReadOnlyRuntimePaths.ToArray());
+        CollectionAssert.AreEquivalent(new[] { "/melody/obj/work", "/melody/bin/.stage" },
+            worker.Grant.Directories.Values.Select(d => d.HostPath).ToArray());
+    }
+
+    private static ComponentLaunchSpec BuildWorkerSpec() =>
+        LinuxConfinedBuildProcessRunner.CreateConfinementSpec(new BuildProcessInvocation(
+            "/usr/dotnet/dotnet", [], new Dictionary<string, string>(), "/melody/src", 65534, 65534,
+            ResourceQuota.DefaultBuildWorker, TimeSpan.FromSeconds(1), 1)
         {
-            Grant = LinuxConfinedBuildProcessRunner.CreateConfinementSpec(invocation).Grant, ExecutablePath = "/x", Arguments = [],
-        }.ReadOnlyRuntimePaths;
-        foreach (string path in worker.Concat(component))
+            ReadOnlyPaths = ["/melody/src", "/melody/packages"],
+            WritablePaths = ["/melody/obj/work", "/melody/bin/.stage"],
+        });
+
+    [TestMethod]
+    public void BuildWorker_CanReadItsInputsAndWriteItsStageButCannotOpenEitherRoot()
+    {
+        RunInPrivateMountNamespace(root =>
         {
-            Assert.AreNotEqual("/", path);
-            Assert.IsFalse(RootFileSystem.ImagePath.StartsWith(path, StringComparison.Ordinal) ||
-                           path.StartsWith(RootFileSystem.ImagePath, StringComparison.Ordinal), path);
-        }
+            var abi = Landlock.ProbeAbiVersion();
+            if (abi.IsError || abi.Value < 6)
+            {
+                Assert.Inconclusive("Requires Landlock ABI 6.");
+            }
+
+            Directory.CreateDirectory(root + "/melody/bin");
+            MakeReadOnly(root);
+            RootEntryResult pivot = RootFileSystem.PivotTo(root);
+            Assert.IsTrue(pivot.Succeeded, pivot.Error);
+            var mount = EarlySystemInit.MountVirtualFs("/melody", "tmpfs", MountAttrFlags.NoDev | MountAttrFlags.NoSuid);
+            Assert.IsTrue(mount.Succeeded);
+            foreach (string path in new[] { "/melody/src", "/melody/packages", "/melody/obj/work", "/melody/bin/.stage" })
+            {
+                Directory.CreateDirectory(path);
+            }
+
+            File.WriteAllText("/melody/src/input", "input");
+            // Restrict only this disposable thread, using the worker's actual ruleset and a real second root view.
+            using OwnedFd rules = new ComponentSupervisor().CreateLandlockRuleset(BuildWorkerSpec());
+            using FdLease lease = rules.Borrow();
+            Landlock.RestrictSelf(lease.Fd).ThrowIfError("restrict worker test thread");
+            Assert.AreEqual("input", File.ReadAllText("/melody/src/input"));
+            Assert.IsTrue(CanWrite("/melody/bin/.stage/output"));
+            Assert.IsFalse(CanWrite("/melody/src/output"));
+            foreach (string path in new[] { "/", "/mnt/os", "/mnt/os/melody/bin", "/melody/bin" })
+            {
+                var open = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path),
+                    OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec));
+                if (open.IsSuccess) open.Value.Dispose();
+                Assert.AreEqual(LinuxError.PermissionDenied, open.Error, path);
+            }
+        });
     }
 
     [TestMethod]
@@ -56,6 +105,8 @@ public sealed class RootFileSystemTests
         Assert.IsTrue(RootFileSystem.IsInitramfsRoot([Rootfs, Proc]));
         Assert.IsFalse(RootFileSystem.IsInitramfsRoot([Image, Proc]));
         Assert.IsFalse(RootFileSystem.IsInitramfsRoot([Rootfs, Image, Proc]));
+        Assert.IsFalse(RootFileSystem.IsInitramfsRoot([Image, Rootfs, Proc]));
+        Assert.IsFalse(RootFileSystem.IsInitramfsRoot(["2 1 0:3 /subdir / rw - rootfs rootfs rw"]));
         Assert.IsFalse(RootFileSystem.IsInitramfsRoot([Proc, "", "1 2 3"]));
         Assert.IsFalse(RootFileSystem.IsInitramfsRoot([]));
     }
@@ -72,8 +123,7 @@ public sealed class RootFileSystemTests
             File.WriteAllText("/run/melody-pivot-test", "before");
             File.WriteAllText(newRoot + "/melody/seed", "seed");
             MakeReadOnly(newRoot);
-            result = RootFileSystem.PivotTo(newRoot, out OwnedFd? oldRoot);
-            oldRoot?.Dispose();
+            result = RootFileSystem.PivotTo(newRoot);
             if (!result.Succeeded)
             {
                 return;
@@ -84,7 +134,7 @@ public sealed class RootFileSystemTests
             runIsShared = File.Exists("/run/melody-pivot-test");
             File.Delete("/run/melody-pivot-test");
             // A filesystem on /melody hides the seed of the image there, not in the view of the image.
-            EarlySystemInit.MountVirtualFs("/melody", "tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev);
+            Assert.IsTrue(EarlySystemInit.MountVirtualFs("/melody", "tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev).Succeeded);
             melodyIsVisible = File.Exists("/melody/seed");
             seed = File.ReadAllText(RootFileSystem.ImagePath + "/melody/seed");
             mounts = File.ReadAllLines("/proc/thread-self/mountinfo").Select(static line => line.Split(' ')[4]).ToArray();
@@ -104,25 +154,86 @@ public sealed class RootFileSystemTests
     }
 
     [TestMethod]
-    public void Pivot_ToAnIncompleteImageKeepsTheCurrentRoot()
+    public void EarlyMountRetry_DoesNotCoverAnAlreadyMountedFilesystem()
+    {
+        RunInPrivateMountNamespace(root =>
+        {
+            var early = new EarlySystemInit();
+            string target = root + "/run";
+            var flags = MountAttrFlags.NoDev | MountAttrFlags.NoSuid;
+            Assert.IsFalse(early.EnsureVirtualFs(target, "nonexistent-fs", flags).Succeeded);
+            Assert.IsTrue(early.EnsureVirtualFs(target, "tmpfs", flags).Succeeded);
+            File.WriteAllText(target + "/keep", "keep");
+            Assert.IsTrue(early.EnsureVirtualFs(target, "tmpfs", flags).Succeeded);
+            Assert.IsTrue(File.Exists(target + "/keep"));
+        });
+    }
+
+    [TestMethod]
+    public void Cleanup_DoesNotFollowLinksOrCrossEvenASameDeviceBindMount()
+    {
+        RunInPrivateMountNamespace(root =>
+        {
+            // Exercise the guard with a live bind on the same tmpfs. Never pass the test runner's old root to cleanup.
+            string old = root + "/old";
+            string other = root + "/other";
+            Directory.CreateDirectory(other);
+            File.WriteAllText(other + "/keep", "keep");
+            Directory.CreateDirectory(old + "/nested/mount");
+            Directory.CreateSymbolicLink(old + "/nested/link", other);
+            Directory.CreateDirectory(old + "/tmp");
+            File.WriteAllText(old + "/tmp/discard", "discard");
+            var bind = EarlySystemInit.BindMount(other, old + "/nested/mount", readOnly: false, recursive: false);
+            Assert.IsTrue(bind.Succeeded, bind.Error.ToString());
+
+            using OwnedFd fd = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(old),
+                OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec)).ThrowIfError("open test tree");
+            RootFileSystem.DeleteInitramfsFiles(fd);
+
+            Assert.IsTrue(File.Exists(other + "/keep"));
+            Assert.IsFalse(Directory.Exists(old + "/nested/link"));
+            Assert.IsFalse(File.Exists(old + "/tmp/discard"));
+        });
+    }
+
+    [TestMethod]
+    [DataRow("/run")]
+    [DataRow("/mnt/os")]
+    [DataRow("pivot_root")]
+    public void FailedPivot_DetachesOnlyTheImageAndItsClones(string failure)
     {
         RootEntryResult? result = null;
         string[] before = [], after = [];
-        bool newRootIsMounted = true;
         RunInPrivateMountNamespace(newRoot =>
         {
+            if (failure == "pivot_root")
+            {
+                // A shared parent of new_root makes pivot_root fail after all the clones are in place.
+                // This new peer group is confined to the private test namespace.
+                var shared = new MountAttr { Propagation = MountPropagation.Shared };
+                LinuxFs.MountSetAttr(BorrowedFd.AtFdCwd, "/"u8, 0, in shared).ThrowIfError("mark parent shared");
+            }
+            else if (failure == "/mnt/os")
+            {
+                // A symlink in a parent component of a mountpoint must not redirect the clone outside the image.
+                Directory.CreateDirectory("/run/elsewhere/os");
+                Directory.Delete(newRoot + "/mnt", recursive: true);
+                Directory.CreateSymbolicLink(newRoot + "/mnt", "/run/elsewhere");
+            }
+            else
+            {
+                Directory.Delete(newRoot + "/run");
+            }
+
             before = File.ReadAllLines("/proc/thread-self/mountinfo");
-            Directory.Delete(newRoot + "/run");
-            result = RootFileSystem.PivotTo(newRoot, out OwnedFd? oldRoot);
-            oldRoot?.Dispose();
+            result = RootFileSystem.PivotTo(newRoot);
             after = File.ReadAllLines("/proc/thread-self/mountinfo");
-            newRootIsMounted = after.Any(line => line.Split(' ')[4] == newRoot);
         });
 
         Assert.IsFalse(result!.Succeeded);
-        StringAssert.Contains(result.Error, "/run");
-        Assert.IsFalse(newRootIsMounted);
+        StringAssert.Contains(result.Error, failure);
         Assert.HasCount(before.Length - 1, after);
+        CollectionAssert.IsSubsetOf(after, before);
     }
 
     // unshare(2) is per thread: the namespace, the root and the current directory of the other threads do not change.
@@ -133,7 +244,13 @@ public sealed class RootFileSystemTests
             Assert.Inconclusive("Requires Linux.");
         }
 
-        string newRoot = Directory.CreateTempSubdirectory("melody-root-").FullName;
+        // unshare isolates mounts, not writes to the filesystems they refer to. Cover both paths before writing.
+        const string NewRoot = "/mnt";
+        if (!Directory.Exists(NewRoot) || !Directory.Exists("/run"))
+        {
+            Assert.Inconclusive("Requires existing /mnt and /run mountpoints.");
+        }
+
         LinuxError unshareError = LinuxError.None;
         ExceptionDispatchInfo? failure = null;
         var thread = new Thread(() =>
@@ -149,14 +266,18 @@ public sealed class RootFileSystemTests
 
                 var isPrivate = new MountAttr { Propagation = MountPropagation.Private };
                 LinuxFs.MountSetAttr(BorrowedFd.AtFdCwd, "/"u8, (uint)OpenTreeFlags.Recursive, in isPrivate).ThrowIfError("make mounts private");
-                MountStepResult mount = EarlySystemInit.MountVirtualFs(newRoot, "tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev);
-                Assert.IsTrue(mount.Succeeded, mount.Error.ToString());
-                foreach (string directory in RootFileSystem.RequiredDirectories)
+                foreach (string path in new[] { "/run", NewRoot })
                 {
-                    Directory.CreateDirectory(newRoot + directory);
+                    MountStepResult mount = EarlySystemInit.MountVirtualFs(path, "tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev);
+                    Assert.IsTrue(mount.Succeeded, mount.Error.ToString());
                 }
 
-                action(newRoot);
+                foreach (string directory in RootFileSystem.RequiredDirectories)
+                {
+                    Directory.CreateDirectory(NewRoot + directory);
+                }
+
+                action(NewRoot);
             }
             catch (Exception ex)
             {
@@ -165,7 +286,6 @@ public sealed class RootFileSystemTests
         });
         thread.Start();
         thread.Join();
-        Directory.Delete(newRoot);
         failure?.Throw();
         if (unshareError != LinuxError.None)
         {
