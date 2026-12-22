@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Buffers.Text;
 using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
@@ -24,8 +25,14 @@ namespace XenoAtom.Melody.Diagnostics;
 /// </remarks>
 public sealed class LandlockDenialLog : IDisposable
 {
-    /// <summary>The maximum number of lines logged per second: a component must not be able to flood the log with denials.</summary>
-    internal const int MaxLinesPerSecond = 20;
+    /// <summary>The number of lines that can be logged at once, enough for the start of a component.</summary>
+    internal const int MaxBurstLines = 20;
+
+    /// <summary>
+    /// The time after which one more line can be logged. Logging is synchronous and slow on a serial port: a component that is
+    /// refused something all the time must not hold up the host loop.
+    /// </summary>
+    internal const int MillisecondsPerLine = 500;
 
     private const string Category = "landlock";
     private const int MaxLineBytes = 8192;
@@ -58,8 +65,8 @@ public sealed class LandlockDenialLog : IDisposable
     private int _partialLength;
     private OwnedFd? _tracefs;
     private OwnedFd? _pipe;
-    private long _windowStart = long.MinValue;
-    private int _windowLines;
+    private int _availableLines = MaxBurstLines;
+    private long _lastRefill;
     private long _suppressed;
 
     internal LandlockDenialLog(BoundedRingLogger logger, string instance = DefaultInstance)
@@ -127,6 +134,7 @@ public sealed class LandlockDenialLog : IDisposable
     /// <inheritdoc />
     public void Dispose()
     {
+        LogSuppressed();
         _pipe?.Dispose();
         _pipe = null;
         if (_tracefs is not null)
@@ -166,34 +174,63 @@ public sealed class LandlockDenialLog : IDisposable
         }
     }
 
-    /// <summary>Starts a new window, counting any summary against its line budget.</summary>
+    /// <summary>Logs how many events were not shown, once the rate allows it.</summary>
     internal void ReportSuppressed(long nowMilliseconds)
     {
-        if (_windowStart != long.MinValue && nowMilliseconds - _windowStart < 1000) return;
-
-        _windowStart = nowMilliseconds;
-        _windowLines = 0;
-        if (_suppressed != 0)
+        long earned = (nowMilliseconds - _lastRefill) / MillisecondsPerLine;
+        if (earned > 0)
         {
-            Log(MelodyLogLevel.Warn, $"{_suppressed} more Landlock event(s) not shown.");
-            _windowLines++;
-            _suppressed = 0;
+            _availableLines = (int)Math.Min(MaxBurstLines, _availableLines + earned);
+            _lastRefill += earned * MillisecondsPerLine;
         }
+
+        // Keep a line for the next event: under a constant flow, the log would otherwise only contain summaries.
+        if (_suppressed != 0 && _availableLines >= 2)
+        {
+            _availableLines--;
+            LogSuppressed();
+        }
+    }
+
+    private void LogSuppressed()
+    {
+        if (_suppressed == 0) return;
+        Log(MelodyLogLevel.Warn, $"{_suppressed} more Landlock event(s) not shown.");
+        _suppressed = 0;
     }
 
     private void LogLine(ReadOnlySpan<byte> line, long nowMilliseconds)
     {
         if (line.IsEmpty) return;
+        if (TryParseLostEvents(line, out long lost))
+        {
+            _suppressed += lost;
+            return;
+        }
+
         ReportSuppressed(nowMilliseconds);
-        if (_windowLines == MaxLinesPerSecond)
+        if (_suppressed != 0 || _availableLines == 0)
         {
             _suppressed++;
             return;
         }
 
-        _windowLines++;
+        _availableLines--;
         bool isDomain = line.IndexOf(": landlock_enforce_domain:"u8) >= 0 || line.IndexOf(": landlock_free_domain:"u8) >= 0;
         Log(isDomain ? MelodyLogLevel.Info : MelodyLogLevel.Warn, Encoding.UTF8.GetString(line));
+    }
+
+    /// <summary>Parses <c>CPU:0 [LOST 12 EVENTS]</c>, which the kernel writes for the events it overwrote before they were read.</summary>
+    private static bool TryParseLostEvents(ReadOnlySpan<byte> line, out long count)
+    {
+        count = 0;
+        ReadOnlySpan<byte> start = " [LOST "u8;
+        ReadOnlySpan<byte> end = " EVENTS]"u8;
+        int index = line.IndexOf(start);
+        if (index < 0 || !line.StartsWith("CPU:"u8) || !line.EndsWith(end)) return false;
+
+        ReadOnlySpan<byte> number = line[(index + start.Length)..];
+        return Utf8Parser.TryParse(number, out count, out int length) && number[length..].SequenceEqual(end);
     }
 
     private void Log(MelodyLogLevel level, string message) =>

@@ -33,6 +33,50 @@ public sealed class LandlockDenialLogTests
         var logger = new BoundedRingLogger();
         using var log = LandlockDenialLog.TryStart(logger, $"melody-test-{Guid.NewGuid():N}").ThrowIfError();
         string name = $"/proc/{Environment.ProcessId}/task/{Environment.ProcessId}/comm";
+        RunWithoutFileAccess(() =>
+        {
+            AssertRefused(name, OpenFlags.WriteOnly);
+            AssertRefused(name, OpenFlags.ReadOnly);
+            AssertRefused("/proc/sys/kernel/hostname", OpenFlags.WriteOnly);
+        });
+        log.Poll();
+
+        string[] denials = logger.GetRecentEntries().Select(e => e.Message).Where(m => m.Contains("landlock_deny_access_fs")).ToArray();
+        Assert.AreEqual(2, denials.Length, string.Join('\n', denials));
+        StringAssert.Contains(denials[0], "blockers=read_file ");
+        StringAssert.EndsWith(denials[0], $"path={name}");
+        StringAssert.Contains(denials[1], "blockers=write_file ");
+        StringAssert.EndsWith(denials[1], "path=/proc/sys/kernel/hostname");
+    }
+
+    [TestMethod]
+    public void EventsThatDoNotFitInTheKernelBufferAreCounted()
+    {
+        const int Refused = 5000;
+        using OwnedFd trace = RequireTracefs();
+        var logger = new BoundedRingLogger();
+        using (var log = LandlockDenialLog.TryStart(logger, $"melody-test-{Guid.NewGuid():N}").ThrowIfError())
+        {
+            RunWithoutFileAccess(() =>
+            {
+                for (int i = 0; i < Refused; i++) AssertRefused("/proc/version", OpenFlags.ReadOnly);
+            });
+            for (int i = 0; i < 100; i++) log.Poll();
+        }
+
+        string[] messages = logger.GetRecentEntries(logger.Count).Select(e => e.Message).ToArray();
+        string[] summaries = messages.Where(m => m.EndsWith("not shown.", StringComparison.Ordinal)).ToArray();
+        long total = messages.Length - summaries.Length + summaries.Sum(m => long.Parse(m.Split(' ')[0]));
+        // The kernel also reports when a domain, of this test or of an earlier one, starts and ends.
+        Assert.IsTrue(total is >= Refused and < Refused + 20, $"{total} events:\n{string.Join('\n', messages)}");
+    }
+
+    private static void AssertRefused(string path, OpenFlags flags) => Assert.AreEqual(LinuxError.PermissionDenied,
+        LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.ASCII.GetBytes(path), OpenHow.Create(flags | OpenFlags.CloExec)).Error, path);
+
+    // Landlock restricts only the calling thread.
+    private static void RunWithoutFileAccess(Action action)
+    {
         ExceptionDispatchInfo? failure = null;
         var thread = new Thread(() =>
         {
@@ -43,9 +87,7 @@ public sealed class LandlockDenialLogTests
                 using FdLease lease = ruleset.Borrow();
                 LinuxProcess.SetNoNewPrivs().ThrowIfError();
                 Landlock.RestrictSelf(lease.Fd).ThrowIfError();
-                AssertRefused(name, OpenFlags.WriteOnly);
-                AssertRefused(name, OpenFlags.ReadOnly);
-                AssertRefused("/proc/sys/kernel/hostname", OpenFlags.WriteOnly);
+                action();
             }
             catch (Exception ex)
             {
@@ -55,17 +97,6 @@ public sealed class LandlockDenialLogTests
         thread.Start();
         thread.Join();
         failure?.Throw();
-        log.Poll();
-
-        string[] denials = logger.GetRecentEntries().Select(e => e.Message).Where(m => m.Contains("landlock_deny_access_fs")).ToArray();
-        Assert.AreEqual(2, denials.Length, string.Join('\n', denials));
-        StringAssert.Contains(denials[0], "blockers=read_file ");
-        StringAssert.EndsWith(denials[0], $"path={name}");
-        StringAssert.Contains(denials[1], "blockers=write_file ");
-        StringAssert.EndsWith(denials[1], "path=/proc/sys/kernel/hostname");
-
-        static void AssertRefused(string path, OpenFlags flags) => Assert.AreEqual(LinuxError.PermissionDenied,
-            LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.ASCII.GetBytes(path), OpenHow.Create(flags | OpenFlags.CloExec)).Error, path);
     }
 
     private static OwnedFd RequireTracefs()
@@ -140,37 +171,65 @@ public sealed class LandlockDenialLogTests
     }
 
     [TestMethod]
-    public void ManyDenialsAreCountedInsteadOfFloodingTheLog()
+    public void ABurstIsShownThenTheOtherEventsAreCounted()
     {
         var logger = new BoundedRingLogger();
         using var log = new LandlockDenialLog(logger);
         byte[] line = Encoding.UTF8.GetBytes(Denial + "\n");
-        for (int i = 0; i < LandlockDenialLog.MaxLinesPerSecond + 5; i++)
+        for (int i = 0; i < LandlockDenialLog.MaxBurstLines + 5; i++)
         {
-            log.Process(line, 100);
+            log.Process(line, 0);
         }
 
-        Assert.AreEqual(LandlockDenialLog.MaxLinesPerSecond, logger.Count);
-        log.ReportSuppressed(1099);
-        Assert.AreEqual(LandlockDenialLog.MaxLinesPerSecond, logger.Count);
-        log.ReportSuppressed(1100);
+        Assert.AreEqual(LandlockDenialLog.MaxBurstLines, logger.Count);
+        // The summary leaves a line for the next event.
+        log.ReportSuppressed(2 * LandlockDenialLog.MillisecondsPerLine - 1);
+        Assert.AreEqual(LandlockDenialLog.MaxBurstLines, logger.Count);
+        log.ReportSuppressed(2 * LandlockDenialLog.MillisecondsPerLine);
         Assert.AreEqual("5 more Landlock event(s) not shown.", logger.GetRecentEntries()[^1].Message);
-        log.Process(line, 1100);
+        log.Process(line, 2 * LandlockDenialLog.MillisecondsPerLine);
         Assert.AreEqual(Denial, logger.GetRecentEntries()[^1].Message);
     }
 
     [TestMethod]
-    public void SummaryCountsAgainstTheNextWindowEvenWhenItWasIdle()
+    public void AConstantFlowIsLimitedToTwoLinesPerSecondAndEveryEventIsAccountedFor()
+    {
+        const int Seconds = 60;
+        const int EventsPerPoll = 3;
+        var logger = new BoundedRingLogger();
+        byte[] lines = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(Denial + "\n", EventsPerPoll)));
+        long events = 0;
+        using (var log = new LandlockDenialLog(logger))
+        {
+            for (long now = 0; now <= Seconds * 1000; now += 16)
+            {
+                log.Process(lines, now);
+                log.ReportSuppressed(now);
+                events += EventsPerPoll;
+            }
+
+            Assert.IsTrue(logger.Count <= LandlockDenialLog.MaxBurstLines + 2 * Seconds, $"{logger.Count} lines");
+        }
+
+        string[] messages = logger.GetRecentEntries(logger.Count).Select(e => e.Message).ToArray();
+        long shown = messages.Count(m => m == Denial);
+        long notShown = messages.Where(m => m != Denial).Sum(m => long.Parse(m.Split(' ')[0]));
+        Assert.AreEqual(events, shown + notShown);
+        Assert.IsTrue(shown >= LandlockDenialLog.MaxBurstLines + Seconds - 1, $"Only {shown} events shown");
+    }
+
+    [TestMethod]
+    public void EventsOverwrittenInTheKernelAreCounted()
     {
         var logger = new BoundedRingLogger();
         using var log = new LandlockDenialLog(logger);
-        byte[] lines = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(Denial + "\n", LandlockDenialLog.MaxLinesPerSecond + 1)));
-        log.Process(lines, 0);
-        log.ReportSuppressed(1000);
-        log.Process(lines, 1001);
-        Assert.AreEqual(2 * LandlockDenialLog.MaxLinesPerSecond, logger.Count);
-        log.ReportSuppressed(2000);
-        Assert.AreEqual("2 more Landlock event(s) not shown.", logger.GetRecentEntries()[^1].Message);
+        log.Process("CPU:1 [LOST 1234 EVENTS]\n"u8, 0);
+        log.Process(Encoding.UTF8.GetBytes(Denial + "\n"), 0);
+        // The name of a task and a path cannot pass for the count of the kernel.
+        const string Forged = "CPU:0 [LOST 9 E-7 [000] ..... 1.0: landlock_deny_access_fs: domain=1 path=/a EVENTS]";
+        log.Process(Encoding.UTF8.GetBytes(Forged + "\n"), 0);
+        CollectionAssert.AreEqual(new[] { "1234 more Landlock event(s) not shown.", Denial, Forged },
+            logger.GetRecentEntries().Select(e => e.Message).ToArray());
     }
 
     [TestMethod]
