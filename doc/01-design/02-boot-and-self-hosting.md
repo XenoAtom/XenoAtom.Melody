@@ -91,7 +91,7 @@ PID 1 and Stage 2 log with `XenoAtom.Logging`. `SystemLog.Start` configures the 
 | Writer | Process | Content | Purpose |
 | :--- | :--- | :--- | :--- |
 | Console | Both | Every message | Serial output |
-| Memory | Both | The latest 512 KiB | `logs` in the recovery console shows those of PID 1 |
+| Memory | Both | The latest 512 KiB | `logs` in the recovery console shows those of PID 1 when the kernel log cannot be read |
 | `/dev/kmsg` | Both | `Info` and above; up to 5 KiB per message, continuations indented | One log with the messages of the kernel, which the [log service](#log-service) stores. Its end survives a panic |
 
 - **Synchronous:** A message is with every writer when the call returns, so the last one before a crash is not lost in a queue. It stays in the kernel log until the log service stores it.
@@ -129,7 +129,7 @@ flowchart LR
 
 In a stateless boot the database is in memory, and lost at the restart. A first boot from a USB stick with a data partition stores the log there, including the messages from before the partition was formatted. An installation starts a new database on the new disk. It gets the messages that no service has read yet, such as those of a boot that could not mount its storage, but not those that are already in another database.
 
-In the recovery console, `logs` shows the memory of PID 1 and works without the service. `logs 0` shows the stored messages of all processes of this boot, `logs -1` those of the boot before, and `logs -1 warnings` only its warnings and errors.
+In the recovery console, `logs` reads the kernel log and works without the service. It shows the last 100 messages of this boot: what PID 1, Stage 2 and the kernel said before the failure. `logs warnings` shows only warnings and errors. The console has no access to the boots before.
 
 ### Failures of PID 1
 

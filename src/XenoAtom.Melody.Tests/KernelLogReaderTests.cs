@@ -3,6 +3,8 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text;
+using XenoAtom.Linux;
+using XenoAtom.Linux.Net;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
 
@@ -222,6 +224,39 @@ public sealed class KernelLogReaderTests
         for (int i = 2; i <= 5000; i++) Add($"6,{i},1,-;noise");
         Assert.HasCount(5000, _reader.Take(Now, all: false, out long sequence));
         Assert.AreEqual(5000, sequence);
+    }
+
+    [TestMethod]
+    public void TheLatestMessagesOfTheKernelLogAreShown()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Needs Linux.");
+        // As for the device, one read gives one record.
+        Assert.AreEqual("(no logs)", Format(100, false));
+        string[] records =
+        [
+            "14,0,1000,-;melody-init: [boot] first",
+            "not a record",
+            "12,1,2000,-;melody-system[604]: [input] No keyboard was found.",
+            "4,2,3000,-;usb 1-1: a warning",
+            "12,3,3000,-;melody-system[604]:     its line",
+            "14,4,4000,-;melody-init: [boot] last",
+        ];
+        string input = "[       2ms] [WRN] [melody.system] [input] No keyboard was found.\n    its line";
+        Assert.AreEqual($"[       3ms] [WRN] [kernel] usb 1-1: a warning\n[       4ms] [INF] [melody.init] [boot] last", Format(2, false, records));
+        Assert.AreEqual($"{input}\n[       3ms] [WRN] [kernel] usb 1-1: a warning", Format(2, true, records));
+
+        static string Format(int maxCount, bool warningsOnly, params string[] records)
+        {
+            (OwnedFd writer, OwnedFd device) = UnixSocket.SocketPair(SocketType.SeqPacket | SocketType.NonBlocking | SocketType.CloExec).ThrowIfError("create a socket pair");
+            using (writer)
+            using (device)
+            using (FdPin writerPin = writer.Pin())
+            using (FdPin devicePin = device.Pin())
+            {
+                foreach (string record in records) Assert.IsTrue(UnixSocket.SendMsg(writerPin.Fd, Encoding.UTF8.GetBytes(record)).IsSuccess);
+                return KernelLog.FormatLatest(devicePin.Fd, maxCount, warningsOnly);
+            }
+        }
     }
 
     private void Add(string data, long now = Now)

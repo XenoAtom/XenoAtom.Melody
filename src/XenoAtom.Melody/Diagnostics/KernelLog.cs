@@ -11,7 +11,7 @@ using XenoAtom.Logging;
 namespace XenoAtom.Melody.Diagnostics;
 
 /// <summary>
-/// Writes to the log of the kernel (<c>/dev/kmsg</c>), which survives the end of PID 1: the kernel saves it when it panics, and
+/// Writes to the log of the kernel (<c>/dev/kmsg</c>) and reads it. It survives the end of PID 1: the kernel saves it when it panics, and
 /// <see cref="KernelCrashLog"/> reads it at the next boot.
 /// </summary>
 /// <remarks>It does not depend on XenoAtom.Logging, so that a fatal error can be written whatever the state of the process.</remarks>
@@ -28,6 +28,12 @@ public sealed class KernelLog : IDisposable
 
     /// <summary>The kernel refuses a record of more than 1024 bytes, and one write is one record.</summary>
     internal const int MaxRecordBytes = 900;
+
+    // The kernel gives a record of up to 1 KiB with its bytes escaped, and the lines that describe the device.
+    private const int MaxReadBytes = 16 * 1024;
+
+    // 2 MiB hold at most 64 Ki records. A driver that writes all the time must not keep PID 1 here.
+    private const int MaxReadRecords = 128 * 1024;
 
     // Keep the start of the failure and leave room for the panic in the last 10 KiB saved by pstore.
     private const int MaxMessageBytes = 5 * 1024;
@@ -58,6 +64,67 @@ public sealed class KernelLog : IDisposable
         OpenHow how = OpenHow.Create(OpenFlags.WriteOnly | OpenFlags.CloExec | OpenFlags.NonBlocking);
         LinuxResult<OwnedFd> device = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
         return device.IsError ? null : new KernelLog(device.Value, source);
+    }
+
+    /// <summary>Opens the kernel log for reading, from the oldest record that the kernel still has.</summary>
+    /// <exception cref="LinuxException">The kernel log is not available.</exception>
+    internal static OwnedFd OpenReader()
+    {
+        OpenHow how = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.CloExec | OpenFlags.NonBlocking);
+        return LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(DevicePath), in how).ThrowIfError($"open {DevicePath}");
+    }
+
+    /// <summary>Reads the records that the kernel has now, without waiting for more.</summary>
+    /// <param name="device">The descriptor from <see cref="OpenReader"/>.</param>
+    /// <param name="onRecord">Gets each record as the kernel gives it.</param>
+    /// <exception cref="LinuxException">The kernel log cannot be read.</exception>
+    internal static void Read(BorrowedFd device, Action<ReadOnlySpan<byte>> onRecord)
+    {
+        byte[] buffer = new byte[MaxReadBytes];
+        for (int i = 0; i < MaxReadRecords; i++)
+        {
+            LinuxResult<int> result = LinuxIO.Read(device, buffer);
+            if (result.IsError)
+            {
+                if (result.Error == LinuxError.TryAgain) return;
+                // BrokenPipe: the kernel overwrote the next record. The read after it continues with the oldest one.
+                if (result.Error == LinuxError.Interrupted || result.Error == LinuxError.BrokenPipe) continue;
+                result.ThrowIfError("read the kernel log");
+            }
+
+            if (result.Value == 0) return;
+            onRecord(buffer.AsSpan(0, result.Value));
+        }
+    }
+
+    /// <summary>Formats the latest messages of this boot: those of the kernel, PID 1 and System.</summary>
+    /// <param name="device">The descriptor from <see cref="OpenReader"/>.</param>
+    /// <param name="maxCount">The maximum number of messages.</param>
+    /// <param name="warningsOnly">Leaves out the messages below a warning.</param>
+    /// <exception cref="LinuxException">The kernel log cannot be read.</exception>
+    internal static string FormatLatest(BorrowedFd device, int maxCount, bool warningsOnly)
+    {
+        var latest = new Queue<KernelMessage>(maxCount);
+        var reader = new KernelLogReader();
+        Read(device, data =>
+        {
+            if (!KernelRecord.TryParse(data, out KernelRecord record)) return;
+            long time = (long)record.Time.TotalMilliseconds;
+            reader.Add(in record, time);
+            Keep(reader.Take(time, all: false, out _));
+        });
+        Keep(reader.Take(0, all: true, out _));
+        return latest.Count == 0 ? "(no logs)" : string.Join('\n', latest.Select(static message => message.Format()));
+
+        void Keep(IReadOnlyList<KernelMessage> messages)
+        {
+            foreach (KernelMessage message in messages)
+            {
+                if (warningsOnly && message.Level < LogLevel.Warn) continue;
+                if (latest.Count == maxCount) latest.Dequeue();
+                latest.Enqueue(message);
+            }
+        }
     }
 
     /// <summary>Writes up to 5 KiB, indenting continuations. Errors are ignored: nothing could report them.</summary>

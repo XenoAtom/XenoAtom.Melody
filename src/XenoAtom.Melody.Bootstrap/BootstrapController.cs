@@ -477,7 +477,7 @@ public sealed class BootstrapController
             _platform.DescribeBlockDevices,
             _platform.InstallToDiskAsync,
             _platform.DescribeCrashes,
-            _platform.QueryLog)
+            _platform.DescribeLog)
         {
             WaitForInput = WaitWithLogServiceAsync,
         };

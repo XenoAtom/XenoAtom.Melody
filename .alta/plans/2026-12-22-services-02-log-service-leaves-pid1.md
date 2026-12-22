@@ -138,7 +138,7 @@ After each step the system boots and all tests pass.
 - [ ] 4. **Move the log service.** `LogServiceHost` and its tests go to System, with the changes of the table. Remove from PID 1: `SuperviseLogService`, `WaitWithLogServiceAsync`, the log part of `PollServices`, `StartLogService`/`PollLogService`/`QueryLog` of `IBootstrapPlatform`, the stop in `ExecuteReboot`. Add the operation `logs`, `MelodyGuestChannelClient.LogsAsync` and the tool `guest_logs`.
 - [ ] 5. **End in the right order.** `OutlivesParent`, `LogServer` reads the rest when its connection closes, `CgroupManager.WaitUntilEmpty(TimeSpan)`, and `SupervisedSystemProcessHandle.StopAndCleanup` uses it for `melody-last`.
 - [ ] 6. **Copy and import.** `XenoAtom.Melody.Bootstrap/KernelLogCopy.cs`, called at the end of `StopAndCleanup` and in `ExecuteReboot` before the sync. The import in `LogStore`. The log service gets a read-only grant for `/melody/early-log`.
-- [ ] 7. **Recovery console.** `logs` reads the kernel log through `KernelLogReader`.
+- [x] 7. **Recovery console.** `logs` reads the kernel log through `KernelLogReader`.
 - [ ] 8. **Documents.** `doc/01-design/02-boot-and-self-hosting.md` (Logs, Log Service with a new diagram, Failures of PID 1, kernel parameters, filesystem layout), `06-build-qemu-and-mcp.md` (`logs`, `guest_logs`), `07-open-questions.md` (the role of PID 1).
 
 ## How it is verified

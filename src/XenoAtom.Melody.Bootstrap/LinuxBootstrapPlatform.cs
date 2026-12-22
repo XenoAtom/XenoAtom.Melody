@@ -130,7 +130,21 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     public void PollLogService() => LogService?.Poll();
 
     /// <inheritdoc />
-    public string QueryLog(int boot, bool warningsOnly) => LogService?.Query(boot, warningsOnly) ?? "The log service is unavailable.";
+    public string? DescribeLog(bool warningsOnly)
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return null;
+        try
+        {
+            using OwnedFd device = KernelLog.OpenReader();
+            using FdPin pin = device.Pin();
+            return KernelLog.FormatLatest(pin.Fd, 100, warningsOnly);
+        }
+        catch (LinuxException ex)
+        {
+            BootstrapLog.Warn($"The kernel log cannot be shown: {ex.Message}");
+            return null;
+        }
+    }
 
     private void StartCrashReporter(BootConfig config)
     {

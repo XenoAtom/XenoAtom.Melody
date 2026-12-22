@@ -484,16 +484,20 @@ public sealed class BootstrapControllerTests
     }
 
     [TestMethod]
-    [DataRow("logs 0", "0 False")]
-    [DataRow("logs -1 warnings", "-1 True")]
+    [DataRow("logs", "warningsOnly=False")]
+    [DataRow("logs warnings", "warningsOnly=True")]
+    [DataRow("logs 0 WARNINGS", "warningsOnly=True")]
+    [DataRow("logs -1", "This console only shows the log of this boot.")]
+    [DataRow("logs -1 warnings", "This console only shows the log of this boot.")]
     [DataRow("logs 1", "Usage: logs")]
-    [DataRow("logs -1 errors", "Usage: logs")]
-    public async Task RecoveryShowsTheStoredLog(string command, string expected)
+    [DataRow("logs errors", "Usage: logs")]
+    [DataRow("logs 0 0 warnings", "Usage: logs")]
+    public async Task RecoveryShowsTheKernelLog(string command, string expected)
     {
         var output = new StringWriter();
         var console = new RecoveryConsole(new StringReader(command + "\npoweroff\n"), output,
             () => "status",
-            _ => throw new IOException("build unavailable"), () => (false, "none"), logProvider: (boot, warningsOnly) => $"{boot} {warningsOnly}");
+            _ => throw new IOException("build unavailable"), () => (false, "none"), logProvider: static warningsOnly => $"warningsOnly={warningsOnly}");
         Assert.AreEqual(RecoveryAction.PowerOff, await console.RunAsync("test"));
         StringAssert.Contains(output.ToString(), expected);
     }
