@@ -214,7 +214,11 @@ public sealed class BootstrapController
 
                 // A successful installation already mounted the operator's disk. Do not mount the
                 // configured (possibly missing) device or another tmpfs over it.
-                if (action == RecoveryAction.Installed) storageOk = true;
+                if (action == RecoveryAction.Installed)
+                {
+                    storageOk = true;
+                    _platform.CopyKernelLog();
+                }
 
                 if (action is RecoveryAction.Installed or RecoveryAction.GenerationSelected) prepareGeneration = false;
 
@@ -280,6 +284,7 @@ public sealed class BootstrapController
             if (!wasEntered) BootstrapLog.Info(BootEvents.RootEntered, "Entered the read-only system root.");
             if (!_platform.MountPersistentStorage(_config)) return false;
             BootstrapLog.Info(BootEvents.StorageMounted, "Mounted /melody.");
+            _platform.CopyKernelLog();
             return true;
         }
         catch (Exception ex)
@@ -434,6 +439,8 @@ public sealed class BootstrapController
                 // A cleanup fault is not a launch failure and must never escape PID 1's supervision loop.
                 SupervisorLog.Warn($"Incomplete cleanup of generation '{generationId}': {ex.Message}");
             }
+
+            _platform.CopyKernelLog();
             ReapOrphans();
         }
     }
@@ -472,7 +479,11 @@ public sealed class BootstrapController
             _platform.DescribeBlockDevices,
             _platform.InstallToDiskAsync,
             _platform.DescribeCrashes,
-            _platform.DescribeLog);
+            _platform.DescribeLog)
+        {
+            // The user may switch the machine off here.
+            BeforeInput = _platform.CopyKernelLog,
+        };
 
         return await console.RunAsync(reason, cancellationToken).ConfigureAwait(false);
     }

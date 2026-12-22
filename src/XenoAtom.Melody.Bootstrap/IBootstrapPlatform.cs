@@ -84,6 +84,14 @@ public interface IBootstrapPlatform
     /// </summary>
     bool MountPersistentStorage(BootConfig config);
 
+    /// <summary>
+    /// Copies the kernel log to the mounted <c>/melody</c>, for the messages that no process stores while Stage 2 does not run. A
+    /// failure is only logged.
+    /// </summary>
+    void CopyKernelLog()
+    {
+    }
+
     /// <summary>Gets the latest messages of this boot from the kernel log, for the Stage 1 recovery console.</summary>
     /// <param name="warningsOnly">Leaves out the messages below a warning.</param>
     /// <returns>The messages of the kernel, PID 1 and Stage 2, or <see langword="null"/> without a kernel log.</returns>

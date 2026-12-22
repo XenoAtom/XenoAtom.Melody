@@ -138,6 +138,24 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         }
     }
 
+    /// <inheritdoc />
+    public void CopyKernelLog()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget || !CrashReporter.IsMount("/melody", out _)) return;
+        try
+        {
+            long started = (long)(DateTime.UtcNow - DateTime.UnixEpoch).TotalMilliseconds - Environment.TickCount64;
+            var header = new KernelLogCopyHeader(File.ReadAllText("/proc/sys/kernel/random/boot_id").Trim(), _kernelRelease ?? "unknown", Math.Max(started, 0), 0);
+            using OwnedFd device = KernelLog.OpenReader();
+            using FdPin pin = device.Pin();
+            KernelLogCopy.Write(KernelLogCopyHeader.DirectoryPath, KernelLogCopyHeader.ReaderGroupId, header, onRecord => KernelLog.Read(pin.Fd, onRecord));
+        }
+        catch (Exception ex)
+        {
+            BootstrapLog.Error($"The kernel log cannot be copied to /melody: {ex.Message}");
+        }
+    }
+
     private void StartCrashReporter(BootConfig config)
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return;
@@ -918,11 +936,12 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             return;
         }
 
+        // The last messages of this boot. PID 1 tries again every second when the kernel refuses.
+        if (!_rebootFailed) CopyKernelLog();
         SyncFilesystems();
         LinuxResult result = LinuxProcess.Reboot(command);
         if (result.IsError && !_rebootFailed)
         {
-            // PID 1 tries again every second.
             _rebootFailed = true;
             BootstrapLog.Error($"The kernel refused {command.ToString()}: {result.Error}");
         }

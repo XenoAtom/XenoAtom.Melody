@@ -30,7 +30,8 @@ internal sealed class LogServiceHost : IDisposable
 
     private const string ExecutablePath = "/usr/lib/melody/melody-log";
     private const string ComponentId = "melody.log";
-    private const uint UserId = 901;
+    // The user and the group.
+    private const uint UserId = KernelLogCopyHeader.ReaderGroupId;
     private const int SocketBytes = 1024 * 1024;
     private const int MaxEndedSources = 8;
     private const int MaxDiskMiB = 256, MaxMemoryMiB = 16;
@@ -303,42 +304,53 @@ internal sealed class LogServiceHost : IDisposable
         }
     }
 
-    private ComponentLaunchSpec CreateLaunchSpec(BorrowedFd control, BorrowedFd kernelLog, BorrowedFd console) => new()
+    private ComponentLaunchSpec CreateLaunchSpec(BorrowedFd control, BorrowedFd kernelLog, BorrowedFd console)
     {
-        Grant = new CapabilityGrant(
-            componentId: ComponentId,
-            generationId: "os",
-            entry: "melody-log",
-            profile: IsolationProfile.App,
-            network: NetworkIsolationMode.None,
-            quota: new ResourceQuota(MemoryBytes: 96L * 1024 * 1024, CpuQuotaPercent: 100, MaxPids: 16, MaxOpenFiles: 256),
-            requireLandlock: true,
-            directories: new Dictionary<string, ResolvedDirectoryGrant>(StringComparer.Ordinal)
-            {
-                ["log"] = new("log", LogDirectory, DirectoryRights.Read | DirectoryRights.Write | DirectoryRights.Create | DirectoryRights.Delete | DirectoryRights.List,
-                    NoSymlinks: true, NoCrossMount: true),
-            },
-            devices: new Dictionary<string, ResolvedDeviceGrant>(StringComparer.Ordinal),
-            services: new HashSet<string>(StringComparer.Ordinal)),
-        ExecutablePath = ExecutablePath,
-        Arguments =
-        [
-            ExecutablePath,
-            LogDirectory,
-            File.ReadAllText("/proc/sys/kernel/random/boot_id").Trim(),
-            File.ReadAllText("/proc/sys/kernel/osrelease").Trim(),
-            (_persistent ? MaxDiskMiB : MaxMemoryMiB).ToString(CultureInfo.InvariantCulture),
-        ],
-        Uid = UserId,
-        Gid = UserId,
-        OutlivesParent = true,
-        ExtraFdMappings =
-        [
-            new(console, 2),
-            new(control, LogServiceProtocol.ControlFd),
-            new(kernelLog, LogServiceProtocol.KernelLogFd),
-        ],
-    };
+        var directories = new Dictionary<string, ResolvedDirectoryGrant>(StringComparer.Ordinal)
+        {
+            ["log"] = new("log", LogDirectory, DirectoryRights.Read | DirectoryRights.Write | DirectoryRights.Create | DirectoryRights.Delete | DirectoryRights.List,
+                NoSymlinks: true, NoCrossMount: true),
+        };
+        // A granted directory must exist, and PID 1 may have failed to create this one.
+        if (Directory.Exists(KernelLogCopyHeader.DirectoryPath))
+        {
+            directories["early-log"] = new("early-log", KernelLogCopyHeader.DirectoryPath, DirectoryRights.Read | DirectoryRights.List, NoSymlinks: true, NoCrossMount: true);
+        }
+
+        return new ComponentLaunchSpec
+        {
+            Grant = new CapabilityGrant(
+                componentId: ComponentId,
+                generationId: "os",
+                entry: "melody-log",
+                profile: IsolationProfile.App,
+                network: NetworkIsolationMode.None,
+                quota: new ResourceQuota(MemoryBytes: 96L * 1024 * 1024, CpuQuotaPercent: 100, MaxPids: 16, MaxOpenFiles: 256),
+                requireLandlock: true,
+                directories: directories,
+                devices: new Dictionary<string, ResolvedDeviceGrant>(StringComparer.Ordinal),
+                services: new HashSet<string>(StringComparer.Ordinal)),
+            ExecutablePath = ExecutablePath,
+            Arguments =
+            [
+                ExecutablePath,
+                LogDirectory,
+                File.ReadAllText("/proc/sys/kernel/random/boot_id").Trim(),
+                File.ReadAllText("/proc/sys/kernel/osrelease").Trim(),
+                (_persistent ? MaxDiskMiB : MaxMemoryMiB).ToString(CultureInfo.InvariantCulture),
+                KernelLogCopyHeader.DirectoryPath,
+            ],
+            Uid = UserId,
+            Gid = UserId,
+            OutlivesParent = true,
+            ExtraFdMappings =
+            [
+                new(console, 2),
+                new(control, LogServiceProtocol.ControlFd),
+                new(kernelLog, LogServiceProtocol.KernelLogFd),
+            ],
+        };
+    }
 
     internal static void CreateDirectory(string path)
     {

@@ -502,6 +502,41 @@ public sealed class BootstrapControllerTests
     }
 
     [TestMethod]
+    public async Task TheKernelLogIsCopiedWhenNoOtherProcessStoresIt()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-kernel-copy-").FullName;
+        try
+        {
+            var store = new GenerationStore(root, defaultMaxAttempts: 1);
+            InstallFakeGeneration(store, "gen-1");
+            store.RecordPendingGeneration("gen-1");
+            var events = new List<string>();
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                OnMountPersistentStorage = () => { events.Add("mount"); return true; },
+                OnCopyKernelLog = () => events.Add("copy"),
+                OnLaunchSystem = (id, _) =>
+                {
+                    events.Add("launch");
+                    return new FakeSystemHandle(100, id, becomesReady: false, onStop: () =>
+                    {
+                        events.Add("stop");
+                        throw new IOException("A group is still populated.");
+                    });
+                },
+            };
+            var input = new Queue<string>(["status", "poweroff"]);
+            var controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1"), store, platform,
+                new CallbackReader(() => { events.Add("read"); return input.Dequeue(); }), new StringWriter());
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+            // The power can be cut while the console waits. The platform makes the last copy, just before the reboot.
+            CollectionAssert.AreEqual(new[] { "mount", "copy", "launch", "stop", "copy", "copy", "read", "copy", "read" }, events, string.Join(' ', events));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
     public async Task ShutdownCancelsPendingRecoveryReadAndStillSyncs()
     {
         string root = Directory.CreateTempSubdirectory("melody-shutdown-").FullName;
@@ -876,6 +911,10 @@ public sealed class BootstrapControllerTests
 
         public Func<bool>? OnEnterSystemRoot { get; set; }
         public Func<bool>? OnMountPersistentStorage { get; set; }
+        public Action? OnCopyKernelLog { get; set; }
+
+        public void CopyKernelLog() => OnCopyKernelLog?.Invoke();
+
         public Action? OnInstall { get; set; }
 
         public Task<(bool Succeeded, string Message)> InstallToDiskAsync(string targetDiskPath, bool allowOverwrite, CancellationToken cancellationToken)

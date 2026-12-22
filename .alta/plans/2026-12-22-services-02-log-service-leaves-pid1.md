@@ -23,7 +23,7 @@ flowchart LR
     K --> L["melody-log"]
     S -->|"starts, asks, stops"| L
     L --> D[("/melody/log/system.db")]
-    I -.->|"copy, after System has ended"| E["/melody/early-log"]
+    I -.->|"copy, while System does not run"| E["/melody/early-log"]
     E -.->|"read at the next start"| L
 ```
 
@@ -92,18 +92,25 @@ sequenceDiagram
 
 ### The copy that PID 1 makes
 
-The log service cannot store what PID 1 says while no log service runs: a System that never starts, or the last lines before a reboot. So PID 1 copies the kernel log to the disk **each time System has ended**, and once more just before a reboot or power off. There is no condition: every boot test uses this path.
+The log service cannot store what PID 1 says while no log service runs. Today it runs from the mount of `/melody` on, so PID 1 copies the kernel log to the disk at each moment after which these messages could be lost:
+
+- when it has mounted `/melody`, because it can crash before System starts,
+- **each time System has ended**,
+- each time the recovery console waits for a command, because the user may switch the machine off there,
+- just before a reboot or power off.
+
+There is no other condition: every boot test uses this path.
 
 ```text
-melody-kernel-log 1 3f0c2a5e-8d1b-4c60-9a57-0b7e4d1c2f33 7.3.10-0-lts 1797968196121 5120
+melody-kernel-log 1 3f0c2a5e-8d1b-4c60-9a57-0b7e4d1c2f33 7.3.10-0-lts 1797968196121 0000000000000005120
 14,812,1317104,-;melody-init: [log] ...
 ```
 
-The first line contains the version of the format, the boot id, the kernel, the start of the boot in Unix milliseconds, and the number of the last record. The records follow exactly as `/dev/kmsg` returns them.
+The first line contains the version of the format, the boot id, the kernel, the start of the boot in Unix milliseconds, and the number of the last record with 19 digits. The records follow exactly as `/dev/kmsg` returns them.
 
 - **File:** `/melody/early-log/<boot-id>.txt`, written as `.tmp` and then renamed. PID 1 keeps the latest four.
 - **Rights:** the folder belongs to root, and group 901 may read it. PID 1 must never write in a folder that a service controls: a link placed there could make it overwrite any file.
-- **Import:** when the log service opens its database, it reads the first line of each file. It adds the records whose number is higher than the one it has for that boot, and skips the file of the current boot. It imports *before* it adds the row of the current boot, because `logs -1` counts rows.
+- **Import:** when the log service opens its database, it reads the first line of each file. It adds the records whose number is higher than the one it has for that boot, and skips the file of the current boot. It imports *before* it adds the row of the current boot, because `logs -1` counts rows. The row of a boot stays as long as its copy exists, also when all its messages were removed. Otherwise the copy would come back as a new boot.
 
 ### Who answers questions about logs
 
@@ -137,7 +144,7 @@ After each step the system boots and all tests pass.
 - [x] 3. **System writes only there.** `XenoAtom.Melody.System/Program.cs` opens `KernelLog.TryOpen($"melody-system[{Environment.ProcessId}]")` and gives it to `SystemLog.Start`. `LaunchSystem` no longer creates a socket for it. `KernelCommandLine.Diagnostics` comes with this step.
 - [x] 4. **Move the log service.** `LogServiceHost` and its tests go to System, with the changes of the table. Remove from PID 1: `SuperviseLogService`, `WaitWithLogServiceAsync`, the log part of `PollServices`, `StartLogService`/`PollLogService`/`QueryLog` of `IBootstrapPlatform`, the stop in `ExecuteReboot`. Add the operation `logs`, `MelodyGuestChannelClient.LogsAsync` and the tool `guest_logs`.
 - [x] 5. **End in the right order.** `OutlivesParent`, `LogServer` reads the rest when its connection closes, `CgroupManager.WaitUntilEmpty(TimeSpan)`, and `SupervisedSystemProcessHandle.StopAndCleanup` uses it for `melody-last`.
-- [ ] 6. **Copy and import.** `XenoAtom.Melody.Bootstrap/KernelLogCopy.cs`, called at the end of `StopAndCleanup` and in `ExecuteReboot` before the sync. The import in `LogStore`. The log service gets a read-only grant for `/melody/early-log`.
+- [x] 6. **Copy and import.** `XenoAtom.Melody.Bootstrap/KernelLogCopy.cs`, called by the controller at the moments listed above and in `ExecuteReboot` before the sync. The import in `LogStore`. The log service gets a read-only grant for `/melody/early-log`.
 - [x] 7. **Recovery console.** `logs` reads the kernel log through `KernelLogReader`.
 - [ ] 8. **Documents.** `doc/01-design/02-boot-and-self-hosting.md` (Logs, Log Service with a new diagram, Failures of PID 1, kernel parameters, filesystem layout), `06-build-qemu-and-mcp.md` (`logs`, `guest_logs`), `07-open-questions.md` (the role of PID 1).
 
@@ -173,7 +180,7 @@ It is a small plan: one session can do it alone.
 | Decision | Choice | Why |
 | :--- | :--- | :--- |
 | Where early messages go | The kernel log | PID 1 writes there already. It survives the end of every process, keeps the order with the kernel's own messages, and the firmware keeps its end after a kernel panic. |
-| When PID 1 copies it | Always, not only after a failure | One path, used in every boot. It also keeps the last messages of a normal end. |
+| When PID 1 copies it | Always, not only after a failure | One path, used in every boot. It also keeps the last messages of a normal end. Without the copies after the mount and in the recovery console, a crash of PID 1 or a power cut there would lose messages that the log service stores today. |
 | Limits of a message | 900 bytes per line, 5 KiB in total, as `KernelLog` has today | PID 1 and System write few and short messages. Services will use sockets without this limit. |
 | The log service itself | Stays the NativeAOT program `melody-log` | It becomes a CoreCLR service with a contract in plan 5 |
 

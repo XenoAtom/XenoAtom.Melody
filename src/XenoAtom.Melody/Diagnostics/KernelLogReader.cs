@@ -48,6 +48,13 @@ internal readonly record struct KernelRecord(long Sequence, int Facility, LogLev
         return true;
     }
 
+    /// <summary>Reads only the number of a record.</summary>
+    internal static bool TryReadSequence(ReadOnlySpan<byte> data, out long sequence)
+    {
+        sequence = 0;
+        return TryReadNumber(ref data, out _) && TryReadNumber(ref data, out sequence) && sequence >= 0;
+    }
+
     // The device shows each byte below 0x20 or above 0x7e, and the backslash, as \xNN.
     private static string Decode(ReadOnlySpan<byte> text)
     {

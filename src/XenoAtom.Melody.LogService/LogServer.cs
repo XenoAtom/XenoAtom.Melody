@@ -290,7 +290,7 @@ internal sealed class LogServer : IDisposable
 
         return true;
 
-        void ReportOverwritten() => _store.AddOwn(LogLevel.Warn, "The kernel overwrote unread messages.");
+        void ReportOverwritten() => _store.AddOwn(LogLevel.Warn, LogStore.OverwrittenText);
     }
 
     private void StoreKernel(long now, bool all = false)

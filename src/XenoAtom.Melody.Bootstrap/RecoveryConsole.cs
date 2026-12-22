@@ -50,6 +50,9 @@ public sealed class RecoveryConsole
     private readonly Func<string>? _crashesProvider;
     private readonly Func<bool, string?>? _logProvider;
 
+    /// <summary>Gets or sets what to do each time before the console waits for a command.</summary>
+    internal Action? BeforeInput { get; init; }
+
     private Task<string?> ReadLineAsync(CancellationToken cancellationToken) =>
         Task.Run(_input.ReadLine, CancellationToken.None).WaitAsync(cancellationToken);
 
@@ -99,6 +102,7 @@ public sealed class RecoveryConsole
 
         while (!cancellationToken.IsCancellationRequested)
         {
+            BeforeInput?.Invoke();
             await _output.WriteAsync("melody-recovery> ").ConfigureAwait(false);
             await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
 

@@ -94,7 +94,7 @@ PID 1 and Stage 2 log with `XenoAtom.Logging`. `SystemLog.Start` configures the 
 | Memory | Both | The latest 512 KiB | `logs` in the recovery console shows those of PID 1 when the kernel log cannot be read |
 | `/dev/kmsg` | Both | `Info` and above; up to 5 KiB per message, continuations indented | One log with the messages of the kernel, which the [log service](#log-service) stores. Its end survives a panic |
 
-- **Synchronous:** A message is with every writer when the call returns, so the last one before a crash is not lost in a queue. It stays in the kernel log until the log service stores it.
+- **Synchronous:** A message is with every writer when the call returns, so the last one before a crash is not lost in a queue. It stays in the kernel log until the log service stores it, now or from a copy in the next boot.
 - **Name:** The kernel log shows `melody-init` for PID 1 and `melody-system[604]` for Stage 2, with its process id, because it can start several times in one boot.
 - **Never required:** A writer that cannot be opened is left out. A writer that fails does not stop the others, and no failure of the log reaches the boot.
 - **Steps:** `BootEvents` numbers the steps of a boot. The number follows the category (for example, `[bootstrap] #4`) on the console and in the kernel log, so a crash report shows how far the boot came.
@@ -110,15 +110,19 @@ flowchart LR
     K --> L["melody-log"]
     S -->|"starts, asks, stops"| L
     L --> D[("/melody/log/system.db")]
+    I -.->|"copy, while Stage 2 does not run"| E["/melody/early-log"]
+    E -.->|"read at the next boot"| L
 ```
 
 - **Start:** Stage 2 starts it before the display and the devices. If it ends, Stage 2 starts it again after 1 second, then after up to 1 minute if it keeps failing. Stage 2 never waits for it to start, and goes on without it.
 - **Sources:** A process that does not write to the kernel log gets a `SOCK_SEQPACKET` pair of its own. No process of the image uses one yet. Stage 2 creates the pair and tells the service which process has it, so a source cannot claim to be another one. Stage 2 also keeps the receiving end: messages wait there before the service starts and while it restarts. It keeps up to eight ended sources with unread messages, and warns before dropping the oldest socket.
 - **Never blocks:** A source does not wait for the service. When its socket is full, the next packet that fits reports how many messages were lost. A source may store 10,000 messages in 30 seconds. The service reports losses and skipped messages at the end of the window, when the source closes or at shutdown.
 - **Kernel log:** Stage 2 passes `/dev/kmsg` open for reading. The service stores the messages of the kernel, of PID 1 and of Stage 2 from `Info`, each with a limit of its own. It decodes the bytes that `/dev/kmsg` escapes and joins the lines of one message: a message of a process is complete when its next one begins, or 200 ms after its last line. It commits the kernel sequence number with the messages, and never a number inside a message, so a restart neither loses nor repeats one, even after trimming.
-- **Stop:** When PID 1 stops Stage 2, Stage 2 has the service store what is left and mark the boot as ended. A boot without that mark did not end normally.
+- **Stop:** When PID 1 stops Stage 2, Stage 2 has the service store what is left and mark the boot as ended. A boot without that mark did not end normally, or never started the service.
 - **Stage 2 ends first:** When Stage 2 crashes, or ends for a rebuild, the service sees that its connection is closed. It reads until every source is closed, for at most 1 second, commits and ends. It runs in a cgroup of its own, `/sys/fs/cgroup/melody-last`: the kernel does not kill it with Stage 2, and PID 1 gives the processes there 2 seconds before it kills them and starts Stage 2 again. The next service continues after the last number.
-- **Confinement:** It runs as user 901 with Landlock, seccomp, no network and 96 MiB of memory. It can write only in `/melody/log`, which no app can read.
+- **Copy of PID 1:** No service stores what PID 1 says while Stage 2 does not run. So PID 1 copies the kernel log to `/melody/early-log/<boot id>.txt` when it has mounted `/melody`, each time Stage 2 has ended, each time the recovery console waits for a command, and just before a reboot. It replaces the file with a rename and keeps the latest four boots. The first line has the version of the format, the boot, the kernel, the start in Unix milliseconds and the number of the last record. The records follow as `/dev/kmsg` gives them.
+- **Import:** When the service opens its database, it adds the records of these copies that it does not have, for each boot but the running one. It keeps the row of a boot as long as its copy exists, so that a copy whose messages were removed does not come back.
+- **Confinement:** It runs as user 901 with Landlock, seccomp, no network and 96 MiB of memory. It can write only in `/melody/log`, which no app can read, and read `/melody/early-log`, where only PID 1 writes.
 
 | Property of the database | Choice | Reason |
 | :--- | :--- | :--- |
@@ -242,7 +246,7 @@ With no separate OS image, a complete initramfs (`melody-builder build --with-ma
 | `/tmp` | RAM | `tmpfs` | `size=256m,nodev,nosuid,noexec` (`1777`) | Volatile temporary files |
 | `/mnt/os` | same as `/` | `erofs` | `ro,nosuid,nodev` | The image without the filesystems that cover it: the seed of `/melody` (`/mnt/os/melody`) and the source of the booted shared framework in the rollback overlay. It is the same inode as `/`: the supervisor refuses to grant either one to a component |
 | `/usr/dotnet/shared/XenoAtom.Melody.App` *(only after upgrade)* | RAM mountpoints and symlinks | `tmpfs` | `ro,size=1m,nodev,nosuid,noexec` after populating | Mounted dynamically only when `/melody/shared/` holds older persisted framework versions; bind mounts `/mnt/os/.../<booted>` and links `/melody/shared/.../<older>`, both visible to confined components, so rolled-back generations resolve their exact original framework closure |
-| `/melody` | `MelodyData` (direct: partition 2, UEFI: partition 3) or RAM (stateless) | `ext4` (persistent) / `tmpfs` (stateless) | `nosuid,nodev` | Supervisor-owned `bin/gen-<id>/` (`XenoAtom.Melody.System.*` + `generation-manifest.json`, `boot-record.json`), `apps/<id>/` (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, `melody-app.json`), `shared/XenoAtom.Melody.App/<ver>/`, `config/` (`install-manifest.json`, policies), `crash/` (`0700`, [crash reports](#crash-reports), persistent disk only), `log/` (`0700`, owned by the [log service](#log-service)), and per-app `state/` *(optional `src/`, `obj/`, `packages/` only when `melody.mode=selfhost` is used; GPT Partition 1 is the FAT32 `MelodyEFI` ESP, kept unmounted during normal runtime)* |
+| `/melody` | `MelodyData` (direct: partition 2, UEFI: partition 3) or RAM (stateless) | `ext4` (persistent) / `tmpfs` (stateless) | `nosuid,nodev` | Supervisor-owned `bin/gen-<id>/` (`XenoAtom.Melody.System.*` + `generation-manifest.json`, `boot-record.json`), `apps/<id>/` (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, `melody-app.json`), `shared/XenoAtom.Melody.App/<ver>/`, `config/` (`install-manifest.json`, policies), `crash/` (`0700`, [crash reports](#crash-reports), persistent disk only), `log/` (`0700`, owned by the [log service](#log-service)), `early-log/` (`0750`, [copies of the kernel log](#log-service) that PID 1 writes and the log service reads), and per-app `state/` *(optional `src/`, `obj/`, `packages/` only when `melody.mode=selfhost` is used; GPT Partition 1 is the FAT32 `MelodyEFI` ESP, kept unmounted during normal runtime)* |
 
 ### Confined App Filesystem View
 

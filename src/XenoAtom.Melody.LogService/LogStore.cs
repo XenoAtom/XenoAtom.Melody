@@ -17,7 +17,8 @@ namespace XenoAtom.Melody.LogService;
 /// <param name="BootId">The identifier that the kernel gave to this boot.</param>
 /// <param name="Kernel">The release of the kernel.</param>
 /// <param name="RetryDelayMs">How long to wait after the database could not be opened.</param>
-internal sealed record LogStoreOptions(string Directory, long MaxBytes, string BootId, string Kernel, long RetryDelayMs = 10_000)
+/// <param name="CopyDirectory">Where PID 1 keeps the kernel logs of the last boots, or <see langword="null"/>.</param>
+internal sealed record LogStoreOptions(string Directory, long MaxBytes, string BootId, string Kernel, long RetryDelayMs = 10_000, string? CopyDirectory = null)
 {
     /// <summary>
     /// Limits <paramref name="maxBytes"/> to a tenth of the file system. SQLite needs free space even to delete messages, so a log
@@ -61,6 +62,8 @@ internal sealed class LogStore : IDisposable
     private const int PageSize = 4096;
     private const long FlushIntervalMs = 10_000;
 
+    internal const string OverwrittenText = "The kernel overwrote unread messages.";
+
     private const string Schema = """
         CREATE TABLE boot(
             id INTEGER PRIMARY KEY,
@@ -101,6 +104,8 @@ internal sealed class LogStore : IDisposable
     private readonly long _maxPages;
     private readonly List<StoredSource> _sources = [];
     private readonly StoredSource _self;
+    // The boots that have a copy of their kernel log. Their identifiers are valid GUIDs.
+    private readonly List<string> _copiedBoots = [];
     private readonly ArrayBufferWriter<byte> _json = new();
     private readonly Utf8JsonWriter _jsonWriter;
     private Database? _database;
@@ -488,6 +493,9 @@ internal sealed class LogStore : IDisposable
         _freeCount = database.Prepare("PRAGMA freelist_count");
         _deleteOldest = database.Prepare("DELETE FROM log WHERE id <= (SELECT min(id) + (max(id) - min(id)) / 20 FROM log)");
 
+        // Before the row of this boot: a query for an earlier boot counts the rows.
+        ImportCopies();
+
         // The service can start more than once in a boot.
         using (Statement boot = database.Prepare("""
             INSERT INTO boot(boot_id, started, kernel) VALUES(?, ?, ?)
@@ -504,21 +512,90 @@ internal sealed class LogStore : IDisposable
         foreach (StoredSource source in _sources) Register(source);
     }
 
-    private void Register(StoredSource stored)
+    // What PID 1 copied in the earlier boots, when no service stored it any more: a System that never started, or the last messages
+    // before a reboot. The service reads the kernel log of this boot itself.
+    private void ImportCopies()
     {
-        LogSource source = stored.Source;
-        using Statement find = _database!.Prepare("SELECT id FROM source WHERE boot=? AND component=? AND generation=? AND process=? AND pid=?")
-            .Bind(1, _boot).Bind(2, source.Component).Bind(3, source.Generation).Bind(4, source.Process).Bind(5, source.ProcessId);
-        if (find.StepOnce(out long id))
+        _copiedBoots.Clear();
+        if (_options.CopyDirectory is null) return;
+        List<KernelLogCopyFile> copies = KernelLogCopyFile.List(_options.CopyDirectory, static error => Console.Error.WriteLine($"melody-log: {error}"));
+        _copiedBoots.AddRange(copies.Select(static copy => copy.Header.BootId));
+        foreach (KernelLogCopyFile copy in copies)
         {
-            stored.Id = id;
-            return;
+            if (copy.Header.BootId == _options.BootId) continue;
+            try
+            {
+                Import(copy);
+            }
+            catch (Exception ex) when (ex is not DatabaseException { Code: SQLITE_CORRUPT or SQLITE_NOTADB })
+            {
+                // An old message must not prevent the new ones. The next start continues with this copy.
+                Report(ex);
+                if (_database!.InTransaction) _database.Execute("ROLLBACK");
+            }
+        }
+    }
+
+    private void Import(KernelLogCopyFile copy)
+    {
+        KernelLogCopyHeader header = copy.Header;
+        long boot = 0, last = -1;
+        using (Statement find = _database!.Prepare("SELECT id, kernel_sequence FROM boot WHERE boot_id=?").Bind(1, header.BootId))
+        {
+            while (find.Step()) (boot, last) = (find.GetInt64(0), find.GetInt64(1));
         }
 
+        if (last >= header.LastSequence) return;
+        bool isFirst = true;
+        foreach ((IReadOnlyList<KernelMessage> messages, long sequence) in copy.Read(last))
+        {
+            _database.Execute("BEGIN IMMEDIATE");
+            if (boot == 0)
+            {
+                using Statement add = _database.Prepare("INSERT INTO boot(boot_id, started, kernel) VALUES(?, ?, ?)")
+                    .Bind(1, header.BootId).Bind(2, ToMicroseconds(header.Started)).Bind(3, header.Kernel);
+                add.Step();
+                boot = _database.LastInsertedId;
+            }
+
+            // Only for this transaction: RemoveOldest also removes sources without messages.
+            var sources = new Dictionary<LogSource, StoredSource>();
+            if (isFirst && copy.HasGap)
+            {
+                TimeSpan time = messages.Count > 0 ? messages[0].Time : TimeSpan.Zero;
+                Insert(GetSource(_self.Source), header.Started + time, time, LogLevel.Warn, "log", OverwrittenText);
+            }
+
+            isFirst = false;
+            foreach (KernelMessage message in messages)
+            {
+                Insert(GetSource(GetKernelSource(message)), header.Started + message.Time, message.Time, message.Level, message.Logger, message.Text, message.EventId, message.Exception);
+            }
+
+            using (Statement update = _database.Prepare("UPDATE boot SET kernel_sequence=? WHERE id=?").Bind(1, sequence).Bind(2, boot)) update.Step();
+            _database.Execute("COMMIT");
+            RemoveOldest();
+
+            StoredSource GetSource(LogSource source)
+            {
+                if (!sources.TryGetValue(source, out StoredSource? stored)) sources.Add(source, stored = new StoredSource(source) { Id = FindOrAddSource(boot, source) });
+                return stored;
+            }
+        }
+    }
+
+    private void Register(StoredSource stored) => stored.Id = FindOrAddSource(_boot, stored.Source);
+
+    private long FindOrAddSource(long boot, LogSource source)
+    {
+        using Statement find = _database!.Prepare("SELECT id FROM source WHERE boot=? AND component=? AND generation=? AND process=? AND pid=?")
+            .Bind(1, boot).Bind(2, source.Component).Bind(3, source.Generation).Bind(4, source.Process).Bind(5, source.ProcessId);
+        if (find.StepOnce(out long id)) return id;
+
         using Statement add = _database.Prepare("INSERT INTO source(boot, component, generation, process, pid) VALUES(?, ?, ?, ?, ?)")
-            .Bind(1, _boot).Bind(2, source.Component).Bind(3, source.Generation).Bind(4, source.Process).Bind(5, source.ProcessId);
+            .Bind(1, boot).Bind(2, source.Component).Bind(3, source.Generation).Bind(4, source.Process).Bind(5, source.ProcessId);
         add.Step();
-        stored.Id = _database.LastInsertedId;
+        return _database.LastInsertedId;
     }
 
     /// <summary>Starts a transaction, or continues the current one.</summary>
@@ -570,10 +647,12 @@ internal sealed class LogStore : IDisposable
 
         if (!removed) return;
         string live = string.Join(',', _sources.Select(static source => source.Id));
+        // Without its row, the copy of a boot would be read again, as a new boot.
+        string copied = string.Join(',', _copiedBoots.Select(static boot => $"'{boot}'"));
         _database!.Execute(string.Create(CultureInfo.InvariantCulture, $"""
             BEGIN IMMEDIATE;
             DELETE FROM source WHERE id NOT IN ({live}) AND NOT EXISTS (SELECT 1 FROM log WHERE log.source = source.id);
-            DELETE FROM boot WHERE id <> {_boot} AND NOT EXISTS (SELECT 1 FROM source WHERE source.boot = boot.id);
+            DELETE FROM boot WHERE id <> {_boot} AND boot_id NOT IN ({copied}) AND NOT EXISTS (SELECT 1 FROM source WHERE source.boot = boot.id);
             COMMIT
             """));
     }
