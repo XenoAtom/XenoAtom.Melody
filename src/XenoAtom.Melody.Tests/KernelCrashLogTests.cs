@@ -174,6 +174,61 @@ public sealed class KernelCrashLogTests
     }
 
     [TestMethod]
+    public void ConfirmationClearsOnlyTheRecordsSeenAtBoot()
+    {
+        WriteRecord("dmesg-efi_pstore-1", "Panic#1 Part1\nfirst", FirstBoot);
+        WriteRecord("console-ramoops-0", "unrelated", FirstBoot);
+        var log = new KernelCrashLog(Pstore, Run);
+        log.Read();
+        WriteRecord("dmesg-efi_pstore-2", "Oops#1 Part1\ncurrent", SecondBoot);
+        log.Read();
+        Assert.AreEqual(1, log.Crashes.Count);
+        log.SaveAndClear(Disk);
+        log.SaveAndClear(Disk);
+        CollectionAssert.AreEquivalent(new[] { "console-ramoops-0", "dmesg-efi_pstore-2" },
+            Directory.GetFiles(Pstore).Select(Path.GetFileName).ToArray());
+    }
+
+    [TestMethod]
+    public void UnreadableRecordDoesNotHideOrEraseOtherFailures()
+    {
+        WriteRecord("dmesg-efi_pstore-1", "Panic#1 Part1\n" + new string('x', 100_000), FirstBoot);
+        WriteRecord("dmesg-efi_pstore-2", "Panic#1 Part1\nsecond", SecondBoot);
+        var log = new KernelCrashLog(Pstore, Run);
+        Assert.Throws<IOException>(log.Read);
+        Assert.AreEqual("second\n", log.Crashes.Single().Log);
+        log.SaveAndClear(Disk);
+        Assert.AreEqual("dmesg-efi_pstore-1", Path.GetFileName(Directory.GetFiles(Pstore).Single()));
+    }
+
+    [TestMethod]
+    public void NoReportCopyLeavesTheFirmwareIntact()
+    {
+        WriteRecord("dmesg-efi_pstore-1", "Panic#1 Part1\nfirst", FirstBoot);
+        File.WriteAllText(Run, "not a directory");
+        var log = new KernelCrashLog(Pstore, Run);
+        Assert.Throws<Exception>(log.Read);
+        Assert.AreEqual(1, log.Crashes.Count);
+        log.SaveAndClear(null);
+        Assert.AreEqual(1, Directory.GetFiles(Pstore).Length);
+    }
+
+    [TestMethod]
+    public void OneFailedEraseDoesNotPreventTheRest()
+    {
+        WriteRecord("dmesg-efi_pstore-1", "Panic#1 Part1\nfirst", FirstBoot);
+        WriteRecord("dmesg-efi_pstore-2", "Panic#1 Part1\nsecond", SecondBoot);
+        var log = new KernelCrashLog(Pstore, Run);
+        log.Read();
+        string blocked = Directory.EnumerateFiles(Pstore).First();
+        File.Delete(blocked);
+        Directory.CreateDirectory(blocked);
+        Assert.Throws<Exception>(() => log.SaveAndClear(Disk));
+        Assert.IsEmpty(Directory.GetFiles(Pstore));
+        Assert.AreEqual(2, new CrashReportStore(Disk).ListReports().Count);
+    }
+
+    [TestMethod]
     public void WithoutADiskTheReportsStayInMemory()
     {
         WriteRecord("dmesg-efi_pstore-1", "Panic#1 Part1\nfirst", FirstBoot);

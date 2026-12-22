@@ -90,15 +90,16 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
                 : "disabled on the kernel command line";
             if (unavailable is not null) CrashLog.Warn($"The log of a kernel panic will not survive a restart: {unavailable}.");
             _kernelCrashes.Read();
-            foreach (KernelCrash crash in _kernelCrashes.Crashes)
-            {
-                CrashLog.Error(BootEvents.PreviousCrash, $"An earlier boot failed at {crash.Time.UtcDateTime:yyyy-MM-dd HH:mm:ss} UTC ({crash.Reason}): {crash.Cause}");
-            }
         }
         catch (Exception ex)
         {
             // Never required to boot.
-            CrashLog.Error(ex, "The kernel failures of the earlier boots cannot be read.");
+            CrashLog.Error(ex, "Some kernel failures could not be read or copied.");
+        }
+
+        foreach (KernelCrash crash in _kernelCrashes.Crashes)
+        {
+            CrashLog.Error(BootEvents.PreviousCrash, $"An earlier boot failed at {crash.Time.UtcDateTime:yyyy-MM-dd HH:mm:ss} UTC ({crash.Reason}): {crash.Cause}");
         }
     }
 
