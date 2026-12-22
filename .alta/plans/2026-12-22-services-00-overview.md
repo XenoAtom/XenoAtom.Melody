@@ -92,6 +92,11 @@ All projects for `net11.0` compile with runtime async. It is off today. One plac
 > [!WARNING]
 > With NativeAOT on musl, runtime async fails on the **main thread** when many calls complete one inside the other: the runtime does not know how much stack is left there. A loop therefore runs on a thread of its own.
 
+Two habits keep the contracts simple and robust:
+
+- **`Watch…Async` gives states, not single changes.** The first value is the current state, each later one is the whole state after a change. A slow reader may skip some. The method has `[Idempotent]`, so the stream goes on by itself when the service starts again. A stream of events, such as keys, is called `Read…Async` and ends with its service.
+- **A message has at most 64 KiB.** What can become larger is a stream, whose values go in several messages, or a descriptor.
+
 ### 4. Arrays instead of spans in a method with an `await`
 
 The compiler of SDK 11.0.101 does not report a `Span<T>` that is used after an `await` with runtime async ([roslyn#86469](https://github.com/dotnet/roslyn/issues/86469)). The program compiles, and the content of the span is lost.
