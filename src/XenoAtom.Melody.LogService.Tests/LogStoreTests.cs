@@ -348,6 +348,51 @@ public sealed class LogStoreTests
         store.End();
     }
 
+    [TestMethod]
+    public void ALogContinuesOnceAFullDiskHasSpaceAgain()
+    {
+        if (!OperatingSystem.IsLinux() || !Environment.IsPrivilegedProcess) Assert.Inconclusive("Needs Linux and root, to mount a small file system.");
+        const long MaxBytes = 16 * 1024 * 1024;
+        Run("mount", "-t", "tmpfs", "-o", "size=8m", "tmpfs", _directory);
+        try
+        {
+            Assert.AreEqual(8 * 1024 * 1024 / 10, LogStoreOptions.LimitToFileSystem(_directory, MaxBytes));
+            using var store = new LogStore(new LogStoreOptions(_directory, MaxBytes, "boot-1", "6.0", RetryDelayMs: 0));
+            StoredSource source = store.AddSource(Init);
+            Add(store, source, 1, LogLevel.Info, "before");
+            store.Commit();
+
+            string other = Path.Combine(_directory, "other");
+            Assert.ThrowsExactly<IOException>(() =>
+            {
+                using FileStream file = File.Create(other, bufferSize: 0);
+                while (true) file.Write(new byte[4096]);
+            });
+            string text = new('x', 1000);
+            for (int i = 0; i < 1000; i++) Add(store, source, 2, LogLevel.Info, text);
+            store.Commit();
+            Assert.IsTrue(store.HasPending, "The loss is not reported yet.");
+
+            File.Delete(other);
+            Add(store, source, 3, LogLevel.Info, "after");
+            string[] lines = [.. store.Query(new LogQuery(1, 0, false, 1000))];
+            foreach (string expected in (string[])["before", "after", "messages were lost: the log could not be written."])
+                Assert.IsTrue(lines.Any(line => line.EndsWith(expected, StringComparison.Ordinal)), expected);
+            Assert.IsFalse(File.Exists(FilePath + LogStore.DamagedSuffix));
+        }
+        finally
+        {
+            Run("umount", _directory);
+        }
+
+        static void Run(string program, params string[] arguments)
+        {
+            using var process = System.Diagnostics.Process.Start(program, arguments);
+            process.WaitForExit();
+            Assert.AreEqual(0, process.ExitCode, program);
+        }
+    }
+
     private string FilePath => Path.Combine(_directory, LogStore.FileName);
 
     private LogStore Open(string bootId, long maxBytes = 16 * 1024 * 1024) => new(new LogStoreOptions(_directory, maxBytes, bootId, "6.0"));

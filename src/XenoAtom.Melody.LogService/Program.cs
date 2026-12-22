@@ -27,7 +27,7 @@ public static class Program
 
         try
         {
-            using var store = new LogStore(new LogStoreOptions(args[0], maxMiB * 1024L * 1024, args[1], args[2]));
+            using var store = new LogStore(new LogStoreOptions(args[0], LogStoreOptions.LimitToFileSystem(args[0], maxMiB * 1024L * 1024), args[1], args[2]));
             store.AddOwn(LogLevel.Info, "The log service started.");
             using var server = new LogServer(store, new OwnedFd(LogServiceProtocol.ControlFd), new OwnedFd(LogServiceProtocol.KernelLogFd));
             server.Run();

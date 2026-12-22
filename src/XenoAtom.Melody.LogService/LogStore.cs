@@ -17,7 +17,25 @@ namespace XenoAtom.Melody.LogService;
 /// <param name="MaxBytes">The size to keep. The oldest messages go first.</param>
 /// <param name="BootId">The identifier that the kernel gave to this boot.</param>
 /// <param name="Kernel">The release of the kernel.</param>
-internal sealed record LogStoreOptions(string Directory, long MaxBytes, string BootId, string Kernel);
+/// <param name="RetryDelayMs">How long to wait after the database could not be opened.</param>
+internal sealed record LogStoreOptions(string Directory, long MaxBytes, string BootId, string Kernel, long RetryDelayMs = 10_000)
+{
+    /// <summary>
+    /// Limits <paramref name="maxBytes"/> to a tenth of the file system. SQLite needs free space even to delete messages, so a log
+    /// that filled the disk by itself could not make room for new ones.
+    /// </summary>
+    internal static long LimitToFileSystem(string directory, long maxBytes)
+    {
+        try
+        {
+            return Math.Min(maxBytes, new DriveInfo(directory).TotalSize / 10);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return maxBytes;
+        }
+    }
+}
 
 /// <summary>A source of this boot in the store.</summary>
 internal sealed class StoredSource(LogSource source)
@@ -42,7 +60,6 @@ internal sealed class LogStore : IDisposable
     private const int ApplicationId = 0x4D4C4F47; // "MLOG"
     private const int SchemaVersion = 1;
     private const int PageSize = 4096;
-    private const long RetryDelayMs = 10_000;
     private const long FlushIntervalMs = 10_000;
 
     private const string Schema = """
@@ -121,7 +138,7 @@ internal sealed class LogStore : IDisposable
         if (now < FlushAt) return;
         Commit();
         if (now < FlushAt) return;
-        FlushAt = now + RetryDelayMs;
+        FlushAt = now + _options.RetryDelayMs;
         Run(() =>
         {
             if (_database!.GetInt64("PRAGMA wal_checkpoint(PASSIVE)") != 0) return;
@@ -393,7 +410,7 @@ internal sealed class LogStore : IDisposable
             }
         }
 
-        _retryAt = Environment.TickCount64 + RetryDelayMs;
+        _retryAt = Environment.TickCount64 + _options.RetryDelayMs;
         return false;
     }
 

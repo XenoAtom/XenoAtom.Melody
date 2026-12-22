@@ -124,7 +124,7 @@ flowchart LR
 | Journal | Write-ahead log, exclusive lock | Few flushes, and no shared memory: only the service opens the file |
 | Flushes | `synchronous=NORMAL`, and `FULL` for the start of a boot and for errors. A checkpoint flushes outstanding commits after 10 seconds, even if logging goes quiet | A power failure or a panic can undo the commits since the last flush, but does not damage the database |
 | Transactions | At most one per second, at once after an error | Each message on its own would wear the disk |
-| Size | 256 MiB on a disk, 16 MiB in memory. The oldest messages go first | Freed pages are used again, so the file needs no vacuum |
+| Size | 256 MiB on a disk, 16 MiB in memory, and at most a tenth of the file system. The oldest messages go first | Freed pages are used again, so the file needs no vacuum |
 | Damage | The file is renamed to `system.db.damaged` and a new one starts | A log must not stop the logging |
 
 In a stateless boot the database is in memory, and lost at the restart. A first boot from a USB stick with a data partition stores the log there, including the messages from before the partition was formatted. An installation starts a new database on the new disk. It gets the messages that no service has read yet, such as those of a boot that could not mount its storage, but not those that are already in another database.
