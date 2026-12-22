@@ -71,6 +71,14 @@ public sealed class ClientSurfaceEntry : IDisposable
     }
 
     /// <summary>
+    /// Attempts to borrow backing FD <paramref name="index"/> of a surface that its client can replace at any time.
+    /// </summary>
+    /// <param name="index">Zero-based backing FD index.</param>
+    /// <param name="lease">Receives the lease when the surface is still registered.</param>
+    /// <returns><see langword="true"/> if the FD is leased; <see langword="false"/> if the surface has been disposed.</returns>
+    public bool TryBorrowBackingFd(int index, out FdLease lease) => _backingFds[index].TryBorrow(out lease);
+
+    /// <summary>
     /// Attempts to borrow a scoped <see cref="FdLease"/> for the optional acquire fence FD.
     /// </summary>
     /// <param name="lease">Receives the lease when present.</param>

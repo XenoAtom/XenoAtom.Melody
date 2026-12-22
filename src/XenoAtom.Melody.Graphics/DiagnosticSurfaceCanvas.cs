@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using XenoAtom.Melody.Graphics.Compositor;
 
 namespace XenoAtom.Melody.Graphics;
 
@@ -42,6 +43,7 @@ public static class DiagnosticSurfaceCanvas
         DiagnosticRect HeaderRect,
         DiagnosticRect ProgressBarRect,
         DiagnosticRect LeftPanelRect,
+        DiagnosticRect AppSurfaceRect,
         DiagnosticRect RightPanelRect,
         DiagnosticRect FooterRect,
         DiagnosticRect PingButton,
@@ -70,6 +72,14 @@ public static class DiagnosticSurfaceCanvas
             _ => default,
         };
     }
+
+    /// <summary>
+    /// Computes where the surface of an application is drawn: the part of the status panel below its text.
+    /// </summary>
+    /// <param name="width">Display width in pixels.</param>
+    /// <param name="height">Display height in pixels.</param>
+    /// <returns>The rectangle of the surface, at most 960x540, or an empty one when the display is too small.</returns>
+    public static DiagnosticRect GetAppSurfaceRect(int width, int height) => ComputeLayout(width, height).AppSurfaceRect;
 
     /// <summary>
     /// Tests whether pointer coordinates (<paramref name="x"/>, <paramref name="y"/>) hit one of the interactive dashboard buttons.
@@ -219,6 +229,11 @@ public static class DiagnosticSurfaceCanvas
         {
             ly += lineStep;
             DrawKeyValueWrapped(rgbaBuffer, width, height, lx, ly, "GPU NOTE:", state.DisplayDiagnosticNote, palette, s, leftClip, lineStep, maxLines: 2);
+        }
+
+        if (state.AppFrame is { Width: > 0 } appFrame)
+        {
+            DrawAppFrame(rgbaBuffer, width, height, layout.AppSurfaceRect, appFrame, palette.Accent);
         }
 
         // 5. Right Panel: Interactive Controls & Live Input Monitor
@@ -566,6 +581,25 @@ public static class DiagnosticSurfaceCanvas
         DrawTextClipped(rgbaBuffer, width, height, tx, ty, label, palette.ButtonText, scale, rect);
     }
 
+    private static void DrawAppFrame(Span<byte> rgbaBuffer, int width, int height, DiagnosticRect rect, ClientSurfaceFrame frame, RgbaColor border)
+    {
+        if (frame.Width > rect.Width || frame.Height > rect.Height)
+        {
+            return;
+        }
+
+        // The rectangle is inside the display, so the rows don't need any clipping
+        int x = rect.X + (rect.Width - frame.Width) / 2;
+        int y = rect.Y + (rect.Height - frame.Height) / 2;
+        int rowBytes = frame.Width * 4;
+        ReadOnlySpan<byte> pixels = frame.Pixels;
+        for (int row = 0; row < frame.Height; row++)
+        {
+            pixels.Slice(row * rowBytes, rowBytes).CopyTo(rgbaBuffer[(((y + row) * width + x) * 4)..]);
+        }
+        StrokeRect(rgbaBuffer, width, height, new DiagnosticRect(x - 1, y - 1, frame.Width + 2, frame.Height + 2), border, 1);
+    }
+
     private static DashboardLayout ComputeLayout(int width, int height)
     {
         if (width <= 0 || height <= 0)
@@ -610,6 +644,15 @@ public static class DiagnosticSurfaceCanvas
         rebuildBtn = Clip(rebuildBtn, width, footerRect.Y);
 
         int lineStep = (BitmapFont8x8.GlyphHeight + 4) * scale;
+
+        // Below the title, the 10 lines and the note of 2 lines of the status panel
+        int appTop = leftPanel.Y + innerPad + (lineStep * 13) + (8 * scale);
+        int appW = Math.Min(960, leftPanel.Width - innerPad * 2);
+        int appH = Math.Min(540, Math.Min(leftPanel.Y + leftPanel.Height, footerRect.Y) - innerPad - appTop);
+        var appSurface = appW >= 64 && appH >= 64
+            ? new DiagnosticRect(leftPanel.X + (leftPanel.Width - appW) / 2, appTop, appW, appH)
+            : default;
+
         int typedBoxY = btnY + btnH + (14 * scale) + lineStep * 2;
         var typedBox = new DiagnosticRect(
             rightPanel.X + innerPad,
@@ -622,6 +665,7 @@ public static class DiagnosticSurfaceCanvas
             headerRect,
             progressRect,
             leftPanel,
+            appSurface,
             rightPanel,
             footerRect,
             pingBtn,

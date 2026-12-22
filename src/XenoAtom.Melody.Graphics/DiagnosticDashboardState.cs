@@ -1,3 +1,5 @@
+using XenoAtom.Melody.Graphics.Compositor;
+
 namespace XenoAtom.Melody.Graphics;
 
 /// <summary>
@@ -86,6 +88,9 @@ public sealed class DiagnosticDashboardState
 
     /// <summary>Gets or sets the current in-guest self-build status summary.</summary>
     public string SelfBuildStatus { get; set; } = "READY (offline SDK verified)";
+
+    /// <summary>Gets or sets the application frame shown in <see cref="DiagnosticSurfaceCanvas.GetAppSurfaceRect"/>, if any.</summary>
+    public ClientSurfaceFrame? AppFrame { get; set; }
 
     /// <summary>Gets or sets the current rendered frame counter.</summary>
     public ulong FrameIndex { get; set; }
