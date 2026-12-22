@@ -47,7 +47,9 @@ public sealed class DemoAppProtocolTests
     [TestMethod]
     public void SandboxProbe_DoesNotTreatMissingFilesOrUnsupportedHostsAsConfinement()
     {
-        CollectionAssert.AreEqual(new[] { "/" }, DemoAppClient.DefaultForbiddenPaths.ToArray());
+        // The broker checks that the app reports "/", the last path.
+        CollectionAssert.AreEqual(new[] { "/melody/bin", "/sbin", "/mnt/os/melody/bin", "/mnt/os", "/" },
+            DemoAppClient.DefaultForbiddenPaths.ToArray());
         Assert.IsNull(DemoAppClient.ResolveProbeSocketPath([]));
         Assert.AreEqual("/run/host.sock", DemoAppClient.ResolveProbeSocketPath(["--probe-socket", "/run/host.sock"]));
         Assert.ThrowsExactly<ArgumentException>(() => DemoAppClient.ResolveProbeSocketPath(["--probe-socket"]));
@@ -89,6 +91,23 @@ public sealed class DemoAppProtocolTests
         finally
         {
             root.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void DemoApp_ReadOnlyPathsNeverContainTheRootOrAForbiddenPath()
+    {
+        IReadOnlyList<string> granted = DemoAppLauncher.GetReadOnlyRuntimePaths("/usr/dotnet", "/melody/apps/melody.demo");
+        CollectionAssert.AreEquivalent(new[]
+        {
+            "/usr/dotnet", "/melody/shared", "/usr/lib", "/lib", "/etc", "/usr/share/icu", "/usr/share/vulkan",
+            "/proc", "/sys/devices/system/cpu", "/sys/fs/cgroup", "/dev/null", "/dev/zero", "/dev/urandom",
+            "/melody/apps/melody.demo",
+        }, granted.ToArray());
+        foreach (string forbidden in DemoAppClient.DefaultForbiddenPaths)
+        {
+            // A grant opens the granted directory and everything below it.
+            Assert.IsFalse(granted.Any(path => path == "/" || path == forbidden || forbidden.StartsWith(path + "/", StringComparison.Ordinal)), forbidden);
         }
     }
 

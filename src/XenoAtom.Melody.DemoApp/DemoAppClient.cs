@@ -44,8 +44,12 @@ public sealed record DemoAppExecutionResult(
 /// </summary>
 public static class DemoAppClient
 {
-    /// <summary>Forbidden paths probed during the negative sandbox self-check.</summary>
-    public static readonly IReadOnlyList<string> DefaultForbiddenPaths = Array.AsReadOnly(new[] { "/" });
+    /// <summary>
+    /// Forbidden paths probed during the negative sandbox self-check: the generations and the tools of the system, the view of
+    /// the OS image, which is the same inode as <c>/</c>, and last <c>/</c>, which the broker expects in the report.
+    /// </summary>
+    public static readonly IReadOnlyList<string> DefaultForbiddenPaths =
+        Array.AsReadOnly(new[] { "/melody/bin", "/sbin", "/mnt/os/melody/bin", "/mnt/os", "/" });
 
     /// <summary>
     /// Resolves the inherited IPC socket FD from CLI arguments (<c>--ipc-fd &lt;n&gt;</c>),
@@ -102,7 +106,7 @@ public static class DemoAppClient
     /// Performs the negative sandbox self-check by attempting to open forbidden paths outside the component's
     /// granted directory using Linux <c>openat2(2)</c>. Succeeds ONLY if EVERY probed path is denied by the kernel
     /// with Landlock's <see cref="LinuxError.PermissionDenied"/>.
-    /// The default probes the known-existing root directory, not a missing file or a DAC-protected secret.
+    /// The default probes directories that exist and that every user can read, not a missing file or a DAC-protected secret.
     /// </summary>
     /// <param name="forbiddenPaths">The paths that must not be opened, or <see langword="null"/> for <see cref="DefaultForbiddenPaths"/>.</param>
     public static SandboxProbeResult RunNegativeSandboxProbe(IReadOnlyList<string>? forbiddenPaths = null)

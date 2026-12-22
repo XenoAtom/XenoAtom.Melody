@@ -115,7 +115,7 @@ public sealed class InitramfsBuilder
         "/lib/firmware",
         "/usr",
         "/usr/lib",
-        "/mnt",
+        "/mnt/os",
         "/melody",
         "/melody/apps",
     ];

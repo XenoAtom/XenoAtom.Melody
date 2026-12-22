@@ -341,24 +341,7 @@ public sealed class DemoAppLauncher
                         .. live is null ? Array.Empty<string>() : ["--live", string.Create(CultureInfo.InvariantCulture, $"{live.Width}x{live.Height}")],
                     ],
                     Environment = env,
-                    ReadOnlyRuntimePaths =
-                    [
-                        _options.DotnetRoot,
-                        MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot,
-                        "/mnt/os",
-                        "/usr/lib",
-                        "/lib",
-                        "/etc",
-                        "/usr/share/icu",
-                        "/usr/share/vulkan", // Manifests of the Vulkan drivers: without device access, only Lavapipe works
-                        "/proc",
-                        "/sys/devices/system/cpu",
-                        "/sys/fs/cgroup",
-                        "/dev/null",
-                        "/dev/zero",
-                        "/dev/urandom",
-                        demoDir,
-                    ],
+                    ReadOnlyRuntimePaths = GetReadOnlyRuntimePaths(_options.DotnetRoot, demoDir),
                     Uid = _options.UnprivilegedUid,
                     Gid = _options.UnprivilegedGid,
                     WorkingDirectory = appDataDir,
@@ -510,6 +493,28 @@ public sealed class DemoAppLauncher
             throw;
         }
     }
+
+    /// <summary>
+    /// Gets what the app may read besides its own data: the runtime, its libraries and data, and its own directory.
+    /// Never add <c>/</c> or <c>/mnt/os</c>, which is the same inode: Landlock would open the whole system.
+    /// </summary>
+    internal static IReadOnlyList<string> GetReadOnlyRuntimePaths(string dotnetRoot, string appDirectory) =>
+    [
+        dotnetRoot,
+        MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot,
+        "/usr/lib",
+        "/lib",
+        "/etc",
+        "/usr/share/icu",
+        "/usr/share/vulkan", // Manifests of the Vulkan drivers: without device access, only Lavapipe works
+        "/proc",
+        "/sys/devices/system/cpu",
+        "/sys/fs/cgroup",
+        "/dev/null",
+        "/dev/zero",
+        "/dev/urandom",
+        appDirectory,
+    ];
 
     private static string FormatVerifiedSummary(DemoAppRunResult result) =>
         $"PASS ({result.SurfaceWidth}x{result.SurfaceHeight} sealed memfd, sandbox denial verified)";
