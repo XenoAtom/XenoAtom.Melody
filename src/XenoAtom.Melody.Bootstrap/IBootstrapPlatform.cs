@@ -30,7 +30,8 @@ public interface ISystemProcessHandle : IDisposable
     bool TryPollExit(out int exitCode);
 
     /// <summary>
-    /// Cleanly terminates Stage 2 and waits for its end, then tears down its cgroup and those of its components.
+    /// Stops Stage 2 and attempts bounded cleanup of its cgroup and those of its components.
+    /// The controller logs cleanup failures without retrying the stop or changing the exit status.
     /// </summary>
     void StopAndCleanup();
 }

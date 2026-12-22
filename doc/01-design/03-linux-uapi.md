@@ -46,13 +46,14 @@ Prefer distinct host UIDs plus mount/IPC/network isolation for the first profile
 
 | Flag | Effect |
 | :--- | :--- |
-| `CLONE_PIDFD_AUTOKILL` | The kernel sends `SIGKILL` to the process when the pidfd returned by `clone3` is closed, thus also when the supervisor crashes. Only this open file has the effect: a pidfd from `pidfd_open` does not |
+| `CLONE_PIDFD_AUTOKILL` | The kernel sends `SIGKILL` to the process when the last reference to the pidfd returned by `clone3` is closed, thus also when the supervisor crashes. A pidfd from `pidfd_open` neither causes nor delays the kill |
 | `CLONE_AUTOREAP` | The kernel reaps the process, which `CLONE_PIDFD_AUTOKILL` requires. It sends no `SIGCHLD`, leaves no zombie, and `waitid` never returns it |
 | `CLONE_NNP` | `no_new_privs` is set from the start, including for Stage 2 |
 
-- **Exit status:** `PidFd.WaitForExit` waits for `POLLHUP` on the pidfd and reads the status with `PIDFD_GET_INFO`. The status stays readable as long as the pidfd is open.
-- **Ownership:** The supervisor holds the only lasting reference to the pidfd: it is `CLOEXEC`, and Melody neither duplicates nor sends it. A process spawned at the same time holds a copy until its `execveat`. A finalized handle also kills its process, so keep `SupervisedProcess` referenced.
-- **Descendants:** The kill reaches the threads of the process, not the processes it started. Those stay in the cgroup of the component, which its supervisor kills. When Stage 2 ends, PID 1 kills and removes every cgroup beneath `/sys/fs/cgroup/melody`.
+- **Exit status:** `PidFd.WaitForExit` waits for `POLLHUP` on the pidfd, which tells that the kernel reaped the process, and reads the status with `PIDFD_GET_INFO`. The status stays readable as long as the pidfd is open.
+- **Ownership:** The supervisor holds the only lasting reference to the pidfd: it is `CLOEXEC`, and Melody neither duplicates nor sends it. A process spawned at the same time holds a copy until its `execveat`. Disposing or finalizing `SupervisedProcess` closes the pidfd once its leases end, so keep the handle referenced.
+- **Stopping:** After `SIGKILL`, a supervisor waits at most three seconds, because a process stuck in the kernel cannot end. It is an error when the end of a build worker or a formatter is not confirmed, so nothing uses a disk or an output that is still being written.
+- **Descendants:** The kill reaches the threads of the process, not the processes it started. Those stay in the cgroup of the component, which its supervisor kills. When Stage 2 ends, PID 1 kills every cgroup beneath `/sys/fs/cgroup/melody`, waits at most three seconds for all of them together, and removes them. It logs a failure and restarts Stage 2 anyway.
 - **`PR_SET_PDEATHSIG` is not used:** it follows the thread that spawned the child, and the .NET thread pool retires its threads.
 
 `XenoAtom.Linux` leaves these flags to the caller; without them, a child is a normal one that its parent reaps with `PidFd.WaitId`.
@@ -105,7 +106,7 @@ No `liburing` dependency is required to map SQ/CQ rings, but correctness is a su
 
 ## Verification
 
-Windows/macOS can build managed code and the shim and run codec/layout tests, but cannot validate Linux semantics. Run native ABI comparison and integration suites in Linux/QEMU on both architectures and both libc substrates. Cover spawn failure cleanup, inheritance, concurrent FD disposal, sandbox denial, async cancellation, and kernel-feature absence. Record skipped host-only tests distinctly.
+Windows/macOS can build managed code and the shim and run codec/layout tests, but cannot validate Linux semantics. Run native ABI comparison and integration suites in Linux/QEMU on both architectures and both libc substrates. Cover spawn failure cleanup, inheritance, concurrent FD disposal, sandbox denial, async cancellation, and kernel-feature absence. Record skipped host-only tests distinctly. The tests of a confined build worker need root and a cgroup to write to: run them in a disposable VM with Linux 7.1 or later and `MELODY_TEST_CGROUP_ROOT=/sys/fs/cgroup`.
 
 [^autokill]: [`CLONE_AUTOREAP`, `CLONE_NNP` and `CLONE_PIDFD_AUTOKILL`](https://lwn.net/Articles/1059673/); [checks in `kernel/fork.c`](https://github.com/torvalds/linux/blob/v7.3/kernel/fork.c).
 [^userns]: [Linux user namespace mapping and synchronization rules](https://man7.org/linux/man-pages/man7/user_namespaces.7.html).

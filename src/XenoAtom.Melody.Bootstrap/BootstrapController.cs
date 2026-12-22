@@ -300,8 +300,6 @@ public sealed class BootstrapController
                     : $"Generation '{generationId}' timed out waiting for readiness heartbeat ({_config.GraceSeconds}s).";
 
                 _logger.Error("supervisor", reason);
-                process.StopAndCleanup();
-                ReapOrphans();
                 _generationStore.RecordLaunchFailure(generationId, reason);
                 return;
             }
@@ -320,8 +318,7 @@ public sealed class BootstrapController
                     if (exitCode == RebuildRequestedExitCode)
                     {
                         _logger.Info("supervisor", $"Stage 2 generation '{generationId}' requested live rebuild (exitCode={exitCode}); cleaning up and rebuilding.");
-                        process.StopAndCleanup();
-                        ReapOrphans();
+                        StopAndCleanup();
                         if (_config.CanSelfHostRebuild)
                         {
                             await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
@@ -332,8 +329,6 @@ public sealed class BootstrapController
 
                     string crashReason = $"Stage 2 generation '{generationId}' exited unexpectedly (exitCode={exitCode}).";
                     _logger.Error("supervisor", crashReason);
-                    process.StopAndCleanup();
-                    ReapOrphans();
                     _generationStore.RecordLaunchFailure(generationId, crashReason);
                     return;
                 }
@@ -343,26 +338,37 @@ public sealed class BootstrapController
 
             // Clean shutdown requested while Stage 2 was healthy.
             _logger.Info("supervisor", $"Stopping Stage 2 generation '{generationId}' for shutdown...");
-            process.StopAndCleanup();
-            ReapOrphans();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            process?.StopAndCleanup();
-            ReapOrphans();
         }
         catch (Exception ex)
         {
             string reason = $"Failed to launch generation '{generationId}': {ex.Message}";
             _logger.Error("supervisor", reason);
-            process?.StopAndCleanup();
-            ReapOrphans();
             _generationStore.RecordLaunchFailure(generationId, reason);
         }
         finally
         {
+            StopAndCleanup();
+        }
+
+        void StopAndCleanup()
+        {
+            if (process is null) return;
+            var handle = process;
+            process = null; // Stop exactly once, including before a rebuild starts a worker.
             Volatile.Write(ref _activeGenerationId, null);
-            process?.Dispose();
+            try
+            {
+                using (handle) handle.StopAndCleanup();
+            }
+            catch (Exception ex)
+            {
+                // A cleanup fault is not a launch failure and must never escape PID 1's supervision loop.
+                _logger.Warn("supervisor", $"Incomplete cleanup of generation '{generationId}': {ex.Message}");
+            }
+            ReapOrphans();
         }
     }
 

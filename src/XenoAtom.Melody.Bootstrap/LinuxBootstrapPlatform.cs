@@ -918,9 +918,16 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
         public void StopAndCleanup()
         {
-            _process.StopAndReap();
-            // Stage 2 removes the cgroups of its components itself, unless it crashed.
-            _cgroupManager.KillAndRemoveAllCgroups(TimeSpan.FromSeconds(3));
+            try
+            {
+                // When Stage 2 has already exited, include its cgroup in the same drain budget.
+                if (!_process.TryPollExit(out _)) _process.StopAndReap();
+            }
+            finally
+            {
+                // Even if Stage 2's own group failed to drain, try every component it left behind.
+                _cgroupManager.KillAndRemoveAllCgroups(TimeSpan.FromSeconds(3));
+            }
         }
 
         public void Dispose() => _process.Dispose();

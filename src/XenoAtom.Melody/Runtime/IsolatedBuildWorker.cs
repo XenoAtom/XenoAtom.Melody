@@ -417,6 +417,10 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
     }
 
     /// <inheritdoc />
+    /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
+    /// <exception cref="LinuxException">Worker setup or termination failed.</exception>
+    /// <exception cref="TimeoutException">The worker or its descendants did not drain after being killed.</exception>
+    /// <exception cref="IOException">A required cgroup or filesystem operation failed.</exception>
     public Task<BuildProcessResult> RunAsync(BuildProcessInvocation invocation, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(invocation);
@@ -443,6 +447,7 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
         OwnedFd? workdirFd = null;
         OwnedFd? devNullFd = null;
         SpawnResult? child = null;
+        bool reaped = false;
 
         try
         {
@@ -518,27 +523,28 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
                 SeccompFilter = seccomp,
             };
 
-            SpawnResult spawnResult = child = LinuxSpawn.Spawn(spawnOpts);
+            cancellationToken.ThrowIfCancellationRequested();
+            child = LinuxSpawn.Spawn(spawnOpts);
+            writeLease.Dispose();
             pipeWrite.Dispose();
             pipeWrite = null;
             cgroupFd?.Dispose();
             cgroupFd = null;
 
-            if (!spawnResult.IsSuccess || spawnResult.PidFd is null)
+            if (!child.IsSuccess || child.PidFd is null)
             {
-                return new BuildProcessResult(-1, $"Build worker spawn failed at {ComponentSupervisor.DescribeSpawnFailure(spawnResult)}", false);
+                return new BuildProcessResult(-1, $"Build worker spawn failed at {ComponentSupervisor.DescribeSpawnFailure(child)}", false);
             }
 
             var output = new StringBuilder();
             byte[] buf = ArrayPool<byte>.Shared.Rent(4096);
             long deadline = Environment.TickCount64 + (long)invocation.Timeout.TotalMilliseconds;
-            bool timedOut = false;
-            int exitCode = -1;
+            int exitCode;
 
             try
             {
                 using FdLease readLease = pipeRead.Borrow();
-                using FdLease pidLease = spawnResult.PidFd.Borrow();
+                using FdLease pidLease = child.PidFd.Borrow();
 
                 while (true)
                 {
@@ -568,23 +574,14 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
                     }
                     if (waitRes.Value is { } status)
                     {
+                        reaped = true;
                         exitCode = status.ExitCode;
                         break;
                     }
 
-                    if (cancellationToken.IsCancellationRequested || Environment.TickCount64 >= deadline)
-                    {
-                        timedOut = !cancellationToken.IsCancellationRequested;
-                        _ = PidFd.SendSignal(pidLease.Fd, 9);
-                        if (cgroupPath is not null)
-                        {
-                            _cgroupManager.KillAndRemoveCgroup(cgroupPath, TimeSpan.FromSeconds(2));
-                        }
-
-                        _ = PidFd.WaitForExit(pidLease.Fd, Timeout.InfiniteTimeSpan);
-                        cancellationToken.ThrowIfCancellationRequested();
-                        break;
-                    }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (Environment.TickCount64 >= deadline)
+                        return new BuildProcessResult(-1, output.ToString(), true);
                 }
 
                 // Final pipe drain after exit.
@@ -601,7 +598,7 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
                     output.Append(chunk.AsSpan(0, take));
                 }
 
-                return new BuildProcessResult(exitCode, output.ToString(), timedOut);
+                return new BuildProcessResult(exitCode, output.ToString(), false);
             }
             finally
             {
@@ -610,22 +607,21 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
         }
         finally
         {
-            if (child?.PidFd is { } pidFd)
+            try
             {
-                using var pid = pidFd.Borrow();
-                _ = PidFd.SendSignal(pid.Fd, 9);
-                _ = PidFd.WaitForExit(pid.Fd, Timeout.InfiniteTimeSpan);
+                ComponentSupervisor.FinishChild(child, reaped);
             }
-            child?.Dispose();
-            devNullFd?.Dispose();
-            landlockFd?.Dispose();
-            workdirFd?.Dispose();
-            pipeWrite?.Dispose();
-            pipeRead?.Dispose();
-            cgroupFd?.Dispose();
-            if (cgroupPath is not null)
+            finally
             {
-                _cgroupManager.KillAndRemoveCgroup(cgroupPath, TimeSpan.FromSeconds(2));
+                devNullFd?.Dispose();
+                landlockFd?.Dispose();
+                workdirFd?.Dispose();
+                pipeWrite?.Dispose();
+                pipeRead?.Dispose();
+                cgroupFd?.Dispose();
+                // Do not accept build outputs while descendants could still be writing to them.
+                if (cgroupPath is not null)
+                    _cgroupManager.KillAndRemoveCgroup(cgroupPath, TimeSpan.FromSeconds(2));
             }
         }
     }

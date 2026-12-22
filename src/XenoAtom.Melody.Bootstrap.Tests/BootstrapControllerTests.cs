@@ -299,7 +299,11 @@ public sealed class BootstrapControllerTests
                     generationId: genId,
                     becomesReady: ok,
                     onAfterReady: ok ? () => controller!.RequestShutdown(RebootCommand.PowerOff) : null,
-                    onStop: () => cleanupCount++);
+                    onStop: () =>
+                    {
+                        cleanupCount++;
+                        if (!ok) throw new TimeoutException("stage 2 did not drain");
+                    });
             };
 
             controller = new BootstrapController(
@@ -515,7 +519,9 @@ public sealed class BootstrapControllerTests
     }
 
     [TestMethod]
-    public async Task Stage2RebuildExitCode75_TriggersRebuildWithoutCrashRollback()
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Stage2RebuildExitCode75_TriggersRebuildWithoutCrashRollback(bool cleanupFails)
     {
         string root = Path.Combine(Path.GetTempPath(), $"melody-boot-rebuild75-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
@@ -536,7 +542,9 @@ public sealed class BootstrapControllerTests
                 if (launchCount == 1)
                 {
                     platform.SourceIdentity = "gen-v2";
-                    return new FakeSystemHandle(100, genId, becomesReady: true, exitAfterReadyCode: BootstrapController.RebuildRequestedExitCode);
+                    return new FakeSystemHandle(100, genId, becomesReady: true,
+                        onStop: cleanupFails ? () => throw new IOException("cgroup.kill failed") : null,
+                        exitAfterReadyCode: BootstrapController.RebuildRequestedExitCode);
                 }
 
                 return new FakeSystemHandle(101, genId, becomesReady: true, onAfterReady: () => controller!.RequestShutdown(RebootCommand.PowerOff));
@@ -557,6 +565,7 @@ public sealed class BootstrapControllerTests
             Assert.AreEqual(1, platform.BuildCalls.Count);
             Assert.AreEqual("gen-v2", platform.BuildCalls[0]);
             Assert.AreEqual(2, launchCount);
+            Assert.AreEqual(cleanupFails ? 1 : 0, logger.GetRecentEntries().Count(e => e.Message.Contains("cgroup.kill failed", StringComparison.Ordinal)));
 
             BootRecord record = store.LoadBootRecord(out bool corrupted);
             Assert.IsFalse(corrupted);

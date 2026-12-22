@@ -4,6 +4,7 @@
 
 using System.Globalization;
 using System.Text;
+using Stopwatch = System.Diagnostics.Stopwatch;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
@@ -221,73 +222,114 @@ public sealed class CgroupManager
     /// Kills the processes of every component cgroup beneath <see cref="RootPath"/> and removes the cgroups.
     /// PID 1 calls it when Stage 2 is gone: the kernel ended the components Stage 2 supervised, but not the processes they started.
     /// </summary>
-    /// <param name="drainTimeout">The longest time to wait for each cgroup to drain.</param>
-    /// <exception cref="IOException">A cgroup cannot be killed.</exception>
+    /// <param name="drainTimeout">One drain budget shared by the whole sweep (default five seconds).</param>
+    /// <exception cref="ArgumentOutOfRangeException">The drain timeout is negative.</exception>
+    /// <exception cref="AggregateException">One or more groups could not be killed, drained or removed. All siblings were attempted.</exception>
+    /// <exception cref="IOException">The root cannot be enumerated.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the root was denied.</exception>
     public void KillAndRemoveAllCgroups(TimeSpan? drainTimeout = null)
     {
-        if (!Directory.Exists(_rootPath)) return;
-        foreach (string cgroupPath in Directory.GetDirectories(_rootPath))
+        TimeSpan timeout = drainTimeout ?? TimeSpan.FromSeconds(5);
+        ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero, nameof(drainTimeout));
+        string[] groups;
+        try
         {
-            KillAndRemoveCgroup(cgroupPath, drainTimeout);
+            groups = Directory.GetDirectories(_rootPath, "*", new EnumerationOptions
+            {
+                AttributesToSkip = FileAttributes.ReparsePoint,
+                IgnoreInaccessible = false,
+            });
         }
+        catch (DirectoryNotFoundException)
+        {
+            return;
+        }
+
+        // Send every kill before waiting for even one group. A blocked task must not keep
+        // unrelated apps alive or multiply PID 1's restart delay by the number of groups.
+        var pending = new List<string>(groups.Length);
+        List<Exception>? failures = null;
+        foreach (string path in groups)
+        {
+            try
+            {
+                WriteRequiredCgroupFile(path, "cgroup.kill", "1");
+                pending.Add(path);
+            }
+            catch (DirectoryNotFoundException) { } // Already removed.
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                (failures ??= []).Add(ex);
+            }
+        }
+
+        long start = Stopwatch.GetTimestamp();
+        foreach (string path in pending)
+        {
+            try
+            {
+                DrainAndRemove(path, start, timeout);
+            }
+            catch (DirectoryNotFoundException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+            {
+                (failures ??= []).Add(ex);
+            }
+        }
+
+        if (failures is not null) throw new AggregateException("Incomplete component cgroup cleanup.", failures);
     }
 
     /// <summary>
     /// Kills all processes inside <paramref name="cgroupPath"/> via <c>cgroup.kill</c>,
     /// waits briefly for the cgroup to drain, and removes the empty cgroup directory.
     /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The drain timeout is negative.</exception>
+    /// <exception cref="TimeoutException">The cgroup is still populated at the deadline.</exception>
+    /// <exception cref="IOException">A required cgroup operation failed.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access was denied or the path is outside the configured root.</exception>
     public void KillAndRemoveCgroup(string cgroupPath, TimeSpan? drainTimeout = null)
     {
-        if (string.IsNullOrWhiteSpace(cgroupPath) || !Directory.Exists(cgroupPath))
-        {
-            return;
-        }
+        if (string.IsNullOrWhiteSpace(cgroupPath)) return;
 
-        string fullPath = Path.GetFullPath(cgroupPath);
+        TimeSpan timeout = drainTimeout ?? TimeSpan.FromSeconds(5);
+        ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero, nameof(drainTimeout));
+        string fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cgroupPath));
         string rootPrefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_rootPath)) + Path.DirectorySeparatorChar;
         if (!fullPath.StartsWith(rootPrefix, StringComparison.Ordinal))
             throw new UnauthorizedAccessException("Cgroup cleanup must remain beneath its configured root.");
-        WriteRequiredCgroupFile(cgroupPath, "cgroup.kill", "1");
-
-        TimeSpan timeout = drainTimeout ?? TimeSpan.FromSeconds(5);
-        long deadline = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
-        string eventsPath = Path.Combine(cgroupPath, "cgroup.events");
-
-        while (Environment.TickCount64 < deadline)
-        {
-            if (!File.Exists(eventsPath))
-            {
-                break;
-            }
-
-            try
-            {
-                string content = File.ReadAllText(eventsPath);
-                if (content.Contains("populated 0", StringComparison.Ordinal))
-                {
-                    break;
-                }
-            }
-            catch (IOException)
-            {
-                break;
-            }
-
-            Thread.Sleep(20);
-        }
 
         try
         {
-            Directory.Delete(cgroupPath, recursive: false);
+            WriteRequiredCgroupFile(fullPath, "cgroup.kill", "1");
+            DrainAndRemove(fullPath, Stopwatch.GetTimestamp(), timeout);
         }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
+        catch (DirectoryNotFoundException) { } // Already removed.
     }
 
+    private static void DrainAndRemove(string path, long start, TimeSpan timeout)
+    {
+        string eventsPath = Path.Combine(path, "cgroup.events");
+        while (!File.ReadAllText(eventsPath).Contains("populated 0", StringComparison.Ordinal))
+        {
+            TimeSpan remaining = timeout - Stopwatch.GetElapsedTime(start);
+            if (remaining <= TimeSpan.Zero)
+                throw new TimeoutException($"Cgroup '{path}' is still populated after cgroup.kill.");
+            Thread.Sleep((int)Math.Clamp(remaining.TotalMilliseconds, 1, 20));
+        }
+
+        // cgroup.kill and "populated" cover the subtree. rmdir must still proceed leaves first;
+        // never recursively unlink the kernel's control files.
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false,
+        };
+        foreach (string nested in Directory.EnumerateDirectories(path, "*", options).OrderByDescending(static p => p.Length))
+            Directory.Delete(nested);
+        Directory.Delete(path);
+    }
 }
 
 /// <summary>
@@ -383,7 +425,8 @@ public sealed class SupervisedProcess : IDisposable
     /// <summary>Gets the optional cgroup v2 path created for this component.</summary>
     public string? CgroupPath { get; }
 
-    /// <summary>Gets the owned <c>pidfd</c> that keeps this process alive, if available. Never duplicate it or send it to another process.</summary>
+    /// <summary>Gets the lifetime pidfd, if available. Ownership stays with this process handle. Only borrow it for short
+    /// operations: a lease delays the close. Never dispose, detach, duplicate or forward this descriptor.</summary>
     public OwnedFd? PidFdHandle => _pidFd;
 
     /// <summary>
@@ -455,16 +498,7 @@ public sealed class SupervisedProcess : IDisposable
     /// <returns><see langword="true"/> when the process has exited.</returns>
     /// <exception cref="LinuxException">The kernel cannot report the state of the process.</exception>
     /// <exception cref="ObjectDisposedException">This handle was disposed.</exception>
-    public bool TryPollExit(out ProcessExitStatus status) => WaitForExit(TimeSpan.Zero, out status);
-
-    internal static bool HasCompleteReadinessToken(string text, string generationId)
-    {
-        string expected = FormatReadinessToken(generationId);
-        return text.StartsWith(expected, StringComparison.Ordinal) ||
-            text.Contains("\n" + expected, StringComparison.Ordinal);
-    }
-
-    private bool WaitForExit(TimeSpan timeout, out ProcessExitStatus status)
+    public bool TryPollExit(out ProcessExitStatus status)
     {
         status = default;
         if (_pidFd is null || !LinuxRuntimeInfo.IsSupportedLinuxTarget)
@@ -473,33 +507,47 @@ public sealed class SupervisedProcess : IDisposable
         }
 
         using FdLease lease = _pidFd.Borrow();
-        ProcessExitStatus? exited = PidFd.WaitForExit(lease.Fd, timeout).ThrowIfError("wait for component exit");
+        ProcessExitStatus? exited = PidFd.WaitForExit(lease.Fd, TimeSpan.Zero).ThrowIfError("wait for component exit");
         status = exited.GetValueOrDefault();
         return exited.HasValue;
     }
 
+    internal static bool HasCompleteReadinessToken(string text, string generationId)
+    {
+        string expected = FormatReadinessToken(generationId);
+        return text.StartsWith(expected, StringComparison.Ordinal) ||
+            text.Contains("\n" + expected, StringComparison.Ordinal);
+    }
+
     /// <summary>
-    /// Stops the component gracefully (<c>SIGTERM</c>), escalates to <c>SIGKILL</c>, waits until the kernel reaped it,
-    /// then kills what remains in its cgroup and removes the cgroup.
+    /// Requests a graceful stop, escalates to <c>SIGKILL</c> and waits up to three more seconds for reaping.
+    /// Always attempts to kill and remove the component cgroup, including descendants.
     /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The grace period is negative.</exception>
+    /// <exception cref="TimeoutException">The process or its cgroup failed to drain.</exception>
+    /// <exception cref="LinuxException">Signaling or waiting failed.</exception>
+    /// <exception cref="IOException">Cgroup cleanup failed.</exception>
+    /// <exception cref="UnauthorizedAccessException">Cgroup cleanup was denied.</exception>
+    /// <exception cref="ObjectDisposedException">This handle was disposed.</exception>
     public void StopAndReap(TimeSpan? gracefulTimeout = null)
     {
         TimeSpan timeout = gracefulTimeout ?? TimeSpan.FromSeconds(5);
+        ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero, nameof(gracefulTimeout));
 
-        if (_pidFd is not null && LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        try
         {
-            using FdLease lease = _pidFd.Borrow();
-            _ = PidFd.SendSignal(lease.Fd, 15); // SIGTERM
-            if (!WaitForExit(timeout, out _))
+            if (_pidFd is not null && LinuxRuntimeInfo.IsSupportedLinuxTarget)
             {
-                _ = PidFd.SendSignal(lease.Fd, 9); // SIGKILL
-                WaitForExit(Timeout.InfiniteTimeSpan, out _);
+                using FdLease lease = _pidFd.Borrow();
+                var term = PidFd.SendSignal(lease.Fd, 15);
+                if (term.IsError || !PidFd.WaitForReap(lease.Fd, timeout).TryGetValue(out bool reaped) || !reaped)
+                    ComponentSupervisor.KillAndWait(lease.Fd);
             }
         }
-
-        if (CgroupPath is not null)
+        finally
         {
-            _cgroupManager?.KillAndRemoveCgroup(CgroupPath, TimeSpan.FromSeconds(3));
+            if (CgroupPath is not null)
+                _cgroupManager?.KillAndRemoveCgroup(CgroupPath, TimeSpan.FromSeconds(3));
         }
     }
 
@@ -660,6 +708,29 @@ public sealed class ComponentSupervisor
         };
     }
 
+    // Used even after a status ioctl failed. POLLHUP needs no ioctl and confirms the tool is gone.
+    internal static void KillAndWait(BorrowedFd pidFd)
+    {
+        var kill = PidFd.SendSignal(pidFd, 9);
+        if (kill.IsError && kill.Error != LinuxError.NoSuchProcess)
+            throw new LinuxException(kill.Error, "kill supervised child");
+
+        if (!PidFd.WaitForReap(pidFd, TimeSpan.FromSeconds(3)).ThrowIfError("wait after SIGKILL"))
+            throw new TimeoutException("Supervised child was not reaped within three seconds of SIGKILL.");
+    }
+
+    internal static void FinishChild(SpawnResult? child, bool reaped)
+    {
+        using (child)
+        {
+            if (!reaped && child?.PidFd is { } pidFd)
+            {
+                using var lease = pidFd.Borrow();
+                KillAndWait(lease.Fd);
+            }
+        }
+    }
+
     /// <summary>Describes why <paramref name="result"/> failed, naming the kernel requirement when the kernel rejects the clone flags.</summary>
     internal static string DescribeSpawnFailure(SpawnResult result) =>
         result is { FailedStage: SpawnStage.Clone3, Error: var error } && error == LinuxError.InvalidArgument
@@ -717,6 +788,7 @@ public sealed class ComponentSupervisor
         OwnedFd? readyWrite = null;
         OwnedFd? workingDirectoryFd = null;
         OwnedFd? devNullFd = null;
+        SpawnResult? child = null;
 
         try
         {
@@ -788,50 +860,44 @@ public sealed class ComponentSupervisor
                 spawnOpts.FdMappings = EnsureStandardFdMappings(spawnOpts.FdMappings, nullPin.Fd);
             }
 
-            SpawnResult result = LinuxSpawn.Spawn(spawnOpts);
-            if (!result.IsSuccess || result.PidFd is null)
+            child = LinuxSpawn.Spawn(spawnOpts);
+            if (!child.IsSuccess || child.PidFd is null)
             {
-                throw new LinuxException(result.Error, $"xenolinux_spawn failed at stage {DescribeSpawnFailure(result)}");
+                throw new LinuxException(child.Error, $"xenolinux_spawn failed at stage {DescribeSpawnFailure(child)}");
             }
-
-            // Close parent copy of write end so EOF is observed immediately if child exits.
-            readyWrite.Dispose();
-            readyWrite = null;
-            landlockFd?.Dispose();
-            landlockFd = null;
-            cgroupFd?.Dispose();
-            cgroupFd = null;
-            workingDirectoryFd?.Dispose();
-            workingDirectoryFd = null;
-            devNullFd?.Dispose();
-            devNullFd = null;
-
-            OwnedFd transferRead = readyRead;
-            readyRead = null;
 
             return new SupervisedProcess(
                 spec.Grant.ComponentId,
                 spec.Grant.GenerationId,
-                result.Pid,
-                result.PidFd,
-                transferRead,
+                child.Pid,
+                child.PidFd,
+                readyRead,
                 cgroupPath,
                 _cgroupManager);
         }
         catch
         {
-            readyWrite?.Dispose();
+            child?.Dispose();
             readyRead?.Dispose();
+            if (cgroupPath is not null)
+            {
+                try { _cgroupManager.KillAndRemoveCgroup(cgroupPath, TimeSpan.FromSeconds(1)); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or TimeoutException)
+                {
+                    // Preserve the launch error. PID 1 retries leftover cgroups at the next sweep.
+                }
+            }
+
+            throw;
+        }
+        finally
+        {
+            // The new handle owns only the pidfd and the readiness read end.
+            readyWrite?.Dispose();
             landlockFd?.Dispose();
             cgroupFd?.Dispose();
             workingDirectoryFd?.Dispose();
             devNullFd?.Dispose();
-            if (cgroupPath is not null)
-            {
-                _cgroupManager.KillAndRemoveCgroup(cgroupPath, TimeSpan.FromSeconds(1));
-            }
-
-            throw;
         }
     }
 
