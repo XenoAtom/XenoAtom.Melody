@@ -129,7 +129,7 @@ flowchart TD
 
 Distributed applications under `/melody/apps/<id>/` (such as `melody.demo`, UID/GID `65534`) execute with `no_new_privs`, `CLONE_NEWNET`, seccomp, and a strict Landlock ruleset:
 
-- **Read-only:** `/usr/dotnet`, `/usr/lib`, `/usr/share/icu`, `/lib`, `/etc`, `/mnt/os`, `/melody/shared`, their own `/melody/apps/<id>/` directory, `/proc`, `/sys/devices/system/cpu`, `/sys/fs/cgroup`, and `/dev/{null,zero,urandom}`.
+- **Read-only:** `/usr/dotnet`, `/usr/lib`, `/usr/share/icu`, `/usr/share/vulkan`, `/lib`, `/etc`, `/mnt/os`, `/melody/shared`, their own `/melody/apps/<id>/` directory, `/proc`, `/sys/devices/system/cpu`, `/sys/fs/cgroup`, and `/dev/{null,zero,urandom}`.
 - **Read-write:** Only their own broker-granted private directory under `/melody/state/`.
 - **Denied (`EACCES`):** `/melody/bin`, `/melody/config`, sibling apps under `/melody/apps/*`, `/init`, `/sbin`, and raw device nodes (`/dev/dri`, `/dev/input`, `/dev/vda`, `/dev/vdb`, `/dev/virtio-ports`).
 

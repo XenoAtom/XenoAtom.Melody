@@ -261,6 +261,84 @@ public sealed class DemoAppProtocolTests
     }
 
     [TestMethod]
+    public void LiveSize_IsParsedStrictly()
+    {
+        Assert.IsNull(DemoAppClient.ResolveLiveSize(["--ipc-fd", "4"]));
+        Assert.AreEqual((640, 360), DemoAppClient.ResolveLiveSize(["--ipc-fd", "4", "--live", "640x360"]));
+        foreach (string[] args in new string[][] { ["--live"], ["--live", "640"], ["--live", "0x360"], ["--live", "640x-1"], ["--live", "9000x10"], ["--live", "1x2x3"] })
+            Assert.ThrowsExactly<ArgumentException>(() => DemoAppClient.ResolveLiveSize(args));
+    }
+
+    [TestMethod]
+    public async Task LiveSession_SubmitsFramesAtThePaceOfTheBroker_UntilItStops()
+    {
+        const int width = 32, height = 16, frameCount = 5;
+        var (brokerTransport, clientTransport) = InMemorySeqPacketPair.Create();
+        using var broker = new SeqPacketChannel(brokerTransport);
+        using var client = new SeqPacketChannel(clientTransport);
+        using var table = new CompositorSurfaceTable();
+        using var stop = new CancellationTokenSource();
+        var source = new CountingFrameSource(width * height * 4);
+        var submitted = new List<byte>();
+        int open = 0, received = 0;
+        brokerTransport.SetFdTransferFactory(raw => { Interlocked.Increment(ref open); return OwnedFd.CreateForTesting(raw, _ => { Interlocked.Decrement(ref open); return 0; }); });
+        Func<ClientSurfaceDescriptor, OwnedFd, SurfaceValidationResult> register = (descriptor, _) =>
+        {
+            Assert.AreEqual((width, height), (descriptor.Width, descriptor.Height));
+            return SurfaceValidationResult.Ok(width * height * 4);
+        };
+
+        Task<DemoAppExecutionResult> clientTask = DemoAppClient.RunProtocolSessionAsync(client, TimeSpan.FromSeconds(5), stop.Token,
+            sandboxProbe: () => new SandboxProbeResult(true, LinuxError.PermissionDenied.Code, "/"),
+            surfaceFdFactory: pixels => { submitted.Add(pixels[0]); return OwnedFd.CreateForTesting(100, _ => 0); },
+            width, height, liveSourceFactory: () => source);
+        DemoAppRunResult verified = await DemoAppLauncher.HandleClientSessionCoreAsync(broker, table, 1, TimeSpan.FromSeconds(5), stop.Token, null, register, null);
+        Assert.IsTrue(verified.Succeeded, verified.Summary);
+
+        long start = Environment.TickCount64;
+        await Assert.ThrowsAsync<OperationCanceledException>(() => DemoAppLauncher.RunLiveSessionAsync(broker, table, 1, verified,
+            TimeSpan.FromMilliseconds(50), TimeSpan.FromSeconds(5), stop.Token, null, register, frame =>
+            {
+                received = frame;
+                if (frame == frameCount) stop.Cancel();
+            }, null));
+        Assert.IsGreaterThanOrEqualTo(150L, Environment.TickCount64 - start, "The broker must limit the frame rate.");
+        await Assert.ThrowsAsync<OperationCanceledException>(() => clientTask);
+
+        Assert.AreEqual(frameCount, received);
+        CollectionAssert.AreEqual(new byte[] { 1, 2, 3, 4, 5 }, submitted.Skip(1).Take(frameCount).ToArray());
+        Assert.IsTrue(source.IsDisposed);
+        Assert.AreEqual(0, open, "Each received descriptor must be closed.");
+    }
+
+    [TestMethod]
+    public async Task LiveSession_EndsWithTheReason_WhenTheClientStopsOrMisbehaves()
+    {
+        var verified = new DemoAppRunResult(true, true, 13, "/", true, 32, 16, 2048, 0, "PASS");
+        var (brokerTransport, clientTransport) = InMemorySeqPacketPair.Create();
+        using var broker = new SeqPacketChannel(brokerTransport);
+        using var client = new SeqPacketChannel(clientTransport);
+        using var table = new CompositorSurfaceTable();
+        Task<DemoAppRunResult> RunAsync(Func<bool>? alive) => DemoAppLauncher.RunLiveSessionAsync(
+            broker, table, 1, verified, TimeSpan.Zero, TimeSpan.FromSeconds(5), CancellationToken.None, alive, (_, _) => SurfaceValidationResult.Ok(2048), null, null);
+
+        DemoAppRunResult exited = await RunAsync(() => false);
+        Assert.IsFalse(exited.Succeeded);
+        StringAssert.Contains(exited.Summary, "STOPPED AFTER 1 FRAMES");
+
+        // The correlation ID of the first frame again
+        using var fd = OwnedFd.CreateForTesting(100, _ => 0);
+        using (var borrowed = fd.Borrow())
+        {
+            Assert.AreEqual(SeqPacketStatus.Ok, client.TrySend(DemoAppProtocol.MsgSubmitSurface, 2,
+                DemoAppProtocol.EncodeSubmitSurface(DemoSurfacePattern.CreateDescriptor(1)), [borrowed.Fd], 0, out _));
+        }
+        DemoAppRunResult replayed = await RunAsync(null);
+        Assert.IsFalse(replayed.Succeeded);
+        StringAssert.Contains(replayed.Summary, "MALFORMED");
+    }
+
+    [TestMethod]
     public async Task EndToEndIpcRoundTrip_RejectsSandboxProbeFailureAndUnsealedSurface()
     {
         // Case 1: Sandbox probe failed (forbidden path was NOT denied) -> broker rejects Hello immediately!
@@ -331,6 +409,23 @@ public sealed class DemoAppProtocolTests
             Assert.AreEqual(SurfaceValidationError.MissingRequiredMemFdSeals, clientResult.SurfaceValidationError);
             Assert.AreEqual(1, brokerFdClosed);
         }
+    }
+
+    private sealed class CountingFrameSource(int size) : IDemoFrameSource
+    {
+        private readonly byte[] _pixels = new byte[size];
+
+        public bool IsDisposed { get; private set; }
+
+        public string Description => "test";
+
+        public byte[] Render(TimeSpan time)
+        {
+            _pixels[0]++;
+            return _pixels;
+        }
+
+        public void Dispose() => IsDisposed = true;
     }
 
     private sealed class InMemorySeqPacketPair

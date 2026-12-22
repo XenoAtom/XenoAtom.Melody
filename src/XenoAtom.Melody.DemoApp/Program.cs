@@ -38,9 +38,15 @@ public static class Program
         using var socketFd = new OwnedFd(rawIpcFd);
         using var channel = new SeqPacketChannel(socketFd);
 
-        DemoAppExecutionResult result = await DemoAppClient.RunProtocolSessionAsync(
-            channel,
-            TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        DemoAppExecutionResult result = DemoAppClient.ResolveLiveSize(args) is { } size
+            ? await DemoAppClient.RunProtocolSessionAsync(
+                channel,
+                timeout,
+                width: size.Width,
+                height: size.Height,
+                liveSourceFactory: () => CreateLiveSource(size.Width, size.Height)).ConfigureAwait(false)
+            : await DemoAppClient.RunProtocolSessionAsync(channel, timeout).ConfigureAwait(false);
 
         if (!result.Succeeded)
         {
@@ -49,5 +55,22 @@ public static class Program
         }
 
         return 0;
+    }
+
+    private static IDemoFrameSource CreateLiveSource(int width, int height)
+    {
+        IDemoFrameSource source;
+        try
+        {
+            source = new CubeFrameSource(width, height);
+        }
+        catch (Exception ex)
+        {
+            // The demo of the sandbox is still useful without any Vulkan driver
+            Console.Error.WriteLine($"No Vulkan rendering: {ex.Message}");
+            source = new PatternFrameSource(width, height);
+        }
+        Console.Error.WriteLine($"Rendering {width}x{height} frames: {source.Description}");
+        return source;
     }
 }

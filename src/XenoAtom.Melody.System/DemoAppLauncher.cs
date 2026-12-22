@@ -70,6 +70,15 @@ public sealed record DemoAppRunResult(
     string Summary);
 
 /// <summary>
+/// Keeps the demo app running after its verification, to show its frames.
+/// </summary>
+/// <param name="Width">Width in pixels of the surface requested from the app.</param>
+/// <param name="Height">Height in pixels of the surface requested from the app.</param>
+/// <param name="FrameInterval">Minimum time between two frames: the app waits for the acknowledgment of a frame before it renders the next one.</param>
+/// <param name="Verified">Called once, with the client ID of the app and the result of the verification, when the first surface is accepted. The app is still running.</param>
+public sealed record DemoAppLiveSession(int Width, int Height, TimeSpan FrameInterval, Action<uint, DemoAppRunResult> Verified);
+
+/// <summary>
 /// Launches <c>XenoAtom.Melody.DemoApp</c> strictly confined under <see cref="CapabilityBroker"/> and
 /// <see cref="ComponentSupervisor"/> (Landlock ABI v6 + seccomp + isolated namespaces + cgroup v2 +
 /// <c>SOCK_SEQPACKET</c> capability FD), verifies its negative sandbox probe, validates its submitted
@@ -78,6 +87,9 @@ public sealed record DemoAppRunResult(
 /// </summary>
 public sealed class DemoAppLauncher
 {
+    /// <summary>The surface of the demo app shown by the host.</summary>
+    public const uint SurfaceId = 1;
+
     private readonly CapabilityBroker _broker;
     private readonly ComponentSupervisor _supervisor;
     private readonly CompositorSurfaceTable _surfaceTable;
@@ -185,7 +197,17 @@ public sealed class DemoAppLauncher
     /// Launches <c>XenoAtom.Melody.DemoApp</c> confined on Linux, conducts the IPC handshake and surface
     /// validation, waits for clean exit, and revokes/cleans up all resources.
     /// </summary>
-    public Task<DemoAppRunResult> LaunchAndVerifyAsync(CancellationToken cancellationToken = default)
+    public Task<DemoAppRunResult> LaunchAndVerifyAsync(CancellationToken cancellationToken = default) =>
+        LaunchAndVerifyAsync(null, cancellationToken);
+
+    /// <summary>
+    /// Launches and verifies the demo app as <see cref="LaunchAndVerifyAsync(CancellationToken)"/>. With <paramref name="live"/>,
+    /// the app then keeps submitting frames until it is stopped by <paramref name="cancellationToken"/> or
+    /// <see cref="StopActiveProcess"/>: the returned task only completes earlier when the app stops by itself, which is a failure.
+    /// </summary>
+    /// <param name="live">The live session, or <see langword="null"/> to verify a single frame and the clean exit of the app.</param>
+    /// <param name="cancellationToken">A token to stop the app.</param>
+    public Task<DemoAppRunResult> LaunchAndVerifyAsync(DemoAppLiveSession? live, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_activeLock)
@@ -195,7 +217,7 @@ public sealed class DemoAppLauncher
             _activeSessionCts = linked;
             return _activeSession = Task.Run(async () =>
             {
-                try { return await LaunchCoreAsync(linked.Token).ConfigureAwait(false); }
+                try { return await LaunchCoreAsync(live, linked.Token).ConfigureAwait(false); }
                 finally
                 {
                     lock (_activeLock)
@@ -208,7 +230,7 @@ public sealed class DemoAppLauncher
         }
     }
 
-    private async Task<DemoAppRunResult> LaunchCoreAsync(CancellationToken cancellationToken)
+    private async Task<DemoAppRunResult> LaunchCoreAsync(DemoAppLiveSession? live, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ComponentManifest manifest = CreateDemoAppManifest();
@@ -307,6 +329,7 @@ public sealed class DemoAppLauncher
                         demoDll,
                         "--ipc-fd",
                         DemoAppIpcCodec.DefaultIpcFd.ToString(CultureInfo.InvariantCulture),
+                        .. live is null ? Array.Empty<string>() : ["--live", string.Create(CultureInfo.InvariantCulture, $"{live.Width}x{live.Height}")],
                     ],
                     Environment = env,
                     ReadOnlyRuntimePaths =
@@ -318,6 +341,7 @@ public sealed class DemoAppLauncher
                         "/lib",
                         "/etc",
                         "/usr/share/icu",
+                        "/usr/share/vulkan", // Manifests of the Vulkan drivers: without device access, only Lavapipe works
                         "/proc",
                         "/sys/devices/system/cpu",
                         "/sys/fs/cgroup",
@@ -367,15 +391,42 @@ public sealed class DemoAppLauncher
             brokerSocketFd = null!; // Ownership transferred to brokerChannel.
 
             // Handle the IPC handshake and surface submission on the broker channel.
+            Func<bool> checkPeerAlive = () => !process.TryPollExit(out _) && ReferenceEquals(catalog, _broker.ActiveCatalog) &&
+                !binding.Lease.IsRevoked;
             DemoAppRunResult ipcResult = await HandleClientSessionAsync(
                 brokerChannel,
                 _surfaceTable,
                 clientId,
                 _options.SessionTimeout,
                 cancellationToken,
-                checkPeerAlive: () => !process.TryPollExit(out _) && ReferenceEquals(catalog, _broker.ActiveCatalog) &&
-                    !binding.Lease.IsRevoked,
+                checkPeerAlive,
                 logger: _logger).ConfigureAwait(false);
+
+            if (ipcResult.Succeeded && live is not null)
+            {
+                ipcResult = ipcResult with { Summary = FormatVerifiedSummary(ipcResult) };
+                _logger?.Info("demo", $"DemoApp verification completed: {ipcResult.Summary}");
+                live.Verified(clientId, ipcResult);
+                ipcResult = await RunLiveSessionAsync(
+                    brokerChannel,
+                    _surfaceTable,
+                    clientId,
+                    ipcResult,
+                    live.FrameInterval,
+                    _options.SessionTimeout,
+                    cancellationToken,
+                    checkPeerAlive,
+                    registerSurfaceOverride: null,
+                    frameReceived: frame =>
+                    {
+                        // What the app reports about its rendering, without waiting for its exit
+                        if (frame % 30 == 1 && ReadBoundedPipeText(stderrReadFd, maxBytes: 1024) is { Length: > 0 } text)
+                        {
+                            _logger?.Info("demo", $"DemoApp: {text}");
+                        }
+                    },
+                    _logger).ConfigureAwait(false);
+            }
 
             // Wait briefly for the confined demo app to exit cleanly with code 0.
             int exitCode = await WaitForChildExitAsync(process, TimeSpan.FromSeconds(3), cancellationToken).ConfigureAwait(false);
@@ -386,11 +437,9 @@ public sealed class DemoAppLauncher
                 _logger?.Warn("demo", $"DemoApp stderr: {stderrSnippet}");
             }
 
-            string finalSummary = allOk
-                ? $"PASS ({ipcResult.SurfaceWidth}x{ipcResult.SurfaceHeight} sealed memfd, sandbox denial verified)"
-                : $"{ipcResult.Summary} (exit={exitCode})";
+            string finalSummary = allOk ? FormatVerifiedSummary(ipcResult) : $"{ipcResult.Summary} (exit={exitCode})";
 
-            _logger?.Info("demo", $"DemoApp verification completed: {finalSummary}");
+            _logger?.Info("demo", live is null ? $"DemoApp verification completed: {finalSummary}" : $"DemoApp stopped: {finalSummary}");
             return ipcResult with { Succeeded = allOk, ExitCode = exitCode, Summary = finalSummary };
         }
         catch (OperationCanceledException)
@@ -427,6 +476,9 @@ public sealed class DemoAppLauncher
             }
         }
     }
+
+    private static string FormatVerifiedSummary(DemoAppRunResult result) =>
+        $"PASS ({result.SurfaceWidth}x{result.SurfaceHeight} sealed memfd, sandbox denial verified)";
 
     private static string ReadBoundedPipeText(OwnedFd? pipeReadFd, int maxBytes)
     {
@@ -545,18 +597,93 @@ public sealed class DemoAppLauncher
         }
 
         // 2. Receive SubmitSurface with 1 sealed memfd descriptor via SCM_RIGHTS.
+        return await ReceiveSurfaceAsync(
+            channel,
+            surfaceTable,
+            clientId,
+            correlationId: 2,
+            new DemoAppRunResult(false, true, hello.SandboxProbeErrno, hello.ProbedPath, false, 0, 0, 0, -1, string.Empty),
+            deadline,
+            cancellationToken,
+            checkPeerAlive,
+            registerSurfaceOverride,
+            logger).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Receives the frames after the first one, each one replacing the surface of the previous one, until the client stops.
+    /// </summary>
+    /// <returns>Why the client stopped. A cancellation throws instead.</returns>
+    internal static async Task<DemoAppRunResult> RunLiveSessionAsync(
+        SeqPacketChannel channel,
+        CompositorSurfaceTable surfaceTable,
+        uint clientId,
+        DemoAppRunResult verified,
+        TimeSpan frameInterval,
+        TimeSpan frameTimeout,
+        CancellationToken cancellationToken,
+        Func<bool>? checkPeerAlive,
+        Func<ClientSurfaceDescriptor, OwnedFd, SurfaceValidationResult>? registerSurfaceOverride,
+        Action<int>? frameReceived,
+        BoundedRingLogger? logger)
+    {
+        // The client starts its Vulkan driver before the first of these frames, which is slow on an emulated CPU
+        TimeSpan firstFrameTimeout = TimeSpan.FromSeconds(Math.Max(60, frameTimeout.TotalSeconds));
+        for (int frame = 1; ; frame++)
+        {
+            long start = Environment.TickCount64;
+            DemoAppRunResult result = await ReceiveSurfaceAsync(
+                channel,
+                surfaceTable,
+                clientId,
+                correlationId: (ulong)frame + 2,
+                verified,
+                start + (long)(frame == 1 ? firstFrameTimeout : frameTimeout).TotalMilliseconds,
+                cancellationToken,
+                checkPeerAlive,
+                registerSurfaceOverride,
+                logger).ConfigureAwait(false);
+            if (!result.Succeeded)
+            {
+                return result with { Summary = $"STOPPED AFTER {frame} FRAMES: {result.Summary}" };
+            }
+
+            frameReceived?.Invoke(frame);
+
+            // The client has at most one frame waiting, so not receiving it is what limits its frame rate
+            long remaining = (long)frameInterval.TotalMilliseconds - (Environment.TickCount64 - start);
+            if (remaining > 0)
+            {
+                await Task.Delay((int)remaining, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static async Task<DemoAppRunResult> ReceiveSurfaceAsync(
+        SeqPacketChannel channel,
+        CompositorSurfaceTable surfaceTable,
+        uint clientId,
+        ulong correlationId,
+        DemoAppRunResult session,
+        long deadline,
+        CancellationToken cancellationToken,
+        Func<bool>? checkPeerAlive,
+        Func<ClientSurfaceDescriptor, OwnedFd, SurfaceValidationResult>? registerSurfaceOverride,
+        BoundedRingLogger? logger)
+    {
+        DemoAppRunResult failed = session with { Succeeded = false, SurfaceValidated = false, SurfaceWidth = 0, SurfaceHeight = 0, AccountedBytes = 0, ExitCode = -1 };
         using SeqPacketMessage? surfMsg = await ReceiveNextMessageAsync(channel, deadline, checkPeerAlive, cancellationToken).ConfigureAwait(false);
         if (surfMsg is null)
         {
-            return new DemoAppRunResult(false, true, hello.SandboxProbeErrno, hello.ProbedPath, false, 0, 0, 0, -1, "FAIL: TIMEOUT OR PEER CLOSED BEFORE SURFACE");
+            return failed with { Summary = "FAIL: TIMEOUT OR PEER CLOSED BEFORE SURFACE" };
         }
 
         if (surfMsg.Header.MessageType != DemoAppIpcCodec.MsgSubmitSurface ||
-            surfMsg.Header.CorrelationId != 2 || surfMsg.Header.Flags != 0 ||
+            surfMsg.Header.CorrelationId != correlationId || surfMsg.Header.Flags != 0 ||
             surfMsg.ReceivedFds.Count != 1 ||
             !DemoAppIpcCodec.TryDecodeSubmitSurface(surfMsg.Payload, out DemoAppIpcCodec.SubmitSurfacePayload submit))
         {
-            return new DemoAppRunResult(false, true, hello.SandboxProbeErrno, hello.ProbedPath, false, 0, 0, 0, -1, "FAIL: MALFORMED SURFACE SUBMISSION");
+            return failed with { Summary = "FAIL: MALFORMED SURFACE SUBMISSION" };
         }
 
         var descriptor = new ClientSurfaceDescriptor(
@@ -607,40 +734,29 @@ public sealed class DemoAppLauncher
             surfaceTable.RemoveSurface(clientId, submit.SurfaceId);
             throw;
         }
+        failed = failed with { SurfaceWidth = submit.Width, SurfaceHeight = submit.Height };
         if (!acknowledged)
         {
             surfaceTable.RemoveSurface(clientId, submit.SurfaceId);
-            return new DemoAppRunResult(false, true, hello.SandboxProbeErrno, hello.ProbedPath, validation.IsValid,
-                submit.Width, submit.Height, 0, -1, "FAIL: COULD NOT SEND SURFACE ACK");
+            return failed with { SurfaceValidated = validation.IsValid, Summary = "FAIL: COULD NOT SEND SURFACE ACK" };
         }
 
         if (!validation.IsValid)
         {
             logger?.Warn("demo", $"DemoApp surface rejected by CompositorSurfaceTable: {validation.Error} ({validation.Message})");
-            return new DemoAppRunResult(
-                Succeeded: false,
-                SandboxProbePassed: true,
-                SandboxProbeErrno: hello.SandboxProbeErrno,
-                ProbedPath: hello.ProbedPath,
-                SurfaceValidated: false,
-                SurfaceWidth: submit.Width,
-                SurfaceHeight: submit.Height,
-                AccountedBytes: 0,
-                ExitCode: 0,
-                Summary: $"FAIL: SURFACE REJECTED ({validation.Error})");
+            return failed with { ExitCode = 0, Summary = $"FAIL: SURFACE REJECTED ({validation.Error})" };
         }
 
-        return new DemoAppRunResult(
-            Succeeded: true,
-            SandboxProbePassed: true,
-            SandboxProbeErrno: hello.SandboxProbeErrno,
-            ProbedPath: hello.ProbedPath,
-            SurfaceValidated: true,
-            SurfaceWidth: submit.Width,
-            SurfaceHeight: submit.Height,
-            AccountedBytes: validation.ComputedByteSize,
-            ExitCode: 0,
-            Summary: $"PASS ({submit.Width}x{submit.Height}, {validation.ComputedByteSize} B, sandbox denied '{hello.ProbedPath}')");
+        return session with
+        {
+            Succeeded = true,
+            SurfaceValidated = true,
+            SurfaceWidth = submit.Width,
+            SurfaceHeight = submit.Height,
+            AccountedBytes = validation.ComputedByteSize,
+            ExitCode = 0,
+            Summary = $"PASS ({submit.Width}x{submit.Height}, {validation.ComputedByteSize} B, sandbox denied '{session.ProbedPath}')",
+        };
     }
 
     private static async Task<SeqPacketMessage?> ReceiveNextMessageAsync(

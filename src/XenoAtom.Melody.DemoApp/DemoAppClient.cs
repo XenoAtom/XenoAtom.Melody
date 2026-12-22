@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using XenoAtom.Linux;
@@ -33,8 +34,8 @@ public sealed record DemoAppExecutionResult(
     string Message);
 
 /// <summary>
-/// Confined V1b Melody application client that performs a negative sandbox probe, renders a distinct
-/// 128x64 RGBA8 test pattern into an immutably sealed Linux <c>memfd</c>
+/// Confined V1b Melody application client that performs a negative sandbox probe, renders each RGBA8 frame
+/// (a test pattern, then the frames of an <see cref="IDemoFrameSource"/> in a live session) into an immutably sealed Linux <c>memfd</c>
 /// (<c>MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL</c> + <c>F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL</c>),
 /// transmits a <see cref="ClientSurfaceDescriptor"/> + <c>memfd</c> FD over <see cref="SeqPacketChannel"/>
 /// (<c>SCM_RIGHTS</c>), and awaits broker acknowledgment.
@@ -71,6 +72,28 @@ public static class DemoAppClient
         }
 
         return DemoAppProtocol.DefaultIpcFd;
+    }
+
+    /// <summary>
+    /// Gets the size requested by the host for a live session (<c>--live &lt;width&gt;x&lt;height&gt;</c>).
+    /// </summary>
+    /// <param name="args">The arguments of the application.</param>
+    /// <returns>The size of the surface in pixels, or <see langword="null"/> to submit a single frame.</returns>
+    /// <exception cref="ArgumentException">The size is missing or invalid.</exception>
+    public static (int Width, int Height)? ResolveLiveSize(string[] args)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        int index = Array.IndexOf(args, "--live");
+        if (index < 0) return null;
+
+        string[] parts = index + 1 < args.Length ? args[index + 1].Split('x') : [];
+        if (parts.Length == 2 &&
+            int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int width) && width is > 0 and <= 8192 &&
+            int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int height) && height is > 0 and <= 8192)
+        {
+            return (width, height);
+        }
+        throw new ArgumentException("--live requires a surface size such as 640x360.", nameof(args));
     }
 
     /// <summary>
@@ -132,9 +155,19 @@ public static class DemoAppClient
     /// <summary>
     /// Executes the full V1b confined demo app IPC protocol over <paramref name="channel"/>:
     /// sends <c>Hello</c> (with negative sandbox probe result), awaits <c>HelloAck</c>, renders the
-    /// 128x64 RGBA8 test pattern, creates a sealed <c>memfd</c>, sends <c>SubmitSurface</c> + FD via
+    /// RGBA8 test pattern, creates a sealed <c>memfd</c>, sends <c>SubmitSurface</c> + FD via
     /// <c>SCM_RIGHTS</c>, and awaits <c>SubmitSurfaceAck</c>.
+    /// With <paramref name="liveSourceFactory"/>, it then submits the frames of this source, each one after the
+    /// acknowledgment of the previous one, until the broker stops.
     /// </summary>
+    /// <param name="channel">The channel inherited from the broker.</param>
+    /// <param name="timeout">The time allowed for the handshake and the first frame, then for each frame.</param>
+    /// <param name="cancellationToken">A token to cancel the session.</param>
+    /// <param name="sandboxProbe">Replaces the sandbox self-check in tests.</param>
+    /// <param name="surfaceFdFactory">Replaces the creation of the sealed <c>memfd</c> in tests.</param>
+    /// <param name="width">Surface width in pixels.</param>
+    /// <param name="height">Surface height in pixels.</param>
+    /// <param name="liveSourceFactory">Creates the source of the frames after the first one. It is called when the first frame is accepted, as it can be slow.</param>
     /// <exception cref="OperationCanceledException">The request was canceled; locally owned descriptors are released.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The timeout is not positive and bounded.</exception>
     public static async Task<DemoAppExecutionResult> RunProtocolSessionAsync(
@@ -144,7 +177,8 @@ public static class DemoAppClient
         Func<SandboxProbeResult>? sandboxProbe = null,
         Func<byte[], OwnedFd>? surfaceFdFactory = null,
         int width = DemoSurfacePattern.DefaultWidth,
-        int height = DemoSurfacePattern.DefaultHeight)
+        int height = DemoSurfacePattern.DefaultHeight,
+        Func<IDemoFrameSource>? liveSourceFactory = null)
     {
         ArgumentNullException.ThrowIfNull(channel);
         cancellationToken.ThrowIfCancellationRequested();
@@ -183,34 +217,66 @@ public static class DemoAppClient
                 $"Broker rejected Hello handshake (status={helloAck.StatusCode}, sandboxProbePassed={probe.Passed}).");
         }
 
-        // 3. Render test pattern and allocate sealed memfd surface.
-        byte[] pixels = DemoSurfacePattern.RenderCheckerboardGradient(width, height);
+        // 3. Submit the test pattern: it needs no driver, so the sandbox is verified and the surface is visible at once.
         ClientSurfaceDescriptor descriptor = DemoSurfacePattern.CreateDescriptor(
             clientId: helloAck.AssignedClientId,
             surfaceId: DemoSurfacePattern.DefaultSurfaceId,
             width: width,
             height: height);
         byte[] submitPayload = DemoAppProtocol.EncodeSubmitSurface(descriptor);
+        surfaceFdFactory ??= static p => CreateSealedSurfaceMemFd(p);
 
-        using OwnedFd surfaceFd = (surfaceFdFactory ?? (static p => CreateSealedSurfaceMemFd(p)))(pixels);
+        Task<DemoAppExecutionResult> SubmitAsync(ulong correlationId, byte[] pixels, long frameDeadline) => SubmitFrameAsync(
+            channel, correlationId, descriptor, submitPayload, pixels, surfaceFdFactory, probe, frameDeadline, cancellationToken);
+
+        DemoAppExecutionResult result = await SubmitAsync(
+            2, DemoSurfacePattern.RenderCheckerboardGradient(width, height), deadline).ConfigureAwait(false);
+        if (!result.Succeeded || liveSourceFactory is null)
+        {
+            return result;
+        }
+
+        // 4. Submit live frames. The broker paces them: it acknowledges a frame when it wants the next one.
+        using IDemoFrameSource source = liveSourceFactory();
+        var clock = Stopwatch.StartNew();
+        for (ulong correlationId = 3; result.Succeeded; correlationId++)
+        {
+            byte[] pixels = source.Render(clock.Elapsed);
+            result = await SubmitAsync(correlationId, pixels, Environment.TickCount64 + (long)timeout.TotalMilliseconds).ConfigureAwait(false);
+        }
+        return result;
+    }
+
+    private static async Task<DemoAppExecutionResult> SubmitFrameAsync(
+        SeqPacketChannel channel,
+        ulong correlationId,
+        ClientSurfaceDescriptor descriptor,
+        byte[] submitPayload,
+        byte[] pixels,
+        Func<byte[], OwnedFd> surfaceFdFactory,
+        SandboxProbeResult probe,
+        long deadline,
+        CancellationToken cancellationToken)
+    {
+        uint clientId = descriptor.ClientId;
+        using (OwnedFd surfaceFd = surfaceFdFactory(pixels))
         using (FdLease fdLease = surfaceFd.Borrow())
         {
             Span<BorrowedFd> fds = [fdLease.Fd];
-            if (!TrySendWithRetry(channel, DemoAppProtocol.MsgSubmitSurface, correlationId: 2, submitPayload, fds, deadline, cancellationToken))
+            if (!TrySendWithRetry(channel, DemoAppProtocol.MsgSubmitSurface, correlationId, submitPayload, fds, deadline, cancellationToken))
             {
-                return new DemoAppExecutionResult(false, helloAck.AssignedClientId, probe, SurfaceValidationError.None, 0, "Failed to send SubmitSurface packet.");
+                return new DemoAppExecutionResult(false, clientId, probe, SurfaceValidationError.None, 0, "Failed to send SubmitSurface packet.");
             }
         }
 
-        // 4. Receive SubmitSurfaceAck from broker.
         using SeqPacketMessage? surfAckMsg = await ReceiveNextMessageAsync(channel, deadline, cancellationToken).ConfigureAwait(false);
         if (surfAckMsg is null ||
             surfAckMsg.Header.MessageType != DemoAppProtocol.MsgSubmitSurfaceAck ||
-            surfAckMsg.Header.CorrelationId != 2 ||
+            surfAckMsg.Header.CorrelationId != correlationId ||
             surfAckMsg.Header.Flags != 0 || surfAckMsg.ReceivedFds.Count != 0 ||
             !DemoAppProtocol.TryDecodeSubmitSurfaceAck(surfAckMsg.Payload, out DemoAppProtocol.SubmitSurfaceAckPayload surfAck))
         {
-            return new DemoAppExecutionResult(false, helloAck.AssignedClientId, probe, SurfaceValidationError.None, 0, "Invalid or missing SubmitSurfaceAck from broker.");
+            return new DemoAppExecutionResult(false, clientId, probe, SurfaceValidationError.None, 0, "Invalid or missing SubmitSurfaceAck from broker.");
         }
 
         if (surfAck.ValidationError != SurfaceValidationError.None || surfAck.SurfaceId != descriptor.SurfaceId ||
@@ -218,7 +284,7 @@ public static class DemoAppClient
         {
             return new DemoAppExecutionResult(
                 false,
-                helloAck.AssignedClientId,
+                clientId,
                 probe,
                 surfAck.ValidationError,
                 surfAck.AccountedBytes,
@@ -227,11 +293,11 @@ public static class DemoAppClient
 
         return new DemoAppExecutionResult(
             Succeeded: true,
-            AssignedClientId: helloAck.AssignedClientId,
+            AssignedClientId: clientId,
             SandboxProbe: probe,
             SurfaceValidationError: SurfaceValidationError.None,
             AccountedBytes: surfAck.AccountedBytes,
-            Message: $"Surface {width}x{height} accepted ({surfAck.AccountedBytes} bytes); sandbox denied '{probe.ProbedPath}' (errno={probe.ObservedErrno}).");
+            Message: "Surface accepted.");
     }
 
     /// <summary>

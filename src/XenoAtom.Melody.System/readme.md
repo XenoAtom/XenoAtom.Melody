@@ -13,6 +13,8 @@ cancels and joins all work before releasing shared resources.
   pipe stays owned until teardown.
 - Self-test and demo requests coalesce while active. The original request's
   cancellation token and host lifetime cancel that work; cancellation propagates.
+  With `ShowDemoApp`, the demo keeps submitting frames after its verification, so
+  its request stays active until the app stops.
 - Teardown joins development handlers and verification workers, stops/reaps
   children (including descendants), revokes leases, releases client surfaces and
   input/uevent FDs, then disposes renderer/swapchain, readiness and final logging.

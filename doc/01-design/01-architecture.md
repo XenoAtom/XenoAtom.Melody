@@ -61,7 +61,7 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Melody.Bootstrap` / `.Tests` | Permanent Stage 1 NativeAOT PID 1 (`/init`); cross-published directly from Windows, Linux, or macOS via cached Zig + Alpine `musl`/`libgcc` |
 | `XenoAtom.Melody.Graphics` / `.Tests` | Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain`, `GbmVulkanSwapchain`, `VulkanDrmQualifier`), interactive V1 diagnostic UI, and V1b client surface protocol |
 | `XenoAtom.Melody.System` / `.Tests` | Stage 2 CoreCLR OS Core: broker, display/input host, offline `.NET 11` SDK self-test, confined app launcher, and virtio-serial guest dev channel |
-| `XenoAtom.Melody.DemoApp` | Capability-confined V1b sample application verifying sealed `memfd` surface handoff and sandbox denial |
+| `XenoAtom.Melody.DemoApp` | Capability-confined V1b sample application: verifies the sealed `memfd` surface handoff and the sandbox denial, then shows a live 3D scene rendered with `XenoAtom.Graphics` |
 | `XenoAtom.Qmp` / `.Tests` | Pure C# AOT-compatible QMP framing, negotiation, correlated commands, events, and pure-C# PPM→PNG fallback; no Melody guest protocol |
 | `XenoAtom.Qmp.McpServer` / `.Tests` | Host MCP server built on official `ModelContextProtocol` 2.5.0 (`vm_*`, `guest_*` tools over stdio) |
 | `XenoAtom.Melody.Builder` / `.Tests` | Pure C# CLI (`dev`, `build`, `run`, `fetch`, `lock`, `verify-lock`, `build-shim`, `pack`), SHA-256 cache, Alpine `.apk` extractor, `mkinitfs`-style module planner, ELF64 auditor, Zig cross-builder (`NativeAotCrossBuilder` + `NativeShimBuilder`), CPIO/GPT/FAT32 packers, and cross-host QEMU runner/provisioner |

@@ -76,6 +76,9 @@ public sealed class MelodySystemHostOptions
     /// <summary>Gets or sets optional configuration for <see cref="DemoAppLauncher"/>.</summary>
     public DemoAppLauncherOptions? DemoAppOptions { get; set; }
 
+    /// <summary>Gets or sets whether the demo app keeps running after its verification, to show its frames on the dashboard.</summary>
+    public bool ShowDemoApp { get; set; }
+
     /// <summary>Gets or sets an optional custom <c>guest_rebuild</c> executor callback.</summary>
     public Func<string?, bool, CancellationToken, Task<GuestRebuildResult>>? RebuildExecutor { get; set; }
 }
@@ -115,6 +118,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
 
     private string _selfTestStatus = "READY (offline SDK)";
     private string _demoAppStatus = "READY (confined V1b)";
+    private uint _demoClientId; // 0 when the demo app has no surface to show
     private bool _initialized;
     private int _disposed;
     private int _shutdownRequested;
@@ -530,6 +534,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
             }
 
             _renderer.State.SelfBuildStatus = BuildCombinedStatusLine(_selfTestStatus, _demoAppStatus);
+            _renderer.State.AppFrame?.Update(_surfaceTable, Volatile.Read(ref _demoClientId), DemoAppLauncher.SurfaceId);
             DisplayMetrics metrics = _renderer.RenderFrame();
 
             if (triggerRebuild && _options.ExitOnRebuildRequest)
@@ -568,6 +573,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
     /// <summary>
     /// Launches and verifies the confined V1b <c>XenoAtom.Melody.DemoApp</c> and updates dashboard/telemetry state.
     /// Concurrent requests share the active task and its original caller's cancellation token.
+    /// With <see cref="MelodySystemHostOptions.ShowDemoApp"/>, the task completes only when the app stops.
     /// </summary>
     public Task<DemoAppRunResult> RunDemoAppVerificationAsync(CancellationToken cancellationToken = default)
     {
@@ -768,14 +774,29 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
 
     private async Task<DemoAppRunResult> TriggerDemoAppCoreAsync(CancellationToken cancellationToken)
     {
+        DemoAppLiveSession? live = null;
         lock (_stateLock)
         {
             _demoAppStatus = "RUNNING...";
+            if (_options.ShowDemoApp && _renderer is not null)
+            {
+                DiagnosticRect rect = DiagnosticSurfaceCanvas.GetAppSurfaceRect(_renderer.Swapchain.Width, _renderer.Swapchain.Height);
+                if (rect.Width > 0)
+                {
+                    _renderer.State.AppFrame ??= new ClientSurfaceFrame(rect.Width, rect.Height);
+                    live = new DemoAppLiveSession(rect.Width, rect.Height, _options.FrameInterval, (clientId, verified) =>
+                    {
+                        // Without the lock: the thread that stops this session can own it while it waits for the end of the session
+                        Volatile.Write(ref _demoClientId, clientId);
+                        Volatile.Write(ref _demoAppStatus, verified.Summary);
+                    });
+                }
+            }
         }
 
         try
         {
-            DemoAppRunResult result = await _demoAppLauncher.LaunchAndVerifyAsync(cancellationToken).ConfigureAwait(false);
+            DemoAppRunResult result = await _demoAppLauncher.LaunchAndVerifyAsync(live, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             lock (_stateLock)
             {
@@ -1487,6 +1508,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         Logger = source.Logger,
         SelfTestService = source.SelfTestService,
         DemoAppOptions = source.DemoAppOptions,
+        ShowDemoApp = source.ShowDemoApp,
         RebuildExecutor = source.RebuildExecutor,
     };
 }

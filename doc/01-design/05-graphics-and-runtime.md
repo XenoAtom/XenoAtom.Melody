@@ -44,7 +44,18 @@ Venus is an optional qualified profile: QEMU, virglrenderer, guest Mesa/kernel, 
 - Handle hotplug/mode loss, master loss and restart. Release old generation device FDs before the replacement tries to become master.
 - `XenoAtom.Melody.Graphics` implements the direct DRM Atomic KMS + Vulkan stack directly over `XenoAtom.Interop.libdrm`, `XenoAtom.Interop.libgbm`, and `XenoAtom.Interop.vulkan` (`DisplaySwapchainFactory`, `GbmVulkanSwapchain`, `LavapipeDrmSwapchain`, `VulkanQualification`, `DmaBufSurfaceImporter`, `DiagnosticSurfaceCanvas`, and `SurfaceProtocol`). `DisplaySwapchainFactory` probes strict explicit-sync `GbmVulkanSwapchain`, retries render-fence-synchronized GBM when `IN_FENCE_FD`/`SYNC_FD` is absent, retries `DRM_FORMAT_MOD_LINEAR` if a driver selects a disjoint compressed modifier, flushes dirty FBs on virtual DRM drivers (`virtio_gpu`), and falls back cleanly to `LavapipeDrmSwapchain` (`1280×720` scanout) on software hosts. Base Alpine `v3.25` images ship `mesa-dri-gallium` plus Vulkan ICDs for Venus (`mesa-vulkan-virtio`), Intel ANV, AMD RADV, NVIDIA NVK, ARM64 (`panfrost`/`freedreno`/`broadcom`), and Lavapipe; passing `--hw-gpu` adds `drm-hw` (`i915`/`xe`/`amdgpu`/`nouveau`/ARM64) kernel modules and pinned `/lib/firmware` GPU microcode. Headless CI runners without a Vulkan ICD skip native Vulkan readback tests cleanly (`VK_ERROR_INCOMPATIBLE_DRIVER`).
 
-**V1a (implemented):** Trusted Stage 2 display host (`Melody.System`) with `DiagnosticSurfaceCanvas` and interactive keyboard/pointer console UI. **V1b (implemented):** Confined `XenoAtom.Melody.DemoApp` client submitting `128×64` sealed `memfd` surfaces over `SOCK_SEQPACKET` + `SCM_RIGHTS` (`SurfaceProtocol`), plus `DmaBufSurfaceImporter` for validated zero-copy hardware `dma-buf` client surface import.
+**V1a (implemented):** Trusted Stage 2 display host (`Melody.System`) with `DiagnosticSurfaceCanvas` and interactive keyboard/pointer console UI. **V1b (implemented):** Confined `XenoAtom.Melody.DemoApp` client submitting sealed `memfd` surfaces over `SOCK_SEQPACKET` + `SCM_RIGHTS` (`SurfaceProtocol`), shown live on the dashboard, plus `DmaBufSurfaceImporter` for validated zero-copy hardware `dma-buf` client surface import.
+
+### Application Rendering
+
+The host stays on the direct interop bindings. Applications use `XenoAtom.Graphics` (Vulkan 1.3), an app-private library that is not part of the OS shared framework. `Melody.DemoApp` shows the path:
+
+- `MelodySurfaceSwapchain` implements the `Swapchain` of `XenoAtom.Graphics`: each frame is rendered offscreen, read back and sent in a new sealed `memfd`. It needs no window system.
+- The sandbox grants the driver manifests (`/usr/share/vulkan`) but no GPU device, so the app renders with Lavapipe. Without any Vulkan driver, it keeps its test pattern.
+- The host chooses the size of the surface and paces the app: it acknowledges at most one frame per display interval, and the app renders the next one only after that. `ClientSurfaceFrame` copies the latest frame into memory allocated once, whatever the client submits.
+- `XenoAtom.ShaderCompiler.Build` compiles the GLSL of `Shaders/` during the build and embeds the SPIR-V in the assembly. It is a build-only package: the OS image contains no shader compiler. An offline build in the guest needs the package in its `.nupkg` feed.
+
+GPU rendering in applications needs a render-node grant and `dma-buf` surfaces with explicit synchronization; neither is connected to the app yet.
 
 ## Input
 

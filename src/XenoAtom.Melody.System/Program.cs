@@ -25,6 +25,7 @@ public static class Program
         {
             Logger = logger,
             RunStartupVerification = true,
+            ShowDemoApp = true,
             ExitOnRebuildRequest = true,
         };
 
