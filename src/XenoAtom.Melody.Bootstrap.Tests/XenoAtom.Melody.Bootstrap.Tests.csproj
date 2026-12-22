@@ -17,4 +17,8 @@
     <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\XenoAtom.Melody.Tests\TestLog.cs" Link="TestLog.cs" />
+  </ItemGroup>
+
 </Project>

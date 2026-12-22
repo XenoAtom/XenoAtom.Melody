@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "assets": [
+    {
+      "path": "assets/fonts/atkinson-hyperlegible-next-latin-400-normal.woff2",
+      "kind": "font",
+      "family": "Atkinson Hyperlegible Next",
+      "weight": "400",
+      "style": "normal",
+      "rights": "redistributable",
+      "sha256": "5cb240a4d99ab7e6fc3a4d4e6d11d89789fdffe9c86a8384000d662c53283f6f",
+      "source": "fontsource:atkinson-hyperlegible-next",
+      "license": "OFL-1.1"
+    },
+    {
+      "path": "assets/fonts/atkinson-hyperlegible-next-latin-600-normal.woff2",
+      "kind": "font",
+      "family": "Atkinson Hyperlegible Next",
+      "weight": "600",
+      "style": "normal",
+      "rights": "redistributable",
+      "sha256": "828f4525c741b6864718e41aa23a4acbc049b35e6271317c0fd86e0702dd5d2e",
+      "source": "fontsource:atkinson-hyperlegible-next",
+      "license": "OFL-1.1"
+    },
+    {
+      "path": "assets/fonts/atkinson-hyperlegible-next-latin-700-normal.woff2",
+      "kind": "font",
+      "family": "Atkinson Hyperlegible Next",
+      "weight": "700",
+      "style": "normal",
+      "rights": "redistributable",
+      "sha256": "0dbe07ed7679407db9d90f747d5ca3bd1b2bb7ccbcbe41c8246cfc6d2c7bc3bc",
+      "source": "fontsource:atkinson-hyperlegible-next",
+      "license": "OFL-1.1"
+    },
+    {
+      "path": "assets/fonts/cascadia-code-latin-400-normal.woff2",
+      "kind": "font",
+      "family": "Cascadia Code",
+      "weight": "400",
+      "style": "normal",
+      "rights": "redistributable",
+      "sha256": "923fd5a61f1618f4597422b66172d0d8615577f81eb9382724390ec8cb8bfd5d",
+      "source": "fontsource:cascadia-code",
+      "license": "OFL-1.1"
+    },
+    {
+      "path": "assets/fonts/cascadia-code-latin-600-normal.woff2",
+      "kind": "font",
+      "family": "Cascadia Code",
+      "weight": "600",
+      "style": "normal",
+      "rights": "redistributable",
+      "sha256": "be5e5cbe3958e21cf2c7404e09853dcc83cf667e71327264274dd26fc8d92d9b",
+      "source": "fontsource:cascadia-code",
+      "license": "OFL-1.1"
+    }
+  ]
+}

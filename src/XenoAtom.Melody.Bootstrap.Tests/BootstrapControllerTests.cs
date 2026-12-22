@@ -8,12 +8,28 @@ using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Storage;
+using XenoAtom.Melody.Tests;
 
 namespace XenoAtom.Melody.Bootstrap.Tests;
 
 [TestClass]
 public sealed class BootstrapControllerTests
 {
+    [TestMethod]
+    public void UnhandledExceptionStillHasACauseWhenFormattingFails()
+    {
+        StringAssert.Contains(Program.FormatUnhandledException(new BrokenException()), nameof(BrokenException));
+        StringAssert.Contains(Program.FormatUnhandledException(new InvalidOperationException("test")), "System.InvalidOperationException: test");
+        StringAssert.Contains(Program.FormatUnhandledException(new Exception("outer", new Exception("inner"))), "System.Exception: inner");
+        string text = Program.FormatUnhandledException(new Exception(new string('x', 100_000)));
+        Assert.IsLessThanOrEqualTo(5 * 1024, text.Length);
+    }
+
+    private sealed class BrokenException : Exception
+    {
+        public override string Message => throw new InvalidOperationException();
+    }
+
     [TestMethod]
     public void AutoInstall_PinsStandaloneDiskAndRefusesAmbiguousOrReadOnlyTargets()
     {
@@ -92,7 +108,7 @@ public sealed class BootstrapControllerTests
             store.ConfirmActiveGeneration("old");
             var platform = new FakeBootstrapPlatform(store) { MountSucceeded = false };
             var controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1"), store, platform,
-                new BoundedRingLogger(16), new StringReader("poweroff\n"), new StringWriter());
+                new StringReader("poweroff\n"), new StringWriter());
             await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
             Assert.AreEqual(0, platform.LaunchedGenerations.Count);
             Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
@@ -105,6 +121,7 @@ public sealed class BootstrapControllerTests
     [DataRow(false)]
     public async Task ReadErrorWhileMountingTheSystemOpensRecovery(bool failsOnRoot)
     {
+        using var logs = new TestLog();
         string root = Directory.CreateTempSubdirectory("melody-damaged-image-").FullName;
         try
         {
@@ -119,7 +136,7 @@ public sealed class BootstrapControllerTests
             };
             var output = new StringWriter();
             var controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1"), store, platform,
-                new BoundedRingLogger(16), new StringReader("logs\npoweroff\n"), output);
+                new StringReader("logs\npoweroff\n"), output);
             await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
             Assert.AreEqual(0, platform.LaunchedGenerations.Count);
             Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
@@ -151,8 +168,7 @@ public sealed class BootstrapControllerTests
                 OnEnterSystemRoot = () => { steps.Add("root"); return true; },
                 OnMountPersistentStorage = () => { steps.Add("storage"); return false; },
             };
-            var controller = new BootstrapController(new BootConfig(), store, platform, new BoundedRingLogger(16),
-                new StringReader("retry\nretry\npoweroff\n"), new StringWriter());
+            var controller = new BootstrapController(new BootConfig(), store, platform, new StringReader("retry\nretry\npoweroff\n"), new StringWriter());
             await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
             CollectionAssert.AreEqual(new[] { "early", "early", "coldplug", "coldplug", "root", "storage" }, steps);
             Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
@@ -201,13 +217,135 @@ public sealed class BootstrapControllerTests
                 },
             };
             controller = new BootstrapController(BootConfig.Parse("melody.mode=selfhost"), store, platform,
-                new BoundedRingLogger(16), new StringReader("retry\n"), new StringWriter());
+                new StringReader("retry\n"), new StringWriter());
             await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
 
             Assert.AreEqual(failsOnRoot ? 2 : 1, roots);
             Assert.AreEqual(failsOnRoot ? 1 : 2, mounts);
             CollectionAssert.AreEqual(new[] { "new" }, platform.BuildCalls);
             CollectionAssert.AreEqual(new[] { "new" }, platform.LaunchedGenerations);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    // An oops did not end its boot, so it does not count.
+    [DataRow(1, 0, true, 1)]
+    [DataRow(2, 1, true, 1)]
+    [DataRow(3, 1, false, 0)]
+    public async Task BootsThatFailInARowStopInTheRecoveryConsole(int panics, int consoles, bool devicesFirst, int mountsBeforeConsole)
+    {
+        string root = Directory.CreateTempSubdirectory("melody-crash-loop-").FullName;
+        try
+        {
+            using var logs = new TestLog();
+            var store = new GenerationStore(root);
+            InstallFakeGeneration(store, "gen");
+            store.ConfirmActiveGeneration("gen");
+            var steps = new List<string>();
+            KernelCrash[] crashes = [new("Oops", DateTimeOffset.UnixEpoch, ""), .. Enumerable.Repeat(new KernelCrash("Panic", DateTimeOffset.UnixEpoch, "<10>[ 1.0] melody-init: the reason\n"), panics)];
+            BootstrapController? controller = null;
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                PreviousCrashes = crashes,
+                OnColdplug = () => steps.Add("devices"),
+                OnMountPersistentStorage = () => { steps.Add("mount"); return true; },
+                OnLaunchSystem = (id, _) =>
+                {
+                    steps.Add("launch");
+                    return new FakeSystemHandle(99, id, becomesReady: true, onAfterReady: () => controller!.RequestShutdown());
+                },
+            };
+            var output = new StringWriter();
+            controller = new BootstrapController(new BootConfig(), store, platform,
+                new CallbackReader(() => { steps.Add("console"); return "retry"; }), output);
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+            string[] normal = ["devices", "mount", "launch"];
+            CollectionAssert.AreEqual(normal, steps.Where(static s => s != "console").ToArray(), "Each step runs once.");
+            Assert.AreEqual(consoles, steps.Count(static s => s == "console"));
+            if (consoles > 0)
+            {
+                string[] before = steps.TakeWhile(static s => s != "console").ToArray();
+                Assert.AreEqual(devicesFirst, before.Contains("devices"));
+                Assert.AreEqual(mountsBeforeConsole, before.Count(static s => s == "mount"));
+                StringAssert.Contains(output.ToString(), $"The last {panics} boots failed: melody-init: the reason");
+            }
+
+            Assert.AreEqual(1, platform.ConfirmedBoots);
+            Assert.IsTrue(logs.Entries.Any(static e => e.EventId == BootEvents.SystemReady.Id));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private sealed class CallbackReader(Func<string?> read) : TextReader
+    {
+        public override string? ReadLine() => read();
+    }
+
+    [TestMethod]
+    [DataRow(false, "retry", 0, "new")]
+    [DataRow(true, "retry", 1, "new")]
+    [DataRow(true, "rollback", 0, "old")]
+    public async Task CrashRecoveryPrecedesBuildAndDoesNotSpendALaunchAttempt(bool selfHost, string command, int builds, string generation)
+    {
+        string root = Directory.CreateTempSubdirectory("melody-crash-retry-").FullName;
+        try
+        {
+            var store = new GenerationStore(root, defaultMaxAttempts: 1);
+            if (!selfHost || command == "rollback")
+            {
+                InstallFakeGeneration(store, "old");
+                store.ConfirmActiveGeneration("old");
+                InstallFakeGeneration(store, "new");
+                store.RecordPendingGeneration("new");
+            }
+
+            var panic = new KernelCrash("Panic", DateTimeOffset.UnixEpoch, "");
+            BootstrapController? controller = null;
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                PreviousCrashes = [panic, panic],
+                SourceIdentity = "new",
+                OnLaunchSystem = (id, _) => new FakeSystemHandle(99, id, becomesReady: true, onAfterReady: () => controller!.RequestShutdown()),
+            };
+            int prompts = 0;
+            var input = new CallbackReader(() =>
+            {
+                Assert.IsEmpty(platform.BuildCalls);
+                Assert.AreEqual(0, store.LoadBootRecord(out _).PendingAttempts);
+                return ++prompts == 1 ? command : "poweroff";
+            });
+            controller = new BootstrapController(selfHost ? BootConfig.Parse("melody.mode=selfhost") : new BootConfig(),
+                store, platform, input, new StringWriter());
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.AreEqual(1, prompts);
+            Assert.AreEqual(builds, platform.BuildCalls.Count);
+            CollectionAssert.AreEqual(new[] { generation }, platform.LaunchedGenerations);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    public async Task ABootThatNeverGetsReadyIsNotConfirmed()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-not-ready-").FullName;
+        try
+        {
+            var store = new GenerationStore(root);
+            InstallFakeGeneration(store, "gen");
+            store.ConfirmActiveGeneration("gen");
+            BootstrapController? controller = null;
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                OnLaunchSystem = (_, _) => { controller!.RequestShutdown(); throw new IOException("no memory"); },
+            };
+            using var logs = new TestLog();
+            controller = new BootstrapController(new BootConfig(), store, platform, new StringReader(""), TextWriter.Null);
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.AreEqual(0, platform.ConfirmedBoots);
+            StringAssert.Contains(SystemLog.FormatRecent(), "System.IO.IOException: no memory");
         }
         finally { Directory.Delete(root, true); }
     }
@@ -236,11 +374,12 @@ public sealed class BootstrapControllerTests
                 },
             };
             controller = new BootstrapController(BootConfig.Parse("melody.root=/dev/missing"), store, platform,
-                new BoundedRingLogger(16), new StringReader("install /dev/vdb\nYES\n"), new StringWriter());
+                new StringReader("install /dev/vdb\nYES\n"), new StringWriter());
             await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
 
             Assert.AreEqual(1, mounts);
             CollectionAssert.AreEqual(new[] { "installed" }, platform.LaunchedGenerations);
+            Assert.AreEqual(1, platform.LogServiceStarts, "The log service needs a mounted /melody.");
         }
         finally { Directory.Delete(root, true); }
     }
@@ -269,7 +408,7 @@ public sealed class BootstrapControllerTests
                 },
             };
             controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1"), store, platform,
-                new BoundedRingLogger(16), new StringReader("rollback\n"), new StringWriter());
+                new StringReader("rollback\n"), new StringWriter());
             await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
             CollectionAssert.AreEqual(new[] { "root", "root", "storage" }, steps);
             CollectionAssert.AreEqual(new[] { "old" }, platform.LaunchedGenerations);
@@ -282,10 +421,19 @@ public sealed class BootstrapControllerTests
     {
         var output = new StringWriter();
         var console = new RecoveryConsole(new StringReader("rebuild\npoweroff\n"), output,
-            new BoundedRingLogger(16), () => "status",
+            () => "status",
             _ => throw new IOException("build unavailable"), () => (false, "none"));
         Assert.AreEqual(RecoveryAction.PowerOff, await console.RunAsync("test"));
         StringAssert.Contains(output.ToString(), "build unavailable");
+    }
+
+    [TestMethod]
+    public void RecoveryCanReadReportsWithoutAProcessDumpListener()
+    {
+        if (Directory.Exists(CrashReporter.PersistentDirectory) || Directory.Exists(CrashReporter.VolatileDirectory))
+            Assert.Inconclusive("Do not read crash reports from the host.");
+        var platform = new LinuxBootstrapPlatform(new GenerationStore(Path.GetTempPath()), new BuildWorkerOptions());
+        Assert.AreEqual("No crash reports.", platform.DescribeCrashes());
     }
 
     [TestMethod]
@@ -293,10 +441,48 @@ public sealed class BootstrapControllerTests
     {
         var output = new StringWriter();
         var console = new RecoveryConsole(new StringReader("crashes\npoweroff\n"), output,
-            new BoundedRingLogger(16), () => "status",
+            () => "status",
             _ => throw new IOException("build unavailable"), () => (false, "none"), crashesProvider: () => "component   melody.system");
         Assert.AreEqual(RecoveryAction.PowerOff, await console.RunAsync("test"));
         StringAssert.Contains(output.ToString(), "component   melody.system");
+    }
+
+    [TestMethod]
+    [DataRow("logs 0", "0 False")]
+    [DataRow("logs -1 warnings", "-1 True")]
+    [DataRow("logs 1", "Usage: logs")]
+    [DataRow("logs -1 errors", "Usage: logs")]
+    public async Task RecoveryShowsTheStoredLog(string command, string expected)
+    {
+        var output = new StringWriter();
+        var console = new RecoveryConsole(new StringReader(command + "\npoweroff\n"), output,
+            () => "status",
+            _ => throw new IOException("build unavailable"), () => (false, "none"), logProvider: (boot, warningsOnly) => $"{boot} {warningsOnly}");
+        Assert.AreEqual(RecoveryAction.PowerOff, await console.RunAsync("test"));
+        StringAssert.Contains(output.ToString(), expected);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ALogFailureDoesNotInterruptBoot(bool onStart)
+    {
+        string root = Directory.CreateTempSubdirectory("melody-log-boot-").FullName;
+        try
+        {
+            var store = new GenerationStore(root);
+            InstallFakeGeneration(store, "gen");
+            store.RecordPendingGeneration("gen");
+            var platform = new FakeBootstrapPlatform(store) { FailLogStart = onStart, FailLogPoll = !onStart };
+            var controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1"), store, platform,
+                new StringReader(string.Empty), TextWriter.Null);
+            platform.OnLaunchSystem = (id, _) => new FakeSystemHandle(99, id, true, onAfterReady: () => controller.RequestShutdown());
+
+            await controller.RunAsync();
+            Assert.AreEqual(1, platform.ConfirmedBoots);
+            Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
+        }
+        finally { Directory.Delete(root, true); }
     }
 
     [TestMethod]
@@ -309,9 +495,10 @@ public sealed class BootstrapControllerTests
             var store = new GenerationStore(root);
             var platform = new FakeBootstrapPlatform(store);
             var controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1"), store, platform,
-                new BoundedRingLogger(16), reader, new StringWriter());
+                reader, new StringWriter());
             Task run = controller.RunAsync();
             await reader.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await platform.PolledInRecovery.Task.WaitAsync(TimeSpan.FromSeconds(3));
             controller.RequestShutdown();
             await run.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.IsTrue(platform.SyncedFilesystems);
@@ -334,7 +521,6 @@ public sealed class BootstrapControllerTests
         try
         {
             var store = new GenerationStore(tempBin, defaultMaxAttempts: 2);
-            var logger = new BoundedRingLogger(64);
             var platform = new FakeBootstrapPlatform(store)
             {
                 SourceIdentity = "gen-v1",
@@ -354,7 +540,6 @@ public sealed class BootstrapControllerTests
                 config,
                 store,
                 platform,
-                logger,
                 new StringReader(string.Empty),
                 new StringWriter(),
                 new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
@@ -367,6 +552,8 @@ public sealed class BootstrapControllerTests
             Assert.AreEqual(3L, controller.TotalReapedChildren);
             Assert.AreEqual(2L, controller.TotalHotplugEvents);
             Assert.IsGreaterThan(0, platform.HotplugPollCalls);
+            Assert.AreEqual(1, platform.LogServiceStarts);
+            Assert.IsGreaterThan(0, platform.LogServicePolls);
             Assert.IsTrue(platform.SyncedFilesystems);
             Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
 
@@ -391,7 +578,6 @@ public sealed class BootstrapControllerTests
             InstallFakeGeneration(store, "gen-warm");
             store.ConfirmActiveGeneration("gen-warm");
 
-            var logger = new BoundedRingLogger(64);
             var platform = new FakeBootstrapPlatform(store) { SourceIdentity = "gen-warm" };
 
             BootstrapController? controller = null;
@@ -405,7 +591,6 @@ public sealed class BootstrapControllerTests
                 BootConfig.Parse("melody.mode=selfhost"),
                 store,
                 platform,
-                logger,
                 new StringReader(string.Empty),
                 new StringWriter(),
                 new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
@@ -431,7 +616,6 @@ public sealed class BootstrapControllerTests
             InstallFakeGeneration(store, "gen-good");
             store.ConfirmActiveGeneration("gen-good");
 
-            var logger = new BoundedRingLogger(64);
             var platform = new FakeBootstrapPlatform(store)
             {
                 SourceIdentity = "gen-broken-src",
@@ -449,7 +633,6 @@ public sealed class BootstrapControllerTests
                 BootConfig.Parse("melody.mode=selfhost"),
                 store,
                 platform,
-                logger,
                 new StringReader(string.Empty),
                 new StringWriter(),
                 new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
@@ -474,7 +657,6 @@ public sealed class BootstrapControllerTests
             InstallFakeGeneration(store, "gen-v1");
             store.ConfirmActiveGeneration("gen-v1");
 
-            var logger = new BoundedRingLogger(64);
             var platform = new FakeBootstrapPlatform(store) { SourceIdentity = "gen-v2-bad" };
 
             int cleanupCount = 0;
@@ -498,7 +680,6 @@ public sealed class BootstrapControllerTests
                 BootConfig.Parse("melody.mode=selfhost melody.max_attempts=2"),
                 store,
                 platform,
-                logger,
                 new StringReader(string.Empty),
                 new StringWriter(),
                 new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
@@ -522,11 +703,11 @@ public sealed class BootstrapControllerTests
     [TestMethod]
     public async Task RecoveryConsole_StatusLogsRebuildAndRebootCommands()
     {
+        using var logs = new TestLog();
         string tempBin = Directory.CreateTempSubdirectory("melody-boot-recovery-").FullName;
         try
         {
             var store = new GenerationStore(tempBin, defaultMaxAttempts: 1);
-            var logger = new BoundedRingLogger(64);
             var platform = new FakeBootstrapPlatform(store)
             {
                 SourceIdentity = "gen-fixed",
@@ -561,7 +742,6 @@ public sealed class BootstrapControllerTests
                 BootConfig.Parse("melody.mode=selfhost"),
                 store,
                 platform,
-                logger,
                 input,
                 output,
                 new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
@@ -585,7 +765,6 @@ public sealed class BootstrapControllerTests
                 BootConfig.Parse("melody.mode=selfhost"),
                 emptyStore,
                 rebootPlatform,
-                new BoundedRingLogger(32),
                 new StringReader("help\nreboot\n"),
                 rebootOut);
 
@@ -629,6 +808,25 @@ public sealed class BootstrapControllerTests
         public int PendingOrphansToReap { get; set; }
         public int PendingHotplugEvents { get; set; }
         public int HotplugPollCalls { get; private set; }
+        public int LogServiceStarts { get; private set; }
+        public int LogServicePolls { get; private set; }
+
+        public bool FailLogStart { get; set; }
+        public bool FailLogPoll { get; set; }
+        public TaskCompletionSource PolledInRecovery { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void StartLogService()
+        {
+            LogServiceStarts++;
+            if (FailLogStart) throw new IOException("start failed");
+        }
+
+        public void PollLogService()
+        {
+            if (++LogServicePolls > 1) PolledInRecovery.TrySetResult();
+            if (FailLogPoll) throw new LinuxException(LinuxError.BadFileDescriptor, "wait for component exit");
+        }
+
         public bool SyncedFilesystems { get; private set; }
         public RebootCommand? ExecutedReboot { get; private set; }
         public List<string> BuildCalls { get; } = [];
@@ -671,6 +869,15 @@ public sealed class BootstrapControllerTests
             int n = PendingHotplugEvents;
             PendingHotplugEvents = 0;
             return n;
+        }
+
+        public IReadOnlyList<KernelCrash> PreviousCrashes { get; set; } = [];
+        public int ConfirmedBoots { get; private set; }
+
+        public void ConfirmBoot()
+        {
+            ConfirmedBoots++;
+            PreviousCrashes = [];
         }
 
         public Func<bool>? OnEnterSystemRoot { get; set; }
@@ -757,12 +964,11 @@ public sealed class BootstrapControllerTests
                 return new FakeSystemHandle(101, genId, becomesReady: true, onAfterReady: () => controller!.RequestShutdown(RebootCommand.PowerOff));
             };
 
-            var logger = new BoundedRingLogger(64, TextWriter.Null);
+            using var logs = new TestLog();
             controller = new BootstrapController(
                 BootConfig.Parse("melody.mode=selfhost"),
                 store,
                 platform,
-                logger,
                 new StringReader(""),
                 TextWriter.Null,
                 new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(1) });
@@ -772,7 +978,7 @@ public sealed class BootstrapControllerTests
             Assert.AreEqual(1, platform.BuildCalls.Count);
             Assert.AreEqual("gen-v2", platform.BuildCalls[0]);
             Assert.AreEqual(2, launchCount);
-            Assert.AreEqual(cleanupFails ? 1 : 0, logger.GetRecentEntries().Count(e => e.Message.Contains("cgroup.kill failed", StringComparison.Ordinal)));
+            Assert.AreEqual(cleanupFails ? 1 : 0, logs.Entries.Count(e => e.Message.Contains("cgroup.kill failed", StringComparison.Ordinal)));
 
             BootRecord record = store.LoadBootRecord(out bool corrupted);
             Assert.IsFalse(corrupted);
@@ -808,7 +1014,6 @@ public sealed class BootstrapControllerTests
                 BootConfig.Parse("console=ttyS0 rdinit=/init"),
                 store,
                 platform,
-                new BoundedRingLogger(32, TextWriter.Null),
                 new StringReader(string.Empty),
                 TextWriter.Null,
                 new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
@@ -896,7 +1101,6 @@ public sealed class BootstrapControllerTests
                 BootConfig.Parse("melody.mode=standard melody.max_attempts=1"),
                 store,
                 platform,
-                new BoundedRingLogger(64, TextWriter.Null),
                 new StringReader(string.Empty),
                 TextWriter.Null,
                 new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
@@ -943,7 +1147,6 @@ public sealed class BootstrapControllerTests
                 BootConfig.Parse("melody.mode=dev"),
                 store,
                 platform,
-                new BoundedRingLogger(32, TextWriter.Null),
                 new StringReader(string.Empty),
                 TextWriter.Null,
                 new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
@@ -995,7 +1198,6 @@ public sealed class BootstrapControllerTests
         try
         {
             var store = new GenerationStore(tempBin);
-            var logger = new BoundedRingLogger(32, TextWriter.Null);
             string? installedDevice = null;
 
             var input = new StringReader("disks\ninstall /dev/vda\nno\ninstall /dev/vda\nYES\n");
@@ -1003,7 +1205,6 @@ public sealed class BootstrapControllerTests
             var console = new RecoveryConsole(
                 input,
                 output,
-                logger,
                 statusProvider: () => "status-ok",
                 rebuildHandler: _ => Task.FromResult((false, "unused")),
                 rollbackHandler: () => (false, "unused"),

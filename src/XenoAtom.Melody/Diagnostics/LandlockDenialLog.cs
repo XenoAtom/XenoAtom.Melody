@@ -7,11 +7,12 @@ using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
+using XenoAtom.Logging;
 
 namespace XenoAtom.Melody.Diagnostics;
 
 /// <summary>
-/// Copies what Landlock refuses to confined components from the kernel to a <see cref="BoundedRingLogger"/>.
+/// Copies what Landlock refuses to confined components from the kernel to the log.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -34,7 +35,8 @@ public sealed class LandlockDenialLog : IDisposable
     /// </summary>
     internal const int MillisecondsPerLine = 500;
 
-    private const string Category = "landlock";
+    private static readonly Logger Log = LogManager.GetLogger("landlock");
+
     private const int MaxLineBytes = 8192;
     private const int MaxReadsPerPoll = 8;
 
@@ -51,7 +53,6 @@ public sealed class LandlockDenialLog : IDisposable
         "landlock_deny_scope_abstract_unix_socket",
     ];
 
-    private readonly BoundedRingLogger _logger;
     private readonly string _instancePath;
     private readonly byte[] _buffer = new byte[MaxLineBytes];
     private readonly byte[] _partial = new byte[MaxLineBytes];
@@ -62,24 +63,20 @@ public sealed class LandlockDenialLog : IDisposable
     private long _lastRefill;
     private long _suppressed;
 
-    internal LandlockDenialLog(BoundedRingLogger logger, string instance = DefaultInstance)
+    internal LandlockDenialLog(string instance = DefaultInstance)
     {
-        ArgumentNullException.ThrowIfNull(logger);
-        _logger = logger;
         _instancePath = $"instances/{instance}";
     }
 
     /// <summary>
     /// Starts to trace the Landlock denials. It requires <c>CAP_SYS_ADMIN</c> and the Landlock tracepoints of Linux 7.3.
     /// </summary>
-    /// <param name="logger">The logger that receives the denials.</param>
     /// <returns>The started log, to poll and then to dispose, or the error of the kernel.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="logger"/> is <see langword="null"/>.</exception>
-    public static LinuxResult<LandlockDenialLog> TryStart(BoundedRingLogger logger) => TryStart(logger, DefaultInstance);
+    public static LinuxResult<LandlockDenialLog> TryStart() => TryStart(DefaultInstance);
 
-    internal static LinuxResult<LandlockDenialLog> TryStart(BoundedRingLogger logger, string instance)
+    internal static LinuxResult<LandlockDenialLog> TryStart(string instance)
     {
-        var log = new LandlockDenialLog(logger, instance);
+        var log = new LandlockDenialLog(instance);
         try
         {
             LinuxResult started = log.Start();
@@ -120,7 +117,7 @@ public sealed class LandlockDenialLog : IDisposable
         if (error != LinuxError.None)
         {
             Dispose();
-            Log(MelodyLogLevel.Warn, $"Stopped reading Landlock trace: {error}.");
+            Log.Warn($"Stopped reading Landlock trace: {error}.");
         }
     }
 
@@ -137,7 +134,7 @@ public sealed class LandlockDenialLog : IDisposable
                 // Removing the instance disables its events.
                 var removed = LinuxFs.UnlinkAt(lease.Fd, Encoding.ASCII.GetBytes(_instancePath), UnlinkAtFlags.RemoveDir);
                 if (removed.IsError && removed.Error != LinuxError.NoSuchFileOrDirectory)
-                    Log(MelodyLogLevel.Warn, $"Could not remove Landlock trace instance: {removed.Error}.");
+                    Log.Warn($"Could not remove Landlock trace instance: {removed.Error}.");
             }
             _tracefs.Dispose();
             _tracefs = null;
@@ -188,7 +185,7 @@ public sealed class LandlockDenialLog : IDisposable
     private void LogSuppressed()
     {
         if (_suppressed == 0) return;
-        Log(MelodyLogLevel.Warn, $"{_suppressed} more Landlock event(s) not shown.");
+        Log.Warn($"{_suppressed} more Landlock event(s) not shown.");
         _suppressed = 0;
     }
 
@@ -210,7 +207,9 @@ public sealed class LandlockDenialLog : IDisposable
 
         _availableLines--;
         bool isDomain = line.IndexOf(": landlock_enforce_domain:"u8) >= 0 || line.IndexOf(": landlock_free_domain:"u8) >= 0;
-        Log(isDomain ? MelodyLogLevel.Info : MelodyLogLevel.Warn, Encoding.UTF8.GetString(line));
+        string message = Encoding.UTF8.GetString(line);
+        if (isDomain) Log.Info(message);
+        else Log.Warn(message);
     }
 
     /// <summary>Parses <c>CPU:0 [LOST 12 EVENTS]</c>, which the kernel writes for the events it overwrote before they were read.</summary>
@@ -225,9 +224,6 @@ public sealed class LandlockDenialLog : IDisposable
         ReadOnlySpan<byte> number = line[(index + start.Length)..];
         return Utf8Parser.TryParse(number, out count, out int length) && number[length..].SequenceEqual(end);
     }
-
-    private void Log(MelodyLogLevel level, string message) =>
-        _logger.Log(level, Category, message);
 
     internal static LinuxResult<OwnedFd> MountTracefs()
     {

@@ -206,7 +206,7 @@ public sealed class CrashReportTests
         {
             CrashReport report = CreateReport();
             report.Component = component;
-            store.Write(store.Prepare(component, report.Pid), report);
+            store.Write(store.Prepare(component, report.Pid), report.Format());
         }
     }
 
@@ -223,10 +223,27 @@ public sealed class CrashReportTests
         Assert.IsFalse(File.Exists(Path.Combine(_root, "000001-app-1.txt.partial")));
         Assert.IsTrue(File.Exists(Path.Combine(_root, "other.partial")));
 
-        store.Write(first, CreateReport());
-        for (int i = 0; i < 5; i++) store.Write(store.Prepare(prefix + "2", i), CreateReport());
+        store.Write(first, CreateReport().Format());
+        for (int i = 0; i < 5; i++) store.Write(store.Prepare(prefix + "2", i), CreateReport().Format());
         Assert.HasCount(6, store.ListReports());
         Assert.AreEqual(first + ".txt", Path.GetFileName(store.ListReports()[^1]));
+    }
+
+    [TestMethod]
+    public void KernelAndProcessReportsDoNotRemoveEachOthersPendingWrites()
+    {
+        var store = new CrashReportStore(_root);
+        string process = store.Prepare("app", 42);
+        using var dump = store.CreateDump(process);
+        dump.Write("memory"u8);
+        string kernel = store.Prepare(KernelCrashLog.Component, 0);
+        Assert.AreEqual("000002-kernel-0", kernel);
+        Assert.AreEqual(process + ".core.zst", dump.Complete().Name);
+
+        string partial = Path.Combine(_root, kernel + ".txt.partial");
+        File.WriteAllText(partial, "writing");
+        Assert.AreEqual("000003-app-43", store.Prepare("app", 43));
+        Assert.IsTrue(File.Exists(partial));
     }
 
     [TestMethod]
@@ -236,7 +253,7 @@ public sealed class CrashReportTests
         string name = store.Prepare("app", 1);
         string path = Path.Combine(_root, name + ".txt");
         File.WriteAllText(path, "previous");
-        Assert.Throws<IOException>(() => store.Write(name, CreateReport()));
+        Assert.Throws<IOException>(() => store.Write(name, CreateReport().Format()));
         Assert.AreEqual("previous", File.ReadAllText(path));
         Assert.IsFalse(File.Exists(path + ".partial"));
     }
@@ -264,7 +281,7 @@ public sealed class CrashReportTests
             using CrashDumpFile dump = store.CreateDump(name);
             dump.Write("memory"u8);
             Assert.AreEqual(name + ".core.zst", dump.Complete().Name);
-            store.Write(name, CreateReport());
+            store.Write(name, CreateReport().Format());
         }
 
         using (store.CreateDump(store.Prepare("app", 5)))
@@ -307,7 +324,7 @@ public sealed class CrashReportTests
         }
 
         Assert.IsEmpty(Directory.GetFiles(_root));
-        store.Write(name, CreateReport());
+        store.Write(name, CreateReport().Format());
         Assert.HasCount(1, store.ListReports());
     }
 
@@ -325,15 +342,15 @@ public sealed class CrashReportTests
     {
         RequireLinux();
         using var kernel = new FakeKernel(BuildCore(x64: true, memoryBytes: 64 * 1024 * 1024));
-        var logger = new BoundedRingLogger(8);
-        using var reporter = new CrashReporter(logger) { DirectoryOverride = _root, RunDirectory = Path.Combine(_root, "run") };
+        using var logs = new TestLog();
+        using var reporter = new CrashReporter() { DirectoryOverride = _root, RunDirectory = Path.Combine(_root, "run") };
         reporter.Receive(kernel.Server, CreateReport());
         Assert.AreEqual(CoreDumpMode.Kernel, kernel.WaitForEnd());
         Assert.IsLessThan(4 * 1024 * 1024, kernel.Sent, "The process does not wait for the transfer of its memory.");
 
         string path = Directory.EnumerateFiles(_root).Single();
         StringAssert.Contains(File.ReadAllText(path), "libtest.so+0x3234");
-        StringAssert.Contains(logger.FormatRecentLogs(), path);
+        StringAssert.Contains(SystemLog.FormatRecent(), path);
         StringAssert.Contains(reporter.Describe(), "melody.demo");
         if (!OperatingSystem.IsWindows())
         {
@@ -347,7 +364,7 @@ public sealed class CrashReportTests
     {
         RequireLinux();
         using var kernel = new FakeKernel(BuildCore(x64: true));
-        using var reporter = new CrashReporter(new BoundedRingLogger(8)) { DirectoryOverride = _root };
+        using var reporter = new CrashReporter() { DirectoryOverride = _root };
         bool closedBeforePublish = false;
         using var connection = OwnedFd.CreateForTesting(kernel.Server.DangerousGetRawFd(), _ =>
         {
@@ -365,7 +382,7 @@ public sealed class CrashReportTests
     {
         RequireLinux();
         byte[] core = BuildCore(x64: true, memoryBytes: 8 * 1024 * 1024);
-        using var reporter = new CrashReporter(new BoundedRingLogger(8), fullDumps: true) { DirectoryOverride = _root };
+        using var reporter = new CrashReporter(fullDumps: true) { DirectoryOverride = _root };
         using (var kernel = new FakeKernel(core))
         {
             reporter.Receive(kernel.Server, CreateReport());
@@ -406,7 +423,7 @@ public sealed class CrashReportTests
     public void Reporter_MarksAnEarlyEndOfMemoryAndKeepsThePrefix()
     {
         RequireLinux();
-        using var reporter = new CrashReporter(new BoundedRingLogger(8), fullDumps: true) { DirectoryOverride = _root };
+        using var reporter = new CrashReporter(fullDumps: true) { DirectoryOverride = _root };
         byte[] cut = BuildCore(x64: true)[..^32];
         using var kernel = new FakeKernel(cut);
         reporter.Receive(kernel.Server, CreateReport());
@@ -420,7 +437,7 @@ public sealed class CrashReportTests
     public void Reporter_WritesTheNotesEvenWhenTheDumpFileCannotBeCreated()
     {
         RequireLinux();
-        using var reporter = new CrashReporter(new BoundedRingLogger(8), fullDumps: true) { DirectoryOverride = _root };
+        using var reporter = new CrashReporter(fullDumps: true) { DirectoryOverride = _root };
         Directory.CreateDirectory(Path.Combine(_root, "000001-melody.demo-123.core.zst.partial"));
         using var kernel = new FakeKernel(BuildCore(x64: true));
         reporter.Receive(kernel.Server, CreateReport());
@@ -436,13 +453,13 @@ public sealed class CrashReportTests
         RequireLinux();
         string blocked = Path.Combine(_root, "crash");
         File.WriteAllText(blocked, "keep");
-        var logger = new BoundedRingLogger(8);
-        using var reporter = new CrashReporter(logger, fullDumps: true) { DirectoryOverride = blocked, RunDirectory = _root };
+        using var logs = new TestLog();
+        using var reporter = new CrashReporter(fullDumps: true) { DirectoryOverride = blocked, RunDirectory = _root };
         using var kernel = new FakeKernel(BuildCore(x64: true));
         reporter.Receive(kernel.Server, CreateReport());
         Assert.AreEqual("keep", File.ReadAllText(blocked));
         StringAssert.Contains(File.ReadAllText(Directory.GetFiles(_root, "*.txt").Single()), "libtest.so+0x3234");
-        StringAssert.Contains(logger.FormatRecentLogs(), "The report cannot be written");
+        StringAssert.Contains(SystemLog.FormatRecent(), "The report cannot be written");
         Assert.IsEmpty(Directory.GetFiles(_root, "*.zst"));
     }
 
@@ -450,7 +467,7 @@ public sealed class CrashReportTests
     public void Reporter_UsesTheDumpDeadlineAndKeepsItsNotes()
     {
         RequireLinux();
-        using var reporter = new CrashReporter(new BoundedRingLogger(8), fullDumps: true)
+        using var reporter = new CrashReporter(fullDumps: true)
         {
             DirectoryOverride = _root, DumpTimeout = TimeSpan.FromMilliseconds(250),
         };
@@ -466,7 +483,7 @@ public sealed class CrashReportTests
     public void Reporter_KeepsAReportWhenTheProcessIsKilledOrStuck()
     {
         RequireLinux();
-        using var reporter = new CrashReporter(new BoundedRingLogger(8)) { DirectoryOverride = _root, ReportTimeout = TimeSpan.FromMilliseconds(200) };
+        using var reporter = new CrashReporter() { DirectoryOverride = _root, ReportTimeout = TimeSpan.FromMilliseconds(200) };
         using (var killed = new FakeKernel(core: null))
         {
             reporter.Receive(killed.Server, CreateReport());
@@ -494,8 +511,8 @@ public sealed class CrashReportTests
     public void Reporter_RejectsTheDumpsOfAComponentThatKeepsCrashing()
     {
         RequireLinux();
-        var logger = new BoundedRingLogger(32);
-        using var reporter = new CrashReporter(logger) { DirectoryOverride = _root };
+        using var logs = new TestLog();
+        using var reporter = new CrashReporter() { DirectoryOverride = _root };
         var modes = new List<CoreDumpMode>();
         for (int i = 0; i < 8; i++) modes.Add(Crash("melody.demo"));
         modes.Add(Crash("melody.system"));
@@ -503,7 +520,7 @@ public sealed class CrashReportTests
             Enumerable.Repeat(CoreDumpMode.Kernel, 5).Concat(Enumerable.Repeat(CoreDumpMode.Reject, 3)).Append(CoreDumpMode.Kernel).ToArray(),
             modes, "Another component still gets its report.");
         Assert.HasCount(6, Directory.GetFiles(_root));
-        Assert.AreEqual(1, logger.GetRecentEntries().Count(static e => e.Message.Contains("keeps crashing", StringComparison.Ordinal)));
+        Assert.AreEqual(1, logs.Entries.Count(static e => e.Message.Contains("keeps crashing", StringComparison.Ordinal)));
 
         CoreDumpMode Crash(string component)
         {
@@ -519,7 +536,7 @@ public sealed class CrashReportTests
     [TestMethod]
     public void Reporter_EnforcesARollingMinuteEvenWhenTheHistoryIsFull()
     {
-        using var reporter = new CrashReporter(new BoundedRingLogger(8));
+        using var reporter = new CrashReporter();
         Assert.IsTrue(reporter.TryCount("app", 0));
         for (int i = 0; i < 4; i++) Assert.IsTrue(reporter.TryCount("app", 59_000));
         Assert.IsFalse(reporter.TryCount("app", 59_999));
@@ -534,7 +551,7 @@ public sealed class CrashReportTests
     public void Reporter_DoesNotDeleteAnExistingFileToBindItsSocket()
     {
         RequireLinux();
-        using var reporter = new CrashReporter(new BoundedRingLogger(8));
+        using var reporter = new CrashReporter();
         string path = Path.Combine(_root, "coredump.sock");
         File.WriteAllText(path, "keep");
         Assert.Throws<LinuxException>(() => reporter.Listen(path));
@@ -545,8 +562,8 @@ public sealed class CrashReportTests
     public void Reporter_RefusesAProcessThatDidNotCrash()
     {
         RequireLinux();
-        var logger = new BoundedRingLogger(8);
-        using var reporter = new CrashReporter(logger) { DirectoryOverride = Path.Combine(_root, "reports") };
+        using var logs = new TestLog();
+        using var reporter = new CrashReporter() { DirectoryOverride = Path.Combine(_root, "reports") };
         string path = Path.Combine(_root, "coredump.sock");
         reporter.Listen(path);
         Assert.ThrowsExactly<InvalidOperationException>(() => reporter.Listen(path));
@@ -565,7 +582,7 @@ public sealed class CrashReportTests
         }
 
         Assert.IsFalse(Directory.Exists(Path.Combine(_root, "reports")));
-        Assert.AreEqual(2, logger.GetRecentEntries().Count(static e => e.Message.Contains("did not crash", StringComparison.Ordinal)));
+        Assert.AreEqual(2, logs.Entries.Count(static e => e.Message.Contains("did not crash", StringComparison.Ordinal)));
         reporter.Dispose();
         Assert.ThrowsExactly<ObjectDisposedException>(() => reporter.Listen(path));
     }
@@ -573,7 +590,7 @@ public sealed class CrashReportTests
     [TestMethod]
     public void Reporter_RecoveryBoundsTheReportReadFromDisk()
     {
-        using var reporter = new CrashReporter(new BoundedRingLogger(8)) { DirectoryOverride = _root, RunDirectory = Path.Combine(_root, "run") };
+        using var reporter = new CrashReporter() { DirectoryOverride = _root, RunDirectory = Path.Combine(_root, "run") };
         string path = Path.Combine(_root, "000001-app-1.txt");
         File.WriteAllText(path, new string('x', CrashReport.MaxLength) + "trailing bytes");
         string description = reporter.Describe();

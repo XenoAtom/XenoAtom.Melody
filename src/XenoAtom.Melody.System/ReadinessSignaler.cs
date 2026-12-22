@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.IO;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
 
@@ -28,7 +29,7 @@ public sealed class ReadinessSignaler : IDisposable
     private readonly int? _linuxReadyFd;
     private readonly Stream? _targetStream;
     private readonly bool _leaveStreamOpen;
-    private readonly BoundedRingLogger? _logger;
+    private static readonly Logger Log = LogManager.GetLogger("readiness");
     private int _signaled;
     private readonly object _lock = new();
     private bool _attempted;
@@ -39,10 +40,9 @@ public sealed class ReadinessSignaler : IDisposable
     /// </summary>
     /// <param name="generationId">Active generation identifier.</param>
     /// <param name="linuxReadyFd">Inherited readiness pipe file descriptor (e.g. FD 3), or <see langword="null"/> when running standalone.</param>
-    /// <param name="logger">Optional diagnostic logger.</param>
     /// <exception cref="ArgumentException">The generation identifier is invalid.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The descriptor is a standard stream or negative.</exception>
-    public ReadinessSignaler(string generationId, int? linuxReadyFd, BoundedRingLogger? logger = null)
+    public ReadinessSignaler(string generationId, int? linuxReadyFd)
     {
         DefaultPolicyFactory.ValidateGenerationId(generationId);
         if (linuxReadyFd is < 3)
@@ -51,7 +51,6 @@ public sealed class ReadinessSignaler : IDisposable
         }
         _generationId = generationId;
         _linuxReadyFd = linuxReadyFd;
-        _logger = logger;
     }
 
     /// <summary>
@@ -60,10 +59,9 @@ public sealed class ReadinessSignaler : IDisposable
     /// <param name="generationId">Active generation identifier.</param>
     /// <param name="targetStream">Writable stream receiving the exact UTF-8 readiness line.</param>
     /// <param name="leaveOpen">Whether to leave <paramref name="targetStream"/> open after signaling/disposal.</param>
-    /// <param name="logger">Optional diagnostic logger.</param>
     /// <exception cref="ArgumentException">The generation identifier is invalid or the stream is not writable.</exception>
     /// <exception cref="ArgumentNullException">The stream is null.</exception>
-    public ReadinessSignaler(string generationId, Stream targetStream, bool leaveOpen = true, BoundedRingLogger? logger = null)
+    public ReadinessSignaler(string generationId, Stream targetStream, bool leaveOpen = true)
     {
         DefaultPolicyFactory.ValidateGenerationId(generationId);
         ArgumentNullException.ThrowIfNull(targetStream);
@@ -75,7 +73,6 @@ public sealed class ReadinessSignaler : IDisposable
         _generationId = generationId;
         _targetStream = targetStream;
         _leaveStreamOpen = leaveOpen;
-        _logger = logger;
     }
 
     /// <summary>Gets the active generation ID formatted into the readiness token.</summary>
@@ -143,12 +140,12 @@ public sealed class ReadinessSignaler : IDisposable
             {
                 _targetStream.Write(utf8);
                 _targetStream.Flush();
-                _logger?.Info("readiness", $"Emitted readiness token for generation '{_generationId}' to stream.");
+                Log.Info($"Emitted readiness token for generation '{_generationId}' to stream.");
                 return true;
             }
             catch (Exception ex) when (ex is IOException or ObjectDisposedException)
             {
-                _logger?.Error("readiness", $"Failed to emit readiness token to stream: {ex.Message}");
+                Log.Error($"Failed to emit readiness token to stream: {ex.Message}");
                 return false;
             }
         }
@@ -160,18 +157,18 @@ public sealed class ReadinessSignaler : IDisposable
                 bool ok = WriteAllLinuxFd(rawFd, utf8);
                 if (ok)
                 {
-                    _logger?.Info("readiness", $"Emitted readiness token for generation '{_generationId}' on fd={rawFd}.");
+                    Log.Info($"Emitted readiness token for generation '{_generationId}' on fd={rawFd}.");
                 }
                 else
                 {
-                    _logger?.Error("readiness", $"Failed to emit complete readiness token on fd={rawFd}.");
+                    Log.Error($"Failed to emit complete readiness token on fd={rawFd}.");
                 }
 
                 return ok;
             }
             catch (Exception ex)
             {
-                _logger?.Error("readiness", $"Exception emitting readiness token on fd={rawFd}: {ex.Message}");
+                Log.Error($"Exception emitting readiness token on fd={rawFd}: {ex.Message}");
                 return false;
             }
         }
@@ -181,7 +178,7 @@ public sealed class ReadinessSignaler : IDisposable
             return false; // An explicitly configured Linux endpoint is not standalone mode.
         }
 
-        _logger?.Info("readiness", $"Readiness confirmed (standalone mode, generation='{_generationId}').");
+        Log.Info($"Readiness confirmed (standalone mode, generation='{_generationId}').");
         return true;
     }
 

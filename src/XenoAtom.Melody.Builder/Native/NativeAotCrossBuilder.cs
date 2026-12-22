@@ -65,11 +65,11 @@ public static class NativeAotCrossBuilder
     };
 
     /// <summary>
-    /// Cross-publishes <c>XenoAtom.Melody.Bootstrap</c> as a dynamically linked Linux musl NativeAOT PIE
-    /// executable (<c>/init</c>) using the cached Zig toolchain and Alpine <c>musl</c>/<c>libgcc</c> libraries.
+    /// Cross-publishes a project of the OS, such as <c>/init</c> or the log service, as a dynamically linked Linux musl
+    /// NativeAOT PIE executable using the cached Zig toolchain and Alpine <c>musl</c>/<c>libgcc</c> libraries.
     /// </summary>
-    /// <param name="bootstrapProjectPath">Full path to <c>XenoAtom.Melody.Bootstrap.csproj</c>.</param>
-    /// <param name="outputInitPath">Destination path for the built <c>init</c> ELF64 executable.</param>
+    /// <param name="projectPath">Full path to the project. Its executable has the name of the project file.</param>
+    /// <param name="outputPath">Destination path for the built ELF64 executable.</param>
     /// <param name="architecture">Target guest architecture.</param>
     /// <param name="zigExecutablePath">Path to the cached <c>zig</c> executable.</param>
     /// <param name="muslApkPath">Path to the verified cached Alpine <c>musl-*.apk</c>.</param>
@@ -78,10 +78,10 @@ public static class NativeAotCrossBuilder
     /// <param name="offline">When <see langword="true"/>, passes <c>--no-restore</c> to avoid network access.</param>
     /// <param name="logger">Logger for progress output.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>Path to the verified built <c>init</c> binary.</returns>
-    public static async Task<string> BuildBootstrapInitAsync(
-        string bootstrapProjectPath,
-        string outputInitPath,
+    /// <returns>Path to the verified built binary.</returns>
+    public static async Task<string> BuildNativeProgramAsync(
+        string projectPath,
+        string outputPath,
         TargetArchitecture architecture,
         string zigExecutablePath,
         string muslApkPath,
@@ -91,16 +91,16 @@ public static class NativeAotCrossBuilder
         Logger logger,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(bootstrapProjectPath);
-        ArgumentException.ThrowIfNullOrWhiteSpace(outputInitPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(zigExecutablePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(muslApkPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(libgccApkPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(toolsDir);
         ArgumentNullException.ThrowIfNull(logger);
 
-        if (!File.Exists(bootstrapProjectPath))
-            throw new FileNotFoundException($"Bootstrap project not found: '{bootstrapProjectPath}'.", bootstrapProjectPath);
+        if (!File.Exists(projectPath))
+            throw new FileNotFoundException($"Project not found: '{projectPath}'.", projectPath);
         if (!File.Exists(zigExecutablePath))
             throw new FileNotFoundException($"Zig executable not found: '{zigExecutablePath}'.", zigExecutablePath);
 
@@ -110,23 +110,25 @@ public static class NativeAotCrossBuilder
         var wrapperDir = Path.GetDirectoryName(wrapperPath)!;
         var wrapperName = Path.GetFileName(wrapperPath);
 
-        var publishDir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(outputInitPath))!, $"publish-init-{rid}");
+        var assemblyName = Path.GetFileNameWithoutExtension(projectPath);
+        var programName = Path.GetFileName(outputPath);
+        var publishDir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(outputPath))!, $"publish-{programName}-{rid}");
         Directory.CreateDirectory(publishDir);
 
         // Remove stale native binary so MSBuild LinkNative always links with the current musl wrapper.
-        var projectDir = Path.GetDirectoryName(Path.GetFullPath(bootstrapProjectPath))!;
-        var staleNativeBinary = Path.Combine(projectDir, "bin", "Release", "net11.0", rid, "native", "XenoAtom.Melody.Bootstrap");
+        var projectDir = Path.GetDirectoryName(Path.GetFullPath(projectPath))!;
+        var staleNativeBinary = Path.Combine(projectDir, "bin", "Release", "net11.0", rid, "native", assemblyName);
         if (File.Exists(staleNativeBinary))
         {
             File.Delete(staleNativeBinary);
         }
 
-        logger.Info($"Cross-publishing NativeAOT Stage 1 /init ({rid}) using Zig...");
+        logger.Info($"Cross-publishing NativeAOT '{programName}' ({rid}) using Zig...");
 
         var args = new List<string>
         {
             "publish",
-            Path.GetFullPath(bootstrapProjectPath),
+            Path.GetFullPath(projectPath),
             "-c", "Release",
             "-r", rid,
             "-p:PublishAot=true",
@@ -154,21 +156,21 @@ public static class NativeAotCrossBuilder
         var dotnetExe = ResolveDotNetExecutable();
         await RunProcessAsync(dotnetExe, args, projectDir, env, cancellationToken).ConfigureAwait(false);
 
-        var builtInit = Path.Combine(publishDir, "XenoAtom.Melody.Bootstrap");
-        if (!File.Exists(builtInit))
+        var builtProgram = Path.Combine(publishDir, assemblyName);
+        if (!File.Exists(builtProgram))
         {
-            throw new FileNotFoundException($"NativeAOT publish succeeded but expected binary was not produced: '{builtInit}'.", builtInit);
+            throw new FileNotFoundException($"NativeAOT publish succeeded but expected binary was not produced: '{builtProgram}'.", builtProgram);
         }
 
-        var initBytes = await File.ReadAllBytesAsync(builtInit, cancellationToken).ConfigureAwait(false);
-        ValidateBootstrapElf(initBytes, architecture);
+        var programBytes = await File.ReadAllBytesAsync(builtProgram, cancellationToken).ConfigureAwait(false);
+        ValidateNativeProgramElf(programBytes, architecture);
 
-        var fullOutput = Path.GetFullPath(outputInitPath);
+        var fullOutput = Path.GetFullPath(outputPath);
         Directory.CreateDirectory(Path.GetDirectoryName(fullOutput)!);
         var tempOutput = fullOutput + ".tmp." + Guid.NewGuid().ToString("N");
         try
         {
-            await File.WriteAllBytesAsync(tempOutput, initBytes, cancellationToken).ConfigureAwait(false);
+            await File.WriteAllBytesAsync(tempOutput, programBytes, cancellationToken).ConfigureAwait(false);
             File.Move(tempOutput, fullOutput, overwrite: true);
         }
         finally
@@ -176,8 +178,8 @@ public static class NativeAotCrossBuilder
             if (File.Exists(tempOutput)) File.Delete(tempOutput);
         }
 
-        var sizeMiB = (initBytes.Length / (1024.0 * 1024.0)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
-        logger.Info($"Built verified Stage 1 /init ({sizeMiB} MiB, dynamic musl PIE): '{fullOutput}'.");
+        var sizeMiB = (programBytes.Length / (1024.0 * 1024.0)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+        logger.Info($"Built verified '{programName}' ({sizeMiB} MiB, dynamic musl PIE): '{fullOutput}'.");
         return fullOutput;
     }
 
@@ -282,32 +284,32 @@ public static class NativeAotCrossBuilder
     }
 
     /// <summary>
-    /// Validates that <paramref name="initBytes"/> is a dynamically linked Linux musl PIE ELF64 binary
+    /// Validates that <paramref name="programBytes"/> is a dynamically linked Linux musl PIE ELF64 binary
     /// capable of loading <c>libxenoatom_linux.so</c> via <c>dlopen</c>.
     /// </summary>
-    /// <param name="initBytes">Raw ELF bytes.</param>
+    /// <param name="programBytes">Raw ELF bytes.</param>
     /// <param name="architecture">Expected CPU architecture.</param>
-    public static void ValidateBootstrapElf(ReadOnlySpan<byte> initBytes, TargetArchitecture architecture)
+    public static void ValidateNativeProgramElf(ReadOnlySpan<byte> programBytes, TargetArchitecture architecture)
     {
-        var elf = ElfInspector.Inspect(initBytes);
+        var elf = ElfInspector.Inspect(programBytes);
         var expectedMachine = architecture == TargetArchitecture.X64 ? ElfMachine.X86_64 : ElfMachine.AArch64;
         if (elf.Machine != expectedMachine || !elf.IsLittleEndian || elf.FileType is not (ElfType.Executable or ElfType.SharedObject))
         {
-            throw new InvalidDataException($"Built /init ELF does not match target architecture {architecture}.");
+            throw new InvalidDataException($"Built ELF program does not match target architecture {architecture}.");
         }
 
         var expectedInterp = GetMuslDynamicLinkerPath(architecture);
         if (!string.Equals(elf.Interpreter, expectedInterp, StringComparison.Ordinal))
         {
             throw new InvalidDataException(
-                $"Built /init must be dynamically linked against '{expectedInterp}' so dlopen(libxenoatom_linux.so) works (got '{elf.Interpreter ?? "<static>"}').");
+                $"Built program must be dynamically linked against '{expectedInterp}' so dlopen(libxenoatom_linux.so) works (got '{elf.Interpreter ?? "<static>"}').");
         }
 
         var expectedLibc = GetMuslLibcSoname(architecture);
         if (!elf.NeededLibraries.Contains(expectedLibc, StringComparer.Ordinal))
         {
             throw new InvalidDataException(
-                $"Built /init is missing required DT_NEEDED '{expectedLibc}' (found: {string.Join(", ", elf.NeededLibraries)}).");
+                $"Built program is missing required DT_NEEDED '{expectedLibc}' (found: {string.Join(", ", elf.NeededLibraries)}).");
         }
     }
 

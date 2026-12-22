@@ -54,12 +54,13 @@ public static class InitramfsFeatureCatalog
         [
             new(
                 "base",
-                "Core checksum/CRC crypto, hardware RNG, and RTC drivers",
+                "Core checksum/CRC crypto, hardware RNG, RTC drivers, and the EFI storage of the log of a kernel panic",
                 [
                     "kernel/crypto/crc32*",
                     "kernel/arch/*/crypto/crc32*",
                     "kernel/drivers/char/hw_random/*",
                     "kernel/drivers/rtc/*",
+                    "kernel/drivers/firmware/efi/efi-pstore*",
                 ]),
             new(
                 "virtio",

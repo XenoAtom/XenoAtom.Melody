@@ -12,6 +12,7 @@ using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
 using XenoAtom.Linux.Process;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Capabilities;
 using XenoAtom.Melody.Runtime;
 
@@ -41,7 +42,7 @@ public sealed class CrashReporter : IDisposable
     // Crashes of one component reported in one minute.
     private const int MaxReportsPerMinute = 5;
 
-    private readonly BoundedRingLogger _logger;
+    private static readonly Logger Log = LogManager.GetLogger("crash");
     private readonly bool _fullDumps;
     private readonly Dictionary<string, Queue<long>> _recent = new(StringComparer.Ordinal);
     private OwnedFd? _listener;
@@ -49,13 +50,9 @@ public sealed class CrashReporter : IDisposable
     private volatile bool _disposed;
 
     /// <summary>Initializes a new <see cref="CrashReporter"/>.</summary>
-    /// <param name="logger">The logger that gets one line for each crash.</param>
     /// <param name="fullDumps">Whether to keep full core dumps too, when <c>/melody</c> is on a disk.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="logger"/> is null.</exception>
-    public CrashReporter(BoundedRingLogger logger, bool fullDumps = false)
+    public CrashReporter(bool fullDumps = false)
     {
-        ArgumentNullException.ThrowIfNull(logger);
-        _logger = logger;
         _fullDumps = fullDumps;
     }
 
@@ -184,7 +181,7 @@ public sealed class CrashReporter : IDisposable
                 catch (Exception ex)
                 {
                     // Nothing about a crash may end PID 1. The pause bounds the log when the failure stays.
-                    _logger.Error("crash", $"Failed to receive a crash: {ex.Message}");
+                    Log.Error($"Failed to receive a crash: {ex.Message}");
                     Thread.Sleep(TimeSpan.FromSeconds(1));
                 }
             }
@@ -202,7 +199,7 @@ public sealed class CrashReporter : IDisposable
         const PidFdInfoMask required = PidFdInfoMask.CoreDump | PidFdInfoMask.CoreDumpSignal | PidFdInfoMask.CoreDumpCode;
         if ((info.Mask & required) != required || (info.CoreDumpState & PidFdCoreDumpState.Dumped) == 0)
         {
-            _logger.Warn("crash", $"Refused a connection to the coredump socket from pid {peer.Pid}, which did not crash.");
+            Log.Warn($"Refused a connection to the coredump socket from pid {peer.Pid}, which did not crash.");
             return null;
         }
 
@@ -302,13 +299,13 @@ public sealed class CrashReporter : IDisposable
     {
         try
         {
-            string path = store.Write(name ?? store.Prepare(report.Component, report.Pid), report);
-            _logger.Error("crash", $"{report.Summarize()} Report: {path}");
+            string path = store.Write(name ?? store.Prepare(report.Component, report.Pid), report.Format());
+            Log.Error($"{report.Summarize()} Report: {path}");
             return true;
         }
         catch (Exception ex) when (IsStorageError(ex))
         {
-            _logger.Error("crash", $"{report.Summarize()} The report cannot be written: {ex.Message}");
+            Log.Error($"{report.Summarize()} The report cannot be written: {ex.Message}");
             return false;
         }
     }
@@ -375,7 +372,7 @@ public sealed class CrashReporter : IDisposable
         if (times.Count == MaxReportsPerMinute) return false;
         times.Enqueue(now);
         if (times.Count == MaxReportsPerMinute)
-            _logger.Warn("crash", $"Component '{component}' keeps crashing: the report limit for one minute has been reached.");
+            Log.Warn($"Component '{component}' keeps crashing: the report limit for one minute has been reached.");
         return true;
     }
 

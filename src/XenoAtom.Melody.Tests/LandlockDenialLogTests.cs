@@ -9,6 +9,7 @@ using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Process;
 using XenoAtom.Linux.Security;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
 
 namespace XenoAtom.Melody.Tests;
@@ -19,19 +20,18 @@ public sealed class LandlockDenialLogTests
     private const string Denial = "app-7 [000] ..... 1.0: landlock_deny_access_fs: domain=1 blockers=resolve_unix path=/run/a.sock";
 
     [TestMethod]
-    public void OptionalTracingRejectsNullLoggerAndReportsUnsupportedHostsWithoutLoadingTheShim()
+    public void OptionalTracingReportsUnsupportedHostsWithoutLoadingTheShim()
     {
-        Assert.ThrowsExactly<ArgumentNullException>(() => LandlockDenialLog.TryStart(null!));
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
-            Assert.AreEqual(LinuxError.OperationNotSupported, LandlockDenialLog.TryStart(new BoundedRingLogger()).Error);
+            Assert.AreEqual(LinuxError.OperationNotSupported, LandlockDenialLog.TryStart().Error);
     }
 
     [TestMethod]
     public void EachDenialIsLoggedWithTheRightAndThePath()
     {
         using OwnedFd trace = RequireTracefs();
-        var logger = new BoundedRingLogger();
-        using var log = LandlockDenialLog.TryStart(logger, $"melody-test-{Guid.NewGuid():N}").ThrowIfError();
+        using var logs = new TestLog();
+        using var log = LandlockDenialLog.TryStart($"melody-test-{Guid.NewGuid():N}").ThrowIfError();
         RunWithoutFileAccess(() =>
         {
             AssertRefused("/proc/version", OpenFlags.ReadOnly);
@@ -39,7 +39,7 @@ public sealed class LandlockDenialLogTests
         });
         log.Poll();
 
-        string[] denials = logger.GetRecentEntries().Select(e => e.Message).Where(m => m.Contains("landlock_deny_access_fs")).ToArray();
+        string[] denials = logs.Entries.Select(e => e.Message).Where(m => m.Contains("landlock_deny_access_fs")).ToArray();
         Assert.AreEqual(2, denials.Length, string.Join('\n', denials));
         StringAssert.Contains(denials[0], "blockers=read_file ");
         StringAssert.EndsWith(denials[0], "path=/proc/version");
@@ -52,8 +52,8 @@ public sealed class LandlockDenialLogTests
     {
         const int Refused = 5000;
         using OwnedFd trace = RequireTracefs();
-        var logger = new BoundedRingLogger();
-        using (var log = LandlockDenialLog.TryStart(logger, $"melody-test-{Guid.NewGuid():N}").ThrowIfError())
+        using var logs = new TestLog();
+        using (var log = LandlockDenialLog.TryStart($"melody-test-{Guid.NewGuid():N}").ThrowIfError())
         {
             RunWithoutFileAccess(() =>
             {
@@ -62,7 +62,7 @@ public sealed class LandlockDenialLogTests
             for (int i = 0; i < 100; i++) log.Poll();
         }
 
-        string[] messages = logger.GetRecentEntries(logger.Count).Select(e => e.Message).ToArray();
+        string[] messages = logs.Entries.Select(e => e.Message).ToArray();
         string[] summaries = messages.Where(m => m.EndsWith("not shown.", StringComparison.Ordinal)).ToArray();
         long total = messages.Length - summaries.Length + summaries.Sum(m => long.Parse(m.Split(' ')[0]));
         // The kernel also reports when a domain, of this test or of an earlier one, starts and ends.
@@ -123,8 +123,7 @@ public sealed class LandlockDenialLogTests
             using (var writer = file.Borrow())
                 LinuxIO.Write(writer.Fd, "0"u8).ThrowIfError();
 
-            var logger = new BoundedRingLogger();
-            using (var log = LandlockDenialLog.TryStart(logger, name).ThrowIfError())
+            using (var log = LandlockDenialLog.TryStart(name).ThrowIfError())
             {
                 log.Poll();
                 using (var file = LinuxFs.OpenAt2(lease.Fd, control, OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.CloExec)).ThrowIfError())
@@ -136,7 +135,7 @@ public sealed class LandlockDenialLogTests
                 }
 
                 // Only the active reader should still hold the instance.
-                var duplicate = LandlockDenialLog.TryStart(logger, name);
+                var duplicate = LandlockDenialLog.TryStart(name);
                 if (duplicate.IsSuccess) duplicate.Value.Dispose();
                 Assert.AreEqual(LinuxError.Busy, duplicate.Error);
             }
@@ -153,17 +152,17 @@ public sealed class LandlockDenialLogTests
     [TestMethod]
     public void LinesAreLoggedOnceComplete_DenialsAsWarnings()
     {
-        var logger = new BoundedRingLogger();
-        using var log = new LandlockDenialLog(logger);
+        using var logs = new TestLog();
+        using var log = new LandlockDenialLog();
         log.Process("shim-7 [000] ..... 0.9: landlock_enforce_domain: domain=1\n  "u8, 0);
         log.Process(Encoding.UTF8.GetBytes(Denial[..40]), 0);
-        Assert.AreEqual(1, logger.Count);
+        Assert.AreEqual(1, logs.Entries.Count);
         log.Process(Encoding.UTF8.GetBytes(Denial[40..] + "\n\n"), 0);
 
-        IReadOnlyList<MelodyLogEntry> entries = logger.GetRecentEntries();
+        IReadOnlyList<TestLogEntry> entries = logs.Entries;
         Assert.AreEqual(2, entries.Count);
-        Assert.AreEqual(MelodyLogLevel.Info, entries[0].Level);
-        Assert.AreEqual(MelodyLogLevel.Warn, entries[1].Level);
+        Assert.AreEqual(LogLevel.Info, entries[0].Level);
+        Assert.AreEqual(LogLevel.Warn, entries[1].Level);
         Assert.AreEqual("landlock", entries[1].Category);
         Assert.AreEqual(Denial, entries[1].Message);
     }
@@ -171,22 +170,22 @@ public sealed class LandlockDenialLogTests
     [TestMethod]
     public void ABurstIsShownThenTheOtherEventsAreCounted()
     {
-        var logger = new BoundedRingLogger();
-        using var log = new LandlockDenialLog(logger);
+        using var logs = new TestLog();
+        using var log = new LandlockDenialLog();
         byte[] line = Encoding.UTF8.GetBytes(Denial + "\n");
         for (int i = 0; i < LandlockDenialLog.MaxBurstLines + 5; i++)
         {
             log.Process(line, 0);
         }
 
-        Assert.AreEqual(LandlockDenialLog.MaxBurstLines, logger.Count);
+        Assert.AreEqual(LandlockDenialLog.MaxBurstLines, logs.Entries.Count);
         // The summary leaves a line for the next event.
         log.ReportSuppressed(2 * LandlockDenialLog.MillisecondsPerLine - 1);
-        Assert.AreEqual(LandlockDenialLog.MaxBurstLines, logger.Count);
+        Assert.AreEqual(LandlockDenialLog.MaxBurstLines, logs.Entries.Count);
         log.ReportSuppressed(2 * LandlockDenialLog.MillisecondsPerLine);
-        Assert.AreEqual("5 more Landlock event(s) not shown.", logger.GetRecentEntries()[^1].Message);
+        Assert.AreEqual("5 more Landlock event(s) not shown.", logs.Entries[^1].Message);
         log.Process(line, 2 * LandlockDenialLog.MillisecondsPerLine);
-        Assert.AreEqual(Denial, logger.GetRecentEntries()[^1].Message);
+        Assert.AreEqual(Denial, logs.Entries[^1].Message);
     }
 
     [TestMethod]
@@ -194,10 +193,10 @@ public sealed class LandlockDenialLogTests
     {
         const int Seconds = 60;
         const int EventsPerPoll = 3;
-        var logger = new BoundedRingLogger();
+        using var logs = new TestLog();
         byte[] lines = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat(Denial + "\n", EventsPerPoll)));
         long events = 0;
-        using (var log = new LandlockDenialLog(logger))
+        using (var log = new LandlockDenialLog())
         {
             for (long now = 0; now <= Seconds * 1000; now += 16)
             {
@@ -206,10 +205,10 @@ public sealed class LandlockDenialLogTests
                 events += EventsPerPoll;
             }
 
-            Assert.IsTrue(logger.Count <= LandlockDenialLog.MaxBurstLines + 2 * Seconds, $"{logger.Count} lines");
+            Assert.IsTrue(logs.Entries.Count <= LandlockDenialLog.MaxBurstLines + 2 * Seconds, $"{logs.Entries.Count} lines");
         }
 
-        string[] messages = logger.GetRecentEntries(logger.Count).Select(e => e.Message).ToArray();
+        string[] messages = logs.Entries.Select(e => e.Message).ToArray();
         long shown = messages.Count(m => m == Denial);
         long notShown = messages.Where(m => m != Denial).Sum(m => long.Parse(m.Split(' ')[0]));
         Assert.AreEqual(events, shown + notShown);
@@ -219,33 +218,33 @@ public sealed class LandlockDenialLogTests
     [TestMethod]
     public void EventsOverwrittenInTheKernelAreCounted()
     {
-        var logger = new BoundedRingLogger();
-        using var log = new LandlockDenialLog(logger);
+        using var logs = new TestLog();
+        using var log = new LandlockDenialLog();
         log.Process("CPU:1 [LOST 1234 EVENTS]\n"u8, 0);
         log.Process(Encoding.UTF8.GetBytes(Denial + "\n"), 0);
         // The name of a task and a path cannot pass for the count of the kernel.
         const string Forged = "CPU:0 [LOST 9 E-7 [000] ..... 1.0: landlock_deny_access_fs: domain=1 path=/a EVENTS]";
         log.Process(Encoding.UTF8.GetBytes(Forged + "\n"), 0);
         CollectionAssert.AreEqual(new[] { "1234 more Landlock event(s) not shown.", Denial, Forged },
-            logger.GetRecentEntries().Select(e => e.Message).ToArray());
+            logs.Entries.Select(e => e.Message).ToArray());
     }
 
     [TestMethod]
     public void SplitUtf8InTheTaskNameIsDecodedOnlyOnce()
     {
-        var logger = new BoundedRingLogger();
-        using var log = new LandlockDenialLog(logger);
+        using var logs = new TestLog();
+        using var log = new LandlockDenialLog();
         byte[] line = Encoding.UTF8.GetBytes("é" + Denial + "\n");
         log.Process(line.AsSpan(0, 1), 0);
         log.Process(line.AsSpan(1), 1000);
-        Assert.AreEqual("é" + Denial, logger.GetRecentEntries().Single().Message);
+        Assert.AreEqual("é" + Denial, logs.Entries.Single().Message);
     }
 
     [TestMethod]
     public void AnEndlessLineIsTruncated()
     {
-        var logger = new BoundedRingLogger(maxMessageLength: 100_000);
-        using var log = new LandlockDenialLog(logger);
+        using var logs = new TestLog();
+        using var log = new LandlockDenialLog();
         byte[] chunk = new byte[4096];
         chunk.AsSpan().Fill((byte)'a');
         for (int i = 0; i < 10; i++)
@@ -254,6 +253,6 @@ public sealed class LandlockDenialLogTests
         }
 
         log.Process("\n"u8, 0);
-        Assert.AreEqual(8192, logger.GetRecentEntries()[0].Message.Length);
+        Assert.AreEqual(8192, logs.Entries[0].Message.Length);
     }
 }

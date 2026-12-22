@@ -2,8 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using XenoAtom.Logging;
 using XenoAtom.Melody.Capabilities;
-using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.SystemHost;
@@ -15,6 +15,8 @@ namespace XenoAtom.Melody.SystemHost;
 /// </summary>
 public static class DefaultPolicyFactory
 {
+    private static readonly Logger Log = LogManager.GetLogger("policy");
+
     /// <summary>Default supervisor-owned policy catalog file path inside Melody OS.</summary>
     public const string DefaultPolicyPath = "/melody/config/policy.json";
 
@@ -47,12 +49,10 @@ public static class DefaultPolicyFactory
     /// </summary>
     /// <param name="generationId">Active OS generation identifier.</param>
     /// <param name="policyFilePath">Optional path to supervisor-owned <c>policy.json</c>.</param>
-    /// <param name="logger">Optional diagnostic logger.</param>
     /// <returns>The resolved immutable <see cref="PolicyCatalog"/>.</returns>
     public static PolicyCatalog LoadOrCreateDefault(
         string generationId,
-        string? policyFilePath = DefaultPolicyPath,
-        BoundedRingLogger? logger = null)
+        string? policyFilePath = DefaultPolicyPath)
     {
         ValidateGenerationId(generationId);
 
@@ -82,19 +82,19 @@ public static class DefaultPolicyFactory
                     {
                         throw new InvalidDataException("Policy generation does not match the running generation.");
                     }
-                    logger?.Info("policy", $"Loaded policy catalog from '{policyFilePath}' ({loaded.Rules.Count} rule(s), gen='{loaded.GenerationId}').");
+                    Log.Info($"Loaded policy catalog from '{policyFilePath}' ({loaded.Rules.Count} rule(s), gen='{loaded.GenerationId}').");
                     return loaded;
                 }
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
             {
-                logger?.Error("policy", $"Failed to load policy catalog '{policyFilePath}': {ex.Message}. Failing closed with deny-all policy.");
+                Log.Error($"Failed to load policy catalog '{policyFilePath}': {ex.Message}. Failing closed with deny-all policy.");
                 return new PolicyCatalog(generationId, []);
             }
         }
 
         PolicyCatalog builtIn = CreateDefaultPolicyCatalog(generationId);
-        logger?.Info("policy", $"Using built-in strict V1 policy catalog ({builtIn.Rules.Count} rule(s), gen='{generationId}').");
+        Log.Info($"Using built-in strict V1 policy catalog ({builtIn.Rules.Count} rule(s), gen='{generationId}').");
         return builtIn;
     }
 

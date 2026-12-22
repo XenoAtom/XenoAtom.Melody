@@ -11,6 +11,7 @@ using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
 using XenoAtom.Linux.Process;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Capabilities;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Graphics.Compositor;
@@ -104,7 +105,7 @@ public sealed class DemoAppLauncher
     private readonly ComponentSupervisor _supervisor;
     private readonly CompositorSurfaceTable _surfaceTable;
     private readonly DemoAppLauncherOptions _options;
-    private readonly BoundedRingLogger? _logger;
+    private static readonly Logger Log = LogManager.GetLogger("demo");
     private readonly object _activeLock = new();
     private Task<DemoAppRunResult>? _activeSession;
     private CancellationTokenSource? _activeSessionCts;
@@ -118,8 +119,7 @@ public sealed class DemoAppLauncher
         CapabilityBroker broker,
         ComponentSupervisor supervisor,
         CompositorSurfaceTable surfaceTable,
-        DemoAppLauncherOptions? options = null,
-        BoundedRingLogger? logger = null)
+        DemoAppLauncherOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(broker);
         ArgumentNullException.ThrowIfNull(supervisor);
@@ -146,7 +146,6 @@ public sealed class DemoAppLauncher
         if (_options.SessionTimeout <= TimeSpan.Zero || _options.SessionTimeout.TotalMilliseconds > int.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(options), "Session timeout must be positive and bounded.");
         _generationId = broker.ActiveCatalog.GenerationId;
-        _logger = logger;
     }
 
     /// <summary>
@@ -251,14 +250,14 @@ public sealed class DemoAppLauncher
             grantedDirectory.Rights != DirectoryRights.ReadWrite || !grantedDirectory.NoSymlinks || !grantedDirectory.NoCrossMount)
         {
             string reason = string.Join("; ", preCheck.DenialReasons);
-            _logger?.Error("demo", $"Policy denied launch of '{manifest.Id}': {reason}");
+            Log.Error($"Policy denied launch of '{manifest.Id}': {reason}");
             return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, $"DENIED BY POLICY: {reason}");
         }
 
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
         {
             const string msg = "SKIPPED (Linux confinement host required)";
-            _logger?.Info("demo", msg);
+            Log.Info(msg);
             return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, msg);
         }
 
@@ -266,7 +265,7 @@ public sealed class DemoAppLauncher
         if (demoDll is null)
         {
             string msg = resolveError ?? $"UNAVAILABLE ({DefaultPolicyFactory.DemoEntryAssembly} not found)";
-            _logger?.Warn("demo", msg);
+            Log.Warn(msg);
             return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, msg);
         }
 
@@ -278,7 +277,7 @@ public sealed class DemoAppLauncher
         if (pairRes.IsError)
         {
             string msg = $"IPC SOCKETPAIR FAILED ({pairRes.Error})";
-            _logger?.Error("demo", msg);
+            Log.Error(msg);
             return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, msg);
         }
 
@@ -358,8 +357,8 @@ public sealed class DemoAppLauncher
                 };
 
                 process = _supervisor.Launch(launchSpec);
-                _logger?.Info("demo", $"DemoApp started (pid={process.Pid}).");
-                if (_logger is not null) LogFileView(_logger, process);
+                Log.Info($"DemoApp started (pid={process.Pid}).");
+                LogFileView(process);
             }
 
             // Close parent's copy of child's socket and stderr write ends immediately after spawn.
@@ -378,7 +377,7 @@ public sealed class DemoAppLauncher
                 binding.Grant.GenerationId != _generationId)
             {
                 string msg = $"BROKER REGISTRATION DENIED: {string.Join("; ", reg.DenialReasons)}";
-                _logger?.Error("demo", msg);
+                Log.Error(msg);
                 return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, msg);
             }
 
@@ -386,7 +385,7 @@ public sealed class DemoAppLauncher
                 graphicsEndpoint is null)
             {
                 const string msg = "BROKER DENIED melody.graphics SERVICE";
-                _logger?.Error("demo", msg);
+                Log.Error(msg);
                 return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, msg);
             }
 
@@ -402,15 +401,14 @@ public sealed class DemoAppLauncher
                 clientId,
                 _options.SessionTimeout,
                 cancellationToken,
-                checkPeerAlive,
-                logger: _logger).ConfigureAwait(false);
+                checkPeerAlive).ConfigureAwait(false);
 
             probeSocket.Dispose(); // The probe runs before Hello, not throughout the live session.
 
             if (ipcResult.Succeeded && live is not null)
             {
                 ipcResult = ipcResult with { Summary = FormatVerifiedSummary(ipcResult) };
-                _logger?.Info("demo", $"DemoApp verification completed: {ipcResult.Summary}");
+                Log.Info($"DemoApp verification completed: {ipcResult.Summary}");
                 live.Verified(clientId, ipcResult);
                 ipcResult = await RunLiveSessionAsync(
                     brokerChannel,
@@ -427,10 +425,9 @@ public sealed class DemoAppLauncher
                         // What the app reports about its rendering, without waiting for its exit
                         if (frame % 30 == 1 && ReadBoundedPipeText(stderrReadFd, maxBytes: 1024) is { Length: > 0 } text)
                         {
-                            _logger?.Info("demo", $"DemoApp: {text}");
+                            Log.Info($"DemoApp: {text}");
                         }
-                    },
-                    _logger).ConfigureAwait(false);
+                    }).ConfigureAwait(false);
             }
 
             // Wait briefly for the confined demo app to exit cleanly with code 0.
@@ -439,12 +436,12 @@ public sealed class DemoAppLauncher
             bool allOk = ipcResult.Succeeded && exitCode == 0 && ReferenceEquals(catalog, _broker.ActiveCatalog) && !binding.Lease.IsRevoked;
             if (!allOk && !string.IsNullOrWhiteSpace(stderrSnippet))
             {
-                _logger?.Warn("demo", $"DemoApp stderr: {stderrSnippet}");
+                Log.Warn($"DemoApp stderr: {stderrSnippet}");
             }
 
             string finalSummary = allOk ? FormatVerifiedSummary(ipcResult) : $"{ipcResult.Summary} (exit={exitCode})";
 
-            _logger?.Info("demo", live is null ? $"DemoApp verification completed: {finalSummary}" : $"DemoApp stopped: {finalSummary}");
+            Log.Info(live is null ? $"DemoApp verification completed: {finalSummary}" : $"DemoApp stopped: {finalSummary}");
             return ipcResult with { Succeeded = allOk, ExitCode = exitCode, Summary = finalSummary };
         }
         catch (OperationCanceledException)
@@ -453,7 +450,7 @@ public sealed class DemoAppLauncher
         }
         catch (Exception ex)
         {
-            _logger?.Error("demo", $"DemoApp launch failed: {ex.Message}");
+            Log.Error($"DemoApp launch failed: {ex.Message}");
             return new DemoAppRunResult(false, false, 0, null, false, 0, 0, 0, -1, $"FAIL: {ex.Message}");
         }
         finally
@@ -494,7 +491,7 @@ public sealed class DemoAppLauncher
     }
 
     // What the kernel shows for the process, not what the app says of itself.
-    private static void LogFileView(BoundedRingLogger logger, SupervisedProcess process)
+    private static void LogFileView(SupervisedProcess process)
     {
         try
         {
@@ -504,12 +501,12 @@ public sealed class DemoAppLauncher
             string names = string.Join(' ', Directory.EnumerateFileSystemEntries(proc + "/root/").Select(Path.GetFileName).Order(StringComparer.Ordinal));
             // An auto-reaped app can already have exited and its numeric PID can be reused.
             if (process.TryPollExit(out _)) return;
-            logger.Info("demo", $"DemoApp mounts: {mounts}");
-            logger.Info("demo", $"DemoApp root: {names}");
+            Log.Info($"DemoApp mounts: {mounts}");
+            Log.Info($"DemoApp root: {names}");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            logger.Warn("demo", $"DemoApp file view is not available: {ex.Message}");
+            Log.Warn($"DemoApp file view is not available: {ex.Message}");
         }
     }
 
@@ -611,8 +608,7 @@ public sealed class DemoAppLauncher
         uint clientId,
         TimeSpan timeout,
         CancellationToken cancellationToken = default,
-        Func<bool>? checkPeerAlive = null,
-        BoundedRingLogger? logger = null) =>
+        Func<bool>? checkPeerAlive = null) =>
         HandleClientSessionCoreAsync(
             channel,
             surfaceTable,
@@ -620,8 +616,7 @@ public sealed class DemoAppLauncher
             timeout,
             cancellationToken,
             checkPeerAlive,
-            registerSurfaceOverride: null,
-            logger);
+            registerSurfaceOverride: null);
 
     internal static async Task<DemoAppRunResult> HandleClientSessionCoreAsync(
         SeqPacketChannel channel,
@@ -630,8 +625,7 @@ public sealed class DemoAppLauncher
         TimeSpan timeout,
         CancellationToken cancellationToken,
         Func<bool>? checkPeerAlive,
-        Func<ClientSurfaceDescriptor, OwnedFd, SurfaceValidationResult>? registerSurfaceOverride,
-        BoundedRingLogger? logger)
+        Func<ClientSurfaceDescriptor, OwnedFd, SurfaceValidationResult>? registerSurfaceOverride)
     {
         ArgumentNullException.ThrowIfNull(channel);
         ArgumentNullException.ThrowIfNull(surfaceTable);
@@ -669,7 +663,7 @@ public sealed class DemoAppLauncher
 
         if (!sandboxPassed)
         {
-            logger?.Error("demo", $"Sandbox probe of the demo app FAILED for '{hello.ProbedPath}' (errno={hello.SandboxProbeErrno})!");
+            Log.Error($"Sandbox probe of the demo app FAILED for '{hello.ProbedPath}' (errno={hello.SandboxProbeErrno})!");
             return new DemoAppRunResult(false, false, hello.SandboxProbeErrno, hello.ProbedPath, false, 0, 0, 0, -1, $"FAIL: SANDBOX PROBE FAILED FOR '{hello.ProbedPath}' (errno={hello.SandboxProbeErrno})");
         }
 
@@ -683,8 +677,7 @@ public sealed class DemoAppLauncher
             deadline,
             cancellationToken,
             checkPeerAlive,
-            registerSurfaceOverride,
-            logger).ConfigureAwait(false);
+            registerSurfaceOverride).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -701,8 +694,7 @@ public sealed class DemoAppLauncher
         CancellationToken cancellationToken,
         Func<bool>? checkPeerAlive,
         Func<ClientSurfaceDescriptor, OwnedFd, SurfaceValidationResult>? registerSurfaceOverride,
-        Action<int>? frameReceived,
-        BoundedRingLogger? logger)
+        Action<int>? frameReceived)
     {
         // The client starts its Vulkan driver before the first of these frames, which is slow on an emulated CPU
         TimeSpan firstFrameTimeout = TimeSpan.FromSeconds(Math.Max(60, frameTimeout.TotalSeconds));
@@ -718,8 +710,7 @@ public sealed class DemoAppLauncher
                 start + (long)(frame == 1 ? firstFrameTimeout : frameTimeout).TotalMilliseconds,
                 cancellationToken,
                 checkPeerAlive,
-                registerSurfaceOverride,
-                logger).ConfigureAwait(false);
+                registerSurfaceOverride).ConfigureAwait(false);
             if (!result.Succeeded)
             {
                 return result with { Summary = $"STOPPED AFTER {frame} FRAMES: {result.Summary}" };
@@ -745,8 +736,7 @@ public sealed class DemoAppLauncher
         long deadline,
         CancellationToken cancellationToken,
         Func<bool>? checkPeerAlive,
-        Func<ClientSurfaceDescriptor, OwnedFd, SurfaceValidationResult>? registerSurfaceOverride,
-        BoundedRingLogger? logger)
+        Func<ClientSurfaceDescriptor, OwnedFd, SurfaceValidationResult>? registerSurfaceOverride)
     {
         DemoAppRunResult failed = session with { Succeeded = false, SurfaceValidated = false, SurfaceWidth = 0, SurfaceHeight = 0, AccountedBytes = 0, ExitCode = -1 };
         using SeqPacketMessage? surfMsg = await ReceiveNextMessageAsync(channel, deadline, checkPeerAlive, cancellationToken).ConfigureAwait(false);
@@ -820,7 +810,7 @@ public sealed class DemoAppLauncher
 
         if (!validation.IsValid)
         {
-            logger?.Warn("demo", $"DemoApp surface rejected by CompositorSurfaceTable: {validation.Error} ({validation.Message})");
+            Log.Warn($"DemoApp surface rejected by CompositorSurfaceTable: {validation.Error} ({validation.Message})");
             return failed with { ExitCode = 0, Summary = $"FAIL: SURFACE REJECTED ({validation.Error})" };
         }
 

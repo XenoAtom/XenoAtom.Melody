@@ -51,7 +51,7 @@ flowchart LR
 
 - **Freestanding shim (`NativeShimBuilder`):** Compiles `src/native/xenoatom_linux/` with `zig cc -target <arch>-linux-musl -nostdlib -ffreestanding -fPIC -shared` and verifies zero `DT_NEEDED`, non-executable stack, RELRO+NOW, and `XENOLINUX_1.0` exports via `ElfInspector.AuditFreestandingShim`.
 - **Freestanding UEFI loader (`NativeUefiBootBuilder`):** Compiles `src/native/melody_boot/melody_boot.c` with `zig cc -target x86_64-uefi|aarch64-uefi -ffreestanding -nostdlib` into ~16 KiB `BOOTX64.EFI` / `BOOTAA64.EFI` and verifies PE32+, machine, `Subsystem.EfiApplication`, a file-backed executable entry point, a `DIR64` relocation and zero DLL imports via `LibObjectFile.PE`. The dev build checks the kernel's EFI subsystem, architecture and entry point separately.
-- **Stage 1 NativeAOT `/init` (`NativeAotCrossBuilder`):** Extracts `ld-musl-<arch>.so.1` and `libgcc_s.so.1` directly from the cached Alpine `musl` and `libgcc` `.apk` packages, compiles a host-native Zig linker wrapper (`melody-zig-cc-<arch>`), and invokes `dotnet publish -r linux-musl-<arch> -p:PublishAot=true -p:DisableUnsupportedError=true -p:LinkerFlavor=lld` with `-nodefaultlibs -Wl,-dynamic-linker,/lib/ld-musl-<arch>.so.1`. `ValidateBootstrapElf` verifies the resulting ~5.5 MiB ELF64 PIE carries the exact `PT_INTERP` and `DT_NEEDED: libc.musl-<arch>.so.1` required for `dlopen(libxenoatom_linux.so)` at runtime (verified on both Windows and Linux hosts, booting live in QEMU).[^aot]
+- **NativeAOT `/init` and `melody-log` (`NativeAotCrossBuilder`):** Extracts `ld-musl-<arch>.so.1` and `libgcc_s.so.1` directly from the cached Alpine `musl` and `libgcc` `.apk` packages, compiles a host-native Zig linker wrapper (`melody-zig-cc-<arch>`), and invokes `dotnet publish -r linux-musl-<arch> -p:PublishAot=true -p:DisableUnsupportedError=true -p:LinkerFlavor=lld` with `-nodefaultlibs -Wl,-dynamic-linker,/lib/ld-musl-<arch>.so.1`. `ValidateNativeProgramElf` verifies that each resulting ELF64 PIE carries the exact `PT_INTERP` and `DT_NEEDED: libc.musl-<arch>.so.1` required for `dlopen(libxenoatom_linux.so)` at runtime (verified on both Windows and Linux hosts, booting live in QEMU).[^aot]
 - **Release seeds:** For CI reproducibility and immutable release builds, Linux CI can still publish and pin verified `/init` seeds alongside `substrate.lock.json`.
 
 ## Storage and UEFI
@@ -95,7 +95,7 @@ The builder generates a typed argument vector, not one “universal” command:
 | Profile Item | Required Selection |
 | :--- | :--- |
 | Machine/CPU | x64 `q35` versus arm64 `virt`; accelerator-compatible CPU; TCG fallback |
-| Boot | Correct kernel format, initramfs compression, `rdinit=/init`; `ttyS0` on the x64 profile versus the actual arm64 UART (commonly `ttyAMA0`) |
+| Boot | Correct kernel format, initramfs compression, `rdinit=/init`, [`panic=10 printk.devkmsg=on`](02-boot-and-self-hosting.md#failures-of-pid-1); `ttyS0` on the x64 profile versus the actual arm64 UART (commonly `ttyAMA0`) |
 | Devices | virtio block, one selected GPU, keyboard/tablet, virtio-serial, virtio-rng; verify guest modules before launch |
 | State | Read-only substrate where applicable; private writable data/firmware state per VM; no shared writable image between runs |
 | Network | `-nic none` for the offline acceptance profile |

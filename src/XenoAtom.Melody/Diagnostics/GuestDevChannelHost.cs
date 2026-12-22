@@ -8,6 +8,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.Diagnostics;
@@ -169,15 +170,14 @@ public sealed class GuestDevChannelHost
         : StringComparison.Ordinal;
 
     private readonly GuestDevChannelHostOptions _options;
-    private readonly BoundedRingLogger? _logger;
+    private static readonly Logger Log = LogManager.GetLogger("dev-channel");
     private readonly SemaphoreSlim _requestLock = new(1, 1);
 
     /// <summary>
     /// Initializes a new <see cref="GuestDevChannelHost"/>.
     /// </summary>
     /// <param name="options">Host options and handlers.</param>
-    /// <param name="logger">Optional ring logger for channel diagnostics.</param>
-    public GuestDevChannelHost(GuestDevChannelHostOptions options, BoundedRingLogger? logger = null)
+    public GuestDevChannelHost(GuestDevChannelHostOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(options.InspectHandler);
@@ -201,7 +201,6 @@ public sealed class GuestDevChannelHost
             InspectHandler = options.InspectHandler,
             RebuildHandler = options.RebuildHandler,
         };
-        _logger = logger;
     }
 
     /// <summary>
@@ -239,7 +238,7 @@ public sealed class GuestDevChannelHost
             uint frameLength = BinaryPrimitives.ReadUInt32LittleEndian(lengthPrefix);
             if (frameLength == 0 || frameLength > (uint)_options.MaxFrameBytes)
             {
-                _logger?.Warn("dev-channel", $"Closing stream due to invalid frame length {frameLength}.");
+                Log.Warn($"Closing stream due to invalid frame length {frameLength}.");
                 throw new InvalidDataException($"Invalid guest channel frame length {frameLength} (allowed 1..{_options.MaxFrameBytes}).");
             }
 
@@ -310,7 +309,7 @@ public sealed class GuestDevChannelHost
         }
         catch (Exception ex)
         {
-            _logger?.Error("dev-channel", $"Operation '{request.Op}' failed: {ex.Message}");
+            Log.Error($"Operation '{request.Op}' failed: {ex.Message}");
             return new GuestChannelResponseEnvelope(ProtocolVersion, request.Id, false, ex.Message, null);
         }
     }

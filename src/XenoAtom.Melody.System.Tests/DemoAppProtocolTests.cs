@@ -210,7 +210,7 @@ public sealed class DemoAppProtocolTests
                 DemoAppProtocol.EncodeSubmitSurface(DemoSurfacePattern.CreateDescriptor(1)), [borrowed.Fd], 0, out _));
         }
         DemoAppRunResult result = await DemoAppLauncher.HandleClientSessionCoreAsync(broker, table, 1,
-            TimeSpan.FromSeconds(1), CancellationToken.None, null, (_, _) => SurfaceValidationResult.Ok(32768), null);
+            TimeSpan.FromSeconds(1), CancellationToken.None, null, (_, _) => SurfaceValidationResult.Ok(32768));
         Assert.IsFalse(result.Succeeded);
         StringAssert.Contains(result.Summary, "ACK");
         Assert.AreEqual(1, closed);
@@ -322,8 +322,7 @@ public sealed class DemoAppProtocolTests
                 };
                 Assert.IsFalse(receivedFd.IsClosed);
                 return ClientSurfaceValidator.Validate(enriched, surfaceTable.Policy);
-            },
-            logger: null);
+            });
 
         Task<DemoAppExecutionResult> clientTask = DemoAppClient.RunProtocolSessionAsync(
             clientChannel, () => new SandboxProbeResult(true, LinuxError.PermissionDenied.Code, "/"),
@@ -389,7 +388,7 @@ public sealed class DemoAppProtocolTests
             TimeSpan.FromSeconds(5), stop.Token,
             surfaceFdFactory: pixels => { submitted.Add(pixels[0]); return OwnedFd.CreateForTesting(100, _ => 0); },
             width, height, liveSourceFactory: () => source);
-        DemoAppRunResult verified = await DemoAppLauncher.HandleClientSessionCoreAsync(broker, table, 1, TimeSpan.FromSeconds(5), stop.Token, null, register, null);
+        DemoAppRunResult verified = await DemoAppLauncher.HandleClientSessionCoreAsync(broker, table, 1, TimeSpan.FromSeconds(5), stop.Token, null, register);
         Assert.IsTrue(verified.Succeeded, verified.Summary);
 
         long start = Environment.TickCount64;
@@ -398,7 +397,7 @@ public sealed class DemoAppProtocolTests
             {
                 received = frame;
                 if (frame == frameCount) stop.Cancel();
-            }, null));
+            }));
         Assert.IsGreaterThanOrEqualTo(150L, Environment.TickCount64 - start, "The broker must limit the frame rate.");
         await Assert.ThrowsAsync<OperationCanceledException>(() => clientTask);
 
@@ -417,7 +416,7 @@ public sealed class DemoAppProtocolTests
         using var client = new SeqPacketChannel(clientTransport);
         using var table = new CompositorSurfaceTable();
         Task<DemoAppRunResult> RunAsync(Func<bool>? alive) => DemoAppLauncher.RunLiveSessionAsync(
-            broker, table, 1, verified, TimeSpan.Zero, TimeSpan.FromSeconds(5), CancellationToken.None, alive, (_, _) => SurfaceValidationResult.Ok(2048), null, null);
+            broker, table, 1, verified, TimeSpan.Zero, TimeSpan.FromSeconds(5), CancellationToken.None, alive, (_, _) => SurfaceValidationResult.Ok(2048), null);
 
         DemoAppRunResult exited = await RunAsync(() => false);
         Assert.IsFalse(exited.Succeeded);
@@ -451,7 +450,7 @@ public sealed class DemoAppProtocolTests
             using var surfaceTable = new CompositorSurfaceTable();
 
             Task<DemoAppRunResult> brokerTask = DemoAppLauncher.HandleClientSessionCoreAsync(
-                brokerChannel, surfaceTable, clientId: 1, TimeSpan.FromSeconds(5), CancellationToken.None, null, null, null);
+                brokerChannel, surfaceTable, clientId: 1, TimeSpan.FromSeconds(5), CancellationToken.None, null, null);
 
             Task<DemoAppExecutionResult> clientTask = DemoAppClient.RunProtocolSessionAsync(
                 clientChannel,
@@ -493,8 +492,7 @@ public sealed class DemoAppProtocolTests
                         MemFdSeals = FileSeals.None,
                     };
                     return ClientSurfaceValidator.Validate(unsealed, surfaceTable.Policy);
-                },
-                null);
+                });
 
             Task<DemoAppExecutionResult> clientTask = DemoAppClient.RunProtocolSessionAsync(
                 clientChannel,

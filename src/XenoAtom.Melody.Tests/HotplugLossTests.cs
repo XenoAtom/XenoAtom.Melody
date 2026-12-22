@@ -5,6 +5,7 @@
 using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.Net;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Input;
@@ -389,11 +390,11 @@ public sealed class HotplugLossTests
     {
         using var sysfs = new FakeSysfs();
         var kernel = new FakeKernel();
-        var logger = new BoundedRingLogger();
+        using var logs = new TestLog();
         var loaded = new List<string>();
         var loader = new ModuleLoader(path => { loaded.Add(Path.GetFileName(path)); return LinuxResult.Success; });
         var applier = new DeviceNodePolicyApplier((_, _, _, _) => LinuxResult.Success);
-        using var manager = new DeviceManager(loader, applier, new UeventMonitor(kernel.Receive, kernel.Time), logger);
+        using var manager = new DeviceManager(loader, applier, new UeventMonitor(kernel.Receive, kernel.Time));
         sysfs.AddBusDevice("virtio", "virtio9", "virtio:d00000001v00001AF4");
         manager.InitializeAndColdplug(Path.Combine(sysfs.Sys, "early"), null, sysfs.Sys, sysfs.Dev, TimeSpan.Zero);
         kernel.Fail(LinuxError.NoBufferSpace);
@@ -404,12 +405,12 @@ public sealed class HotplugLossTests
         sysfs.AddDevice("input", "event1", "input/event1", 13, 65);
         var report = manager.ReloadModulesAndColdplug(sysfs.CreateModules(), TimeSpan.Zero);
         Assert.AreEqual(1, report.ModulesLoaded);
-        Assert.AreEqual(1, logger.GetRecentEntries().Count(e => e.Message.Contains("lost", StringComparison.Ordinal)));
+        Assert.AreEqual(1, logs.Entries.Count(e => e.Message.Contains("lost", StringComparison.Ordinal)));
         sysfs.RemoveDevice("input", "event1");
         kernel.Time.Advance(UeventMonitor.MinLossInterval);
         manager.PollHotplugEvents();
         Assert.AreEqual(0, manager.UeventMonitor.GetDevices("input").Count);
-        Assert.AreEqual(2, logger.GetRecentEntries().Count(e => e.Message.Contains("lost", StringComparison.Ordinal)));
+        Assert.AreEqual(2, logs.Entries.Count(e => e.Message.Contains("lost", StringComparison.Ordinal)));
         CollectionAssert.AreEqual(new[] { "virtio_net.ko.gz" }, loaded);
     }
 
@@ -422,7 +423,7 @@ public sealed class HotplugLossTests
         sysfs.AddDevice("block", "vda", "vda", 254, 0);
 
         var kernel = new FakeKernel();
-        var logger = new BoundedRingLogger();
+        using var logs = new TestLog();
         var loaded = new List<string>();
         var applied = new List<string>();
         var loader = new ModuleLoader(path =>
@@ -438,7 +439,7 @@ public sealed class HotplugLossTests
             applied.Add($"{Path.GetRelativePath(sysfs.Dev, path).Replace('\\', '/')} {Convert.ToString(mode, 8)} {gid}");
             return LinuxResult.Success;
         });
-        using var manager = new DeviceManager(loader, applier, new UeventMonitor(kernel.Receive, kernel.Time), logger);
+        using var manager = new DeviceManager(loader, applier, new UeventMonitor(kernel.Receive, kernel.Time));
         manager.InitializeAndColdplug(modules, bootModulesListPath: null, sysfs.Sys, sysfs.Dev, TimeSpan.Zero);
         Assert.AreEqual(0, manager.PollHotplugEvents());
         applied.Clear();
@@ -465,7 +466,7 @@ public sealed class HotplugLossTests
             Assert.AreEqual("../input/event5", new FileInfo(Path.Combine(sysfs.Dev, "char", "13:69")).LinkTarget);
         }
 
-        MelodyLogEntry warning = logger.GetRecentEntries().Single(e => e.Level == MelodyLogLevel.Warn && e.Message.Contains("lost", StringComparison.Ordinal));
+        TestLogEntry warning = logs.Entries.Single(e => e.Level == LogLevel.Warn && e.Message.Contains("lost", StringComparison.Ordinal));
         StringAssert.Contains(warning.Message, "ENOBUFS");
         StringAssert.Contains(warning.Message, "1 added, 0 changed, 1 removed, 1 module(s) loaded, 2 /dev node(s)");
 

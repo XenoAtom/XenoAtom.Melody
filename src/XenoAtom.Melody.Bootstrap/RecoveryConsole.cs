@@ -2,6 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Globalization;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
 
@@ -26,6 +28,9 @@ public enum RecoveryAction
 
     /// <summary>The installer has already mounted and populated <c>/melody</c>.</summary>
     Installed = 4,
+
+    /// <summary>The operator chose a generation by rebuilding or rolling back.</summary>
+    GenerationSelected = 5,
 }
 
 /// <summary>
@@ -36,13 +41,19 @@ public sealed class RecoveryConsole
 {
     private readonly TextReader _input;
     private readonly TextWriter _output;
-    private readonly BoundedRingLogger _logger;
+    private static readonly Logger Log = LogManager.GetLogger("recovery");
     private readonly Func<string> _statusProvider;
     private readonly Func<CancellationToken, Task<(bool Succeeded, string Message)>> _rebuildHandler;
     private readonly Func<(bool Succeeded, string Message)> _rollbackHandler;
     private readonly Func<string>? _disksProvider;
     private readonly Func<string, bool, CancellationToken, Task<(bool Succeeded, string Message)>>? _installHandler;
     private readonly Func<string>? _crashesProvider;
+    private readonly Func<int, bool, string>? _logProvider;
+
+    internal Func<Task<string?>, Task<string?>> WaitForInput { get; init; } = static read => read;
+
+    private Task<string?> ReadLineAsync(CancellationToken cancellationToken) =>
+        WaitForInput(Task.Run(_input.ReadLine, CancellationToken.None).WaitAsync(cancellationToken));
 
     /// <summary>
     /// Initializes a new <see cref="RecoveryConsole"/>.
@@ -50,30 +61,29 @@ public sealed class RecoveryConsole
     public RecoveryConsole(
         TextReader input,
         TextWriter output,
-        BoundedRingLogger logger,
         Func<string> statusProvider,
         Func<CancellationToken, Task<(bool Succeeded, string Message)>> rebuildHandler,
         Func<(bool Succeeded, string Message)> rollbackHandler,
         Func<string>? disksProvider = null,
         Func<string, bool, CancellationToken, Task<(bool Succeeded, string Message)>>? installHandler = null,
-        Func<string>? crashesProvider = null)
+        Func<string>? crashesProvider = null,
+        Func<int, bool, string>? logProvider = null)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
-        ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(statusProvider);
         ArgumentNullException.ThrowIfNull(rebuildHandler);
         ArgumentNullException.ThrowIfNull(rollbackHandler);
 
         _input = input;
         _output = output;
-        _logger = logger;
         _statusProvider = statusProvider;
         _rebuildHandler = rebuildHandler;
         _rollbackHandler = rollbackHandler;
         _disksProvider = disksProvider;
         _installHandler = installHandler;
         _crashesProvider = crashesProvider;
+        _logProvider = logProvider;
     }
 
     /// <summary>
@@ -96,8 +106,7 @@ public sealed class RecoveryConsole
 
             // Console.In is a synchronous TextReader; isolate the blocking read so
             // shutdown can interrupt recovery even without another console keystroke.
-            string? line = await Task.Run(_input.ReadLine, CancellationToken.None)
-                .WaitAsync(cancellationToken).ConfigureAwait(false);
+            string? line = await ReadLineAsync(cancellationToken).ConfigureAwait(false);
             if (line is null)
             {
                 return RecoveryAction.Exit;
@@ -119,7 +128,8 @@ public sealed class RecoveryConsole
                     case "help":
                         await _output.WriteLineAsync("Available commands:").ConfigureAwait(false);
                         await _output.WriteLineAsync("  status        - Show boot record, active generation, and kernel features").ConfigureAwait(false);
-                        await _output.WriteLineAsync("  logs          - Show recent bounded ring logger entries").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  logs          - Show the latest messages of PID 1").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  logs <boot> [warnings] - Show the stored messages of all processes: 0 for this boot, -1 for the one before").ConfigureAwait(false);
                         await _output.WriteLineAsync("  crashes       - List crash reports and show the newest one").ConfigureAwait(false);
                         await _output.WriteLineAsync("  disks         - List detected block storage devices and partition status").ConfigureAwait(false);
                         await _output.WriteLineAsync("  retry         - Retry the failed boot step without rebuilding or rolling back").ConfigureAwait(false);
@@ -154,8 +164,7 @@ public sealed class RecoveryConsole
                         await _output.WriteLineAsync($"WARNING: This will ERASE and partition '{targetDev}' (GPT: FAT32 ESP + ext4 MelodyData).").ConfigureAwait(false);
                         await _output.WriteAsync($"Type YES to confirm installing Melody onto '{targetDev}': ").ConfigureAwait(false);
                         await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
-                        string? confirm = await Task.Run(_input.ReadLine, CancellationToken.None)
-                            .WaitAsync(cancellationToken).ConfigureAwait(false);
+                        string? confirm = await ReadLineAsync(cancellationToken).ConfigureAwait(false);
                         if (!string.Equals(confirm?.Trim(), "YES", StringComparison.Ordinal))
                         {
                             await _output.WriteLineAsync("Installation cancelled.").ConfigureAwait(false);
@@ -180,7 +189,7 @@ public sealed class RecoveryConsole
                         break;
 
                     case "logs":
-                        await _output.WriteLineAsync(_logger.FormatRecentLogs(100)).ConfigureAwait(false);
+                        await _output.WriteLineAsync(FormatLogs(parts)).ConfigureAwait(false);
                         break;
 
                     case "crashes":
@@ -196,7 +205,7 @@ public sealed class RecoveryConsole
                         {
                             await _output.WriteLineAsync("Rebuild succeeded; returning to supervision loop.").ConfigureAwait(false);
                             await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
-                            return RecoveryAction.RetryLaunch;
+                            return RecoveryAction.GenerationSelected;
                         }
 
                         break;
@@ -208,7 +217,7 @@ public sealed class RecoveryConsole
                         {
                             await _output.WriteLineAsync("Rollback selected; returning to supervision loop.").ConfigureAwait(false);
                             await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
-                            return RecoveryAction.RetryLaunch;
+                            return RecoveryAction.GenerationSelected;
                         }
 
                         break;
@@ -230,7 +239,7 @@ public sealed class RecoveryConsole
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                _logger.Error("recovery", $"Command '{command}' failed: {ex.Message}");
+                Log.Error(ex, $"Command '{command}' failed.");
                 await _output.WriteLineAsync($"Command failed: {ex.Message}").ConfigureAwait(false);
             }
 
@@ -238,5 +247,18 @@ public sealed class RecoveryConsole
         }
 
         return RecoveryAction.Exit;
+    }
+
+    // Without a boot, the messages come from the memory of PID 1: this works even when nothing else does.
+    private string FormatLogs(string[] command)
+    {
+        if (command.Length == 1) return SystemLog.FormatRecent(100);
+        if (command.Length > 3 || !int.TryParse(command[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int boot) || boot > 0 ||
+            (command.Length == 3 && !command[2].Equals("warnings", StringComparison.OrdinalIgnoreCase)))
+        {
+            return "Usage: logs [<boot> [warnings]], where <boot> is 0 for this boot and -1 for the one before.";
+        }
+
+        return _logProvider?.Invoke(boot, command.Length == 3) ?? "The log service is unavailable.";
     }
 }

@@ -34,10 +34,15 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="XenoAtom.Melody.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.Bootstrap" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.Bootstrap.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.LogService" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.LogService.Tests" />
     <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="XenoAtom.Logging" />
     <PackageReference Include="MinVer">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>

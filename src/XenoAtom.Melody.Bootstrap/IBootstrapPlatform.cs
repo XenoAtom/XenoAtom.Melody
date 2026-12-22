@@ -4,6 +4,7 @@
 
 using XenoAtom.Linux.Process;
 using XenoAtom.Melody.Devices;
+using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.Bootstrap;
@@ -45,6 +46,14 @@ public interface IBootstrapPlatform
     /// <summary>Runs Stage 1 kernel filesystem mounts, feature probes, RTC check, entropy wait, and loopback bring-up.</summary>
     EarlySystemInitReport InitializeEarlySystem(BootConfig config);
 
+    /// <summary>Gets the kernel failures of the boots since the last one that succeeded, from the oldest to the newest.</summary>
+    IReadOnlyList<KernelCrash> PreviousCrashes => [];
+
+    /// <summary>Records that this boot succeeded: the earlier failures become crash reports and no longer count.</summary>
+    void ConfirmBoot()
+    {
+    }
+
     /// <summary>
     /// Initializes the plug-and-play <see cref="DeviceManager"/>: subscribes to <c>NETLINK_KOBJECT_UEVENT</c>,
     /// loads the kernel module database, runs any explicit boot module list, performs multi-wave sysfs coldplug
@@ -74,6 +83,24 @@ public interface IBootstrapPlatform
     /// Mounts the writable <c>/melody</c>: persistent storage if configured (never auto-formats on failure), otherwise a tmpfs.
     /// </summary>
     bool MountPersistentStorage(BootConfig config);
+
+    /// <summary>
+    /// Starts the log service on the mounted <c>/melody</c>. Call it again after another file system is mounted there. A failure is
+    /// only logged.
+    /// </summary>
+    void StartLogService()
+    {
+    }
+
+    /// <summary>Starts the log service again if it ended.</summary>
+    void PollLogService()
+    {
+    }
+
+    /// <summary>Gets the latest messages that the log service stored, for the Stage 1 recovery console.</summary>
+    /// <param name="boot">0 for this boot, -1 for the one before.</param>
+    /// <param name="warningsOnly">Leaves out the messages below a warning.</param>
+    string QueryLog(int boot, bool warningsOnly) => "The log service is unavailable on this platform.";
 
     /// <summary>Lists detected block storage devices for the interactive Stage 1 installer/recovery console.</summary>
     string DescribeBlockDevices() => "Block device enumeration is unavailable on this platform.";

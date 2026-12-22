@@ -1,0 +1,376 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Globalization;
+using XenoAtom.Linux;
+using XenoAtom.Linux.IO;
+using XenoAtom.Linux.Net;
+using XenoAtom.Logging;
+using XenoAtom.Melody.Diagnostics;
+
+namespace XenoAtom.Melody.LogService;
+
+/// <summary>
+/// Receives the messages of all sources on one thread, and stores them at most once per second, or at once after an error.
+/// </summary>
+internal sealed class LogServer : IDisposable
+{
+    // A source with more to say waits for its next turn.
+    private const int MaxMessagesPerTurn = 256;
+    private const int CommitDelayMs = 1000;
+    private const int StopTimeoutMs = 2000;
+
+    private readonly LogStore _store;
+    private readonly OwnedFd _control;
+    private readonly FdPin _controlPin;
+    private readonly OwnedFd? _kernelLog;
+    private readonly FdPin? _kernelPin;
+    private readonly StoredSource? _kernelSource;
+    private readonly RateLimit _kernelLimit = new();
+    private readonly List<Source> _sources = [];
+    private readonly byte[] _buffer = new byte[LogServiceProtocol.MaxPacketSize];
+    private bool _readKernel;
+
+    /// <summary>Initializes a server that owns its descriptors but not the store.</summary>
+    internal LogServer(LogStore store, OwnedFd control, OwnedFd? kernelLog)
+    {
+        _store = store;
+        _control = control;
+        _controlPin = control.Pin();
+        _kernelLog = kernelLog;
+        if (kernelLog is null) return;
+        _kernelPin = kernelLog.Pin();
+        _kernelSource = store.AddSource(new LogSource("kernel", string.Empty, "kernel", 0));
+        _readKernel = true;
+    }
+
+    /// <summary>Runs until PID 1 stops the service, or is gone.</summary>
+    internal void Run()
+    {
+        long commitAt = long.MaxValue;
+        while (true)
+        {
+            long now = Environment.TickCount64;
+            // A quiet source need not send another packet just to report what it lost.
+            long reportAt = long.MaxValue;
+            foreach (Source source in _sources)
+            {
+                if (source.Lost == 0 && !source.Limit.HasSuppressed) continue;
+                if (now >= source.Limit.WindowEnd) ReportLoss(source);
+                else reportAt = Math.Min(reportAt, source.Limit.WindowEnd);
+            }
+            if (_kernelLimit.HasSuppressed)
+            {
+                if (now >= _kernelLimit.WindowEnd) ReportSuppressed(_kernelSource!, _kernelLimit.Reset());
+                else reportAt = Math.Min(reportAt, _kernelLimit.WindowEnd);
+            }
+
+            _store.FlushIfDue(now);
+            if (_store.HasPending && commitAt == long.MaxValue) commitAt = now + CommitDelayMs;
+            if (_store.HasPendingError || now >= commitAt)
+            {
+                _store.Commit();
+                commitAt = _store.HasPending ? Environment.TickCount64 + CommitDelayMs : long.MaxValue;
+            }
+
+            long wakeAt = Math.Min(_store.FlushAt, Math.Min(reportAt, commitAt));
+            Wait(wakeAt == long.MaxValue ? null : TimeSpan.FromMilliseconds(Math.Max(wakeAt - Environment.TickCount64, 0)));
+            switch (ReadControl())
+            {
+                case ControlResult.Stop:
+                    DrainSources();
+                    _store.End();
+                    return;
+                case ControlResult.Closed:
+                    return;
+            }
+
+            ReadSources();
+        }
+    }
+
+    public void Dispose()
+    {
+        foreach (Source source in _sources) source.Dispose();
+        _kernelPin?.Dispose();
+        _kernelLog?.Dispose();
+        _controlPin.Dispose();
+        _control.Dispose();
+    }
+
+    private void Wait(TimeSpan? timeout)
+    {
+        int count = _sources.Count + 2;
+        PollFd[] polled = ArrayPool<PollFd>.Shared.Rent(count);
+        polled[0] = new PollFd(_controlPin.Fd, PollEvents.In);
+        // The kernel ignores a negative descriptor.
+        polled[1] = new PollFd(_readKernel ? _kernelPin!.Fd : BorrowedFd.Invalid, PollEvents.In);
+        for (int i = 0; i < _sources.Count; i++) polled[i + 2] = new PollFd(_sources[i].Fd, PollEvents.In);
+        _ = Poll.Wait(polled.AsSpan(0, count), timeout);
+        ArrayPool<PollFd>.Shared.Return(polled);
+    }
+
+    private ControlResult ReadControl()
+    {
+        while (true)
+        {
+            LinuxResult<UnixRecvResult> result = UnixSocket.RecvMsg(_controlPin.Fd, _buffer, maxFds: 1, MsgFlags.DontWait);
+            if (result.IsError) return result.Error == LinuxError.TryAgain || result.Error == LinuxError.Interrupted ? ControlResult.Continue : ControlResult.Closed;
+            using UnixRecvResult packet = result.Value;
+            ReadOnlySpan<byte> data = _buffer.AsSpan(0, packet.BytesReceived);
+            if (data.IsEmpty) return ControlResult.Closed;
+            if (data[0] == (byte)LogControl.Stop) return ControlResult.Stop;
+            if (LogServiceProtocol.TryDecodeQuery(data, out LogQuery query))
+            {
+                Answer(query);
+            }
+            else if (LogServiceProtocol.TryDecodeSource(data, out LogSource source) && packet.ReceivedFds is [var socket])
+            {
+                _sources.Add(new Source(_store.AddSource(source), new OwnedFd(socket.Detach())));
+            }
+        }
+    }
+
+    // PID 1 waits for the answer, so this may wait for PID 1.
+    private void Answer(LogQuery query)
+    {
+        ReadSources();
+        foreach (string line in _store.Query(query))
+        {
+            for (int start = 0; start < line.Length; start += MaxAnswerLength)
+            {
+                string end = start + MaxAnswerLength >= line.Length ? "\n" : string.Empty;
+                if (!Send(string.Concat(line.AsSpan(start, Math.Min(MaxAnswerLength, line.Length - start)), end))) return;
+            }
+        }
+
+        Send(string.Empty);
+
+        bool Send(string text)
+        {
+            byte[] packet = LogServiceProtocol.EncodeAnswer(query.Id, text);
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                LinuxResult<int> sent = UnixSocket.SendMsg(_controlPin.Fd, packet, flags: MsgFlags.DontWait);
+                if (sent.IsSuccess) return true;
+                if (sent.Error != LinuxError.TryAgain) return false;
+                _ = Poll.Wait([new PollFd(_controlPin.Fd, PollEvents.Out)], TimeSpan.FromSeconds(1));
+            }
+
+            return false;
+        }
+    }
+
+    // A UTF-16 character takes at most 3 bytes.
+    private const int MaxAnswerLength = LogServiceProtocol.MaxPacketSize / 4;
+
+    private void DrainSources()
+    {
+        long end = Environment.TickCount64 + StopTimeoutMs;
+        while (ReadSources())
+        {
+            if (Environment.TickCount64 < end) continue;
+            _store.AddOwn(LogLevel.Warn, "The log service ran out of time while stopping. Unread messages may be lost.");
+            break;
+        }
+
+        foreach (Source source in _sources) ReportLoss(source);
+        if (_kernelSource is not null) ReportSuppressed(_kernelSource, _kernelLimit.Reset());
+    }
+
+    /// <returns><see langword="true"/> if a source may have more messages.</returns>
+    private bool ReadSources()
+    {
+        bool more = _readKernel && ReadKernel();
+        for (int i = _sources.Count - 1; i >= 0; i--)
+        {
+            switch (ReadSource(_sources[i]))
+            {
+                case SourceResult.More:
+                    more = true;
+                    break;
+                case SourceResult.Closed:
+                    // Its last messages may have been over the limit.
+                    ReportLoss(_sources[i]);
+                    _store.RemoveSource(_sources[i].Stored);
+                    _sources[i].Dispose();
+                    _sources.RemoveAt(i);
+                    break;
+            }
+        }
+
+        return more;
+    }
+
+    private SourceResult ReadSource(Source source)
+    {
+        for (int i = 0; i < MaxMessagesPerTurn; i++)
+        {
+            LinuxResult<UnixRecvResult> result = UnixSocket.RecvMsg(source.Fd, _buffer, maxFds: 0, MsgFlags.DontWait);
+            if (result.IsError)
+            {
+                if (result.Error == LinuxError.TryAgain) return SourceResult.Empty;
+                if (result.Error == LinuxError.Interrupted) continue;
+                if (result.Error != LinuxError.MessageTooLong && result.Error != LinuxError.BadMessage) return SourceResult.Closed;
+                ReportInvalid(source);
+                continue;
+            }
+
+            int length;
+            using (UnixRecvResult packet = result.Value) length = packet.BytesReceived;
+            if (length == 0) return SourceResult.Closed;
+            ReadOnlySpan<byte> data = _buffer.AsSpan(0, length);
+            if (data.Length <= LogServiceProtocol.HeaderSize ||
+                LogRecord.Read(data[LogServiceProtocol.HeaderSize..], out LogRecord record, out _) != OperationStatus.Done)
+            {
+                ReportInvalid(source);
+                continue;
+            }
+
+            // The loss header comes from the source. It must not bypass the rate limit by creating a row per packet.
+            long now = Environment.TickCount64;
+            if (source.Lost != 0 && now >= source.Limit.WindowEnd) ReportLoss(source);
+            source.Lost += BinaryPrimitives.ReadUInt32LittleEndian(data);
+            if (source.Limit.TryTake(now, out int suppressed)) _store.Add(source.Stored, in record);
+            ReportSuppressed(source.Stored, suppressed);
+        }
+
+        return SourceResult.More;
+    }
+
+    private bool ReadKernel()
+    {
+        for (int i = 0; i < MaxMessagesPerTurn; i++)
+        {
+            LinuxResult<int> result = LinuxIO.Read(_kernelPin!.Fd, _buffer);
+            if (result.IsError)
+            {
+                if (result.Error == LinuxError.TryAgain) return false;
+                // The kernel overwrote messages before they were read. The next read continues with the oldest one it still has.
+                if (result.Error == LinuxError.Interrupted) continue;
+                if (result.Error == LinuxError.BrokenPipe)
+                {
+                    _store.AddOwn(LogLevel.Warn, "The kernel overwrote unread messages.");
+                    continue;
+                }
+                _readKernel = false;
+                _store.AddOwn(LogLevel.Error, $"The kernel log cannot be read: {result.Error}");
+                return false;
+            }
+
+            if (!KernelRecord.TryParse(_buffer.AsSpan(0, result.Value), out KernelRecord record) ||
+                record.Level < LogLevel.Info || record.Sequence <= _store.KernelSequence) continue;
+            if (_kernelLimit.TryTake(out int suppressed))
+            {
+                DateTime time = DateTime.UtcNow.AddMilliseconds(-Environment.TickCount64) + record.Time;
+                _store.Add(_kernelSource!, time, record.Time, record.Level, string.Empty, record.Text, record.Sequence);
+            }
+
+            ReportSuppressed(_kernelSource!, suppressed);
+        }
+
+        return true;
+    }
+
+    // Once per source: one that sends nothing else must not fill the log.
+    private void ReportInvalid(Source source)
+    {
+        if (source.InvalidReported) return;
+        source.InvalidReported = true;
+        AddNote(source.Stored, "The source sent a message that is not valid. More of them are ignored.");
+    }
+
+    private void ReportLoss(Source source)
+    {
+        ReportSuppressed(source.Stored, source.Limit.Reset());
+        if (source.Lost == 0) return;
+        AddNote(source.Stored, string.Create(CultureInfo.InvariantCulture, $"{source.Lost} messages were lost: the log service was too slow or not running."));
+        source.Lost = 0;
+    }
+
+    private void ReportSuppressed(StoredSource source, int count)
+    {
+        if (count > 0) AddNote(source, string.Create(CultureInfo.InvariantCulture, $"{count} messages were left out: more than {RateLimit.MaxMessages} in {RateLimit.WindowMs / 1000} seconds."));
+    }
+
+    private void AddNote(StoredSource source, string text) =>
+        _store.AddOwn(LogLevel.Warn, $"{source.Source.Component} ({source.Source.ProcessId.ToString(CultureInfo.InvariantCulture)}): {text}");
+
+    private enum ControlResult
+    {
+        Continue,
+        Stop,
+        Closed,
+    }
+
+    private enum SourceResult
+    {
+        Empty,
+        More,
+        Closed,
+    }
+
+    private sealed class Source(StoredSource stored, OwnedFd socket) : IDisposable
+    {
+        private readonly FdPin _pin = socket.Pin();
+
+        internal StoredSource Stored { get; } = stored;
+
+        internal BorrowedFd Fd => _pin.Fd;
+
+        internal RateLimit Limit { get; } = new();
+
+        internal bool InvalidReported { get; set; }
+
+        internal long Lost { get; set; }
+
+        public void Dispose()
+        {
+            _pin.Dispose();
+            socket.Dispose();
+        }
+    }
+}
+
+/// <summary>Limits the messages of one source, so that it cannot push those of the others out of the store.</summary>
+internal sealed class RateLimit
+{
+    /// <summary>The limit of journald.</summary>
+    internal const int MaxMessages = 10_000;
+    internal const int WindowMs = 30_000;
+
+    private int _count;
+
+    internal long WindowEnd { get; private set; }
+
+    internal bool HasSuppressed => _count > MaxMessages;
+
+    /// <summary>Counts a message.</summary>
+    /// <param name="suppressed">How many were refused in the window that just ended.</param>
+    /// <returns><see langword="false"/> if the message is over the limit.</returns>
+    internal bool TryTake(out int suppressed) => TryTake(Environment.TickCount64, out suppressed);
+
+    internal bool TryTake(long now, out int suppressed)
+    {
+        suppressed = 0;
+        if (now >= WindowEnd)
+        {
+            suppressed = Reset();
+            WindowEnd = now + WindowMs;
+        }
+
+        return ++_count <= MaxMessages;
+    }
+
+    /// <summary>Starts again.</summary>
+    /// <returns>How many messages were refused.</returns>
+    internal int Reset()
+    {
+        int suppressed = Math.Max(_count - MaxMessages, 0);
+        _count = 0;
+        return suppressed;
+    }
+}

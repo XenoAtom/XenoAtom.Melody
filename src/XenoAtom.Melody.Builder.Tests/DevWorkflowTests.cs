@@ -72,11 +72,11 @@ public sealed class DevWorkflowTests
     }
 
     [TestMethod]
-    public void NativeAotCrossBuilder_ValidateBootstrapElfRejectsStaticBinaryWithoutInterpreter()
+    public void NativeAotCrossBuilder_ValidateNativeProgramElfRejectsStaticBinaryWithoutInterpreter()
     {
         var staticElf = AuditRegressionTests.Elf();
         Assert.ThrowsExactly<InvalidDataException>(() =>
-            NativeAotCrossBuilder.ValidateBootstrapElf(staticElf, TargetArchitecture.X64));
+            NativeAotCrossBuilder.ValidateNativeProgramElf(staticElf, TargetArchitecture.X64));
     }
 
     [TestMethod]

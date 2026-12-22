@@ -1,0 +1,923 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A service system for Melody, in C#</title>
+<meta name="description" content="Research and proposal for the service manager of Melody: PID 1, System, services in C#, RPC, packages, rights, remote development and the road to a real machine.">
+<link rel="stylesheet" href="style.css">
+<script src="page.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#answers">Go to the text</a>
+
+<header class="hero">
+  <p class="status">Research and proposal, 22 December 2026. Nothing of it is implemented yet.</p>
+  <div class="hero-text">
+    <h1>A service system for Melody, in&nbsp;C#</h1>
+    <p class="lead">PID 1 starts System and nothing else. System starts everything else, each service in a process of its own, all at the same moment. To write a service you need an interface, a class and one line.</p>
+  </div>
+
+  <figure class="card score-card" id="boot">
+    <div class="fig-head">
+      <figcaption>The boot, read like a score: one line for each process, time runs to the right.</figcaption>
+      <button type="button" class="play" id="play" aria-pressed="false">Play the boot</button>
+    </div>
+    <div class="scroll" tabindex="0" role="group" aria-label="Drawing of the boot">
+<svg class="fig-svg score" viewBox="0 0 1160 400" role="img" aria-labelledby="score-title">
+<title id="score-title">The boot as a score. PID 1 runs first and writes messages that wait in the kernel log. It starts System, which starts six services at the same moment. A call to the network service waits until that service is ready. PID 1 confirms the generation 30 seconds after everything is ready.</title>
+<defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0 0.6L7.4 4L0 7.4Z"/></marker></defs>
+<clipPath id="reveal"><rect id="reveal-rect" x="150" y="0" width="1000" height="600"/></clipPath>
+<line class="staff" x1="164" y1="50" x2="1144" y2="50"/>
+<text class="lane" x="150" y="54.5" text-anchor="end">PID 1</text>
+<line class="staff" x1="164" y1="96" x2="1144" y2="96"/>
+<text class="lane" x="150" y="100.5" text-anchor="end">System</text>
+<line class="staff" x1="164" y1="142" x2="1144" y2="142"/>
+<text class="lane" x="150" y="146.5" text-anchor="end">melody.log</text>
+<line class="staff" x1="164" y1="188" x2="1144" y2="188"/>
+<text class="lane" x="150" y="192.5" text-anchor="end">melody.storage</text>
+<line class="staff" x1="164" y1="234" x2="1144" y2="234"/>
+<text class="lane" x="150" y="238.5" text-anchor="end">melody.devices</text>
+<line class="staff" x1="164" y1="280" x2="1144" y2="280"/>
+<text class="lane" x="150" y="284.5" text-anchor="end">melody.display</text>
+<line class="staff" x1="164" y1="326" x2="1144" y2="326"/>
+<text class="lane" x="150" y="330.5" text-anchor="end">melody.network</text>
+<line class="staff" x1="164" y1="372" x2="1144" y2="372"/>
+<text class="lane" x="150" y="376.5" text-anchor="end">melody.devlink</text>
+<g clip-path="url(#reveal)">
+<rect class="native thin" x="348" y="47" width="796" height="6"/>
+<rect class="native" x="164" y="41" width="196" height="18" rx="9"/>
+<text class="in" x="177" y="54.2">disk, root, generation</text>
+<text class="t" x="624.6" y="41">watches System</text>
+<line class="call" x1="203.2" y1="59" x2="203.2" y2="137"/>
+<circle class="sent" cx="203.2" cy="142" r="4.5"/>
+<line class="call" x1="257.1" y1="59" x2="257.1" y2="137"/>
+<circle class="sent" cx="257.1" cy="142" r="4.5"/>
+<line class="call" x1="311" y1="59" x2="311" y2="137"/>
+<circle class="sent" cx="311" cy="142" r="4.5"/>
+<line class="wait" x1="210.2" y1="142" x2="516.8" y2="142"/>
+<text class="t" x="199.2" y="163">messages wait in the kernel log</text>
+<line class="call" x1="360" y1="58" x2="360" y2="86" marker-end="url(#arrow)"/>
+<path class="conductor starting" d="M369 87H428.6V105H369A9 9 0 0 1 369 87Z"/>
+<rect class="conductor" x="428.6" y="87" width="715.4" height="18"/>
+<text class="in" x="448.4" y="100.2">reads the plan, starts the services, connects them</text>
+<line class="barline" x1="435.4" y1="105" x2="435.4" y2="381"/>
+<path class="voice starting" d="M447.4 133H516.8V151H447.4A9 9 0 0 1 447.4 133Z"/>
+<rect class="voice" x="516.8" y="133" width="627.2" height="18"/>
+<path class="voice starting" d="M447.4 179H541.3V197H447.4A9 9 0 0 1 447.4 179Z"/>
+<rect class="voice" x="541.3" y="179" width="602.7" height="18"/>
+<path class="voice starting" d="M447.4 225H565.8V243H447.4A9 9 0 0 1 447.4 225Z"/>
+<rect class="voice" x="565.8" y="225" width="578.2" height="18"/>
+<path class="voice starting" d="M447.4 271H673.6V289H447.4A9 9 0 0 1 447.4 271Z"/>
+<rect class="voice" x="673.6" y="271" width="470.4" height="18"/>
+<path class="voice starting" d="M447.4 317H771.6V335H447.4A9 9 0 0 1 447.4 317Z"/>
+<rect class="voice" x="771.6" y="317" width="372.4" height="18"/>
+<path class="voice starting" d="M447.4 363H546.2V381H447.4A9 9 0 0 1 447.4 363Z"/>
+<rect class="voice" x="546.2" y="363" width="597.8" height="18"/>
+<line class="wait" x1="438.4" y1="142" x2="516.8" y2="142"/>
+<circle class="read" cx="516.8" cy="142" r="4.5"/>
+<line class="call" x1="487.4" y1="271" x2="487.4" y2="240"/>
+<line class="wait" x1="494.4" y1="234" x2="565.8" y2="234"/>
+<circle class="sent" cx="487.4" cy="234" r="4.5"/>
+<circle class="read" cx="565.8" cy="234" r="4.5"/>
+<line class="call" x1="581.48" y1="243" x2="581.48" y2="270" marker-end="url(#arrow)"/>
+<line class="call" x1="605" y1="363" x2="605" y2="332"/>
+<line class="wait" x1="612" y1="326" x2="771.6" y2="326"/>
+<circle class="sent" cx="605" cy="326" r="4.5"/>
+<circle class="read" cx="771.6" cy="326" r="4.5"/>
+<line class="call" x1="787.28" y1="335" x2="787.28" y2="362" marker-end="url(#arrow)"/>
+<text class="t" x="620" y="309">the call waits in its socket</text>
+<circle class="confirm" cx="1075.4" cy="50" r="7.5"/>
+<text class="t" x="1060.4" y="30" text-anchor="end">30 seconds later</text>
+<g class="badge" data-step="1"><circle cx="173.5" cy="27" r="9.5"/><text x="173.5" y="31.2" text-anchor="middle">1</text></g>
+<g class="badge" data-step="2"><circle cx="376" cy="73" r="9.5"/><text x="376" y="77.2" text-anchor="middle">2</text></g>
+<g class="badge" data-step="3"><circle cx="419.4" cy="119" r="9.5"/><text x="419.4" y="123.2" text-anchor="middle">3</text></g>
+<g class="badge" data-step="4"><circle cx="516.8" cy="119" r="9.5"/><text x="516.8" y="123.2" text-anchor="middle">4</text></g>
+<g class="badge" data-step="5"><circle cx="605" cy="302" r="9.5"/><text x="605" y="306.2" text-anchor="middle">5</text></g>
+<g class="badge" data-step="6"><circle cx="1075.4" cy="26" r="9.5"/><text x="1075.4" y="30.2" text-anchor="middle">6</text></g>
+</g>
+<line id="playhead" class="playhead" x1="164" y1="8" x2="164" y2="392"/>
+</svg>
+    </div>
+    <ul class="legend">
+      <li><span class="key native"></span>PID 1</li>
+      <li><span class="key conductor"></span>System</li>
+      <li><span class="key"></span>service, ready</li>
+      <li><span class="key starting"></span>service, starting</li>
+      <li><svg class="fig-svg key-wait" viewBox="0 0 42 12" aria-hidden="true"><circle class="sent" cx="5.5" cy="6" r="4.2"/><line class="wait" x1="13.5" y1="6" x2="30" y2="6"/><circle class="read" cx="36" cy="6" r="4.8"/></svg>a message waits until its reader is there</li>
+    </ul>
+    <ol class="steps">
+      <li>PID 1 reaches the disk and picks the generation. What it has to say goes to the kernel log.</li>
+      <li>It starts System. From now on it only watches.</li>
+      <li>System reads the boot plan and starts all services of the boot at once.</li>
+      <li><span><code>melody.log</code> reads the kernel log from the beginning. The messages of PID 1 are there.</span></li>
+      <li><span><code>melody.devlink</code> calls the network, which is not ready. The call waits in its socket, so nobody had to declare an order.</span></li>
+      <li>Everything was ready for 30 seconds. PID 1 confirms the generation.</li>
+    </ol>
+  </figure>
+
+  <dl class="numbers">
+    <div><dt>from the start of a managed service until it is ready</dt><dd>12 to 15 ms</dd></div>
+    <div><dt>for a call to another process, with its answer</dt><dd>11 µs</dd></div>
+    <div><dt>of memory for twelve services together</dt><dd>46 MiB</dd></div>
+    <div><dt>to hand a 4K image to another process. Copying it takes 1,226 µs.</dt><dd>0.8 µs</dd></div>
+  </dl>
+  <p class="fine">Measured for this study on a fast PC (Ryzen 9 9950X, WSL 2, .NET 11.0.1). The numbers compare solutions, they promise nothing for another machine. The drawing shows the order of the design, its lengths are a sketch.</p>
+</header>
+
+<div class="layout">
+<nav class="toc" aria-label="Contents">
+  <details open>
+    <summary>Contents</summary>
+    <ol>
+      <li><a href="#answers">The answers in short</a></li>
+      <li><a href="#picture">The whole picture</a></li>
+      <li><a href="#pid1">PID 1 and its log</a></li>
+      <li><a href="#system">System</a></li>
+      <li><a href="#csharp">Writing a service</a></li>
+      <li><a href="#rpc">How processes talk</a></li>
+      <li><a href="#groups">Groups of calls</a></li>
+      <li><a href="#descriptors">Descriptors, textures</a></li>
+      <li><a href="#runtime">One .NET for all</a></li>
+      <li><a href="#packages">Packages, updates</a></li>
+      <li><a href="#rights">Rights</a></li>
+      <li><a href="#remote">Remote development</a></li>
+      <li><a href="#road">Road map</a></li>
+      <li><a href="#decisions">Decisions, risks</a></li>
+      <li><a href="#origins">Origins</a></li>
+    </ol>
+  </details>
+</nav>
+
+<main>
+
+<section id="answers">
+  <h2>The answers in short</h2>
+  <div class="scroll"><table class="questions">
+    <thead><tr><th scope="col">Question</th><th scope="col">Answer</th></tr></thead>
+    <tbody>
+      <tr><th scope="row"><a href="#pid1">Where does PID 1 write its errors?</a></th><td>In the kernel log. It survives the end of every process, and its last part survives a kernel panic. <code>melody.log</code>, started by System, reads it from the beginning.</td></tr>
+      <tr><th scope="row"><a href="#system">What is the systemd of Melody?</a></th><td>System. It starts one process per service, connects them, limits them and restarts them. There is no order to declare.</td></tr>
+      <tr><th scope="row"><a href="#rpc">Is a standard better than NeoAstra’s RPC?</a></th><td>For the format, yes: JSON-RPC 2.0 on the socket, OpenRPC as the description. The C# interface, the generator and a small library stay ours, because a call through the standard libraries takes 6 to 9 times longer.</td></tr>
+      <tr><th scope="row"><a href="#csharp">Is every method async?</a></th><td>Yes, and the build checks it. Runtime async is on: nested calls are about 3 times faster than with the state machines of the compiler.</td></tr>
+      <tr><th scope="row"><a href="#groups">Can calls be grouped?</a></th><td>Yes, with <code>using (melody.BeginGroup())</code>. Ten calls in a group take a third of the CPU time.</td></tr>
+      <tr><th scope="row"><a href="#descriptors">Can an app give a texture to the compositor?</a></th><td>Yes. A message can carry open descriptors, and no pixel is copied. In C# it is a normal parameter.</td></tr>
+      <tr><th scope="row"><a href="#runtime">Which runtime?</a></th><td>CoreCLR for all services and apps, NativeAOT for PID 1 only. The image has one .NET, and one update reaches everybody.</td></tr>
+      <tr><th scope="row"><a href="#packages">How is a service installed?</a></th><td>As a NuGet package, built in or not. Your PC resolves the versions. The machine checks, extracts and starts.</td></tr>
+      <tr><th scope="row"><a href="#rights">How does a built-in service get special rights?</a></th><td>From the policy in the read-only image. From there rights only shrink: system, user, app.</td></tr>
+      <tr><th scope="row"><a href="#remote">How do I develop on a real machine?</a></th><td>Through <code>melody.devlink</code>. The goal is that a changed service runs after two seconds, with debugger, Hot Reload, logs, screenshots and input. Agents get the same through MCP.</td></tr>
+      <tr><th scope="row"><a href="#road">What is missing for that?</a></th><td>Ten services, of which three are new: network, time and devlink. And two slots for the image, so that a bad kernel cannot lock you out.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="picture">
+  <h2>The whole system in one picture</h2>
+  <p>Everything above PID 1 runs on the same .NET. Two processes talk to each other directly: System checks the right, hands over a socket, and is not in the path of the calls.</p>
+  <figure class="arch">
+    <div class="arch-pc">
+      <h3>Your PC, Windows</h3>
+      <ul class="chips"><li><code>melody</code>, a command line</li><li>dotnet run, watch, test</li><li>Debugger</li><li>MCP server for agents</li></ul>
+    </div>
+    <div class="arch-wire">HTTPS</div>
+    <div class="arch-machine">
+      <div class="arch-managed">
+        <div class="layer user"><h3>Scope of a user</h3><ul class="chips"><li>Shell</li><li>Editor</li><li>File sync</li></ul></div>
+        <div class="layer"><h3>Services</h3><ul class="chips"><li>melody.devlink</li><li>melody.log</li><li>melody.crash</li><li>melody.devices</li><li>melody.storage</li><li>melody.network</li><li>melody.time</li><li>melody.update</li><li>melody.display</li><li>melody.input</li></ul></div>
+        <div class="layer system"><h3>System</h3><p>Starts, connects, limits and restarts every process above.</p></div>
+      </div>
+      <div class="arch-runtime"><p><strong>One .NET&nbsp;11</strong> in the read-only image, shared by System, services and apps</p></div>
+      <div class="layer pid1"><h3>PID 1, NativeAOT</h3><p>Reaches the disk, picks the generation, watches System, stops the machine.</p></div>
+      <div class="layer kernel"><h3>Linux 7.3</h3><p>Processes, sockets that carry descriptors, sandbox, kernel log, graphics.</p></div>
+    </div>
+  </figure>
+</section>
+
+<section id="pid1">
+  <h2>PID 1 keeps the machine alive, and nothing else</h2>
+  <p>PID 1 is the only process that cannot be replaced while the machine runs: when it ends, the kernel panics. So the rule is: <strong>no change of a service may ever need a change of PID 1.</strong></p>
+  <div class="pair">
+    <div>
+      <h3>What it does</h3>
+      <ul>
+        <li>Mounts what it needs to reach the disk, and switches to the read-only root.</li>
+        <li>Picks a generation and starts System from it.</li>
+        <li>Watches System, and goes back to the previous generation if it fails.</li>
+        <li>Collects orphan processes, and stops the machine in order.</li>
+        <li>Writes what it does to the kernel log.</li>
+      </ul>
+    </div>
+    <div>
+      <h3>What it never does</h3>
+      <ul>
+        <li>Start a service.</li>
+        <li>Open a network socket.</li>
+        <li>Read a file that a user or a package can write.</li>
+        <li>Parse data that comes from outside.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>What leaves PID 1</h3>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Today in PID 1</th><th scope="col">Moves to</th></tr></thead>
+    <tbody>
+      <tr><td>Log service, its socket and its restarts (<code>LogServiceHost</code>, 392 lines)</td><td>System, as the service <code>melody.log</code></td></tr>
+      <tr><td>Core dumps and crash reports</td><td><code>melody.crash</code></td></tr>
+      <tr><td>Modules and hotplug of all devices</td><td><code>melody.devices</code></td></tr>
+      <tr><td>Installation, formatting of disks</td><td>The task <code>melody.install</code></td></tr>
+      <tr><td>Build of the OS on the machine</td><td>The task <code>melody.build</code>, optional</td></tr>
+      <tr><td>Most of the recovery console</td><td>The rescue mode of System</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>The first messages are in the kernel log</h3>
+  <p>PID 1 already writes to <code>/dev/kmsg</code>. This place needs no new code, survives the end of any process, and keeps the messages in order with those of the kernel. When the kernel panics, pstore saves the last part. One option on the command line raises its size from 128 KiB to 2 MiB.</p>
+<pre class="code" tabindex="0"><code>&lt;14&gt;melody-init[boot]: The generation 7f3a91 starts {ev=7}
+&lt;12&gt;melody-init[boot]: The generation 7f3a91 was not ready after 30 s {ev=9}</code></pre>
+  <p class="block"><code>melody.log</code> continues from the last record that it stored, and files these lines under the sources <code>init</code> and <code>system</code>. PID 1 and System write there and nowhere else. Every other process writes to its own socket to <code>melody.log</code>. No message has two paths, so none appears twice.</p>
+  <div class="note care"><h4>One change comes first</h4><p>The log service of today skips every record of the kernel log that does not come from the kernel itself (<code>KernelRecord.TryParse</code>). It would lose exactly the messages of PID 1.</p></div>
+
+  <h3>What is kept when something fails</h3>
+  <p>Today PID 1 owns the log service for a good reason: when System dies, its logs matter most. This is how they are kept without a service in PID 1:</p>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">What fails</th><th scope="col">What happens to the logs</th></tr></thead>
+    <tbody>
+      <tr><th scope="row"><code>melody.log</code></th><td>System holds the receiving ends of all log sockets. Messages wait there, and the next instance reads them.</td></tr>
+      <tr><th scope="row">System</th><td>Its own messages are in the kernel log. <code>melody.log</code> is not killed with it: it has 2 seconds to write what it received.</td></tr>
+      <tr><th scope="row">System, before <code>melody.log</code> ran</th><td>PID 1 copies the kernel log to <code>/melody/log/early/</code>. The next <code>melody.log</code> imports it.</td></tr>
+      <tr><th scope="row">The kernel</th><td>pstore keeps the end of the kernel log, as today.</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>Five messages between PID 1 and System</h3>
+  <p>One inherited socket, fixed messages, no JSON and no RPC.</p>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Message</th><th scope="col">Meaning</th></tr></thead>
+    <tbody>
+      <tr><td><code>ready</code></td><td>All services that must run were ready for 30 seconds. The generation can be confirmed. On a development image the screen is not one of them, but <code>melody.devlink</code> is: a machine with a broken graphics driver must stay reachable.</td></tr>
+      <tr><td><code>alive</code></td><td>Every 5 seconds. After 30 seconds of silence PID 1 ends System in a way that leaves a crash report, and starts it again.</td></tr>
+      <tr><td><code>restart</code></td><td>Stop, then start the named generation.</td></tr>
+      <tr><td class="nowrap"><code>reboot</code>, <code>poweroff</code></td><td>Stop everything, then the machine.</td></tr>
+      <tr><td><code>stop</code></td><td>From PID 1 to System: end within 10 seconds.</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>Rescue mode</h3>
+  <p>When the last good generation fails too, PID 1 starts the System of the read-only image with the target <code>rescue</code>: devices, storage, network, log and, on a development image, the link to your PC. No deployment can have broken it. So a bad deployment is repaired from the PC, over the network.</p>
+</section>
+
+<section id="system">
+  <h2>System starts everything, and nobody declares an order</h2>
+  <p>System becomes small. It decides which processes run, what each of them may reach, and who talks to whom. It draws nothing, reads no device and speaks to no network: what <code>MelodySystemHost</code> does today moves to services.</p>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Kind</th><th scope="col">What it is</th><th scope="col">Example</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Service</th><td>A process that runs until it is stopped</td><td><code>melody.network</code></td></tr>
+      <tr><th scope="row">Task</th><td>A process that ends with a result, which is remembered</td><td><code>melody.install</code></td></tr>
+      <tr><th scope="row">Target</th><td>A named list of services and tasks</td><td><code>rescue</code>, <code>headless</code>, <code>desktop</code></td></tr>
+    </tbody>
+  </table></div>
+  <p class="block">A service starts for one of four reasons: the boot needs it, somebody calls it (the default), a device appears, or a time has come. This covers what systemd expresses with units for sockets, devices, timers and paths.</p>
+
+  <h3>The first call starts a service</h3>
+<ol class="moments"><li><svg class="fig-svg" viewBox="7 0 326 178" role="img" aria-label="The client keeps one end of a new socket, gives the other to System, and writes its call at once."><defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0 0.6L7.4 4L0 7.4Z"/></marker></defs><path class="socket" d="M67 124C67 78 92 32 121 32"/><circle class="read" cx="68.1" cy="104" r="4.5"/><text class="t" x="83" y="108">call</text><rect class="ghost" x="214" y="126" width="118" height="34" rx="7"/><text class="lane2" x="273" y="147.3" text-anchor="middle">melody.network</text><text class="t" x="273" y="174" text-anchor="middle">not running</text><rect class="conductor" x="121" y="15" width="98" height="34" rx="7"/><text class="inm" x="170" y="36.3" text-anchor="middle">System</text><rect class="voice" x="8" y="126" width="118" height="34" rx="7"/><text class="inm" x="67" y="147.3" text-anchor="middle">melody.devlink</text></svg><p>The client keeps one end of a new socket, gives the other to System, and writes its call at once.</p></li>
+<li><svg class="fig-svg" viewBox="7 0 326 178" role="img" aria-label="System checks the right and starts the provider. The call waits in the socket."><defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0 0.6L7.4 4L0 7.4Z"/></marker></defs><path class="socket" d="M67 124C67 78 92 32 121 32"/><circle class="read" cx="68.1" cy="104" r="4.5"/><text class="t" x="83" y="108">call</text><path class="call" d="M219 32C250 34 271 70 273 122" marker-end="url(#arrow)"/><text class="t" x="270" y="60">starts</text><rect class="voice starting" x="214" y="126" width="118" height="34" rx="7"/><text class="lane2" x="273" y="147.3" text-anchor="middle">melody.network</text><text class="t" x="273" y="174" text-anchor="middle">starting</text><rect class="conductor" x="121" y="15" width="98" height="34" rx="7"/><text class="inm" x="170" y="36.3" text-anchor="middle">System</text><rect class="voice" x="8" y="126" width="118" height="34" rx="7"/><text class="inm" x="67" y="147.3" text-anchor="middle">melody.devlink</text></svg><p>System checks the right and starts the provider. The call waits in the socket.</p></li>
+<li><svg class="fig-svg" viewBox="7 0 326 178" role="img" aria-label="The provider receives the end, with the name of its caller, and answers directly."><defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0 0.6L7.4 4L0 7.4Z"/></marker></defs><path class="socket" d="M126 143H214"/><line class="call" x1="136" y1="134" x2="204" y2="134" marker-end="url(#arrow)"/><line class="call" x1="204" y1="152" x2="136" y2="152" marker-end="url(#arrow)"/><text class="t" x="170" y="126" text-anchor="middle">call</text><text class="t" x="170" y="169" text-anchor="middle">answer</text><rect class="voice" x="214" y="126" width="118" height="34" rx="7"/><text class="inm" x="273" y="147.3" text-anchor="middle">melody.network</text><rect class="ghost" x="121" y="15" width="98" height="34" rx="7"/><text class="lane2" x="170" y="36.3" text-anchor="middle">System</text><text class="t" x="228" y="36.3">not in the path</text><rect class="voice" x="8" y="126" width="118" height="34" rx="7"/><text class="inm" x="67" y="147.3" text-anchor="middle">melody.devlink</text></svg><p>The provider receives the end, with the name of its caller, and answers directly.</p></li></ol>
+  <p class="block">Service managers need an order because a client fails when it calls too early. Here it cannot call too early. Only real states of the machine need a <strong>condition</strong>, set by the service that knows: <code>storage.data</code>, <code>network.address</code>, <code>time.synchronized</code>, <code>display.ready</code>.</p>
+
+  <h3>What makes the boot fast</h3>
+  <ul>
+    <li>PID 1 loads only the modules that reach the disk. <code>melody.devices</code> loads the others while the services start.</li>
+    <li>The builder computes the <strong>boot plan</strong> on your PC, and System reads one file. A missing contract, a circle or a right that nobody grants is found on the PC, never on the machine.</li>
+    <li>All services of the boot start together. Twelve were ready after 39 ms with 4 CPUs.</li>
+    <li>They share one .NET runtime, which System has already brought into memory.</li>
+    <li>What nobody calls does not start. Nothing in the boot waits for the network.</li>
+  </ul>
+
+  <h3>The life of a service</h3>
+  <figure class="wide-fig"><div class="scroll" tabindex="0" role="group" aria-label="Drawing of the states of a service"><svg class="fig-svg life" viewBox="7 0 946 172" role="img" aria-label="The states of a service: stopped, waiting, starting, ready, stopping. After a failure: backoff, then starting again, or failed after five failures in 60 seconds."><defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0 0.6L7.4 4L0 7.4Z"/></marker></defs><rect class="ghost" x="8" y="26" width="112" height="34" rx="7"/><text class="lane2" x="64" y="47.5" text-anchor="middle">Stopped</text><rect class="ghost" x="216" y="26" width="112" height="34" rx="7"/><text class="lane2" x="272" y="47.5" text-anchor="middle">Waiting</text><rect class="voice starting" x="424" y="26" width="112" height="34" rx="7"/><text class="lane2" x="480" y="47.5" text-anchor="middle">Starting</text><rect class="voice" x="632" y="26" width="112" height="34" rx="7"/><text class="inm" x="688" y="47.5" text-anchor="middle">Ready</text><rect class="ghost" x="840" y="26" width="112" height="34" rx="7"/><text class="lane2" x="896" y="47.5" text-anchor="middle">Stopping</text><line class="call" x1="123" y1="43" x2="212" y2="43" marker-end="url(#arrow)"/><text class="t" x="168" y="35" text-anchor="middle">a reason</text><line class="call" x1="331" y1="43" x2="420" y2="43" marker-end="url(#arrow)"/><text class="t" x="376" y="35" text-anchor="middle">conditions</text><line class="call" x1="539" y1="43" x2="628" y2="43" marker-end="url(#arrow)"/><text class="t" x="584" y="35" text-anchor="middle">StartAsync</text><line class="call" x1="747" y1="43" x2="836" y2="43" marker-end="url(#arrow)"/><text class="t" x="792" y="35" text-anchor="middle">stop, update</text><rect class="ghost" x="528" y="116" width="112" height="34" rx="7"/><text class="lane2" x="584" y="137.5" text-anchor="middle">Backoff</text><rect class="ghost" x="216" y="116" width="112" height="34" rx="7"/><text class="lane2" x="272" y="137.5" text-anchor="middle">Failed</text><path class="call" d="M688 63V133.0H645" marker-end="url(#arrow)"/><text class="t" x="698" y="137.5">crash, or no answer to a ping</text><path class="call" d="M556 113V88H480V65" marker-end="url(#arrow)"/><text class="t" x="566" y="92">after 0.1 to 10 s</text><line class="call" x1="525" y1="133" x2="333" y2="133" marker-end="url(#arrow)"/><text class="t" x="428" y="125" text-anchor="middle">5 failures in 60 s</text></svg></div></figure>
+  <ul class="list">
+    <li><strong>Ready</strong> means that <code>StartAsync</code> has returned.</li>
+    <li><strong>A hang is found</strong>, because the ping is answered by the same loop that runs the methods. The service is ended with <code>SIGABRT</code>, so its crash report shows where it was.</li>
+    <li><strong>Clients live on.</strong> Their connection closes, their next call opens it again and waits for the new instance. A call is never sent twice by itself, because it may already have been done.</li>
+    <li><strong>A disk or a screen has one owner.</strong> If a process does not die because it hangs in a driver, System starts no second one and asks for a reboot.</li>
+  </ul>
+
+  <h3>It can always say why</h3>
+<pre class="code" tabindex="0"><code>&gt; melody services why melody.network
+Starting for 4.1 s. Waits for the device class "net".
+Started because melody.devlink called it. 3 calls wait.
+
+&gt; melody services log melody.network --previous
+&gt; melody boot</code></pre>
+  <p class="block">System is a service too, with the contract <code>melody.services</code>. The settings application, the command line and agents ask it the same questions. It always records when each service of the boot was asked for, by whom, and when it was ready.</p>
+</section>
+
+<section id="csharp">
+  <h2>A service is an interface, a class and one line</h2>
+<pre class="code" tabindex="0"><code data-lang="csharp">[MelodyContract("sample.hello", 1)]
+public interface IHello
+{
+    Task&lt;string&gt; GreetAsync(string name, CancellationToken cancellationToken = default);
+}
+
+[MelodyService("sample.hello")]
+internal sealed class HelloService : IHello
+{
+    public async Task&lt;string&gt; GreetAsync(string name, CancellationToken cancellationToken) =&gt; $"Hello {name}";
+}
+
+// Program.cs
+return await MelodyHost.RunAsync&lt;HelloService&gt;(args);</code></pre>
+  <p class="block">There is no registration, no configuration file and no manifest to write. <code>dotnet run --device melody-vm</code> starts it.</p>
+
+  <h3>A real one: the clock</h3>
+  <div class="tabs">
+    <div class="tablist" role="tablist" aria-label="Files of the clock service">
+      <button type="button" role="tab" id="t-contract" aria-controls="p-contract">Contract</button>
+      <button type="button" role="tab" id="t-service" aria-controls="p-service">Service</button>
+      <button type="button" role="tab" id="t-client" aria-controls="p-client">Client</button>
+      <button type="button" role="tab" id="t-test" aria-controls="p-test">Test</button>
+      <button type="button" role="tab" id="t-project" aria-controls="p-project">Project</button>
+      <button type="button" role="tab" id="t-manifest" aria-controls="p-manifest">Manifest</button>
+    </div>
+    <div class="panel" role="tabpanel" id="p-contract" aria-labelledby="t-contract"><h4>Contract</h4><p>In a project of its own, because who calls the clock needs only this.</p><pre class="code" tabindex="0"><code data-lang="csharp">namespace Melody.Time;
+
+/// &lt;summary&gt;The clock of the machine.&lt;/summary&gt;
+[MelodyContract("melody.time", 1, Json = typeof(TimeJson))]
+public interface ITimeService
+{
+    /// &lt;summary&gt;Gets the state of the clock.&lt;/summary&gt;
+    Task&lt;ClockState&gt; GetStateAsync(CancellationToken cancellationToken = default);
+
+    /// &lt;summary&gt;Sets the clock.&lt;/summary&gt;
+    [RequiresPermission("set", PermissionLevel.Restricted)]
+    Task SetTimeAsync(DateTimeOffset time, CancellationToken cancellationToken = default);
+
+    /// &lt;summary&gt;Gives the state now, then each time it changes.&lt;/summary&gt;
+    IAsyncEnumerable&lt;ClockState&gt; WatchStateAsync(CancellationToken cancellationToken = default);
+}
+
+public sealed record ClockState(DateTimeOffset Now, bool IsSynchronized, string? Source);
+
+[JsonSerializable(typeof(ClockState))]
+[JsonSerializable(typeof(DateTimeOffset))]
+public sealed partial class TimeJson : JsonSerializerContext;</code></pre></div>
+    <div class="panel" role="tabpanel" id="p-service" aria-labelledby="t-service"><h4>Service</h4><p>What the service uses is in its constructor and its attributes, and nowhere else.</p><pre class="code" tabindex="0"><code data-lang="csharp">[MelodyService("melody.time", Start = ServiceStart.Boot)]
+[UseDevice("rtc")]
+[UseKernelRight(KernelRight.SetTime)]
+internal sealed class TimeService(ServiceContext context, INetworkService network) : ITimeService, IServiceStart
+{
+    private readonly Watched&lt;ClockState&gt; _state = new(new(DateTimeOffset.UtcNow, false, null));
+
+    // The service is ready when this method returns.
+    public async Task StartAsync(CancellationToken cancellationToken)
+    {
+        await SetAsync(await HardwareClock.ReadAsync(cancellationToken), "rtc", cancellationToken);
+        context.RunInBackground(SynchronizeAsync);
+    }
+
+    public async Task&lt;ClockState&gt; GetStateAsync(CancellationToken cancellationToken) =&gt; _state.Value;
+
+    public Task SetTimeAsync(DateTimeOffset time, CancellationToken cancellationToken)
+        =&gt; SetAsync(time, "manual", cancellationToken);
+
+    public IAsyncEnumerable&lt;ClockState&gt; WatchStateAsync(CancellationToken cancellationToken)
+        =&gt; _state.WatchAsync(cancellationToken);
+
+    // The network may come late, go away and come back. Nothing waits for it.
+    private async Task SynchronizeAsync(CancellationToken stopping)
+    {
+        await foreach (NetworkState state in network.WatchStateAsync(stopping))
+        {
+            if (!state.IsOnline) continue;
+            await SetAsync(await NetworkClock.AskAsync(stopping), "network", stopping);
+            await context.SetConditionAsync("time.synchronized", true, stopping);
+        }
+    }
+
+    private async Task SetAsync(DateTimeOffset time, string source, CancellationToken cancellationToken)
+    {
+        await SystemClock.SetAsync(time, cancellationToken);
+        _state.Value = new(time, source == "network", source);
+    }
+}</code></pre></div>
+    <div class="panel" role="tabpanel" id="p-client" aria-labelledby="t-client"><h4>Client</h4><p>Another service receives the contract in its constructor. A program opens it.</p><pre class="code" tabindex="0"><code data-lang="csharp">await using MelodyClient melody = await MelodyClient.ConnectAsync();
+
+ITimeService time = melody.Open&lt;ITimeService&gt;();   // Nothing waits here: the first call does
+ClockState state = await time.GetStateAsync();</code></pre></div>
+    <div class="panel" role="tabpanel" id="p-test" aria-labelledby="t-test"><h4>Test</h4><p>The generated code does not know what carries its messages. In a test they stay in memory, so this runs on Windows.</p><pre class="code" tabindex="0"><code data-lang="csharp">[TestMethod]
+public async Task Sets_the_clock_when_the_network_arrives()
+{
+    var network = new FakeNetwork();
+    await using TestMachine machine = await TestMachine.StartAsync&lt;TimeService&gt;(provide: network);
+    ITimeService time = machine.Open&lt;ITimeService&gt;();
+
+    network.GoOnline();
+
+    ClockState state = await time.WatchStateAsync().FirstAsync(s =&gt; s.IsSynchronized);
+    Assert.AreEqual("network", state.Source);
+}</code></pre></div>
+    <div class="panel" role="tabpanel" id="p-project" aria-labelledby="t-project"><h4>Project</h4><p>The SDK turns on runtime async, the light settings of the runtime, the analyzers and <code>--device</code>.</p><pre class="code" tabindex="0"><code data-lang="xml">&lt;Project Sdk="XenoAtom.Melody.Sdk"&gt;
+  &lt;PropertyGroup&gt;
+    &lt;TargetFramework&gt;net11.0&lt;/TargetFramework&gt;
+    &lt;OutputType&gt;MelodyService&lt;/OutputType&gt;
+  &lt;/PropertyGroup&gt;
+  &lt;ItemGroup&gt;
+    &lt;ProjectReference Include="../Melody.Time.Contracts/Melody.Time.Contracts.csproj" /&gt;
+    &lt;PackageReference Include="Melody.Network.Contracts" Version="1.*" /&gt;
+  &lt;/ItemGroup&gt;
+&lt;/Project&gt;</code></pre></div>
+    <div class="panel" role="tabpanel" id="p-manifest" aria-labelledby="t-manifest"><h4>Manifest</h4><p>Written by the build. <code>INetworkService</code> in the constructor means “uses <code>melody.network</code>”. Nobody forgets a right, and nobody asks for too much.</p><pre class="code" tabindex="0"><code data-lang="json">{
+  "id": "melody.time",
+  "version": "1.2.0",
+  "entry": "Melody.Time.dll",
+  "start": "boot",
+  "provides": [{ "contract": "melody.time", "version": "1.2", "hash": "sha256:6b1f…" }],
+  "use": {
+    "contracts": [{ "contract": "melody.network" }],
+    "devices": ["rtc"],
+    "kernel": ["set-time"]
+  },
+  "limits": { "memoryMiB": 64 }
+}</code></pre></div>
+  </div>
+
+  <h3>What the build checks</h3>
+  <ul>
+    <li><strong>Everything is async.</strong> A method returns <code>Task</code>, <code>Task&lt;T&gt;</code> or <code>IAsyncEnumerable&lt;T&gt;</code>, and its last parameter is a <code>CancellationToken</code>. <code>ValueTask</code> is allowed, but with runtime async it is no faster.</li>
+    <li><strong>No reflection.</strong> The generated client and dispatcher use the code that the generator of System.Text.Json wrote. A missing JSON type is an error of the build.</li>
+    <li><strong>Only additions.</strong> The contract is compared with its last published description. What breaks a client needs a new major version.</li>
+    <li><strong>No blocking calls.</strong> <code>.Result</code> and <code>Thread.Sleep</code> are errors.</li>
+  </ul>
+
+  <h3>One service, one loop</h3>
+  <p>A service has one thread that reads its connections and runs its methods. Two of its methods never run at the same time, so most services need no lock. At an <code>await</code> another call may run, as in the code of a user interface. Long computations go to <code>Task.Run</code>.</p>
+<div class="scroll"><table class="bars"><thead><tr><th scope="col"></th><th scope="col">One call and its answer</th></tr></thead><tbody><tr><th scope="row">Blocking code</th><td><span class="v"><span class="track"><span class="bar" style="--w:37.6" data-tip="Blocking code: 8.6 µs"></span></span><span>8.6 µs</span></span></td></tr><tr class=ours><th scope="row">Async on one loop, runtime async</th><td><span class="v"><span class="track"><span class="bar" style="--w:38.4" data-tip="Async on one loop, runtime async. with the state machines of the compiler: 9.1 µs"></span></span><span>8.8 µs</span></span></td></tr><tr><th scope="row">Async sockets of .NET, thread pool</th><td><span class="v"><span class="track"><span class="bar" style="--w:100.0" data-tip="Async sockets of .NET, thread pool: 22.9 µs"></span></span><span>22.9 µs</span></span></td></tr></tbody></table></div>
+  <p class="fine block">One call on one CPU, NativeAOT on both sides to have the least noise. Async costs nothing that matters. Changing the thread does.</p>
+  <div class="note care"><h4>A hole in the compiler of today</h4><p>With runtime async, SDK 11.0.101 accepts a <code>Span&lt;T&gt;</code> or a <code>ref struct</code> that is used after an <code>await</code>. Its content is then lost without a message. The <a href="https://github.com/dotnet/roslyn/issues/86469">correction</a> is in the sources of Roslyn since 17 November, but not in this SDK. Until it is, the CI builds everything a second time without runtime async: that build reports <code>CS4007</code>. This concerns all code of Melody, not only services.</p></div>
+</section>
+
+<section id="rpc">
+  <h2>Processes speak JSON-RPC 2.0</h2>
+  <p>NeoAstra’s RPC was the starting point, and the question was whether a standard is better. It is, for three parts out of five.</p>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Part</th><th scope="col">Choice</th><th scope="col">Standard</th></tr></thead>
+    <tbody>
+      <tr><td>What a developer writes</td><td>C# interface</td><td class="nowrap">No, on purpose</td></tr>
+      <tr><td>What a tool reads</td><td><a href="https://spec.open-rpc.org/">OpenRPC</a>, with JSON Schema</td><td><strong>Yes</strong></td></tr>
+      <tr><td>What goes over the socket</td><td><a href="https://www.jsonrpc.org/specification">JSON-RPC 2.0</a>, with the conventions of the language server protocol and of StreamJsonRpc</td><td><strong>Yes</strong></td></tr>
+      <tr><td>How another machine reaches it</td><td>HTTPS and WebSocket</td><td><strong>Yes</strong></td></tr>
+      <tr><td>The library that does it</td><td>Our generator and a small runtime</td><td>No</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>Why the library is ours</h3>
+<div class="scroll"><table class="bars"><thead><tr><th scope="col"></th><th scope="col">One call</th><th scope="col">Start of a service</th><th scope="col">Private memory</th></tr></thead><tbody><tr class=ours><th scope="row">JSON-RPC 2.0, our prototype</th><td><span class="v"><span class="track"><span class="bar" style="--w:10.6" data-tip="JSON-RPC 2.0, our prototype. one CPU: 11 µs, several CPUs: 79 µs"></span></span><span>11 µs</span></span></td><td><span class="v"><span class="track"><span class="bar" style="--w:11.5" data-tip="JSON-RPC 2.0, our prototype. median of 20 to 30 starts"></span></span><span>14 ms</span></span></td><td><span class="v"><span class="track"><span class="bar" style="--w:25.2" data-tip="JSON-RPC 2.0, our prototype. all memory in use (RSS): 22.6 MiB"></span></span><span>2.9 MiB</span></span></td></tr><tr><th scope="row">HTTP and JSON (OpenAPI)</th><td><span class="v"><span class="track"><span class="bar" style="--w:65.4" data-tip="HTTP and JSON (OpenAPI). one CPU: 68 µs, several CPUs: 298 µs"></span></span><span>68 µs</span></span></td><td><span class="v"><span class="track"><span class="bar" style="--w:96.7" data-tip="HTTP and JSON (OpenAPI). median of 20 to 30 starts"></span></span><span>118 ms</span></span></td><td><span class="v"><span class="track"><span class="bar" style="--w:94.8" data-tip="HTTP and JSON (OpenAPI). all memory in use (RSS): 48.6 MiB"></span></span><span>10.9 MiB</span></span></td></tr><tr><th scope="row">StreamJsonRpc</th><td><span class="v"><span class="track"><span class="bar" style="--w:98.1" data-tip="StreamJsonRpc. one CPU: 102 µs, several CPUs: 281 µs"></span></span><span>102 µs</span></span></td><td><span class="v"><span class="track"><span class="bar" style="--w:60.7" data-tip="StreamJsonRpc. median of 20 to 30 starts"></span></span><span>74 ms</span></span></td><td><span class="v"><span class="track"><span class="bar" style="--w:60.9" data-tip="StreamJsonRpc. all memory in use (RSS): 39.3 MiB"></span></span><span>7.0 MiB</span></span></td></tr><tr><th scope="row">gRPC</th><td><span class="v"><span class="track"><span class="bar" style="--w:100.0" data-tip="gRPC. one CPU: 104 µs, several CPUs: 392 µs"></span></span><span>104 µs</span></span></td><td><span class="v"><span class="track"><span class="bar" style="--w:100.0" data-tip="gRPC. median of 20 to 30 starts"></span></span><span>122 ms</span></span></td><td><span class="v"><span class="track"><span class="bar" style="--w:100.0" data-tip="gRPC. all memory in use (RSS): 51.3 MiB"></span></span><span>11.5 MiB</span></span></td></tr></tbody></table></div>
+  <p class="fine block">CoreCLR on both sides, median. One call: both processes on one CPU, which shows the cost of the software. With several CPUs a call takes 79, 298, 281 and 392 µs. The prototype has calls, answers and groups. Deadlines, streams and the check of rights will add a little.</p>
+  <p class="block">The standard libraries pass each message through several threads, and two of them bring a web server into every service. JSON is not the cost: writing and reading both messages takes 1.4 of the 11 µs.</p>
+  <div class="scroll"><table class="matrix">
+    <thead><tr><th scope="col">What an OS needs</th><th scope="col">HTTP, OpenAPI</th><th scope="col">gRPC</th><th scope="col">Stream&shy;JsonRpc</th><th scope="col">Varlink</th><th scope="col" class="ours">Choice</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Hands over descriptors</th><td>no</td><td>no</td><td>no</td><td>beside the protocol</td><td class="ours">yes</td></tr>
+      <tr><th scope="row">Several calls at once on a connection</th><td>yes</td><td>yes</td><td>yes</td><td>no</td><td class="ours">yes</td></tr>
+      <tr><th scope="row">Cancels one call</th><td>yes</td><td>yes</td><td>yes</td><td>closes the connection</td><td class="ours">yes</td></tr>
+      <tr><th scope="row">A stream waits for a slow reader</th><td>partly</td><td>yes</td><td>yes</td><td>no</td><td class="ours">yes</td></tr>
+      <tr><th scope="row">A tool can use an unknown service</th><td>yes</td><td>with an option</td><td>no</td><td>yes</td><td class="ours">yes</td></tr>
+      <tr><th scope="row">No reflection in .NET</th><td>yes</td><td>yes</td><td>partly</td><td>no library</td><td class="ours">yes</td></tr>
+    </tbody>
+  </table></div>
+  <p class="block">OpenAPI describes HTTP: addresses, verbs, status codes. It is the best choice at the border of the machine, and tools on the PC can produce it from the description of a contract. Inside the machine it has no word for a descriptor or a connection.</p>
+
+  <h3>On the socket</h3>
+<pre class="code" tabindex="0"><code data-lang="json">→ {"jsonrpc":"2.0","id":7,"method":"melody.time/setTime","params":{"time":"2026-12-22T18:00:00Z"}}
+← {"jsonrpc":"2.0","id":7,"result":null}
+← {"jsonrpc":"2.0","id":7,"error":{"code":-32010,"message":"Denied","data":{"permission":"melody.time/set"}}}</code></pre>
+  <ul class="list">
+    <li>One message is one packet of a <code>SOCK_SEQPACKET</code> socket. The kernel keeps the limits of a packet, so there is no header and no length.</li>
+    <li>Every call has a deadline, 10 seconds if the caller says nothing. <code>$/cancelRequest</code> cancels one.</li>
+    <li>In a stream the reader asks for the next values, so a slow reader slows the writer.</li>
+    <li>A packet has at most 64 KiB. A larger value goes into a memory file, and its descriptor is sent.</li>
+    <li>An unexpected exception goes to the log. The caller only gets a number to find it.</li>
+  </ul>
+  <div class="note"><h4>One library for Melody and NeoAstra?</h4><p>NeoAstra’s generator already has what is needed: no reflection, a build error for each missing type, limits on everything, a permission per method. Both projects could share it, for example as <code>XenoAtom.JsonRpc</code>, with one transport for each case: memory for tests, packets with descriptors for Melody, WebSocket for the network, the web view for NeoAstra. This is <a href="#decisions">decision D</a>.</p></div>
+</section>
+
+<section id="groups">
+  <h2>Several calls can leave in one go</h2>
+  <p>JSON-RPC 2.0 has batches: several calls in one packet, all answers in one packet. In C# this is a block.</p>
+<pre class="code" tabindex="0"><code data-lang="csharp">Task&lt;ClockState&gt; clock;
+Task&lt;Address[]&gt; addresses;
+
+using (melody.BeginGroup())
+{
+    clock = time.GetStateAsync();
+    addresses = network.GetAddressesAsync();
+}   // The calls leave here
+
+Show(await clock, await addresses);</code></pre>
+  <p class="block">There is no <code>EndGroup</code> to forget. When the results are needed at once, a short form does the same:</p>
+<pre class="code" tabindex="0"><code data-lang="csharp">(ClockState clock, Address[] addresses) =
+    await melody.GroupAsync(() =&gt; (time.GetStateAsync(), network.GetAddressesAsync()));</code></pre>
+  <p class="block">An <code>await</code> inside the block would wait forever for a call that has not left yet. This mistake does not compile, because <code>BeginGroup</code> returns a <code>ref struct</code>. (With runtime async only the second build of the CI finds it for now, see above. The loop of the service reports a group that is still open too.)</p>
+
+  <h3>What it brings</h3>
+<div class="scroll"><table class="bars"><thead><tr><th scope="col"></th><th scope="col">On one CPU</th><th scope="col">On several CPUs</th></tr></thead><tbody><tr><th scope="row">One after the other</th><td><span class="v"><span class="track"><span class="bar" style="--w:100.0" data-tip="One after the other: 110 µs"></span></span><span>110 µs</span></span></td><td><span class="v"><span class="track"><span class="bar" style="--w:100.0" data-tip="One after the other: 604 µs"></span></span><span>604 µs</span></span></td></tr><tr><th scope="row">Started together</th><td><span class="v"><span class="track"><span class="bar" style="--w:70.0" data-tip="Started together. Task.WhenAll"></span></span><span>77 µs</span></span></td><td><span class="v"><span class="track"><span class="bar" style="--w:13.6" data-tip="Started together. Task.WhenAll"></span></span><span>82 µs</span></span></td></tr><tr class=ours><th scope="row">In a group</th><td><span class="v"><span class="track"><span class="bar" style="--w:32.7" data-tip="In a group. one packet in each direction"></span></span><span>36 µs</span></span></td><td><span class="v"><span class="track"><span class="bar" style="--w:13.1" data-tip="In a group. one packet in each direction"></span></span><span>79 µs</span></span></td></tr></tbody></table></div>
+  <p class="fine block">Ten small calls to one managed service. On one CPU the time shows the work, with several CPUs it also shows the waiting.</p>
+  <p class="block">Starting calls together already removes most of the waiting. A group saves half of the remaining work, and adds a promise.</p>
+
+  <h3>What it promises</h3>
+  <ol>
+    <li>A service receives its calls in one packet: all of them, or none.</li>
+    <li>It starts them in order, with no other call in between. If its methods do not wait, others see the group as one change.</li>
+    <li>Each call has its own answer or error, and its own check of rights.</li>
+    <li>The answers come together. So a slow call does not belong in a group with a quick one.</li>
+  </ol>
+  <div class="note"><h4>An envelope, not a transaction</h4><p>When the third call fails, the first two have happened. What must happen completely or not at all needs one method that receives everything, as the kernel does it for the screen with its atomic commit.</p></div>
+  <p class="block">To be fair, MCP <a href="https://github.com/modelcontextprotocol/modelcontextprotocol/pull/416">removed batches</a> in 2025, and the language server protocol <a href="https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#base-protocol-json-structures">forbids them</a>. Their calls are few and slow. Between processes of one machine the switch is the cost, and here the measurement speaks for groups. Good uses are the changes of one frame, the settings that an app reads at its start, and a tool that asks all services for their state.</p>
+</section>
+
+<section id="descriptors">
+  <h2>A message can carry a texture</h2>
+  <p>The mechanism is called <code>SCM_RIGHTS</code>. A message on a Unix socket can carry open descriptors. The kernel gives the receiver a number of its own for the <em>same</em> object, and copies nothing. The object lives until its last descriptor is closed, even when the sender has ended.</p>
+  <figure class="wide-fig">
+    <div class="scroll" tabindex="0" role="group" aria-label="Drawing of a descriptor that is handed over"><svg class="fig-svg" viewBox="19 0 922 318" role="img" aria-label="The app has the image as descriptor 17. It sends a message with this descriptor. The display service receives it as descriptor 31. Both numbers stand for the same image in the memory of the GPU, which exists once."><defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0 0.6L7.4 4L0 7.4Z"/></marker></defs><rect class="panel" x="20" y="18" width="270" height="146" rx="9"/><text class="strong" x="36" y="43">App</text><text class="lane2" x="62" y="74" text-anchor="end">3</text><text class="lane2" x="76" y="74">connection to System</text><text class="lane2" x="62" y="102" text-anchor="end">4</text><text class="lane2" x="76" y="102">log</text><rect class="voice" x="28" y="112" width="254" height="26" rx="6"/><text class="inm" x="62" y="130" text-anchor="end">17</text><text class="inm" x="76" y="130">image</text><rect class="panel" x="670" y="18" width="270" height="146" rx="9"/><text class="strong" x="686" y="43">melody.display</text><text class="lane2" x="712" y="74" text-anchor="end">3</text><text class="lane2" x="726" y="74">connection to System</text><text class="lane2" x="712" y="102" text-anchor="end">4</text><text class="lane2" x="726" y="102">log</text><rect class="voice" x="678" y="112" width="254" height="26" rx="6"/><text class="inm" x="712" y="130" text-anchor="end">31</text><text class="inm" x="726" y="130">image</text><line class="call" x1="294" y1="74" x2="664" y2="74" marker-end="url(#arrow)"/><text class="lane2" x="479" y="62" text-anchor="middle">attachImages, with {"$fd": 0}</text><circle class="read" cx="479" cy="74" r="6"/><text class="t" x="479" y="98" text-anchor="middle">and one descriptor beside the text</text><line class="border" x1="20" y1="196" x2="940" y2="196"/><text class="t" x="20" y="215">kernel</text><rect class="object" x="300" y="226" width="358" height="72" rx="9"/><text class="strong" x="479" y="256" text-anchor="middle">One image in the memory of the GPU</text><text class="t" x="479" y="279" text-anchor="middle">3840 × 2160, 31 MiB, never copied</text><path class="socket" d="M155 138V262H294"/><path class="socket" d="M805 138V262H664"/></svg></div>
+    <figcaption>The JSON says which descriptor of the packet is meant, <code>{"$fd":0}</code> is the first one. It never contains the number that a process uses.</figcaption>
+  </figure>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">What a descriptor can stand for</th><th scope="col">Used in Melody for</th></tr></thead>
+    <tbody>
+      <tr><td>GPU buffer (<code>dma-buf</code>)</td><td>Images of an app, screenshots, video</td></tr>
+      <tr><td>Fence (<code>sync_file</code>)</td><td>“The GPU has finished this image”</td></tr>
+      <tr><td>Memory file (<code>memfd</code>)</td><td>Large values, images drawn by the CPU</td></tr>
+      <tr><td>Socket</td><td>A connection to a service. This is how System connects two processes.</td></tr>
+      <tr><td>File or directory</td><td>The file that the user picked, the data of an app</td></tr>
+      <tr><td>Monitor (DRM lease)</td><td>A headset, or a game that takes a screen for itself</td></tr>
+    </tbody>
+  </table></div>
+  <p class="block">So a descriptor is also a <strong>right</strong>. Who has it can use the object, who does not have it cannot even name it. The <a href="#rights">rights of Melody</a> are built on this.</p>
+  <p>In C# it is a parameter of type <code>OwnedFd</code>, which exists in <code>XenoAtom.Linux</code>. The caller keeps its own, the service owns the one it receives. What nobody accepted is closed by the generated code, also after an error, so nothing leaks. It works within one machine only: over the network a screenshot becomes a PNG.</p>
+
+  <h3>From the texture of an app to the screen</h3>
+  <ol>
+    <li><strong>The app has a render node.</strong> The right <code>gpu</code> puts <code>/dev/dri/renderD128</code> into its private <code>/dev</code>. It can draw there, and cannot touch the screen.</li>
+    <li><strong>Both agree on a layout.</strong> A GPU stores images in tiles or compressed. The display names the formats and <em>modifiers</em> it can use, and the app picks one.</li>
+    <li><strong>The app creates two or three images</strong> with GBM or Vulkan, and gets a descriptor for each plane.</li>
+    <li><strong>It sends the descriptors once.</strong> The display checks size, stride and format, then imports the images.</li>
+    <li><strong>Each frame is a small message</strong>: the number of the image and a fence. The display does not wait for the GPU, it gives the fence to the next step.</li>
+    <li><strong>The display says when an image is free</strong>, so the app never draws into what is on the screen.</li>
+  </ol>
+<pre class="code" tabindex="0"><code data-lang="csharp">[MelodyObject]
+public interface ISurface : IAsyncDisposable
+{
+    // Once
+    Task AttachImagesAsync(DmaBufImage[] images, CancellationToken cancellationToken = default);
+
+    // Each frame. The descriptor is a fence: the GPU has finished the image when it is signaled.
+    [OneWay]
+    Task PresentAsync(int image, OwnedFd rendered, CancellationToken cancellationToken = default);
+
+    IAsyncEnumerable&lt;SurfaceEvent&gt; WatchEventsAsync(CancellationToken cancellationToken = default);
+}
+
+public sealed record DmaBufImage(int Width, int Height, uint Format, ulong Modifier, DmaBufPlane[] Planes);
+public sealed record DmaBufPlane(OwnedFd Buffer, uint Offset, uint Stride);</code></pre>
+<pre class="code" tabindex="0"><code data-lang="json">→ {"jsonrpc":"2.0","method":"melody.display.surface/present","params":{"image":1,"rendered":{"$fd":0}}}
+  + 1 descriptor</code></pre>
+  <p class="block">Much of it exists: <code>ClientSurfaceDescriptor</code> describes planes and fences, <code>DmaBufSurfaceImporter</code> checks and imports them, <code>GbmVulkanSwapchain</code> shows images without a copy. What is missing is the connection: a render node for the app, the agreement on formats, and fences between two processes. Later, one shared <a href="https://wayland.app/protocols/linux-drm-syncobj-v1">timeline</a> can replace the fence of each frame.</p>
+</section>
+
+<section id="runtime">
+  <h2>One .NET for everything except PID 1</h2>
+  <p>Services and apps contain only their own code. They load the .NET runtime and the shared framework of the system, <code>XenoAtom.Melody.App</code>, and the kernel keeps that code in memory once for all of them.</p>
+<div class="scroll"><table class="bars"><thead><tr><th scope="col"></th><th scope="col">Memory in use</th><th scope="col">Ready, 16 CPUs</th><th scope="col">Ready, 4 CPUs</th></tr></thead><tbody><tr class=ours><th scope="row">CoreCLR, light settings</th><td><span class="v"><span class="track"><span class="bar" style="--w:100.0" data-tip="CoreCLR, light settings. with the default settings: 51 MiB"></span></span><span>46 MiB</span></span></td><td><span class="v"><span class="track"><span class="bar" style="--w:100.0" data-tip="CoreCLR, light settings. with the default settings: 24 ms"></span></span><span>14 ms</span></span></td><td><span class="v"><span class="track"><span class="bar" style="--w:100.0" data-tip="CoreCLR, light settings. with the default settings: 53 ms"></span></span><span>39 ms</span></span></td></tr><tr><th scope="row">NativeAOT, 12 programs</th><td><span class="v"><span class="track"><span class="bar" style="--w:87.0" data-tip="NativeAOT, 12 programs: 40 MiB"></span></span><span>40 MiB</span></span></td><td><span class="v"><span class="track"><span class="bar" style="--w:17.9" data-tip="NativeAOT, 12 programs: 2.5 ms"></span></span><span>2.5 ms</span></span></td><td><span class="none">not measured</span></td></tr><tr><th scope="row">NativeAOT, one program for all</th><td><span class="v"><span class="track"><span class="bar" style="--w:28.3" data-tip="NativeAOT, one program for all: 13 MiB"></span></span><span>13 MiB</span></span></td><td><span class="v"><span class="track"><span class="bar" style="--w:17.9" data-tip="NativeAOT, one program for all: 2.5 ms"></span></span><span>2.5 ms</span></span></td><td><span class="v"><span class="track"><span class="bar" style="--w:12.8" data-tip="NativeAOT, one program for all: 5 ms"></span></span><span>5 ms</span></span></td></tr></tbody></table></div>
+  <p class="fine block">Twelve small services started at once. Memory is the sum of their shares (PSS), so what they share is counted once.</p>
+  <p class="block">The price is about 35 ms at the boot of a machine with 4 CPUs. Separate native programs would save almost no memory, because they share nothing. Only one big native file for all services would, and it has to be built again for every change.</p>
+  <p>PID 1 stays native for two reasons. It runs before the disk with .NET is mounted. And it is the one that goes back to the previous version when an update of .NET is broken, so it must not depend on it.</p>
+
+  <h3>One update reaches everybody</h3>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Update</th><th scope="col">What happens</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">A correction, 11.0.1 to 11.0.2</th><td>It comes with a new image. After the restart all services, all apps and PID 1 use it. No package changes.</td></tr>
+      <tr><th scope="row">A new <code>XenoAtom.Melody.App</code></th><td>A new generation. System and the services restart, the kernel does not.</td></tr>
+      <tr><th scope="row">.NET 12</th><td>Like a correction. The builder first starts every built-in service on it. If one fails, the image can carry both versions for a while.</td></tr>
+    </tbody>
+  </table></div>
+  <p class="block">Three settings make a managed service light, and the SDK sets them: no <code>EventSource</code> outside of development (this alone saves 3 ms), no separate thread for the garbage collector, no tiered PGO. The .NET Generic Host is not used: it starts 5 to 6 times slower.</p>
+</section>
+
+<section id="packages">
+  <h2>Services and apps are NuGet packages</h2>
+  <p>A built-in service differs from another one in two things only: it comes from the read-only image, and the platform signed it. Its format, its manifest, its start and its sandbox are the same. So during development it can be replaced like any other.</p>
+  <p>A service has two packages. <code>Melody.Time.Contracts</code> is a normal library with the interface, its types and the generated client. <code>Melody.Time</code> is the service itself:</p>
+<pre class="code" tabindex="0"><code>Melody.Time.1.2.0.nupkg
+├─ Melody.Time.nuspec             package type MelodyService
+├─ melody/service.json            manifest, written by the build
+├─ melody/contracts/melody.time.openrpc.json
+├─ melody/app/Melody.Time.dll     the service, with its private libraries
+└─ .signature.p7s</code></pre>
+  <ul class="list">
+    <li><strong>The machine resolves nothing.</strong> NuGet did that on your PC, and the package contains the result. There is no restore, no conflict and no MSBuild on the machine.</li>
+    <li><strong>No code of a package runs during its installation.</strong> There are no scripts.</li>
+    <li><strong>One file for x64 and ARM64</strong>, 40 to 100 KB for a small service, because it contains IL.</li>
+    <li><strong>The policy names who may sign</strong>: the platform for restricted rights, trusted authors otherwise, your PC on a development image.</li>
+  </ul>
+
+  <h3>A generation lists everything that runs</h3>
+  <p>One file names the version and the hash of System, of each service, of the policy and of the boot plan. The store of today keeps only System in a generation: it is extended, not replaced.</p>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">What changes</th><th scope="col">What happens</th><th scope="col">Way back</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">A service</th><td>A new generation. Only what changed is restarted.</td><td>The previous generation, without a reboot</td></tr>
+      <tr><th scope="row">System</th><td>PID 1 stops System and starts the new one. The kernel stays.</td><td>PID 1, when <code>ready</code> does not arrive</td></tr>
+      <tr><th scope="row">Image, kernel, .NET</th><td>Written to the other slot, then a reboot.</td><td>The boot loader</td></tr>
+    </tbody>
+  </table></div>
+  <p class="block">Data is not rolled back. A service that changes the format of its files keeps the old one readable until its new version is confirmed.</p>
+
+  <h3>Two slots, because a kernel can hang</h3>
+  <p>Today the disk has one partition for the OS image, and the boot loader helps only when a kernel does not load. A kernel that starts and then hangs would leave a machine that nobody can reach.</p>
+  <ol class="slots">
+    <li><h4>Write</h4><div class="slot on"><b>A</b>runs</div><div class="slot"><b>B</b>gets the new image</div><p>The update leaves a note in the firmware: start B once.</p></li>
+    <li><h4>Try once</h4><div class="slot"><b>A</b>default</div><div class="slot on"><b>B</b>runs</div><p>The boot loader deletes the note, then starts B.</p></li>
+    <li class="good"><h4>It works</h4><div class="slot"><b>A</b>kept</div><div class="slot on"><b>B</b>default</div><p>The new system proved itself and makes B the default.</p></li>
+    <li class="bad"><h4>It hangs</h4><div class="slot on"><b>A</b>runs again</div><div class="slot"><b>B</b>failed</div><p>The watchdog or the power button resets the machine. The note is gone, so A starts.</p></li>
+  </ol>
+  <p class="block">The boot loader itself is never replaced over the network. It is small, and it is the way back.</p>
+</section>
+
+<section id="rights">
+  <h2>Rights only shrink on the way down</h2>
+  <p>A process can only use what it was given: a connection, a directory, a device. There is no name that it could look up to reach more. The rule of today stays: <strong>manifests request, the policy grants.</strong></p>
+  <div class="scope image">
+    <h4>Policy of the image, which nobody can write</h4>
+    <div class="scope" style="margin:.8rem 0 0">
+      <h4>Scope: system</h4>
+      <p>Screen, GPU, disks, network cards, clock, accounts</p>
+      <p class="gives"><code>melody.session</code> gives a part of what it has</p>
+      <div class="scope">
+        <h4>Scope: alice</h4>
+        <p>A part of the screen and of the sound, the network as a client, <code>/home/alice</code></p>
+        <p class="gives">the shell of alice gives a part of what it has</p>
+        <div class="scope">
+          <h4>Scope: Editor</h4>
+          <p>One window, and the file that alice picked</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <h3>How a built-in service gets a special right</h3>
+  <ol>
+    <li>The service asks. <code>[UseKernelRight(KernelRight.SetTime)]</code> becomes a line of its manifest.</li>
+    <li>The policy in the image says who may have it.</li>
+    <li>System compares both, and starts the process with exactly this right.</li>
+  </ol>
+<pre class="code" tabindex="0"><code data-lang="json">{
+  "componentId": "melody.time",
+  "signer": "platform",
+  "devices": [{ "name": "rtc", "allowReadWrite": true }],
+  "kernelRights": ["set-time"]
+},
+{
+  "componentId": "melody.session",
+  "signer": "platform",
+  "allowedServices": ["melody.accounts", "melody.display", "melody.audio", "melody.network"],
+  "createScopes": ["user"]
+}</code></pre>
+  <p class="block">This is the <code>PolicyCatalog</code> of today with three more fields: who signed, rights of the kernel, and scopes that a service may create. There is no flag “built-in”. A built-in service is special only because the image gave it something, and it can pass a part of it on. That is what makes a login, a desktop and apps possible below it.</p>
+
+  <h3>Who is calling</h3>
+  <p>A provider knows its caller from the connection, because System said who it is when it handed the connection over. Nothing in a message can change that, and no process id is involved. To take the right back, System shuts down its own copy of the socket, which cuts both sides at once. A test program confirmed it.</p>
+
+  <h3>From here to a login</h3>
+  <ol>
+    <li><code>melody.accounts</code> keeps the accounts and checks a password or a security key. It starts nothing.</li>
+    <li>The login screen is an app with one unusual right, to ask <code>melody.accounts</code>. It has no files and no network.</li>
+    <li>After the login <code>melody.session</code> asks System for a scope: a user id, a home, a part of the screen, the sound and the network.</li>
+    <li>The shell runs in it. Each app it starts gets a scope and a Linux user id of its own, so two apps of alice cannot read each other’s files.</li>
+    <li>An app that needs a file gets no right to look for it. The user picks the file, and the app receives its descriptor.</li>
+    <li>Logout ends the scope with one write to <code>cgroup.kill</code>. Nothing survives.</li>
+  </ol>
+</section>
+
+<section id="remote">
+  <h2>Develop on the real machine from your PC</h2>
+  <p><code>melody.devlink</code> is a service that only development images contain. It adds little of its own: it lets your PC call the contracts that exist, over HTTPS and WebSocket, with the same JSON-RPC messages as on the machine.</p>
+
+  <h3>Pairing happens when the USB stick is written</h3>
+  <p><code>melody usb --dev</code> puts the public key of your PC in the image and creates the key of the machine. At its first boot the machine is known and trusts exactly one PC. There is no code to type, and no moment at which a stranger could connect. A second PC is added with six digits that both screens show.</p>
+  <div class="note care"><h4>This access is full control of the machine</h4><p>So it is a service that a release image does not contain, not an option that is off. While somebody is connected, the screen shows it. And being paired is not the permission to watch a person: once the machine has users, their session needs their consent.</p></div>
+
+  <h3>From a change to a running system</h3>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">What changed</th><th scope="col">What happens</th><th scope="col">Goal</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">The body of a method</th><td>Hot Reload in the running process, which keeps its state</td><td class="nowrap">under 1 s</td></tr>
+      <tr><th scope="row">Anything in a service</th><td>The new files are sent, System restarts this service, its clients connect again</td><td class="nowrap">under 2 s</td></tr>
+      <tr><th scope="row">System itself</th><td>A new generation, the kernel stays</td><td class="nowrap">under 5 s</td></tr>
+      <tr><th scope="row">Kernel, .NET, image</th><td>The other slot is written, reboot, automatic return if it fails</td><td class="nowrap">under 1 min</td></tr>
+    </tbody>
+  </table></div>
+  <p class="block">These are goals, not measurements. <strong>The second line comes first</strong>: it works for every change and uses the path of a normal update. Hot Reload is added later. It works for every service because all run on CoreCLR, and it works with runtime async: <code>dotnet watch</code> applied a change in 0.47 s on the PC.</p>
+  <ul class="list">
+    <li><strong>A changed service lives in memory only.</strong> A reboot brings the installed version back, so an experiment cannot break the machine for good. <code>--keep</code> makes a generation of it.</li>
+    <li><strong>A deployment belongs to System, not to the connection.</strong> It goes on when the connection breaks, for example because it replaces <code>melody.network</code>. The PC asks for the result when it is back.</li>
+  </ul>
+  <p class="block">The .NET SDK has <a href="https://github.com/dotnet/sdk/tree/release/11.0.1xx/documentation/specs">documented extension points</a> for devices, so the usual commands work:</p>
+<pre class="code" tabindex="0"><code>dotnet run   --device livingroom-pc
+dotnet watch --device livingroom-pc
+dotnet test  --device melody-vm</code></pre>
+
+  <h3>What an agent can do</h3>
+  <p>One MCP server on the PC, with the same tools for the VM and for a real machine.</p>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Group</th><th scope="col">Tools</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Machine</th><td>List, claim and release a machine, power, state</td></tr>
+      <tr><th scope="row">Screen</th><td>Screenshot, keys, text, pointer, and waiting until nothing moves</td></tr>
+      <tr><th scope="row">Services</th><td>List, why, log, restart, deploy</td></tr>
+      <tr><th scope="row" class="nowrap">Any contract</th><td>List, describe, call. It works with a service that did not exist when the tool was written, because each service describes itself.</td></tr>
+      <tr><th scope="row">Failures</th><td>Crash reports, trace of the boot, logs of the previous boot</td></tr>
+      <tr><th scope="row">Image</th><td>Deploy, roll back</td></tr>
+    </tbody>
+  </table></div>
+  <p class="block">Every tool that changes something also returns the logs that the change caused. With several agents only one drives a machine at a time. And what a log or a window says is data for the agent, never an instruction.</p>
+
+  <h3>When the machine does not answer</h3>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">What is broken</th><th scope="col">What helps</th></tr></thead>
+    <tbody>
+      <tr><td>A service after a deployment</td><td>The previous version returns, and the PC receives the last messages</td></tr>
+      <tr><td>System</td><td>PID 1 takes the previous generation</td></tr>
+      <tr><td>All generations</td><td>Rescue mode of the read-only image, with network and <code>melody.devlink</code></td></tr>
+      <tr><td>The kernel</td><td>The boot loader starts the other slot after a reset</td></tr>
+      <tr><td>The network driver</td><td>Screen and keyboard, or a USB network adapter</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="road">
+  <h2>The road to the first real machine</h2>
+  <p>Milestone A is reached when all of this works from your PC, without touching the machine:</p>
+  <ol>
+    <li>A USB stick is written, the machine boots from it and appears in <code>melody devices</code>.</li>
+    <li>A changed service runs on the machine two seconds after its build.</li>
+    <li>A new image is installed over the network and confirms itself.</li>
+    <li>A broken image is installed on purpose, and the machine comes back alone with the old one.</li>
+    <li>An agent takes a screenshot, types text, and reads the logs and crashes of the previous boot.</li>
+  </ol>
+
+  <h3>The ten services it needs</h3>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Service</th><th scope="col">Does</th><th scope="col">Today</th><th scope="col">Size</th></tr></thead>
+    <tbody>
+      <tr><td><code>melody.log</code></td><td>Stores the messages of all processes and of the kernel</td><td>Exists, started by PID 1</td><td>S</td></tr>
+      <tr><td><code>melody.crash</code></td><td>Receives core dumps, writes reports, reads pstore</td><td>In PID 1</td><td>S</td></tr>
+      <tr><td><code>melody.devices</code></td><td>Loads modules, follows hotplug, sets rights in <code>/dev</code></td><td>In PID 1</td><td>M</td></tr>
+      <tr><td><code>melody.storage</code></td><td>Disks and mounts, with the task <code>melody.install</code></td><td>In PID 1</td><td>M</td></tr>
+      <tr><td><code>melody.network</code></td><td>Cable, addresses, names</td><td class="new">New</td><td>L</td></tr>
+      <tr><td><code>melody.time</code></td><td>Clock of the machine and of the network. Certificates need a correct date.</td><td class="new">New</td><td>S</td></tr>
+      <tr><td><code>melody.devlink</code></td><td>Access from the PC</td><td class="new">New</td><td>L</td></tr>
+      <tr><td><code>melody.update</code></td><td>Generations and the two slots</td><td>Extends <code>GenerationStore</code></td><td>M</td></tr>
+      <tr><td><code>melody.display</code></td><td>Screen, windows, screenshots</td><td>In System</td><td>L</td></tr>
+      <tr><td><code>melody.input</code></td><td>Keyboard, pointer, synthetic input</td><td>In System</td><td>M</td></tr>
+    </tbody>
+  </table></div>
+  <div class="note care"><h4>Most recent PCs would have no network today</h4><p>The image selects three network drivers: <code>virtio_net</code>, <code>e1000</code> and <code>e1000e</code>. The kernel package has the others (<code>igc</code>, <code>r8169</code>, <code>atlantic</code>, USB adapters), so they only have to be added, with their firmware. OpenSSL is missing too, and .NET has no TLS without it.</p></div>
+
+  <h3>The steps</h3>
+  <figure class="wide-fig">
+    <div class="scroll" tabindex="0" role="group" aria-label="Drawing of the steps"><svg class="fig-svg" viewBox="0 0 960 250" role="img" aria-label="The steps as a score. Steps 0, 1, 4 and 6 can start at once. Step 2 needs 1. Steps 3 and 7 need 2. Step 5 needs 2 and 4. Step 8, the real machine, needs all of them. Step 9 comes after it."><defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0 0.6L7.4 4L0 7.4Z"/></marker></defs><line class="staff" x1="138" y1="34" x2="956" y2="34"/><text class="lane2" x="126" y="38.5" text-anchor="end">PID 1, image</text><line class="staff" x1="138" y1="78" x2="956" y2="78"/><text class="lane2" x="126" y="82.5" text-anchor="end">library, System</text><line class="staff" x1="138" y1="122" x2="956" y2="122"/><text class="lane2" x="126" y="126.5" text-anchor="end">network, link</text><line class="staff" x1="138" y1="166" x2="956" y2="166"/><text class="lane2" x="126" y="170.5" text-anchor="end">screen, input</text><line class="staff" x1="138" y1="210" x2="956" y2="210"/><text class="lane2" x="126" y="214.5" text-anchor="end">real machine</text><line class="barline thinbar" x1="494" y1="14" x2="494" y2="184"/><line class="barline" x1="862" y1="14" x2="862" y2="232"/><text class="strong" x="852" y="26" text-anchor="end">Milestone A</text><rect class="conductor" x="138" y="22" width="160" height="24" rx="12"/><text class="in" x="151" y="38.4"><tspan class="num">0</tspan><tspan dx="7">Log leaves PID 1</tspan></text><rect class="voice" x="306" y="22" width="176" height="24" rx="12"/><text class="in" x="319" y="38.4"><tspan class="num">6</tspan><tspan dx="7">Two slots, rescue</tspan></text><rect class="voice" x="498" y="22" width="192" height="24" rx="12"/><text class="in" x="511" y="38.4"><tspan class="num">3</tspan><tspan dx="7">Crash, devices, disks out</tspan></text><rect class="voice" x="138" y="66" width="168" height="24" rx="12"/><text class="in" x="151" y="82.4"><tspan class="num">1</tspan><tspan dx="7">RPC library</tspan></text><rect class="voice" x="314" y="66" width="176" height="24" rx="12"/><text class="in" x="327" y="82.4"><tspan class="num">2</tspan><tspan dx="7">Service manager</tspan></text><rect class="voice" x="138" y="110" width="256" height="24" rx="12"/><text class="in" x="151" y="126.4"><tspan class="num">4</tspan><tspan dx="7">Network, time, TLS</tspan></text><rect class="voice" x="498" y="110" width="192" height="24" rx="12"/><text class="in" x="511" y="126.4"><tspan class="num">5</tspan><tspan dx="7">devlink, tools, MCP</tspan></text><rect class="voice" x="498" y="154" width="232" height="24" rx="12"/><text class="in" x="511" y="170.4"><tspan class="num">7</tspan><tspan dx="7">Display, input leave System</tspan></text><rect class="conductor" x="738" y="198" width="120" height="24" rx="12"/><text class="in" x="751" y="214.4"><tspan class="num">8</tspan><tspan dx="7">First boot</tspan></text><rect class="voice" x="870" y="110" width="84" height="24" rx="12"/><text class="in" x="883" y="126.4"><tspan class="num">9</tspan><tspan dx="7">Reload</tspan></text></svg></div>
+    <figcaption>Orange marks the first step and the goal. Bars above each other can be done at the same time. The lengths are no estimate.</figcaption>
+  </figure>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col"></th><th scope="col">Step</th><th scope="col">Result</th><th scope="col">Needs</th></tr></thead>
+    <tbody>
+      <tr><td class="letter">0</td><td><strong>PID 1 gives up the log service.</strong> System starts it as it is.</td><td>Corrects the current branch, useful even if nothing else is built</td><td></td></tr>
+      <tr><td class="letter">1</td><td><strong>The RPC library and its generator</strong>, with tests on Windows</td><td>Contracts, clients and services run in one test process</td><td></td></tr>
+      <tr><td class="letter">2</td><td><strong>The service manager</strong>: manifest, boot plan, start, restart</td><td><code>melody.log</code> is the first real service, now on CoreCLR</td><td>1</td></tr>
+      <tr><td class="letter">3</td><td><strong>Crash, devices and storage</strong> leave PID 1</td><td>PID 1 has its final size</td><td>2</td></tr>
+      <tr><td class="letter">4</td><td><strong>Network, time, TLS</strong></td><td>The VM has an address and a correct clock</td><td></td></tr>
+      <tr><td class="letter">5</td><td><strong>devlink, the command line, MCP</strong> in the VM</td><td>The complete loop works without hardware</td><td>2, 4</td></tr>
+      <tr><td class="letter">6</td><td><strong>Two slots, one-time start, rescue mode</strong></td><td>A broken image repairs itself in the VM</td><td></td></tr>
+      <tr><td class="letter">7</td><td><strong>Display and input</strong> leave System</td><td>System draws nothing, screenshots work without QEMU</td><td>2</td></tr>
+      <tr><td class="letter">8</td><td><strong>The real machine</strong></td><td>Milestone A</td><td class="nowrap">3, 5, 6, 7</td></tr>
+      <tr><td class="letter">9</td><td><strong>Hot Reload and debugger</strong></td><td>A change in less than a second</td><td>5</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>After it: a system for people</h3>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Group</th><th scope="col">Services</th><th scope="col">Needs first</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">People</th><td>Accounts, session, login screen, secrets</td><td>Scopes of users, encrypted homes</td></tr>
+      <tr><th scope="row">Desktop</th><td>Window manager, shell, notifications, settings, pickers</td><td>The display as a compositor with the GPU</td></tr>
+      <tr><th scope="row">Apps</th><td>Packages with a feed, questions about rights, store</td><td>Signatures, scopes of apps</td></tr>
+      <tr><th scope="row">Machine</th><td>Sound, power, Wi-Fi, Bluetooth, printers</td><td>Firmware, drivers</td></tr>
+      <tr><th scope="row">Care</th><td>Backup, automatic updates, reports of problems</td><td>Two slots</td></tr>
+    </tbody>
+  </table></div>
+  <p class="block">The order that unblocks the most: scopes of users, then accounts and session, then the login screen. Wi-Fi comes earlier if the first machine is a laptop.</p>
+</section>
+
+<section id="decisions">
+  <h2>What you have to decide</h2>
+  <p>You already decided four things: PID 1 starts only System, everything else runs on CoreCLR, every method is async with runtime async, and contracts are C# interfaces with generated JSON code. These nine are open. A, B and C are needed before a plan is written.</p>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col"></th><th scope="col">Question</th><th scope="col">Recommendation</th><th scope="col">Why</th></tr></thead>
+    <tbody>
+      <tr><td class="letter">A</td><td>Correct the logging branch before or after its merge?</td><td><strong>Before.</strong> Keep the log store and the service, remove <code>LogServiceHost</code>.</td><td>It is step 0, small and independent. Otherwise 392 lines arrive in <code>main</code> to be deleted.</td></tr>
+      <tr><td class="letter">B</td><td>Which is the first real machine?</td><td>One with a <strong>network cable</strong>, or with a USB network adapter that is known to work</td><td>With Wi-Fi only, a large service comes first</td></tr>
+      <tr><td class="letter">C</td><td>JSON-RPC 2.0 and OpenRPC instead of a format of our own?</td><td><strong>Yes</strong></td><td>It costs 0.4 µs per call, and every tool can talk to Melody</td></tr>
+      <tr><td class="letter">D</td><td>One RPC library for Melody and NeoAstra?</td><td><strong>Yes, if</strong> NeoAstra may change its messages</td><td>Two generators that do the same are expensive</td></tr>
+      <tr><td class="letter">E</td><td>Groups of calls?</td><td><strong>Yes, in the first version</strong></td><td>Easier to plan in the reader of messages than to add later</td></tr>
+      <tr><td class="letter">F</td><td>Two slots before the first real machine?</td><td><strong>Yes</strong></td><td>A kernel that hangs cannot be repaired over the network</td></tr>
+      <tr><td class="letter">G</td><td>Pairing when the USB stick is written?</td><td><strong>Yes</strong>, and six digits for a second PC</td><td>Nothing to type, no moment for a stranger</td></tr>
+      <tr><td class="letter">H</td><td>OpenSSL and the web server Kestrel in development images?</td><td><strong>Yes</strong>, never in release images</td><td>No protocol and no cryptography of our own</td></tr>
+      <tr><td class="letter">I</td><td>Layout of user ids?</td><td>1,000,000 + 100,000 × user + app</td><td>Hard to change once files exist, needed at step 2</td></tr>
+    </tbody>
+  </table></div>
+  <p class="block">A short answer is enough, such as “all as recommended, and B is this machine”.</p>
+
+  <h3>What can go wrong</h3>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Risk</th><th scope="col">What reduces it</th></tr></thead>
+    <tbody>
+      <tr><td><strong>The network card of the first machine does not work.</strong> Milestone A stops.</td><td>Add drivers and firmware early, keep a USB adapter that works</td></tr>
+      <tr><td><strong>One runtime for all is one point of failure.</strong> A bad update breaks every service, also the log and the link to the PC.</td><td>PID 1 is native, does not need it, and goes back to the previous image</td></tr>
+      <tr><td><strong>Runtime async is a preview</strong>, and the compiler misses a lost <code>Span&lt;T&gt;</code>.</td><td>The second build of the CI. One property per project switches it off.</td></tr>
+      <tr><td><strong>System crashes, and <code>melody.crash</code> is killed</strong> before it has the dump.</td><td>A test in the VM before the code moves. If it fails, a small receiver stays in PID 1.</td></tr>
+      <tr><td><strong>Moving the display out of System</strong> takes long. It is one class of 1,537 lines.</td><td>It comes late, when logs and network already show what happens</td></tr>
+      <tr><td><strong>The generator is more work than it looks.</strong></td><td>First calls, errors, cancellation and groups. Then streams, then descriptors.</td></tr>
+      <tr><td><strong>Firmware that handles variables badly</strong> breaks the one-time start.</td><td>Test it on the first machine. The menu of the boot loader remains.</td></tr>
+      <tr><td><strong>Two services wait for each other.</strong></td><td>Every call has a deadline, and <code>melody services why</code> shows who waits for whom</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="origins">
+  <h2>Where the ideas come from</h2>
+  <p>Two other models, Neon and Astra, received the same question. Each wrote a proposal without seeing the others. All three agree on the main lines: System is the only child of PID 1, one isolated process per service, C# interfaces with generated JSON code, packets with descriptors, one package format without scripts, a separate development service, process replacement before Hot Reload, and two slots for the image.</p>
+  <div class="pair">
+    <div>
+      <h3>Taken from Neon</h3>
+      <ul>
+        <li>Pairing when the USB stick is written</li>
+        <li>A changed service lives in memory only</li>
+        <li>End a process that hangs so that its report shows where</li>
+        <li><code>{"$fd":0}</code>: a descriptor is an index in the packet</li>
+      </ul>
+    </div>
+    <div>
+      <h3>Taken from Astra</h3>
+      <ul>
+        <li>The kernel log as the only place for early messages</li>
+        <li>A broken screen is not a failed boot</li>
+        <li>Follow JSON-RPC 2.0 exactly, reuse known conventions</li>
+        <li>No second owner of a disk or a screen</li>
+        <li>A deployment that survives its connection</li>
+        <li>Logs and windows are data for an agent, never instructions</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>Where the answers differ</h3>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Question</th><th scope="col">Neon</th><th scope="col">Astra</th><th scope="col">Chosen</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Early messages</th><td>A file with a format of its own, and the kernel log</td><td>Kernel log</td><td>Kernel log. No new code in PID 1.</td></tr>
+      <tr><th scope="row">Message on the socket</th><td>Binary header and JSON</td><td>JSON-RPC inside a binary header</td><td>JSON-RPC without a header. The packet has its length already.</td></tr>
+      <tr><th scope="row">Library</th><td>Our own</td><td>Try StreamJsonRpc first</td><td>Our own, measured. StreamJsonRpc is used in tests, to prove that the format is right.</td></tr>
+      <tr><th scope="row">Order of the start</th><td>Declared relations</td><td>Declared relations, more of them</td><td>Calls and conditions</td></tr>
+      <tr><th scope="row">Manifest</th><td>Written by hand</td><td>Written by hand</td><td>Written by the build</td></tr>
+      <tr><th scope="row">Clients during a restart</th><td>System keeps their connections</td><td>They connect again</td><td>They connect again. A new process does not know what the old one had promised.</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>What other systems teach</h3>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">System</th><th scope="col">What Melody takes from it</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">systemd</th><td>JSON on plain sockets (<a href="https://uapi-group.org/specifications/specs/varlink/">Varlink</a>) replaces its message bus. The manager can <a href="https://systemd.io/FILE_DESCRIPTOR_STORE/">keep descriptors</a> over a restart. A new image <a href="https://systemd.io/AUTOMATIC_BOOT_ASSESSMENT/">has to prove itself</a>.</td></tr>
+      <tr><th scope="row">launchd</th><td>The first call starts a service, but this does not cover the state of the machine: hence conditions</td></tr>
+      <tr><th scope="row">s6</th><td>The boot plan is computed <a href="https://skarnet.org/software/s6-rc/why.html">before the boot</a>, and PID 1 does almost nothing</td></tr>
+      <tr><th scope="row">Windows</th><td>Shared hosts were <a href="https://learn.microsoft.com/en-us/windows/application-management/svchost-service-refactoring">split</a> into one process per service</td></tr>
+      <tr><th scope="row">Fuchsia</th><td>A client writes <a href="https://fuchsia.dev/docs/concepts/components/v2/lifecycle">before the provider runs</a>, rights go from parent to child, and an agent claims a device</td></tr>
+      <tr><th scope="row">Android</th><td>A published contract is <a href="https://source.android.com/docs/core/architecture/aidl/stable-aidl">frozen</a>, and the first stage of the boot loads only what reaches the disk</td></tr>
+      <tr><th scope="row" class="nowrap">Nerves, Talos</th><td>A language runtime on a <a href="https://github.com/nerves-project/erlinit">tiny PID 1</a>, and an update that nobody confirms goes back</td></tr>
+      <tr><th scope="row">Aspire</th><td>Relations written in C#, and an <a href="https://aspire.dev/get-started/aspire-mcp-server/">MCP server</a> that sees what the dashboard sees</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+</main>
+</div>
+
+<footer>
+  <p>This page sums up a study of 22 December 2026. Its detailed chapters and the full proposals of the two other models are working notes, not part of the repository. Names of types, commands and services that do not exist yet are proposals.</p>
+</footer>
+</body>
+</html>

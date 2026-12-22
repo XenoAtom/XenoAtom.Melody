@@ -4,7 +4,7 @@ namespace XenoAtom.Linux;
 /// Represents a Linux kernel errno value (positive integer) returned from raw kernel syscalls.
 /// </summary>
 /// <param name="Code">The positive Linux errno number (for example, <c>2</c> for <c>ENOENT</c>).</param>
-public readonly record struct LinuxError(int Code)
+public readonly record struct LinuxError(int Code) : ISpanFormattable
 {
     /// <summary>
     /// Maximum positive Linux errno encoded in raw kernel syscall return values (<c>[-4095..-1]</c>).
@@ -270,4 +270,13 @@ public readonly record struct LinuxError(int Code)
     /// Returns a formatted representation of the Linux error.
     /// </summary>
     public override string ToString() => $"{Name} ({Code})";
+
+    /// <inheritdoc />
+    /// <remarks>The format and the provider are ignored.</remarks>
+    public string ToString(string? format, IFormatProvider? formatProvider) => ToString();
+
+    /// <inheritdoc />
+    /// <remarks>The format and the provider are ignored.</remarks>
+    public bool TryFormat(Span<char> destination, out int charsWritten, ReadOnlySpan<char> format, IFormatProvider? provider) =>
+        destination.TryWrite($"{Name} ({Code})", out charsWritten);
 }

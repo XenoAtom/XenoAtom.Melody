@@ -70,7 +70,7 @@ public sealed class ModuleLoader
     /// </summary>
     public ModuleLoader()
     {
-        _moduleLoadDelegate = LoadSingleModuleViaFinit;
+        _moduleLoadDelegate = path => LoadSingleModuleViaFinit(path, []);
     }
 
     /// <summary>
@@ -392,6 +392,21 @@ public sealed class ModuleLoader
     }
 
     /// <summary>
+    /// Loads one module that has no dependency, with parameters.
+    /// </summary>
+    /// <param name="modulePath">The absolute path of the module.</param>
+    /// <param name="parameters">The parameters, such as <c>name=value</c>, separated by spaces.</param>
+    /// <returns>The result of the kernel: <see cref="LinuxError.FileExists"/> if the module is already loaded.</returns>
+    /// <exception cref="ArgumentException"><paramref name="modulePath"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="parameters"/> is null.</exception>
+    public LinuxResult LoadFile(string modulePath, string parameters)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(modulePath);
+        ArgumentNullException.ThrowIfNull(parameters);
+        return LoadSingleModuleViaFinit(modulePath, Encoding.UTF8.GetBytes(parameters));
+    }
+
+    /// <summary>
     /// Normalizes a module filename or relative path (strips directory and <c>.ko*</c> extension, maps <c>-</c> to <c>_</c>).
     /// </summary>
     public static string NormalizeModuleName(string moduleNameOrPath)
@@ -432,7 +447,7 @@ public sealed class ModuleLoader
         }
     }
 
-    private LinuxResult LoadSingleModuleViaFinit(string modulePath)
+    private LinuxResult LoadSingleModuleViaFinit(string modulePath, byte[] parameters)
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
         {
@@ -457,7 +472,7 @@ public sealed class ModuleLoader
             modulePath.EndsWith(".ko.xz", StringComparison.OrdinalIgnoreCase);
 
         ModuleInitFlags flags = isCompressed ? ModuleInitFlags.CompressedFile : ModuleInitFlags.None;
-        LinuxResult result = KernelModule.FinitModule(lease.Fd, ReadOnlySpan<byte>.Empty, flags);
+        LinuxResult result = KernelModule.FinitModule(lease.Fd, parameters, flags);
 
         // Primary contract: kernel supports CONFIG_MODULE_DECOMPRESS (MODULE_INIT_COMPRESSED_FILE).
         // Compatibility fallback: if a distro kernel (e.g. Alpine linux-lts) ships .ko.gz or .ko.zst
@@ -466,7 +481,7 @@ public sealed class ModuleLoader
         if ((isGzip || isZstd) && result.IsError &&
             (result.Error == LinuxError.OperationNotSupported || result.Error == LinuxError.InvalidArgument))
         {
-            LinuxResult fallbackResult = LoadCompressedModuleViaMemFd(modulePath, isZstd);
+            LinuxResult fallbackResult = LoadCompressedModuleViaMemFd(modulePath, isZstd, parameters);
             if (fallbackResult.IsSuccess || fallbackResult.Error == LinuxError.FileExists)
             {
                 Volatile.Write(ref _usedUserspaceDecompressionFallback, 1);
@@ -478,7 +493,7 @@ public sealed class ModuleLoader
         return result;
     }
 
-    private static LinuxResult LoadCompressedModuleViaMemFd(string modulePath, bool isZstd)
+    private static LinuxResult LoadCompressedModuleViaMemFd(string modulePath, bool isZstd, byte[] parameters)
     {
         var memRes = MemFd.Create("melody-kmod"u8, MemFdFlags.CloExec | MemFdFlags.AllowSealing | MemFdFlags.NoExecSeal);
         if (memRes.IsError)
@@ -570,7 +585,7 @@ public sealed class ModuleLoader
             using (roMemFd)
             using (FdLease roLease = roMemFd.Borrow())
             {
-                return KernelModule.FinitModule(roLease.Fd, ReadOnlySpan<byte>.Empty, ModuleInitFlags.None);
+                return KernelModule.FinitModule(roLease.Fd, parameters, ModuleInitFlags.None);
             }
         }
         catch (InvalidDataException)
