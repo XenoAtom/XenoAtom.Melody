@@ -594,7 +594,7 @@ public static class NativeAotCrossBuilder
         throw new InvalidDataException($"Symlink loop resolving Alpine sysroot file '{path}'.");
     }
 
-    private static async Task RunProcessAsync(
+    internal static async Task RunProcessAsync(
         string fileName,
         IReadOnlyList<string> args,
         string workingDirectory,
@@ -623,6 +623,10 @@ public static class NativeAotCrossBuilder
             }
         }
 
+        // "dotnet test" sets this for everything that it starts. A new node of MSBuild then inherits the pipes below. It stays for the
+        // next build, so the pipes would not end with the command, and the wait for their end neither.
+        psi.Environment.Remove("MSBUILDENSURESTDOUTFORTASKPROCESSES");
+
         using var process = new Process { StartInfo = psi };
         var output = new StringBuilder();
         var error = new StringBuilder();
@@ -636,7 +640,16 @@ public static class NativeAotCrossBuilder
 
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
-        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException exception)
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            process.WaitForExit(TimeSpan.FromSeconds(10)); // Without the pipes, which another process can still hold.
+            throw new OperationCanceledException($"Command '{fileName} {string.Join(' ', args.Take(4))}...' was canceled.", exception, cancellationToken);
+        }
 
         if (process.ExitCode != 0)
         {
