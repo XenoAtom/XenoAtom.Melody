@@ -52,7 +52,10 @@ public sealed class DemoAppProtocolTests
         Assert.IsTrue(DemoAppClient.IsSandboxDenial(LinuxError.OperationNotPermitted));
         CollectionAssert.AreEqual(new[] { "/" }, DemoAppClient.DefaultForbiddenPaths.ToArray());
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
             Assert.IsFalse(DemoAppClient.RunNegativeSandboxProbe().Passed);
+            Assert.IsFalse(DemoAppClient.RunNegativeSandboxProbe("/run/probe.sock", report: null).Passed);
+        }
     }
 
     [TestMethod]

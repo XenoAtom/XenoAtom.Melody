@@ -8,6 +8,7 @@ using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
+using XenoAtom.Linux.Net;
 using XenoAtom.Melody.Graphics.Compositor;
 using XenoAtom.Melody.Ipc;
 
@@ -19,7 +20,7 @@ namespace XenoAtom.Melody.DemoApp;
 /// </summary>
 /// <param name="Passed">Whether access to the forbidden path was denied by the kernel.</param>
 /// <param name="ObservedErrno">Linux errno observed (e.g. <c>EACCES</c> = 13).</param>
-/// <param name="ProbedPath">The forbidden path probed.</param>
+/// <param name="ProbedPath">The forbidden path probed, or the operation that was not denied.</param>
 public readonly record struct SandboxProbeResult(bool Passed, int ObservedErrno, string ProbedPath);
 
 /// <summary>
@@ -102,6 +103,7 @@ public static class DemoAppClient
     /// with <see cref="LinuxError.PermissionDenied"/> or <see cref="LinuxError.OperationNotPermitted"/>.
     /// The default probes the known-existing root directory, not a missing file or a DAC-protected secret.
     /// </summary>
+    /// <param name="forbiddenPaths">The paths that must not be opened, or <see langword="null"/> for <see cref="DefaultForbiddenPaths"/>.</param>
     public static SandboxProbeResult RunNegativeSandboxProbe(IReadOnlyList<string>? forbiddenPaths = null)
     {
         IReadOnlyList<string> paths = forbiddenPaths ?? DefaultForbiddenPaths;
@@ -137,6 +139,92 @@ public static class DemoAppClient
         }
 
         return lastDenied;
+    }
+
+    /// <summary>
+    /// Performs <see cref="RunNegativeSandboxProbe(IReadOnlyList{string})"/>, then checks that the app can neither connect to a named
+    /// UNIX socket that it did not create, nor use UDP, nor call a syscall denied by its seccomp profile.
+    /// </summary>
+    /// <param name="listeningSocketPath">The path of a UNIX socket of the host that listens and whose permissions allow the app to connect.</param>
+    /// <param name="report">Receives the result of each check.</param>
+    /// <returns>The result for the forbidden path when every operation was denied, or the failure of the first one that was not.</returns>
+    /// <exception cref="ArgumentException"><paramref name="listeningSocketPath"/> is empty.</exception>
+    public static SandboxProbeResult RunNegativeSandboxProbe(string listeningSocketPath, Action<string>? report)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(listeningSocketPath);
+        SandboxProbeResult result = RunNegativeSandboxProbe();
+        report?.Invoke($"open {result.ProbedPath}: {FormatError(new LinuxError(result.ObservedErrno))}");
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            return result;
+        }
+
+        (string Name, Func<LinuxError> Attempt)[] checks =
+        [
+            (listeningSocketPath, () => TryConnectUnixSocket(listeningSocketPath)),
+            ("udp", TryConnectUdp),
+            // Without the filter, a null path fails with EFAULT
+            ("open_tree_attr", () => LinuxResult.FromRaw(LinuxSyscall.Syscall5(LinuxSyscallId.OpenTreeAttr, -1, 0, 0, 0, 0)).Error),
+        ];
+        foreach ((string name, Func<LinuxError> attempt) in checks)
+        {
+            LinuxError error = attempt();
+            report?.Invoke($"{name}: {FormatError(error)}");
+            if (result.Passed && !IsSandboxDenial(error))
+            {
+                result = new SandboxProbeResult(false, error.Code, name);
+            }
+        }
+
+        return result;
+
+        static string FormatError(LinuxError error) => error == LinuxError.None ? "ALLOWED" : error.ToString();
+    }
+
+    private static LinuxError TryConnectUnixSocket(string path)
+    {
+        LinuxResult<OwnedFd> socket = UnixSocket.Socket(SocketType.Stream | SocketType.CloExec);
+        if (socket.IsError)
+        {
+            return socket.Error;
+        }
+
+        using OwnedFd fd = socket.Value;
+        using FdLease lease = fd.Borrow();
+        return UnixSocket.Connect(lease.Fd, Encoding.UTF8.GetBytes(path)).Error;
+    }
+
+    private static LinuxError TryConnectUdp()
+    {
+        try
+        {
+            using var socket = new global::System.Net.Sockets.Socket(
+                global::System.Net.Sockets.AddressFamily.InterNetwork,
+                global::System.Net.Sockets.SocketType.Dgram,
+                global::System.Net.Sockets.ProtocolType.Udp);
+            socket.Connect(global::System.Net.IPAddress.Loopback, 9);
+            return LinuxError.None;
+        }
+        catch (global::System.Net.Sockets.SocketException ex)
+        {
+            return ex.SocketErrorCode == global::System.Net.Sockets.SocketError.AccessDenied
+                ? LinuxError.PermissionDenied
+                : LinuxError.ProtocolError;
+        }
+    }
+
+    /// <summary>Gets the path of the UNIX socket to probe (<c>--probe-socket &lt;path&gt;</c>).</summary>
+    /// <param name="args">The arguments of the application.</param>
+    /// <returns>The path, or <see langword="null"/> when the host gave none.</returns>
+    /// <exception cref="ArgumentException">The path is missing.</exception>
+    public static string? ResolveProbeSocketPath(string[] args)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        int index = Array.IndexOf(args, "--probe-socket");
+        if (index < 0) return null;
+        return index + 1 < args.Length && args[index + 1].Length != 0
+            ? args[index + 1]
+            : throw new ArgumentException("--probe-socket requires a path.", nameof(args));
     }
 
     internal static bool IsSandboxDenial(LinuxError error) =>

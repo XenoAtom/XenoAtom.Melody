@@ -4,8 +4,10 @@
 
 using System.Buffers;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using XenoAtom.Linux;
+using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
 using XenoAtom.Linux.Process;
@@ -80,13 +82,19 @@ public sealed record DemoAppLiveSession(int Width, int Height, TimeSpan FrameInt
 
 /// <summary>
 /// Launches <c>XenoAtom.Melody.DemoApp</c> strictly confined under <see cref="CapabilityBroker"/> and
-/// <see cref="ComponentSupervisor"/> (Landlock ABI v6 + seccomp + isolated namespaces + cgroup v2 +
+/// <see cref="ComponentSupervisor"/> (Landlock + seccomp + isolated namespaces + cgroup v2 +
 /// <c>SOCK_SEQPACKET</c> capability FD), verifies its negative sandbox probe, validates its submitted
 /// sealed <c>memfd</c> <see cref="ClientSurfaceDescriptor"/> in <see cref="CompositorSurfaceTable"/>,
 /// and enforces clean teardown and lease revocation.
 /// </summary>
 public sealed class DemoAppLauncher
 {
+    /// <summary>
+    /// A named UNIX socket on which the launcher listens while it verifies the demo app. Its permissions allow every user to
+    /// connect, so that only Landlock can refuse it to the app.
+    /// </summary>
+    internal const string ProbeSocketPath = "/run/melody-demo-probe.sock";
+
     /// <summary>The surface of the demo app shown by the host.</summary>
     public const uint SurfaceId = 1;
 
@@ -276,6 +284,7 @@ public sealed class DemoAppLauncher
         OwnedFd childSocketFd = pairRes.Value.Second;
         OwnedFd? stderrReadFd = null;
         OwnedFd? stderrWriteFd = null;
+        OwnedFd? probeSocketFd = null;
         SeqPacketChannel? brokerChannel = null;
         SupervisedProcess? process = null;
         ComponentInstanceBinding? binding = null;
@@ -293,6 +302,8 @@ public sealed class DemoAppLauncher
             {
                 (stderrReadFd, stderrWriteFd) = stderrPipeRes.Value;
             }
+
+            probeSocketFd = ListenOnProbeSocket();
 
             string demoDir = Path.GetDirectoryName(Path.GetFullPath(demoDll)) ?? "/melody/bin";
             var env = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -329,6 +340,8 @@ public sealed class DemoAppLauncher
                         demoDll,
                         "--ipc-fd",
                         DemoAppIpcCodec.DefaultIpcFd.ToString(CultureInfo.InvariantCulture),
+                        "--probe-socket",
+                        ProbeSocketPath,
                         .. live is null ? Array.Empty<string>() : ["--live", string.Create(CultureInfo.InvariantCulture, $"{live.Width}x{live.Height}")],
                     ],
                     Environment = env,
@@ -357,6 +370,7 @@ public sealed class DemoAppLauncher
                 };
 
                 process = _supervisor.Launch(launchSpec);
+                _logger?.Info("demo", $"DemoApp started (pid={process.Pid}).");
             }
 
             // Close parent's copy of child's socket and stderr write ends immediately after spawn.
@@ -472,8 +486,34 @@ public sealed class DemoAppLauncher
                 childSocketFd.Dispose();
                 stderrReadFd?.Dispose();
                 stderrWriteFd?.Dispose();
+                if (probeSocketFd is not null)
+                {
+                    probeSocketFd.Dispose();
+                    _ = LinuxFs.UnlinkAt(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(ProbeSocketPath));
+                }
                 process?.Dispose();
             }
+        }
+    }
+
+    private static OwnedFd ListenOnProbeSocket()
+    {
+        byte[] path = Encoding.UTF8.GetBytes(ProbeSocketPath);
+        OwnedFd socket = UnixSocket.Socket(SocketType.Stream | SocketType.CloExec).ThrowIfError("create demo probe socket");
+        try
+        {
+            using FdLease lease = socket.Borrow();
+            _ = LinuxFs.UnlinkAt(BorrowedFd.AtFdCwd, path); // Left by a host that was killed
+            UnixSocket.Bind(lease.Fd, path).ThrowIfError("bind demo probe socket");
+            // Only root can replace an entry of /run, so this cannot be another file
+            LinuxFs.FchmodAt(BorrowedFd.AtFdCwd, path, 0x1B6 /* 0666 */).ThrowIfError("chmod demo probe socket");
+            UnixSocket.Listen(lease.Fd, 1).ThrowIfError("listen on demo probe socket");
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
         }
     }
 
