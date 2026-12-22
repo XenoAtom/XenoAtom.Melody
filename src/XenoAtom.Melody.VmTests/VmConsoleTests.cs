@@ -80,6 +80,38 @@ public sealed class VmConsoleTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Run_TimeoutIncludesConnectingAndWritingInput(bool stallWrite)
+    {
+        Write("melody-recovery> ");
+        using var lifetime = new CancellationTokenSource();
+        await using var console = new VmConsole(_logPath, new VmConsole.Settings
+        {
+            WhyEnded = static () => null,
+            ConnectInputAsync = async token =>
+            {
+                if (!stallWrite) await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                return new StalledInput();
+            },
+            CancellationToken = lifetime.Token,
+        });
+        await console.WaitForAsync("melody-recovery> ");
+
+        try
+        {
+            var failure = await Assert.ThrowsExactlyAsync<AssertFailedException>(
+                () => console.RunAsync("status", TimeSpan.FromMilliseconds(50)).WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.Contains("status", failure.Message);
+            Assert.Contains("melody-recovery>", failure.Message);
+        }
+        finally
+        {
+            await lifetime.CancelAsync();
+        }
+    }
+
+    [TestMethod]
     public async Task Run_TypesTheCommandAndReturnsItsOutput()
     {
         Write("melody-recovery> ");
@@ -99,6 +131,12 @@ public sealed class VmConsoleTests
         ConnectInputAsync = _ => Task.FromResult(input ?? Stream.Null),
         ExpectPanic = expectPanic,
     });
+
+    private sealed class StalledInput : MemoryStream
+    {
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+            => new(Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken));
+    }
 
     // As QEMU does: the file stays open and grows.
     private void Write(string text)

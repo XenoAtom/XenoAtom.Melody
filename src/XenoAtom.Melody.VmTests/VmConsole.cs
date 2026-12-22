@@ -55,7 +55,7 @@ public sealed class VmConsole : IAsyncDisposable
     public Task WaitForAsync(string text, TimeSpan? timeout = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(text);
-        return WaitAsync($"'{text}'", timeout, () => _text.IndexOf(text, _position, StringComparison.Ordinal) is >= 0 and var index ? index + text.Length : null);
+        return WaitForTextAsync(text, timeout, _settings.CancellationToken);
     }
 
     /// <summary>
@@ -69,7 +69,7 @@ public sealed class VmConsole : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(pattern);
         var match = Match.Empty;
-        await WaitAsync($"/{pattern}/", timeout, () => (match = pattern.Match(_text, _position)).Success ? match.Index + match.Length : null);
+        await WaitAsync($"/{pattern}/", timeout, () => (match = pattern.Match(_text, _position)).Success ? match.Index + match.Length : null, _settings.CancellationToken);
         return match;
     }
 
@@ -77,15 +77,25 @@ public sealed class VmConsole : IAsyncDisposable
     /// Types a command in the recovery console, after a wait for its prompt, and waits for the next prompt.
     /// </summary>
     /// <param name="command">The command.</param>
-    /// <param name="timeout">How long to wait, as in <see cref="WaitForAsync(string, TimeSpan?)"/>.</param>
+    /// <param name="timeout">The deadline for connecting, typing and waiting for the reply, scaled as in <see cref="WaitForAsync(string, TimeSpan?)"/>.</param>
     /// <returns>What the command wrote.</returns>
     /// <exception cref="AssertFailedException">The time is over, QEMU ended or the kernel panicked. The message has the last lines of the console.</exception>
     public async Task<string> RunAsync(string command, TimeSpan? timeout = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(command);
         var start = _position;
-        await TypeAsync(command + "\n");
-        await WaitForAsync(RecoveryPrompt, timeout);
+        var limit = GetTimeout(timeout);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_settings.CancellationToken);
+        deadline.CancelAfter(limit);
+        try
+        {
+            await TypeAsync(command + "\n", deadline.Token);
+            await WaitForTextAsync(RecoveryPrompt, timeout, deadline.Token);
+        }
+        catch (OperationCanceledException) when (!_settings.CancellationToken.IsCancellationRequested)
+        {
+            throw Fail($"The command '{command}' did not finish within {limit.TotalSeconds:0} s.");
+        }
 
         // The terminal shows what was typed.
         var answer = _text[start..(_position - RecoveryPrompt.Length)];
@@ -111,9 +121,14 @@ public sealed class VmConsole : IAsyncDisposable
         return $"--- the last {shown.Length} of {lines.Length} lines of {_logPath} ---{Environment.NewLine}{string.Join(Environment.NewLine, shown)}{Environment.NewLine}---";
     }
 
-    private async Task WaitAsync(string what, TimeSpan? timeout, Func<int?> findEnd)
+    private TimeSpan GetTimeout(TimeSpan? timeout) => (timeout ?? TimeSpan.FromSeconds(60)) * _settings.TimeoutFactor;
+
+    private Task WaitForTextAsync(string text, TimeSpan? timeout, CancellationToken cancellationToken)
+        => WaitAsync($"'{text}'", timeout, () => _text.IndexOf(text, _position, StringComparison.Ordinal) is >= 0 and var index ? index + text.Length : null, cancellationToken);
+
+    private async Task WaitAsync(string what, TimeSpan? timeout, Func<int?> findEnd, CancellationToken cancellationToken)
     {
-        var limit = (timeout ?? TimeSpan.FromSeconds(60)) * _settings.TimeoutFactor;
+        var limit = GetTimeout(timeout);
         var clock = Stopwatch.StartNew();
         while (true)
         {
@@ -133,21 +148,21 @@ public sealed class VmConsole : IAsyncDisposable
 
             if (ended is not null) throw Fail($"{ended} The console did not show {what} before.");
             if (isOver) throw Fail($"The console did not show {what} within {limit.TotalSeconds:0} s.");
-            await Task.Delay(PollInterval, _settings.CancellationToken);
+            await Task.Delay(PollInterval, cancellationToken);
         }
     }
 
     private AssertFailedException Fail(string reason) => new($"{reason}{Environment.NewLine}{LastLines()}");
 
-    private async Task TypeAsync(string text)
+    private async Task TypeAsync(string text, CancellationToken cancellationToken)
     {
         if (_input is null)
         {
-            _input = await _settings.ConnectInputAsync(_settings.CancellationToken);
+            _input = await _settings.ConnectInputAsync(cancellationToken);
             _drain = DrainAsync(_input);
         }
 
-        await _input.WriteAsync(Encoding.UTF8.GetBytes(text), _settings.CancellationToken);
+        await _input.WriteAsync(Encoding.UTF8.GetBytes(text), cancellationToken);
     }
 
     // QEMU sends the output to the socket too, and stops the machine when nobody reads it.
