@@ -1,0 +1,262 @@
+---
+title: "Services 10: install, update and undo"
+status: draft
+created: 2026-12-22
+summary: A service becomes a NuGet package that the machine checks, installs, updates and removes without a reboot. A new image is sent over the network into the other copy of the disk, and stays only when it works and the PC can reach it again.
+---
+
+# Services 10: install, update and undo
+
+A service is part of the image today, or it lives in memory until the next reboot ([plan 8](2026-12-22-services-08-access-from-the-pc.md)). After this plan, `melody install Sample.Clock` installs it for good, and `melody undo` takes it back. `melody update` replaces the whole system over the network, and a system that does not work or cannot be reached is abandoned by the machine itself.
+
+Read the [overview](2026-12-22-services-00-overview.md) first. This plan needs [plan 8](2026-12-22-services-08-access-from-the-pc.md) and [plan 9](2026-12-22-services-09-two-copies.md).
+
+```mermaid
+flowchart LR
+    PC["PC<br/>melody install, update"] -->|"files, by their hash"| D["melody.devlink"]
+    D -->|"folder of files"| U["<b>melody.update</b>, not root<br/>checks signatures, extracts,<br/>writes the other copy"]
+    U -->|"set of packages"| S["<b>System</b><br/>computes the plan,<br/>starts and stops services"]
+    U --> C[("copy B")]
+    S -->|"start B once"| F["Firmware"]
+```
+
+A package or an image comes from outside. So the process that reads it is an isolated service, and System only gets a checked result.
+
+## What changes
+
+### A package
+
+`dotnet pack` of a service project writes a NuGet package of the type `MelodyService`:
+
+```text
+Sample.Clock.1.2.0.nupkg
+├── Sample.Clock.nuspec                        <packageType name="MelodyService" />, no dependencies
+├── melody/service.json
+├── melody/contracts/sample.clock.openrpc.json
+└── melody/app/                                Clock.Service.dll, .deps.json, .runtimeconfig.json, private libraries
+```
+
+- `melody/app` is what the build produced, without what the shared framework has (`ModuleFiles`, plan 8). **NuGet resolves dependencies on the developer's PC.** The machine only opens a zip file. It runs no code of the package while it installs it.
+- It contains IL, so one file serves x64 and ARM64. Native libraries are in `runtimes/<rid>/native`, as usual.
+- The contracts stay a normal library package (`Sample.Clock.Contracts`), for the projects that call the service.
+- No package contains .NET. A correction of .NET comes with an image, and all services use it after the restart.
+
+### Who may install what
+
+The project of the image says whom it trusts:
+
+```csharp
+[assembly: TrustedOwner("XenoAtom", PermissionLevel.Restricted)]   // Packages of this owner on nuget.org
+[assembly: ImageKey("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE…")]      // Public key that signs images, ECDSA P-256
+```
+
+| Comes from | Accepted when |
+| :--- | :--- |
+| nuget.org | Its signature is valid, and one of the **signed** names of its owners is trusted |
+| The paired PC | Always, in a development image |
+| Anywhere else | Never |
+
+**nuget.org signs every package** and puts the owners in the signature. So Melody needs no keys of its own for packages. `NuGetSignature` checks it without the NuGet client, which is large:
+
+1. `.signature.p7s` must be the last entry of the zip file, not compressed.
+2. Hash (SHA-256) the file as it was before: everything up to this entry, the central directory without its record, and the end record with corrected count, size and offset.
+3. `SignedCms.CheckSignature(verifySignatureOnly: true)`. The signed text must contain this hash.
+4. The SHA-256 of the signer's certificate must be a known one of nuget.org. No authority and no date is looked at, so the clock does not matter.
+5. Read the signed attributes: repository (`1.3.6.1.4.1.311.84.2.1.1.1`) and owners (`1.3.6.1.4.1.311.84.2.1.1.2`). When the author has signed too, they are in the countersignature (`CounterSignerInfos`).
+
+> [!NOTE]
+> This was tried with four real packages, on Windows and on musl. It takes about 1 ms, one changed bit is refused, and it needs one more assembly, `System.Security.Cryptography.Pkcs` (325 KB). The certificates are published in [this list](https://api.nuget.org/v3-index/repository-signatures/5.0.0/index.json).
+
+**What a package may do.** It requests in `service.json`, as every service. Each right has a level:
+
+| Level | Rights | Result |
+| :--- | :--- | :--- |
+| `Normal` | Contracts, the network without listening, a state directory, up to 256 MiB of memory | Granted |
+| `Sensitive` | Permissions of this level, the device class `gpu`, a port from 1024 | The person who installs must accept it |
+| `Restricted` | Permissions of this level, kernel rights, all other devices, ports below 1024 | Also accepted, and only for an owner trusted with this level |
+| `Development` | Permissions of this level | Only in a development image |
+
+### The set of installed packages
+
+```text
+/melody/packages/                             owner: melody.update (user 908)
+├── current                                   "7"
+├── sets/7.json, 6.json, …                    the last ten
+├── numbers.json                              package → number of its user. Never used twice.
+└── sample.clock/1.2.0-6b1f0c2a/              service.json, contracts/, app/. Never changed.
+```
+
+```json
+{ "format": 1, "number": 7, "time": "2027-01-14T09:12:00Z", "reason": "install sample.clock 1.2.0",
+  "packages": [
+    { "id": "sample.clock", "version": "1.2.0", "sha256": "6b1f0c2a…", "user": 1000001,
+      "source": "nuget.org/XenoAtom", "accepted": ["listen:7000"] } ] }
+```
+
+**At every start, System computes its plan from the image and the current set**, with `BootPlanBuilder` (plan 5). So packages stay when the image changes, and also when it is rolled back.
+
+- **A package that does not fit is left out**, for example when a new image no longer provides a contract. The rest of the system starts, and `melody services why` says the reason.
+- A package with the id of a built-in service replaces it when its version is higher and its owner is trusted with `Restricted`. When a later image has a higher version, the one of the image runs again.
+- Installed services with `Start = Boot` belong to the default target. **`rescue` and `setup` never contain a package.**
+- The user id is 1,000,000 + the number. The state directory stays when a package is updated or removed, except with `--delete-state`.
+
+### Install, update, undo
+
+```mermaid
+sequenceDiagram
+    participant P as PC
+    participant U as melody.update
+    participant S as System
+    P->>U: check(hash)
+    U-->>P: sample.clock 1.2.0, owner XenoAtom, wants port 7000
+    P->>U: install(hash, accepted: port 7000)
+    Note over U: extracts to a new folder
+    U->>S: apply(set 7)
+    Note over S: starts and stops only what is different
+    S-->>U: Done, or undone with the reason
+    Note over U: current = 7
+    U-->>P: Done
+```
+
+- System applies a set with the `DeploymentManager` of plan 8, and with its rule: when a changed service is not `Ready` after 10 s or fails within 3 s, the old set returns.
+- `current` is replaced (new file, `fsync`, rename) after the success. After a power cut, the machine has the old set or the new one.
+- `undo` applies the previous set. **Data is not rolled back.** The guide says it: a new version keeps its files readable for the version before.
+- Removing a package that others need is refused, and names them (`PLAN001`).
+
+```csharp
+[MelodyContract("melody.update", 1, Json = typeof(UpdateJson), MaxAttachments = 1)]
+public interface IUpdate
+{
+    Task AddFilesAsync(string source, OwnedFd folder, CancellationToken cancellationToken = default);   // By melody.devlink. Files have their hash as name.
+
+    Task<InstalledPackage[]> ListPackagesAsync(CancellationToken cancellationToken = default);
+    Task<PackageCheck> CheckPackageAsync(string sha256, CancellationToken cancellationToken = default); // Changes nothing
+    Task<int> InstallPackageAsync(string sha256, string[] accepted, CancellationToken cancellationToken = default);
+    Task<int> RemovePackageAsync(string id, bool deleteState, CancellationToken cancellationToken = default);
+    Task<int> UndoAsync(CancellationToken cancellationToken = default);
+
+    Task<SystemVersions> GetSystemAsync(CancellationToken cancellationToken = default);   // Both copies, the default, the last trial
+    Task<int> InstallImageAsync(ImageFiles image, CancellationToken cancellationToken = default);
+    Task ConfirmImageAsync(CancellationToken cancellationToken = default);
+    Task RollBackImageAsync(CancellationToken cancellationToken = default);
+
+    IAsyncEnumerable<UpdateState> WatchAsync(int operation, CancellationToken cancellationToken = default);
+}   // Methods that change something: [RequiresPermission("install", PermissionLevel.Restricted)]
+
+public sealed record PackageCheck(string Id, string Version, string? InstalledVersion, string Source, RequestedRight[] Rights, string[] Errors);
+public sealed record RequestedRight(string Name, PermissionLevel Level, string Description);
+public sealed record ImageFiles(string ImageJson, string? Signature);   // The three files are named by their hash in it
+```
+
+System offers the other half, granted to `melody.update` only:
+
+```csharp
+[MelodyContract("melody.packages", 1, Json = typeof(PackagesJson), MaxAttachments = 2)]
+public interface IPackages
+{
+    Task<string[]> CheckAsync(PackageSet set, CancellationToken cancellationToken = default);   // Errors of the plan
+    IAsyncEnumerable<DeploymentState> ApplyAsync(PackageSet set, CancellationToken cancellationToken = default);
+    Task<OtherCopy> OpenOtherCopyAsync(CancellationToken cancellationToken = default);          // Partition, and its folder on the ESP
+    Task TryOtherCopyAsync(bool waitForPc, CancellationToken cancellationToken = default);      // The order "once", then the restart
+}
+```
+
+### A new image over the network
+
+`melody update <output folder of the builder>`:
+
+1. The PC sends the kernel, the initramfs and the OS image to `PUT /files/<sha256>` (plan 8). What the machine already has is not sent again.
+2. `InstallImageAsync` checks the signature of `image.json` with `ImageKey`. In a development image, the paired PC needs none.
+3. `SystemCopies.WriteOtherAsync` (plan 9) writes the other copy through the two descriptors that System has opened, and reads it back.
+4. System orders the copy once and restarts.
+5. **On trial, System also waits for the PC.** `trial.json` has `"waitForPc": true`, so System reports `ready` to PID 1 only after `ConfirmImageAsync`. The tool calls it as soon as it is connected again.
+
+A new image whose network does not work is therefore abandoned like one that crashes: without `ready` within `melody.grace_sec` (90 s), PID 1 restarts with the old copy.
+
+`melody rollback` does steps 4 and 5 with the copy that is already there. `melody-builder sign <folder> --key <file>` writes `image.sig`, the signature over the bytes of `image.json`.
+
+`IDeploy.UpdateFromDiskAsync` (plan 9) is deleted. The source "another disk" stays in `SystemCopies`: plan 13 installs with it.
+
+### Versions of a contract
+
+- Two major versions are two contracts. A provider that supports both implements both interfaces: `class ClockService : IClock, IClock2`, with `[MelodyContract("sample.clock", 2)]` on the second one. The plan and the broker compare name **and** major version.
+- Within one major version, a client needs at least its minor version (`PLAN005`). This is checked at the installation, not at the call.
+
+### Tools
+
+| Command | MCP tool |
+| :--- | :--- |
+| `melody packages` | `package_list` |
+| `melody install <file, project folder, or id[@version]> [--accept <right>]` | `package_install` |
+| `melody remove <id> [--delete-state]` · `melody undo` | `package_remove`, `package_undo` |
+| `melody update <folder>` · `melody rollback` | `image_deploy`, `image_rollback` |
+| `melody status` | `device_status`, now with both copies and the last trial |
+
+- `melody install Sample.Clock@1.2.0` downloads the package **on the PC** and sends it. The machine has no NuGet client and no address of a feed.
+- Without `--accept`, the command shows the rights and asks. The MCP tool returns them as an error that says how to call it again, so that a person sees them before they are given.
+
+## Steps
+
+- [ ] 1. **Common types:** `IUpdate`, `IPackages`, `PackageSet`, `[TrustedOwner]`, `[ImageKey]`, the table of levels as one function (`RightLevels`), and `[assembly: Grant("melody.update", Uid = 908, Contracts = ["melody.packages"], MemoryMiB = 256)]` in the targets `headless` and `rescue`.
+- [ ] 2. **Packages.** `dotnet pack` in `XenoAtom.Melody.Sdk`. `PackageReader` and `NuGetSignature` in `XenoAtom.Melody/Packages/`. The reader refuses `..`, absolute paths, links, two entries with one name, more than 10,000 entries, more than 1 GiB extracted, and an id that differs between `.nuspec` and `service.json`.
+- [ ] 3. **System.** The plan from image and set, packages that replace or are left out, `ApplyAsync` on top of `DeploymentManager`, user ids, `OpenOtherCopyAsync`, `TryOtherCopyAsync`, `ready` after the PC.
+- [ ] 4. **`XenoAtom.Melody.UpdateService`.** Check, extract, sets, and deleting versions that no set names. `melody.devlink` passes its folder with `AddFilesAsync`.
+- [ ] 5. **Images.** `WriteOtherAsync` with descriptors, `sign` in the builder, `InstallImageAsync`, `ConfirmImageAsync`, `RollBackImageAsync`.
+- [ ] 6. **Tools:** the commands and the MCP tools.
+- [ ] 7. **Two major versions** in `BootPlanBuilder`, in the broker, and in the sample.
+- [ ] 8. **Documents.** New: `doc/02-services/05-packages-and-updates.md` (package, trust, rights, sets, update of an image, the rule for data). Changed: the guide of plan 4 (packing), `02-boot-and-self-hosting.md`, `04-capabilities-and-security.md`, `readme.md`.
+
+## How it is verified
+
+**On Windows:** `PackageReader` with one hostile package for each rule of step 2. `NuGetSignature` with a real package from the NuGet cache, and with a changed byte in the content, in a file name and in the signature. Sets: stopped after every write. Plan: each rule of "The set of installed packages".
+
+A helper of the tests writes the same kind of signature with its own certificate. Only `XenoAtom.Melody.TestImage` knows this certificate.
+
+**In QEMU** (with UEFI, and 1 GiB of data):
+
+| Test | What it must see |
+| :--- | :--- |
+| `A_package_is_installed_updated_and_removed` | `sample.clock` 1.0, then 1.1, `undo`, `remove`. The other services keep their process ids. The state is still there. After a reset the right version runs. |
+| `A_package_that_fails_is_undone` | The old version answers, and the reason contains the exception |
+| `A_power_cut_during_an_installation` | Cut after extracting, after `apply`, and before `current`: the old set or the new one, never a mix |
+| `Rights_must_be_accepted` | Port 7000 without `accepted` is refused, with the list of rights. A kernel right is refused for an owner without `Restricted`. |
+| `Packages_survive_a_new_image` | After an update of the image the package runs. One that needs a missing contract is left out, and `ExplainAsync` says it. |
+| `An_image_is_updated_over_the_network` | `melody update` returns after the confirmation. `melody status` shows B as default. |
+| `An_image_without_network_is_abandoned` | The new image has no `melody.network`, and `melody.grace_sec=20`. The old copy is back, and `melody status` shows the failed trial. |
+| `A_release_image_refuses_strangers` | An unsigned package, one of another owner, and an unsigned image |
+
+- [ ] All tests pass, and the whole run is not longer than 5 minutes.
+- [ ] Updating the image takes less than 60 s in QEMU, from the command to the confirmation. The time of each part is printed.
+- [ ] By hand: `dotnet pack` of `samples/Clock`, `melody install`, `melody undo`.
+
+## Parts for sub-sessions
+
+After step 1:
+
+| Part | Steps | Files |
+| :--- | :---: | :--- |
+| Packages | 2, 4 | `XenoAtom.Melody/Packages`, `XenoAtom.Melody.UpdateService`, `XenoAtom.Melody.Sdk` |
+| System | 3, 7 | `XenoAtom.Melody.System/Services`, `XenoAtom.Melody/Services` |
+| Images and tools | 5, 6 | `XenoAtom.Melody/Storage`, `XenoAtom.Melody.Builder`, `XenoAtom.Melody.Tool` |
+
+## Decisions
+
+| Decision | Choice | Why |
+| :--- | :--- | :--- |
+| Trust in packages | The signature of nuget.org and the owner in it | Every package has it. No keys to protect, no authorities, no clock. |
+| Trust in images | A key of our own | An image does not come from nuget.org |
+| Where packages are | Beside the image, not in it | Image and packages change independently |
+| A package that does not fit a new image | Left out | The machine must start |
+| Who downloads | The PC | No feed, proxy or account on the machine until there is a store |
+
+## Risks
+
+- **nuget.org changes its certificate** every few years (2021, 2024). An image that does not know the new one refuses new packages. The next image adds it, and `melody install` warns when the published list has one that the machine does not know.
+- **Somebody takes over the account of an owner.** Nothing is installed by itself, and new rights are shown again at every update.
+- **Space.** An image needs 420 MB in `/melody` until it is written. `InstallImageAsync` checks it first.
+
+## Out of scope
+
+- A store, automatic updates, sending only the changed parts of an image.
+- Packages for one user, and apps with windows: after plan 11, with accounts.
+- Secure Boot.
