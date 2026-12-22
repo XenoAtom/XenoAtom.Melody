@@ -33,6 +33,7 @@ internal sealed class LogServiceHost : IDisposable
     private const string CgroupRoot = "/sys/fs/cgroup/melody-log";
     private const uint UserId = 901;
     private const int SocketBytes = 1024 * 1024;
+    private const int MaxEndedSources = 8;
     private const int MaxDiskMiB = 256, MaxMemoryMiB = 16;
     private static readonly TimeSpan QueryTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan MaxRestartDelay = TimeSpan.FromMinutes(1);
@@ -96,8 +97,13 @@ internal sealed class LogServiceHost : IDisposable
     internal void Close(Source source)
     {
         source.Ended = true;
-        // The service has its own descriptor. Without the service, keep the messages for it.
-        if (source.Sent || !_sources.Contains(source)) Remove(source);
+        if (!_sources.Contains(source) || source.IsDrained()) Remove(source);
+        if (_sources.Count(static s => s.Ended) > MaxEndedSources)
+        {
+            Source oldest = _sources.First(static s => s.Ended);
+            Remove(oldest);
+            Log.Warn($"Stopped keeping the log socket of {oldest.Identity.Component} ({oldest.Identity.ProcessId}). Unread messages may be lost.");
+        }
     }
 
     /// <summary>Starts the service on the mounted <c>/melody</c>, and stops the one that used another file system.</summary>
@@ -121,6 +127,16 @@ internal sealed class LogServiceHost : IDisposable
     /// <summary>Starts the service again if it ended.</summary>
     internal void Poll()
     {
+        if (_stopped) return;
+        // A successful send only queues the descriptor. Keep it until the last packet was actually read,
+        // and retry transfers that did not fit in the control socket.
+        for (int i = _sources.Count - 1; i >= 0; i--)
+        {
+            Source source = _sources[i];
+            if (source.Ended && source.IsDrained()) Remove(source);
+            else if (!source.Sent) Send(source);
+        }
+
         if (_process is not null)
         {
             string reason;
@@ -189,15 +205,12 @@ internal sealed class LogServiceHost : IDisposable
         if (_stopped) return;
         _stopped = true;
         StopProcess(TimeSpan.FromSeconds(5));
-    }
-
-    /// <inheritdoc />
-    public void Dispose()
-    {
-        Stop();
         foreach (Source source in _sources) source.Dispose();
         _sources.Clear();
     }
+
+    /// <inheritdoc />
+    public void Dispose() => Stop();
 
     private void StartProcess()
     {
@@ -218,11 +231,7 @@ internal sealed class LogServiceHost : IDisposable
                 _process = _supervisor.Launch(CreateLaunchSpec(controlPin.Fd, kernelPin.Fd, consolePin.Fd));
             }
 
-            foreach (Source source in _sources.ToArray())
-            {
-                source.Sent = false;
-                Send(source);
-            }
+            foreach (Source source in _sources) Send(source);
 
             Log.Info($"Started the log service (pid={_process.Pid}, persistent={_persistent}).");
         }
@@ -294,8 +303,6 @@ internal sealed class LogServiceHost : IDisposable
         {
             source.Sent = UnixSocket.SendMsg(control.Fd, LogServiceProtocol.EncodeSource(source.Identity), [socket.Fd], MsgFlags.DontWait).IsSuccess;
         }
-
-        if (source is { Sent: true, Ended: true }) Remove(source);
     }
 
     private void Remove(Source source)
@@ -336,6 +343,7 @@ internal sealed class LogServiceHost : IDisposable
         _process = null;
         _control?.Dispose();
         _control = null;
+        foreach (Source source in _sources) source.Sent = false;
         try
         {
             _cgroups.KillAndRemoveAllCgroups(TimeSpan.FromSeconds(1));
@@ -358,6 +366,16 @@ internal sealed class LogServiceHost : IDisposable
 
         /// <summary>The process has ended.</summary>
         internal bool Ended { get; set; }
+
+        internal bool IsDrained()
+        {
+            using FdLease lease = Socket.Borrow();
+            // Peek without consuming anything. Even a truncated packet means there is more to read.
+            LinuxResult<UnixRecvResult> result = UnixSocket.RecvMsg(lease.Fd, stackalloc byte[1], 0, MsgFlags.Peek | MsgFlags.DontWait);
+            if (result.IsError) return false;
+            using UnixRecvResult packet = result.Value;
+            return packet.BytesReceived == 0;
+        }
 
         public void Dispose() => Socket.Dispose();
     }
