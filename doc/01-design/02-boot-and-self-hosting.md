@@ -83,22 +83,22 @@ Build diagnostics are serial-first; a framebuffer banner cannot require Vulkan t
 
 ## Crash Reports
 
-When a process of Melody ends with a crash signal, `CrashReporter` in PID 1 writes a line to the log and keeps a short report. PID 1 receives the core dump [from the kernel](03-linux-uapi.md#core-dumps), so no helper process starts, and a crash of Stage 2 is reported like that of an app. A crash of PID 1 itself is a kernel panic, without a report.
+`CrashReporter` in PID 1 receives core dumps [from the kernel](03-linux-uapi.md#core-dumps) without starting a helper. It logs and reports crashes of Stage 2 as well as those of apps. PID 1 itself cannot report a crash: the kernel panics.
 
 | | Report | Full dump |
 | :--- | :--- | :--- |
-| Kept | For each crash | With `melody.crash_dumps=1` on the kernel command line, and only when `/melody` is on a disk |
+| Kept | For each accepted crash | With `melody.crash_dumps=1` on the kernel command line, and only when `/melody` is on a disk |
 | Content | Component, generation, process, signal and address, time, registers of the crashed thread, mapped files | The core dump, compressed with Zstandard |
-| Place | `/melody/crash` once a disk is mounted on `/melody`, otherwise `/run/melody-crash`, which a restart of the machine clears | `/melody/crash` |
+| Place | `/melody/crash` on a mounted disk; before the mount, without a disk or on a write failure, `/run/melody-crash` (lost at reboot) | `/melody/crash` |
 | Name | `<number>-<component>-<pid>.txt`; the number grows with each report | The same with `.core.zst` |
 | Size | At most 64 Ki characters | At most 256 MiB and a quarter of the free space |
-| Count | 5 for each component, 50 in total | 2 |
-| Time | 3 seconds | 10 seconds |
+| Kept per directory | 5 per component, 50 in total | 2 |
+| Socket read deadline | 3 seconds | 10 seconds |
 
-- **Bounds:** A dump that reaches a limit is cut, and the report says that it is incomplete. The small mappings, such as the stacks, come first. PID 1 receives one crash at a time and reports at most five of a component in a minute; it rejects the others.
-- **Independence:** The reporter has a thread of its own, so the supervision of Stage 2 does not wait for it. When it cannot start or write, the failure is logged and the system goes on.
-- **Component:** Its name comes from the cgroup of the process, which only its supervisor can choose, not from the name or the arguments of the process.
-- **Stop:** When the system stops during a dump, the process is killed and the dump is cut, so its report can be lost.
+- **Admission:** One background thread receives one crash at a time. It accepts up to five per component in any 60 seconds and tracks up to 256 active components. It rejects the rest. The supervisor chooses the component's cgroup, not the process.
+- **Time:** The deadline starts at acceptance. It cannot interrupt filesystem operations or bound the wait in the queue. The reporter closes the socket before flushing files. Supervision never joins the reporter, but shutdown still syncs the disk and can lose a report in progress.
+- **Cut dumps:** Small mappings come first. The reporter saves whole Zstandard frames up to the compressed size limit. If a limit cuts the dump or the kernel stops early, the report marks it incomplete.
+- **Failures:** Boot continues if reporting cannot start. A failed dump does not prevent a short report. Files are flushed before publication; the next write removes interrupted `.partial` files.
 - **Reading:** `crashes` in the recovery console lists the reports and shows the newest one. Reports and dumps hold data of the process: [only root can read them](04-capabilities-and-security.md#spawn-confinement).
 
 ## Filesystem and Persistence

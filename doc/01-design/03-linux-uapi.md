@@ -63,14 +63,14 @@ Prefer distinct host UIDs plus mount/IPC/network isolation for the first profile
 PID 1 writes `@@/run/melody-crash/coredump.sock` to `/proc/sys/kernel/core_pattern`. For each crash, the kernel then connects to that `AF_UNIX` socket itself:[^coredump]
 
 1. The kernel sends a `coredump_req` with the modes it supports. The crashed process waits for the answer.
-2. PID 1 reads `SO_PEERPIDFD`, `PIDFD_GET_INFO` and `/proc/<pid>`, then answers with a `coredump_ack`: `COREDUMP_KERNEL` to receive the dump or `COREDUMP_REJECT` to refuse it.
-3. The kernel sends a mark that accepts the answer, then the ELF core dump. Its first segment holds the notes, which is all a report needs. PID 1 closes the connection when it has enough, and the process ends.
+2. PID 1 checks the peer and sends a `coredump_ack`: `COREDUMP_KERNEL` to receive the dump or `COREDUMP_REJECT` to refuse it. It does not request `COREDUMP_WAIT`.
+3. The kernel sends a four-byte mark. After a successful acknowledgment requesting a dump, the kernel writes the ELF core. For a short report PID 1 reads only the headers and the first thread's notes, then closes the connection.
 
 - **Path:** The kernel resolves it from the root of PID 1 with its own credentials and follows no symlink. The filesystem, network namespace and Landlock rules of the crashed process do not apply. The kernel accepts the setting only from the mount namespace of PID 1.
-- **Peer check:** PID 1 accepts only a peer whose pidfd says `PIDFD_COREDUMPED`, thus a process that crashed.
+- **Peer check:** `SO_PEERCRED` and `SO_PEERPIDFD` identify the same process. PID 1 requires `PIDFD_COREDUMPED` from `PIDFD_GET_INFO`. It keeps the generation and `/proc/<pid>` data only if that pidfd still identifies the same PID after the reads. Otherwise the component is unknown.
 - **`RLIMIT_CORE` has no effect** in this mode, so Melody does not set it. PID 1 bounds the dump.
 - **Lifetime:** `PidFd.WaitForExit` returns once the dump ends or PID 1 closes the connection. `SIGKILL` and `cgroup.kill` interrupt a dump. `SIGTERM` does not, so a stop first waits its whole grace period.
-- **Losses:** When 16 crashes wait already, or nothing listens, the process ends without a dump. The exit status holds its signal in every case.
+- **Losses:** The listener requests a backlog of 16. The kernel connects without blocking; if the queue is full or nothing listens, the process ends without a dump.
 - **PID 1 is not dumpable** (`PR_SET_DUMPABLE`): it would wait for itself instead of ending with a kernel panic. `execve` resets this for its children.
 
 ## Runtime Coexistence
