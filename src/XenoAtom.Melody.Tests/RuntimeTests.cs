@@ -176,6 +176,58 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
+    public void WaitUntilEmpty_WaitsForTheProcessesWithoutKillingThem()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-cgroup-test-").FullName;
+        try
+        {
+            string events = Path.Combine(root, "cgroup.events");
+            File.WriteAllText(events, "populated 1\nfrozen 0\n");
+            var manager = new CgroupManager(root);
+            Assert.IsFalse(manager.WaitUntilEmpty(TimeSpan.Zero));
+            Assert.IsFalse(manager.WaitUntilEmpty(TimeSpan.FromMilliseconds(100)));
+
+            Task<bool> wait = Task.Run(() => manager.WaitUntilEmpty(TimeSpan.FromSeconds(30)));
+            // As the kernel does, the change is there at once.
+            string next = Path.Combine(root, "next");
+            File.WriteAllText(next, "populated 0\nfrozen 0\n");
+            while (true)
+            {
+                try
+                {
+                    File.Move(next, events, overwrite: true);
+                    break;
+                }
+                catch (Exception ex) when (OperatingSystem.IsWindows() && ex is IOException or UnauthorizedAccessException)
+                {
+                    // The other thread reads the file.
+                }
+            }
+
+            Assert.IsTrue(wait.Result);
+            Assert.HasCount(1, Directory.GetFileSystemEntries(root), "No group was killed or removed.");
+            Assert.IsTrue(new CgroupManager(Path.Combine(root, "missing")).WaitUntilEmpty(TimeSpan.Zero), "Nothing ever started there.");
+            Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => manager.WaitUntilEmpty(TimeSpan.FromSeconds(-1)));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    public void AComponentThatOutlivesItsParentIsNotKilledWithTheHandle()
+    {
+        var spec = new ComponentLaunchSpec
+        {
+            Grant = new CapabilityGrant("melody.log", "os", "melody-log", IsolationProfile.System, NetworkIsolationMode.None, ResourceQuota.DefaultApp, false,
+                new Dictionary<string, ResolvedDirectoryGrant>(), new Dictionary<string, ResolvedDeviceGrant>(), new HashSet<string>()),
+            ExecutablePath = "/usr/lib/melody/melody-log",
+            Arguments = ["melody-log"],
+            OutlivesParent = true,
+        };
+        SpawnOptions options = new ComponentSupervisor().BuildSpawnOptions(spec, LinuxArchitecture.X64);
+        Assert.AreEqual(ComponentSupervisor.SupervisedCloneFlags & ~CloneFlags.PidFdAutoKill, options.CloneFlags, "Only the kill is left out.");
+    }
+
+    [TestMethod]
     public void SupervisedProcess_ReportsExitStatusesAndStops()
     {
         RequireAutoKill();
@@ -681,6 +733,7 @@ public sealed class RuntimeTests
     [DataRow("melody.test_crash=system-start,dev-1a2b3c4d", "system-start", "dev-1a2b3c4d", false)]
     [DataRow("melody.test_crash=system-ready,", "system-ready", null, false)]
     [DataRow("melody.test_crash=system-ready,dev-1a2b3c4d melody.recovery=1", "system-ready", "dev-1a2b3c4d", true)]
+    [DataRow("melody.test_crash=log-service", "log-service", null, false)]
     [DataRow("melody.test_crash=system-other", null, null, false)]
     public void BootConfig_ReadsTheSwitchesForTests(string commandLine, string? testCrash, string? generation, bool recovery)
     {

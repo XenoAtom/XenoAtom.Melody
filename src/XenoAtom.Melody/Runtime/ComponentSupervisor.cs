@@ -230,6 +230,12 @@ public sealed class CgroupManager
     /// <summary>Default cgroup v2 root hierarchy for Melody components.</summary>
     public const string DefaultCgroupRoot = "/sys/fs/cgroup/melody";
 
+    /// <summary>
+    /// The cgroup v2 root of the services that end after Stage 2, because they keep what it said last. When Stage 2 ends, PID 1 gives
+    /// them a short time to end by themselves. It gives none to those beneath <see cref="DefaultCgroupRoot"/>.
+    /// </summary>
+    public const string LastCgroupRoot = "/sys/fs/cgroup/melody-last";
+
     private readonly string _rootPath;
 
     /// <summary>
@@ -362,6 +368,25 @@ public sealed class CgroupManager
         if (failures is not null) throw new AggregateException("Incomplete component cgroup cleanup.", failures);
     }
 
+    /// <summary>Waits until no process is left beneath <see cref="RootPath"/>. It kills none and removes no cgroup.</summary>
+    /// <param name="timeout">How long to wait. Zero only checks.</param>
+    /// <returns><see langword="false"/> if processes are left. Without a root there are none.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The timeout is negative.</exception>
+    /// <exception cref="IOException">The state of the root cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the root was denied.</exception>
+    public bool WaitUntilEmpty(TimeSpan timeout)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero);
+        try
+        {
+            return WaitUntilEmpty(_rootPath, Stopwatch.GetTimestamp(), timeout);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return true;
+        }
+    }
+
     /// <summary>
     /// Kills all processes inside <paramref name="cgroupPath"/> via <c>cgroup.kill</c>,
     /// waits briefly for the cgroup to drain, and removes the empty cgroup directory.
@@ -389,16 +414,23 @@ public sealed class CgroupManager
         catch (DirectoryNotFoundException) { } // Already removed.
     }
 
-    private static void DrainAndRemove(string path, long start, TimeSpan timeout)
+    // "populated" covers the subtree.
+    private static bool WaitUntilEmpty(string path, long start, TimeSpan timeout)
     {
         string eventsPath = Path.Combine(path, "cgroup.events");
         while (!File.ReadAllText(eventsPath).Contains("populated 0", StringComparison.Ordinal))
         {
             TimeSpan remaining = timeout - Stopwatch.GetElapsedTime(start);
-            if (remaining <= TimeSpan.Zero)
-                throw new TimeoutException($"Cgroup '{path}' is still populated after cgroup.kill.");
+            if (remaining <= TimeSpan.Zero) return false;
             Thread.Sleep((int)Math.Clamp(remaining.TotalMilliseconds, 1, 20));
         }
+
+        return true;
+    }
+
+    private static void DrainAndRemove(string path, long start, TimeSpan timeout)
+    {
+        if (!WaitUntilEmpty(path, start, timeout)) throw new TimeoutException($"Cgroup '{path}' is still populated after cgroup.kill.");
 
         // cgroup.kill and "populated" cover the subtree. rmdir must still proceed leaves first;
         // never recursively unlink the kernel's control files.
@@ -467,6 +499,12 @@ public sealed class ComponentLaunchSpec
 
     /// <summary>Gets or sets optional extra FD mappings passed into the child.</summary>
     public IReadOnlyList<FdMapping> ExtraFdMappings { get; init; } = [];
+
+    /// <summary>
+    /// Gets or sets whether the component keeps running when its supervisor ends or disposes its handle. It must then end by itself, and
+    /// its cgroup must be one that PID 1 empties: <see cref="CgroupManager.LastCgroupRoot"/>.
+    /// </summary>
+    public bool OutlivesParent { get; init; }
 }
 
 /// <summary>
@@ -474,7 +512,7 @@ public sealed class ComponentLaunchSpec
 /// </summary>
 /// <remarks>
 /// The component runs as long as its pidfd is open: disposing this handle, losing the last reference to it, or the end of the
-/// supervisor process for any reason makes the kernel kill the component.
+/// supervisor process for any reason makes the kernel kill the component, except with <see cref="ComponentLaunchSpec.OutlivesParent"/>.
 /// </remarks>
 public sealed class SupervisedProcess : IDisposable
 {
@@ -672,8 +710,8 @@ public sealed class ComponentSupervisor
     public const int RequiredLandlockAbi = 10;
 
     /// <summary>
-    /// Clone flags of every process Melody starts: the kernel kills it when its supervisor closes the pidfd or ends, even by a
-    /// crash, and reaps it. <c>PR_SET_PDEATHSIG</c> cannot do this: it follows the thread that spawned the child, and the .NET
+    /// Clone flags of the processes Melody starts: the kernel kills each when its supervisor closes the pidfd or ends, even by a
+    /// crash, and reaps it. Only <see cref="ComponentLaunchSpec.OutlivesParent"/> leaves out the kill. <c>PR_SET_PDEATHSIG</c> cannot do this: it follows the thread that spawned the child, and the .NET
     /// thread pool retires its threads. <c>no_new_privs</c> is set from the start, so no process Melody starts can gain privileges.
     /// </summary>
     internal const CloneFlags SupervisedCloneFlags =
@@ -745,6 +783,7 @@ public sealed class ComponentSupervisor
     {
         SpawnFlags flags = SpawnFlags.CloseOtherFds | SpawnFlags.ResetSignals;
         CloneFlags cloneFlags = SupervisedCloneFlags;
+        if (spec.OutlivesParent) cloneFlags &= ~CloneFlags.PidFdAutoKill;
 
         if (spec.IsConfined)
         {

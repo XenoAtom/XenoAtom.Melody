@@ -45,6 +45,17 @@ public sealed class LogServiceHostTests
     }
 
     [TestMethod]
+    public void DisposeClosesTheSocketsWithoutAStop()
+    {
+        var host = new LogServiceHost();
+        LogServiceHost.Source source = EndSource(host, 7, sent: true);
+        host.Dispose();
+        Assert.IsTrue(source.Socket.IsClosed);
+        Assert.IsNull(host.OpenSource(out _), "No process gets a socket that nobody reads.");
+        host.Stop();
+    }
+
+    [TestMethod]
     public void AServiceCannotFloodTheAnswerOrControlTheTerminal()
     {
         (OwnedFd client, OwnedFd service) = UnixSocket.SocketPair().ThrowIfError("create a control pair");

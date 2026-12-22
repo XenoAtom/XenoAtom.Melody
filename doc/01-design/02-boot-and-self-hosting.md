@@ -117,6 +117,7 @@ flowchart LR
 - **Never blocks:** A source does not wait for the service. When its socket is full, the next packet that fits reports how many messages were lost. A source may store 10,000 messages in 30 seconds. The service reports losses and skipped messages at the end of the window, when the source closes or at shutdown.
 - **Kernel log:** Stage 2 passes `/dev/kmsg` open for reading. The service stores the messages of the kernel, of PID 1 and of Stage 2 from `Info`, each with a limit of its own. It decodes the bytes that `/dev/kmsg` escapes and joins the lines of one message: a message of a process is complete when its next one begins, or 200 ms after its last line. It commits the kernel sequence number with the messages, and never a number inside a message, so a restart neither loses nor repeats one, even after trimming.
 - **Stop:** When PID 1 stops Stage 2, Stage 2 has the service store what is left and mark the boot as ended. A boot without that mark did not end normally.
+- **Stage 2 ends first:** When Stage 2 crashes, or ends for a rebuild, the service sees that its connection is closed. It reads until every source is closed, for at most 1 second, commits and ends. It runs in a cgroup of its own, `/sys/fs/cgroup/melody-last`: the kernel does not kill it with Stage 2, and PID 1 gives the processes there 2 seconds before it kills them and starts Stage 2 again. The next service continues after the last number.
 - **Confinement:** It runs as user 901 with Landlock, seccomp, no network and 96 MiB of memory. It can write only in `/melody/log`, which no app can read.
 
 | Property of the database | Choice | Reason |
@@ -158,8 +159,9 @@ Until Stage 2 is ready, PID 1 counts panics, not individual records or oopses. P
 | `melody.test_crash=managed` or `native` | Crash PID 1 on purpose instead of starting Stage 2, to test all this |
 | `melody.test_crash=system-start` | Crash Stage 2 on purpose before it is ready, each time, to test the [rollback](#generations-and-recovery) |
 | `melody.test_crash=system-ready` | Crash Stage 2 on purpose one second after it is ready, once per boot, to test its restart and the [crash reports](#crash-reports) |
+| `melody.test_crash=log-service` | Kill the [log service](#log-service) one second after Stage 2 is ready, once per boot, to test its restart |
 
-With `system-start,<generation>` or `system-ready,<generation>`, only the Stage 2 of that generation crashes. `melody-builder dev --append` sets these switches, and the [boot tests](06-build-qemu-and-mcp.md#boot-tests) use them.
+With `,<generation>` after `system-start`, `system-ready` or `log-service`, only the Stage 2 of that generation follows it. `melody-builder dev --append` sets these switches, and the [boot tests](06-build-qemu-and-mcp.md#boot-tests) use them.
 
 Without UEFI, such as with the direct boot of QEMU, only the console shows the panic.
 

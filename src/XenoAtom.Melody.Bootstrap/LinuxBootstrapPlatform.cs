@@ -36,6 +36,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     private static readonly Logger CrashLog = LogManager.GetLogger("crash");
     private static readonly Logger DevicesLog = LogManager.GetLogger("devices");
     private static readonly Logger InstallerLog = LogManager.GetLogger("installer");
+    private static readonly Logger SupervisorLog = LogManager.GetLogger("supervisor");
     private readonly DeviceManager _deviceManager;
     private CrashReporter? _crashReporter;
     private readonly KernelCrashLog _kernelCrashes = new();
@@ -948,6 +949,11 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
     private sealed class SupervisedSystemProcessHandle : ISystemProcessHandle
     {
+        // What these services do last must not delay the next start for long.
+        private static readonly TimeSpan LastServicesTimeout = TimeSpan.FromSeconds(2);
+
+        // The services that end after Stage 2. PID 1 knows their group, and not which ones they are.
+        private readonly CgroupManager _lastServices = new(CgroupManager.LastCgroupRoot);
         private readonly SupervisedProcess _process;
         private readonly CgroupManager _cgroupManager;
 
@@ -981,7 +987,15 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             finally
             {
                 // Even if Stage 2's own group failed to drain, try every component it left behind.
-                _cgroupManager.KillAndRemoveAllCgroups(TimeSpan.FromSeconds(3));
+                try
+                {
+                    _cgroupManager.KillAndRemoveAllCgroups(TimeSpan.FromSeconds(3));
+                }
+                finally
+                {
+                    if (!_lastServices.WaitUntilEmpty(LastServicesTimeout)) SupervisorLog.Warn("A service did not end after Stage 2, so it is killed.");
+                    _lastServices.KillAndRemoveAllCgroups(TimeSpan.FromSeconds(1));
+                }
             }
         }
 

@@ -30,7 +30,6 @@ internal sealed class LogServiceHost : IDisposable
 
     private const string ExecutablePath = "/usr/lib/melody/melody-log";
     private const string ComponentId = "melody.log";
-    private const string CgroupRoot = "/sys/fs/cgroup/melody-last";
     private const uint UserId = 901;
     private const int SocketBytes = 1024 * 1024;
     private const int MaxEndedSources = 8;
@@ -44,8 +43,8 @@ internal sealed class LogServiceHost : IDisposable
 
     private readonly Lock _lock = new();
     private readonly List<Source> _sources = [];
-    // Not beneath the group that PID 1 empties each time System ends.
-    private readonly CgroupManager _cgroups = new(CgroupRoot);
+    // PID 1 gives the service time to store the last messages of System, also when System crashes.
+    private readonly CgroupManager _cgroups = new(CgroupManager.LastCgroupRoot);
     private readonly ComponentSupervisor _supervisor;
     private Timer? _timer;
     private SupervisedProcess? _process;
@@ -238,16 +237,40 @@ internal sealed class LogServiceHost : IDisposable
         lock (_lock)
         {
             if (_stopped) return;
+            StopProcess(StopTimeout);
+            Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Lets go of the service without a stop, like the end of this process. The service stores what is left and ends by itself.
+    /// </summary>
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            if (_stopped) return;
             _stopped = true;
             _timer?.Dispose();
-            StopProcess(StopTimeout);
+            _control?.Dispose();
+            _control = null;
+            _process?.Dispose();
+            _process = null;
             foreach (Source source in _sources) source.Dispose();
             _sources.Clear();
         }
     }
 
-    /// <inheritdoc />
-    public void Dispose() => Stop();
+    /// <summary>Kills the service, to test that it starts again.</summary>
+    internal void Kill()
+    {
+        lock (_lock)
+        {
+            if (_process?.PidFdHandle is not { } handle) return;
+            using FdLease process = handle.Borrow();
+            PidFd.SendSignal(process.Fd, 9).ThrowIfError("kill the log service");
+        }
+    }
 
     private void StartProcess()
     {
@@ -308,6 +331,7 @@ internal sealed class LogServiceHost : IDisposable
         ],
         Uid = UserId,
         Gid = UserId,
+        OutlivesParent = true,
         ExtraFdMappings =
         [
             new(console, 2),
@@ -375,7 +399,7 @@ internal sealed class LogServiceHost : IDisposable
         _restartDelay = TimeSpan.FromTicks(Math.Min(_restartDelay.Ticks * 2, MaxRestartDelay.Ticks));
     }
 
-    // Closing the process handle also kills a service that still runs.
+    // The group kills a service that still runs.
     private void Release()
     {
         _process?.Dispose();

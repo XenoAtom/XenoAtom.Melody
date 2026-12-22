@@ -9,7 +9,8 @@ namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>
 /// Crashes Stage 2 on purpose when <c>melody.test_crash=system-start</c> or <c>system-ready</c> asks, to check that PID 1 reports
-/// the crash and starts Stage 2 again or goes back to the previous generation.
+/// the crash and starts Stage 2 again or goes back to the previous generation. With <c>log-service</c> it kills the log service, to
+/// check that Stage 2 starts it again.
 /// </summary>
 internal static class SystemTestCrash
 {
@@ -27,11 +28,13 @@ internal static class SystemTestCrash
     }
 
     /// <summary>
-    /// Crashes the process one second after Stage 2 is ready if <c>system-ready</c> asks, once per boot.
+    /// Crashes the process if <c>system-ready</c> asks, or the log service if <c>log-service</c> asks, one second after Stage 2 is
+    /// ready and once per boot.
     /// </summary>
-    public static async Task CrashWhenReadyAsync(BootConfig config, string generationId, Func<bool> isReady, CancellationToken cancellationToken)
+    public static async Task CrashWhenReadyAsync(BootConfig config, string generationId, Func<bool> isReady, Action killLogService, CancellationToken cancellationToken)
     {
-        if (!IsAsked(config, "system-ready", generationId)) return;
+        bool isLogService = IsAsked(config, "log-service", generationId);
+        if (!isLogService && !IsAsked(config, "system-ready", generationId)) return;
         try
         {
             if (!TryClaim(MarkerPath)) return;
@@ -48,7 +51,9 @@ internal static class SystemTestCrash
             return;
         }
 
-        Crash("system-ready");
+        if (!isLogService) Crash("system-ready");
+        Log.Warn("Killing the log service as melody.test_crash=log-service asks.");
+        killLogService();
     }
 
     internal static bool IsAsked(BootConfig config, string crash, string generationId) =>

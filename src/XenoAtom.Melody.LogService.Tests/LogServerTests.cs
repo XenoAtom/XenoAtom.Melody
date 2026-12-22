@@ -56,6 +56,28 @@ public sealed class LogServerTests
     }
 
     [TestMethod]
+    public void TheLastMessagesOfSystemAreStoredWhenItCrashes()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Needs Linux.");
+        string directory = Directory.CreateTempSubdirectory("melody-kernel-").FullName;
+        try
+        {
+            string[] lines = ReplayKernel(directory, isCrash: true,
+                "10,0,1000,-;melody-system[604]: [system] Stage 2 cannot continue.",
+                "10,1,1001,-;melody-system[604]:     System.InvalidOperationException: test",
+                "11,2,2000,-;melody-init: [supervisor] #6 Stage 2 exited unexpectedly.");
+            CollectionAssert.AreEqual(
+                new[]
+                {
+                    "[       1ms] [FTL] [melody.system] [system] Stage 2 cannot continue.\n    System.InvalidOperationException: test",
+                    "[       2ms] [ERR] [melody.init] [supervisor] #6 Stage 2 exited unexpectedly.",
+                },
+                lines);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [TestMethod]
     public void MessagesThatTheKernelOverwroteAreReported()
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Needs Linux.");
@@ -71,9 +93,11 @@ public sealed class LogServerTests
         finally { Directory.Delete(directory, recursive: true); }
     }
 
+    private static string[] ReplayKernel(string directory, params string[] records) => ReplayKernel(directory, isCrash: false, records);
+
     /// <summary>Runs a service once, with these records in the kernel log.</summary>
     /// <returns>The messages in the store.</returns>
-    private static string[] ReplayKernel(string directory, params string[] records)
+    private static string[] ReplayKernel(string directory, bool isCrash, params string[] records)
     {
         using var store = new LogStore(new LogStoreOptions(directory, 1024 * 1024, "boot", "6.0"));
         (OwnedFd client, OwnedFd control) = UnixSocket.SocketPair().ThrowIfError("control");
@@ -81,14 +105,24 @@ public sealed class LogServerTests
         using (client)
         using (writer)
         using (var server = new LogServer(store, control, kernel))
-        using (FdPin service = client.Pin())
         using (FdPin source = writer.Pin())
         {
             foreach (string record in records) Assert.IsTrue(UnixSocket.SendMsg(source.Fd, Encoding.UTF8.GetBytes(record)).IsSuccess);
-            Assert.IsTrue(UnixSocket.SendMsg(service.Fd, [(byte)LogControl.Stop]).IsSuccess);
+            if (isCrash)
+            {
+                client.Dispose();
+            }
+            else
+            {
+                using FdPin service = client.Pin();
+                Assert.IsTrue(UnixSocket.SendMsg(service.Fd, [(byte)LogControl.Stop]).IsSuccess);
+            }
+
             server.Run();
         }
 
+        // As the program does. Only a stop also closes the store.
+        store.Dispose();
         using var reopened = new LogStore(new LogStoreOptions(directory, 1024 * 1024, "boot", "6.0"));
         return [.. reopened.Query(new LogQuery(1, 0, false, 1000)).Skip(1)];
     }
@@ -146,6 +180,52 @@ public sealed class LogServerTests
         StringAssert.EndsWith(lines[0], "ended normally.");
         StringAssert.EndsWith(lines[1], "[INF] [melody.init] [test] early");
         StringAssert.EndsWith(lines[2], "[WRN] [melody.init] [test] late");
+    }
+
+    [TestMethod]
+    public void TheEndOfSystemDoesNotTakeTheMessagesOfTheOthersWithIt()
+    {
+        using var service = new Service();
+        LogServiceWriter writer = service.CreateWriter(out OwnedFd receiver);
+        SystemLog.Stop(TimeSpan.FromSeconds(5));
+        Assert.IsTrue(SystemLog.Start(TextWriter.Null, service: writer));
+        Logger logger = LogManager.GetLogger("test");
+        service.AddSource(new LogSource("melody.demo", "", "demo", 7), receiver);
+        service.Start();
+        logger.Info("before");
+        Assert.IsTrue(service.WaitFor("before"));
+        service.CloseControl();
+        // PID 1 ends this process a little later than System.
+        Thread.Sleep(200);
+        logger.Info("after");
+        SystemLog.Stop(TimeSpan.FromSeconds(5));
+        service.WaitForEnd();
+
+        string[] lines = service.ReadLines();
+        Assert.HasCount(3, lines, string.Join('\n', lines));
+        StringAssert.EndsWith(lines[0], "did not end normally.");
+        StringAssert.EndsWith(lines[1], "before");
+        StringAssert.EndsWith(lines[2], "after");
+    }
+
+    [TestMethod]
+    public void ASourceThatStaysOpenDoesNotKeepTheServiceAlive()
+    {
+        using var service = new Service();
+        (OwnedFd writer, OwnedFd receiver) = UnixSocket.SocketPair().ThrowIfError("create a socket pair");
+        using (writer)
+        {
+            service.AddSource(new LogSource("stuck", "", "stuck", 7), receiver);
+            service.Start();
+            Assert.IsTrue(service.WaitFor("The boot of"));
+            long start = Environment.TickCount64;
+            service.CloseControl();
+            service.WaitForEnd();
+            // PID 1 kills the service after 2 seconds, and its last messages are lost then.
+            Assert.IsLessThan(2000, Environment.TickCount64 - start);
+        }
+
+        Assert.IsTrue(service.ReadLines().Any(static line => line.Contains("ran out of time while stopping", StringComparison.Ordinal)));
     }
 
     [TestMethod]
@@ -290,8 +370,13 @@ public sealed class LogServerTests
         internal void Stop()
         {
             using (FdPin control = _control.Pin()) Assert.IsTrue(UnixSocket.SendMsg(control.Fd, [(byte)LogControl.Stop]).IsSuccess);
-            Assert.IsTrue(_thread!.Join(TimeSpan.FromSeconds(10)), "The service did not stop.");
+            WaitForEnd();
         }
+
+        /// <summary>What the service sees when System crashes.</summary>
+        internal void CloseControl() => _control.Dispose();
+
+        internal void WaitForEnd() => Assert.IsTrue(_thread!.Join(TimeSpan.FromSeconds(10)), "The service did not stop.");
 
         internal string[] ReadLines()
         {

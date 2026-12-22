@@ -22,6 +22,8 @@ internal sealed class LogServer : IDisposable
     private const int MaxMessagesPerTurn = 256;
     private const int CommitDelayMs = 1000;
     private const int StopTimeoutMs = 2000;
+    // PID 1 gives the service 2 seconds after the end of System.
+    private const int CloseTimeoutMs = 1000;
 
     private readonly LogStore _store;
     private readonly OwnedFd _control;
@@ -84,10 +86,12 @@ internal sealed class LogServer : IDisposable
             switch (ReadControl())
             {
                 case ControlResult.Stop:
-                    DrainSources();
+                    Drain(StopTimeoutMs, untilClosed: false);
                     _store.End();
                     return;
                 case ControlResult.Closed:
+                    // System ended without a stop, and PID 1 ends the other sources. The boot goes on, so it is not marked as ended.
+                    Drain(CloseTimeoutMs, untilClosed: true);
                     return;
             }
 
@@ -104,12 +108,12 @@ internal sealed class LogServer : IDisposable
         _control.Dispose();
     }
 
-    private void Wait(TimeSpan? timeout)
+    private void Wait(TimeSpan? timeout, bool isStopping = false)
     {
         int count = _sources.Count + 2;
         PollFd[] polled = ArrayPool<PollFd>.Shared.Rent(count);
-        polled[0] = new PollFd(_controlPin.Fd, PollEvents.In);
-        // The kernel ignores a negative descriptor.
+        // The kernel ignores a negative descriptor. A closed control socket would end each wait at once.
+        polled[0] = new PollFd(isStopping ? BorrowedFd.Invalid : _controlPin.Fd, PollEvents.In);
         polled[1] = new PollFd(_readKernel ? _kernelPin!.Fd : BorrowedFd.Invalid, PollEvents.In);
         for (int i = 0; i < _sources.Count; i++) polled[i + 2] = new PollFd(_sources[i].Fd, PollEvents.In);
         _ = Poll.Wait(polled.AsSpan(0, count), timeout);
@@ -172,14 +176,24 @@ internal sealed class LogServer : IDisposable
     // A UTF-16 character takes at most 3 bytes.
     private const int MaxAnswerLength = LogServiceProtocol.MaxPacketSize / 4;
 
-    private void DrainSources()
+    // Reads what the sources sent, or with untilClosed also what they still send, and waits for the end of the last message of the kernel log.
+    private void Drain(int timeoutMs, bool untilClosed)
     {
-        long end = Environment.TickCount64 + StopTimeoutMs;
-        while (ReadSources())
+        long end = Environment.TickCount64 + timeoutMs;
+        while (true)
         {
-            if (Environment.TickCount64 < end) continue;
-            _store.AddOwn(LogLevel.Warn, "The log service ran out of time while stopping. Unread messages may be lost.");
-            break;
+            bool more = ReadSources();
+            long now = Environment.TickCount64;
+            StoreKernel(now);
+            bool isOpen = untilClosed && _sources.Count > 0;
+            if (!more && !isOpen && _kernelReader.DueAt == long.MaxValue) break;
+            if (now >= end)
+            {
+                if (more || isOpen) _store.AddOwn(LogLevel.Warn, "The log service ran out of time while stopping. Unread messages may be lost.");
+                break;
+            }
+
+            if (!more) Wait(TimeSpan.FromMilliseconds(Math.Max(Math.Min(end, _kernelReader.DueAt) - now, 0)), isStopping: true);
         }
 
         StoreKernel(Environment.TickCount64, all: true);
