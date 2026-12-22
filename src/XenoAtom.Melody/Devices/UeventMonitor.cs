@@ -61,13 +61,13 @@ public sealed record DeviceChangeEvent(DeviceChangeKind Kind, DeviceNodeInfo Dev
 /// What <see cref="UeventMonitor.ApplyColdplugSnapshot"/> changed in the device inventory.
 /// </summary>
 /// <param name="Added">Number of devices that appeared. A device that replaced another at the same path counts here and in <paramref name="Removed"/>.</param>
-/// <param name="Changed">Number of devices whose properties changed.</param>
+/// <param name="Changed">Number of devices whose properties changed or whose node name was also held by a removed device.</param>
 /// <param name="Removed">Number of devices that went away.</param>
 public readonly record struct DeviceInventoryChanges(int Added, int Changed, int Removed);
 
 /// <summary>
 /// Subscribes to <c>NETLINK_KOBJECT_UEVENT</c> before enumerating <c>sysfs</c> and reconciles
-/// coldplug + hotplug device events without race windows. The inventory holds what the kernel said in its messages;
+/// coldplug and hotplug device events. The inventory holds what the kernel said in its messages;
 /// when some were lost, <see cref="EventsLost"/> asks to read it again from sysfs.
 /// </summary>
 /// <remarks>
@@ -80,8 +80,7 @@ public sealed class UeventMonitor : IDisposable
     public const uint KernelUeventGroup = 1u;
 
     /// <summary>
-    /// Size asked for the receive queue. The kernel doubles it to 16 MiB, room for more than 10 000 messages, where its
-    /// default holds a few hundred. Memory is only used by the messages that wait.
+    /// The kernel doubles the requested limit to 16 MiB. Only queued messages consume memory.
     /// </summary>
     private const int ReceiveBufferBytes = 8 * 1024 * 1024;
 
@@ -89,8 +88,7 @@ public sealed class UeventMonitor : IDisposable
     private const int MaxMessageBytes = 8192;
 
     /// <summary>
-    /// Ends a poll while messages arrive as fast as they are read. It is more than a full queue holds, where a message
-    /// takes at least 512 bytes, so one poll reads the queue empty after an overrun.
+    /// Bounds work during a flood. Allow enough receives to drain a typical full queue in one poll.
     /// </summary>
     internal const int MaxMessagesPerPoll = 2 * ReceiveBufferBytes / 512;
 
@@ -141,7 +139,7 @@ public sealed class UeventMonitor : IDisposable
     /// </summary>
     public event Action<LinuxError>? EventsLost;
 
-    /// <summary>Gets the only subsystem whose messages are processed, or <see langword="null"/> for all of them.</summary>
+    /// <summary>Filters live messages by subsystem, or accepts all when <see langword="null"/>. Does not filter snapshots.</summary>
     public string? SubsystemFilter { get; init; }
 
     /// <summary>Gets a value indicating whether the monitor currently holds an open Netlink uevent socket.</summary>
@@ -201,7 +199,8 @@ public sealed class UeventMonitor : IDisposable
     /// </summary>
     /// <remarks>
     /// Removals are raised first, because a new device can have the <c>/dev</c> name of one that went away. A device with
-    /// another node than before at the same path is a removal and an addition.
+    /// another node than before at the same path is a removal and an addition. A surviving device that shares a
+    /// removed node name is reported as changed even if its properties are identical.
     /// </remarks>
     /// <param name="snapshot">The devices read from sysfs. It may cover only some subsystems: other tracked devices are looked up in <paramref name="sysfsRoot"/>.</param>
     /// <param name="sysfsRoot">Sysfs mount root (defaults to <c>/sys</c>).</param>
@@ -231,7 +230,12 @@ public sealed class UeventMonitor : IDisposable
             }
 
             removed = events.Count;
-            foreach (DeviceChangeEvent removal in events) _devices.Remove(removal.Device.DevPath);
+            HashSet<string>? removedNames = null;
+            foreach (DeviceChangeEvent removal in events)
+            {
+                _devices.Remove(removal.Device.DevPath);
+                if (removal.Device.DevName is { } name) (removedNames ??= new(StringComparer.Ordinal)).Add(name);
+            }
 
             foreach (DeviceNodeInfo device in current.Values)
             {
@@ -239,7 +243,10 @@ public sealed class UeventMonitor : IDisposable
                 if (_devices.TryGetValue(device.DevPath, out DeviceNodeInfo? tracked))
                 {
                     info = device with { LastSeqNum = tracked.LastSeqNum };
-                    if (info == tracked) continue;
+                    // A lost remove followed by a delivered add leaves both paths tracked. Removing the old
+                    // path detaches the reader by name, so notify the surviving owner even if it is unchanged.
+                    bool reused = info.DevName is { } name && removedNames?.Contains(name) == true;
+                    if (info == tracked && !reused) continue;
                 }
                 else
                 {
@@ -276,9 +283,9 @@ public sealed class UeventMonitor : IDisposable
     /// <summary>
     /// Drains the queued kernel uevents, at most a bounded number so the caller goes on during a flood, then raises
     /// <see cref="EventsLost"/> when some were lost.
-    /// Verifies <c>sender.Pid == 0</c> so spoofed userspace Netlink packets are rejected.
+    /// Ignores messages from nonzero Netlink ports.
     /// </summary>
-    /// <returns>The number of valid kernel uevents processed.</returns>
+    /// <returns>The number of kernel messages that updated the inventory.</returns>
     /// <exception cref="ObjectDisposedException">The monitor is disposed.</exception>
     public int PollPendingEvents()
     {

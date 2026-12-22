@@ -9,14 +9,14 @@ using XenoAtom.Melody.Diagnostics;
 namespace XenoAtom.Melody.Devices;
 
 /// <summary>
-/// Summary report produced by <see cref="DeviceManager.InitializeAndColdplug"/>.
+/// Summary of the initial coldplug or the coldplug after reloading the module database.
 /// </summary>
 /// <param name="ColdplugWaves">Number of multi-wave sysfs coldplug convergence passes executed.</param>
-/// <param name="ModaliasScanned">Distinct <c>MODALIAS</c> identifiers discovered during coldplug.</param>
+/// <param name="ModaliasScanned">Distinct module aliases discovered by the sysfs scans of this pass.</param>
 /// <param name="ModulesLoaded">Total number of kernel modules newly loaded (excluding already-loaded/built-in).</param>
 /// <param name="ModulesFailed">Total number of module load failures.</param>
-/// <param name="NodesConfigured">Total number of <c>/dev</c> device nodes configured with least-privilege permissions.</param>
-/// <param name="SymlinksEnsured">Total number of <c>/dev</c> symlinks ensured (<c>virtio-ports/*</c>, <c>char/*</c>, <c>block/*</c>).</param>
+/// <param name="NodesConfigured">Distinct <c>/dev</c> names for which the sysfs scans applied a policy.</param>
+/// <param name="SymlinksEnsured">Symlinks ensured the first time each name was configured in this pass.</param>
 /// <param name="UeventSubscribed">Whether live <c>NETLINK_KOBJECT_UEVENT</c> hotplug monitoring is active.</param>
 /// <param name="Warnings">Non-fatal diagnostic warnings.</param>
 public sealed record DeviceManagerReport(
@@ -303,8 +303,7 @@ public sealed class DeviceManager : IDisposable
     /// <summary>
     /// Drains a bounded batch of kernel hotplug uevents from <c>NETLINK_KOBJECT_UEVENT</c>, automatically loading
     /// matching drivers for any <c>MODALIAS</c>, applying <c>/dev</c> permissions/symlinks for added nodes,
-    /// and cleaning up symlinks for removed devices. When the kernel dropped events, it then does the same for the devices
-    /// of sysfs, once.
+    /// and cleaning up symlinks for removed devices. After a loss, reconciles from sysfs at most once per second.
     /// </summary>
     /// <returns>The number of kernel messages that updated the inventory.</returns>
     public int PollHotplugEvents()

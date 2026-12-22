@@ -78,13 +78,18 @@ public sealed class LinuxIntegrationTests
         NetlinkSocket.SetReceiveBufferSize(receiverLease.Fd, 1024 * 1024).ThrowIfError();
         Assert.IsTrue(Overrun() > 4 * smallCount);
 
-        // A message larger than the buffer is lost, and the next one is read.
+        // Only one large packet fits. Peeking at the truncated packet leaves it queued.
+        NetlinkSocket.SetReceiveBufferSize(receiverLease.Fd, 1024).ThrowIfError();
         Send(2048);
-        Send(16);
+        Send(2048);
+        Assert.AreEqual(LinuxError.NoBufferSpace, Receive().Error);
         Assert.AreEqual(LinuxError.MessageTooLong, NetlinkSocket.Receive(receiverLease.Fd, buffer, out var from, MsgFlags.Peek).Error);
         Assert.AreNotEqual(0u, from.Pid);
         Assert.AreEqual(LinuxError.MessageTooLong, NetlinkSocket.Receive(receiverLease.Fd, buffer, out var truncated).Error);
         Assert.AreEqual(from.Pid, truncated.Pid);
+
+        // The last dequeue cleared congestion. A new broadcast can arrive before we see EAGAIN.
+        Send(16);
         Assert.AreEqual(16, Receive().ThrowIfError());
 
         LinuxResult<int> Receive() => NetlinkSocket.Receive(new BorrowedFd(receiverFd), buffer, out _);

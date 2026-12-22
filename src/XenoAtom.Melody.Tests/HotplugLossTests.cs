@@ -103,7 +103,7 @@ public sealed class HotplugLossTests
     }
 
     [TestMethod]
-    public void Monitor_CannotBeUsedAfterDisposal()
+    public void Monitor_CannotPollOrSubscribeAfterDisposal()
     {
         var kernel = new FakeKernel();
         var monitor = kernel.CreateMonitor(out _);
@@ -200,7 +200,9 @@ public sealed class HotplugLossTests
     }
 
     [TestMethod]
-    public void Input_ADeviceKeepsItsReaderWhenItTookANameDuringTheScan()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Input_ADeviceKeepsItsReaderWhenItTookANameDuringTheScan(bool lostRemove)
     {
         using var sysfs = new FakeSysfs();
         var kernel = new FakeKernel();
@@ -213,19 +215,62 @@ public sealed class HotplugLossTests
         sysfs.AddDevice("input", "old", "input/event1", 13, 65);
         monitor.EnumerateSysfsColdplug(["input"], sysfs.Sys);
 
-        // The scan lists the new device and still the old one, whose events come after it.
-        sysfs.AddDevice("input", "new", "input/event1", 13, 65);
-        kernel.Fail(LinuxError.NoBufferSpace);
-        monitor.PollPendingEvents();
-        kernel.Send("remove", "/class/input/old", "input/event1", 13, 65);
-        kernel.Send("add", "/class/input/new", "input/event1", 13, 65);
-        kernel.Send("add", "/devices/other", "other", subsystem: "mem");
-        Assert.AreEqual(2, monitor.PollPendingEvents());
+        int processed = ReplaceInputDevice(sysfs, kernel, monitor.PollPendingEvents, lostRemove);
 
         Assert.AreEqual("/class/input/new", monitor.GetDevices().Single().DevPath);
+        Assert.AreEqual(lostRemove ? 1 : 2, processed, "The unrelated mem message must be filtered out.");
         CollectionAssert.AreEqual(new[] { "/dev/input/event1", "/dev/input/event1" }, opened);
         Assert.AreEqual(1, input.DeviceCount);
         Assert.AreEqual(MelodyInputEventKind.DeviceDisconnected, events.Single().Kind);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void DeviceManager_ReappliesPolicyToAReusedInputName(bool lostRemove)
+    {
+        using var sysfs = new FakeSysfs();
+        var kernel = new FakeKernel();
+        var applied = new List<(uint Mode, uint Group)>();
+        var applier = new DeviceNodePolicyApplier((_, mode, _, gid) =>
+        {
+            applied.Add((mode, gid));
+            return LinuxResult.Success;
+        });
+        using var manager = new DeviceManager(new ModuleLoader(_ => LinuxResult.Success), applier, new UeventMonitor(kernel.Receive, kernel.Time));
+        sysfs.AddDevice("input", "old", "input/event1", 13, 65);
+        manager.InitializeAndColdplug(sysfs.CreateModules(), null, sysfs.Sys, sysfs.Dev, TimeSpan.Zero);
+        applied.Clear();
+
+        ReplaceInputDevice(sysfs, kernel, manager.PollHotplugEvents, lostRemove);
+
+        Assert.AreEqual("/class/input/new", manager.UeventMonitor.GetDevices("input").Single().DevPath);
+        Assert.AreEqual(2, applied.Count, "Both the scan and the live add must apply the node policy.");
+        Assert.AreEqual((0x1B0u, SystemDeviceGroups.Input), applied[^1]);
+        if (OperatingSystem.IsLinux())
+        {
+            Assert.AreEqual("../input/event1", new FileInfo(Path.Combine(sysfs.Dev, "char", "13:65")).LinkTarget);
+        }
+    }
+
+    private static int ReplaceInputDevice(FakeSysfs sysfs, FakeKernel kernel, Func<int> poll, bool lostRemove)
+    {
+        sysfs.AddDevice("input", "new", "input/event1", 13, 65);
+        kernel.Fail(LinuxError.NoBufferSpace);
+        kernel.Send("add", "/devices/other", null, subsystem: "mem");
+        int processed = 0;
+        if (!lostRemove)
+        {
+            // The scan sees both devices before their remove and add are read.
+            processed = poll();
+            kernel.Send("remove", "/class/input/old", "input/event1", 13, 65);
+        }
+
+        // If remove was lost, reading the last queued message above cleared congestion. The new
+        // device's add can arrive before EAGAIN, so the scan removes the old device but already knows the new one.
+        sysfs.RemoveDevice("input", "old");
+        kernel.Send("add", "/class/input/new", "input/event1", 13, 65);
+        return processed + poll();
     }
 
     [TestMethod]
@@ -248,6 +293,25 @@ public sealed class HotplugLossTests
         kernel.Fail(LinuxError.NoBufferSpace);
         manager.PollHotplugEvents();
         Assert.AreEqual(0, manager.UeventMonitor.GetDevices().Count);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void DeviceManager_ReportsLiveLoadsDuringColdplug(bool fail)
+    {
+        using var sysfs = new FakeSysfs();
+        var kernel = new FakeKernel();
+        var loader = new ModuleLoader(_ => fail ? LinuxError.PermissionDenied : LinuxResult.Success);
+        var applier = new DeviceNodePolicyApplier((_, _, _, _) => LinuxResult.Success);
+        using var manager = new DeviceManager(loader, applier, new UeventMonitor(kernel.Receive, kernel.Time));
+        kernel.Send("add@/devices/virtio9\0ACTION=add\0DEVPATH=/devices/virtio9\0SUBSYSTEM=virtio\0MODALIAS=virtio:d00000001v00001AF4\0SEQNUM=1\0"u8.ToArray());
+
+        var report = manager.InitializeAndColdplug(sysfs.CreateModules(), null, sysfs.Sys, sysfs.Dev, TimeSpan.Zero);
+
+        Assert.AreEqual(fail ? 0 : 1, report.ModulesLoaded);
+        Assert.AreEqual(fail ? 1 : 0, report.ModulesFailed);
+        Assert.AreEqual(fail ? 1 : 0, report.Warnings.Count);
     }
 
     [TestMethod]
