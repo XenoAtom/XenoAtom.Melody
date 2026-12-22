@@ -44,6 +44,92 @@ public sealed class LinuxIntegrationTests
     }
 
     [TestMethod]
+    public void Linux_Netlink_ReceiveWorksWithOrWithoutBufferPrivilege()
+    {
+        RequireLinux();
+        using var receiver = NetlinkSocket.Create(NetlinkProtocol.KObjectUevent).ThrowIfError();
+        using var lease = receiver.Borrow();
+        LinuxResult resize = NetlinkSocket.SetReceiveBufferSize(lease.Fd, 8 * 1024 * 1024);
+        Assert.IsTrue(resize.IsSuccess || resize.Error == LinuxError.OperationNotPermitted);
+        Assert.AreEqual(LinuxError.TryAgain, NetlinkSocket.Receive(lease.Fd, stackalloc byte[16], out _).Error);
+    }
+
+    [TestMethod]
+    public unsafe void Linux_Netlink_AFullQueueIsReportedOnceThenReadUntilEmpty()
+    {
+        RequireLinux();
+        const uint group = 1;
+        var userSock = (NetlinkProtocol)2; // NETLINK_USERSOCK: multicast messages between processes, with the same queues as uevents.
+        var created = NetlinkSocket.Create(userSock, group);
+        if (created.Error == LinuxError.OperationNotPermitted) Assert.Inconclusive("Requires CAP_NET_ADMIN.");
+        using var receiver = created.ThrowIfError();
+        using var sender = NetlinkSocket.Create(userSock).ThrowIfError();
+        using var receiverLease = receiver.Borrow();
+        using var senderLease = sender.Borrow();
+        int receiverFd = receiverLease.RawFd;
+        int senderFd = senderLease.RawFd;
+        byte[] buffer = new byte[1024];
+        byte[] message = new byte[2048];
+
+        Assert.AreEqual(LinuxError.TryAgain, Receive().Error);
+
+        NetlinkSocket.SetReceiveBufferSize(receiverLease.Fd, 64 * 1024).ThrowIfError();
+        int smallCount = Overrun();
+        NetlinkSocket.SetReceiveBufferSize(receiverLease.Fd, 1024 * 1024).ThrowIfError();
+        Assert.IsTrue(Overrun() > 4 * smallCount);
+
+        // Only one large packet fits. Peeking at the truncated packet leaves it queued.
+        NetlinkSocket.SetReceiveBufferSize(receiverLease.Fd, 1024).ThrowIfError();
+        Send(2048);
+        Send(2048);
+        Assert.AreEqual(LinuxError.NoBufferSpace, Receive().Error);
+        Assert.AreEqual(LinuxError.MessageTooLong, NetlinkSocket.Receive(receiverLease.Fd, buffer, out var from, MsgFlags.Peek).Error);
+        Assert.AreNotEqual(0u, from.Pid);
+        Assert.AreEqual(LinuxError.MessageTooLong, NetlinkSocket.Receive(receiverLease.Fd, buffer, out var truncated).Error);
+        Assert.AreEqual(from.Pid, truncated.Pid);
+
+        // The last dequeue cleared congestion. A new broadcast can arrive before we see EAGAIN.
+        Send(16);
+        Assert.AreEqual(16, Receive().ThrowIfError());
+
+        LinuxResult<int> Receive() => NetlinkSocket.Receive(new BorrowedFd(receiverFd), buffer, out _);
+
+        int Overrun()
+        {
+            for (int i = 0; i < 20_000; i++) Send(512);
+            Assert.AreEqual(LinuxError.NoBufferSpace, Receive().Error);
+
+            // Until the queue was read empty, what is sent is lost without another error.
+            Assert.AreEqual(512, Receive().ThrowIfError());
+            Send(16);
+            int count = 1;
+            LinuxResult<int> received;
+            while ((received = Receive()).IsSuccess)
+            {
+                Assert.AreEqual(512, received.Value);
+                count++;
+            }
+
+            Assert.AreEqual(LinuxError.TryAgain, received.Error);
+            Send(16);
+            Assert.AreEqual(16, Receive().ThrowIfError());
+            return count;
+        }
+
+        void Send(int length)
+        {
+            var destination = new SockAddrNl { Family = (ushort)SocketDomain.Netlink, Groups = group };
+            fixed (byte* data = message)
+            {
+                nint raw = LinuxSyscall.Syscall6(LinuxSyscallId.SendTo, senderFd, (nint)data, length, 0, (nint)(&destination), sizeof(SockAddrNl));
+
+                // The message is also sent to port 0, the kernel, which does not listen to this protocol.
+                Assert.IsTrue(LinuxError.TryGetError(raw, out var error) && error == LinuxError.ConnectionRefused, $"{raw}");
+            }
+        }
+    }
+
+    [TestMethod]
     public void Linux_FsConfig_EmptyStringIsNotANullPointer()
     {
         RequireLinux();

@@ -437,7 +437,8 @@ public sealed class BootstrapController
                     : (false, "No valid previous generation is available for rollback.");
             },
             _platform.DescribeBlockDevices,
-            _platform.InstallToDiskAsync);
+            _platform.InstallToDiskAsync,
+            _platform.DescribeCrashes);
 
         return await console.RunAsync(reason, cancellationToken).ConfigureAwait(false);
     }

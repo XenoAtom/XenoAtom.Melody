@@ -205,7 +205,9 @@ public sealed class DeviceNodePolicyApplier
 
     private readonly Func<string, uint, uint, uint, LinuxResult> _applyNodeAttributes;
     private readonly object _symlinkLock = new();
-    private readonly Dictionary<string, List<string>> _managedSymlinksByDevPath = new(StringComparer.Ordinal);
+
+    // For each device path, its symlinks and their targets.
+    private readonly Dictionary<string, Dictionary<string, string>> _managedSymlinksByDevPath = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Initializes a new <see cref="DeviceNodePolicyApplier"/> targeting live Linux syscalls.
@@ -301,19 +303,19 @@ public sealed class DeviceNodePolicyApplier
             return 0;
         }
 
-        List<string>? paths;
+        Dictionary<string, string>? links;
         lock (_symlinkLock)
         {
-            if (!_managedSymlinksByDevPath.Remove(devPath, out paths))
+            if (!_managedSymlinksByDevPath.Remove(devPath, out links))
             {
                 return 0;
             }
         }
 
         int removed = 0;
-        foreach (string linkPath in paths)
+        foreach ((string linkPath, string target) in links)
         {
-            if (TryUnlinkSymlink(linkPath))
+            if (TryUnlinkSymlink(linkPath, target))
             {
                 removed++;
             }
@@ -324,7 +326,8 @@ public sealed class DeviceNodePolicyApplier
 
     private int EnsureDeviceSymlinks(DeviceNodeInfo device, string relativeDevName, string sysfsRoot, string devRoot)
     {
-        var createdLinks = new List<string>(2);
+        var links = new Dictionary<string, string>(2, StringComparer.Ordinal);
+        string target = "../" + relativeDevName;
 
         // 1. /dev/virtio-ports/<port-name> -> ../<vportXpY>
         if (string.Equals(device.Subsystem, "virtio-ports", StringComparison.Ordinal))
@@ -332,13 +335,7 @@ public sealed class DeviceNodePolicyApplier
             string? portName = TryReadVirtioPortName(device, relativeDevName, sysfsRoot);
             if (portName is not null)
             {
-                string linkDir = Path.Combine(devRoot, "virtio-ports");
-                string linkPath = Path.Combine(linkDir, portName);
-                string target = "../" + relativeDevName;
-                if (EnsureSymlink(linkPath, target))
-                {
-                    createdLinks.Add(linkPath);
-                }
+                links[Path.Combine(devRoot, "virtio-ports", portName)] = target;
             }
         }
 
@@ -346,35 +343,32 @@ public sealed class DeviceNodePolicyApplier
         if (device.Major is { } major && device.Minor is { } minor)
         {
             string kindDir = string.Equals(device.Subsystem, "block", StringComparison.Ordinal) ? "block" : "char";
-            string linkPath = Path.Combine(devRoot, kindDir, $"{major}:{minor}");
-            string target = "../" + relativeDevName;
-            if (EnsureSymlink(linkPath, target))
-            {
-                createdLinks.Add(linkPath);
-            }
+            links[Path.Combine(devRoot, kindDir, $"{major}:{minor}")] = target;
         }
 
-        if (createdLinks.Count > 0 && !string.IsNullOrWhiteSpace(device.DevPath))
+        int ensured = 0;
+        foreach (string linkPath in links.Keys)
         {
+            if (EnsureSymlink(linkPath, target)) ensured++;
+        }
+
+        if (!string.IsNullOrWhiteSpace(device.DevPath))
+        {
+            Dictionary<string, string>? previous;
             lock (_symlinkLock)
             {
-                if (!_managedSymlinksByDevPath.TryGetValue(device.DevPath, out List<string>? existing))
-                {
-                    existing = [];
-                    _managedSymlinksByDevPath[device.DevPath] = existing;
-                }
+                _managedSymlinksByDevPath.TryGetValue(device.DevPath, out previous);
+                _managedSymlinksByDevPath[device.DevPath] = links;
+            }
 
-                foreach (string link in createdLinks)
-                {
-                    if (!existing.Contains(link, StringComparer.Ordinal))
-                    {
-                        existing.Add(link);
-                    }
-                }
+            // The device can have another port name or number than when its links were made.
+            foreach ((string linkPath, string oldTarget) in previous ?? [])
+            {
+                if (!links.ContainsKey(linkPath)) _ = TryUnlinkSymlink(linkPath, oldTarget);
             }
         }
 
-        return createdLinks.Count;
+        return ensured;
     }
 
     private static string? TryReadVirtioPortName(DeviceNodeInfo device, string relativeDevName, string sysfsRoot)
@@ -485,16 +479,17 @@ public sealed class DeviceNodePolicyApplier
         }
     }
 
-    private static bool TryUnlinkSymlink(string linkPath)
+    /// <summary>Removes a symlink, unless it is something else by now, such as the link of another device.</summary>
+    private static bool TryUnlinkSymlink(string linkPath, string target)
     {
         try
         {
             if (LinuxRuntimeInfo.IsSupportedLinuxTarget)
             {
                 byte[] linkBytes = Encoding.UTF8.GetBytes(linkPath);
-                Span<byte> existingBuf = stackalloc byte[16];
-                // Only unlink if it is still a symlink.
-                if (LinuxFs.ReadLinkAt(BorrowedFd.AtFdCwd, linkBytes, existingBuf).IsError)
+                Span<byte> existingBuf = stackalloc byte[512];
+                var readRes = LinuxFs.ReadLinkAt(BorrowedFd.AtFdCwd, linkBytes, existingBuf);
+                if (readRes.IsError || !existingBuf[..readRes.Value].SequenceEqual(Encoding.UTF8.GetBytes(target)))
                 {
                     return false;
                 }
@@ -503,7 +498,7 @@ public sealed class DeviceNodePolicyApplier
             }
 
             var info = new FileInfo(linkPath);
-            if (info.LinkTarget is not null)
+            if (string.Equals(info.LinkTarget, target, StringComparison.Ordinal))
             {
                 info.Delete();
                 return true;

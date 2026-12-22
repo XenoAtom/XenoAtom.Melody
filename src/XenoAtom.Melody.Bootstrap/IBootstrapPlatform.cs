@@ -78,6 +78,9 @@ public interface IBootstrapPlatform
     /// <summary>Lists detected block storage devices for the interactive Stage 1 installer/recovery console.</summary>
     string DescribeBlockDevices() => "Block device enumeration is unavailable on this platform.";
 
+    /// <summary>Lists the crash reports and shows the newest one, for the Stage 1 recovery console.</summary>
+    string DescribeCrashes() => "Crash reports are unavailable on this platform.";
+
     /// <summary>
     /// Runs the interactive Melody disk installer onto <paramref name="targetDiskPath"/>
     /// (pure-C# GPT partitioning + pinned <c>mkfs.fat</c>/<c>mke2fs</c> + mount + generation copy).
