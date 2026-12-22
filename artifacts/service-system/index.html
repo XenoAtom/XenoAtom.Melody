@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>A service system for Melody, in C#</title>
-<meta name="description" content="Research and proposal for the service manager of Melody: PID 1, System, services in C#, RPC, packages, rights, remote development and the road to a real machine.">
+<meta name="description" content="The design of the service system of Melody: PID 1, System, services in C#, RPC, packages, rights, remote development and the road to a real machine.">
 <link rel="stylesheet" href="style.css">
 <script src="page.js" defer></script>
 </head>
@@ -12,7 +12,7 @@
 <a class="skip" href="#answers">Go to the text</a>
 
 <header class="hero">
-  <p class="status">Research and proposal, 22 December 2026. Nothing of it is implemented yet.</p>
+  <p class="status">Design, 22 December 2026. The decisions are taken, the implementation has not started.</p>
   <div class="hero-text">
     <h1>A service system for Melody, in&nbsp;C#</h1>
     <p class="lead">PID 1 starts System and nothing else. System starts everything else, each service in a process of its own, all at the same moment. To write a service you need an interface, a class and one line.</p>
@@ -141,7 +141,7 @@
       <li><a href="#runtime">One .NET for all</a></li>
       <li><a href="#packages">Packages, updates</a></li>
       <li><a href="#rights">Rights</a></li>
-      <li><a href="#remote">Remote development</a></li>
+      <li><a href="#remote">Development</a></li>
       <li><a href="#road">Road map</a></li>
       <li><a href="#decisions">Decisions, risks</a></li>
       <li><a href="#origins">Origins</a></li>
@@ -158,15 +158,16 @@
     <tbody>
       <tr><th scope="row"><a href="#pid1">Where does PID 1 write its errors?</a></th><td>In the kernel log. It survives the end of every process, and its last part survives a kernel panic. <code>melody.log</code>, started by System, reads it from the beginning.</td></tr>
       <tr><th scope="row"><a href="#system">What is the systemd of Melody?</a></th><td>System. It starts one process per service, connects them, limits them and restarts them. There is no order to declare.</td></tr>
-      <tr><th scope="row"><a href="#rpc">Is a standard better than NeoAstra’s RPC?</a></th><td>For the format, yes: JSON-RPC 2.0 on the socket, OpenRPC as the description. The C# interface, the generator and a small library stay ours, because a call through the standard libraries takes 6 to 9 times longer.</td></tr>
+      <tr><th scope="row"><a href="#rpc">Is a standard better than NeoAstra’s RPC?</a></th><td>For the format, yes: JSON-RPC 2.0 on the socket, OpenRPC as the description. The C# interface, the generator and a small library stay ours, as <code>XenoAtom.JsonRpc</code>, because a call through the standard libraries takes 6 to 9 times longer.</td></tr>
+      <tr><th scope="row"><a href="#attributes">Where is a service declared?</a></th><td>In C#, with attributes. The build writes the JSON files that the system reads. Nobody edits them.</td></tr>
       <tr><th scope="row"><a href="#csharp">Is every method async?</a></th><td>Yes, and the build checks it. Runtime async is on: nested calls are about 3 times faster than with the state machines of the compiler.</td></tr>
       <tr><th scope="row"><a href="#groups">Can calls be grouped?</a></th><td>Yes, with <code>using (melody.BeginGroup())</code>. Ten calls in a group take a third of the CPU time.</td></tr>
       <tr><th scope="row"><a href="#descriptors">Can an app give a texture to the compositor?</a></th><td>Yes. A message can carry open descriptors, and no pixel is copied. In C# it is a normal parameter.</td></tr>
       <tr><th scope="row"><a href="#runtime">Which runtime?</a></th><td>CoreCLR for all services and apps, NativeAOT for PID 1 only. The image has one .NET, and one update reaches everybody.</td></tr>
       <tr><th scope="row"><a href="#packages">How is a service installed?</a></th><td>As a NuGet package, built in or not. Your PC resolves the versions. The machine checks, extracts and starts.</td></tr>
       <tr><th scope="row"><a href="#rights">How does a built-in service get special rights?</a></th><td>From the policy in the read-only image. From there rights only shrink: system, user, app.</td></tr>
-      <tr><th scope="row"><a href="#remote">How do I develop on a real machine?</a></th><td>Through <code>melody.devlink</code>. The goal is that a changed service runs after two seconds, with debugger, Hot Reload, logs, screenshots and input. Agents get the same through MCP.</td></tr>
-      <tr><th scope="row"><a href="#road">What is missing for that?</a></th><td>Ten services, of which three are new: network, time and devlink. And two slots for the image, so that a bad kernel cannot lock you out.</td></tr>
+      <tr><th scope="row"><a href="#remote">How do I develop it?</a></th><td>In QEMU on your PC, until everything works there. <code>melody.devlink</code> gives you logs, screenshots, input and deployment, with the goal that a changed service runs after two seconds. Agents get the same through MCP, and a real machine later too.</td></tr>
+      <tr><th scope="row"><a href="#road">What is missing for that?</a></th><td>Ten services, of which three are new: network, time and devlink. And a second copy of the system on the disk, so that a bad kernel cannot lock you out.</td></tr>
     </tbody>
   </table></div>
 </section>
@@ -367,6 +368,7 @@ public sealed partial class TimeJson : JsonSerializerContext;</code></pre></div>
     <div class="panel" role="tabpanel" id="p-service" aria-labelledby="t-service"><h4>Service</h4><p>What the service uses is in its constructor and its attributes, and nowhere else.</p><pre class="code" tabindex="0"><code data-lang="csharp">[MelodyService("melody.time", Start = ServiceStart.Boot)]
 [UseDevice("rtc")]
 [UseKernelRight(KernelRight.SetTime)]
+[ServiceLimits(MemoryMiB = 64)]
 internal sealed class TimeService(ServiceContext context, INetworkService network) : ITimeService, IServiceStart
 {
     private readonly Watched&lt;ClockState&gt; _state = new(new(DateTimeOffset.UtcNow, false, null));
@@ -429,7 +431,7 @@ public async Task Sets_the_clock_when_the_network_arrives()
     &lt;PackageReference Include="Melody.Network.Contracts" Version="1.*" /&gt;
   &lt;/ItemGroup&gt;
 &lt;/Project&gt;</code></pre></div>
-    <div class="panel" role="tabpanel" id="p-manifest" aria-labelledby="t-manifest"><h4>Manifest</h4><p>Written by the build. <code>INetworkService</code> in the constructor means “uses <code>melody.network</code>”. Nobody forgets a right, and nobody asks for too much.</p><pre class="code" tabindex="0"><code data-lang="json">{
+    <div class="panel" role="tabpanel" id="p-manifest" aria-labelledby="t-manifest"><h4>Manifest</h4><p>Written by the build, from the attributes and the constructor. Nobody forgets a right, and nobody asks for too much.</p><pre class="code" tabindex="0"><code data-lang="json">{
   "id": "melody.time",
   "version": "1.2.0",
   "entry": "Melody.Time.dll",
@@ -444,6 +446,20 @@ public async Task Sets_the_clock_when_the_network_arrives()
 }</code></pre></div>
   </div>
 
+  <h3 id="attributes">The attributes are the only source</h3>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">In C#</th><th scope="col">What the build writes from it</th></tr></thead>
+    <tbody>
+      <tr><td><code>[MelodyService]</code></td><td>The name, the version and the start, in <code>service.json</code></td></tr>
+      <tr><td><code>[UseDevice]</code>, <code>[UseKernelRight]</code>, <code>[ServiceLimits]</code></td><td>What the service asks for, in <code>service.json</code></td></tr>
+      <tr><td><code>INetworkService</code> in the constructor</td><td>“Uses <code>melody.network</code>”, in <code>service.json</code></td></tr>
+      <tr><td><code>[MelodyContract]</code>, its methods and comments</td><td>The OpenRPC description, which tools read</td></tr>
+      <tr><td><code>[Grant]</code>, in the project of the image</td><td>What each service may do, in <code>policy.json</code></td></tr>
+      <tr><td><code>[Target]</code>, in the project of the image</td><td>What starts in which mode, in <code>boot-plan.json</code></td></tr>
+    </tbody>
+  </table></div>
+  <p class="block">The JSON files exist for one reason: System has to know a service before it runs any of its code. They are results of the build, like the assembly next to them.</p>
+
   <h3>What the build checks</h3>
   <ul>
     <li><strong>Everything is async.</strong> A method returns <code>Task</code>, <code>Task&lt;T&gt;</code> or <code>IAsyncEnumerable&lt;T&gt;</code>, and its last parameter is a <code>CancellationToken</code>. <code>ValueTask</code> is allowed, but with runtime async it is no faster.</li>
@@ -456,7 +472,11 @@ public async Task Sets_the_clock_when_the_network_arrives()
   <p>A service has one thread that reads its connections and runs its methods. Two of its methods never run at the same time, so most services need no lock. At an <code>await</code> another call may run, as in the code of a user interface. Long computations go to <code>Task.Run</code>.</p>
 <div class="scroll"><table class="bars"><thead><tr><th scope="col"></th><th scope="col">One call and its answer</th></tr></thead><tbody><tr><th scope="row">Blocking code</th><td><span class="v"><span class="track"><span class="bar" style="--w:37.6" data-tip="Blocking code: 8.6 µs"></span></span><span>8.6 µs</span></span></td></tr><tr class=ours><th scope="row">Async on one loop, runtime async</th><td><span class="v"><span class="track"><span class="bar" style="--w:38.4" data-tip="Async on one loop, runtime async. with the state machines of the compiler: 9.1 µs"></span></span><span>8.8 µs</span></span></td></tr><tr><th scope="row">Async sockets of .NET, thread pool</th><td><span class="v"><span class="track"><span class="bar" style="--w:100.0" data-tip="Async sockets of .NET, thread pool: 22.9 µs"></span></span><span>22.9 µs</span></span></td></tr></tbody></table></div>
   <p class="fine block">One call on one CPU, NativeAOT on both sides to have the least noise. Async costs nothing that matters. Changing the thread does.</p>
-  <div class="note care"><h4>A hole in the compiler of today</h4><p>With runtime async, SDK 11.0.101 accepts a <code>Span&lt;T&gt;</code> or a <code>ref struct</code> that is used after an <code>await</code>. Its content is then lost without a message. The <a href="https://github.com/dotnet/roslyn/issues/86469">correction</a> is in the sources of Roslyn since 17 November, but not in this SDK. Until it is, the CI builds everything a second time without runtime async: that build reports <code>CS4007</code>. This concerns all code of Melody, not only services.</p></div>
+  <div class="note care"><h4>A hole in the compiler of today</h4><p>With runtime async, SDK 11.0.101 accepts a <code>Span&lt;T&gt;</code> or a <code>ref struct</code> that is used after an <code>await</code>. Its content is then lost without a message. The <a href="https://github.com/dotnet/roslyn/issues/86469">correction</a> is in the sources of Roslyn since 17 November, but not in this SDK. Until it is, two rules apply to all code of Melody:</p>
+    <ul>
+      <li>A method with an <code>await</code> uses <code>byte[]</code>, or another <code>T[]</code>, where a span would be natural. It carries <code>[ArrayInsteadOfSpan]</code>, so that all of them are found again when the SDK is corrected.</li>
+      <li>The CI builds everything a second time without runtime async. That build reports a forgotten span as <code>CS4007</code>.</li>
+    </ul></div>
 </section>
 
 <section id="rpc">
@@ -469,7 +489,7 @@ public async Task Sets_the_clock_when_the_network_arrives()
       <tr><td>What a tool reads</td><td><a href="https://spec.open-rpc.org/">OpenRPC</a>, with JSON Schema</td><td><strong>Yes</strong></td></tr>
       <tr><td>What goes over the socket</td><td><a href="https://www.jsonrpc.org/specification">JSON-RPC 2.0</a>, with the conventions of the language server protocol and of StreamJsonRpc</td><td><strong>Yes</strong></td></tr>
       <tr><td>How another machine reaches it</td><td>HTTPS and WebSocket</td><td><strong>Yes</strong></td></tr>
-      <tr><td>The library that does it</td><td>Our generator and a small runtime</td><td>No</td></tr>
+      <tr><td>The library that does it</td><td><code>XenoAtom.JsonRpc</code>: our generator and a small runtime</td><td>No</td></tr>
     </tbody>
   </table></div>
 
@@ -501,7 +521,7 @@ public async Task Sets_the_clock_when_the_network_arrives()
     <li>A packet has at most 64 KiB. A larger value goes into a memory file, and its descriptor is sent.</li>
     <li>An unexpected exception goes to the log. The caller only gets a number to find it.</li>
   </ul>
-  <div class="note"><h4>One library for Melody and NeoAstra?</h4><p>NeoAstra’s generator already has what is needed: no reflection, a build error for each missing type, limits on everything, a permission per method. Both projects could share it, for example as <code>XenoAtom.JsonRpc</code>, with one transport for each case: memory for tests, packets with descriptors for Melody, WebSocket for the network, the web view for NeoAstra. This is <a href="#decisions">decision D</a>.</p></div>
+  <div class="note"><h4>A library of its own: XenoAtom.JsonRpc</h4><p>It starts from the generator of NeoAstra, which already has what is needed: no reflection, a build error for each missing type, limits on everything, a permission per method. The library knows nothing of Melody, so NeoAstra and others can use it too. It brings memory for tests and WebSocket for the network, and Melody adds the packets with descriptors. Until its version 1.0.0 is on NuGet, Melody uses it from the folder next to its own.</p></div>
 </section>
 
 <section id="groups">
@@ -632,20 +652,20 @@ public sealed record DmaBufPlane(OwnedFd Buffer, uint Offset, uint Stride);</cod
     <tbody>
       <tr><th scope="row">A service</th><td>A new generation. Only what changed is restarted.</td><td>The previous generation, without a reboot</td></tr>
       <tr><th scope="row">System</th><td>PID 1 stops System and starts the new one. The kernel stays.</td><td>PID 1, when <code>ready</code> does not arrive</td></tr>
-      <tr><th scope="row">Image, kernel, .NET</th><td>Written to the other slot, then a reboot.</td><td>The boot loader</td></tr>
+      <tr><th scope="row">Image, kernel, .NET</th><td>The copy that does not run is replaced, then a reboot.</td><td>The boot loader</td></tr>
     </tbody>
   </table></div>
   <p class="block">Data is not rolled back. A service that changes the format of its files keeps the old one readable until its new version is confirmed.</p>
 
-  <h3>Two slots, because a kernel can hang</h3>
-  <p>Today the disk has one partition for the OS image, and the boot loader helps only when a kernel does not load. A kernel that starts and then hangs would leave a machine that nobody can reach.</p>
+  <h3>Two copies of the system, because a kernel can hang</h3>
+  <p>The disk gets two places for the system, A and B. One of them runs. An update is written to the other one, so what runs now is never touched. If the new copy does not work, the machine starts the old one again, without help. Today there is only one place, and a new kernel that hangs would leave a machine that nobody can reach.</p>
   <ol class="slots">
     <li><h4>Write</h4><div class="slot on"><b>A</b>runs</div><div class="slot"><b>B</b>gets the new image</div><p>The update leaves a note in the firmware: start B once.</p></li>
     <li><h4>Try once</h4><div class="slot"><b>A</b>default</div><div class="slot on"><b>B</b>runs</div><p>The boot loader deletes the note, then starts B.</p></li>
     <li class="good"><h4>It works</h4><div class="slot"><b>A</b>kept</div><div class="slot on"><b>B</b>default</div><p>The new system proved itself and makes B the default.</p></li>
     <li class="bad"><h4>It hangs</h4><div class="slot on"><b>A</b>runs again</div><div class="slot"><b>B</b>failed</div><p>The watchdog or the power button resets the machine. The note is gone, so A starts.</p></li>
   </ol>
-  <p class="block">The boot loader itself is never replaced over the network. It is small, and it is the way back.</p>
+  <p class="block">The boot loader itself is never replaced over the network. It is small, and it is the way back. QEMU starts like a PC, with the same kind of firmware, so all four cases are tests there before a real machine sees them.</p>
 </section>
 
 <section id="rights">
@@ -671,22 +691,14 @@ public sealed record DmaBufPlane(OwnedFd Buffer, uint Offset, uint Stride);</cod
 
   <h3>How a built-in service gets a special right</h3>
   <ol>
-    <li>The service asks. <code>[UseKernelRight(KernelRight.SetTime)]</code> becomes a line of its manifest.</li>
-    <li>The policy in the image says who may have it.</li>
+    <li>The service asks, with <code>[UseKernelRight(KernelRight.SetTime)]</code> on its class.</li>
+    <li>The image grants, with one line in its own project. The build writes the policy file from these lines.</li>
     <li>System compares both, and starts the process with exactly this right.</li>
   </ol>
-<pre class="code" tabindex="0"><code data-lang="json">{
-  "componentId": "melody.time",
-  "signer": "platform",
-  "devices": [{ "name": "rtc", "allowReadWrite": true }],
-  "kernelRights": ["set-time"]
-},
-{
-  "componentId": "melody.session",
-  "signer": "platform",
-  "allowedServices": ["melody.accounts", "melody.display", "melody.audio", "melody.network"],
-  "createScopes": ["user"]
-}</code></pre>
+<pre class="code" tabindex="0"><code data-lang="csharp">[assembly: Grant("melody.time", Devices = ["rtc"], KernelRights = [KernelRight.SetTime])]
+
+[assembly: Grant("melody.session", CreateScopes = [ScopeKind.User],
+    Services = ["melody.accounts", "melody.display", "melody.audio", "melody.network"])]</code></pre>
   <p class="block">This is the <code>PolicyCatalog</code> of today with three more fields: who signed, rights of the kernel, and scopes that a service may create. There is no flag “built-in”. A built-in service is special only because the image gave it something, and it can pass a part of it on. That is what makes a login, a desktop and apps possible below it.</p>
 
   <h3>Who is calling</h3>
@@ -704,12 +716,13 @@ public sealed record DmaBufPlane(OwnedFd Buffer, uint Offset, uint Stride);</cod
 </section>
 
 <section id="remote">
-  <h2>Develop on the real machine from your PC</h2>
-  <p><code>melody.devlink</code> is a service that only development images contain. It adds little of its own: it lets your PC call the contracts that exist, over HTTPS and WebSocket, with the same JSON-RPC messages as on the machine.</p>
+  <h2>Develop from your PC, in QEMU first</h2>
+  <p>Every service is written and tested in QEMU, on the PC that builds it. Boot tests start the whole system, call its services, break them on purpose and read the logs. The real machine comes last, when everything works there, and your tools stay the same: they reach it through a network cable instead of a port of your PC.</p>
+  <p><code>melody.devlink</code> is the service behind these tools. Only development images contain it. It adds little of its own: it lets your PC call the contracts that exist, over HTTPS and WebSocket, with the same JSON-RPC messages as on the machine.</p>
 
-  <h3>Pairing happens when the USB stick is written</h3>
-  <p><code>melody usb --dev</code> puts the public key of your PC in the image and creates the key of the machine. At its first boot the machine is known and trusts exactly one PC. There is no code to type, and no moment at which a stranger could connect. A second PC is added with six digits that both screens show.</p>
-  <div class="note care"><h4>This access is full control of the machine</h4><p>So it is a service that a release image does not contain, not an option that is off. While somebody is connected, the screen shows it. And being paired is not the permission to watch a person: once the machine has users, their session needs their consent.</p></div>
+  <h3>Who may connect</h3>
+  <p>In QEMU nothing has to be paired. The port is open on your PC only, and the builder gives the image and your tools the same secret. Later, for a real machine, <code>melody usb --dev</code> puts the public key of your PC in the image and creates the key of the machine. At its first boot the machine is known and trusts exactly one PC. There is no code to type, and no moment at which a stranger could connect.</p>
+  <div class="note care"><h4>This access is full control of the machine</h4><p>So it is a service that a release image does not contain, not an option that is off. While somebody is connected, the screen shows it. And this access is not the permission to watch a person: once the machine has users, their session needs their consent.</p></div>
 
   <h3>From a change to a running system</h3>
   <div class="scroll"><table>
@@ -718,7 +731,7 @@ public sealed record DmaBufPlane(OwnedFd Buffer, uint Offset, uint Stride);</cod
       <tr><th scope="row">The body of a method</th><td>Hot Reload in the running process, which keeps its state</td><td class="nowrap">under 1 s</td></tr>
       <tr><th scope="row">Anything in a service</th><td>The new files are sent, System restarts this service, its clients connect again</td><td class="nowrap">under 2 s</td></tr>
       <tr><th scope="row">System itself</th><td>A new generation, the kernel stays</td><td class="nowrap">under 5 s</td></tr>
-      <tr><th scope="row">Kernel, .NET, image</th><td>The other slot is written, reboot, automatic return if it fails</td><td class="nowrap">under 1 min</td></tr>
+      <tr><th scope="row">Kernel, .NET, image</th><td>The other copy is replaced, reboot, automatic return if it fails</td><td class="nowrap">under 1 min</td></tr>
     </tbody>
   </table></div>
   <p class="block">These are goals, not measurements. <strong>The second line comes first</strong>: it works for every change and uses the path of a normal update. Hot Reload is added later. It works for every service because all run on CoreCLR, and it works with runtime async: <code>dotnet watch</code> applied a change in 0.47 s on the PC.</p>
@@ -727,9 +740,9 @@ public sealed record DmaBufPlane(OwnedFd Buffer, uint Offset, uint Stride);</cod
     <li><strong>A deployment belongs to System, not to the connection.</strong> It goes on when the connection breaks, for example because it replaces <code>melody.network</code>. The PC asks for the result when it is back.</li>
   </ul>
   <p class="block">The .NET SDK has <a href="https://github.com/dotnet/sdk/tree/release/11.0.1xx/documentation/specs">documented extension points</a> for devices, so the usual commands work:</p>
-<pre class="code" tabindex="0"><code>dotnet run   --device livingroom-pc
-dotnet watch --device livingroom-pc
-dotnet test  --device melody-vm</code></pre>
+<pre class="code" tabindex="0"><code>dotnet run   --device melody-vm
+dotnet watch --device melody-vm
+dotnet test  --device livingroom-pc    # Later, the same on a real machine</code></pre>
 
   <h3>What an agent can do</h3>
   <p>One MCP server on the PC, with the same tools for the VM and for a real machine.</p>
@@ -753,18 +766,18 @@ dotnet test  --device melody-vm</code></pre>
       <tr><td>A service after a deployment</td><td>The previous version returns, and the PC receives the last messages</td></tr>
       <tr><td>System</td><td>PID 1 takes the previous generation</td></tr>
       <tr><td>All generations</td><td>Rescue mode of the read-only image, with network and <code>melody.devlink</code></td></tr>
-      <tr><td>The kernel</td><td>The boot loader starts the other slot after a reset</td></tr>
+      <tr><td>The kernel</td><td>The boot loader starts the other copy after a reset</td></tr>
       <tr><td>The network driver</td><td>Screen and keyboard, or a USB network adapter</td></tr>
     </tbody>
   </table></div>
 </section>
 
 <section id="road">
-  <h2>The road to the first real machine</h2>
-  <p>Milestone A is reached when all of this works from your PC, without touching the machine:</p>
+  <h2>From QEMU to the first real machine</h2>
+  <p>Everything is developed in QEMU. The real machine, a PC with a network cable, comes when all of this works there:</p>
   <ol>
-    <li>A USB stick is written, the machine boots from it and appears in <code>melody devices</code>.</li>
-    <li>A changed service runs on the machine two seconds after its build.</li>
+    <li>The machine starts from its disk and appears in <code>melody devices</code>.</li>
+    <li>A changed service runs two seconds after its build.</li>
     <li>A new image is installed over the network and confirms itself.</li>
     <li>A broken image is installed on purpose, and the machine comes back alone with the old one.</li>
     <li>An agent takes a screenshot, types text, and reads the logs and crashes of the previous boot.</li>
@@ -781,31 +794,34 @@ dotnet test  --device melody-vm</code></pre>
       <tr><td><code>melody.network</code></td><td>Cable, addresses, names</td><td class="new">New</td><td>L</td></tr>
       <tr><td><code>melody.time</code></td><td>Clock of the machine and of the network. Certificates need a correct date.</td><td class="new">New</td><td>S</td></tr>
       <tr><td><code>melody.devlink</code></td><td>Access from the PC</td><td class="new">New</td><td>L</td></tr>
-      <tr><td><code>melody.update</code></td><td>Generations and the two slots</td><td>Extends <code>GenerationStore</code></td><td>M</td></tr>
+      <tr><td><code>melody.update</code></td><td>Generations and the two copies of the system</td><td>Extends <code>GenerationStore</code></td><td>M</td></tr>
       <tr><td><code>melody.display</code></td><td>Screen, windows, screenshots</td><td>In System</td><td>L</td></tr>
       <tr><td><code>melody.input</code></td><td>Keyboard, pointer, synthetic input</td><td>In System</td><td>M</td></tr>
     </tbody>
   </table></div>
-  <div class="note care"><h4>Most recent PCs would have no network today</h4><p>The image selects three network drivers: <code>virtio_net</code>, <code>e1000</code> and <code>e1000e</code>. The kernel package has the others (<code>igc</code>, <code>r8169</code>, <code>atlantic</code>, USB adapters), so they only have to be added, with their firmware. OpenSSL is missing too, and .NET has no TLS without it.</p></div>
+  <div class="note care"><h4>Most recent PCs would have no network today</h4><p>The image selects three network drivers: <code>virtio_net</code>, <code>e1000</code> and <code>e1000e</code>. The kernel package has the others (<code>igc</code>, <code>r8169</code>, <code>atlantic</code>, USB adapters), so they only have to be added, with their firmware. In QEMU <code>virtio_net</code> is enough, so this can wait for the real machine.</p></div>
 
-  <h3>The steps</h3>
+  <h3>The 13 plans</h3>
   <figure class="wide-fig">
-    <div class="scroll" tabindex="0" role="group" aria-label="Drawing of the steps"><svg class="fig-svg" viewBox="0 0 960 250" role="img" aria-label="The steps as a score. Steps 0, 1, 4 and 6 can start at once. Step 2 needs 1. Steps 3 and 7 need 2. Step 5 needs 2 and 4. Step 8, the real machine, needs all of them. Step 9 comes after it."><defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0 0.6L7.4 4L0 7.4Z"/></marker></defs><line class="staff" x1="138" y1="34" x2="956" y2="34"/><text class="lane2" x="126" y="38.5" text-anchor="end">PID 1, image</text><line class="staff" x1="138" y1="78" x2="956" y2="78"/><text class="lane2" x="126" y="82.5" text-anchor="end">library, System</text><line class="staff" x1="138" y1="122" x2="956" y2="122"/><text class="lane2" x="126" y="126.5" text-anchor="end">network, link</text><line class="staff" x1="138" y1="166" x2="956" y2="166"/><text class="lane2" x="126" y="170.5" text-anchor="end">screen, input</text><line class="staff" x1="138" y1="210" x2="956" y2="210"/><text class="lane2" x="126" y="214.5" text-anchor="end">real machine</text><line class="barline thinbar" x1="494" y1="14" x2="494" y2="184"/><line class="barline" x1="862" y1="14" x2="862" y2="232"/><text class="strong" x="852" y="26" text-anchor="end">Milestone A</text><rect class="conductor" x="138" y="22" width="160" height="24" rx="12"/><text class="in" x="151" y="38.4"><tspan class="num">0</tspan><tspan dx="7">Log leaves PID 1</tspan></text><rect class="voice" x="306" y="22" width="176" height="24" rx="12"/><text class="in" x="319" y="38.4"><tspan class="num">6</tspan><tspan dx="7">Two slots, rescue</tspan></text><rect class="voice" x="498" y="22" width="192" height="24" rx="12"/><text class="in" x="511" y="38.4"><tspan class="num">3</tspan><tspan dx="7">Crash, devices, disks out</tspan></text><rect class="voice" x="138" y="66" width="168" height="24" rx="12"/><text class="in" x="151" y="82.4"><tspan class="num">1</tspan><tspan dx="7">RPC library</tspan></text><rect class="voice" x="314" y="66" width="176" height="24" rx="12"/><text class="in" x="327" y="82.4"><tspan class="num">2</tspan><tspan dx="7">Service manager</tspan></text><rect class="voice" x="138" y="110" width="256" height="24" rx="12"/><text class="in" x="151" y="126.4"><tspan class="num">4</tspan><tspan dx="7">Network, time, TLS</tspan></text><rect class="voice" x="498" y="110" width="192" height="24" rx="12"/><text class="in" x="511" y="126.4"><tspan class="num">5</tspan><tspan dx="7">devlink, tools, MCP</tspan></text><rect class="voice" x="498" y="154" width="232" height="24" rx="12"/><text class="in" x="511" y="170.4"><tspan class="num">7</tspan><tspan dx="7">Display, input leave System</tspan></text><rect class="conductor" x="738" y="198" width="120" height="24" rx="12"/><text class="in" x="751" y="214.4"><tspan class="num">8</tspan><tspan dx="7">First boot</tspan></text><rect class="voice" x="870" y="110" width="84" height="24" rx="12"/><text class="in" x="883" y="126.4"><tspan class="num">9</tspan><tspan dx="7">Reload</tspan></text></svg></div>
-    <figcaption>Orange marks the first step and the goal. Bars above each other can be done at the same time. The lengths are no estimate.</figcaption>
+    <div class="scroll" tabindex="0" role="group" aria-label="Drawing of the plans"><svg class="fig-svg" viewBox="0 0 1020 250" role="img" aria-label="The plans as a score. Plans 1 and 3 can start at once. Plan 2 needs 1, plan 4 needs 3, plan 5 needs 2 and 4, plan 9 needs 2. Plans 6, 7 and 11 need 5, plan 8 needs 7, plan 10 needs 5 and 9, plan 12 needs 8. Plan 13, the real machine, needs all of them."><defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="arrowhead" d="M0 0.6L7.4 4L0 7.4Z"/></marker></defs><line class="staff" x1="138" y1="34" x2="1016" y2="34"/><text class="lane2" x="126" y="38.5" text-anchor="end">tests, PID 1, disk</text><line class="staff" x1="138" y1="78" x2="1016" y2="78"/><text class="lane2" x="126" y="82.5" text-anchor="end">library, services</text><line class="staff" x1="138" y1="122" x2="1016" y2="122"/><text class="lane2" x="126" y="126.5" text-anchor="end">network, tools</text><line class="staff" x1="138" y1="166" x2="1016" y2="166"/><text class="lane2" x="126" y="170.5" text-anchor="end">screen, input</text><line class="staff" x1="138" y1="210" x2="1016" y2="210"/><text class="lane2" x="126" y="214.5" text-anchor="end">real machine</text><line class="barline thinbar" x1="562" y1="14" x2="562" y2="184"/><line class="barline" x1="903.6" y1="14" x2="903.6" y2="232"/><text class="strong" x="893.6" y="26" text-anchor="end">All of it works in QEMU</text><rect class="conductor" x="138" y="22" width="120" height="24" rx="12"/><text class="in" x="151" y="38.4"><tspan class="num">1</tspan><tspan dx="7">Boot tests</tspan></text><rect class="conductor" x="266" y="22" width="144" height="24" rx="12"/><text class="in" x="279" y="38.4"><tspan class="num">2</tspan><tspan dx="7">Log leaves PID 1</tspan></text><rect class="voice" x="418" y="22" width="140" height="24" rx="12"/><text class="in" x="431" y="38.4"><tspan class="num">9</tspan><tspan dx="7">Two copies</tspan></text><rect class="voice" x="566" y="22" width="168" height="24" rx="12"/><text class="in" x="579" y="38.4"><tspan class="num">6</tspan><tspan dx="7">Crash, devices, disks</tspan></text><rect class="voice" x="138" y="66" width="148" height="24" rx="12"/><text class="in" x="151" y="82.4"><tspan class="num">3</tspan><tspan dx="7">XenoAtom.JsonRpc</tspan></text><rect class="voice" x="294" y="66" width="116" height="24" rx="12"/><text class="in" x="307" y="82.4"><tspan class="num">4</tspan><tspan dx="7">Service SDK</tspan></text><rect class="voice" x="418" y="66" width="140" height="24" rx="12"/><text class="in" x="431" y="82.4"><tspan class="num">5</tspan><tspan dx="7">Service manager</tspan></text><rect class="voice" x="566" y="66" width="152" height="24" rx="12"/><text class="in" x="579" y="82.4"><tspan class="num">10</tspan><tspan dx="7">Packages, updates</tspan></text><rect class="voice" x="566" y="110" width="120" height="24" rx="12"/><text class="in" x="579" y="126.4"><tspan class="num">7</tspan><tspan dx="7">Network, time</tspan></text><rect class="voice" x="694" y="110" width="120" height="24" rx="12"/><text class="in" x="707" y="126.4"><tspan class="num">8</tspan><tspan dx="7">devlink, MCP</tspan></text><rect class="voice" x="822" y="110" width="76" height="24" rx="12"/><text class="in" x="835" y="126.4"><tspan class="num">12</tspan><tspan dx="7">Reload</tspan></text><rect class="voice" x="566" y="154" width="248" height="24" rx="12"/><text class="in" x="579" y="170.4"><tspan class="num">11</tspan><tspan dx="7">Display, input leave System</tspan></text><rect class="conductor" x="910" y="198" width="104" height="24" rx="12"/><text class="in" x="923" y="214.4"><tspan class="num">13</tspan><tspan dx="7">First boot</tspan></text></svg></div>
+    <figcaption>Orange marks the two first plans and the goal. Bars above each other can be done at the same time. The lengths are no estimate.</figcaption>
   </figure>
   <div class="scroll"><table>
-    <thead><tr><th scope="col"></th><th scope="col">Step</th><th scope="col">Result</th><th scope="col">Needs</th></tr></thead>
+    <thead><tr><th scope="col"></th><th scope="col">Plan</th><th scope="col">Result</th><th scope="col">Needs</th></tr></thead>
     <tbody>
-      <tr><td class="letter">0</td><td><strong>PID 1 gives up the log service.</strong> System starts it as it is.</td><td>Corrects the current branch, useful even if nothing else is built</td><td></td></tr>
-      <tr><td class="letter">1</td><td><strong>The RPC library and its generator</strong>, with tests on Windows</td><td>Contracts, clients and services run in one test process</td><td></td></tr>
-      <tr><td class="letter">2</td><td><strong>The service manager</strong>: manifest, boot plan, start, restart</td><td><code>melody.log</code> is the first real service, now on CoreCLR</td><td>1</td></tr>
-      <tr><td class="letter">3</td><td><strong>Crash, devices and storage</strong> leave PID 1</td><td>PID 1 has its final size</td><td>2</td></tr>
-      <tr><td class="letter">4</td><td><strong>Network, time, TLS</strong></td><td>The VM has an address and a correct clock</td><td></td></tr>
-      <tr><td class="letter">5</td><td><strong>devlink, the command line, MCP</strong> in the VM</td><td>The complete loop works without hardware</td><td>2, 4</td></tr>
-      <tr><td class="letter">6</td><td><strong>Two slots, one-time start, rescue mode</strong></td><td>A broken image repairs itself in the VM</td><td></td></tr>
-      <tr><td class="letter">7</td><td><strong>Display and input</strong> leave System</td><td>System draws nothing, screenshots work without QEMU</td><td>2</td></tr>
-      <tr><td class="letter">8</td><td><strong>The real machine</strong></td><td>Milestone A</td><td class="nowrap">3, 5, 6, 7</td></tr>
-      <tr><td class="letter">9</td><td><strong>Hot Reload and debugger</strong></td><td>A change in less than a second</td><td>5</td></tr>
+      <tr><td class="letter">1</td><td><strong>Boot tests in QEMU</strong></td><td>One command starts the whole system and checks it. Today this is done by hand.</td><td></td></tr>
+      <tr><td class="letter">2</td><td><strong>PID 1 gives up the log service.</strong> System starts it as it is.</td><td>PID 1 starts System and nothing else</td><td>1</td></tr>
+      <tr><td class="letter">3</td><td><strong>XenoAtom.JsonRpc</strong>, the library and its generator</td><td>Contracts, clients and services run in one test process. Version 1.0.0 is on NuGet.</td><td></td></tr>
+      <tr><td class="letter">4</td><td><strong>Writing a service</strong>: attributes, SDK, test machine</td><td>The clock from above compiles, and its test runs on Windows</td><td>3</td></tr>
+      <tr><td class="letter">5</td><td><strong>The service manager</strong>: manifest, boot plan, start, restart</td><td><code>melody.log</code> is the first real service, now on CoreCLR</td><td>2, 4</td></tr>
+      <tr><td class="letter">6</td><td><strong>Crash reports, devices and disks</strong> leave PID 1, rescue mode</td><td>PID 1 has its final size</td><td>5</td></tr>
+      <tr><td class="letter">7</td><td><strong>Network and time</strong></td><td>The VM has an address and a correct clock</td><td>5</td></tr>
+      <tr><td class="letter">8</td><td><strong>devlink, the command line, MCP</strong></td><td>A changed service runs without a new image</td><td>7</td></tr>
+      <tr><td class="letter">9</td><td><strong>Two copies of the system</strong>, one-time start</td><td>A broken image repairs itself</td><td>2</td></tr>
+      <tr><td class="letter">10</td><td><strong>Packages and updates</strong></td><td>A service is installed, updated and rolled back without a reboot</td><td>5, 9</td></tr>
+      <tr><td class="letter">11</td><td><strong>Display and input</strong> leave System</td><td>System draws nothing, and an app shows its own texture</td><td>5</td></tr>
+      <tr><td class="letter">12</td><td><strong>Hot Reload and debugger</strong></td><td>A change in less than a second</td><td>8</td></tr>
+      <tr><td class="letter">13</td><td><strong>The real machine</strong></td><td>The five points above, on a PC</td><td>all</td></tr>
     </tbody>
   </table></div>
 
@@ -817,42 +833,41 @@ dotnet test  --device melody-vm</code></pre>
       <tr><th scope="row">Desktop</th><td>Window manager, shell, notifications, settings, pickers</td><td>The display as a compositor with the GPU</td></tr>
       <tr><th scope="row">Apps</th><td>Packages with a feed, questions about rights, store</td><td>Signatures, scopes of apps</td></tr>
       <tr><th scope="row">Machine</th><td>Sound, power, Wi-Fi, Bluetooth, printers</td><td>Firmware, drivers</td></tr>
-      <tr><th scope="row">Care</th><td>Backup, automatic updates, reports of problems</td><td>Two slots</td></tr>
+      <tr><th scope="row">Care</th><td>Backup, automatic updates, reports of problems</td><td>Two copies of the system</td></tr>
     </tbody>
   </table></div>
-  <p class="block">The order that unblocks the most: scopes of users, then accounts and session, then the login screen. Wi-Fi comes earlier if the first machine is a laptop.</p>
+  <p class="block">The order that unblocks the most: scopes of users, then accounts and session, then the login screen.</p>
 </section>
 
 <section id="decisions">
-  <h2>What you have to decide</h2>
-  <p>You already decided four things: PID 1 starts only System, everything else runs on CoreCLR, every method is async with runtime async, and contracts are C# interfaces with generated JSON code. These nine are open. A, B and C are needed before a plan is written.</p>
+  <h2>What is decided</h2>
+  <p>PID 1 starts only System. Everything else runs on CoreCLR. Every method is async, with runtime async. Contracts are C# interfaces, and attributes are the only place where something is declared. These nine questions are answered too:</p>
   <div class="scroll"><table>
-    <thead><tr><th scope="col"></th><th scope="col">Question</th><th scope="col">Recommendation</th><th scope="col">Why</th></tr></thead>
+    <thead><tr><th scope="col"></th><th scope="col">Question</th><th scope="col">Answer</th><th scope="col">What follows</th></tr></thead>
     <tbody>
-      <tr><td class="letter">A</td><td>Correct the logging branch before or after its merge?</td><td><strong>Before.</strong> Keep the log store and the service, remove <code>LogServiceHost</code>.</td><td>It is step 0, small and independent. Otherwise 392 lines arrive in <code>main</code> to be deleted.</td></tr>
-      <tr><td class="letter">B</td><td>Which is the first real machine?</td><td>One with a <strong>network cable</strong>, or with a USB network adapter that is known to work</td><td>With Wi-Fi only, a large service comes first</td></tr>
+      <tr><td class="letter">A</td><td>Where does the correction of the log service start?</td><td>The logging branch is merged, so from <code>main</code></td><td>Plan 2 removes <code>LogServiceHost</code> from PID 1 and keeps the log store</td></tr>
+      <tr><td class="letter">B</td><td>Which is the first real machine?</td><td><strong>QEMU first</strong>, for all services. Then a PC with a <strong>network cable</strong>.</td><td>Boot tests are the first plan, the real machine is the last</td></tr>
       <tr><td class="letter">C</td><td>JSON-RPC 2.0 and OpenRPC instead of a format of our own?</td><td><strong>Yes</strong></td><td>It costs 0.4 µs per call, and every tool can talk to Melody</td></tr>
-      <tr><td class="letter">D</td><td>One RPC library for Melody and NeoAstra?</td><td><strong>Yes, if</strong> NeoAstra may change its messages</td><td>Two generators that do the same are expensive</td></tr>
-      <tr><td class="letter">E</td><td>Groups of calls?</td><td><strong>Yes, in the first version</strong></td><td>Easier to plan in the reader of messages than to add later</td></tr>
-      <tr><td class="letter">F</td><td>Two slots before the first real machine?</td><td><strong>Yes</strong></td><td>A kernel that hangs cannot be repaired over the network</td></tr>
-      <tr><td class="letter">G</td><td>Pairing when the USB stick is written?</td><td><strong>Yes</strong>, and six digits for a second PC</td><td>Nothing to type, no moment for a stranger</td></tr>
-      <tr><td class="letter">H</td><td>OpenSSL and the web server Kestrel in development images?</td><td><strong>Yes</strong>, never in release images</td><td>No protocol and no cryptography of our own</td></tr>
-      <tr><td class="letter">I</td><td>Layout of user ids?</td><td>1,000,000 + 100,000 × user + app</td><td>Hard to change once files exist, needed at step 2</td></tr>
+      <tr><td class="letter">D</td><td>One RPC library for Melody and NeoAstra?</td><td><strong>Yes</strong>, <code>XenoAtom.JsonRpc</code>, from the generator of NeoAstra</td><td><code>main</code> of Melody is pushed only when the library is on NuGet</td></tr>
+      <tr><td class="letter">E</td><td>Groups of calls?</td><td><strong>Yes, in the first version</strong></td><td>The reader of messages is planned for them</td></tr>
+      <tr><td class="letter">F</td><td>Two copies of the system on the disk?</td><td><strong>Yes</strong>, before the first real machine</td><td>An update that fails cannot lock you out</td></tr>
+      <tr><td class="letter">G</td><td>Pairing when the USB stick is written?</td><td><strong>Yes, later</strong></td><td>It belongs to the plan of the real machine</td></tr>
+      <tr><td class="letter">H</td><td>OpenSSL and the web server Kestrel in development images?</td><td><strong>Yes</strong></td><td>OpenSSL is in every image already. Kestrel is added to development images only.</td></tr>
+      <tr><td class="letter">I</td><td>Layout of user ids?</td><td>1,000,000 + 100,000 × user + app</td><td>Fixed in plan 5, before the first service writes a file</td></tr>
     </tbody>
   </table></div>
-  <p class="block">A short answer is enough, such as “all as recommended, and B is this machine”.</p>
 
   <h3>What can go wrong</h3>
   <div class="scroll"><table>
     <thead><tr><th scope="col">Risk</th><th scope="col">What reduces it</th></tr></thead>
     <tbody>
-      <tr><td><strong>The network card of the first machine does not work.</strong> Milestone A stops.</td><td>Add drivers and firmware early, keep a USB adapter that works</td></tr>
+      <tr><td><strong>QEMU hides a problem</strong> that only a real machine has: drivers, firmware, timing.</td><td>The real machine has a plan of its own, and keeps a USB network adapter that is known to work</td></tr>
       <tr><td><strong>One runtime for all is one point of failure.</strong> A bad update breaks every service, also the log and the link to the PC.</td><td>PID 1 is native, does not need it, and goes back to the previous image</td></tr>
-      <tr><td><strong>Runtime async is a preview</strong>, and the compiler misses a lost <code>Span&lt;T&gt;</code>.</td><td>The second build of the CI. One property per project switches it off.</td></tr>
+      <tr><td><strong>Runtime async is a preview</strong>, and the compiler misses a lost <code>Span&lt;T&gt;</code>.</td><td>Arrays in methods with an <code>await</code>, marked in the code, and the second build of the CI. One property switches runtime async off.</td></tr>
       <tr><td><strong>System crashes, and <code>melody.crash</code> is killed</strong> before it has the dump.</td><td>A test in the VM before the code moves. If it fails, a small receiver stays in PID 1.</td></tr>
       <tr><td><strong>Moving the display out of System</strong> takes long. It is one class of 1,537 lines.</td><td>It comes late, when logs and network already show what happens</td></tr>
-      <tr><td><strong>The generator is more work than it looks.</strong></td><td>First calls, errors, cancellation and groups. Then streams, then descriptors.</td></tr>
-      <tr><td><strong>Firmware that handles variables badly</strong> breaks the one-time start.</td><td>Test it on the first machine. The menu of the boot loader remains.</td></tr>
+      <tr><td><strong>The generator is more work than it looks.</strong></td><td>It starts from the one of NeoAstra. First calls, errors, cancellation and groups. Then streams, then descriptors.</td></tr>
+      <tr><td><strong>Firmware that handles variables badly</strong> breaks the one-time start.</td><td>QEMU proves the logic, the first real machine its firmware. The menu of the boot loader remains.</td></tr>
       <tr><td><strong>Two services wait for each other.</strong></td><td>Every call has a deadline, and <code>melody services why</code> shows who waits for whom</td></tr>
     </tbody>
   </table></div>
@@ -860,7 +875,7 @@ dotnet test  --device melody-vm</code></pre>
 
 <section id="origins">
   <h2>Where the ideas come from</h2>
-  <p>Two other models, Neon and Astra, received the same question. Each wrote a proposal without seeing the others. All three agree on the main lines: System is the only child of PID 1, one isolated process per service, C# interfaces with generated JSON code, packets with descriptors, one package format without scripts, a separate development service, process replacement before Hot Reload, and two slots for the image.</p>
+  <p>Two other models, Neon and Astra, received the same question. Each wrote a proposal without seeing the others. All three agree on the main lines: System is the only child of PID 1, one isolated process per service, C# interfaces with generated JSON code, packets with descriptors, one package format without scripts, a separate development service, process replacement before Hot Reload, and two copies of the system on the disk.</p>
   <div class="pair">
     <div>
       <h3>Taken from Neon</h3>
@@ -917,7 +932,7 @@ dotnet test  --device melody-vm</code></pre>
 </div>
 
 <footer>
-  <p>This page sums up a study of 22 December 2026. Its detailed chapters and the full proposals of the two other models are working notes, not part of the repository. Names of types, commands and services that do not exist yet are proposals.</p>
+  <p>This page sums up a study of 22 December 2026. Its detailed chapters and the full proposals of the two other models are working notes, not part of the repository. The plans for the implementation are in <code>.alta/plans/</code>. Names of types, commands and services that do not exist yet are proposals.</p>
 </footer>
 </body>
 </html>

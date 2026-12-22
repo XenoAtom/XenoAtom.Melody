@@ -7,14 +7,14 @@
   "entry": "index.html",
   "card": {
     "title": "A service system for Melody",
-    "description": "Research and proposal: PID 1, service manager, RPC, packages, rights, remote development and the road to a real machine.",
+    "description": "Design and decisions: PID 1, service manager, RPC, packages, rights, development in QEMU and the road to a real machine.",
     "icon": "panel-top",
     "color": "#2d72d2",
     "banner": "card/banner.jpg"
   },
   "provenance": {
     "createdAt": "2026-12-22T17:41:19.0623025+00:00",
-    "updatedAt": "2026-12-22T18:05:37.0859052+00:00",
+    "updatedAt": "2026-12-22T19:24:29.1026775+00:00",
     "appVersion": "5.4.1"
   }
 }
