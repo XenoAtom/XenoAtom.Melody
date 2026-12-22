@@ -617,13 +617,19 @@ public sealed class SupervisedProcess : IDisposable
 
 /// <summary>
 /// Launches and supervises Melody components via <see cref="LinuxSpawn"/> with strict environment allowlisting,
-/// cgroup v2 resource limits, fail-closed Landlock ABI v6 confinement, seccomp filtering, pidfd monitoring,
+/// cgroup v2 resource limits, fail-closed Landlock confinement, seccomp filtering, pidfd monitoring,
 /// and clean cgroup teardown.
 /// </summary>
 public sealed class ComponentSupervisor
 {
     /// <summary>Target child file descriptor slot used for the generation-bound readiness pipe.</summary>
     public const int ReadinessChildFd = 3;
+
+    /// <summary>
+    /// The minimum Landlock ABI version required to launch a confined component: the first one with every right that its ruleset
+    /// restricts. The kernel shipped by Melody has a newer one, so an older kernel is an error and not a reason to restrict less.
+    /// </summary>
+    public const int RequiredLandlockAbi = 10;
 
     private readonly CgroupManager _cgroupManager;
     private readonly Func<int> _landlockAbiProber;
@@ -641,7 +647,7 @@ public sealed class ComponentSupervisor
 
     /// <summary>
     /// Constructs a validated <see cref="SpawnOptions"/> for <paramref name="spec"/> without executing <c>clone3</c>,
-    /// enforcing environment allowlisting, fail-closed Landlock ABI v6 checking, seccomp profile attachment,
+    /// enforcing environment allowlisting, a fail-closed check of the Landlock ABI, seccomp profile attachment,
     /// and resource limits.
     /// </summary>
     /// <param name="spec">Component launch specification.</param>
@@ -651,7 +657,7 @@ public sealed class ComponentSupervisor
     /// <param name="readinessWriteFd">Optional readiness pipe write end FD mapped to child FD 3.</param>
     /// <param name="workingDirectoryFd">Opened working directory FD, required when the specification names a working directory.</param>
     /// <returns>The configured <see cref="SpawnOptions"/>.</returns>
-    /// <exception cref="PlatformNotSupportedException">Thrown when Landlock ABI v6 is required for an untrusted profile but unavailable (fail-closed).</exception>
+    /// <exception cref="PlatformNotSupportedException">The kernel does not support <see cref="RequiredLandlockAbi"/> and the component is confined (fail-closed).</exception>
     /// <exception cref="InvalidOperationException">A required confinement or working-directory descriptor is missing.</exception>
     /// <exception cref="UnauthorizedAccessException">A confined component requests root credentials or a forbidden environment variable.</exception>
     public SpawnOptions BuildSpawnOptions(
@@ -673,17 +679,11 @@ public sealed class ComponentSupervisor
         if (spec.WorkingDirectory is not null && !workdirFd.IsValid)
             throw new InvalidOperationException("The requested working directory must be opened before spawning.");
 
-        bool isConfined = spec.Grant.Profile != IsolationProfile.System || spec.Grant.RequireLandlockV6;
+        bool isConfined = spec.Grant.Profile != IsolationProfile.System || spec.Grant.RequireLandlock;
 
-        // Fail closed for untrusted/confined profiles when Landlock ABI v6 is required and unavailable.
         if (isConfined)
         {
-            int abi = _landlockAbiProber();
-            if (abi < 6)
-            {
-                throw new PlatformNotSupportedException(
-                    $"Component '{spec.Grant.ComponentId}' requires Landlock ABI v6 (fail-closed), but kernel reported ABI {abi}.");
-            }
+            ThrowIfLandlockUnsupported(spec.Grant.ComponentId);
             if (!rulesetFd.IsValid || !groupFd.IsValid)
                 throw new InvalidOperationException("Confined components require both a Landlock ruleset and cgroup placement.");
             if (spec.Uid == 0 || spec.Gid == 0)
@@ -785,7 +785,7 @@ public sealed class ComponentSupervisor
     }
 
     /// <summary>
-    /// Launches a supervised component on Linux with cgroup v2 limits, Landlock ABI v6 ruleset,
+    /// Launches a supervised component on Linux with cgroup v2 limits, a Landlock ruleset,
     /// seccomp profile, strict environment allowlist, and a generation-bound readiness pipe.
     /// </summary>
     public SupervisedProcess Launch(ComponentLaunchSpec spec)
@@ -796,7 +796,7 @@ public sealed class ComponentSupervisor
             throw new PlatformNotSupportedException("Launching Linux processes requires a supported 64-bit Linux host.");
         }
 
-        bool isConfined = spec.Grant.Profile != IsolationProfile.System || spec.Grant.RequireLandlockV6;
+        bool isConfined = spec.Grant.Profile != IsolationProfile.System || spec.Grant.RequireLandlock;
         string cgroupName = $"{spec.Grant.ComponentId}-{Guid.NewGuid().ToString("N")[..8]}";
         string? cgroupPath = null;
         OwnedFd? cgroupFd = null;
@@ -925,22 +925,18 @@ public sealed class ComponentSupervisor
 
     internal OwnedFd CreateLandlockRuleset(ComponentLaunchSpec spec)
     {
-        int abi = _landlockAbiProber();
-        if (abi < 6)
-        {
-            throw new PlatformNotSupportedException(
-                $"Component '{spec.Grant.ComponentId}' requires Landlock ABI v6 (fail-closed), but kernel reported ABI {abi}.");
-        }
+        ThrowIfLandlockUnsupported(spec.Grant.ComponentId);
 
-        int effectiveAbi = Math.Min(abi, 6);
+        // Every right is restricted, and the rules below give back only the access to files. Without a rule, a component cannot
+        // use TCP or UDP, nor connect to a named UNIX socket that it did not create, even in a directory granted to it.
         var attr = new LandlockRulesetAttr
         {
-            HandledAccessFs = Landlock.GetSupportedAccessFs(effectiveAbi),
-            HandledAccessNet = effectiveAbi >= 4 ? LandlockAccessNet.AllV4 : LandlockAccessNet.None,
-            Scoped = effectiveAbi >= 6 ? LandlockScope.AllV6 : LandlockScope.None,
+            HandledAccessFs = Landlock.GetSupportedAccessFs(RequiredLandlockAbi),
+            HandledAccessNet = Landlock.GetSupportedAccessNet(RequiredLandlockAbi),
+            Scoped = Landlock.GetSupportedScope(RequiredLandlockAbi),
         };
 
-        OwnedFd ruleset = Landlock.CreateRuleset(in attr, effectiveAbi).ThrowIfError("landlock_create_ruleset");
+        OwnedFd ruleset = Landlock.CreateRuleset(in attr, RequiredLandlockAbi).ThrowIfError("landlock_create_ruleset");
         try
         {
             using FdLease rulesetLease = ruleset.Borrow();
@@ -978,7 +974,8 @@ public sealed class ComponentSupervisor
         LandlockAccessFs.WriteFile |
         LandlockAccessFs.ReadFile |
         LandlockAccessFs.Truncate |
-        LandlockAccessFs.IoctlDev;
+        LandlockAccessFs.IoctlDev |
+        LandlockAccessFs.ResolveUnix;
 
     private static void AddPathRuleIfExists(BorrowedFd rulesetFd, string path, LandlockAccessFs access, bool resolveTrustedLink = false)
     {
@@ -1063,6 +1060,16 @@ public sealed class ComponentSupervisor
         }
 
         return access;
+    }
+
+    private void ThrowIfLandlockUnsupported(string componentId)
+    {
+        int abi = _landlockAbiProber();
+        if (abi < RequiredLandlockAbi)
+        {
+            throw new PlatformNotSupportedException(
+                $"Component '{componentId}' requires Landlock ABI v{RequiredLandlockAbi} (fail-closed), but kernel reported ABI {abi}.");
+        }
     }
 
     private static int ProbeLandlockAbi() =>

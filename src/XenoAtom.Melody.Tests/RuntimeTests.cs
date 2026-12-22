@@ -284,7 +284,7 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
-    public void ComponentSupervisor_EnforcesEnvAllowlist_LandlockV6FailClosed_AndSeccomp()
+    public void ComponentSupervisor_EnforcesEnvAllowlist_LandlockFailClosed_AndSeccomp()
     {
         // Dangerous injection variables must be rejected by EnvironmentAllowlist.
         Assert.IsTrue(EnvironmentAllowlist.IsForbidden("LD_PRELOAD"));
@@ -304,7 +304,7 @@ public sealed class RuntimeTests
             IsolationProfile.App,
             NetworkIsolationMode.None,
             ResourceQuota.DefaultApp,
-            requireLandlockV6: true,
+            requireLandlock: true,
             new Dictionary<string, ResolvedDirectoryGrant>(),
             new Dictionary<string, ResolvedDeviceGrant>(),
             new HashSet<string>());
@@ -317,15 +317,15 @@ public sealed class RuntimeTests
             Environment = new Dictionary<string, string> { ["DOTNET_ROOT"] = "/usr/dotnet" },
         };
 
-        // Fail closed when Landlock ABI < 6 for confined app!
-        var supervisorNoLandlock = new ComponentSupervisor(landlockAbiProber: () => 5);
+        // Fail closed when the kernel lacks a right that the ruleset of a confined app restricts.
+        var oldKernelSupervisor = new ComponentSupervisor(landlockAbiProber: () => ComponentSupervisor.RequiredLandlockAbi - 1);
         Assert.ThrowsExactly<PlatformNotSupportedException>(() =>
-            supervisorNoLandlock.BuildSpawnOptions(spec, LinuxArchitecture.X64));
+            oldKernelSupervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64));
 
-        // Succeeds with full confinement when Landlock ABI >= 6.
-        var supervisorV6 = new ComponentSupervisor(landlockAbiProber: () => 6);
-        Assert.ThrowsExactly<InvalidOperationException>(() => supervisorV6.BuildSpawnOptions(spec, LinuxArchitecture.X64));
-        SpawnOptions spawn = supervisorV6.BuildSpawnOptions(spec, LinuxArchitecture.X64,
+        // Succeeds with full confinement otherwise.
+        var supervisor = new ComponentSupervisor(landlockAbiProber: () => ComponentSupervisor.RequiredLandlockAbi);
+        Assert.ThrowsExactly<InvalidOperationException>(() => supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64));
+        SpawnOptions spawn = supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64,
             cgroupFd: BorrowedFd.FromRaw(5), landlockRulesetFd: BorrowedFd.FromRaw(6), readinessWriteFd: BorrowedFd.FromRaw(7));
         Assert.IsTrue(spawn.Flags.HasFlag(SpawnFlags.CloseOtherFds));
         Assert.IsTrue(spawn.Flags.HasFlag(SpawnFlags.SetNoNewPrivs));
@@ -396,7 +396,7 @@ public sealed class RuntimeTests
             {
                 CollectionAssert.Contains(invocation.Arguments.ToList(), "--artifacts-path");
                 var confinement = LinuxConfinedBuildProcessRunner.CreateConfinementSpec(invocation);
-                Assert.IsTrue(confinement.Grant.RequireLandlockV6);
+                Assert.IsTrue(confinement.Grant.RequireLandlock);
                 Assert.AreEqual(NetworkIsolationMode.None, confinement.Grant.Network);
                 Assert.IsFalse(confinement.Grant.Directories.Values.Any(d => d.HostPath == srcDir));
                 CollectionAssert.Contains(confinement.ReadOnlyRuntimePaths.ToList(), srcDir);

@@ -758,7 +758,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             profile: IsolationProfile.System,
             network: NetworkIsolationMode.LoopbackOnly,
             quota: ResourceQuota.DefaultSystem,
-            requireLandlockV6: false,
+            requireLandlock: false,
             directories: new Dictionary<string, ResolvedDirectoryGrant>(StringComparer.Ordinal),
             devices: new Dictionary<string, ResolvedDeviceGrant>(StringComparer.Ordinal),
             services: new HashSet<string>(StringComparer.Ordinal));
