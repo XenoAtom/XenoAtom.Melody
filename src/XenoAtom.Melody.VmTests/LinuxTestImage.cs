@@ -73,6 +73,11 @@ internal static class LinuxTestImage
     public static async Task<VmImage> BuildAsync(CancellationToken cancellationToken)
     {
         var melody = (await VmImage.Default).Files;
+        return await VmImage.BuildWithTimeoutAsync("linux-tests", VmImage.BuildTimeout, token => BuildAsync(melody, token), cancellationToken);
+    }
+
+    private static async Task<VmImage> BuildAsync(MelodyDevImage melody, CancellationToken cancellationToken)
+    {
         var melodyFolder = Path.GetDirectoryName(melody.KernelPath)!;
         var folder = Directory.CreateDirectory(Path.Combine(VmRun.Current.Folder, "images", "linux-tests")).FullName;
         var options = VmRun.Current.CreateOptions(folder);

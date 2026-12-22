@@ -50,8 +50,8 @@ flowchart TB
 public interface ICrash
 {
     [RequiresPermission("read", PermissionLevel.Sensitive)] Task<CrashInfo[]> ListAsync(CancellationToken cancellationToken = default);
-    [RequiresPermission("read", PermissionLevel.Sensitive)] Task<string> GetReportAsync(string id, CancellationToken cancellationToken = default);
-    [RequiresPermission("read", PermissionLevel.Sensitive)] IAsyncEnumerable<CrashInfo> WatchAsync(CancellationToken cancellationToken = default);
+    [RequiresPermission("read", PermissionLevel.Sensitive)] IAsyncEnumerable<string> ReadReportAsync(string id, CancellationToken cancellationToken = default);   // Its text, in parts of 16 KiB
+    [RequiresPermission("read", PermissionLevel.Sensitive), Idempotent] IAsyncEnumerable<CrashInfo[]> WatchAsync(CancellationToken cancellationToken = default);
 
     // Only System has this permission
     [RequiresPermission("system", PermissionLevel.Restricted)] Task AddFileAsync(CrashFile kind, string component, int processId, OwnedFd file, CancellationToken cancellationToken = default);
@@ -108,14 +108,15 @@ It does what PID 1 does today with `DeviceManager`: listen for new devices, load
 [MelodyContract("melody.devices", 1, Json = typeof(DevicesJson))]
 public interface IDevices
 {
-    Task<DeviceEntry[]> ListAsync(CancellationToken cancellationToken = default);
-    IAsyncEnumerable<DeviceChange> WatchAsync(CancellationToken cancellationToken = default);
+    IAsyncEnumerable<DeviceEntry> ListAsync(CancellationToken cancellationToken = default);   // A PC has hundreds
+
+    /// <summary>The devices of one subsystem, such as "input" or "drm". Again after each event of one of them, also when a monitor is plugged into a card.</summary>
+    [Idempotent]
+    IAsyncEnumerable<DeviceEntry[]> WatchAsync(string subsystem, CancellationToken cancellationToken = default);
 }
 
 // Path: its folder in /sys, which names the device. Id: such as "pci:8086:15f3". File: such as "input/event3".
 public sealed record DeviceEntry(string Path, string Subsystem, string? Name, string? Id, string? Driver, string? File);
-public sealed record DeviceChange(DeviceAction Action, DeviceEntry Device);
-public enum DeviceAction { Added, Removed, Changed }     // Changed: for example a monitor was plugged into a card
 ```
 
 
@@ -134,7 +135,7 @@ public enum DeviceAction { Added, Removed, Changed }     // Changed: for example
 public interface IStorage
 {
     Task<DiskInfo[]> ListDisksAsync(CancellationToken cancellationToken = default);
-    IAsyncEnumerable<DiskInfo[]> WatchDisksAsync(CancellationToken cancellationToken = default);
+    [Idempotent] IAsyncEnumerable<DiskInfo[]> WatchDisksAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Partitions and formats a disk for Melody. The last item has the step <c>Done</c>.</summary>
     [RequiresPermission("prepare", PermissionLevel.Restricted)]

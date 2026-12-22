@@ -28,7 +28,7 @@ public sealed class QemuRunnerTests
 
         Assert.IsTrue(process.WaitForExit(5000));
         Assert.IsFalse(File.Exists(Path.Combine(interrupted, "qemu.pid")));
-        Assert.IsFalse(QemuRunner.StopLeftover(interrupted));
+        Assert.IsTrue(QemuRunner.StopLeftover(interrupted), "Nothing is left.");
     });
 
     [TestMethod]
@@ -44,7 +44,7 @@ public sealed class QemuRunnerTests
     {
         File.WriteAllText(Path.Combine(root, "qemu.pid"), FormatProcessId(process, TimeSpan.FromMinutes(-1)));
 
-        Assert.IsFalse(QemuRunner.StopLeftover(root));
+        Assert.IsTrue(QemuRunner.StopLeftover(root), "Nothing is left.");
         Assert.IsFalse(process.HasExited);
     });
 
@@ -53,10 +53,10 @@ public sealed class QemuRunnerTests
     {
         using var self = Process.GetCurrentProcess();
         File.WriteAllText(Path.Combine(root, "qemu.pid"), FormatProcessId(self, TimeSpan.Zero));
-        Assert.IsFalse(QemuRunner.StopLeftover(root));
+        Assert.IsTrue(QemuRunner.StopLeftover(root));
 
         File.WriteAllText(Path.Combine(root, "qemu.pid"), "not a number");
-        Assert.IsFalse(QemuRunner.StopLeftover(root));
+        Assert.IsTrue(QemuRunner.StopLeftover(root));
     });
 
     [TestMethod]

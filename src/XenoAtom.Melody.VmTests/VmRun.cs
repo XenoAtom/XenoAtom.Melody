@@ -28,7 +28,8 @@ internal sealed class VmRun
         RepositoryRoot = FindRepositoryRoot();
         Folder = Path.Combine(RepositoryRoot, "out", "vm-tests");
         TestsFolder = Path.Combine(Folder, "tests");
-        Slots = new SemaphoreSlim(ReadVmCount());
+        Slots = new SemaphoreSlim(ReadNumber("MELODY_VM_COUNT", 3));
+        TimeoutFactor = ReadNumber("MELODY_VM_TIMEOUT_FACTOR", 1);
         Directory.CreateDirectory(Folder);
         _lock = TakeLock(Path.Combine(Folder, ".lock"));
         RemoveLeftovers();
@@ -65,6 +66,11 @@ internal sealed class VmRun
     public SemaphoreSlim Slots { get; }
 
     /// <summary>
+    /// Gets by what the limits of the waits and of the build of an image are multiplied.
+    /// </summary>
+    public int TimeoutFactor { get; }
+
+    /// <summary>
     /// Says why this computer cannot run the tests.
     /// </summary>
     /// <returns>The reason, or <see langword="null"/> when it can.</returns>
@@ -99,13 +105,13 @@ internal sealed class VmRun
         throw new DirectoryNotFoundException($"No folder above '{AppContext.BaseDirectory}' contains substrate.lock.json.");
     }
 
-    private static int ReadVmCount()
+    private static int ReadNumber(string variable, int defaultValue)
     {
-        var value = Environment.GetEnvironmentVariable("MELODY_VM_COUNT");
-        if (string.IsNullOrWhiteSpace(value)) return 3;
-        return int.TryParse(value, CultureInfo.InvariantCulture, out var count) && count > 0
-            ? count
-            : throw new InvalidOperationException($"MELODY_VM_COUNT must be a positive number, not '{value}'.");
+        var value = Environment.GetEnvironmentVariable(variable);
+        if (string.IsNullOrWhiteSpace(value)) return defaultValue;
+        return int.TryParse(value, CultureInfo.InvariantCulture, out var number) && number > 0
+            ? number
+            : throw new InvalidOperationException($"{variable} must be a positive number, not '{value}'.");
     }
 
     private static FileStream TakeLock(string path)
@@ -129,15 +135,17 @@ internal sealed class VmRun
     private void RemoveLeftovers()
     {
         if (!Directory.Exists(TestsFolder)) return;
+        var isUsed = false;
         foreach (var vmFolder in Directory.GetDirectories(TestsFolder, "vm-*", SearchOption.AllDirectories))
         {
             var options = CreateOptions(Folder);
             options.VmStateDirectory = vmFolder;
             var stateFolder = MelodyDevOrchestrator.ResolveVmStateDirectory(options, QemuProfileOptions.DetectCurrentHostPlatform());
-            QemuRunner.StopLeftover(stateFolder);
-            VmTestFolder.Delete(stateFolder); // Not always below the folder of the tests, see MelodyVm.KeepSerialLog.
+            if (QemuRunner.StopLeftover(stateFolder)) VmTestFolder.Delete(stateFolder); // Not always below the folder of the tests, see MelodyVm.KeepSerialLog.
+            else isUsed = true;
         }
 
-        VmTestFolder.Delete(TestsFolder);
+        // A test whose folder is still there gets another one.
+        if (!isUsed) VmTestFolder.Delete(TestsFolder);
     }
 }

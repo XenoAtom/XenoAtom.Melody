@@ -263,12 +263,11 @@ public sealed class QemuRunner : IAsyncDisposable, IDisposable
     /// those of the QEMU process that was started here, and when no runner uses the directory.
     /// </remarks>
     /// <param name="vmStateDirectory">The directory of the VM, as in <see cref="QemuLaunchPlan.VmStateDirectory"/>.</param>
-    /// <returns><see langword="true"/> when a process was ended.</returns>
+    /// <returns><see langword="false"/> when a runner still uses the directory, or its QEMU process did not end.</returns>
     internal static bool StopLeftover(string vmStateDirectory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(vmStateDirectory);
-        var processIdPath = Path.Combine(vmStateDirectory, ProcessIdFileName);
-        if (!File.Exists(processIdPath)) return false;
+        if (!Directory.Exists(vmStateDirectory)) return true;
 
         FileStream stateLock;
         try
@@ -282,11 +281,14 @@ public sealed class QemuRunner : IAsyncDisposable, IDisposable
 
         using (stateLock)
         {
+            var processIdPath = Path.Combine(vmStateDirectory, ProcessIdFileName);
+            if (!File.Exists(processIdPath)) return true;
+
             var parts = File.ReadAllText(processIdPath).Split(' ', StringSplitOptions.TrimEntries);
             if (parts.Length != 2 || !int.TryParse(parts[0], CultureInfo.InvariantCulture, out var processId) ||
                 !long.TryParse(parts[1], CultureInfo.InvariantCulture, out var startTicks))
             {
-                return false;
+                return true;
             }
 
             Process process;
@@ -297,12 +299,12 @@ public sealed class QemuRunner : IAsyncDisposable, IDisposable
             catch (ArgumentException)
             {
                 File.Delete(processIdPath);
-                return false;
+                return true;
             }
 
             using (process)
             {
-                if (!IsQemuStartedAt(process, new DateTime(startTicks, DateTimeKind.Utc))) return false;
+                if (!IsQemuStartedAt(process, new DateTime(startTicks, DateTimeKind.Utc))) return true;
                 Kill(process, TimeSpan.FromSeconds(5));
                 DeleteProcessIdIfEnded(processIdPath, process);
                 return process.HasExited;

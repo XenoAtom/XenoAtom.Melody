@@ -33,7 +33,7 @@ flowchart LR
 
 Each step is one plan. Tick it here when its own plan is `done`.
 
-- [ ] 1. [Boot tests](2026-12-22-services-01-boot-tests.md): one command starts the whole system in QEMU and checks it.
+- [x] 1. [Boot tests](2026-12-22-services-01-boot-tests.md): one command starts the whole system in QEMU and checks it.
 - [ ] 2. [The log service leaves PID 1](2026-12-22-services-02-log-service-leaves-pid1.md): PID 1 starts System and nothing else.
 - [ ] 3. [XenoAtom.JsonRpc 1.0](../../../XenoAtom.JsonRpc/.alta/plans/2026-12-22-json-rpc-1-0.md), in its own repository: contracts in C#, generated clients and services, on NuGet.
 - [ ] 4. [Writing a service](2026-12-22-services-04-writing-a-service.md): attributes, base library, SDK and tests without a machine.
@@ -91,6 +91,11 @@ All projects for `net11.0` compile with runtime async. It is off today. One plac
 
 > [!WARNING]
 > With NativeAOT on musl, runtime async fails on the **main thread** when many calls complete one inside the other: the runtime does not know how much stack is left there. A loop therefore runs on a thread of its own.
+
+Two habits keep the contracts simple and robust:
+
+- **`Watch…Async` gives states, not single changes.** The first value is the current state, each later one is the whole state after a change. A slow reader may skip some. The method has `[Idempotent]`, so the stream goes on by itself when the service starts again. A stream of events, such as keys, is called `Read…Async` and ends with its service.
+- **A message has at most 64 KiB.** What can become larger is a stream, whose values go in several messages, or a descriptor.
 
 ### 4. Arrays instead of spans in a method with an `await`
 

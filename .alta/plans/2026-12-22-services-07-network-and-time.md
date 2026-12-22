@@ -41,7 +41,7 @@ public interface INetwork
     Task<NetworkState> GetStateAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Gives the state now, then each time it changes.</summary>
-    IAsyncEnumerable<NetworkState> WatchStateAsync(CancellationToken cancellationToken = default);
+    [Idempotent] IAsyncEnumerable<NetworkState> WatchStateAsync(CancellationToken cancellationToken = default);
 }
 
 public sealed record NetworkState(bool IsOnline, NetworkCard[] Cards, string[] DnsServers, string[] TimeServers);
@@ -98,7 +98,7 @@ musl reads the file again for each question, so nothing has to be told to the se
 public interface ITime
 {
     Task<ClockState> GetStateAsync(CancellationToken cancellationToken = default);
-    IAsyncEnumerable<ClockState> WatchStateAsync(CancellationToken cancellationToken = default);
+    [Idempotent] IAsyncEnumerable<ClockState> WatchStateAsync(CancellationToken cancellationToken = default);
 
     [RequiresPermission("set", PermissionLevel.Restricted)]
     Task SetTimeAsync(DateTimeOffset time, CancellationToken cancellationToken = default);

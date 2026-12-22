@@ -35,7 +35,7 @@ There is no window manager yet. A surface fills the screen, the last one created
 [MelodyContract("melody.display", 1, Json = typeof(DisplayJson), MaxAttachments = 16)]
 public interface IDisplay
 {
-    IAsyncEnumerable<ScreenInfo[]> WatchScreensAsync(CancellationToken cancellationToken = default);
+    [Idempotent] IAsyncEnumerable<ScreenInfo[]> WatchScreensAsync(CancellationToken cancellationToken = default);
     Task<ImageFormats> GetFormatsAsync(CancellationToken cancellationToken = default);
     Task<ISurface> CreateSurfaceAsync(SurfaceOptions options, CancellationToken cancellationToken = default);
 
@@ -58,7 +58,7 @@ public interface ISurface : IAsyncDisposable
     /// <summary>Each frame. The fence says when the GPU has finished the image. Null: it is finished.</summary>
     [OneWay] Task PresentAsync(int image, OwnedFd? rendered, CancellationToken cancellationToken = default);
 
-    IAsyncEnumerable<SurfaceEvent> WatchEventsAsync(CancellationToken cancellationToken = default);
+    IAsyncEnumerable<SurfaceEvent> ReadEventsAsync(CancellationToken cancellationToken = default);
 }
 
 public sealed record ScreenInfo(string Name, int Width, int Height, double RefreshRate);
@@ -81,7 +81,7 @@ public interface IInput
 
     /// <summary>All events of all devices. Only the display gets this.</summary>
     [RequiresPermission("read", PermissionLevel.Restricted)]
-    IAsyncEnumerable<InputEvent> WatchAsync(CancellationToken cancellationToken = default);
+    IAsyncEnumerable<InputEvent> ReadEventsAsync(CancellationToken cancellationToken = default);
 
     // As if somebody sat at the machine. The coordinates go from 0 to 1.
     [RequiresPermission("inject", PermissionLevel.Development)] Task TypeTextAsync(string text, CancellationToken cancellationToken = default);
@@ -225,8 +225,9 @@ while (!melody.Stopping.IsCancellationRequested)
 
 `InputManager`, `EvdevReader` and `UsKeyMap` move from `XenoAtom.Melody/Input` to `XenoAtom.Melody.InputService`.
 
-- `IDevices.WatchAsync` of plan 6 says when a keyboard is plugged in. The loop reads each device when it has events, instead of 30 times per second.
+- `IDevices.WatchAsync("input")` of plan 6 says when a keyboard is plugged in. The loop reads each device when it has events, instead of 30 times per second.
 - Text and keys from the PC enter the same stream as those of a real keyboard. From there on, nothing knows the difference.
+- When `melody.input` starts again, `melody.display` releases all keys that are down, and reads the events again.
 - `KEY_POWER` calls `IServices.PowerOffAsync`. This is why the service also runs in the targets `headless` and `rescue`.
 
 ### What the image declares
@@ -251,7 +252,7 @@ while (!melody.Stopping.IsCancellationRequested)
 ```
 
 - Both services wait for `devices.ready`, so the display starts with the real driver and not with the one of the firmware.
-- **A machine without a screen is not a fault.** `melody.display` is then `Ready` with an empty list of screens, and shows the surfaces when a monitor is plugged in (`Changed` of the card in `IDevices.WatchAsync`).
+- **A machine without a screen is not a fault.** `melody.display` is then `Ready` with an empty list of screens, and shows the surfaces when a monitor is plugged in (`IDevices.WatchAsync("drm")`).
 - `ready <generation>`, the message to PID 1, no longer waits for a first frame. `Required` replaces it.
 
 ### What disappears

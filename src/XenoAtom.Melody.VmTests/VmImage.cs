@@ -37,6 +37,11 @@ public sealed class VmImage
     internal MelodyDevImage Files { get; }
 
     /// <summary>
+    /// Gets how long the build of one image may take. The first one also downloads the pinned artifacts.
+    /// </summary>
+    internal static TimeSpan BuildTimeout => TimeSpan.FromMinutes(10) * VmRun.Current.TimeoutFactor;
+
+    /// <summary>
     /// Builds an image of the current sources with another generation, for tests of updates.
     /// </summary>
     /// <param name="label">Letters, digits and dashes. Each label gives another generation.</param>
@@ -48,18 +53,44 @@ public sealed class VmImage
         return Images.GetOrAdd(label, static label => new Lazy<Task<VmImage>>(() => Task.Run(() => BuildCoreAsync(label)))).Value;
     }
 
+    /// <summary>
+    /// Builds an image, and ends the build when it takes too long. Without that, all tests would wait for it in silence.
+    /// </summary>
+    /// <param name="name">The name of the image, for the message.</param>
+    /// <param name="timeout">How long the build may take.</param>
+    /// <param name="buildAsync">Builds the image.</param>
+    /// <param name="cancellationToken">Ends the build too.</param>
+    /// <exception cref="TimeoutException">The time is over. The message says what was running.</exception>
+    internal static async Task<VmImage> BuildWithTimeoutAsync(string name, TimeSpan timeout, Func<CancellationToken, Task<VmImage>> buildAsync, CancellationToken cancellationToken = default)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(timeout);
+        try
+        {
+            return await buildAsync(limit.Token);
+        }
+        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"The build of the image '{name}' did not end within {timeout}. {exception.Message}", exception);
+        }
+    }
+
     private static VmImage Open(string folder)
         => new(MelodyDevOrchestrator.ResolveImage(VmRun.Current.CreateOptions(Path.GetFullPath(folder))), generationId: null);
 
     private static async Task<VmImage> BuildCoreAsync(string? label)
     {
-        var options = VmRun.Current.CreateOptions(Path.Combine(VmRun.Current.Folder, "images", label is null ? "default" : $"label-{label}"));
+        var name = label is null ? "default" : $"label-{label}";
+        var options = VmRun.Current.CreateOptions(Path.Combine(VmRun.Current.Folder, "images", name));
         options.GenerationLabel = label;
         await BuildLock.WaitAsync();
         try
         {
-            var result = await MelodyDevOrchestrator.BuildDevImageAsync(options, ZigProvisioner.EnsureCachedZigAsync, VmRun.Log);
-            return new VmImage(MelodyDevOrchestrator.ResolveImage(options), result.GenerationId);
+            return await BuildWithTimeoutAsync(name, BuildTimeout, async token =>
+            {
+                var result = await MelodyDevOrchestrator.BuildDevImageAsync(options, ZigProvisioner.EnsureCachedZigAsync, VmRun.Log, token);
+                return new VmImage(MelodyDevOrchestrator.ResolveImage(options), result.GenerationId);
+            });
         }
         finally
         {

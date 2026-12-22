@@ -27,6 +27,7 @@ public interface IClock
     Task SetTimeAsync(DateTimeOffset time, CancellationToken cancellationToken = default);
 
     /// <summary>Gives the state now, then each time it changes.</summary>
+    [Idempotent]   // When the service starts again, the stream goes on
     IAsyncEnumerable<ClockState> WatchStateAsync(CancellationToken cancellationToken = default);
 }
 
@@ -171,7 +172,7 @@ public sealed record ServiceCaller(string Component, uint User, string[] Permiss
 - **`Contracts`** lists what the process may open. A contract with `?` that is not in it becomes `null`.
 - **`KeepAsync`** gives System a descriptor to hold. The next instance finds it in `Descriptors` (`context.TakeDescriptor(name)`).
 - **`ServiceCaller.Current`** says in a method who calls. System stated it, no message can change it. The permissions are checked before the parameters are read (`JsonRpcOptions.Authorize`).
-- When the connection to System closes, the process ends at once.
+- When the connection to System closes (`JsonRpcConnection.Closed`), the process ends at once, also while a method runs.
 
 ### One thread, one loop
 
@@ -196,13 +197,14 @@ One turn of the loop:
 
 `Post` from another thread wakes the loop through an `eventfd`, and only when it sleeps. On Windows a semaphore replaces `epoll`, which is all that `TestMachine` needs.
 
-In development a loop that is blocked for 100 ms logs a warning with the name of the method, such as `sample.clock/setTime`. .NET cannot read the stack of another thread. When the loop never comes back, System ends the process, and the crash report has all stacks.
+In development a loop that is blocked for 100 ms logs a warning with the name of the method, such as `sample.clock/setTime`. The name comes from the `Activity` that `XenoAtom.JsonRpc` creates for each call when somebody listens. .NET cannot read the stack of another thread. When the loop never comes back, System ends the process, and the crash report has all stacks.
 
 ### The packets
 
 `PacketTransport` is the `IJsonRpcTransport` of Melody. One JSON message is one packet of a `SOCK_SEQPACKET` socket, without a header, and its descriptors travel with it. It uses `ISeqPacketTransport`, which exists in `XenoAtom.Melody/Ipc/SeqPacketChannel.cs`.
 
-- Sending tries at once. When the socket is full, it waits for `EpollEvents.Out`.
+- Sending tries at once. When the socket is full, it waits for `EpollEvents.Out`. `EPIPE` means that the packet never left: the transport reports it with `MayHaveRun = false`, and the call goes to the next connection.
+- **After `ECONNRESET` it reads on until the end.** When System refuses a connection whose first call nobody has read, the kernel reports `ECONNRESET` first and gives the reason afterwards (tried).
 - **The receive buffer of 64 KiB belongs to the loop, not to the connection.** The transport takes it when its socket can be read, and gives it back when the socket is empty. So 20 connections need one buffer.
 - A contract with `MaxAttachments = 0` tells the kernel to refuse descriptors (`SO_PASSRIGHTS`, new in `UnixSocket`).
 - `OwnedFdConverter` writes `{"$fd":0}`. It is registered once for all contracts: `[assembly: JsonRpcAttachment(typeof(OwnedFd), typeof(OwnedFdConverter))]`.
@@ -287,7 +289,14 @@ Members that are empty are left out. The C# types of this file (`ServiceManifest
 
 ### What a client sees when the service starts again
 
-`MelodyClient.Open<T>()` returns at once and opens nothing. The first call does. When a connection has ended, the next call opens a new one, and waits there until the new instance reads it. Everything else (`Unavailable`, `MayHaveRun`, `[Idempotent]`) comes with `XenoAtom.JsonRpc`.
+`MelodyClient.Open<T>()` returns at once and opens nothing. The first call does. When a connection has ended, the next call opens a new one, and waits there until the new instance reads it. The rest comes with `XenoAtom.JsonRpc`:
+
+| Open when the connection ended | What the client sees |
+| :--- | :--- |
+| A call that has certainly not run | Nothing: it goes to the new instance |
+| A call or a stream with `[Idempotent]` | Nothing: it is asked again |
+| Another call or stream | `Unavailable`, with `MayHaveRun` |
+| Any call, when System refuses the connection | The reason, such as `Denied` and the missing permission |
 
 ## Steps
 
@@ -318,7 +327,7 @@ Members that are empty are left out. The C# types of this file (`ServiceManifest
 | `Clock.Tests`, on Windows | Synchronization, `Denied` without the permission `set`, a stream that shows only the latest value to a slow reader, a restart during a call and during a stream, a stop during a call |
 | Loop | Order of posted work, a timer while the loop sleeps, 100,000 posts from four threads, no wake-up when it is not needed (count the `eventfd` writes) |
 | Generator, analyzers, task | Each error once. The `service.json` of the clock equals a committed text. |
-| Packets, on Linux | 64 KiB message, 16 descriptors, a full socket, a peer that ends. The number of open descriptors in `/proc/self/fd` is the same before and after, also with cancelled and refused calls. |
+| Packets, on Linux | 64 KiB message, 16 descriptors, a full socket, a peer that ends, a refused connection that gives its reason. The number of open descriptors in `/proc/self/fd` is the same before and after, also with cancelled and refused calls. |
 | Real process, on Linux | The test starts `dotnet Clock.Service.dll` with `LinuxSpawn` and two socket pairs, calls it, stops it, and prints the time until it was ready |
 
 - [ ] `dotnet test -c Release` in `src` passes on Windows, and the VM of [plan 1](2026-12-22-services-01-boot-tests.md) runs the Linux tests of the new projects too.

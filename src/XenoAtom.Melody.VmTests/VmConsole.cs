@@ -83,6 +83,7 @@ public sealed class VmConsole : IAsyncDisposable
     public async Task<string> RunAsync(string command, TimeSpan? timeout = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(command);
+        ThrowIfEnded();
         var start = _position;
         var limit = GetTimeout(timeout);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_settings.CancellationToken);
@@ -109,6 +110,14 @@ public sealed class VmConsole : IAsyncDisposable
         await _input.DisposeAsync();
         _input = null;
         await _drain;
+    }
+
+    /// <summary>
+    /// Fails with the last lines of the console when QEMU has ended.
+    /// </summary>
+    internal void ThrowIfEnded()
+    {
+        if (_settings.WhyEnded() is { } reason) throw Fail(reason);
     }
 
     /// <summary>

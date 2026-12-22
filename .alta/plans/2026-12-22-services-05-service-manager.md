@@ -184,7 +184,7 @@ public interface IServices
 {
     Task<ServiceStatus[]> ListAsync(CancellationToken cancellationToken = default);
     Task<ServiceExplanation> ExplainAsync(string service, CancellationToken cancellationToken = default);
-    IAsyncEnumerable<ServiceStatus> WatchAsync(CancellationToken cancellationToken = default);
+    [Idempotent] IAsyncEnumerable<ServiceStatus[]> WatchAsync(CancellationToken cancellationToken = default);   // All services
     Task<BootTrace> GetBootTraceAsync(CancellationToken cancellationToken = default);
 
     [RequiresPermission("control", PermissionLevel.Restricted)] Task StartAsync(string service, CancellationToken cancellationToken = default);
@@ -367,7 +367,7 @@ Steps 5, 6 and 8 join them and stay with the owner.
 | :--- | :--- | :--- |
 | Order at the boot | None is declared. Everything starts at once, and calls wait in the socket. | A client does not need to know if its provider runs |
 | `Requires` and `After`, as in systemd | Not offered | Conditions describe the state of the machine, the connections do the rest |
-| Clients of a service that restarts | Keep running | They get `Unavailable`, and the next call opens a new connection |
+| Clients of a service that restarts | Keep running | The next call opens a new connection. Only what may have run fails, with `Unavailable`. |
 | Services inside the generation | Yes | One hash list, one rollback. Plan 10 adds services that are installed separately. |
 | Who creates the sockets for logs | System, for every process | They exist before the log service runs, and survive it |
 

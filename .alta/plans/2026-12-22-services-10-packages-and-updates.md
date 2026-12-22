@@ -140,7 +140,7 @@ public interface IUpdate
     Task ConfirmImageAsync(CancellationToken cancellationToken = default);
     Task RollBackImageAsync(CancellationToken cancellationToken = default);
 
-    IAsyncEnumerable<UpdateState> WatchAsync(int operation, CancellationToken cancellationToken = default);
+    [Idempotent] IAsyncEnumerable<UpdateState> WatchAsync(int operation, CancellationToken cancellationToken = default);
 }   // Methods that change something: [RequiresPermission("install", PermissionLevel.Restricted)]
 
 public sealed record PackageCheck(string Id, string Version, string? InstalledVersion, string Source, RequestedRight[] Rights, string[] Errors);

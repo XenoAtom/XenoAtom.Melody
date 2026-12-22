@@ -110,10 +110,17 @@ internal sealed class VmTestFolder
             if (File.Exists(vm.SerialLogPath)) _context.AddResultFile(vm.SerialLogPath);
             if (File.Exists(vm.LastScreenPath))
             {
-                var screenshot = System.IO.Path.Combine(vm.Folder, "screenshot.png");
-                await File.WriteAllBytesAsync(screenshot, PpmToPngConverter.Convert(await File.ReadAllBytesAsync(vm.LastScreenPath)));
-                File.Delete(vm.LastScreenPath);
-                _context.AddResultFile(screenshot);
+                try
+                {
+                    var screenshot = System.IO.Path.Combine(vm.Folder, "screenshot.png");
+                    await File.WriteAllBytesAsync(screenshot, PpmToPngConverter.Convert(await File.ReadAllBytesAsync(vm.LastScreenPath)));
+                    File.Delete(vm.LastScreenPath);
+                    _context.AddResultFile(screenshot);
+                }
+                catch (InvalidDataException exception)
+                {
+                    _context.WriteLine($"{vm.LastScreenPath}: {exception.Message}"); // QEMU ended while it wrote the picture.
+                }
             }
         }
     }

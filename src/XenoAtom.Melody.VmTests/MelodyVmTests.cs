@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 
@@ -40,6 +41,36 @@ public sealed class MelodyVmTests : VmTest
     {
         await using var vm = await MelodyVm.StartAsync(new());
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => MelodyVm.StartAsync(new()));
+    }
+
+    [TestMethod]
+    public async Task Does_not_talk_to_another_program_after_the_end_of_QEMU()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Inconclusive("QEMU has ports only on Windows, and sockets with a path elsewhere.");
+        await using var vm = await MelodyVm.StartAsync(new());
+        using (var qemu = Process.GetProcessById(vm.ProcessId!.Value))
+        {
+            qemu.Kill();
+            await qemu.WaitForExitAsync();
+        }
+
+        // Windows gives the port back a moment later. When somebody else gets it first, the result must be the same.
+        using var other = new TcpListener(IPEndPoint.Parse(vm.DevChannelEndpoint));
+        for (var attempt = 0; attempt < 50 && !other.Server.IsBound; attempt++)
+        {
+            try
+            {
+                other.Start();
+            }
+            catch (SocketException)
+            {
+                await Task.Delay(100);
+            }
+        }
+
+        var failure = await Assert.ThrowsExactlyAsync<AssertFailedException>(vm.InspectAsync);
+        Assert.Contains("QEMU has ended", failure.Message);
+        Assert.Contains(vm.SerialLogPath, failure.Message);
     }
 
     [TestMethod]
