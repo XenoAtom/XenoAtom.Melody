@@ -186,7 +186,7 @@ internal sealed class LogServiceHost : IDisposable
     /// <param name="boot">0 for this boot, -1 for the one before.</param>
     /// <param name="warningsOnly">Leaves out the messages below a warning.</param>
     /// <param name="count">The maximum number of messages.</param>
-    internal string Query(int boot, bool warningsOnly, int count = 100)
+    internal string Query(int boot, bool warningsOnly, int count)
     {
         lock (_lock)
         {

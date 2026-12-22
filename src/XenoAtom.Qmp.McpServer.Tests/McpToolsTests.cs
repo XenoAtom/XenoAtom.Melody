@@ -247,6 +247,14 @@ public sealed class McpToolsTests
                 return (true, """{"protocolVersion":1,"generation":"gen-42","display":{"width":1920,"height":1080,"backend":"lavapipe"},"services":[{"name":"broker","state":"running","pid":2}]}""", null);
             }
 
+            if (op == "logs")
+            {
+                Assert.AreEqual(-1, payload!.Value.GetProperty("boot").GetInt32());
+                Assert.IsTrue(payload.Value.GetProperty("warningsOnly").GetBoolean());
+                Assert.AreEqual(20, payload.Value.GetProperty("count").GetInt32());
+                return (true, """{"text":"The boot of 2026-12-22 ended normally.\n[melody.init] a warning"}""", null);
+            }
+
             if (op == "sync")
             {
                 string manifestSha = payload!.Value.GetProperty("manifestSha256").GetString()!;
@@ -275,7 +283,7 @@ public sealed class McpToolsTests
 
         try
         {
-            // 1. Dev channel DISABLED by default: guest_inspect works, guest_sync and guest_rebuild MUST be rejected!
+            // 1. Dev channel DISABLED by default: guest_inspect and guest_logs work, guest_sync and guest_rebuild MUST be rejected!
             await using (var lockedSession = new QemuSessionManager(new McpServerConfig
             {
                 GuestChannelEndpoint = $"{guestServer.EndPoint.Address}:{guestServer.EndPoint.Port}",
@@ -290,6 +298,11 @@ public sealed class McpToolsTests
                 StringAssert.Contains(((TextContentBlock)inspectRes.Content[0]).Text, "gen-42");
                 Assert.AreEqual(1920, lockedSession.DisplayWidth);
                 Assert.AreEqual(1080, lockedSession.DisplayHeight);
+
+                CallToolResult logs = await lockedTools.GuestLogsAsync(boot: -1, warningsOnly: true, count: 20);
+                Assert.IsFalse(logs.IsError == true);
+                Assert.AreEqual("The boot of 2026-12-22 ended normally.\n[melody.init] a warning", ((TextContentBlock)logs.Content[0]).Text);
+                Assert.IsTrue((await lockedTools.GuestLogsAsync(boot: 1)).IsError == true, "There is no boot after this one.");
 
                 CallToolResult blockedSync = await lockedTools.GuestSyncAsync(["src/App.cs"]);
                 Assert.IsTrue(blockedSync.IsError == true);

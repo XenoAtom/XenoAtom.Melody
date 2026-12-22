@@ -60,6 +60,17 @@ public sealed record GuestInspectResult(
     JsonElement? UiTree);
 
 /// <summary>
+/// Request payload for <c>guest_logs</c>.
+/// </summary>
+internal sealed record GuestLogsRequestPayload(int Boot, bool WarningsOnly, int Count);
+
+/// <summary>
+/// Result returned by <c>guest_logs</c>.
+/// </summary>
+/// <param name="Text">A line about the boot, then its messages in the order of their time.</param>
+public sealed record GuestLogsResult(string Text);
+
+/// <summary>
 /// Single staged file entry transferred over the dev channel during <c>guest_sync</c>.
 /// </summary>
 internal sealed record GuestSyncFileEntry(string RelativePath, string Sha256, long SizeBytes, string ContentBase64);
@@ -219,6 +230,30 @@ public sealed class MelodyGuestChannelClient : IAsyncDisposable
         JsonElement response = await SendRequestAsync("inspect", payload, cancellationToken).ConfigureAwait(false);
         return response.Deserialize(McpJsonContext.Default.GuestInspectResult)
             ?? throw new InvalidDataException("Guest channel 'inspect' returned null payload.");
+    }
+
+    /// <summary>
+    /// Reads the latest messages of PID 1, System, the kernel and the services that the guest stored for a boot.
+    /// </summary>
+    /// <param name="boot">0 for the running boot, -1 for the one before.</param>
+    /// <param name="warningsOnly">Whether to leave out the messages below a warning.</param>
+    /// <param name="count">The maximum number of messages. The guest returns at most 1000.</param>
+    /// <param name="cancellationToken">A cancellation token.</param>
+    /// <returns>The messages as text.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="boot"/> is positive or <paramref name="count"/> is less than 1.</exception>
+    /// <exception cref="InvalidDataException">Thrown when the guest returns no text.</exception>
+    public async Task<GuestLogsResult> LogsAsync(int boot = 0, bool warningsOnly = false, int count = 100, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(boot, 0);
+        ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
+        JsonElement payload = JsonSerializer.SerializeToElement(
+            new GuestLogsRequestPayload(boot, warningsOnly, count),
+            McpJsonContext.Default.GuestLogsRequestPayload);
+
+        JsonElement response = await SendRequestAsync("logs", payload, cancellationToken).ConfigureAwait(false);
+        return response.Deserialize(McpJsonContext.Default.GuestLogsResult) is { Text: not null } result
+            ? result
+            : throw new InvalidDataException("Guest channel 'logs' returned no text.");
     }
 
     /// <summary>

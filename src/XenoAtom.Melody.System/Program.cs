@@ -45,6 +45,7 @@ public static class Program
             // process and stores what is left.
             var logService = new LogServiceHost();
             logService.Start();
+            options.LogQuery = logService.Query;
             await using var host = new MelodySystemHost(options);
             using var cts = new CancellationTokenSource();
             using PosixSignalRegistration? sigTerm = TryRegisterSignal(PosixSignal.SIGTERM, () =>

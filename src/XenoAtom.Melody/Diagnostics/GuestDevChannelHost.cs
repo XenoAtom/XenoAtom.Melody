@@ -62,6 +62,17 @@ public sealed record GuestInspectResult(
     JsonElement? UiTree);
 
 /// <summary>
+/// Request payload for <c>guest_logs</c>.
+/// </summary>
+internal sealed record GuestLogsRequestPayload(int Boot = 0, bool WarningsOnly = false, int Count = 100);
+
+/// <summary>
+/// Result returned by <c>guest_logs</c>.
+/// </summary>
+/// <param name="Text">A line about the boot, then its messages in the order of their time.</param>
+public sealed record GuestLogsResult(string Text);
+
+/// <summary>
 /// Single staged file entry transferred over the dev channel during <c>guest_sync</c>.
 /// </summary>
 internal sealed record GuestSyncFileEntry(string RelativePath, string Sha256, long SizeBytes, string ContentBase64);
@@ -150,6 +161,12 @@ public sealed class GuestDevChannelHostOptions
     /// <summary>Gets or sets the callback serving read-only <c>guest_inspect</c> snapshots.</summary>
     public required Func<bool, CancellationToken, Task<GuestInspectResult>> InspectHandler { get; init; }
 
+    /// <summary>
+    /// Gets or sets the optional callback serving read-only <c>guest_logs</c> requests: the boot (0 for this one, -1 for the one before),
+    /// whether to leave out the messages below a warning, and the maximum number of messages.
+    /// </summary>
+    public Func<int, bool, int, CancellationToken, Task<GuestLogsResult>>? LogsHandler { get; init; }
+
     /// <summary>Gets or sets the optional callback serving <c>guest_rebuild</c> when <see cref="DevChannelEnabled"/> is <see langword="true"/>.</summary>
     public Func<string?, bool, CancellationToken, Task<GuestRebuildResult>>? RebuildHandler { get; init; }
 }
@@ -157,7 +174,7 @@ public sealed class GuestDevChannelHostOptions
 /// <summary>
 /// Guest-side framed server matching <c>XenoAtom.Qmp.McpServer.MelodyGuestChannelClient</c> byte-for-byte
 /// over <c>/dev/virtio-ports/org.xenoatom.melody.dev</c> or an injected <see cref="Stream"/>.
-/// Serves <c>inspect</c>, <c>sync</c> (staged atomic writes with path/symlink escape rejection and SHA-256 verification),
+/// Serves <c>inspect</c>, <c>logs</c>, <c>sync</c> (staged atomic writes with path/symlink escape rejection and SHA-256 verification),
 /// and <c>rebuild</c> (strictly gated on <see cref="GuestDevChannelHostOptions.DevChannelEnabled"/>).
 /// </summary>
 public sealed class GuestDevChannelHost
@@ -199,6 +216,7 @@ public sealed class GuestDevChannelHost
             MaxFrameBytes = options.MaxFrameBytes,
             MaxSyncTotalBytes = options.MaxSyncTotalBytes,
             InspectHandler = options.InspectHandler,
+            LogsHandler = options.LogsHandler,
             RebuildHandler = options.RebuildHandler,
         };
     }
@@ -296,6 +314,7 @@ public sealed class GuestDevChannelHost
                 return request.Op switch
                 {
                     "inspect" => await HandleInspectAsync(request, cancellationToken).ConfigureAwait(false),
+                    "logs" => await HandleLogsAsync(request, cancellationToken).ConfigureAwait(false),
                     "sync" => HandleSync(request, cancellationToken),
                     "rebuild" => await HandleRebuildAsync(request, cancellationToken).ConfigureAwait(false),
                     _ => new GuestChannelResponseEnvelope(ProtocolVersion, request.Id, false, $"Unknown guest channel operation '{request.Op}'.", null),
@@ -327,6 +346,25 @@ public sealed class GuestDevChannelHost
 
         GuestInspectResult result = await _options.InspectHandler(includeUiTree, cancellationToken).ConfigureAwait(false);
         JsonElement resultElement = JsonSerializer.SerializeToElement(result, MelodyJsonContext.Default.GuestInspectResult);
+        return new GuestChannelResponseEnvelope(ProtocolVersion, request.Id, true, null, resultElement);
+    }
+
+    private async Task<GuestChannelResponseEnvelope> HandleLogsAsync(
+        GuestChannelRequestEnvelope request,
+        CancellationToken cancellationToken)
+    {
+        if (_options.LogsHandler is null)
+        {
+            return new GuestChannelResponseEnvelope(ProtocolVersion, request.Id, false, "The guest has no log to read.", null);
+        }
+
+        GuestLogsRequestPayload? payload = request.Payload is { ValueKind: JsonValueKind.Object } payloadElement
+            ? payloadElement.Deserialize(MelodyJsonContext.Default.GuestLogsRequestPayload)
+            : null;
+        payload ??= new GuestLogsRequestPayload();
+
+        GuestLogsResult result = await _options.LogsHandler(payload.Boot, payload.WarningsOnly, payload.Count, cancellationToken).ConfigureAwait(false);
+        JsonElement resultElement = JsonSerializer.SerializeToElement(result, MelodyJsonContext.Default.GuestLogsResult);
         return new GuestChannelResponseEnvelope(ProtocolVersion, request.Id, true, null, resultElement);
     }
 

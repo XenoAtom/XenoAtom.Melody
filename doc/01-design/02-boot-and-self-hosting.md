@@ -129,7 +129,7 @@ flowchart LR
 
 In a stateless boot the database is in memory, and lost at the restart. A first boot from a USB stick with a data partition stores the log there, including the messages from before the partition was formatted. An installation starts a new database on the new disk, with all messages of this boot that the kernel log still has.
 
-In the recovery console, `logs` reads the kernel log and works without the service. It shows the last 100 messages of this boot: what PID 1, Stage 2 and the kernel said before the failure. `logs warnings` shows only warnings and errors. The console has no access to the boots before.
+In the recovery console, `logs` reads the kernel log and works without the service. It shows the last 100 messages of this boot: what PID 1, Stage 2 and the kernel said before the failure. `logs warnings` shows only warnings and errors. The console has no access to the boots before: Stage 2 answers for them with the operation `logs` of the development channel, which is the tool [`guest_logs`](06-build-qemu-and-mcp.md#qmp-and-mcp).
 
 ### Failures of PID 1
 

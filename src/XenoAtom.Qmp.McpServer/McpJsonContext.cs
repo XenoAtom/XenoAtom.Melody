@@ -21,6 +21,8 @@ namespace XenoAtom.Qmp.McpServer;
 [JsonSerializable(typeof(GuestInspectResult))]
 [JsonSerializable(typeof(GuestDisplayInfo))]
 [JsonSerializable(typeof(GuestServiceInfo))]
+[JsonSerializable(typeof(GuestLogsRequestPayload))]
+[JsonSerializable(typeof(GuestLogsResult))]
 [JsonSerializable(typeof(GuestSyncRequestPayload))]
 [JsonSerializable(typeof(GuestSyncFileEntry))]
 [JsonSerializable(typeof(GuestSyncResult))]
