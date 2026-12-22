@@ -115,6 +115,7 @@
     { "name": "epoll_create1", "csharpName": "EpollCreate1", "category": "io" },
     { "name": "epoll_ctl", "csharpName": "EpollCtl", "category": "io" },
     { "name": "epoll_pwait2", "csharpName": "EpollPWait2", "category": "io" },
+    { "name": "ppoll", "csharpName": "PPoll", "category": "io" },
     { "name": "eventfd2", "csharpName": "EventFd2", "category": "io" },
     { "name": "timerfd_create", "csharpName": "TimerFdCreate", "category": "io" },
     { "name": "timerfd_settime", "csharpName": "TimerFdSetTime", "category": "io" },
@@ -174,6 +175,7 @@
     "umount2",
     "exit_group",
     "waitid",
+    "ppoll",
     "openat",
     "dup3",
     "pipe2",
@@ -347,6 +349,16 @@
       "payloadSize": 4,
       "encoded": 1074021776,
       "header": "uapi/linux/input.h"
+    },
+    {
+      "name": "PIDFD_GET_INFO",
+      "direction": "ReadWrite",
+      "magic": "\u00ff",
+      "number": 11,
+      "payloadType": "struct pidfd_info",
+      "payloadSize": 88,
+      "encoded": 3227057931,
+      "header": "uapi/linux/pidfd.h"
     }
   ],
   "structs": [
@@ -469,6 +481,20 @@
       "header": "uapi/linux/sched.h",
       "x86_64": { "size": 88, "alignment": 8, "fieldOffsets": { "flags": 0, "pidfd": 8, "exit_signal": 32, "cgroup": 80 } },
       "aarch64": { "size": 88, "alignment": 8, "fieldOffsets": { "flags": 0, "pidfd": 8, "exit_signal": 32, "cgroup": 80 } }
+    },
+    {
+      "name": "struct pidfd_info",
+      "csharpType": "XenoAtom.Linux.Process.PidFdInfo",
+      "header": "uapi/linux/pidfd.h",
+      "x86_64": { "size": 88, "alignment": 8, "fieldOffsets": { "mask": 0, "cgroupid": 8, "pid": 16, "exit_code": 60, "coredump_mask": 64, "supported_mask": 80 } },
+      "aarch64": { "size": 88, "alignment": 8, "fieldOffsets": { "mask": 0, "cgroupid": 8, "pid": 16, "exit_code": 60, "coredump_mask": 64, "supported_mask": 80 } }
+    },
+    {
+      "name": "struct pollfd",
+      "csharpType": "XenoAtom.Linux.IO.PollFd",
+      "header": "uapi/asm-generic/poll.h",
+      "x86_64": { "size": 8, "alignment": 4, "fieldOffsets": { "fd": 0, "events": 4, "revents": 6 } },
+      "aarch64": { "size": 8, "alignment": 4, "fieldOffsets": { "fd": 0, "events": 4, "revents": 6 } }
     },
     {
       "name": "struct siginfo",

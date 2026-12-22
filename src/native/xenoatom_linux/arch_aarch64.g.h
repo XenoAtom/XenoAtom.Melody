@@ -26,6 +26,7 @@
 #define XL_SYS_pipe2                  59
 #define XL_SYS_read                   63
 #define XL_SYS_write                  64
+#define XL_SYS_ppoll                  73
 #define XL_SYS_capget                 90
 #define XL_SYS_capset                 91
 #define XL_SYS_exit_group             94

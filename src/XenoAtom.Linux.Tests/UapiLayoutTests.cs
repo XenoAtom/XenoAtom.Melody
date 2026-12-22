@@ -94,6 +94,19 @@ public sealed class UapiLayoutTests
         Assert.AreEqual(32, OffsetOf<CloneArgs>(nameof(CloneArgs.ExitSignal)));
         Assert.AreEqual(80, OffsetOf<CloneArgs>(nameof(CloneArgs.Cgroup)));
 
+        Assert.AreEqual(88, Unsafe.SizeOf<PidFdInfo>());
+        Assert.AreEqual(0, OffsetOf<PidFdInfo>(nameof(PidFdInfo.Mask)));
+        Assert.AreEqual(8, OffsetOf<PidFdInfo>(nameof(PidFdInfo.CgroupId)));
+        Assert.AreEqual(16, OffsetOf<PidFdInfo>(nameof(PidFdInfo.Pid)));
+        Assert.AreEqual(60, OffsetOf<PidFdInfo>(nameof(PidFdInfo.ExitStatus)));
+        Assert.AreEqual(64, OffsetOf<PidFdInfo>(nameof(PidFdInfo.CoreDumpMask)));
+        Assert.AreEqual(80, OffsetOf<PidFdInfo>(nameof(PidFdInfo.Supported)));
+        Assert.AreEqual(0xC058FF0Bu, PidFd.IoctlGetInfo);
+
+        Assert.AreEqual(8, Unsafe.SizeOf<PollFd>());
+        Assert.AreEqual(4, OffsetOf<PollFd>(nameof(PollFd.Events)));
+        Assert.AreEqual(6, OffsetOf<PollFd>(nameof(PollFd.ReturnedEvents)));
+
         Assert.AreEqual(128, Unsafe.SizeOf<SigInfo>());
         Assert.AreEqual(16, Unsafe.SizeOf<RLimit64>());
         Assert.AreEqual(112, Unsafe.SizeOf<LinuxSysInfo>());

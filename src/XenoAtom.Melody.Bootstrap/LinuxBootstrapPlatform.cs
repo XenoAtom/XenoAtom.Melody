@@ -28,11 +28,11 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
     private readonly GenerationStore _generationStore;
     private readonly BuildWorkerOptions _buildOptions;
+    private readonly CgroupManager _cgroupManager;
     private readonly ComponentSupervisor _supervisor;
     private readonly BoundedRingLogger _logger;
     private readonly DeviceManager _deviceManager;
     private readonly EarlySystemInit _earlySystem = new();
-    private ISystemProcessHandle? _activeSystem;
     private string? _kernelRelease;
     private string? _osImageDevice;
     private bool _reloadImageModules;
@@ -44,7 +44,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         GenerationStore generationStore,
         BuildWorkerOptions buildOptions,
         BoundedRingLogger logger,
-        ComponentSupervisor? supervisor = null,
+        CgroupManager? cgroupManager = null,
         ModuleLoader? moduleLoader = null,
         DeviceManager? deviceManager = null)
     {
@@ -55,7 +55,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         _generationStore = generationStore;
         _buildOptions = buildOptions;
         _logger = logger;
-        _supervisor = supervisor ?? new ComponentSupervisor();
+        _cgroupManager = cgroupManager ?? new CgroupManager();
+        _supervisor = new ComponentSupervisor(_cgroupManager);
         _deviceManager = deviceManager ?? new DeviceManager(moduleLoader: moduleLoader, logger: logger);
     }
 
@@ -743,9 +744,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             ExtraFdMappings = consoleFds,
         };
 
-        SupervisedProcess process = _supervisor.Launch(spec);
-        _activeSystem = new SupervisedSystemProcessHandle(process, () => _activeSystem = null);
-        return _activeSystem;
+        return new SupervisedSystemProcessHandle(_supervisor.Launch(spec), _cgroupManager);
     }
 
     /// <inheritdoc />
@@ -756,22 +755,14 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             return 0;
         }
 
-        return ReapUnownedChildren(PeekExitedChild, ReapChild, _activeSystem?.Pid);
-    }
-
-    internal static int ReapUnownedChildren(Func<int> peek, Func<int, bool> reap, int? managedPid)
-    {
+        // waitid only returns orphans: the kernel reaps what Melody spawned (CLONE_AUTOREAP), so this never takes the exit
+        // status of Stage 2, a build worker or a formatter.
         int reaped = 0;
-        while (reaped < 1024)
-        {
-            int pid = peek();
-            if (pid <= 0 || pid == managedPid || !reap(pid)) break;
-            reaped++;
-        }
+        while (reaped < 1024 && TryReapChild()) reaped++;
         return reaped;
     }
 
-    private static unsafe int PeekExitedChild()
+    private static unsafe bool TryReapChild()
     {
         while (true)
         {
@@ -781,7 +772,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
                 PAll,
                 0,
                 (nint)(&info),
-                (int)(WaitIdOptions.Exited | WaitIdOptions.NoHang | WaitIdOptions.NoWait),
+                (int)(WaitIdOptions.Exited | WaitIdOptions.NoHang),
                 0);
 
             if (LinuxError.TryGetError(raw, out LinuxError err))
@@ -792,24 +783,11 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
                 }
 
                 // ECHILD or any terminal error stops reaping loop.
-                return 0;
+                return false;
             }
 
-            if (info.Pid <= 0)
-            {
-                return 0;
-            }
-
-            return info.Pid;
+            return info.Pid > 0;
         }
-    }
-
-    private static unsafe bool ReapChild(int pid)
-    {
-        SigInfo info = default;
-        nint reap = LinuxSyscall.Syscall5(LinuxSyscallId.WaitId, 1 /* P_PID */, pid,
-            (nint)(&info), (int)(WaitIdOptions.Exited | WaitIdOptions.NoHang), 0);
-        return !LinuxError.TryGetError(reap, out _) && info.Pid > 0;
     }
 
     /// <inheritdoc />
@@ -858,12 +836,12 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     private sealed class SupervisedSystemProcessHandle : ISystemProcessHandle
     {
         private readonly SupervisedProcess _process;
-        private readonly Action _onDispose;
+        private readonly CgroupManager _cgroupManager;
 
-        public SupervisedSystemProcessHandle(SupervisedProcess process, Action onDispose)
+        public SupervisedSystemProcessHandle(SupervisedProcess process, CgroupManager cgroupManager)
         {
             _process = process;
-            _onDispose = onDispose;
+            _cgroupManager = cgroupManager;
         }
 
         public int Pid => _process.Pid;
@@ -875,22 +853,25 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
         public bool TryPollExit(out int exitCode)
         {
-            if (_process.TryPollExit(out SigInfo info))
-            {
-                exitCode = info.ChildCode == ChildWaitCode.Exited ? info.Status : 128 + info.Status;
-                return true;
-            }
-
-            exitCode = 0;
-            return false;
+            bool exited = _process.TryPollExit(out ProcessExitStatus status);
+            exitCode = status.ExitCode;
+            return exited;
         }
 
-        public void StopAndCleanup() => _process.StopAndReap();
-
-        public void Dispose()
+        public void StopAndCleanup()
         {
-            _process.Dispose();
-            _onDispose();
+            try
+            {
+                // When Stage 2 has already exited, include its cgroup in the same drain budget.
+                if (!_process.TryPollExit(out _)) _process.StopAndReap();
+            }
+            finally
+            {
+                // Even if Stage 2's own group failed to drain, try every component it left behind.
+                _cgroupManager.KillAndRemoveAllCgroups(TimeSpan.FromSeconds(3));
+            }
         }
+
+        public void Dispose() => _process.Dispose();
     }
 }

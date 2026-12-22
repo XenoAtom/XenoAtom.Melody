@@ -40,6 +40,7 @@
 #define XL_SYS_exit_group             231
 #define XL_SYS_waitid                 247
 #define XL_SYS_openat                 257
+#define XL_SYS_ppoll                  271
 #define XL_SYS_dup3                   292
 #define XL_SYS_pipe2                  293
 #define XL_SYS_prlimit64              302

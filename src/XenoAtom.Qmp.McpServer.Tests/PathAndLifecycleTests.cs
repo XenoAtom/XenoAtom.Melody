@@ -97,10 +97,12 @@ public sealed class PathAndLifecycleTests
         {
             Task capture = session.CaptureScreenshotAsync();
             await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Task queued = session.GetStatusAsync();
+            // Several waiters: the capture can hand its lock to one of them before that one sees its own cancellation.
+            Task[] queued = [.. Enumerable.Range(0, 64).Select(_ => session.GetStatusAsync())];
             await session.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
             await Assert.ThrowsAsync<OperationCanceledException>(() => capture);
-            await Assert.ThrowsAsync<OperationCanceledException>(() => queued);
+            foreach (Task operation in queued)
+                await Assert.ThrowsAsync<OperationCanceledException>(() => operation);
             Assert.IsFalse(Directory.Exists(session.ScreenshotDirectory));
         }
         finally

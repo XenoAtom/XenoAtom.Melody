@@ -847,9 +847,9 @@ public sealed class DemoAppLauncher
         while (Environment.TickCount64 < deadline)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (process.TryPollExit(out SigInfo info))
+            if (process.TryPollExit(out ProcessExitStatus status))
             {
-                return info.ChildCode == ChildWaitCode.Exited ? info.Status : 128 + info.Status;
+                return status.ExitCode;
             }
 
             await Task.Delay(15, cancellationToken).ConfigureAwait(false);
