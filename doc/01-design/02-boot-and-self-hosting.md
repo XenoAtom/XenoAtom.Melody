@@ -19,7 +19,7 @@ sequenceDiagram
     participant A as Confined App (/melody/apps/id)
     K->>P: Execute /init from initramfs
     P->>P: Mount kernel FS, PnP coldplug modules, probe features
-    P->>P: pivot_root to the read-only OS image, delete the initramfs
+    P->>P: Switch to the read-only image or seal the all-in-one initramfs
     P->>P: Mount persistent /melody (or run MelodyInstaller on blank disk)
     P->>S: Launch confirmed prebuilt generation (via XenoAtom.Melody.App)
     alt Ready and remains healthy through grace interval
@@ -75,7 +75,7 @@ Pin the image SDK despite repository `latestMinor` roll-forward. `InvariantGloba
 - **Durability:** Stage on the destination filesystem, validate, flush files/directories, then rename into `gen-<id>`. One atomic record tracks pending/confirmed/previous/attempts; two symlinks are not a transaction.
 - **Activation:** Launch the resolved immutable generation, not mutable `current`. Confirm the inherited generation-bound readiness endpoint after required broker/display checks; deadlines account for cold/TCG boots.
 - **Rollback:** Retain the confirmed generation, bound retries and handle later crashes. Stop/reap the old cgroup and release devices before restart. Test power loss during activation.
-- **Limits:** Code/config rollback does not undo user state; avoid incompatible migrations. First-boot failure has no predecessor: enter immutable serial recovery (`status`, `logs`, `disks`, `install <dev>`, `rebuild`, `rollback`, `reboot`, `poweroff`). `install` copies from the OS image, so it is refused when that image is not mounted.
+- **Limits:** Code/config rollback does not undo user state; avoid incompatible migrations. First-boot failure has no predecessor: enter immutable serial recovery (`status`, `logs`, `disks`, `retry`, `install <dev>`, `rebuild`, `rollback`, `reboot`, `poweroff`). `install` needs the mounted image as its source and explicit confirmation. After success, Stage 1 launches from the newly installed disk without mounting the configured target over it.
 - **PID 1 duties:** Reap all children/orphans, reset `SIGCHLD` to `SIG_DFL` before launching managed children (so musl/CoreCLR `Process.WaitForExit` does not fail with `ECHILD`), bound early logs, sync on shutdown, and use runtime-compatible signal handling. Watching System's pidfd alone is insufficient.
 - **Prebuilt default & production split rootfs:** Standard and dev images split early boot from the OS payload: a tiny **~10 MiB** `zstd`-compressed boot initramfs (`initramfs.cpio.zst`, produced with `.NET 11` `ZstandardStream`, unpacking in ~200 ms) starts NativeAOT PID 1 `/init` in under 1 s, and switches to the pure-C#-built read-only **EROFS** OS image (`melody-os.erofs`, `melody.os=auto`) as its root, so `.NET 11`, `XenoAtom.Melody.App`, and Mesa/LLVM demand-page directly from block storage instead of copying hundreds of megabytes into tmpfs RAM. Prebuilt generations boot to `DemoApp PASS` in ~3.5 s on QEMU WHPX without compiling on boot. Opt-in cold/warm offline self-hosting (`melody.mode=selfhost`, `IsolatedBuildWorker` with `-m:1`, `NUGET_CERT_REVOCATION_MODE=offline`) also remains verified when sources and SDK are explicitly installed.
 
@@ -110,17 +110,18 @@ flowchart TD
 
 ### Switch to the Read-Only Root
 
-`RootFileSystem` leaves the initramfs as soon as the drivers of the boot disk are loaded:
+Stage 1 reads the command line from procfs, completes the early mounts and subscribes to uevents before coldplug. Once the boot disk is available:
 
-1. Mount the OS image on `/mnt/os` (`ro,nosuid,nodev`) and check that it has every mountpoint: nothing can be created in it later.
-2. Clone the mounts of early boot (`/proc`, `/sys`, `/dev`, `/run`, `/tmp`, with the ones below them) into the image with `open_tree(2)`, and mount a second view of the image on its own `/mnt/os`.
-3. `pivot_root(".", ".")` from the image, then `umount2(".", MNT_DETACH)`. This works from the initramfs since Linux 7.0, which mounts it over the immutable `nullfs`.[^nullfs] The kernel follows PID 1 for the paths it opens itself, such as firmware.
-4. Delete the files of the initramfs. PID 1 keeps running from it, so detaching it frees nothing. Only what PID 1 maps stays in memory: `/init`, `ld-musl` and `libxenoatom_linux.so` (6.3 MiB). About 9 MiB is released. PID 1 therefore does not read its own code from the boot disk. The exception is OpenSSL, which it loads from the image to verify the generations.
-5. Reopen `/dev/console` as the standard streams, so that no other process inherits a file of the initramfs.
+1. Mount the EROFS image at `/mnt/os` (`ro,nosuid,nodev`). Read both `modules.dep` files for the running release. The builder writes a sorted dependency list from the same kernel package, so an identical list means no new drivers. A missing or unreadable list fails the switch.
+2. Check the image directories relative to its root with `openat2`, refusing symlinks and mount crossings. Clone a **nonrecursive** view of the image onto its own `/mnt/os`, then **recursively** clone `/proc`, `/sys`, `/dev`, `/run` and `/tmp` into it with `open_tree` and `move_mount`. This includes devpts, shared memory and cgroup v2.
+3. From the image, call `pivot_root(".", ".")` then `umount2(".", MNT_DETACH)`. Linux 7.3 mounts the initramfs over the immutable `nullfs`, so the old root can be detached.[^nullfs] Firmware lookups follow PID 1's new root.
+4. Unlink the old files through the retained initramfs directory descriptor, never following links or crossing mounts (including bind mounts). PID 1 stays alive with its original console descriptors and mapped `/init`, musl and native shim. Detachment alone would not reclaim the other files. The reported saving (about 9 MiB) estimates the change in system-wide `Shmem`. Cleanup errors are warnings, not a reason to pivot again.
+5. If the module lists differ, reload the database and coldplug with the image's modules and firmware. The same netlink subscription remains open throughout the switch. Stage 1 drains queued events synchronously, not from a concurrent loader.
+6. Mount and seed `/melody`, then prepare the generation. For each Stage 2 launch, map a fresh devtmpfs `/dev/console` onto its three standard streams, or use `/dev/null` if opening the console failed. This never replaces PID 1's recovery streams.
 
-Clones leave the initramfs untouched until `pivot_root` succeeds. When the OS image is missing, broken or incomplete, Stage 1 stays in the writable initramfs and opens the serial recovery console there. A relaunch from the console tries the switch again. A later failure, such as a persistent disk that does not mount, opens the same console on the read-only root, which has the formatters too.
+A failed switch detaches the image and its clones, leaving the early mounts in the writable initramfs. A later storage failure opens the same recovery console on the read-only root. `retry` resumes at the failed step, without repeating completed mounts or the pivot. If seeding fails, Stage 1 detaches the new mount before retrying; it does not undo writes to a persistent disk.
 
-An initramfs that contains the whole system (`melody-builder build --with-managed-os`) has no other root to switch to. Stage 1 makes it read-only in place, with the same `/mnt/os` view and a tmpfs on `/melody`. Its files stay in memory.
+With no separate OS image, a complete initramfs (`melody-builder build --with-managed-os`) instead gets the same nonrecursive `/mnt/os` view and is sealed read-only in place with `mount_setattr`. Its files stay in memory. The same storage selection applies: persistent if configured, otherwise tmpfs.
 
 ### Mounted Filesystem Layout
 
@@ -136,18 +137,18 @@ An initramfs that contains the whole system (`melody-builder build --with-manage
 | `/run` | RAM | `tmpfs` | `size=64m,nodev,nosuid,noexec` | Volatile Stage 1/2 runtime state (`/run/melody-system`) |
 | `/tmp` | RAM | `tmpfs` | `size=256m,nodev,nosuid,noexec` (`1777`) | Volatile temporary files |
 | `/mnt/os` | same as `/` | `erofs` | `ro,nosuid,nodev` | The image without the filesystems that cover it: the seed of `/melody` (`/mnt/os/melody`) and the booted shared framework below the rollback symlinks. It is the same inode as `/`: never grant it to a component |
-| `/usr/dotnet/shared/XenoAtom.Melody.App` *(only after upgrade)* | RAM symlinks | `tmpfs` | `size=1m,nodev,nosuid,noexec` | Mounted dynamically only when `/melody/shared/` holds older persisted framework versions; symlinks both `/mnt/os/.../<booted>` and `/melody/shared/.../<older>` so rolled-back generations resolve their exact original framework closure |
+| `/usr/dotnet/shared/XenoAtom.Melody.App` *(only after upgrade)* | RAM symlinks | `tmpfs` | `ro,size=1m,nodev,nosuid,noexec` after populating | Mounted dynamically only when `/melody/shared/` holds older persisted framework versions; symlinks both `/mnt/os/.../<booted>` and `/melody/shared/.../<older>` so rolled-back generations resolve their exact original framework closure |
 | `/melody` | `MelodyData` (direct: partition 2, UEFI: partition 3) or RAM (stateless) | `ext4` (persistent) / `tmpfs` (stateless) | `nosuid,nodev` | Supervisor-owned `bin/gen-<id>/` (`XenoAtom.Melody.System.*` + `generation-manifest.json`, `boot-record.json`), `apps/<id>/` (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, `melody-app.json`), `shared/XenoAtom.Melody.App/<ver>/`, `config/` (`install-manifest.json`, policies), and per-app `state/` *(optional `src/`, `obj/`, `packages/` only when `melody.mode=selfhost` is used; GPT Partition 1 is the FAT32 `MelodyEFI` ESP, kept unmounted during normal runtime)* |
 
 ### Confined App Filesystem View (Landlock ABI v6+)
 
 Distributed applications under `/melody/apps/<id>/` (such as `melody.demo`, UID/GID `65534`) execute with `no_new_privs`, `CLONE_NEWNET`, seccomp, and a strict Landlock ruleset:
 
-- **Read-only:** `/usr/dotnet`, `/usr/lib`, `/usr/share/icu`, `/usr/share/vulkan`, `/lib`, `/etc`, `/melody/shared`, their own `/melody/apps/<id>/` directory, `/proc`, `/sys/devices/system/cpu`, `/sys/fs/cgroup`, and `/dev/{null,zero,urandom}`.
-- **Read-write:** Only their own broker-granted private directory under `/melody/state/`.
-- **Denied (`EACCES`):** `/`, `/mnt/os`, `/melody/bin`, `/melody/config`, sibling apps under `/melody/apps/*`, `/init`, `/sbin`, and raw device nodes (`/dev/dri`, `/dev/input`, `/dev/vda`, `/dev/vdb`, `/dev/virtio-ports`).
+- **Read-only:** `/usr/dotnet`, `/usr/lib`, `/usr/share/icu`, `/usr/share/vulkan`, `/lib`, `/etc`, `/melody/shared` when present, their own `/melody/apps/<id>/` directory, `/proc`, `/sys/devices/system/cpu`, `/sys/fs/cgroup`, and `/dev/{zero,urandom}`.
+- **Read-write:** Their own broker-granted private data directory under `/melody/state/` and `/dev/null`.
+- **Denied:** The demo requires a permission error opening each of `/melody/bin`, `/sbin`, `/mnt/os/melody/bin`, `/mnt/os` and `/`, and reports the last denial to the broker. A missing path does not count. Other apps' directories, system configuration and raw device nodes are not granted.
 
-The demo app checks these denials at every start and reports them to the broker. Tmpfs payload profiles are explicitly **nonpersistent**.
+Landlock rules apply to inodes. Never grant the image root: `/mnt/os` aliases `/`. Granted subtrees such as `/usr/dotnet` remain accessible through their image aliases, including the booted framework below the rollback overlay. The isolated build worker gets its runtime, sources and package feed plus writable work and staging directories, not either root. Stateless tmpfs data is **nonpersistent**.
 
 Durable V1 needs ownership, symlinks, case sensitivity, atomic rename and `fsync`. FAT32 is an ESP/archive carrier, not the build filesystem. First-boot installation is handled by `MelodyInstaller` (resolved in [Q5](07-open-questions.md#q5-persistent-storage-with-a-managed-builder)): `GptDiskFormatter` writes a pure-C# GPT table (`MelodyEFI` + `MelodyData`), triggers `BLKFLSBUF`+`BLKRRPART` via `LinuxBlockDevice`, invokes pinned Alpine `v3.25` `/sbin/mkfs.fat` and `/sbin/mke2fs` directly through `xenolinux_spawn` (zero `/bin/sh`), mounts Partition 2 onto `/melody`, migrates staged generations/symlinks, and writes `/melody/config/install-manifest.json`. For a [standalone UEFI disk](06-build-qemu-and-mcp.md#storage-and-uefi), the host has already written the GPT, ESP and OS. Stage 1 initializes only a verified blank `MelodyData` partition, using the same seeding and manifest steps. Never auto-format state after a mount failure.
 
