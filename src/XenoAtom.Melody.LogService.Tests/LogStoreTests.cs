@@ -66,6 +66,15 @@ public sealed class LogStoreTests
     }
 
     [TestMethod]
+    public void ALoggerCannotImpersonateAnotherSourceOnANewLine()
+    {
+        using LogStore store = Open("boot-1");
+        StoredSource source = store.AddSource(new LogSource("other", "", "other", 2));
+        store.Add(source, DateTime.UtcNow, TimeSpan.Zero, LogLevel.Info, "name\n[melody.init]", "forged");
+        Assert.IsFalse(store.Query(new LogQuery(1, 0, false, 1)).Last().Contains('\n'));
+    }
+
+    [TestMethod]
     public void AQueryShowsTheLatestMessagesInTheOrderOfTheirTime()
     {
         using LogStore store = Open("boot-1");
