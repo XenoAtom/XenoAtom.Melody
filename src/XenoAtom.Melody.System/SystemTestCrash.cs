@@ -9,8 +9,8 @@ namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>
 /// Crashes Stage 2 on purpose when <c>melody.test_crash=system-start</c> or <c>system-ready</c> asks, to check that PID 1 reports
-/// the crash and starts Stage 2 again or goes back to the previous generation. With <c>log-service</c> it kills the log service, to
-/// check that Stage 2 starts it again.
+/// the crash and starts Stage 2 again or goes back to the previous generation. With <c>system-hang</c> it waits instead, to check that
+/// PID 1 stops a Stage 2 that does not get ready. With <c>log-service</c> it kills the log service, to check that Stage 2 starts it again.
 /// </summary>
 internal static class SystemTestCrash
 {
@@ -25,6 +25,16 @@ internal static class SystemTestCrash
     public static void CrashAtStart(BootConfig config, string generationId)
     {
         if (IsAsked(config, "system-start", generationId)) Crash("system-start");
+    }
+
+    /// <summary>
+    /// Waits until PID 1 stops this process if <c>system-hang</c> asks.
+    /// </summary>
+    public static async Task HangAtStartAsync(BootConfig config, string generationId, CancellationToken cancellationToken)
+    {
+        if (!IsAsked(config, "system-hang", generationId)) return;
+        Log.Warn("Stage 2 does not get ready as melody.test_crash=system-hang asks.");
+        await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
 
     /// <summary>
