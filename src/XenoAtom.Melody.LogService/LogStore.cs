@@ -338,7 +338,9 @@ internal sealed class LogStore : IDisposable
     {
         // The attempt before may have failed halfway.
         lines.Clear();
-        using Statement boots = _database!.Prepare("SELECT id, started, kernel, ended FROM boot ORDER BY id DESC LIMIT 1 OFFSET ?").Bind(1, -(long)query.Boot);
+        // The copy of an earlier boot can be stored after the start of this one.
+        using Statement boots = _database!.Prepare("SELECT id, started, kernel, ended FROM boot ORDER BY id = ? DESC, id DESC LIMIT 1 OFFSET ?")
+            .Bind(1, _boot).Bind(2, -(long)query.Boot);
         if (query.Boot > 0 || !boots.Step())
         {
             lines.Add("The log has no such boot.");
@@ -527,6 +529,8 @@ internal sealed class LogStore : IDisposable
         if (_options.CopyDirectory is null) return;
         List<KernelLogCopyFile> copies = KernelLogCopyFile.List(_options.CopyDirectory, static error => Console.Error.WriteLine($"melody-log: {error}"));
         _copiedBoots.AddRange(copies.Select(static copy => copy.Header.BootId));
+        // The limit can be lower than before, or the service ended after a commit.
+        RemoveOldest();
         foreach (KernelLogCopyFile copy in copies.OrderBy(copy => copy.Header.BootId == _options.BootId))
         {
             try
@@ -540,17 +544,6 @@ internal sealed class LogStore : IDisposable
                 if (_database!.InTransaction) _database.Execute("ROLLBACK");
             }
         }
-
-        // The latest row is the running boot. A copy that could not be read when this boot started comes after it, so move it.
-        using Statement behind = _database!.Prepare("SELECT id FROM boot WHERE boot_id=? AND id < (SELECT max(id) FROM boot)").Bind(1, _options.BootId);
-        if (!behind.StepOnce(out long boot)) return;
-        _database.Execute(string.Create(CultureInfo.InvariantCulture, $"""
-            BEGIN IMMEDIATE;
-            PRAGMA defer_foreign_keys=ON;
-            UPDATE source SET boot = (SELECT max(id) + 1 FROM boot) WHERE boot = {boot};
-            UPDATE boot SET id = (SELECT max(id) + 1 FROM boot) WHERE id = {boot};
-            COMMIT
-            """));
     }
 
     private void Import(KernelLogCopyFile copy)
@@ -562,9 +555,10 @@ internal sealed class LogStore : IDisposable
             while (find.Step()) (boot, last) = (find.GetInt64(0), find.GetInt64(1));
         }
 
-        if (last >= header.LastSequence) return;
         foreach ((IReadOnlyList<KernelMessage> messages, long sequence, bool hasGap) in copy.Read(last))
         {
+            // Everything of this copy is stored.
+            if (sequence <= last) return;
             _database.Execute("BEGIN IMMEDIATE");
             if (boot == 0)
             {
@@ -589,6 +583,7 @@ internal sealed class LogStore : IDisposable
 
             using (Statement update = _database.Prepare("UPDATE boot SET kernel_sequence=? WHERE id=?").Bind(1, sequence).Bind(2, boot)) update.Step();
             _database.Execute("COMMIT");
+            last = sequence;
             RemoveOldest();
 
             StoredSource GetSource(LogSource source)

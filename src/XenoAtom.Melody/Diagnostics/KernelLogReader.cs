@@ -19,6 +19,9 @@ namespace XenoAtom.Melody.Diagnostics;
 /// <param name="Text">The text, without the lines that describe the device.</param>
 internal readonly record struct KernelRecord(long Sequence, int Facility, LogLevel Level, TimeSpan Time, string Text)
 {
+    // 1000 years. A longer time is damaged, and too large for a date.
+    private const long MaxMicroseconds = 365_250L * 24 * 60 * 60 * 1_000_000;
+
     /// <summary>
     /// Parses <c>priority,sequence,microseconds,flags[,...];text</c>. Lines after the first describe the device and are left out.
     /// </summary>
@@ -30,7 +33,7 @@ internal readonly record struct KernelRecord(long Sequence, int Facility, LogLev
         if (separator < 0) return false;
         ReadOnlySpan<byte> prefix = data[..separator];
         if (!TryReadNumber(ref prefix, out long priority) || !TryReadNumber(ref prefix, out long sequence) || !TryReadNumber(ref prefix, out long microseconds)) return false;
-        if (priority is < 0 or > int.MaxValue || sequence < 0 || microseconds is < 0 or > long.MaxValue / TimeSpan.TicksPerMicrosecond) return false;
+        if (priority is < 0 or > int.MaxValue || sequence < 0 || microseconds is < 0 or > MaxMicroseconds) return false;
 
         ReadOnlySpan<byte> text = data[(separator + 1)..];
         int end = text.IndexOf((byte)'\n');

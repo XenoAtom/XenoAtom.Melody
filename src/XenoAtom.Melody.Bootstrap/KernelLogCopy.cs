@@ -18,7 +18,7 @@ namespace XenoAtom.Melody.Bootstrap;
 /// </summary>
 /// <param name="directory">The directory of the copies. Only this process may write there: a link could make it write anywhere.</param>
 /// <param name="readerGroupId">The group that may read the copies, or <see langword="null"/> for none.</param>
-/// <param name="header">Describes the boot. The last number comes from the records.</param>
+/// <param name="header">Describes the boot.</param>
 /// <param name="read">
 /// Calls its second argument with each record: all that the kernel has if the first one is <see langword="true"/>, otherwise those after
 /// the last one that it gave.
@@ -28,15 +28,18 @@ internal sealed class KernelLogCopy(string directory, uint? readerGroupId, Kerne
     /// <summary>How many boots have a copy.</summary>
     internal const int MaxFiles = 4;
 
-    /// <summary>A copy that is larger starts again with what the kernel still has. The log service reads files up to twice as large.</summary>
+    /// <summary>A copy that is larger starts again with what the kernel still has.</summary>
     internal const long MaxAppendBytes = 8 * 1024 * 1024;
 
     private const string PartialExtension = ".tmp";
 
     private readonly string _path = Path.Combine(directory, header.BootId + KernelLogCopyHeader.Extension);
 
-    // The file has every record that was read.
-    private bool _isCurrent;
+    // What the file safely has: the number of its last record, and its length without what a failure left after it.
+    private long _last = -1, _length;
+
+    // The reader gave records that are not in the file.
+    private bool _isBehind;
 
     /// <summary>
     /// Brings the copy up to date durably. It adds the new records, so that the copy keeps those that the kernel overwrites, and
@@ -48,36 +51,33 @@ internal sealed class KernelLogCopy(string directory, uint? readerGroupId, Kerne
     internal void Update()
     {
         // An installation mounts another disk, which has no copy yet.
-        bool canAppend = _isCurrent && new FileInfo(_path) is { Exists: true, Length: < MaxAppendBytes };
-        // After a failure nobody knows which records the file has.
-        _isCurrent = false;
-        if (!canAppend || !TryAppend()) Create();
-        _isCurrent = true;
+        if (_length is 0 or >= MaxAppendBytes || !File.Exists(_path)) Create();
+        else Append();
     }
 
-    private bool TryAppend()
+    private void Append()
     {
+        bool fromStart = _isBehind;
+        _isBehind = true;
         FileStream? stream = null;
         try
         {
-            long last = CopyRecords(fromStart: false, () =>
+            long last = CopyRecords(fromStart, _last, () =>
             {
                 if (stream is not null) return stream;
                 stream = new FileStream(_path, FileMode.Open, FileAccess.Write);
-                stream.Position = stream.Length;
+                stream.SetLength(_length);
+                stream.Position = _length;
                 return stream;
             });
             if (stream is not null) Complete(stream, last);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return false;
         }
         finally
         {
             stream?.Dispose();
         }
+
+        _isBehind = false;
     }
 
     // Replaces the file, or leaves it as it is when it fails.
@@ -90,14 +90,16 @@ internal sealed class KernelLogCopy(string directory, uint? readerGroupId, Kerne
         {
             using (FileStream stream = CreateFile(partial, readerGroupId))
             {
-                stream.Write(Encoding.UTF8.GetBytes((header with { LastSequence = 0 }).Format()));
-                Complete(stream, CopyRecords(fromStart: true, () => stream));
+                stream.Write(Encoding.UTF8.GetBytes(header.Format()));
+                Complete(stream, CopyRecords(fromStart: true, after: -1, () => stream));
             }
 
             File.Move(partial, _path, overwrite: true);
+            _isBehind = false;
         }
         catch
         {
+            _length = 0;
             File.Delete(partial);
             throw;
         }
@@ -120,12 +122,12 @@ internal sealed class KernelLogCopy(string directory, uint? readerGroupId, Kerne
     }
 
     // Returns the number of the last record, or -1 without one.
-    private long CopyRecords(bool fromStart, Func<Stream> open)
+    private long CopyRecords(bool fromStart, long after, Func<Stream> open)
     {
         long last = -1;
         read(fromStart, record =>
         {
-            if (!KernelRecord.TryReadSequence(record, out long sequence)) return;
+            if (!KernelRecord.TryReadSequence(record, out long sequence) || sequence <= after) return;
             last = sequence;
             Stream stream = open();
             stream.Write(record);
@@ -134,16 +136,10 @@ internal sealed class KernelLogCopy(string directory, uint? readerGroupId, Kerne
         return last;
     }
 
-    // The first line has the same length whatever the number is.
     private void Complete(FileStream stream, long last)
     {
-        if (last >= 0)
-        {
-            stream.Position = 0;
-            stream.Write(Encoding.UTF8.GetBytes((header with { LastSequence = last }).Format()));
-        }
-
         stream.Flush(flushToDisk: true);
+        (_last, _length) = (last, stream.Position);
     }
 
     private static void PrepareDirectory(string path, uint? readerGroupId)

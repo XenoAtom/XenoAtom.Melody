@@ -202,7 +202,7 @@ public sealed class LogStoreTests
         string copies = Directory.CreateDirectory(Path.Combine(_directory, "copies")).FullName;
         string text = new('x', 150);
         File.WriteAllText(Path.Combine(copies, oldBoot + KernelLogCopyHeader.Extension),
-            new KernelLogCopyHeader(oldBoot, "test", 1797969600000, 5999).Format() +
+            new KernelLogCopyHeader(oldBoot, "test", 1797969600000).Format() +
             string.Concat(Enumerable.Range(0, 6000).Select(i => $"6,{i},{i},-;record-{i} {text}\n")));
         using var next = new LogStore(new LogStoreOptions(_directory, 256 * 1024, "current-boot", "6.0", CopyDirectory: copies));
         Assert.AreEqual(99, next.KernelSequence, "Import must not remove the running boot when its last messages are trimmed.");

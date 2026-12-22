@@ -104,8 +104,10 @@ public static class Program
     private static async Task KeepInitAliveAsync(LinuxBootstrapPlatform platform, BootstrapController controller)
     {
         Log.Error("PID 1 cannot exit. Remaining alive to reap children and handle reboot signals.");
-        while (true)
+        for (int second = 0; ; second++)
         {
+            // Also why PID 1 cannot continue: nobody else stores it before the power is cut.
+            if (second % 10 == 0) platform.CopyKernelLog();
             platform.ReapOrphanedChildren();
             _ = platform.PollHotplugEvents();
             if (controller.RequestedShutdownCommand is { } command) platform.ExecuteReboot(command);

@@ -162,7 +162,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     private KernelLogCopy CreateKernelLogCopy()
     {
         long started = (long)(DateTime.UtcNow - DateTime.UnixEpoch).TotalMilliseconds - Environment.TickCount64;
-        var header = new KernelLogCopyHeader(File.ReadAllText("/proc/sys/kernel/random/boot_id").Trim(), _kernelRelease ?? "unknown", Math.Max(started, 0), 0);
+        var header = new KernelLogCopyHeader(File.ReadAllText("/proc/sys/kernel/random/boot_id").Trim(), _kernelRelease ?? "unknown", Math.Max(started, 0));
         // Open as long as PID 1 runs: it continues after the last record that was copied.
         OwnedFd log = KernelLog.OpenReader();
         return new KernelLogCopy(KernelLogCopyHeader.DirectoryPath, KernelLogCopyHeader.ReaderGroupId, header, (fromStart, onRecord) =>

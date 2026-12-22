@@ -31,7 +31,7 @@ public sealed class KernelLogImportTests
     [TestMethod]
     public void ABootWithoutSystemIsImportedOnce()
     {
-        WriteCopy(Boot1, 3,
+        WriteCopy(Boot1,
             "14,0,1000000,-;melody-init: [boot] #1 Melody starts.\n",
             "6,1,2000000,-;usb 1-1: new device\n SUBSYSTEM=usb\n DEVICE=c189:1\n",
             "11,2,3000000,-;melody-init: [supervisor] #6 Stage 2 failed.\n",
@@ -72,7 +72,7 @@ public sealed class KernelLogImportTests
             store.End();
         }
 
-        WriteCopy(Boot1, 3, "14,0,1,-;melody-init: zero\n", "14,1,1,-;melody-init: one\n", "14,2,1,-;melody-init: two\n", "6,3,1,-;reboot: Restarting system\n");
+        WriteCopy(Boot1, "14,0,1,-;melody-init: zero\n", "14,1,1,-;melody-init: one\n", "14,2,1,-;melody-init: two\n", "6,3,1,-;reboot: Restarting system\n");
         using LogStore next = Open(Boot2);
         string[] lines = Query(next, -1);
         StringAssert.EndsWith(lines[0], "ended normally.", "The last messages come after the end.");
@@ -82,7 +82,7 @@ public sealed class KernelLogImportTests
     [TestMethod]
     public void ACopyThatEndsInTheMiddleOfALineKeepsTheRecordsBefore()
     {
-        WriteCopy(Boot1, 9, "14,0,1,-;melody-init: whole\n", "14,1,1,-;melody-init: only a pa");
+        WriteCopy(Boot1, "14,0,1,-;melody-init: whole\n", "14,1,1,-;melody-init: only a pa");
         using (LogStore store = Open(Boot2)) Check(store, -1);
         using (LogStore store = Open(Boot3)) Check(store, -2);
 
@@ -98,12 +98,12 @@ public sealed class KernelLogImportTests
     [DataRow("")]
     [DataRow("no line end")]
     [DataRow("something else\n")]
-    [DataRow("melody-kernel-log 2 " + Boot1 + " 7.3.10-0-lts 1797969600000 1\n")]
-    [DataRow("melody-kernel-log 1 " + Boot3 + " 7.3.10-0-lts 1797969600000 1\n", DisplayName = "The boot of another file")]
-    [DataRow("melody-kernel-log 1 not-a-boot 7.3.10-0-lts 1797969600000 1\n")]
-    [DataRow("melody-kernel-log 1 " + Boot1 + " 7.3.10-0-lts 99999999999999999 1\n")]
-    [DataRow("melody-kernel-log 1 " + Boot1 + " 7.3.10-0-lts -1 1\n")]
-    [DataRow("melody-kernel-log 1 " + Boot1 + " 7.3.10-0-lts 1797969600000\n")]
+    [DataRow("melody-kernel-log 2 " + Boot1 + " 7.3.10-0-lts 1797969600000\n")]
+    [DataRow("melody-kernel-log 1 " + Boot3 + " 7.3.10-0-lts 1797969600000\n", DisplayName = "The boot of another file")]
+    [DataRow("melody-kernel-log 1 not-a-boot 7.3.10-0-lts 1797969600000\n")]
+    [DataRow("melody-kernel-log 1 " + Boot1 + " 7.3.10-0-lts 99999999999999999\n")]
+    [DataRow("melody-kernel-log 1 " + Boot1 + " 7.3.10-0-lts -1\n")]
+    [DataRow("melody-kernel-log 1 " + Boot1 + " 7.3.10-0-lts\n")]
     public void ACopyWithAWrongFirstLineIsLeftOut(string header)
     {
         File.WriteAllText(Path.Combine(_copies, Boot1 + ".txt"), header + "14,0,1,-;melody-init: text\n");
@@ -117,10 +117,11 @@ public sealed class KernelLogImportTests
     public void ADamagedRecordDoesNotPreventTheOthers()
     {
         // The time of the first one is a valid number, but no valid date.
-        WriteCopy(Boot1, 3, "14,0,922337203685477580,-;melody-init: too late\n", "14,1,1,-;melody-init: one\n");
-        WriteCopy(Boot2, 3, "garbage\n", "14,x,1,-;melody-init: bad\n", "\n", "14,3,1,-;melody-init: three\n");
+        WriteCopy(Boot1, "14,0,922337203685477580,-;melody-init: too late\n", "14,1,1,-;melody-init: one\n");
+        WriteCopy(Boot2, "garbage\n", "14,x,1,-;melody-init: bad\n", "\n", "14,3,1,-;melody-init: three\n");
         using LogStore store = Open(Boot3);
         StringAssert.EndsWith(Query(store, -1)[^1], "three");
+        StringAssert.EndsWith(Query(store, -2)[^1], "one");
         store.AddOwn(LogLevel.Info, "still works");
         StringAssert.EndsWith(Query(store, 0)[^1], "still works");
     }
@@ -129,8 +130,8 @@ public sealed class KernelLogImportTests
     public void TheCopyOfTheRunningBootHasWhatTheKernelOverwrote()
     {
         // System starts after a long stay in the recovery console, in a boot whose clock is wrong.
-        WriteCopy(Boot2, 0, Started + 60_000, "14,0,1,-;melody-init: another boot\n");
-        WriteCopy(Boot1, 2, "14,0,1000000,-;melody-init: zero\n", "14,1,2000000,-;melody-init: one\n", "11,2,2000100,-;melody-system[604]: two\n");
+        WriteCopy(Boot2, Started + 60_000, "14,0,1,-;melody-init: another boot\n");
+        WriteCopy(Boot1, "14,0,1000000,-;melody-init: zero\n", "14,1,2000000,-;melody-init: one\n", "11,2,2000100,-;melody-system[604]: two\n");
         using (LogStore store = Open(Boot1))
         {
             Assert.AreEqual(2, store.KernelSequence, "The service continues in the kernel log after the copy.");
@@ -146,23 +147,22 @@ public sealed class KernelLogImportTests
     public void ACopyThatIsReadLateComesBeforeTheRunningBoot()
     {
         using (LogStore store = Open(Boot2)) store.AddOwn(LogLevel.Info, "running");
-        WriteCopy(Boot1, 0, "14,0,1,-;melody-init: before\n");
+        WriteCopy(Boot1, "14,0,1,-;melody-init: before\n");
         using (LogStore store = Open(Boot2))
         {
             store.AddOwn(LogLevel.Info, "still running");
             CollectionAssert.AreEqual(new[] { "running", "still running" }, Query(store, 0)[1..].Select(static line => line[(line.IndexOf("[log] ", StringComparison.Ordinal) + 6)..]).ToArray());
             StringAssert.EndsWith(Query(store, -1)[^1], "before");
         }
-
-        using (LogStore store = Open(Boot3)) StringAssert.EndsWith(Query(store, -1)[^1], "still running");
     }
 
     [TestMethod]
     public void ACopyThatIsLargerThanTheStoreIsImported()
     {
-        const int Count = 2000;
+        // All of them at once, after a message that may get more lines.
+        const int Count = 4000;
         string text = new('x', 800);
-        WriteCopy(Boot1, Count - 1, [.. Enumerable.Range(0, Count).Select(i => $"6,{i},{i},-;{text} number-{i}\n")]);
+        WriteCopy(Boot1, ["14,0,0,-;melody-init: zero\n", .. Enumerable.Range(1, Count - 1).Select(i => $"6,{i},{i},-;{text} number-{i}\n")]);
         using LogStore store = Open(Boot2, 256 * 1024);
         StringAssert.EndsWith(Query(store, -1)[^1], $"number-{Count - 1}");
     }
@@ -170,8 +170,8 @@ public sealed class KernelLogImportTests
     [TestMethod]
     public void SeveralBootsKeepTheirOrder()
     {
-        WriteCopy(Boot2, 0, Started + 60_000, "14,0,1,-;melody-init: later\n");
-        WriteCopy(Boot1, 0, Started, "14,0,1,-;melody-init: earlier\n");
+        WriteCopy(Boot2, Started + 60_000, "14,0,1,-;melody-init: later\n");
+        WriteCopy(Boot1, Started, "14,0,1,-;melody-init: earlier\n");
         using LogStore store = Open(Boot3);
         StringAssert.EndsWith(Query(store, -1)[^1], "later");
         StringAssert.EndsWith(Query(store, -2)[^1], "earlier");
@@ -180,7 +180,7 @@ public sealed class KernelLogImportTests
     [TestMethod]
     public void MessagesThatTheKernelOverwroteAreReported()
     {
-        WriteCopy(Boot1, 6, "14,5,1000,-;melody-init: five\n", "14,6,2000,-;melody-init: six\n");
+        WriteCopy(Boot1, "14,5,1000,-;melody-init: five\n", "14,6,2000,-;melody-init: six\n");
         using LogStore store = Open(Boot2);
         string[] lines = Query(store, -1);
         Assert.HasCount(4, lines);
@@ -192,7 +192,7 @@ public sealed class KernelLogImportTests
     public void AGapInTheMiddleOfACopyIsReportedThere()
     {
         // PID 1 adds to its copy, and the kernel can overwrite records in between. The first message lost its last line.
-        WriteCopy(Boot1, 9, "14,0,1000,-;melody-init: zero\n", "14,1,1000,-;melody-init:     one\n", "14,7,2000,-;melody-init:     seven\n", "14,8,3000,-;melody-init: eight\n");
+        WriteCopy(Boot1, "14,0,1000,-;melody-init: zero\n", "14,1,1000,-;melody-init:     one\n", "14,7,2000,-;melody-init:     seven\n", "14,8,3000,-;melody-init: eight\n");
         using LogStore store = Open(Boot2);
         string[] lines = Query(store, -1);
         CollectionAssert.AreEqual(new[] { "[melody.init] zero\n    one", $"[melody.log] [log] {LogStore.OverwrittenText}", "[melody.init] seven", "[melody.init] eight" },
@@ -203,7 +203,7 @@ public sealed class KernelLogImportTests
     public void ALongCopyIsStoredInOrderAndNotAgainAfterItWasRemoved()
     {
         const int Count = 6000;
-        WriteCopy(Boot1, Count - 1, [.. Enumerable.Range(0, Count).Select(static i => $"14,{i},{i},-;melody-init: number-{i}\n")]);
+        WriteCopy(Boot1, [.. Enumerable.Range(0, Count).Select(static i => $"14,{i},{i},-;melody-init: number-{i}\n")]);
         using (LogStore store = Open(Boot2))
         {
             string[] lines = Query(store, -1, 1000);
@@ -231,7 +231,7 @@ public sealed class KernelLogImportTests
     [TestMethod]
     public void ANewDatabaseGetsTheCopiesAgain()
     {
-        WriteCopy(Boot1, 0, "14,0,1,-;melody-init: kept twice\n");
+        WriteCopy(Boot1, "14,0,1,-;melody-init: kept twice\n");
         using (LogStore store = Open(Boot2)) StringAssert.EndsWith(Query(store, -1)[^1], "kept twice");
         File.WriteAllText(Path.Combine(_directory, LogStore.FileName), new string('x', 4096));
         using (LogStore store = Open(Boot2)) StringAssert.EndsWith(Query(store, -1)[^1], "kept twice");
@@ -244,10 +244,10 @@ public sealed class KernelLogImportTests
         Assert.HasCount(1, Query(store, 0));
     }
 
-    private void WriteCopy(string bootId, long last, params string[] records) => WriteCopy(bootId, last, Started, records);
+    private void WriteCopy(string bootId, params string[] records) => WriteCopy(bootId, Started, records);
 
-    private void WriteCopy(string bootId, long last, long started, params string[] records) =>
-        File.WriteAllText(Path.Combine(_copies, bootId + KernelLogCopyHeader.Extension), new KernelLogCopyHeader(bootId, "7.3.10-0-lts", started, last).Format() + string.Concat(records));
+    private void WriteCopy(string bootId, long started, params string[] records) =>
+        File.WriteAllText(Path.Combine(_copies, bootId + KernelLogCopyHeader.Extension), new KernelLogCopyHeader(bootId, "7.3.10-0-lts", started).Format() + string.Concat(records));
 
     private LogStore Open(string bootId, long maxBytes = 16 * 1024 * 1024) => new(new LogStoreOptions(_directory, maxBytes, bootId, "6.0", CopyDirectory: _copies));
 

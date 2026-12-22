@@ -97,21 +97,21 @@ The log service cannot store what PID 1 says while no log service runs. Today it
 - when it has mounted `/melody`, because it can crash before System starts,
 - **each time System has ended**,
 - before each prompt of the recovery console, because the user may switch the machine off there,
-- every 10 seconds while it waits for a build, for System to be ready, or for a command,
+- every 10 seconds while it waits for a build, for System to be ready, or for a command, and when it cannot continue,
 - just before a reboot or power off.
 
 There is no other condition: every boot test uses this path. After the first copy, PID 1 only adds the records that are new. So the file keeps what the kernel overwrites during a long stay in the recovery console, and nothing is written while nothing happens.
 
 ```text
-melody-kernel-log 1 3f0c2a5e-8d1b-4c60-9a57-0b7e4d1c2f33 7.3.10-0-lts 1797968196121 0000000000000005120
+melody-kernel-log 1 3f0c2a5e-8d1b-4c60-9a57-0b7e4d1c2f33 7.3.10-0-lts 1797968196121
 14,812,1317104,-;melody-init: [log] ...
 ```
 
-The first line contains the version of the format, the boot id, the kernel, the start of the boot in Unix milliseconds, and the number of the last record with 19 digits. The records follow exactly as `/dev/kmsg` returns them.
+The first line contains the version of the format, the boot id, the kernel, and the start of the boot in Unix milliseconds. The records follow exactly as `/dev/kmsg` returns them.
 
 - **File:** `/melody/early-log/<boot-id>.txt`, written as `.tmp` and then renamed. PID 1 keeps the latest four.
 - **Rights:** the folder belongs to root, and group 901 may read it. PID 1 must never write in a folder that a service controls: a link placed there could make it overwrite any file.
-- **Import:** when the log service opens its database, it reads the first line of each file. It adds the records whose number is higher than the one it has for that boot, the current boot last: its file has what the kernel overwrote before System started. It imports *before* it adds the row of the current boot, because `logs -1` counts rows. The row of a boot stays as long as its copy exists, also when all its messages were removed. Otherwise the copy would come back as a new boot.
+- **Import:** when the log service opens its database, it reads each file. It adds the records whose number is higher than the one it has for that boot, the current boot last: its file has what the kernel overwrote before System started. It imports *before* it adds the row of the current boot, because `logs -1` counts rows. The row of a boot stays as long as its copy exists, also when all its messages were removed. Otherwise the copy would come back as a new boot.
 
 ### Who answers questions about logs
 

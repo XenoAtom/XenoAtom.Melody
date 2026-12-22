@@ -25,9 +25,9 @@ public sealed class KernelLogCopyTests
         Write(header, "14,7,1000,-;melody-init: d\\xc3\\xa9but\n", "6,8,2000,-;usb 1-1: new device\n SUBSYSTEM=usb\n DEVICE=c189:1\n", "14,5120,3000,-;melody-init: end");
 
         string[] lines = File.ReadAllText(Path.Combine(Copies, header.BootId + ".txt")).Split('\n');
-        Assert.AreEqual($"melody-kernel-log 1 {header.BootId} 7.3.10-0-lts 1797969600000 0000000000000005120", lines[0]);
+        Assert.AreEqual($"melody-kernel-log 1 {header.BootId} 7.3.10-0-lts 1797969600000", lines[0]);
         Assert.IsTrue(KernelLogCopyHeader.TryParse(lines[0], out KernelLogCopyHeader read));
-        Assert.AreEqual(header with { LastSequence = 5120 }, read);
+        Assert.AreEqual(header, read);
         CollectionAssert.AreEqual(
             new[] { "14,7,1000,-;melody-init: d\\xc3\\xa9but", "6,8,2000,-;usb 1-1: new device", " SUBSYSTEM=usb", " DEVICE=c189:1", "14,5120,3000,-;melody-init: end", "" },
             lines[1..]);
@@ -40,19 +40,19 @@ public sealed class KernelLogCopyTests
         KernelLogCopy copy = kernel.NewCopy(Copies);
         kernel.Add("zero", "one");
         copy.Update();
-        Check(1, "zero", "one");
+        Check("zero", "one");
 
         kernel.Add("two");
         kernel.Overwrite(2);
         copy.Update();
-        Check(2, "zero", "one", "two");
+        Check("zero", "one", "two");
 
         // Nothing is new, so nothing is written: a machine can wait in the recovery console for days.
         string path = Directory.GetFiles(Copies).Single();
         File.SetAttributes(path, FileAttributes.ReadOnly);
         copy.Update();
         File.SetAttributes(path, FileAttributes.Normal);
-        Check(2, "zero", "one", "two");
+        Check("zero", "one", "two");
     }
 
     [TestMethod]
@@ -66,12 +66,17 @@ public sealed class KernelLogCopyTests
         // An installation mounts another disk.
         Directory.Delete(Copies, recursive: true);
         copy.Update();
-        Check(0, "zero");
+        Check("zero");
 
-        using (FileStream stream = File.OpenWrite(Directory.GetFiles(Copies).Single())) stream.SetLength(KernelLogCopy.MaxAppendBytes);
-        kernel.Add("one");
+        // The oldest messages go first, as in the database.
+        const int Count = (int)(KernelLogCopy.MaxAppendBytes / 1000);
+        kernel.Add([.. Enumerable.Repeat(new string('x', 1000), Count)]);
         copy.Update();
-        Check(1, "zero", "one");
+        Assert.IsGreaterThan(KernelLogCopy.MaxAppendBytes, new FileInfo(Directory.GetFiles(Copies).Single()).Length);
+        kernel.Overwrite(1 + Count);
+        kernel.Add("last");
+        copy.Update();
+        Check("last");
     }
 
     [TestMethod]
@@ -82,27 +87,20 @@ public sealed class KernelLogCopyTests
         kernel.Add("zero");
         copy.Update();
 
-        // The kernel has given the records, but they are not all in the file.
+        // The kernel has given a record that is not safely in the file, and only the file has the first one.
         kernel.Add("one", "two");
         kernel.FailAfter = 1;
-        copy.Update();
-        Check(2, "zero", "one", "two");
-
-        // Not even a new file can be written: the one before stays.
-        kernel.Add("three");
-        kernel.FailAfter = 0;
-        kernel.Failures = 2;
         Assert.ThrowsExactly<IOException>(copy.Update);
-        Check(2, "zero", "one", "two");
+        using (FileStream stream = File.Open(Directory.GetFiles(Copies).Single(), FileMode.Append)) stream.Write("14,2,2,-;melody-init: half a li"u8);
+        kernel.Overwrite(1);
         copy.Update();
-        Check(3, "zero", "one", "two", "three");
+        Check("zero", "one", "two");
     }
 
-    private void Check(long last, params string[] texts)
+    private void Check(params string[] texts)
     {
         string[] lines = File.ReadAllText(Directory.GetFiles(Copies).Single()).Split('\n');
-        Assert.IsTrue(KernelLogCopyHeader.TryParse(lines[0], out KernelLogCopyHeader header));
-        Assert.AreEqual(last, header.LastSequence);
+        Assert.IsTrue(KernelLogCopyHeader.TryParse(lines[0], out _));
         CollectionAssert.AreEqual(texts, lines[1..^1].Select(static line => line.Split(' ')[^1]).ToArray());
         Assert.AreEqual("", lines[^1]);
     }
@@ -133,8 +131,7 @@ public sealed class KernelLogCopyTests
     {
         KernelLogCopyHeader header = NewHeader();
         Write(header);
-        Assert.IsTrue(KernelLogCopyHeader.TryParse(File.ReadAllText(Directory.GetFiles(Copies).Single()).TrimEnd('\n'), out KernelLogCopyHeader read));
-        Assert.AreEqual(0, read.LastSequence);
+        Assert.IsTrue(KernelLogCopyHeader.TryParse(File.ReadAllText(Directory.GetFiles(Copies).Single()).TrimEnd('\n'), out _));
     }
 
     [TestMethod]
@@ -175,7 +172,7 @@ public sealed class KernelLogCopyTests
         }
     }
 
-    private static KernelLogCopyHeader NewHeader() => new(Guid.NewGuid().ToString("D"), "7.3.10-0-lts", 1797969600000, 0);
+    private static KernelLogCopyHeader NewHeader() => new(Guid.NewGuid().ToString("D"), "7.3.10-0-lts", 1797969600000);
 
     private void Write(KernelLogCopyHeader header, params string[] records) =>
         new KernelLogCopy(Copies, readerGroupId: null, header, (_, onRecord) =>
@@ -189,10 +186,8 @@ public sealed class KernelLogCopyTests
         private readonly List<string> _texts = [];
         private int _first, _next;
 
-        /// <summary>The next reads fail after this number of records.</summary>
-        internal int FailAfter { get; set { field = value; Failures = 1; } }
-
-        internal int Failures { get; set; }
+        /// <summary>The next read fails after this number of records.</summary>
+        internal int? FailAfter { get; set; }
 
         internal KernelLogCopy NewCopy(string directory) => new(directory, readerGroupId: null, NewHeader(), Read);
 
@@ -205,9 +200,9 @@ public sealed class KernelLogCopyTests
             if (fromStart || _next < _first) _next = _first;
             for (int i = 0; _next < _texts.Count; i++, _next++)
             {
-                if (Failures > 0 && i == FailAfter)
+                if (i == FailAfter)
                 {
-                    Failures--;
+                    FailAfter = null;
                     throw new IOException("the disk is full");
                 }
 

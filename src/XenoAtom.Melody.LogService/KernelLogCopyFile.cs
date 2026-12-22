@@ -10,8 +10,9 @@ namespace XenoAtom.Melody.LogService;
 /// <summary>A copy of the kernel log of one boot, which PID 1 made.</summary>
 internal sealed class KernelLogCopyFile
 {
-    // 2 MiB of the kernel log can take a few times more here, because each unusual byte takes four.
-    private const long MaxBytes = 16 * 1024 * 1024;
+    // PID 1 adds to a copy below 8 MiB, once more up to the whole kernel log. Its 2 MiB can take a few times more here, because each
+    // unusual byte takes four.
+    private const long MaxBytes = 32 * 1024 * 1024;
     private const int MaxHeaderBytes = 512;
     private const int RecordsPerBatch = 2000;
     // Each batch is a transaction. A small store only has space for old and new messages together when it is not large.
@@ -62,7 +63,7 @@ internal sealed class KernelLogCopyFile
     /// <param name="after">The number up to which the messages are known.</param>
     /// <returns>
     /// Messages, the number up to which they are complete, and whether the kernel overwrote records before them that PID 1 did not copy.
-    /// The last batch may be empty.
+    /// The last batch may be empty, with -1 as its number if nothing follows.
     /// </returns>
     /// <exception cref="IOException">The file cannot be read.</exception>
     /// <exception cref="UnauthorizedAccessException">The file cannot be read.</exception>
@@ -79,7 +80,9 @@ internal sealed class KernelLogCopyFile
             // The end of a file that was cut.
             if (length < 0) break;
             // The other lines describe the device of the record before.
-            if (data[start] != (byte)' ' && KernelRecord.TryParse(data.AsSpan(start, length), out KernelRecord record) && record.Sequence > after)
+            ReadOnlySpan<byte> line = data.AsSpan(start, length);
+            if (length > 0 && line[0] != (byte)' ' && KernelRecord.TryReadSequence(line, out long number) && number > after &&
+                KernelRecord.TryParse(line, out KernelRecord record))
             {
                 if (record.Sequence > after + 1)
                 {
@@ -99,15 +102,16 @@ internal sealed class KernelLogCopyFile
 
             start += length + 1;
             if (count < RecordsPerBatch && bytes < BytesPerBatch) continue;
-            count = bytes = 0;
-            IReadOnlyList<KernelMessage> messages = reader.Take(time, all: false, out long sequence);
+            // A message that may get more lines holds back all after it, but a batch must fit in the store.
+            bool isFull = count >= 2 * RecordsPerBatch || bytes >= 2 * BytesPerBatch;
+            IReadOnlyList<KernelMessage> messages = reader.Take(time, all: isFull, out long sequence);
             if (messages.Count == 0) continue;
+            count = bytes = 0;
             yield return (messages, sequence, hasGap);
             hasGap = false;
         }
 
-        // A copy that was cut has less than it says. Nobody can read more of it later.
-        yield return (reader.Take(time, all: true, out long last), Math.Max(last, Header.LastSequence), hasGap);
+        yield return (reader.Take(time, all: true, out long last), last, hasGap);
     }
 
     private static bool TryReadHeader(string path, out KernelLogCopyHeader header)
