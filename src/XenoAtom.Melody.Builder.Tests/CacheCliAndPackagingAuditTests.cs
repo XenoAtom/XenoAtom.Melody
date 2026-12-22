@@ -229,7 +229,7 @@ public sealed class CacheCliAndPackagingAuditTests
     {
         Assert.AreEqual(1, await Program.Main(["--lock", Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json"), "verify-lock"]));
         Assert.AreNotEqual(0, await Program.Main(["--arch", "invalid", "run", "--dry-run"]));
-        Assert.AreEqual(1, await Program.Main(["pack", "--init", Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".elf")]));
+        Assert.AreEqual(1, await Program.Main(["build", "--init", Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".elf")]));
         Assert.AreEqual(1, await Program.Main(["run", "--dry-run", "--disk", "unused.img"]));
         Assert.AreEqual(0, await Program.Main(["--arch", "arm64", "run", "--dry-run", "--kernel", "vmlinuz", "--accel", "tcg"]));
         var malformedLock = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json");

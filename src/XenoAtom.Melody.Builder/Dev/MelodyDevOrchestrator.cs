@@ -615,14 +615,14 @@ public static class MelodyDevOrchestrator
         // 3. Build production split layout:
         //    - Tiny boot initramfs (initramfs.cpio.zst): /init + libxenoatom_linux.so + minimal Stage 1 ELF closure
         //      + installer tools (mke2fs/mkfs.fat) + compressed kernel modules (including erofs.ko.gz).
-        //    - Read-only demand-paged EROFS OS image (melody-os.erofs): full /usr (Alpine runtime libs + .NET 11 +
-        //      XenoAtom.Melody.App/<ver>/) + prebuilt /melody/bin/gen-<id>/ + /melody/apps/melody.demo/ + optional GPU firmware.
+        //    - Read-only demand-paged EROFS OS image (melody-os.erofs), the complete root after early boot: mountpoints, /etc,
+        //      full /usr (Alpine runtime libs + .NET 11 + XenoAtom.Melody.App/<ver>/), all kernel modules (hotplug), installer
+        //      tools, prebuilt /melody/bin/gen-<id>/ + /melody/apps/melody.demo/ + optional GPU firmware.
         var bootRootFs = new UnixInMemoryFileSystem();
         var bootInitramfs = new InitramfsBuilder(bootRootFs, initializeSkeleton: true);
-        bootRootFs.CreateDirectory("/mnt/os", createIntermediateDirectories: true).Mode = Mode0755;
 
         var osRootFs = new UnixInMemoryFileSystem();
-        var osBuilder = new InitramfsBuilder(osRootFs, initializeSkeleton: false);
+        var osBuilder = new InitramfsBuilder(osRootFs, initializeSkeleton: true);
 
         var kernelFs = new UnixInMemoryFileSystem();
         await using (var kernelStream = File.OpenRead(kernelPackagePath))
@@ -649,18 +649,15 @@ public static class MelodyDevOrchestrator
             selectedFlavor.BootModules);
         bootInitramfs.AddKernelModulePackage(bootModulePackageSet);
 
-        int totalPackagedModules = bootModulePackageSet.Modules.Count;
+        // The OS image holds every module, for hotplug after the initramfs is gone. Firmware-dependent bare-metal GPU modules
+        // (drm-hw: amdgpu, i915, xe, nouveau, ARM64) are only there, so that Stage 1 loads them when /lib/firmware is available.
+        var osModulePackageSet = osFeatures is null
+            ? bootModulePackageSet
+            : KernelModulePlanner.BuildPackageSet(kernelFs, release, osFeatures, selectedFlavor.BootModules);
+        osBuilder.AddKernelModulePackage(osModulePackageSet, writeBootModulesList: false);
+        int totalPackagedModules = osModulePackageSet.Modules.Count;
         if (osFeatures is not null)
         {
-            // Keep firmware-dependent bare-metal GPU modules (drm-hw: amdgpu, i915, xe, nouveau, ARM64)
-            // in melody-os.erofs alongside /lib/firmware so Stage 1 only loads them after /lib/firmware is bind-mounted.
-            var osModulePackageSet = KernelModulePlanner.BuildPackageSet(
-                kernelFs,
-                release,
-                osFeatures,
-                selectedFlavor.BootModules);
-            osBuilder.AddKernelModulePackage(osModulePackageSet, writeBootModulesList: false);
-            totalPackagedModules = osModulePackageSet.Modules.Count;
             logger.Info($"Packaged {bootModulePackageSet.Modules.Count} early-boot module(s) in initramfs + {osModulePackageSet.Modules.Count} total module(s) (with drm-hw) in melody-os.erofs for '{release}'.");
         }
         else
@@ -671,9 +668,6 @@ public static class MelodyDevOrchestrator
         var filteredPackages = FilterPackagesForImageProfile(archLock.Packages, options.IncludeHardwareGpuSupport, options.GpuMode);
 
         // Populate tiny boot initramfs with Stage 1's minimal native packages, and full OS EROFS with the complete userland.
-        var auditMergedFs = new UnixInMemoryFileSystem();
-        var auditBuilder = new InitramfsBuilder(auditMergedFs, initializeSkeleton: true);
-
         foreach (var pkg in filteredPackages)
         {
             var extractOpts = new ApkExtractionOptions
@@ -691,9 +685,6 @@ public static class MelodyDevOrchestrator
 
             await using var osPkgStream = File.OpenRead(cachedPackages[pkg.Name]);
             ApkExtractor.ExtractToFileSystem(osPkgStream, osRootFs, extractOpts);
-
-            await using var auditPkgStream = File.OpenRead(cachedPackages[pkg.Name]);
-            ApkExtractor.ExtractToFileSystem(auditPkgStream, auditMergedFs, extractOpts);
         }
 
         if (options.IncludeHardwareGpuSupport &&
@@ -718,20 +709,19 @@ public static class MelodyDevOrchestrator
         byte[] initBytes = await File.ReadAllBytesAsync(initPath, cancellationToken).ConfigureAwait(false);
         bootInitramfs.SetNativeShim(shimBytes);
         bootInitramfs.SetInitBinary(initBytes);
-        auditBuilder.SetNativeShim(shimBytes);
-        auditBuilder.SetInitBinary(initBytes);
+        osBuilder.SetNativeShim(shimBytes);
 
-        // 4. Audit native ELF closure on BOTH the tiny boot initramfs (pre-EROFS) and the full merged OS rootfs.
+        // 4. Audit native ELF closure on both roots: the tiny boot initramfs and the OS image that replaces it.
         var bootClosureAudit = ElfInspector.AuditNativeClosure(bootRootFs);
         if (!bootClosureAudit.IsValid)
         {
             throw new InvalidDataException("Boot initramfs ELF closure audit failed:" + Environment.NewLine + string.Join(Environment.NewLine, bootClosureAudit.Violations));
         }
 
-        var mergedClosureAudit = ElfInspector.AuditNativeClosure(auditMergedFs);
-        if (!mergedClosureAudit.IsValid)
+        var osClosureAudit = ElfInspector.AuditNativeClosure(osRootFs);
+        if (!osClosureAudit.IsValid)
         {
-            throw new InvalidDataException("Merged OS rootfs ELF closure audit failed:" + Environment.NewLine + string.Join(Environment.NewLine, mergedClosureAudit.Violations));
+            throw new InvalidDataException("OS image ELF closure audit failed:" + Environment.NewLine + string.Join(Environment.NewLine, osClosureAudit.Violations));
         }
 
         // 5. Pack .NET 11 runtime subset, layered XenoAtom.Melody.App shared framework,
@@ -822,7 +812,7 @@ public static class MelodyDevOrchestrator
     /// <summary>
     /// Partitions requested initramfs feature profiles into early-boot initramfs features and optional
     /// post-firmware OS-image features. Bare-metal GPU drivers (<c>drm-hw</c>) are deferred to the EROFS OS
-    /// image so they load only after <c>/lib/firmware</c> is bind-mounted in Stage 1.
+    /// image so they load only once that image, with <c>/lib/firmware</c>, is the root.
     /// </summary>
     internal static (IReadOnlyList<string> BootFeatures, IReadOnlyList<string>? OsFeatures) PartitionModuleFeatures(
         IEnumerable<string> requestedFeatures,

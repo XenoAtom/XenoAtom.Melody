@@ -115,17 +115,14 @@ public static class Program
         var shimOutput = Path.Combine(Directory.GetCurrentDirectory(), "out", "libxenoatom_linux.so");
         string? zigPath = null;
 
-        // pack / build options
+        // build options
         var outputDir = Path.Combine(Directory.GetCurrentDirectory(), "out");
         string? kernelFlavor = null;
         string? featuresCsv = null;
-        var compressInitramfs = true;
         var skipShim = false;
         var withManagedOs = false;
         string? initBinaryPath = null;
         string? efiLoaderPath = null;
-        string? packKernelPath = null;
-        string? dataPartitionPath = null;
         string? localNuGetDir = null;
         var recordedVersion = "0.1.0-melody.1";
 
@@ -549,89 +546,6 @@ public static class Program
 
                     ctx.Out.WriteLine($"Built and audited freestanding shim: {result.OutputFilePath}");
                     return 0;
-                }
-            },
-            new Command("pack", "Pack initramfs, offline guest sources, and optional UEFI GPT/FAT32 disk image")
-            {
-                new CommandUsage(),
-                _,
-                { "out=", "Output directory {DIR}", v => outputDir = v },
-                { "init=", "Path to Stage 1 /init binary {PATH}", v => initBinaryPath = v },
-                { "efi-loader=", "Path to UEFI fallback loader binary {PATH}", v => efiLoaderPath = v },
-                { "kernel=", "Kernel image required for a UEFI disk {PATH}", v => packKernelPath = v },
-                { "data-part=", "Optional preformatted ext4/data partition image {PATH}", v => dataPartitionPath = v },
-                { "nupkg-dir=", "Local directory containing locked .nupkg files {DIR}", v => localNuGetDir = v },
-                { "version=", "Recorded semantic version for MinVerSkip=true {VERSION}", v => recordedVersion = v },
-                { "gzip=", "Gzip-compress initramfs (true/false)", (bool v) => compressInitramfs = v },
-                new HelpOption(),
-                (ctx, _) =>
-                {
-                    var targetArch = ParseTargetArchitecture(arch);
-                    RequireFile(initBinaryPath, "--init");
-                    if (efiLoaderPath is not null)
-                    {
-                        RequireFile(efiLoaderPath, "--efi-loader");
-                        RequireFile(packKernelPath, "--kernel");
-                    }
-                    if (dataPartitionPath is not null)
-                    {
-                        RequireFile(dataPartitionPath, "--data-part");
-                        if (efiLoaderPath is null) throw new ArgumentException("--data-part requires --efi-loader.");
-                    }
-                    Directory.CreateDirectory(outputDir);
-
-                    // 1. Pack initramfs
-                    var initramfsBuilder = new InitramfsBuilder();
-                    if (!string.IsNullOrWhiteSpace(initBinaryPath) && File.Exists(initBinaryPath))
-                    {
-                        var initBytes = File.ReadAllBytes(initBinaryPath);
-                        ValidateInit(initBytes, targetArch);
-                        initramfsBuilder.SetInitBinary(initBytes);
-                    }
-                    var packAudit = ElfInspector.AuditNativeClosure(initramfsBuilder.FileSystem);
-                    if (!packAudit.IsValid) throw new InvalidDataException(string.Join(Environment.NewLine, packAudit.Violations));
-
-                    var initramfsFile = Path.Combine(outputDir, compressInitramfs ? "initramfs.cpio.gz" : "initramfs.cpio");
-                    initramfsBuilder.WriteToFile(initramfsFile, new InitramfsBuildOptions { CompressGzip = compressInitramfs });
-                    ctx.Out.WriteLine($"Packed initramfs: {initramfsFile}");
-
-                    // 2. Pack offline guest sources
-                    var repoRoot = Path.GetDirectoryName(Path.GetFullPath(lockPath)) ?? Directory.GetCurrentDirectory();
-                    var srcDir = Path.Combine(repoRoot, "src");
-                    if (Directory.Exists(srcDir))
-                    {
-                        var packOptions = new GuestSourcePackOptions
-                        {
-                            SourceRootDirectory = srcDir,
-                            OutputMelodyDirectory = Path.Combine(outputDir, "melody-guest"),
-                            RecordedVersion = recordedVersion,
-                        };
-                        if (!string.IsNullOrWhiteSpace(localNuGetDir))
-                        {
-                            packOptions.LocalPackageSourceDirectories.Add(localNuGetDir);
-                        }
-
-                        var guestManifest = GuestSourcePacker.Pack(packOptions);
-                        ctx.Out.WriteLine($"Packed {guestManifest.SourceFiles.Count} source file(s) and {guestManifest.Packages.Count} .nupkg(s).");
-                    }
-
-                    // 3. Optionally build GPT/FAT32 UEFI disk image
-                    if (!string.IsNullOrWhiteSpace(efiLoaderPath) && File.Exists(efiLoaderPath))
-                    {
-                        var diskPath = Path.Combine(outputDir, $"melody-{arch}.img");
-                        var diskResult = DiskImageBuilder.BuildToFile(diskPath, new DiskImageBuildOptions
-                        {
-                            Architecture = targetArch,
-                            EfiLoaderBytes = File.ReadAllBytes(efiLoaderPath),
-                            KernelBytes = File.ReadAllBytes(packKernelPath!),
-                            InitramfsBytes = File.ReadAllBytes(initramfsFile),
-                            InitramfsEspPath = compressInitramfs ? "/melody/initramfs.cpio.gz" : "/melody/initramfs.cpio",
-                            DataPartitionImagePath = dataPartitionPath,
-                        });
-                        ctx.Out.WriteLine($"Built GPT/FAT32 disk image: {diskPath} ({diskResult.TotalSizeBytes / (1024 * 1024)} MiB, ESP {diskResult.EfiBootBinaryPath}).");
-                    }
-
-                    return ValueTask.FromResult(0);
                 }
             },
             new Command("build", "Build native initramfs and optional UEFI disk from pinned packages and a supplied /init")

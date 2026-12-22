@@ -122,7 +122,7 @@ public sealed class BootConfig
 
     /// <summary>
     /// Gets the optional read-only EROFS OS image block device (<c>melody.os=/dev/vda</c> or <c>melody.os=auto</c>).
-    /// When set, Stage 1 mounts the read-only OS image onto <c>/mnt/os</c> and bind-mounts <c>/usr</c> for demand-paged execution.
+    /// When set, Stage 1 makes this image the read-only root, demand-paged from the device.
     /// </summary>
     public string? OsImageDevice { get; }
 

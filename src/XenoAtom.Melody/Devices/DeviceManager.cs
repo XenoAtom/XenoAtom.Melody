@@ -179,8 +179,8 @@ public sealed class DeviceManager : IDisposable
     }
 
     /// <summary>
-    /// Reloads the <see cref="KernelModuleDatabase"/> (for example after bind-mounting <c>/lib/firmware</c> and an
-    /// expanded <c>/lib/modules</c> tree from the OS image) and runs a fresh multi-wave sysfs coldplug pass so
+    /// Reloads the <see cref="KernelModuleDatabase"/> after the OS image, which can hold more
+    /// modules than the initramfs and their <c>/lib/firmware</c>, became the root, and runs a fresh multi-wave sysfs coldplug pass so
     /// firmware-dependent drivers (such as bare-metal GPU modules <c>amdgpu</c>, <c>i915</c>, <c>xe</c>, and
     /// <c>nouveau</c>) load only once firmware microcode is available.
     /// </summary>
