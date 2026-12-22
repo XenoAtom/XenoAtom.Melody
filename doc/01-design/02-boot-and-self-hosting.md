@@ -127,7 +127,7 @@ flowchart LR
 | Size | 256 MiB on a disk, 16 MiB in memory. The oldest messages go first | Freed pages are used again, so the file needs no vacuum |
 | Damage | The file is renamed to `system.db.damaged` and a new one starts | A log must not stop the logging |
 
-In a stateless boot the database is in memory, and lost at the restart. A first boot from a USB stick with a data partition stores the log there, including the messages from before the partition was formatted. An installation starts a new database on the new disk; it has no messages of PID 1 from before.
+In a stateless boot the database is in memory, and lost at the restart. A first boot from a USB stick with a data partition stores the log there, including the messages from before the partition was formatted. An installation starts a new database on the new disk. It gets the messages that no service has read yet, such as those of a boot that could not mount its storage, but not those that are already in another database.
 
 In the recovery console, `logs` shows the memory of PID 1 and works without the service. `logs 0` shows the stored messages of all processes of this boot, `logs -1` those of the boot before, and `logs -1 warnings` only its warnings and errors.
 

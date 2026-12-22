@@ -51,7 +51,8 @@ internal sealed class LogStore : IDisposable
             boot_id TEXT NOT NULL UNIQUE,
             started INTEGER NOT NULL,
             kernel TEXT NOT NULL,
-            ended INTEGER
+            ended INTEGER,
+            kernel_sequence INTEGER NOT NULL DEFAULT -1
         ) STRICT;
         CREATE TABLE source(
             id INTEGER PRIMARY KEY,
@@ -76,7 +77,7 @@ internal sealed class LogStore : IDisposable
             properties TEXT
         ) STRICT;
         CREATE INDEX log_source ON log(source, id);
-        CREATE INDEX log_warning ON log(id) WHERE level >= 4;
+        CREATE INDEX log_warning ON log(source, id) WHERE level >= 4;
         """;
 
     private readonly LogStoreOptions _options;
@@ -92,6 +93,7 @@ internal sealed class LogStore : IDisposable
     private long _retryAt;
     private long _lost;
     private int _pending;
+    private long _pendingKernelSequence = -1;
     private bool _durable, _pendingError;
     private long? _flushedAt;
 
@@ -142,9 +144,8 @@ internal sealed class LogStore : IDisposable
 
     internal void RemoveSource(StoredSource source) => _sources.Remove(source);
 
-    // Keep the cursor even after trimming the last kernel message.
+    /// <summary>The number of the latest message of the kernel in the store. It stays when that message is removed.</summary>
     internal long KernelSequence { get; private set; } = -1;
-    private long _pendingKernelSequence = -1;
 
     internal void Add(StoredSource source, scoped in LogRecord record)
     {
@@ -223,9 +224,8 @@ internal sealed class LogStore : IDisposable
 
             if (_pendingKernelSequence >= 0)
             {
-                using Statement cursor = _database.Prepare("INSERT OR REPLACE INTO kernel_cursor(boot, sequence) VALUES(?, ?)")
-                    .Bind(1, _boot).Bind(2, _pendingKernelSequence);
-                cursor.Step();
+                using Statement update = _database.Prepare("UPDATE boot SET kernel_sequence=? WHERE id=?").Bind(1, _pendingKernelSequence).Bind(2, _boot);
+                update.Step();
             }
 
             _database.Execute("COMMIT");
@@ -289,16 +289,15 @@ internal sealed class LogStore : IDisposable
             : "unknown time";
         lines.Add($"The boot of {time} (kernel {boots.GetText(2)}) {state}.");
 
-        // A whole kernel backlog can arrive after the newest error. Select by time across the boot,
-        // keeping only rowids and sort keys in the top-N sort, not thousands of 32 KiB messages.
+        // The messages of one source are stored in the order of their time, but a whole backlog of the kernel can arrive after the
+        // newest error of another source. So take the latest ones of each source: an index gives them without reading the others.
         using Statement messages = _database.Prepare($"""
             SELECT l.monotonic, l.level, s.component, l.logger, l.event_id, l.text, l.exception
-            FROM log l JOIN source s ON s.id = l.source
-            WHERE l.id IN (
-                SELECT l.id FROM log l JOIN source s ON s.id = l.source
-                WHERE s.boot = ?{(query.WarningsOnly ? " AND l.level >= 4" : "")}
-                ORDER BY l.monotonic DESC, l.id DESC LIMIT ?)
-            ORDER BY l.monotonic DESC, l.id DESC
+            FROM source s CROSS JOIN log l
+            WHERE s.boot = ?1 AND l.id IN (
+                SELECT id FROM log WHERE source = s.id{(query.WarningsOnly ? " AND level >= 4" : "")}
+                ORDER BY id DESC LIMIT ?2)
+            ORDER BY l.monotonic DESC, l.id DESC LIMIT ?2
             """).Bind(1, boot).Bind(2, Math.Clamp(query.Count, 1, 1000));
         var found = new List<string>();
         while (messages.Step())
@@ -388,7 +387,8 @@ internal sealed class LogStore : IDisposable
             {
                 Report(ex);
                 Close();
-                if (ex.Code is not (SQLITE_CORRUPT or SQLITE_NOTADB)) break;
+                // SQLITE_ERROR is an error of the SQL, which is fixed: a table or a column is missing.
+                if (ex.Code is not (SQLITE_CORRUPT or SQLITE_NOTADB or SQLITE_ERROR)) break;
                 SetAside();
             }
         }
@@ -422,19 +422,12 @@ internal sealed class LogStore : IDisposable
         {
             database.Execute(string.Create(CultureInfo.InvariantCulture, $"BEGIN; {Schema} PRAGMA application_id={ApplicationId}; PRAGMA user_version={SchemaVersion}; COMMIT"));
         }
-        else if (database.GetInt64("PRAGMA application_id") != ApplicationId || database.GetInt64("PRAGMA user_version") != SchemaVersion ||
-                 database.GetInt64("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('boot','source','log')") != 3)
+        else if (database.GetInt64("PRAGMA application_id") != ApplicationId || database.GetInt64("PRAGMA user_version") != SchemaVersion)
         {
             throw new DatabaseException(SQLITE_NOTADB, "not a log of this version");
         }
 
-        database.Execute("""
-            CREATE TABLE IF NOT EXISTS kernel_cursor(
-                boot INTEGER PRIMARY KEY REFERENCES boot(id) ON DELETE CASCADE,
-                sequence INTEGER NOT NULL
-            ) STRICT;
-            PRAGMA optimize=0x10002;
-            """);
+        database.Execute("PRAGMA optimize=0x10002");
         _insert = database.Prepare("""
             INSERT INTO log(source, time, monotonic, level, logger, event_id, event, text, exception, properties)
             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -446,14 +439,16 @@ internal sealed class LogStore : IDisposable
         // The service can start more than once in a boot.
         using (Statement boot = database.Prepare("""
             INSERT INTO boot(boot_id, started, kernel) VALUES(?, ?, ?)
-            ON CONFLICT(boot_id) DO UPDATE SET ended=NULL RETURNING id
+            ON CONFLICT(boot_id) DO UPDATE SET ended=NULL RETURNING id, kernel_sequence
             """).Bind(1, _options.BootId).Bind(2, ToMicroseconds(DateTime.UtcNow.AddMilliseconds(-Environment.TickCount64))).Bind(3, _options.Kernel))
         {
-            while (boot.Step()) _boot = boot.GetInt64(0);
+            while (boot.Step())
+            {
+                _boot = boot.GetInt64(0);
+                KernelSequence = boot.GetInt64(1);
+            }
         }
 
-        using Statement cursor = database.Prepare("SELECT sequence FROM kernel_cursor WHERE boot=?").Bind(1, _boot);
-        KernelSequence = cursor.StepOnce(out long sequence) ? sequence : -1;
         foreach (StoredSource source in _sources) Register(source);
     }
 

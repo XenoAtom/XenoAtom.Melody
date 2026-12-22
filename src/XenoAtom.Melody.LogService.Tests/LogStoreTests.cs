@@ -268,10 +268,12 @@ public sealed class LogStoreTests
     }
 
     [TestMethod]
-    public void AMissingLogTableDoesNotDisableLoggingForever()
+    [DataRow("DROP TABLE log")]
+    [DataRow("ALTER TABLE boot DROP COLUMN kernel_sequence")]
+    public void AMissingTableOrColumnDoesNotDisableLoggingForever(string change)
     {
         using (LogStore store = Open("boot-1")) store.AddOwn(LogLevel.Info, "old");
-        using (var database = new Database(FilePath)) database.Execute("DROP TABLE log");
+        using (var database = new Database(FilePath)) database.Execute(change);
         using LogStore next = Open("boot-2");
         next.AddOwn(LogLevel.Info, "new");
         StringAssert.EndsWith(next.Query(new LogQuery(1, 0, false, 10)).Last(), "new");
