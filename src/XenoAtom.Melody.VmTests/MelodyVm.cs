@@ -155,11 +155,18 @@ public sealed class MelodyVm : IAsyncDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         try
         {
-            await TryKeepLastScreenAsync();
-            await _qmp.DisposeAsync();
-            await Console.DisposeAsync();
-            await _runner.StopAsync(TimeSpan.FromSeconds(30));
-            await _runner.DisposeAsync();
+            try
+            {
+                await TryKeepLastScreenAsync();
+                await _qmp.DisposeAsync();
+                await Console.DisposeAsync();
+            }
+            finally
+            {
+                await _runner.StopAsync(TimeSpan.FromSeconds(30));
+                await _runner.DisposeAsync();
+            }
+
             KeepSerialLog();
         }
         finally

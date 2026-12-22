@@ -129,11 +129,13 @@ internal sealed class VmRun
     private void RemoveLeftovers()
     {
         if (!Directory.Exists(TestsFolder)) return;
-        foreach (var vmFolder in Directory.EnumerateDirectories(TestsFolder, "vm-*", SearchOption.AllDirectories))
+        foreach (var vmFolder in Directory.GetDirectories(TestsFolder, "vm-*", SearchOption.AllDirectories))
         {
             var options = CreateOptions(Folder);
             options.VmStateDirectory = vmFolder;
-            QemuRunner.StopLeftover(MelodyDevOrchestrator.ResolveVmStateDirectory(options, QemuProfileOptions.DetectCurrentHostPlatform()));
+            var stateFolder = MelodyDevOrchestrator.ResolveVmStateDirectory(options, QemuProfileOptions.DetectCurrentHostPlatform());
+            QemuRunner.StopLeftover(stateFolder);
+            VmTestFolder.Delete(stateFolder); // Not always below the folder of the tests, see MelodyVm.KeepSerialLog.
         }
 
         VmTestFolder.Delete(TestsFolder);
