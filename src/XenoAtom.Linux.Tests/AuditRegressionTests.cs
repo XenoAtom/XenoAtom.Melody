@@ -118,7 +118,7 @@ public sealed class AuditRegressionTests
             new SpawnOptions { ExecutablePath = "/bin/true", Arguments = ["bad\0arg"] },
             new SpawnOptions { ExecutablePath = "/bin/true", Environment = ["BAD=bad\0value"] },
             new SpawnOptions { ExecutablePath = "/bin/true", FdMappings = [new(new(3), 4), new(new(5), 4)] },
-            new SpawnOptions { ExecutablePath = "/bin/true", ExitSignal = 0 },
+            new SpawnOptions { ExecutablePath = "/bin/true", CloneFlags = CloneFlags.PidFdAutoKill },
             new SpawnOptions { ExecutablePath = "/bin/true", CloneFlags = (CloneFlags)0x400 },
             new SpawnOptions { ExecutablePath = "/bin/true", SeccompFlags = (SeccompFilterFlags)8 },
             new SpawnOptions { ExecutablePath = "/bin/true", Arguments = null! },
@@ -129,6 +129,22 @@ public sealed class AuditRegressionTests
             Assert.AreEqual(SpawnStage.Validate, result.FailedStage);
         }
     }
+
+    [TestMethod]
+    public void ProcessExitStatus_DecodesExitCodeSignalAndCoreDump()
+    {
+        var exited = new ProcessExitStatus(75 << 8);
+        Assert.AreEqual((75, 0, false), (exited.ExitCode, exited.Signal, exited.CoreDumped));
+        var killed = new ProcessExitStatus(9);
+        Assert.AreEqual((137, 9, false), (killed.ExitCode, killed.Signal, killed.CoreDumped));
+        var aborted = new ProcessExitStatus(6 | 0x80);
+        Assert.AreEqual((134, 6, true), (aborted.ExitCode, aborted.Signal, aborted.CoreDumped));
+        Assert.AreEqual(0, default(ProcessExitStatus).ExitCode);
+    }
+
+    [TestMethod]
+    public void PidFd_WaitForExit_RejectsANegativeTimeout() =>
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => PidFd.WaitForExit(BorrowedFd.Invalid, TimeSpan.FromSeconds(-2)));
 
     [TestMethod]
     public void IoUring_RejectsUnsupportedLayoutsBeforeSetup()

@@ -93,8 +93,8 @@ public sealed class CodeEmissionTests
             using (var doc = JsonDocument.Parse(File.ReadAllText(summaryPath, Encoding.UTF8)))
             {
                 Assert.AreEqual("7.3", doc.RootElement.GetProperty("kernelVersion").GetString());
-                Assert.AreEqual(151, doc.RootElement.GetProperty("managedSyscallCount").GetInt32());
-                Assert.AreEqual(35, doc.RootElement.GetProperty("nativeShimSyscallCount").GetInt32());
+                Assert.AreEqual(152, doc.RootElement.GetProperty("managedSyscallCount").GetInt32());
+                Assert.AreEqual(36, doc.RootElement.GetProperty("nativeShimSyscallCount").GetInt32());
                 var hashes = doc.RootElement.GetProperty("generatedFilesSha256");
                 Assert.AreEqual(64, hashes.GetProperty("SyscallNumbers.g.cs").GetString()!.Length);
                 Assert.AreEqual(64, hashes.GetProperty("arch_x86_64.g.h").GetString()!.Length);

@@ -164,6 +164,10 @@ XENOLINUX_EXPORT intptr_t xenolinux_syscall6(intptr_t nr, intptr_t a1, intptr_t 
  *
  * Returns 0 on success (with out_result->pid and out_result->pidfd populated),
  * or -errno on failure (with out_result->failed_stage and out_result->error_number populated).
+ *
+ * clone_flags may hold CLONE_AUTOREAP, CLONE_NNP and CLONE_PIDFD_AUTOKILL (Linux 7.1). CLONE_AUTOREAP
+ * requires exit_signal 0, every other child SIGCHLD. CLONE_PIDFD_AUTOKILL requires CLONE_AUTOREAP: the
+ * kernel then kills the child when the last reference to the returned pidfd is closed.
  */
 XENOLINUX_EXPORT int32_t xenolinux_spawn(const xenolinux_spawn_spec* spec, xenolinux_spawn_result* out_result);
 

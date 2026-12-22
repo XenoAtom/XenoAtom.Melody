@@ -173,7 +173,7 @@ public sealed class UapiIoctlSpec
     [JsonPropertyName("direction"), JsonRequired]
     public string Direction { get; set; } = string.Empty;
 
-    /// <summary>Gets or sets the single-character ASCII magic/type byte (for example, <c>b</c>, <c>d</c>, <c>E</c>).</summary>
+    /// <summary>Gets or sets the magic/type byte as the character with the same value (for example, <c>b</c>, <c>E</c>, or <c>\u00ff</c> for <c>0xFF</c>).</summary>
     [JsonPropertyName("magic"), JsonRequired]
     public string Magic { get; set; } = string.Empty;
 

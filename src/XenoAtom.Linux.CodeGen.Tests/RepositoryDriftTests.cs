@@ -17,10 +17,10 @@ public sealed class RepositoryDriftTests
             "Syscall drift detected against pinned Linux .tbl tables:" + Environment.NewLine +
             string.Join(Environment.NewLine, result.Mismatches.Select(static m => $"  [{m.Architecture}] {m.Symbol}: expected={m.Expected}, actual={m.Actual} ({m.Message})")));
 
-        Assert.AreEqual(151, result.CheckedCSharpX64Count);
-        Assert.AreEqual(148, result.CheckedCSharpArm64Count);
-        Assert.AreEqual(35, result.CheckedNativeX64Count);
-        Assert.AreEqual(35, result.CheckedNativeArm64Count);
+        Assert.AreEqual(152, result.CheckedCSharpX64Count);
+        Assert.AreEqual(149, result.CheckedCSharpArm64Count);
+        Assert.AreEqual(36, result.CheckedNativeX64Count);
+        Assert.AreEqual(36, result.CheckedNativeArm64Count);
     }
 
     [TestMethod]

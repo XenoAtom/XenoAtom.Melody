@@ -142,7 +142,7 @@ public static class UapiSpecLoader
     /// Computes the Linux generic <c>_IOC(dir, type, nr, size)</c> encoding used on <c>x86_64</c> and <c>aarch64</c>.
     /// </summary>
     /// <param name="direction">Direction name (<c>None</c>, <c>Write</c>, <c>Read</c>, or <c>ReadWrite</c>).</param>
-    /// <param name="magic">Single ASCII magic byte.</param>
+    /// <param name="magic">Magic/type byte.</param>
     /// <param name="number">8-bit ioctl number.</param>
     /// <param name="payloadSize">14-bit payload size in bytes.</param>
     /// <returns>The encoded 32-bit Linux ioctl request value.</returns>
@@ -291,9 +291,9 @@ public static class UapiSpecLoader
                     throw new InvalidDataException($"'{source}': Ioctl '{ioctl.Name}' requires header and payloadType.");
                 }
 
-                if (string.IsNullOrEmpty(ioctl.Magic) || ioctl.Magic.Length != 1 || ioctl.Magic[0] > 0x7F)
+                if (string.IsNullOrEmpty(ioctl.Magic) || ioctl.Magic.Length != 1 || ioctl.Magic[0] > 0xFF)
                 {
-                    throw new InvalidDataException($"'{source}': Ioctl '{ioctl.Name}' must have a single ASCII magic character.");
+                    throw new InvalidDataException($"'{source}': Ioctl '{ioctl.Name}' must have a magic of one character in the range U+0000 to U+00FF, the value of its type byte.");
                 }
 
                 uint expectedEncoded;

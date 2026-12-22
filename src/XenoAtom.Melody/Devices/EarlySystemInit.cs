@@ -50,12 +50,12 @@ public sealed class EarlySystemInitReport
     /// <summary>Gets or sets non-fatal warnings encountered during early initialization.</summary>
     public IReadOnlyList<string> Warnings { get; init; } = [];
 
-    /// <summary>Gets a value indicating whether the kernel has what the confinement of untrusted apps requires: Landlock (<see cref="ComponentSupervisor.RequiredLandlockAbi"/>), seccomp, <c>openat2</c> and pidfds.</summary>
+    /// <summary>Gets a value indicating whether the kernel has what the confinement of untrusted apps requires: Landlock (<see cref="ComponentSupervisor.RequiredLandlockAbi"/>), seccomp, <c>openat2</c> and lifetimes bound to a pidfd.</summary>
     public bool StrictConfinementSupported =>
         KernelFeatures.LandlockAbiVersion >= ComponentSupervisor.RequiredLandlockAbi &&
         KernelFeatures.SeccompSupported &&
         KernelFeatures.OpenAt2Supported &&
-        KernelFeatures.PidFdSupported;
+        KernelFeatures.PidFdAutoKillSupported;
 }
 
 /// <summary>
