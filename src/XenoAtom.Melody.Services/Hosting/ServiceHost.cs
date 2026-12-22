@@ -121,7 +121,12 @@ internal sealed class ServiceHost : IMelodyProcess
         else
         {
             _clients.Add(client, ForgetAfterEndAsync(client));
-            client.Start();
+
+            // Its first call can already be there. It is not a part of this one, so it gets a turn of its own, unless the service stops before.
+            Loop.Post(_ =>
+            {
+                if (_stopped is null && !_isEnding) client.Start();
+            }, null);
         }
     }
 

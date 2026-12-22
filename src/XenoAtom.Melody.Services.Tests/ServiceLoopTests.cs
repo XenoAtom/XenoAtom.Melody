@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using XenoAtom.JsonRpc;
 
 namespace XenoAtom.Melody.Services.Tests;
 
@@ -205,6 +206,18 @@ public sealed class ServiceLoopTests
         _loop.Post(_ => throw new FormatException("known"), null);
         Assert.AreEqual("known", (await failure.Task.WaitAsync(s_timeout)).Message);
         await RunAsync(() => { });
+    }
+
+    [TestMethod]
+    public async Task GroupThatIsLeftOpen_IsToldOnce()
+    {
+        var failures = new List<Exception>();
+        _loop.OnFailure = failures.Add;
+        await RunAsync(() => { using JsonRpcGroup group = JsonRpcGroup.Begin(); });
+        await RunAsync(() => Assert.IsEmpty(failures));
+        await RunAsync(() => JsonRpcGroup.Begin());
+        await RunAsync(() => { });
+        await RunAsync(() => StringAssert.Contains(Assert.ContainsSingle(failures).Message, "A group of calls was left open"));
     }
 
     [TestMethod]

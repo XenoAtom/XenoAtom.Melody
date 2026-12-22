@@ -43,7 +43,7 @@ public static class MelodyHost
         using OwnedFd ended = EventFd.Create().ThrowIfError("eventfd2");
         ServiceLoop loop = ServiceLoop.Start(service.Id);
         var platform = new MachinePlatform();
-        var host = new ServiceHost(service, loop, platform.CreateTransport(loop, socket, maxAttachments: 16), platform);
+        var host = new ServiceHost(service, loop, platform.CreateTransport(loop, socket, UnixSocket.MaxRightsFds), platform);
         host.Ended.ContinueWith(_ =>
         {
             using FdLease lease = ended.Borrow();

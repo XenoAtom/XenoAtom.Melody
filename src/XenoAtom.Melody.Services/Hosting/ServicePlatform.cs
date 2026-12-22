@@ -4,6 +4,7 @@
 
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
+using XenoAtom.Linux.Net;
 using XenoAtom.Logging;
 
 namespace XenoAtom.Melody.Services;
@@ -38,11 +39,16 @@ internal abstract class ServicePlatform
     internal virtual string DescribeMissing(string service, Type type, JsonRpcContractInfo contract) =>
         $"The service '{service}' cannot open {contract.Name}. Either {type.Name} is not a parameter of its constructor, or no service of this machine offers it.";
 
-    /// <summary>Gets how many descriptors the messages of a contract carry.</summary>
+    /// <summary>
+    /// Gets how many descriptors one message of a contract can carry: none, or as many as the kernel allows, because a group of calls has those of all its calls.
+    /// The library checks the limit of each method.
+    /// </summary>
     internal static int GetMaxAttachments(JsonRpcContractInfo contract)
     {
-        int count = 0;
-        foreach (JsonRpcMethodInfo method in contract.Methods) count = Math.Max(count, method.MaxAttachments);
-        return count;
+        foreach (JsonRpcMethodInfo method in contract.Methods)
+        {
+            if (method.MaxAttachments > 0) return UnixSocket.MaxRightsFds;
+        }
+        return 0;
     }
 }

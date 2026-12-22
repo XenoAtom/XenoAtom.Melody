@@ -10,7 +10,7 @@ using XenoAtom.Logging;
 namespace XenoAtom.Melody.Services.Tests;
 
 /// <summary>What the service of the tests offers.</summary>
-[MelodyContract("test.counter", 1, Json = typeof(CounterJson))]
+[MelodyContract("test.counter", 1, Json = typeof(CounterJson), MaxAttachments = 1)]
 public interface ICounter
 {
     Task<int> AddAsync(int value, CancellationToken cancellationToken = default);
@@ -20,6 +20,9 @@ public interface ICounter
 
     [Idempotent]
     IAsyncEnumerable<int> WatchAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Reads the name of a file, or the number of its descriptor on Windows.</summary>
+    Task<string> GetNameAsync(OwnedFd file, CancellationToken cancellationToken = default);
 
     /// <summary>Does something that a test asks for.</summary>
     Task<string> DoAsync(string what, CancellationToken cancellationToken = default);
@@ -50,7 +53,13 @@ internal sealed class FakeStore : IStore
 {
     internal int Value { get; set; }
 
-    public Task<int> ReadAsync(CancellationToken cancellationToken) => Task.FromResult(Value);
+    internal bool NeverAnswers { get; set; }
+
+    public async Task<int> ReadAsync(CancellationToken cancellationToken)
+    {
+        if (NeverAnswers) await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        return Value;
+    }
 
     public Task WriteAsync(int value, CancellationToken cancellationToken)
     {
@@ -94,6 +103,11 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
 
     public IAsyncEnumerable<int> WatchAsync(CancellationToken cancellationToken) => _count.WatchAsync(cancellationToken);
 
+    public Task<string> GetNameAsync(OwnedFd file, CancellationToken cancellationToken)
+    {
+        using (file) return Task.FromResult(GetName(file));
+    }
+
     public async Task<string> DoAsync(string what, CancellationToken cancellationToken)
     {
         switch (what)
@@ -115,6 +129,19 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
                 string condition = "counter.empty";
                 await context.SetConditionAsync(condition, true, cancellationToken);
                 return "";
+            case "group":
+                Task<int> read;
+                Task<string> name;
+                using (context.Melody.BeginGroup())
+                {
+                    read = store.ReadAsync(cancellationToken);
+                    name = names!.GetAsync(cancellationToken);
+                }
+                return $"{await read} {await name}";
+            case "open group":
+                // The mistake: nothing disposes it.
+                context.Melody.BeginGroup();
+                return "";
             case "background":
                 context.RunInBackground(async stopping =>
                 {
@@ -124,10 +151,10 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
                 return "";
             case "void": FailLater(); return "";
             case "keep":
-                using (OwnedFd file = OperatingSystem.IsLinux() ? Files.Create("kept") : OwnedFd.CreateForTesting(1234, static _ => 0)) await context.KeepAsync("file", file, cancellationToken);
+                using (OwnedFd file = CreateFile("kept", 1234)) await context.KeepAsync("file", file, cancellationToken);
                 return "";
             case "take":
-                using (OwnedFd? file = context.TakeDescriptor("file")) return $"{(file is null ? "nothing" : OperatingSystem.IsLinux() ? Files.GetName(file) : file.DangerousGetRawFd())}, then {context.TakeDescriptor("file")?.ToString() ?? "nothing"}";
+                using (OwnedFd? file = context.TakeDescriptor("file")) return $"{(file is null ? "nothing" : GetName(file))}, then {context.TakeDescriptor("file")?.ToString() ?? "nothing"}";
             default: throw new ArgumentException(what);
         }
     }
@@ -143,6 +170,11 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
         context.Log.Info($"disposed");
         return ValueTask.CompletedTask;
     }
+
+    /// <summary>Creates a file. On Windows, it is only the number of a descriptor.</summary>
+    internal static OwnedFd CreateFile(string name, int number) => OperatingSystem.IsLinux() ? Files.Create(name) : OwnedFd.CreateForTesting(number, static _ => 0);
+
+    private static string GetName(OwnedFd file) => OperatingSystem.IsLinux() ? Files.GetName(file) : $"{file.DangerousGetRawFd()}";
 
     private static async void FailLater()
     {

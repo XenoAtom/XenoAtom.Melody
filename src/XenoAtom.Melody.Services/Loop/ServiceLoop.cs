@@ -4,6 +4,7 @@
 
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
 
 namespace XenoAtom.Melody.Services;
@@ -42,6 +43,7 @@ public sealed partial class ServiceLoop : SynchronizationContext
     private long _sliceStart;
     private string? _method;
     private byte[]? _buffer;
+    private bool _hasOpenGroup;
 
     private ServiceLoop(string name, LoopPoller poller)
     {
@@ -276,12 +278,23 @@ public sealed partial class ServiceLoop : SynchronizationContext
         {
             OnFailure(exception);
         }
+        if (JsonRpcGroup.IsOpen != _hasOpenGroup) OnGroupChanged();
 
         // As the thread pool: what the callback has changed on this thread must not reach the next one.
         EndSlice();
         _method = null;
         if (Current != this) SetSynchronizationContext(this);
         if (ExecutionContext.Capture() != _emptyContext) ExecutionContext.Restore(_emptyContext!);
+    }
+
+    /// <summary>Tells once about a group that a callback has left open: all later calls would join it, and none would leave.</summary>
+    private void OnGroupChanged()
+    {
+        _hasOpenGroup = !_hasOpenGroup;
+        if (!_hasOpenGroup) return;
+        var exception = new InvalidOperationException("A group of calls was left open, so its calls never leave. Begin a group in a 'using' without an 'await' inside.");
+        if (OnFailure is null) throw exception;
+        OnFailure(exception);
     }
 
     /// <summary>Gets how long the loop can sleep. From here on, another thread has to wake it.</summary>

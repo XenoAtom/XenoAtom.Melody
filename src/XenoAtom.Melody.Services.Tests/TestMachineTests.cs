@@ -5,6 +5,7 @@
 using System.Diagnostics;
 using Microsoft.Extensions.Time.Testing;
 using XenoAtom.JsonRpc;
+using XenoAtom.Linux;
 using XenoAtom.Melody.Services.Testing;
 
 namespace XenoAtom.Melody.Services.Tests;
@@ -102,6 +103,7 @@ public sealed class TestMachineTests
     [TestMethod]
     [DataRow("background", "background True")]
     [DataRow("void", "async void")]
+    [DataRow("open group", "A group of calls was left open, so its calls never leave. Begin a group in a 'using' without an 'await' inside.")]
     public async Task ExceptionThatNobodyCatches_EndsTheService(string what, string message)
     {
         await using TestMachine machine = await StartAsync();
@@ -117,6 +119,26 @@ public sealed class TestMachineTests
         // System starts it again.
         await machine.RestartAsync();
         Assert.AreEqual(1, await counter.AddAsync(1));
+    }
+
+    [TestMethod]
+    public async Task Group_OfCallsWithDescriptors_LeavesTogether()
+    {
+        _store.Value = 3;
+        await using TestMachine machine = await StartAsync(new FakeNames());
+        ICounter counter = machine.Open<ICounter>();
+        using OwnedFd one = CounterService.CreateFile("one", 1);
+        using OwnedFd two = CounterService.CreateFile("two", 2);
+        Task<string>[] names = new Task<string>[2];
+        using (JsonRpcGroup.Begin())
+        {
+            // The contract allows one descriptor for each call.
+            names[0] = counter.GetNameAsync(one);
+            names[1] = counter.GetNameAsync(two);
+        }
+        string[] expected = OperatingSystem.IsLinux() ? ["memfd:one (deleted)", "memfd:two (deleted)"] : ["1", "2"];
+        CollectionAssert.AreEqual(expected, await Task.WhenAll(names));
+        Assert.AreEqual("3 a name", await counter.DoAsync("group"));
     }
 
     [TestMethod]
