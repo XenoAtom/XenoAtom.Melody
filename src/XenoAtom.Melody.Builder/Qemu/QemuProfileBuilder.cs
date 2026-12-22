@@ -9,6 +9,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using XenoAtom.Melody.Builder.Disk;
+using XenoAtom.Melody.Builder.Kernel;
 
 namespace XenoAtom.Melody.Builder.Qemu;
 
@@ -435,7 +436,7 @@ public static class QemuProfileBuilder
                 args.Add(Path.GetFullPath(options.InitramfsPath));
             }
 
-            var cmdline = $"console={consoleDevice} rdinit=/init";
+            var cmdline = $"console={consoleDevice} rdinit=/init {KernelCommandLine.CrashDiagnostics}";
             if (options.QuietKernel)
             {
                 cmdline += " loglevel=3";

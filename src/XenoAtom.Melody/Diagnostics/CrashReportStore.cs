@@ -92,7 +92,7 @@ internal sealed class CrashReportStore
 
     /// <summary>Writes a report durably, then removes the oldest ones over the limits.</summary>
     /// <returns>The path of the report.</returns>
-    internal string Write(string name, CrashReport report)
+    internal string Write(string name, string report)
     {
         string path = Path.Combine(_directory, name + ReportExtension);
         string partial = path + PartialExtension;
@@ -101,7 +101,7 @@ internal sealed class CrashReportStore
         {
             using (stream)
             {
-                stream.Write(Encoding.UTF8.GetBytes(report.Format()));
+                stream.Write(Encoding.UTF8.GetBytes(report));
                 stream.Flush(flushToDisk: true);
             }
 
@@ -112,6 +112,9 @@ internal sealed class CrashReportStore
             File.Delete(partial);
             throw;
         }
+
+        // The caller may now erase its own copy, so the new name must be on the disk too.
+        using (var directory = new SecureDirectory(_directory)) directory.Flush();
 
         var kept = new Dictionary<string, int>(StringComparer.Ordinal);
         int total = 0;

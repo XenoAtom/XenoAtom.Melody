@@ -4,6 +4,7 @@
 
 using System.Runtime.InteropServices;
 using XenoAtom.Linux.Process;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
@@ -15,37 +16,42 @@ namespace XenoAtom.Melody.Bootstrap;
 /// </summary>
 public static class Program
 {
+    private static readonly Logger Log = LogManager.GetLogger("bootstrap");
+
     /// <summary>
     /// Entry point invoked by the Linux kernel as <c>/init</c> (PID 1).
     /// </summary>
     public static async Task<int> Main()
     {
-        var logger = new BoundedRingLogger(capacity: 512, serialWriter: Console.Out);
+        // The kernel log first, without XenoAtom.Logging: whatever ends PID 1, the kernel panics and saves it for the next boot.
+        KernelLog? kernelLog = KernelLog.TryOpen("melody-init");
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => kernelLog?.Write(LogLevel.Fatal, $"Unhandled exception: {e.ExceptionObject}");
+        _ = SystemLog.Start(Console.Out, kernelLog);
+
         // Mount /proc before reading /proc/cmdline so kernel boot flags (melody.*) are visible at PID 1.
         _ = EarlySystemInit.EnsureProcMounted();
         BootConfig config = BootConfig.LoadFromProcCmdline();
 
         var generationStore = new GenerationStore("/melody/bin", config.MaxAttempts);
         var buildOptions = new BuildWorkerOptions();
-        var platform = new LinuxBootstrapPlatform(generationStore, buildOptions, logger);
+        var platform = new LinuxBootstrapPlatform(generationStore, buildOptions);
 
         var controller = new BootstrapController(
             config,
             generationStore,
             platform,
-            logger,
             Console.In,
             Console.Out);
 
         using var cts = new CancellationTokenSource();
         using PosixSignalRegistration? sigTerm = TryRegisterSignal(PosixSignal.SIGTERM, () =>
         {
-            logger.Info("bootstrap", "Received SIGTERM; initiating clean poweroff.");
+            Log.Info("Received SIGTERM; initiating clean poweroff.");
             controller.RequestShutdown(RebootCommand.PowerOff);
         });
         using PosixSignalRegistration? sigInt = TryRegisterSignal(PosixSignal.SIGINT, () =>
         {
-            logger.Info("bootstrap", "Received SIGINT (Ctrl-Alt-Del / power button); initiating clean reboot.");
+            Log.Info("Received SIGINT (Ctrl-Alt-Del / power button); initiating clean reboot.");
             controller.RequestShutdown(RebootCommand.Restart);
         });
 
@@ -53,23 +59,23 @@ public static class Program
         {
             int result = await controller.RunAsync(cts.Token).ConfigureAwait(false);
             if (OperatingSystem.IsLinux() && Environment.ProcessId == 1)
-                await KeepInitAliveAsync(platform, controller, logger).ConfigureAwait(false);
+                await KeepInitAliveAsync(platform, controller).ConfigureAwait(false);
             return result;
         }
         catch (Exception ex)
         {
             // PID 1 must never exit with an unhandled exception (which would panic Linux).
-            logger.Error("bootstrap", $"Fatal PID 1 exception: {ex}");
+            Log.Fatal(BootEvents.Fatal, ex, "PID 1 cannot continue.");
             platform.SyncFilesystems();
             if (OperatingSystem.IsLinux() && Environment.ProcessId == 1)
-                await KeepInitAliveAsync(platform, controller, logger).ConfigureAwait(false);
+                await KeepInitAliveAsync(platform, controller).ConfigureAwait(false);
             return 1;
         }
     }
 
-    private static async Task KeepInitAliveAsync(LinuxBootstrapPlatform platform, BootstrapController controller, BoundedRingLogger logger)
+    private static async Task KeepInitAliveAsync(LinuxBootstrapPlatform platform, BootstrapController controller)
     {
-        logger.Error("bootstrap", "PID 1 cannot exit. Remaining alive to reap children and handle reboot signals.");
+        Log.Error("PID 1 cannot exit. Remaining alive to reap children and handle reboot signals.");
         while (true)
         {
             platform.ReapOrphanedChildren();

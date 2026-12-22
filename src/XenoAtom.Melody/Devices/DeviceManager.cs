@@ -4,6 +4,7 @@
 
 using XenoAtom.Linux;
 using XenoAtom.Linux.Net;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
 
 namespace XenoAtom.Melody.Devices;
@@ -41,7 +42,7 @@ public sealed class DeviceManager : IDisposable
     private readonly UeventMonitor _ueventMonitor;
     private readonly ModuleLoader _moduleLoader;
     private readonly DeviceNodePolicyApplier _policyApplier;
-    private readonly BoundedRingLogger? _logger;
+    private static readonly Logger Log = LogManager.GetLogger("devices");
 
     // The coldplug that runs. Events and losses handled during it count in its report.
     private ColdplugPass? _coldplug;
@@ -59,13 +60,11 @@ public sealed class DeviceManager : IDisposable
     public DeviceManager(
         ModuleLoader? moduleLoader = null,
         DeviceNodePolicyApplier? policyApplier = null,
-        UeventMonitor? ueventMonitor = null,
-        BoundedRingLogger? logger = null)
+        UeventMonitor? ueventMonitor = null)
     {
         _moduleLoader = moduleLoader ?? new ModuleLoader();
         _policyApplier = policyApplier ?? new DeviceNodePolicyApplier();
         _ueventMonitor = ueventMonitor ?? new UeventMonitor();
-        _logger = logger;
         _ueventMonitor.UeventReceived += HandleLiveUevent;
         _ueventMonitor.DeviceChanged += HandleDeviceChanged;
         _ueventMonitor.EventsLost += ReconcileAfterLoss;
@@ -108,7 +107,7 @@ public sealed class DeviceManager : IDisposable
                 if (db is not null)
                 {
                     _moduleLoader.AttachDatabase(db);
-                    _logger?.Info("devices", $"Loaded module database '{resolvedModulesDir}' ({db.Entries.Count} module(s), {db.Aliases.Count} alias(es), {db.SoftDeps.Count} softdep(s), {db.Builtins.Count} builtin(s)).");
+                    Log.Info($"Loaded module database '{resolvedModulesDir}' ({db.Entries.Count} module(s), {db.Aliases.Count} alias(es), {db.SoftDeps.Count} softdep(s), {db.Builtins.Count} builtin(s)).");
                 }
                 else
                 {
@@ -171,7 +170,7 @@ public sealed class DeviceManager : IDisposable
             if (db is not null)
             {
                 _moduleLoader.AttachDatabase(db);
-                _logger?.Info("devices", $"Reloaded module database '{resolvedModulesDir}' ({db.Entries.Count} module(s), {db.Aliases.Count} alias(es), {db.SoftDeps.Count} softdep(s), {db.Builtins.Count} builtin(s)).");
+                Log.Info($"Reloaded module database '{resolvedModulesDir}' ({db.Entries.Count} module(s), {db.Aliases.Count} alias(es), {db.SoftDeps.Count} softdep(s), {db.Builtins.Count} builtin(s)).");
             }
             else
             {
@@ -251,7 +250,7 @@ public sealed class DeviceManager : IDisposable
 
         if (loss is { } cause)
         {
-            _logger?.Warn("devices", $"Hotplug events were lost ({cause}). Read the devices again from sysfs: {changes.Added} added, {changes.Changed} changed, {changes.Removed} removed, {pass.ModulesLoaded - before} module(s) loaded, {configured.Count} /dev node(s) configured.");
+            Log.Warn($"Hotplug events were lost ({cause}). Read the devices again from sysfs: {changes.Added} added, {changes.Changed} changed, {changes.Removed} removed, {pass.ModulesLoaded - before} module(s) loaded, {configured.Count} /dev node(s) configured.");
         }
     }
 
@@ -264,7 +263,7 @@ public sealed class DeviceManager : IDisposable
         ApplySysfsState(pass, cause);
         if (_coldplug is null)
         {
-            foreach (string warning in pass.Warnings) _logger?.Warn("devices", warning);
+            foreach (string warning in pass.Warnings) Log.Warn(warning);
         }
     }
 
@@ -273,7 +272,7 @@ public sealed class DeviceManager : IDisposable
         if (_policyApplier.ApplyDevice(node, _sysfsRoot, _devRoot) is not { } applied) return null;
         if (applied.AttributeResult.IsError && applied.AttributeResult.Error != LinuxError.NoSuchFileOrDirectory)
         {
-            _logger?.Warn("devices", $"Failed to apply /dev policy to '/dev/{node.DevName}': {applied.AttributeResult.Error}");
+            Log.Warn($"Failed to apply /dev policy to '/dev/{node.DevName}': {applied.AttributeResult.Error}");
         }
 
         return applied.SymlinksEnsured;
@@ -336,7 +335,7 @@ public sealed class DeviceManager : IDisposable
         int removed = _policyApplier.RemoveDeviceSymlinks(change.Device.DevPath);
         if (removed > 0)
         {
-            _logger?.Info("devices", $"Hot-unplug '{change.Device.DevPath}' ({change.Device.Subsystem}): removed {removed} /dev symlink(s).");
+            Log.Info($"Hot-unplug '{change.Device.DevPath}' ({change.Device.Subsystem}): removed {removed} /dev symlink(s).");
         }
     }
 
@@ -359,11 +358,11 @@ public sealed class DeviceManager : IDisposable
             {
                 if (item.Loaded && !item.AlreadyLoaded)
                 {
-                    _logger?.Info("devices", $"Hotplug autoloaded '{Path.GetFileName(item.ModulePath)}' for modalias '{message.Modalias}'.");
+                    Log.Info($"Hotplug autoloaded '{Path.GetFileName(item.ModulePath)}' for modalias '{message.Modalias}'.");
                 }
                 else if (!item.Loaded && _coldplug is null)
                 {
-                    _logger?.Warn("devices", $"Hotplug failed to load '{item.ModulePath}' for modalias '{message.Modalias}': {item.Error}");
+                    Log.Warn($"Hotplug failed to load '{item.ModulePath}' for modalias '{message.Modalias}': {item.Error}");
                 }
             }
         }

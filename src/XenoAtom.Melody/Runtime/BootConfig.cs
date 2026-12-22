@@ -55,7 +55,9 @@ public sealed class BootConfig
         string? installTarget = null,
         bool installForce = false,
         string? osImageDevice = null,
-        bool crashDumpsEnabled = false)
+        bool crashDumpsEnabled = false,
+        bool efiCrashLogEnabled = true,
+        string? testCrash = null)
     {
         Mode = mode;
         Prebuilt = prebuilt ?? (mode != MelodyBootMode.SelfHost);
@@ -68,6 +70,8 @@ public sealed class BootConfig
         InstallForce = installForce;
         OsImageDevice = string.IsNullOrWhiteSpace(osImageDevice) ? null : osImageDevice;
         CrashDumpsEnabled = crashDumpsEnabled;
+        EfiCrashLogEnabled = efiCrashLogEnabled;
+        TestCrash = string.IsNullOrWhiteSpace(testCrash) ? null : testCrash;
         _rawParameters = rawParameters is null
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : new Dictionary<string, string>(rawParameters, StringComparer.Ordinal);
@@ -134,6 +138,18 @@ public sealed class BootConfig
     /// </summary>
     public bool CrashDumpsEnabled { get; }
 
+    /// <summary>
+    /// Gets a value indicating whether the kernel saves its log in the EFI variables when it panics. The parameter of the kernel
+    /// driver, <c>efi_pstore.pstore_disable=1</c>, turns it off on a machine with a faulty firmware.
+    /// </summary>
+    public bool EfiCrashLogEnabled { get; }
+
+    /// <summary>
+    /// Gets how PID 1 must crash instead of starting the system, to check that the reason survives the restart
+    /// (<c>melody.test_crash=managed|native</c>).
+    /// </summary>
+    public string? TestCrash { get; }
+
     /// <summary>Gets all raw parsed command-line key/value tokens.</summary>
     public IReadOnlyDictionary<string, string> RawParameters => _rawParameters;
 
@@ -188,6 +204,8 @@ public sealed class BootConfig
         bool installForce = false;
         string? osImageDevice = null;
         bool crashDumps = false;
+        bool efiCrashLog = true;
+        string? testCrash = null;
 
         foreach (string token in tokens)
         {
@@ -296,6 +314,15 @@ public sealed class BootConfig
                     crashDumps = ParseBoolFlag(value);
                     break;
 
+                // The kernel takes both spellings, and a parameter without a value as true.
+                case "efi_pstore.pstore_disable" or "efi-pstore.pstore_disable":
+                    efiCrashLog = !(eq < 0 || value is "Y" or "y" || ParseBoolFlag(value));
+                    break;
+
+                case "melody.test_crash":
+                    if (value is "managed" or "native") testCrash = value;
+                    break;
+
                 case "melody.os":
                     if (!string.IsNullOrWhiteSpace(value))
                     {
@@ -318,7 +345,9 @@ public sealed class BootConfig
             installTarget: installTarget,
             installForce: installForce,
             osImageDevice: osImageDevice,
-            crashDumpsEnabled: crashDumps);
+            crashDumpsEnabled: crashDumps,
+            efiCrashLogEnabled: efiCrashLog,
+            testCrash: testCrash);
     }
 
     private static bool ParseBoolFlag(string value) =>

@@ -320,27 +320,6 @@ public sealed class GuestDevChannelHostTests
         }
     }
 
-    [TestMethod]
-    public void BoundedRingLogger_BoundsMemoryAndFormatsChronologically()
-    {
-        using var sw = new StringWriter();
-        var logger = new BoundedRingLogger(capacity: 3, serialWriter: sw);
-
-        for (int i = 1; i <= 5; i++)
-        {
-            logger.Info("boot", $"line-{i}");
-        }
-
-        Assert.AreEqual(3, logger.Count);
-        Assert.AreEqual(5L, logger.TotalLogged);
-        IReadOnlyList<MelodyLogEntry> recent = logger.GetRecentEntries(10);
-        Assert.AreEqual(3, recent.Count);
-        Assert.AreEqual("line-3", recent[0].Message);
-        Assert.AreEqual("line-4", recent[1].Message);
-        Assert.AreEqual("line-5", recent[2].Message);
-        StringAssert.Contains(sw.ToString(), "[INF] [boot] line-5");
-    }
-
     private static string ComputeClientManifestSha256(params (string RelPath, string Sha256, long Size)[] entries)
     {
         var sb = new StringBuilder();

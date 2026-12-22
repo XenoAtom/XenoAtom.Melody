@@ -9,7 +9,7 @@ By default, Melody ships **prebuilt, verified managed OS assemblies** (`/melody/
 | **PID 1: `Melody.Bootstrap` (`/init`)** | NativeAOT; loads approved prebuilt modules, switches to the read-only root, mounts storage (or runs `MelodyInstaller` on first boot), activates the confirmed prebuilt generation (or runs opt-in self-host build in `melody.mode=selfhost`), reaps orphaned children, handles shutdown/recovery |
 | **Stage 2: `Melody.System`** | CoreCLR child referencing `XenoAtom.Melody.App`; broker, service supervision, device/display/input host, confined app launcher (`/melody/apps/<id>/`), and development UI. Its PID is not necessarily 2 |
 
-PID 1's exit can panic Linux. NativeAOT may create threads before `Main`; use the same native spawn boundary as CoreCLR.
+PID 1's exit panics Linux, which [keeps the kernel log](#failures-of-pid-1) and restarts. NativeAOT may create threads before `Main`; use the same native spawn boundary as CoreCLR.
 
 ```mermaid
 sequenceDiagram
@@ -79,14 +79,54 @@ Pin the image SDK despite repository `latestMinor` roll-forward. `InvariantGloba
 - **Activation:** Launch the resolved immutable generation, not mutable `current`. Confirm the inherited generation-bound readiness endpoint after required broker/display checks; deadlines account for cold/TCG boots.
 - **Rollback:** Retain the confirmed generation, bound retries and handle later crashes. Before a restart, PID 1 [kills and removes the cgroups](03-linux-uapi.md#process-lifetime) of Stage 2 and of its components, which releases their devices. Test power loss during activation.
 - **Limits:** Code/config rollback does not undo user state; avoid incompatible migrations. First-boot failure has no predecessor: enter immutable serial recovery (`status`, `logs`, `crashes`, `disks`, `retry`, `install <dev>`, `rebuild`, `rollback`, `reboot`, `poweroff`). `install` needs the mounted image as its source and explicit confirmation. After success, Stage 1 launches from the newly installed disk without mounting the configured target over it.
-- **PID 1 duties:** Watch Stage 2 through its pidfd, reap orphans, bound early logs, receive [crash reports](#crash-reports), sync on shutdown, and use runtime-compatible signal handling. The kernel reaps the processes that Melody starts, so `waitid(P_ALL)` only returns orphans.
+- **PID 1 duties:** Watch Stage 2 through its pidfd, reap orphans, [log](#logs), receive [crash reports](#crash-reports), sync on shutdown, and use runtime-compatible signal handling. The kernel reaps the processes that Melody starts, so `waitid(P_ALL)` only returns orphans.
 - **Prebuilt default & production split rootfs:** Standard and dev images split early boot from the OS payload: a tiny **~10 MiB** `zstd`-compressed boot initramfs (`initramfs.cpio.zst`, produced with `.NET 11` `ZstandardStream`, unpacking in ~200 ms) starts NativeAOT PID 1 `/init` in under 1 s, and switches to the pure-C#-built read-only **EROFS** OS image (`melody-os.erofs`, `melody.os=auto`) as its root, so `.NET 11`, `XenoAtom.Melody.App`, and Mesa/LLVM demand-page directly from block storage instead of copying hundreds of megabytes into tmpfs RAM. Prebuilt generations boot to `DemoApp PASS` in ~3.5 s on QEMU WHPX without compiling on boot. Opt-in cold/warm offline self-hosting (`melody.mode=selfhost`, `IsolatedBuildWorker` with `-m:1`, `NUGET_CERT_REVOCATION_MODE=offline`) also remains verified when sources and SDK are explicitly installed.
 
 Build diagnostics are serial-first; a framebuffer banner cannot require Vulkan to report a broken build.
 
+## Logs
+
+PID 1 and Stage 2 log with `XenoAtom.Logging`. `SystemLog.Start` configures the writers of a process:
+
+| Writer | Process | Content | Purpose |
+| :--- | :--- | :--- | :--- |
+| Console | Both | Every message | Serial output |
+| Memory | Both | The latest 512 KiB | `logs` in the recovery console shows those of PID 1 |
+| `/dev/kmsg` | PID 1 | `Info` and above; long lines are split | One log with the messages of the kernel, whose end survives a panic |
+
+- **Synchronous:** A message is with every writer when the call returns, so the last one before a crash is not lost in a queue.
+- **Never required:** A writer that cannot be opened is left out. A writer that fails does not stop the others, and no failure of the log reaches the boot.
+- **Steps:** `BootEvents` numbers the steps of a boot. The last one in a crash report tells how far the boot came.
+- **Lifetime:** Messages are in memory only. A restart loses them, except for the end of the kernel log after a panic.
+
+### Failures of PID 1
+
+When PID 1 ends, the kernel panics, saves the end of its log and restarts after 10 seconds:
+
+1. PID 1 writes an unhandled exception to `/dev/kmsg` before it ends. For a native fault, the kernel logs the address and the offset in `init`.
+2. On UEFI machines, the kernel writes the last 10 KiB or more of its log to the firmware variables (`efi-pstore`). PID 1 loads that module first, because Alpine leaves it disabled.
+3. The next boot reads the records from `/sys/fs/pstore`, logs the cause and shows them with `crashes`.
+4. When Stage 2 is ready, PID 1 moves the records to `/melody/crash` and erases them from the firmware variables. Until then, their number tells how many boots failed in a row.
+
+| Failures in a row | What PID 1 does |
+| :--- | :--- |
+| 1 | Boots normally |
+| 2 | Stops in the recovery console after mounting `/melody` |
+| 3 or more | Stops in the recovery console before loading other drivers |
+
+`retry` in the console continues the boot.
+
+| Kernel parameter | Effect |
+| :--- | :--- |
+| `panic=10 printk.devkmsg=on` | Set by the builder: restart after a panic, and do not limit the rate of `/dev/kmsg` |
+| `efi_pstore.pstore_disable=1` | Never write to the firmware variables, for a machine whose firmware does not support it. A failure then leaves no record, and the machine keeps restarting |
+| `melody.test_crash=managed` or `native` | Crash PID 1 on purpose after the early mounts, to test all this |
+
+Without UEFI, such as with the direct boot of QEMU, only the console shows the panic.
+
 ## Crash Reports
 
-`CrashReporter` in PID 1 receives core dumps [from the kernel](03-linux-uapi.md#core-dumps) without starting a helper. It logs and reports crashes of Stage 2 as well as those of apps. PID 1 itself cannot report a crash: the kernel panics.
+`CrashReporter` in PID 1 receives core dumps [from the kernel](03-linux-uapi.md#core-dumps) without starting a helper. It logs and reports crashes of Stage 2 as well as those of apps. For PID 1 itself, [the kernel keeps the log](#failures-of-pid-1).
 
 | | Report | Full dump |
 | :--- | :--- | :--- |
@@ -102,7 +142,7 @@ Build diagnostics are serial-first; a framebuffer banner cannot require Vulkan t
 - **Time:** The deadline starts at acceptance. It cannot interrupt filesystem operations or bound the wait in the queue. The reporter closes the socket before flushing files. Supervision never joins the reporter, but shutdown still syncs the disk and can lose a report in progress.
 - **Cut dumps:** Small mappings come first. The reporter saves whole Zstandard frames up to the compressed size limit. If a limit cuts the dump or the kernel stops early, the report marks it incomplete.
 - **Failures:** Boot continues if reporting cannot start. A failed dump does not prevent a short report. Files are flushed before publication; the next write removes interrupted `.partial` files.
-- **Reading:** `crashes` in the recovery console lists the reports and shows the newest one. Reports and dumps hold data of the process: [only root can read them](04-capabilities-and-security.md#spawn-confinement).
+- **Reading:** `crashes` in the recovery console lists the reports, those of the kernel included, and shows the newest one. Reports and dumps hold data of the process: [only root can read them](04-capabilities-and-security.md#spawn-confinement).
 
 ## Filesystem and Persistence
 

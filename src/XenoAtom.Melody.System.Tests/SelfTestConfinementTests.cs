@@ -105,7 +105,6 @@ public sealed class SelfTestConfinementTests
                 PolicyFilePath = policy,
                 GenerationId = "gen-denied",
                 BootConfig = new BootConfig(devChannelEnabled: false),
-                Logger = new BoundedRingLogger(),
                 SelfTestService = new DotNetSelfTestService(new DotNetSelfTestOptions { TempRootDirectory = root }, runner),
             });
             DotNetSelfTestResult result = await host.TriggerSelfTestAsync();

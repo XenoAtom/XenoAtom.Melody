@@ -59,6 +59,12 @@ public sealed class InitramfsBuilderTests
         Assert.AreEqual(new DeviceId(5, 1), console.Entry.Device);
         Assert.AreEqual(UnixFileMode.UserRead | UnixFileMode.UserWrite, console.Entry.Mode);
 
+        // Verify /dev/kmsg (char 1:11, mode 0600), which PID 1 opens before it mounts anything
+        Assert.IsTrue(entries.TryGetValue("dev/kmsg", out var kmsg));
+        Assert.AreEqual(CpioFileType.CharacterSpecialDevice, kmsg.Entry.FileType);
+        Assert.AreEqual(new DeviceId(1, 11), kmsg.Entry.Device);
+        Assert.AreEqual(UnixFileMode.UserRead | UnixFileMode.UserWrite, kmsg.Entry.Mode);
+
         // Verify /dev/null (char 1:3, mode 0666)
         Assert.IsTrue(entries.TryGetValue("dev/null", out var devNull));
         Assert.AreEqual(CpioFileType.CharacterSpecialDevice, devNull.Entry.FileType);

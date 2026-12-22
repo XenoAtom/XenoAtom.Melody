@@ -52,17 +52,6 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
-    public void LoggerBoundsCategoryAndNeutralizesTerminalControlCharacters()
-    {
-        var logger = new BoundedRingLogger(2, maxMessageLength: 10);
-        logger.Info(new string('x', 100), "a\u001bb\nc\u009bd");
-        var entry = logger.GetRecentEntries()[0];
-        Assert.AreEqual(64, entry.Category.Length);
-        Assert.IsTrue(entry.Message.Length <= 10);
-        Assert.IsFalse(entry.Message.Any(char.IsControl));
-    }
-
-    [TestMethod]
     public void ReadinessRequiresAnExactCompleteLine()
     {
         Assert.IsTrue(SupervisedProcess.HasCompleteReadinessToken("log\nMELODY_READY:gen-1\n", "gen-1"));

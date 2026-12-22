@@ -9,6 +9,7 @@ using XenoAtom.Melody.Graphics.Vulkan;
 using XenoAtom.Melody.Input;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.SystemHost;
+using XenoAtom.Melody.Tests;
 using XenoAtom.Melody.Capabilities;
 using XenoAtom.Melody.DemoApp;
 using XenoAtom.Melody.Graphics.Compositor;
@@ -32,7 +33,6 @@ public sealed class MelodySystemHostTests
             SwapchainOverride = swapchain,
             ReadinessStream = readiness,
             EnableLinuxInputDevices = false,
-            Logger = new BoundedRingLogger(),
         });
         Assert.AreEqual(0, await host.RunAsync(cts.Token));
         Assert.IsFalse(host.IsReadySignaled);
@@ -64,7 +64,6 @@ public sealed class MelodySystemHostTests
             SwapchainOverride = swapchain,
             EnableLinuxInputDevices = false,
             MaxFrames = 0,
-            Logger = new BoundedRingLogger(),
         }))
         {
             PolicyEvaluationResult registration = host.Broker.RegisterComponent(DemoAppLauncher.CreateDemoAppManifest(),
@@ -87,7 +86,6 @@ public sealed class MelodySystemHostTests
             SwapchainOverride = swapchain,
             ReadinessStream = readiness,
             EnableLinuxInputDevices = false,
-            Logger = new BoundedRingLogger(),
         });
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => host.RunAsync());
         Assert.AreEqual(0L, readiness.Length);
@@ -108,7 +106,6 @@ public sealed class MelodySystemHostTests
             SwapchainOverride = swapchain,
             EnableLinuxInputDevices = false,
             MaxFrames = 0,
-            Logger = new BoundedRingLogger(),
         });
         await Assert.ThrowsExactlyAsync<AggregateException>(() => host.RunAsync());
         Assert.IsNull(host.Renderer);
@@ -151,7 +148,6 @@ public sealed class MelodySystemHostTests
             SwapchainOverride = swapchain,
             ReadinessStream = readiness,
             EnableLinuxInputDevices = false,
-            Logger = new BoundedRingLogger(),
         }))
         {
             host.Initialize();
@@ -207,7 +203,6 @@ public sealed class MelodySystemHostTests
                 SwapchainOverride = swapchain,
                 EnableLinuxInputDevices = false,
                 MaxFrames = 0,
-                Logger = new BoundedRingLogger(),
                 SelfTestService = new DotNetSelfTestService(new DotNetSelfTestOptions { TempRootDirectory = tempRoot }, runner),
             });
             host.Initialize();
@@ -248,7 +243,6 @@ public sealed class MelodySystemHostTests
             SwapchainOverride = swapchain,
             EnableLinuxInputDevices = false,
             FrameInterval = TimeSpan.FromSeconds(30),
-            Logger = new BoundedRingLogger(),
         });
         host.Initialize();
         Task<int> run = host.RunAsync();
@@ -276,7 +270,6 @@ public sealed class MelodySystemHostTests
             ReadinessStream = new FailedReadinessStream(),
             EnableLinuxInputDevices = false,
             MaxFrames = 0,
-            Logger = new BoundedRingLogger(),
         });
         await Assert.ThrowsExactlyAsync<IOException>(() => host.RunAsync());
         Assert.IsFalse(host.IsReadySignaled);
@@ -295,7 +288,7 @@ public sealed class MelodySystemHostTests
         const string generationId = "gen-test-0042";
         using var readinessBuffer = new MemoryStream();
         using var logWriter = new StringWriter();
-        var logger = new BoundedRingLogger(capacity: 64, serialWriter: logWriter);
+        using var logs = new TestLog(logWriter);
         var swapchain = new TrackingSwapchain(LavapipeDrmSwapchain.CreateHeadlessSoftware(640, 360));
 
         using var host = new MelodySystemHost(new MelodySystemHostOptions
@@ -308,7 +301,6 @@ public sealed class MelodySystemHostTests
             EnableLinuxInputDevices = false,
             FrameInterval = TimeSpan.Zero,
             MaxFrames = 2,
-            Logger = logger,
         });
 
         // Readiness must NEVER be signaled before Initialize() / RunAsync().
@@ -350,7 +342,6 @@ public sealed class MelodySystemHostTests
             SwapchainOverride = swapchain,
             EnableLinuxInputDevices = false,
             ExitOnRebuildRequest = false,
-            Logger = new BoundedRingLogger(capacity: 64),
         });
 
         host.Initialize();
@@ -422,7 +413,6 @@ public sealed class MelodySystemHostTests
             EnableLinuxInputDevices = false,
             ExitOnRebuildRequest = true,
             FrameInterval = TimeSpan.FromMilliseconds(5),
-            Logger = new BoundedRingLogger(capacity: 64),
         });
 
         DiagnosticRect rebuildRect = DiagnosticSurfaceCanvas.GetButtonRect(width, height, DiagnosticButtonId.Rebuild);
@@ -547,7 +537,6 @@ public sealed class MelodySystemHostTests
                 SwapchainOverride = LavapipeDrmSwapchain.CreateHeadlessSoftware(width, height),
                 EnableLinuxInputDevices = false,
                 SelfTestService = selfTest,
-                Logger = new BoundedRingLogger(capacity: 64),
             });
 
             host.Initialize();
@@ -690,7 +679,6 @@ public sealed class MelodySystemHostTests
                 SwapchainOverride = LavapipeDrmSwapchain.CreateHeadlessSoftware(width, height),
                 EnableLinuxInputDevices = false,
                 ExitOnRebuildRequest = true,
-                Logger = new BoundedRingLogger(capacity: 32),
             });
 
             host.Initialize();

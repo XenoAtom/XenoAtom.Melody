@@ -9,6 +9,7 @@ using XenoAtom.Linux.Devices;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Process;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
@@ -111,22 +112,20 @@ public sealed class MelodyInstaller
 
     private readonly IInstallerCommandRunner _commandRunner;
     private readonly IInstallerStoragePlatform _platform;
-    private readonly BoundedRingLogger? _logger;
+    private static readonly Logger Log = LogManager.GetLogger("installer");
 
     /// <summary>
     /// Initializes a new <see cref="MelodyInstaller"/>.
     /// </summary>
     public MelodyInstaller(
         IInstallerCommandRunner commandRunner,
-        IInstallerStoragePlatform platform,
-        BoundedRingLogger? logger = null)
+        IInstallerStoragePlatform platform)
     {
         ArgumentNullException.ThrowIfNull(commandRunner);
         ArgumentNullException.ThrowIfNull(platform);
 
         _commandRunner = commandRunner;
         _platform = platform;
-        _logger = logger;
     }
 
     /// <summary>
@@ -282,7 +281,7 @@ public sealed class MelodyInstaller
             var layout = existingLayout;
             if (layout is null)
             {
-                _logger?.Info("installer", $"Writing GPT partition table to '{diskPath}' ({diskSize / (1024 * 1024)} MiB)...");
+                Log.Info($"Writing GPT partition table to '{diskPath}' ({diskSize / (1024 * 1024)} MiB)...");
                 using (var writeStream = new FileStream(diskPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
                 {
                     layout = GptDiskFormatter.Format(writeStream, diskSize, new GptLayoutOptions { EspSizeBytes = options.EspSizeBytes });
@@ -297,7 +296,7 @@ public sealed class MelodyInstaller
 
                 if (ResolveTool(options.MkfsFatPath, DefaultMkfsFatCandidates) is { } mkfsFat)
                 {
-                    _logger?.Info("installer", $"Formatting EFI System Partition '{espPath}' (FAT32) via '{mkfsFat}'...");
+                    Log.Info($"Formatting EFI System Partition '{espPath}' (FAT32) via '{mkfsFat}'...");
                     var (fatExit, fatOut) = await _commandRunner.RunAsync(
                         mkfsFat, [mkfsFat, "-F", "32", "-n", "MELODYEFI", espPath], cancellationToken).ConfigureAwait(false);
                     if (fatExit != 0)
@@ -308,7 +307,7 @@ public sealed class MelodyInstaller
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            _logger?.Info("installer", $"Formatting persistent data partition '{dataPath}' (ext4) via '{mke2fs}'...");
+            Log.Info($"Formatting persistent data partition '{dataPath}' (ext4) via '{mke2fs}'...");
             var (extExit, extOut) = await _commandRunner.RunAsync(
                 mke2fs,
                 [mke2fs, "-t", "ext4", "-F", "-L", "MelodyData", "-q", dataPath],
@@ -346,7 +345,7 @@ public sealed class MelodyInstaller
             _platform.SyncMount(options.MountPoint);
 
             string summary = $"Installed Melody OS onto '{diskPath}' (ESP={espPath} {layout.EspPartition.SizeBytes / (1024UL * 1024UL)} MiB FAT32, Data={dataPath} {layout.DataPartition.SizeBytes / (1024UL * 1024UL)} MiB ext4, copied={copiedFiles} file(s)).";
-            _logger?.Info("installer", summary);
+            Log.Info(summary);
             return new MelodyInstallResult(true, diskPath, espPath, dataPath, summary, layout, copiedFiles);
         }
         catch when (mounted)

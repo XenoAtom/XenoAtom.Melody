@@ -1,0 +1,112 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Text;
+using XenoAtom.Linux;
+using XenoAtom.Logging;
+using XenoAtom.Melody.Diagnostics;
+
+namespace XenoAtom.Melody.Tests;
+
+[TestClass]
+public sealed class SystemLogTests
+{
+    private static readonly Logger Log = LogManager.GetLogger("boot");
+
+    [TestMethod]
+    public void MessagesAreOnTheConsoleAndInMemory()
+    {
+        using var console = new StringWriter { NewLine = "\n" };
+        using var logs = new TestLog(console);
+        for (int i = 1; i <= 5; i++) Log.Info($"line-{i}");
+
+        StringAssert.Matches(console.ToString(), new(@"^\[ *\d+ms\] \[INF\] \[boot\] line-1\n"));
+        Assert.AreEqual("line-5", logs.Entries[^1].Message);
+        string recent = SystemLog.FormatRecent(2);
+        Assert.IsTrue(console.ToString().EndsWith(recent + "\n", StringComparison.Ordinal));
+        Assert.AreEqual(2, recent.Split('\n').Length);
+    }
+
+    [TestMethod]
+    public void MessagesStayAvailableAfterTheEnd()
+    {
+        using var logs = new TestLog();
+        Log.Error("the last one");
+        SystemLog.Stop(TimeSpan.FromSeconds(5));
+        Log.Info("ignored");
+        StringAssert.EndsWith(SystemLog.FormatRecent(), "[ERR] [boot] the last one");
+    }
+
+    [TestMethod]
+    public void ALineCannotPassForAnother()
+    {
+        using var console = new StringWriter { NewLine = "\n" };
+        using var logs = new TestLog(console);
+        Log.Error(new InvalidOperationException("first\n[   1ms] [INF] [boot] forged"), $"a\u001bb\n[   1ms] [INF] [boot] forged{new string('x', 5000)}");
+
+        string[] lines = console.ToString().TrimEnd('\n').Split('\n');
+        StringAssert.Contains(lines[0], "[ERR] [boot] a b [   1ms]");
+        Assert.IsLessThan(1100, lines[0].Length);
+        Assert.IsTrue(lines.Skip(1).All(static line => line.StartsWith("    ", StringComparison.Ordinal)));
+        Assert.IsFalse(lines.Any(static line => line.Any(char.IsControl)));
+        StringAssert.Contains(console.ToString(), "System.InvalidOperationException: first");
+    }
+
+    [TestMethod]
+    public void AFailingConsoleDoesNotReachTheCaller()
+    {
+        var console = new StringWriter();
+        using var logs = new TestLog(console);
+        console.Dispose();
+        Log.Info("kept in memory");
+        Assert.AreEqual("kept in memory", logs.Entries[^1].Message);
+    }
+
+    [TestMethod]
+    public void ASecondStartIsReportedAndDoesNotThrow()
+    {
+        using var logs = new TestLog();
+        using var console = new StringWriter();
+        Assert.IsFalse(SystemLog.Start(console));
+        StringAssert.Contains(console.ToString(), "Logging cannot start");
+        Log.Info("still there");
+        Assert.AreEqual("still there", logs.Entries[^1].Message);
+    }
+
+    [TestMethod]
+    public void KernelRecordsHaveALevelAndABoundedSize()
+    {
+        byte[] source = "melody-init: "u8.ToArray();
+        CollectionAssert.AreEqual(
+            new[] { "<10>melody-init: Unhandled exception: X\n", "<10>melody-init:    at Y\n" },
+            KernelLog.FormatRecords(LogLevel.Fatal, source, "Unhandled exception: X\r\n\n   at Y\n").Select(Encoding.UTF8.GetString).ToArray());
+
+        string text = "a" + string.Concat(Enumerable.Repeat("é", 2000));
+        byte[][] records = KernelLog.FormatRecords(LogLevel.Info, source, text).ToArray();
+        Assert.IsTrue(records.All(static r => r.Length <= KernelLog.MaxRecordBytes + 1 && r[^1] == '\n'));
+        Assert.AreEqual(text, string.Concat(records.Select(static r => Encoding.UTF8.GetString(r)["<14>melody-init: ".Length..^1])));
+    }
+
+    [TestMethod]
+    public void TheKernelLogGetsTheMessagesFromInfo()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Linux only.");
+        string path = Path.GetTempFileName();
+        try
+        {
+            using (KernelLog kernelLog = KernelLog.TryOpen("melody-init", path)!)
+            using (new TestLog(kernelLog: kernelLog))
+            {
+                Log.Debug("not for the kernel");
+                Log.Warn("for the kernel");
+            }
+
+            Assert.AreEqual("<12>melody-init: [boot] for the kernel\n", File.ReadAllText(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+}

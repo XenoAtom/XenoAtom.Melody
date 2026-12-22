@@ -33,7 +33,6 @@ public sealed class GuestTelemetryIntegrationTests
             SwapchainOverride = LavapipeDrmSwapchain.CreateHeadlessSoftware(320, 200),
             EnableLinuxInputDevices = false,
             RebuildExecutor = (_, _, _) => Task.FromResult(new GuestRebuildResult(true, "gen-next", 1, new string('x', 17 * 1024 * 1024))),
-            Logger = new BoundedRingLogger(),
         });
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         Task<int> run = host.RunAsync(timeout.Token);
@@ -67,7 +66,6 @@ public sealed class GuestTelemetryIntegrationTests
             DevChannelStream = stream,
             SwapchainOverride = LavapipeDrmSwapchain.CreateHeadlessSoftware(320, 200),
             EnableLinuxInputDevices = false,
-            Logger = new BoundedRingLogger(),
         });
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         Task<int> run = host.RunAsync(timeout.Token);
@@ -129,7 +127,6 @@ public sealed class GuestTelemetryIntegrationTests
                 EnableLinuxInputDevices = false,
                 ExitOnRebuildRequest = true,
                 FrameInterval = TimeSpan.FromMilliseconds(10),
-                Logger = new BoundedRingLogger(capacity: 128),
             });
 
             using var runCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -239,7 +236,6 @@ public sealed class GuestTelemetryIntegrationTests
                 SwapchainOverride = LavapipeDrmSwapchain.CreateHeadlessSoftware(640, 360),
                 EnableLinuxInputDevices = false,
                 FrameInterval = TimeSpan.FromMilliseconds(10),
-                Logger = new BoundedRingLogger(capacity: 64),
             });
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));

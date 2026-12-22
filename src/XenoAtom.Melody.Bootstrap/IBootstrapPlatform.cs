@@ -4,6 +4,7 @@
 
 using XenoAtom.Linux.Process;
 using XenoAtom.Melody.Devices;
+using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.Bootstrap;
@@ -44,6 +45,14 @@ public interface IBootstrapPlatform
 {
     /// <summary>Runs Stage 1 kernel filesystem mounts, feature probes, RTC check, entropy wait, and loopback bring-up.</summary>
     EarlySystemInitReport InitializeEarlySystem(BootConfig config);
+
+    /// <summary>Gets the kernel failures of the boots since the last one that succeeded, from the oldest to the newest.</summary>
+    IReadOnlyList<KernelCrash> PreviousCrashes => [];
+
+    /// <summary>Records that this boot succeeded: the earlier failures become crash reports and no longer count.</summary>
+    void ConfirmBoot()
+    {
+    }
 
     /// <summary>
     /// Initializes the plug-and-play <see cref="DeviceManager"/>: subscribes to <c>NETLINK_KOBJECT_UEVENT</c>,

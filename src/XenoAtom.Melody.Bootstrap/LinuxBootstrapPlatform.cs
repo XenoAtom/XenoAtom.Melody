@@ -7,6 +7,7 @@ using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.Process;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Capabilities;
 using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
@@ -30,13 +31,18 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     private readonly BuildWorkerOptions _buildOptions;
     private readonly CgroupManager _cgroupManager;
     private readonly ComponentSupervisor _supervisor;
-    private readonly BoundedRingLogger _logger;
+    private static readonly Logger BootstrapLog = LogManager.GetLogger("bootstrap");
+    private static readonly Logger CrashLog = LogManager.GetLogger("crash");
+    private static readonly Logger DevicesLog = LogManager.GetLogger("devices");
+    private static readonly Logger InstallerLog = LogManager.GetLogger("installer");
     private readonly DeviceManager _deviceManager;
     private CrashReporter? _crashReporter;
+    private readonly KernelCrashLog _kernelCrashes = new();
     private readonly EarlySystemInit _earlySystem = new();
     private string? _kernelRelease;
     private string? _osImageDevice;
     private bool _reloadImageModules;
+    private bool _rebootFailed;
 
     /// <summary>
     /// Initializes a new <see cref="LinuxBootstrapPlatform"/>.
@@ -44,21 +50,18 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     public LinuxBootstrapPlatform(
         GenerationStore generationStore,
         BuildWorkerOptions buildOptions,
-        BoundedRingLogger logger,
         CgroupManager? cgroupManager = null,
         ModuleLoader? moduleLoader = null,
         DeviceManager? deviceManager = null)
     {
         ArgumentNullException.ThrowIfNull(generationStore);
         ArgumentNullException.ThrowIfNull(buildOptions);
-        ArgumentNullException.ThrowIfNull(logger);
 
         _generationStore = generationStore;
         _buildOptions = buildOptions;
-        _logger = logger;
         _cgroupManager = cgroupManager ?? new CgroupManager();
         _supervisor = new ComponentSupervisor(_cgroupManager);
-        _deviceManager = deviceManager ?? new DeviceManager(moduleLoader: moduleLoader, logger: logger);
+        _deviceManager = deviceManager ?? new DeviceManager(moduleLoader: moduleLoader);
     }
 
     /// <inheritdoc />
@@ -67,14 +70,58 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         ArgumentNullException.ThrowIfNull(config);
         EarlySystemInitReport report = _earlySystem.Initialize(bringUpLoopback: true);
         _kernelRelease = report.KernelFeatures.KernelRelease;
-        if (_crashReporter is null && report.Mounts.All(static mount => mount.Succeeded)) StartCrashReporter(config);
+        if (_crashReporter is null && report.Mounts.All(static mount => mount.Succeeded))
+        {
+            StartCrashReporter(config);
+            ReadKernelCrashes(config, report.KernelFeatures.KernelRelease);
+        }
+
         return report;
+    }
+
+    // Before the devices: their drivers are the most likely to bring the kernel down.
+    private void ReadKernelCrashes(BootConfig config, string? kernelRelease)
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return;
+        try
+        {
+            string? unavailable = config.EfiCrashLogEnabled
+                ? _kernelCrashes.Enable(_deviceManager.ModuleLoader, kernelRelease ?? string.Empty)
+                : "disabled on the kernel command line";
+            if (unavailable is not null) CrashLog.Warn($"The log of a kernel panic will not survive a restart: {unavailable}.");
+            _kernelCrashes.Read();
+            foreach (KernelCrash crash in _kernelCrashes.Crashes)
+            {
+                CrashLog.Error(BootEvents.PreviousCrash, $"An earlier boot failed at {crash.Time.UtcDateTime:yyyy-MM-dd HH:mm:ss} UTC ({crash.Reason}): {crash.Cause}");
+            }
+        }
+        catch (Exception ex)
+        {
+            // Never required to boot.
+            CrashLog.Error(ex, "The kernel failures of the earlier boots cannot be read.");
+        }
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyList<KernelCrash> PreviousCrashes => _kernelCrashes.Crashes;
+
+    /// <inheritdoc />
+    public void ConfirmBoot()
+    {
+        try
+        {
+            _kernelCrashes.SaveAndClear();
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Error(ex, "The kernel failures of the earlier boots cannot be saved.");
+        }
     }
 
     private void StartCrashReporter(BootConfig config)
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return;
-        var reporter = new CrashReporter(_logger, config.CrashDumpsEnabled);
+        var reporter = new CrashReporter(config.CrashDumpsEnabled);
         try
         {
             reporter.Start();
@@ -84,7 +131,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         {
             // This includes failure to start the background thread. Reporting is never required to boot.
             reporter.Dispose();
-            _logger.Error("crash", $"Crash reports are unavailable: {ex.Message}");
+            CrashLog.Error($"Crash reports are unavailable: {ex.Message}");
         }
     }
 
@@ -116,7 +163,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             osDev = ResolveOsImageDevice(requested);
             if (osDev is null && !initramfsIsSystem)
             {
-                _logger.Error("bootstrap", $"Read-only EROFS OS image device '{requested}' not found.");
+                BootstrapLog.Error($"Read-only EROFS OS image device '{requested}' not found.");
                 return false;
             }
         }
@@ -129,11 +176,11 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         RootEntryResult root = RootFileSystem.SealInitramfs();
         if (!root.Succeeded)
         {
-            _logger.Error("bootstrap", $"Failed to make the initramfs read-only: {root.Error}.");
+            BootstrapLog.Error($"Failed to make the initramfs read-only: {root.Error}.");
             return false;
         }
 
-        _logger.Info("bootstrap", "Root is the initramfs, now read-only: this image has no separate OS image.");
+        BootstrapLog.Info("Root is the initramfs, now read-only: this image has no separate OS image.");
         return true;
     }
 
@@ -143,7 +190,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         {
             if (!item.Loaded)
             {
-                _logger.Warn("bootstrap", $"Failed to load EROFS module '{item.ModulePath}': {item.Error}");
+                BootstrapLog.Warn($"Failed to load EROFS module '{item.ModulePath}': {item.Error}");
             }
         }
 
@@ -154,7 +201,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             attrFlags: MountAttrFlags.ReadOnly | MountAttrFlags.NoSuid | MountAttrFlags.NoDev);
         if (!osMount.Succeeded)
         {
-            _logger.Error("bootstrap", $"Failed to mount EROFS OS image '{osDev}' on {RootFileSystem.ImagePath}: {osMount.Error}");
+            BootstrapLog.Error($"Failed to mount EROFS OS image '{osDev}' on {RootFileSystem.ImagePath}: {osMount.Error}");
             return false;
         }
 
@@ -175,7 +222,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         RootEntryResult root = RootFileSystem.SwitchToImage();
         if (!root.Succeeded)
         {
-            _logger.Error("bootstrap", $"Failed to switch to the OS image '{osDev}', staying in the initramfs: {root.Error}.");
+            BootstrapLog.Error($"Failed to switch to the OS image '{osDev}', staying in the initramfs: {root.Error}.");
             return false;
         }
 
@@ -183,10 +230,10 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         _reloadImageModules = moreModules;
         if (root.Error is not null)
         {
-            _logger.Warn("bootstrap", $"The initramfs still uses memory: {root.Error}.");
+            BootstrapLog.Warn($"The initramfs still uses memory: {root.Error}.");
         }
 
-        _logger.Info("bootstrap", $"Root is the read-only OS image '{osDev}' (EROFS); released {root.ReleasedBytes / 1024} KiB of the initramfs.");
+        BootstrapLog.Info($"Root is the read-only OS image '{osDev}' (EROFS); released {root.ReleasedBytes / 1024} KiB of the initramfs.");
 
         return true;
     }
@@ -201,7 +248,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     {
         if (!mount.Succeeded)
         {
-            _logger.Error("bootstrap", $"Failed to mount {mount.FileSystemType} on {mount.TargetPath}: {mount.Error}");
+            BootstrapLog.Error($"Failed to mount {mount.FileSystemType} on {mount.TargetPath}: {mount.Error}");
             return false;
         }
 
@@ -304,12 +351,10 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         {
             DeviceManagerReport report = _deviceManager.ReloadModulesAndColdplug();
             _reloadImageModules = false;
-            _logger.Info(
-                "bootstrap",
-                $"Coldplug with the modules of the OS image: waves={report.ColdplugWaves} modules_loaded={report.ModulesLoaded} modules_failed={report.ModulesFailed} dev_nodes={report.NodesConfigured}");
+            BootstrapLog.Info($"Coldplug with the modules of the OS image: waves={report.ColdplugWaves} modules_loaded={report.ModulesLoaded} modules_failed={report.ModulesFailed} dev_nodes={report.NodesConfigured}");
             foreach (string warning in report.Warnings)
             {
-                _logger.Warn("devices", warning);
+                DevicesLog.Warn(warning);
             }
         }
 
@@ -363,8 +408,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         new LinuxInstallerCommandRunner(),
         new LinuxInstallerStoragePlatform(
             fs => _ = _deviceManager.EnsureFileSystemModuleLoaded(fs),
-            () => _deviceManager.PollHotplugEvents()),
-        _logger);
+            () => _deviceManager.PollHotplugEvents()));
 
     // Files that a new /melody starts with: the image keeps them below the filesystem mounted on /melody.
     private const string StageSourceDirectory = RootFileSystem.ImagePath + "/melody";
@@ -374,7 +418,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         var selected = ResolveInstallTargetDisk(config.InstallTarget!);
         if (selected is null)
         {
-            _logger.Error("installer", $"No unique writable whole disk for '{config.InstallTarget}'. Check 'disks' in recovery.");
+            InstallerLog.Error($"No unique writable whole disk for '{config.InstallTarget}'. Check 'disks' in recovery.");
             return false;
         }
 
@@ -390,40 +434,40 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             string dataPart = BlockDeviceDiscovery.GetPartitionDevicePath(targetDisk, dataRecord.PartitionNumber);
             if (!WaitForBlockDeviceNode(dataPart, 3000))
             {
-                _logger.Error("installer", $"Detected MelodyData partition '{dataPart}' on '{targetDisk}', but its device node did not appear.");
+                InstallerLog.Error($"Detected MelodyData partition '{dataPart}' on '{targetDisk}', but its device node did not appear.");
                 return false;
             }
 
             if (MelodyInstaller.HasExt4Superblock(dataPart))
             {
-                _logger.Info("installer", $"Detected existing Melody GPT installation on '{targetDisk}'; mounting persistent '{dataPart}' on /melody.");
+                InstallerLog.Info($"Detected existing Melody GPT installation on '{targetDisk}'; mounting persistent '{dataPart}' on /melody.");
                 return MountExistingPersistentPartition(dataPart);
             }
 
-            _logger.Info("installer", $"Checking MelodyData partition '{dataPart}' before first-boot formatting...");
+            InstallerLog.Info($"Checking MelodyData partition '{dataPart}' before first-boot formatting...");
             MelodyInstallResult result = CreateInstaller().FormatExistingDataPartitionAsync(
                 targetDisk, dataPart, mountPoint: "/melody", stageSourceDirectory: StageSourceDirectory).GetAwaiter().GetResult();
-            if (!result.Succeeded) _logger.Error("installer", result.Message);
+            if (!result.Succeeded) InstallerLog.Error(result.Message);
             return result.Succeeded;
         }
 
         if (inspection.HasStandaloneMelodyOsLayout)
         {
-            _logger.Info("installer", $"Standalone Melody UEFI disk '{targetDisk}' has no MelodyData partition; continuing in stateless tmpfs mode.");
+            InstallerLog.Info($"Standalone Melody UEFI disk '{targetDisk}' has no MelodyData partition; continuing in stateless tmpfs mode.");
             return MountStatelessStorage();
         }
 
         if (inspection.Kind != DiskPartitionTableKind.Blank && !force)
         {
-            _logger.Error("installer", $"Target disk '{targetDisk}' is not blank ({inspection.Kind}); refusing automatic format. An overwrite requires an explicit disk and melody.install_force=1.");
+            InstallerLog.Error($"Target disk '{targetDisk}' is not blank ({inspection.Kind}); refusing automatic format. An overwrite requires an explicit disk and melody.install_force=1.");
             return false;
         }
 
-        _logger.Info("installer", $"Running Melody Installer on '{targetDisk}' (blank={inspection.Kind == DiskPartitionTableKind.Blank}, force={force})...");
+        InstallerLog.Info($"Running Melody Installer on '{targetDisk}' (blank={inspection.Kind == DiskPartitionTableKind.Blank}, force={force})...");
         var (ok, message) = InstallToDiskAsync(targetDisk, force, CancellationToken.None).GetAwaiter().GetResult();
         if (!ok)
         {
-            _logger.Error("installer", message);
+            InstallerLog.Error(message);
         }
 
         return ok;
@@ -496,13 +540,13 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         {
             if (!item.Loaded)
             {
-                _logger.Warn("bootstrap", $"Failed to load filesystem module '{item.ModulePath}': {item.Error}");
+                BootstrapLog.Warn($"Failed to load filesystem module '{item.ModulePath}': {item.Error}");
             }
         }
 
         if (!WaitForBlockDeviceNode(devicePath, 3000))
         {
-            _logger.Error("bootstrap", $"Timed out waiting for persistent device '{devicePath}'.");
+            BootstrapLog.Error($"Timed out waiting for persistent device '{devicePath}'.");
             return false;
         }
 
@@ -571,8 +615,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
                 StageBootImageUpgradeIfNewer(
                     _generationStore,
                     imageRecord.ConfirmedGenerationId,
-                    imageStore.GetGenerationDirectory(imageRecord.ConfirmedGenerationId),
-                    _logger);
+                    imageStore.GetGenerationDirectory(imageRecord.ConfirmedGenerationId));
             }
         }
 
@@ -598,8 +641,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     internal static bool StageBootImageUpgradeIfNewer(
         GenerationStore persistentStore,
         string bootGenerationId,
-        string stagedBootGenerationDirectory,
-        BoundedRingLogger? logger = null)
+        string stagedBootGenerationDirectory)
     {
         ArgumentNullException.ThrowIfNull(persistentStore);
         if (string.IsNullOrWhiteSpace(bootGenerationId) || !Directory.Exists(stagedBootGenerationDirectory))
@@ -639,7 +681,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         }
 
         persistentStore.RecordPendingGeneration(bootGenerationId);
-        logger?.Info("bootstrap", $"Staged upgraded prebuilt generation '{bootGenerationId}' as pending (rollback preserved: '{persistentRecord.ConfirmedGenerationId ?? "none"}').");
+        BootstrapLog.Info($"Staged upgraded prebuilt generation '{bootGenerationId}' as pending (rollback preserved: '{persistentRecord.ConfirmedGenerationId ?? "none"}').");
         return true;
     }
 
@@ -711,7 +753,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         var console = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/dev/console"u8, in how);
         if (console.IsError)
         {
-            _logger.Warn("bootstrap", $"Cannot open /dev/console for Stage 2: {console.Error}; using /dev/null.");
+            BootstrapLog.Warn($"Cannot open /dev/console for Stage 2: {console.Error}; using /dev/null.");
             return null;
         }
 
@@ -752,6 +794,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
         Directory.CreateDirectory("/run/melody-system");
 
+        if (config.TestCrash is { } crash) CrashForTest(crash);
+
         // Leave PID 1's recovery streams alone. Map a devtmpfs console directly to the child,
         // even if open returned 0, 1 or 2. ComponentSupervisor supplies /dev/null without a console.
         using OwnedFd? console = OpenSystemConsole();
@@ -772,6 +816,17 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         // Every component of a generation ends before PID 1 launches the next one, so this is the generation of all of them.
         if (_crashReporter is not null) _crashReporter.GenerationId = generationId;
         return new SupervisedSystemProcessHandle(_supervisor.Launch(spec), _cgroupManager);
+    }
+
+    // Ends PID 1 like a defect would, to check on a machine that the reason survives the restart.
+    private static unsafe void CrashForTest(string kind)
+    {
+        BootstrapLog.Warn($"Crashing PID 1 as melody.test_crash={kind} asks.");
+        if (kind == "native") *(int*)0x123456789 = 1;
+        // The controller catches the exceptions of this thread.
+        var thread = new Thread(static () => throw new InvalidOperationException("Test crash of PID 1."));
+        thread.Start();
+        thread.Join();
     }
 
     /// <inheritdoc />
@@ -838,7 +893,13 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         }
 
         SyncFilesystems();
-        _ = LinuxProcess.Reboot(command);
+        LinuxResult result = LinuxProcess.Reboot(command);
+        if (result.IsError && !_rebootFailed)
+        {
+            // PID 1 tries again every second.
+            _rebootFailed = true;
+            BootstrapLog.Error($"The kernel refused {command.ToString()}: {result.Error}");
+        }
     }
 
     private static void SyncPath(string path)

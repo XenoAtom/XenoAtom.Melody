@@ -11,6 +11,7 @@ using System.Text;
 using DiscUtils.Fat;
 using DiscUtils.Partitions;
 using DiscUtils.Streams;
+using XenoAtom.Melody.Builder.Kernel;
 using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody.Builder.Disk;
@@ -584,9 +585,9 @@ public static class DiskImageBuilder
 
     private static string GetDefaultCommandLine(TargetArchitecture arch) => arch switch
     {
-        TargetArchitecture.X64 => "console=ttyS0 rdinit=/init quiet",
-        TargetArchitecture.Arm64 => "console=ttyAMA0 rdinit=/init quiet",
-        _ => "rdinit=/init",
+        TargetArchitecture.X64 => $"console=ttyS0 rdinit=/init quiet {KernelCommandLine.CrashDiagnostics}",
+        TargetArchitecture.Arm64 => $"console=ttyAMA0 rdinit=/init quiet {KernelCommandLine.CrashDiagnostics}",
+        _ => $"rdinit=/init {KernelCommandLine.CrashDiagnostics}",
     };
 
     private static string BuildLoaderConfig(TargetArchitecture arch, string initramfsPath, string cmdline)

@@ -4,6 +4,7 @@
 
 using System.Text;
 using XenoAtom.Linux.Process;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
@@ -47,10 +48,17 @@ public sealed class BootstrapController
     /// <summary>Exit code returned by Stage 2 (<c>XenoAtom.Melody.System</c>) to request an in-place live rebuild without crash rollback.</summary>
     public const int RebuildRequestedExitCode = 75;
 
+    // Boots in a row that ended with a kernel panic before the recovery console replaces another attempt.
+    private const int MaxFailedBoots = 2;
+
     private readonly BootConfig _config;
     private readonly GenerationStore _generationStore;
     private readonly IBootstrapPlatform _platform;
-    private readonly BoundedRingLogger _logger;
+    private static readonly Logger BootstrapLog = LogManager.GetLogger("bootstrap");
+    private static readonly Logger BuildLog = LogManager.GetLogger("build");
+    private static readonly Logger DevicesLog = LogManager.GetLogger("devices");
+    private static readonly Logger RecoveryLog = LogManager.GetLogger("recovery");
+    private static readonly Logger SupervisorLog = LogManager.GetLogger("supervisor");
     private readonly TextReader _consoleInput;
     private readonly TextWriter _consoleOutput;
     private readonly BootstrapControllerOptions _options;
@@ -58,6 +66,7 @@ public sealed class BootstrapController
     private EarlySystemInitReport? _earlyInitReport;
     private DeviceManagerReport? _deviceManagerReport;
     private bool _rootEntered;
+    private bool _crashLoopReported;
     private volatile int _shutdownRequested;
     private RebootCommand _requestedShutdownCommand;
     private string? _activeGenerationId;
@@ -72,7 +81,6 @@ public sealed class BootstrapController
         BootConfig config,
         GenerationStore generationStore,
         IBootstrapPlatform platform,
-        BoundedRingLogger logger,
         TextReader consoleInput,
         TextWriter consoleOutput,
         BootstrapControllerOptions? options = null)
@@ -80,14 +88,12 @@ public sealed class BootstrapController
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(generationStore);
         ArgumentNullException.ThrowIfNull(platform);
-        ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(consoleInput);
         ArgumentNullException.ThrowIfNull(consoleOutput);
 
         _config = config;
         _generationStore = generationStore;
         _platform = platform;
-        _logger = logger;
         _consoleInput = consoleInput;
         _consoleOutput = consoleOutput;
         _options = options ?? new BootstrapControllerOptions();
@@ -136,7 +142,7 @@ public sealed class BootstrapController
 
     private async Task<int> RunCoreAsync(CancellationToken cancellationToken)
     {
-        _logger.Info("bootstrap", $"Melody OS Stage 1 PID 1 starting (mode={_config.Mode}, prebuilt={_config.Prebuilt}, grace={_config.GraceSeconds}s, dev_channel={_config.DevChannelEnabled}).");
+        BootstrapLog.Info(BootEvents.Starting, $"Melody OS Stage 1 PID 1 starting (mode={_config.Mode}, prebuilt={_config.Prebuilt}, grace={_config.GraceSeconds}s, dev_channel={_config.DevChannelEnabled}).");
 
         // Mount and prepare the generation once, including after a retry from the recovery console.
         bool storageOk = false;
@@ -151,7 +157,7 @@ public sealed class BootstrapController
                 }
                 else if (storageOk)
                 {
-                    _logger.Info("bootstrap", $"Booting prebuilt managed OS generation (mode={_config.Mode}).");
+                    BootstrapLog.Info($"Booting prebuilt managed OS generation (mode={_config.Mode}).");
                 }
             }
 
@@ -163,7 +169,14 @@ public sealed class BootstrapController
                 : new GenerationLaunchDecision(null, null, false, false, true, _rootEntered
                     ? "Storage is unavailable; refusing to launch from an unmounted tree."
                     : "The system root is unavailable; staying in the initramfs.");
-            _logger.Info("bootstrap", decision.Reason);
+            if (IsCrashLoop(MaxFailedBoots))
+            {
+                _crashLoopReported = true;
+                decision = new GenerationLaunchDecision(null, null, false, false, true,
+                    $"The last {_platform.PreviousCrashes.Count(static c => c.IsPanic)} boots failed: {_platform.PreviousCrashes.Last(static c => c.IsPanic).Cause}");
+            }
+
+            BootstrapLog.Info(decision.Reason);
 
             if (decision.EnterRecovery || decision.GenerationId is null || decision.GenerationDirectory is null)
             {
@@ -201,6 +214,10 @@ public sealed class BootstrapController
         return 0;
     }
 
+    // A machine that restarts by itself after each failure would never show what is wrong.
+    private bool IsCrashLoop(int failedBoots) =>
+        !_crashLoopReported && _platform.PreviousCrashes.Count(static c => c.IsPanic) >= failedBoots;
+
     // Only advance after each step succeeds. In particular a retry after the pivot must never
     // initialize devices or mount the OS image again from the new root.
     private bool MountSystem()
@@ -210,48 +227,51 @@ public sealed class BootstrapController
             if (_earlyInitReport is null)
             {
                 EarlySystemInitReport early = _platform.InitializeEarlySystem(_config);
-                _logger.Info(
-                    "bootstrap",
-                    $"Kernel release='{early.KernelFeatures.KernelRelease}' landlock_abi={early.KernelFeatures.LandlockAbiVersion} seccomp={early.KernelFeatures.SeccompSupported} io_uring={early.KernelFeatures.IoUringSupported} entropy={early.EntropyReady} lo={early.LoopbackUp}");
+                BootstrapLog.Info(BootEvents.EarlySystemReady, $"Kernel release='{early.KernelFeatures.KernelRelease}' landlock_abi={early.KernelFeatures.LandlockAbiVersion} seccomp={early.KernelFeatures.SeccompSupported} io_uring={early.KernelFeatures.IoUringSupported} entropy={early.EntropyReady} lo={early.LoopbackUp}");
                 foreach (string warning in early.Warnings)
                 {
-                    _logger.Warn("bootstrap", warning);
+                    BootstrapLog.Warn(warning);
                 }
 
                 if (early.Mounts.Any(static m => !m.Succeeded))
                 {
                     // open_tree would otherwise clone an ordinary directory backed by the initramfs.
-                    _logger.Error("bootstrap", "Required early filesystems are unavailable.");
+                    BootstrapLog.Error("Required early filesystems are unavailable.");
                     return false;
                 }
 
                 _earlyInitReport = early;
             }
 
+            // The boot after two failures stops below, with all devices. That one failed too, so stop before the devices.
+            if (IsCrashLoop(MaxFailedBoots + 1)) return false;
+
             if (_deviceManagerReport is null)
             {
                 _deviceManagerReport = _platform.InitializeDeviceManager(_options.BootModulesListPath);
-                _logger.Info(
-                    "bootstrap",
-                    $"DeviceManager ready: waves={_deviceManagerReport.ColdplugWaves} modaliases={_deviceManagerReport.ModaliasScanned} modules_loaded={_deviceManagerReport.ModulesLoaded} modules_failed={_deviceManagerReport.ModulesFailed} dev_nodes={_deviceManagerReport.NodesConfigured} symlinks={_deviceManagerReport.SymlinksEnsured} hotplug={_deviceManagerReport.UeventSubscribed}");
+                BootstrapLog.Info(BootEvents.DevicesReady, $"DeviceManager ready: waves={_deviceManagerReport.ColdplugWaves} modaliases={_deviceManagerReport.ModaliasScanned} modules_loaded={_deviceManagerReport.ModulesLoaded} modules_failed={_deviceManagerReport.ModulesFailed} dev_nodes={_deviceManagerReport.NodesConfigured} symlinks={_deviceManagerReport.SymlinksEnsured} hotplug={_deviceManagerReport.UeventSubscribed}");
                 foreach (string warning in _deviceManagerReport.Warnings)
                 {
-                    _logger.Warn("devices", warning);
+                    DevicesLog.Warn(warning);
                 }
             }
 
+            bool wasEntered = _rootEntered;
             _rootEntered = _rootEntered || _platform.EnterSystemRoot(_config);
             if (!_rootEntered)
             {
-                _logger.Error("bootstrap", "The read-only system root is unavailable.");
+                BootstrapLog.Error("The read-only system root is unavailable.");
                 return false;
             }
 
-            return _platform.MountPersistentStorage(_config);
+            if (!wasEntered) BootstrapLog.Info(BootEvents.RootEntered, "Entered the read-only system root.");
+            if (!_platform.MountPersistentStorage(_config)) return false;
+            BootstrapLog.Info(BootEvents.StorageMounted, "Mounted /melody.");
+            return true;
         }
         catch (Exception ex)
         {
-            _logger.Error("bootstrap", $"Mounting the system failed: {ex.Message}");
+            BootstrapLog.Error(ex, "Mounting the system failed.");
             return false;
         }
     }
@@ -265,27 +285,27 @@ public sealed class BootstrapController
         }
         catch (Exception ex)
         {
-            _logger.Error("build", $"Failed to compute source identity: {ex.Message}");
+            BuildLog.Error(ex, "Failed to compute source identity.");
             return false;
         }
 
         if (string.IsNullOrEmpty(sourceIdentity))
         {
-            _logger.Warn("build", "No guest source tree found; skipping self-host build.");
+            BuildLog.Warn("No guest source tree found; skipping self-host build.");
             return false;
         }
 
         BootRecord record = _generationStore.LoadBootRecord(out bool corrupted);
         if (corrupted)
         {
-            _logger.Warn("bootstrap", $"Boot record was corrupted ({record.LastFailureReason}); rebuilding from source.");
+            BootstrapLog.Warn($"Boot record was corrupted ({record.LastFailureReason}); rebuilding from source.");
         }
 
         bool matchesConfirmed = string.Equals(record.ConfirmedGenerationId, sourceIdentity, StringComparison.Ordinal) &&
                                 _generationStore.IsGenerationDirectoryValid(sourceIdentity, _options.RequiredSystemFiles);
         if (matchesConfirmed)
         {
-            _logger.Info("build", $"Warm boot: confirmed generation '{sourceIdentity}' matches source identity; skipping build.");
+            BuildLog.Info($"Warm boot: confirmed generation '{sourceIdentity}' matches source identity; skipping build.");
             return true;
         }
 
@@ -293,22 +313,22 @@ public sealed class BootstrapController
                               _generationStore.IsGenerationDirectoryValid(sourceIdentity, _options.RequiredSystemFiles);
         if (matchesPending)
         {
-            _logger.Info("build", $"Pending generation '{sourceIdentity}' is already staged; proceeding to activation.");
+            BuildLog.Info($"Pending generation '{sourceIdentity}' is already staged; proceeding to activation.");
             return true;
         }
 
-        _logger.Info("build", $"Building managed OS generation '{sourceIdentity}' via isolated worker...");
+        BuildLog.Info($"Building managed OS generation '{sourceIdentity}' via isolated worker...");
         BuildWorkerResult result = await _platform.RunBuildAsync(sourceIdentity, cancellationToken).ConfigureAwait(false);
         ReapOrphans();
 
         if (!result.Succeeded)
         {
-            _logger.Error("build", $"Build of generation '{sourceIdentity}' failed in {result.DurationMs}ms: {SummarizeDiagnostics(result.Diagnostics)}");
+            BuildLog.Error($"Build of generation '{sourceIdentity}' failed in {result.DurationMs}ms: {SummarizeDiagnostics(result.Diagnostics)}");
             return false;
         }
 
         _generationStore.RecordPendingGeneration(sourceIdentity);
-        _logger.Info("build", $"Generation '{sourceIdentity}' built and staged durably in {result.DurationMs}ms.");
+        BuildLog.Info($"Generation '{sourceIdentity}' built and staged durably in {result.DurationMs}ms.");
         return true;
     }
 
@@ -319,7 +339,7 @@ public sealed class BootstrapController
         {
             process = _platform.LaunchSystem(generationId, generationDirectory, _config);
             Volatile.Write(ref _activeGenerationId, generationId);
-            _logger.Info("supervisor", $"Spawned Stage 2 generation '{generationId}' (pid={process.Pid}); awaiting readiness within {_config.GraceSeconds}s.");
+            SupervisorLog.Info(BootEvents.SystemStarted, $"Spawned Stage 2 generation '{generationId}' (pid={process.Pid}); awaiting readiness within {_config.GraceSeconds}s.");
 
             bool ready = await process.WaitForReadinessAsync(_config.GracePeriod, cancellationToken).ConfigureAwait(false);
             ReapOrphans();
@@ -331,13 +351,14 @@ public sealed class BootstrapController
                     ? $"Generation '{generationId}' exited before readiness (exitCode={earlyCode})."
                     : $"Generation '{generationId}' timed out waiting for readiness heartbeat ({_config.GraceSeconds}s).";
 
-                _logger.Error("supervisor", reason);
+                SupervisorLog.Error(BootEvents.SystemFailed, reason);
                 _generationStore.RecordLaunchFailure(generationId, reason);
                 return;
             }
 
             _generationStore.ConfirmActiveGeneration(generationId);
-            _logger.Info("supervisor", $"Confirmed active generation '{generationId}' durably.");
+            _platform.ConfirmBoot();
+            SupervisorLog.Info(BootEvents.SystemReady, $"Confirmed active generation '{generationId}' durably.");
 
             // Monitor liveness, reap orphaned children, and pump plug-and-play hotplug uevents until exit or shutdown.
             while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
@@ -349,7 +370,7 @@ public sealed class BootstrapController
                 {
                     if (exitCode == RebuildRequestedExitCode)
                     {
-                        _logger.Info("supervisor", $"Stage 2 generation '{generationId}' requested live rebuild (exitCode={exitCode}); cleaning up and rebuilding.");
+                        SupervisorLog.Info($"Stage 2 generation '{generationId}' requested live rebuild (exitCode={exitCode}); cleaning up and rebuilding.");
                         StopAndCleanup();
                         if (_config.CanSelfHostRebuild)
                         {
@@ -360,7 +381,7 @@ public sealed class BootstrapController
                     }
 
                     string crashReason = $"Stage 2 generation '{generationId}' exited unexpectedly (exitCode={exitCode}).";
-                    _logger.Error("supervisor", crashReason);
+                    SupervisorLog.Error(BootEvents.SystemFailed, crashReason);
                     _generationStore.RecordLaunchFailure(generationId, crashReason);
                     return;
                 }
@@ -369,7 +390,7 @@ public sealed class BootstrapController
             }
 
             // Clean shutdown requested while Stage 2 was healthy.
-            _logger.Info("supervisor", $"Stopping Stage 2 generation '{generationId}' for shutdown...");
+            SupervisorLog.Info($"Stopping Stage 2 generation '{generationId}' for shutdown...");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -377,7 +398,7 @@ public sealed class BootstrapController
         catch (Exception ex)
         {
             string reason = $"Failed to launch generation '{generationId}': {ex.Message}";
-            _logger.Error("supervisor", reason);
+            SupervisorLog.Error(BootEvents.SystemFailed, ex, reason);
             _generationStore.RecordLaunchFailure(generationId, reason);
         }
         finally
@@ -398,7 +419,7 @@ public sealed class BootstrapController
             catch (Exception ex)
             {
                 // A cleanup fault is not a launch failure and must never escape PID 1's supervision loop.
-                _logger.Warn("supervisor", $"Incomplete cleanup of generation '{generationId}': {ex.Message}");
+                SupervisorLog.Warn($"Incomplete cleanup of generation '{generationId}': {ex.Message}");
             }
             ReapOrphans();
         }
@@ -406,11 +427,10 @@ public sealed class BootstrapController
 
     private async Task<RecoveryAction> EnterRecoveryConsoleAsync(string reason, CancellationToken cancellationToken)
     {
-        _logger.Warn("recovery", $"Entering Stage 1 serial recovery console: {reason}");
+        RecoveryLog.Warn(BootEvents.RecoveryEntered, $"Entering Stage 1 serial recovery console: {reason}");
         var console = new RecoveryConsole(
             _consoleInput,
             _consoleOutput,
-            _logger,
             BuildStatusReport,
             async ct =>
             {

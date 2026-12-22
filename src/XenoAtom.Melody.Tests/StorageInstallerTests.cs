@@ -216,7 +216,7 @@ public sealed class StorageInstallerTests
 
             var runner = new FakeInstallerCommandRunner();
             var platform = new FakeInstallerStoragePlatform(256L * 1024 * 1024);
-            var installer = new MelodyInstaller(runner, platform, new BoundedRingLogger(32, TextWriter.Null));
+            var installer = new MelodyInstaller(runner, platform);
 
             MelodyInstallResult res = await installer.InstallAsync(new MelodyInstallOptions
             {
@@ -294,7 +294,7 @@ public sealed class StorageInstallerTests
             string mountDir = Path.Combine(tempDir, "melody");
             var runner = new FakeInstallerCommandRunner();
             var platform = new FakeInstallerStoragePlatform(diskSize);
-            var installer = new MelodyInstaller(runner, platform, new BoundedRingLogger(32, TextWriter.Null));
+            var installer = new MelodyInstaller(runner, platform);
 
             MelodyInstallResult res = await installer.InstallAsync(new MelodyInstallOptions
             {
@@ -419,7 +419,7 @@ public sealed class StorageInstallerTests
 
             var runner = new FakeInstallerCommandRunner();
             var platform = new FakeInstallerStoragePlatform(disk.TotalSizeBytes);
-            var installer = new MelodyInstaller(runner, platform, new BoundedRingLogger(32, TextWriter.Null));
+            var installer = new MelodyInstaller(runner, platform);
 
             var forced = await installer.InstallAsync(new MelodyInstallOptions
             {

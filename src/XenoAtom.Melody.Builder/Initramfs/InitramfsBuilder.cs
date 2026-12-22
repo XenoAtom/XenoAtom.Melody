@@ -168,7 +168,7 @@ public sealed class InitramfsBuilder
     public UnixInMemoryFileSystem FileSystem { get; }
 
     /// <summary>
-    /// Ensures standard early-boot directories and <c>/dev/console</c> (char 5:1) + <c>/dev/null</c> (char 1:3) exist.
+    /// Ensures standard early-boot directories and <c>/dev/console</c> (char 5:1), <c>/dev/kmsg</c> (char 1:11) + <c>/dev/null</c> (char 1:3) exist.
     /// </summary>
     public void InitializeBaseSkeleton()
     {
@@ -189,6 +189,7 @@ public sealed class InitramfsBuilder
         }
 
         EnsureCharDevice("/dev/console", new DeviceId(5, 1), Mode0600);
+        EnsureCharDevice("/dev/kmsg", new DeviceId(1, 11), Mode0600);
         EnsureCharDevice("/dev/null", new DeviceId(1, 3), Mode0666);
         EnsureCharDevice("/dev/zero", new DeviceId(1, 5), Mode0666);
         EnsureCharDevice("/dev/full", new DeviceId(1, 7), Mode0666);

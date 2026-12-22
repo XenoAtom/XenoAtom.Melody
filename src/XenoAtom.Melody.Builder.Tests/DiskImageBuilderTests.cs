@@ -121,7 +121,7 @@ public sealed class DiskImageBuilderTests
         using var cfgStream = fat.OpenFile(@"EFI\BOOT\melody-boot.cfg", FileMode.Open, FileAccess.Read);
         using var reader = new StreamReader(cfgStream, Encoding.UTF8);
         var cfg = reader.ReadToEnd();
-        Assert.IsTrue(cfg.Contains("console=ttyAMA0 rdinit=/init", StringComparison.Ordinal));
+        Assert.IsTrue(cfg.Contains("console=ttyAMA0 rdinit=/init quiet panic=10 printk.devkmsg=on", StringComparison.Ordinal));
     }
 
     [TestMethod]

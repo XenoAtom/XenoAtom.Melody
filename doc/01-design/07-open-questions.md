@@ -107,4 +107,4 @@ Tracks V1 architecture decisions, what has been **resolved and implemented**, an
 ## Q14. Network, Time and Diagnostics
 
 - **Status:** Implemented.
-- **Implementation:** Offline `-nic none` default, loopback rtnetlink, `virtio-rng` entropy readiness, monotonic deadlines, bounded serial console streaming, and virtio-serial dev channel (`org.xenoatom.melody.dev`) with reconnectable `guest_inspect` telemetry. External networking/DHCP/DNS/NTP remain deferred post-V1.
+- **Implementation:** Offline `-nic none` default, loopback rtnetlink, `virtio-rng` entropy readiness, monotonic deadlines, bounded serial console streaming, and virtio-serial dev channel (`org.xenoatom.melody.dev`) with reconnectable `guest_inspect` telemetry. PID 1 and Stage 2 [log](02-boot-and-self-hosting.md#logs) with `XenoAtom.Logging`, and the cause of a kernel panic [survives the restart](02-boot-and-self-hosting.md#failures-of-pid-1) on UEFI machines. External networking/DHCP/DNS/NTP remain deferred post-V1.

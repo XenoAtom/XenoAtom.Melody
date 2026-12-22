@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
 
@@ -36,7 +37,7 @@ public sealed class RecoveryConsole
 {
     private readonly TextReader _input;
     private readonly TextWriter _output;
-    private readonly BoundedRingLogger _logger;
+    private static readonly Logger Log = LogManager.GetLogger("recovery");
     private readonly Func<string> _statusProvider;
     private readonly Func<CancellationToken, Task<(bool Succeeded, string Message)>> _rebuildHandler;
     private readonly Func<(bool Succeeded, string Message)> _rollbackHandler;
@@ -50,7 +51,6 @@ public sealed class RecoveryConsole
     public RecoveryConsole(
         TextReader input,
         TextWriter output,
-        BoundedRingLogger logger,
         Func<string> statusProvider,
         Func<CancellationToken, Task<(bool Succeeded, string Message)>> rebuildHandler,
         Func<(bool Succeeded, string Message)> rollbackHandler,
@@ -60,14 +60,12 @@ public sealed class RecoveryConsole
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
-        ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(statusProvider);
         ArgumentNullException.ThrowIfNull(rebuildHandler);
         ArgumentNullException.ThrowIfNull(rollbackHandler);
 
         _input = input;
         _output = output;
-        _logger = logger;
         _statusProvider = statusProvider;
         _rebuildHandler = rebuildHandler;
         _rollbackHandler = rollbackHandler;
@@ -119,7 +117,7 @@ public sealed class RecoveryConsole
                     case "help":
                         await _output.WriteLineAsync("Available commands:").ConfigureAwait(false);
                         await _output.WriteLineAsync("  status        - Show boot record, active generation, and kernel features").ConfigureAwait(false);
-                        await _output.WriteLineAsync("  logs          - Show recent bounded ring logger entries").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  logs          - Show the latest log messages").ConfigureAwait(false);
                         await _output.WriteLineAsync("  crashes       - List crash reports and show the newest one").ConfigureAwait(false);
                         await _output.WriteLineAsync("  disks         - List detected block storage devices and partition status").ConfigureAwait(false);
                         await _output.WriteLineAsync("  retry         - Retry the failed boot step without rebuilding or rolling back").ConfigureAwait(false);
@@ -180,7 +178,7 @@ public sealed class RecoveryConsole
                         break;
 
                     case "logs":
-                        await _output.WriteLineAsync(_logger.FormatRecentLogs(100)).ConfigureAwait(false);
+                        await _output.WriteLineAsync(SystemLog.FormatRecent(100)).ConfigureAwait(false);
                         break;
 
                     case "crashes":
@@ -230,7 +228,7 @@ public sealed class RecoveryConsole
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                _logger.Error("recovery", $"Command '{command}' failed: {ex.Message}");
+                Log.Error(ex, $"Command '{command}' failed.");
                 await _output.WriteLineAsync($"Command failed: {ex.Message}").ConfigureAwait(false);
             }
 

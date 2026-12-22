@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Runtime.InteropServices;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
 
 namespace XenoAtom.Melody.SystemHost;
@@ -14,15 +15,17 @@ namespace XenoAtom.Melody.SystemHost;
 /// </summary>
 public static class Program
 {
+    private static readonly Logger Log = LogManager.GetLogger("system");
+
     /// <summary>
     /// Stage 2 process entry point invoked by <c>XenoAtom.Melody.Bootstrap</c> (PID 1).
     /// </summary>
     public static async Task<int> Main()
     {
-        var logger = new BoundedRingLogger(capacity: 512, serialWriter: Console.Out);
+        _ = SystemLog.Start(Console.Out);
+        AppDomain.CurrentDomain.UnhandledException += static (_, e) => Log.Fatal(e.ExceptionObject, "Unhandled exception.");
         var options = new MelodySystemHostOptions
         {
-            Logger = logger,
             RunStartupVerification = true,
             ShowDemoApp = true,
             LogLandlockDenials = true,
@@ -35,12 +38,12 @@ public static class Program
             using var cts = new CancellationTokenSource();
             using PosixSignalRegistration? sigTerm = TryRegisterSignal(PosixSignal.SIGTERM, () =>
             {
-                logger.Info("system", "Received SIGTERM; initiating clean Stage 2 shutdown.");
+                Log.Info("Received SIGTERM; initiating clean Stage 2 shutdown.");
                 cts.Cancel();
             });
             using PosixSignalRegistration? sigInt = TryRegisterSignal(PosixSignal.SIGINT, () =>
             {
-                logger.Info("system", "Received SIGINT; initiating clean Stage 2 shutdown.");
+                Log.Info("Received SIGINT; initiating clean Stage 2 shutdown.");
                 cts.Cancel();
             });
 
@@ -48,7 +51,7 @@ public static class Program
         }
         catch (Exception ex)
         {
-            logger.Error("system", $"Fatal Stage 2 exception: {ex}");
+            Log.Fatal(ex, "Stage 2 cannot continue.");
             return (int)SystemExitCode.FatalError;
         }
     }

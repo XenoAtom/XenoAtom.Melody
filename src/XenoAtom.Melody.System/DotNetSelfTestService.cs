@@ -4,6 +4,7 @@
 
 using System.Diagnostics;
 using System.Text;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Capabilities;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
@@ -92,7 +93,7 @@ public sealed class DotNetSelfTestService
 
     private readonly DotNetSelfTestOptions _options;
     private readonly ISelfTestProcessRunner _runner;
-    private readonly BoundedRingLogger? _logger;
+    private static readonly Logger Log = LogManager.GetLogger("selftest");
     private readonly SemaphoreSlim _runGate = new(1, 1);
     private readonly CapabilityBroker? _broker;
     private readonly string? _generationId;
@@ -102,14 +103,12 @@ public sealed class DotNetSelfTestService
     /// </summary>
     /// <param name="options">Optional self-test configuration.</param>
     /// <param name="runner">Optional process runner override for deterministic tests.</param>
-    /// <param name="logger">Optional diagnostic ring logger.</param>
     /// <param name="broker">Generation-bound policy broker used by the production confined runner.</param>
     /// <exception cref="ArgumentException">The identity or target framework is invalid.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Timeout or output bounds are invalid.</exception>
     public DotNetSelfTestService(
         DotNetSelfTestOptions? options = null,
         ISelfTestProcessRunner? runner = null,
-        BoundedRingLogger? logger = null,
         CapabilityBroker? broker = null)
     {
         _options = SnapshotOptions(options ?? new DotNetSelfTestOptions());
@@ -121,14 +120,13 @@ public sealed class DotNetSelfTestService
         if (!IsValidTargetFramework(_options.TargetFramework))
             throw new ArgumentException("Expected a numeric .NET target framework.", nameof(options));
         _broker = broker ?? (runner is null
-            ? new CapabilityBroker(DefaultPolicyFactory.LoadOrCreateDefault(ReadinessSignaler.ReadGenerationIdFromEnvironment(), logger: logger))
+            ? new CapabilityBroker(DefaultPolicyFactory.LoadOrCreateDefault(ReadinessSignaler.ReadGenerationIdFromEnvironment()))
             : null);
         _generationId = _broker?.ActiveCatalog.GenerationId;
         if (options is null && _broker?.ActiveCatalog.TryGetRule(DefaultPolicyFactory.SelfTestComponentId, out var rule) == true &&
             rule!.Directories.TryGetValue(DefaultPolicyFactory.SelfTestDirectoryName, out var directory))
             _options.TempRootDirectory = directory.HostPath;
         _runner = runner ?? new ConfinedSelfTestProcessRunner(_options, _broker!, _generationId!);
-        _logger = logger;
     }
 
     /// <summary>Gets the configured options.</summary>
@@ -258,14 +256,14 @@ public sealed class DotNetSelfTestService
         if (_runner is ConfinedSelfTestProcessRunner && !File.Exists(_options.DotnetExecutable))
         {
             string missing = $"SDK MISSING ({_options.DotnetExecutable} not found)";
-            _logger?.Warn("selftest", missing);
+            Log.Warn(missing);
             return new DotNetSelfTestResult(false, -1, sw.ElapsedMilliseconds, missing, $"FAIL: {missing}");
         }
 
         if (_runner is ConfinedSelfTestProcessRunner && !IsSdkInstalled(_options.DotnetRoot))
         {
             const string skipped = "SKIPPED (runtime-only OS; optional .NET SDK not installed)";
-            _logger?.Info("selftest", skipped);
+            Log.Info(skipped);
             return new DotNetSelfTestResult(false, 0, sw.ElapsedMilliseconds, skipped, skipped);
         }
 
@@ -298,7 +296,7 @@ public sealed class DotNetSelfTestService
             string nugetConfigPath = Path.Combine(projectDir, "NuGet.Config");
 
             WriteSelfTestProjectFiles(csprojPath, programPath, nugetConfigPath);
-            _logger?.Info("selftest", $"Starting offline .NET SDK self-test in '{workDir}'...");
+            Log.Info($"Starting offline .NET SDK self-test in '{workDir}'...");
 
             bool hasFeed = Directory.Exists(_options.PackagesFeedDirectory);
 
@@ -333,7 +331,7 @@ public sealed class DotNetSelfTestService
             if (restoreTimedOut || restoreCode != 0)
             {
                 string summary = restoreTimedOut ? "FAIL: RESTORE TIMEOUT" : $"FAIL: RESTORE EXIT {restoreCode}";
-                _logger?.Error("selftest", $"{summary} ({sw.ElapsedMilliseconds}ms)");
+                Log.Error($"{summary} ({sw.ElapsedMilliseconds}ms)");
                 return new DotNetSelfTestResult(false, restoreTimedOut ? -1 : restoreCode, sw.ElapsedMilliseconds, log.ToString(), summary);
             }
 
@@ -367,7 +365,7 @@ public sealed class DotNetSelfTestService
             if (buildTimedOut || buildCode != 0)
             {
                 string summary = buildTimedOut ? "FAIL: BUILD TIMEOUT" : $"FAIL: BUILD EXIT {buildCode}";
-                _logger?.Error("selftest", $"{summary} ({sw.ElapsedMilliseconds}ms)");
+                Log.Error($"{summary} ({sw.ElapsedMilliseconds}ms)");
                 return new DotNetSelfTestResult(false, buildTimedOut ? -1 : buildCode, sw.ElapsedMilliseconds, log.ToString(), summary);
             }
 
@@ -383,19 +381,19 @@ public sealed class DotNetSelfTestService
             if (runTimedOut || runCode != 0)
             {
                 string summary = runTimedOut ? "FAIL: RUN TIMEOUT" : $"FAIL: RUN EXIT {runCode}";
-                _logger?.Error("selftest", $"{summary} ({sw.ElapsedMilliseconds}ms)");
+                Log.Error($"{summary} ({sw.ElapsedMilliseconds}ms)");
                 return new DotNetSelfTestResult(false, runTimedOut ? -1 : runCode, sw.ElapsedMilliseconds, log.ToString(), summary);
             }
 
             if (!runOut.Contains(ExpectedOutputMarker, StringComparison.Ordinal))
             {
                 string summary = "FAIL: MISSING OUTPUT MARKER";
-                _logger?.Error("selftest", $"{summary} ({sw.ElapsedMilliseconds}ms)");
+                Log.Error($"{summary} ({sw.ElapsedMilliseconds}ms)");
                 return new DotNetSelfTestResult(false, -2, sw.ElapsedMilliseconds, log.ToString(), summary);
             }
 
             string okSummary = $"PASS (.NET {Environment.Version.Major}.{Environment.Version.Minor} in {sw.ElapsedMilliseconds}ms)";
-            _logger?.Info("selftest", $"Offline .NET SDK self-test succeeded: {okSummary}");
+            Log.Info($"Offline .NET SDK self-test succeeded: {okSummary}");
             return new DotNetSelfTestResult(true, 0, sw.ElapsedMilliseconds, log.ToString(), okSummary);
         }
         catch (OperationCanceledException)
@@ -405,7 +403,7 @@ public sealed class DotNetSelfTestService
         catch (Exception ex)
         {
             string summary = $"FAIL: {ex.Message}";
-            _logger?.Error("selftest", $"Offline .NET SDK self-test threw: {ex.Message}");
+            Log.Error($"Offline .NET SDK self-test threw: {ex.Message}");
             AppendBounded(log, "\n=== error ===\n", ex.Message, _options.MaxOutputChars);
             return new DotNetSelfTestResult(false, -1, sw.ElapsedMilliseconds, log.ToString(), summary);
         }
