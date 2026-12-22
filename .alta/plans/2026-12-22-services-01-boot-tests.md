@@ -1,6 +1,6 @@
 ---
 title: "Services 1: boot tests that start Melody in QEMU and check it"
-status: in-progress
+status: done
 created: 2026-12-22
 summary: One command builds an image, starts it in QEMU and checks a boot, a power cut, a crash and a rollback. The tests that need Linux and root run on Melody's own kernel too. Nothing does this today, and the next plans change exactly these parts.
 ---
