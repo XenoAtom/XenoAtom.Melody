@@ -15,7 +15,7 @@ namespace XenoAtom.Melody.Diagnostics;
 /// <remarks>
 /// <para>
 /// It enables the Landlock tracepoints of Linux 7.3 in a trace instance of its own and reads them when <see cref="Poll"/> is called.
-/// The tracefs mount is never attached to the file system, so no other process sees it.
+/// The mount stays detached. The instance itself belongs to the kernel and may outlive the host.
 /// </para>
 /// <para>
 /// Each entry is a line of the kernel. The <c>landlock_enforce_domain</c> line of a component gives its process and its domain,
@@ -31,7 +31,7 @@ public sealed class LandlockDenialLog : IDisposable
     private const int MaxLineBytes = 8192;
     private const int MaxReadsPerPoll = 8;
 
-    private static ReadOnlySpan<byte> InstancePath => "instances/melody"u8;
+    private const string DefaultInstance = "melody";
 
     private static readonly string[] Events =
     [
@@ -44,19 +44,29 @@ public sealed class LandlockDenialLog : IDisposable
         "landlock_deny_scope_abstract_unix_socket",
     ];
 
+    /// <summary>
+    /// .NET writes the name of each thread to <c>/proc/&lt;pid&gt;/task/&lt;tid&gt;/comm</c>, which the read-only access to <c>/proc</c> refuses
+    /// without any effect on the component. The kernel leaves out these denials only: a write (<c>blockers_access</c> is
+    /// <c>LANDLOCK_ACCESS_FS_WRITE_FILE</c>) to that file. A quiet rule of Landlock cannot do it: it does not apply to the tracepoints.
+    /// </summary>
+    private const string FileDenialFilter = "!(pathname ~ \"/proc/*/task/*/comm\" && blockers_access == 2)";
+
     private readonly BoundedRingLogger _logger;
+    private readonly string _instancePath;
     private readonly byte[] _buffer = new byte[MaxLineBytes];
-    private readonly StringBuilder _line = new();
+    private readonly byte[] _partial = new byte[MaxLineBytes];
+    private int _partialLength;
     private OwnedFd? _tracefs;
     private OwnedFd? _pipe;
     private long _windowStart = long.MinValue;
     private int _windowLines;
     private long _suppressed;
 
-    internal LandlockDenialLog(BoundedRingLogger logger)
+    internal LandlockDenialLog(BoundedRingLogger logger, string instance = DefaultInstance)
     {
         ArgumentNullException.ThrowIfNull(logger);
         _logger = logger;
+        _instancePath = $"instances/{instance}";
     }
 
     /// <summary>
@@ -65,20 +75,23 @@ public sealed class LandlockDenialLog : IDisposable
     /// <param name="logger">The logger that receives the denials.</param>
     /// <returns>The started log, to poll and then to dispose, or the error of the kernel.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="logger"/> is <see langword="null"/>.</exception>
-    public static LinuxResult<LandlockDenialLog> TryStart(BoundedRingLogger logger)
-    {
-        var log = new LandlockDenialLog(logger);
-        LinuxResult started = log.Start();
-        if (started.IsError)
-        {
-            log.Dispose();
-            return started.Error;
-        }
+    public static LinuxResult<LandlockDenialLog> TryStart(BoundedRingLogger logger) => TryStart(logger, DefaultInstance);
 
-        return LinuxResult<LandlockDenialLog>.Success(log);
+    internal static LinuxResult<LandlockDenialLog> TryStart(BoundedRingLogger logger, string instance)
+    {
+        var log = new LandlockDenialLog(logger, instance);
+        try
+        {
+            LinuxResult started = log.Start();
+            return started.IsError ? started.Error : LinuxResult<LandlockDenialLog>.Success(log);
+        }
+        finally
+        {
+            if (log._pipe is null) log.Dispose();
+        }
     }
 
-    /// <summary>Logs the denials reported by the kernel since the last call, without blocking.</summary>
+    /// <summary>Logs a bounded batch of the pending events, without waiting for new ones. Call from the host loop, never concurrently with disposal.</summary>
     public void Poll()
     {
         if (_pipe is null)
@@ -86,20 +99,29 @@ public sealed class LandlockDenialLog : IDisposable
             return;
         }
 
-        using FdLease lease = _pipe.Borrow();
-        // The number of reads is bounded, so that a component that causes denials in a loop cannot keep the caller here.
-        for (int i = 0; i < MaxReadsPerPoll; i++)
+        LinuxError error = LinuxError.None;
+        using (FdLease lease = _pipe.Borrow())
         {
-            LinuxResult<int> read = LinuxIO.Read(lease.Fd, _buffer);
-            if (read.IsError || read.Value == 0)
+            for (int i = 0; i < MaxReadsPerPoll; i++)
             {
-                break;
-            }
+                LinuxResult<int> read = LinuxIO.Read(lease.Fd, _buffer);
+                if (read.Error == LinuxError.TryAgain || read.Error == LinuxError.Interrupted) break;
+                if (read.IsError || read.Value == 0)
+                {
+                    error = read.IsError ? read.Error : LinuxError.IOError;
+                    break;
+                }
 
-            Process(_buffer.AsSpan(0, read.Value), Environment.TickCount64);
+                Process(_buffer.AsSpan(0, read.Value), Environment.TickCount64);
+            }
         }
 
         ReportSuppressed(Environment.TickCount64);
+        if (error != LinuxError.None)
+        {
+            Dispose();
+            Log(MelodyLogLevel.Warn, $"Stopped reading Landlock trace: {error}.");
+        }
     }
 
     /// <inheritdoc />
@@ -111,8 +133,10 @@ public sealed class LandlockDenialLog : IDisposable
         {
             using (FdLease lease = _tracefs.Borrow())
             {
-                // Removing the instance disables its events
-                _ = LinuxFs.UnlinkAt(lease.Fd, InstancePath, UnlinkAtFlags.RemoveDir);
+                // Removing the instance disables its events.
+                var removed = LinuxFs.UnlinkAt(lease.Fd, Encoding.ASCII.GetBytes(_instancePath), UnlinkAtFlags.RemoveDir);
+                if (removed.IsError && removed.Error != LinuxError.NoSuchFileOrDirectory)
+                    Log(MelodyLogLevel.Warn, $"Could not remove Landlock trace instance: {removed.Error}.");
             }
             _tracefs.Dispose();
             _tracefs = null;
@@ -126,43 +150,41 @@ public sealed class LandlockDenialLog : IDisposable
         {
             int end = chunk.IndexOf((byte)'\n');
             ReadOnlySpan<byte> part = end < 0 ? chunk : chunk[..end];
-            // The kernel escapes paths and names to ASCII. Never keep more than a line of the kernel can hold.
-            _line.Append(Encoding.UTF8.GetString(part[..Math.Min(part.Length, MaxLineBytes - Math.Min(_line.Length, MaxLineBytes))]));
-            if (end < 0)
+            if (end < 0 || _partialLength != 0)
             {
-                return;
+                int count = Math.Min(part.Length, MaxLineBytes - _partialLength);
+                part[..count].CopyTo(_partial.AsSpan(_partialLength));
+                _partialLength += count;
+                if (end < 0) return;
+
+                part = _partial.AsSpan(0, _partialLength);
+                _partialLength = 0;
             }
 
-            LogLine(_line.ToString().Trim(), nowMilliseconds);
-            _line.Clear();
+            LogLine(part[..Math.Min(part.Length, MaxLineBytes)].Trim(" \r\t"u8), nowMilliseconds);
             chunk = chunk[(end + 1)..];
         }
     }
 
-    /// <summary>Logs the number of lines left out by the limit, once its period is over.</summary>
+    /// <summary>Starts a new window, counting any summary against its line budget.</summary>
     internal void ReportSuppressed(long nowMilliseconds)
     {
-        if (_suppressed != 0 && nowMilliseconds - _windowStart >= 1000)
+        if (_windowStart != long.MinValue && nowMilliseconds - _windowStart < 1000) return;
+
+        _windowStart = nowMilliseconds;
+        _windowLines = 0;
+        if (_suppressed != 0)
         {
-            _logger.Warn(Category, $"{_suppressed} more Landlock event(s) not shown.");
+            Log(MelodyLogLevel.Warn, $"{_suppressed} more Landlock event(s) not shown.");
+            _windowLines++;
             _suppressed = 0;
         }
     }
 
-    private void LogLine(string line, long nowMilliseconds)
+    private void LogLine(ReadOnlySpan<byte> line, long nowMilliseconds)
     {
-        if (line.Length == 0)
-        {
-            return;
-        }
-
-        if (_windowStart == long.MinValue || nowMilliseconds - _windowStart >= 1000)
-        {
-            ReportSuppressed(nowMilliseconds);
-            _windowStart = nowMilliseconds;
-            _windowLines = 0;
-        }
-
+        if (line.IsEmpty) return;
+        ReportSuppressed(nowMilliseconds);
         if (_windowLines == MaxLinesPerSecond)
         {
             _suppressed++;
@@ -170,13 +192,17 @@ public sealed class LandlockDenialLog : IDisposable
         }
 
         _windowLines++;
-        bool isDomain = line.Contains(": landlock_enforce_domain:", StringComparison.Ordinal) ||
-            line.Contains(": landlock_free_domain:", StringComparison.Ordinal);
-        _logger.Log(isDomain ? MelodyLogLevel.Info : MelodyLogLevel.Warn, Category, line);
+        bool isDomain = line.IndexOf(": landlock_enforce_domain:"u8) >= 0 || line.IndexOf(": landlock_free_domain:"u8) >= 0;
+        Log(isDomain ? MelodyLogLevel.Info : MelodyLogLevel.Warn, Encoding.UTF8.GetString(line));
     }
 
-    private LinuxResult Start()
+    private void Log(MelodyLogLevel level, string message) =>
+        _logger.Log(level, Category, message);
+
+    internal static LinuxResult<OwnedFd> MountTracefs()
     {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return LinuxError.OperationNotSupported;
+
         LinuxResult<OwnedFd> context = LinuxFs.FsOpen("tracefs"u8);
         if (context.IsError)
         {
@@ -188,37 +214,47 @@ public sealed class LandlockDenialLog : IDisposable
         LinuxResult created = LinuxFs.FsConfig(contextLease.Fd, FsConfigCommand.CmdCreate, []);
         if (created.IsError)
         {
-            return created;
+            return created.Error;
         }
 
-        LinuxResult<OwnedFd> mount = LinuxFs.FsMount(
+        return LinuxFs.FsMount(
             contextLease.Fd, FsMountFlags.CloExec, MountAttrFlags.NoSuid | MountAttrFlags.NoDev | MountAttrFlags.NoExec);
+    }
+
+    private LinuxResult Start()
+    {
+        LinuxResult<OwnedFd> mount = MountTracefs();
         if (mount.IsError)
         {
             return mount.Error;
         }
 
-        _tracefs = mount.Value;
-        using FdLease lease = _tracefs.Borrow();
-        LinuxResult instance = LinuxFs.MkdirAt(lease.Fd, InstancePath, 0x1C0 /* 0700 */);
-        if (instance.IsError && instance.Error != LinuxError.FileExists) // Left by a host that was killed
+        using FdLease lease = mount.Value.Borrow();
+        byte[] path = Encoding.ASCII.GetBytes(_instancePath);
+        LinuxResult instance = LinuxFs.MkdirAt(lease.Fd, path, 0x1C0 /* 0700 */);
+        if (instance.Error == LinuxError.FileExists)
         {
+            // Reset stale events, filters and buffers after a crash. An active trace_pipe keeps the instance busy.
+            instance = LinuxFs.UnlinkAt(lease.Fd, path, UnlinkAtFlags.RemoveDir);
+            if (instance.IsSuccess) instance = LinuxFs.MkdirAt(lease.Fd, path, 0x1C0);
+        }
+        if (instance.IsError)
+        {
+            mount.Value.Dispose();
             return instance;
         }
+        _tracefs = mount.Value;
 
-        LinuxResult result = WriteControl(lease.Fd, "buffer_size_kb", "64"); // Per CPU
+        LinuxResult result = WriteControl(lease.Fd, "buffer_size_kb", "64"u8); // Per CPU
+        if (result.IsError) return result;
+
+        result = WriteControl(lease.Fd, "events/landlock/landlock_deny_access_fs/filter", Encoding.ASCII.GetBytes(FileDenialFilter));
+        if (result.IsError) return result;
+
         foreach (string name in Events)
         {
-            if (result.IsError)
-            {
-                return result;
-            }
-            result = WriteControl(lease.Fd, $"events/landlock/{name}/enable", "1");
-        }
-
-        if (result.IsError)
-        {
-            return result;
+            result = WriteControl(lease.Fd, $"events/landlock/{name}/enable", "1"u8);
+            if (result.IsError) return result;
         }
 
         LinuxResult<OwnedFd> pipe = Open(lease.Fd, "trace_pipe", OpenFlags.ReadOnly | OpenFlags.NonBlocking);
@@ -231,7 +267,7 @@ public sealed class LandlockDenialLog : IDisposable
         return LinuxResult.Success;
     }
 
-    private static LinuxResult WriteControl(BorrowedFd tracefs, string name, string value)
+    private LinuxResult WriteControl(BorrowedFd tracefs, string name, ReadOnlySpan<byte> value)
     {
         LinuxResult<OwnedFd> opened = Open(tracefs, name, OpenFlags.WriteOnly);
         if (opened.IsError)
@@ -241,13 +277,14 @@ public sealed class LandlockDenialLog : IDisposable
 
         using OwnedFd fd = opened.Value;
         using FdLease lease = fd.Borrow();
-        LinuxResult<int> written = LinuxIO.Write(lease.Fd, Encoding.ASCII.GetBytes(value));
-        return written.IsError ? written.Error : LinuxResult.Success;
+        LinuxResult<int> written = LinuxIO.Write(lease.Fd, value);
+        if (written.IsError) return written.Error;
+        return written.Value == value.Length ? LinuxResult.Success : LinuxError.IOError;
     }
 
-    private static LinuxResult<OwnedFd> Open(BorrowedFd tracefs, string name, OpenFlags flags)
+    private LinuxResult<OwnedFd> Open(BorrowedFd tracefs, string name, OpenFlags flags)
     {
         OpenHow how = OpenHow.Create(flags | OpenFlags.CloExec);
-        return LinuxFs.OpenAt2(tracefs, Encoding.ASCII.GetBytes($"{Encoding.ASCII.GetString(InstancePath)}/{name}"), in how);
+        return LinuxFs.OpenAt2(tracefs, Encoding.ASCII.GetBytes($"{_instancePath}/{name}"), in how);
     }
 }
