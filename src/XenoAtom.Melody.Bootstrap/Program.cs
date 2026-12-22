@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Runtime.InteropServices;
+using System.Text;
 using XenoAtom.Linux.Process;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Devices;
@@ -25,7 +26,7 @@ public static class Program
     {
         // The kernel log first, without XenoAtom.Logging: whatever ends PID 1, the kernel panics and saves it for the next boot.
         KernelLog? kernelLog = KernelLog.TryOpen("melody-init");
-        AppDomain.CurrentDomain.UnhandledException += (_, e) => kernelLog?.Write(LogLevel.Fatal, $"Unhandled exception: {e.ExceptionObject}");
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => kernelLog?.Write(LogLevel.Fatal, FormatUnhandledException(e.ExceptionObject));
         _ = SystemLog.Start(Console.Out, kernelLog);
 
         // Mount /proc before reading /proc/cmdline so kernel boot flags (melody.*) are visible at PID 1.
@@ -71,6 +72,33 @@ public static class Program
                 await KeepInitAliveAsync(platform, controller).ConfigureAwait(false);
             return 1;
         }
+    }
+
+    internal static string FormatUnhandledException(object error)
+    {
+        // Do not call an arbitrary ToString or build an unbounded chain of inner exceptions while PID 1 is dying.
+        var text = new StringBuilder("Unhandled exception: ").Append(error.GetType());
+        try
+        {
+            if (error is Exception exception)
+            {
+                for (int depth = 0; depth < 4; depth++)
+                {
+                    string message = exception.Message;
+                    text.Append(": ").Append(message.AsSpan(0, Math.Min(message.Length, 1024)));
+                    if (depth == 3 || exception.InnerException is not { } inner) break;
+                    exception = inner;
+                    text.Append("\nCaused by: ").Append(inner.GetType());
+                }
+
+                if (exception.StackTrace is { } stack) text.Append('\n').Append(stack.AsSpan(0, Math.Min(stack.Length, 4096)));
+            }
+        }
+        catch (Exception)
+        {
+            // Message and StackTrace are virtual. At least the type is available.
+        }
+        return text.ToString();
     }
 
     private static async Task KeepInitAliveAsync(LinuxBootstrapPlatform platform, BootstrapController controller)

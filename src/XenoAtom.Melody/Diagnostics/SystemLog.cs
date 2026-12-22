@@ -108,7 +108,8 @@ public static class SystemLog
             foreach (ReadOnlySpan<char> part in exception.AsSpan(0, Math.Min(exception.Length, MaxExceptionLength)).EnumerateLines())
             {
                 if (part.IsWhiteSpace()) continue;
-                AppendClean(line.Append("\n    "), part.TrimEnd());
+                // KernelLog indents every continuation record itself.
+                AppendClean(line.Append(includeTime ? "\n    " : "\n"), part.TrimEnd());
             }
         }
 
@@ -128,7 +129,22 @@ public static class SystemLog
 
     private static void AppendClean(StringBuilder builder, ReadOnlySpan<char> text)
     {
-        foreach (char c in text) builder.Append(char.IsControl(c) || c is '\u2028' or '\u2029' ? ' ' : c);
+        foreach (char c in text) builder.Append(CleanChar(c));
+    }
+
+    internal static char CleanChar(char c) => char.IsControl(c) || c is '\u2028' or '\u2029' ? ' ' : c;
+
+    internal static string CleanLines(string text)
+    {
+        foreach (char c in text)
+        {
+            if (c == '\n' || CleanChar(c) == c) continue;
+            return string.Create(text.Length, text, static (span, value) =>
+            {
+                for (int i = 0; i < span.Length; i++) span[i] = value[i] == '\n' ? '\n' : CleanChar(value[i]);
+            });
+        }
+        return text;
     }
 
     private static void TryWriteLine(TextWriter console, string text)

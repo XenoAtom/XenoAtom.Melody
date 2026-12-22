@@ -112,13 +112,37 @@ public sealed class SystemLogTests
     {
         byte[] source = "melody-init: "u8.ToArray();
         CollectionAssert.AreEqual(
-            new[] { "<10>melody-init: Unhandled exception: X\n", "<10>melody-init:    at Y\n" },
+            new[] { "<10>melody-init: Unhandled exception: X\n", "<10>melody-init:        at Y\n" },
             KernelLog.FormatRecords(LogLevel.Fatal, source, "Unhandled exception: X\r\n\n   at Y\n").Select(Encoding.UTF8.GetString).ToArray());
 
         string text = "a" + string.Concat(Enumerable.Repeat("é", 2000));
         byte[][] records = KernelLog.FormatRecords(LogLevel.Info, source, text).ToArray();
         Assert.IsTrue(records.All(static r => r.Length <= KernelLog.MaxRecordBytes + 1 && r[^1] == '\n'));
-        Assert.AreEqual(text, string.Concat(records.Select(static r => Encoding.UTF8.GetString(r)["<14>melody-init: ".Length..^1])));
+        Assert.AreEqual(text, string.Concat(records.Select(static (r, i) => Encoding.UTF8.GetString(r)[("<14>melody-init: ".Length + (i == 0 ? 0 : 4))..^1])));
+    }
+
+    [TestMethod]
+    public void KernelRecordsAlwaysMakeProgressAndLeaveRoomForThePanic()
+    {
+        byte[] source = "melody-init: "u8.ToArray();
+        byte[] tooLong = new byte[KernelLog.MaxRecordBytes - 4];
+        Assert.IsEmpty(KernelLog.FormatRecords(LogLevel.Info, tooLong, "x").Take(2).ToArray());
+        foreach (string text in new[] { new string('x', 100_000), string.Concat(Enumerable.Repeat("x\n", 10_000)) })
+        {
+            byte[][] records = KernelLog.FormatRecords(LogLevel.Fatal, source, "Unhandled exception: " + text).ToArray();
+            StringAssert.StartsWith(Encoding.UTF8.GetString(records[0]), "<10>melody-init: Unhandled exception: ");
+            Assert.IsLessThanOrEqualTo(5 * 1024, records.Sum(static r => r.Length));
+        }
+    }
+
+    [TestMethod]
+    public void DirectAndSplitKernelMessagesCannotStartFreshLogLines()
+    {
+        byte[] source = "melody-init: "u8.ToArray();
+        string text = "bad\u0000\r\u001b\u2028\u2029text\n[bootstrap] forged" + new string('x', 1800);
+        string[] lines = KernelLog.FormatRecords(LogLevel.Fatal, source, text).Select(Encoding.UTF8.GetString).ToArray();
+        Assert.AreEqual("<10>melody-init: bad     text\n", lines[0]);
+        Assert.IsTrue(lines.Skip(1).All(static line => line.StartsWith("<10>melody-init:     ", StringComparison.Ordinal)));
     }
 
     [TestMethod]
@@ -133,9 +157,10 @@ public sealed class SystemLogTests
             {
                 Log.Debug("not for the kernel");
                 Log.Warn("for the kernel");
+                Log.Info(new LogEventId(4, "Boot.DevicesReady"), "ready");
             }
 
-            Assert.AreEqual("<12>melody-init: [boot] for the kernel\n", File.ReadAllText(path));
+            Assert.AreEqual("<12>melody-init: [boot] for the kernel\n<14>melody-init: [boot] #4 ready\n", File.ReadAllText(path));
         }
         finally
         {

@@ -23,6 +23,9 @@ public sealed class KernelLog : IDisposable
     /// <summary>The kernel refuses a record of more than 1024 bytes, and one write is one record.</summary>
     internal const int MaxRecordBytes = 900;
 
+    // Keep the start of the failure and leave room for the panic in the last 10 KiB saved by pstore.
+    private const int MaxMessageBytes = 5 * 1024;
+
     /// <summary>The start of the line of a fatal error, as the kernel saves it: facility 1 (user), level 2 (critical).</summary>
     internal const string FatalPrefix = "<10>";
 
@@ -36,7 +39,7 @@ public sealed class KernelLog : IDisposable
     }
 
     /// <summary>Opens the kernel log.</summary>
-    /// <param name="source">The name of the process, at the start of each record.</param>
+    /// <param name="source">The name of the process, at most 64 characters without control characters.</param>
     /// <param name="path">The path of the device, or of an existing file for tests.</param>
     /// <returns>The log, or <see langword="null"/> if it is not available.</returns>
     /// <exception cref="ArgumentException"><paramref name="source"/> or <paramref name="path"/> is empty.</exception>
@@ -44,14 +47,14 @@ public sealed class KernelLog : IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return null;
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget || source.Length > 64 || source.Any(static c => SystemLog.CleanChar(c) != c)) return null;
 
-        OpenHow how = OpenHow.Create(OpenFlags.WriteOnly | OpenFlags.CloExec);
+        OpenHow how = OpenHow.Create(OpenFlags.WriteOnly | OpenFlags.CloExec | OpenFlags.NonBlocking);
         LinuxResult<OwnedFd> device = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
         return device.IsError ? null : new KernelLog(device.Value, source);
     }
 
-    /// <summary>Writes a text, one record for each line. Errors are ignored: nothing could report them.</summary>
+    /// <summary>Writes up to 5 KiB, indenting continuations. Errors are ignored: nothing could report them.</summary>
     /// <param name="level">The level of the text.</param>
     /// <param name="text">The text.</param>
     public void Write(LogLevel level, string text)
@@ -61,9 +64,11 @@ public sealed class KernelLog : IDisposable
         {
             foreach (byte[] record in FormatRecords(level, _source, text))
             {
-                while (LinuxIO.Write(lease.Fd, record).Error == LinuxError.Interrupted)
-                {
-                }
+                int retries = 3;
+                LinuxResult<int> result;
+                do result = LinuxIO.Write(lease.Fd, record);
+                while (result.Error == LinuxError.Interrupted && retries-- > 0);
+                if (result.IsError) return;
             }
         }
     }
@@ -83,16 +88,23 @@ public sealed class KernelLog : IDisposable
             _ => 7,
         };
         byte[] prefix = [(byte)'<', .. Encoding.UTF8.GetBytes((8 + priority).ToString(System.Globalization.CultureInfo.InvariantCulture)), (byte)'>', .. source];
-        foreach (string line in text.Split('\n'))
+        int remaining = MaxMessageBytes;
+        string clean = SystemLog.CleanLines(text[..Math.Min(text.Length, MaxMessageBytes)]);
+        foreach (string line in clean.Split('\n'))
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
             byte[] bytes = Encoding.UTF8.GetBytes(line.TrimEnd());
             for (int start = 0; start < bytes.Length;)
             {
-                int end = Math.Min(bytes.Length, start + MaxRecordBytes - prefix.Length);
+                int capacity = Math.Min(MaxRecordBytes, remaining - 1) - prefix.Length;
+                if (capacity < 4) yield break; // Always room for at least one UTF-8 scalar.
+                int end = Math.Min(bytes.Length, start + capacity);
                 // Do not cut a character.
                 while (end < bytes.Length && (bytes[end] & 0xC0) == 0x80) end--;
-                yield return [.. prefix, .. bytes.AsSpan(start, end - start), (byte)'\n'];
+                byte[] record = [.. prefix, .. bytes.AsSpan(start, end - start), (byte)'\n'];
+                yield return record;
+                if (remaining == MaxMessageBytes) prefix = [.. prefix, .. "    "u8];
+                remaining -= record.Length;
                 start = end;
             }
         }

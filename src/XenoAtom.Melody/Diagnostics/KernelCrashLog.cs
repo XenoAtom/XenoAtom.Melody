@@ -62,7 +62,7 @@ public sealed record KernelCrash(string Reason, DateTimeOffset Time, string Log)
     }
 
     // Recovery also prints the cause directly, outside the log writers.
-    private static string CleanCause(ReadOnlySpan<char> message) => Clean(message[..Math.Min(message.Length, 1024)].ToString());
+    private static string CleanCause(ReadOnlySpan<char> message) => SystemLog.CleanLines(message[..Math.Min(message.Length, 1024)].ToString());
 
     /// <summary>Formats the report. The end of the log, which matters most, is kept when it is too long.</summary>
     internal string Format()
@@ -70,13 +70,8 @@ public sealed record KernelCrash(string Reason, DateTimeOffset Time, string Log)
         string head = string.Create(CultureInfo.InvariantCulture,
             $"Melody crash report\n\ncomponent   {KernelCrashLog.Component}\nreason      {Reason}\ntime        {Time.UtcDateTime:yyyy-MM-dd'T'HH:mm:ss'Z'}\ncause       {Cause}\n\nkernel log\n");
         int kept = Math.Min(Log.Length, CrashReport.MaxLength - head.Length);
-        return head + Clean(Log[^kept..]);
+        return head + SystemLog.CleanLines(Log[^kept..]);
     }
-
-    private static string Clean(string text) => string.Create(text.Length, text, static (span, value) =>
-    {
-        for (int i = 0; i < span.Length; i++) span[i] = (char.IsControl(value[i]) && value[i] != '\n') || value[i] is '\u2028' or '\u2029' ? ' ' : value[i];
-    });
 }
 
 /// <summary>

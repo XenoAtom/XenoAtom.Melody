@@ -92,7 +92,7 @@ PID 1 and Stage 2 log with `XenoAtom.Logging`. `SystemLog.Start` configures the 
 | :--- | :--- | :--- | :--- |
 | Console | Both | Every message | Serial output |
 | Memory | Both | The latest 512 KiB | `logs` in the recovery console shows those of PID 1 |
-| `/dev/kmsg` | PID 1 | `Info` and above; long lines are split | One log with the messages of the kernel, whose end survives a panic |
+| `/dev/kmsg` | PID 1 | `Info` and above; up to 5 KiB per message, continuations indented | One log with the messages of the kernel, whose end survives a panic |
 
 - **Synchronous:** A message is with every writer when the call returns, so the last one before a crash is not lost in a queue.
 - **Never required:** A writer that cannot be opened is left out. A writer that fails does not stop the others, and no failure of the log reaches the boot.

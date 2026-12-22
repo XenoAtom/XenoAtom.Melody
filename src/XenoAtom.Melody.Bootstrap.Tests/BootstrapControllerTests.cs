@@ -16,6 +16,21 @@ namespace XenoAtom.Melody.Bootstrap.Tests;
 public sealed class BootstrapControllerTests
 {
     [TestMethod]
+    public void UnhandledExceptionStillHasACauseWhenFormattingFails()
+    {
+        StringAssert.Contains(Program.FormatUnhandledException(new BrokenException()), nameof(BrokenException));
+        StringAssert.Contains(Program.FormatUnhandledException(new InvalidOperationException("test")), "System.InvalidOperationException: test");
+        StringAssert.Contains(Program.FormatUnhandledException(new Exception("outer", new Exception("inner"))), "System.Exception: inner");
+        string text = Program.FormatUnhandledException(new Exception(new string('x', 100_000)));
+        Assert.IsLessThanOrEqualTo(5 * 1024, text.Length);
+    }
+
+    private sealed class BrokenException : Exception
+    {
+        public override string Message => throw new InvalidOperationException();
+    }
+
+    [TestMethod]
     public void AutoInstall_PinsStandaloneDiskAndRefusesAmbiguousOrReadOnlyTargets()
     {
         var blank = new GptInspectionResult(DiskPartitionTableKind.Blank, null, [], false, false);
