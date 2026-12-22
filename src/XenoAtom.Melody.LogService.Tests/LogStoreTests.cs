@@ -187,6 +187,28 @@ public sealed class LogStoreTests
     }
 
     [TestMethod]
+    public void ImportTrimmingKeepsTheRunningBootSequenceWithoutItsCopy()
+    {
+        const string oldBoot = "3f0c2a5e-8d1b-4c60-9a57-0b7e4d1c2f33";
+        using (LogStore old = Open(oldBoot)) old.AddOwn(LogLevel.Info, "previous boot");
+        using (LogStore first = Open("current-boot"))
+        {
+            var reader = new KernelLogReader();
+            Read(reader, "6,99,1,-;already-stored");
+            AddKernel(first, reader, all: true);
+        }
+
+        // The current copy may be absent after a full disk or a failed mount. An older copy still needs importing.
+        string copies = Directory.CreateDirectory(Path.Combine(_directory, "copies")).FullName;
+        string text = new('x', 150);
+        File.WriteAllText(Path.Combine(copies, oldBoot + KernelLogCopyHeader.Extension),
+            new KernelLogCopyHeader(oldBoot, "test", 1797969600000, 5999).Format() +
+            string.Concat(Enumerable.Range(0, 6000).Select(i => $"6,{i},{i},-;record-{i} {text}\n")));
+        using var next = new LogStore(new LogStoreOptions(_directory, 256 * 1024, "current-boot", "6.0", CopyDirectory: copies));
+        Assert.AreEqual(99, next.KernelSequence, "Import must not remove the running boot when its last messages are trimmed.");
+    }
+
+    [TestMethod]
     public void AKernelBatchThatDoesNotFitIsStoredAfterOldMessagesWereRemoved()
     {
         using LogStore store = Open("boot-1", 256 * 1024);

@@ -493,7 +493,12 @@ internal sealed class LogStore : IDisposable
         _freeCount = database.Prepare("PRAGMA freelist_count");
         _deleteOldest = database.Prepare("DELETE FROM log WHERE id <= (SELECT min(id) + (max(id) - min(id)) / 20 FROM log)");
 
-        // Before the row of this boot: a query for an earlier boot counts the rows.
+        // A restart may import enough old messages to trim every message of this boot. Protect its row and its sequence before
+        // importing, even if PID 1 could not create its copy. A new boot still gets its row after the older copies.
+        using (Statement current = database.Prepare("SELECT id FROM boot WHERE boot_id=?").Bind(1, _options.BootId))
+            current.StepOnce(out _boot);
+
+        // Before the row of a new boot: a query for an earlier boot counts the rows.
         ImportCopies();
 
         // The service can start more than once in a boot.
