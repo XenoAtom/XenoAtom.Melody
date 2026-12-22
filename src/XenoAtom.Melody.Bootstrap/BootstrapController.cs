@@ -329,7 +329,7 @@ public sealed class BootstrapController
         }
 
         BuildLog.Info($"Building managed OS generation '{sourceIdentity}' via isolated worker...");
-        BuildWorkerResult result = await _platform.RunBuildAsync(sourceIdentity, cancellationToken).ConfigureAwait(false);
+        BuildWorkerResult result = await WaitWithLogServiceAsync(_platform.RunBuildAsync(sourceIdentity, cancellationToken)).ConfigureAwait(false);
         ReapOrphans();
 
         if (!result.Succeeded)
@@ -352,7 +352,7 @@ public sealed class BootstrapController
             Volatile.Write(ref _activeGenerationId, generationId);
             SupervisorLog.Info(BootEvents.SystemStarted, $"Spawned Stage 2 generation '{generationId}' (pid={process.Pid}); awaiting readiness within {_config.GraceSeconds}s.");
 
-            bool ready = await process.WaitForReadinessAsync(_config.GracePeriod, cancellationToken).ConfigureAwait(false);
+            bool ready = await WaitWithLogServiceAsync(process.WaitForReadinessAsync(_config.GracePeriod, cancellationToken)).ConfigureAwait(false);
             ReapOrphans();
 
             if (!ready || process.TryPollExit(out _))
@@ -451,7 +451,7 @@ public sealed class BootstrapController
                     return (false, "Source directory is missing or empty.");
                 }
 
-                BuildWorkerResult res = await _platform.RunBuildAsync(id, ct).ConfigureAwait(false);
+                BuildWorkerResult res = await WaitWithLogServiceAsync(_platform.RunBuildAsync(id, ct)).ConfigureAwait(false);
                 if (!res.Succeeded)
                 {
                     return (false, $"Rebuild failed ({res.DurationMs}ms): {SummarizeDiagnostics(res.Diagnostics)}");
@@ -470,9 +470,24 @@ public sealed class BootstrapController
             _platform.DescribeBlockDevices,
             _platform.InstallToDiskAsync,
             _platform.DescribeCrashes,
-            _platform.QueryLog);
+            _platform.QueryLog)
+        {
+            WaitForInput = WaitWithLogServiceAsync,
+        };
 
         return await console.RunAsync(reason, cancellationToken).ConfigureAwait(false);
+    }
+
+    // Poll on this same control flow, never concurrently with a query, installation or shutdown.
+    private async Task<T> WaitWithLogServiceAsync<T>(Task<T> operation)
+    {
+        while (!operation.IsCompleted)
+        {
+            if (await Task.WhenAny(operation, Task.Delay(TimeSpan.FromSeconds(1))).ConfigureAwait(false) == operation) break;
+            SuperviseLogService();
+        }
+
+        return await operation.ConfigureAwait(false);
     }
 
     private string BuildStatusReport()
@@ -509,7 +524,7 @@ public sealed class BootstrapController
     }
 
     // A failure here is neither a failed mount nor a failed launch of Stage 2.
-    private void SuperviseLogService(bool start = false)
+    internal void SuperviseLogService(bool start = false)
     {
         try
         {

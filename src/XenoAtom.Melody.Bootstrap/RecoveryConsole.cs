@@ -50,6 +50,11 @@ public sealed class RecoveryConsole
     private readonly Func<string>? _crashesProvider;
     private readonly Func<int, bool, string>? _logProvider;
 
+    internal Func<Task<string?>, Task<string?>> WaitForInput { get; init; } = static read => read;
+
+    private Task<string?> ReadLineAsync(CancellationToken cancellationToken) =>
+        WaitForInput(Task.Run(_input.ReadLine, CancellationToken.None).WaitAsync(cancellationToken));
+
     /// <summary>
     /// Initializes a new <see cref="RecoveryConsole"/>.
     /// </summary>
@@ -101,8 +106,7 @@ public sealed class RecoveryConsole
 
             // Console.In is a synchronous TextReader; isolate the blocking read so
             // shutdown can interrupt recovery even without another console keystroke.
-            string? line = await Task.Run(_input.ReadLine, CancellationToken.None)
-                .WaitAsync(cancellationToken).ConfigureAwait(false);
+            string? line = await ReadLineAsync(cancellationToken).ConfigureAwait(false);
             if (line is null)
             {
                 return RecoveryAction.Exit;
@@ -160,8 +164,7 @@ public sealed class RecoveryConsole
                         await _output.WriteLineAsync($"WARNING: This will ERASE and partition '{targetDev}' (GPT: FAT32 ESP + ext4 MelodyData).").ConfigureAwait(false);
                         await _output.WriteAsync($"Type YES to confirm installing Melody onto '{targetDev}': ").ConfigureAwait(false);
                         await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
-                        string? confirm = await Task.Run(_input.ReadLine, CancellationToken.None)
-                            .WaitAsync(cancellationToken).ConfigureAwait(false);
+                        string? confirm = await ReadLineAsync(cancellationToken).ConfigureAwait(false);
                         if (!string.Equals(confirm?.Trim(), "YES", StringComparison.Ordinal))
                         {
                             await _output.WriteLineAsync("Installation cancelled.").ConfigureAwait(false);

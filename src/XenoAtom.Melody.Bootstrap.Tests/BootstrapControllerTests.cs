@@ -498,6 +498,7 @@ public sealed class BootstrapControllerTests
                 reader, new StringWriter());
             Task run = controller.RunAsync();
             await reader.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await platform.PolledInRecovery.Task.WaitAsync(TimeSpan.FromSeconds(3));
             controller.RequestShutdown();
             await run.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.IsTrue(platform.SyncedFilesystems);
@@ -812,6 +813,7 @@ public sealed class BootstrapControllerTests
 
         public bool FailLogStart { get; set; }
         public bool FailLogPoll { get; set; }
+        public TaskCompletionSource PolledInRecovery { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public void StartLogService()
         {
@@ -821,7 +823,7 @@ public sealed class BootstrapControllerTests
 
         public void PollLogService()
         {
-            LogServicePolls++;
+            if (++LogServicePolls > 1) PolledInRecovery.TrySetResult();
             if (FailLogPoll) throw new LinuxException(LinuxError.BadFileDescriptor, "wait for component exit");
         }
 
