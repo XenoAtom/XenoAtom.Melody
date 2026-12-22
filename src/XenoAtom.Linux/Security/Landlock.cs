@@ -44,7 +44,7 @@ public enum LandlockAccessFs : ulong
     IoctlDev = 1UL << 15,
     /// <summary>
     /// Connect or send to a named UNIX socket created outside of the Landlock domain (ABI v9, <c>LANDLOCK_ACCESS_FS_RESOLVE_UNIX</c>).
-    /// The sockets created by the domain itself are always reachable.
+    /// This right does not restrict sockets created within the domain. Creating a socket file requires <see cref="MakeSock"/>.
     /// </summary>
     ResolveUnix = 1UL << 16,
 
@@ -112,8 +112,8 @@ public enum LandlockAddRuleFlags : uint
     /// <summary>No flags.</summary>
     None = 0,
     /// <summary>
-    /// Do not log the denials of the rights in <see cref="LandlockRulesetAttr.QuietAccessFs"/> or <see cref="LandlockRulesetAttr.QuietAccessNet"/>
-    /// for the object of the rule (ABI v10, <c>LANDLOCK_ADD_RULE_QUIET</c>). The rule may then allow no right at all.
+    /// Suppress audit messages, not tracepoints, when this is the innermost denying layer and all its denied rights
+    /// are quiet for the object of the rule (ABI v10, <c>LANDLOCK_ADD_RULE_QUIET</c>). The rule may allow no rights.
     /// </summary>
     Quiet = 1u << 0,
 }
@@ -161,18 +161,18 @@ public struct LandlockRulesetAttr
     public LandlockScope Scoped;
 
     /// <summary>
-    /// Subset of <see cref="HandledAccessFs"/> whose denials are not logged for the objects of the rules added with
+    /// Subset of <see cref="HandledAccessFs"/> whose denials are not audited for the objects of the rules added with
     /// <see cref="LandlockAddRuleFlags.Quiet"/> (ABI v10+, <c>quiet_access_fs</c>).
     /// </summary>
     public LandlockAccessFs QuietAccessFs;
 
     /// <summary>
-    /// Subset of <see cref="HandledAccessNet"/> whose denials are not logged for the ports of the rules added with
+    /// Subset of <see cref="HandledAccessNet"/> whose denials are not audited for the ports of the rules added with
     /// <see cref="LandlockAddRuleFlags.Quiet"/> (ABI v10+, <c>quiet_access_net</c>).
     /// </summary>
     public LandlockAccessNet QuietAccessNet;
 
-    /// <summary>Subset of <see cref="Scoped"/> whose denials are not logged (ABI v10+, <c>quiet_scoped</c>).</summary>
+    /// <summary>Subset of <see cref="Scoped"/> whose denials are not audited (ABI v10+, <c>quiet_scoped</c>).</summary>
     public LandlockScope QuietScoped;
 }
 

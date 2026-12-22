@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
@@ -24,14 +25,16 @@ public sealed class LandlockIntegrationTests
         try
         {
             string outsidePath = Path.Combine(directory, "outside.sock");
-            using OwnedFd outside = Listen(outsidePath);
+            using OwnedFd outside = UnixSocket.Socket(Net.SocketType.Stream | Net.SocketType.CloExec).ThrowIfError();
+            Listen(outside, outsidePath);
             Assert.AreEqual(LinuxError.None, Connect(outsidePath));
 
             RunOnRestrictedThread(new LandlockRulesetAttr { HandledAccessFs = LandlockAccessFs.ResolveUnix }, 9, LandlockRestrictSelfFlags.None, () =>
             {
                 Assert.AreEqual(LinuxError.PermissionDenied, Connect(outsidePath));
                 string insidePath = Path.Combine(directory, "inside.sock");
-                using OwnedFd inside = Listen(insidePath);
+                using OwnedFd inside = UnixSocket.Socket(Net.SocketType.Stream | Net.SocketType.CloExec).ThrowIfError();
+                Listen(inside, insidePath);
                 Assert.AreEqual(LinuxError.None, Connect(insidePath));
             });
 
@@ -130,14 +133,49 @@ public sealed class LandlockIntegrationTests
     public void RestrictSelf_ThreadSyncAppliesToEveryThread()
     {
         RequireAbi(8);
-        // Without a ruleset, only the log configuration changes: a domain would restrict the whole test process until its end
+        bool original = LinuxProcess.GetNoNewPrivs().ThrowIfError();
+        // TSYNC permanently changes every thread, including the test runner, even for a log-only restriction.
+        string host = Path.Combine(Environment.GetEnvironmentVariable("DOTNET_ROOT") ?? "", "dotnet");
+        using var child = global::System.Diagnostics.Process.Start(new ProcessStartInfo(host)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            ArgumentList = { typeof(LandlockIntegrationTests).Assembly.Location, "--landlock-tsync" },
+        });
+        Assert.IsNotNull(child);
+        if (!child.WaitForExit(15_000))
+        {
+            child.Kill();
+            Assert.Fail("Timed out waiting for the Landlock TSYNC check.");
+        }
+
+        Assert.AreEqual(0, child.ExitCode);
+        StringAssert.Contains(child.StandardOutput.ReadToEnd(), "TSYNC OK");
+        Assert.AreEqual(original, LinuxProcess.GetNoNewPrivs().ThrowIfError(), "The test must not change the test runner's privileges.");
+    }
+
+    private static int Main(string[] args)
+    {
+        if (args is not ["--landlock-tsync"]) return 0;
+
         RunOnThread(() =>
         {
             LinuxProcess.SetNoNewPrivs().ThrowIfError();
             Landlock.RestrictSelf(BorrowedFd.Invalid, LandlockRestrictSelfFlags.LogSubdomainsOff | LandlockRestrictSelfFlags.ThreadSync).ThrowIfError();
         });
-        // The kernel gives no_new_privs of the calling thread to the others with the rest
-        Assert.IsTrue(LinuxProcess.GetNoNewPrivs().ThrowIfError());
+        if (!LinuxProcess.GetNoNewPrivs().ThrowIfError()) return 1;
+
+        // Verify actual propagation even if the runner started with no_new_privs already set.
+        var how = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec);
+        using var root = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/"u8, how).ThrowIfError();
+        RunOnRestrictedThread(new LandlockRulesetAttr { HandledAccessFs = LandlockAccessFs.ReadDir },
+            8, LandlockRestrictSelfFlags.ThreadSync, static () => { });
+        var opened = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/"u8, how);
+        if (opened.IsSuccess) opened.Value.Dispose();
+        if (opened.Error != LinuxError.PermissionDenied) return 2;
+
+        Console.WriteLine("TSYNC OK");
+        return 0;
     }
 
     private static void RequireAbi(int minimum)
@@ -197,13 +235,11 @@ public sealed class LandlockIntegrationTests
         failure?.Throw();
     }
 
-    private static OwnedFd Listen(string path)
+    private static void Listen(OwnedFd socket, string path)
     {
-        OwnedFd socket = UnixSocket.Socket(Net.SocketType.Stream | Net.SocketType.CloExec).ThrowIfError();
         using FdLease lease = socket.Borrow();
         UnixSocket.Bind(lease.Fd, Encoding.UTF8.GetBytes(path)).ThrowIfError();
         UnixSocket.Listen(lease.Fd).ThrowIfError();
-        return socket;
     }
 
     private static LinuxError Connect(string path)
