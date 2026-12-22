@@ -109,7 +109,7 @@ public sealed class UeventMonitor : IDisposable
     }
 
     /// <summary>
-    /// Enumerates <c>/sys/class/&lt;subsystem&gt;</c> uevent files for <paramref name="subsystems"/>
+    /// Enumerates the device nodes of <c>/sys/class/&lt;subsystem&gt;</c> for <paramref name="subsystems"/>
     /// and reconciles them into the device inventory without overwriting newer uevent records.
     /// </summary>
     /// <param name="subsystems">Subsystems to scan (for example <c>["input", "drm", "block"]</c>).</param>
@@ -118,68 +118,10 @@ public sealed class UeventMonitor : IDisposable
     {
         ArgumentNullException.ThrowIfNull(subsystems);
         var discovered = new List<DeviceNodeInfo>();
-
+        var modaliases = new List<string>();
         foreach (string subsystem in subsystems)
         {
-            string classDir = Path.Combine(sysfsRoot, "class", subsystem);
-            if (!Directory.Exists(classDir))
-            {
-                continue;
-            }
-
-            foreach (string entryDir in Directory.EnumerateDirectories(classDir))
-            {
-                string ueventPath = Path.Combine(entryDir, "uevent");
-                if (!File.Exists(ueventPath))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    string devName = string.Empty;
-                    int? major = null;
-                    int? minor = null;
-                    foreach (string line in File.ReadLines(ueventPath))
-                    {
-                        int eq = line.IndexOf('=');
-                        if (eq <= 0)
-                        {
-                            continue;
-                        }
-
-                        string k = line[..eq];
-                        string v = line[(eq + 1)..];
-                        if (k == "DEVNAME")
-                        {
-                            devName = v;
-                        }
-                        else if (k == "MAJOR" && int.TryParse(v, out int maj))
-                        {
-                            major = maj;
-                        }
-                        else if (k == "MINOR" && int.TryParse(v, out int min))
-                        {
-                            minor = min;
-                        }
-                    }
-
-                    string resolved = new DirectoryInfo(entryDir).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? entryDir;
-                    string relative = Path.GetRelativePath(Path.GetFullPath(sysfsRoot), resolved).Replace('\\', '/');
-                    if (relative.StartsWith("../", StringComparison.Ordinal) || relative == "..") continue;
-                    string devPath = "/" + relative;
-                    discovered.Add(new DeviceNodeInfo(
-                        devPath,
-                        subsystem,
-                        string.IsNullOrEmpty(devName) ? null : devName,
-                        major,
-                        minor,
-                        LastSeqNum: 0));
-                }
-                catch (IOException)
-                {
-                }
-            }
+            SysfsDeviceScanner.ScanClass(subsystem, sysfsRoot, modaliases, discovered);
         }
 
         ApplyColdplugSnapshot(discovered);
