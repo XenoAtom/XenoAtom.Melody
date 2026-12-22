@@ -14,6 +14,8 @@ internal sealed class KernelLogCopyFile
     private const long MaxBytes = 16 * 1024 * 1024;
     private const int MaxHeaderBytes = 512;
     private const int RecordsPerBatch = 2000;
+    // Each batch is a transaction. A small store only has space for old and new messages together when it is not large.
+    private const int BytesPerBatch = 256 * 1024;
 
     private readonly string _path;
 
@@ -24,9 +26,6 @@ internal sealed class KernelLogCopyFile
     }
 
     internal KernelLogCopyHeader Header { get; }
-
-    /// <summary>Gets whether the kernel overwrote records before PID 1 copied them. <see cref="Read"/> sets it before its first result.</summary>
-    internal bool HasGap { get; private set; }
 
     /// <summary>Gets the copies in a directory, the oldest boot first. Files that are not valid are left out.</summary>
     /// <param name="directory">The directory. It may be missing.</param>
@@ -61,16 +60,19 @@ internal sealed class KernelLogCopyFile
 
     /// <summary>Reads the messages after a number, in batches that can each be stored alone.</summary>
     /// <param name="after">The number up to which the messages are known.</param>
-    /// <returns>Messages, and the number up to which they are complete. The last batch has the number of the whole copy, and may be empty.</returns>
+    /// <returns>
+    /// Messages, the number up to which they are complete, and whether the kernel overwrote records before them that PID 1 did not copy.
+    /// The last batch may be empty.
+    /// </returns>
     /// <exception cref="IOException">The file cannot be read.</exception>
     /// <exception cref="UnauthorizedAccessException">The file cannot be read.</exception>
-    internal IEnumerable<(IReadOnlyList<KernelMessage> Messages, long Sequence)> Read(long after)
+    internal IEnumerable<(IReadOnlyList<KernelMessage> Messages, long Sequence, bool HasGap)> Read(long after)
     {
         byte[] data = File.ReadAllBytes(_path);
         var reader = new KernelLogReader();
         long time = 0;
-        int count = 0;
-        bool isFirst = true;
+        int count = 0, bytes = 0;
+        bool hasGap = false;
         for (int start = data.AsSpan().IndexOf((byte)'\n') + 1; start < data.Length;)
         {
             int length = data.AsSpan(start).IndexOf((byte)'\n');
@@ -79,23 +81,33 @@ internal sealed class KernelLogCopyFile
             // The other lines describe the device of the record before.
             if (data[start] != (byte)' ' && KernelRecord.TryParse(data.AsSpan(start, length), out KernelRecord record) && record.Sequence > after)
             {
-                if (isFirst) HasGap = record.Sequence > after + 1;
-                isFirst = false;
+                if (record.Sequence > after + 1)
+                {
+                    // A line of the last message can be missing too.
+                    IReadOnlyList<KernelMessage> before = reader.Take(time, all: true, out long end);
+                    if (before.Count > 0) yield return (before, end, hasGap);
+                    hasGap = true;
+                }
+
+                after = record.Sequence;
                 // Nobody waits for the next line here. The time of the records tells which ones belong together.
                 time = Math.Max(time, (long)record.Time.TotalMilliseconds);
                 reader.Add(in record, time);
                 count++;
+                bytes += length;
             }
 
             start += length + 1;
-            if (count < RecordsPerBatch) continue;
-            count = 0;
+            if (count < RecordsPerBatch && bytes < BytesPerBatch) continue;
+            count = bytes = 0;
             IReadOnlyList<KernelMessage> messages = reader.Take(time, all: false, out long sequence);
-            if (messages.Count > 0) yield return (messages, sequence);
+            if (messages.Count == 0) continue;
+            yield return (messages, sequence, hasGap);
+            hasGap = false;
         }
 
         // A copy that was cut has less than it says. Nobody can read more of it later.
-        yield return (reader.Take(time, all: true, out long last), Math.Max(last, Header.LastSequence));
+        yield return (reader.Take(time, all: true, out long last), Math.Max(last, Header.LastSequence), hasGap);
     }
 
     private static bool TryReadHeader(string path, out KernelLogCopyHeader header)

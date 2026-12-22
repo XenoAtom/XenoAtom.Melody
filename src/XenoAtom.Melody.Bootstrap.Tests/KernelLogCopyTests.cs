@@ -34,26 +34,77 @@ public sealed class KernelLogCopyTests
     }
 
     [TestMethod]
-    public void ALaterCopyOfTheSameBootReplacesTheFirst()
+    public void TheCopyKeepsWhatTheKernelOverwrites()
     {
-        KernelLogCopyHeader header = NewHeader();
-        Write(header, "14,0,1,-;melody-init: a much longer first message\n", "14,1,1,-;melody-init: one\n");
-        Write(header, "14,2,1,-;melody-init: two\n");
-        string text = File.ReadAllText(Directory.GetFiles(Copies).Single());
-        StringAssert.EndsWith(text, " 0000000000000000002\n14,2,1,-;melody-init: two\n");
+        var kernel = new FakeKernelLog();
+        KernelLogCopy copy = kernel.NewCopy(Copies);
+        kernel.Add("zero", "one");
+        copy.Update();
+        Check(1, "zero", "one");
+
+        kernel.Add("two");
+        kernel.Overwrite(2);
+        copy.Update();
+        Check(2, "zero", "one", "two");
+
+        // Nothing is new, so nothing is written: a machine can wait in the recovery console for days.
+        string path = Directory.GetFiles(Copies).Single();
+        File.SetAttributes(path, FileAttributes.ReadOnly);
+        copy.Update();
+        File.SetAttributes(path, FileAttributes.Normal);
+        Check(2, "zero", "one", "two");
     }
 
     [TestMethod]
-    public void AFailureKeepsTheCopyBefore()
+    public void ACopyThatIsGoneOrTooLargeStartsAgain()
     {
-        KernelLogCopyHeader header = NewHeader();
-        Write(header, "14,0,1,-;melody-init: zero\n");
-        Assert.ThrowsExactly<IOException>(() => KernelLogCopy.Write(Copies, null, header, static onRecord =>
-        {
-            onRecord("14,1,1,-;melody-init: one\n"u8);
-            throw new IOException("the disk is full");
-        }));
-        StringAssert.EndsWith(File.ReadAllText(Directory.GetFiles(Copies).Single()), "zero\n");
+        var kernel = new FakeKernelLog();
+        KernelLogCopy copy = kernel.NewCopy(Copies);
+        kernel.Add("zero");
+        copy.Update();
+
+        // An installation mounts another disk.
+        Directory.Delete(Copies, recursive: true);
+        copy.Update();
+        Check(0, "zero");
+
+        using (FileStream stream = File.OpenWrite(Directory.GetFiles(Copies).Single())) stream.SetLength(KernelLogCopy.MaxAppendBytes);
+        kernel.Add("one");
+        copy.Update();
+        Check(1, "zero", "one");
+    }
+
+    [TestMethod]
+    public void AFailureNeitherLosesNorRepeatsARecord()
+    {
+        var kernel = new FakeKernelLog();
+        KernelLogCopy copy = kernel.NewCopy(Copies);
+        kernel.Add("zero");
+        copy.Update();
+
+        // The kernel has given the records, but they are not all in the file.
+        kernel.Add("one", "two");
+        kernel.FailAfter = 1;
+        copy.Update();
+        Check(2, "zero", "one", "two");
+
+        // Not even a new file can be written: the one before stays.
+        kernel.Add("three");
+        kernel.FailAfter = 0;
+        kernel.Failures = 2;
+        Assert.ThrowsExactly<IOException>(copy.Update);
+        Check(2, "zero", "one", "two");
+        copy.Update();
+        Check(3, "zero", "one", "two", "three");
+    }
+
+    private void Check(long last, params string[] texts)
+    {
+        string[] lines = File.ReadAllText(Directory.GetFiles(Copies).Single()).Split('\n');
+        Assert.IsTrue(KernelLogCopyHeader.TryParse(lines[0], out KernelLogCopyHeader header));
+        Assert.AreEqual(last, header.LastSequence);
+        CollectionAssert.AreEqual(texts, lines[1..^1].Select(static line => line.Split(' ')[^1]).ToArray());
+        Assert.AreEqual("", lines[^1]);
     }
 
     [TestMethod]
@@ -127,8 +178,41 @@ public sealed class KernelLogCopyTests
     private static KernelLogCopyHeader NewHeader() => new(Guid.NewGuid().ToString("D"), "7.3.10-0-lts", 1797969600000, 0);
 
     private void Write(KernelLogCopyHeader header, params string[] records) =>
-        KernelLogCopy.Write(Copies, readerGroupId: null, header, onRecord =>
+        new KernelLogCopy(Copies, readerGroupId: null, header, (_, onRecord) =>
         {
             foreach (string record in records) onRecord(Encoding.UTF8.GetBytes(record));
-        });
+        }).Update();
+
+    /// <summary>A kernel log with one reader, which overwrites its oldest records.</summary>
+    private sealed class FakeKernelLog
+    {
+        private readonly List<string> _texts = [];
+        private int _first, _next;
+
+        /// <summary>The next reads fail after this number of records.</summary>
+        internal int FailAfter { get; set { field = value; Failures = 1; } }
+
+        internal int Failures { get; set; }
+
+        internal KernelLogCopy NewCopy(string directory) => new(directory, readerGroupId: null, NewHeader(), Read);
+
+        internal void Add(params string[] texts) => _texts.AddRange(texts);
+
+        internal void Overwrite(int count) => _first += count;
+
+        private void Read(bool fromStart, Action<ReadOnlySpan<byte>> onRecord)
+        {
+            if (fromStart || _next < _first) _next = _first;
+            for (int i = 0; _next < _texts.Count; i++, _next++)
+            {
+                if (Failures > 0 && i == FailAfter)
+                {
+                    Failures--;
+                    throw new IOException("the disk is full");
+                }
+
+                onRecord(Encoding.UTF8.GetBytes($"14,{_next},{_next},-;melody-init: {_texts[_next]}\n"));
+            }
+        }
+    }
 }

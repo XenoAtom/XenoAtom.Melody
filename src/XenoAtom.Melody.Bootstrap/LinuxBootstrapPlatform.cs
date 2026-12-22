@@ -42,6 +42,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     private readonly KernelCrashLog _kernelCrashes = new();
     private readonly EarlySystemInit _earlySystem = new();
     private string? _kernelRelease;
+    private KernelLogCopy? _kernelLogCopy;
+    private string? _kernelLogCopyError;
     private string? _osImageDevice;
     private bool _reloadImageModules;
     private bool _rebootFailed;
@@ -144,16 +146,31 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget || !CrashReporter.IsMount("/melody", out _)) return;
         try
         {
-            long started = (long)(DateTime.UtcNow - DateTime.UnixEpoch).TotalMilliseconds - Environment.TickCount64;
-            var header = new KernelLogCopyHeader(File.ReadAllText("/proc/sys/kernel/random/boot_id").Trim(), _kernelRelease ?? "unknown", Math.Max(started, 0), 0);
-            using OwnedFd device = KernelLog.OpenReader();
-            using FdPin pin = device.Pin();
-            KernelLogCopy.Write(KernelLogCopyHeader.DirectoryPath, KernelLogCopyHeader.ReaderGroupId, header, onRecord => KernelLog.Read(pin.Fd, onRecord));
+            _kernelLogCopy ??= CreateKernelLogCopy();
+            _kernelLogCopy.Update();
+            _kernelLogCopyError = null;
         }
         catch (Exception ex)
         {
+            // PID 1 tries again every few seconds while it waits.
+            if (ex.Message == _kernelLogCopyError) return;
+            _kernelLogCopyError = ex.Message;
             BootstrapLog.Error($"The kernel log cannot be copied to /melody: {ex.Message}");
         }
+    }
+
+    private KernelLogCopy CreateKernelLogCopy()
+    {
+        long started = (long)(DateTime.UtcNow - DateTime.UnixEpoch).TotalMilliseconds - Environment.TickCount64;
+        var header = new KernelLogCopyHeader(File.ReadAllText("/proc/sys/kernel/random/boot_id").Trim(), _kernelRelease ?? "unknown", Math.Max(started, 0), 0);
+        // Open as long as PID 1 runs: it continues after the last record that was copied.
+        OwnedFd log = KernelLog.OpenReader();
+        return new KernelLogCopy(KernelLogCopyHeader.DirectoryPath, KernelLogCopyHeader.ReaderGroupId, header, (fromStart, onRecord) =>
+        {
+            using FdPin pin = log.Pin();
+            if (fromStart) KernelLog.Rewind(pin.Fd);
+            KernelLog.Read(pin.Fd, onRecord);
+        });
     }
 
     private void StartCrashReporter(BootConfig config)

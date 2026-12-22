@@ -536,6 +536,43 @@ public sealed class BootstrapControllerTests
         finally { Directory.Delete(root, true); }
     }
 
+    // The power can be cut at any time while PID 1 waits: for a build, for Stage 2, and for a command.
+    [TestMethod]
+    public async Task TheKernelLogIsCopiedAgainWhilePid1Waits()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-kernel-wait-").FullName;
+        try
+        {
+            var store = new GenerationStore(root, defaultMaxAttempts: 1);
+            int copies = 0;
+            var platform = new FakeBootstrapPlatform(store) { SourceIdentity = "gen-1", OnCopyKernelLog = () => Interlocked.Increment(ref copies) };
+            platform.CustomBuildHandler = async (id, _) =>
+            {
+                await WaitForCopiesAsync();
+                InstallFakeGeneration(store, id);
+                store.RecordPendingGeneration(id);
+                return new BuildWorkerResult(true, id, store.GetGenerationDirectory(id), 20, "build ok");
+            };
+            platform.OnLaunchSystem = (id, _) => new FakeSystemHandle(100, id, becomesReady: false, readinessGate: WaitForCopiesAsync());
+            var controller = new BootstrapController(BootConfig.Parse("melody.mode=selfhost"), store, platform, new CallbackReader(() =>
+            {
+                WaitForCopiesAsync().Wait();
+                return "poweroff";
+            }), new StringWriter(), new BootstrapControllerOptions { KernelLogCopyInterval = TimeSpan.FromMilliseconds(5) });
+
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.AreEqual(1, platform.LaunchedGenerations.Count);
+
+            // More than the single copies before and after a wait.
+            async Task WaitForCopiesAsync()
+            {
+                int start = Volatile.Read(ref copies);
+                while (Volatile.Read(ref copies) < start + 3) await Task.Delay(1);
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [TestMethod]
     public async Task ShutdownCancelsPendingRecoveryReadAndStillSyncs()
     {
@@ -1274,10 +1311,12 @@ public sealed class BootstrapControllerTests
         private readonly int? _exitAfterReadyCode;
         private bool _exited;
         private int _exitCode;
+        private readonly Task _readinessGate;
         private int _postReadyPollCount;
 
-        public FakeSystemHandle(int pid, string generationId, bool becomesReady, Action? onAfterReady = null, Action? onStop = null, int? exitAfterReadyCode = null)
+        public FakeSystemHandle(int pid, string generationId, bool becomesReady, Action? onAfterReady = null, Action? onStop = null, int? exitAfterReadyCode = null, Task? readinessGate = null)
         {
+            _readinessGate = readinessGate ?? Task.CompletedTask;
             Pid = pid;
             GenerationId = generationId;
             _becomesReady = becomesReady;
@@ -1291,14 +1330,15 @@ public sealed class BootstrapControllerTests
         public int Pid { get; }
         public string GenerationId { get; }
 
-        public Task<bool> WaitForReadinessAsync(TimeSpan gracePeriod, CancellationToken cancellationToken)
+        public async Task<bool> WaitForReadinessAsync(TimeSpan gracePeriod, CancellationToken cancellationToken)
         {
+            await _readinessGate;
             if (_becomesReady)
             {
                 _onAfterReady?.Invoke();
             }
 
-            return Task.FromResult(_becomesReady);
+            return _becomesReady;
         }
 
         public bool TryPollExit(out int exitCode)

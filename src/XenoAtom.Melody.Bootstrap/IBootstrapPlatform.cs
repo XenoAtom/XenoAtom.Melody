@@ -85,8 +85,8 @@ public interface IBootstrapPlatform
     bool MountPersistentStorage(BootConfig config);
 
     /// <summary>
-    /// Copies the kernel log to the mounted <c>/melody</c>, for the messages that no process stores while Stage 2 does not run. A
-    /// failure is only logged.
+    /// Copies the kernel log to the mounted <c>/melody</c>, for the messages that no process stores while Stage 2 does not run. It does
+    /// nothing if the log has no message after the last copy. A failure is only logged.
     /// </summary>
     void CopyKernelLog()
     {

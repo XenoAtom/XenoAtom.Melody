@@ -53,8 +53,10 @@ public sealed class RecoveryConsole
     /// <summary>Gets or sets what to do each time before the console waits for a command.</summary>
     internal Action? BeforeInput { get; init; }
 
+    internal Func<Task<string?>, Task<string?>> WaitForInput { get; init; } = static read => read;
+
     private Task<string?> ReadLineAsync(CancellationToken cancellationToken) =>
-        Task.Run(_input.ReadLine, CancellationToken.None).WaitAsync(cancellationToken);
+        WaitForInput(Task.Run(_input.ReadLine, CancellationToken.None).WaitAsync(cancellationToken));
 
     /// <summary>
     /// Initializes a new <see cref="RecoveryConsole"/>.

@@ -126,12 +126,45 @@ public sealed class KernelLogImportTests
     }
 
     [TestMethod]
-    public void TheCopyOfTheRunningBootIsLeftOut()
+    public void TheCopyOfTheRunningBootHasWhatTheKernelOverwrote()
     {
-        WriteCopy(Boot1, 0, "14,0,1,-;melody-init: from the kernel log itself\n");
-        using LogStore store = Open(Boot1);
-        Assert.HasCount(1, Query(store, 0));
-        Assert.AreEqual(-1, store.KernelSequence);
+        // System starts after a long stay in the recovery console, in a boot whose clock is wrong.
+        WriteCopy(Boot2, 0, Started + 60_000, "14,0,1,-;melody-init: another boot\n");
+        WriteCopy(Boot1, 2, "14,0,1000000,-;melody-init: zero\n", "14,1,2000000,-;melody-init: one\n", "11,2,2000100,-;melody-system[604]: two\n");
+        using (LogStore store = Open(Boot1))
+        {
+            Assert.AreEqual(2, store.KernelSequence, "The service continues in the kernel log after the copy.");
+            CollectionAssert.AreEqual(new[] { "zero", "one", "two" }, Query(store, 0)[1..].Select(static line => line.Split(' ')[^1]).ToArray());
+            StringAssert.EndsWith(Query(store, -1)[^1], "another boot");
+        }
+
+        using (LogStore store = Open(Boot1)) Assert.HasCount(4, Query(store, 0));
+        using (LogStore store = Open(Boot3)) StringAssert.EndsWith(Query(store, -1)[^1], "two");
+    }
+
+    [TestMethod]
+    public void ACopyThatIsReadLateComesBeforeTheRunningBoot()
+    {
+        using (LogStore store = Open(Boot2)) store.AddOwn(LogLevel.Info, "running");
+        WriteCopy(Boot1, 0, "14,0,1,-;melody-init: before\n");
+        using (LogStore store = Open(Boot2))
+        {
+            store.AddOwn(LogLevel.Info, "still running");
+            CollectionAssert.AreEqual(new[] { "running", "still running" }, Query(store, 0)[1..].Select(static line => line[(line.IndexOf("[log] ", StringComparison.Ordinal) + 6)..]).ToArray());
+            StringAssert.EndsWith(Query(store, -1)[^1], "before");
+        }
+
+        using (LogStore store = Open(Boot3)) StringAssert.EndsWith(Query(store, -1)[^1], "still running");
+    }
+
+    [TestMethod]
+    public void ACopyThatIsLargerThanTheStoreIsImported()
+    {
+        const int Count = 2000;
+        string text = new('x', 800);
+        WriteCopy(Boot1, Count - 1, [.. Enumerable.Range(0, Count).Select(i => $"6,{i},{i},-;{text} number-{i}\n")]);
+        using LogStore store = Open(Boot2, 256 * 1024);
+        StringAssert.EndsWith(Query(store, -1)[^1], $"number-{Count - 1}");
     }
 
     [TestMethod]
@@ -153,6 +186,17 @@ public sealed class KernelLogImportTests
         Assert.HasCount(4, lines);
         StringAssert.EndsWith(lines[1], LogStore.OverwrittenText);
         StringAssert.EndsWith(lines[2], "five");
+    }
+
+    [TestMethod]
+    public void AGapInTheMiddleOfACopyIsReportedThere()
+    {
+        // PID 1 adds to its copy, and the kernel can overwrite records in between. The first message lost its last line.
+        WriteCopy(Boot1, 9, "14,0,1000,-;melody-init: zero\n", "14,1,1000,-;melody-init:     one\n", "14,7,2000,-;melody-init:     seven\n", "14,8,3000,-;melody-init: eight\n");
+        using LogStore store = Open(Boot2);
+        string[] lines = Query(store, -1);
+        CollectionAssert.AreEqual(new[] { "[melody.init] zero\n    one", $"[melody.log] [log] {LogStore.OverwrittenText}", "[melody.init] seven", "[melody.init] eight" },
+            lines[1..].Select(static line => line[(line.IndexOf("] [", 10, StringComparison.Ordinal) + 8)..]).ToArray(), string.Join('\n', lines));
     }
 
     [TestMethod]

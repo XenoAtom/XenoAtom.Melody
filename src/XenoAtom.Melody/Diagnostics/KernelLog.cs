@@ -74,7 +74,7 @@ public sealed class KernelLog : IDisposable
         return LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(DevicePath), in how).ThrowIfError($"open {DevicePath}");
     }
 
-    /// <summary>Reads the records that the kernel has now, without waiting for more.</summary>
+    /// <summary>Reads the records after the last one that it read, without waiting for more.</summary>
     /// <param name="device">The descriptor from <see cref="OpenReader"/>.</param>
     /// <param name="onRecord">Gets each record as the kernel gives it.</param>
     /// <exception cref="LinuxException">The kernel log cannot be read.</exception>
@@ -96,6 +96,11 @@ public sealed class KernelLog : IDisposable
             onRecord(buffer.AsSpan(0, result.Value));
         }
     }
+
+    /// <summary>Has <see cref="Read"/> start again from the oldest record that the kernel still has.</summary>
+    /// <param name="device">The descriptor from <see cref="OpenReader"/>.</param>
+    /// <exception cref="LinuxException">The kernel log cannot be read.</exception>
+    internal static void Rewind(BorrowedFd device) => LinuxIO.LSeek(device, 0, SeekWhence.Set).ThrowIfError("rewind the kernel log");
 
     /// <summary>Formats the latest messages of this boot: those of the kernel, PID 1 and System.</summary>
     /// <param name="device">The descriptor from <see cref="OpenReader"/>.</param>

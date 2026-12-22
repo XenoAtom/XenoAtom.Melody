@@ -96,10 +96,11 @@ The log service cannot store what PID 1 says while no log service runs. Today it
 
 - when it has mounted `/melody`, because it can crash before System starts,
 - **each time System has ended**,
-- each time the recovery console waits for a command, because the user may switch the machine off there,
+- before each prompt of the recovery console, because the user may switch the machine off there,
+- every 10 seconds while it waits for a build, for System to be ready, or for a command,
 - just before a reboot or power off.
 
-There is no other condition: every boot test uses this path.
+There is no other condition: every boot test uses this path. After the first copy, PID 1 only adds the records that are new. So the file keeps what the kernel overwrites during a long stay in the recovery console, and nothing is written while nothing happens.
 
 ```text
 melody-kernel-log 1 3f0c2a5e-8d1b-4c60-9a57-0b7e4d1c2f33 7.3.10-0-lts 1797968196121 0000000000000005120
@@ -110,7 +111,7 @@ The first line contains the version of the format, the boot id, the kernel, the 
 
 - **File:** `/melody/early-log/<boot-id>.txt`, written as `.tmp` and then renamed. PID 1 keeps the latest four.
 - **Rights:** the folder belongs to root, and group 901 may read it. PID 1 must never write in a folder that a service controls: a link placed there could make it overwrite any file.
-- **Import:** when the log service opens its database, it reads the first line of each file. It adds the records whose number is higher than the one it has for that boot, and skips the file of the current boot. It imports *before* it adds the row of the current boot, because `logs -1` counts rows. The row of a boot stays as long as its copy exists, also when all its messages were removed. Otherwise the copy would come back as a new boot.
+- **Import:** when the log service opens its database, it reads the first line of each file. It adds the records whose number is higher than the one it has for that boot, the current boot last: its file has what the kernel overwrote before System started. It imports *before* it adds the row of the current boot, because `logs -1` counts rows. The row of a boot stays as long as its copy exists, also when all its messages were removed. Otherwise the copy would come back as a new boot.
 
 ### Who answers questions about logs
 
@@ -180,7 +181,7 @@ It is a small plan: one session can do it alone.
 | Decision | Choice | Why |
 | :--- | :--- | :--- |
 | Where early messages go | The kernel log | PID 1 writes there already. It survives the end of every process, keeps the order with the kernel's own messages, and the firmware keeps its end after a kernel panic. |
-| When PID 1 copies it | Always, not only after a failure | One path, used in every boot. It also keeps the last messages of a normal end. Without the copies after the mount and in the recovery console, a crash of PID 1 or a power cut there would lose messages that the log service stores today. |
+| When PID 1 copies it | Always, not only after a failure | One path, used in every boot. It also keeps the last messages of a normal end. Without the copies after the mount and while PID 1 waits, a crash of PID 1 or a power cut would lose messages that the log service stores today. |
 | Limits of a message | 900 bytes per line, 5 KiB in total, as `KernelLog` has today | PID 1 and System write few and short messages. Services will use sockets without this limit. |
 | The log service itself | Stays the NativeAOT program `melody-log` | It becomes a CoreCLR service with a contract in plan 5 |
 

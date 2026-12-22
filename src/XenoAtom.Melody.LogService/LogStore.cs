@@ -519,17 +519,16 @@ internal sealed class LogStore : IDisposable
         foreach (StoredSource source in _sources) Register(source);
     }
 
-    // What PID 1 copied in the earlier boots, when no service stored it any more: a System that never started, or the last messages
-    // before a reboot. The service reads the kernel log of this boot itself.
+    // What PID 1 copied while no service stored it: a System that never started, or the last messages before a reboot. The copy of
+    // this boot has what the kernel may have overwritten since.
     private void ImportCopies()
     {
         _copiedBoots.Clear();
         if (_options.CopyDirectory is null) return;
         List<KernelLogCopyFile> copies = KernelLogCopyFile.List(_options.CopyDirectory, static error => Console.Error.WriteLine($"melody-log: {error}"));
         _copiedBoots.AddRange(copies.Select(static copy => copy.Header.BootId));
-        foreach (KernelLogCopyFile copy in copies)
+        foreach (KernelLogCopyFile copy in copies.OrderBy(copy => copy.Header.BootId == _options.BootId))
         {
-            if (copy.Header.BootId == _options.BootId) continue;
             try
             {
                 Import(copy);
@@ -541,6 +540,17 @@ internal sealed class LogStore : IDisposable
                 if (_database!.InTransaction) _database.Execute("ROLLBACK");
             }
         }
+
+        // The latest row is the running boot. A copy that could not be read when this boot started comes after it, so move it.
+        using Statement behind = _database!.Prepare("SELECT id FROM boot WHERE boot_id=? AND id < (SELECT max(id) FROM boot)").Bind(1, _options.BootId);
+        if (!behind.StepOnce(out long boot)) return;
+        _database.Execute(string.Create(CultureInfo.InvariantCulture, $"""
+            BEGIN IMMEDIATE;
+            PRAGMA defer_foreign_keys=ON;
+            UPDATE source SET boot = (SELECT max(id) + 1 FROM boot) WHERE boot = {boot};
+            UPDATE boot SET id = (SELECT max(id) + 1 FROM boot) WHERE id = {boot};
+            COMMIT
+            """));
     }
 
     private void Import(KernelLogCopyFile copy)
@@ -553,8 +563,7 @@ internal sealed class LogStore : IDisposable
         }
 
         if (last >= header.LastSequence) return;
-        bool isFirst = true;
-        foreach ((IReadOnlyList<KernelMessage> messages, long sequence) in copy.Read(last))
+        foreach ((IReadOnlyList<KernelMessage> messages, long sequence, bool hasGap) in copy.Read(last))
         {
             _database.Execute("BEGIN IMMEDIATE");
             if (boot == 0)
@@ -567,13 +576,12 @@ internal sealed class LogStore : IDisposable
 
             // Only for this transaction: RemoveOldest also removes sources without messages.
             var sources = new Dictionary<LogSource, StoredSource>();
-            if (isFirst && copy.HasGap)
+            if (hasGap)
             {
                 TimeSpan time = messages.Count > 0 ? messages[0].Time : TimeSpan.Zero;
                 Insert(GetSource(_self.Source), header.Started + time, time, LogLevel.Warn, "log", OverwrittenText);
             }
 
-            isFirst = false;
             foreach (KernelMessage message in messages)
             {
                 Insert(GetSource(GetKernelSource(message)), header.Started + message.Time, message.Time, message.Level, message.Logger, message.Text, message.EventId, message.Exception);
