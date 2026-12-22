@@ -201,10 +201,9 @@ public static unsafe class NetlinkSocket
     /// <summary>Receives a Netlink datagram into <paramref name="buffer"/> and returns the sender's <see cref="SockAddrNl"/>.</summary>
     /// <returns>
     /// The length of the datagram, or an error. Only <see cref="LinuxError.TryAgain"/> means that the queue is empty.
-    /// Two errors mean that a message was lost and that the next one can be read:
-    /// <see cref="LinuxError.NoBufferSpace"/>, when the queue was full, and <see cref="LinuxError.MessageTooLong"/>, when the
-    /// datagram did not fit in <paramref name="buffer"/>. The kernel reports a full queue once, then drops every multicast
-    /// message until the queue was read empty.
+    /// <see cref="LinuxError.NoBufferSpace"/> reports a multicast overrun. Keep reading: the kernel silently drops
+    /// subsequent broadcasts until the queue empties. <see cref="LinuxError.MessageTooLong"/> means the datagram did not
+    /// fit. Its sender is still returned and the datagram consumed unless <see cref="MsgFlags.Peek"/> was requested.
     /// </returns>
     public static LinuxResult<int> Receive(
         BorrowedFd socketFd,

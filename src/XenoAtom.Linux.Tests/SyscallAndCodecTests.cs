@@ -130,6 +130,13 @@ public sealed class SyscallAndCodecTests
     }
 
     [TestMethod]
+    public void Netlink_RejectsInvalidBufferSizesBeforeTheSyscall()
+    {
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => NetlinkSocket.SetReceiveBufferSize(BorrowedFd.Invalid, 0));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => NetlinkSocket.SetReceiveBufferSize(BorrowedFd.Invalid, -1));
+    }
+
+    [TestMethod]
     public void UeventMessage_ParsesKernelHotplugAndRejectsLibudevBinary()
     {
         byte[] payload = "add@/devices/pci0000:00/drm/card0\0ACTION=add\0DEVPATH=/devices/pci0000:00/drm/card0\0SUBSYSTEM=drm\0DEVNAME=dri/card0\0MODALIAS=virtio:d00000010v00001AF4\0MAJOR=226\0MINOR=0\0SEQNUM=412\0"u8.ToArray();

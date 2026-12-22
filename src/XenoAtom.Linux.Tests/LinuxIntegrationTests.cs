@@ -44,6 +44,17 @@ public sealed class LinuxIntegrationTests
     }
 
     [TestMethod]
+    public void Linux_Netlink_ReceiveWorksWithOrWithoutBufferPrivilege()
+    {
+        RequireLinux();
+        using var receiver = NetlinkSocket.Create(NetlinkProtocol.KObjectUevent).ThrowIfError();
+        using var lease = receiver.Borrow();
+        LinuxResult resize = NetlinkSocket.SetReceiveBufferSize(lease.Fd, 8 * 1024 * 1024);
+        Assert.IsTrue(resize.IsSuccess || resize.Error == LinuxError.OperationNotPermitted);
+        Assert.AreEqual(LinuxError.TryAgain, NetlinkSocket.Receive(lease.Fd, stackalloc byte[16], out _).Error);
+    }
+
+    [TestMethod]
     public unsafe void Linux_Netlink_AFullQueueIsReportedOnceThenReadUntilEmpty()
     {
         RequireLinux();
@@ -58,17 +69,22 @@ public sealed class LinuxIntegrationTests
         int receiverFd = receiverLease.RawFd;
         int senderFd = senderLease.RawFd;
         byte[] buffer = new byte[1024];
+        byte[] message = new byte[2048];
 
         Assert.AreEqual(LinuxError.TryAgain, Receive().Error);
 
-        int defaultCount = Overrun();
+        NetlinkSocket.SetReceiveBufferSize(receiverLease.Fd, 64 * 1024).ThrowIfError();
+        int smallCount = Overrun();
         NetlinkSocket.SetReceiveBufferSize(receiverLease.Fd, 1024 * 1024).ThrowIfError();
-        Assert.IsTrue(Overrun() > 4 * defaultCount);
+        Assert.IsTrue(Overrun() > 4 * smallCount);
 
         // A message larger than the buffer is lost, and the next one is read.
         Send(2048);
         Send(16);
-        Assert.AreEqual(LinuxError.MessageTooLong, Receive().Error);
+        Assert.AreEqual(LinuxError.MessageTooLong, NetlinkSocket.Receive(receiverLease.Fd, buffer, out var from, MsgFlags.Peek).Error);
+        Assert.AreNotEqual(0u, from.Pid);
+        Assert.AreEqual(LinuxError.MessageTooLong, NetlinkSocket.Receive(receiverLease.Fd, buffer, out var truncated).Error);
+        Assert.AreEqual(from.Pid, truncated.Pid);
         Assert.AreEqual(16, Receive().ThrowIfError());
 
         LinuxResult<int> Receive() => NetlinkSocket.Receive(new BorrowedFd(receiverFd), buffer, out _);
@@ -97,7 +113,6 @@ public sealed class LinuxIntegrationTests
 
         void Send(int length)
         {
-            byte[] message = new byte[length];
             var destination = new SockAddrNl { Family = (ushort)SocketDomain.Netlink, Groups = group };
             fixed (byte* data = message)
             {
