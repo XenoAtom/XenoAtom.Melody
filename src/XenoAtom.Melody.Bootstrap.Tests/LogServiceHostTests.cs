@@ -80,4 +80,23 @@ public sealed class LogServiceHostTests
         host.Close(source);
         return source;
     }
+
+    [TestMethod]
+    public void AnExistingLogDirectoryIsPrivate()
+    {
+        if (!OperatingSystem.IsLinux() || XenoAtom.Linux.Process.LinuxProcess.GetEuid() != 0)
+        {
+            Assert.Inconclusive("Requires Linux and root.");
+            return;
+        }
+        string directory = Directory.CreateTempSubdirectory("melody-log-permissions-").FullName;
+        try
+        {
+            const UnixFileMode owner = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            File.SetUnixFileMode(directory, owner | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+            LogServiceHost.CreateDirectory(directory);
+            Assert.AreEqual(owner, File.GetUnixFileMode(directory));
+        }
+        finally { Directory.Delete(directory); }
+    }
 }

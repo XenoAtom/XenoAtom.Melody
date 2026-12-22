@@ -226,7 +226,7 @@ internal sealed class LogServiceHost : IDisposable
         _startedAt = Environment.TickCount64;
         try
         {
-            CreateDirectory();
+            CreateDirectory(LogDirectory);
             using OwnedFd kernelLog = Open("/dev/kmsg", OpenFlags.ReadOnly | OpenFlags.NonBlocking);
             using OwnedFd console = Open("/dev/console", OpenFlags.WriteOnly | OpenFlags.NoControllingTerminal);
             (OwnedFd control, OwnedFd serviceControl) = UnixSocket.SocketPair().ThrowIfError("create the control socket of the log service");
@@ -287,14 +287,16 @@ internal sealed class LogServiceHost : IDisposable
         ],
     };
 
-    // The service itself cannot give its directory another owner or mode that would open it to others.
-    private static void CreateDirectory()
+    internal static void CreateDirectory(string path)
     {
         if (OperatingSystem.IsWindows()) return;
-        Directory.CreateDirectory(LogDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        using OwnedFd directory = Open(LogDirectory, OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.NoFollow);
+        const UnixFileMode mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        Directory.CreateDirectory(path, mode);
+        using OwnedFd directory = Open(path, OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.NoFollow);
         using FdLease lease = directory.Borrow();
-        LinuxFs.Fchown(lease.Fd, UserId, UserId).ThrowIfError($"give {LogDirectory} to the log service");
+        // CreateDirectory does not apply the mode when the directory already exists.
+        LinuxFs.Fchmod(lease.Fd, (uint)mode).ThrowIfError($"restrict {path} to the log service");
+        LinuxFs.Fchown(lease.Fd, UserId, UserId).ThrowIfError($"give {path} to the log service");
     }
 
     private static OwnedFd Open(string path, OpenFlags flags)
