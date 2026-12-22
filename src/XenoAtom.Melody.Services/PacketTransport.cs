@@ -1,0 +1,231 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.JsonRpc;
+using XenoAtom.Linux;
+using XenoAtom.Linux.IO;
+using XenoAtom.Linux.Net;
+
+namespace XenoAtom.Melody.Services;
+
+/// <summary>
+/// Carries the messages of a connection between two processes: one message is one packet of a <c>SOCK_SEQPACKET</c> socket, and its descriptors travel with it. Only on Linux.
+/// </summary>
+/// <remarks>
+/// It receives on a <see cref="ServiceLoop"/>, so the connection reads there. It can send from any thread.
+/// </remarks>
+public sealed class PacketTransport : IJsonRpcTransport
+{
+    /// <summary>After so many packets in a row, the rest of the loop gets its turn.</summary>
+    private const int MaxPacketsPerTurn = 64;
+
+    private readonly ServiceLoop _loop;
+    private readonly OwnedFd _socket;
+    private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _isDisposed;
+
+    // Only the loop uses these.
+    private LoopWatch? _watch;
+    private byte[]? _buffer;
+    private int _packetCount;
+
+    /// <summary>Creates a transport.</summary>
+    /// <param name="loop">The loop that receives.</param>
+    /// <param name="socket">The connected socket. The transport owns it from now on.</param>
+    /// <param name="maxAttachments">How many descriptors a message can carry. With 0, the kernel refuses them.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxAttachments"/> is negative or above <see cref="UnixSocket.MaxRightsFds"/>.</exception>
+    public PacketTransport(ServiceLoop loop, OwnedFd socket, int maxAttachments = 0)
+    {
+        ArgumentNullException.ThrowIfNull(loop);
+        ArgumentNullException.ThrowIfNull(socket);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxAttachments);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxAttachments, UnixSocket.MaxRightsFds);
+        _loop = loop;
+        _socket = socket;
+        MaxAttachments = maxAttachments;
+        if (maxAttachments > 0) return;
+
+        // A kernel before Linux 6.16 does not know this. There, a packet with descriptors ends the connection when it is received.
+        using FdLease lease = socket.Borrow();
+        _ = UnixSocket.SetPassRights(lease.Fd, isAllowed: false);
+    }
+
+    /// <inheritdoc />
+    public int MaxAttachments { get; }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// It tries at once, and waits on the loop only when the socket is full. A packet leaves completely or not at all, so a call that could not be sent has certainly not run.
+    /// </remarks>
+    public ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken) =>
+        TrySend(message) ? ValueTask.CompletedTask : WaitAndSendAsync(message, cancellationToken);
+
+    /// <inheritdoc />
+    /// <remarks>Only <see cref="DisposeAsync"/> or the other side ends a receive that waits, and not the token.</remarks>
+    public ValueTask<JsonRpcMessage?> ReceiveAsync(int maxBytes, CancellationToken cancellationToken)
+    {
+        // The connection can come from another thread: when it starts, and after it has waited for the other side to read its answers.
+        if (!_loop.IsCurrent) return ContinueOnLoopAndReceiveAsync(maxBytes);
+        if (++_packetCount <= MaxPacketsPerTurn && TryReceive(maxBytes, out JsonRpcMessage? message)) return new ValueTask<JsonRpcMessage?>(message);
+        return WaitAndReceiveAsync(maxBytes);
+    }
+
+    /// <summary>Closes the connection. The other side still reads what was sent.</summary>
+    /// <returns>A task that ends when the socket is closed.</returns>
+    public ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _isDisposed, 1) == 0)
+        {
+            // System can have a copy of the socket. The other side should see the end without waiting for it.
+            if (_socket.TryBorrow(out FdLease lease))
+            {
+                using (lease) UnixSocket.Shutdown(lease.Fd, ShutdownHow.ReadWrite);
+            }
+
+            if (_loop.IsCurrent || !_loop.TryPost(static state => ((PacketTransport)state!).Close(), this)) Close();
+        }
+
+        // When the loop ends before it comes to the callback, nobody reads anymore, and the socket is closed with the process.
+        return _closed.Task.IsCompleted ? ValueTask.CompletedTask : new ValueTask(Task.WhenAny(_closed.Task, _loop.Ended));
+    }
+
+    /// <summary>On the loop, or after its end.</summary>
+    private void Close()
+    {
+        // The connection can still read the last message on another thread, so the buffer does not go back to the loop.
+        _buffer = null;
+        _watch?.Dispose();
+        _socket.Dispose();
+        _closed.TrySetResult();
+    }
+
+    private bool TrySend(in JsonRpcMessage message)
+    {
+        if (!_socket.TryBorrow(out FdLease socket)) throw CreateNotSent("The connection is closed.");
+        using (socket)
+        {
+            while (true)
+            {
+                LinuxResult<int> sent = message.Attachments.Count == 0
+                    ? UnixSocket.SendMsg(socket.Fd, message.Json.Span, default, MsgFlags.DontWait)
+                    : SendWithDescriptors(socket.Fd, message);
+                if (sent.IsSuccess) return true;
+                if (sent.Error == LinuxError.TryAgain) return false;
+                if (sent.Error == LinuxError.Interrupted) continue;
+
+                // ECONNRESET is left over from an earlier packet of ours that nobody has read. The reason of the other side is still to be received, as with EPIPE.
+                throw sent.Error == LinuxError.BrokenPipe || sent.Error == LinuxError.ConnectionReset || sent.Error == LinuxError.NotConnected
+                    ? CreateNotSent("The other side has closed the connection.")
+                    : CreateNotSent("The message cannot be sent.", new LinuxException(sent.Error, "sendmsg"));
+            }
+        }
+    }
+
+    private static LinuxResult<int> SendWithDescriptors(BorrowedFd socket, in JsonRpcMessage message)
+    {
+        var pins = new FdPin?[message.Attachments.Count];
+        try
+        {
+            Span<BorrowedFd> descriptors = stackalloc BorrowedFd[pins.Length];
+            for (int i = 0; i < pins.Length; i++)
+            {
+                var descriptor = message.Attachments[i] as OwnedFd ?? throw new InvalidOperationException($"Only an {nameof(OwnedFd)} can be sent with a message.");
+                pins[i] = descriptor.Pin();
+                descriptors[i] = pins[i]!.Fd;
+            }
+            return UnixSocket.SendMsg(socket, message.Json.Span, descriptors, MsgFlags.DontWait);
+        }
+        finally
+        {
+            foreach (FdPin? pin in pins) pin?.Dispose();
+        }
+    }
+
+    private async ValueTask WaitAndSendAsync(JsonRpcMessage message, CancellationToken cancellationToken)
+    {
+        await _loop.SwitchAsync();
+        try
+        {
+            while (!TrySend(message)) await GetWatch().WaitAsync(EpollEvents.Out, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException exception)
+        {
+            throw CreateNotSent("The connection is closed.", exception);
+        }
+    }
+
+    private async ValueTask<JsonRpcMessage?> ContinueOnLoopAndReceiveAsync(int maxBytes)
+    {
+        await _loop.SwitchAsync();
+        return await ReceiveAsync(maxBytes, default).ConfigureAwait(false);
+    }
+
+    private async ValueTask<JsonRpcMessage?> WaitAndReceiveAsync(int maxBytes)
+    {
+        while (true)
+        {
+            // A connection that waits has no buffer: all those of a loop share one.
+            if (_buffer is not null) _loop.ReturnBuffer(_buffer);
+            _buffer = null;
+            try
+            {
+                await GetWatch().WaitAsync(EpollEvents.In | EpollEvents.RdHup).ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+                return null;
+            }
+
+            _packetCount = 0;
+            if (TryReceive(maxBytes, out JsonRpcMessage? message)) return message;
+        }
+    }
+
+    /// <summary>Receives a packet if one is there.</summary>
+    /// <param name="maxBytes">The largest packet.</param>
+    /// <param name="message">The message, or <see langword="null"/> at the end of the connection.</param>
+    /// <returns><see langword="false"/> if the socket is empty.</returns>
+    private bool TryReceive(int maxBytes, out JsonRpcMessage? message)
+    {
+        message = null;
+        if (Volatile.Read(ref _isDisposed) != 0 || !_socket.TryBorrow(out FdLease socket)) return true;
+        using (socket)
+        {
+            if (_buffer is null || _buffer.Length < maxBytes) _buffer = _loop.RentBuffer(maxBytes);
+            while (true)
+            {
+                LinuxResult<UnixRecvResult> result = UnixSocket.RecvMsg(socket.Fd, _buffer.AsSpan(0, maxBytes), MaxAttachments, MsgFlags.DontWait);
+                if (result.IsSuccess)
+                {
+                    UnixRecvResult received = result.Value;
+                    if (received.BytesReceived == 0)
+                    {
+                        received.Dispose();
+                        return true;
+                    }
+                    message = new JsonRpcMessage(_buffer.AsMemory(0, received.BytesReceived), received.ReceivedFds);
+                    return true;
+                }
+
+                if (result.Error == LinuxError.TryAgain) return false;
+
+                // The other side has closed before it has read everything. The kernel says this once, and then gives what the other side has sent before: its reason, for example.
+                if (result.Error == LinuxError.ConnectionReset || result.Error == LinuxError.Interrupted) continue;
+                if (result.Error == LinuxError.MessageTooLong)
+                {
+                    throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"A message is larger than {maxBytes} bytes, or has more than {MaxAttachments} descriptors.");
+                }
+                throw new LinuxException(result.Error, "recvmsg");
+            }
+        }
+    }
+
+    private LoopWatch GetWatch()
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _isDisposed) != 0, this);
+        return _watch ??= _loop.Watch(_socket);
+    }
+
+    private static JsonRpcException CreateNotSent(string message, Exception? inner = null) => new(JsonRpcErrorCodes.Unavailable, message, inner);
+}

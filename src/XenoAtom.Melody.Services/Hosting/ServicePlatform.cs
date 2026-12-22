@@ -1,0 +1,48 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.JsonRpc;
+using XenoAtom.Linux;
+using XenoAtom.Logging;
+
+namespace XenoAtom.Melody.Services;
+
+/// <summary>What is different for a <see cref="ServiceHost"/> on a machine and in a test.</summary>
+internal abstract class ServicePlatform
+{
+    /// <summary>Gets the clock whose timers fire on the loop.</summary>
+    internal virtual TimeProvider GetTime(ServiceLoop loop) => loop.Time;
+
+    /// <summary>Creates the transport of a connection that came with a message.</summary>
+    /// <param name="loop">The loop that reads.</param>
+    /// <param name="connection">The connection. The transport owns it, also when this method fails.</param>
+    /// <param name="maxAttachments">How many descriptors one message can carry.</param>
+    internal abstract IJsonRpcTransport CreateTransport(ServiceLoop loop, OwnedFd connection, int maxAttachments);
+
+    /// <summary>Creates a new connection.</summary>
+    /// <param name="loop">The loop that reads this side.</param>
+    /// <param name="maxAttachments">How many descriptors one message can carry.</param>
+    /// <returns>This side, and the other one, which can travel with a message.</returns>
+    internal abstract (IJsonRpcTransport Own, OwnedFd Other) CreatePair(ServiceLoop loop, int maxAttachments);
+
+    /// <summary>Tells the developer what has happened in a service.</summary>
+    internal abstract void Report(string service, LogLevel level, string message, Exception? exception = null);
+
+    /// <summary>Changes which messages are logged.</summary>
+    internal virtual void SetLogLevel(string logger, LogLevel level)
+    {
+    }
+
+    /// <summary>Tells why a service cannot open a contract.</summary>
+    internal virtual string DescribeMissing(string service, Type type, JsonRpcContractInfo contract) =>
+        $"The service '{service}' cannot open {contract.Name}. Either {type.Name} is not a parameter of its constructor, or no service of this machine offers it.";
+
+    /// <summary>Gets how many descriptors the messages of a contract carry.</summary>
+    internal static int GetMaxAttachments(JsonRpcContractInfo contract)
+    {
+        int count = 0;
+        foreach (JsonRpcMethodInfo method in contract.Methods) count = Math.Max(count, method.MaxAttachments);
+        return count;
+    }
+}

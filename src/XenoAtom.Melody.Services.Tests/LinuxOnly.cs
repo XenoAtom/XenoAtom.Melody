@@ -1,0 +1,28 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.Linux;
+
+namespace XenoAtom.Melody.Services.Tests;
+
+/// <summary>What the tests with sockets need.</summary>
+internal static class LinuxOnly
+{
+    internal static void Require()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Needs Linux.");
+    }
+
+    /// <summary>Gets what the descriptors of this process point to.</summary>
+    internal static string[] GetDescriptors()
+    {
+        var targets = new List<string>();
+        foreach (string path in Directory.GetFiles("/proc/self/fd"))
+        {
+            // The one of the enumeration is already closed.
+            if (File.ResolveLinkTarget(path, returnFinalTarget: false) is { } target) targets.Add($"{Path.GetFileName(path)} {target.Name}");
+        }
+        return [.. targets];
+    }
+}

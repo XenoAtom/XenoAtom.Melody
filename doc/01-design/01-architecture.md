@@ -58,6 +58,7 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Linux` / `.Tests` | Linux UAPI with runtime feature probing, owned FDs (`OwnedFd`), safe spawn, `io_uring`, Landlock, seccomp, netlink, DRM/evdev bindings, ABI and Linux integration tests |
 | `XenoAtom.Linux.CodeGen` / `.Tests` | Spec-driven generator & drift verifier (`src/XenoAtom.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`, `uapi-spec.json` pinned to Linux `v7.3`) validating managed and native syscalls, ioctls, and UAPI struct layouts |
 | `XenoAtom.Melody` / `.Tests` | Core OS libraries: capability broker, policy engine, `SOCK_SEQPACKET` + `SCM_RIGHTS` IPC, sealed `memfd` SPSC ring, atomic generation store, offline build worker, `DeviceManager` / `ModuleLoader`, `evdev` input, and guest dev-channel protocol |
+| `XenoAtom.Melody.Services` / `.Tests` | What the author of a service uses: attributes, `ServiceContext`, `MelodyHost`, the event loop, and contracts over `SOCK_SEQPACKET` with `XenoAtom.JsonRpc`. No service of the image uses it yet. |
 | `XenoAtom.Melody.Bootstrap` / `.Tests` | Permanent Stage 1 NativeAOT PID 1 (`/init`); cross-published directly from Windows, Linux, or macOS via cached Zig + Alpine `musl`/`libgcc` |
 | `XenoAtom.Melody.LogService` / `.Tests` | NativeAOT [log service](02-boot-and-self-hosting.md#log-service) (`/usr/lib/melody/melody-log`): stores the messages of all processes with `XenoAtom.Interop.sqlite` and the SQLite library of Alpine |
 | `XenoAtom.Melody.Graphics` / `.Tests` | Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain`, `GbmVulkanSwapchain`, `VulkanQualification`), interactive V1 diagnostic UI, and V1b client surface protocol |
@@ -75,7 +76,8 @@ Do not put `QemuProcess`, source sync, or Melody telemetry in the protocol-only 
 | :--- | :--- |
 | `XenoAtom.Linux` | Root: errors/FD ownership; `.FileSystem`, `.IO`, `.Process`, `.Security`, `.Net`, `.Devices` |
 | `XenoAtom.Linux.CodeGen` | Root: spec models, syscall `.tbl` parser, C#/C emitters, drift verifier |
-| `XenoAtom.Melody` | `.Capabilities`, `.Ipc`, `.Runtime`, `.Devices`, `.Storage`, `.Input`, `.Diagnostics` |
+| `XenoAtom.Melody` | `.Capabilities`, `.Ipc`, `.Runtime`, `.Devices`, `.Storage`, `.Input`, `.Diagnostics`, `.Services` |
+| `XenoAtom.Melody.Services` | Root: what a service uses; `.Control`: the contracts between System and the process of a service; `.Generated`: for generated code |
 | `XenoAtom.Melody.Graphics` | Root: swapchain factory, blitting, diagnostic UI; `.Drm`, `.Vulkan`, `.Compositor` |
 | Host tools (`Builder`, `Qmp`, `Qmp.McpServer`) | Match assembly names (`XenoAtom.Melody.Builder.{Alpine,Cache,Dev,Disk,Elf,Initramfs,Kernel,Native,Packaging,Qemu,Runtime,Substrate}`) |
 
