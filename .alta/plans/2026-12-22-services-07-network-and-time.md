@@ -1,0 +1,268 @@
+---
+title: "Services 7: the machine has an address and a correct clock"
+status: draft
+created: 2026-12-22
+summary: Two new services. melody.network gets an address by DHCP and gives names to all services, melody.time sets the clock from the network. QEMU gets a network card, and services get settings.
+---
+
+# Services 7: the machine has an address and a correct clock
+
+Melody has no network today: QEMU starts without a card, and nothing in the image can ask for an address. After this plan, the VM gets an address about a tenth of a second after `melody.network` runs, services can use names such as `nuget.org`, the clock is right, and the PC can connect to a port of the VM. Plan 8 builds the access from the PC on this.
+
+Read the [overview](2026-12-22-services-00-overview.md) first. This plan needs [plan 5](2026-12-22-services-05-service-manager.md).
+
+```mermaid
+flowchart LR
+    subgraph VM["Melody in QEMU"]
+        K["Kernel<br/>card, IPv6"] <-->|"rtnetlink"| N["melody.network"]
+        N -->|"WatchStateAsync:<br/>online, time servers"| T["melody.time"]
+        N -->|"writes"| R["/run/melody/network/<br/>resolv.conf"]
+        R -->|"names"| S["Services with<br/>[UseNetwork]"]
+        T -->|"clock_settime, adjtimex"| K
+    end
+    D["DHCP and DNS<br/>of QEMU"] <--> N
+    P["PC"] -->|"127.0.0.1:port"| S
+```
+
+**These points were tried on Melody's kernel in QEMU**, with a small program and without root:
+
+- User id 905 with `CAP_NET_ADMIN` gets an address with a normal UDP socket: 7 ms for the two questions. A raw socket (`af_packet`) is not needed.
+- User id 906 with `CAP_SYS_TIME` sets the clock. The kernel then writes the hardware clock by itself, 1.6 s later. So `melody.time` needs no device.
+- With `restrict=on`, QEMU gives an address and lets the PC in, but the VM reaches nothing outside.
+
+## What changes
+
+### `melody.network`
+
+```csharp
+[MelodyContract("melody.network", 1, Json = typeof(NetworkJson))]
+public interface INetwork
+{
+    Task<NetworkState> GetStateAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Gives the state now, then each time it changes.</summary>
+    IAsyncEnumerable<NetworkState> WatchStateAsync(CancellationToken cancellationToken = default);
+}
+
+public sealed record NetworkState(bool IsOnline, NetworkCard[] Cards, string[] DnsServers, string[] TimeServers);
+public sealed record NetworkCard(string Name, string HardwareAddress, bool HasCable, string[] Addresses,
+    string? Gateway, AddressSource Source, string? Problem);
+public enum AddressSource { None, Dhcp, Setting }
+```
+
+`IsOnline` means that a card has an address with which it reaches more than its own cable. The condition `network.address` has the same value.
+
+```csharp
+[MelodyService("melody.network", Start = ServiceStart.Boot)]
+[UseNetwork(Listen = [68])]
+[UseKernelRight(KernelRight.ManageNetwork)]
+[UseStateDirectory]
+[SetsCondition("network.address")]
+internal sealed class NetworkService(ServiceContext context, TimeProvider time) : INetwork, IServiceStart
+```
+
+One state machine for each card, without sockets and with a clock that a test can move (`DhcpClient`):
+
+```mermaid
+stateDiagram-v2
+    [*] --> NoCable
+    NoCable --> Asking: cable
+    Asking --> Online: address
+    Asking --> Asking: no answer, again after 1, 2, 4 … 30 s
+    Online --> Online: renewed at half of the lease
+    Online --> Asking: lease ended or refused
+    Online --> NoCable: no cable for 10 s
+```
+
+- **A restart of the service cuts no connection.** It never removes an address when it ends. When it starts, it reads what the kernel has, and asks DHCP for the same address again (`REQUEST` with option 50, from `leases.json` in its state directory). It does not use the time of day for this, because the clock may still be wrong.
+- **The kernel removes an address whose lease has ended** (`IFA_CACHEINFO`), also when the service does not run.
+- **The socket:** `Socket` of .NET, port 68, `SO_BROADCAST`, bound to its card with `SO_BINDTODEVICE` (`SetRawSocketOption(1, 25, …)`), and the broadcast flag in the message. Options that are asked for: 1, 3, 6, 26, 42, 51, 54, 58, 59.
+- **IPv6** is done by the kernel alone. The service only shows these addresses.
+- **Several cards:** each gets its own default route, with the metric 100 + index of the card.
+- **Loopback** stays with PID 1.
+
+Settings (see below): `address` such as `192.168.1.50/24`, `gateway`, `dns`. With `address`, DHCP is not used.
+
+### Names for all services
+
+- `melody.network` writes `resolv.conf` to `/run/melody/network/` (temporary file, then rename). System creates this directory: owner 905, mode 0755.
+- `/etc/resolv.conf` in the image is a link to it. `/etc/hosts` is new and contains only `localhost`, for both `127.0.0.1` and `::1`.
+- A service with `[UseNetwork]` sees `/run/melody/network` read-only. The whole directory is mounted, not the file, so that it sees each new version.
+
+musl reads the file again for each question, so nothing has to be told to the services.
+
+### `melody.time`
+
+```csharp
+[MelodyContract("melody.time", 1, Json = typeof(TimeJson))]
+public interface ITime
+{
+    Task<ClockState> GetStateAsync(CancellationToken cancellationToken = default);
+    IAsyncEnumerable<ClockState> WatchStateAsync(CancellationToken cancellationToken = default);
+
+    [RequiresPermission("set", PermissionLevel.Restricted)]
+    Task SetTimeAsync(DateTimeOffset time, CancellationToken cancellationToken = default);
+}
+
+public sealed record ClockState(DateTimeOffset Now, bool IsSynchronized, string? Server, double OffsetMilliseconds, DateTimeOffset? LastAnswer);
+```
+
+It speaks SNTP (RFC 4330), one server at a time. Servers: the setting `servers`, otherwise those that DHCP named, otherwise `time.cloudflare.com`.
+
+| Situation | What it does |
+| :--- | :--- |
+| Start | When the clock is earlier than the build of the image, or than the last known time (`last-time` in its state directory), it sets the later one of the two. A PC with an empty battery then still accepts certificates. |
+| Online | Four questions, 250 ms apart. The answer with the shortest way counts. |
+| Offset of more than 128 ms | Jump: `clock_settime`, and one message with the old and the new time |
+| Smaller offset | `adjtimex` lets the clock run a little faster or slower |
+| After an answer | `time.synchronized` is true, and stays true without a network. Next question after 64 s, doubled up to 2,048 s. |
+| No answer | Next server. After all of them 1, 2, 4 … 60 s. At once when the network comes back. |
+
+**An answer is refused** when it does not contain the random number of the question, comes from a server that is not synchronized itself (stratum 0 or above 15, leap indicator 3), was longer than 1 s on its way, or is earlier than the build of the image. After the first success of a boot, a jump of more than 10 minutes is refused too, with a warning: SNTP has no signature.
+
+Both calls to the kernel are new in `XenoAtom.Linux`:
+
+```csharp
+public static class SystemClock
+{
+    public static LinuxResult Set(DateTimeOffset time);                    // clock_settime
+    public static LinuxResult Adjust(TimeSpan offset, TimeSpan maxError);  // adjtimex
+}
+```
+
+`Adjust` uses `ADJ_STATUS | ADJ_NANO | ADJ_OFFSET | ADJ_TIMECONST | ADJ_MAXERROR | ADJ_ESTERROR` with the status `STA_PLL | STA_NANO` and the constant 4. It is also called after a jump, with the offset 0: only then does the kernel know that its clock is right, and writes the hardware clock.
+
+### Settings of a service
+
+Both services need values that depend on the place where the machine is. This is a small new part for all services:
+
+```csharp
+// In the service: what can be set
+[UseSetting("servers", Description = "Time servers, separated by commas. Empty: those of DHCP.")]
+
+// In the image: another value for this product
+[assembly: Setting("melody.time", "servers", "time.example.com")]
+```
+
+The service reads it with `context.GetSetting("servers")`. The last one of these wins:
+
+1. `Default` in `[UseSetting]`
+2. `[assembly: Setting]` of the image
+3. The value of this machine, in `/melody/state/settings.json`. Only System writes it, through `melody.services`.
+4. The kernel command line, `melody.set=melody.time:servers=10.0.2.2:10123`, once for each setting. This is for tests, and for a machine that cannot be reached.
+
+```csharp
+// New in IServices
+Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cancellationToken = default);
+
+/// <summary>Changes the value of this machine and restarts the service. <c>null</c> removes it.</summary>
+[RequiresPermission("control", PermissionLevel.Restricted)]
+Task ChangeSettingAsync(string service, string name, string? value, CancellationToken cancellationToken = default);
+
+public sealed record ServiceSetting(string Name, string? Value, SettingSource Source, string Description);
+```
+
+- `service.json` lists the settings. An image that sets one that does not exist is the error `PLAN008`. A wrong name on the command line is a warning in the log.
+- System passes the values in `StartInfo.Settings`. A change restarts the service, so no service needs code for it.
+- **A setting is never a secret:** everybody who may call `melody.services` can read it.
+
+### The name of the machine
+
+The kernel parameter `melody.name` (letters, digits and `-`, 63 at most, `melody` when it is missing). System calls `sethostname` before it starts the first service, and each service gets a copy. DHCP sends this name. The builder passes `melody-vm`.
+
+### Rights
+
+| `KernelRight` | Capability | Allowed again | What System adds |
+| :--- | :--- | :--- | :--- |
+| `ManageNetwork` | `CAP_NET_ADMIN` | | `/run/melody/network` writable |
+
+`SetTime` exists since plan 5. User ids: `melody.network` 905, `melody.time` 906.
+
+There is no firewall. A port is open only when the image has granted it to a service (plan 5).
+
+### The network of QEMU
+
+| `VmNetwork` | Arguments | For |
+| :--- | :--- | :--- |
+| `None` | `-nic none`, as today | The test that Melody runs without a network |
+| `PcOnly` | `-netdev user,id=net0,restrict=on,hostfwd=… -device virtio-net-pci,netdev=net0` | **Default of the boot tests.** The VM reaches nothing outside. |
+| `Full` | The same without `restrict=on` | Default of `dev`, and tests with a server on the PC. The PC is `10.0.2.2`. |
+
+- `QemuProfileOptions.Network` and `ForwardedPorts` replace `Offline`. The option is `dev --network none|pc|full`.
+- `ForwardedPorts = [7700]` opens `127.0.0.1:<free port>` on the PC, never another address. `vm.GetPort(7700)` returns the free port. When it was taken meanwhile, QEMU ends with `Could not set up host forwarding rule`, and the harness tries another one, three times.
+- `vm.SetCableAsync(false)` pulls the cable (QMP `set_link`).
+
+## Steps
+
+- [ ] 1. **Settings and name.** `UseSettingAttribute`, `SettingAttribute`, `PLAN008`, `StartInfo.Settings`, `ServiceContext.GetSetting`, both methods of `IServices`, `melody.set` (a list in `BootConfig`), `melody.name`. `TestMachine.StartAsync` accepts settings.
+- [ ] 2. **QEMU and harness.** `VmNetwork`, forwarded ports, `vm.GetPort`, `vm.SetCableAsync`, `dev --network`. `test.probe` gets `ConnectAsync`, `ResolveAsync`, `ListenAsync(port)` and a small DNS server for one name.
+- [ ] 3. **`XenoAtom.Linux`.** In `Net/RtNetlink.cs`: a connection that sends requests and reads answers of several packets (`NLM_F_DUMP`), lists of cards, addresses and routes, `ReplaceAddress`, `RemoveAddress`, `ReplaceDefaultRoute`, `RemoveRoute`, and the events (`RTMGRP_LINK`, IPv4 and IPv6 addresses). New: `Time/SystemClock.cs`.
+- [ ] 4. **Image.** `resolv.conf` and `hosts` in `/etc`, the kernel right `ManageNetwork`, the directory in `/run`, the view of services with `[UseNetwork]`.
+- [ ] 5. **`XenoAtom.Melody.NetworkService`** with `DhcpMessage`, `DhcpClient`, `NetworkService`, and the contract in `XenoAtom.Melody.Contracts/Network`.
+- [ ] 6. **`XenoAtom.Melody.TimeService`** with `SntpMessage`, `ClockFilter`, `TimeService`, and the contract in `XenoAtom.Melody.Contracts/Time`.
+- [ ] 7. **Image declaration.** Both services in `headless`, `melody.network` also in `rescue` when plan 6 is done.
+- [ ] 8. **Documents.** New: `doc/02-services/03-network-and-time.md`. Changed: `02-boot-and-self-hosting.md` (clock, network, parameters), `04-capabilities-and-security.md` (network), `06-build-qemu-and-mcp.md` (`--network`, ports), `07-open-questions.md` (Q14), the guide of plan 4 (settings), `readme.md`.
+
+## How it is verified
+
+**On Windows**, without sockets:
+
+| Test | What it checks |
+| :--- | :--- |
+| `DhcpMessage`, `SntpMessage` | Written and read again. Messages that are cut, with an option that is too long, with a wrong transaction: refused, no exception. |
+| `DhcpClient` | Each arrow of the diagram, a refused renewal, a second server that answers later |
+| `TimeService` with `TestMachine` | Each row of the two tables, with a fake server and a fake clock |
+| Settings | The order of the four sources |
+
+**On Melody's kernel:** add, list and remove an address and a route in an empty network namespace, with cards of the type `veth`.
+
+**In QEMU:**
+
+| Test | What it must see |
+| :--- | :--- |
+| `The_VM_gets_an_address` | `10.0.2.15` and an IPv6 address, less than 1 s after the start of the service. The PC connects to a port of `test.probe`. |
+| `Melody_boots_without_a_network_card` | `None`: the boot is confirmed, `IsOnline` is false |
+| `A_cable_is_pulled_and_plugged_in` | `HasCable` becomes false at once, the condition after 10 s. With the cable, the address is back within 1 s. |
+| `The_network_service_restarts_without_cutting_a_connection` | The PC is connected to `test.probe` while `melody.network` is killed. The same connection still carries data after that, and the address is the same. |
+| `A_fixed_address_is_used` | `melody.set=melody.network:address=10.0.2.50/24` |
+| `A_service_resolves_a_name` | A first probe is the DNS server, `dns=127.0.0.1` names it, a second probe finds the name |
+| `The_clock_comes_from_the_network` | The VM starts with `-rtc base=2020-01-01`. A time server in the test process gives the time. The clock is right within 2 s, and QMP (`rtc-time` of `/machine`) shows that the hardware clock was written. After a reset without a network the time is still right. |
+| `The_network_is_only_for_those_who_have_it` | A probe without `[UseNetwork]` has no card. A probe with it cannot change the address, listen on a port that was not granted, listen without `bind`, or set the clock. |
+
+- [ ] All tests pass, with those of the plans before.
+- [ ] No test needs the internet: the whole run passes with the network cable of the PC unplugged.
+- [ ] `dev` starts a VM in which `test.probe` resolves a real name and connects to it.
+- [ ] The boot is confirmed as fast as before. Nothing waits for the network.
+
+## Parts for sub-sessions
+
+After step 1:
+
+| Part | Steps | Files |
+| :--- | :---: | :--- |
+| Network | 3 (netlink), 5 | `XenoAtom.Linux/Net/RtNetlink*.cs`, `XenoAtom.Melody.NetworkService`, `XenoAtom.Melody.Contracts/Network`, tests |
+| Time | 3 (clock), 6 | `XenoAtom.Linux/Time`, `XenoAtom.Melody.TimeService`, `XenoAtom.Melody.Contracts/Time`, tests |
+| QEMU | 2 | `XenoAtom.Melody.Builder/Qemu`, `XenoAtom.Melody.Builder/Dev`, `XenoAtom.Melody.VmTests`, `XenoAtom.Melody.ProbeService` |
+
+The time service is developed with a fake `INetwork`, so nobody waits. Steps 4, 7 and 8 stay with the owner.
+
+## Decisions
+
+| Decision | Choice | Why |
+| :--- | :--- | :--- |
+| DHCP | Our own client, about 400 lines | No program in the image, no root, and its state is visible like that of any service |
+| Default time server | `time.cloudflare.com` | The pool of ntp.org asks each system for a zone of its own. Ask for one before a public release. |
+| A changed setting | Restarts the service | It takes some milliseconds, and clients connect again by themselves |
+| Conditions | Only `network.address` and `time.synchronized` | A service that only wants to know uses `WatchStateAsync` |
+
+## Risks
+
+- **A network that behaves differently from QEMU**, for example a DHCP server that ignores the broadcast flag. `DhcpClient` accepts both kinds of answers. Plan 13 tests with a real router.
+- **The forwarded ports open the VM to every program of the PC**, not only to the tests. Until plan 8 only `test.probe` listens, and only in the test image.
+
+## Out of scope
+
+- Wi-Fi, VPN, a firewall, name servers from IPv6 router messages.
+- Time zones: services use UTC.
+- Finding the machine in the network by its name (mDNS), and more network drivers: [plan 13](2026-12-22-services-13-real-machine.md).
+- Signed time (NTS).
