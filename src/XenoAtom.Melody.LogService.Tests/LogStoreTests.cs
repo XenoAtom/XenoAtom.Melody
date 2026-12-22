@@ -268,6 +268,17 @@ public sealed class LogStoreTests
     }
 
     [TestMethod]
+    public void AMissingLogTableDoesNotDisableLoggingForever()
+    {
+        using (LogStore store = Open("boot-1")) store.AddOwn(LogLevel.Info, "old");
+        using (var database = new Database(FilePath)) database.Execute("DROP TABLE log");
+        using LogStore next = Open("boot-2");
+        next.AddOwn(LogLevel.Info, "new");
+        StringAssert.EndsWith(next.Query(new LogQuery(1, 0, false, 10)).Last(), "new");
+        Assert.IsTrue(File.Exists(FilePath + LogStore.DamagedSuffix));
+    }
+
+    [TestMethod]
     public void ACorruptBootTimeDoesNotCrashAQuery()
     {
         using (LogStore store = Open("boot-1")) store.AddOwn(LogLevel.Info, "from-before");

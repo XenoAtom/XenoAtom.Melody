@@ -422,7 +422,8 @@ internal sealed class LogStore : IDisposable
         {
             database.Execute(string.Create(CultureInfo.InvariantCulture, $"BEGIN; {Schema} PRAGMA application_id={ApplicationId}; PRAGMA user_version={SchemaVersion}; COMMIT"));
         }
-        else if (database.GetInt64("PRAGMA application_id") != ApplicationId || database.GetInt64("PRAGMA user_version") != SchemaVersion)
+        else if (database.GetInt64("PRAGMA application_id") != ApplicationId || database.GetInt64("PRAGMA user_version") != SchemaVersion ||
+                 database.GetInt64("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('boot','source','log')") != 3)
         {
             throw new DatabaseException(SQLITE_NOTADB, "not a log of this version");
         }
