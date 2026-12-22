@@ -402,7 +402,7 @@ public sealed class IsolatedBuildWorker
 
 /// <summary>
 /// Linux implementation of <see cref="IBuildProcessRunner"/> launching the build worker via
-/// <see cref="LinuxSpawn"/> under an unprivileged, zero-network, seccomp-filtered, cgroup-limited profile.
+/// <see cref="LinuxSpawn"/> under an unprivileged, zero-network, seccomp-filtered, cgroup-limited profile, with only its inputs and outputs in its mount namespace.
 /// </summary>
 public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
 {
@@ -443,8 +443,7 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
         OwnedFd? cgroupFd = null;
         OwnedFd? pipeRead = null;
         OwnedFd? pipeWrite = null;
-        OwnedFd? landlockFd = null;
-        OwnedFd? workdirFd = null;
+        ComponentFileView? files = null;
         OwnedFd? devNullFd = null;
         SpawnResult? child = null;
         bool reaped = false;
@@ -455,16 +454,12 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
             if (cgroupFd is null) throw new InvalidOperationException("Build workers require cgroup v2 placement.");
             var supervisor = new ComponentSupervisor(_cgroupManager);
             ComponentLaunchSpec confinement = CreateConfinementSpec(invocation);
-            landlockFd = supervisor.CreateLandlockRuleset(confinement);
+            files = supervisor.CreateFileView(confinement, cgroupPath);
             foreach (string path in invocation.WritablePaths)
             {
                 using var directory = new SecureDirectory(path);
                 directory.SetOwnerRecursively(invocation.WorkerUid, invocation.WorkerGid);
             }
-            var workdirHow = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec,
-                resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
-            workdirFd = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(invocation.WorkingDirectory), in workdirHow)
-                .ThrowIfError("open build working directory");
 
             var pipeRes = LinuxIO.Pipe2(PipeFlags.CloExec | PipeFlags.NonBlocking);
             if (pipeRes.IsError)
@@ -486,8 +481,8 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
 
             using FdPin? cgPin = cgroupFd?.Pin();
             using FdLease writeLease = pipeWrite.Borrow();
-            using FdPin landlockPin = landlockFd.Pin();
-            using FdPin workdirPin = workdirFd.Pin();
+            using FdPin landlockPin = files.LandlockRuleset.Pin();
+            using FdPin namespacePin = files.MountNamespace.Pin();
             using FdPin devNullPin = devNullFd.Pin();
 
             CloneFlags cloneFlags = ComponentSupervisor.SupervisedCloneFlags | CloneFlags.NewNet | CloneFlags.NewIpc | CloneFlags.NewUts;
@@ -506,7 +501,8 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
                 CloneFlags = cloneFlags,
                 CgroupFd = cgPin is not null ? cgPin.Fd : BorrowedFd.Invalid,
                 LandlockRulesetFd = landlockPin.Fd,
-                WorkdirFd = workdirPin.Fd,
+                MountNamespaceFd = namespacePin.Fd,
+                WorkingDirectory = invocation.WorkingDirectory,
                 Uid = invocation.WorkerUid,
                 Gid = invocation.WorkerGid,
                 KeepCapabilitiesMask = 0,
@@ -614,8 +610,7 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
             finally
             {
                 devNullFd?.Dispose();
-                landlockFd?.Dispose();
-                workdirFd?.Dispose();
+                files?.Dispose();
                 pipeWrite?.Dispose();
                 pipeRead?.Dispose();
                 cgroupFd?.Dispose();

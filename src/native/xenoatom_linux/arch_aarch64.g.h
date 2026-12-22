@@ -16,11 +16,7 @@
 
 #define XL_SYS_dup3                   24
 #define XL_SYS_fcntl                  25
-#define XL_SYS_umount2                39
-#define XL_SYS_mount                  40
-#define XL_SYS_pivot_root             41
 #define XL_SYS_chdir                  49
-#define XL_SYS_fchdir                 50
 #define XL_SYS_openat                 56
 #define XL_SYS_close                  57
 #define XL_SYS_pipe2                  59
@@ -44,6 +40,7 @@
 #define XL_SYS_socketpair             199
 #define XL_SYS_sendto                 206
 #define XL_SYS_prlimit64              261
+#define XL_SYS_setns                  268
 #define XL_SYS_seccomp                277
 #define XL_SYS_execveat               281
 #define XL_SYS_pidfd_send_signal      424

@@ -24,7 +24,6 @@
 #define XL_SYS_socketpair             53
 #define XL_SYS_fcntl                  72
 #define XL_SYS_chdir                  80
-#define XL_SYS_fchdir                 81
 #define XL_SYS_getppid                110
 #define XL_SYS_setsid                 112
 #define XL_SYS_getgroups              115
@@ -33,10 +32,7 @@
 #define XL_SYS_setresgid              119
 #define XL_SYS_capget                 125
 #define XL_SYS_capset                 126
-#define XL_SYS_pivot_root             155
 #define XL_SYS_prctl                  157
-#define XL_SYS_mount                  165
-#define XL_SYS_umount2                166
 #define XL_SYS_exit_group             231
 #define XL_SYS_waitid                 247
 #define XL_SYS_openat                 257
@@ -44,6 +40,7 @@
 #define XL_SYS_dup3                   292
 #define XL_SYS_pipe2                  293
 #define XL_SYS_prlimit64              302
+#define XL_SYS_setns                  308
 #define XL_SYS_seccomp                317
 #define XL_SYS_execveat               322
 #define XL_SYS_pidfd_send_signal      424

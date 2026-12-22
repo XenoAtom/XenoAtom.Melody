@@ -32,31 +32,6 @@ public sealed class ComponentLandlockTests
     }
 
     [TestMethod]
-    public void ADirectoryGrantMustOpenAnExistingDirectory()
-    {
-        RequireLandlock();
-        var supervisor = new ComponentSupervisor();
-        var root = Directory.CreateTempSubdirectory();
-        try
-        {
-            string path = Path.Combine(root.FullName, "data");
-            var spec = Spec(path);
-            Assert.AreEqual(LinuxError.NoSuchFileOrDirectory, OpenError());
-            File.WriteAllText(path, "not a directory");
-            Assert.AreEqual(LinuxError.NotADirectory, OpenError());
-
-            LinuxError OpenError() => Assert.ThrowsExactly<LinuxException>(() =>
-            {
-                using var ruleset = supervisor.CreateLandlockRuleset(spec);
-            }).Error;
-        }
-        finally
-        {
-            root.Delete(recursive: true);
-        }
-    }
-
-    [TestMethod]
     public void SupervisorEnforcesTheRuntimeAndDataGrantsWithoutGivingSocketOrPortRights()
     {
         RequireLandlock();
@@ -77,14 +52,15 @@ public sealed class ComponentLandlockTests
             var endpoint = new UnixDomainSocketEndPoint(Path.Combine(data, "host.sock"));
             server.Bind(endpoint);
             server.Listen();
-            using var ruleset = new ComponentSupervisor().CreateLandlockRuleset(
-                Spec(data, alias, config, "/dev/null", "/dev/zero", "/proc", Path.Combine(root.FullName, "optional")));
-            using var pin = ruleset.Pin();
+            using var view = new ComponentSupervisor().CreateFileView(
+                Spec(data, alias, config, "/dev/null", "/dev/zero", "/proc", Path.Combine(root.FullName, "optional")), "/sys/fs/cgroup");
+            using var pin = view.LandlockRuleset.Pin();
             ExceptionDispatchInfo? failure = null;
             var thread = new Thread(() =>
             {
                 try
                 {
+                    // This thread keeps the mounts of the host: the rules refuse what the view would only hide.
                     LinuxProcess.SetNoNewPrivs().ThrowIfError();
                     Landlock.RestrictSelf(pin.Fd).ThrowIfError();
                     CheckOpen(library, OpenFlags.ReadOnly);
@@ -93,7 +69,7 @@ public sealed class ComponentLandlockTests
                     CheckOpen("/dev/zero", OpenFlags.ReadOnly);
                     CheckOpen("/dev/zero", OpenFlags.WriteOnly, LinuxError.PermissionDenied);
                     CheckOpen(data, OpenFlags.Directory);
-                    CheckOpen("/proc/self/status", OpenFlags.ReadOnly);
+                    CheckOpen("/proc/self/status", OpenFlags.ReadOnly, LinuxError.PermissionDenied); // The grant is for the /proc of the view.
                     CheckOpen(config, OpenFlags.WriteOnly, LinuxError.PermissionDenied);
                     CheckOpen(library, OpenFlags.WriteOnly, LinuxError.PermissionDenied);
                     CheckOpen(other, OpenFlags.ReadOnly, LinuxError.PermissionDenied);
@@ -149,6 +125,7 @@ public sealed class ComponentLandlockTests
         {
             Assert.Inconclusive($"Requires Landlock ABI v{ComponentSupervisor.RequiredLandlockAbi}.");
         }
+        if (LinuxProcess.GetEuid() != 0) Assert.Inconclusive("Requires root to prepare the mounts of the rules.");
     }
 
     private static ComponentLaunchSpec Spec(string data, params string[] runtime) => new()

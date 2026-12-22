@@ -19,8 +19,8 @@ public sealed class RepositoryDriftTests
 
         Assert.AreEqual(152, result.CheckedCSharpX64Count);
         Assert.AreEqual(149, result.CheckedCSharpArm64Count);
-        Assert.AreEqual(36, result.CheckedNativeX64Count);
-        Assert.AreEqual(36, result.CheckedNativeArm64Count);
+        Assert.AreEqual(33, result.CheckedNativeX64Count);
+        Assert.AreEqual(33, result.CheckedNativeArm64Count);
     }
 
     [TestMethod]

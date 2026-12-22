@@ -430,8 +430,11 @@ public sealed class ComponentLaunchSpec
     /// <summary>Gets or sets the explicit allowlisted environment variables.</summary>
     public IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>();
 
-    /// <summary>Gets or sets optional runtime paths. Files are readable and, outside procfs, sysfs and device paths, executable.
-    /// The special entry <c>/dev/null</c> also grants write access.</summary>
+    /// <summary>
+    /// Gets or sets optional runtime paths. With the directories of <see cref="Grant"/>, they are all that a confined component can
+    /// see. Files are readable and, outside procfs, sysfs and device paths, executable. <c>/dev/null</c> is also writable, <c>/proc</c> is
+    /// an instance with only the processes of the component, and <c>/sys/fs/cgroup</c> is its own cgroup.
+    /// </summary>
     public IReadOnlyList<string> ReadOnlyRuntimePaths { get; init; } =
     [
         "/usr/dotnet",
@@ -453,7 +456,7 @@ public sealed class ComponentLaunchSpec
     /// <summary>Gets or sets the target unprivileged GID (default 65534 for confined profiles).</summary>
     public uint Gid { get; init; } = 65534;
 
-    /// <summary>Gets or sets an optional working directory path.</summary>
+    /// <summary>Gets or sets an optional working directory. A confined component must see it: name a granted path or one beneath it.</summary>
     public string? WorkingDirectory { get; init; }
 
     /// <summary>Gets or sets optional extra FD mappings passed into the child.</summary>
@@ -648,7 +651,7 @@ public sealed class SupervisedProcess : IDisposable
 
 /// <summary>
 /// Launches and supervises Melody components via <see cref="LinuxSpawn"/> with strict environment allowlisting,
-/// cgroup v2 resource limits, fail-closed Landlock confinement, seccomp filtering, a lifetime bound to the pidfd,
+/// cgroup v2 resource limits, a mount namespace of its own, fail-closed Landlock confinement, seccomp filtering, a lifetime bound to the pidfd,
 /// and clean cgroup teardown.
 /// </summary>
 public sealed class ComponentSupervisor
@@ -694,10 +697,10 @@ public sealed class ComponentSupervisor
     /// <param name="cgroupFd">Optional cgroup v2 directory FD.</param>
     /// <param name="landlockRulesetFd">Optional Landlock ruleset FD.</param>
     /// <param name="readinessWriteFd">Optional readiness pipe write end FD mapped to child FD 3.</param>
-    /// <param name="workingDirectoryFd">Opened working directory FD, required when the specification names a working directory.</param>
+    /// <param name="mountNamespaceFd">Mount namespace FD with the files of the component, required when it is confined.</param>
     /// <returns>The configured <see cref="SpawnOptions"/>.</returns>
     /// <exception cref="PlatformNotSupportedException">The kernel does not support <see cref="RequiredLandlockAbi"/> and the component is confined (fail-closed).</exception>
-    /// <exception cref="InvalidOperationException">A required confinement or working-directory descriptor is missing.</exception>
+    /// <exception cref="InvalidOperationException">A required confinement descriptor is missing.</exception>
     /// <exception cref="UnauthorizedAccessException">A confined component requests root credentials or a forbidden environment variable.</exception>
     public SpawnOptions BuildSpawnOptions(
         ComponentLaunchSpec spec,
@@ -705,7 +708,7 @@ public sealed class ComponentSupervisor
         BorrowedFd? cgroupFd = null,
         BorrowedFd? landlockRulesetFd = null,
         BorrowedFd? readinessWriteFd = null,
-        BorrowedFd? workingDirectoryFd = null)
+        BorrowedFd? mountNamespaceFd = null)
     {
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentNullException.ThrowIfNull(spec.Grant);
@@ -714,17 +717,15 @@ public sealed class ComponentSupervisor
         BorrowedFd groupFd = cgroupFd ?? BorrowedFd.Invalid;
         BorrowedFd rulesetFd = landlockRulesetFd ?? BorrowedFd.Invalid;
         BorrowedFd readyFd = readinessWriteFd ?? BorrowedFd.Invalid;
-        BorrowedFd workdirFd = workingDirectoryFd ?? BorrowedFd.Invalid;
-        if (spec.WorkingDirectory is not null && !workdirFd.IsValid)
-            throw new InvalidOperationException("The requested working directory must be opened before spawning.");
+        BorrowedFd namespaceFd = mountNamespaceFd ?? BorrowedFd.Invalid;
 
         bool isConfined = spec.Grant.Profile != IsolationProfile.System || spec.Grant.RequireLandlock;
 
         if (isConfined)
         {
             ThrowIfLandlockUnsupported(spec.Grant.ComponentId);
-            if (!rulesetFd.IsValid || !groupFd.IsValid)
-                throw new InvalidOperationException("Confined components require both a Landlock ruleset and cgroup placement.");
+            if (!rulesetFd.IsValid || !groupFd.IsValid || !namespaceFd.IsValid)
+                throw new InvalidOperationException("Confined components require a Landlock ruleset, cgroup placement and a mount namespace.");
             if (spec.Uid == 0 || spec.Gid == 0)
                 throw new UnauthorizedAccessException("Confined components must use an unprivileged UID and GID.");
         }
@@ -780,7 +781,8 @@ public sealed class ComponentSupervisor
             CloneFlags = cloneFlags,
             CgroupFd = groupFd,
             LandlockRulesetFd = rulesetFd,
-            WorkdirFd = workdirFd,
+            MountNamespaceFd = namespaceFd,
+            WorkingDirectory = spec.WorkingDirectory,
             Uid = spec.Uid,
             Gid = spec.Gid,
             KeepCapabilitiesMask = 0,
@@ -850,11 +852,11 @@ public sealed class ComponentSupervisor
     }
 
     /// <summary>
-    /// Launches a supervised component on Linux with cgroup v2 limits, a Landlock ruleset,
+    /// Launches a supervised component on Linux with cgroup v2 limits, a mount namespace with only its files, a Landlock ruleset,
     /// seccomp profile, strict environment allowlist, and a generation-bound readiness pipe.
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="spec"/> is <see langword="null"/>.</exception>
-    /// <exception cref="PlatformNotSupportedException">The platform or Landlock ABI cannot support the requested launch.</exception>
+    /// <exception cref="PlatformNotSupportedException">The platform or kernel cannot support the requested launch.</exception>
     /// <exception cref="LinuxException">A granted directory could not be opened or kernel setup or spawn failed.</exception>
     public SupervisedProcess Launch(ComponentLaunchSpec spec)
     {
@@ -868,10 +870,9 @@ public sealed class ComponentSupervisor
         string cgroupName = $"{spec.Grant.ComponentId}-{Guid.NewGuid().ToString("N")[..8]}";
         string? cgroupPath = null;
         OwnedFd? cgroupFd = null;
-        OwnedFd? landlockFd = null;
+        ComponentFileView? files = null;
         OwnedFd? readyRead = null;
         OwnedFd? readyWrite = null;
-        OwnedFd? workingDirectoryFd = null;
         OwnedFd? devNullFd = null;
         SpawnResult? child = null;
 
@@ -879,7 +880,7 @@ public sealed class ComponentSupervisor
         {
             if (isConfined)
             {
-                landlockFd = CreateLandlockRuleset(spec);
+                ThrowIfLandlockUnsupported(spec.Grant.ComponentId);
             }
 
             try
@@ -891,6 +892,11 @@ public sealed class ComponentSupervisor
                 // System component may start before cgroup subtree delegation is available.
             }
 
+            if (isConfined)
+            {
+                files = CreateFileView(spec, cgroupPath ?? throw new InvalidOperationException("Confined components require cgroup v2 placement."));
+            }
+
             var pipeRes = LinuxIO.Pipe2(PipeFlags.CloExec | PipeFlags.NonBlocking);
             if (pipeRes.IsError)
             {
@@ -898,13 +904,6 @@ public sealed class ComponentSupervisor
             }
 
             (readyRead, readyWrite) = pipeRes.Value;
-            if (spec.WorkingDirectory is not null)
-            {
-                var how = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec,
-                    resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
-                workingDirectoryFd = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(spec.WorkingDirectory), in how)
-                    .ThrowIfError("open component working directory");
-            }
 
             bool needsStdNull = false;
             for (int stdFd = 0; stdFd <= 2; stdFd++)
@@ -927,8 +926,8 @@ public sealed class ComponentSupervisor
             }
 
             using FdPin? cgPin = cgroupFd?.Pin();
-            using FdPin? llPin = landlockFd?.Pin();
-            using FdPin? workdirPin = workingDirectoryFd?.Pin();
+            using FdPin? llPin = files?.LandlockRuleset.Pin();
+            using FdPin? namespacePin = files?.MountNamespace.Pin();
             using FdPin? nullPin = devNullFd?.Pin();
             using FdLease rwLease = readyWrite.Borrow();
 
@@ -938,7 +937,7 @@ public sealed class ComponentSupervisor
                 cgroupFd: cgPin is not null ? cgPin.Fd : BorrowedFd.Invalid,
                 landlockRulesetFd: llPin is not null ? llPin.Fd : BorrowedFd.Invalid,
                 readinessWriteFd: rwLease.Fd,
-                workingDirectoryFd: workdirPin?.Fd);
+                mountNamespaceFd: namespacePin?.Fd);
 
             if (nullPin is not null)
             {
@@ -979,92 +978,16 @@ public sealed class ComponentSupervisor
         {
             // The new handle owns only the pidfd and the readiness read end.
             readyWrite?.Dispose();
-            landlockFd?.Dispose();
+            files?.Dispose();
             cgroupFd?.Dispose();
-            workingDirectoryFd?.Dispose();
             devNullFd?.Dispose();
         }
     }
 
-    internal OwnedFd CreateLandlockRuleset(ComponentLaunchSpec spec)
+    internal ComponentFileView CreateFileView(ComponentLaunchSpec spec, string cgroupPath)
     {
         ThrowIfLandlockUnsupported(spec.Grant.ComponentId);
-
-        // No port rules, and no RESOLVE_UNIX even in a writable directory. Connections within a
-        // domain are exempt from RESOLVE_UNIX; creating a socket file would still require MAKE_SOCK.
-        var attr = new LandlockRulesetAttr
-        {
-            HandledAccessFs = Landlock.GetSupportedAccessFs(RequiredLandlockAbi),
-            HandledAccessNet = Landlock.GetSupportedAccessNet(RequiredLandlockAbi),
-            Scoped = Landlock.GetSupportedScope(RequiredLandlockAbi),
-        };
-
-        OwnedFd ruleset = Landlock.CreateRuleset(in attr, RequiredLandlockAbi).ThrowIfError("landlock_create_ruleset");
-        try
-        {
-            using FdLease rulesetLease = ruleset.Borrow();
-
-            foreach (string path in spec.ReadOnlyRuntimePaths)
-            {
-                AddRuntimeRuleIfPresent(rulesetLease.Fd, path);
-            }
-
-            foreach (ResolvedDirectoryGrant dir in spec.Grant.Directories.Values)
-            {
-                LandlockAccessFs access = MapDirectoryRightsToLandlock(dir.Rights);
-                if (access == LandlockAccessFs.None) continue;
-
-                // Unlike optional runtime paths, directory grants must exist and must name directories.
-                var how = OpenHow.Create(OpenFlags.Path | OpenFlags.Directory | OpenFlags.CloExec,
-                    resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
-                using OwnedFd fd = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(dir.HostPath), in how)
-                    .ThrowIfError($"open Landlock directory '{dir.HostPath}'");
-                using FdLease lease = fd.Borrow();
-                Landlock.AddPathBeneathRule(rulesetLease.Fd, lease.Fd, access).ThrowIfError("landlock_add_rule");
-            }
-
-            return ruleset;
-        }
-        catch
-        {
-            ruleset.Dispose();
-            throw;
-        }
-    }
-
-    private static void AddRuntimeRuleIfPresent(BorrowedFd rulesetFd, string path)
-    {
-        if (string.IsNullOrWhiteSpace(path)) return;
-
-        // Only the launcher's runtime list may use distribution aliases such as /lib -> /usr/lib.
-        var how = OpenHow.Create(OpenFlags.Path | OpenFlags.CloExec,
-            resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
-        var opened = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
-        if (opened.Error == LinuxError.TooManySymbolicLinks && File.ResolveLinkTarget(path, returnFinalTarget: true) is { } target)
-        {
-            opened = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(target.FullName), in how);
-        }
-        if (opened.Error == LinuxError.NoSuchFileOrDirectory) return;
-
-        using OwnedFd fd = opened.ThrowIfError($"open Landlock runtime path '{path}'");
-        using FdLease lease = fd.Borrow();
-        LinuxFs.Statx(lease.Fd, [], StatxAtFlags.EmptyPath, StatxMask.Type, out var stat).ThrowIfError("statx Landlock runtime path");
-        LandlockAccessFs access = LandlockAccessFs.ReadFile;
-        if (path == "/dev/null")
-        {
-            access |= LandlockAccessFs.WriteFile;
-        }
-        else
-        {
-            if ((stat.Mode & 0xF000) == 0x4000 /* S_IFDIR */) access |= LandlockAccessFs.ReadDir;
-            if (!path.StartsWith("/proc", StringComparison.Ordinal) && !path.StartsWith("/sys", StringComparison.Ordinal) &&
-                !path.StartsWith("/dev/", StringComparison.Ordinal))
-            {
-                access |= LandlockAccessFs.Execute;
-            }
-        }
-
-        Landlock.AddPathBeneathRule(rulesetFd, lease.Fd, access).ThrowIfError("landlock_add_rule");
+        return ComponentFileView.Create(spec, cgroupPath);
     }
 
     /// <summary>

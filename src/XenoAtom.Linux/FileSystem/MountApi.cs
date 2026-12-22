@@ -132,6 +132,12 @@ public enum OpenTreeFlags : uint
     None = 0,
     /// <summary>Clone the mount tree into a detached mount FD (<c>OPEN_TREE_CLONE</c>).</summary>
     Clone = 0x00000001u,
+    /// <summary>
+    /// Clone the mount tree into a new mount namespace, as its root, and return the FD of that namespace
+    /// (<c>OPEN_TREE_NAMESPACE</c>, Linux 7.0). Excludes <see cref="Clone"/>. The namespace lives as long as this FD or a
+    /// process in it.
+    /// </summary>
+    Namespace = 0x00000002u,
     /// <summary>Set <c>O_CLOEXEC</c> on the returned FD (<c>OPEN_TREE_CLOEXEC</c>).</summary>
     CloExec = 0x00080000u,
     /// <summary>Do not follow trailing symlink (<c>AT_SYMLINK_NOFOLLOW</c>).</summary>

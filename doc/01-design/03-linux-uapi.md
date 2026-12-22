@@ -4,7 +4,7 @@
 
 ## ABI, Code Generation, and Ownership Rules
 
-- `XenoAtom.Linux.CodeGen` pins upstream Linux `v7.3` kernel syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`) and `uapi-spec.json` (152 managed syscalls, three of them `x86_64` only, 36 native shim syscalls, per-arch `O_*` flags, 15 `_IOC` ioctl encodings, and 53 UAPI struct layouts/alignments/field offsets for `x86_64` and `aarch64`). Checked-in generated sources carry explicit `.g.*` filenames and top-of-file provenance headers (`src/XenoAtom.Linux/SyscallNumbers.g.cs`, `src/native/xenoatom_linux/arch_x86_64.g.h`, `src/native/xenoatom_linux/arch_aarch64.g.h`). Regenerate in place via `dotnet run --project src/XenoAtom.Linux.CodeGen -- generate --specs src/XenoAtom.Linux.CodeGen/Specs --repo .` and verify zero drift via `verify` / `XenoAtom.Linux.CodeGen.Tests`.
+- `XenoAtom.Linux.CodeGen` pins upstream Linux `v7.3` kernel syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`) and `uapi-spec.json` (152 managed syscalls, three of them `x86_64` only, 33 native shim syscalls, per-arch `O_*` flags, 15 `_IOC` ioctl encodings, and 53 UAPI struct layouts/alignments/field offsets for `x86_64` and `aarch64`). Checked-in generated sources carry explicit `.g.*` filenames and top-of-file provenance headers (`src/XenoAtom.Linux/SyscallNumbers.g.cs`, `src/native/xenoatom_linux/arch_x86_64.g.h`, `src/native/xenoatom_linux/arch_aarch64.g.h`). Regenerate in place via `dotnet run --project src/XenoAtom.Linux.CodeGen -- generate --specs src/XenoAtom.Linux.CodeGen/Specs --repo .` and verify zero drift via `verify` / `XenoAtom.Linux.CodeGen.Tests`.
 - Zero-initialize extensible structs; pass supported sizes and inspect returned masks. Query page size rather than assuming 4 KiB, especially on arm64.
 - Raw calls return a value or negative errno; recognize the kernel error range, not every pointer with its high bit set. `LinuxResult<T>` is a value type; throwing is opt-in.
 - Use a reference-owned FD (`OwnedFd`, `SafeHandle`-style lifetime), not a copyable owning struct. Borrowed FDs carry a scoped `FdLease`; prevent disposal/FD-number reuse while calls or async operations are active. Steady-state I/O and streaming paths pool buffers via `ArrayPool<byte>.Shared` to avoid large-object-heap allocations.
@@ -16,7 +16,7 @@
 
 | Export | Contract |
 | :--- | :--- |
-| `xenolinux_abi_version` | Returns ABI version (`1`) for runtime handshake validation |
+| `xenolinux_abi_version` | Returns ABI version (`2`) for runtime handshake validation |
 | `xenolinux_syscall0` … `xenolinux_syscall6` | Architecture-specific raw trampolines, Linux return convention; no `errno` TLS |
 | `xenolinux_spawn` | Versioned native launch specification, explicit input lifetime, child PID/pidfd and bounded setup-error reporting |
 
@@ -33,7 +33,7 @@ The launcher is an audited state machine, not a single “race-free syscall”:
 1. **Prepare:** Validate/pin or copy argv, environment, paths, FD actions and policy into native-owned storage. Set CLOEXEC at FD creation. Prepare an error pipe, setup barrier, cgroup, and an executable FD. Coordinate signal masks/dispositions without changing live runtime handlers.
 2. **Clone:** Use `CLONE_PIDFD`, the flags of the [process lifetime](#process-lifetime), and tested namespace flags; no `CLONE_VM`/`CLONE_VFORK` shortcut. The parent retains managed execution; only native code continues in the child.
 3. **Map identities:** If using `CLONE_NEWUSER`, the child waits at the barrier while the authorized parent writes `uid_map`/`gid_map` and the required `setgroups` policy. Drop supplementary groups in a valid order; a denied `setgroups` cannot later clear them. Any mapping failure terminates/reaps the child.[^userns]
-4. **Set up:** Apply private mount propagation and the component root, cgroup placement, limits, and working directory while the required setup authority still exists. Do not leak old-root, namespace, cgroup or executable-directory FDs.
+4. **Set up:** Join the mount namespace that the supervisor prepared with `setns(2)` and apply the limits while the required setup authority still exists. `setns` moves the root and the working directory into the namespace, so every later path is one of its paths. Enter the working directory with the final credentials. Do not leak namespace, cgroup or executable-directory FDs.
 5. **Remap FDs:** Handle source/target cycles and reserved descriptors. Close everything except granted slots, stdio and setup channels; one indiscriminate `close_range` would close the grants too. Mark only intended inherited slots non-CLOEXEC.
 6. **Confine and exec:** Drop groups/UID/GID, bounding/ambient/effective Linux capabilities in the tested order; set `no_new_privs`; apply Landlock and seccomp; reset child signal state for the target. `execveat` the approved ELF, never a shell script. Report stage + errno on setup failure and exit natively.
 7. **Complete:** Error-pipe closure is not app readiness: observe pidfd/exit status and the separate readiness protocol. Kill on cancellation or timeout; release every temporary FD.

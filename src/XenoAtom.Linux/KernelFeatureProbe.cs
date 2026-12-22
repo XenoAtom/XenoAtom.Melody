@@ -31,6 +31,9 @@ public readonly record struct KernelFeatures
     /// </summary>
     public bool PidFdAutoKillSupported { get; init; }
 
+    /// <summary>Gets a value indicating whether <c>open_tree(2)</c> implements <see cref="OpenTreeFlags.Namespace"/> (Linux 7.0).</summary>
+    public bool OpenTreeNamespaceSupported { get; init; }
+
     /// <summary>Gets a value indicating whether <c>close_range(2)</c> is implemented by the kernel.</summary>
     public bool CloseRangeSupported { get; init; }
 
@@ -97,6 +100,11 @@ public static unsafe class KernelFeatureProbe
         nint autoKillRaw = LinuxSyscall.Syscall2(LinuxSyscallId.Clone3, (nint)(&cloneArgs), sizeof(CloneArgs));
         bool pidfdAutoKill = LinuxError.TryGetError(autoKillRaw, out var autoKillError) && autoKillError == LinuxError.BadAddress;
 
+        // Probe OPEN_TREE_NAMESPACE with an invalid FD: the kernel checks the flags first (EINVAL when it does not know them),
+        // then the privileges and the FD.
+        var openTreeError = LinuxFs.OpenTree(BorrowedFd.Invalid, [], OpenTreeFlags.Namespace | OpenTreeFlags.EmptyPath | OpenTreeFlags.CloExec).Error;
+        bool openTreeNamespace = openTreeError == LinuxError.BadFileDescriptor || openTreeError == LinuxError.OperationNotPermitted;
+
         // Probe close_range with invalid range (first > last): returns EINVAL without closing anything.
         nint closeRangeRaw = LinuxSyscall.Syscall3(LinuxSyscallId.CloseRange, 10, 5, 0);
         bool closeRange = !IsEnosys(closeRangeRaw);
@@ -142,6 +150,7 @@ public static unsafe class KernelFeatureProbe
             Clone3Supported = clone3,
             PidFdSupported = pidfd,
             PidFdAutoKillSupported = pidfdAutoKill,
+            OpenTreeNamespaceSupported = openTreeNamespace,
             CloseRangeSupported = closeRange,
             EpollPWait2Supported = epollPWait2,
             MemFdNoExecSealSupported = memfdNoExecSeal,

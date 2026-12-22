@@ -18,7 +18,7 @@ namespace XenoAtom.Melody.Tests;
 public sealed class RuntimeTests
 {
     [TestMethod]
-    public void SpawnOptionsRequireAndForwardTheRequestedWorkingDirectory()
+    public void SpawnOptions_OfTheSystemComponentKeepTheSystemView()
     {
         var spec = new ComponentLaunchSpec
         {
@@ -28,9 +28,9 @@ public sealed class RuntimeTests
             ExecutablePath = "/usr/dotnet/dotnet", Arguments = ["/usr/dotnet/dotnet"], WorkingDirectory = "/source",
         };
         var supervisor = new ComponentSupervisor();
-        Assert.ThrowsExactly<InvalidOperationException>(() => supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64));
-        var options = supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64, workingDirectoryFd: BorrowedFd.FromRaw(12));
-        Assert.AreEqual(12, options.WorkdirFd.RawFd);
+        var options = supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64);
+        Assert.AreEqual("/source", options.WorkingDirectory);
+        Assert.IsFalse(options.MountNamespaceFd.IsValid);
         Assert.IsTrue(options.CloneFlags.HasFlag(ComponentSupervisor.SupervisedCloneFlags), "Stage 2 lives as long as its pidfd too.");
         Assert.IsFalse(options.CgroupFd.IsValid);
         Assert.IsFalse(options.LandlockRulesetFd.IsValid);
@@ -256,7 +256,7 @@ public sealed class RuntimeTests
                 "/bin/sh", ["-c", "sleep 30 & echo $$ > worker; wait"], new Dictionary<string, string> { ["PATH"] = "/bin:/usr/bin" },
                 work, 65534, 65534, ResourceQuota.DefaultBuildWorker, TimeSpan.FromSeconds(cancel ? 15 : 1), 4096)
             {
-                ReadOnlyPaths = ["/bin", "/usr/bin"],
+                ReadOnlyPaths = ["/bin", "/usr/bin"], // The default paths have the libraries of the shell.
                 WritablePaths = [work],
             };
             using var cancellation = new CancellationTokenSource();
@@ -548,8 +548,11 @@ public sealed class RuntimeTests
         // Succeeds with full confinement otherwise.
         var supervisor = new ComponentSupervisor(landlockAbiProber: () => ComponentSupervisor.RequiredLandlockAbi);
         Assert.ThrowsExactly<InvalidOperationException>(() => supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64));
-        SpawnOptions spawn = supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64,
-            cgroupFd: BorrowedFd.FromRaw(5), landlockRulesetFd: BorrowedFd.FromRaw(6), readinessWriteFd: BorrowedFd.FromRaw(7));
+        Assert.ThrowsExactly<InvalidOperationException>(() => supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64,
+            cgroupFd: BorrowedFd.FromRaw(5), landlockRulesetFd: BorrowedFd.FromRaw(6)), "The system view must never be the default.");
+        SpawnOptions spawn = supervisor.BuildSpawnOptions(spec, LinuxArchitecture.X64, cgroupFd: BorrowedFd.FromRaw(5),
+            landlockRulesetFd: BorrowedFd.FromRaw(6), readinessWriteFd: BorrowedFd.FromRaw(7), mountNamespaceFd: BorrowedFd.FromRaw(8));
+        Assert.AreEqual(8, spawn.MountNamespaceFd.RawFd);
         Assert.IsTrue(spawn.Flags.HasFlag(SpawnFlags.CloseOtherFds));
         Assert.IsTrue(spawn.CloneFlags.HasFlag(CloneFlags.PidFdAutoKill | CloneFlags.AutoReap));
         Assert.IsTrue(spawn.CloneFlags.HasFlag(CloneFlags.NoNewPrivs));

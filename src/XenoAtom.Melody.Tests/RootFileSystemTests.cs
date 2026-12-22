@@ -80,8 +80,8 @@ public sealed class RootFileSystemTests
 
             File.WriteAllText("/melody/src/input", "input");
             // Restrict only this disposable thread, using the worker's actual ruleset and a real second root view.
-            using OwnedFd rules = new ComponentSupervisor().CreateLandlockRuleset(BuildWorkerSpec());
-            using FdLease lease = rules.Borrow();
+            using ComponentFileView view = new ComponentSupervisor().CreateFileView(BuildWorkerSpec(), "/sys/fs/cgroup");
+            using FdLease lease = view.LandlockRuleset.Borrow();
             Landlock.RestrictSelf(lease.Fd).ThrowIfError("restrict worker test thread");
             Assert.AreEqual("input", File.ReadAllText("/melody/src/input"));
             Assert.IsTrue(CanWrite("/melody/bin/.stage/output"));

@@ -116,19 +116,20 @@ public sealed class UapiLayoutTests
         // Must match _Static_asserts in src/native/xenoatom_linux/xenoatom_linux.c
         Assert.AreEqual(16, Unsafe.SizeOf<XenolinuxFdMap>());
         Assert.AreEqual(24, Unsafe.SizeOf<XenolinuxRLimitEntry>());
-        Assert.AreEqual(176, Unsafe.SizeOf<XenolinuxSpawnSpec>());
+        Assert.AreEqual(168, Unsafe.SizeOf<XenolinuxSpawnSpec>());
         Assert.AreEqual(16, Unsafe.SizeOf<XenolinuxSpawnResult>());
 
         Assert.AreEqual(8, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.Flags)));
         Assert.AreEqual(16, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.CloneFlags)));
         Assert.AreEqual(40, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.ExecPath)));
-        Assert.AreEqual(64, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.WorkdirFd)));
-        Assert.AreEqual(88, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.FdMaps)));
-        Assert.AreEqual(104, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.RLimits)));
-        Assert.AreEqual(112, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.Uid)));
-        Assert.AreEqual(120, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.UidMap)));
-        Assert.AreEqual(152, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.KeepCapsMask)));
-        Assert.AreEqual(160, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.SeccompInsns)));
+        Assert.AreEqual(64, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.MountNamespaceFd)));
+        Assert.AreEqual(72, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.WorkingDirectory)));
+        Assert.AreEqual(80, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.FdMaps)));
+        Assert.AreEqual(96, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.RLimits)));
+        Assert.AreEqual(104, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.Uid)));
+        Assert.AreEqual(112, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.UidMap)));
+        Assert.AreEqual(144, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.KeepCapsMask)));
+        Assert.AreEqual(152, OffsetOf<XenolinuxSpawnSpec>(nameof(XenolinuxSpawnSpec.SeccompInsns)));
     }
 
     [TestMethod]

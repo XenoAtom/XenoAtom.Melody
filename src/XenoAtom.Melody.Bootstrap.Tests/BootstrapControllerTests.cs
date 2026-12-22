@@ -640,6 +640,7 @@ public sealed class BootstrapControllerTests
                 OpenAt2Supported = true,
                 PidFdSupported = true,
                 PidFdAutoKillSupported = true,
+                OpenTreeNamespaceSupported = true,
             },
             ClockPlausible = true,
             ObservedUtcTime = DateTimeOffset.UtcNow,

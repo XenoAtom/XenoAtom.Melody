@@ -136,20 +136,25 @@ With no separate OS image, a complete initramfs (`melody-builder build --with-ma
 | `/dev/shm` | RAM | `tmpfs` | `size=128m,nodev,nosuid,noexec` (`1777`) | POSIX shared memory |
 | `/run` | RAM | `tmpfs` | `size=64m,nodev,nosuid,noexec` | Volatile Stage 1/2 runtime state (`/run/melody-system`) |
 | `/tmp` | RAM | `tmpfs` | `size=256m,nodev,nosuid,noexec` (`1777`) | Volatile temporary files |
-| `/mnt/os` | same as `/` | `erofs` | `ro,nosuid,nodev` | The image without the filesystems that cover it: the seed of `/melody` (`/mnt/os/melody`) and the booted shared framework below the rollback symlinks. It is the same inode as `/`: never grant it to a component |
-| `/usr/dotnet/shared/XenoAtom.Melody.App` *(only after upgrade)* | RAM symlinks | `tmpfs` | `ro,size=1m,nodev,nosuid,noexec` after populating | Mounted dynamically only when `/melody/shared/` holds older persisted framework versions; symlinks both `/mnt/os/.../<booted>` and `/melody/shared/.../<older>` so rolled-back generations resolve their exact original framework closure |
+| `/mnt/os` | same as `/` | `erofs` | `ro,nosuid,nodev` | The image without the filesystems that cover it: the seed of `/melody` (`/mnt/os/melody`) and the source of the booted shared framework in the rollback overlay. It is the same inode as `/`: the supervisor refuses to grant either one to a component |
+| `/usr/dotnet/shared/XenoAtom.Melody.App` *(only after upgrade)* | RAM mountpoints and symlinks | `tmpfs` | `ro,size=1m,nodev,nosuid,noexec` after populating | Mounted dynamically only when `/melody/shared/` holds older persisted framework versions; bind mounts `/mnt/os/.../<booted>` and links `/melody/shared/.../<older>`, both visible to confined components, so rolled-back generations resolve their exact original framework closure |
 | `/melody` | `MelodyData` (direct: partition 2, UEFI: partition 3) or RAM (stateless) | `ext4` (persistent) / `tmpfs` (stateless) | `nosuid,nodev` | Supervisor-owned `bin/gen-<id>/` (`XenoAtom.Melody.System.*` + `generation-manifest.json`, `boot-record.json`), `apps/<id>/` (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, `melody-app.json`), `shared/XenoAtom.Melody.App/<ver>/`, `config/` (`install-manifest.json`, policies), and per-app `state/` *(optional `src/`, `obj/`, `packages/` only when `melody.mode=selfhost` is used; GPT Partition 1 is the FAT32 `MelodyEFI` ESP, kept unmounted during normal runtime)* |
 
-### Confined App Filesystem View (Landlock)
+### Confined App Filesystem View
 
-The demo app (`melody.demo`, UID/GID `65534`) runs with `no_new_privs`, `CLONE_NEWNET`, seccomp, and these Landlock grants:
+A confined component starts in a mount namespace of its own, which contains only what it was granted. The supervisor builds it from the launch specification, and [the same list gives the Landlock rules](04-capabilities-and-security.md#component-file-view). The demo app (`melody.demo`, UID/GID `65534`) sees:
 
-- **Read and execute:** `/usr/dotnet`, `/usr/lib`, `/usr/share/icu`, `/usr/share/vulkan`, `/lib`, `/etc`, `/melody/shared` when present, and the app directory `/melody/apps/melody.demo`.
-- **Read only:** `/proc`, `/sys/devices/system/cpu`, `/sys/fs/cgroup`, `/dev/zero` and `/dev/urandom`.
-- **Read and write:** Its private `/melody/state/melody.demo` directory and `/dev/null`.
-- **Denied (`EACCES`):** Opening any other path for I/O, such as other apps' directories, system configuration and raw device nodes. The demo requires this error for each of `/melody/bin`, `/sbin`, `/mnt/os/melody/bin`, `/mnt/os` and `/`, and reports the last one to the broker. A missing path does not count. See [component confinement](04-capabilities-and-security.md) for socket and port rules.
+| Path | Content | Mount |
+| :--- | :--- | :--- |
+| `/` | Only the directories that lead to the paths below | `tmpfs`, `ro,nosuid,nodev,noexec` |
+| `/usr/dotnet`, `/usr/lib`, `/lib`, `/usr/share/icu`, `/usr/share/vulkan`, `/etc`, `/melody/shared` when present, `/melody/apps/melody.demo` | The runtime, its libraries and data, and the app | `ro,nosuid,nodev` |
+| `/sys/devices/system/cpu` | Topology of the CPUs | `ro,nosuid,nodev,noexec` |
+| `/sys/fs/cgroup` | The cgroup of the app, with its limits | `ro,nosuid,nodev,noexec` |
+| `/proc` | An instance of its own: its processes, without the global files | `ro,nosuid,nodev,noexec` |
+| `/dev/null`, `/dev/zero`, `/dev/urandom` | The devices; only `/dev/null` can be written | `ro,nosuid,noexec` |
+| `/melody/state/melody.demo` | Its private data, and its working directory | `rw,nosuid,nodev,noexec` |
 
-Landlock rules apply to inodes. Never grant the image root: `/mnt/os` aliases `/`. Granted subtrees such as `/usr/dotnet` remain accessible through their image aliases, including the booted framework below the rollback overlay. The isolated build worker gets its runtime, sources and package feed plus writable work and staging directories, not either root. Stateless tmpfs data is **nonpersistent**.
+The build worker sees the same runtime with its sources and its package feed read-only, and its work and staging directories writable. Stage 2 keeps the view of the system. In a stateless boot the data is on a tmpfs and **not persistent**.
 
 Durable V1 needs ownership, symlinks, case sensitivity, atomic rename and `fsync`. FAT32 is an ESP/archive carrier, not the build filesystem. First-boot installation is handled by `MelodyInstaller` (resolved in [Q5](07-open-questions.md#q5-persistent-storage-with-a-managed-builder)): `GptDiskFormatter` writes a pure-C# GPT table (`MelodyEFI` + `MelodyData`), triggers `BLKFLSBUF`+`BLKRRPART` via `LinuxBlockDevice`, invokes pinned Alpine `v3.25` `/sbin/mkfs.fat` and `/sbin/mke2fs` directly through `xenolinux_spawn` (zero `/bin/sh`), mounts Partition 2 onto `/melody`, migrates staged generations/symlinks, and writes `/melody/config/install-manifest.json`. For a [standalone UEFI disk](06-build-qemu-and-mcp.md#storage-and-uefi), the host has already written the GPT, ESP and OS. Stage 1 initializes only a verified blank `MelodyData` partition, using the same seeding and manifest steps. Never auto-format state after a mount failure.
 
