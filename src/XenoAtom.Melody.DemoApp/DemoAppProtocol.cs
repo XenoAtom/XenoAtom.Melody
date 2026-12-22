@@ -26,7 +26,7 @@ public static class DemoAppProtocol
     /// <summary>Environment variable optionally naming the inherited IPC socket FD.</summary>
     public const string IpcFdEnvVar = "MELODY_IPC_FD";
 
-    /// <summary>Client -> Broker handshake carrying negative sandbox probe result.</summary>
+    /// <summary>Client -> Broker handshake carrying the result of the sandbox probe.</summary>
     public const ushort MsgHello = 0x0101;
 
     /// <summary>Broker -> Client handshake acknowledgment carrying assigned client ID.</summary>
