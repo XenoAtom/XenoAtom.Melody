@@ -118,7 +118,7 @@ public sealed class KernelLogImportTests
     {
         // The time of the first one is a valid number, but no valid date.
         WriteCopy(Boot1, "14,0,922337203685477580,-;melody-init: too late\n", "14,1,1,-;melody-init: one\n");
-        WriteCopy(Boot2, "garbage\n", "14,x,1,-;melody-init: bad\n", "\n", "14,3,1,-;melody-init: three\n");
+        WriteCopy(Boot2, Started + 60_000, "garbage\n", "14,x,1,-;melody-init: bad\n", "\n", "14,3,1,-;melody-init: three\n");
         using LogStore store = Open(Boot3);
         StringAssert.EndsWith(Query(store, -1)[^1], "three");
         StringAssert.EndsWith(Query(store, -2)[^1], "one");
