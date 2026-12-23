@@ -1,6 +1,6 @@
 ---
 title: "Services 11: display and input leave System"
-status: draft
+status: in-progress
 created: 2026-12-22
 summary: The screen, the keyboard and the pointer become services. The dashboard and the demo become normal apps that show images of their GPU without a copy. System draws nothing, and a crash of the display is only a short pause.
 ---
@@ -131,7 +131,7 @@ public sealed class JsonRpcOptions                                              
 5. The service ends a surface in one of its methods, with `JsonRpcConnection.Current!.CloseAsync(reason)`. The app then gets this reason.
 6. Only `Task<T>` and `ValueTask<T>` can return an object. Everything else is the error `JRPC011`. Over a transport without `CreateObjectPair`, such as the WebSocket of the PC, the call fails with `-32601`.
 
-In Melody, `ServicePlatform.CreatePair` makes the pair and `ServicePlatform.CreateTransport` opens it. `TestMachine` uses the memory transport, which has both functions too. The analyzers `MEL001` to `MEL008` check an interface with `[MelodyObject]` like a contract.
+In Melody, `ServicePlatform.CreateObjectPair` makes the pair and `ServicePlatform.OpenObject` opens it. `TestMachine` uses the same two functions, whose descriptors are only numbers there, so a crash in a test ends the objects too. The analyzers `MEL001` to `MEL008` check an interface with `[MelodyObject]` like a contract, and the SDK finds the permissions of its methods.
 
 ### The way of a frame
 
@@ -298,7 +298,7 @@ while (!melody.Stopping.IsCancellationRequested)
 
 ## Steps
 
-- [ ] 1. **Objects.** `XenoAtom.JsonRpc` 1.1.0 is on NuGet. Here: `MelodyObjectAttribute`, both functions in `ServicePlatform` and in `TestMachine`, the analyzers.
+- [x] 1. **Objects.** `XenoAtom.JsonRpc` 1.1.0. Here: `MelodyObjectAttribute`, both functions in `ServicePlatform` and in `TestMachine`, the analyzers, the permissions in the SDK.
 - [ ] 2. **Contracts and apps.** `Display/IDisplay.cs` and `Input/IInput.cs` in `XenoAtom.Melody.Contracts`. `MelodyAppAttribute`, the other attributes also on an assembly, `MelodyClient.ConnectAsync`, `TestMachine.ConnectApp`. In the SDK and the builder: `MelodyApp`, `"kind": "app"`, contracts from `MethodSpec`. In `ServiceManager`: how an app ends.
 - [ ] 3. **Order and choice:** `SurfaceStack`, `SurfaceTable`, `FramePlanner`, without Linux calls.
 - [ ] 4. **The three ways:** `ScreenCard`, `DirectImages`, `CpuComposer`, `GpuComposer`, the cursor. The Linux tests get `vgem`, `vkms` and the graphics libraries of the image. Delete the old Vulkan code.

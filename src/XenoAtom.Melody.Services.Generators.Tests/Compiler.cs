@@ -29,6 +29,7 @@ internal static class Compiler
             [MelodyContract("sample.clock", 1)] public interface IClock { Task<string> GetAsync(CancellationToken cancellationToken); }
             [MelodyContract("sample.clock", 2)] public interface IClock2 { Task<string> GetAsync(CancellationToken cancellationToken); }
             [MelodyContract("sample.network", 1)] public interface INetwork { Task ConnectAsync(CancellationToken cancellationToken); }
+            [MelodyObject] public interface IConnection : IAsyncDisposable;
         }
 
         """;

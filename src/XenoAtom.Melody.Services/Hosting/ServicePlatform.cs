@@ -27,6 +27,12 @@ internal abstract class ServicePlatform
     /// <returns>This side, and the other one, which can travel with a message.</returns>
     internal abstract (IJsonRpcTransport Own, OwnedFd Other) CreatePair(ServiceLoop loop, int maxAttachments);
 
+    /// <summary>Creates the connection of an object that a method returns, for <see cref="JsonRpcOptions.CreateObjectPair"/>.</summary>
+    internal (IJsonRpcTransport Own, IDisposable ForPeer) CreateObjectPair(ServiceLoop loop) => CreatePair(loop, UnixSocket.MaxRightsFds);
+
+    /// <summary>Opens the connection of an object that a method has returned, for <see cref="JsonRpcOptions.OpenObject"/>.</summary>
+    internal IJsonRpcTransport OpenObject(ServiceLoop loop, IDisposable end) => CreateTransport(loop, (OwnedFd)end, UnixSocket.MaxRightsFds);
+
     /// <summary>Tells the developer what has happened in a service.</summary>
     internal abstract void Report(string service, LogLevel level, string message, Exception? exception = null);
 

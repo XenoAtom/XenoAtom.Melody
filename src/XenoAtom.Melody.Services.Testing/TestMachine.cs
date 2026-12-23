@@ -107,12 +107,12 @@ public sealed class TestMachine : IAsyncDisposable
         }
     }
 
-    /// <summary>Gets a client that has all permissions of the contract. It also works after <see cref="RestartAsync"/>.</summary>
+    /// <summary>Gets a client that has all permissions of the contract and of its objects. It also works after <see cref="RestartAsync"/>.</summary>
     /// <typeparam name="T">The interface with the <see cref="MelodyContractAttribute"/>.</typeparam>
     /// <returns>The client.</returns>
     /// <exception cref="ArgumentException">The service does not offer the contract.</exception>
     public T Open<T>() where T : class =>
-        Open<T>([.. JsonRpcContract<T>.Info.Methods.Select(static method => method.Permission).OfType<string>().Distinct()]);
+        Open<T>([.. FindPermissions(typeof(T)).Select(static name => $"{JsonRpcContract<T>.Info.Name}/{name}")]);
 
     /// <summary>Gets a client that has only the given permissions.</summary>
     /// <typeparam name="T">The interface with the <see cref="MelodyContractAttribute"/>.</typeparam>
@@ -133,7 +133,8 @@ public sealed class TestMachine : IAsyncDisposable
         if (!_service.Provides.Contains(contract))
             throw new ArgumentException($"The service '{_service.Id}' does not offer {typeof(T).Name}. It offers: {string.Join(", ", _service.Provides.Select(static provided => provided.Name))}.", nameof(T));
 
-        var connection = new ContractConnection(contract, (contract, other) => AcceptAsync(contract, caller, other), new JsonRpcOptions { IsTracingEnabled = false }, _platform, _loop, GetFailure);
+        var options = new JsonRpcOptions { IsTracingEnabled = false, OpenObject = end => _platform.OpenObject(_loop, end) };
+        var connection = new ContractConnection(contract, (contract, other) => AcceptAsync(contract, caller, other), options, _platform, _loop, GetFailure);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
@@ -258,6 +259,22 @@ public sealed class TestMachine : IAsyncDisposable
 
     private static string Format(bool value) => value ? "true" : "false";
 
+    /// <summary>Finds the permissions of a contract, also those for the methods of the objects that it returns.</summary>
+    private static HashSet<string> FindPermissions(Type contract)
+    {
+        var names = new HashSet<string>();
+        var types = new List<Type> { contract };
+        for (int i = 0; i < types.Count; i++)
+        {
+            foreach (MethodInfo method in types[i].GetMethods())
+            {
+                if (method.GetCustomAttribute<JsonRpcPermissionAttribute>() is { } permission) names.Add(permission.Name);
+                if (method.ReturnType is { IsGenericType: true, GenericTypeArguments: [var result] } && result.IsDefined(typeof(JsonRpcObjectAttribute), inherit: false) && !types.Contains(result)) types.Add(result);
+            }
+        }
+        return names;
+    }
+
     private TestProcess CreateProcess() => new(_service, new TestPlatform(_descriptors, _output, _options.Time), _descriptors, _output, _loop, new MachineSystem(this), ResetConditions);
 
     private Task StartProcessAsync(TestProcess process)
@@ -334,6 +351,7 @@ public sealed class TestMachine : IAsyncDisposable
             State = new ServiceCaller(_service.Id, 900, []),
             IsTracingEnabled = false,
             OnFailure = failure => _platform.Report("test machine", LogLevel.Error, $"{failure.Method} of the test failed.", failure.Exception),
+            CreateObjectPair = () => _platform.CreateObjectPair(_loop),
         };
         Provided? provided = _provided.GetValueOrDefault(MelodyClient.GetWireName(contract, version));
         var client = new JsonRpcConnection(_platform.CreateTransport(_loop, connection, provided is null ? 0 : ServicePlatform.GetMaxAttachments(provided.Contract)), options);

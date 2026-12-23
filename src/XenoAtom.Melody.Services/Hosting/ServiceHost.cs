@@ -110,6 +110,7 @@ internal sealed class ServiceHost : IMelodyProcess
             MaxQueuedBytes = 256 * 1024,
             TimeProvider = Time,
             OnFailure = OnCallFailed,
+            CreateObjectPair = () => Platform.CreateObjectPair(Loop),
         });
 
         if (!_isReady || _stopped is not null || _isEnding)
@@ -156,7 +157,7 @@ internal sealed class ServiceHost : IMelodyProcess
     internal Task OpenAsync(JsonRpcContractInfo contract, OwnedFd other) => System.OpenAsync(contract.Name, contract.Version, other, CancellationToken.None);
 
     /// <summary>For <see cref="MelodyClient"/>, from any thread.</summary>
-    internal JsonRpcOptions CreateClientOptions() => new() { IsTracingEnabled = _isDevelopment, TimeProvider = Time, OnFailure = OnCallFailed };
+    internal JsonRpcOptions CreateClientOptions() => new() { IsTracingEnabled = _isDevelopment, TimeProvider = Time, OnFailure = OnCallFailed, OpenObject = end => Platform.OpenObject(Loop, end) };
 
     /// <summary>From any thread.</summary>
     internal OwnedFd? TakeDescriptor(string name)

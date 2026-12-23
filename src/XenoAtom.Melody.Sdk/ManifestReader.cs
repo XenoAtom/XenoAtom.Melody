@@ -37,7 +37,10 @@ internal sealed class ManifestReader : IDisposable
 
     private readonly record struct TypeInFile(AssemblyFile File, TypeDefinition Type, string FullName);
 
-    private sealed record Contract(string Name, ContractVersion Version, string Hash, string Assembly, string FullName, IReadOnlyDictionary<string, (string Name, PermissionLevel Level)> Permissions);
+    /// <summary>A method of a contract, or of an object that the contract returns.</summary>
+    private readonly record struct ContractMethod(string? Assembly, string Type, string Name);
+
+    private sealed record Contract(string Name, ContractVersion Version, string Hash, string Assembly, string FullName, IReadOnlyDictionary<ContractMethod, (string Name, PermissionLevel Level)> Permissions);
 
     public void Dispose()
     {
@@ -136,7 +139,7 @@ internal sealed class ManifestReader : IDisposable
         MetadataReader reader = service.File.Reader;
         MethodDefinition constructor = service.Type.GetMethods().Select(reader.GetMethodDefinition)
             .Single(method => reader.StringComparer.Equals(method.Name, ".ctor") && (method.Attributes & MethodAttributes.MemberAccessMask) is MethodAttributes.Public or MethodAttributes.Assembly or MethodAttributes.FamORAssem);
-        ImmutableArray<EntityHandle> types = constructor.DecodeSignature(ParameterTypes.Instance, null).ParameterTypes;
+        ImmutableArray<EntityHandle> types = constructor.DecodeSignature(SignatureTypes.Instance, null).ParameterTypes;
         ILookup<int, Parameter> parameters = constructor.GetParameters().Select(reader.GetParameter).ToLookup(static parameter => parameter.SequenceNumber);
 
         var used = new List<(Contract Contract, bool IsOptional)>();
@@ -193,10 +196,10 @@ internal sealed class ManifestReader : IDisposable
                 MemberReference member = file.Reader.GetMemberReference(handle);
                 if (member.Parent.Kind != HandleKind.TypeReference) continue;
                 (string? assembly, string fullName) = file.GetReference((TypeReferenceHandle)member.Parent);
+                var method = new ContractMethod(assembly, fullName, file.Reader.GetString(member.Name));
                 foreach (Contract contract in contracts)
                 {
-                    if (contract.FullName == fullName && contract.Assembly == assembly && contract.Permissions.TryGetValue(file.Reader.GetString(member.Name), out (string Name, PermissionLevel) permission))
-                        permissions[fullName].Add(permission.Name);
+                    if (contract.Permissions.TryGetValue(method, out (string Name, PermissionLevel) permission)) permissions[contract.FullName].Add(permission.Name);
                 }
             }
         }
@@ -215,14 +218,28 @@ internal sealed class ManifestReader : IDisposable
             .Where(value => value.Get<string>(0) == document).Select(static value => value.Get<string?>("Hash", null)).FirstOrDefault();
         if (hash is null) throw new ManifestException("MEL103", $"The contract {name} in {type.File.Name} has no description. Its project needs the SDK XenoAtom.Melody.Sdk, which generates it.");
 
-        var permissions = new Dictionary<string, (string, PermissionLevel)>(StringComparer.Ordinal);
-        foreach (MethodDefinitionHandle methodHandle in type.Type.GetMethods())
+        return new Contract(name, new ContractVersion(major, attributes[0].Get("Minor", 0)), hash, type.File.Name, type.FullName, GetPermissions(type));
+    }
+
+    /// <summary>Gets the permissions of a contract, also those of the objects that its methods return.</summary>
+    private Dictionary<ContractMethod, (string Name, PermissionLevel Level)> GetPermissions(TypeInFile contract)
+    {
+        var permissions = new Dictionary<ContractMethod, (string, PermissionLevel)>();
+        var types = new List<TypeInFile> { contract };
+        for (int i = 0; i < types.Count; i++)
         {
-            MethodDefinition method = type.File.Reader.GetMethodDefinition(methodHandle);
-            foreach (CustomAttributeValue<string> permission in type.File.GetAttributes(method.GetCustomAttributes(), $"{Namespace}RequiresPermissionAttribute"))
-                permissions[type.File.Reader.GetString(method.Name)] = (permission.Get<string>(0), (PermissionLevel)permission.Get<int>(1));
+            (AssemblyFile file, TypeDefinition type, string fullName) = types[i];
+            foreach (MethodDefinitionHandle handle in type.GetMethods())
+            {
+                MethodDefinition method = file.Reader.GetMethodDefinition(handle);
+                foreach (CustomAttributeValue<string> permission in file.GetAttributes(method.GetCustomAttributes(), $"{Namespace}RequiresPermissionAttribute"))
+                    permissions[new ContractMethod(file.Name, fullName, file.Reader.GetString(method.Name))] = (permission.Get<string>(0), (PermissionLevel)permission.Get<int>(1));
+
+                EntityHandle result = method.DecodeSignature(SignatureTypes.Results, null).ReturnType;
+                if (Resolve(file, result) is { } other && GetAttributes(other, "MelodyObject").Any() && !types.Exists(known => known.File == other.File && known.FullName == other.FullName)) types.Add(other);
+            }
         }
-        return new Contract(name, new ContractVersion(major, attributes[0].Get("Minor", 0)), hash, type.File.Name, type.FullName, permissions);
+        return permissions;
     }
 
     /// <summary>Finds a type, also in another assembly.</summary>
@@ -234,7 +251,7 @@ internal sealed class ManifestReader : IDisposable
         {
             case HandleKind.TypeSpecification:
                 // Contracts cannot be generic, but a service can inherit them through a generic base class.
-                EntityHandle definitionHandle = file.Reader.GetTypeSpecification((TypeSpecificationHandle)handle).DecodeSignature(ParameterTypes.Instance, null);
+                EntityHandle definitionHandle = file.Reader.GetTypeSpecification((TypeSpecificationHandle)handle).DecodeSignature(SignatureTypes.Instance, null);
                 return Resolve(file, definitionHandle);
             case HandleKind.TypeDefinition:
                 var definition = (TypeDefinitionHandle)handle;
@@ -281,10 +298,14 @@ internal sealed class ManifestReader : IDisposable
             file.GetAttributes(attributes, "System.Runtime.CompilerServices.NullableContextAttribute").Select(static attribute => (byte?)attribute.Get<byte>(0)).FirstOrDefault();
     }
 
-    /// <summary>Gives the handle of each parameter that is a class or an interface.</summary>
-    private sealed class ParameterTypes : ISignatureTypeProvider<EntityHandle, object?>
+    /// <summary>Gives the handle of each class or interface in a signature.</summary>
+    /// <param name="takesArgument">Whether a generic type with one argument, such as <c>Task&lt;T&gt;</c>, gives this argument instead of itself.</param>
+    private sealed class SignatureTypes(bool takesArgument) : ISignatureTypeProvider<EntityHandle, object?>
     {
-        internal static readonly ParameterTypes Instance = new();
+        internal static readonly SignatureTypes Instance = new(takesArgument: false);
+
+        /// <summary>Gives what the task of a method contains.</summary>
+        internal static readonly SignatureTypes Results = new(takesArgument: true);
 
         public EntityHandle GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) => handle;
 
@@ -298,7 +319,7 @@ internal sealed class ManifestReader : IDisposable
 
         public EntityHandle GetFunctionPointerType(MethodSignature<EntityHandle> signature) => default;
 
-        public EntityHandle GetGenericInstantiation(EntityHandle genericType, ImmutableArray<EntityHandle> typeArguments) => genericType;
+        public EntityHandle GetGenericInstantiation(EntityHandle genericType, ImmutableArray<EntityHandle> typeArguments) => takesArgument && typeArguments.Length == 1 ? typeArguments[0] : genericType;
 
         public EntityHandle GetGenericMethodParameter(object? genericContext, int index) => default;
 

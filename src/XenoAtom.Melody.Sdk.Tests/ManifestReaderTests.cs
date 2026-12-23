@@ -31,6 +31,7 @@ public sealed class ManifestReaderTests
         [assembly: JsonRpcGeneratedFile("sample.network.openrpc.json", "{}", Hash = "sha256:n1")]
         [assembly: JsonRpcGeneratedFile("sample.names.openrpc.json", "{}", Hash = "sha256:m1")]
         [assembly: JsonRpcGeneratedFile("sample.levels.openrpc.json", "{}", Hash = "sha256:l1")]
+        [assembly: JsonRpcGeneratedFile("sample.files.openrpc.json", "{}", Hash = "sha256:f1")]
 
         namespace Contracts;
 
@@ -64,9 +65,25 @@ public sealed class ManifestReaderTests
             [RequiresPermission("set", PermissionLevel.Normal)] Task ResetAsync();
         }
 
+        [MelodyContract("sample.files", 1, MaxAttachments = 1)]
+        public interface IFiles
+        {
+            Task<IOpenFile> OpenAsync();
+            [RequiresPermission("list", PermissionLevel.Normal)] Task ListAsync();
+        }
+
+        [MelodyObject]
+        public interface IOpenFile : IAsyncDisposable
+        {
+            Task ReadAsync();
+            [RequiresPermission("write", PermissionLevel.Sensitive)] Task WriteAsync();
+            ValueTask<IOpenFile?> OpenCopyAsync();
+            Task<Outer.ILock> LockAsync();
+        }
+
         public interface IOther { Task ResetAsync(); }
 
-        public abstract class Outer { [MelodyContract("sample.inner", 1)] public interface IInner { Task GetAsync(); } }
+        public abstract class Outer { [MelodyContract("sample.inner", 1)] public interface IInner { Task GetAsync(); } [MelodyObject] public interface ILock : IAsyncDisposable { [RequiresPermission("break", PermissionLevel.Restricted)] Task BreakAsync(); } }
         """;
 
     private static readonly MetadataReference[] s_references =
@@ -243,6 +260,25 @@ public sealed class ManifestReaderTests
     {
         ServiceManifest manifest = Read($$"""[MelodyService("a.b")] class S(INetwork network) { public object M() => network; public Task RunAsync() => {{call}}; }""");
         Assert.AreEqual(permissions, string.Join(" ", manifest.Use.Contracts[0].Permissions));
+    }
+
+    [TestMethod]
+    [DataRow("files.OpenAsync()", "")]
+    [DataRow("Task.Run(async () => await (await files.OpenAsync()).ReadAsync())", "")]
+    [DataRow("Task.Run(async () => { await using IOpenFile file = await files.OpenAsync(); await file.WriteAsync(); })", "write")]
+    [DataRow("Task.Run(async () => { await files.ListAsync(); await (await (await files.OpenAsync()).LockAsync()).BreakAsync(); })", "break list", DisplayName = "Of an object that an object returns")]
+    public void Permissions_OfObjects(string call, string permissions)
+    {
+        ServiceManifest manifest = Read($$"""[MelodyService("a.b")] class S(IFiles files, INetwork network) { public object M() => network; public Task RunAsync() => {{call}}; }""");
+        Assert.AreEqual(permissions, string.Join(" ", manifest.Use.Contracts[0].Permissions));
+        Assert.IsEmpty(manifest.Use.Contracts[1].Permissions);
+    }
+
+    [TestMethod]
+    public void ProvidedContract_HasThePermissionsOfItsObjects()
+    {
+        ServiceManifest manifest = Read("""[MelodyService("a.b")] class S : IFiles { public Task<IOpenFile> OpenAsync() => null!; public Task ListAsync() => null!; }""");
+        Assert.AreEqual("[break, Restricted] [list, Normal] [write, Sensitive]", string.Join(" ", Assert.ContainsSingle(manifest.Provides).Permissions));
     }
 
     [TestMethod]

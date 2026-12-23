@@ -363,6 +363,37 @@ An open file, a socket or shared memory travels as an `OwnedFd` (`XenoAtom.Linux
 
 `context.KeepAsync(name, descriptor)` gives System a copy to hold. The next process of the service finds it with `context.TakeDescriptor(name)`, also after a crash. Shared memory that System holds still counts for the memory limit of the service. A connection to another service cannot be kept: it ends with the process.
 
+### Objects
+
+A method can return something that stays in the service and that the client goes on using, such as an open book. It is an interface with `[MelodyObject]`, and the contract needs a `MaxAttachments` of at least 1:
+
+```csharp
+[MelodyContract("sample.library", 1, MaxAttachments = 1)]
+public interface ILibrary
+{
+    Task<IBook> OpenAsync(string title, CancellationToken cancellationToken = default);
+}
+
+[MelodyObject]
+public interface IBook : IAsyncDisposable
+{
+    Task<string> ReadPageAsync(int number, CancellationToken cancellationToken = default);
+}
+```
+
+The service returns a new instance of a class that implements `IBook`. The client disposes what it gets:
+
+```csharp
+await using IBook book = await library.OpenAsync("Momo");
+string page = await book.ReadPageAsync(5);
+```
+
+- **Each object has a connection of its own.** When it ends, for whatever reason, `DisposeAsync` of the instance is called once, on the thread of the service. So nothing stays behind when a client crashes.
+- **It ends with the process of the service.** Its calls then fail with `Unavailable`, and never go to the new process. Ask the contract, whose client goes on working, for a new object.
+- The methods can have the same attributes as those of a contract. `[RequiresPermission("write", …)]` in `IBook` is the permission `sample.library/write`.
+- To end an object from the service, call `JsonRpcConnection.Current!.CloseAsync(reason)` in one of its methods. The client gets the reason.
+- A client can open several connections to a service. When an object costs much, count those of each `ServiceCaller.Current.User`, and refuse one more with `Exhausted`.
+
 ## Errors
 
 Throw a `JsonRpcException` for an error that the caller should understand. The message goes to the caller, so it must not contain a secret:
@@ -419,7 +450,7 @@ A new version is a second interface, `[MelodyContract("sample.clock", 2)]`. The 
 | :--- | :--- |
 | `StartAsync<T>(provide: …)` | Starts the service, with objects that implement the contracts of its constructor. Without such contracts, it is `StartAsync<T>()`. |
 | `StartAsync<T>(TestMachineOptions)` | Also with another clock (`Time`), `StateDirectory`, `Descriptors`, `Version`, `IsDevelopment` and `Output` |
-| `Open<T>()` | A client with all permissions of the contract |
+| `Open<T>()` | A client with all permissions of the contract and of its objects |
 | `Open<T>(permissions: ["sample.clock/set"])` | A client with only these. An empty list tests the refusal. |
 | `Open<T>(new ServiceCaller(…))` | A client that the service sees as this caller |
 | `WaitForConditionAsync`, `GetCondition` | The conditions that the service sets; they become false when it stops, fails or restarts |
@@ -449,7 +480,7 @@ A new version is a second interface, `[MelodyContract("sample.clock", 2)]`. The 
 | Limit | Value |
 | :--- | ---: |
 | One message: the parameters of a call, an answer, or one value of a stream | 64 KiB |
-| Open calls, and open streams, of one client | 256, 64 |
+| Open calls, open streams and objects of one connection | 256, 64, 64 |
 | Calls in one group | 64 |
 | Descriptors in one message | 253 |
 
@@ -473,4 +504,4 @@ Send something larger as a stream, or as a descriptor of a file or of shared mem
 | `MEL104` | One permission has two levels |
 | `MEL105` | The service calls a contract that is a part of its own project. Its other side needs it too, so it belongs to a project of its own. |
 
-The codes `JRPC001` to `JRPC010` are mistakes in a contract, such as a type that cannot be sent.
+The codes `JRPC001` to `JRPC011` are mistakes in a contract, such as a type that cannot be sent.

@@ -15,7 +15,8 @@ internal class TestSystem : IMelodySystem, IAsyncDisposable
     private readonly ServiceLoop _loop = ServiceLoop.Start("system");
     private readonly JsonRpcConnection _control;
     private readonly List<JsonRpcConnection> _connections = [];
-    private readonly Dictionary<string, Action<JsonRpcConnection>> _provided = [];
+    private readonly Dictionary<string, (Action<JsonRpcConnection> Serve, int MaxAttachments)> _provided = [];
+    private readonly MachinePlatform _platform = new();
     private OwnedFd? _other;
 
     internal TestSystem()
@@ -47,13 +48,13 @@ internal class TestSystem : IMelodySystem, IAsyncDisposable
     internal OwnedFd TakeOther() => Interlocked.Exchange(ref _other, null) ?? throw new InvalidOperationException("The service already has it.");
 
     /// <summary>Offers a contract to the service.</summary>
-    internal void Provide<T>(string contract, T service) where T : class => _provided.Add(contract, connection => connection.Serve(service));
+    internal void Provide<T>(string contract, T service, int maxAttachments = 0) where T : class => _provided.Add(contract, (connection => connection.Serve(service), maxAttachments));
 
     /// <summary>Creates a client and the socket for the service.</summary>
     internal (T Client, OwnedFd Other) CreateClient<T>(int maxAttachments = 0) where T : class
     {
         (OwnedFd own, OwnedFd other) = UnixSocket.SocketPair().ThrowIfError("socketpair");
-        var connection = new JsonRpcConnection(new PacketTransport(_loop, own, maxAttachments));
+        var connection = new JsonRpcConnection(new PacketTransport(_loop, own, maxAttachments), new JsonRpcOptions { OpenObject = end => _platform.OpenObject(_loop, end) });
         lock (_connections) _connections.Add(connection);
         connection.Start();
         return (connection.GetClient<T>(), other);
@@ -73,14 +74,15 @@ internal class TestSystem : IMelodySystem, IAsyncDisposable
 
     public async Task OpenAsync(string contract, int version, OwnedFd connection, CancellationToken cancellationToken)
     {
-        var service = new JsonRpcConnection(new PacketTransport(_loop, connection), new JsonRpcOptions { Context = _loop });
+        (Action<JsonRpcConnection> serve, int maxAttachments) = _provided[contract];
+        var service = new JsonRpcConnection(new PacketTransport(_loop, connection, maxAttachments), new JsonRpcOptions { Context = _loop, CreateObjectPair = () => _platform.CreateObjectPair(_loop) });
         lock (_connections) _connections.Add(service);
         if (Refusal is not null)
         {
             await service.CloseAsync(Refusal);
             return;
         }
-        _provided[contract](service);
+        serve(service);
         service.Start();
     }
 

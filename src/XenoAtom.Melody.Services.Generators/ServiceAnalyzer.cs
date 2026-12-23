@@ -128,13 +128,14 @@ public sealed class ServiceAnalyzer : DiagnosticAnalyzer
     }
 
     /// <summary>
-    /// Finds a method beside a contract that calls it, such as an extension method. The SDK finds the permissions of a service in the references of its assemblies to the methods of others, and this is a method of the same assembly.
+    /// Finds a method beside a contract that calls it or one of its objects, such as an extension method. The SDK finds the permissions of a service in the references of its assemblies to the methods of others, and this is a method of the same assembly.
     /// </summary>
     private static void AnalyzeCallBesideContract(OperationAnalysisContext context)
     {
         IMethodSymbol method = context.Operation is IInvocationOperation call ? call.TargetMethod : ((IMethodReferenceOperation)context.Operation).Method;
         if (method.ContainingType is not { TypeKind: TypeKind.Interface } contract || !SymbolEqualityComparer.Default.Equals(contract.ContainingAssembly, context.Compilation.Assembly)) return;
-        if (ServiceParser.FindAttribute(contract, "MelodyContractAttribute") is null || ServiceParser.GetName(ServiceParser.FindAttribute(method, "RequiresPermissionAttribute")) is not { } permission) return;
+        if (ServiceParser.FindAttribute(contract, "MelodyContractAttribute") is null && ServiceParser.FindAttribute(contract, "MelodyObjectAttribute") is null) return;
+        if (ServiceParser.GetName(ServiceParser.FindAttribute(method, "RequiresPermissionAttribute")) is not { } permission) return;
         context.ReportDiagnostic(Diagnostic.Create(Diagnostics.CallBesideContract, context.Operation.Syntax.GetLocation(), $"{contract.Name}.{method.Name}", permission));
     }
 
