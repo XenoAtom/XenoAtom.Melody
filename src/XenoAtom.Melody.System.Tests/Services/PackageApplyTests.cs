@@ -271,6 +271,11 @@ public sealed class PackageApplyTests
 
         DeploymentManager.Reuse(before, next with { Plan = next.Plan with { Services = [next.Plan.Services[1] with { Path = "other" }] } }, out changed);
         CollectionAssert.AreEqual(new[] { "a.a", "a.b" }, changed, "One is gone, the other one has other files.");
+
+        // melody.update owns the folder of a package, and can change its service.json without another name.
+        ServiceEntry a = before.Plan.Find("a.a")!;
+        DeploymentManager.Reuse(before, before with { Plan = before.Plan with { Services = [a with { Manifest = a.Manifest with { Sets = ["a.ready"] } }, before.Plan.Find("a.b")!] } }, out changed);
+        CollectionAssert.AreEqual(new[] { "a.a" }, changed, "Its service.json is another one.");
     }
 
     private static async Task<Watched<DeploymentState>> ApplyAsync(DeploymentMachine machine, PackagePlan plan) => await machine.Harness.RunAsync(_ => machine.Deployments.Apply(plan, "melody.update"));

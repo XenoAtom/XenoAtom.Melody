@@ -286,6 +286,9 @@ internal sealed partial class DeploymentManager : IDeploy
         /// <summary>The set of installed packages that it applies, or <see langword="null"/> for one service or a generation.</summary>
         internal PackageSet? Set { get; init; }
 
+        /// <summary>Gets the ids of the packages of <see cref="Set"/> that do not run.</summary>
+        internal string[] LeftOut { get; init; } = [];
+
         /// <summary>The services that start with the new version: the target of a deployed service, the changed services of a set.</summary>
         internal string[] Services { get; init; } = kind == DeploymentKind.Service ? [target] : [];
 

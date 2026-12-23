@@ -111,6 +111,22 @@ public sealed class PackagesServiceTests
     }
 
     [TestMethod]
+    public async Task StrictSetting_StopsThePackagesFromThePc_WhenTheSetIsRestored()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        bool strict = false;
+        IPackages packages = await ConnectAsync(machine, Create(machine, isStrict: () => strict));
+        await ApplyAsync(packages, Set(2, Package(Zone)), machine);
+        Assert.IsNotNull(machine.Harness.Manager.Plan.Find(Zone));
+
+        // melody.update restores the same set, and System now refuses what comes from the PC.
+        strict = true;
+        await ApplyAsync(packages, Set(2, Package(Zone)), machine);
+        Assert.IsNull(machine.Harness.Manager.Plan.Find(Zone));
+        StringAssert.StartsWith(Assert.ContainsSingle(machine.Deployments.Packages.LeftOut).Reason, "PLAN011");
+    }
+
+    [TestMethod]
     public async Task DeleteState_OnlyOfAPackageThatIsGone()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);

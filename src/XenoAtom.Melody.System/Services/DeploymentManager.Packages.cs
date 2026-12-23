@@ -31,11 +31,14 @@ internal sealed partial class DeploymentManager
     internal Watched<DeploymentState> Apply(PackagePlan next, string owner)
     {
         if (Refusal is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, Refusal);
+        // The same set with other packages left out is another change, such as after the setting strict.
         byte[] json = next.Set.ToJson();
-        if (_lastSet is { } last && last.Set!.ToJson().AsSpan().SequenceEqual(json)) return last.State;
+        string[] leftOut = [.. next.LeftOut.Select(static package => package.Id)];
+        if (_lastSet is { } last && last.Set!.ToJson().AsSpan().SequenceEqual(json) && last.LeftOut.SequenceEqual(leftOut)) return last.State;
         if (Busy is { } busy) throw new JsonRpcException(PackagesErrorCodes.Busy, busy);
         // Packages still names the old set while another one is watched. A restarted updater must wait before restoring it and deleting the uncommitted folders.
-        if (Packages.Set.ToJson().AsSpan().SequenceEqual(json)) return new Watched<DeploymentState>(CreateState(next.Set, string.Empty) with { Result = DeploymentResult.Done });
+        if (Packages.Set.ToJson().AsSpan().SequenceEqual(json) && Packages.LeftOut.Select(static package => package.Id).SequenceEqual(leftOut))
+            return new Watched<DeploymentState>(CreateState(next.Set, string.Empty) with { Result = DeploymentResult.Done });
 
         // Against the installed services: a deployed one differs from them, and stays unless the set changes it.
         DeploymentPlan before = Current;
@@ -62,7 +65,7 @@ internal sealed partial class DeploymentManager
 
         // An app of no target starts for somebody who wants to use it, and not because a set has another version of it. The targets of the image do not change with a set.
         string[] started = [.. changed.Where(id => plan.Plan.Find(id) is { } service && (service.Manifest.Kind != ServiceKind.App || _manager.IsInTarget(id)))];
-        var deployment = new Deployment(next.Set.Number, DeploymentKind.Service, changed.Length > 0 ? string.Join(", ", changed) : "packages", owner) { Set = next.Set, Services = started };
+        var deployment = new Deployment(next.Set.Number, DeploymentKind.Service, changed.Length > 0 ? string.Join(", ", changed) : "packages", owner) { Set = next.Set, LeftOut = leftOut, Services = started };
         deployment.State.Value = CreateState(next.Set, deployment.Target);
         Log.Info($"{deployment.Title} by {owner} begins: {(changed.Length > 0 ? $"{deployment.Target} change" : "no service changes")}.");
         _running = _lastSet = deployment;
@@ -168,8 +171,9 @@ internal sealed partial class DeploymentManager
         rules.AddRange(next.Policy.Rules.Where(rule => next.Plan.Find(rule.Id) is null));
         return new DeploymentPlan(next.Plan with { Services = [.. services] }, next.Policy with { Rules = [.. rules.OrderBy(static rule => rule.Id, StringComparer.Ordinal)] }, null);
 
-        // The folder of a package has the hash of its content in its name, and is never changed.
-        static bool IsSame(ServiceEntry old, ServiceEntry service) => ReferenceEquals(old, service) || (old.Path == service.Path && old.Settings.Count == service.Settings.Count && !old.Settings.Except(service.Settings).Any());
+        // The folder of a package has the hash of its content in its name. melody.update owns it, so what System has read of it counts too.
+        static bool IsSame(ServiceEntry old, ServiceEntry service) => ReferenceEquals(old, service) || (old.Path == service.Path && old.Settings.Count == service.Settings.Count && !old.Settings.Except(service.Settings).Any()
+            && old.Manifest.ToJson() == service.Manifest.ToJson());
 
         static bool IsSameRule(ServiceRule old, ServiceRule rule) => ReferenceEquals(old, rule) || new ServicePolicy { Rules = [old] }.ToJson() == new ServicePolicy { Rules = [rule] }.ToJson();
     }
