@@ -70,13 +70,14 @@ internal static class LinuxTestImage
         """;
 
     /// <summary>
-    /// Gets the names of the test projects in the image.
+    /// Gets the names of the test projects in the image: all of them, or those that <c>MELODY_LINUX_TESTS</c> names.
     /// </summary>
     public static IReadOnlyList<string> Projects { get; } =
     [
         .. typeof(LinuxTestImage).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
             .Where(static metadata => metadata.Key.StartsWith(MetadataPrefix, StringComparison.Ordinal))
             .Select(static metadata => metadata.Key[MetadataPrefix.Length..])
+            .Where(static project => Environment.GetEnvironmentVariable("MELODY_LINUX_TESTS") is not { Length: > 0 } names || names.Split(',').Contains(project, StringComparer.Ordinal))
             .Order(StringComparer.Ordinal),
     ];
 
