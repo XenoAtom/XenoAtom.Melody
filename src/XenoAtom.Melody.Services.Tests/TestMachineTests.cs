@@ -172,6 +172,21 @@ public sealed class TestMachineTests
     }
 
     [TestMethod]
+    public async Task Failure_ResetsConditionsAndCompletesWaitersForFalse()
+    {
+        await using TestMachine machine = await StartAsync();
+        ICounter counter = machine.Open<ICounter>();
+        await counter.AddAsync(100);
+        Assert.IsTrue(machine.GetCondition("counter.full"));
+        Task empty = machine.WaitForConditionAsync("counter.full", false);
+
+        await counter.DoAsync("background");
+        await machine.WaitForFailureAsync();
+        await empty.WaitAsync(s_timeout);
+        Assert.IsFalse(machine.GetCondition("counter.full"));
+    }
+
+    [TestMethod]
     public async Task Stream_GivesOnlyTheLatestValueToASlowReader()
     {
         await using TestMachine machine = await StartAsync();

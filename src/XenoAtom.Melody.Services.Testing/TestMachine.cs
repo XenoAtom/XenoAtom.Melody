@@ -178,9 +178,9 @@ public sealed class TestMachine : IAsyncDisposable
             _waiters.Add(new Waiter(name, value, changed));
         }
 
-        Task first = await Task.WhenAny(changed.Task, process.Host.Ended, Task.Delay(s_timeout)).ConfigureAwait(false);
+        Task first = await Task.WhenAny(changed.Task, process.Ended, Task.Delay(s_timeout)).ConfigureAwait(false);
         if (first == changed.Task || changed.Task.IsCompleted) return;
-        if (first == process.Host.Ended) throw CreateEnded(process, $"so the condition '{name}' cannot become {Format(value)}");
+        if (first == process.Ended) throw CreateEnded(process, $"so the condition '{name}' cannot become {Format(value)}");
         throw new TimeoutException($"The condition '{name}' did not become {Format(value)} in {s_timeout.TotalSeconds:0} seconds.");
     }
 
@@ -192,9 +192,9 @@ public sealed class TestMachine : IAsyncDisposable
     {
         TestProcess process;
         lock (_gate) process = _process;
-        if (await Task.WhenAny(process.Host.Ended, Task.Delay(s_timeout)).ConfigureAwait(false) != process.Host.Ended)
+        if (await Task.WhenAny(process.Ended, Task.Delay(s_timeout)).ConfigureAwait(false) != process.Ended)
             throw new TimeoutException($"The service did not fail in {s_timeout.TotalSeconds:0} seconds.");
-        return await process.Host.Ended.ConfigureAwait(false) ?? throw new InvalidOperationException("The service was stopped and has not failed.");
+        return await process.Ended.ConfigureAwait(false) ?? throw new InvalidOperationException("The service was stopped and has not failed.");
     }
 
     /// <summary>
@@ -227,7 +227,6 @@ public sealed class TestMachine : IAsyncDisposable
         TestProcess process;
         lock (_gate) process = _process;
         await process.StopAsync().ConfigureAwait(false);
-        ResetConditions();
     }
 
     /// <summary>Stops the service if it still runs, and deletes its state directory if the machine has created it.</summary>
@@ -259,7 +258,16 @@ public sealed class TestMachine : IAsyncDisposable
 
     private static string Format(bool value) => value ? "true" : "false";
 
-    private TestProcess CreateProcess() => new(_service, new TestPlatform(_descriptors, _output, _options.Time), _descriptors, _output, _loop, new MachineSystem(this));
+    private TestProcess CreateProcess() => new(_service, new TestPlatform(_descriptors, _output, _options.Time), _descriptors, _output, _loop, new MachineSystem(this), OnProcessEnded);
+
+    private void OnProcessEnded(TestProcess process)
+    {
+        lock (_gate)
+        {
+            // A previous instance can finish failing after RestartAsync has already replaced it.
+            if (ReferenceEquals(_process, process)) ResetConditions();
+        }
+    }
 
     private Task StartProcessAsync(TestProcess process)
     {
@@ -281,14 +289,14 @@ public sealed class TestMachine : IAsyncDisposable
     {
         TestProcess process;
         lock (_gate) process = _process;
-        if (!process.Host.Ended.IsCompleted) return null;
+        if (!process.Ended.IsCompleted) return null;
         InvalidOperationException reason = CreateEnded(process, "so it cannot be called");
         return new JsonRpcException(JsonRpcErrorCodes.Unavailable, reason.Message, reason.InnerException);
     }
 
     private InvalidOperationException CreateEnded(TestProcess process, string consequence)
     {
-        Exception? failure = process.Host.Ended.Result;
+        Exception? failure = process.Ended.Result;
         return new InvalidOperationException($"The service '{_service.Id}' has {(failure is null ? "stopped" : "failed")}, {consequence}{(failure is null ? "." : $": {failure.Message}")}", failure);
     }
 

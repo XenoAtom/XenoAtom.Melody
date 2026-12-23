@@ -423,7 +423,7 @@ A new version is a second interface, `[MelodyContract("sample.clock", 2)]`. The 
 | `Open<T>()` | A client with all permissions of the contract |
 | `Open<T>(permissions: ["sample.clock/set"])` | A client with only these. An empty list tests the refusal. |
 | `Open<T>(new ServiceCaller(…))` | A client that the service sees as this caller |
-| `WaitForConditionAsync`, `GetCondition` | The conditions that the service sets |
+| `WaitForConditionAsync`, `GetCondition` | The conditions that the service sets; they become false when it stops, fails or restarts |
 | `RestartAsync` | Ends the service as a crash does, in the middle of its work, and starts it again. Its state directory and the descriptors that it kept are still there. |
 | `WaitForFailureAsync` | Waits until the service fails, and returns the exception |
 | `StopAsync` | Stops the service as a machine does |
