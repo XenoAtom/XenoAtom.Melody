@@ -416,6 +416,30 @@ public sealed class UpdateServiceTests
     }
 
     [TestMethod]
+    [DataRow("extracted", 0, false)]
+    [DataRow("stored", 0, false)]
+    [DataRow("applied", 0, true)]
+    [DataRow("named", 1, true)]
+    public async Task TestStop_HoldsAChangeAfterItsStep(string step, int current, bool isApplied)
+    {
+        string sha256 = _devlink.Add(new TestPackage().Build());
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using (TestMachine machine = await StartAsync(testStop: step, output: line =>
+        {
+            if (line.Contains($"stops after the step '{step}'", StringComparison.Ordinal)) stopped.TrySetResult();
+        }))
+        {
+            await machine.Open<IUpdate>().InstallPackageAsync(sha256, []);
+            await stopped.Task.WaitAsync(s_timeout);
+        }
+
+        // A test cuts the power there: nothing after the step has happened.
+        Assert.AreEqual(current, new PackageStore(State).ReadCurrentNumber());
+        Assert.AreEqual(step != "extracted", File.Exists(Path.Combine(State, PackageLayout.GetSetPath(1))));
+        Assert.AreEqual(isApplied, _packages.Applied.Any(static set => set.Number == 1));
+    }
+
+    [TestMethod]
     public async Task PackageFromThePc_IsRefusedByAReleaseAndWithStrict()
     {
         string sha256 = _devlink.Add(new TestPackage().Build());
@@ -543,8 +567,14 @@ public sealed class UpdateServiceTests
         return (Encoding.UTF8.GetString(info.ToJson()), os);
     }
 
-    private Task<TestMachine> StartAsync(bool strict = false, long freeSpace = long.MaxValue, TimeSpan? maxApplyWait = null) => TestMachine.StartAsync(
-        new TestMachineOptions { Provide = [_packages, _devlink], StateDirectory = State, Settings = strict ? new Dictionary<string, string> { ["strict"] = "1" } : new Dictionary<string, string>() },
+    private Task<TestMachine> StartAsync(bool strict = false, long freeSpace = long.MaxValue, TimeSpan? maxApplyWait = null, string? testStop = null, Action<string>? output = null) => TestMachine.StartAsync(
+        new TestMachineOptions
+        {
+            Provide = [_packages, _devlink],
+            StateDirectory = State,
+            Settings = new Dictionary<string, string> { [UpdateService.StrictSetting] = strict ? "1" : "0", [UpdateService.TestStopSetting] = testStop ?? string.Empty },
+            Output = output,
+        },
         context => new UpdateService(context, context.Melody.Open<IPackages>(), context.Melody.Open<IDevlink>())
         {
             OpenDescriptor = _devlink.Open,

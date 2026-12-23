@@ -186,7 +186,7 @@ An installation writes in this order, and each file is replaced as a whole:
 4. System applies the set. When a changed service does not work, the old set returns. When the connection breaks, or System is still busy with an earlier change, `melody.update` asks again for up to 60 seconds, and without an answer it asks for the old set.
 5. `current` names the new set.
 
-A step that fails deletes its files at once, so that a full disk does not stay full. After a power cut, the machine has the old set or the new one. **At its start, `melody.update` applies `current` again**, and when it runs, deletes what no kept set needs: older sets, their packages, and what an interrupted installation left behind. Otherwise System may still run a set that was not stored, and only the temporary files go. `undo` makes the previous set the current one again. The number of the set that it leaves is never given again.
+A step that fails deletes its files at once, so that a full disk does not stay full. After a power cut, the machine has the old set or the new one. A boot test proves it: the setting `melody.update:test-stop` holds each change after one step (`extracted` is 2, `stored` 3, `applied` 4, `named` 5), and the test cuts the power there. **At its start, `melody.update` applies `current` again**, and when it runs, deletes what no kept set needs: older sets, their packages, and what an interrupted installation left behind. Otherwise System may still run a set that was not stored, and only the temporary files go. `undo` makes the previous set the current one again. The number of the set that it leaves is never given again.
 
 ## What System Does With a Set
 

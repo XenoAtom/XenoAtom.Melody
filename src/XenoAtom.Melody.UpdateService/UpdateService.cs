@@ -28,11 +28,15 @@ namespace XenoAtom.Melody.UpdateService;
 [MelodyService(PackageLayout.UpdateService, Start = ServiceStart.Boot)]
 [UseStateDirectory]
 [UseSetting(StrictSetting, "1 refuses packages and images from the paired PC, as a release image does. Tests use it to try what a release refuses.", Default = "0")]
+[UseSetting(TestStopSetting, "For a test that cuts the power in the middle of a change: extracted, stored, applied or named stops each change after this step until the service ends. Empty: no stop.", Default = "")]
 [ServiceLimits(MemoryMiB = 256)]
 internal sealed class UpdateService(ServiceContext context, IPackages packages, IDevlink? devlink) : IUpdate, IServiceStart
 {
     /// <summary>The setting that refuses the PC as a source.</summary>
     internal const string StrictSetting = PackageLayout.StrictSetting;
+
+    /// <summary>The setting that stops a change halfway, for a test that cuts the power there.</summary>
+    internal const string TestStopSetting = "test-stop";
 
     /// <summary>How many ended operations are kept for <see cref="WatchAsync"/>.</summary>
     internal const int KeptOperations = 16;
@@ -278,6 +282,7 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
                 string.Join(' ', missing.Select(static right => $"--accept {right.Name}")) + ".");
         }
         if (candidate.Errors.Count > 0) throw new UpdateException(string.Join(' ', candidate.Errors));
+        await StopForTestAsync("extracted", stopping);
         await ChangeAsync(operation, candidate.Set, isNew: true, stopping);
         Finish(operation);
     }
@@ -312,6 +317,7 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         PackagesInfo info = await GetStoredInfoAsync(stopping);
         PackageSet old = await Task.Run(() => Store.ReadSet(Store.ReadCurrentNumber()), stopping);
         PackageSet set = isNew ? await Task.Run(() => StoreNew(target), stopping) : target;
+        await StopForTestAsync("stored", stopping);
         if (info.RunsPackages)
         {
             operation.Value = operation.Value with { Step = UpdateSteps.Applying, Percent = 0 };
@@ -335,13 +341,23 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
             }
         }
 
+        await StopForTestAsync("applied", stopping);
         if (await WriteCurrentAsync(set.Number, stopping) is { } problem)
         {
             if (info.RunsPackages) await PutBackAsync(old, stopping);
             throw new UpdateException($"The new set works, but the disk does not keep it ({problem}), so the old one is back. Free some space on the disk, and try again.");
         }
         _runsCurrent = true;
+        await StopForTestAsync("named", stopping);
         await CleanAsync(keepIncoming: null, stopping);
+    }
+
+    /// <summary>Stops a change for good after the step that the setting <see cref="TestStopSetting"/> names, so that a test cuts the power exactly there. The loop goes on answering.</summary>
+    private async Task StopForTestAsync(string step, CancellationToken stopping)
+    {
+        if (context.GetSetting(TestStopSetting) != step) return;
+        context.Log.Warn($"The change stops after the step '{step}', as the setting {TestStopSetting} says, until the service ends.");
+        await Task.Delay(Timeout.Infinite, stopping);
     }
 
     /// <summary>Names the set that runs. The rename is the commit: when only the flush after it fails, the set is named, and a power cut can still bring back the old one, which System then runs too.</summary>
