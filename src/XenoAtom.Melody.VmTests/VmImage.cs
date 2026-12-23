@@ -75,15 +75,15 @@ public sealed class VmImage
     internal string Folder => System.IO.Path.GetDirectoryName(Files.OsImagePath!)!;
 
     /// <summary>
-    /// Copies the files of an update into a new folder of the test, with more kernel parameters in <c>image.json</c>. The copy has no signature, which only a development image accepts.
+    /// Puts the files of an update into a new folder of the test, with more kernel parameters in <c>image.json</c>. The copy has no signature, which only a development image accepts.
     /// </summary>
     /// <param name="extraArguments">Kernel parameters to add to the command line of the image, or an empty text.</param>
-    /// <returns>The folder, for <see cref="MelodyVm.UpdateAsync(string)"/>.</returns>
+    /// <returns>The folder, for <see cref="MelodyVm.UpdateAsync(string)"/>. Its three large files are links to those of the image: delete one before you write another in its place.</returns>
     internal string Copy(string extraArguments = "")
     {
         string folder = VmTestFolder.Current.NewFolder("image");
         foreach (string name in (string[])[SystemDiskLayout.KernelFileName, SystemDiskLayout.InitramfsFileName, SystemImageInfo.OsFileName])
-            File.Copy(System.IO.Path.Combine(Folder, name), System.IO.Path.Combine(folder, name));
+            FileLinks.LinkOrCopy(System.IO.Path.Combine(Folder, name), System.IO.Path.Combine(folder, name));
         SystemImageInfo image = SystemImageInfo.Parse(File.ReadAllBytes(System.IO.Path.Combine(Folder, SystemDiskLayout.ImageInfoFileName)));
         if (extraArguments.Length > 0) image = image with { CommandLine = $"{image.CommandLine} {extraArguments}" };
         File.WriteAllBytes(System.IO.Path.Combine(folder, SystemDiskLayout.ImageInfoFileName), image.ToJson());
@@ -211,7 +211,8 @@ public sealed class VmImage
     {
         var options = VmRun.Current.CreateOptions(GetFolder(name));
         options.IncludeUefiDataPartition = true;
-        options.DiskSizeMiB = 256;
+        // The data partition receives the three files of an image, 475 MB, and melody.devlink takes files up to half of the free space.
+        options.DiskSizeMiB = 1536;
         Directory.CreateDirectory(options.OutputDirectory);
         var path = Path.Combine(options.OutputDirectory, "disk.img");
         File.Delete(path);

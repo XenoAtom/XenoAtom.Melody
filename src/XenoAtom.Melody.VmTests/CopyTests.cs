@@ -175,6 +175,7 @@ public sealed class CopyTests : VmTest
         string kernelPath = Path.Combine(folder, SystemDiskLayout.KernelFileName), infoPath = Path.Combine(folder, SystemDiskLayout.ImageInfoFileName);
         byte[] kernel = File.ReadAllBytes(kernelPath);
         kernel = kernel[..(kernel.Length / 2)];
+        File.Delete(kernelPath); // A link to the kernel of the image.
         File.WriteAllBytes(kernelPath, kernel);
         File.WriteAllBytes(infoPath, (SystemImageInfo.Parse(File.ReadAllBytes(infoPath)) with { Kernel = SystemImageFile.FromBytes(kernel) }).ToJson());
 
