@@ -46,6 +46,26 @@ public sealed class SystemTestCrashTests
     }
 
     [TestMethod]
+    public async Task AnUpdateStopsAfterTheStepThatIsAsked()
+    {
+        using var stop = new CancellationTokenSource();
+        BootConfig config = BootConfig.Parse("melody.test_crash=update-3");
+        Assert.IsTrue(SystemTestCrash.StopUpdateAsync(config, "dev-1", step: 2, stop.Token).IsCompletedSuccessfully);
+        Task stopped = SystemTestCrash.StopUpdateAsync(config, "dev-1", step: 3, stop.Token);
+        Assert.IsFalse(stopped.IsCompleted);
+        await stop.CancelAsync();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => stopped);
+    }
+
+    [TestMethod]
+    public async Task ASystemWithoutBootLoaderHasNoOtherCopyToUpdate()
+    {
+        var result = await SystemUpdate.RunAsync(BootConfig.Parse("quiet"), "dev-1", "/dev/vdb", extraArguments: null, CancellationToken.None);
+        Assert.IsFalse(result.Succeeded);
+        Assert.Contains("no other copy", result.Message);
+    }
+
+    [TestMethod]
     public void OnlyTheFirstProcessOfABootCrashes()
     {
         string marker = Path.Combine(Path.GetTempPath(), $"melody-test-crash-{Guid.NewGuid():N}");

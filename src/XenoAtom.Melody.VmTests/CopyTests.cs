@@ -2,7 +2,6 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using System.Text;
 using DiscUtils.Fat;
 using XenoAtom.Melody.Storage;
 
@@ -44,6 +43,121 @@ public sealed class CopyTests : VmTest
     }
 
     [TestMethod]
+    public async Task An_update_becomes_the_default()
+    {
+        using var disk = await VmDisk.FromImageAsync();
+        var update = await VmImage.BuildAsync("update");
+        using var source = await VmDisk.FromImageAsync(update);
+
+        // What a power cut in the middle of an earlier update can leave.
+        await disk.EditEspAsync(static esp =>
+        {
+            foreach (var name in (string[])[SystemDiskLayout.ImageInfoFileName, SystemDiskLayout.KernelFileName, SystemDiskLayout.InitramfsFileName])
+                WriteFile(esp, GetPath('B', name), new byte[1 << 20]);
+        }, loseAllocations: true);
+
+        await using (var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = source }))
+        {
+            await vm.Console.WaitForAsync("Copy A of the system runs.");
+            await vm.Console.WaitForAsync("Confirmed active generation");
+            var result = await vm.UpdateAsync("melody.grace_sec=50");
+            Assert.IsTrue(result.Succeeded, result.Message);
+
+            await vm.Console.WaitForAsync("Copy B of the system is on trial.");
+            await vm.Console.WaitForAsync("Copy B of the system is the default one from now on.");
+            await vm.Console.WaitForAsync("DemoApp verification completed: PASS (");
+            Assert.AreEqual(update.GenerationId, (await vm.InspectAsync()).Generation);
+            Assert.Contains("melody.grace_sec=50 melody.esp=", await vm.LogsAsync());
+            Assert.Contains("Update of copy B, step 6 of 6", await vm.LogsAsync(-1));
+
+            await vm.ResetAsync();
+            await vm.Console.WaitForAsync("Copy B of the system runs.");
+            await vm.Console.WaitForAsync("Confirmed active generation");
+            Assert.Contains("Update of copy B, step 6 of 6", await vm.LogsAsync(-2));
+        }
+
+        // The default belongs to the disk, and not to the firmware.
+        disk.ForgetFirmware();
+        await using var again = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk });
+        await again.Console.WaitForAsync("Copy B of the system runs.");
+        await again.Console.WaitForAsync("Confirmed active generation");
+    }
+
+    [TestMethod]
+    [DataRow("rdinit=/missing", "Kernel panic - not syncing")]
+    [DataRow("melody.test_crash=system-start", "exited before readiness")]
+    [DataRow("melody.test_crash=hang melody.watchdog_sec=5", "Stopping PID 1 as melody.test_crash=hang asks.")]
+    public async Task A_broken_copy_is_abandoned(string arguments, string failure)
+    {
+        using var disk = await VmDisk.FromImageAsync();
+        using var source = await VmDisk.FromImageAsync(await VmImage.BuildAsync("update"));
+        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = source, ExpectPanic = true });
+        await vm.Console.WaitForAsync("Confirmed active generation");
+        var result = await vm.UpdateAsync(arguments);
+        Assert.IsTrue(result.Succeeded, result.Message);
+
+        await vm.Console.WaitForAsync("Starting copy B");
+        await vm.Console.WaitForAsync(failure);
+        await AssertCopyAIsBackAsync(vm, "Copy A of the system runs.");
+    }
+
+    [TestMethod]
+    public async Task A_copy_with_a_damaged_kernel_is_abandoned()
+    {
+        using var disk = await VmDisk.FromImageAsync();
+        using var source = await VmDisk.FromImageAsync(await VmImage.BuildAsync("update"));
+        await source.EditEspAsync(static esp =>
+        {
+            // Half a kernel, with a description that fits.
+            byte[] kernel;
+            using (var file = esp.OpenFile(GetPath('A', SystemDiskLayout.KernelFileName), FileMode.Open, FileAccess.ReadWrite))
+            {
+                kernel = new byte[file.Length / 2];
+                file.ReadExactly(kernel);
+                file.SetLength(kernel.Length);
+            }
+
+            var path = GetPath('A', SystemDiskLayout.ImageInfoFileName);
+            var image = SystemImageInfo.Parse(ReadFile(esp, path));
+            WriteFile(esp, path, (image with { Kernel = SystemImageFile.FromBytes(kernel) }).ToJson());
+        });
+
+        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = source, ExpectPanic = true });
+        await vm.Console.WaitForAsync("Confirmed active generation");
+        var result = await vm.UpdateAsync();
+        Assert.IsTrue(result.Succeeded, result.Message);
+        await vm.Console.WaitForAsync("Starting copy B");
+        await AssertCopyAIsBackAsync(vm, "Copy B of the system was ordered, but it cannot be started");
+    }
+
+    [TestMethod]
+    public async Task A_power_cut_during_an_update_starts_a_copy_that_works()
+    {
+        const int stepCount = 6;
+        using var disk = await VmDisk.FromImageAsync();
+        using var source = await VmDisk.FromImageAsync(await VmImage.BuildAsync("update"));
+        for (var step = 1; step <= stepCount; step++)
+        {
+            Task update;
+            await using (var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = source, KernelArguments = [$"melody.test_crash=update-{step}"] }))
+            {
+                // Also after the power cut of the step before.
+                await vm.Console.WaitForAsync("Copy A of the system runs.");
+                await vm.Console.WaitForAsync("Confirmed active generation");
+                update = vm.UpdateAsync();
+                await vm.Console.WaitForAsync($"Stopping the update after step {step}");
+            }
+
+            await Assert.ThrowsAsync<Exception>(() => update);
+        }
+
+        // The last step was the order for copy B, which is complete.
+        await using var last = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk });
+        await last.Console.WaitForAsync("Copy B of the system is on trial.");
+        await last.Console.WaitForAsync("Copy B of the system is the default one from now on.");
+    }
+
+    [TestMethod]
     public async Task A_kernel_panic_leaves_its_log()
     {
         using var disk = await VmDisk.FromImageAsync();
@@ -61,20 +175,33 @@ public sealed class CopyTests : VmTest
         Assert.Contains("Crashing the kernel as melody.test_crash=kernel asks.", crashes);
     }
 
-    private static string GetPath(char copy, string file) => $"{SystemDiskLayout.GetCopyFolder(copy)}/{file}".TrimEnd('/').Replace('/', '\\');
-
-    private static string ReadArguments(FatFileSystem esp, char copy)
+    private static async Task AssertCopyAIsBackAsync(MelodyVm vm, string firstMessage)
     {
-        using var reader = new StreamReader(esp.OpenFile(GetPath(copy, SystemDiskLayout.BootConfigFileName), FileMode.Open, FileAccess.Read), Encoding.ASCII);
-        const string key = "cmdline=";
-        return reader.ReadToEnd().Split('\n').Single(static line => line.StartsWith(key, StringComparison.Ordinal))[key.Length..];
+        await vm.Console.WaitForAsync(firstMessage);
+        await vm.Console.WaitForAsync("Confirmed active generation");
+        Assert.Contains("did not pass its trial", await vm.LogsAsync());
     }
 
-    private static void WriteArguments(FatFileSystem esp, char copy, string arguments)
+    private static string GetPath(char copy, string file) => $"{SystemDiskLayout.GetCopyFolder(copy)}/{file}".TrimEnd('/').Replace('/', '\\');
+
+    private static string ReadArguments(FatFileSystem esp, char copy) =>
+        SystemDiskLayout.ReadCommandLine(ReadFile(esp, GetPath(copy, SystemDiskLayout.BootConfigFileName)));
+
+    private static void WriteArguments(FatFileSystem esp, char copy, string arguments) =>
+        WriteFile(esp, GetPath(copy, SystemDiskLayout.BootConfigFileName), SystemDiskLayout.CreateBootConfig(copy, arguments));
+
+    private static byte[] ReadFile(FatFileSystem esp, string path)
     {
-        var path = GetPath(copy, SystemDiskLayout.BootConfigFileName);
+        using var file = esp.OpenFile(path, FileMode.Open, FileAccess.Read);
+        var content = new byte[file.Length];
+        file.ReadExactly(content);
+        return content;
+    }
+
+    private static void WriteFile(FatFileSystem esp, string path, byte[] content)
+    {
         if (esp.FileExists(path)) esp.DeleteFile(path);
         using var file = esp.OpenFile(path, FileMode.CreateNew, FileAccess.Write);
-        file.Write(SystemDiskLayout.CreateBootConfig(copy, arguments));
+        file.Write(content);
     }
 }

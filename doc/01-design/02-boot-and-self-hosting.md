@@ -171,6 +171,7 @@ Until Stage 2 is ready, PID 1 counts panics, not individual records or oopses. P
 | `melody.test_crash=system-start` | Crash Stage 2 on purpose before it is ready, each time, to test the [recovery](#generations-and-recovery) |
 | `melody.test_crash=system-hang` | Stage 2 never gets ready, to test that PID 1 stops it after `melody.grace_sec` |
 | `melody.test_crash=system-ready` | Crash Stage 2 on purpose one second after it is ready, once per boot, to test its restart and the [crash reports](#crash-reports) |
+| `melody.test_crash=update-N` | Stop an [update](#writing-the-other-copy) for ever after its step N, or after the order with `update-6`, to cut the power there |
 | `melody.test_crash=log-service` | Kill the [log service](#log-service) one second after Stage 2 is ready, once per boot, to test its restart |
 
 With `,<generation>` after `system-start`, `system-ready`, `log-service` or `kernel`, only the Stage 2 of that generation follows it. `melody-builder dev --append` sets these switches, and the [boot tests](06-build-qemu-and-mcp.md#boot-tests) use them.
@@ -262,6 +263,26 @@ melody/b/…
 - When the loader or the firmware hangs before the kernel has taken control, the timer of the firmware resets the machine after 5 minutes.
 
 PID 1 reads both parameters. `melody.os=auto` then means the partition of this copy on the disk with this ESP, and nothing else: another disk with Melody does not matter. When two disks have the same GUIDs, because one is a copy of the other, PID 1 takes the first one and logs an error.
+
+### Writing the Other Copy
+
+`SystemCopies.WriteOtherAsync` replaces the copy that does not run. Each step is on the disk before the next one begins, so after an interruption at any moment the copy that runs starts again, and the next update begins from the start.
+
+| | Step | The other copy |
+| :---: | :--- | :--- |
+| 1 | Check the architecture, the command line and the sizes | As before |
+| 2 | Delete `boot.cfg`, then all its other files | Does not exist |
+| 3 | Write the image to its partition, then the kernel, the initramfs and `image.json` | Does not exist |
+| 4 | Read all of it from the disk, not from the memory of the kernel, and compare the SHA-256 | Does not exist |
+| 5 | Write `boot.cfg.new`, and rename it to `boot.cfg` | Can start |
+
+- **Only the default copy can write the other one.** While the default does not start, the other copy is the one that the machine needs. The kernel also refuses to open the partition of the running image for writing, because it is mounted.
+- **A new start for the image:** Step 2 also deletes the [boot records](#generations-and-recovery) of the other images. An image that failed before and is written again gets all its attempts.
+- **What an interruption leaves on the EFI system partition** can be files whose space is marked as free, because FAT writes both separately. So no file is written over, and the partition is mounted with `errors=continue`: otherwise Linux makes it read-only at the first such file. The builder creates the folders of both copies, and an update never changes them.
+- **The source** is an `ISystemImageSource`. The only one is `SystemDiskSource`: the default copy of another disk with Melody, which is opened read-only.
+- **The order for the trial comes last.** When the firmware refuses it, the update ends with an error and the default stays.
+
+The operation `update` of the development channel does all of this and restarts the machine. The [boot tests](06-build-qemu-and-mcp.md#boot-tests) use it.
 
 ### A Copy on Trial
 

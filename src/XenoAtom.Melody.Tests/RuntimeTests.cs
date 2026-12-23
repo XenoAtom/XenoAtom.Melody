@@ -944,6 +944,8 @@ public sealed class RuntimeTests
     [DataRow("melody.test_crash=log-service", "log-service", null, false)]
     [DataRow("melody.test_crash=system-hang", "system-hang", null, false)]
     [DataRow("melody.test_crash=system-other", null, null, false)]
+    [DataRow("melody.test_crash=update-6", "update-6", null, false)]
+    [DataRow("melody.test_crash=update-7", null, null, false)]
     public void BootConfig_ReadsTheSwitchesForTests(string commandLine, string? testCrash, string? generation, bool recovery)
     {
         BootConfig config = BootConfig.Parse(commandLine);

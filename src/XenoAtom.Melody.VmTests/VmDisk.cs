@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -90,8 +91,9 @@ public sealed class VmDisk : IDisposable
     /// Changes or reads the files on the EFI system partition. No machine may use the disk at that time.
     /// </summary>
     /// <param name="edit">Gets the file system. Its paths have <c>\</c> between the names.</param>
+    /// <param name="loseAllocations">Whether the allocation table stays as it was, as when the power goes after the directories were written: the space of the new files is still free.</param>
     /// <exception cref="InvalidOperationException">The disk was not created with <see cref="FromImageAsync"/>.</exception>
-    public async Task EditEspAsync(Action<FatFileSystem> edit)
+    public async Task EditEspAsync(Action<FatFileSystem> edit, bool loseAllocations = false)
     {
         ArgumentNullException.ThrowIfNull(edit);
         if (_origin is null) throw new InvalidOperationException("Only a disk that was created from an image has a known EFI system partition.");
@@ -103,7 +105,14 @@ public sealed class VmDisk : IDisposable
         try
         {
             await RunQemuImgAsync(["convert", "--image-opts", partition, "-O", "raw", esp], _folder.CancellationToken);
+            var allocations = loseAllocations ? ReadAllocations(esp) : default;
             using (var fat = new FatFileSystem(new FileStream(esp, FileMode.Open, FileAccess.ReadWrite, FileShare.None), Ownership.Dispose)) edit(fat);
+            if (loseAllocations)
+            {
+                using var raw = new FileStream(esp, FileMode.Open, FileAccess.Write, FileShare.None) { Position = allocations.Offset };
+                raw.Write(allocations.Content);
+            }
+
             await RunQemuImgAsync(["convert", "-n", "-f", "raw", esp, "--target-image-opts", partition], _folder.CancellationToken);
         }
         finally
@@ -147,6 +156,19 @@ public sealed class VmDisk : IDisposable
     {
         VmTestFolder.DeleteFile(Path);
         VmTestFolder.DeleteFile(FirmwareVarsPath);
+    }
+
+    private static (long Offset, byte[] Content) ReadAllocations(string esp)
+    {
+        using var file = File.OpenRead(esp);
+        Span<byte> boot = stackalloc byte[512];
+        file.ReadExactly(boot);
+        int sectorSize = BinaryPrimitives.ReadUInt16LittleEndian(boot[11..]);
+        var content = new byte[boot[16] * BinaryPrimitives.ReadUInt32LittleEndian(boot[36..]) * sectorSize];
+        file.Position = BinaryPrimitives.ReadUInt16LittleEndian(boot[14..]) * sectorSize;
+        var offset = file.Position;
+        file.ReadExactly(content);
+        return (offset, content);
     }
 
     private static async Task RunQemuImgAsync(IEnumerable<string> arguments, CancellationToken cancellationToken)

@@ -149,7 +149,7 @@ They become the feature `watchdog` of `InitramfsFeatureCatalog`. `efivarfs` goes
 public sealed class SystemCopies
 {
     /// <summary>Opens the copies on the disk that was started, and keeps its ESP mounted until it is disposed.</summary>
-    public static SystemCopies Open(BootCopy current, IReadOnlyList<BlockDeviceInfo> disks, string trialFolder);
+    public static SystemCopies Open(BootCopy current, IReadOnlyList<BlockDeviceInfo> disks, GenerationStore generations);
 
     public SystemCopy Current { get; }
     public SystemCopy Other { get; }
@@ -157,7 +157,7 @@ public sealed class SystemCopies
 
     public void ConfirmCurrent();                       // PID 1
     public void StartOtherOnce();                       // Writes trial.json, then the firmware variable
-    public Task WriteOtherAsync(ISystemImageSource source, IProgress<long>? progress, CancellationToken cancellationToken);
+    public Task WriteOtherAsync(ISystemImageSource source, Func<SystemCopyStep, Task>? onStep, CancellationToken cancellationToken);
 }
 
 public sealed record SystemCopy(char Letter, string OsDevicePath, bool CanStart, SystemImageInfo? Image);   // CanStart: boot.cfg exists. Image: its image.json
@@ -166,14 +166,16 @@ public sealed record SystemCopy(char Letter, string OsDevicePath, bool CanStart,
 `WriteOtherAsync` has five steps, each one finished on the disk (`fsync`, `syncfs`) before the next:
 
 1. Check that the image fits and has the right architecture. Nothing is changed yet.
-2. Delete `boot.cfg`. From now on this copy cannot start.
+2. Delete `boot.cfg`. From now on this copy cannot start. Then delete its other files, because a power cut can leave files on FAT that nobody can write to, and the boot records of all images but the running one, so that an image that failed before gets a real trial when it is written again.
 3. Write the image to the partition, then kernel, initramfs and `image.json`.
 4. Read all of it back from the disk, not from the cache (`BLKFLSBUF`, `POSIX_FADV_DONTNEED`), and compare the hashes.
 5. Write `boot.cfg.new` and rename it to `boot.cfg`.
 
-`ISystemImageSource` has one implementation in this plan: **another disk with Melody**, read-only. It takes the files and the partition of its default copy. That is what the tests use, and later also a USB stick with a new version. Plan 10 adds the network.
+It refuses to begin when the running copy is not the default one: then the other copy is the one that the machine needs. `onStep` runs after each step, where the boot tests stop an update (`melody.test_crash=update-1` to `update-6`, the last one after the order).
 
-The operation `update` of the development channel (`MelodyGuestChannelClient.UpdateAsync(disk, extraArguments)`) writes the other copy, orders it once, and restarts. `extraArguments` are added to the `cmdline` of the new copy: with them a test makes a broken copy out of a good image. Plan 10 replaces this operation by a service.
+`ISystemImageSource` (the description, the command line and three streams) has one implementation in this plan, `SystemDiskSource`: **another disk with Melody**, read-only. It takes the files and the partition of its default copy. That is what the tests use, and later also a USB stick with a new version. Plan 10 adds the network.
+
+The operation `update` of the development channel (`MelodyGuestChannelClient.UpdateAsync(disk, extraArguments)`) writes the other copy, orders it once, and restarts: System ends with the code 76, and PID 1 stops everything and resets the machine. `extraArguments` are added to the `cmdline` of the new copy: with them a test makes a broken copy out of a good image. Plan 10 replaces this operation by a service.
 
 The variable needs one new class:
 
@@ -202,8 +204,8 @@ public static LinuxResult Delete(string name, Guid vendor);
 - [x] 4. **A generation belongs to its image.** `GenerationStore` gets the id and the folder of the image. Delete what the table names. The test `Goes_back_when_a_new_generation_fails` of plan 1 becomes `A_failing_System_ends_in_recovery`: the console shows the reason.
 - [x] 5. **PID 1 chooses, tries and confirms.** `BootConfig.Copy`, `ResolveOsImageDevice`, `LeaveTrial`, `ConfirmCurrent`, `trial.json`, `rollback`. `EfiVariables` with a test on Melody's kernel.
 - [x] 6. **The watchdog.** `XenoAtom.Linux/Devices/Watchdog.cs`, the modules, the loop of PID 1. New values of `melody.test_crash`: `hang` (the loop of PID 1 stops) and `kernel` (a kernel panic after System is ready).
-- [ ] 7. **Writing a copy.** `SystemCopies.WriteOtherAsync`, the source "another disk", the operation `update`. Then the other boot tests.
-- [ ] 8. **Documents.** `02-boot-and-self-hosting.md`: disk, loader, trial, watchdog, kernel parameters. `01-architecture.md`: the sentence on generations. `06-build-qemu-and-mcp.md`: UEFI in the boot tests. `07-open-questions.md`: what is answered.
+- [x] 7. **Writing a copy.** `SystemCopies.WriteOtherAsync`, the source "another disk", the operation `update`. Then the other boot tests.
+- [x] 8. **Documents.** `02-boot-and-self-hosting.md`: disk, loader, trial, watchdog, kernel parameters. `01-architecture.md`: the sentence on generations. `06-build-qemu-and-mcp.md`: UEFI in the boot tests. `07-open-questions.md`: what is answered.
 
 ## How it is verified
 
@@ -259,7 +261,7 @@ Also on Windows: `SystemCopies` with a disk in a file, stopped after each write.
 
 - **The old version may find data of the new one.** A service may change its files only in a way that the version before still reads. Plan 10 writes this rule in its guide.
 - **A machine without a watchdog** needs somebody to press the button when the new copy hangs. Then A starts.
-- **Bad firmware.** When the variable cannot be written, the update ends with an error and nothing has changed.
+- **Bad firmware.** When the variable cannot be written, the update ends with an error, and the default stays.
 - **Two disks with the same GUIDs** (a cloned disk): PID 1 takes the first one and logs an error.
 
 ## Out of scope

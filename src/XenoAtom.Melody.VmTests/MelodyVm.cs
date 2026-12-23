@@ -37,6 +37,7 @@ public sealed class MelodyVm : IAsyncDisposable
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan UpdateTimeout = TimeSpan.FromMinutes(2);
 
     private readonly VmTestFolder _testFolder;
     private readonly QemuRunner _runner;
@@ -161,6 +162,22 @@ public sealed class MelodyVm : IAsyncDisposable
         var stream = await ConnectAsync(DevChannelEndpoint, timeout.Token);
         await using var client = new MelodyGuestChannelClient(stream);
         return (await client.LogsAsync(boot, warningsOnly, count: 1000, timeout.Token)).Text;
+    }
+
+    /// <summary>
+    /// Has System write the copy of the system that does not run, from <see cref="VmOptions.SecondDisk"/>. After a success, the machine
+    /// restarts to try it once.
+    /// </summary>
+    /// <param name="extraArguments">Kernel parameters for the new copy, or <see langword="null"/>.</param>
+    /// <returns>The answer of System.</returns>
+    /// <exception cref="OperationCanceledException">System did not answer.</exception>
+    /// <exception cref="AssertFailedException">QEMU ended. The message has the last lines of the console.</exception>
+    public async Task<GuestUpdateResult> UpdateAsync(string? extraArguments = null)
+    {
+        using var timeout = CreateTimeout(UpdateTimeout * _timeoutFactor);
+        var stream = await ConnectAsync(DevChannelEndpoint, timeout.Token);
+        await using var client = new MelodyGuestChannelClient(stream);
+        return await client.UpdateAsync("/dev/vdb", extraArguments, timeout.Token);
     }
 
     /// <summary>

@@ -24,7 +24,7 @@ flowchart BT
 ```
 
 - **APIs do not enforce security:** Confinement must hold when apps bypass Melody and call BCL/native APIs.
-- **Bootstrap stays small:** Boot, reaping, build/activation supervision, recovery. No graphics or embedded CoreCLR in PID 1.
+- **Bootstrap stays small:** Boot, reaping, build/activation supervision, recovery, the [trial of an update](02-boot-and-self-hosting.md#a-copy-on-trial) and the hardware watchdog. No graphics or embedded CoreCLR in PID 1.
 - **System is initially trusted:** Broker, display and input share a process, not isolation. Split services when contracts stabilize.
 - **Kernel UAPI is not libc ABI:** Use per-architecture kernel layouts, not POSIX/libc-private structs. The CLR/BCL still use libc.
 - **Graphics bindings are separate:** Local Vulkan/DRM/GBM bindings have no `XenoAtom.Interop.musl` dependency; native libraries still need matching libc/architecture.
@@ -57,7 +57,7 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `src/native/xenoatom_linux` | Freestanding (`-nostdlib`, zero `DT_NEEDED`) C/assembly syscall & safe-spawn shim (`libxenoatom_linux.so`) for `x86_64` and `aarch64`; compiled incrementally by `XenoAtom.Linux.csproj` on Linux and cross-compiled via cached Zig in `XenoAtom.Melody.Builder` |
 | `XenoAtom.Linux` / `.Tests` | Linux UAPI with runtime feature probing, owned FDs (`OwnedFd`), safe spawn, `io_uring`, Landlock, seccomp, netlink, DRM/evdev bindings, ABI and Linux integration tests |
 | `XenoAtom.Linux.CodeGen` / `.Tests` | Spec-driven generator & drift verifier (`src/XenoAtom.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`, `uapi-spec.json` pinned to Linux `v7.3`) validating managed and native syscalls, ioctls, and UAPI struct layouts |
-| `XenoAtom.Melody` / `.Tests` | Core OS libraries: capability broker, policy engine, `SOCK_SEQPACKET` + `SCM_RIGHTS` IPC, sealed `memfd` SPSC ring, atomic generation store, offline build worker, `DeviceManager` / `ModuleLoader`, `evdev` input, and guest dev-channel protocol |
+| `XenoAtom.Melody` / `.Tests` | Core OS libraries: capability broker, policy engine, `SOCK_SEQPACKET` + `SCM_RIGHTS` IPC, sealed `memfd` SPSC ring, atomic generation store, [the two copies of the system](02-boot-and-self-hosting.md#two-copies-of-the-system) on a disk, offline build worker, `DeviceManager` / `ModuleLoader`, `evdev` input, and guest dev-channel protocol |
 | `XenoAtom.Melody.Bootstrap` / `.Tests` | Permanent Stage 1 NativeAOT PID 1 (`/init`); cross-published directly from Windows, Linux, or macOS via cached Zig + Alpine `musl`/`libgcc` |
 | `XenoAtom.Melody.LogService` / `.Tests` | NativeAOT [log service](02-boot-and-self-hosting.md#log-service) (`/usr/lib/melody/melody-log`): stores the messages of all processes with `XenoAtom.Interop.sqlite` and the SQLite library of Alpine |
 | `XenoAtom.Melody.Graphics` / `.Tests` | Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain`, `GbmVulkanSwapchain`, `VulkanQualification`), interactive V1 diagnostic UI, and V1b client surface protocol |

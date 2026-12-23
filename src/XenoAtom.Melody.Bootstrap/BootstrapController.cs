@@ -61,6 +61,9 @@ public sealed class BootstrapController
     /// <summary>Exit code returned by Stage 2 (<c>XenoAtom.Melody.System</c>) to request an in-place live rebuild without crash rollback.</summary>
     public const int RebuildRequestedExitCode = 75;
 
+    /// <summary>Exit code returned by Stage 2 (<c>XenoAtom.Melody.System</c>) to request a restart of the machine, for example after an update.</summary>
+    public const int MachineRestartRequestedExitCode = 76;
+
     // How often a wait of PID 1 tells the watchdog that it goes on.
     private static readonly TimeSpan WaitInterval = TimeSpan.FromSeconds(1);
 
@@ -500,6 +503,14 @@ public sealed class BootstrapController
                             await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
                         }
 
+                        return;
+                    }
+
+                    if (exitCode == MachineRestartRequestedExitCode)
+                    {
+                        SupervisorLog.Info($"Stage 2 generation '{generationId}' requested a restart of the machine (exitCode={exitCode}).");
+                        if (!ranWell) ForgetFailures();
+                        RequestShutdown(RebootCommand.Restart);
                         return;
                     }
 

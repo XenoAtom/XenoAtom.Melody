@@ -75,6 +75,8 @@ internal sealed partial class MelodyIndentedJsonContext : JsonSerializerContext
 [JsonSerializable(typeof(GuestSyncFileAck))]
 [JsonSerializable(typeof(GuestRebuildRequestPayload))]
 [JsonSerializable(typeof(GuestRebuildResult))]
+[JsonSerializable(typeof(GuestUpdateRequestPayload))]
+[JsonSerializable(typeof(GuestUpdateResult))]
 internal sealed partial class GuestChannelJsonContext : JsonSerializerContext
 {
 }

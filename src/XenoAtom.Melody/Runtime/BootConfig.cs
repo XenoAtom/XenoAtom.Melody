@@ -169,7 +169,7 @@ public sealed class BootConfig
     /// <c>native</c>, PID 1 crashes instead of starting Stage 2. With <c>hang</c>, it stops there. With <c>system-start</c>, Stage 2
     /// crashes before it is ready, each time. With <c>system-hang</c>, it never gets ready. With <c>system-ready</c>, it crashes one
     /// second after it is ready, once per boot. With <c>log-service</c>, it then kills the log service instead, and with <c>kernel</c>
-    /// it brings the kernel down.
+    /// it brings the kernel down. With <c>update-1</c> to <c>update-6</c>, it stops for ever after this step of an update.
     /// </summary>
     public string? TestCrash { get; }
 
@@ -366,7 +366,8 @@ public sealed class BootConfig
                 case "melody.test_crash":
                     int separator = value.IndexOf(',');
                     string crash = separator < 0 ? value : value[..separator];
-                    if (value is "managed" or "native" or "hang" || crash is "system-start" or "system-hang" or "system-ready" or "log-service" or "kernel")
+                    if (value is "managed" or "native" or "hang" || crash is "system-start" or "system-hang" or "system-ready" or "log-service" or "kernel" ||
+                        crash is ['u', 'p', 'd', 'a', 't', 'e', '-', >= '1' and <= '6'])
                     {
                         testCrash = crash;
                         testCrashGeneration = separator < 0 ? null : value[(separator + 1)..];
