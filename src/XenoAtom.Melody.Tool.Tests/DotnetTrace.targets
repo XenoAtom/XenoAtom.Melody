@@ -1,0 +1,7 @@
+<Project>
+  <!-- The real dotnet-trace for a test project: its package is only downloaded, and TraceTool.cs finds its files. -->
+  <ItemGroup>
+    <PackageDownload Include="dotnet-trace" Version="[$(DotnetTraceVersion)]" />
+    <AssemblyMetadata Include="DotnetTrace" Value="$(NuGetPackageRoot)dotnet-trace/$(DotnetTraceVersion)/tools/net8.0/any/dotnet-trace.dll" />
+  </ItemGroup>
+</Project>

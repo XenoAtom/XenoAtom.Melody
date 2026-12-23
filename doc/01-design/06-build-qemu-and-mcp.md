@@ -204,6 +204,7 @@ string status = await again.Console.RunAsync("status");
 | `service_list`, `service_why`, `service_log`, `service_restart`, `service_settings`, `service_set`, `service_deploy`, `service_undeploy` | The services, and new versions of them and of System |
 | `contract_list`, `contract_describe`, `contract_call` | Any contract of a machine, so a new service needs no new tool |
 | `crash_list`, `crash_get`, `boot_trace` | Why something has failed, and when each service has started |
+| `service_trace` | The functions in which a service spends its time, with the `dotnet-trace` of the PC |
 | `screen_capture`, `screen_key`, `screen_type`, `screen_pointer` | The screen, the keyboard and the pointer of a VM, over QMP |
 
 - **What a tool offers:** [`McpTools.txt`](../../src/XenoAtom.Melody.Tool.Tests/McpTools.txt) has each tool with its description and parameters. A test compares it with the server, so that a change of them is seen.

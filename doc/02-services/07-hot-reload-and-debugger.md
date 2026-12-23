@@ -59,4 +59,6 @@ dotnet-trace report <file>.nettrace topN -n 20
 
 A thread that waits counts as well. So let the service work while you record it, for example with `melody call`.
 
+**An agent** does all this with the tool `service_trace` of [`melody mcp`](04-from-the-pc.md#for-an-agent). It uses the `dotnet-trace` of your PC, and never installs it. `MELODY_DOTNET_TRACE` names the program, or its `dotnet-trace.dll`, when it is not in your `PATH`. The traces are in the folder `traces` beside [the key of your PC](04-from-the-pc.md#who-gets-in), and stay there until you delete them.
+
 **From a test or a program**, `MelodyDevice` has the same: `EnsureDiagnosticsAsync` starts a service again when it has to, and `OpenDiagnosticPort` opens the port until you dispose it.

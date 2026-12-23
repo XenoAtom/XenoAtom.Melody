@@ -48,6 +48,7 @@ internal sealed record ToolError(string Error, string NextStep)
 [JsonSerializable(typeof(McpError))]
 [JsonSerializable(typeof(McpScreen))]
 [JsonSerializable(typeof(OpenPort))]
+[JsonSerializable(typeof(RecordedTrace))]
 [JsonSerializable(typeof(ServiceChange))]
 [JsonSerializable(typeof(ServiceReport))]
 [JsonSerializable(typeof(ServiceSetting[]))]
