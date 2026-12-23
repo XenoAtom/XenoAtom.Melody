@@ -183,7 +183,7 @@ public sealed partial class MelodyToolTests
         home.Deploy.Watch = static _ => new[] { FakeDeploy.Create(DeploymentResult.Undone, "undoing") with { Error = "It has ended.", CrashReport = "7", MissingGrant = "new Grant()" } }.ToAsyncEnumerable();
         (exitCode, output, _) = await ToolHome.RunAsync(["deploy", folder]);
         Assert.AreEqual(1, exitCode);
-        Assert.StartsWith("test.sample is not deployed. The version from before is back. It has ended.", output);
+        Assert.StartsWith("The deployment of test.sample failed. It has ended.", output);
         Assert.Contains("melody crashes 7", output);
         Assert.DoesNotContain("new Grant()", output, "It says that the new version runs.");
         (exitCode, output, _) = await ToolHome.RunAsync(["deploy", folder, "--json"]);
@@ -193,6 +193,24 @@ public sealed partial class MelodyToolTests
         Assert.AreEqual(1, exitCode);
         Assert.Contains("has no service.json", JsonElement.Parse(error).GetProperty("error").GetString()!);
         Assert.Contains("bin/Debug", JsonElement.Parse(error).GetProperty("nextStep").GetString()!);
+    }
+
+    [TestMethod]
+    [DataRow(DeploymentKind.Service)]
+    [DataRow(DeploymentKind.Generation)]
+    public void AFailedDeployment_DoesNotPromiseThatRollbackWorked(DeploymentKind kind)
+    {
+        DeploymentState state = FakeDeploy.Create(DeploymentResult.Undone, "undoing") with
+        {
+            Kind = kind,
+            Target = kind == DeploymentKind.Service ? "test.sample" : "dev-next",
+            Error = "The version from before does not start either.",
+        };
+        string text = ToolText.Format(state);
+        Assert.DoesNotContain("The version from before is back.", text);
+        Assert.Contains(state.Error, text);
+        Assert.Contains(kind == DeploymentKind.Service ? "melody services why test.sample" : "melody boot", text);
+        if (kind == DeploymentKind.Generation) Assert.DoesNotContain("melody services why dev-next", text);
     }
 
     [TestMethod]

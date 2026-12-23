@@ -184,8 +184,10 @@ public sealed partial class MelodyMcpTests
             error = await agent.CallAsync(tool, isError: true);
             Assert.Contains("not a virtual machine", error.GetProperty("error").GetString()!);
         }
-        error = await agent.CallAsync("service_deploy", new() { ["folder"] = home.Machine.Folder, ["system"] = true }, isError: true);
+        // A temporary folder can be inside the checkout. The filesystem root is outside the sources without creating anything there.
+        error = await agent.CallAsync("service_deploy", new() { ["folder"] = Path.GetPathRoot(home.Machine.Folder), ["system"] = true }, isError: true);
         Assert.Contains("is not in the sources of Melody", error.GetProperty("error").GetString()!);
+        Assert.IsEmpty(home.Deploy.Requests);
     }
 
     /// <summary>An error that names a command, or a tool which does not exist, does not help an agent.</summary>

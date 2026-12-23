@@ -156,8 +156,8 @@ public sealed partial class MelodyDevice
             }
             catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.NotFound)
             {
-                throw new MelodyDeviceException($"{Name} does not know the deployment {deployment} anymore, because it has started again. What was deployed is gone, and the installed version runs.",
-                    $"'melody boot --device {Name}' tells why it has started, and 'melody crashes --device {Name}' lists the crashes. Then deploy again.", exception);
+                throw new MelodyDeviceException($"{Name} no longer knows deployment {deployment}. System may have restarted or discarded its older deployment records; the deployment's outcome is unknown.",
+                    $"'melody services --device {Name}' shows what runs now, 'melody boot --device {Name}' shows how it started, and 'melody crashes --device {Name}' lists the crashes. Check them before deploying again.", exception);
             }
 
             if (TimeProvider.System.GetElapsedTime(lastSeen) > maxAbsence)

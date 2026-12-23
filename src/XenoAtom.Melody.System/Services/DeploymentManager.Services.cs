@@ -11,6 +11,9 @@ namespace XenoAtom.Melody.SystemHost;
 // Another version of a service.
 internal sealed partial class DeploymentManager
 {
+    // A door can fail while another deployment owns the plan. It waits here without ending System.
+    private readonly HashSet<string> _doorsToRestore = [];
+
     private async Task<string?> DeployServiceAsync(Deployment deployment, DeploymentRequest request)
     {
         // Before the copy, because the memory was counted without what is left of earlier ones.
@@ -167,14 +170,28 @@ internal sealed partial class DeploymentManager
     /// </summary>
     private void CheckDoors()
     {
-        if (_running is not null) return;
         foreach (string service in s_doors)
         {
-            if (!IsDeployed(service)) continue;
+            if (!IsDeployed(service))
+            {
+                _doorsToRestore.Remove(service);
+                continue;
+            }
             ServiceExplanation now = _manager.Explain(service, 0);
 
             // A process that hangs in the kernel still has its port.
-            if (now.Status is not { State: ServiceState.Failed, ProcessId: null }) continue;
+            if (!_doorsToRestore.Contains(service) && now.Status is not { State: ServiceState.Failed, ProcessId: null }) continue;
+            if (_running is { } running)
+            {
+                if (running.Target != service && now.Status is { State: ServiceState.Failed, ProcessId: null })
+                {
+                    // Clear the fatal state before SystemReporter sees it. The other deployment must finish before this one changes the plan.
+                    _doorsToRestore.Add(service);
+                    _ = StopAsync(service);
+                }
+                continue;
+            }
+            _doorsToRestore.Remove(service);
             Deployment deployment = _deployments.FindLast(deployment => deployment.Target == service && deployment.State.Value.Result == DeploymentResult.Done) ?? Begin(DeploymentKind.Service, service, SystemContracts.Provider);
             _running = deployment;
             _ = RunAsync(deployment, () => OpenDoorAsync(deployment, now.LastFailure));

@@ -8,7 +8,7 @@ namespace XenoAtom.Melody.Contracts;
 
 /// <summary>
 /// Replaces a service or System itself while the machine runs. System offers it, only in a development image. A deployment belongs to System and not to the connection of the one who started it. It
-/// ends in one of two ways: the new version works, or the old one is back.
+/// reports success when the new version works; otherwise it attempts to restore the old one. <see cref="DeploymentState.Error"/> also reports a failure to restore it.
 /// </summary>
 [MelodyContract("melody.deploy", 1, Json = typeof(DeployJson))]
 public interface IDeploy
@@ -121,7 +121,7 @@ public sealed record DeployedFile(string Path, string Sha256, long Length);
 /// <param name="Result">How it ended.</param>
 /// <param name="Step">What System does now, or did last, for people, such as <c>starting</c>. Later versions can have others.</param>
 /// <param name="NeedsConfirmation">Whether System waits for <see cref="IDeploy.ConfirmAsync"/> now. A tool calls it over a new connection, which proves that the PC still reaches the machine.</param>
-/// <param name="Error">Why it was undone, or <see langword="null"/>.</param>
+/// <param name="Error">Why the deployment failed, including any failure to restore the previous version, or <see langword="null"/>.</param>
 /// <param name="MissingGrant">The line that the image needs to have this service, or <see langword="null"/> when the image grants it already.</param>
 /// <param name="Messages">The latest messages of the service since the start of the new version, 16 KiB at most.</param>
 /// <param name="CrashReport">The id of the report about a crash of the new version, or <see langword="null"/>.</param>
@@ -138,7 +138,7 @@ public enum DeploymentResult
     /// <summary>The new version works.</summary>
     Done = 1,
 
-    /// <summary>The version from before is back.</summary>
+    /// <summary>The deployment failed. <see cref="DeploymentState.Error"/> also says when the previous version could not be restored.</summary>
     Undone = 2,
 }
 
