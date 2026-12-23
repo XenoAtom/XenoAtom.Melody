@@ -21,6 +21,7 @@ internal delegate Task<Stream> OpenDeployedFile(string sha256, CancellationToken
 /// <param name="sharedFolder">The folder for the frameworks of added generations, <c>/melody/shared</c>.</param>
 /// <param name="imageFrameworks">The folder with the frameworks of the image, <c>/usr/dotnet/shared</c>.</param>
 /// <param name="generations">The generations of the machine, <c>/melody/bin</c>, with the one of the image.</param>
+/// <param name="getFreeSpace">Gets how many bytes the disk with the generations has left, or <see langword="null"/> to ask it.</param>
 /// <remarks>
 /// <para>A service is in <c>&lt;service&gt;/&lt;number&gt;/</c>. So its next version never writes into the folder from which it runs.</para>
 /// <para>
@@ -30,7 +31,7 @@ internal delegate Task<Stream> OpenDeployedFile(string sha256, CancellationToken
 /// <para>What is written or deleted has the name <c>.deploy-…</c> meanwhile, beside the final place and not below it. PID 1 looks at no such folder.</para>
 /// <para>Nothing of it runs on the loop, except the opening of the sources.</para>
 /// </remarks>
-internal sealed class DeploymentStorage(string servicesFolder, string sharedFolder, string imageFrameworks, GenerationStore generations)
+internal sealed class DeploymentStorage(string servicesFolder, string sharedFolder, string imageFrameworks, GenerationStore generations, Func<long>? getFreeSpace = null)
 {
     /// <summary>The folder in memory for services on a machine.</summary>
     internal const string ServicesFolder = "/run/melody/dev";
@@ -38,6 +39,10 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
     /// <summary>The beginning of the name of a folder that is not complete.</summary>
     internal const string StagingPrefix = ".deploy-";
 
+    /// <summary>What a new generation leaves free on the disk: the log, the boot record and the states of the services need it.</summary>
+    internal const long MinFreeSpace = 32 * MiB;
+
+    private const long MiB = 1024 * 1024;
     private const int BufferSize = 128 * 1024;
     private const UnixFileMode FolderMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
     private const UnixFileMode FileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
@@ -96,26 +101,39 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
 
     /// <summary>
     /// Installs a generation, so that PID 1 can start it. Before that, it deletes the earlier deployed ones, except those that run, that a boot record names, or that are the same. The generation of
-    /// the image is already there.
+    /// the image is already there. When it fails, nothing of the new one stays on the disk.
     /// </summary>
     /// <param name="id">The id of the generation.</param>
     /// <param name="running">The generation that runs.</param>
     /// <param name="files">The files, which <see cref="DeploymentCheck"/> has checked.</param>
     /// <param name="open">Opens the files.</param>
     /// <exception cref="InvalidDataException">A copy is not what the request says, or the generation is not valid.</exception>
-    /// <exception cref="IOException">A file cannot be written.</exception>
+    /// <exception cref="IOException">The disk has too little space, or a file cannot be written.</exception>
     internal async Task InstallGenerationAsync(string id, string running, DeployedFile[] files, OpenDeployedFile open)
     {
         if (id == generations.ImageGenerationId) return;
         string version = DeploymentCheck.GetFrameworkVersion(files);
+        await Task.Run(() => CleanGenerations([id, running], version));
+        try
+        {
+            await InstallAsync(id, running, version, files, open);
+        }
+        catch
+        {
+            await Task.Run(() => CleanGenerations([running], string.Empty));
+            throw;
+        }
+    }
+
+    private async Task InstallAsync(string id, string running, string version, DeployedFile[] files, OpenDeployedFile open)
+    {
         string binPrefix = $"bin/{GenerationStore.GenerationPrefix}{id}/";
         string sharedPrefix = $"shared/{MelodySharedFrameworkInfo.DefaultFrameworkName}/{version}/";
         string stagedGeneration = Path.Combine(generations.RootDirectory, StagingPrefix + id);
         string stagedFramework = Path.Combine(sharedFolder, StagingPrefix + version);
-        await Task.Run(() => CleanGenerations([id, running], version));
 
         // First the generation, because its manifest tells what the framework has to be.
-        await WriteAsync(stagedGeneration, Select(files, binPrefix), open);
+        await StageAsync(stagedGeneration, Select(files, binPrefix), open);
         MelodyGenerationManifest manifest = await Task.Run(() => ReadManifest(stagedGeneration, id, version, Select(files, binPrefix)));
 
         // A version of the image is the one that runs, whatever else has the same name.
@@ -124,7 +142,7 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
         string framework = Path.Combine(_frameworks, version);
         if (!isInImage && !await Task.Run(() => HasFramework(framework, manifest)))
         {
-            await WriteAsync(stagedFramework, Select(files, sharedPrefix), open);
+            await StageAsync(stagedFramework, Select(files, sharedPrefix), open);
             await Task.Run(() => Install(stagedFramework, framework));
         }
 
@@ -200,6 +218,9 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
         }
     }
 
+    /// <summary>Deletes what is not complete, and the deployed generations and frameworks that nobody needs.</summary>
+    /// <param name="kept">Generations that stay, besides those of the boot records.</param>
+    /// <param name="version">A framework that stays, besides those of the generations. It can be empty.</param>
     private void CleanGenerations(string[] kept, string version)
     {
         foreach (string parent in (string[])[generations.RootDirectory, sharedFolder])
@@ -244,6 +265,21 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
             Log.Warn($"No framework is deleted, because the manifest of {generation} cannot be read: {exception.Message}");
             return null;
         }
+    }
+
+    /// <summary>Copies files to the disk, if it has the space for them.</summary>
+    private async Task StageAsync(string folder, DeployedFile[] files, OpenDeployedFile open)
+    {
+        long free = await Task.Run(() =>
+        {
+            string parent = Path.GetDirectoryName(folder)!;
+            CreateFolder(parent);
+            return getFreeSpace?.Invoke() ?? new DriveInfo(parent).AvailableFreeSpace;
+        });
+        long needed = files.Sum(static file => file.Length);
+        if (free < needed + MinFreeSpace)
+            throw new IOException($"The disk of the machine has {free / MiB} MiB left. The generation needs {(needed + MiB - 1) / MiB} MiB, and {MinFreeSpace / MiB} MiB have to stay free for the log and the state of the machine. Make space on the disk, or use a larger one.");
+        await WriteAsync(folder, files, open);
     }
 
     private static async Task WriteAsync(string folder, DeployedFile[] files, OpenDeployedFile open)

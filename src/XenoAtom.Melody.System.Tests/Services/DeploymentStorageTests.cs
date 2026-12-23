@@ -90,13 +90,30 @@ public sealed class DeploymentStorageTests
             await Assert.ThrowsExactlyAsync<IOException>(() => InstallAsync(request, open: hash => left-- > 0 ? new MemoryStream(_folders.Stored[hash]) : throw new IOException("The end.")));
             AssertGenerations();
             AssertFrameworks();
+
+            // It would take the space of the log and of the boot record.
+            AssertNothingIsLeft();
         }
 
-        // The next one removes what is left, and works.
+        // After a power loss, the next one removes what is left.
+        Directory.CreateDirectory($"{_folders.Melody}/bin/.deploy-new/services");
+        Directory.CreateDirectory($"{_folders.Melody}/shared/.deploy-{V2}");
         await InstallAsync(_folders.CreateGeneration("next", V2));
         AssertGenerations("next");
-        Assert.IsEmpty(Directory.GetDirectories($"{_folders.Melody}/bin", ".*"));
-        Assert.IsEmpty(Directory.GetDirectories($"{_folders.Melody}/shared", ".*"));
+        AssertNothingIsLeft();
+    }
+
+    [TestMethod]
+    public async Task FullDisk_RefusesAGeneration_BeforeItIsFull()
+    {
+        _folders.AddImageGeneration("image", V1);
+        DeploymentRequest request = _folders.CreateGeneration("new", V2);
+        long needed = request.Files.Where(static file => file.Path.StartsWith("bin/", StringComparison.Ordinal)).Sum(static file => file.Length) + DeploymentStorage.MinFreeSpace;
+        StringAssert.Contains((await Assert.ThrowsExactlyAsync<IOException>(() => InstallAsync(request, freeSpace: needed - 1))).Message, "The disk of the machine has 32 MiB left. The generation needs 1 MiB, and 32 MiB have to stay free");
+        AssertGenerations();
+        AssertNothingIsLeft();
+        await InstallAsync(request, freeSpace: needed);
+        AssertGenerations("new");
     }
 
     [TestMethod]
@@ -164,10 +181,10 @@ public sealed class DeploymentStorageTests
         Task<Stream> OpenAsync(string hash, CancellationToken cancellationToken) => Task.FromResult<Stream>(new MemoryStream(_folders.Stored[hash]));
     }
 
-    private Task InstallAsync(DeploymentRequest request, string running = "image", Func<string, Stream>? open = null)
+    private Task InstallAsync(DeploymentRequest request, string running = "image", Func<string, Stream>? open = null, long? freeSpace = null)
     {
         Assert.IsNull(DeploymentCheck.FindProblem(request, 0));
-        return _folders.CreateStorage().InstallGenerationAsync(request.Id, running, request.Files, (hash, _) => Task.FromResult(open?.Invoke(hash) ?? new MemoryStream(_folders.Stored[hash])));
+        return _folders.CreateStorage(freeSpace).InstallGenerationAsync(request.Id, running, request.Files, (hash, _) => Task.FromResult(open?.Invoke(hash) ?? new MemoryStream(_folders.Stored[hash])));
     }
 
     /// <summary>Does what PID 1 does after the confirmation.</summary>
@@ -178,6 +195,12 @@ public sealed class DeploymentStorageTests
         var generations = new GenerationStore($"{_folders.Melody}/bin") { SharedFrameworksRoot = $"{_folders.Melody}/shared" };
         generations.UseImage($"{_folders.Melody}/../image/bin");
         return generations;
+    }
+
+    private void AssertNothingIsLeft()
+    {
+        CollectionAssert.AreEqual(Array.Empty<string>(), GetNames($"{_folders.Melody}/bin", ".*"));
+        CollectionAssert.AreEqual(Array.Empty<string>(), GetNames($"{_folders.Melody}/shared", ".*"));
     }
 
     private void AssertGenerations(params string[] expected) => CollectionAssert.AreEqual(expected.Select(static id => "gen-" + id).ToArray(), GetNames($"{_folders.Melody}/bin", "gen-*"));

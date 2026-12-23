@@ -29,7 +29,9 @@ internal sealed class DeploymentFolders : IDisposable
     /// <summary>Gets the files that the PC has sent, by their hash.</summary>
     internal Dictionary<string, byte[]> Stored { get; } = [];
 
-    internal DeploymentStorage CreateStorage() => new(Services, $"{Melody}/shared", ImageFrameworks, OpenGenerations());
+    /// <summary>Opens the files of the deployments.</summary>
+    /// <param name="freeSpace">What the disk has left, or <see langword="null"/> for the one of this computer.</param>
+    internal DeploymentStorage CreateStorage(long? freeSpace = null) => new(Services, $"{Melody}/shared", ImageFrameworks, OpenGenerations(), freeSpace is { } space ? () => space : null);
 
     /// <summary>Opens the generations as PID 1 does it.</summary>
     internal GenerationStore OpenGenerations()
