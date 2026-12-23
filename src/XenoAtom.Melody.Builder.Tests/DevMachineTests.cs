@@ -62,6 +62,17 @@ public sealed class DevMachineTests
     });
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void RunningFolder_WithATrailingSeparator_IsStillInUse(bool storedWithSeparator) => WithMachines((folder, store, key) =>
+    {
+        string vmFolder = Path.Combine(folder, "vm");
+        using DevMachine machine = DevMachine.Pair(null, vmFolder, store, key);
+        machine.Save(DevMachine.Describe(CreatePlan(storedWithSeparator ? vmFolder + Path.DirectorySeparatorChar : vmFolder), Environment.ProcessId)!);
+        Assert.ThrowsExactly<ArgumentException>(() => DevMachine.Pair("other", storedWithSeparator ? vmFolder : vmFolder + Path.DirectorySeparatorChar, store, key));
+    });
+
+    [TestMethod]
     public void TwoVms_HaveTwoNames() => WithMachines((folder, store, key) =>
     {
         // A process that runs as long as the test.

@@ -44,11 +44,12 @@ internal sealed class DevMachine : IDisposable
     /// <exception cref="MelodyDeviceException">Another program does not finish with the machines.</exception>
     internal static DevMachine Pair(string? name, string folder, DeviceStore store, PcKey key)
     {
-        folder = Path.GetFullPath(folder);
+        folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
 
         // Two programs can look for a free name at the same moment.
         using IDisposable @lock = store.Lock();
-        if (store.List().FirstOrDefault(device => device.Vm is { IsRunning: true } vm && Path.GetFullPath(vm.Folder).Equals(folder, StringComparison.OrdinalIgnoreCase)) is { } running)
+        if (store.List().FirstOrDefault(device => device.Vm is { IsRunning: true } vm &&
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(vm.Folder)).Equals(folder, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) is { } running)
         {
             throw new ArgumentException($"{running.Name} already runs in the folder '{folder}'. End it with 'melody vm stop --device {running.Name}', or choose another folder with --out.");
         }
