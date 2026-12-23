@@ -12,7 +12,7 @@ using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.SystemHost;
 
-/// <summary>Compiles System from the sources on the machine, with <c>melody.mode=selfhost</c>. This generation works meanwhile.</summary>
+/// <summary>Compiles System from the sources on the machine, with <c>melody.mode=selfhost</c>, and tests the SDK that does it. This generation works meanwhile.</summary>
 /// <remarks>Any thread can use it.</remarks>
 internal sealed class SystemCompiler
 {
@@ -161,6 +161,25 @@ internal sealed class SystemCompiler
             string end = output.Trim();
             Log.Error($"The sources were not compiled: {(end.Length <= MaxLoggedOutput ? end : end[^MaxLoggedOutput..])}");
             return new RebuildResult(false, null, clock.Elapsed, KeepEnd(output));
+        }
+    }
+
+    /// <summary>Compiles a small program with the SDK and runs it. A build runs before or after it.</summary>
+    /// <param name="cancellationToken">Ends the test.</param>
+    /// <returns>Whether the SDK works, or why it does not.</returns>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
+    internal async Task<SdkTestResult> TestSdkAsync(CancellationToken cancellationToken)
+    {
+        await _turn.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            (bool succeeded, string output) = await _worker.TestSdkAsync(cancellationToken).ConfigureAwait(false);
+            return new SdkTestResult(succeeded, clock.Elapsed, KeepEnd(output));
+        }
+        finally
+        {
+            _turn.Release();
         }
     }
 

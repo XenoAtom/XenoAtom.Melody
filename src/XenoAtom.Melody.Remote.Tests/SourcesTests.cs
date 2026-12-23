@@ -109,5 +109,7 @@ public sealed class SourcesTests
         }
 
         public Task<RebuildResult> RebuildAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<SdkTestResult> TestSdkAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 }

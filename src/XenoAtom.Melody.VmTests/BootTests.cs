@@ -130,6 +130,8 @@ public sealed partial class BootTests : VmTest
         ISelfHost selfHost = vm.Open<ISelfHost>();
         RebuildResult result = await selfHost.RebuildAsync();
         Assert.AreEqual((false, null, "The machine has no sources."), (result.Succeeded, result.Generation, result.Output));
+        SdkTestResult sdk = await selfHost.TestSdkAsync();
+        Assert.AreEqual((false, "There is no .NET SDK in '/usr/dotnet'."), (sdk.Succeeded, sdk.Output));
 
         var folder = Directory.CreateDirectory(Path.Combine(vm.Folder, "sources", "XenoAtom.Melody.System")).Parent!.FullName;
         await File.WriteAllTextAsync(Path.Combine(folder, "XenoAtom.Melody.System", "XenoAtom.Melody.System.csproj"), "<Project />");

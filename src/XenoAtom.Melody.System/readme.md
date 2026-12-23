@@ -14,6 +14,5 @@ Stage 2 of Melody. It starts, connects and watches the [services and apps](../..
 
 - **The loop of the services** is one thread, and all state of `Services/` belongs to it. What can wait, such as starting a process or closing a descriptor that a service has sent, runs elsewhere.
 - **The end:** The first call of `RequestShutdown` says how the machine ends, and which generation starts next. In the setup and rescue mode, the host has 4 seconds for its own end, or System goes on without it.
-- **The test of the SDK** runs a compiler with `LinuxConfinedBuildProcessRunner`, in a sandbox without a network that sees only its own folder.
 
 The tests of `Services/` run on Windows too, with processes that a test plays. Those in `XenoAtom.Melody.VmTests` start the real system.

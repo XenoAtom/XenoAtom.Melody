@@ -22,6 +22,7 @@ public sealed class SystemCompilerTests : IBuildProcessRunner
     private int _builds;
     private int _running;
     private Func<CancellationToken, Task<BuildProcessResult>>? _build;
+    private Func<BuildProcessInvocation, BuildProcessResult>? _step;
 
     public SystemCompilerTests()
     {
@@ -136,6 +137,43 @@ public sealed class SystemCompilerTests : IBuildProcessRunner
     }
 
     [TestMethod]
+    [DataRow("Restore")]
+    [DataRow("Build")]
+    [DataRow("Run")]
+    [DataRow("")]
+    public async Task SdkTest_TellsWhichStepFails(string failing)
+    {
+        // It needs no sources.
+        Directory.Delete(_options.SourceDirectory, recursive: true);
+        string[] steps = ["Restore", "Build", "Run"];
+        var calls = new List<string>();
+        _step = invocation =>
+        {
+            string name = steps[calls.Count];
+            calls.Add(name);
+            Assert.AreEqual(name, invocation.Arguments[0] switch { "restore" => "Restore", "build" => "Build", _ => "Run" });
+            Assert.IsEmpty(invocation.ReadOnlyPaths);
+            Assert.StartsWith(Assert.ContainsSingle(invocation.WritablePaths), invocation.WorkingDirectory);
+            Assert.IsTrue(File.Exists(Path.Combine(invocation.WorkingDirectory, "Program.cs")));
+            return name == failing ? new BuildProcessResult(1, "no memory", false) : new BuildProcessResult(0, $"{name} is fine.", false);
+        };
+
+        SdkTestResult result = await Compiler("image").TestSdkAsync(TestContext.CancellationToken);
+        Assert.AreEqual(failing.Length == 0, result.Succeeded, result.Output);
+        Assert.AreSequenceEqual(failing.Length == 0 ? steps : steps.TakeWhile(step => step != failing).Append(failing), calls);
+        Assert.EndsWith(failing.Length == 0 ? "Run is fine.\n" : $"no memory\n{failing} step failed with exit code 1.", result.Output);
+        Assert.IsEmpty(Directory.GetFileSystemEntries(_options.WorkRootDirectory));
+    }
+
+    [TestMethod]
+    public async Task SdkTest_WithoutAnSdk_SaysSo()
+    {
+        Directory.Delete(_options.DotnetRoot, recursive: true);
+        SdkTestResult result = await Compiler("image").TestSdkAsync(TestContext.CancellationToken);
+        Assert.AreEqual((false, $"There is no .NET SDK in '{_options.DotnetRoot}'."), (result.Succeeded, result.Output));
+    }
+
+    [TestMethod]
     public async Task EndOfSystem_EndsTheBuild()
     {
         using var end = new CancellationTokenSource();
@@ -200,6 +238,7 @@ public sealed class SystemCompilerTests : IBuildProcessRunner
 
     async Task<BuildProcessResult> IBuildProcessRunner.RunAsync(BuildProcessInvocation invocation, CancellationToken cancellationToken)
     {
+        if (_step is not null) return _step(invocation);
         BuildProcessResult result = _build is null ? new BuildProcessResult(0, "", false) : await _build(cancellationToken);
         if (invocation.Arguments[0] != "build" || result.ExitCode != 0) return result;
         _builds++;
