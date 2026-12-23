@@ -215,6 +215,37 @@ public sealed class LogServerTests
     }
 
     [TestMethod]
+    public void PacketsThatAreNotStoredLeaveTheSocketToo()
+    {
+        using var source = new TestSource();
+        using LogServer server = Open();
+        server.AddSource(Create("bad", 66), source.Copy());
+        Assert.IsTrue(source.TrySend([1]));
+        server.Run(commit: true, completeKernel: false);
+        // The note about invalid messages is stored, so these cause no new one. System waits until the socket of a process that has ended is empty.
+        Assert.IsTrue(source.TrySend([1, 2, 3]));
+        Assert.IsTrue(source.TrySend(new byte[LogServiceProtocol.MaxPacketSize + 1]));
+        source.Close();
+        LogTurn turn = server.Run(commit: false, completeKernel: false);
+        Assert.IsGreaterThan(0, source.WaitingBytes);
+        Assert.IsTrue(turn.HasOpenSources);
+        Thread.Sleep((int)Math.Max(turn.WakeAt - Environment.TickCount64, 0));
+        Assert.IsFalse(server.Run(commit: false, completeKernel: false).HasOpenSources);
+        Assert.AreEqual(0, source.WaitingBytes);
+
+        // The same for those over the limit.
+        using var noisy = new TestSource();
+        server.AddSource(Create("noisy", 6), noisy.Copy());
+        for (int sent = 0; sent < RateLimit.MaxMessages + 100; server.Run(commit: false, completeKernel: false))
+        {
+            while (sent < RateLimit.MaxMessages + 100 && noisy.TrySend(1)) sent++;
+        }
+
+        server.Run(commit: true, completeKernel: false);
+        Assert.AreEqual(0, noisy.WaitingBytes);
+    }
+
+    [TestMethod]
     public void EmptyPacketsBeforeTheEndHideNoMessage()
     {
         using var source = new TestSource();
