@@ -305,7 +305,6 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(folder, FolderMode);
     }
 
-
     private static void TryDelete(string folder)
     {
         try
