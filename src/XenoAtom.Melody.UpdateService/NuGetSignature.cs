@@ -85,7 +85,7 @@ internal static class NuGetSignature
             }
             signer.CheckSignature(verifySignatureOnly: true);
         }
-        catch (CryptographicException exception)
+        catch (Exception exception) when (exception is CryptographicException || (exception is ArgumentException && OperatingSystem.IsMacOS())) // From .NET on macOS, for a damaged key.
         {
             throw new InvalidDataException($"Its signature is not valid: {exception.Message}", exception);
         }

@@ -29,6 +29,8 @@ public sealed class ServicePackageTests
     public static async Task PackAsync(TestContext context)
     {
         s_folder = Directory.CreateTempSubdirectory("melody-service-package-").FullName;
+        // This is a link on macOS. MSBuild compares paths as texts, and would leave the folder of a file out when it sees both forms.
+        if (OperatingSystem.IsMacOS() && s_folder.StartsWith("/var/", StringComparison.Ordinal)) s_folder = "/private" + s_folder;
         string source = Path.Combine(GetMetadata("MelodySdkDirectory"), "..", ".."), configuration = GetMetadata("Configuration");
         MelodyPackages packages = await MelodyPackages.PackAsync(s_folder, Path.Combine(source, "XenoAtom.Melody.slnx"), configuration, context.CancellationToken);
         s_project = WriteProject(packages);

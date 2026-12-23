@@ -4,6 +4,7 @@
 
 using System;
 using System.IO;
+using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.Builder.Alpine;
 
@@ -13,7 +14,7 @@ internal static class HostPathSafety
 {
     internal static void RejectLinks(string path)
     {
-        for (var current = Path.GetFullPath(path); !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
+        for (var current = HostPath.GetFullPath(path); !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
         {
             FileAttributes attributes;
             try { attributes = File.GetAttributes(current); }

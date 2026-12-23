@@ -12,11 +12,12 @@ using XenoAtom.Linux.FileSystem;
 namespace XenoAtom.Melody.Runtime;
 
 // Keep directory identity stable while walking. Linux uses descriptor-relative
-// openat2; Windows pins every ancestor against rename/reparse changes.
+// openat2; Windows pins every ancestor against rename/reparse changes. macOS, which
+// only builds and tests, refuses links when it opens a path, but pins no ancestor.
 internal sealed partial class SecureDirectory : IDisposable
 {
     private readonly OwnedFd? _fd;
-    private readonly List<SafeFileHandle> _windowsPins = [];
+    private readonly List<SafeFileHandle> _pins = [];
     internal string PathName { get; }
     internal string AccessPath { get; }
 
@@ -41,12 +42,13 @@ internal sealed partial class SecureDirectory : IDisposable
                 foreach (string ancestor in ancestors)
                 {
                     var handle = OpenWindows(ancestor, 0, directory: true);
-                    _windowsPins.Add(handle);
+                    _pins.Add(handle);
                 }
             }
             catch { Dispose(); throw; }
         }
-        else throw new PlatformNotSupportedException("Secure filesystem operations require Linux or Windows.");
+        else if (OperatingSystem.IsMacOS()) _pins.Add(OpenMacOS(PathName, directory: true));
+        else throw new PlatformNotSupportedException("Secure filesystem operations require Linux, Windows or macOS.");
     }
 
     private SecureDirectory(string path, OwnedFd fd)
@@ -85,6 +87,7 @@ internal sealed partial class SecureDirectory : IDisposable
             }
             handle = new SafeFileHandle((nint)fd.Detach(), ownsHandle: true);
         }
+        else if (OperatingSystem.IsMacOS()) handle = OpenMacOS(Path.Combine(PathName, name), directory: false);
         else handle = OpenWindows(Path.Combine(PathName, name), 0x80000000, directory: false);
         try { return new FileStream(handle, FileAccess.Read); }
         catch { handle.Dispose(); throw; }
@@ -198,6 +201,26 @@ internal sealed partial class SecureDirectory : IDisposable
         catch { handle.Dispose(); throw; }
     }
 
+    private static SafeFileHandle OpenMacOS(string path, bool directory)
+    {
+        const int NonBlocking = 0x4, Directory = 0x100000, CloExec = 0x1000000, NoFollowAny = 0x20000000; // Read only is 0.
+        var handle = new SafeFileHandle(Open(HostPath.GetFullPath(path), NonBlocking | CloExec | NoFollowAny | (directory ? Directory : 0)), ownsHandle: true);
+        if (handle.IsInvalid)
+        {
+            int error = Marshal.GetLastPInvokeError();
+            handle.Dispose();
+            const int TooManyLinks = 62; // ELOOP: one of the names is a link.
+            if (error == TooManyLinks) throw new UnauthorizedAccessException("Links, reparse points and unexpected file types are not permitted.");
+            throw new IOException($"Cannot open '{path}'.", new Win32Exception(error));
+        }
+        if (directory || handle.Type == FileHandleType.RegularFile) return handle;
+        handle.Dispose();
+        throw new IOException("Only regular source files are supported.");
+    }
+
+    [LibraryImport("libc", EntryPoint = "open", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int Open(string path, int flags);
+
     [LibraryImport("kernel32.dll", EntryPoint = "CreateFileW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     private static partial SafeFileHandle CreateFile(string path, uint access, uint share, nint security, uint disposition, uint flags, nint template);
 
@@ -207,7 +230,7 @@ internal sealed partial class SecureDirectory : IDisposable
     public void Dispose()
     {
         _fd?.Dispose();
-        foreach (var handle in _windowsPins) handle.Dispose();
-        _windowsPins.Clear();
+        foreach (var handle in _pins) handle.Dispose();
+        _pins.Clear();
     }
 }
