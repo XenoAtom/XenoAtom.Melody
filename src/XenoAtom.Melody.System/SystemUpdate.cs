@@ -59,7 +59,7 @@ internal static class SystemUpdate
 
             var clock = Stopwatch.StartNew();
             await copies.WriteOtherAsync(source, step => StepDoneAsync((int)step, step.ToString()), cancellationToken).ConfigureAwait(false);
-            copies.StartOtherOnce();
+            copies.StartOtherOnce(waitForPc: false);
             await StepDoneAsync(OrderStep, "Ordered").ConfigureAwait(false);
             return new DiskUpdate(other.ToString(), source.Image.Version, source.Image.Generation);
 

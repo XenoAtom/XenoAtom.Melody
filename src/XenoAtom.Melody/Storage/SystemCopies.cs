@@ -308,16 +308,17 @@ public sealed class SystemCopies : IDisposable
     /// <summary>
     /// Orders that the boot loader starts the other copy at the next start, and only at that one.
     /// </summary>
+    /// <param name="waitForPc">Whether the copy only counts as working after the PC has confirmed it. See <see cref="SystemTrial.WaitForPc"/>.</param>
     /// <exception cref="InvalidOperationException">The other copy cannot start, or it is the default one, which starts after any reset.</exception>
     /// <exception cref="IOException">The trial cannot be stored.</exception>
     /// <exception cref="LinuxException">The firmware does not take the order.</exception>
-    public void StartOtherOnce()
+    public void StartOtherOnce(bool waitForPc)
     {
         if (!Other.CanStart) throw new InvalidOperationException($"Copy {Other.Letter} of the system does not exist.");
         if (Default != Current.Letter) throw new InvalidOperationException($"Copy {Other.Letter} of the system is the default one, so it cannot be tried.");
 
         // The file first: after a power cut between both, the log has one trial too many, and not a start that nobody can explain.
-        new SystemTrial(Other.Letter, Other.Image?.Generation, DateTimeOffset.UtcNow).Save(_generations.RootDirectory);
+        new SystemTrial(Other.Letter, Other.Image?.Generation, DateTimeOffset.UtcNow) { WaitForPc = waitForPc }.Save(_generations.RootDirectory);
         try
         {
             WriteOrder(Other.Letter, _espPartition);

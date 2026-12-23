@@ -111,18 +111,18 @@ public sealed class SystemCopiesTests
         File.WriteAllText(GetPath('B', SystemDiskLayout.BootConfigFileName), settings);
         using SystemCopies copies = Open('A');
         Assert.AreEqual(canStart, copies.Other.CanStart);
-        if (!canStart) Assert.ThrowsExactly<InvalidOperationException>(copies.StartOtherOnce);
+        if (!canStart) Assert.ThrowsExactly<InvalidOperationException>(() => copies.StartOtherOnce(waitForPc: false));
     }
 
     [TestMethod]
     public void The_order_is_stored_after_its_trial()
     {
         WriteCopy('B', "os-2");
-        using (SystemCopies copies = Open('A')) copies.StartOtherOnce();
+        using (SystemCopies copies = Open('A')) copies.StartOtherOnce(waitForPc: true);
 
         CollectionAssert.AreEqual(new[] { $"order B on {Esp}, trial of B" }, _events);
         Assert.AreEqual("os-2", SystemTrial.Load(Trial)?.Generation);
-        Assert.IsFalse(SystemTrial.Load(Trial)!.Failed);
+        Assert.AreEqual((false, true), (SystemTrial.Load(Trial)!.Failed, SystemTrial.Load(Trial)!.WaitForPc));
         Assert.AreEqual((byte)'A', File.ReadAllBytes(Path.Combine(_root, "esp", SystemDiskLayout.DefaultFile))[0]);
     }
 
@@ -131,18 +131,18 @@ public sealed class SystemCopiesTests
     {
         WriteCopy('B', "os-2");
         using SystemCopies copies = Open('A', static (_, _) => throw new LinuxException(LinuxError.IOError, "order"));
-        Assert.ThrowsExactly<LinuxException>(copies.StartOtherOnce);
+        Assert.ThrowsExactly<LinuxException>(() => copies.StartOtherOnce(waitForPc: false));
         Assert.IsNull(SystemTrial.Load(Trial));
     }
 
     [TestMethod]
     public void Only_a_complete_copy_that_is_not_the_default_one_is_tried()
     {
-        using (SystemCopies copies = Open('A')) Assert.ThrowsExactly<InvalidOperationException>(copies.StartOtherOnce);
+        using (SystemCopies copies = Open('A')) Assert.ThrowsExactly<InvalidOperationException>(() => copies.StartOtherOnce(waitForPc: false));
 
         // B runs once, so A already starts after any reset. An order for A would be no trial.
         WriteCopy('B', "os-2");
-        using (SystemCopies copies = Open('B')) Assert.ThrowsExactly<InvalidOperationException>(copies.StartOtherOnce);
+        using (SystemCopies copies = Open('B')) Assert.ThrowsExactly<InvalidOperationException>(() => copies.StartOtherOnce(waitForPc: false));
         Assert.IsEmpty(_events);
         Assert.IsNull(SystemTrial.Load(Trial));
     }
@@ -178,7 +178,7 @@ public sealed class SystemCopiesTests
             await copies.WriteOtherAsync(new TestImage("os-2"), step => { steps.Add(step); return Task.CompletedTask; });
             Assert.IsTrue(copies.Other.CanStart);
             Assert.AreEqual("os-2", copies.Other.Image?.Generation);
-            copies.StartOtherOnce();
+            copies.StartOtherOnce(waitForPc: false);
         }
 
         CollectionAssert.AreEqual(Enum.GetValues<SystemCopyStep>(), steps);
@@ -254,7 +254,7 @@ public sealed class SystemCopiesTests
         await Assert.ThrowsExactlyAsync<InvalidDataException>(() => copies.WriteOtherAsync(new TestImage("os-2") { Damaged = part, IsShort = isShort }, onStep: null));
 
         Assert.IsFalse(copies.Other.CanStart);
-        Assert.ThrowsExactly<InvalidOperationException>(copies.StartOtherOnce);
+        Assert.ThrowsExactly<InvalidOperationException>(() => copies.StartOtherOnce(waitForPc: false));
         Assert.AreEqual('A', StartLikeTheBootLoader(order: 'B'));
     }
 

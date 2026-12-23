@@ -24,6 +24,12 @@ public sealed record SystemTrial(char Copy, string? Generation, DateTimeOffset T
     public bool Failed { get; init; }
 
     /// <summary>
+    /// Gets whether the copy only counts as working after the PC has confirmed that it reaches it: System tells PID 1 that it works only then. So an image whose network does not work goes back
+    /// like one that crashes.
+    /// </summary>
+    public bool WaitForPc { get; init; }
+
+    /// <summary>
     /// Reads the last trial.
     /// </summary>
     /// <param name="folder">The directory with the file.</param>

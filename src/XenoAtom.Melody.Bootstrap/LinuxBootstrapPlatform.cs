@@ -174,7 +174,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             // The boot reason is a snapshot: a trial may already have changed the default, even if its final cleanup failed.
             if (copies.Default != copy.Letter) return (true, $"Copy {other} of the system is the default one.");
             if (!copies.Other.CanStart) return (false, $"There is no copy {other} of the system.");
-            copies.StartOtherOnce();
+            copies.StartOtherOnce(waitForPc: false);
         }
 
         return (true, $"Copy {other} of the system starts next.");
