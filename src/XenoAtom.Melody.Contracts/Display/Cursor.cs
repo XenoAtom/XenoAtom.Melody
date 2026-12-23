@@ -53,7 +53,7 @@ public enum CursorShape
 /// The lines from top to bottom, without a gap: blue, green, red and alpha, one byte each. The colors are <b>not</b> multiplied with alpha, so every value is a good one. The display multiplies them, as
 /// the card wants them.
 /// </param>
-public sealed record CursorImage(int Width, int Height, int HotspotX, int HotspotY, byte[] Pixels)
+public sealed record CursorImage(int Width, int Height, int HotspotX, int HotspotY, ReadOnlyMemory<byte> Pixels)
 {
     /// <summary>The largest width and height, which every card can show.</summary>
     public const int MaxSize = 64;
@@ -65,6 +65,6 @@ public sealed record CursorImage(int Width, int Height, int HotspotX, int Hotspo
         if (Width is < 1 or > MaxSize || Height is < 1 or > MaxSize) return $"A cursor has 1 to {MaxSize} pixels in each direction, and not {Width} x {Height}.";
         if (HotspotX < 0 || HotspotX >= Width || HotspotY < 0 || HotspotY >= Height) return $"The hotspot {HotspotX}, {HotspotY} is outside of the cursor, which has {Width} x {Height} pixels.";
         int size = Width * Height * 4;
-        return Pixels?.Length == size ? null : $"A cursor with {Width} x {Height} pixels has {size} bytes, and not {Pixels?.Length ?? 0}.";
+        return Pixels.Length == size ? null : $"A cursor with {Width} x {Height} pixels has {size} bytes, and not {Pixels.Length}.";
     }
 }

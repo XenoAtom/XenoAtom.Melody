@@ -28,8 +28,8 @@ internal sealed class InputRouter
     /// <summary>Gets where the pointer is on the screen in pixels, or <see langword="null"/> before the first movement.</summary>
     internal (int X, int Y)? Pointer { get; private set; }
 
-    /// <summary>Gets whether a surface gets the keys.</summary>
-    internal bool HasFocus(Surface surface) => surface == _focus;
+    /// <summary>Gets the surface that gets the keys, or <see langword="null"/> when nobody does.</summary>
+    internal Surface? Focused => _focus;
 
     /// <summary>Gives the focus to a surface, and tells it where the pointer is.</summary>
     /// <param name="next">The surface, or <see langword="null"/> when the screen shows none.</param>

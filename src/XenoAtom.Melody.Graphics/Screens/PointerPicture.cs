@@ -55,7 +55,8 @@ internal sealed class PointerPicture
     /// <param name="image">The picture, in which <see cref="CursorImage.FindFault"/> has found nothing.</param>
     internal PointerPicture(CursorImage image) : this(image.Width, image.HotspotX, image.HotspotY, new uint[image.Width * image.Height])
     {
-        for (int i = 0; i < _pixels.Length; i++) _pixels[i] = Multiply(BinaryPrimitives.ReadUInt32LittleEndian(image.Pixels.AsSpan(i * 4)));
+        ReadOnlySpan<byte> pixels = image.Pixels.Span;
+        for (int i = 0; i < _pixels.Length; i++) _pixels[i] = Multiply(BinaryPrimitives.ReadUInt32LittleEndian(pixels[(i * 4)..]));
     }
 
     /// <summary>Gets the width in pixels.</summary>

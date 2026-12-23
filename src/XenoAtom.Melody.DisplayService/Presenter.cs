@@ -34,8 +34,8 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
     /// <summary>Gets the pointer that is in the last picture, or in the one on its way. It is <see langword="null"/> when the card draws it.</summary>
     internal Pointer? DrawnPointer { get; private set; }
 
-    /// <summary>Gets what says where the pointer is, and how it looks.</summary>
-    internal required Func<Pointer?> GetPointer { get; init; }
+    /// <summary>Gets what says where the pointer is, and how it looks over a surface.</summary>
+    internal required Func<Surface?, Pointer?> GetPointer { get; init; }
 
     /// <summary>Gets what is called when <see cref="Card"/> or its screen can be another one.</summary>
     internal required Action OnCardChanged { get; init; }
@@ -107,7 +107,7 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
         image?.Use();
         try
         {
-            DrawnPointer = card.DrawsPointer ? GetPointer() : null;
+            DrawnPointer = card.DrawsPointer ? GetPointer(front) : null;
             FramePlan plan = await card.ShowAsync(image, DrawnPointer);
             if (plan.Way == FrameWay.None) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, plan.Reason);
             if (plan != _plan) context.Log.Info($"The way to the screen: {plan.ToString()}");

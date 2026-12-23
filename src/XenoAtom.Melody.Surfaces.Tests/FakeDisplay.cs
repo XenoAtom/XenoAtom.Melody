@@ -169,6 +169,9 @@ internal sealed class FakeSurface(FakeDisplay display, SurfaceOptions options, i
     /// <summary>Gets how many images were on the screen.</summary>
     internal int ShownCount { get; private set; }
 
+    /// <summary>Gets the name of each shape and each <see cref="CursorImage"/> that the app has sent.</summary>
+    internal List<object> Cursors { get; } = [];
+
     public Task<int> AttachImagesAsync(SurfaceImage[] images, CancellationToken cancellationToken)
     {
         try
@@ -232,6 +235,14 @@ internal sealed class FakeSurface(FakeDisplay display, SurfaceOptions options, i
                 while (!_isDisposed && Waiting.TryPeek(out FakeImage? first) && first.IsRendered) Show();
             }
         }
+    }
+
+    public Task SetCursorAsync(string shape, CancellationToken cancellationToken) => AddCursor(shape);
+
+    public Task SetCursorImageAsync(CursorImage image, CancellationToken cancellationToken)
+    {
+        if (image.FindFault() is { } fault) display.AddFault(fault);
+        return AddCursor(image);
     }
 
     public async IAsyncEnumerable<SurfaceEvent> ReadEventsAsync([EnumeratorCancellation] CancellationToken cancellationToken)
@@ -299,6 +310,16 @@ internal sealed class FakeSurface(FakeDisplay display, SurfaceOptions options, i
             if (_images.ContainsValue(image)) Send(new SurfaceEvent(FreeImage: image.Number));
             else image.Dispose(); // The app has replaced it.
         }
+    }
+
+    private Task AddCursor(object cursor)
+    {
+        lock (display.Gate)
+        {
+            Cursors.Add(cursor);
+            display.NotifyChange();
+        }
+        return Task.CompletedTask;
     }
 
     private void Validate(SurfaceImage image)

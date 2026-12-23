@@ -66,6 +66,16 @@ internal sealed class RealDisplay : IAsyncDisposable
         return surface;
     }
 
+    /// <summary>Waits until the card shows a pointer, or none. Only then <see cref="Read"/> can be called.</summary>
+    internal Task WaitForPointerAsync(Pointer? expected)
+    {
+        return TestDisplay.WaitUntilAsync(() => Task.FromResult(IsExpected(_recorder.Card!.Pointer)), () => $"The pointer is {_recorder.Card!.Pointer} and not {expected}.");
+
+        // The service has its own copy of the picture of an app.
+        bool IsExpected(Pointer? shown) => (shown?.Left, shown?.Top, shown?.X, shown?.Y, shown?.Picture.Width) == (expected?.Left, expected?.Top, expected?.X, expected?.Y, expected?.Picture.Width)
+            && (expected is not { } pointer || shown!.Value.Picture.Pixels.SequenceEqual(pointer.Picture.Pixels));
+    }
+
     /// <summary>Reads the pixels of the screen, as somebody who sits in front of it.</summary>
     internal uint[] Read() => VirtualScreen.Read(_reader, Width, Height);
 

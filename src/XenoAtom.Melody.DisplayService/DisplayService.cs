@@ -62,7 +62,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         _stack = new SurfaceStack<Surface>(_order.Value.Split('\n', StringSplitOptions.RemoveEmptyEntries));
         _router = new InputRouter { OnNextSurface = ShowNextSurface, OnPointerMoved = () => _pointer!.OnChanged() };
         _presenter = new Presenter(context, _stack) { GetPointer = GetPointer, OnCardChanged = OnCardChanged, OnShown = OnShown };
-        _pointer = new PointerPresenter(context, _presenter) { GetPointer = GetPointer };
+        _pointer = new PointerPresenter(context, _presenter) { GetPointer = () => GetPointer(_router!.Focused) };
     }
 
     internal Logger Log => _context.Log;
@@ -108,7 +108,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         .. from surface in _stack.Surfaces
            let image = surface.Images.Newest
            where image is not null
-           select new SurfaceInfo(surface.Id, surface.App, surface.Title, image.Width, image.Height, _router.HasFocus(surface), surface.ShownImages, surface.LastShown, surface.Way?.ToString()),
+           select new SurfaceInfo(surface.Id, surface.App, surface.Title, image.Width, image.Height, surface == _router.Focused, surface.ShownImages, surface.LastShown, surface.Way?.ToString()),
     ]);
 
     public async Task<CapturedImage> CaptureAsync(int? surface, CancellationToken cancellationToken)
@@ -124,7 +124,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
                 return await CopyAsync(card, image, image.Width, image.Height, pointer: null);
             }
             ScreenInfo screen = card.Screen ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "The machine has no screen.");
-            return await CopyAsync(card, _presenter.Shown, screen.Width, screen.Height, GetPointer());
+            return await CopyAsync(card, _presenter.Shown, screen.Width, screen.Height, GetPointer(_router.Focused));
         }
         finally
         {
@@ -210,11 +210,18 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         }
     }
 
+    /// <summary>For <see cref="Surface"/>: it has another cursor.</summary>
+    internal void OnCursorChanged(Surface surface)
+    {
+        if (surface == _router.Focused) _pointer.OnChanged();
+    }
+
     /// <summary>For <see cref="Surface"/>: it has ended.</summary>
     internal void Remove(Surface surface)
     {
         _surfaces.Remove(surface);
         _router.Remove(surface);
+        _pointer.OnChanged();
         if (_stack.Remove(surface)) OnOrderChanged();
     }
 
@@ -237,8 +244,13 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         _pointer.OnChanged(); // It can also be the first picture of the screen, and before it the card shows no pointer.
     }
 
-    private Pointer? GetPointer() =>
-        _router.Pointer is { } position && _presenter.Card?.Screen is { } screen && PointerPicture.Get(CursorShape.Arrow, screen.Height) is { } picture ? new Pointer(position.X, position.Y, picture) : null;
+    /// <summary>Gets where the pointer is, and how it looks over a surface. Where no surface is, it is the arrow.</summary>
+    private Pointer? GetPointer(Surface? surface)
+    {
+        if (_router.Pointer is not { } position || _presenter.Card?.Screen is not { } screen) return null;
+        PointerPicture? picture = surface is null ? PointerPicture.Get(CursorShape.Arrow, screen.Height) : surface.GetCursor(screen.Height);
+        return picture is null ? null : new Pointer(position.X, position.Y, picture);
+    }
 
     /// <summary>From the presenter, between two pictures.</summary>
     private void OnCardChanged()

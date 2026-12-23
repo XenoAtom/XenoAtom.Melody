@@ -62,6 +62,8 @@ internal sealed class TestSurface : IAsyncDisposable
         }
     }
 
+    internal Task SetCursorAsync(CursorShape shape) => _surface.SetCursorAsync(shape.ToString());
+
     /// <summary>Attaches images and shows the first one.</summary>
     internal async Task ShowAsync()
     {
@@ -72,11 +74,15 @@ internal sealed class TestSurface : IAsyncDisposable
 
     /// <summary>Presents an image in a way that ends the surface.</summary>
     /// <returns>The reason.</returns>
-    internal async Task<JsonRpcException> PresentWrongAsync(int image, OwnedFd? rendered = null)
+    internal Task<JsonRpcException> PresentWrongAsync(int image, OwnedFd? rendered = null) => SendWrongAsync(_surface.PresentAsync(image, rendered));
+
+    /// <summary>Waits until a message has ended the surface.</summary>
+    /// <returns>The reason.</returns>
+    internal async Task<JsonRpcException> SendWrongAsync(Task message)
     {
         try
         {
-            await _surface.PresentAsync(image, rendered);
+            await message;
         }
         catch (JsonRpcException)
         {

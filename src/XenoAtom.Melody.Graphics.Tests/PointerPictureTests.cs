@@ -53,7 +53,7 @@ public sealed class PointerPictureTests
     public void ImageOfAnApp_IsMultipliedWithAlpha()
     {
         // Blue, green, red and alpha.
-        var picture = new PointerPicture(new CursorImage(2, 2, 1, 0, [255, 128, 0, 128, 1, 2, 3, 255, 200, 200, 200, 0, 255, 255, 255, 1]));
+        var picture = new PointerPicture(new CursorImage(2, 2, 1, 0, new byte[] { 255, 128, 0, 128, 1, 2, 3, 255, 200, 200, 200, 0, 255, 255, 255, 1 }));
         Assert.AreEqual((2, 2, 1, 0), (picture.Width, picture.Height, picture.HotspotX, picture.HotspotY));
         CollectionAssert.AreEqual(new uint[] { 0x80004080, 0xFF030201, 0, 0x01010101 }, picture.Pixels.ToArray());
     }
