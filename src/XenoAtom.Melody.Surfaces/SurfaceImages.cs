@@ -20,7 +20,6 @@ internal sealed class SurfaceImages : IDisposable
     private readonly Use[] _uses;
     private int _first;
     private int _last = -1;
-    private bool _isLastWaiting;
     private OwnedFd? _rendered;
     private Task _sent = Task.CompletedTask;
 
@@ -38,17 +37,12 @@ internal sealed class SurfaceImages : IDisposable
 
     internal bool HasSize(SurfaceSize size) => Images[0].Width == size.Width && Images[0].Height == size.Height;
 
-    /// <summary>
-    /// Takes an image to draw into. There is none until the last one was shown, even if another one is free: an app never draws faster than the screen, and not at all behind another app.
-    /// </summary>
+    /// <summary>Takes a free image to draw into. The last one is never free: the display keeps it until it shows another one.</summary>
     internal bool TryTake(out int image)
     {
-        image = _isLastWaiting ? -1 : Array.IndexOf(_uses, Use.Free);
+        image = Array.IndexOf(_uses, Use.Free);
         if (image < 0) return false;
         _uses[image] = Use.Drawing;
-
-        // From now on it has no complete picture for a new display.
-        if (image == _last) _last = -1;
         return true;
     }
 
@@ -63,15 +57,12 @@ internal sealed class SurfaceImages : IDisposable
         SetRendered(rendered);
         _uses[image] = Use.Display;
         _last = image;
-        _isLastWaiting = true;
     }
 
     /// <summary>Sends the last image to the display, if there is one.</summary>
     internal void SendLast(ISurface surface)
     {
         if (_last < 0) return;
-        _uses[_last] = Use.Display;
-        _isLastWaiting = true;
         _sent = SendAsync(surface, _first + _last, _rendered);
     }
 
@@ -92,15 +83,17 @@ internal sealed class SurfaceImages : IDisposable
         int image = number - _first;
         if ((uint)image >= (uint)_uses.Length) return;
         if (_uses[image] == Use.Display) _uses[image] = Use.Free;
-        if (image == _last) SetShown();
     }
 
     /// <summary>An image is on the screen.</summary>
-    /// <returns>Whether it is the last one.</returns>
+    /// <returns>Whether it is one of these.</returns>
     internal bool Show(int number)
     {
-        if (_last < 0 || number != _first + _last) return false;
-        SetShown();
+        int image = number - _first;
+        if ((uint)image >= (uint)_uses.Length) return false;
+
+        // The GPU has finished with it, so a new display does not have to wait for that.
+        if (image == _last) SetRendered(null);
         return true;
     }
 
@@ -108,14 +101,6 @@ internal sealed class SurfaceImages : IDisposable
     {
         SetRendered(null);
         foreach (ImagePlane plane in Images.SelectMany(static image => image.Planes)) plane.Buffer.Dispose();
-    }
-
-    private void SetShown()
-    {
-        _isLastWaiting = false;
-
-        // The GPU has finished with it, so a new display does not have to wait for that.
-        SetRendered(null);
     }
 
     private void SetRendered(OwnedFd? rendered)

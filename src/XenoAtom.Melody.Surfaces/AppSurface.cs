@@ -20,7 +20,7 @@ namespace XenoAtom.Melody.Surfaces;
 public sealed class AppSurface : IAsyncDisposable
 {
     private static readonly TimeSpan s_firstDelay = TimeSpan.FromMilliseconds(20);
-    private static readonly TimeSpan s_maxDelay = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan s_maxDelay = TimeSpan.FromMilliseconds(500); // The display waits 2 seconds for the app that was in front.
 
     private readonly IDisplay _display;
     private readonly SurfaceOptions _options;
@@ -187,7 +187,7 @@ public sealed class AppSurface : IAsyncDisposable
     }
 
     /// <summary>
-    /// Waits until the last image was shown and another one is free, and takes it.
+    /// Waits until an image is free, and takes it. The display shows each image for one refresh at least, and none behind another app. So the app gets the speed of the screen.
     /// </summary>
     /// <returns>
     /// The index of the image. It is <see langword="null"/> after the timeout, when the images are not the current ones anymore, and once for each new event that nobody has read: an app behind another

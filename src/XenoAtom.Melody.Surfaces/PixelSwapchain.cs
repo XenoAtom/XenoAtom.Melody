@@ -34,7 +34,8 @@ public sealed class PixelSwapchain : IDisposable
     }
 
     /// <summary>
-    /// Waits until the screen shows the last image, then gives another one to draw into. So an app never draws faster than the screen, and not at all while another app is in front of it.
+    /// Waits until an image is free, and gives it to draw into. The screen shows all images in their order, each for one refresh at least. So an app gets the speed of the screen, and waits while another
+    /// app is in front of it.
     /// </summary>
     /// <returns>
     /// The image, in the size that the surface has now. It contains what an earlier image had, or zeros, so the app draws all of it. A frame before that was not presented is not valid anymore.
@@ -59,7 +60,7 @@ public sealed class PixelSwapchain : IDisposable
         return _frame = new PixelFrame(_memory[index].Mapping, index, image.Width, image.Height);
     }
 
-    /// <summary>Shows the image of the last <see cref="BeginAsync"/> at the next refresh of the screen. This does not wait. The frame is not valid anymore.</summary>
+    /// <summary>Shows the image of the last <see cref="BeginAsync"/>, after those that were presented before. This does not wait. The frame is not valid anymore.</summary>
     /// <exception cref="InvalidOperationException">There is no such image.</exception>
     public void Present()
     {

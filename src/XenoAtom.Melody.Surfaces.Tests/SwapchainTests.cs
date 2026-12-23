@@ -116,8 +116,8 @@ public sealed class SwapchainTests
                 if (i == restarts / 10) start = GetPrivateMemory();
                 if (i % 10 == 5) screen.Display.Size = new SurfaceSize(64 + i % 4, 48);
 
-                // The second one needs that the first one was shown, so the next connection has no delay. It is on its way when the display ends.
-                for (uint k = 0; k < 2; k++)
+                // The fourth one needs one that the display has shown and freed, so the next connection has no delay. It is on its way when the display ends.
+                for (uint k = 0; k < 4; k++)
                 {
                     await painter.BeginAsync();
                     painter.End(k * 0x010101);
@@ -169,9 +169,9 @@ public sealed class SwapchainTests
         Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
         swapchain.Present();
         FakeSurface surface = screen.Display.Surface!;
-        await screen.Display.WaitForAsync(() => surface.Waiting is not null);
-        if (!hasFences) Assert.IsNull(surface.Waiting!.Rendered);
-        await surface.Waiting!.WaitUntilRenderedAsync().WaitAsync(s_timeout);
+        await screen.Display.WaitForAsync(() => surface.Waiting.Count > 0);
+        if (!hasFences) Assert.IsNull(surface.Waiting.Peek().Rendered);
+        await surface.Waiting.Peek().WaitUntilRenderedAsync().WaitAsync(s_timeout);
         surface.Show();
     }
 
@@ -189,8 +189,8 @@ public sealed class SwapchainTests
             {
                 Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
                 swapchain.Present();
-                await screen.Display.WaitForAsync(() => screen.Display.Surface!.Waiting is not null);
-                await screen.Display.Surface!.Waiting!.WaitUntilRenderedAsync();
+                await screen.Display.WaitForAsync(() => screen.Display.Surface!.Waiting.Count > 0);
+                await screen.Display.Surface!.Waiting.Peek().WaitUntilRenderedAsync();
                 screen.Display.Surface.Show();
             }
             Assert.AreEqual(SwapchainStatus.Success, swapchain.Acquire());
@@ -217,8 +217,11 @@ public sealed class SwapchainTests
     {
         await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
         using var swapchain = new PixelSwapchain(screen.Surface);
-        Assert.IsNotNull(await swapchain.BeginAsync());
-        swapchain.Present(); // The test never shows it.
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.IsNotNull(await swapchain.BeginAsync());
+            swapchain.Present(); // The test never shows them.
+        }
         for (int i = 0; i < 2; i++)
         {
             Task<PixelFrame?> next = swapchain.BeginAsync().AsTask();
@@ -243,8 +246,8 @@ public sealed class SwapchainTests
     private static async Task VerifyScreenAsync(TestScreen screen, uint color)
     {
         FakeSurface surface = screen.Display.Surface!;
-        await screen.Display.WaitForAsync(() => surface.Waiting is not null);
-        await surface.Waiting!.WaitUntilRenderedAsync().WaitAsync(s_timeout);
+        await screen.Display.WaitForAsync(() => surface.Waiting.Count > 0);
+        await surface.Waiting.Peek().WaitUntilRenderedAsync().WaitAsync(s_timeout);
         surface.Show();
         SurfaceSize size = screen.Display.Size;
         FakeImage shown = surface.Shown!;

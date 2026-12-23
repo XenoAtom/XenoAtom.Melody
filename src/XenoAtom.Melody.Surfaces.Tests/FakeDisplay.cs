@@ -159,8 +159,8 @@ internal sealed class FakeSurface(FakeDisplay display, SurfaceOptions options, i
     /// <summary>Gets the numbers of all images that were presented.</summary>
     internal List<int> Presented { get; } = [];
 
-    /// <summary>Gets the image that waits for the next refresh of the screen.</summary>
-    internal FakeImage? Waiting { get; private set; }
+    /// <summary>Gets the images that were presented and not shown yet, the oldest one first.</summary>
+    internal Queue<FakeImage> Waiting { get; } = [];
 
     /// <summary>Gets the image on the screen.</summary>
     internal FakeImage? Shown { get; private set; }
@@ -182,8 +182,8 @@ internal sealed class FakeSurface(FakeDisplay display, SurfaceOptions options, i
 
         lock (display.Gate)
         {
-            // The last one stays on the screen. One that waits is still shown.
-            foreach (FakeImage image in _images.Values.Where(image => image != Shown && image != Waiting)) image.Dispose();
+            // The last one stays on the screen. Those that wait are still shown.
+            foreach (FakeImage image in _images.Values.Where(image => image != Shown && !Waiting.Contains(image))) image.Dispose();
             _images.Clear();
             First = _nextNumber;
             foreach (SurfaceImage image in images) _images.Add(_nextNumber, new FakeImage(_nextNumber++, image));
@@ -215,10 +215,9 @@ internal sealed class FakeSurface(FakeDisplay display, SurfaceOptions options, i
 
             if (!next.IsFree) display.AddFault($"The image {image} was presented, but was not free.");
             next.IsFree = false;
-            if (Waiting is { } skipped) Free(skipped);
             next.Rendered?.Dispose();
             next.Rendered = rendered;
-            Waiting = next;
+            Waiting.Enqueue(next);
             Presented.Add(image);
             display.NotifyChange();
         }
@@ -226,7 +225,11 @@ internal sealed class FakeSurface(FakeDisplay display, SurfaceOptions options, i
         if (display.IsAutomatic)
         {
             await next.WaitUntilRenderedAsync();
-            Show();
+            lock (display.Gate)
+            {
+                // The one before can still be unfinished. It then shows this one too.
+                while (!_isDisposed && Waiting.TryPeek(out FakeImage? first) && first.IsRendered) Show();
+            }
         }
     }
 
@@ -250,7 +253,7 @@ internal sealed class FakeSurface(FakeDisplay display, SurfaceOptions options, i
         {
             if (_isDisposed) return ValueTask.CompletedTask;
             _isDisposed = true;
-            foreach (FakeImage image in _images.Values.Append(Waiting).Append(Shown).OfType<FakeImage>()) image.Dispose();
+            foreach (FakeImage image in _images.Values.Concat(Waiting).Append(Shown).OfType<FakeImage>()) image.Dispose();
             display.OpenCount--;
             display.NotifyChange();
         }
@@ -266,16 +269,15 @@ internal sealed class FakeSurface(FakeDisplay display, SurfaceOptions options, i
         await _connection!.CloseAsync(reason ?? new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The display has crashed."));
     }
 
-    /// <summary>Puts the image that waits on the screen, if there is one, as the next refresh does. The one before is then free, except when the test wants to say it.</summary>
+    /// <summary>Puts the next image that waits on the screen, if there is one, as a refresh does. The one before is then free, except when the test wants to say it.</summary>
     internal void Show(bool freesPrevious = true)
     {
         lock (display.Gate)
         {
-            if (Waiting is not { } next || _isDisposed) return;
+            if (_isDisposed || !Waiting.TryDequeue(out FakeImage? next)) return;
             FakeImage? previous = Shown;
             next.Capture();
             Shown = next;
-            Waiting = null;
             ShownCount++;
             Send(new SurfaceEvent(Shown: new ShownImage(next.Number, TimeSpan.FromMilliseconds(Environment.TickCount64), TimeSpan.FromMilliseconds(16))));
             if (previous is not null && freesPrevious) Free(previous);
@@ -291,8 +293,8 @@ internal sealed class FakeSurface(FakeDisplay display, SurfaceOptions options, i
             if (image.HasChanged()) display.AddFault($"The app has drawn into the image {image.Number}, which was on the screen.");
             image.IsFree = true;
             image.Pixels = [];
-            if (!_images.ContainsValue(image)) image.Dispose();
-            Send(new SurfaceEvent(FreeImage: image.Number));
+            if (_images.ContainsValue(image)) Send(new SurfaceEvent(FreeImage: image.Number));
+            else image.Dispose(); // The app has replaced it.
         }
     }
 
@@ -353,14 +355,25 @@ internal sealed class FakeImage : IDisposable
     /// <summary>Gets the pixels when the image was shown, without the byte that is not used.</summary>
     internal uint[] Pixels { get; set; } = [];
 
+    /// <summary>Gets whether the GPU has finished.</summary>
+    internal bool IsRendered
+    {
+        get
+        {
+            if (Rendered is null || !OperatingSystem.IsLinux()) return true;
+            using FdLease fence = Rendered.Borrow();
+            return SyncFile.GetInfo(fence.Fd).ThrowIfError("SYNC_IOC_FILE_INFO").Status != 0;
+        }
+    }
+
     internal async Task WaitUntilRenderedAsync()
     {
-        while (!IsRendered()) await Task.Delay(1);
+        while (!IsRendered) await Task.Delay(1);
     }
 
     internal void Capture()
     {
-        if (!IsRendered()) Assert.Fail("The image is not finished.");
+        if (!IsRendered) Assert.Fail("The image is not finished.");
         Pixels = Read();
     }
 
@@ -372,13 +385,6 @@ internal sealed class FakeImage : IDisposable
         _mapping?.Dispose();
         Rendered?.Dispose();
         foreach (ImagePlane plane in Description.Planes) plane.Buffer.Dispose();
-    }
-
-    private bool IsRendered()
-    {
-        if (Rendered is null || !OperatingSystem.IsLinux()) return true;
-        using FdLease fence = Rendered.Borrow();
-        return SyncFile.GetInfo(fence.Fd).ThrowIfError("SYNC_IOC_FILE_INFO").Status != 0;
     }
 
     private uint[] Read()

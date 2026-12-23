@@ -57,7 +57,7 @@ public sealed class AppSurfaceTests
     {
         await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
         SurfaceImages images = await AttachAsync(screen);
-        await PresentAsync(screen, images);
+        for (int i = 0; i < 3; i++) await PresentAsync(screen, images);
         Task acquire = screen.Surface.AcquireAsync(images, Timeout.InfiniteTimeSpan).AsTask();
         Task read = screen.Surface.ReadEventsAsync().GetAsyncEnumerator().MoveNextAsync().AsTask();
         Assert.IsFalse(acquire.IsCompleted || read.IsCompleted);
@@ -70,29 +70,29 @@ public sealed class AppSurfaceTests
     }
 
     [TestMethod]
-    public async Task Acquire_WaitsUntilTheLastImageIsShown()
+    public async Task Acquire_WaitsUntilAnImageIsFree()
     {
         await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
         FakeSurface surface = screen.Display.Surface!;
         SurfaceImages images = await AttachAsync(screen);
-        await PresentAsync(screen, images);
+        for (int i = 0; i < 3; i++) await PresentAsync(screen, images);
 
-        // Two images are free, and nobody would see them.
+        // The first one is on the screen until the second one is there.
+        surface.Show();
         Assert.IsNull(await screen.Surface.AcquireAsync(images, TimeSpan.Zero));
         Assert.IsNull(await screen.Surface.AcquireAsync(images, TimeSpan.FromMilliseconds(20)));
         Task<int?> next = screen.Surface.AcquireAsync(images, Timeout.InfiniteTimeSpan).AsTask();
         Assert.IsFalse(next.IsCompleted);
         surface.Show();
         screen.Surface.Present(images, (await next.WaitAsync(s_timeout))!.Value, null);
-        await screen.Display.WaitForAsync(() => surface.Presented.Count == 2);
-        surface.Show();
+        await screen.Display.WaitForAsync(() => surface.Presented.Count == 4);
 
         for (int i = 0; i < 100; i++)
         {
-            await PresentAsync(screen, images);
             surface.Show();
+            await PresentAsync(screen, images);
         }
-        Assert.AreEqual(102, surface.ShownCount);
+        CollectionAssert.AreEqual(Enumerable.Range(0, 104).Select(i => surface.First + i % 3).ToArray(), surface.Presented);
     }
 
     [TestMethod]
@@ -119,8 +119,9 @@ public sealed class AppSurfaceTests
     {
         await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
         FakeSurface surface = screen.Display.Surface!;
-        SurfaceImages images = await AttachAsync(screen);
-        await PresentAsync(screen, images);
+        SurfaceImages images = await AttachAsync(screen, count: 2);
+        for (int i = 0; i < 2; i++) await PresentAsync(screen, images);
+        surface.Show();
 
         Task<int?> next = screen.Surface.AcquireAsync(images, Timeout.InfiniteTimeSpan).AsTask();
         surface.Send(new SurfaceEvent(CloseRequested: true));
@@ -143,7 +144,7 @@ public sealed class AppSurfaceTests
         await PresentAsync(screen, old);
         surface.Show();
         await PresentAsync(screen, old);
-        FakeImage last = surface.Waiting!;
+        FakeImage last = surface.Waiting.Single();
 
         screen.Display.Size = new SurfaceSize(100, 50);
         Assert.AreEqual("100x50", await ReadUntilAsync(screen, "100x50"));
@@ -151,15 +152,16 @@ public sealed class AppSurfaceTests
         Assert.IsNull(await screen.Surface.AcquireAsync(old, Timeout.InfiniteTimeSpan));
         SurfaceImages images = await AttachAsync(screen);
         Assert.AreEqual(3, _openDescriptors, "The old images are closed.");
-        await PresentAsync(screen, images);
-        await screen.Display.WaitForAsync(() => surface.Presented.Count == 3);
+        for (int i = 0; i < 3; i++) await PresentAsync(screen, images);
         surface.Send(new SurfaceEvent(Shown: new ShownImage(last.Number, default, default)));
         surface.Send(new SurfaceEvent(FreeImage: last.Number));
         surface.Send(new SurfaceEvent(FreeImage: 100_000));
 
         Task<int?> next = screen.Surface.AcquireAsync(images, Timeout.InfiniteTimeSpan).AsTask();
         Assert.AreNotSame(next, await Task.WhenAny(next, Task.Delay(50)));
-        surface.Show();
+
+        // The old one is still shown. Then come the new ones, and the second of them frees the first.
+        for (int i = 0; i < 3; i++) surface.Show();
         Assert.IsNotNull(await next.WaitAsync(s_timeout));
     }
 
@@ -174,18 +176,21 @@ public sealed class AppSurfaceTests
         await PresentAsync(screen, images);
         screen.Display.Surface.Show();
         await PresentAsync(screen, images);
-        int last = screen.Display.Surface.Waiting!.Number - screen.Display.Surface.First;
+        await PresentAsync(screen, images);
+        int last = screen.Display.Surface.Presented[^1] - screen.Display.Surface.First;
 
         for (int i = 0; i < 3; i++)
         {
             await screen.Display.RestartAsync();
             FakeSurface surface = screen.Display.Surface!;
-            await screen.Display.WaitForAsync(() => surface.Waiting is not null);
+            await screen.Display.WaitForAsync(() => surface.Waiting.Count == 1);
             Assert.AreEqual(1, surface.AttachCount);
-            Assert.AreEqual(last, surface.Waiting!.Number - surface.First);
+            Assert.AreEqual(last, surface.Waiting.Peek().Number - surface.First);
 
-            // The new display has only this one.
-            Assert.IsNull(await screen.Surface.AcquireAsync(images, TimeSpan.Zero));
+            // The new display has only this one, so the others are free. The next one has another number than the last.
+            int free = await TakeAsync(screen, images);
+            Assert.AreNotEqual(last, free);
+            screen.Surface.Cancel(images, free);
             surface.Send(new SurfaceEvent(HasFocus: true));
         }
 
@@ -207,12 +212,12 @@ public sealed class AppSurfaceTests
         int drawing = await TakeAsync(screen, images);
         await screen.Display.RestartAsync();
         FakeSurface surface = screen.Display.Surface!;
-        await screen.Display.WaitForAsync(() => surface.Waiting is not null);
+        await screen.Display.WaitForAsync(() => surface.Waiting.Count == 1);
         surface.Show();
 
         screen.Surface.Present(images, drawing, null);
-        await screen.Display.WaitForAsync(() => surface.Waiting is not null);
-        Assert.AreEqual(drawing, surface.Waiting!.Number - surface.First);
+        await screen.Display.WaitForAsync(() => surface.Waiting.Count == 1);
+        Assert.AreEqual(drawing, surface.Waiting.Peek().Number - surface.First);
     }
 
     [TestMethod]
@@ -227,8 +232,8 @@ public sealed class AppSurfaceTests
         await screen.Display.WaitForAsync(() => screen.Display.OpenCount == 0);
 
         screen.Surface.Present(images, drawing, null);
-        await screen.Display.WaitForAsync(() => screen.Display.Surface != previous && screen.Display.Surface!.Waiting is not null);
-        Assert.AreEqual(drawing, screen.Display.Surface!.Waiting!.Number - screen.Display.Surface.First);
+        await screen.Display.WaitForAsync(() => screen.Display.Surface != previous && screen.Display.Surface!.Waiting.Count == 1);
+        Assert.AreEqual(drawing, screen.Display.Surface!.Waiting.Peek().Number - screen.Display.Surface.First);
         Assert.IsEmpty(previous.Presented);
     }
 
@@ -302,8 +307,8 @@ public sealed class AppSurfaceTests
                 if (i % 10 == 5) display.Size = new SurfaceSize(64 + i % 3, 48);
                 if (i % 7 == 3) isRefusing = 1;
 
-                // Mostly after a second image, which the app draws when it knows that the first one was shown. Without that, it waits longer each time before it connects again.
-                if (i % 50 != 0) await display.WaitForAsync(() => display.Surface!.Presented.Count > 1);
+                // Mostly after a fourth image, which the app draws when it knows that one was shown and is free. Without that, it waits longer each time before it connects again.
+                if (i % 50 != 0) await display.WaitForAsync(() => display.Surface!.Presented.Count > 3);
                 await display.RestartAsync();
             }
 
