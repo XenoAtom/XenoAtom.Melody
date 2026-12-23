@@ -50,6 +50,9 @@ internal sealed class ConnectionBroker : IDisposable
     // In the order in which they came, so the first calls are also the first that a provider gets.
     private readonly Dictionary<string, List<Connection>> _connections = [];
     private readonly HashSet<JsonRpcConnection> _served = [];
+
+    // The providers that System prepares after each start, and whether their clients still wait for it.
+    private readonly Dictionary<string, bool> _held = [];
     private bool _isDisposed;
 
     /// <summary>Creates the broker.</summary>
@@ -94,6 +97,18 @@ internal sealed class ConnectionBroker : IDisposable
     {
         JsonRpcContractInfo contract = JsonRpcContract<T>.Info;
         _own.Add((contract.Name, contract.Version), connection => connection.Serve(service));
+    }
+
+    /// <summary>Lets the clients of a provider wait after each of its starts until <see cref="ReleaseClients"/>. Only a client with <see cref="BrokerClient.PreparesProviders"/> reaches it before.</summary>
+    /// <param name="provider">The id of the service.</param>
+    internal void HoldClients(string provider) => _held.Add(provider, true);
+
+    /// <summary>The process of a provider that runs now has everything that it needs, so its clients can reach it.</summary>
+    /// <param name="provider">The id of the service.</param>
+    internal void ReleaseClients(string provider)
+    {
+        _held[provider] = false;
+        if (_manager.GetReadyProcess(provider) is { } process) OnReady(provider, process);
     }
 
     /// <summary>Connects a client with the one that offers a contract, now or as soon as it runs. A refusal goes to the client over the connection, with its reason.</summary>
@@ -150,7 +165,7 @@ internal sealed class ConnectionBroker : IDisposable
     private void Connect(Connection connection, string provider)
     {
         if (!_connections.TryGetValue(provider, out List<Connection>? connections)) _connections.Add(provider, connections = []);
-        IServiceProcess? process = _manager.GetReadyProcess(provider);
+        IServiceProcess? process = IsHeld(provider, connection.Client) ? null : _manager.GetReadyProcess(provider);
         if (process is null)
         {
             if (connections.Count(static other => other.IsWaiting) >= MaxWaiting || connections.Count(other => other.IsWaiting && other.Client == connection.Client) >= MaxWaitingOfClient)
@@ -183,12 +198,15 @@ internal sealed class ConnectionBroker : IDisposable
     private void OnReady(string provider, IServiceProcess process)
     {
         if (!_connections.TryGetValue(provider, out List<Connection>? connections)) return;
-        foreach (Connection connection in connections.Where(static connection => connection.IsWaiting).ToArray()) Pass(connections, connection, process);
+        foreach (Connection connection in connections.Where(connection => connection.IsWaiting && !IsHeld(provider, connection.Client)).ToArray()) Pass(connections, connection, process);
     }
+
+    private bool IsHeld(string provider, BrokerClient client) => !client.PreparesProviders && _held.GetValueOrDefault(provider);
 
     /// <summary>The provider has ended, was asked to stop, does not answer, or could not start.</summary>
     private void OnDown(string provider, string reason)
     {
+        if (_held.ContainsKey(provider)) _held[provider] = true;
         if (!_connections.TryGetValue(provider, out List<Connection>? connections)) return;
         foreach (Connection connection in connections.Where(static connection => connection.IsWaiting).ToArray()) Refuse(connections, connection, reason);
 

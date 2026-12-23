@@ -41,9 +41,8 @@ internal sealed class SystemServices
         var launcher = new LinuxServiceLauncher(settings, sockets);
         _manager = new ServiceManager(settings.Plan, launcher, time, Random.Shared);
         _broker = new ConnectionBroker(settings.Plan, _manager, sockets, time);
-        var system = new SystemClient(_manager, _broker, sockets, time);
-        _logs = new ServiceLogs(settings.Plan, _manager, system, sockets, time);
-        _logReader = new LogReader(_manager, system, time);
+        _logs = new ServiceLogs(settings.Plan, _manager, _broker, sockets, time);
+        _logReader = new LogReader(_manager, new SystemClient(_manager, _broker, sockets, time), time);
         launcher.Attach(_manager, _broker, _logs, _kept);
     }
 

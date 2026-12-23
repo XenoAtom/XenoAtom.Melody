@@ -13,7 +13,8 @@ namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>
 /// The sockets into which the processes write their log messages. System creates one for each process and gives the other end to the log service. It keeps a copy of that end, so
-/// messages wait in the socket while the log service does not run, and its next process gets them.
+/// messages wait in the socket while the log service does not run, and its next process gets them. The clients of the log service wait until it has all sockets, so that no answer
+/// misses the messages in them.
 /// </summary>
 /// <remarks>Everything runs on the loop of the manager. No process waits for the log.</remarks>
 internal sealed class ServiceLogs : IDisposable
@@ -26,6 +27,7 @@ internal sealed class ServiceLogs : IDisposable
     private static readonly Logger Log = LogManager.GetLogger("services");
 
     private readonly ServiceManager _manager;
+    private readonly ConnectionBroker _broker;
     private readonly SystemClient _system;
     private readonly ServiceSockets _sockets;
     private readonly TimeProvider _time;
@@ -42,16 +44,18 @@ internal sealed class ServiceLogs : IDisposable
     /// <summary>Creates the object.</summary>
     /// <param name="plan">Tells whether there is a log service.</param>
     /// <param name="manager">Tells when the log service comes and goes.</param>
-    /// <param name="system">Opens the log service.</param>
+    /// <param name="broker">Connects System with the log service, and then the other clients.</param>
     /// <param name="sockets">Creates the sockets.</param>
     /// <param name="time">The clock.</param>
-    internal ServiceLogs(BootPlan plan, ServiceManager manager, SystemClient system, ServiceSockets sockets, TimeProvider time)
+    internal ServiceLogs(BootPlan plan, ServiceManager manager, ConnectionBroker broker, ServiceSockets sockets, TimeProvider time)
     {
         _manager = manager;
-        _system = system;
+        _broker = broker;
+        _system = new SystemClient(manager, broker, sockets, time, preparesProviders: true);
         _sockets = sockets;
         _time = time;
         _hasLogService = plan.Find(ServiceStopOrder.LogService) is not null;
+        if (_hasLogService) broker.HoldClients(ServiceStopOrder.LogService);
         manager.Ready += OnReady;
         manager.Down += OnDown;
     }
@@ -208,8 +212,9 @@ internal sealed class ServiceLogs : IDisposable
             }
             catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.DeadlineExceeded)
             {
-                // It may have the socket. To add it twice does nothing.
+                // It may have the socket. To add it twice does nothing. Its clients have waited long enough.
                 log.Reader = null;
+                ReleaseClients();
             }
             catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.Unavailable)
             {
@@ -223,6 +228,13 @@ internal sealed class ServiceLogs : IDisposable
             if (log.Reader is null) await Task.Delay(s_retryDelay, _time);
         }
         _isAdding = false;
+        ReleaseClients();
+    }
+
+    private void ReleaseClients()
+    {
+        // Otherwise the next connection does it, to the same process or to the next one.
+        if (IsConnected) _broker.ReleaseClients(ServiceStopOrder.LogService);
     }
 
     private void OnEnded()
