@@ -95,7 +95,7 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
     {
         // The connection can come from another thread: when it starts, and after it has waited for the other side to read its answers.
         bool isOnLoop = _loop.IsCurrent;
-        bool isInTurn = isOnLoop && _share.TryUse();
+        bool isInTurn = isOnLoop && _share.TryUse(this);
         if (isInTurn && TryReceive(maxBytes, out JsonRpcMessage? message)) return new ValueTask<JsonRpcMessage?>(message);
 
         _received.Reset();
@@ -208,9 +208,8 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
     /// <summary>Ends the receive that waits, now or when it is the turn of the connection. On the loop.</summary>
     private void Receive()
     {
-        // The other connections of the caller that already wait come first.
-        if (_share.HasWaiting || !_share.TryUse()) WaitForTurn();
-        else ReceiveInTurn();
+        if (_share.TryUse(this)) ReceiveInTurn();
+        else WaitForTurn();
     }
 
     /// <summary>For <see cref="LoopShare"/>: the connection can go on.</summary>

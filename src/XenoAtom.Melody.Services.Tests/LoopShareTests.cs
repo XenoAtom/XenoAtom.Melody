@@ -117,11 +117,11 @@ public sealed class LoopShareTests
     public async Task ManySocketsThatAreReadable_AreAllReportedInOneTurn()
     {
         const int Connections = 300;
-        var share = new LoopShare(_loop);
+        LoopShare share = new(_loop), quiet = new(_loop);
         var read = new List<(int Connection, int Number, long Turn)>();
         _loop.Send(_ =>
         {
-            for (int i = 0; i <= Connections; i++) _ = ReadAsync(CreateConnection(i < Connections ? share : new LoopShare(_loop)).Transport, i, read);
+            for (int i = 0; i <= Connections; i++) _ = ReadAsync(CreateConnection(i < Connections ? share : quiet).Transport, i, read);
         }, null);
 
         // The loop learns with the first rounds how many there are.
@@ -134,11 +134,13 @@ public sealed class LoopShareTests
                 foreach (OwnedFd peer in _peers) Send(peer, round);
                 sentInTurn = _loop.Turn;
             }, null);
-            int count = 0;
-            while (count < (round + 1) * (Connections + 1))
+
+            // Until all are read and all connections wait for their socket again, and not for their turn.
+            bool isReady = false;
+            while (!isReady)
             {
                 await Task.Delay(5);
-                _loop.Send(_ => count = read.Count, null);
+                _loop.Send(_ => isReady = read.Count == (round + 1) * (Connections + 1) && !share.HasWaiting && !quiet.HasWaiting, null);
             }
             if (round == Rounds - 1) Assert.AreEqual(sentInTurn, read.Last(static packet => packet.Connection == Connections).Turn);
         }
@@ -172,6 +174,69 @@ public sealed class LoopShareTests
             {
             }
             ended.Add(_loop.Turn);
+        }
+    }
+
+    /// <summary>A connection whose client has used up its share looks at its socket again in a later turn. To look at very many of them is work too.</summary>
+    [TestMethod]
+    public async Task ManyConnectionsThatWaitWithoutAPacket_DoNotGoOnInOneTurn()
+    {
+        const int Connections = 1000;
+        var share = new LoopShare(_loop);
+        var read = new List<(int Connection, int Number, long Turn)>();
+        long turns = 0;
+        await _loop.InvokeAsync(async () =>
+        {
+            for (int i = 0; i < Connections; i++)
+            {
+                (OwnedFd peer, PacketTransport transport) = CreateConnection(share);
+                Send(peer, 0);
+
+                // The only packet of each connection uses the whole share, so in the end all of them wait and nothing is left to read.
+                _ = ReadAsync(transport, i, read, 1);
+            }
+            while (read.Count < Connections) await Task.Yield();
+            long last = _loop.Turn;
+            while (share.HasWaiting) await Task.Yield();
+            turns = _loop.Turn - last;
+        }).WaitAsync(s_timeout);
+
+        // This takes about 2 ms, which is four shares.
+        Assert.IsGreaterThan(1, turns);
+    }
+
+    /// <summary>A connection with too many open calls reads again when one of them ends. The others of its client that wait come first, or they would never read.</summary>
+    [TestMethod]
+    public async Task ConnectionThatReadsAgain_GoesBehindThoseThatWait()
+    {
+        const int Packets = 20;
+        var share = new LoopShare(_loop);
+        var read = new List<string>();
+        await _loop.InvokeAsync(async () =>
+        {
+            (OwnedFd busyPeer, PacketTransport busy) = CreateConnection(share);
+            (OwnedFd otherPeer, PacketTransport other) = CreateConnection(share);
+            for (int number = 0; number < Packets; number++) Send(busyPeer, number);
+            Send(otherPeer, 0);
+            Task reading = Task.CompletedTask;
+            for (int number = 0; number < Packets; number++)
+            {
+                Assert.IsNotNull(await busy.ReceiveAsync(1000, default));
+                read.Add("busy");
+
+                // This uses the whole share, so the other one waits.
+                Thread.Sleep(1);
+                if (number == 0) reading = ReadOtherAsync(other);
+                for (long turn = _loop.Turn; _loop.Turn == turn;) await Task.Yield();
+            }
+            await reading;
+        }).WaitAsync(s_timeout);
+        Assert.AreEqual(1, read.IndexOf("other"));
+
+        async Task ReadOtherAsync(PacketTransport other)
+        {
+            Assert.IsNotNull(await other.ReceiveAsync(1000, default));
+            read.Add("other");
         }
     }
 

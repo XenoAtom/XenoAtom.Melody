@@ -24,8 +24,9 @@ internal sealed class LoopShare
     // Those that go on in a later turn, in their order. One that is closed meanwhile stays in it and does nothing.
     private readonly Queue<PacketTransport> _waiting = new();
 
-    // What was used in this turn.
+    // What was used in this turn, and the last connection that could read.
     private long _turn;
+    private PacketTransport? _reader;
     private int _packetCount;
     private long _time;
 
@@ -45,8 +46,16 @@ internal sealed class LoopShare
     /// <summary>Gets or sets whether the loop knows that connections wait. Only for <see cref="ServiceLoop"/>.</summary>
     internal bool IsListed { get; set; }
 
-    /// <summary>Gets whether a connection can read a packet now. The callback that runs counts for this share then.</summary>
-    internal bool TryUse() => HasRest(Loop.UseShare(this));
+    /// <summary>
+    /// Gets whether a connection can read a packet now. The callback that runs counts for this share then. A connection goes on as long as something is left, but one that begins goes behind those that wait:
+    /// they would never read if another one always came first in a turn.
+    /// </summary>
+    internal bool TryUse(PacketTransport transport)
+    {
+        if (!HasRest(Loop.UseShare(this)) || (HasWaiting && _reader != transport)) return false;
+        _reader = transport;
+        return true;
+    }
 
     /// <summary>Gets whether something is left in this turn.</summary>
     /// <param name="time">What the callback that runs has used, which is not counted yet.</param>
@@ -55,13 +64,14 @@ internal sealed class LoopShare
         if (_turn != Loop.Turn)
         {
             _turn = Loop.Turn;
+            _reader = null;
             _packetCount = 0;
             _time = 0;
         }
 
-        // The first packet in any case: a quiet caller must not wait behind those that send too much because the system has given the processor to somebody else for a moment,
+        // The first read in any case: a quiet caller must not wait behind those that send too much because the system has given the processor to somebody else for a moment,
         // and code that always posts the next callback must not stop the reading for ever.
-        return _packetCount == 0 || (_packetCount < MaxPackets && _time + time < MaxTime && !Loop.IsBehind);
+        return _reader is null || (_packetCount < MaxPackets && _time + time < MaxTime && !Loop.IsBehind);
     }
 
     internal void CountPacket() => _packetCount++;
@@ -79,6 +89,7 @@ internal sealed class LoopShare
     internal void ReadNext()
     {
         Loop.UseShare(this);
-        _waiting.Dequeue().OnTurn();
+        _reader = _waiting.Dequeue();
+        _reader.OnTurn();
     }
 }
