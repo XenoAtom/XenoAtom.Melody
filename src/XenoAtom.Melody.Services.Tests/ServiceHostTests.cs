@@ -202,6 +202,10 @@ public sealed class ServiceHostTests
                 await _machine.AcceptAsync("test.counter", 1, other).WaitAsync(s_timeout);
             }
 
+            // The service has accepted all of them before it answers, and starts to read them in a callback.
+            await _machine.Process.PingAsync(default).WaitAsync(s_timeout);
+            _machine.Host.Loop.Send(_ => { }, null);
+
             // All calls are there before the service goes on, and the one of the other client is the last.
             Task<string> counted = Task.FromResult("");
             _machine.Host.Loop.Send(_ =>

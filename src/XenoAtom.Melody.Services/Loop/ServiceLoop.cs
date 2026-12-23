@@ -314,18 +314,31 @@ public sealed partial class ServiceLoop : SynchronizationContext
 
     private void RunPosted()
     {
+        bool areFromEarlierTurns = true;
         for (int i = 0; i < MaxCallbacksPerTurn && !_isStopping; i++)
         {
             if (_running.Count == 0)
             {
-                lock (_gate)
-                {
-                    if (_posted.Count == 0) return;
-                    (_posted, _running) = (_running, _posted);
-                }
+                if (!TakePosted()) return;
+                areFromEarlierTurns = false;
             }
             Callback callback = _running.Dequeue();
             Run(callback.Method, callback.State);
+        }
+
+        // All that ran were left over, so what was posted in the meantime can wait since an earlier turn too. See IsBehind.
+        if (areFromEarlierTurns && _running.Count == 0) TakePosted();
+    }
+
+    /// <summary>Takes what was posted, when nothing is left to run.</summary>
+    /// <returns><see langword="false"/> if nothing was posted.</returns>
+    private bool TakePosted()
+    {
+        lock (_gate)
+        {
+            if (_posted.Count == 0) return false;
+            (_posted, _running) = (_running, _posted);
+            return true;
         }
     }
 
@@ -346,7 +359,7 @@ public sealed partial class ServiceLoop : SynchronizationContext
             _waitingShares.Dequeue();
             if (share.HasWaiting) _waitingShares.Enqueue(share);
             else share.IsListed = false;
-            if (IsBehind || _sliceStart - start >= LoopShare.MaxTime) return;
+            if ((IsBehind && share.HasRead) || _sliceStart - start >= LoopShare.MaxTime) return;
         }
     }
 

@@ -241,6 +241,66 @@ public sealed class LoopShareTests
     }
 
     [TestMethod]
+    public async Task CallbackThatWaitsSinceAnEarlierTurn_IsNoticedAfterAFullTurn()
+    {
+        const int CallbacksOfATurn = 256;
+        await _loop.InvokeAsync(async () =>
+        {
+            (OwnedFd peer, PacketTransport transport) = CreateConnection(new LoopShare(_loop));
+
+            // Goes on when the kernel reports the socket, so the next turn begins with what is posted here.
+            ValueTask<JsonRpcMessage?> receiving = transport.ReceiveAsync(1000, default);
+            Send(peer, 0);
+            Assert.IsNotNull(await receiving.ConfigureAwait(false));
+
+            // Two full turns. The first callback posts one more, which still waits after them.
+            bool hasRun = false;
+            for (int i = 0; i < 2 * CallbacksOfATurn; i++)
+            {
+                int number = i;
+                _loop.Post(_ =>
+                {
+                    if (number == 0) _loop.Post(_ => hasRun = true, null);
+                    if (number == 2 * CallbacksOfATurn - 1) Send(peer, 1);
+                }, null);
+            }
+            Assert.IsNotNull(await transport.ReceiveAsync(1000, default).ConfigureAwait(false));
+            Assert.IsFalse(hasRun);
+            Assert.IsTrue(_loop.IsBehind);
+        }).WaitAsync(s_timeout);
+    }
+
+    /// <summary>A client that has read its packet waits for its turn with an empty socket. The loop looks at all of these in one turn, or each of them would delay the next call of the others.</summary>
+    [TestMethod]
+    public async Task QuietCallers_DoNotWaitForEachOtherWhileTheLoopIsBehind()
+    {
+        const int Callers = 60;
+        var read = new List<(int Connection, int Number, long Turn)>();
+        bool isOver = false;
+        long sentInTurn = 0;
+        await _loop.InvokeAsync(async () =>
+        {
+            for (int i = 0; i < Callers; i++) _ = ReadAsync(CreateConnection(new LoopShare(_loop)).Transport, i, read);
+
+            // More callbacks than a turn runs, in each turn.
+            for (int i = 0; i < 300; i++) _loop.Post(Repeat, null);
+            for (int round = 0; round < 2; round++)
+            {
+                sentInTurn = _loop.Turn;
+                foreach (OwnedFd peer in _peers) Send(peer, round);
+                while (read.Count < (round + 1) * Callers) await Task.Yield();
+            }
+            isOver = true;
+        }).WaitAsync(s_timeout);
+        Assert.IsLessThan(Callers / 2, read.Max(static packet => packet.Turn) - sentInTurn);
+
+        void Repeat(object? state)
+        {
+            if (!isOver) _loop.Post(Repeat, null);
+        }
+    }
+
+    [TestMethod]
     public async Task Packets_KeepTheirOrderAndNoneIsLost()
     {
         const int Connections = 20, Before = 200, After = 500;

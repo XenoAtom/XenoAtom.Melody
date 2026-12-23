@@ -71,8 +71,11 @@ internal sealed class LoopShare
 
         // The first read in any case: a quiet caller must not wait behind those that send too much because the system has given the processor to somebody else for a moment,
         // and code that always posts the next callback must not stop the reading for ever.
-        return _reader is null || (_packetCount < MaxPackets && _time + time < MaxTime && !Loop.IsBehind);
+        return _reader is null || (_packetCount < (Loop.IsBehind ? 1 : MaxPackets) && _time + time < MaxTime);
     }
+
+    /// <summary>Gets whether a packet was read in this turn. Only after <see cref="HasRest"/>.</summary>
+    internal bool HasRead => _packetCount > 0;
 
     internal void CountPacket() => _packetCount++;
 
