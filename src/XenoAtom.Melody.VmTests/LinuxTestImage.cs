@@ -33,6 +33,9 @@ internal static class LinuxTestImage
     // The drivers that the tests need, by their names in InitramfsFeatureCatalog.
     private static readonly string[] ModuleFeatures = ["base", "watchdog", "hid"];
 
+    // Lets a test make an input device. No image of Melody has it.
+    private static readonly string[] TestModules = ["uinput"];
+
     private const string MetadataPrefix = "LinuxTestProject:";
     private const string DotNetFolder = "/usr/dotnet";
     private const UnixFileMode Mode0644 = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
@@ -112,7 +115,7 @@ internal static class LinuxTestImage
         await using (var stream = File.OpenRead(await cache.EnsureArtifactAsync(kernel.Url, kernel.Sha256, null, cancellationToken)))
             ApkExtractor.ExtractToFileSystem(stream, kernelFileSystem, new ApkExtractionOptions { AllowAbsoluteSymlinks = true });
         var release = ((UnixDirectory)kernelFileSystem.GetEntry("/lib/modules")).Entries.OfType<UnixDirectory>().Single().Name;
-        builder.AddKernelModulePackage(KernelModulePlanner.BuildPackageSet(kernelFileSystem, release, ModuleFeatures), writeBootModulesList: false);
+        builder.AddKernelModulePackage(KernelModulePlanner.BuildPackageSet(kernelFileSystem, release, ModuleFeatures, TestModules), writeBootModulesList: false);
 
         // The package creates the commands in a script. This file has their paths, without the first slash.
         foreach (var command in Encoding.UTF8.GetString(ReadFile(builder.FileSystem, "/etc/busybox-paths.d/busybox")).Split('\n', StringSplitOptions.RemoveEmptyEntries))

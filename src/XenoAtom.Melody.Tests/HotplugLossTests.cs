@@ -4,7 +4,6 @@
 
 using System.Text;
 using XenoAtom.Linux;
-using XenoAtom.Linux.Net;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
