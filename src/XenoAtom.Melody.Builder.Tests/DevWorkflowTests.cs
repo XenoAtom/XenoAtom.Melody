@@ -174,6 +174,7 @@ public sealed class DevWorkflowTests
     public async Task Cli_DevCommandParsesHelpAndFailsCleanlyOnMissingNoBuildArtifacts()
     {
         Assert.AreEqual(0, await Program.Main(["dev", "--help"]));
+        Assert.AreEqual(0, await Program.Main(["generation", "--help"]));
 
         AuditRegressionTests.WithDirectory(root =>
         {

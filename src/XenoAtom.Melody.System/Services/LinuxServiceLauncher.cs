@@ -13,13 +13,11 @@ using XenoAtom.Melody.Services.Control;
 namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>What <see cref="LinuxServiceLauncher"/> knows about the machine.</summary>
-/// <param name="Plan">The services.</param>
-/// <param name="Policy">What the image grants to them.</param>
 /// <param name="Folder">The folder of the generation, to which the paths in the plan are relative.</param>
 /// <param name="GenerationId">The generation.</param>
 /// <param name="BootId">The number that the kernel gave to this boot.</param>
 /// <param name="IsDevelopment">Whether services should help to find mistakes.</param>
-internal sealed record LaunchSettings(BootPlan Plan, ServicePolicy Policy, string Folder, string GenerationId, string BootId, bool IsDevelopment);
+internal sealed record LaunchSettings(string Folder, string GenerationId, string BootId, bool IsDevelopment);
 
 /// <summary>Starts each process of a service in a sandbox of its own, with exactly the rights that the image grants.</summary>
 internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSockets sockets) : IServiceLauncher
@@ -42,8 +40,8 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
     /// <inheritdoc />
     public IServiceProcess Launch(ServiceEntry service, int attempt)
     {
-        ServiceRule rule = settings.Policy.Find(service.Id) ?? throw new InvalidOperationException($"The image has no grant for {service.Id}.");
-        ServiceRights rights = ServiceRights.Compute(settings.Plan, service.Manifest, rule);
+        ServiceRule rule = _manager.Policy.Find(service.Id) ?? throw new InvalidOperationException($"The image has no grant for {service.Id}.");
+        ServiceRights rights = ServiceRights.Compute(_manager.Plan, service.Manifest, rule);
         NamedDescriptor[] opened = [];
         ServiceLogs.ProcessLog? log = null;
         ServiceControl? control = null;

@@ -36,7 +36,7 @@ internal sealed class FakeLauncher(Func<ServiceLoop> loop, ManualTime time) : IS
     {
         Check(Loop.IsCurrent, "Launch is not on the loop.");
         Check(Processes.Where(process => process.Id == service.Id).All(static process => process.DisposeCount == 1), $"A second process of {service.Id}.");
-        var process = new FakeProcess(this, service.Id, attempt, 100 + Processes.Count);
+        var process = new FakeProcess(this, service.Id, attempt, 100 + Processes.Count) { Path = service.Path };
         Created?.Invoke(process);
         Prepare?.Invoke(process);
         Processes.Add(process);
@@ -63,6 +63,9 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
     private readonly List<TimeSpan> _pings = [];
 
     internal string Id => id;
+
+    /// <summary>Gets the folder of the service, which tells the version.</summary>
+    internal required string Path { get; init; }
 
     internal int Attempt => attempt;
 

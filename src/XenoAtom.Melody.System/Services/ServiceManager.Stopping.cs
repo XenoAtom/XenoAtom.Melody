@@ -65,10 +65,10 @@ internal sealed partial class ServiceManager
         if (_stopping is not null) return _stopping;
         Log.Info("All services stop.");
         string[] running = [.. _services.Where(static service => service.Instance is not null).Select(static service => service.Id)];
-        _stopping = new StopAll(ServiceStopOrder.Create(_plan, running, connections), keepsLog);
+        _stopping = new StopAll(ServiceStopOrder.Create(Plan, running, connections), keepsLog);
 
         // What waits for a start ends now. First all states, because the end of one service is told to those that still wait for it.
-        Service[] waiting = Array.FindAll(_services, static service => service.State is ServiceState.Waiting or ServiceState.Backoff or ServiceState.Stopping);
+        Service[] waiting = Array.FindAll(_services, static service => service.State is ServiceState.Waiting or ServiceState.Backoff or ServiceState.Stopping || service.Pending is not null);
         foreach (Service service in waiting)
         {
             service.Pending = null;

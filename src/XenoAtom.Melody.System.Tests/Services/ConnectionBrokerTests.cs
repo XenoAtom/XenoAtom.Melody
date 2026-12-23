@@ -447,7 +447,7 @@ public sealed class ConnectionBrokerTests
             ServiceEntry log = ManagerHarness.Service(Log);
             log = log with { Manifest = log.Manifest with { Provides = [log.Manifest.Provides[0] with { Permissions = new() { ["read"] = PermissionLevel.Sensitive, ["add-source"] = PermissionLevel.Restricted } }] } };
             Harness = new ManagerHarness(log);
-            _broker = new ConnectionBroker(new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget { Services = [Log] } }, Services = [log] }, Harness.Manager, Sockets, Harness.Time);
+            _broker = new ConnectionBroker(Harness.Manager, Sockets, Harness.Time);
             Harness.Launcher.Created = process => process.OnAccept = Accept;
             Harness.Manager.Loop.InvokeAsync(() =>
             {
