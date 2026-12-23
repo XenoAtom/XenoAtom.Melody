@@ -161,6 +161,9 @@ internal sealed class DrmCard : DisplayCard
             }
         }
 
+        // Only now the picture of before is free. When the screen shows a picture too late, the next try draws the same one again.
+        _nextPicture ^= 1;
+
         // The pictures of another way are not on the screen anymore.
         if (_way != FrameWay.Copied) DisposeCopied();
         if (_way != FrameWay.Drawn) DisposeDrawn();
@@ -239,7 +242,6 @@ internal sealed class DrmCard : DisplayCard
         });
         if (!await TryShowAsync(picture.Framebuffer)) throw new InvalidOperationException($"The screen {_screen.Info.Name} refuses a picture of its own card.");
         _way = FrameWay.Copied;
-        _nextPicture ^= 1;
     }
 
     private async Task ShowDrawnAsync(AppImage image)
@@ -271,7 +273,6 @@ internal sealed class DrmCard : DisplayCard
             throw OnGpuFailed(gpu, image, exception);
         }
         _way = FrameWay.Drawn;
-        _nextPicture ^= 1;
     }
 
     private async Task<DrawnPicture> CreatePictureAsync(GpuComposer gpu, CardScreen screen)
@@ -330,12 +331,13 @@ internal sealed class DrmCard : DisplayCard
     /// <returns>Why the GPU does not take it, or <see langword="null"/> if it does.</returns>
     private async Task<string?> ImportAsync(AppImage image)
     {
-        if (_stoppedGpus.WaitsFor(image.User)) return "The GPU of the display still waits for an earlier image of this app.";
         image.Use();
         try
         {
             for (bool isAgain = false; ; isAgain = true)
             {
+                // Another image of the app can have stopped the GPU meanwhile.
+                if (_stoppedGpus.WaitsFor(image.User)) return "The GPU of the display still waits for an earlier image of this app.";
                 if (await GetGpuAsync() is not { } gpu) return "The display has no GPU that can draw the image, and the screen cannot read it itself.";
                 if (image.OnGpu is GpuImage known && known.IsFrom(gpu)) return null;
                 try
