@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using XenoAtom.Linux.Process;
 
-namespace XenoAtom.Melody.Diagnostics;
+namespace XenoAtom.Melody.CrashService;
 
 /// <summary>A file range mapped in a crashed process.</summary>
 internal readonly record struct CrashMappedFile(ulong Start, ulong End, ulong FileOffset, string Path);

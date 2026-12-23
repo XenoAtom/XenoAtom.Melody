@@ -444,36 +444,6 @@ public sealed class RuntimeTests
         }
     }
 
-    [TestMethod]
-    public async Task InstallerCommandRunner_DoesNotStartAnAlreadyCancelledFormat()
-    {
-        var runner = new LinuxInstallerCommandRunner();
-        await Assert.ThrowsAsync<OperationCanceledException>(() =>
-            runner.RunAsync("/missing", ["/missing"], new CancellationToken(canceled: true)));
-    }
-
-    [TestMethod]
-    public async Task InstallerCommandRunner_ReturnsExitCodeAndEndsTheToolOnCancellation()
-    {
-        RequireAutoKill();
-        var runner = new LinuxInstallerCommandRunner();
-        Assert.AreEqual((3, "formatted"), await runner.RunAsync("/bin/sh", ["/bin/sh", "-c", "echo formatted; exit 3"], CancellationToken.None));
-
-        string pidFile = Path.GetTempFileName();
-        try
-        {
-            using var cancellation = new CancellationTokenSource();
-            Task run = runner.RunAsync("/bin/sh", ["/bin/sh", "-c", $"echo $$ > {pidFile}; exec sleep 30"], cancellation.Token);
-            string pid = "";
-            Assert.IsTrue(SpinWait.SpinUntil(() => (pid = File.ReadAllText(pidFile).Trim()).Length > 0, 10_000));
-            Assert.IsTrue(Directory.Exists($"/proc/{pid}"));
-            cancellation.Cancel();
-            await Assert.ThrowsAsync<OperationCanceledException>(() => run);
-            Assert.IsFalse(Directory.Exists($"/proc/{pid}"), "The tool must not write to the disk after the cancellation.");
-        }
-        finally { File.Delete(pidFile); }
-    }
-
     private static void RequireAutoKill()
     {
         if (!OperatingSystem.IsLinux() || !KernelFeatureProbe.Probe().PidFdAutoKillSupported) Assert.Inconclusive("Requires Linux 7.1.");
@@ -1012,32 +982,43 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
-    [DataRow("quiet", null, null, false)]
-    [DataRow("melody.recovery=1", null, null, true)]
-    [DataRow("melody.recovery=0", null, null, false)]
-    [DataRow("melody.test_crash=native", "native", null, false)]
-    [DataRow("melody.test_crash=native,dev-1a2b3c4d", null, null, false)]
-    [DataRow("melody.test_crash=hang", "hang", null, false)]
-    [DataRow("melody.test_crash=hang,dev-1a2b3c4d", null, null, false)]
-    [DataRow("melody.test_crash=kernel,dev-1a2b3c4d", "kernel", "dev-1a2b3c4d", false)]
-    [DataRow("melody.test_crash=system-start", "system-start", null, false)]
-    [DataRow("melody.test_crash=system-start,dev-1a2b3c4d", "system-start", "dev-1a2b3c4d", false)]
-    [DataRow("melody.test_crash=system-ready,", "system-ready", null, false)]
-    [DataRow("melody.test_crash=system-ready,dev-1a2b3c4d melody.recovery=1", "system-ready", "dev-1a2b3c4d", true)]
-    [DataRow("melody.test_crash=log-service", "log-service", null, false)]
-    [DataRow("melody.test_crash=service-signals", "service-signals", null, false)]
-    [DataRow("melody.test_crash=system-hang", "system-hang", null, false)]
-    [DataRow("melody.test_crash=system-freeze,dev-1a2b3c4d", "system-freeze", "dev-1a2b3c4d", false)]
-    [DataRow("melody.test_crash=system-other", null, null, false)]
-    [DataRow("melody.test_crash=update-6", "update-6", null, false)]
-    [DataRow("melody.test_crash=update-7", null, null, false)]
-    public void BootConfig_ReadsTheSwitchesForTests(string commandLine, string? testCrash, string? generation, bool recovery)
+    [DataRow("quiet", null, null, RecoveryRequest.None)]
+    [DataRow("melody.recovery=1", null, null, RecoveryRequest.Rescue)]
+    [DataRow("melody.recovery=0", null, null, RecoveryRequest.None)]
+    [DataRow("melody.test_crash=native", "native", null, RecoveryRequest.None)]
+    [DataRow("melody.test_crash=native,dev-1a2b3c4d", null, null, RecoveryRequest.None)]
+    [DataRow("melody.test_crash=hang", "hang", null, RecoveryRequest.None)]
+    [DataRow("melody.test_crash=hang,dev-1a2b3c4d", null, null, RecoveryRequest.None)]
+    [DataRow("melody.test_crash=kernel,dev-1a2b3c4d", "kernel", "dev-1a2b3c4d", RecoveryRequest.None)]
+    [DataRow("melody.test_crash=system-start", "system-start", null, RecoveryRequest.None)]
+    [DataRow("melody.test_crash=system-start,dev-1a2b3c4d", "system-start", "dev-1a2b3c4d", RecoveryRequest.None)]
+    [DataRow("melody.test_crash=system-ready,", "system-ready", null, RecoveryRequest.None)]
+    [DataRow("melody.test_crash=system-ready,dev-1a2b3c4d melody.recovery=1", "system-ready", "dev-1a2b3c4d", RecoveryRequest.Rescue)]
+    [DataRow("melody.test_crash=system-ready-always,dev-1a2b3c4d", "system-ready-always", "dev-1a2b3c4d", RecoveryRequest.None)]
+    [DataRow("melody.test_crash=system-start-normal melody.recovery=console", "system-start-normal", null, RecoveryRequest.Console)]
+    [DataRow("melody.test_crash=services", "services", null, RecoveryRequest.None)]
+    [DataRow("melody.test_crash=service-signals", "service-signals", null, RecoveryRequest.None)]
+    [DataRow("melody.test_crash=system-hang", "system-hang", null, RecoveryRequest.None)]
+    [DataRow("melody.test_crash=system-freeze,dev-1a2b3c4d", "system-freeze", "dev-1a2b3c4d", RecoveryRequest.None)]
+    [DataRow("melody.test_crash=system-other", null, null, RecoveryRequest.None)]
+    [DataRow("melody.test_crash=managed", "managed", null, RecoveryRequest.None)]
+    [DataRow("melody.test_crash=update-6", "update-6", null, RecoveryRequest.None)]
+    [DataRow("melody.test_crash=update-7", null, null, RecoveryRequest.None)]
+    public void BootConfig_ReadsTheSwitchesForTests(string commandLine, string? testCrash, string? generation, RecoveryRequest recovery)
     {
         BootConfig config = BootConfig.Parse(commandLine);
         Assert.AreEqual(testCrash, config.TestCrash);
         Assert.AreEqual(generation, config.TestCrashGeneration);
-        Assert.AreEqual(recovery, config.StartInRecovery);
+        Assert.AreEqual(recovery, config.Recovery);
     }
+
+    [TestMethod]
+    [DataRow("quiet", true)]
+    [DataRow("efi_pstore.pstore_disable=0", true)]
+    [DataRow("efi_pstore.pstore_disable=1", false)]
+    [DataRow("efi-pstore.pstore_disable=Y", false)]
+    [DataRow("efi_pstore.pstore_disable", false)]
+    public void BootConfig_ReadsWhetherTheFirmwareKeepsTheLogOfAPanic(string commandLine, bool isEnabled) => Assert.AreEqual(isEnabled, BootConfig.Parse(commandLine).EfiCrashLogEnabled);
 
     [TestMethod]
     [DataRow("quiet", 20)]

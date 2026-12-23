@@ -488,7 +488,7 @@ A new version is a second interface, `[MelodyContract("sample.clock", 2)]`. The 
 
 - Nothing waits longer than 10 seconds, except in a debugger.
 - For a clock that stands still, add the package `Microsoft.Extensions.TimeProvider.Testing` and set `Time = new FakeTimeProvider(…)`.
-- A service that calls the kernel or the network does it through an `internal` property with a default, such as `internal IKernelClock Kernel { get; init; } = new KernelClock();`. A test replaces it when it creates the service: `StartAsync(options, context => new TimeService(context, context.Time) { Kernel = fake })`. A second constructor would be an error.
+- A service that calls the kernel or the network does it through an `internal` property with a default, such as `internal IKernelClock Kernel { get; init; } = new KernelClock();`. A test replaces it when it creates the service: `StartAsync(options, context => new TimeService(context, context.Time) { Kernel = fake })`. When the default needs what System gives, such as a descriptor, create it at its first use: `{ get => field ??= KernelClock.Get(context); init; }`. A second constructor would be an error.
 - Descriptors are real only on Linux. A test that opens files or devices needs a condition such as `[OSCondition(OperatingSystems.Linux)]`.
 
 ## Limits

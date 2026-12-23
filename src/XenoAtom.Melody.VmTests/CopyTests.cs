@@ -4,6 +4,7 @@
 
 using System.Text.RegularExpressions;
 using DiscUtils.Fat;
+using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody.VmTests;
@@ -25,22 +26,28 @@ public sealed class CopyTests : VmTest
             esp.CreateDirectory(GetPath('B', ""));
             foreach (var file in (ReadOnlySpan<string>)[SystemDiskLayout.KernelFileName, SystemDiskLayout.InitramfsFileName]) esp.CopyFile(GetPath('A', file), GetPath('B', file));
             WriteArguments(esp, 'B', arguments);
-            WriteArguments(esp, 'A', arguments + " melody.recovery=1");
+            WriteArguments(esp, 'A', arguments + " melody.recovery=console");
         });
 
-        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk });
-        await vm.Console.WaitForAsync("melody-recovery> ");
+        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, IsLongTest = true });
+        await vm.Console.WaitForAsync(VmConsole.Prompt);
+
+        // From here on, the disk has a place for the log.
+        await vm.Console.LeaveAsync("retry");
+        await vm.Console.WaitForAsync("Confirmed active generation");
+        await vm.ResetAsync();
+        await vm.Console.WaitForAsync(VmConsole.Prompt);
         await vm.Console.LeaveAsync("rollback");
         await vm.Console.WaitForAsync("Copy B of the system starts next.");
-        await vm.Console.WaitForAsync("Copy B of the system failed its trial: The system root is unavailable");
+        await vm.Console.WaitForAsync("Copy B of the system failed its trial: The system root is not available");
         await vm.Console.WaitForAsync("Copy B of the system, with generation 'unknown', did not pass its trial");
-        await vm.Console.WaitForAsync("melody-recovery> ");
+        await vm.Console.WaitForAsync(VmConsole.Prompt);
         Assert.Contains("Copy of the system:   A (Default)", await vm.Console.RunAsync("status"));
 
         // Copy B could not even mount its image, but its log is on the disk.
         await vm.Console.LeaveAsync("retry");
         await vm.Console.WaitForAsync("Confirmed active generation");
-        Assert.Contains("Copy B of the system failed its trial: The system root is unavailable", await vm.LogsAsync(-1));
+        Assert.Contains("Copy B of the system failed its trial: The system root is not available", await vm.LogsAsync(-1));
     }
 
     [TestMethod]
@@ -50,11 +57,11 @@ public sealed class CopyTests : VmTest
         using var source = await VmDisk.FromImageAsync(await VmImage.BuildAsync("update"));
         await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = source });
         await vm.Console.WaitForAsync("Confirmed active generation");
-        var result = await vm.UpdateAsync("melody.test_crash=system-ready melody.max_attempts=1");
+        var result = await vm.UpdateAsync("melody.test_crash=system-ready-always melody.max_attempts=1");
         Assert.IsTrue(result.Succeeded, result.Message);
 
         await vm.Console.WaitForAsync("Copy B of the system is the default one from now on.");
-        await vm.Console.WaitForAsync("melody-recovery> ");
+        await vm.Console.WaitForAsync(VmConsole.Prompt);
         await vm.Console.LeaveAsync("rollback");
 
         // The reason of this boot is still Trial, but B has become the default since then.
@@ -203,12 +210,13 @@ public sealed class CopyTests : VmTest
             await vm.Console.WaitForAsync("Rebooting in 10 seconds");
         }
 
-        // It shows the panic of the boot before.
-        await using var again = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, KernelArguments = ["melody.recovery=1"], ExpectPanic = true });
-        await again.Console.WaitForAsync("melody-recovery> ");
-        var crashes = await again.Console.RunAsync("crashes");
-        Assert.Contains("Kernel panic - not syncing: sysrq triggered crash", crashes);
-        Assert.Contains("Crashing the kernel as melody.test_crash=kernel asks.", crashes);
+        await using var again = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, ExpectPanic = true });
+        ICrash crashes = again.Open<ICrash>();
+        CrashInfo crash = (await WaitForCrashesAsync(crashes, static all => all.Length == 1)).Single();
+        Assert.AreEqual(("kernel", "panic"), (crash.Component, crash.Signal));
+        string text = await ReadReportAsync(crashes, crash);
+        Assert.Contains("Kernel panic - not syncing: sysrq triggered crash", text);
+        Assert.Contains("Crashing the kernel as melody.test_crash=kernel asks.", text);
     }
 
     private static async Task AssertCopyAIsBackAsync(MelodyVm vm, string firstMessage)

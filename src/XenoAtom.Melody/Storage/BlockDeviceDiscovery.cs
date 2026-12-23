@@ -2,8 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Buffers.Binary;
 using System.Globalization;
-using System.Text;
 
 namespace XenoAtom.Melody.Storage;
 
@@ -121,51 +121,29 @@ public static class BlockDeviceDiscovery
         return result;
     }
 
-    /// <summary>
-    /// Formats a concise human-readable disk inventory table for the serial recovery/installer console.
-    /// </summary>
-    public static string FormatDiskTable(IReadOnlyList<BlockDeviceInfo> disks)
+    /// <summary>Checks whether a partition of the kernel is the one that a table describes.</summary>
+    /// <param name="device">The device file, such as <c>/dev/vda2</c>.</param>
+    /// <param name="partition">The partition in the table that is on the disk now.</param>
+    /// <param name="sysBlockClass">The folder with all block devices.</param>
+    /// <returns><see langword="false"/> if there is no such device, or if it is another part of the disk.</returns>
+    internal static bool IsPartitionOf(string device, GptPartitionRecord partition, string sysBlockClass = "/sys/class/block")
     {
-        if (disks.Count == 0)
-        {
-            return "No block storage devices detected under /sys/block.";
-        }
+        string folder = Path.Combine(sysBlockClass, Path.GetFileName(device));
+        return File.Exists(device) && ReadSysInt64(Path.Combine(folder, "start")) == (long)partition.FirstLba &&
+               ReadSysInt64(Path.Combine(folder, "size")) == (long)partition.SizeBytes / GptDiskFormatter.SectorSize;
+    }
 
-        var sb = new StringBuilder();
-        sb.AppendLine("Detected block storage devices:");
-        foreach (BlockDeviceInfo disk in disks)
-        {
-            string state = disk.Inspection.Kind.ToString();
-            if (disk.Inspection.Kind == DiskPartitionTableKind.Gpt &&
-                (!disk.Inspection.PrimaryHeaderValid || !disk.Inspection.BackupHeaderValid))
-            {
-                state = "GPT (damaged)";
-            }
-            else if (disk.Inspection.HasStandaloneMelodyOsLayout || disk.Inspection.HasMelodyLayout)
-            {
-                string layout = disk.Inspection.HasStandaloneMelodyOsLayout ? "UEFI MelodyOS" : "Melody installed";
-                string data = disk.DataDevicePath is { } part ? $"MelodyData={part}" : "stateless";
-                state = $"GPT ({layout}, {data})";
-            }
-
-            string label = string.IsNullOrEmpty(disk.Model) ? disk.Vendor : $"{disk.Vendor} {disk.Model}".Trim();
-            string flags = disk.IsReadOnly ? " [RO]" : string.Empty;
-            sb.Append("  ")
-              .Append(disk.DevicePath)
-              .Append("  ")
-              .Append(disk.SizeMiB)
-              .Append(" MiB  status=")
-              .Append(state)
-              .Append(flags);
-            if (!string.IsNullOrEmpty(label))
-            {
-                sb.Append("  (").Append(label).Append(')');
-            }
-
-            sb.AppendLine();
-        }
-
-        return sb.ToString().TrimEnd();
+    /// <summary>Checks whether a file system of the type ext2, ext3 or ext4 begins on a device.</summary>
+    /// <param name="device">The device file.</param>
+    /// <exception cref="IOException">The device cannot be read, so nobody knows it.</exception>
+    /// <exception cref="UnauthorizedAccessException">The device cannot be opened.</exception>
+    internal static bool HasExt4Superblock(string device)
+    {
+        Span<byte> magic = stackalloc byte[2];
+        using var stream = new FileStream(device, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        stream.Seek(1024 + 0x38, SeekOrigin.Begin);
+        stream.ReadExactly(magic);
+        return BinaryPrimitives.ReadUInt16LittleEndian(magic) == 0xEF53;
     }
 
     internal static bool IsExcludedBlockDevice(string name) =>

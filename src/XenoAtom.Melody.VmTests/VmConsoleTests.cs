@@ -84,7 +84,7 @@ public sealed class VmConsoleTests
     [DataRow(true)]
     public async Task Run_TimeoutIncludesConnectingAndWritingInput(bool stallWrite)
     {
-        Write("melody-recovery> ");
+        Write(VmConsole.Prompt);
         using var lifetime = new CancellationTokenSource();
         await using var console = new VmConsole(_logPath, new VmConsole.Settings
         {
@@ -96,14 +96,14 @@ public sealed class VmConsoleTests
             },
             CancellationToken = lifetime.Token,
         });
-        await console.WaitForAsync("melody-recovery> ");
+        await console.WaitForAsync(VmConsole.Prompt);
 
         try
         {
             var failure = await Assert.ThrowsExactlyAsync<AssertFailedException>(
                 () => console.RunAsync("status", TimeSpan.FromMilliseconds(50)).WaitAsync(TimeSpan.FromSeconds(30)));
             Assert.Contains("status", failure.Message);
-            Assert.Contains("melody-recovery>", failure.Message);
+            Assert.Contains("melody-rescue>", failure.Message);
         }
         finally
         {
@@ -114,12 +114,12 @@ public sealed class VmConsoleTests
     [TestMethod]
     public async Task Run_TypesTheCommandAndReturnsItsOutput()
     {
-        Write("melody-recovery> ");
+        Write(VmConsole.Prompt);
         var typed = new MemoryStream();
         await using var console = Create(input: typed);
-        await console.WaitForAsync("melody-recovery> ");
+        await console.WaitForAsync(VmConsole.Prompt);
 
-        Write("status\r\nGeneration: a\r\nHealthy\r\nmelody-recovery> ");
+        Write("status\r\nGeneration: a\r\nHealthy\r\nmelody-rescue> ");
         Assert.AreEqual("Generation: a\nHealthy\n", await console.RunAsync("status"));
 
         Assert.AreEqual("status\n", Encoding.UTF8.GetString(typed.ToArray()));

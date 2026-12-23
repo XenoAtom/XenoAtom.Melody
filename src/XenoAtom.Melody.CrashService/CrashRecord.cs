@@ -31,9 +31,13 @@ internal sealed record CrashRecord(DateTimeOffset Time, Guid Boot, string Compon
     internal CrashInfo ToInfo(string id) =>
         new(id, Time, Boot, Component, ProcessId, Signal, Exception is null ? null : JsonTextLimit.Cut(Exception, MaxTextBytes), Method is null ? null : JsonTextLimit.Cut(Method, MaxTextBytes));
 
-    /// <summary>Tells whether both are a part of the same crash.</summary>
+    /// <summary>Tells whether both together are a whole report.</summary>
     internal bool IsOtherPartOf(CrashRecord other) =>
-        (Parts ^ other.Parts) == (CrashParts.Runtime | CrashParts.Dump) && Boot == other.Boot && Boot != Guid.Empty && ProcessId == other.ProcessId &&
+        (Parts ^ other.Parts) == (CrashParts.Runtime | CrashParts.Dump) && IsOfSameCrash(other);
+
+    /// <summary>Tells whether both are of the same crash.</summary>
+    internal bool IsOfSameCrash(CrashRecord other) =>
+        Boot == other.Boot && Boot != Guid.Empty && ProcessId == other.ProcessId &&
         (Component == other.Component || Component == CrashReport.UnknownComponent || other.Component == CrashReport.UnknownComponent) &&
         (Time - other.Time).Duration() <= MaxTimeBetweenParts;
 

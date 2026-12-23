@@ -23,7 +23,7 @@ public sealed class SystemTestCrashTests
     }
 
     [TestMethod]
-    [DataRow("melody.test_crash=log-service,dev-2")]
+    [DataRow("melody.test_crash=services,dev-2")]
     [DataRow("melody.test_crash=kernel,dev-2")]
     [DataRow("melody.test_crash=system-freeze,dev-2")]
     [DataRow("melody.test_crash=system-start")]
@@ -34,6 +34,10 @@ public sealed class SystemTestCrashTests
         await SystemTestCrash.CrashWhenReadyAsync(BootConfig.Parse(commandLine), "dev-1", static () => false, static () => Assert.Fail("Nobody asked."), static () => Assert.Fail("Nobody asked."), CancellationToken.None)
             .WaitAsync(TimeSpan.FromSeconds(10));
     }
+
+    [TestMethod]
+    public void TheRescueModeStartsWhenOnlyTheNormalSystemCrashes() =>
+        SystemTestCrash.CrashAtStart(BootConfig.Parse("melody.test_crash=system-start-normal"), "dev-1", isNormal: false); // The process of the tests is still there.
 
     [TestMethod]
     public async Task AHangEndsWhenPid1StopsTheProcess()
@@ -55,7 +59,7 @@ public sealed class SystemTestCrashTests
         try
         {
             foreach (string name in (string[])["melody.time.kill", "melody.network.stop", "file"]) File.WriteAllText(Path.Combine(directory, name), "");
-            await SystemTestCrash.SendSignalsAsync(BootConfig.Parse("melody.test_crash=log-service"), "dev-1", directory, static (_, _) => Assert.Fail("Nobody asked."), CancellationToken.None);
+            await SystemTestCrash.SendSignalsAsync(BootConfig.Parse("melody.test_crash=services"), "dev-1", directory, static (_, _) => Assert.Fail("Nobody asked."), CancellationToken.None);
 
             var all = new TaskCompletionSource();
             Task sending = SystemTestCrash.SendSignalsAsync(BootConfig.Parse("melody.test_crash=service-signals"), "dev-1", directory, (service, signal) =>

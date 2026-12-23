@@ -260,6 +260,26 @@ public sealed class QemuProfileBuilderTests
     }
 
     [TestMethod]
+    [DataRow(false, false, 0)]
+    [DataRow(true, false, 1)]
+    [DataRow(false, true, 1)]
+    [DataRow(true, true, 1)]
+    public void Build_HasOneUsbControllerAtMost(bool hasController, bool isUsbDisk, int count)
+    {
+        QemuLaunchPlan plan = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            TargetArchitecture = TargetArchitecture.X64,
+            HostPlatform = HostPlatform.Windows,
+            HostArchitecture = Architecture.X64,
+            DiskImagePath = @"C:\out\disk.img",
+            HasUsbController = hasController,
+            AttachDiskAsUsb = isUsbDisk,
+            VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-test-vm-usb"),
+        });
+        Assert.AreEqual(count, plan.Arguments.Count(static argument => argument == "qemu-xhci,id=xhci"));
+    }
+
+    [TestMethod]
     public void Build_WithRpcPort_AddsTheSecondSerialPort()
     {
         QemuProfileOptions options = new()

@@ -16,7 +16,7 @@
 flowchart TB
     FEED["Pinned distro kernel, modules, firmware and native libraries"]
     RT["Pinned .NET 11 Runtime + XenoAtom.Melody.App shared framework"]
-    BOOT["NativeAOT /init: boot, installer, generation supervision, recovery"]
+    BOOT["NativeAOT /init: boot, generation supervision, rescue console"]
     CORE["Melody.System: broker, services, display, input (/melody/bin/gen-id)"]
     APPS["Confined framework-dependent .NET apps (/melody/apps/id)"]
     HOST["C# Builder + QMP/MCP on dev host"]

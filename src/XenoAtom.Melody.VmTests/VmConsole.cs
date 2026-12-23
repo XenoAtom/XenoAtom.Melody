@@ -14,7 +14,11 @@ namespace XenoAtom.Melody.VmTests;
 /// <remarks>One test uses it, one call at a time.</remarks>
 public sealed class VmConsole : IAsyncDisposable
 {
-    private const string RecoveryPrompt = "melody-recovery> ";
+    /// <summary>
+    /// What the console of PID 1 shows when it waits for a command.
+    /// </summary>
+    internal const string Prompt = "melody-rescue> ";
+
     private const string KernelPanic = "Kernel panic";
     private const int ShownLineCount = 60;
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(25);
@@ -74,7 +78,7 @@ public sealed class VmConsole : IAsyncDisposable
     }
 
     /// <summary>
-    /// Types a command in the recovery console, after a wait for its prompt, and waits for the next prompt.
+    /// Types a command in the console of PID 1, after a wait for its prompt, and waits for the next prompt.
     /// </summary>
     /// <param name="command">The command.</param>
     /// <param name="timeout">The deadline for connecting, typing and waiting for the reply, scaled as in <see cref="WaitForAsync(string, TimeSpan?)"/>.</param>
@@ -91,7 +95,7 @@ public sealed class VmConsole : IAsyncDisposable
         try
         {
             await TypeAsync(command + "\n", deadline.Token);
-            await WaitForTextAsync(RecoveryPrompt, timeout, deadline.Token);
+            await WaitForTextAsync(Prompt, timeout, deadline.Token);
         }
         catch (OperationCanceledException) when (!_settings.CancellationToken.IsCancellationRequested)
         {
@@ -99,12 +103,12 @@ public sealed class VmConsole : IAsyncDisposable
         }
 
         // The terminal shows what was typed.
-        var answer = _text[start..(_position - RecoveryPrompt.Length)];
+        var answer = _text[start..(_position - Prompt.Length)];
         return answer.StartsWith(command + "\n", StringComparison.Ordinal) ? answer[(command.Length + 1)..] : answer;
     }
 
     /// <summary>
-    /// Types a command that leaves the recovery console, such as <c>retry</c>, after a wait for its prompt. No prompt follows it.
+    /// Types a command that leaves the console of PID 1, such as <c>retry</c>, after a wait for its prompt. No prompt follows it.
     /// </summary>
     /// <param name="command">The command.</param>
     /// <exception cref="AssertFailedException">QEMU ended. The message has the last lines of the console.</exception>

@@ -32,7 +32,9 @@ internal sealed class ProbeService(ServiceContext context) : IProbe, IServiceSta
         switch (how)
         {
             case "crash": Marshal.WriteByte(0x7FFF_0000, 1); break; // At a lower address, it is an exception that can be caught.
+            case "crash-native": Free(); break;
             case "throw": context.RunInBackground(static _ => throw new InvalidOperationException("The probe was asked to throw.")); break;
+            case "throw-on-thread": new Thread(ThrowOnThread).UnsafeStart(); break; // Nobody catches it: neither the code around a service nor, with Start, that of .NET.
             case "exit": Environment.Exit(0); break;
 #pragma warning disable MEL003 // This is what a bad service does.
             case "hang": new ManualResetEventSlim().Wait(CancellationToken.None); break;
@@ -54,6 +56,11 @@ internal sealed class ProbeService(ServiceContext context) : IProbe, IServiceSta
         for (int number = first; number < first + count; number++) context.Log.Info($"{text} {number}");
         return Task.CompletedTask;
     }
+
+    private static void ThrowOnThread() => throw new InvalidOperationException("The probe was asked to throw on a thread.");
+
+    /// <summary>The C library ends the process at an address that it has never given out.</summary>
+    private static unsafe void Free() => NativeMemory.Free((void*)0x1234567);
 
     /// <summary>Not on the heap of .NET, which has a limit of its own: beyond it, only the call would fail.</summary>
     private static unsafe void TakeMemory()

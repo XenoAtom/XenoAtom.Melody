@@ -442,7 +442,7 @@ public sealed class DevicesAndInputTests
             Assert.AreEqual((0x1B0u, 0u, SystemDeviceGroups.Input), evAttrs);
 
             // Filesystem autoload resolves fs-ext4 + softdep pre: crc32c!
-            ModuleLoadReport fsReport = manager.EnsureFileSystemModuleLoaded("ext4");
+            ModuleLoadReport fsReport = manager.ModuleLoader.LoadFileSystem("ext4");
             Assert.IsTrue(fsReport.AllSucceeded);
             Assert.AreEqual(2, fsReport.Items.Count);
             Assert.IsTrue(fsReport.Items[0].ModulePath.EndsWith("crc32c_generic.ko.gz", StringComparison.Ordinal));

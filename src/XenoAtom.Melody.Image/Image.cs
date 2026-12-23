@@ -5,9 +5,20 @@
 using XenoAtom.Melody.Services;
 
 // Without a display.
-[assembly: Target("headless", "melody.log", "melody.network", "melody.time")]
+[assembly: Target("headless", "melody.log", "melody.crash", "melody.devices", "melody.storage", "melody.network", "melody.time")]
 [assembly: Target("desktop", Includes = ["headless"], IsDefault = true)]
 
+// PID 1 starts these two itself: when the disk of the machine has no file system of Melody, and when the normal system does not work.
+[assembly: Target("setup", Includes = ["rescue"])]
+[assembly: Target("rescue", "melody.log", "melody.crash", "melody.devices", "melody.storage", "melody.network")]
+
 [assembly: Grant("melody.log", Uid = 901, KernelRights = [KernelRight.ReadKernelLog], MemoryMiB = 96)]
+[assembly: Grant("melody.crash", Uid = 902, KernelRights = [KernelRight.ReceiveCrashDumps, KernelRight.ReadKernelCrashes], MemoryMiB = 96)]
+
+// It decompresses drivers itself. The one of a graphics card needs 30 MiB.
+[assembly: Grant("melody.devices", Uid = 903, KernelRights = [KernelRight.LoadModules, KernelRight.ManageDevices], MemoryMiB = 192)]
+
+[assembly: Grant("melody.storage", Uid = 904, Contracts = ["melody.devices"], Devices = ["disks:write"], Programs = ["mkfs.fat", "mke2fs"], MemoryMiB = 128)]
+
 [assembly: Grant("melody.network", Uid = 905, KernelRights = [KernelRight.ManageNetwork], ListenPorts = [68])]
 [assembly: Grant("melody.time", Uid = 906, Contracts = ["melody.network"], KernelRights = [KernelRight.SetTime], Network = true)]

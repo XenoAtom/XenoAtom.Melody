@@ -26,7 +26,7 @@ flowchart BT
 ```
 
 - **APIs do not enforce security:** Confinement must hold when apps bypass Melody and call BCL/native APIs.
-- **Bootstrap stays small:** Boot, reaping, build/activation supervision (it talks with System over a [link](02-boot-and-self-hosting.md#link-between-pid-1-and-stage-2) of short texts, without JSON), recovery, the [trial of an update](02-boot-and-self-hosting.md#a-copy-on-trial) and the hardware watchdog. No graphics or embedded CoreCLR in PID 1.
+- **Bootstrap stays small:** Boot, reaping, build/activation supervision (it talks with System over a [link](02-boot-and-self-hosting.md#link-between-pid-1-and-stage-2) of short texts, without JSON), the choice of the [setup or rescue mode](02-boot-and-self-hosting.md#setup-and-rescue-mode) and a console for the case that nothing else runs, the [trial of an update](02-boot-and-self-hosting.md#a-copy-on-trial) and the hardware watchdog. No graphics or embedded CoreCLR in PID 1.
 - **System is trusted, its services are not:** Broker, [service manager](../02-services/02-service-manager.md), display and input share a process, not isolation. Each service is a process with a user and a sandbox of its own.
 - **Kernel UAPI is not libc ABI:** Use per-architecture kernel layouts, not POSIX/libc-private structs. The CLR/BCL still use libc.
 - **Graphics bindings are separate:** Local Vulkan/DRM/GBM bindings have no `XenoAtom.Interop.musl` dependency; native libraries still need matching libc/architecture.
@@ -72,12 +72,12 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Melody.Services.Testing` | `TestMachine`: runs a service in a normal test, on Windows too, with the real host and event loop and the connections in memory |
 | `XenoAtom.Melody.Services.Generators` / `.Tests` | Roslyn generator that writes the code that creates a service and connects it with its clients, without reflection, and the analyzers `MEL001` to `MEL007` |
 | `XenoAtom.Melody.Bootstrap` / `.Tests` | Permanent Stage 1 NativeAOT PID 1 (`/init`); cross-published directly from Windows, Linux, or macOS via cached Zig + Alpine `musl`/`libgcc` |
-| `XenoAtom.Melody.CrashService` / `.Tests` | [Crash service](02-boot-and-self-hosting.md#crash-service): receives the dumps of all processes from the kernel, and keeps the crash reports. Not in the image yet |
+| `XenoAtom.Melody.CrashService` / `.Tests` | [Crash service](02-boot-and-self-hosting.md#crash-reports): receives the dumps of all processes from the kernel, and keeps the crash reports |
 | `XenoAtom.Melody.LogService` / `.Tests` | The service `melody.log`, the [log service](02-boot-and-self-hosting.md#log-service): stores the messages of all processes with `XenoAtom.Interop.sqlite` and the SQLite library of Alpine |
 | `XenoAtom.Melody.NetworkService` / `.Tests` | The service `melody.network`, which [gives the network cards their addresses](../02-services/03-network-and-time.md#the-network), with a DHCP client of its own |
 | `XenoAtom.Melody.TimeService` / `.Tests` | The service `melody.time`, which [sets the clock from the network](../02-services/03-network-and-time.md#the-time) with SNTP |
-| `XenoAtom.Melody.StorageService` / `.Tests` | The service `melody.storage`: knows the disks, and [prepares one for Melody](02-boot-and-self-hosting.md#preparing-a-disk). Not in the image yet |
-| `XenoAtom.Melody.DevicesService` / `.Tests` | [Devices service](02-boot-and-self-hosting.md#devices-service): loads the drivers of the devices and sets who can open them, with the classes of `XenoAtom.Melody/Devices`. Not in the image yet |
+| `XenoAtom.Melody.StorageService` / `.Tests` | The service `melody.storage`: knows the disks, and [prepares one for Melody](02-boot-and-self-hosting.md#preparing-a-disk) |
+| `XenoAtom.Melody.DevicesService` / `.Tests` | [Devices service](02-boot-and-self-hosting.md#devices-service): loads the drivers of the devices and sets who can open them, with the classes of `XenoAtom.Melody/Devices` |
 | `XenoAtom.Melody.Graphics` / `.Tests` | Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain`, `GbmVulkanSwapchain`, `VulkanQualification`), interactive V1 diagnostic UI, and V1b client surface protocol |
 | `XenoAtom.Melody.System` / `.Tests` | Stage 2 CoreCLR OS Core: [service manager](../02-services/02-service-manager.md) and broker, display/input host, offline `.NET 11` SDK self-test, confined app launcher, and virtio-serial guest dev channel |
 | `XenoAtom.Melody.DemoApp` | Capability-confined V1b sample application: verifies the sealed `memfd` surface handoff and the sandbox denial, then shows a live 3D scene rendered with `XenoAtom.Graphics` |

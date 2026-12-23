@@ -32,7 +32,7 @@ Build and start it with `dotnet run --project src/XenoAtom.Melody.Builder -- dev
 
 ### Targets
 
-A target is a list of services with a name. The kernel parameter `melody.target=<name>` chooses one, and otherwise the target with `IsDefault = true` starts.
+A target is a list of services with a name. The kernel parameter `melody.target=<name>` chooses one, and otherwise the target with `IsDefault = true` starts. An image also has the targets `setup` and `rescue`, which PID 1 starts when the [normal system does not work](../01-design/02-boot-and-self-hosting.md#setup-and-rescue-mode).
 
 - `Includes` takes the services of other targets. Several projects can add services to one target.
 - `Required` names the services without which this system is not usable. The [copy of the system](../01-design/02-boot-and-self-hosting.md#a-copy-on-trial) is confirmed only when they work. When one of them has failed for good, System ends, and PID 1 decides what starts next.
@@ -203,7 +203,7 @@ The contract `IServices` (`melody.services`, in `XenoAtom.Melody.Contracts`) ans
 | `ListSettingsAsync` | The [settings](#settings) of a service, their values, and where each value comes from |
 | `ChangeSettingAsync` | Needs the permission `melody.services/control` |
 | `PowerOffAsync`, `RebootAsync` | Need the permission `melody.services/power` |
-| `StartGenerationAsync` | Starts another [generation](../01-design/02-boot-and-self-hosting.md#generations-and-recovery) of the image, or the last one that worked, without a restart of the machine. Needs `melody.services/power` |
+| `StartGenerationAsync` | Starts another [generation](../01-design/02-boot-and-self-hosting.md#generations-and-recovery) of the image, or the last one that worked, without a restart of the machine. In the [rescue mode](../01-design/02-boot-and-self-hosting.md#setup-and-rescue-mode), it goes back to the normal system. Needs `melody.services/power` |
 
 The log has each start and each failure, with the reason:
 
