@@ -3,6 +3,8 @@
 // See license.txt file in the project root for full license information.
 
 using System.Buffers;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using XenoAtom.Linux;
 using XenoAtom.Linux.IO;
 using XenoAtom.Melody.Contracts;
@@ -54,9 +56,23 @@ public static class CpuComposer
         {
             Span<byte> row = target.Slice(y * stride, bytes);
             Read(buffer, line is null ? row : line.AsSpan(0, bytes), offset + (long)y * imageStride);
-            if (line is not null) PixelBlit.CopyRgba8ToBgra8(line.AsSpan(0, bytes), bytes, row, bytes, bytes / 4, 1);
+            if (line is not null) SwapRedAndBlue(line.AsSpan(0, bytes), row);
         }
         if (line is not null) ArrayPool<byte>.Shared.Return(line);
+    }
+
+    /// <summary>Copies pixels of 4 bytes and exchanges the first and the third byte of each one.</summary>
+    internal static void SwapRedAndBlue(ReadOnlySpan<byte> source, Span<byte> target)
+    {
+        ReadOnlySpan<uint> from = MemoryMarshal.Cast<byte, uint>(source);
+        Span<uint> to = MemoryMarshal.Cast<byte, uint>(target);
+        int i = 0;
+        for (; i <= from.Length - Vector128<uint>.Count; i += Vector128<uint>.Count)
+        {
+            Vector128<byte> pixels = Vector128.Create(from.Slice(i, Vector128<uint>.Count)).AsByte();
+            Vector128.Shuffle(pixels, Vector128.Create((byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15)).AsUInt32().CopyTo(to[i..]);
+        }
+        for (; i < from.Length; i++) to[i] = from[i] & 0xFF00FF00 | (from[i] & 0xFF) << 16 | (from[i] >> 16) & 0xFF;
     }
 
     private static void Read(BorrowedFd buffer, Span<byte> target, long offset)

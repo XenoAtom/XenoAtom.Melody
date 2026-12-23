@@ -65,7 +65,7 @@ public sealed unsafe class CardScreen : IDisposable
         HasPointer = libdrm.drmModeSetCursor2(lease.RawFd, _crtc, 0, 0, 0, 0, 0) == 0;
 
         // Without a fence of its own, a commit would wait for whatever the app has put on the buffer.
-        Formats = output.AtomicProperties.SupportsInFence && card.Node.SupportsPrime ? output.PrimaryPlane!.FormatsWithModifiers : DrmFormatModifierSet.Empty;
+        Formats = output.AtomicProperties.SupportsInFence && card.Node.SupportsPrime ? output.PrimaryPlane.FormatsWithModifiers : DrmFormatModifierSet.Empty;
     }
 
     /// <summary>Gets the name, the size and the speed of the screen.</summary>
@@ -95,7 +95,7 @@ public sealed unsafe class CardScreen : IDisposable
     }
 
     private static KmsSelectionResult? SelectOutput(DrmResources resources) =>
-        DrmModeSelector.SelectOutput(resources.Connectors, resources.Encoders, resources.Crtcs, resources.Planes, atomicCapEnabled: true) is { CanUseAtomic: true, PrimaryPlane: not null } output ? output : null;
+        DrmModeSelector.SelectOutput(resources.Connectors, resources.Encoders, resources.Crtcs, resources.Planes);
 
     /// <summary>Gets whether another screen of the same card has the same connector and the same CRTC, so that its next picture replaces the one of this screen.</summary>
     internal bool HasSameOutput(CardScreen other) => (_crtc, _output.Connector.ConnectorId) == (other._crtc, other._output.Connector.ConnectorId);
@@ -183,12 +183,12 @@ public sealed unsafe class CardScreen : IDisposable
         if (!_isOn) return;
         _isOn = false;
         libdrm.drmModeAtomicReqPtr request = libdrm.drmModeAtomicAlloc();
-        KmsAtomicPropertyIds properties = _output.AtomicProperties!;
+        KmsAtomicPropertyIds properties = _output.AtomicProperties;
         using FdLease lease = _card.Descriptor.Borrow();
         libdrm.drmModeAtomicAddProperty(request, _output.Connector.ConnectorId, properties.ConnectorCrtcId, 0);
         libdrm.drmModeAtomicAddProperty(request, _crtc, properties.CrtcActive, 0);
         libdrm.drmModeAtomicAddProperty(request, _crtc, properties.CrtcModeId, 0);
-        libdrm.drmModeAtomicAddProperty(request, _output.PrimaryPlane!.PlaneId, properties.PlaneFbId, 0);
+        libdrm.drmModeAtomicAddProperty(request, _output.PrimaryPlane.PlaneId, properties.PlaneFbId, 0);
         libdrm.drmModeAtomicAddProperty(request, _output.PrimaryPlane.PlaneId, properties.PlaneCrtcId, 0);
         libdrm.drmModeAtomicCommit(lease.RawFd, request, (uint)libdrm.DRM_MODE_ATOMIC_ALLOW_MODESET, null);
         libdrm.drmModeAtomicFree(request);
@@ -208,8 +208,8 @@ public sealed unsafe class CardScreen : IDisposable
     private int Commit(CardFramebuffer framebuffer, uint flags, OwnedFd? fence, ulong userData)
     {
         ObjectDisposedException.ThrowIf(_mode == 0, this);
-        KmsAtomicPropertyIds properties = _output.AtomicProperties!;
-        uint plane = _output.PrimaryPlane!.PlaneId;
+        KmsAtomicPropertyIds properties = _output.AtomicProperties;
+        uint plane = _output.PrimaryPlane.PlaneId;
         libdrm.drmModeAtomicReqPtr request = libdrm.drmModeAtomicAlloc();
         using FdLease lease = _card.Descriptor.Borrow();
         using FdLease fenceLease = fence is null ? default : fence.Borrow();

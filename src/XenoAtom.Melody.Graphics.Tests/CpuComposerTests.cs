@@ -20,6 +20,18 @@ public sealed class CpuComposerTests
     public required TestContext TestContext { get; init; }
 
     [TestMethod]
+    public void RedAndBlue_AreExchanged_InEachPixel()
+    {
+        for (int count = 0; count < 12; count++)
+        {
+            byte[] source = [.. Enumerable.Range(1, count * 4).Select(static i => (byte)i)];
+            var target = new byte[count * 4];
+            CpuComposer.SwapRedAndBlue(source, target);
+            for (int i = 0; i < count * 4; i += 4) CollectionAssert.AreEqual(new[] { source[i + 2], source[i + 1], source[i], source[i + 3] }, target[i..(i + 4)]);
+        }
+    }
+
+    [TestMethod]
     [DataRow(DrmPixelFormat.Xrgb8888, 8, 0, 32)] // The whole picture at once
     [DataRow(DrmPixelFormat.Argb8888, 8, 64, 40)]
     [DataRow(DrmPixelFormat.Abgr8888, 8, 0, 32)]

@@ -286,6 +286,16 @@ public sealed class ServiceTests : VmTest
         string log = await vm.LogsAsync();
         Assert.Contains("Freezing Stage 2 as melody.test_crash=system-freeze asks.", log);
         Assert.Contains("SIGABRT", log);
+
+        // System draws nothing, so it has loaded no driver.
+        ICrash crashes = vm.Open<ICrash>();
+        string report = await RetryAsync("the dump of System", async _ =>
+        {
+            string text = await ReadReportAsync(crashes, (await crashes.ListAsync()).Single(static crash => crash.Component == "melody.system"));
+            return (text.Contains("\nmapped files\n"), text);
+        });
+        Assert.Contains("/libcoreclr.so", report);
+        foreach (string library in (string[])["libvulkan", "libdrm", "libLLVM"]) Assert.DoesNotContain(library, report);
     }
 
     private static Task<MelodyVm> StartAsync(VmDisk disk, params string[] arguments) => StartAsync(new VmOptions { Disk = disk, KernelArguments = arguments });

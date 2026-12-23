@@ -1,6 +1,6 @@
 # Melody — V1 Architecture & Design
 
-**Melody** is an experimental C#/.NET 11 OS on a prebuilt Linux 7.3 kernel. `XenoAtom.Melody` is the project/library name. The V1 architecture documented here is implemented in the [projects of the solution](01-architecture.md#implemented-projects), passes CI on `ubuntu-latest`, and is verified live on Alpine Linux `v3.25` (`7.3.10-0-lts`, `Mesa 26.3.2`, `LLVM 23.1.6`, `Vulkan 1.4.360`) under QEMU 11.2.0 (`Lavapipe/DRM` 1280×720 scanout, plug-and-play coldplug + QMP hotplug, Melody Installer GPT + ext4, layered `XenoAtom.Melody.App` shared framework, and confined services and apps). Remaining open gates and future enhancements are tracked in [07](07-open-questions.md).
+**Melody** is an experimental C#/.NET 11 OS on a prebuilt Linux 7.3 kernel. `XenoAtom.Melody` is the project/library name. The V1 architecture documented here is implemented in the [projects of the solution](01-architecture.md#implemented-projects), passes CI on `ubuntu-latest`, and is verified live on Alpine Linux `v3.25` (`7.3.10-0-lts`, `Mesa 26.3.2`, `LLVM 23.1.6`, `Vulkan 1.4.360`) under QEMU 11.2.0 (apps that draw with Vulkan at 1280×720, plug-and-play coldplug + QMP hotplug, Melody Installer GPT + ext4, layered `XenoAtom.Melody.App` shared framework, and confined services and apps). Remaining open gates and future enhancements are tracked in [07](07-open-questions.md).
 
 ## Design Contract
 
@@ -35,7 +35,7 @@ flowchart TB
 | QEMU boot on Windows, macOS, Linux; x64 and arm64 profiles | Custom kernel/module builds; broad bare-metal certification |
 | NativeAOT PID 1; prebuilt OS generations with atomic activation, rollback, and recovery | Mandatory boot-time OS source compilation (now optional `melody.mode=selfhost`) |
 | Layered `XenoAtom.Melody.App` shared framework over `.NET 11`; framework-dependent services and apps | Global third-party app store / remote package registry |
-| DRM/KMS + Vulkan + keyboard/pointer; software baseline + HW/Venus zero-copy scanout | Universal host-GPU acceleration on Windows/macOS; full desktop/Wayland/X11 |
+| DRM/KMS + Vulkan + keyboard/pointer; apps drawn by the CPU everywhere, by a GPU without a copy where the hardware can | Universal host-GPU acceleration on Windows/macOS; full desktop/Wayland/X11 |
 | Explicit grants, enforced sandbox, bounded IPC; shared-memory prototype | Claims of complete Linux object-capability isolation or revocable raw FDs |
 | Standalone UEFI disk boot (x64 verified; full ARM64 guest pending) | Secure Boot chain, automatic kernel updates, proprietary GPU support |
 | Ethernet with DHCP, the time of the network, and offline operation; QMP/MCP development tools | Wi-Fi, VPN, firewall, audio, Bluetooth |
@@ -48,6 +48,6 @@ Kernel version alone is insufficient. The selected distro artifact must pass the
 2. [Boot, filesystem layout & self-hosting](02-boot-and-self-hosting.md) — Kernel probes, PnP modules, [mounted filesystem layout](02-boot-and-self-hosting.md#filesystem-and-persistence), persistence, rollback, and optional self-hosting.
 3. [Linux UAPI](03-linux-uapi.md) — ABI, native spawn boundary, FD lifetime, asynchronous I/O.
 4. [Capabilities & security](04-capabilities-and-security.md) — Grants, confinement, IPC contracts.
-5. [Graphics & runtime](05-graphics-and-runtime.md) — Software/hardware presentation, input, .NET requirements.
+5. [Graphics & runtime](05-graphics-and-runtime.md) — Cards, buffers, fences and drivers, .NET requirements.
 6. [Build, QEMU & MCP](06-build-qemu-and-mcp.md) — Tool acquisition, image construction, host profiles, acceptance gates.
 7. [Open questions](07-open-questions.md) — Decisions and concrete recommendations.

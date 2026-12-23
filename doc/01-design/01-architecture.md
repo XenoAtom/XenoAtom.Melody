@@ -83,7 +83,7 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Melody.DevicesService` / `.Tests` | [Devices service](02-boot-and-self-hosting.md#devices-service): loads the drivers of the devices and sets who can open them, with the classes of `XenoAtom.Melody/Devices` |
 | `XenoAtom.Melody.DisplayService` / `.Tests` | The service `melody.display`, which [shows the surfaces of all apps](../02-services/06-display-and-input.md#the-display) |
 | `XenoAtom.Melody.InputService` / `.Tests` | The service `melody.input`, which [reads all keyboards and pointers](../02-services/06-display-and-input.md#the-input) for the display, and handles the power button |
-| `XenoAtom.Melody.Graphics` / `.Tests` | Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain`, `GbmVulkanSwapchain`, `VulkanQualification`), interactive V1 diagnostic UI, and V1b client surface protocol |
+| `XenoAtom.Melody.Graphics` / `.Tests` | What `melody.display` [builds on](05-graphics-and-runtime.md#from-an-app-to-the-screen): the cards and their modes, the checks of the images, their order, and the ways to the screen |
 | `XenoAtom.Melody.System` / `.Tests` | Stage 2, the [service manager](../02-services/02-service-manager.md): starts, connects and watches all services and apps. Also the virtio-serial guest dev channel and the test of an SDK in the image |
 | `XenoAtom.Qmp` / `.Tests` | Pure C# AOT-compatible QMP framing, negotiation, correlated commands, events, and pure-C# PPM→PNG fallback; no Melody guest protocol |
 | `XenoAtom.Qmp.McpServer` / `.Tests` | Host MCP server built on official `ModelContextProtocol` 2.5.0 (`vm_*`, `guest_*` tools over stdio) |
@@ -101,7 +101,7 @@ Do not put `QemuProcess`, source sync, or Melody telemetry in the protocol-only 
 | `XenoAtom.Melody.Services` | Root: what a service uses; `.Control`: the contracts between System and the process of a service; `.Generated`: for generated code |
 | `XenoAtom.Melody.Contracts` | Root: all contracts and their types |
 | `XenoAtom.Melody.Surfaces` | Root: everything |
-| `XenoAtom.Melody.Graphics` | Root: swapchain factory, blitting, diagnostic UI; `.Drm`, `.Vulkan`, `.Compositor` |
+| `XenoAtom.Melody.Graphics` | Root: pixel formats; `.Drm`: cards and modes; `.Surfaces`: images of apps; `.Screens`: ways to the screen |
 | Host tools (`Builder`, `Qmp`, `Qmp.McpServer`) | Match assembly names (`XenoAtom.Melody.Builder.{Alpine,Cache,Dev,Disk,Elf,Image,Initramfs,Kernel,Native,Packaging,Qemu,Runtime,Substrate}`) |
 
 Use JSON + source-generated `System.Text.Json` for manifests; no extra configuration parser. There is no library for the network: programs use the sockets of .NET, and `XenoAtom.Linux.Net` covers Unix sockets, uevents and rtnetlink.
@@ -110,7 +110,7 @@ Use JSON + source-generated `System.Text.Json` for manifests; no extra configura
 
 | Scope | Policy |
 | :--- | :--- |
-| Managed OS runtime | Microsoft BCL (`Microsoft.NETCore.App`) + layered `XenoAtom.Melody.App` shared framework (`XenoAtom.Linux`, `XenoAtom.Melody`, `XenoAtom.Melody.Graphics`, `XenoAtom.Interop.*`, `XenoAtom.Logging`, `XenoAtom.Collections`, `XenoAtom.Allocators`); zero `Silk.NET.Shaderc.Native` or unreviewed third-party dependencies |
+| Managed OS runtime | Microsoft BCL (`Microsoft.NETCore.App`) + layered `XenoAtom.Melody.App` shared framework (`XenoAtom.Linux`, `XenoAtom.Melody`, `XenoAtom.Melody.Services`, `XenoAtom.Melody.Contracts`, `XenoAtom.JsonRpc`, `XenoAtom.Logging`). The libraries for graphics belong to the services and apps that draw. No unreviewed third-party dependencies |
 | Services and apps | Part of a generation, in `services/<id>/`: only their entry `.dll`, `service.json`, `.runtimeconfig.json` (referencing `XenoAtom.Melody.App`), trimmed `.deps.json`, and the libraries that the shared framework does not have. Installing one on a running system has no plan yet |
 | Optional guest SDK | Pinned `.NET 11.0.101` Linux musl SDK (optional developer workload for opt-in `melody.mode=selfhost` builds; omitted from standard runtime-only OS images) |
 | Native substrate | Pinned Alpine Linux `v3.25` packages (`substrate.lock.json`): `linux-lts` / `linux-virt` `7.3.10-r0`, `musl 1.2.6`, `libgcc`/`libstdc++ 15.2.0`, `icu 78.3`, `openssl 3.5.10`, `sqlite-libs 3.54.1`, `mesa 26.3.2`, `llvm23-libs 23.1.6`, `libdrm 2.4.134`, `vulkan-loader 1.4.360` |

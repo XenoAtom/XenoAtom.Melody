@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using XenoAtom.JsonRpc;
+using XenoAtom.Interop;
 using XenoAtom.Linux;
 using XenoAtom.Linux.IO;
 using XenoAtom.Melody.Contracts;
@@ -49,7 +50,7 @@ public sealed class SurfaceTableTests
         Check("0 x 4 pixels", Shared() with { Width = 0 });
         Check("10 x -1 pixels", Shared() with { Height = -1 });
         Check("8193 x 4 pixels", Shared() with { Width = 8193 });
-        Check("format NV12", Shared() with { Format = (uint)DrmPixelFormat.Nv12 });
+        Check("format NV12", Shared() with { Format = (uint)(DrmPixelFormat)libdrm.DRM_FORMAT_NV12 });
         Check("format INVALID", Shared() with { Format = 0 });
         Check("layout 200000000000001. Shared memory has the layout 0", Shared() with { Modifier = Tiled });
         Check("does not say its layout", Dma(DrmFormatModifiers.Invalid, (0, 40)));

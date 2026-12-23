@@ -51,18 +51,13 @@ public sealed class DrmDiscoveryAndModeTests
         var nodes = DrmNodeDiscovery.ParseSysfsSnapshot(entries);
         Assert.HasCount(3, nodes);
 
-        var best = DrmNodeDiscovery.SelectBestPrimaryNode(nodes);
-        Assert.IsNotNull(best);
+        DrmNodeInfo best = nodes[0];
         Assert.AreEqual("/dev/dri/card1", best.DevicePath);
         Assert.AreEqual("virtio_gpu", best.DriverName);
         Assert.AreEqual("/dev/dri/renderD128", best.PairedRenderNodePath);
         Assert.AreEqual(226, best.PairedRenderMajor);
         Assert.AreEqual(128, best.PairedRenderMinor);
-
-        // Explicit override selects simpledrm card0 when requested.
-        var explicitCard0 = DrmNodeDiscovery.SelectBestPrimaryNode(nodes, "/dev/dri/card0");
-        Assert.IsNotNull(explicitCard0);
-        Assert.AreEqual("simpledrm", explicitCard0.DriverName);
+        Assert.AreEqual("simpledrm", nodes[1].DriverName);
     }
 
     [TestMethod]
@@ -99,10 +94,10 @@ public sealed class DrmDiscoveryAndModeTests
     }
 
     [TestMethod]
-    public void ModeSelectionAndAtomicProperties_SelectsConnectedPreferredAndDetectsLegacyFallback()
+    public void ModeSelectionAndAtomicProperties_SelectsConnectedPreferredThatCanChangeInOneStep()
     {
         var fullConnProps = new Dictionary<string, uint> { ["CRTC_ID"] = 10 };
-        var fullCrtcProps = new Dictionary<string, uint> { ["ACTIVE"] = 20, ["MODE_ID"] = 21, ["OUT_FENCE_PTR"] = 22 };
+        var fullCrtcProps = new Dictionary<string, uint> { ["ACTIVE"] = 20, ["MODE_ID"] = 21 };
         var fullPlaneProps = new Dictionary<string, uint>
         {
             ["FB_ID"] = 30,
@@ -154,31 +149,35 @@ public sealed class DrmDiscoveryAndModeTests
             new DrmPlaneSnapshot(72, libdrm.DRM_PLANE_TYPE_PRIMARY, PossibleCrtcsMask: 0b10, [DrmPixelFormat.Xrgb8888], DrmFormatModifierSet.Empty, fullPlaneProps),
         };
 
-        var atomicSel = DrmModeSelector.SelectOutput(connectors, encoders, crtcs, planes, atomicCapEnabled: true);
+        var atomicSel = DrmModeSelector.SelectOutput(connectors, encoders, crtcs, planes);
         Assert.IsNotNull(atomicSel);
         Assert.AreEqual(2u, atomicSel.Connector.ConnectorId);
         Assert.AreEqual("1280x720", atomicSel.Mode.Name);
         Assert.AreEqual(51u, atomicSel.Crtc.CrtcId);
-        Assert.AreEqual(72u, atomicSel.PrimaryPlane?.PlaneId);
-        Assert.IsTrue(atomicSel.CanUseAtomic);
-        Assert.IsTrue(atomicSel.AtomicProperties!.SupportsInFence);
-        Assert.IsTrue(atomicSel.AtomicProperties!.SupportsOutFence);
+        Assert.AreEqual(72u, atomicSel.PrimaryPlane.PlaneId);
+        Assert.IsTrue(atomicSel.AtomicProperties.SupportsInFence);
 
-        // Requesting explicit 1920x1080 selects exact match over default preferred 1280x720.
-        var explicitSel = DrmModeSelector.SelectOutput(connectors, encoders, crtcs, planes, atomicCapEnabled: true, preferredWidth: 1920, preferredHeight: 1080);
-        Assert.IsNotNull(explicitSel);
-        Assert.AreEqual("1920x1080", explicitSel.Mode.Name);
-
-        // Without atomic client capability, cleanly falls back to legacy KMS.
-        var legacySel = DrmModeSelector.SelectOutput(connectors, encoders, crtcs, planes, atomicCapEnabled: false);
-        Assert.IsNotNull(legacySel);
-        Assert.IsFalse(legacySel.CanUseAtomic);
+        // Without one of the properties, the picture cannot change in one step.
+        fullCrtcProps.Remove("MODE_ID");
+        Assert.IsNull(DrmModeSelector.SelectOutput(connectors, encoders, crtcs, planes));
     }
 
     [TestMethod]
-    public unsafe void ParseInFormatsBlob_ParsesValidBlobAndIntersectsWithVulkanModifiers()
+    public void ModeSelection_IgnoresInvalidModes_AndTakesThePreferredOne()
     {
-        uint[] formats = [(uint)DrmPixelFormat.Xrgb8888, (uint)DrmPixelFormat.Argb8888, (uint)DrmPixelFormat.Rgb565];
+        Assert.IsNull(DrmModeSelector.SelectMode([]));
+        Assert.IsNull(DrmModeSelector.SelectMode([new("bad", 0, 0, 60, true, 0)]));
+        var preferred = new DrmModeSnapshot("preferred", 640, 480, 60, true, 0);
+        var larger = new DrmModeSnapshot("larger", 1920, 1080, 60, false, 1);
+        var faster = new DrmModeSnapshot("faster", 1920, 1080, 75, false, 2);
+        Assert.AreSame(preferred, DrmModeSelector.SelectMode([preferred, larger, faster]));
+        Assert.AreSame(faster, DrmModeSelector.SelectMode([larger, faster]));
+    }
+
+    [TestMethod]
+    public unsafe void ParseInFormatsBlob_ReadsAValidBlob_AndNothingOfABrokenOne()
+    {
+        uint[] formats = [(uint)DrmPixelFormat.Xrgb8888, (uint)DrmPixelFormat.Argb8888, (uint)DrmPixelFormat.Xbgr8888];
         var mods = new[]
         {
             new libdrm.drm_format_modifier { formats = 0b111UL, offset = 0, modifier = DrmFormatModifiers.Linear },
@@ -210,21 +209,23 @@ public sealed class DrmDiscoveryAndModeTests
         Assert.AreEqual(5, kmsSet.Count);
         Assert.IsTrue(kmsSet.Contains(DrmPixelFormat.Xrgb8888, DrmFormatModifiers.Linear));
         Assert.IsTrue(kmsSet.Contains(DrmPixelFormat.Xrgb8888, 0x0100000000000001UL));
-        Assert.IsTrue(kmsSet.Contains(DrmPixelFormat.Rgb565, DrmFormatModifiers.Linear));
-        Assert.IsFalse(kmsSet.Contains(DrmPixelFormat.Rgb565, 0x0100000000000001UL));
-
-        var vulkanSet = new DrmFormatModifierSet(
-        [
-            new DrmFormatModifierPair(DrmPixelFormat.Xrgb8888, 0x0100000000000001UL),
-            new DrmFormatModifierPair(DrmPixelFormat.Abgr8888, DrmFormatModifiers.Linear),
-        ]);
-
-        var common = kmsSet.Intersect(vulkanSet);
-        Assert.AreEqual(1, common.Count);
-        Assert.IsTrue(common.Contains(DrmPixelFormat.Xrgb8888, 0x0100000000000001UL));
+        Assert.IsTrue(kmsSet.Contains(DrmPixelFormat.Xbgr8888, DrmFormatModifiers.Linear));
+        Assert.IsFalse(kmsSet.Contains(DrmPixelFormat.Xbgr8888, 0x0100000000000001UL));
 
         // Truncated or corrupted blobs return empty safely without throwing.
         Assert.IsTrue(DrmModeSelector.ParseInFormatsBlob(blob.AsSpan(0, 8)).IsEmpty);
         Assert.IsTrue(DrmModeSelector.ParseInFormatsBlob(blob.AsSpan(0, blob.Length - 4)).IsEmpty);
+
+        // The two arrays overlap.
+        header.modifiers_offset = header.formats_offset;
+        MemoryMarshal.Write(blob, in header);
+        Assert.IsTrue(DrmModeSelector.ParseInFormatsBlob(blob).IsEmpty);
+
+        // A modifier has a format that does not exist.
+        header.modifiers_offset = (uint)modifiersOffset;
+        MemoryMarshal.Write(blob, in header);
+        mods[0].formats = 0b1111UL;
+        MemoryMarshal.AsBytes(mods.AsSpan()).CopyTo(blob.AsSpan(modifiersOffset));
+        Assert.IsTrue(DrmModeSelector.ParseInFormatsBlob(blob).IsEmpty);
     }
 }

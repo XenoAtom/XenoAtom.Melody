@@ -255,7 +255,6 @@ public sealed class DevWorkflowTests
                     $"/melody/bin/gen-{genId}/policy.json",
                 },
                 sysPack.PackedFiles.ToArray());
-
         });
     }
 

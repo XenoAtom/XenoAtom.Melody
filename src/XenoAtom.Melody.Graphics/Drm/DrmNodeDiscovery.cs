@@ -297,49 +297,6 @@ public static class DrmNodeDiscovery
         return ParseSysfsSnapshot(entries);
     }
 
-    /// <summary>
-    /// Selects the highest-priority primary KMS-capable node from <paramref name="nodes"/>,
-    /// optionally matching an explicit <paramref name="preferredNodePath"/>.
-    /// </summary>
-    /// <param name="nodes">Discovered DRM nodes.</param>
-    /// <param name="preferredNodePath">Optional explicit device path override.</param>
-    /// <returns>The selected primary <see cref="DrmNodeInfo"/>, or <see langword="null"/> if none is suitable.</returns>
-    /// <exception cref="ArgumentNullException">Thrown when <paramref name="nodes"/> is <see langword="null"/>.</exception>
-    public static DrmNodeInfo? SelectBestPrimaryNode(IReadOnlyList<DrmNodeInfo> nodes, string? preferredNodePath = null)
-    {
-        ArgumentNullException.ThrowIfNull(nodes);
-
-        if (!string.IsNullOrWhiteSpace(preferredNodePath))
-        {
-            foreach (var node in nodes)
-            {
-                if (node.Kind == DrmNodeKind.Primary &&
-                    string.Equals(node.DevicePath, preferredNodePath, StringComparison.Ordinal))
-                {
-                    return node;
-                }
-            }
-
-            return null;
-        }
-
-        DrmNodeInfo? best = null;
-        foreach (var node in nodes)
-        {
-            if (node.Kind != DrmNodeKind.Primary || !node.SupportsKms)
-            {
-                continue;
-            }
-
-            if (best is null || CompareNodes(node, best) < 0)
-            {
-                best = node;
-            }
-        }
-
-        return best;
-    }
-
     private static int CompareNodes(DrmNodeInfo a, DrmNodeInfo b)
     {
         // Primary nodes before render nodes.

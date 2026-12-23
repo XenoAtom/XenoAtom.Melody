@@ -12,7 +12,7 @@
   </PropertyGroup>
 
   <PropertyGroup>
-    <Description>DRM/KMS atomic display engine, Vulkan Lavapipe and GBM/Venus swapchains, diagnostic renderer, and client surface protocol for XenoAtom.Melody</Description>
+    <Description>Shows the images of apps on a screen of XenoAtom.Melody: checks them, composes them with Vulkan or the CPU, and presents them with atomic DRM/KMS</Description>
     <Copyright>Alexandre Mutel</Copyright>
     <NeutralLanguage>en-US</NeutralLanguage>
     <Authors>Alexandre Mutel</Authors>
@@ -28,13 +28,8 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
-    <PackageReference Include="XenoAtom.Allocators" />
-    <PackageReference Include="XenoAtom.Collections" />
     <PackageReference Include="XenoAtom.Graphics" />
-    <PackageReference Include="XenoAtom.Interop" />
     <PackageReference Include="XenoAtom.Interop.libdrm" />
-    <PackageReference Include="XenoAtom.Interop.libgbm" />
-    <PackageReference Include="XenoAtom.Interop.vulkan" />
     <!-- Only for the build: compiles Shaders\* into the generated class CompiledShaders -->
     <PackageReference Include="XenoAtom.ShaderCompiler.Build" PrivateAssets="all" />
   </ItemGroup>
