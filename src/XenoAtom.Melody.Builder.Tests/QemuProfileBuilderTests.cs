@@ -31,7 +31,6 @@ public sealed class QemuProfileBuilderTests
             VmStateDirectory = vmDir,
             QmpPort = 14444,
             SerialPort = 14445,
-            DevChannelPort = 14446,
         });
 
         Assert.AreEqual("whpx", whpxPlan.ResolvedAccelerator);
@@ -42,11 +41,9 @@ public sealed class QemuProfileBuilderTests
         Assert.IsTrue(whpxPlan.Arguments.Contains("virtio-keyboard-pci"));
         Assert.IsTrue(whpxPlan.Arguments.Contains("virtio-tablet-pci"));
         Assert.IsTrue(whpxPlan.Arguments.Contains("virtio-rng-pci,rng=rng0"));
-        Assert.IsTrue(whpxPlan.Arguments.Any(a => a.Contains(QemuProfileBuilder.MelodyDevPortName, StringComparison.Ordinal)));
         Assert.IsTrue(ContainsPair(whpxPlan.Arguments, "-nic", "none"));
         Assert.AreEqual("127.0.0.1:14444", whpxPlan.QmpEndpoint);
         Assert.AreEqual("127.0.0.1:14445", whpxPlan.SerialEndpoint);
-        Assert.AreEqual("127.0.0.1:14446", whpxPlan.DevChannelEndpoint);
 
         // TCG fallback when host acceleration is unavailable
         var tcgPlan = QemuProfileBuilder.Build(new QemuProfileOptions
@@ -61,6 +58,16 @@ public sealed class QemuProfileBuilderTests
 
         Assert.AreEqual("tcg", tcgPlan.ResolvedAccelerator);
         Assert.IsTrue(tcgPlan.Arguments.Contains("q35,accel=tcg"));
+    }
+
+    [TestMethod]
+    public void Build_WithAPairingFile_PassesItOverTheFirmware()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "a, b");
+        string path = Path.Combine(folder, "pairing.json");
+        QemuLaunchPlan plan = QemuProfileBuilder.Build(new QemuProfileOptions { VmStateDirectory = folder, PairingFilePath = path });
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-fw_cfg", $"name=opt/org.xenoatom.melody/pairing,file={path.Replace(",", ",,", StringComparison.Ordinal)}"));
+        Assert.DoesNotContain("-fw_cfg", QemuProfileBuilder.Build(new QemuProfileOptions { VmStateDirectory = folder }).Arguments);
     }
 
     [TestMethod]
@@ -87,7 +94,6 @@ public sealed class QemuProfileBuilderTests
         Assert.IsTrue(ContainsPair(hvfPlan.Arguments, "-nic", "none"));
         Assert.IsTrue(hvfPlan.QmpEndpoint.EndsWith("qmp.sock", StringComparison.Ordinal));
         Assert.IsTrue(hvfPlan.SerialEndpoint.EndsWith("serial.sock", StringComparison.Ordinal));
-        Assert.IsTrue(hvfPlan.DevChannelEndpoint!.EndsWith("dev.sock", StringComparison.Ordinal));
 
         // Cross-arch x64 on macOS arm64 must fall back to TCG
         var crossPlan = QemuProfileBuilder.Build(new QemuProfileOptions
@@ -239,14 +245,12 @@ public sealed class QemuProfileBuilderTests
             FirmwareVarsPath = Path.Combine(vmDir, "OVMF_VARS.fd"),
             DiskImagePath = @"C:\out\melody-usb-x86_64.img",
             AttachDiskAsUsb = true,
-            EnableDevChannel = false,
             VmStateDirectory = vmDir,
         });
 
         Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "qemu-xhci,id=xhci"));
         Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "usb-storage,bus=xhci.0,drive=disk0,bootindex=1"));
         Assert.IsFalse(plan.Arguments.Any(a => a.StartsWith("virtio-blk-pci", StringComparison.Ordinal)));
-        Assert.IsNull(plan.DevChannelEndpoint);
     }
 
     [TestMethod]
@@ -304,43 +308,15 @@ public sealed class QemuProfileBuilderTests
     }
 
     [TestMethod]
-    public void Build_WithRpcPort_AddsTheSecondSerialPort()
-    {
-        QemuProfileOptions options = new()
-        {
-            TargetArchitecture = TargetArchitecture.X64,
-            HostPlatform = HostPlatform.Windows,
-            HostArchitecture = Architecture.X64,
-            VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-test-vm-rpc"),
-            QmpPort = 14444,
-            SerialPort = 14445,
-            DevChannelPort = 14446,
-        };
-        Assert.IsNull(QemuProfileBuilder.Build(options).RpcEndpoint);
-
-        options.RpcPort = 14447;
-        var plan = QemuProfileBuilder.Build(options);
-        Assert.AreEqual("127.0.0.1:14447", plan.RpcEndpoint);
-        Assert.IsTrue(ContainsPair(plan.Arguments, "-chardev", "socket,id=melodyrpc,host=127.0.0.1,port=14447,server=on,wait=off"));
-        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "virtserialport,bus=vserial0.0,chardev=melodyrpc,name=org.xenoatom.melody.rpc"));
-
-        options.RpcPort = 14446;
-        Assert.ThrowsExactly<ArgumentException>(() => QemuProfileBuilder.Build(options));
-        options.RpcPort = 14447;
-        options.EnableDevChannel = false;
-        Assert.ThrowsExactly<ArgumentException>(() => QemuProfileBuilder.Build(options));
-    }
-
-    [TestMethod]
-    [DataRow(VmNetwork.PcOnly, "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:17700-:7700,hostfwd=tcp:127.0.0.1:17701-:80")]
-    [DataRow(VmNetwork.Full, "user,id=net0,hostfwd=tcp:127.0.0.1:17700-:7700,hostfwd=tcp:127.0.0.1:17701-:80")]
+    [DataRow(VmNetwork.PcOnly, "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:17700-:7700,hostfwd=tcp:127.0.0.1:17701-10.0.2.50:80")]
+    [DataRow(VmNetwork.Full, "user,id=net0,hostfwd=tcp:127.0.0.1:17700-:7700,hostfwd=tcp:127.0.0.1:17701-10.0.2.50:80")]
     public void Build_WithNetwork_OpensPortsOnlyForThisPc(VmNetwork network, string expected)
     {
         var plan = QemuProfileBuilder.Build(new QemuProfileOptions
         {
             VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-test-vm-network"),
             Network = network,
-            ForwardedPorts = [new(17700, 7700), new(17701, 80)],
+            ForwardedPorts = [new(17700, 7700), new(17701, 80) { VmAddress = "10.0.2.50" }],
         });
 
         Assert.IsTrue(ContainsPair(plan.Arguments, "-netdev", expected));

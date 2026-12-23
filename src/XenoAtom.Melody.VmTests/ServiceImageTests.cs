@@ -4,7 +4,6 @@
 
 using System.Reflection.PortableExecutable;
 using XenoAtom.Melody.Services;
-using XenoAtom.UnixTools.Erofs;
 using XenoAtom.UnixTools;
 
 namespace XenoAtom.Melody.VmTests;
@@ -19,8 +18,7 @@ public sealed class ServiceImageTests : VmTest
     public async Task Boots_with_the_services_of_the_test_image()
     {
         VmImage image = await VmImage.WithTestServices;
-        var files = new UnixInMemoryFileSystem();
-        using (var reader = new ErofsReader(File.OpenRead(image.Files.OsImagePath!))) files.ReadFrom(reader);
+        UnixInMemoryFileSystem files = image.ReadFiles();
         string generation = $"/melody/bin/gen-{image.GenerationId}";
         BootPlan plan = BootPlan.Parse(Read($"{generation}/{BootPlan.FileName}"));
         ServicePolicy policy = ServicePolicy.Parse(Read($"{generation}/{ServicePolicy.FileName}"));

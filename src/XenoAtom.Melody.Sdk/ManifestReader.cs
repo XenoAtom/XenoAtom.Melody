@@ -100,6 +100,7 @@ internal sealed class ManifestReader : IDisposable
     private ServiceRequests CreateRequests(CustomAttributeHandleCollection attributes, List<UsedContract> used) => new()
     {
         Contracts = CreateRequests(used),
+        AllContracts = GetAttributes(_program, attributes, "UseAllContracts").Any(),
         Devices = [.. GetAttributes(_program, attributes, "UseDevice").Select(static device => new DeviceRequest { Class = device.Get<string>(0), ReadWrite = device.Get("ReadWrite", false) })],
         Kernel = [.. GetAttributes(_program, attributes, "UseKernelRight").Select(static right => (KernelRight)right.Get<int>(0)).Distinct()],
         Programs = [.. GetAttributes(_program, attributes, "UseProgram").Select(static program => program.Get<string>(0)).Distinct()],

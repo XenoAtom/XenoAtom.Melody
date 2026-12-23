@@ -4,7 +4,10 @@
 
 using System.Collections.Concurrent;
 using XenoAtom.Melody.Builder.Dev;
+using XenoAtom.Melody.Builder.Image;
 using XenoAtom.Melody.Builder.Native;
+using XenoAtom.UnixTools;
+using XenoAtom.UnixTools.Erofs;
 
 namespace XenoAtom.Melody.VmTests;
 
@@ -24,9 +27,14 @@ public sealed class VmImage
     private static readonly SemaphoreSlim BuildLock = new(1);
     private static readonly ConcurrentDictionary<string, Lazy<Task<VmImage>>> Images = new(StringComparer.Ordinal);
     private static readonly Lazy<Task<VmImage>> ServicesImage = new(static () =>
-        Task.Run(() => BuildCoreAsync("default", static options => options.ImageProjectPath = Path.Combine(VmRun.Current.RepositoryRoot, "src", "XenoAtom.Melody.TestImage", "XenoAtom.Melody.TestImage.csproj"))));
+        Task.Run(() => BuildCoreAsync("default", static options => options.ImageProjectPath = TestImageProject)));
     private static readonly Lazy<Task<VmImage>> DefaultImage = new(static () =>
         Environment.GetEnvironmentVariable("MELODY_VM_IMAGE") is { Length: > 0 } folder ? Task.Run(() => Open(folder)) : ServicesImage.Value);
+
+    private static readonly Lazy<Task<VmImage>> ReleaseImage = new(static () =>
+        Task.Run(() => BuildCoreAsync("release", static options => options.ImageProjectPath = ImageProject.GetDefaultPath(VmRun.Current.RepositoryRoot, isDevelopment: false))));
+
+    private static string TestImageProject => Path.Combine(VmRun.Current.RepositoryRoot, "src", "XenoAtom.Melody.TestImage", "XenoAtom.Melody.TestImage.csproj");
 
     private readonly Lazy<Task<VmImageDisk>> _disk;
 
@@ -47,6 +55,11 @@ public sealed class VmImage
     /// <c>MELODY_VM_IMAGE</c>.
     /// </summary>
     public static Task<VmImage> WithTestServices => ServicesImage.Value;
+
+    /// <summary>
+    /// Gets the image of <c>XenoAtom.Melody.Image</c>, which a real machine gets.
+    /// </summary>
+    public static Task<VmImage> Release => ReleaseImage.Value;
 
     /// <summary>
     /// Gets the id of the generation in the image, or <see langword="null"/> when this run did not build it.
@@ -78,6 +91,46 @@ public sealed class VmImage
     }
 
     /// <summary>
+    /// Builds the generations of <see cref="WithTestServices"/> for the PC to deploy, as the builder command <c>generation</c> does.
+    /// </summary>
+    /// <param name="folder">The folder for the result. Each generation has a folder of its own in it, with the name of its label.</param>
+    /// <param name="labels">Letters, digits and dashes. Each label gives another generation with a framework of its own, as after a change in XenoAtom.Melody. An empty one gives the generation of the image.</param>
+    /// <returns>The ids of the generations, in the order of the labels.</returns>
+    internal static async Task<string[]> BuildGenerationsAsync(string folder, params string[] labels)
+    {
+        MelodyDevOptions image = VmRun.Current.CreateOptions(folder);
+        var options = new GenerationBuildOptions(image.LockPath, image.CacheDirectory, folder, image.TargetArchitecture, TestImageProject, Offline: false)
+        {
+            StageDirectory = GetFolder("generation"),
+            ArtifactsDirectory = image.ArtifactsDirectory,
+        };
+        await BuildLock.WaitAsync();
+        try
+        {
+            using var limit = new CancellationTokenSource(BuildTimeout);
+            GenerationPrograms programs = await GenerationBuilder.PublishAsync(options, VmRun.Log, limit.Token);
+            return [.. labels.Select(label =>
+            {
+                if (label.Length > 0)
+                {
+                    MelodyDevOrchestrator.WriteGenerationLabel(programs.SystemDirectory, label);
+
+                    // System and each service have a copy, and all of them have to be the same.
+                    const string assembly = "XenoAtom.Melody.dll";
+                    string changed = Path.Combine(programs.SystemDirectory, assembly);
+                    BuiltService.ChangeModuleId(changed);
+                    foreach (string copy in Directory.GetFiles(options.StageDirectory, assembly, SearchOption.AllDirectories).Where(copy => copy != changed)) File.Copy(changed, copy, overwrite: true);
+                }
+                return GenerationBuilder.Write(Path.Combine(folder, label.Length > 0 ? label : "same"), programs).Id;
+            })];
+        }
+        finally
+        {
+            BuildLock.Release();
+        }
+    }
+
+    /// <summary>
     /// Builds an image, and ends the build when it takes too long. Without that, all tests would wait for it in silence.
     /// </summary>
     /// <param name="name">The name of the image, for the message.</param>
@@ -97,6 +150,17 @@ public sealed class VmImage
         {
             throw new TimeoutException($"The build of the image '{name}' did not end within {timeout}. {exception.Message}", exception);
         }
+    }
+
+    /// <summary>
+    /// Reads the files of the image.
+    /// </summary>
+    internal UnixInMemoryFileSystem ReadFiles()
+    {
+        var files = new UnixInMemoryFileSystem();
+        using var reader = new ErofsReader(File.OpenRead(Files.OsImagePath!));
+        files.ReadFrom(reader);
+        return files;
     }
 
     private static VmImage Open(string folder)

@@ -1,0 +1,19 @@
+<Project>
+  <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.props" />
+
+  <!-- The door for the PC. Only a development image has it, and with it ASP.NET Core. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>MelodyService</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="XenoAtom.Melody.Remote.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.Tool.Tests" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../XenoAtom.Melody.Contracts/XenoAtom.Melody.Contracts.csproj" />
+  </ItemGroup>
+
+  <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.targets" />
+</Project>

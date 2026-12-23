@@ -390,7 +390,7 @@ internal sealed partial class ServiceManager
             if (!instance.IsDownRaised && reason is not null) RaiseDown(instance, reason);
             ContinueStopAll();
         }
-        else if (service.Pending is { } pending)
+        else if (service.Pending is { } pending && !service.IsChanging)
         {
             // Those who waited for this process get its failure, and not the success of the next one.
             if (!instance.IsDownRaised && reason is not null) RaiseDown(instance, reason);
@@ -416,7 +416,7 @@ internal sealed partial class ServiceManager
     }
 
     /// <summary>Gets whether a program starts again after a failure. An app that a person has started does so only when the person wants it.</summary>
-    private bool ComesBack(Service service) => service.Entry.Manifest.Kind == ServiceKind.Service || (_target is not null && _plan.Targets[_target].Services.Contains(service.Id));
+    private bool ComesBack(Service service) => service.Entry.Manifest.Kind == ServiceKind.Service || (_target is not null && Plan.Targets[_target].Services.Contains(service.Id));
 
     /// <summary>After a failure: starts the service again after a delay, or gives up. A service that works between its failures is not given up, unless they come fast.</summary>
     private void Retry(Service service)

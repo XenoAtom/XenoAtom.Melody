@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.SystemHost;
 
@@ -102,9 +103,9 @@ public sealed class SystemTestCrashTests
     [TestMethod]
     public async Task ASystemWithoutBootLoaderHasNoOtherCopyToUpdate()
     {
-        var result = await SystemUpdate.RunAsync(BootConfig.Parse("quiet"), "dev-1", "/dev/vdb", extraArguments: null, CancellationToken.None);
-        Assert.IsFalse(result.Succeeded);
-        Assert.Contains("no other copy", result.Message);
+        var failure = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => SystemUpdate.RunAsync(BootConfig.Parse("quiet"), "dev-1", "/dev/vdb", extraArguments: null, CancellationToken.None));
+        Assert.AreEqual(JsonRpcErrorCodes.WrongState, failure.Code);
+        Assert.Contains("no other copy", failure.Message);
     }
 
     [TestMethod]

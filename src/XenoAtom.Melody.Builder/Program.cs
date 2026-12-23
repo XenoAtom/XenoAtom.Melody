@@ -119,6 +119,7 @@ public static class Program
         // dev, usb and build options
         string? imageProject = null;
         const string imageProjectHelp = "Project with the services of the image, their targets and their grants (default src/XenoAtom.Melody.Image) {PATH}";
+        const string developmentImageProjectHelp = "Project with the services of the image, their targets and their grants (default src/XenoAtom.Melody.Image.Development) {PATH}";
 
         // build options
         var outputDir = Path.Combine(Directory.GetCurrentDirectory(), "out");
@@ -163,6 +164,9 @@ public static class Program
         var usbHeadless = false;
         var usbIncludeHwGpu = true;
 
+        // generation options
+        string? generationOutDir = null;
+
         // run options
         string? qemuPath = null;
         string? runKernelPath = null;
@@ -179,7 +183,7 @@ public static class Program
         string? firmwareVarsPath = null;
         var qmpPort = 4444;
         var serialPort = 4445;
-        var devPort = 4446;
+        string? devName = null;
 
         var app = new CommandApp("melody-builder")
         {
@@ -203,7 +207,7 @@ public static class Program
                 { "out=", "Output directory for built dev artifacts (defaults to out/dev-<arch>) {DIR}", v => devOutDir = v },
                 { "flavor=", "Kernel flavor (linux-lts or linux-virt) {FLAVOR}", v => kernelFlavor = v },
                 { "features=", "Comma-separated mkinitfs feature list overriding lockfile features {LIST}", v => featuresCsv = v },
-                { "image-project=", imageProjectHelp, v => imageProject = v },
+                { "image-project=", developmentImageProjectHelp, v => imageProject = v },
                 { "headless", "Run QEMU headless (-display none) instead of opening a GUI window", v => devHeadless = v is not null },
                 { "no-build", "Skip rebuilding and launch existing out/dev-<arch> artifacts", v => devNoBuild = v is not null },
                 { "no-run", "Build complete dev image artifacts without launching QEMU", v => devNoRun = v is not null },
@@ -217,7 +221,7 @@ public static class Program
                 { "height=", "Initial virtio-gpu display height in pixels (default 720) {PX}", (int v) => devDisplayHeight = v },
                 { "qmp-port=", "Loopback QMP port (default 4444) {PORT}", (int v) => qmpPort = v },
                 { "serial-port=", "Loopback serial console port (default 4445) {PORT}", (int v) => serialPort = v },
-                { "dev-port=", "Loopback Melody dev-channel port (default 4446) {PORT}", (int v) => devPort = v },
+                { "name=", "Name of the VM for the command melody and in its network (default melody-vm, or melody-vm-2 and so on while another VM has it) {NAME}", v => devName = v },
                 { "network=", "What the VM reaches: none (no network card), pc (only this PC reaches the VM) or full (default) {NETWORK}", (string? v) => devNetwork = ParseNetwork(v ?? "") },
                 { "persistent", "Attach a persistent disk, or add MelodyData when creating a standalone UEFI disk", v => devPersistent = v is not null },
                 { "disk=", "Persistent disk path; with --uefi create a new disk here or reuse it with --no-build {PATH}", v => devDiskPath = v },
@@ -274,8 +278,8 @@ public static class Program
                             DisplayHeight = devDisplayHeight,
                             QmpPort = qmpPort,
                             SerialPort = serialPort,
-                            DevChannelPort = devPort,
                             Network = devNetwork,
+                            MachineName = devName,
                             Persistent = devPersistent,
                             DiskImagePath = devDiskPath,
                             DiskSizeMiB = devDiskSizeMiB ?? 1024,
@@ -365,7 +369,6 @@ public static class Program
                         DisplayHeight = devDisplayHeight,
                         QmpPort = qmpPort,
                         SerialPort = serialPort,
-                        DevChannelPort = devPort,
                         Persistent = !usbStateless,
                         IncludeUefiDataPartition = !usbStateless,
                         DiskImagePath = usbDiskPath,
@@ -394,6 +397,26 @@ public static class Program
                     }
 
                     return exitCode;
+                }
+            },
+            new Command("generation", "Build only System and the services of an image, to deploy them to a machine that runs")
+            {
+                new CommandUsage(),
+                _,
+                { "arch=", "Target Alpine architecture: x86_64 or aarch64 {ARCH}", (string? v) => SetArchitecture(v) },
+                { "out=", "Output directory for bin/gen-<id>/ and shared/XenoAtom.Melody.App/<version>/ (defaults to out/generation-<arch>) {DIR}", v => generationOutDir = v },
+                { "image-project=", developmentImageProjectHelp, v => imageProject = v },
+                new HelpOption(),
+                async (ctx, _) =>
+                {
+                    var repoRoot = Path.GetDirectoryName(Path.GetFullPath(lockPath)) ?? Directory.GetCurrentDirectory();
+                    var resolvedOut = Path.GetFullPath(generationOutDir ?? Path.Combine(repoRoot, "out", $"generation-{arch}"));
+                    var result = await GenerationBuilder.BuildAsync(
+                        new GenerationBuildOptions(lockPath, cacheDir, resolvedOut, ParseTargetArchitecture(arch), imageProject, offline),
+                        logger,
+                        cancellationToken).ConfigureAwait(false);
+                    ctx.Out.WriteLine($"Generation '{result.Id}' with the framework {result.FrameworkVersion} ({result.FileCount} files, {result.Size / (1024.0 * 1024.0):F1} MiB): {resolvedOut}");
+                    return 0;
                 }
             },
             new Command("verify-lock", "Validate substrate.lock.json schema, HTTPS origins, and pinned hashes")
@@ -712,7 +735,7 @@ public static class Program
                         var sdkTarballPath = await cache.EnsureArtifactAsync(sdkArtifact.Url, sdkArtifact.Sha256, sdkArtifact.Sha512, cancellationToken).ConfigureAwait(false);
                         var repoRootForOs = Path.GetDirectoryName(Path.GetFullPath(lockPath)) ?? Directory.GetCurrentDirectory();
                         var stage2Dir = Path.Combine(outputDir, $"stage2-{sdkRid}");
-                        var images = await ImageProject.ReadAsync(imageProject ?? ImageProject.GetDefaultPath(repoRootForOs), artifactsDirectory: null, cancellationToken).ConfigureAwait(false);
+                        var images = await ImageProject.ReadAsync(imageProject ?? ImageProject.GetDefaultPath(repoRootForOs, isDevelopment: false), artifactsDirectory: null, cancellationToken).ConfigureAwait(false);
                         var stage2 = await Stage2Publisher.PublishAsync(
                             repoRootForOs,
                             stage2Dir,
@@ -782,7 +805,6 @@ public static class Program
                 { "firmware-vars=", "Private writable UEFI variables image {PATH}", v => firmwareVarsPath = v },
                 { "qmp-port=", "Loopback QMP port {PORT}", (int v) => qmpPort = v },
                 { "serial-port=", "Loopback serial port {PORT}", (int v) => serialPort = v },
-                { "dev-port=", "Loopback development channel port {PORT}", (int v) => devPort = v },
                 { "vm-dir=", "Private per-VM runtime state directory {DIR}", v => runVmDir = v },
                 { "memory=", "Guest memory in MiB {MIB}", (int v) => runMemoryMiB = v },
                 { "cpus=", "Guest vCPU count {COUNT}", (int v) => runCpus = v },
@@ -819,7 +841,6 @@ public static class Program
                         FirmwareVarsPath = firmwareVarsPath,
                         QmpPort = qmpPort,
                         SerialPort = serialPort,
-                        DevChannelPort = devPort,
                         UseQmpMonitorObject = QemuProfileBuilder.ProbeQmpMonitorObjectSupport(resolvedQemuForProbe),
                         VmStateDirectory = vmStateDir,
                         MemoryMiB = runMemoryMiB,
@@ -832,10 +853,6 @@ public static class Program
                     ctx.Out.WriteLine($"GPU mode:        {plan.ResolvedGpuMode}");
                     ctx.Out.WriteLine($"QMP endpoint:    {plan.QmpEndpoint}");
                     ctx.Out.WriteLine($"Serial endpoint: {plan.SerialEndpoint}");
-                    if (plan.DevChannelEndpoint is not null)
-                    {
-                        ctx.Out.WriteLine($"Dev channel:     {plan.DevChannelEndpoint}");
-                    }
 
                     if (runDryRun)
                     {

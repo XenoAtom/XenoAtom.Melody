@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- The image of the boot tests: the one of Melody, with more services. Their grants are in Image.cs. -->
+  <!-- The image of the boot tests: the one for the work on Melody, with more services. Their grants are in Image.cs. -->
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <IsPackable>false</IsPackable>
@@ -15,6 +15,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\XenoAtom.Melody.Image\XenoAtom.Melody.Image.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Image.Development\XenoAtom.Melody.Image.Development.csproj" />
   </ItemGroup>
 </Project>

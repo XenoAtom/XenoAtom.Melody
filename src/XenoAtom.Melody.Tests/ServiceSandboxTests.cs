@@ -334,6 +334,7 @@ public sealed class ServiceSandboxTests
         {
             (string Name, OwnedFd Descriptor)[] opened = KernelRights.OpenDescriptors([right]);
             foreach ((_, OwnedFd descriptor) in opened) descriptor.Dispose();
+            // The kernel that runs these tests has no pairing file. That is no failure: the service starts without the descriptor.
             string? name = right switch { KernelRight.ReadKernelLog => "kernel-log", KernelRight.ReceiveCrashDumps => "coredump-socket", KernelRight.ManageDevices => "uevents", _ => null };
             CollectionAssert.AreEqual(name is null ? [] : new[] { name }, opened.Select(static item => item.Name).ToArray());
         }
@@ -955,7 +956,7 @@ public sealed class ServiceSandboxTests
         // Everything that is mounted. The directories above are empty, and cannot be listed either.
         string[] mounts = service.Mounts("/");
         TestContext.WriteLine(string.Join(' ', mounts));
-        CollectionAssert.IsSubsetOf(mounts, (string[])["/", folder, "/usr/dotnet", "/tmp", DotnetCrashFiles.ServiceFolder, .. ComponentLaunchSpec.RuntimeDependencies]);
+        CollectionAssert.IsSubsetOf(mounts, (string[])["/", folder, "/usr/dotnet", MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, "/tmp", DotnetCrashFiles.ServiceFolder, .. ComponentLaunchSpec.RuntimeDependencies]);
         CollectionAssert.IsSubsetOf(new[] { folder, "/usr/dotnet", "/tmp", DotnetCrashFiles.ServiceFolder, "/proc" }, mounts);
         foreach (string directory in new[] { "/", "/dev", "/sys" }) Assert.AreEqual(Denied, service.Ask($"open {directory} 0"), directory);
         Assert.AreEqual("", service.Ask("list /tmp"));

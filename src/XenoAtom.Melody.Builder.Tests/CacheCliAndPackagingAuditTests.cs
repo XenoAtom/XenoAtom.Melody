@@ -228,7 +228,7 @@ public sealed class CacheCliAndPackagingAuditTests
         {
             var socket = Path.Combine(root, "keep.sock");
             File.WriteAllText(socket, "owned elsewhere");
-            var plan = new QemuLaunchPlan("unused", [], "tcg", root, socket, socket, null, Path.Combine(root, "log"));
+            var plan = new QemuLaunchPlan("unused", [], "tcg", root, socket, socket, Path.Combine(root, "log"));
             using (var runner = new QemuRunner(plan)) { }
             Assert.IsTrue(File.Exists(socket));
         });

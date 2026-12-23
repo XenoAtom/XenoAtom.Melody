@@ -2,7 +2,7 @@
   <!--
     The SDK for a service of Melody, for an app and for contracts:
 
-      <Project Sdk="XenoAtom.Melody.Sdk">
+      <Project Sdk="XenoAtom.Melody.Sdk/1.0.0">
         <PropertyGroup>
           <TargetFramework>net11.0</TargetFramework>
           <OutputType>MelodyService</OutputType>      Or MelodyApp. Not in a project with contracts
@@ -28,7 +28,13 @@
     <Nullable>enable</Nullable>
     <!-- The library XenoAtom.JsonRpc with its generator: see src/Directory.Build.targets. -->
     <UsesContracts>true</UsesContracts>
-    <!-- The projects of Melody, until plan 8 of the services makes packages of them. -->
+  </PropertyGroup>
+
+  <!-- Only the package has this file. It sets MelodyPackageVersion, which is also the version for a reference to XenoAtom.Melody.Contracts and the other packages of Melody. -->
+  <Import Project="Package.props" Condition="Exists('$(MSBuildThisFileDirectory)Package.props')" />
+
+  <!-- Inside of the repository of Melody, its projects take the place of the packages. -->
+  <PropertyGroup Condition="'$(MelodyPackageVersion)' == ''">
     <MelodySourcePath>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..\..\'))</MelodySourcePath>
   </PropertyGroup>
 </Project>

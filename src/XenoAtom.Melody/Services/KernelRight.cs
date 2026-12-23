@@ -5,7 +5,7 @@
 namespace XenoAtom.Melody.Services;
 
 /// <summary>One privilege of the kernel that a service can ask for. Without it, the kernel refuses the operation.</summary>
-/// <remarks>The numbers are in compiled services, so they never change. 2 is reserved for the network.</remarks>
+/// <remarks>The numbers are in compiled services, so they never change.</remarks>
 public enum KernelRight
 {
     /// <summary>Read the messages of the kernel.</summary>
@@ -34,4 +34,7 @@ public enum KernelRight
     /// itself.
     /// </summary>
     ManageDevices = 6,
+
+    /// <summary>Read the keys of the machine and of the PC that is paired with it.</summary>
+    ReadPairing = 7,
 }

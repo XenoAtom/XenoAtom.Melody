@@ -399,6 +399,13 @@ public sealed class TestMachine : IAsyncDisposable
     /// <summary>Connects a client with an object of the test.</summary>
     private async Task ServeAsync(string contract, int version, ServiceCaller caller, OwnedFd connection)
     {
+        if (_service.Provides.FirstOrDefault(own => own.Name == contract && own.Version == version) is { } own)
+        {
+            // Its own contract, which only a service with all contracts can open.
+            await AcceptAsync(own, new ServiceCaller(_service.Id, 900, FindPermissions(own)), connection).ConfigureAwait(false);
+            return;
+        }
+
         var options = new JsonRpcOptions
         {
             Context = _loop,

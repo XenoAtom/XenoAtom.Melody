@@ -15,12 +15,19 @@ namespace XenoAtom.Melody.ProbeService;
 [MelodyService("test.probe")]
 [ServiceLimits(MemoryMiB = 128)]
 #pragma warning disable CS9113 // The library for surfaces opens the display. The SDK looks for the contracts of a service in its constructor.
-internal sealed class ProbeService(ServiceContext context, IDisplay display) : IProbe
+internal sealed class ProbeService(ServiceContext context, IDisplay display) : IProbe, IServiceStart
 #pragma warning restore CS9113
 {
+    // A test writes another text of the same length into a copy of the assembly. So it has another version without a build.
+    private static readonly string s_version = "The first version.";
+
     private ProbeSurface? _surface;
 
+    public Task StartAsync(CancellationToken cancellationToken) => s_version.Contains("wrong", StringComparison.Ordinal) ? throw new InvalidOperationException("This version of the probe never starts.") : Task.CompletedTask;
+
     public Task<ProbeProcess> GetProcessAsync(CancellationToken cancellationToken) => Task.FromResult(ProbeActions.GetProcess());
+
+    public Task<ProbeVersion> GetVersionAsync(CancellationToken cancellationToken) => Task.FromResult(new ProbeVersion(s_version, typeof(MelodyHost).Module.ModuleVersionId));
 
     public Task<string> TryAsync(string action, string argument, CancellationToken cancellationToken) => ProbeActions.TryAsync(context, action, argument, cancellationToken);
 

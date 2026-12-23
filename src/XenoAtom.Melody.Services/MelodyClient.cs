@@ -112,6 +112,33 @@ public sealed class MelodyClient : IAsyncDisposable
     public T? OpenIfAvailable<T>() where T : class => _contracts.Contains(GetWireName(JsonRpcContract<T>.Info)) ? Open<T>() : null;
 
     /// <summary>
+    /// Opens a contract without its interface, for a service that passes the calls of others on. It gives the messages as they are. System decides whether the service may open the contract, usually
+    /// with <see cref="UseAllContractsAttribute"/>. A refusal arrives as the last message, as every end of a connection with a reason.
+    /// </summary>
+    /// <param name="contract">The name of the contract, such as <c>melody.time</c>.</param>
+    /// <param name="version">Its major version.</param>
+    /// <param name="cancellationToken">Stops to wait for System.</param>
+    /// <returns>The connection. It is receiving on the <see cref="ServiceContext.Loop"/>, any thread can send, and a message can have as many descriptors as the kernel allows. The caller disposes it.</returns>
+    public async Task<IJsonRpcTransport> OpenTransportAsync(string contract, int version, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(contract);
+        (IJsonRpcTransport own, OwnedFd other) = _host.Platform.CreatePair(_host.Loop, UnixSocket.MaxRightsFds);
+        using (other)
+        {
+            try
+            {
+                await _host.System.OpenAsync(contract, version, other, cancellationToken).ConfigureAwait(false);
+                return own;
+            }
+            catch
+            {
+                await own.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+    }
+
+    /// <summary>
     /// Begins a group: the calls until its <c>Dispose</c> leave together, in one message for each service. See <see cref="JsonRpcGroup"/>.
     /// </summary>
     /// <returns>The group, for a <c>using</c>. No <c>await</c> can be inside.</returns>

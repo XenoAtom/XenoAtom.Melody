@@ -1,0 +1,39 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.JsonRpc;
+
+namespace XenoAtom.Melody.Remote;
+
+/// <summary>The connection behind all clients of one contract. It opens with the first call, and again with the first call after its end.</summary>
+internal sealed class RemoteContract(DeviceLink link, string contract, int version, JsonRpcOptions options) : IJsonRpcConnectionProvider
+{
+    private readonly Lock _gate = new();
+    private JsonRpcConnection? _connection;
+    private bool _isClosed;
+
+    public JsonRpcConnection GetConnection()
+    {
+        lock (_gate)
+        {
+            if (_isClosed) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, $"{contract} cannot be called anymore, because this side has closed the connection to the machine.");
+            if (_connection is { Closed.IsCancellationRequested: false }) return _connection;
+            _connection = new JsonRpcConnection(cancellationToken => link.OpenAsync(contract, version, cancellationToken), options);
+            _ = _connection.Completion.ContinueWith(static task => _ = task.Exception, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default); // Each call tells it.
+            _connection.Start();
+            return _connection;
+        }
+    }
+
+    internal async ValueTask CloseAsync()
+    {
+        JsonRpcConnection? connection;
+        lock (_gate)
+        {
+            _isClosed = true;
+            connection = _connection;
+        }
+        if (connection is not null) await connection.CloseAsync().ConfigureAwait(false);
+    }
+}

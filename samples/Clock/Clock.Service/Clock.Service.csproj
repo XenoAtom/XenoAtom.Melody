@@ -1,4 +1,4 @@
-<!-- Outside of the repository of Melody, the first and the last line are not needed: <Project Sdk="XenoAtom.Melody.Sdk"> -->
+<!-- Outside of the repository of Melody, the package of the SDK replaces the two imports: <Project Sdk="XenoAtom.Melody.Sdk/1.0.0"> -->
 <Project>
   <Import Project="../../../src/XenoAtom.Melody.Sdk/Sdk/Sdk.props" />
 

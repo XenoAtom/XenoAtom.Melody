@@ -14,5 +14,16 @@
     -->
     <MinVerDefaultPreReleaseIdentifiers>alpha.0</MinVerDefaultPreReleaseIdentifiers>
   </PropertyGroup>
+  <!-- What all packages have in common. -->
+  <PropertyGroup>
+    <Authors>Alexandre Mutel</Authors>
+    <Copyright>Alexandre Mutel</Copyright>
+    <NeutralLanguage>en-US</NeutralLanguage>
+    <PackageProjectUrl>https://github.com/XenoAtom/XenoAtom.Melody</PackageProjectUrl>
+    <PackageLicenseExpression>BSD-2-Clause</PackageLicenseExpression>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+  </PropertyGroup>
   <Import Project="$(MSBuildThisFileDirectory)Melody.GuestBuild.props" Condition="Exists('$(MSBuildThisFileDirectory)Melody.GuestBuild.props')" />
 </Project>

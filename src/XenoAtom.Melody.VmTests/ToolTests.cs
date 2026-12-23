@@ -1,0 +1,154 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Reflection;
+using System.Text.Json;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+using XenoAtom.JsonRpc;
+using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Probe;
+using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Sdk.Tests;
+using XenoAtom.Melody.Tool.Tests;
+
+namespace XenoAtom.Melody.VmTests;
+
+/// <summary>
+/// The command <c>melody</c> as a developer and an agent start it: another process, which knows the machine only from the folder of the user.
+/// </summary>
+[TestClass]
+public sealed class ToolTests : VmTest
+{
+    private const string ProbeProject = "XenoAtom.Melody.ProbeService";
+
+    [TestMethod]
+    public async Task dotnet_run_deploys_to_the_VM()
+    {
+        // Outside of the repository, so nothing of its build has an effect.
+        string folder = Directory.CreateTempSubdirectory("melody-hello-").FullName;
+        try
+        {
+            string configuration = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).Parent!.Name;
+            Task<MelodyPackages> packing = MelodyPackages.PackAsync(folder, Path.Combine(VmRun.Current.RepositoryRoot, "src", "XenoAtom.Melody.slnx"), configuration, TestContext.CancellationToken);
+            await using var vm = await MelodyVm.StartAsync(new());
+            string project = await (await packing).CreateServiceAsync();
+            string projectFolder = Path.GetDirectoryName(project)!;
+            await MelodyPackages.RunDotnetAsync(projectFolder, ["build"], TestContext.CancellationToken);
+
+            var lines = new ConcurrentQueue<string>();
+            using Process process = MelodyPackages.CreateDotnet(projectFolder, ["run", "--no-build"]);
+            process.StartInfo.Environment[MelodyHome.Variable] = VmTestFolder.Current.Home;
+            process.StartInfo.Environment["MelodyTool"] = GetTool();
+            TerminalKey.Prepare(process.StartInfo);
+            process.OutputDataReceived += OnLine;
+            process.ErrorDataReceived += OnLine;
+            process.Start();
+            try
+            {
+                process.StandardInput.Close();
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                await WaitForLineAsync("sample.hello  Hello from outside of the repository.");
+
+                // No image knows this service or its contract. It got the network because it has asked for it.
+                ContractAnswer answer = await vm.Device.CallAsync("sample.hello/greet", JsonElement.Parse("""{ "name": "PC" }"""), 1, TimeSpan.FromSeconds(10), TestContext.CancellationToken);
+                Assert.AreEqual("Hello PC, the machine is online.", answer.Values.Single().GetString());
+
+                TerminalKey.PressCtrlC(process);
+                await process.WaitForExitAsync(TestContext.CancellationToken);
+                Assert.AreEqual(0, process.ExitCode);
+                Assert.AreEqual("The installed version of sample.hello is back.", lines.Last());
+                Assert.DoesNotContain("sample.hello", (await vm.Device.Open<IServices>().ListAsync(TestContext.CancellationToken)).Select(static service => service.Id));
+            }
+            finally
+            {
+                if (!process.HasExited) process.Kill(entireProcessTree: true);
+                TestContext.WriteLine(string.Join('\n', lines));
+            }
+
+            void OnLine(object sender, DataReceivedEventArgs line)
+            {
+                if (line.Data is not null) lines.Enqueue(line.Data);
+            }
+
+            async Task WaitForLineAsync(string end)
+            {
+                while (!lines.Any(line => line.EndsWith(end, StringComparison.Ordinal)))
+                {
+                    Assert.IsFalse(process.HasExited && process.WaitForExit(0) && !lines.Any(line => line.EndsWith(end, StringComparison.Ordinal)), $"dotnet run has ended without '{end}'.");
+                    await Task.Delay(50, TestContext.CancellationToken);
+                }
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task The_command_line_and_the_MCP_server_answer()
+    {
+        await using var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.WithTestServices });
+        await vm.Device.WaitForStartAsync(cancellationToken: TestContext.CancellationToken);
+
+        // The commands are read by a person, and with --json by a program.
+        Assert.Contains("test.probe", await RunAsync("services", "why", "test.probe"));
+        Assert.Contains("melody.devlink", (await RunForJsonAsync("services")).EnumerateArray().Select(static service => service.GetProperty("id").GetString()));
+        Assert.Contains("melody.devlink is ready", await RunAsync("logs"));
+        JsonElement answer = await RunForJsonAsync("call", "test.probe/getVersion");
+        Assert.AreEqual("The first version.", answer.GetProperty("values")[0].GetProperty("text").GetString());
+
+        // An agent sees only the MCP server. A broken version does not start: the answer has the reason, and the version from before runs.
+        await using McpClient agent = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions
+        {
+            Command = "dotnet",
+            Arguments = ["exec", GetTool(), "mcp"],
+            EnvironmentVariables = new Dictionary<string, string?> { [MelodyHome.Variable] = VmTestFolder.Current.Home },
+        }), cancellationToken: TestContext.CancellationToken);
+        JsonElement result = await CallToolAsync("service_deploy", new() { ["folder"] = CreateProbe("The wrong version.") }, isError: true);
+        Assert.AreEqual("Undone", result.GetProperty("result").GetString());
+        Assert.Contains("This version of the probe never starts.", result.GetRawText());
+        result = await CallToolAsync("service_deploy", new() { ["folder"] = CreateProbe("The newer version.") });
+        Assert.AreEqual("Done", result.GetProperty("result").GetString());
+        result = await CallToolAsync("contract_call", new() { ["method"] = "test.probe/getVersion" });
+        Assert.AreEqual("The newer version.", result.GetProperty("values")[0].GetProperty("text").GetString());
+
+        async Task<JsonElement> CallToolAsync(string tool, Dictionary<string, object?> parameters, bool isError = false)
+        {
+            CallToolResult result = await agent.CallToolAsync(tool, parameters, cancellationToken: TestContext.CancellationToken);
+            string text = ((TextContentBlock)result.Content[0]).Text;
+            TestContext.WriteLine($"{tool}\n{text}");
+            Assert.AreEqual(isError, result.IsError ?? false, text);
+            return JsonElement.Parse(text).GetProperty("data");
+        }
+    }
+
+    private static string CreateProbe(string version)
+    {
+        string folder = BuiltService.Copy(ProbeProject, version.Split(' ')[1]);
+        BuiltService.ReplaceText(Path.Combine(folder, $"{ProbeProject}.dll"), "The first version.", version);
+        return folder;
+    }
+
+    private static string GetTool() => Path.Combine(BuiltService.GetOutput("XenoAtom.Melody.Tool"), "melody.dll");
+
+    private async Task<JsonElement> RunForJsonAsync(params string[] arguments) => JsonElement.Parse(await RunAsync([.. arguments, "--json"]));
+
+    private async Task<string> RunAsync(params string[] arguments)
+    {
+        using Process process = MelodyPackages.CreateDotnet(VmTestFolder.Current.Path, ["exec", GetTool(), .. arguments]);
+        process.StartInfo.Environment[MelodyHome.Variable] = VmTestFolder.Current.Home;
+        process.Start();
+        process.StandardInput.Close();
+        Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.CancellationToken), error = process.StandardError.ReadToEndAsync(TestContext.CancellationToken);
+        await process.WaitForExitAsync(TestContext.CancellationToken);
+        TestContext.WriteLine($"> melody {string.Join(' ', arguments)}\n{await output}{await error}");
+        Assert.AreEqual(0, process.ExitCode, await error);
+        return await output;
+    }
+}

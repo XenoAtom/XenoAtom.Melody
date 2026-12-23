@@ -21,4 +21,12 @@
     <AssemblyMetadata Include="MelodySdkDirectory" Value="$(MSBuildThisFileDirectory)..\XenoAtom.Melody.Sdk\Sdk\" />
     <None Update="clock.service.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- PackageTests packs them without a build. -->
+    <PackedProject Include="Linux;Melody.Contracts;Melody.Graphics;Melody.Remote;Melody.Services.Testing;Melody.Tool;Qmp" />
+    <ProjectReference Include="@(PackedProject->'..\XenoAtom.%(Identity)\XenoAtom.%(Identity).csproj')" ReferenceOutputAssembly="false" />
+    <AssemblyMetadata Include="Configuration" Value="$(Configuration)" />
+    <None Update="Packages.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

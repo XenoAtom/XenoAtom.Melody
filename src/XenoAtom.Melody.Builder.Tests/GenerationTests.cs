@@ -2,6 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Formats.Tar;
+using System.IO.Compression;
 using System.Text;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Builder.Dev;
@@ -20,6 +22,8 @@ namespace XenoAtom.Melody.Builder.Tests;
 [TestClass]
 public sealed class GenerationTests
 {
+    private const string RuntimeVersion = "11.0.1";
+
     private static readonly ServiceRule s_clockGrant = new() { Id = "test.clock", Uid = 900 }, s_networkGrant = new() { Id = "test.network", Uid = 901 };
 
     private readonly string _root = Directory.CreateTempSubdirectory("melody-generation-").FullName;
@@ -121,6 +125,54 @@ public sealed class GenerationTests
     }
 
     [TestMethod]
+    public void Write_ReplacesTheGenerationInTheOutputFolder()
+    {
+        string output = Path.Combine(_root, "output");
+        GenerationBuildResult first = Write();
+        Assert.AreEqual(Pack().Id, first.Id, "The same files have the same id as in the image, so nothing has to be deployed.");
+        Verify(first);
+        Assert.AreEqual(first, Write());
+
+        // Another service and another library, so both folders have another name.
+        File.WriteAllText(Path.Combine(_clock, "settings.xml"), "<settings />");
+        foreach (string program in new[] { _system, _clock, _network }) File.WriteAllText(Path.Combine(program, "XenoAtom.Melody.Services.dll"), "a new version");
+        File.WriteAllText(Path.Combine(output, "notes.txt"), "of the developer");
+        GenerationBuildResult second = Write();
+        Assert.AreNotEqual(first.Id, second.Id);
+        Assert.AreNotEqual(first.FrameworkVersion, second.FrameworkVersion);
+        Verify(second);
+        Assert.IsTrue(File.Exists(Path.Combine(output, "notes.txt")));
+
+        GenerationBuildResult Write() => GenerationBuilder.Write(output, new GenerationPrograms(_system, CreateServices(), "linux-musl-x64", RuntimeVersion));
+
+        void Verify(GenerationBuildResult result)
+        {
+            string folder = Directory.GetDirectories(Path.Combine(output, "bin")).Single(), shared = Path.Combine(output, "shared");
+            Assert.AreEqual($"gen-{result.Id}", Path.GetFileName(folder));
+            Assert.AreEqual(result.FrameworkVersion, Path.GetFileName(Directory.GetDirectories(Path.Combine(shared, "XenoAtom.Melody.App")).Single()));
+            MelodyGenerationManifest.Parse(File.ReadAllText(Path.Combine(folder, "generation-manifest.json"))).VerifyIntegrity(folder, shared);
+
+            FileInfo[] files = [.. new[] { "bin", "shared" }.SelectMany(name => new DirectoryInfo(Path.Combine(output, name)).GetFiles("*", SearchOption.AllDirectories))];
+            Assert.AreEqual((files.Length, files.Sum(static file => file.Length)), (result.FileCount, result.Size));
+        }
+    }
+
+    [TestMethod]
+    public void RuntimeVersion_ComesFromTheArchiveOfTheSdk()
+    {
+        Assert.AreEqual("11.0.1", GenerationBuilder.ReadRuntimeVersion(WriteArchive("./dotnet", "./shared/Microsoft.AspNetCore.App/11.0.2/a.dll", "./shared/Microsoft.NETCore.App/11.0.1/b.dll")));
+        Assert.Contains("Microsoft.NETCore.App", Assert.ThrowsExactly<InvalidDataException>(() => GenerationBuilder.ReadRuntimeVersion(WriteArchive("./dotnet"))).Message);
+
+        string WriteArchive(params string[] names)
+        {
+            string path = Path.Combine(_root, "sdk.tar.gz");
+            using var writer = new TarWriter(new GZipStream(File.Create(path), CompressionLevel.Fastest));
+            foreach (string name in names) writer.WriteEntry(new PaxTarEntry(TarEntryType.RegularFile, name));
+            return path;
+        }
+    }
+
+    [TestMethod]
     public void Mistakes_AreReportedAllAtOnce()
     {
         // One without a grant, one with a grant of a service that is not there.
@@ -208,11 +260,13 @@ public sealed class GenerationTests
     private (string Id, InitramfsBuilder Image) Pack(ServiceRule[]? grants = null, string[]? services = null)
     {
         var builder = new InitramfsBuilder();
-        builder.FileSystem.CreateDirectory("/usr/dotnet/shared/Microsoft.NETCore.App/11.0.1", createIntermediateDirectories: true);
-        var image = new ImageDeclaration { Targets = [new ImageTarget("desktop", []) { IsDefault = true }], Grants = grants ?? [s_clockGrant, s_networkGrant] };
+        builder.FileSystem.CreateDirectory($"/usr/dotnet/shared/Microsoft.NETCore.App/{RuntimeVersion}", createIntermediateDirectories: true);
         MelodySharedFrameworkPackageResult framework = MelodySharedFrameworkPacker.PackSharedFramework(builder, _system, "linux-musl-x64");
-        return (MelodySharedFrameworkPacker.PackGeneration(builder, "dev", _system, ImageServices.Create(image, services ?? [_clock, _network]), framework).GenerationId, builder);
+        return (MelodySharedFrameworkPacker.PackGeneration(builder, "dev", _system, CreateServices(grants, services), framework).GenerationId, builder);
     }
+
+    private ImageServices CreateServices(ServiceRule[]? grants = null, string[]? services = null) => ImageServices.Create(
+        new ImageDeclaration { Targets = [new ImageTarget("desktop", []) { IsDefault = true }], Grants = grants ?? [s_clockGrant, s_networkGrant] }, services ?? [_clock, _network]);
 
     private string WriteService(string folder, string id, string name)
     {

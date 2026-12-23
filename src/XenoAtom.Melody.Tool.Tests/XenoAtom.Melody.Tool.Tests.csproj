@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The command and its MCP server with a real melody.devlink on this computer. Only System is a fake. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UsesContracts>true</UsesContracts>
+    <IsPackable>false</IsPackable>
+    <!-- For TerminalKey.cs, which calls Windows. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="MSTest" />
+    <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
+    <Using Include="XenoAtom.JsonRpc;XenoAtom.Melody.Services" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\XenoAtom.Melody.Remote.Tests\PairedMachine.cs;..\XenoAtom.Melody.Remote.Tests\FakeSystem.cs;..\XenoAtom.Melody.Remote.Tests\FakeDeploy.cs" LinkBase="Remote" />
+    <Compile Include="..\XenoAtom.Qmp.Tests\MockQmpServer.cs" LinkBase="Remote" />
+    <ProjectReference Include="..\XenoAtom.Melody.DevlinkService\XenoAtom.Melody.DevlinkService.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Services.Testing\XenoAtom.Melody.Services.Testing.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Tool\XenoAtom.Melody.Tool.csproj" />
+    <!-- A test starts it with `dotnet run`. -->
+    <ProjectReference Include="..\..\samples\Clock\Clock.Service\Clock.Service.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+</Project>

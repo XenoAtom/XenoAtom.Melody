@@ -71,8 +71,27 @@ public sealed class ConnectionBrokerTests
     public async Task ContractThatNobodyOffers_IsNotFound(bool isReal)
     {
         await using var machine = new Machine(isReal);
-        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await machine.GetEndAsync(new BrokerClient("melody.developer", 0, null), "melody.nothing", 1)).Code);
-        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await machine.GetEndAsync(new BrokerClient("melody.developer", 0, null), Log, 2)).Code);
+        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await machine.GetEndAsync(new BrokerClient("melody.devlink", 0, null), "melody.nothing", 1)).Code);
+        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await machine.GetEndAsync(new BrokerClient("melody.devlink", 0, null), Log, 2)).Code);
+    }
+
+    /// <summary>The PC calls the service that it has just deployed, through a process that started before.</summary>
+    [TestMethod]
+    public async Task AllContracts_AreThoseOfTheMachineThen()
+    {
+        await using var machine = new Machine(isReal: false);
+        BootPlan plan = machine.Harness.Manager.Plan with { IsDevelopment = true };
+        ServiceManifest link = ManagerHarness.Service("a.link").Manifest with { Use = new() { AllContracts = true } };
+        var client = new BrokerClient("a.link", ServiceRights.Compute(plan, link, new ServiceRule { Id = "a.link", Uid = 950, Contracts = ["*"] }));
+        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await machine.GetEndAsync(client, "a.new", 1)).Code);
+
+        ServiceEntry added = ManagerHarness.Service("a.new");
+        added = added with { Manifest = added.Manifest with { Provides = [added.Manifest.Provides[0] with { Permissions = new() { ["set"] = PermissionLevel.Restricted } }] } };
+        await machine.Harness.RunAsync(manager => manager.ChangePlan(plan with { Services = [.. plan.Services, added] }, manager.Policy));
+        machine.Connect(client, "a.new", 1);
+        await machine.UntilAsync(() => machine.Caller is not null);
+        Assert.AreEqual("a.link", machine.Caller!.Component);
+        CollectionAssert.AreEqual(new[] { "a.new/set" }, machine.Caller.Permissions);
     }
 
     [TestMethod]
@@ -391,6 +410,10 @@ public sealed class ConnectionBrokerTests
         await using var machine = new Machine(isReal);
         IServices services = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, [])));
         Assert.AreEqual(Log, (await services.ListAsync()).Single().Id);
+        ContractInfo[] contracts = await services.ListContractsAsync();
+        CollectionAssert.AreEqual(new[] { $"{Log} {Log}", "melody.services melody.system" }, contracts.Select(static contract => $"{contract.Name} {contract.Provider}").ToArray());
+        Assert.AreEqual("1.0", contracts[1].Version);
+        CollectionAssert.AreEqual(new[] { "control", "power" }, contracts[1].Permissions);
 
         // Everybody can look, but not change anything.
         foreach (Func<Task> call in new Func<Task>[] { () => services.StartAsync(Log), () => services.StopAsync(Log), () => services.RestartAsync(Log), () => services.PowerOffAsync(), () => services.RebootAsync(), () => services.StartGenerationAsync(null) })
@@ -433,6 +456,16 @@ public sealed class ConnectionBrokerTests
         machine.Generations.ConfirmActiveGeneration("works");
         await power.StartGenerationAsync(null);
         CollectionAssert.AreEqual(new[] { "restart added by a.client", "restart works by a.client" }, machine.Ended);
+
+        // A deployment asks the PC whether it still reaches the machine. Nobody would do it here.
+        File.WriteAllText(Path.Combine(machine.Generations.GetGenerationDirectory("added"), GenerationStore.DeployedFileName), "");
+        JsonRpcException refusal = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => power.StartGenerationAsync("added"));
+        Assert.AreEqual(JsonRpcErrorCodes.WrongState, refusal.Code);
+        StringAssert.Contains(refusal.Message, "melody deploy --system");
+        machine.Generations.ConfirmActiveGeneration("added");
+        machine.Generations.ConfirmActiveGeneration("works");
+        await power.StartGenerationAsync("added");
+        Assert.HasCount(3, machine.Ended);
     }
 
     [TestMethod]
@@ -460,6 +493,9 @@ public sealed class ConnectionBrokerTests
         {
             await cancellation.CancelAsync();
             await Assert.ThrowsAsync<OperationCanceledException>(() => start.WaitAsync(ManagerHarness.Timeout / 2));
+
+            // The client gives up at once. System has read of it only when it answers the next call.
+            await power.ListAsync().WaitAsync(ManagerHarness.Timeout / 2);
         }
 
         disk.Set();
@@ -572,9 +608,8 @@ public sealed class ConnectionBrokerTests
                 },
             };
             Harness = new ManagerHarness(log);
-            var plan = new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget { Services = [Log] } }, Services = [log] };
-            _broker = new ConnectionBroker(plan, Harness.Manager, Sockets, Harness.Time);
-            var settings = ServiceSettings.Load(plan, [], Path.Combine(_folder, "settings.json"));
+            _broker = new ConnectionBroker(Harness.Manager, Sockets, Harness.Time);
+            var settings = ServiceSettings.Load(() => Harness.Manager.Plan, [], Path.Combine(_folder, "settings.json"));
             Harness.Launcher.Created = process => process.OnAccept = Accept;
             Harness.Manager.Loop.InvokeAsync(() =>
             {

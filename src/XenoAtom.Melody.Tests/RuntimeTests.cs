@@ -187,6 +187,47 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
+    public void ADeployedGenerationThatIsNotConfirmedDoesNotStartInTheNextBoot()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-deployed-").FullName;
+        try
+        {
+            CreateGeneration(root, "os-1");
+            GenerationStore boot = Start();
+            foreach (string id in (string[])["built", "deployed"]) CreateGeneration(boot.RootDirectory, id);
+            File.WriteAllText(Path.Combine(boot.GetGenerationDirectory("deployed"), GenerationStore.DeployedFileName), string.Empty);
+
+            // In the boot of the deployment, it has all its attempts. Then the power goes.
+            Assert.IsTrue(boot.TryStartNext("deployed", RequiredFiles));
+            for (int attempt = 0; attempt < 2; attempt++) Assert.AreEqual("deployed", boot.SelectGenerationToLaunch(RequiredFiles).GenerationId);
+            boot = Start();
+            GenerationLaunchDecision decision = boot.SelectGenerationToLaunch(RequiredFiles);
+            Assert.AreEqual(("os-1", true), (decision.GenerationId, decision.IsRollback));
+            StringAssert.Contains(boot.LoadBootRecord(out _).LastFailureReason, "'deployed'");
+            Assert.AreEqual("os-1", Start().SelectGenerationToLaunch(RequiredFiles).GenerationId);
+
+            // It is as any other one when somebody asks for it again, and after it was confirmed.
+            Assert.IsTrue(boot.TryStartNext("deployed", RequiredFiles));
+            Assert.AreEqual("deployed", boot.SelectGenerationToLaunch(RequiredFiles).GenerationId);
+            boot.ConfirmActiveGeneration("deployed");
+            Assert.AreEqual("deployed", Start().SelectGenerationToLaunch(RequiredFiles).GenerationId);
+
+            // One that the machine has built does not wait for a PC.
+            Assert.IsTrue(boot.TryStartNext("built", RequiredFiles));
+            Assert.AreEqual("built", Start().SelectGenerationToLaunch(RequiredFiles).GenerationId);
+
+            // Each boot reads what the one before has stored.
+            GenerationStore Start()
+            {
+                var store = new GenerationStore(Path.Combine(root, "bin"));
+                store.UseImage(root);
+                return store;
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
     public void InstallingAnAlreadyInstalledDirectoryDoesNotDeleteIt()
     {
         string root = Directory.CreateTempSubdirectory("melody-same-stage-").FullName;
@@ -463,22 +504,20 @@ public sealed class RuntimeTests
     [TestMethod]
     public void BootConfig_ParsesKernelCommandLineFlags()
     {
-        const string cmdline = "console=ttyS0,115200n8 rdinit=/init melody.mode=dev melody.prebuilt=1 melody.grace_sec=45 melody.dev_channel=1 melody.max_attempts=5 melody.root=/dev/vda";
+        const string cmdline = "console=ttyS0,115200n8 rdinit=/init melody.mode=dev melody.prebuilt=1 melody.grace_sec=45 melody.max_attempts=5 melody.root=/dev/vda";
         BootConfig cfg = BootConfig.Parse(cmdline);
 
         Assert.AreEqual(MelodyBootMode.Dev, cfg.Mode);
         Assert.IsTrue(cfg.Prebuilt);
         Assert.AreEqual("ttyS0", cfg.ConsoleDevice);
         Assert.AreEqual(45, cfg.GraceSeconds);
-        Assert.IsTrue(cfg.DevChannelEnabled);
         Assert.AreEqual(5, cfg.MaxAttempts);
         Assert.AreEqual("/dev/vda", cfg.RootDevice);
 
-        // Default config uses Standard mode (prebuilt OS assemblies, no boot-time build) and dev_channel disabled.
+        // Default config uses Standard mode (prebuilt OS assemblies, no boot-time build).
         BootConfig defaults = BootConfig.Parse("console=ttyAMA0 rdinit=/init");
         Assert.AreEqual(MelodyBootMode.Standard, defaults.Mode);
         Assert.IsTrue(defaults.Prebuilt);
-        Assert.IsFalse(defaults.DevChannelEnabled);
         Assert.AreEqual("ttyAMA0", defaults.ConsoleDevice);
         Assert.AreEqual(BootConfig.DefaultGraceSeconds, defaults.GraceSeconds);
 

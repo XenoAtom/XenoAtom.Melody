@@ -4,6 +4,7 @@
 
 using System.Text.RegularExpressions;
 using DiscUtils.Fat;
+using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Storage;
 
@@ -57,8 +58,7 @@ public sealed class CopyTests : VmTest
         using var source = await VmDisk.FromImageAsync(await VmImage.BuildAsync("update"));
         await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = source });
         await vm.Console.WaitForAsync("Confirmed active generation");
-        var result = await vm.UpdateAsync("melody.test_crash=system-ready-always melody.max_attempts=1");
-        Assert.IsTrue(result.Succeeded, result.Message);
+        await vm.UpdateAsync("melody.test_crash=system-ready-always melody.max_attempts=1");
 
         await vm.Console.WaitForAsync("Copy B of the system is the default one from now on.");
         await vm.Console.WaitForAsync(VmConsole.Prompt);
@@ -89,12 +89,11 @@ public sealed class CopyTests : VmTest
         {
             await vm.Console.WaitForAsync("Copy A of the system runs.");
             await vm.Console.WaitForAsync("Confirmed active generation");
-            var result = await vm.UpdateAsync("melody.grace_sec=50");
-            Assert.IsTrue(result.Succeeded, result.Message);
+            await vm.UpdateAsync("melody.grace_sec=50");
 
             await vm.Console.WaitForAsync("Copy B of the system is on trial.");
             await vm.Console.WaitForAsync("Copy B of the system is the default one from now on.");
-            Assert.AreEqual(update.GenerationId, (await vm.InspectAsync()).Generation);
+            Assert.AreEqual(update.GenerationId, (await vm.Open<IDevlink>().GetDeviceAsync()).Generation);
             Assert.Contains("melody.grace_sec=50 melody.esp=", await vm.LogsAsync());
             Assert.Contains("Update of copy B, step 6 of 6", await vm.LogsAsync(-1));
 
@@ -120,9 +119,9 @@ public sealed class CopyTests : VmTest
         await vm.Console.WaitForAsync("Several disks have the identity");
         await vm.Console.WaitForAsync("Confirmed active generation");
 
-        var result = await vm.UpdateAsync();
-        Assert.IsFalse(result.Succeeded, result.Message);
-        Assert.Contains("The disks /dev/vda, /dev/vdb have the same identity", result.Message);
+        var failure = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => vm.UpdateAsync());
+        Assert.AreEqual(JsonRpcErrorCodes.WrongState, failure.Code);
+        Assert.Contains("The disks /dev/vda, /dev/vdb have the same identity", failure.Message);
     }
 
     [TestMethod]
@@ -135,8 +134,7 @@ public sealed class CopyTests : VmTest
         using var source = await VmDisk.FromImageAsync(await VmImage.BuildAsync("update"));
         await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = source, ExpectPanic = true });
         await vm.Console.WaitForAsync("Confirmed active generation");
-        var result = await vm.UpdateAsync(arguments);
-        Assert.IsTrue(result.Succeeded, result.Message);
+        await vm.UpdateAsync(arguments);
 
         await vm.Console.WaitForAsync("Starting copy B");
         await vm.Console.WaitForAsync(failure);
@@ -166,8 +164,7 @@ public sealed class CopyTests : VmTest
 
         await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = source, ExpectPanic = true });
         await vm.Console.WaitForAsync("Confirmed active generation");
-        var result = await vm.UpdateAsync();
-        Assert.IsTrue(result.Succeeded, result.Message);
+        await vm.UpdateAsync();
         await vm.Console.WaitForAsync("Starting copy B");
         await AssertCopyAIsBackAsync(vm, "Copy B of the system was ordered, but it cannot be started");
     }

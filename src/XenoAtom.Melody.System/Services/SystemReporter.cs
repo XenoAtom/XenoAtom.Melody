@@ -20,6 +20,7 @@ internal sealed class SystemReporter
     private readonly Func<SystemMessage, bool> _send;
     private readonly string _generationId;
     private readonly TimeSpan _confirmAfter;
+    private readonly Task _canBeReady;
     private readonly TimeProvider _time;
     private readonly Action<SystemEnd> _end;
     // Since when everything works, or null.
@@ -31,14 +32,16 @@ internal sealed class SystemReporter
     /// <param name="send">Sends a message to PID 1. It returns <see langword="false"/> when it cannot be sent now.</param>
     /// <param name="generationId">The generation.</param>
     /// <param name="confirmAfter">How long everything has to work, or <see cref="Timeout.InfiniteTimeSpan"/> to never confirm the generation.</param>
+    /// <param name="canBeReady">Ends when PID 1 may learn that the generation works, for example because the PC that has deployed it reaches it.</param>
     /// <param name="end">Ends System. It must not wait.</param>
     /// <param name="time">The clock.</param>
-    internal SystemReporter(ServiceManager manager, Func<SystemMessage, bool> send, string generationId, TimeSpan confirmAfter, Action<SystemEnd> end, TimeProvider time)
+    internal SystemReporter(ServiceManager manager, Func<SystemMessage, bool> send, string generationId, TimeSpan confirmAfter, Task canBeReady, Action<SystemEnd> end, TimeProvider time)
     {
         _manager = manager;
         _send = send;
         _generationId = generationId;
         _confirmAfter = confirmAfter;
+        _canBeReady = canBeReady;
         _end = end;
         _time = time;
     }
@@ -58,7 +61,7 @@ internal sealed class SystemReporter
     /// <param name="end">Why System ends. When somebody has asked for it and everything works, PID 1 learns this now. Otherwise the next boot would use the older version, only because the user was quick.</param>
     internal void BeginEnd(SystemEnd end)
     {
-        if (_since is not null && !_isReadySent && _confirmAfter != Timeout.InfiniteTimeSpan && end is SystemEnd.Restart or SystemEnd.Reboot or SystemEnd.PowerOff) TrySendReady();
+        if (_since is not null && !_isReadySent && _confirmAfter != Timeout.InfiniteTimeSpan && _canBeReady.IsCompleted && end is SystemEnd.Restart or SystemEnd.Reboot or SystemEnd.PowerOff) TrySendReady();
         _since = null;
         _manager.Changed -= Update;
     }
@@ -95,6 +98,7 @@ internal sealed class SystemReporter
     private async Task ConfirmAsync(long since)
     {
         await Task.Delay(_confirmAfter, _time);
+        await _canBeReady;
         // Another failure or the end came in between, or PID 1 does not read for a moment.
         while (_since == since && !_isReadySent && !TrySendReady()) await Task.Delay(AliveInterval, _time);
     }

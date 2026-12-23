@@ -16,13 +16,22 @@ public sealed record ImageDeclaration
     /// <summary>Gets the values for the settings of the services. When there are several ones for the same setting, the last one counts.</summary>
     public ImageSetting[] Settings { get; init; } = [];
 
+    /// <summary>Gets whether the image has a <see cref="DevelopmentImageAttribute"/>.</summary>
+    public bool IsDevelopment { get; init; }
+
     /// <summary>Adds the declaration of an image that extends this one.</summary>
     /// <param name="extension">The declaration to add.</param>
     /// <returns>Both together.</returns>
     public ImageDeclaration Add(ImageDeclaration extension)
     {
         ArgumentNullException.ThrowIfNull(extension);
-        return new ImageDeclaration { Targets = [.. Targets, .. extension.Targets], Grants = [.. Grants, .. extension.Grants], Settings = [.. Settings, .. extension.Settings] };
+        return new ImageDeclaration
+        {
+            Targets = [.. Targets, .. extension.Targets],
+            Grants = [.. Grants, .. extension.Grants],
+            Settings = [.. Settings, .. extension.Settings],
+            IsDevelopment = IsDevelopment || extension.IsDevelopment,
+        };
     }
 }
 

@@ -12,6 +12,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Xml.Linq;
 using XenoAtom.Melody.Builder.Alpine;
+using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.Builder.Packaging;
 
@@ -53,17 +54,7 @@ public sealed class GuestSourcePackOptions
     /// <summary>
     /// Gets or sets directory names excluded while collecting first-party sources.
     /// </summary>
-    public HashSet<string> ExcludedDirectoryNames { get; } = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "bin",
-        "obj",
-        ".git",
-        ".vs",
-        ".idea",
-        ".alta",
-        ".melody-cache",
-        "TestResults",
-    };
+    public HashSet<string> ExcludedDirectoryNames { get; } = new(GenerationStore.ExcludedSourceDirs, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Gets or sets project directory names excluded from the guest self-host source tree (such as host-only tooling).
@@ -72,7 +63,10 @@ public sealed class GuestSourcePackOptions
     {
         "XenoAtom.Melody.Builder",
         "XenoAtom.Melody.Builder.Tests",
-        "XenoAtom.Qmp.McpServer",
+        "XenoAtom.Melody.Remote",
+        "XenoAtom.Melody.Remote.Tests",
+        "XenoAtom.Melody.Tool",
+        "XenoAtom.Melody.Tool.Tests",
     };
 }
 

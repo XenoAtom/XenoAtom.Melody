@@ -8,13 +8,17 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using XenoAtom.JsonRpc;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Probe;
+using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Services.Devlink;
 using XenoAtom.Qmp;
-using XenoAtom.Qmp.McpServer;
 
 namespace XenoAtom.Melody.VmTests;
 
@@ -39,7 +43,8 @@ public sealed record VmScreenshot(string Path, int ColorCount, ProbePicture Pict
 public sealed class MelodyVm : IAsyncDisposable
 {
     private const int MaxStartAttempts = 5;
-    private const int ControlPortCount = 4;
+    private const int ControlPortCount = 2;
+    private const string Name = "test-vm";
 
     // Before the arguments of the test, so that it can have another value.
     private const string ConfirmSoon = "melody.confirm_sec=1";
@@ -55,12 +60,12 @@ public sealed class MelodyVm : IAsyncDisposable
     private readonly QemuRunner _runner;
     private readonly QmpClient _qmp;
     private readonly int _timeoutFactor;
-    private readonly VmRpc _rpc;
+    private readonly MelodyDevice? _device;
     private readonly ForwardedPort[] _forwardedPorts;
     private int _screenshotCount;
     private int _disposed;
 
-    private MelodyVm(VmTestFolder testFolder, string folder, QemuRunner runner, QmpClient qmp, StringBuilder errors, VmOptions options, ForwardedPort[] forwardedPorts)
+    private MelodyVm(VmTestFolder testFolder, string folder, QemuRunner runner, QmpClient qmp, StringBuilder errors, VmOptions options, ForwardedPort[] forwardedPorts, PairingFile pairing)
     {
         _testFolder = testFolder;
         _runner = runner;
@@ -68,16 +73,26 @@ public sealed class MelodyVm : IAsyncDisposable
         _forwardedPorts = forwardedPorts;
         _timeoutFactor = VmRun.Current.TimeoutFactor * (runner.Plan.ResolvedAccelerator == "tcg" ? 6 : 1);
         Folder = folder;
+        Func<string?> whyEnded = () => runner.IsRunning ? null : $"QEMU has ended. {ReadErrors(errors)}".TrimEnd();
         Console = new VmConsole(runner.Plan.SerialLogPath, new VmConsole.Settings
         {
-            WhyEnded = () => runner.IsRunning ? null : $"QEMU has ended. {ReadErrors(errors)}".TrimEnd(),
+            WhyEnded = whyEnded,
             ConnectInputAsync = token => ConnectAsync(runner.Plan.SerialEndpoint, token),
             ExpectPanic = options.ExpectPanic,
             TimeoutFactor = _timeoutFactor,
             CancellationToken = testFolder.CancellationToken,
         });
-        _rpc = new VmRpc(token => ConnectAsync(runner.Plan.RpcEndpoint!, token), Console.ThrowIfEnded, CallTimeout * _timeoutFactor);
+        if (options.Network == VmNetwork.None) return;
+        var known = new KnownDevice { Name = pairing.Name, Address = "127.0.0.1", Port = GetPort(KnownDevice.DefaultPort), MachineKey = pairing.GetMachineKeyHash() };
+        new DeviceStore(testFolder.Home).Save(known);
+        _device = new MelodyDevice(known, testFolder.Key, new MelodyDeviceOptions { Deadline = CallTimeout * _timeoutFactor, GetEnd = Console.DescribeEnd });
     }
+
+    /// <summary>
+    /// Gets the machine as the tools on this PC see it. It is paired with the test, and can be used at once: the first call waits until <c>melody.devlink</c> runs.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The machine has no network.</exception>
+    public MelodyDevice Device => _device ?? throw new InvalidOperationException($"This PC does not reach a machine with {nameof(VmNetwork)}.{nameof(VmNetwork.None)}.");
 
     /// <summary>
     /// Gets the serial console.
@@ -88,11 +103,6 @@ public sealed class MelodyVm : IAsyncDisposable
     /// Gets the folder with the files of this machine.
     /// </summary>
     internal string Folder { get; }
-
-    /// <summary>
-    /// Gets the address of the development channel.
-    /// </summary>
-    internal string DevChannelEndpoint => _runner.Plan.DevChannelEndpoint!;
 
     /// <summary>
     /// Gets the number of the QEMU process, or <see langword="null"/> after the end of the machine.
@@ -265,49 +275,59 @@ public sealed class MelodyVm : IAsyncDisposable
     }
 
     /// <summary>
-    /// Asks System for its state through the development channel.
-    /// </summary>
-    /// <returns>The generation, the display and the services.</returns>
-    /// <exception cref="OperationCanceledException">System did not answer. It answers once its generation is confirmed.</exception>
-    /// <exception cref="AssertFailedException">QEMU ended. The message has the last lines of the console.</exception>
-    public Task<GuestInspectResult> InspectAsync() => AskSystemAsync(AnswerTimeout, static (client, token) => client.InspectAsync(cancellationToken: token));
-
-    /// <summary>
-    /// Asks System for the log of a boot through the development channel.
+    /// Reads the log of a boot as text.
     /// </summary>
     /// <param name="boot">0 for the running boot, -1 for the one before.</param>
     /// <param name="warningsOnly">Whether to leave out the messages below a warning.</param>
-    /// <returns>The latest 1000 messages of PID 1, System, the kernel and the services, one per line.</returns>
-    /// <exception cref="OperationCanceledException">System did not answer. It answers once its generation is confirmed.</exception>
-    /// <exception cref="AssertFailedException">QEMU ended. The message has the last lines of the console.</exception>
-    public async Task<string> LogsAsync(int boot = 0, bool warningsOnly = false) =>
-        (await AskSystemAsync(AnswerTimeout, (client, token) => client.LogsAsync(boot, warningsOnly, count: 1000, token))).Text;
+    /// <returns>How the boot has ended, and then the latest 1000 messages of PID 1, System, the kernel and the services.</returns>
+    /// <exception cref="OperationCanceledException">The machine did not answer.</exception>
+    /// <exception cref="JsonRpcException">The log does not know the boot, or QEMU has ended. The message then has the last lines of the console.</exception>
+    public async Task<string> LogsAsync(int boot = 0, bool warningsOnly = false)
+    {
+        using var timeout = CreateTimeout(CallTimeout * _timeoutFactor);
+        var log = Open<ILog>();
+        while (true)
+        {
+            try
+            {
+                var text = new StringBuilder();
+                await foreach (var known in log.ListBootsAsync(timeout.Token))
+                {
+                    if (known.Boot == boot) text.Append(boot == 0 ? "This boot is running." : known.Ended is null ? "This boot did not end normally." : "This boot ended normally.").Append('\n');
+                }
+                await foreach (var entry in log.QueryAsync(new LogQuery(boot, warningsOnly ? LogLevel.Warn : LogLevel.Trace, Count: 1000), timeout.Token))
+                    text.Append(SystemLog.Format((long)entry.Uptime.TotalMilliseconds, entry.Level, entry.Component, entry.Logger, entry.EventId == 0 ? null : $"{entry.EventId}", entry.Text, entry.Exception)).Append('\n');
+                return text.ToString();
+            }
+            catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.Unavailable)
+            {
+                // The connection was one of the boot before.
+                await Task.Delay(50, timeout.Token);
+            }
+        }
+    }
 
     /// <summary>
-    /// Has System compile the sources of the machine.
-    /// </summary>
-    /// <returns>The answer of System. After a success, it starts the result.</returns>
-    /// <exception cref="OperationCanceledException">System did not answer.</exception>
-    /// <exception cref="AssertFailedException">QEMU ended. The message has the last lines of the console.</exception>
-    public Task<GuestRebuildResult> RebuildAsync() => AskSystemAsync(UpdateTimeout, static (client, token) => client.RebuildAsync(cancellationToken: token));
-
-    /// <summary>
-    /// Gets a client for a service of the machine, with all permissions. It can be used at once: the first call waits until System runs.
+    /// Gets a client for a service of the machine, with all permissions. It can be used at once: the first call waits until <c>melody.devlink</c> runs.
     /// </summary>
     /// <typeparam name="T">The interface of the contract. Its methods cannot send descriptors.</typeparam>
     /// <returns>The client. It goes on after the service, System or the machine has started again.</returns>
-    public T Open<T>() where T : class => _rpc.Open<T>();
+    /// <exception cref="InvalidOperationException">The machine has no network.</exception>
+    public T Open<T>() where T : class => Device.Open<T>();
 
     /// <summary>
     /// Has System write the copy of the system that does not run, from <see cref="VmOptions.SecondDisk"/>. After a success, the machine
     /// restarts to try it once.
     /// </summary>
     /// <param name="extraArguments">Kernel parameters for the new copy, or <see langword="null"/>.</param>
-    /// <returns>The answer of System.</returns>
+    /// <returns>What was written.</returns>
     /// <exception cref="OperationCanceledException">System did not answer.</exception>
-    /// <exception cref="AssertFailedException">QEMU ended. The message has the last lines of the console.</exception>
-    public Task<GuestUpdateResult> UpdateAsync(string? extraArguments = null) =>
-        AskSystemAsync(UpdateTimeout, (client, token) => client.UpdateAsync("/dev/vdb", $"{ConfirmSoon} {extraArguments}".TrimEnd(), token));
+    /// <exception cref="JsonRpcException">System refuses the update, or QEMU has ended.</exception>
+    public async Task<DiskUpdate> UpdateAsync(string? extraArguments = null)
+    {
+        using var timeout = CreateTimeout(UpdateTimeout * _timeoutFactor);
+        return await Open<IDeploy>().UpdateFromDiskAsync("/dev/vdb", $"{ConfirmSoon} {extraArguments}".TrimEnd(), timeout.Token);
+    }
 
     /// <summary>
     /// Takes a picture of the screen.
@@ -336,7 +356,7 @@ public sealed class MelodyVm : IAsyncDisposable
             try
             {
                 await TryKeepLastScreenAsync();
-                await _rpc.DisposeAsync();
+                if (_device is not null) await _device.DisposeAsync();
                 await _qmp.DisposeAsync();
                 await Console.DisposeAsync();
             }
@@ -356,15 +376,6 @@ public sealed class MelodyVm : IAsyncDisposable
 
     internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
-    // Through the development channel, with a connection of its own.
-    private async Task<T> AskSystemAsync<T>(TimeSpan limit, Func<MelodyGuestChannelClient, CancellationToken, Task<T>> ask)
-    {
-        using var timeout = CreateTimeout(limit * _timeoutFactor);
-        var stream = await ConnectAsync(DevChannelEndpoint, timeout.Token);
-        await using var client = new MelodyGuestChannelClient(stream);
-        return await ask(client, timeout.Token);
-    }
-
     private static async Task<MelodyVm> StartCoreAsync(VmOptions options, VmImage image, VmTestFolder testFolder)
     {
         for (var attempt = 1; ; attempt++)
@@ -375,8 +386,11 @@ public sealed class MelodyVm : IAsyncDisposable
                     ?? throw new InvalidOperationException("QEMU has no UEFI firmware here.")
                 : null;
             var folder = testFolder.NewVmFolder();
-            var ports = options.FindPorts(ControlPortCount + options.ForwardedPorts.Count);
-            ForwardedPort[] forwardedPorts = [.. options.ForwardedPorts.Select((port, index) => new ForwardedPort(ports[ControlPortCount + index], port))];
+            int[] vmPorts = options.Network == VmNetwork.None ? [.. options.ForwardedPorts] : [.. options.ForwardedPorts.Union([KnownDevice.DefaultPort])];
+            var ports = options.FindPorts(ControlPortCount + vmPorts.Length);
+            ForwardedPort[] forwardedPorts = [.. vmPorts.Select((port, index) => new ForwardedPort(ports[ControlPortCount + index], port) { VmAddress = options.Address })];
+            var pairingPath = Path.Combine(testFolder.Home, "pairing.json");
+            var pairing = VmPairing.Prepare(pairingPath, Name, testFolder.Key);
             var devOptions = VmRun.Current.CreateOptions(Path.GetDirectoryName(image.Files.KernelPath)!);
             devOptions.VmStateDirectory = folder;
             devOptions.DiskImagePath = options.Disk?.Path;
@@ -385,12 +399,13 @@ public sealed class MelodyVm : IAsyncDisposable
             devOptions.MemoryMiB = options.MemoryMiB;
             devOptions.CpuCount = options.CpuCount;
             devOptions.Network = options.Network;
-            (devOptions.QmpPort, devOptions.SerialPort, devOptions.DevChannelPort, devOptions.RpcPort) = (ports[0], ports[1], ports[2], ports[3]);
+            (devOptions.QmpPort, devOptions.SerialPort) = (ports[0], ports[1]);
 
             var reason = new StringWriter();
             var files = isUefi ? image.Files with { UefiDiskPath = options.Disk!.Path } : image.Files;
             var launch = await MelodyDevOrchestrator.PrepareLaunchAsync(devOptions, files, TextWriter.Null, reason, VmRun.Log, testFolder.CancellationToken, profile =>
             {
+                profile.PairingFilePath = pairingPath;
                 profile.HasUsbController = options.HasUsb;
                 profile.HasGraphicsCard = options.HasGraphicsCard;
                 profile.HasVgaCard = options.HasVgaCard;
@@ -409,7 +424,7 @@ public sealed class MelodyVm : IAsyncDisposable
             try
             {
                 runner.Start(onStandardError: line => { lock (errors) errors.AppendLine(line); });
-                if (await TryConnectQmpAsync(runner, testFolder.CancellationToken) is { } qmp) return new MelodyVm(testFolder, folder, runner, qmp, errors, options, forwardedPorts);
+                if (await TryConnectQmpAsync(runner, testFolder.CancellationToken) is { } qmp) return new MelodyVm(testFolder, folder, runner, qmp, errors, options, forwardedPorts, pairing);
 
                 var exitCode = await runner.WaitForExitAsync(testFolder.CancellationToken);
                 var message = ReadErrors(errors);

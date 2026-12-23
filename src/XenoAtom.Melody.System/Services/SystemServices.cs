@@ -4,11 +4,11 @@
 
 using System.Text;
 using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Process;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 
@@ -18,12 +18,8 @@ namespace XenoAtom.Melody.SystemHost;
 /// <remarks>Any thread can use it.</remarks>
 internal sealed class SystemServices
 {
-    /// <summary>The virtio-serial port over which a test on the PC calls services.</summary>
-    internal const string RpcPortPath = "/dev/virtio-ports/org.xenoatom.melody.rpc";
-
     /// <summary>The parameter of the kernel that replaces the default target.</summary>
     private const string TargetParameter = "melody.target";
-
 
     // Each connection of a service is one of them.
     private const int MaxOpenFiles = 65536;
@@ -35,21 +31,22 @@ internal sealed class SystemServices
     private readonly ServiceLogs _logs;
     private readonly ServiceCrashes _crashes;
     private readonly SystemClient _system;
-    private readonly LogReader _logReader;
     private readonly KeptDescriptors _kept = new();
     private readonly SystemReporter _reporter;
+    // Only in a development image: the paired PC can change what runs.
+    private readonly DeploymentManager? _deployments;
+    private readonly SelfHostService? _selfHost;
     private readonly SystemLink? _link;
     private readonly ServiceSettings _settings;
     private readonly Action<SystemEnd, string?> _end;
     private readonly GenerationStore _generations;
     private readonly BootTarget _target;
     private LandlockDenialWatch? _denials;
-    private RpcPort? _port;
 
-    private SystemServices(LaunchSettings settings, GenerationStore generations, BootTarget target, TimeSpan confirmAfter, SystemLink? link, Action<SystemEnd, string?> end)
+    /// <summary>Reads the settings of the services too. The plan belongs to the manager from then on.</summary>
+    private SystemServices(BootPlan plan, ServicePolicy policy, LaunchSettings settings, GenerationStore generations, BootConfig config, BootTarget target, SystemCompiler? compiler, SystemLink? link, Action<SystemEnd, string?> end)
     {
         _link = link;
-        _settings = settings.ServiceSettings;
         _generations = generations;
         _target = target;
         // Whoever ends System may wait for a lock, and the loop goes on meanwhile.
@@ -57,15 +54,32 @@ internal sealed class SystemServices
         ServiceSockets sockets = new LinuxSockets();
         TimeProvider time = TimeProvider.System;
         var launcher = new LinuxServiceLauncher(settings, sockets);
-        _manager = new ServiceManager(settings.Plan, launcher, time, Random.Shared);
-        _broker = new ConnectionBroker(settings.Plan, _manager, sockets, time);
-        _logs = new ServiceLogs(settings.Plan, _manager, _broker, sockets, time);
+        _manager = new ServiceManager(plan, policy, launcher, time, Random.Shared);
+        _broker = new ConnectionBroker(_manager, sockets, time);
+        _logs = new ServiceLogs(plan, _manager, _broker, sockets, time);
         _system = new SystemClient(_manager, _broker, sockets, time);
-        _logReader = new LogReader(_manager, _system, time);
-        _crashes = new ServiceCrashes(settings.Plan, _manager, _system, new LinuxCrashFiles(), time);
-        launcher.Attach(_manager, _broker, _logs, _crashes, _kept);
-        _reporter = new SystemReporter(_manager, Send, settings.GenerationId, confirmAfter, reason => _end(reason, null), time);
+        _crashes = new ServiceCrashes(plan, _manager, _system, new LinuxCrashFiles(), time);
+        _settings = ServiceSettings.Load(() => _manager.Plan, config.Settings, ServiceSettings.FilePath);
+        launcher.Attach(_manager, _broker, _logs, _crashes, _kept, _settings);
+        if (plan.IsDevelopment)
+        {
+            // Before the reporter: what it hears about a failure, the deployment has written down for the next System.
+            var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, RootFileSystem.ImagePath + MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
+            var machine = new LinuxDeploymentMachine(_system, (disk, extraArguments, cancellationToken) => SystemUpdate.RunAsync(config, settings.GenerationId, disk, extraArguments, cancellationToken),
+                message => End(message, SystemContracts.Provider));
+            _deployments = new DeploymentManager(_manager, storage, machine, settings.GenerationId, DeploymentRecord.Folder, time) { Refusal = DescribeRefusal(target) };
+            if (compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));
+        }
+        TimeSpan confirmAfter = SystemTestCrash.NeverGetsReady(config, settings.GenerationId) ? Timeout.InfiniteTimeSpan : config.ConfirmPeriod;
+        _reporter = new SystemReporter(_manager, Send, settings.GenerationId, confirmAfter, _deployments?.CanBeReady ?? Task.CompletedTask, reason => _end(reason, null), time);
     }
+
+    /// <summary>Tells why nothing can be deployed, or <see langword="null"/> in the normal system.</summary>
+    /// <param name="target">What PID 1 asks for.</param>
+    internal static string? DescribeRefusal(BootTarget target) => target.IsNormal
+        ? null
+        : $"Nothing can be deployed in the {target.Name} mode, because the System and the services of the read-only image run there. "
+            + (target.Disk is { } disk ? $"The normal system starts when the disk '{disk}' is prepared." : $"The normal system does not run: {target.Reason} Restart the machine to try it again.");
 
     /// <summary>Sends a message to PID 1. On the loop.</summary>
     private bool Send(SystemMessage message)
@@ -79,12 +93,13 @@ internal sealed class SystemServices
     /// <param name="config">The parameters of the kernel.</param>
     /// <param name="generationId">The generation.</param>
     /// <param name="target">What PID 1 asks for.</param>
+    /// <param name="compiler">Compiles System on the machine, or <see langword="null"/>.</param>
     /// <param name="link">The link to PID 1, or <see langword="null"/> without PID 1.</param>
     /// <param name="end">Ends System, when PID 1, a service or a caller asks for it, or when the target cannot work. The second value is the generation that starts after <see cref="SystemEnd.Restart"/>. It is called from any thread, also more than once.</param>
     /// <returns>The services. They start in the background.</returns>
     /// <exception cref="IOException">A file of the generation cannot be read.</exception>
     /// <exception cref="InvalidDataException">A file of the generation is not valid.</exception>
-    internal static async Task<SystemServices> StartAsync(BootConfig config, string generationId, BootTarget target, SystemLink? link, Action<SystemEnd, string?> end)
+    internal static async Task<SystemServices> StartAsync(BootConfig config, string generationId, BootTarget target, SystemCompiler? compiler, SystemLink? link, Action<SystemEnd, string?> end)
     {
         string folder = AppContext.BaseDirectory;
         var plan = new BootPlan { DefaultTarget = "none", Targets = new(StringComparer.Ordinal) { ["none"] = new() }, Services = [] };
@@ -103,16 +118,16 @@ internal sealed class SystemServices
 
         string bootId = (await File.ReadAllTextAsync("/proc/sys/kernel/random/boot_id").ConfigureAwait(false)).Trim();
         PrepareKernel(config);
+        if (plan.IsDevelopment) LinuxDeploymentMachine.MountServicesFolder();
         foreach (string parameter in config.IgnoredParameters) Log.Warn($"The kernel parameter '{parameter}' has no effect, because it is not valid.");
-        ServiceSettings settings = ServiceSettings.Load(plan, config.Settings, ServiceSettings.FilePath);
 
-        var services = new SystemServices(new LaunchSettings(plan, policy, settings, folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), generations, target, SystemTestCrash.NeverGetsReady(config, generationId) ? Timeout.InfiniteTimeSpan : config.ConfirmPeriod, link, end);
+        var services = new SystemServices(plan, policy, new LaunchSettings(folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), generations, config, target, compiler, link, end);
         await services._manager.Loop.InvokeAsync(() =>
         {
             services.Start(GetTarget(config, plan, target));
             return Task.CompletedTask;
         }).ConfigureAwait(false);
-        if (config.DevChannelEnabled) services.OpenPort();
+
         return services;
     }
 
@@ -130,21 +145,6 @@ internal sealed class SystemServices
 
         static bool HasServices(string folder) => File.Exists(Path.Combine(folder, BootPlan.FileName));
     }
-
-    /// <summary>Lists the services.</summary>
-    internal async Task<ServiceStatus[]> ListAsync(CancellationToken cancellationToken)
-    {
-        ServiceStatus[] services = [];
-        await _manager.Loop.InvokeAsync(() =>
-        {
-            services = _manager.List();
-            return Task.CompletedTask;
-        }).WaitAsync(cancellationToken).ConfigureAwait(false);
-        return services;
-    }
-
-    /// <summary>Reads the log as text. See <see cref="LogReader.ReadAsync"/>.</summary>
-    internal Task<string> ReadLogAsync(int boot, bool warningsOnly, int count, CancellationToken cancellationToken) => _logReader.ReadAsync(boot, warningsOnly, count, cancellationToken);
 
     /// <summary>Creates what prepares the disk of the machine.</summary>
     /// <param name="config">The parameters of the kernel.</param>
@@ -228,16 +228,28 @@ internal sealed class SystemServices
     /// <summary>On the loop.</summary>
     private void Start(string? target)
     {
-        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, id => ServicesService.FindGeneration(_generations, id), _target.IsNormal, (message, by) =>
+        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, id => ServicesService.FindGeneration(_generations, id), _target.IsNormal, End));
+        if (_deployments is not null)
         {
-            Log.Info($"{by} has asked for: {message.ToString()}.");
-            _end(message.Kind switch { SystemMessageKind.Restart => SystemEnd.Restart, SystemMessageKind.Reboot => SystemEnd.Reboot, _ => SystemEnd.PowerOff }, message.Generation);
-        }));
+            _broker.Provide<IDeploy>(_deployments);
+            Log.Info("This is a development image: the paired PC can replace System and each service.");
+        }
+        if (_selfHost is not null) _broker.Provide<ISelfHost>(_selfHost);
         _manager.Changed += () => _kept.CloseUnused(_manager.List());
         _denials = LandlockDenialWatch.Start(_manager.Loop);
         if (target is not null) _manager.StartTarget(target);
+        _deployments?.Start();
         _reporter.Start();
         if (_link is not null) _ = ReceiveAsync(_link);
+    }
+
+    /// <summary>Stops everything, and then sends a message to PID 1.</summary>
+    /// <param name="message">What PID 1 has to do.</param>
+    /// <param name="by">Who asks for it.</param>
+    private void End(SystemMessage message, string by)
+    {
+        Log.Info($"{by} has asked for: {message.ToString()}.");
+        _end(message.Kind switch { SystemMessageKind.Restart => SystemEnd.Restart, SystemMessageKind.Reboot => SystemEnd.Reboot, _ => SystemEnd.PowerOff }, message.Generation);
     }
 
     /// <summary>Reads what PID 1 asks for. On the loop.</summary>
@@ -296,22 +308,6 @@ internal sealed class SystemServices
         {
             // Most services do not notice it.
             Log.Error(exception, "Some services may fail, because the kernel has refused a setting.");
-        }
-    }
-
-    private void OpenPort()
-    {
-        if (LinuxDevChannelStream.FindDevice(RpcPortPath) is not { } path) return;
-        try
-        {
-            var developer = new BrokerClient("melody.developer", 0, null);
-            OwnedFd device = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), OpenHow.Create(OpenFlags.ReadWrite | OpenFlags.CloExec | OpenFlags.NonBlocking, resolve: ResolveFlags.NoMagicLinks)).ThrowIfError($"open {path}");
-            _port = RpcPort.Start(device, (contract, major, end) => _manager.Loop.Post(_ => _broker.Open(developer, contract, major, end), null));
-            Log.Info("A PC can call the services over the development port.");
-        }
-        catch (LinuxException exception)
-        {
-            Log.Error(exception, "No PC can call the services.");
         }
     }
 }

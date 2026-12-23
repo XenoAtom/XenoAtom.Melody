@@ -64,9 +64,14 @@ public sealed record VmOptions
     public VmNetwork Network { get; init; } = VmNetwork.PcOnly;
 
     /// <summary>
-    /// Gets the TCP ports of the machine that the test connects to. <see cref="MelodyVm.GetPort"/> says where each one is on this PC.
+    /// Gets the TCP ports of the machine that the test connects to, besides the one of <see cref="MelodyVm.Device"/>. <see cref="MelodyVm.GetPort"/> says where each one is on this PC.
     /// </summary>
     public IReadOnlyList<int> ForwardedPorts { get; init; } = [];
+
+    /// <summary>
+    /// Gets the address of the machine when a setting gives it another one than DHCP, such as <c>10.0.2.50</c>. The connections of this PC go there.
+    /// </summary>
+    public string? Address { get; init; }
 
     /// <summary>
     /// Gets what the hardware clock shows at the start. It is the time of this PC by default.

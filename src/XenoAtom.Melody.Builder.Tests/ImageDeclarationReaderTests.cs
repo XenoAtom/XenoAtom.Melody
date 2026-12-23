@@ -5,6 +5,7 @@
 using XenoAtom.Melody.Builder.Image;
 using XenoAtom.Melody.Services;
 
+[assembly: DevelopmentImage]
 [assembly: Target("small", "test.one", "test.two", Required = ["test.two"])]
 [assembly: Target("large", Includes = ["small"], IsDefault = true)]
 [assembly: Grant("test.one", Uid = 990)]
@@ -56,6 +57,9 @@ public sealed class ImageDeclarationReaderTests
     }
 
     [TestMethod]
+    public void DevelopmentImage_IsRead() => Assert.IsTrue(s_image.IsDevelopment);
+
+    [TestMethod]
     public void Settings_AreReadInTheirOrder() => CollectionAssert.AreEqual(new ImageSetting[] { new("test.one", "servers", "a, b"), new("test.one", "servers", "") }, s_image.Settings);
 
     [TestMethod]
@@ -64,6 +68,7 @@ public sealed class ImageDeclarationReaderTests
         ImageDeclaration image = ImageDeclarationReader.Read(typeof(ServiceManifest).Assembly.Location);
         Assert.IsEmpty(image.Targets);
         Assert.IsEmpty(image.Grants);
+        Assert.IsFalse(image.IsDevelopment);
         Assert.IsEmpty(image.Settings);
     }
 }

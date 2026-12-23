@@ -98,6 +98,23 @@ public sealed partial class BootstrapControllerTests
     }
 
     [TestMethod]
+    public async Task New_generation_that_always_asks_for_itself_is_left()
+    {
+        using var logs = new TestLog();
+        await using var boot = new CopyBoot("melody.copy=A");
+        InstallFakeGeneration(boot.Store, "added");
+        boot.Platform.OnLaunchSystem = (id, _) =>
+            boot.Platform.LaunchedGenerations.Count > 10 || (id == "os-1" && boot.Platform.LaunchedGenerations.Count > 1) ? new FakeSystemHandle(100, id, becomesReady: true, onAfterReady: () => boot.Controller.RequestShutdown())
+            : id == "os-1" ? new FakeSystemHandle(99, id, becomesReady: true, asks: new(SystemMessageKind.Restart, "added"))
+            : new FakeSystemHandle(99, id, becomesReady: false) { IsAlive = true }.With(new(SystemMessageKind.Restart, id));
+
+        await boot.RunAsync("");
+
+        CollectionAssert.AreEqual(new[] { "os-1", "added", "added", "added", "os-1" }, boot.Platform.LaunchedGenerations);
+        Assert.AreEqual("os-1", boot.Store.LoadBootRecord(out _).ConfirmedGenerationId);
+    }
+
+    [TestMethod]
     [DataRow("missing")]
     [DataRow("incomplete")]
     public async Task System_can_ask_for_a_generation_that_cannot_start(string asked)

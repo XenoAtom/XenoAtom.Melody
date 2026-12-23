@@ -1022,7 +1022,7 @@ public sealed class ServiceManagerTests
         var plan = new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new() }, Services = [Service("a")] };
         ServiceManager manager = null!;
         var launcher = new FakeLauncher(() => manager.Loop, new ManualTime()) { Prepare = static process => process.OnStart = process.Attempt == 1 ? static () => FakeProcess.Fail("once") : process.OnStart };
-        await using (manager = new ServiceManager(plan, launcher, TimeProvider.System, new Random(1)))
+        await using (manager = new ServiceManager(plan, new ServicePolicy { Rules = [] }, launcher, TimeProvider.System, new Random(1)))
         {
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             manager.Ready += (_, _) => ready.SetResult();

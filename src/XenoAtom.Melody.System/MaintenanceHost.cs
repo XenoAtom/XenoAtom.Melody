@@ -11,7 +11,7 @@ namespace XenoAtom.Melody.SystemHost;
 /// What Stage 2 does in the setup and in the rescue mode, in the place of the normal work. It prepares the disk and goes on with the normal system. When that is not possible, and in the
 /// rescue mode, it tells somebody at the machine why, and what can be done, and then waits.
 /// </summary>
-internal sealed class MaintenanceHost : SystemHostBase
+internal sealed class MaintenanceHost : SystemLifetime
 {
     private const string Line = "================================================================================";
 

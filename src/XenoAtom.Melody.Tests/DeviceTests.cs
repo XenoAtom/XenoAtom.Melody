@@ -258,7 +258,7 @@ public sealed class DeviceTests
 
             File.WriteAllText(Path.Combine(sysRoot, "devices", "pci0", "slot01", "modalias"), "pci:v00001AF4d00001050sv00001AF4sd00001100bc03sc00i00\n");
             File.WriteAllText(Path.Combine(sysRoot, "class", "virtio-ports", "vport0p1", "uevent"), "DEVNAME=vport0p1\nMAJOR=249\nMINOR=1\n");
-            File.WriteAllText(Path.Combine(sysRoot, "class", "virtio-ports", "vport0p1", "name"), "org.xenoatom.melody.dev.0\n");
+            File.WriteAllText(Path.Combine(sysRoot, "class", "virtio-ports", "vport0p1", "name"), "org.qemu.guest_agent.0\n");
             File.WriteAllText(Path.Combine(sysRoot, "class", "drm", "card0", "uevent"), "DEVNAME=dri/card0\nMAJOR=226\nMINOR=0\n");
 
             File.WriteAllText(Path.Combine(modRoot, "modules.dep"), """

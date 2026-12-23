@@ -12,7 +12,7 @@ namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>
 /// Stage 2 CoreCLR entry point for <c>XenoAtom.Melody.System</c>.
-/// It runs the services of the machine, and beside them <see cref="DevelopmentHost"/>, or <see cref="MaintenanceHost"/> in the setup and the rescue mode. PID 1 ends it over the <see cref="SystemLink"/>, or with <c>SIGTERM</c>.
+/// It runs the services of the machine, and beside them <see cref="MaintenanceHost"/> in the setup and the rescue mode. PID 1 ends it over the <see cref="SystemLink"/>, or with <c>SIGTERM</c>.
 /// </summary>
 public static class Program
 {
@@ -57,23 +57,13 @@ public static class Program
 
         // The host uses the services only while it runs.
         SystemServices services = null!;
-        var sdkTest = new DotNetSelfTestService();
-        SystemHostBase host = target.IsNormal
-            ? new DevelopmentHost(new DevelopmentHostOptions
-            {
-                Config = bootConfig,
-                GenerationId = generationId,
-                ListServices = cancellationToken => services.ListAsync(cancellationToken),
-                ReadLog = (boot, warningsOnly, count, cancellationToken) => services.ReadLogAsync(boot, warningsOnly, count, cancellationToken),
-                Compile = compiler is null ? null : compiler.CompileAsync,
-                Update = (disk, extraArguments, cancellationToken) => SystemUpdate.RunAsync(bootConfig, generationId, disk, extraArguments, cancellationToken),
-                SdkTest = DotNetSelfTestService.IsSdkInstalled(sdkTest.Options.DotnetRoot) ? sdkTest : null,
-            })
+        using SystemLifetime host = target.IsNormal
+            ? new SystemLifetime()
             : new MaintenanceHost(target, Console.Out, (disk, cancellationToken) => services.CreateSetup(bootConfig).RunAsync(disk, cancellationToken));
         using PosixSignalRegistration? sigTerm = TryRegisterSignal(PosixSignal.SIGTERM, () => host.RequestShutdown());
         using PosixSignalRegistration? sigInt = TryRegisterSignal(PosixSignal.SIGINT, () => host.RequestShutdown());
 
-        services = await SystemServices.StartAsync(bootConfig, generationId, target, link, host.RequestShutdown).ConfigureAwait(false);
+        services = await SystemServices.StartAsync(bootConfig, generationId, target, compiler, link, host.RequestShutdown).ConfigureAwait(false);
         SystemEnd end = SystemEnd.Failure;
         try
         {
@@ -102,7 +92,7 @@ public static class Program
     }
 
     // What does not end must not keep the machine from being switched off.
-    private static async Task<SystemEnd> RunHostAsync(SystemHostBase host)
+    private static async Task<SystemEnd> RunHostAsync(SystemLifetime host)
     {
         Task<SystemEnd> run = host.RunAsync();
         Task tooLate = WaitAsync();

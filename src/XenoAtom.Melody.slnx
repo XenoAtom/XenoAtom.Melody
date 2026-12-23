@@ -45,6 +45,7 @@
   <Project Path="XenoAtom.Melody.Services.Generators/XenoAtom.Melody.Services.Generators.csproj" />
   <Project Path="XenoAtom.Melody.Services.Generators.Tests/XenoAtom.Melody.Services.Generators.Tests.csproj" />
   <Project Path="XenoAtom.Melody.Contracts/XenoAtom.Melody.Contracts.csproj" />
+  <Project Path="XenoAtom.Melody.Image.Development/XenoAtom.Melody.Image.Development.csproj" />
   <Project Path="XenoAtom.Melody.Image/XenoAtom.Melody.Image.csproj" />
   <Project Path="XenoAtom.Melody.TestImage/XenoAtom.Melody.TestImage.csproj" />
   <Project Path="XenoAtom.Melody.SampleNetworkService/XenoAtom.Melody.SampleNetworkService.csproj" />
@@ -52,7 +53,12 @@
   <Project Path="XenoAtom.Melody.Bootstrap.Tests/XenoAtom.Melody.Bootstrap.Tests.csproj" />
   <Project Path="XenoAtom.Melody.CrashService/XenoAtom.Melody.CrashService.csproj" />
   <Project Path="XenoAtom.Melody.CrashService.Tests/XenoAtom.Melody.CrashService.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.DevlinkService/XenoAtom.Melody.DevlinkService.csproj" />
   <Project Path="XenoAtom.Melody.LogService/XenoAtom.Melody.LogService.csproj" />
+  <Project Path="XenoAtom.Melody.Remote.Tests/XenoAtom.Melody.Remote.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.Remote/XenoAtom.Melody.Remote.csproj" />
+  <Project Path="XenoAtom.Melody.Tool.Tests/XenoAtom.Melody.Tool.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.Tool/XenoAtom.Melody.Tool.csproj" />
   <Project Path="XenoAtom.Melody.LogService.Tests/XenoAtom.Melody.LogService.Tests.csproj" />
   <Project Path="XenoAtom.Melody.NetworkService/XenoAtom.Melody.NetworkService.csproj" />
   <Project Path="XenoAtom.Melody.NetworkService.Tests/XenoAtom.Melody.NetworkService.Tests.csproj" />
@@ -78,8 +84,6 @@
   <Project Path="XenoAtom.Melody.System.Tests/XenoAtom.Melody.System.Tests.csproj" />
   <Project Path="XenoAtom.Qmp/XenoAtom.Qmp.csproj" />
   <Project Path="XenoAtom.Qmp.Tests/XenoAtom.Qmp.Tests.csproj" />
-  <Project Path="XenoAtom.Qmp.McpServer/XenoAtom.Qmp.McpServer.csproj" />
-  <Project Path="XenoAtom.Qmp.McpServer.Tests/XenoAtom.Qmp.McpServer.Tests.csproj" />
   <Project Path="XenoAtom.Melody.Builder/XenoAtom.Melody.Builder.csproj" />
   <Project Path="XenoAtom.Melody.Builder.Tests/XenoAtom.Melody.Builder.Tests.csproj" />
   <Project Path="XenoAtom.Melody.Probe/XenoAtom.Melody.Probe.csproj" />

@@ -63,11 +63,15 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `src/native/xenoatom_linux` | Freestanding (`-nostdlib`, zero `DT_NEEDED`) C/assembly syscall & safe-spawn shim (`libxenoatom_linux.so`) for `x86_64` and `aarch64`; compiled incrementally by `XenoAtom.Linux.csproj` on Linux and cross-compiled via cached Zig in `XenoAtom.Melody.Builder` |
 | `XenoAtom.Linux` / `.Tests` | Linux UAPI with runtime feature probing, owned FDs (`OwnedFd`), safe spawn, `io_uring`, Landlock, seccomp, netlink, DRM/evdev bindings, ABI and Linux integration tests |
 | `XenoAtom.Linux.CodeGen` / `.Tests` | Spec-driven generator & drift verifier (`src/XenoAtom.Linux.CodeGen/Specs/syscall_64.tbl`, `syscall_generic.tbl`, `uapi-spec.json` pinned to Linux `v7.3`) validating managed and native syscalls, ioctls, and UAPI struct layouts |
-| `XenoAtom.Melody` / `.Tests` | Core OS libraries: the start of confined processes, the boot plan with its checks, sealed `memfd` SPSC ring, atomic generation store, [the two copies of the system](02-boot-and-self-hosting.md#two-copies-of-the-system) on a disk, offline build worker, `DeviceManager` / `ModuleLoader`, and guest dev-channel protocol |
+| `XenoAtom.Melody` / `.Tests` | Core OS libraries: the start of confined processes, the boot plan with its checks, sealed `memfd` SPSC ring, atomic generation store, [the two copies of the system](02-boot-and-self-hosting.md#two-copies-of-the-system) on a disk, offline build worker, and `DeviceManager` / `ModuleLoader` |
 | `XenoAtom.Melody.Services` / `.Tests` | What the author of a service uses: attributes, `ServiceContext`, `MelodyHost`, the event loop, and contracts over `SOCK_SEQPACKET` with `XenoAtom.JsonRpc`. See [Writing a Service](../02-services/01-writing-a-service.md). `samples/Clock` is an example. |
-| `XenoAtom.Melody.Sdk` / `.Tests` | MSBuild SDK of a service: the settings, the references, and the task that writes `service.json` from the compiled assembly. `samples/Clock` uses it. |
+| `XenoAtom.Melody.Sdk` / `.Tests` | MSBuild SDK of a service: the settings, the references, the task that writes `service.json` from the compiled assembly, and the two targets with which `dotnet run` finds the machines and starts `melody run`. `samples/Clock` uses it. |
 | `XenoAtom.Melody.Contracts` | The contracts of System and of the services that every Melody has, such as `IServices` and `ILog` |
 | `XenoAtom.Melody.Image` | What the image contains: the list of its services, its targets, and what each service can get at most, as attributes. `BootPlanBuilder` in `XenoAtom.Melody` checks them and makes `boot-plan.json` and `policy.json`. |
+| `XenoAtom.Melody.Image.Development` | The image for the work on Melody. It adds `melody.devlink`, which a release must not have, and is marked with `[DevelopmentImage]`. |
+| `XenoAtom.Melody.DevlinkService` | The service `melody.devlink`: lets the one paired PC in, with TLS 1.3 and the keys of both sides. It passes the messages of each contract on and stores files. |
+| `XenoAtom.Melody.Remote` / `.Tests` | The PC side: `MelodyDevice` calls the contracts of a machine and sends files to it. It also has the key of the PC and the machines that it knows. The builder pairs the VM of `dev` with it. The tests run it against `melody.devlink`. |
+| `XenoAtom.Melody.Tool` | The [command `melody`](../02-services/04-from-the-pc.md): the actions of `XenoAtom.Melody.Remote` for a person, as text, for a script, with `--json`, and for an agent, with `melody mcp`: an MCP server on the standard input and output, whose answers have the same data, marked as data of the machine. It starts a virtual machine again without the builder, with the command that started it the last time. |
 | `XenoAtom.Melody.TestImage`, `.ProbeService`, `.FailingService`, `.SampleNetworkService` | The image of the [boot tests](06-build-qemu-and-mcp.md#boot-tests) and its services, which do on request what a bad service does. No image of Melody contains them |
 | `XenoAtom.Melody.Services.Testing` | `TestMachine`: runs a service in a normal test, on Windows too, with the real host and event loop and the connections in memory |
 | `XenoAtom.Melody.Surfaces` / `.Tests` | What an [app on the screen](../02-services/01-writing-a-service.md#apps-on-the-screen) uses: its surface and events, and the swapchains for the CPU and for `XenoAtom.Graphics` |
@@ -84,9 +88,8 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Melody.DisplayService` / `.Tests` | The service `melody.display`, which [shows the surfaces of all apps](../02-services/06-display-and-input.md#the-display) |
 | `XenoAtom.Melody.InputService` / `.Tests` | The service `melody.input`, which [reads all keyboards and pointers](../02-services/06-display-and-input.md#the-input) for the display, and handles the power button |
 | `XenoAtom.Melody.Graphics` / `.Tests` | What `melody.display` [builds on](05-graphics-and-runtime.md#from-an-app-to-the-screen): the cards and their modes, the checks of the images, their order, and the ways to the screen |
-| `XenoAtom.Melody.System` / `.Tests` | Stage 2, the [service manager](../02-services/02-service-manager.md): starts, connects and watches all services and apps. Also the virtio-serial guest dev channel and the test of an SDK in the image |
+| `XenoAtom.Melody.System` / `.Tests` | Stage 2, the [service manager](../02-services/02-service-manager.md): starts, connects and watches all services and apps. It also compiles itself on a machine that has an SDK |
 | `XenoAtom.Qmp` / `.Tests` | Pure C# AOT-compatible QMP framing, negotiation, correlated commands, events, and pure-C# PPM→PNG fallback; no Melody guest protocol |
-| `XenoAtom.Qmp.McpServer` / `.Tests` | Host MCP server built on official `ModelContextProtocol` 2.5.0 (`vm_*`, `guest_*` tools over stdio) |
 | `XenoAtom.Melody.Builder` / `.Tests` | Pure C# CLI (`dev`, `usb`, `build`, `run`, `fetch`, `lock`, `verify-lock`, `build-shim`, `pack`), SHA-256 cache, Alpine `.apk` extractor, `mkinitfs`-style module planner, ELF64 auditor, Zig cross-builder (`NativeAotCrossBuilder` + `NativeShimBuilder`), CPIO/GPT/FAT32 packers, and cross-host QEMU runner/provisioner |
 
 Do not put `QemuProcess`, source sync, or Melody telemetry in the protocol-only `XenoAtom.Qmp` library.
@@ -102,7 +105,7 @@ Do not put `QemuProcess`, source sync, or Melody telemetry in the protocol-only 
 | `XenoAtom.Melody.Contracts` | Root: all contracts and their types |
 | `XenoAtom.Melody.Surfaces` | Root: everything |
 | `XenoAtom.Melody.Graphics` | Root: pixel formats; `.Drm`: cards and modes; `.Surfaces`: images of apps; `.Screens`: ways to the screen |
-| Host tools (`Builder`, `Qmp`, `Qmp.McpServer`) | Match assembly names (`XenoAtom.Melody.Builder.{Alpine,Cache,Dev,Disk,Elf,Image,Initramfs,Kernel,Native,Packaging,Qemu,Runtime,Substrate}`) |
+| Host tools (`Builder`, `Qmp`) | Match assembly names (`XenoAtom.Melody.Builder.{Alpine,Cache,Dev,Disk,Elf,Image,Initramfs,Kernel,Native,Packaging,Qemu,Runtime,Substrate}`) |
 
 Use JSON + source-generated `System.Text.Json` for manifests; no extra configuration parser. There is no library for the network: programs use the sockets of .NET, and `XenoAtom.Linux.Net` covers Unix sockets, uevents and rtnetlink.
 
@@ -114,7 +117,7 @@ Use JSON + source-generated `System.Text.Json` for manifests; no extra configura
 | Services and apps | Part of a generation, in `services/<id>/`: only their entry `.dll`, `service.json`, `.runtimeconfig.json` (referencing `XenoAtom.Melody.App`), trimmed `.deps.json`, and the libraries that the shared framework does not have. Installing one on a running system has no plan yet |
 | Optional guest SDK | Pinned `.NET 11.0.101` Linux musl SDK (optional developer workload for opt-in `melody.mode=selfhost` builds; omitted from standard runtime-only OS images) |
 | Native substrate | Pinned Alpine Linux `v3.25` packages (`substrate.lock.json`): `linux-lts` / `linux-virt` `7.3.10-r0`, `musl 1.2.6`, `libgcc`/`libstdc++ 15.2.0`, `icu 78.3`, `openssl 3.5.10`, `sqlite-libs 3.54.1`, `mesa 26.3.2`, `llvm23-libs 23.1.6`, `libdrm 2.4.134`, `vulkan-loader 1.4.360` |
-| Host tooling | `XenoAtom.UnixTools` 2.0.0 (`Cpio`, `Erofs`, `Tar`), `LibObjectFile` 2.4.0 (ELF64 inspection), `XenoAtom.CommandLine`, `LTRData.DiscUtils.Core`/`.Fat`, official `ModelContextProtocol` 2.5.0, Zig `0.14.0`; never implicitly copied into OS services |
+| Host tooling | `XenoAtom.UnixTools` 2.0.0 (`Cpio`, `Erofs`, `Tar`), `LibObjectFile` 2.4.0 (ELF64 inspection), `XenoAtom.CommandLine`, `LTRData.DiscUtils.Core`/`.Fat`, official `ModelContextProtocol.Core` 2.5.0, Zig `0.14.0`; never implicitly copied into OS services |
 
 `substrate.lock.json` records SHA-256/SHA-512 hashes, authenticated HTTPS origins, transitive dependency closures, licenses, and provenance. `SubstrateLockManager.UpdateAsync` re-resolves closures strictly from root packages so obsolete transitive packages are dropped cleanly across Alpine release upgrades.
 

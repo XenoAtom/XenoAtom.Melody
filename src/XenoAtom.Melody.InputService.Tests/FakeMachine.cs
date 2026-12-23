@@ -119,6 +119,8 @@ internal sealed class FakeServices : IServices
 
     public Task<ServiceStatus[]> ListAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
 
+    public Task<ContractInfo[]> ListContractsAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
     public Task<ServiceExplanation> ExplainAsync(string service, CancellationToken cancellationToken) => throw new NotSupportedException();
 
     public IAsyncEnumerable<ServiceStatus[]> WatchAsync(CancellationToken cancellationToken) => throw new NotSupportedException();

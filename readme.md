@@ -15,7 +15,7 @@ The dashboard and the cube of `melody.demo` are two apps, each in a sandbox. The
 - **`src/native/melody_boot/`** — Freestanding UEFI chainloader (~24 KiB `BOOTX64.EFI` / `BOOTAA64.EFI` compiled via pinned Zig `0.14.0`, PE-audited via `LibObjectFile.PE`) handing `initramfs.cpio.zst` to Linux's `CONFIG_EFI_STUB` via `EFI_LOAD_FILE2_PROTOCOL`. It chooses between [two copies of the system](doc/01-design/02-boot-and-self-hosting.md#two-copies-of-the-system) and tries a new one only once.
 - **`src/native/xenoatom_linux/`** — Freestanding (`-nostdlib`, zero `DT_NEEDED`) C/assembly Linux syscall & safe `clone3`+`execveat` spawn shim (`libxenoatom_linux.so`) for `x86_64` and `aarch64`.
 - **`XenoAtom.Linux`** (+ `XenoAtom.Linux.CodeGen`) — Linux kernel UAPI bindings (libc-independent, `XenoAtom.Linux.IO` / `.FileSystem` / `.Process` / `.Security` / `.Net` / `.Devices`, `io_uring`, Landlock ABI v1–v11, seccomp, `openat2`, `pidfd`, `memfd`, `SCM_RIGHTS`), verified against pinned Linux `v7.3` `.tbl` syscall tables (`src/XenoAtom.Linux.CodeGen/Specs/`) with zero drift.
-- **`XenoAtom.Melody`** — Core OS libraries: start of confined processes, boot plan with its checks, sealed `memfd` SPSC ring, atomic generation store & rollback, isolated offline build worker, prebuilt module loader & PnP `DeviceManager` with sysfs recovery after lost hotplug events, pure-C# GPT, and guest dev-channel host.
+- **`XenoAtom.Melody`** — Core OS libraries: start of confined processes, boot plan with its checks, sealed `memfd` SPSC ring, atomic generation store & rollback, isolated offline build worker, prebuilt module loader & PnP `DeviceManager` with sysfs recovery after lost hotplug events, and pure-C# GPT.
 - **`XenoAtom.Melody.Bootstrap`** — Permanent NativeAOT PID 1 (`/init`) [switches to the read-only root](doc/01-design/02-boot-and-self-hosting.md#switch-to-the-read-only-root), mounts writable `/melody`, supervises Stage 2, [finds out why an earlier boot failed](doc/01-design/02-boot-and-self-hosting.md#failures-of-pid-1), goes back to the other copy of the system when [an update fails](doc/01-design/02-boot-and-self-hosting.md#a-copy-on-trial), feeds the [hardware watchdog](doc/01-design/02-boot-and-self-hosting.md#hangs), reaps orphans, and starts a [rescue mode or a console](doc/01-design/02-boot-and-self-hosting.md#setup-and-rescue-mode) when the normal system does not work.
 - **`XenoAtom.Melody.Services`** (+ `.Generators`, `.Testing`) & **`XenoAtom.Melody.Sdk`** — [Services in C#](doc/02-services/01-writing-a-service.md): an interface is the contract, a class is the service, the build writes its manifest, and a normal test runs it, also on Windows. The calls use `XenoAtom.JsonRpc`. `samples/Clock` is an example. `XenoAtom.Melody.Image` says which services an image has and [what each one can get](doc/02-services/02-service-manager.md).
 - **`XenoAtom.Melody.CrashService`** — Service that [receives and keeps the crashes](doc/01-design/02-boot-and-self-hosting.md#crash-reports) of all processes and of the kernel.
@@ -23,12 +23,13 @@ The dashboard and the cube of `melody.demo` are two apps, each in a sandbox. The
 - **`XenoAtom.Melody.NetworkService`** & **`XenoAtom.Melody.TimeService`** — Services that [give the network cards an address and set the clock](doc/02-services/03-network-and-time.md), with DHCP and SNTP clients of their own.
 - **`XenoAtom.Melody.StorageService`** — Service that [prepares the disk of Melody](doc/01-design/02-boot-and-self-hosting.md#preparing-a-disk) at the first start, and never erases data without permission.
 - **`XenoAtom.Melody.DevicesService`** — Service that [finds the devices, loads their drivers and decides who can open them](doc/01-design/02-boot-and-self-hosting.md#devices-service).
+- **`XenoAtom.Melody.Tool`**, **`XenoAtom.Melody.Remote`** & **`XenoAtom.Melody.DevlinkService`** — The command `melody` and its MCP server, the library behind both, and the service that lets the paired PC in: [develop from the PC](doc/02-services/04-from-the-pc.md) on a running machine.
 - **`XenoAtom.Melody.DisplayService`** — The service `melody.display`, which [shows the surfaces of all apps](doc/02-services/06-display-and-input.md). It never trusts what an app sends, and a crash is only a pause for the apps.
 - **`XenoAtom.Melody.InputService`** — The service `melody.input`, which [reads all keyboards and pointers](doc/02-services/06-display-and-input.md#the-input) for the display, and the power button.
 - **`XenoAtom.Melody.Surfaces`** — Library for [apps on the screen](doc/02-services/01-writing-a-service.md#apps-on-the-screen), which draw with the CPU or with `XenoAtom.Graphics`. `XenoAtom.Melody.Dashboard`, which the image starts, and `XenoAtom.Melody.DemoApp`, a cube, use it.
 - **`XenoAtom.Melody.Graphics`** — What the display [builds on](doc/01-design/05-graphics-and-runtime.md): it finds the cards, checks the images of the apps, and shows them with atomic DRM/KMS: without a copy, with Vulkan or with the CPU.
 - **`XenoAtom.Melody.System`** — Stage 2, the [service manager](doc/02-services/02-service-manager.md): starts, connects and watches all services and apps, each in a [sandbox](doc/01-design/04-capabilities-and-security.md#sandbox-of-a-service) that shows it only what it was granted.
-- **`XenoAtom.Qmp`** & **`XenoAtom.Qmp.McpServer`** — Pure C# AOT-compatible QEMU Machine Protocol client (with pure-C# PPM→PNG fallback) and MCP server built on the official `ModelContextProtocol` 2.5.0 SDK.
+- **`XenoAtom.Qmp`** — Pure C# AOT-compatible QEMU Machine Protocol client (with pure-C# PPM→PNG fallback).
 - **`XenoAtom.Melody.Builder`** — Pure C# image builder, SHA-256 verified substrate fetcher (`substrate.lock.json`), Alpine `.apk` extractor, ELF64 auditor (`LibObjectFile`), `modules.dep` planner, Zstd CPIO initramfs & deterministic EROFS OS image packer (`XenoAtom.UnixTools` 2.0.0 + `.NET 11` `ZstandardStream`), GPT/FAT32 UEFI disk builder (`LTRData.DiscUtils`), Zig shim cross-builder, and cross-host QEMU runner.
 
 ## 🚀 Quick Start (Run Melody OS in QEMU)
@@ -41,6 +42,14 @@ dotnet run --project src/XenoAtom.Melody.Builder -- dev
 
 This automatically fetches the pinned Alpine `v3.25` kernel/packages, `.NET 11` runtime, and Zig toolchain into `.melody-cache/`, cross-builds Stage 1 NativeAOT `/init` and `libxenoatom_linux.so`, builds the layered `XenoAtom.Melody.App` `.NET 11` shared framework, and Stage 2 (`Melody.System`) with its services and apps, emits a production split image (`out/dev-<arch>/{vmlinuz,initramfs.cpio.zst,melody-os.erofs}` — ~8 MiB zstd boot initramfs + demand-paged read-only EROFS OS rootfs), ensures QEMU is installed (`winget` / `apt-get` / `apk` / `dnf` / `brew`), and opens a `1280×720` QEMU display window with live serial output in your terminal.
 
+In another terminal, the command `melody` works with this machine. It shows its services and messages, and runs a new version of a service or of System without a new image:
+
+```sh
+dotnet run --project src/XenoAtom.Melody.Tool -- services
+```
+
+[Developing From the PC](doc/02-services/04-from-the-pc.md) leads from an empty folder to a service of your own on the machine.
+
 Useful flags:
 - `--uefi` — create a new standalone GPT disk (`melody-uefi.img`) and boot it via OVMF/AAVMF, without QEMU kernel arguments. **Existing images are never replaced by this command**: use `dev --uefi --no-build` to boot again or choose a new `--out` or `--disk` path.
 - `--firmware-code <path> --firmware-vars <template>` — override automatic discovery for `dev --uefi`. Each launch starts with a private copy of the template.
@@ -51,6 +60,7 @@ Useful flags:
 - `--hw-gpu` — include bare-metal GPU kernel modules (`drm-hw`: `i915`, `xe`, `amdgpu`, `nouveau`, ARM64 SoC GPUs), bare-metal Vulkan ICDs, and pinned `/lib/firmware` GPU microcode
 - `--verbose-kernel` — print full Linux kernel `dmesg` boot output to serial instead of `loglevel=3`
 - `--network none|pc|full` — what the VM reaches: nothing (no network card), only the PC reaches the VM, or everything that the PC reaches (`full`, default). See [Network of a VM](doc/01-design/06-build-qemu-and-mcp.md#network-of-a-vm)
+- `--name <name>` — the name of the VM for the command `melody`, which reaches it without any setup (default `melody-vm`). See [The VM of `dev`](doc/01-design/06-build-qemu-and-mcp.md#the-vm-of-dev-and-the-command-melody)
 - `--headless` — run without a GUI window (also auto-enabled on Linux when `DISPLAY`/`WAYLAND_DISPLAY` are unset)
 - `--arch aarch64` — target ARM64 instead of `x86_64`
 
@@ -88,6 +98,7 @@ dotnet run --project src/XenoAtom.Melody.Builder -c Release -- verify-lock
 - [User Guide](doc/readme.md)
 - [V1 Architecture & Design](doc/01-design/readme.md)
 - [Writing a Service in C#](doc/02-services/01-writing-a-service.md)
+- [Developing From the PC](doc/02-services/04-from-the-pc.md)
 
 ## 🪪 License
 

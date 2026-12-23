@@ -118,6 +118,68 @@ public sealed class BootPlanBuilderTests
     }
 
     [TestMethod]
+    public void AllContracts_AreOnlyForADevelopmentImage()
+    {
+        ServiceEntry link = new() { Path = "link", Manifest = Manifest("a.link") with { Use = new() { AllContracts = true } } };
+        ServiceEntry clock = Service("a.clock", provides: [Provides("a.clock", "2.1", ("ask", PermissionLevel.Normal), ("set", PermissionLevel.Restricted), ("debug", PermissionLevel.Development))]);
+        ServiceRule[] grants = [Grant("a.link", 900, ["*"]), Grant("a.clock", 901)];
+        AssertErrors(grants, [link, clock], "PLAN009: The grant for a.link has Contracts = [\"*\"], which is every contract with every permission. Only an image with [assembly: DevelopmentImage] can have it.");
+        AssertErrors([Grant("a.link", 900), Grant("a.clock", 901)], [link, clock],
+            "PLAN004: a.link asks for all contracts and the image does not grant it. If it should, its grant needs Contracts = [\"*\"].");
+
+        BootPlanResult result = BuildForDevelopment(grants, [link, clock]);
+        Assert.IsEmpty(result.Errors);
+        CollectionAssert.AreEqual(new[] { "melody.services 1: control power", "melody.deploy 1: deploy", "melody.selfhost 1: change", "a.clock 2: ask debug set" }, Describe(GetRights(result, "a.link")));
+
+        // The files say it to System, which computes the rights again. Without the word in the plan, the same policy gives nothing.
+        BootPlan plan = BootPlan.Parse(Encoding.UTF8.GetBytes(result.Plan!.ToJson()));
+        ServiceRule rule = ServicePolicy.Parse(Encoding.UTF8.GetBytes(result.Policy!.ToJson())).Find("a.link")!;
+        ServiceRights rights = ServiceRights.Compute(plan, plan.Find("a.link")!.Manifest, rule), none = ServiceRights.Compute(plan with { IsDevelopment = false }, plan.Find("a.link")!.Manifest, rule);
+        Assert.HasCount(4, rights.Contracts);
+        Assert.IsTrue(rights.AllContracts);
+        Assert.IsEmpty(none.Contracts);
+        Assert.IsFalse(none.AllContracts);
+
+        static string[] Describe(ServiceRights rights) => [.. rights.Contracts.Select(static right => $"{right.Contract} {right.Major}: {string.Join(' ', right.Permissions.Order(StringComparer.Ordinal))}")];
+    }
+
+    [TestMethod]
+    public void AllContracts_AreGivenOnlyToWhoAsksForThem()
+    {
+        ServiceEntry client = Service("a.client", uses: [Uses("a.clock", permissions: ["set"])]);
+        ServiceEntry clock = Service("a.clock", provides: [Provides("a.clock", permissions: [("set", PermissionLevel.Restricted), ("read", PermissionLevel.Sensitive)])]);
+        BootPlanResult result = BuildForDevelopment([Grant("a.client", 900, ["*"]), Grant("a.clock", 901)], [client, clock]);
+        Assert.IsEmpty(result.Errors);
+        Assert.IsFalse(GetRights(result, "a.client").AllContracts);
+        ContractRight right = GetRights(result, "a.client").Contracts.Single();
+        Assert.AreEqual("a.clock", right.Contract);
+        CollectionAssert.AreEqual(new[] { "set" }, right.Permissions);
+    }
+
+    [TestMethod]
+    public void PermissionForDevelopers_IsOnlyForADevelopmentImage()
+    {
+        ServiceEntry client = Service("a.client", uses: [Uses("a.clock", permissions: ["debug"])]);
+        ServiceEntry clock = Service("a.clock", provides: [Provides("a.clock", permissions: ("debug", PermissionLevel.Development))]);
+        ServiceRule[] grants = [Grant("a.client", 900, ["a.clock/debug"]), Grant("a.clock", 901)];
+        AssertErrors(grants, [client, clock], "PLAN009: a.client asks for the permission debug of a.clock, which is for developers. Only an image with [assembly: DevelopmentImage] can grant it.");
+        BootPlanResult result = BuildForDevelopment(grants, [client, clock]);
+        Assert.IsEmpty(result.Errors);
+        CollectionAssert.AreEqual(new[] { "debug" }, GetRights(result, "a.client").Contracts.Single().Permissions);
+        Assert.IsEmpty(ServiceRights.Compute(result.Plan! with { IsDevelopment = false }, client.Manifest, result.Policy!.Find("a.client")!).Contracts.Single().Permissions);
+    }
+
+    [TestMethod]
+    public void ContractForDevelopers_IsNotInAReleaseImage()
+    {
+        ServiceEntry client = Service("a.client", uses: [Uses("melody.deploy", permissions: ["deploy"])]);
+        ServiceRule[] grants = [Grant("a.client", 900, ["melody.deploy/deploy"])];
+        AssertErrors(grants, [client], "PLAN001: a.client uses melody.deploy 1.0, and no service offers it.");
+        Assert.IsEmpty(BuildForDevelopment(grants, [client]).Errors);
+        AssertErrors([Grant("a.one", 900)], [Service("a.one", provides: [Provides("melody.deploy")])], "PLAN002: melody.system and a.one offer the same contract melody.deploy 1.");
+    }
+
+    [TestMethod]
     public void Card_CannotOnlyBeRead()
     {
         ServiceRule grant = Grant("a.client", 900) with { Devices = ["display:write", "gpu:write", "input"] };
@@ -215,7 +277,6 @@ public sealed class BootPlanBuilderTests
     [TestMethod]
     [DataRow("melody.system")]
     [DataRow("melody.init")]
-    [DataRow("melody.developer")]
     public void IdOfTheSystem_IsRefused(string id) => AssertErrors([Grant(id, 900)], [Service(id)], $"PLAN007: No service can have the id {id}. It belongs to the system.");
 
     [TestMethod]
@@ -235,6 +296,8 @@ public sealed class BootPlanBuilderTests
     {
         var image = new ImageDeclaration { Targets = [new("base", ["a.a"]) { Required = ["a.a"] }, new("desktop", []) { Includes = ["base"], IsDefault = true }], Grants = [Grant("a.a", 900)] };
         var extension = new ImageDeclaration { Targets = [new("base", ["a.b"]) { IsDefault = true }], Grants = [Grant("a.b", 901)] };
+        Assert.IsFalse(image.Add(extension).IsDevelopment);
+        Assert.IsTrue(image.Add(extension with { IsDevelopment = true }).Add(extension).IsDevelopment, "An image that extends a development image is one too.");
         BootPlanResult result = BootPlanBuilder.Build(image.Add(extension), [Service("a.a"), Service("a.b")]);
         Assert.IsEmpty(result.Errors);
         Assert.AreEqual("base", result.Plan!.DefaultTarget);
@@ -327,11 +390,15 @@ public sealed class BootPlanBuilderTests
         Assert.AreEqual(message, string.Join("\n", result.Errors.Select(static error => error.ToString())));
     }
 
-    private static BootPlanResult Build(ServiceRule[] grants, ServiceEntry[] services, params ImageTarget[] targets) => BootPlanBuilder.Build(new ImageDeclaration
+    private static BootPlanResult Build(ServiceRule[] grants, ServiceEntry[] services, params ImageTarget[] targets) => BootPlanBuilder.Build(Declare(grants, services, targets), services);
+
+    private static BootPlanResult BuildForDevelopment(ServiceRule[] grants, ServiceEntry[] services) => BootPlanBuilder.Build(Declare(grants, services, []) with { IsDevelopment = true }, services);
+
+    private static ImageDeclaration Declare(ServiceRule[] grants, ServiceEntry[] services, ImageTarget[] targets) => new()
     {
         Grants = grants,
         Targets = targets.Length > 0 ? targets : [new("main", [.. services.Select(static service => service.Id).Distinct()]) { IsDefault = true }],
-    }, services);
+    };
 
     private static ServiceRule Grant(string id, int uid, string[]? contracts = null) => new() { Id = id, Uid = uid, Contracts = contracts ?? [] };
 

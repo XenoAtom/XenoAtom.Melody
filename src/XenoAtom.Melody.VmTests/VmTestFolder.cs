@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using XenoAtom.Melody.Remote;
 using XenoAtom.Qmp;
 
 namespace XenoAtom.Melody.VmTests;
@@ -15,6 +16,7 @@ internal sealed class VmTestFolder
 
     private readonly TestContext _context;
     private readonly List<MelodyVm> _machines = [];
+    private readonly Lazy<PcKey> _key;
     private int _diskCount;
     private int _vmCount;
 
@@ -22,6 +24,7 @@ internal sealed class VmTestFolder
     {
         _context = context;
         Path = path;
+        _key = new Lazy<PcKey>(() => PcKey.LoadOrCreate(Home));
     }
 
     /// <summary>
@@ -46,6 +49,16 @@ internal sealed class VmTestFolder
     /// Gets the full path.
     /// </summary>
     public string Path { get; }
+
+    /// <summary>
+    /// Gets what the test has instead of the folder of the user, with the key of this PC and the machines that it knows. A program gets it with <see cref="MelodyHome.Variable"/>.
+    /// </summary>
+    public string Home => System.IO.Path.Combine(Path, "home");
+
+    /// <summary>
+    /// Gets the key of this PC. All machines of the test are paired with it.
+    /// </summary>
+    public PcKey Key => _key.Value;
 
     /// <summary>
     /// Gets a token that is canceled when the test run is.
@@ -96,6 +109,7 @@ internal sealed class VmTestFolder
         MelodyVm[] machines;
         lock (_machines) machines = [.. _machines];
         foreach (var vm in machines) await vm.DisposeAsync();
+        if (_key.IsValueCreated) _key.Value.Dispose();
 
         if (_context.CurrentTestOutcome == UnitTestOutcome.Passed)
         {

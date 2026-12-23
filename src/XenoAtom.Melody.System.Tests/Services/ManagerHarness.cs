@@ -16,7 +16,6 @@ internal sealed class ManagerHarness : IAsyncDisposable
     internal static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
 
     private readonly Dictionary<string, int> _connections = [];
-    private readonly BootPlan _plan;
 
     internal ManagerHarness(params ServiceEntry[] services) : this(new BootPlan
     {
@@ -27,11 +26,10 @@ internal sealed class ManagerHarness : IAsyncDisposable
     {
     }
 
-    internal ManagerHarness(BootPlan plan, Random random)
+    internal ManagerHarness(BootPlan plan, Random random, ServicePolicy? policy = null)
     {
-        _plan = plan;
         Launcher = new FakeLauncher(() => Manager!.Loop, Time);
-        Manager = new ServiceManager(plan, Launcher, Time, random);
+        Manager = new ServiceManager(plan, policy ?? new ServicePolicy { Rules = [] }, Launcher, Time, random);
         Manager.Ready += (service, process) =>
         {
             Launcher.Check(process == Launcher.Last(service) && Launcher.Last(service).DisposeCount == 0, $"{service} is ready with a process that is gone.");
@@ -168,7 +166,7 @@ internal sealed class ManagerHarness : IAsyncDisposable
             Assert.IsFalse(state is ServiceState.Stopped or ServiceState.Failed || (state == ServiceState.Ready && waiting == service), $"A client waits for ever for {waiting}: {service} is {state}.");
             if (state != ServiceState.Waiting) return;
             foreach (string condition in (await ExplainAsync(service)).WaitsFor)
-                await VerifyComesAsync(waiting, _plan.Services.Single(entry => entry.Manifest.Sets.Contains(condition)).Id);
+                await VerifyComesAsync(waiting, Manager.Plan.Services.Single(entry => entry.Manifest.Sets.Contains(condition)).Id);
         }
     }
 

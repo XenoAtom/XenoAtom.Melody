@@ -15,16 +15,26 @@
     <RollForward Condition="'$(RollForward)' == ''">Major</RollForward>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(MelodySdkAssembly)' == '' and '$(MelodySourcePath)' == ''">
+    <MelodySdkAssembly>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)..\tasks\netstandard2.0\XenoAtom.Melody.Sdk.dll'))</MelodySdkAssembly>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(MelodySdkAssembly)' == ''">
     <MelodySdkAssembly Condition="'$(MelodySdkArtifactsPath)' == ''">$(MelodySourcePath)XenoAtom.Melody.Sdk\bin\$(Configuration)\netstandard2.0\XenoAtom.Melody.Sdk.dll</MelodySdkAssembly>
     <!-- A relative path begins at the project that writes the assembly. -->
     <MelodySdkAssembly Condition="'$(MelodySdkArtifactsPath)' != ''">$([System.IO.Path]::Combine('$(MelodySourcePath)XenoAtom.Melody.Sdk', '$(MelodySdkArtifactsPath)', 'bin\XenoAtom.Melody.Sdk\$(Configuration.ToLowerInvariant())\XenoAtom.Melody.Sdk.dll'))</MelodySdkAssembly>
   </PropertyGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(MelodySourcePath)' != ''">
     <ProjectReference Include="$(MelodySourcePath)XenoAtom.Melody.Services\XenoAtom.Melody.Services.csproj" />
     <ProjectReference Include="$(MelodySourcePath)XenoAtom.Melody.Services.Generators\XenoAtom.Melody.Services.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="$(MelodySourcePath)XenoAtom.Melody.Sdk\XenoAtom.Melody.Sdk.csproj" ReferenceOutputAssembly="false" Condition="'$(HasServiceManifest)' == 'true'" />
+  </ItemGroup>
+  <!-- Both have a generator, which a project only gets from a package that it names itself. "Implicitly defined" is also right for a project that keeps its versions in Directory.Packages.props. -->
+  <ItemGroup Condition="'$(MelodySourcePath)' == ''">
+    <PackageReference Include="XenoAtom.Melody.Services" Version="$(MelodyPackageVersion)" IsImplicitlyDefined="true" />
+    <PackageReference Include="XenoAtom.JsonRpc" Version="$(MelodyJsonRpcVersion)" IsImplicitlyDefined="true" />
+  </ItemGroup>
+  <ItemGroup>
     <Using Include="XenoAtom.JsonRpc;XenoAtom.Logging;XenoAtom.Melody.Services" />
     <!-- The analyzers need it: two services are a mistake in a service, and not in its tests. -->
     <CompilerVisibleProperty Include="IsMelodyService" />
@@ -32,10 +42,12 @@
 
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
 
+  <Import Project="Run.targets" Condition="'$(HasServiceManifest)' == 'true'" />
+
   <ItemGroup Condition="'$(HasServiceManifest)' == 'true'">
-    <!-- The classes of a service or of an app are internal. The tests are in Clock.Service.Tests or Clock.Tests for Clock.Service. -->
+    <!-- The classes of a service or of an app are internal. The tests are in Clock.Service.Tests or Clock.Tests for Clock.Service. `dotnet run` evaluates an item also when its condition is false, so this has to work for each name. -->
     <InternalsVisibleTo Include="$(AssemblyName).Tests" />
-    <InternalsVisibleTo Include="$(AssemblyName.Substring(0, $([MSBuild]::Subtract($(AssemblyName.Length), 8)))).Tests" Condition="$(AssemblyName.EndsWith('.Service'))" />
+    <InternalsVisibleTo Include="$([System.Text.RegularExpressions.Regex]::Replace('$(AssemblyName)', '\.Service$', '')).Tests" Condition="$(AssemblyName.EndsWith('.Service'))" />
   </ItemGroup>
 
   <!-- The factory lets go of the assembly after the task, which a build of Melody writes itself. -->
