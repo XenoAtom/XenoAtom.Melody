@@ -75,14 +75,17 @@ stateDiagram-v2
     Online --> NoCable: no cable for 10 s
 ```
 
-- **A restart of the service cuts no connection.** It never removes an address when it ends. When it starts, it reads what the kernel has, and asks DHCP for the same address again (`REQUEST` with option 50, from `leases.json` in its state directory). It does not use the time of day for this, because the clock may still be wrong.
+The diagram shows what a client of the service sees. Inside, `DhcpClient` has the phases of RFC 2131, and `ManagedCard` compares what a card should have with what the kernel says. It also waits the 10 s for the cable.
+
+- **A restart of the service cuts no connection.** It never removes an address when it ends. When it starts, it takes over what the kernel has, and asks DHCP for the same address again (`REQUEST` with option 50, from `leases.json` in its state directory). It does not use the time of day for this, because the clock may still be wrong.
+- **A cable that comes back can lead to another network.** The service asks whether the old address is right. When nobody answers, it uses the address again, but also looks for a new one.
 - **The kernel removes an address whose lease has ended** (`IFA_CACHEINFO`), also when the service does not run.
 - **The socket:** `Socket` of .NET, port 68, `SO_BROADCAST`, bound to its card with `SO_BINDTODEVICE` (`SetRawSocketOption(1, 25, …)`), and the broadcast flag in the message. Options that are asked for: 1, 3, 6, 26, 42, 51, 54, 58, 59.
 - **IPv6** is done by the kernel alone. The service only shows these addresses.
 - **Several cards:** each gets its own default route, with the metric 100 + index of the card.
 - **Loopback** stays with PID 1.
 
-Settings (see below): `address` such as `192.168.1.50/24`, `gateway`, `dns`. With `address`, DHCP is not used.
+Settings (see below): `address` such as `192.168.1.50/24`, `gateway`, `dns`. With `address`, the first card does not use DHCP.
 
 ### Names for all services
 
@@ -259,7 +262,7 @@ The time service is developed with a fake `INetwork`, so nobody waits. Steps 4, 
 
 ## Risks
 
-- **A network that behaves differently from QEMU**, for example a DHCP server that ignores the broadcast flag. `DhcpClient` accepts both kinds of answers. Plan 13 tests with a real router.
+- **A network that behaves differently from QEMU**, for example a DHCP server that ignores the broadcast flag. Its answer goes to an address that the card does not have yet, and the kernel drops it. If plan 13 finds such a router, the client needs a raw socket (`af_packet`) for its first questions.
 - **The forwarded ports open the VM to every program of the PC**, not only to the tests. Until plan 8 only `test.probe` listens, and only in the test image.
 
 ## Out of scope
