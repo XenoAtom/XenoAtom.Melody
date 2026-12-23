@@ -83,7 +83,7 @@ public sealed partial class BootTests : VmTest
             TestContext.WriteLine($"The machine was off {Stopwatch.GetElapsedTime(pressed).TotalSeconds:0.0} s after the key.\n{string.Join('\n', lines)}");
             Assert.AreEqual(0, exitCode);
             string text = string.Join('\n', lines);
-            foreach (string expected in (string[])[pressAt, "The VM switches itself off.", "Somebody asks the machine to switch off.", "All services stop."]) Assert.Contains(expected, text);
+            foreach (string expected in (string[])[pressAt, "The VM switches itself off.", "melody.input has asked for: poweroff.", "All services stop."]) Assert.Contains(expected, text);
             Assert.DoesNotContain("The power of the VM is cut.", text);
         }
         finally
