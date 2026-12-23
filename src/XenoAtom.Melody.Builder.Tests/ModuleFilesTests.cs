@@ -9,6 +9,7 @@ using System.Text.Json.Nodes;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using XenoAtom.Melody.Builder.Native;
+using XenoAtom.Melody.Sdk.Tests;
 using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Builder.Tests;
@@ -34,7 +35,7 @@ public sealed class ModuleFilesTests
         }
         """;
 
-    private static string s_root = null!;
+    private static PrivateDotNet s_dotnet = null!;
     private static byte[] s_shared = null!;
     private static ModuleFramework s_framework = null!;
 
@@ -44,35 +45,16 @@ public sealed class ModuleFilesTests
     [ClassInitialize]
     public static void CreateDotNet(TestContext context)
     {
-        s_root = Directory.CreateTempSubdirectory("melody-dotnet-").FullName;
-        string runtime = Path.TrimEndingDirectorySeparator(RuntimeEnvironment.GetRuntimeDirectory()), version = Path.GetFileName(runtime), installed = Path.GetFullPath("../../..", runtime);
-        string host = Directory.EnumerateDirectories(Path.Combine(installed, "host", "fxr")).Single(folder => Path.GetFileName(folder) == version);
-        foreach (string folder in new[] { runtime, Path.Combine(installed, "shared", ModuleFiles.AspNetCoreFramework, version), host }) Copy(folder, Path.Combine(s_root, Path.GetRelativePath(installed, folder)));
-        string program = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
-        File.Copy(Path.Combine(installed, program), Path.Combine(s_root, program));
-
+        s_dotnet = new PrivateDotNet();
         s_shared = Compile("Shared", """namespace Shared; public static class Text { public static string Get() => "of the framework"; }""");
         s_framework = new ModuleFramework(Framework, FrameworkVersion, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Shared.dll"] = Convert.ToHexStringLower(SHA256.HashData(s_shared)) });
-        string shared = Directory.CreateDirectory(Path.Combine(s_root, "shared", Framework, FrameworkVersion)).FullName;
-        File.WriteAllBytes(Path.Combine(shared, "Shared.dll"), s_shared);
-        File.WriteAllText(Path.Combine(shared, $"{Framework}.runtimeconfig.json"), $$$$"""{"runtimeOptions":{"tfm":"net11.0","rollForward":"LatestPatch","framework":{"name":"Microsoft.NETCore.App","version":"{{{{version}}}}"}}}""");
-        File.WriteAllText(Path.Combine(shared, $"{Framework}.deps.json"), """
-            {
-              "runtimeTarget": { "name": ".NETCoreApp,Version=v11.0", "signature": "" },
-              "targets": { ".NETCoreApp,Version=v11.0": { "Shared/1.0.0": { "runtime": { "Shared.dll": { "assemblyVersion": "1.0.0.0", "fileVersion": "1.0.0.0" } } } } },
-              "libraries": { "Shared/1.0.0": { "type": "package", "serviceable": true, "sha512": "" } }
-            }
-            """);
-
-        static void Copy(string from, string to)
-        {
-            Directory.CreateDirectory(to);
-            foreach (string file in Directory.EnumerateFiles(from)) File.Copy(file, Path.Combine(to, Path.GetFileName(file)));
-        }
+        string shared = Path.Combine(s_dotnet.Folder, "Shared.dll");
+        File.WriteAllBytes(shared, s_shared);
+        s_dotnet.AddFramework(Framework, FrameworkVersion, shared);
     }
 
     [ClassCleanup]
-    public static void DeleteDotNet() => Directory.Delete(s_root, recursive: true);
+    public static void DeleteDotNet() => s_dotnet.Dispose();
 
     [TestInitialize]
     public void Initialize()
@@ -217,8 +199,8 @@ public sealed class ModuleFilesTests
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllBytes(path, file.Content);
         }
-        var environment = new Dictionary<string, string> { ["DOTNET_ROOT"] = s_root };
-        return (await NativeAotCrossBuilder.RunProcessAsync(Path.Combine(s_root, "dotnet"), [Path.Combine(folder, "App.dll")], folder, environment, CancellationToken.None)).Trim();
+        var environment = new Dictionary<string, string> { ["DOTNET_ROOT"] = s_dotnet.Folder };
+        return (await NativeAotCrossBuilder.RunProcessAsync(s_dotnet.Program, [Path.Combine(folder, "App.dll")], folder, environment, CancellationToken.None)).Trim();
     }
 
     private static byte[] Compile(string name, string code, params byte[][] references)
