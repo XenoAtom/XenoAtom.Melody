@@ -22,13 +22,24 @@ public static class Program
     /// <summary>
     /// Entry point invoked by the Linux kernel as <c>/init</c> (PID 1).
     /// </summary>
-    public static async Task<int> Main()
+    /// <returns>It only returns when it is not PID 1: 0, or 1 after a failure.</returns>
+    public static int Main()
     {
         // The kernel log first, without XenoAtom.Logging: whatever ends PID 1, the kernel panics and saves it for the next boot.
         KernelLog? kernelLog = KernelLog.TryOpen(KernelLog.InitSource);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => kernelLog?.Write(LogLevel.Fatal, FormatUnhandledException(e.ExceptionObject));
         _ = SystemLog.Start(Console.Out, kernelLog);
 
+        // The main thread runs no async method: with NativeAOT on musl, runtime async does not know how much stack is left there.
+        int result = 1;
+        var thread = new Thread(() => result = RunAsync().GetAwaiter().GetResult()) { Name = "init" };
+        thread.Start();
+        thread.Join();
+        return result;
+    }
+
+    private static async Task<int> RunAsync()
+    {
         // Mount /proc before reading /proc/cmdline so kernel boot flags (melody.*) are visible at PID 1.
         _ = EarlySystemInit.EnsureProcMounted();
         BootConfig config = BootConfig.LoadFromProcCmdline();

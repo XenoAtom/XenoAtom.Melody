@@ -228,7 +228,7 @@ The steps 1 to 4 have two parts, because PID 1 does the work until System starts
   - [x] System starts it, and `MelodyInstaller` disappears. `GptDiskFormatter` and `BlockDeviceDiscovery` stay in `XenoAtom.Melody`, because the builder and PID 1 use them.
 - [x] 5. **`setup` and `rescue`.** `SetupRunner` in System. In PID 1: the decisions of the first diagram, the System of the image, the three failures in a row before the console. `RescueConsole`.
 - [x] 6. **Compiling on the machine** moves to System: `HandleGuestRebuildAsync` runs `IsolatedBuildWorker` itself (`SystemCompiler`) and then starts the new generation. With `melody.mode=selfhost`, System compares the sources with its own generation when it starts, compiles in the background, and starts the result when its own generation is confirmed. The boot record keeps the generation that the machine has left last, so that a build that does not work is not started for ever. The exit code 42 disappeared with plan 5.
-- [ ] 7. **Runtime async** for PID 1 and the two libraries.
+- [x] 7. **Runtime async** for PID 1 and the two libraries. The main thread of PID 1 only starts a thread and waits.
 - [ ] 8. **Documents.** `02-boot-and-self-hosting.md`: the first diagram of this plan, crash reports, devices, installation, rescue mode, kernel parameters. `04-capabilities-and-security.md`: the new rights, signed modules. `01-architecture.md`, `07-open-questions.md` (Q4, Q12, Q14), `readme.md`.
 
 ## How it is verified
