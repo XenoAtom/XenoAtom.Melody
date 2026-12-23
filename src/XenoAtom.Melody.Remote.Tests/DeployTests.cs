@@ -2,6 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using XenoAtom.Melody.Contracts;
@@ -38,6 +40,50 @@ public sealed class DeployTests
         state = await machine.Device.UndeployAsync("test.sample");
         Assert.AreEqual(DeploymentResult.Done, state.Result);
         Assert.AreEqual("test.sample", _deploy.Removed.Single());
+    }
+
+    [TestMethod]
+    public async Task AGeneration_IsSent_WithItsFramework()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _deploy);
+        string folder = Path.Combine(machine.Folder, "generation");
+        foreach (string file in (string[])["bin/gen-dev-1/System.dll", "bin/gen-dev-1/services/a/service.json", "shared/XenoAtom.Melody.App/1.0.0-g1/Library.dll", "notes.txt"])
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(folder, file))!);
+            File.WriteAllText(Path.Combine(folder, file), file);
+        }
+        await machine.Device.DeployAsync(folder);
+        DeploymentRequest request = _deploy.Requests.Single();
+        Assert.AreEqual((DeploymentKind.Generation, "dev-1"), (request.Kind, request.Id));
+        Assert.AreSequenceEqual(["bin/gen-dev-1/System.dll", "bin/gen-dev-1/services/a/service.json", "shared/XenoAtom.Melody.App/1.0.0-g1/Library.dll"], request.Files.Select(static file => file.Path).Order(StringComparer.Ordinal));
+        Assert.IsEmpty(await machine.Device.Open<IDevlink>().GetMissingFilesAsync([.. request.Files.Select(static file => file.Sha256)]));
+
+        Directory.CreateDirectory(Path.Combine(folder, "bin", "gen-dev-2"));
+        MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => machine.Device.DeployAsync(folder));
+        Assert.Contains("2 generations", exception.Message);
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    [Timeout(10_000)]
+    public async Task AFileThatDoesNotArrive_IsAnErrorThatTellsWhatToDo(bool isRefused)
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        _ = Task.Run(async () =>
+        {
+            while (true)
+            {
+                TcpClient client = await listener.AcceptTcpClientAsync();
+                if (isRefused) client.Dispose(); // Otherwise nobody ever answers.
+            }
+        });
+        await using var device = new MelodyDevice(machine.Known with { Port = ((IPEndPoint)listener.LocalEndpoint).Port }, machine.Key, new MelodyDeviceOptions { Deadline = TimeSpan.FromSeconds(0.2) });
+        MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.SendAsync(new RemoteFile("text"u8.ToArray()), CancellationToken.None));
+        Assert.StartsWith("test-vm does not get a file of 4 bytes: ", exception.Message);
+        Assert.Contains("melody devices", exception.NextStep);
     }
 
     [TestMethod]

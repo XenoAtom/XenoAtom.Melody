@@ -136,7 +136,8 @@ internal sealed class DeviceLink : IDisposable
         return exception.Message.Split('\n')[0].Trim().TrimEnd('.');
     }
 
-    private static JsonRpcException? FindRefusal(Exception? exception)
+    /// <summary>Finds why a machine is not the right one, or does not let this PC in. To try again does not help then.</summary>
+    internal static JsonRpcException? FindRefusal(Exception? exception)
     {
         for (; exception is not null; exception = exception.InnerException)
         {

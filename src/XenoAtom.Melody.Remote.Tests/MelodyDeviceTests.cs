@@ -137,7 +137,8 @@ public sealed class MelodyDeviceTests
         JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => device.Open<IEcho>().EchoAsync("hello"));
         Assert.AreEqual(JsonRpcErrorCodes.Denied, exception.Code);
         Assert.AreEqual($"The computer at 127.0.0.1:{machine.Known.Port} is not test-vm: it has another key. Nothing was sent to it.", exception.Message);
-        await Assert.ThrowsExactlyAsync<HttpRequestException>(() => device.SendAsync(new RemoteFile("a"u8.ToArray()), CancellationToken.None));
+        MelodyDeviceException refusal = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.SendAsync(new RemoteFile("a"u8.ToArray()), CancellationToken.None));
+        Assert.AreEqual(exception.Message, refusal.Message);
     }
 
     [TestMethod]

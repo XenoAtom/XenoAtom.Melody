@@ -197,7 +197,7 @@ internal sealed partial class DeploymentManager : IDeploy
 
         // First this one, because whoever sees the result can begin the next one.
         _running = null;
-        deployment.State.Value = deployment.State.Value with { Result = error is null ? DeploymentResult.Done : DeploymentResult.Undone, Error = error, Messages = messages, CrashReport = crashReport };
+        deployment.State.Value = deployment.State.Value with { Result = error is null ? DeploymentResult.Done : DeploymentResult.Undone, NeedsConfirmation = false, Error = error, Messages = messages, CrashReport = crashReport };
         CheckDoors();
     }
 
@@ -232,7 +232,7 @@ internal sealed partial class DeploymentManager : IDeploy
     private Deployment Find(int number) => _deployments.Find(deployment => deployment.Number == number)
         ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"There is no deployment {number}. System knows the latest {MaxDeployments} since the machine started, and after a new generation only that one.");
 
-    private static void SetStep(Deployment deployment, string step) => deployment.State.Value = deployment.State.Value with { Result = DeploymentResult.Running, Step = step, Error = null };
+    private static void SetStep(Deployment deployment, string step) => deployment.State.Value = deployment.State.Value with { Result = DeploymentResult.Running, Step = step, NeedsConfirmation = step == ConfirmingStep, Error = null };
 
     /// <summary>Waits for something, but not longer than a time.</summary>
     /// <returns>Whether it has happened.</returns>
@@ -252,7 +252,7 @@ internal sealed partial class DeploymentManager : IDeploy
         internal readonly DeploymentKind Kind = kind;
         internal readonly string Target = target;
         internal readonly string Owner = owner;
-        internal readonly Watched<DeploymentState> State = new(new DeploymentState(number, kind, target, DeploymentResult.Running, CheckingStep, null, null, [], null));
+        internal readonly Watched<DeploymentState> State = new(new DeploymentState(number, kind, target, DeploymentResult.Running, CheckingStep, NeedsConfirmation: false, null, null, [], null));
 
         /// <summary>The PC has reached the machine since the new version is ready.</summary>
         internal readonly TaskCompletionSource Confirmed = new();

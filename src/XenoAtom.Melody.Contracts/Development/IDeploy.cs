@@ -36,8 +36,9 @@ public interface IDeploy
 
     /// <summary>
     /// Tells System that the PC still reaches the machine. After a deployment that can cut the connection, System waits for this and otherwise undoes it. It does nothing for a deployment that
-    /// needs no confirmation, or that has it already. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when this boot has no such deployment, and with
-    /// <see cref="DeployErrorCodes.Undone"/> when it came too late.
+    /// needs no confirmation, or that has it already. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when this boot has no such deployment, with
+    /// <see cref="JsonRpcErrorCodes.WrongState"/> before the new version is ready, because the connection could still be one of the old version, and with <see cref="DeployErrorCodes.Undone"/> when
+    /// it came too late.
     /// </summary>
     /// <param name="deployment">The number of the deployment.</param>
     /// <param name="cancellationToken">Cancels the call.</param>

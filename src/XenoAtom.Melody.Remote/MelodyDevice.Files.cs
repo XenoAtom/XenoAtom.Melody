@@ -29,8 +29,7 @@ public sealed partial class MelodyDevice
     /// <summary>Sends the files that the machine does not have yet.</summary>
     /// <returns>How many it has got.</returns>
     /// <exception cref="JsonRpcException">The machine does not answer.</exception>
-    /// <exception cref="HttpRequestException">The connection breaks again and again.</exception>
-    /// <exception cref="MelodyDeviceException">The machine does not take a file.</exception>
+    /// <exception cref="MelodyDeviceException">The machine does not take a file, or the connection breaks again and again.</exception>
     internal async Task<int> SendAsync(IReadOnlyCollection<RemoteFile> files, CancellationToken cancellationToken)
     {
         Dictionary<string, RemoteFile> byHash = [];
@@ -54,13 +53,22 @@ public sealed partial class MelodyDevice
     {
         for (int i = 1; ; i++)
         {
+            // When the cable is pulled after the last byte, nothing else ends the wait for the answer. A slow network has 1 MiB in a second.
+            using var time = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            time.CancelAfter(_options.Deadline + TimeSpan.FromSeconds(file.Content.Length / (1024.0 * 1024.0)));
             try
             {
-                await _link.SendFileAsync(file.Sha256, file.Content, cancellationToken).ConfigureAwait(false);
+                await _link.SendFileAsync(file.Sha256, file.Content, time.Token).ConfigureAwait(false);
                 return;
             }
-            catch (HttpRequestException) when (i < MaxAttempts)
+            catch (Exception exception) when (exception is HttpRequestException || (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested))
             {
+                if (DeviceLink.FindRefusal(exception) is { } refusal) throw Explain(refusal);
+                if (i == MaxAttempts)
+                {
+                    throw new MelodyDeviceException($"{Name} does not get a file of {file.Content.Length} bytes: {DeviceLink.Describe(exception)}.",
+                        "Nothing was changed. 'melody devices' tells whether it answers. Then try again.", exception);
+                }
                 await Task.Delay(100 * i, cancellationToken).ConfigureAwait(false);
             }
         }

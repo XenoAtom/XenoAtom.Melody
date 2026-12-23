@@ -5,6 +5,7 @@
 using System.Text.Json;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Remote;
@@ -21,10 +22,10 @@ public sealed partial class MelodyDevice
     private static readonly TimeSpan s_maxAbsenceOfSystem = TimeSpan.FromSeconds(150);
 
     /// <summary>
-    /// Starts the version of a service that was just built, in place of the one that runs. It lives in memory: the next start of the machine has the installed version again. When the new version does
-    /// not work, the one from before comes back.
+    /// Starts the version of a service or of System that was just built, in place of the one that runs. When the new version does not work, the one from before comes back. A service lives in memory:
+    /// the next start of the machine has the installed version again. System stays, with all services of its image.
     /// </summary>
-    /// <param name="folder">The output of the build, with its <c>service.json</c>.</param>
+    /// <param name="folder">The output of the build of a service, with its <c>service.json</c>, or the one of the builder command <c>generation</c>.</param>
     /// <param name="onState">Is told each state of the deployment, or <see langword="null"/>.</param>
     /// <param name="cancellationToken">Stops to wait. A deployment that has begun goes on.</param>
     /// <returns>The last state: <see cref="DeploymentResult.Done"/>, or <see cref="DeploymentResult.Undone"/> with the reason.</returns>
@@ -33,6 +34,7 @@ public sealed partial class MelodyDevice
     public async Task<DeploymentState> DeployAsync(string folder, Action<DeploymentState>? onState = null, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
+        if (FindGeneration(folder) is { } generation) return await DeployAsync(DeploymentKind.Generation, generation, ReadGeneration(folder, generation), onState, cancellationToken).ConfigureAwait(false);
         ServiceManifest manifest = ReadManifest(folder);
         DeviceInfo info = await Open<IDevlink>().GetDeviceAsync(cancellationToken).ConfigureAwait(false);
         List<ModuleFile> files;
@@ -61,6 +63,34 @@ public sealed partial class MelodyDevice
         return await FollowAsync(await Open<IDeploy>().RemoveAsync(service, cancellationToken).ConfigureAwait(false), s_maxAbsence, onState, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Finds what the builder command <c>generation</c> has written.</summary>
+    /// <returns>The id of the generation, or <see langword="null"/>.</returns>
+    private static string? FindGeneration(string folder)
+    {
+        string bin = Path.Combine(folder, "bin");
+        string[] generations = Directory.Exists(bin) ? Directory.GetDirectories(bin, GenerationStore.GenerationPrefix + "*") : [];
+        return generations.Length switch
+        {
+            0 => null,
+            1 => Path.GetFileName(generations[0])[GenerationStore.GenerationPrefix.Length..],
+            _ => throw new MelodyDeviceException($"'{folder}' has {generations.Length} generations of System.", "Delete the folder and build it again with the builder command 'generation'."),
+        };
+    }
+
+    private static (string Path, RemoteFile File)[] ReadGeneration(string folder, string id)
+    {
+        try
+        {
+            return [.. ((string[])[$"bin/{GenerationStore.GenerationPrefix}{id}", $"shared/{MelodySharedFrameworkInfo.DefaultFrameworkName}"])
+                .SelectMany(part => Directory.EnumerateFiles(Path.Combine(folder, part), "*", SearchOption.AllDirectories))
+                .Select(file => (Path.GetRelativePath(folder, file).Replace('\\', '/'), new RemoteFile(File.ReadAllBytes(file))))];
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new MelodyDeviceException($"The generation '{id}' cannot be read: {exception.Message}", "Build it again with the builder command 'generation'.", exception);
+        }
+    }
+
     private static ServiceManifest ReadManifest(string folder)
     {
         string path = Path.Combine(folder, ServiceManifest.FileName);
@@ -82,7 +112,7 @@ public sealed partial class MelodyDevice
         if (length > MaxRequestLength)
         {
             throw new MelodyDeviceException($"{id} has {files.Length} files, and their list is too long: {length / 1024} KiB. The machine takes a list of {MaxRequestLength / 1024} KiB, which are about 400 files.",
-                "Put small files into the assembly, as embedded resources, or remove what the service does not need from its output.");
+                "Put small files into an assembly, as embedded resources, or remove from the output what is not needed.");
         }
 
         await ClaimAsync(cancellationToken).ConfigureAwait(false);

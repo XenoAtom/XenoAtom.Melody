@@ -126,6 +126,7 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
         using var timeout = new CancellationTokenSource(Timeout);
         await foreach (DeploymentState state in Developer.WatchAsync(number, timeout.Token))
         {
+            Assert.AreEqual(state is { Step: "waiting for the PC", Result: DeploymentResult.Running }, state.NeedsConfirmation);
             if (state.Step == step && state.Result == DeploymentResult.Running)
             {
                 await Harness.SettleAsync();
@@ -143,6 +144,7 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
         DeploymentState? last = null;
         await foreach (DeploymentState state in Developer.WatchAsync(number, timeout.Token)) last = state;
         Assert.AreNotEqual(DeploymentResult.Running, last!.Result);
+        Assert.IsFalse(last.NeedsConfirmation);
         await Harness.SettleAsync();
         return last;
     }
