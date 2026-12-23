@@ -14,9 +14,6 @@ namespace XenoAtom.Melody.Contracts;
 /// <param name="Problem">Why it or one of its parts does not work, or <see langword="null"/> when nothing is known to be wrong. See <see cref="DeviceEntry.Problem"/>.</param>
 public sealed record HardwareDevice(string Path, string Id, string? Name, string[] Drivers, string? Problem)
 {
-    /// <summary>The number for the maker "Linux", whose devices at USB are the connectors of the machine.</summary>
-    private const string LinuxMaker = "1d6b:";
-
     /// <summary>Gets the hardware from all devices of a machine.</summary>
     /// <param name="devices">What <see cref="IDevices.ListAsync"/> gives.</param>
     /// <returns>First the cards, then the devices at USB, each in the order of their path.</returns>
@@ -29,7 +26,8 @@ public sealed record HardwareDevice(string Path, string Id, string? Name, string
         return
         [
             .. groups["pci"].Where(static device => device.Id is not null).Select(static device => Create(device, [device])),
-            .. groups["usb"].Where(static device => device.Id is not null).Select(device => Create(device, [.. parts[device.Path]])).Where(static device => !device.Id.StartsWith(LinuxMaker, StringComparison.Ordinal)),
+            // Only the root hubs: Linux USB gadgets share their vendor number, but are devices that a person has connected.
+            .. groups["usb"].Where(static device => device.Id is not null).Select(device => Create(device, [.. parts[device.Path]])).Where(static device => device.Id is not ("1d6b:0001" or "1d6b:0002" or "1d6b:0003")),
         ];
 
         static HardwareDevice Create(DeviceEntry device, DeviceEntry[] parts) => new(device.Path, device.Id![(device.Id!.IndexOf(':') + 1)..], device.Name,
