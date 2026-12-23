@@ -592,7 +592,7 @@ public sealed class LoopShareTests
         {
             LinuxResult<UnixRecvResult> result = UnixSocket.ReceivePacket(socket.Fd, buffer, 0);
             if (result.IsError && result.Error == LinuxError.TryAgain) return numbers;
-            result.ThrowIfError("receive");
+            Assert.IsGreaterThan(0, result.ThrowIfError("receive").BytesReceived, "The connection has ended.");
             numbers.Add(BitConverter.ToInt32(buffer));
         }
     }

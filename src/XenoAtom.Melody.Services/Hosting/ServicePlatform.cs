@@ -14,8 +14,8 @@ namespace XenoAtom.Melody.Services;
 internal abstract class ServicePlatform
 {
     /// <summary>
-    /// How much memory the answers of one connection can hold while its client does not read them. Then the next calls of this connection wait. With <see cref="ServiceHost.MaxConnectionsOfClient"/>, a client
-    /// that reads nothing holds about 16 MiB of the memory of a service, which has 96 MiB by default.
+    /// How much memory the answers of one connection can hold while its client does not read them, before the next calls of this connection wait. With <see cref="ServiceHost.MaxConnectionsOfClient"/>, these are
+    /// 16 MiB for a client that reads nothing, and a service has 96 MiB by default. The answers of the calls that already run come on top.
     /// </summary>
     internal const int MaxQueuedBytes = 64 * 1024;
 

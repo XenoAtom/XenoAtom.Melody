@@ -680,7 +680,7 @@ using var swapchain = new MelodySwapchain(device, surface);
 
 - Send something larger as a stream, or as a descriptor of a file or of shared memory.
 - One object more than a client can have fails with `Exhausted`, and the connection goes on. The service has already created the object, and gets its `DisposeAsync`.
-- When more answers wait for a client, the service reads no further call of this connection until half of them have left. So a client that reads nothing cannot use up the memory of the service, and nobody else waits for it.
+- When more answers wait for a client, the service reads no further call of this connection until half of them have left. So a client that reads nothing holds little memory of the service, and nobody else waits for it. The answers of the calls that already run come on top: when many slow calls of one client can have large answers, limit how many of them run at once.
 
 ## Errors of the Build
 
