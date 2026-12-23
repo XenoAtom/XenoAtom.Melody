@@ -4,6 +4,8 @@
     <TargetFramework>net11.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
+    <!-- MSTest blocks one thread of the pool for each test that runs, up to one per processor. When most memory of the PC is used, .NET adds others so slowly that all tests stand still for up to a minute. -->
+    <ThreadPoolMinThreads>128</ThreadPoolMinThreads>
   </PropertyGroup>
 
   <ItemGroup>
@@ -13,6 +15,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\XenoAtom.Melody.Builder\XenoAtom.Melody.Builder.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Contracts\XenoAtom.Melody.Contracts.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Probe\XenoAtom.Melody.Probe.csproj" />
     <ProjectReference Include="..\XenoAtom.Qmp\XenoAtom.Qmp.csproj" />
     <ProjectReference Include="..\XenoAtom.Qmp.McpServer\XenoAtom.Qmp.McpServer.csproj" />
   </ItemGroup>

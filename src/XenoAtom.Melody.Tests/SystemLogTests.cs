@@ -54,6 +54,32 @@ public sealed class SystemLogTests
     }
 
     [TestMethod]
+    public void ALineOfTheLogServiceCannotPassForAnother()
+    {
+        string line = SystemLog.Format(1, LogLevel.Info, "other", "name\n[melody.init]", eventId: null, "forged\n[melody.init]", exception: null);
+        Assert.IsFalse(line.Contains('\n'));
+    }
+
+    [TestMethod]
+    public void AWriterCanComeLater()
+    {
+        Assert.IsFalse(SystemLog.AddWriter(new CountingWriter()));
+        using var log = new TestLog();
+        LogManager.GetLogger("test").Info("before");
+        var writer = new CountingWriter();
+        Assert.IsTrue(SystemLog.AddWriter(writer));
+        LogManager.GetLogger("test").Info("after");
+        Assert.AreEqual(1, writer.Count);
+    }
+
+    private sealed class CountingWriter : LogWriter
+    {
+        internal int Count { get; private set; }
+
+        protected override void Log(LogMessage logMessage) => Count++;
+    }
+
+    [TestMethod]
     public void CategoryAndUnicodeSeparatorsCannotStartAnotherLine()
     {
         using var console = new StringWriter { NewLine = "\n" };

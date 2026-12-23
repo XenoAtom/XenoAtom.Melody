@@ -34,15 +34,22 @@ public sealed record VmScreenshot(string Path, int ColorCount);
 public sealed class MelodyVm : IAsyncDisposable
 {
     private const int MaxStartAttempts = 5;
+
+    // Before the arguments of the test, so that it can have another value.
+    private const string ConfirmSoon = "melody.confirm_sec=1";
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan UpdateTimeout = TimeSpan.FromMinutes(2);
 
+    // Until the end of the start of the machine.
+    private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(60);
+
     private readonly VmTestFolder _testFolder;
     private readonly QemuRunner _runner;
     private readonly QmpClient _qmp;
     private readonly int _timeoutFactor;
+    private readonly VmRpc _rpc;
     private int _screenshotCount;
     private int _disposed;
 
@@ -61,6 +68,7 @@ public sealed class MelodyVm : IAsyncDisposable
             TimeoutFactor = _timeoutFactor,
             CancellationToken = testFolder.CancellationToken,
         });
+        _rpc = new VmRpc(token => ConnectAsync(runner.Plan.RpcEndpoint!, token), Console.ThrowIfEnded, CallTimeout * _timeoutFactor);
     }
 
     /// <summary>
@@ -109,9 +117,10 @@ public sealed class MelodyVm : IAsyncDisposable
         var testFolder = VmTestFolder.Current;
         if (testFolder.HasRunningVm) throw new InvalidOperationException("A machine of this test still runs. End it before you start another one.");
         var image = options.Image ?? await VmImage.Default;
+        options = options with { KernelArguments = [ConfirmSoon, .. options.KernelArguments] };
         if (options.Firmware == VmFirmware.Uefi) await options.Disk!.SetMachineArgumentsAsync(options.KernelArguments);
 
-        await VmRun.Current.Slots.WaitAsync(testFolder.CancellationToken);
+        await VmRun.Current.Slots.WaitAsync(options.IsLongTest, testFolder.CancellationToken);
         try
         {
             var vm = await StartCoreAsync(options, image, testFolder);
@@ -132,6 +141,31 @@ public sealed class MelodyVm : IAsyncDisposable
     {
         using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
         await _qmp.SystemResetAsync(timeout.Token);
+    }
+
+    /// <summary>
+    /// Presses the power button. System stops everything and switches the machine off.
+    /// </summary>
+    public async Task PressPowerButtonAsync()
+    {
+        using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
+        await _qmp.SystemPowerdownAsync(timeout.Token);
+    }
+
+    /// <summary>
+    /// Waits until the machine has switched itself off.
+    /// </summary>
+    /// <param name="limit">How long it may take.</param>
+    /// <exception cref="AssertFailedException">It still runs. The message has the last lines of the console.</exception>
+    public async Task WaitForPowerOffAsync(TimeSpan limit)
+    {
+        limit *= _timeoutFactor;
+        var clock = Stopwatch.StartNew();
+        while (_runner.IsRunning)
+        {
+            if (clock.Elapsed > limit) throw new AssertFailedException($"The machine still runs after {limit.TotalSeconds:0} s.{Environment.NewLine}{Console.LastLines()}");
+            await Task.Delay(50, _testFolder.CancellationToken);
+        }
     }
 
     /// <summary>
@@ -165,6 +199,13 @@ public sealed class MelodyVm : IAsyncDisposable
     }
 
     /// <summary>
+    /// Gets a client for a service of the machine, with all permissions. It can be used at once: the first call waits until System runs.
+    /// </summary>
+    /// <typeparam name="T">The interface of the contract. Its methods cannot send descriptors.</typeparam>
+    /// <returns>The client. It goes on after the service, System or the machine has started again.</returns>
+    public T Open<T>() where T : class => _rpc.Open<T>();
+
+    /// <summary>
     /// Has System write the copy of the system that does not run, from <see cref="VmOptions.SecondDisk"/>. After a success, the machine
     /// restarts to try it once.
     /// </summary>
@@ -177,7 +218,7 @@ public sealed class MelodyVm : IAsyncDisposable
         using var timeout = CreateTimeout(UpdateTimeout * _timeoutFactor);
         var stream = await ConnectAsync(DevChannelEndpoint, timeout.Token);
         await using var client = new MelodyGuestChannelClient(stream);
-        return await client.UpdateAsync("/dev/vdb", extraArguments, timeout.Token);
+        return await client.UpdateAsync("/dev/vdb", $"{ConfirmSoon} {extraArguments}".TrimEnd(), timeout.Token);
     }
 
     /// <summary>
@@ -207,6 +248,7 @@ public sealed class MelodyVm : IAsyncDisposable
             try
             {
                 await TryKeepLastScreenAsync();
+                await _rpc.DisposeAsync();
                 await _qmp.DisposeAsync();
                 await Console.DisposeAsync();
             }
@@ -236,7 +278,7 @@ public sealed class MelodyVm : IAsyncDisposable
                     ?? throw new InvalidOperationException("QEMU has no UEFI firmware here.")
                 : null;
             var folder = testFolder.NewVmFolder();
-            var ports = options.FindPorts(3);
+            var ports = options.FindPorts(4);
             var devOptions = VmRun.Current.CreateOptions(Path.GetDirectoryName(image.Files.KernelPath)!);
             devOptions.VmStateDirectory = folder;
             devOptions.DiskImagePath = options.Disk?.Path;
@@ -244,7 +286,7 @@ public sealed class MelodyVm : IAsyncDisposable
             if (!isUefi) devOptions.ExtraKernelArguments = string.Join(' ', options.KernelArguments);
             devOptions.MemoryMiB = options.MemoryMiB;
             devOptions.CpuCount = options.CpuCount;
-            (devOptions.QmpPort, devOptions.SerialPort, devOptions.DevChannelPort) = (ports[0], ports[1], ports[2]);
+            (devOptions.QmpPort, devOptions.SerialPort, devOptions.DevChannelPort, devOptions.RpcPort) = (ports[0], ports[1], ports[2], ports[3]);
 
             var reason = new StringWriter();
             var files = isUefi ? image.Files with { UefiDiskPath = options.Disk!.Path } : image.Files;

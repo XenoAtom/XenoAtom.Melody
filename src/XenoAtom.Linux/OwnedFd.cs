@@ -197,6 +197,12 @@ public sealed class OwnedFd : SafeHandle
     public override bool IsInvalid => handle.ToInt64() < 0;
 
     /// <summary>
+    /// Gets or sets whether the thread pool closes the descriptor, so that <see cref="SafeHandle.Dispose()"/> returns at once and never tells about an error.
+    /// The last close of some files waits, for example until the disk has freed a large deleted one. This is for a descriptor that somebody else has chosen.
+    /// </summary>
+    public bool ClosesInBackground { get; set; }
+
+    /// <summary>
     /// Gets the raw numeric file descriptor without acquiring a lease.
     /// Prefer <see cref="Borrow"/> for all syscall invocations so the descriptor cannot be closed concurrently.
     /// </summary>
@@ -319,10 +325,15 @@ public sealed class OwnedFd : SafeHandle
             return true;
         }
 
-        int rc = _closeOverride is not null
-            ? _closeOverride(rawFd)
-            : (int)LinuxSyscall.CloseRaw(rawFd);
+        if (ClosesInBackground)
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(static state => state.Owner.Close(state.RawFd), (Owner: this, RawFd: rawFd), preferLocal: false);
+            return true;
+        }
 
+        int rc = Close(rawFd);
         return rc == 0 || !LinuxError.IsErrorReturn(rc);
     }
+
+    private int Close(int rawFd) => _closeOverride is not null ? _closeOverride(rawFd) : (int)LinuxSyscall.CloseRaw(rawFd);
 }

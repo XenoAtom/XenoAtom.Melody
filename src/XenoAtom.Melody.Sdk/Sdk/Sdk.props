@@ -12,6 +12,15 @@
     Inside of the repository of Melody, a project imports the two files by their path, as in samples/Clock.
     See doc/02-services/01-writing-a-service.md.
   -->
+
+  <!--
+    Where this build writes XenoAtom.Melody.Sdk itself. Here, before Directory.Build.props, ArtifactsPath can only come from the command line or the environment,
+    and then all projects have it. A value that the project or its Directory.Build.props sets later is for this project alone.
+  -->
+  <PropertyGroup>
+    <MelodySdkArtifactsPath>$(ArtifactsPath)</MelodySdkArtifactsPath>
+  </PropertyGroup>
+
   <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
 
   <PropertyGroup>

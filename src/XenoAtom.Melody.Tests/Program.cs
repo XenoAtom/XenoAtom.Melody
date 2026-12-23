@@ -1,0 +1,251 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Buffers.Binary;
+using System.Text;
+using XenoAtom.Linux;
+using XenoAtom.Linux.IO;
+using XenoAtom.Linux.Net;
+using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Tests;
+
+// ServiceSandboxTests starts this assembly as a service. The test runner does not use this method.
+return OperatingSystem.IsLinux() ? SandboxProbe.Run() : 1;
+
+namespace XenoAtom.Melody.Tests
+{
+    /// <summary>
+    /// A program in the sandbox of a service. It does what a request on its control connection says, and answers with the error number of
+    /// the kernel: 0 if the sandbox allows it.
+    /// </summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("linux")]
+    internal static unsafe class SandboxProbe
+    {
+        private static OwnedFd? s_received;
+
+        internal static int Run()
+        {
+            var control = new BorrowedFd(ComponentSupervisor.ServiceControlFd);
+            byte[] buffer = new byte[4096];
+            while (true)
+            {
+                using UnixRecvResult request = UnixSocket.RecvMsg(control, buffer, maxFds: 1, MsgFlags.None).ThrowIfError("receive a request");
+                if (request.BytesReceived == 0) return 0;
+                if (request.ReceivedFds.Count > 0) s_received = new OwnedFd(request.ReceivedFds[0].Detach());
+
+                string[] words = Encoding.UTF8.GetString(buffer, 0, request.BytesReceived).Split(' ');
+                string answer;
+                try
+                {
+                    answer = Do(words[0], words[1..]);
+                }
+                catch (Exception ex)
+                {
+                    answer = $"{ex.GetType().Name}: {ex.Message}";
+                }
+
+                UnixSocket.SendMsg(control, Encoding.UTF8.GetBytes(answer)).ThrowIfError("answer");
+                if (words[0] == "throw") throw new InvalidOperationException(string.Join(' ', words[1..]));
+                if (words[0] == "hang")
+                {
+                    while (true)
+                    {
+                    }
+                }
+            }
+        }
+
+        private static string Print(string text)
+        {
+            Console.Error.WriteLine(text);
+            return "0";
+        }
+
+        private static string Do(string command, string[] args) => command switch
+        {
+            "hang" or "throw" => "0",
+            "print" => Print(string.Join(' ', args)),
+            "read" => File.ReadAllText(args[0]),
+            "list" => string.Join(' ', Directory.GetFileSystemEntries(args[0]).Select(Path.GetFileName).Order(StringComparer.Ordinal)),
+            "links" => string.Join('\n', Directory.GetFileSystemEntries(args[0]).Select(static path => $"{Path.GetFileName(path)} {new FileInfo(path).LinkTarget}")),
+            "environment" => string.Join('\n', Environment.GetEnvironmentVariables().Keys.Cast<string>().Order(StringComparer.Ordinal).Select(static key => $"{key}={Environment.GetEnvironmentVariable(key)}")),
+            "open" => Open(args[0], int.Parse(args[1])),
+            "ioctl" => Ioctl(args[0], args.Length > 1 ? nint.Parse(args[1]) : 0x5401), // TCGETS: a file that is no terminal answers ENOTTY, unless Landlock refuses the call before.
+            "fill" => Fill(int.Parse(args[0])),
+            "mkdir" => WithPath(args[0], static path => LinuxSyscall.Syscall3(LinuxSyscallId.MkdirAt, -100, path, 0x1C0)),
+            "execute" => Execute(args[0]),
+            "call" => Call(Enum.Parse<LinuxSyscallId>(args[0]), [.. args[1..].Select(nint.Parse)]),
+            "bind" => Listen(int.Parse(args[0]), int.Parse(args[1]), int.Parse(args[2]), listen: false),
+            "listen" => Listen(int.Parse(args[0]), int.Parse(args[1]), int.Parse(args[2]), listen: true),
+            "connect" => Connect(2, int.Parse(args[0]), Address(2, int.Parse(args[1]))),
+            "connect-unix" => Connect(1, int.Parse(args[0]), UnixAddress(args[1])),
+            "send-unix" => SendTo(UnixAddress(args[0])),
+            "set-time" => SetTime(),
+            "abort-connections" => AbortConnections(int.Parse(args[0])),
+            "received-read" => WithReceived(static fd => { byte* buffer = stackalloc byte[8192]; return LinuxSyscall.Syscall3(LinuxSyscallId.Read, fd, (nint)buffer, 8192); }),
+            "received-write" => WithReceived(static fd => { byte text = (byte)'x'; return LinuxSyscall.Syscall3(LinuxSyscallId.Write, fd, (nint)(&text), 1); }),
+            "received-fill" => FillReceived(int.Parse(args[0])),
+            "received-reopen" => Open($"/proc/self/fd/{s_received!.DangerousGetRawFd()}", int.Parse(args[0])),
+            _ => throw new ArgumentException(command),
+        };
+
+        private static string Error(nint result) => (result < 0 ? -result : 0).ToString();
+
+        private static string Call(LinuxSyscallId id, nint[] args)
+        {
+            Array.Resize(ref args, 6);
+            return Error(LinuxSyscall.Syscall6(id, args[0], args[1], args[2], args[3], args[4], args[5]));
+        }
+
+        private static string WithReceived(Func<int, nint> use)
+        {
+            using FdLease lease = s_received!.Borrow();
+            return Error(use(lease.RawFd));
+        }
+
+        private static nint OpenRaw(string path, int flags)
+        {
+            fixed (byte* name = Encoding.UTF8.GetBytes(path + '\0')) return LinuxSyscall.Syscall4(LinuxSyscallId.OpenAt, -100, (nint)name, flags, 0x180);
+        }
+
+        private static string Open(string path, int flags)
+        {
+            nint fd = OpenRaw(path, flags);
+            if (fd >= 0) LinuxSyscall.Syscall1(LinuxSyscallId.Close, fd);
+            return Error(fd);
+        }
+
+        // Uses so many MiB of memory.
+        private static string Fill(int size)
+        {
+            new Span<byte>(System.Runtime.InteropServices.NativeMemory.Alloc((nuint)size << 20), size << 20).Fill(1);
+            return "0";
+        }
+
+        private static string FillReceived(int size)
+        {
+            byte[] data = new byte[1 << 20];
+            string answer = "0";
+            for (int i = 0; i < size && answer == "0"; i++)
+            {
+                answer = WithReceived(fd =>
+                {
+                    fixed (byte* start = data) return LinuxSyscall.Syscall3(LinuxSyscallId.Write, fd, (nint)start, data.Length);
+                });
+            }
+            return answer;
+        }
+
+        private static string Ioctl(string path, nint command)
+        {
+            nint fd = OpenRaw(path, 0);
+            if (fd < 0) return $"open {Error(fd)}";
+            byte* buffer = stackalloc byte[256];
+            nint result = LinuxSyscall.Syscall3(LinuxSyscallId.Ioctl, fd, command, (nint)buffer);
+            LinuxSyscall.Syscall1(LinuxSyscallId.Close, fd);
+            return Error(result);
+        }
+
+        private static string Execute(string path)
+        {
+            File.WriteAllText(path, "no program");
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            try
+            {
+                using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = false })!;
+                return "0";
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                return ex.NativeErrorCode.ToString();
+            }
+        }
+
+        private static string WithPath(string path, Func<nint, nint> use)
+        {
+            fixed (byte* name = Encoding.UTF8.GetBytes(path + '\0')) return Error(use((nint)name));
+        }
+
+        private static byte[] Address(int family, int port)
+        {
+            byte[] address = new byte[family == 2 ? 16 : 28]; // struct sockaddr_in and sockaddr_in6, with the address that means any
+            BinaryPrimitives.WriteUInt16LittleEndian(address, (ushort)family);
+            BinaryPrimitives.WriteUInt16BigEndian(address.AsSpan(2), (ushort)port);
+            return address;
+        }
+
+        // A name that starts with '@' is an abstract one.
+        private static byte[] UnixAddress(string name) => [1, 0, .. Encoding.UTF8.GetBytes(name.Replace('@', '\0'))];
+
+        // Port -1 is a listen without bind.
+        private static string Listen(int family, int type, int port, bool listen)
+        {
+            nint fd = LinuxSyscall.Syscall3(LinuxSyscallId.Socket, family, type, 0);
+            if (fd < 0) return $"socket {Error(fd)}";
+            nint result = 0;
+            if (port >= 0)
+            {
+                byte[] address = Address(family, port);
+                fixed (byte* data = address) result = LinuxSyscall.Syscall3(LinuxSyscallId.Bind, fd, (nint)data, address.Length);
+            }
+
+            if (listen && result >= 0)
+            {
+                result = LinuxSyscall.Syscall2(LinuxSyscallId.Listen, fd, 1);
+                if (result < 0) result = -1000 + result; // Tells which call was refused.
+            }
+
+            LinuxSyscall.Syscall1(LinuxSyscallId.Close, fd);
+            return Error(result);
+        }
+
+        private static string Connect(int family, int type, byte[] address)
+        {
+            nint fd = LinuxSyscall.Syscall3(LinuxSyscallId.Socket, family, type, 0);
+            if (fd < 0) return $"socket {Error(fd)}";
+            nint result;
+            fixed (byte* data = address) result = LinuxSyscall.Syscall3(LinuxSyscallId.Connect, fd, (nint)data, address.Length);
+            LinuxSyscall.Syscall1(LinuxSyscallId.Close, fd);
+            return Error(result);
+        }
+
+        private static string SendTo(byte[] address)
+        {
+            nint fd = LinuxSyscall.Syscall3(LinuxSyscallId.Socket, 1, 2 /* SOCK_DGRAM */, 0);
+            if (fd < 0) return $"socket {Error(fd)}";
+            byte text = 1;
+            nint result;
+            fixed (byte* data = address) result = LinuxSyscall.Syscall6(LinuxSyscallId.SendTo, fd, (nint)(&text), 1, 0, (nint)data, address.Length);
+            LinuxSyscall.Syscall1(LinuxSyscallId.Close, fd);
+            return Error(result);
+        }
+
+        // How many descriptors are left after connections that the program ended with a reset, as a server does.
+        private static string AbortConnections(int port)
+        {
+            int before = CountSockets();
+            for (int i = 0; i < 5; i++)
+            {
+                var socket = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+                socket.Connect(System.Net.IPAddress.Loopback, port);
+                socket.Close(0);
+            }
+
+            return (CountSockets() - before).ToString();
+
+            static int CountSockets() => Directory.GetFileSystemEntries("/proc/self/fd").Count(static path => new FileInfo(path).LinkTarget?.StartsWith("socket:", StringComparison.Ordinal) == true);
+        }
+
+        // Sets the time to what it is.
+        private static string SetTime()
+        {
+            long* time = stackalloc long[2];
+            TimeSpan now = DateTime.UtcNow - DateTime.UnixEpoch;
+            (time[0], time[1]) = ((long)now.TotalSeconds, now.Ticks % TimeSpan.TicksPerSecond * 100);
+            string first = Error(LinuxSyscall.Syscall2(LinuxSyscallId.ClockSetTime, 0, (nint)time));
+            time[1] /= 1000; // struct timeval
+            return $"{first} {Error(LinuxSyscall.Syscall2(LinuxSyscallId.SetTimeOfDay, (nint)time, 0))}";
+        }
+    }
+}

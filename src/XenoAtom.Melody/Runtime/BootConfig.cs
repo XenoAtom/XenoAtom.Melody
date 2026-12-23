@@ -26,8 +26,11 @@ public enum MelodyBootMode
 /// </summary>
 public sealed class BootConfig
 {
-    /// <summary>Default readiness grace period in seconds.</summary>
-    public const int DefaultGraceSeconds = 30;
+    /// <summary>Default time in seconds until Stage 2 has to be ready, with <see cref="DefaultConfirmSeconds"/>.</summary>
+    public const int DefaultGraceSeconds = 90;
+
+    /// <summary>Default time in seconds that everything has to work until Stage 2 is ready.</summary>
+    public const int DefaultConfirmSeconds = 30;
 
     /// <summary>Default maximum consecutive launch attempts for a pending generation before rollback.</summary>
     public const int DefaultMaxAttempts = 3;
@@ -70,12 +73,14 @@ public sealed class BootConfig
         string? testCrashGeneration = null,
         bool startInRecovery = false,
         BootCopy? copy = null,
-        int watchdogSeconds = DefaultWatchdogSeconds)
+        int watchdogSeconds = DefaultWatchdogSeconds,
+        int confirmSeconds = DefaultConfirmSeconds)
     {
         Mode = mode;
         Prebuilt = prebuilt ?? (mode != MelodyBootMode.SelfHost);
         ConsoleDevice = string.IsNullOrWhiteSpace(consoleDevice) ? null : consoleDevice;
         GraceSeconds = Math.Clamp(graceSeconds, MinGraceSeconds, MaxGraceSeconds);
+        ConfirmPeriod = TimeSpan.FromSeconds(Math.Clamp(confirmSeconds, 0, GraceSeconds / 2));
         DevChannelEnabled = devChannelEnabled;
         MaxAttempts = Math.Clamp(maxAttempts, 1, 10);
         RootDevice = string.IsNullOrWhiteSpace(rootDevice) ? null : rootDevice;
@@ -118,6 +123,12 @@ public sealed class BootConfig
 
     /// <summary>Gets the readiness grace timeout as a <see cref="TimeSpan"/>.</summary>
     public TimeSpan GracePeriod => TimeSpan.FromSeconds(GraceSeconds);
+
+    /// <summary>
+    /// Gets how long the required services and the display have to work until Stage 2 is ready and PID 1 confirms the generation
+    /// (<c>melody.confirm_sec=</c>). It is part of <see cref="GracePeriod"/>, and at most half of it: Stage 2 also needs time to start.
+    /// </summary>
+    public TimeSpan ConfirmPeriod { get; }
 
     /// <summary>
     /// Gets a value indicating whether the admin-equivalent virtio-serial dev channel
@@ -171,8 +182,8 @@ public sealed class BootConfig
     /// Gets which crash the boot must have, to check what follows it (<c>melody.test_crash=</c>). With <c>managed</c> or
     /// <c>native</c>, PID 1 crashes instead of starting Stage 2. With <c>hang</c>, it stops there. With <c>system-start</c>, Stage 2
     /// crashes before it is ready, each time. With <c>system-hang</c>, it never gets ready. With <c>system-ready</c>, it crashes one
-    /// second after it is ready, once per boot. With <c>log-service</c>, it then kills the log service instead, and with <c>kernel</c>
-    /// it brings the kernel down. With <c>update-1</c> to <c>update-6</c>, it stops for ever after this step of an update.
+    /// second after it is ready, once per boot. With <c>system-freeze</c>, it then hangs instead, with <c>log-service</c> it kills the
+    /// log service, and with <c>kernel</c> it brings the kernel down. With <c>update-1</c> to <c>update-6</c>, it stops for ever after this step of an update.
     /// </summary>
     public string? TestCrash { get; }
 
@@ -253,6 +264,7 @@ public sealed class BootConfig
         string? testCrashGeneration = null;
         bool startInRecovery = false;
         int watchdogSec = DefaultWatchdogSeconds;
+        int confirmSec = DefaultConfirmSeconds;
 
         foreach (string token in tokens)
         {
@@ -325,6 +337,14 @@ public sealed class BootConfig
 
                     break;
 
+                case "melody.confirm_sec":
+                    if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedConfirm))
+                    {
+                        confirmSec = parsedConfirm;
+                    }
+
+                    break;
+
                 case "melody.dev_channel":
                     devChannel = ParseBoolFlag(value);
                     break;
@@ -369,7 +389,7 @@ public sealed class BootConfig
                 case "melody.test_crash":
                     int separator = value.IndexOf(',');
                     string crash = separator < 0 ? value : value[..separator];
-                    if (value is "managed" or "native" or "hang" || crash is "system-start" or "system-hang" or "system-ready" or "log-service" or "kernel" ||
+                    if (value is "managed" or "native" or "hang" || crash is "system-start" or "system-hang" or "system-ready" or "system-freeze" or "log-service" or "kernel" ||
                         crash is ['u', 'p', 'd', 'a', 't', 'e', '-', >= '1' and <= '6'])
                     {
                         testCrash = crash;
@@ -418,7 +438,8 @@ public sealed class BootConfig
             testCrashGeneration: testCrashGeneration,
             startInRecovery: startInRecovery,
             copy: BootCopy.Parse(raw.GetValueOrDefault("melody.copy"), raw.GetValueOrDefault("melody.esp")),
-            watchdogSeconds: watchdogSec);
+            watchdogSeconds: watchdogSec,
+            confirmSeconds: confirmSec);
     }
 
     private static bool ParseBoolFlag(string value) =>

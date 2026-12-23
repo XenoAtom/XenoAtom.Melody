@@ -79,6 +79,7 @@
     { "name": "socketpair", "csharpName": "SocketPair", "category": "net" },
     { "name": "setsockopt", "csharpName": "SetSockOpt", "category": "net" },
     { "name": "getsockopt", "csharpName": "GetSockOpt", "category": "net" },
+    { "name": "getpeername", "csharpName": "GetPeerName", "category": "net" },
     { "name": "clone3", "csharpName": "Clone3", "category": "process" },
     { "name": "execveat", "csharpName": "ExecveAt", "category": "process" },
     { "name": "exit_group", "csharpName": "ExitGroup", "category": "process" },

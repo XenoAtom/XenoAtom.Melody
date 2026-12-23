@@ -68,7 +68,7 @@ public static class DemoAppClient
             {
                 if (i + 1 < args.Length && int.TryParse(args[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out int cliFd) &&
                     cliFd >= 4) return cliFd;
-                throw new ArgumentException("IPC FD must be at least 4; slot 3 belongs to readiness.", nameof(args));
+                throw new ArgumentException("IPC FD must be at least 4.", nameof(args));
             }
         }
 

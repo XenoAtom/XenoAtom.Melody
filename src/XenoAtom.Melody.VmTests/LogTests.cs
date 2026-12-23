@@ -13,6 +13,8 @@ public sealed class LogTests : VmTest
     // The first message of PID 1, long before the disk is there.
     private const string FirstMessage = "[melody.init] [bootstrap] #1 ";
 
+    private const string Failure = "melody.log has failed: The process was ended by the signal 9 (SIGKILL).";
+
     [TestMethod]
     public async Task Stores_what_PID_1_said_before_the_disk()
     {
@@ -68,7 +70,7 @@ public sealed class LogTests : VmTest
         using var disk = VmDisk.CreateBlank();
         await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=system-hang", "melody.grace_sec=1"] }))
         {
-            await vm.Console.WaitForAsync("Started the log service");
+            await vm.Console.WaitForAsync("melody.log is ready");
             await vm.Console.WaitForAsync("melody-recovery> ");
         }
 
@@ -76,7 +78,7 @@ public sealed class LogTests : VmTest
 
         var log = await again.LogsAsync(-1);
         Assert.Contains("did not end normally", log);
-        Assert.Contains("Received SIGTERM; initiating clean Stage 2 shutdown.", log);
+        Assert.Contains("PID 1 ends this process: stop.", log);
         AssertOnce("Entering Stage 1 serial recovery console", log);
     }
 
@@ -85,14 +87,14 @@ public sealed class LogTests : VmTest
     {
         using var disk = VmDisk.CreateBlank();
         await using var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=log-service"] });
-        await vm.Console.WaitForAsync("The log service ended");
-        await vm.Console.WaitForAsync("Started the log service");
+        await vm.Console.WaitForAsync(Failure);
+        await vm.Console.WaitForAsync("melody.log is ready");
 
         var log = await vm.LogsAsync();
 
         // System wrote the second message while the service did not run.
         AssertOnce("Killing the log service as melody.test_crash=log-service asks", log);
-        AssertOnce("The log service ended", log);
+        AssertOnce(Failure, log);
         AssertOnce(FirstMessage, log);
     }
 

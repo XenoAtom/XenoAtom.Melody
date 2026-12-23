@@ -1,0 +1,17 @@
+<Project>
+  <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.props" />
+
+  <!-- The probe to which the image of the boot tests grants what it refuses to XenoAtom.Melody.ProbeService. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>MelodyService</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../XenoAtom.Melody.Contracts/XenoAtom.Melody.Contracts.csproj" />
+    <ProjectReference Include="../XenoAtom.Melody.Probe/XenoAtom.Melody.Probe.csproj" />
+  </ItemGroup>
+
+  <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.targets" />
+</Project>

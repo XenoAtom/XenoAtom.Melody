@@ -49,21 +49,6 @@ public sealed partial class BootstrapControllerTests
     }
 
     [TestMethod]
-    public async Task System_can_ask_for_a_restart_of_the_machine()
-    {
-        using var logs = new TestLog();
-        await using var boot = new CopyBoot("melody.copy=A");
-        boot.Store.RecordLaunchFailure("os-1", "ended");
-        boot.Platform.OnLaunchSystem = static (id, _) => new FakeSystemHandle(99, id, becomesReady: true, exitAfterReadyCode: BootstrapController.MachineRestartRequestedExitCode);
-
-        await boot.RunAsync("");
-
-        Assert.HasCount(1, boot.Platform.LaunchedGenerations);
-        Assert.AreEqual(RebootCommand.Restart, boot.Platform.ExecutedReboot);
-        Assert.AreEqual(0, boot.Store.LoadBootRecord(out _).ConfirmedFailures);
-    }
-
-    [TestMethod]
     public async Task Retry_gives_a_generation_its_attempts_again()
     {
         using var logs = new TestLog();

@@ -93,7 +93,7 @@ public sealed record ServiceManifest
     }
 
     /// <summary>Finds the first value that is not possible.</summary>
-    private string? FindProblem()
+    internal string? FindProblem()
     {
         // A null in the file reaches what cannot be null.
         if (Array.Exists(Provides, static contract => contract?.Hash is null) || Array.Exists(Use.Contracts, static contract => contract is null) || Array.Exists(Use.Devices, static device => device?.Class is null)) return "A value is null.";
@@ -107,27 +107,25 @@ public sealed record ServiceManifest
         if (Entry is null || !Entry.EndsWith(".dll", StringComparison.Ordinal) || Entry[0] is '.' or '-' || Entry.Any(static c => c is '/' or '\\' || char.IsControl(c))) return $"'{Entry}' is not the name of an assembly beside this file.";
         if (Provides.GroupBy(static contract => (contract.Contract, contract.Version.Major)).FirstOrDefault(static contracts => contracts.Count() > 1) is { } provided) return $"The service offers {provided.Key.Contract} {provided.Key.Major} twice.";
         if (Use.Contracts.GroupBy(static contract => (contract.Contract, contract.Version.Major)).FirstOrDefault(static contracts => contracts.Count() > 1) is { } used) return $"The service uses {used.Key.Contract} {used.Key.Major} twice.";
-        if (Provides.SelectMany(static contract => contract.Permissions.Keys).Concat(Use.Contracts.SelectMany(static contract => contract.Permissions)).Concat(Use.Devices.Select(static device => device.Class)).FirstOrDefault(static name => !IsWord(name)) is { } word)
+        if (Provides.SelectMany(static contract => contract.Permissions.Keys).Concat(Use.Contracts.SelectMany(static contract => contract.Permissions)).Concat(Use.Devices.Select(static device => device.Class)).FirstOrDefault(static name => !ServiceName.IsWord(name)) is { } word)
             return $"'{word}' is not the name of a permission or of a class of devices. It has only letters from a to z, digits and hyphens, and starts with a letter.";
         foreach (int port in Use.Network?.Listen ?? [])
         {
             if (port is < 1 or > 65535) return $"{port} is not a port. A port is a number from 1 to 65535.";
         }
-        foreach ((string name, int? value) in new[] { ("memory", Limits.MemoryMiB), ("processes", Limits.Processes), ("processor time", Limits.CpuPercent), ("open files", Limits.OpenFiles) })
-        {
-            if (value <= 0) return $"The limit for {name} is {value}. It has to be greater than 0.";
-        }
-        return null;
+        return Limits.FindProblem();
     }
-
-    private static bool IsWord(string? name) => name is { Length: > 0 and <= ServiceName.MaxLength } && name[0] is >= 'a' and <= 'z' && name.All(static c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-');
 
     private static bool IsLetterOrDigit(char c) => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9');
 
-    private static void LeaveOutWhatIsEmpty(JsonTypeInfo type)
+    /// <summary>Changes the type information so that empty values are not written.</summary>
+    internal static void LeaveOutWhatIsEmpty(JsonTypeInfo type)
     {
         foreach (JsonPropertyInfo property in type.Properties)
         {
+            // The reader refuses a file without it, also when it is empty.
+            if (property.IsRequired) continue;
+
             property.ShouldSerialize = static (_, value) => value switch
             {
                 null or false => false,
@@ -225,6 +223,16 @@ public sealed record ResourceLimits
 
     /// <summary>Gets the number of open files.</summary>
     public int? OpenFiles { get; init; }
+
+    /// <summary>Finds the first value that is not possible.</summary>
+    internal string? FindProblem()
+    {
+        foreach ((string name, int? value) in new[] { ("memory", MemoryMiB), ("processes", Processes), ("processor time", CpuPercent), ("open files", OpenFiles) })
+        {
+            if (value <= 0) return $"The limit for {name} is {value}. It has to be greater than 0.";
+        }
+        return null;
+    }
 }
 
 /// <summary>The part of a <c>service.json</c> that every format has.</summary>

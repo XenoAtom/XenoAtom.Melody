@@ -18,6 +18,8 @@ Run ordinary solution commands from `src` (or pass `src/XenoAtom.Melody.slnx`) s
 
 Place global `--offline`, `--arch x86_64|aarch64`, `--lock` and `--cache` options before the command. `dev` also accepts `--arch` after the command name.
 
+`dev`, `usb` and `build --with-managed-os` build the services of `XenoAtom.Melody.Image`. `--image-project <project>` builds those of [another image](../02-services/02-service-manager.md#the-services-of-an-image). It cannot be used with `--no-build`, which starts what is there.
+
 ## Image Pipeline
 
 ```mermaid
@@ -27,6 +29,7 @@ flowchart LR
     F --> N["Resolve native & .NET 11 runtime closure"]
     F --> B["Verified NativeAOT /init + shim"]
     S["Prebuilt XenoAtom.Melody.App + System + /melody/apps (or opt-in self-host sources)"] --> P["Managed CPIO / GPT / FAT32 packer"]
+    I["Image project: services, targets, grants"] -->|"boot-plan.json, policy.json, services"| P
     K --> P
     N --> P
     B --> P
@@ -51,7 +54,7 @@ flowchart LR
 
 - **Freestanding shim (`NativeShimBuilder`):** Compiles `src/native/xenoatom_linux/` with `zig cc -target <arch>-linux-musl -nostdlib -ffreestanding -fPIC -shared` and verifies zero `DT_NEEDED`, non-executable stack, RELRO+NOW, and `XENOLINUX_1.0` exports via `ElfInspector.AuditFreestandingShim`.
 - **Freestanding UEFI loader (`NativeUefiBootBuilder`):** Compiles `src/native/melody_boot/melody_boot.c` with `zig cc -target x86_64-uefi|aarch64-uefi -ffreestanding -nostdlib` into ~24 KiB `BOOTX64.EFI` / `BOOTAA64.EFI` and verifies PE32+, machine, `Subsystem.EfiApplication`, a file-backed executable entry point, a `DIR64` relocation and zero DLL imports via `LibObjectFile.PE`. The dev build checks the kernel's EFI subsystem, architecture and entry point separately.
-- **NativeAOT `/init` and `melody-log` (`NativeAotCrossBuilder`):** Extracts `ld-musl-<arch>.so.1` and `libgcc_s.so.1` directly from the cached Alpine `musl` and `libgcc` `.apk` packages, compiles a host-native Zig linker wrapper (`melody-zig-cc-<arch>`), and invokes `dotnet publish -r linux-musl-<arch> -p:PublishAot=true -p:DisableUnsupportedError=true -p:LinkerFlavor=lld` with `-nodefaultlibs -Wl,-dynamic-linker,/lib/ld-musl-<arch>.so.1`. `ValidateNativeProgramElf` verifies that each resulting ELF64 PIE carries the exact `PT_INTERP` and `DT_NEEDED: libc.musl-<arch>.so.1` required for `dlopen(libxenoatom_linux.so)` at runtime (verified on both Windows and Linux hosts, booting live in QEMU).[^aot]
+- **NativeAOT `/init` (`NativeAotCrossBuilder`):** Extracts `ld-musl-<arch>.so.1` and `libgcc_s.so.1` directly from the cached Alpine `musl` and `libgcc` `.apk` packages, compiles a host-native Zig linker wrapper (`melody-zig-cc-<arch>`), and invokes `dotnet publish -r linux-musl-<arch> -p:PublishAot=true -p:DisableUnsupportedError=true -p:LinkerFlavor=lld` with `-nodefaultlibs -Wl,-dynamic-linker,/lib/ld-musl-<arch>.so.1`. `ValidateNativeProgramElf` verifies that each resulting ELF64 PIE carries the exact `PT_INTERP` and `DT_NEEDED: libc.musl-<arch>.so.1` required for `dlopen(libxenoatom_linux.so)` at runtime (verified on both Windows and Linux hosts, booting live in QEMU).[^aot]
 - **Release seeds:** For CI reproducibility and immutable release builds, Linux CI can still publish and pin verified `/init` seeds alongside `substrate.lock.json`.
 
 ## Storage and UEFI
@@ -125,7 +128,7 @@ dotnet test -c Release --filter "TestCategory!=VM"   # everything else
 | :--- | :--- |
 | `MELODY_VM_TESTS=0` | The boot tests are inconclusive, as without QEMU |
 | `MELODY_VM_IMAGE=<folder>` | Use the image in the output folder of `dev` instead of building one. The tests that need an update still build it |
-| `MELODY_VM_COUNT=<n>` | How many VMs run at the same time. The default is one for every 5 logical processors, but at least 3 and at most 6. Three need up to 7 GiB of memory, six up to 11.5 GiB |
+| `MELODY_VM_COUNT=<n>` | How many VMs run at the same time. The default is one for every 5 logical processors, but at least 3 and at most 6. Three need up to 7 GiB of memory, six up to 11.5 GiB. |
 | `MELODY_VM_TIMEOUT_FACTOR=<n>` | Multiplies the limits of the waits (60 seconds) and of the build of an image (10 minutes), for a slow PC or a slow first download |
 
 A test is a method in a class that derives from `VmTest`:
@@ -142,10 +145,21 @@ await again.Console.WaitForAsync("melody-recovery> ");
 string status = await again.Console.RunAsync("status");
 ```
 
+- **Services:** The tests start the image of `XenoAtom.Melody.TestImage`, which has services for tests besides those of Melody. `vm.Open<IServices>()` gives the client of a contract, as a service gets one, and it goes on when System starts again:
+
+  ```csharp
+  IServices services = vm.Open<IServices>();
+  ServiceStatus log = (await services.ListAsync()).Single(static service => service.Id == "melody.log");
+  ```
+
+  The calls go over the virtio-serial port `org.xenoatom.melody.rpc`. System opens each connection as the caller `melody.developer`, which has all permissions. The port exists only with `melody.dev_channel=1`.
+- **Probes:** `test.probe` does on request what a bad service does: it opens a path, connects to an address, uses a capability, takes memory, hangs, crashes, or sends nonsense to System. `test.granted` is the same program with grants. So a test sees that something is refused, and that it is not only a mistake of the probe. `test.failing` never starts. It belongs to the target `broken`, for a version of the system that does not work.
+- **Times:** `MelodyVm.StartAsync` sets `melody.confirm_sec=1`, so that `Confirmed active generation` comes one second after everything works, and not after 30. `PressPowerButtonAsync()` presses the power button, and `WaitForPowerOffAsync(limit)` waits until the machine is off.
 - **UEFI:** The default is a direct start: QEMU starts the kernel itself. `VmDisk.FromImageAsync()` creates a disk with the boot loader and the image as copy A, and `Firmware = VmFirmware.Uefi` starts it like a real machine, about 2 seconds slower. The disk of an image is written once per run, and each `VmDisk` stores only its changes to it (qcow2). It also keeps the variables of the firmware until `ForgetFirmware()`. `EditEspAsync` changes files on its EFI system partition while no VM uses it, and `SecondDisk` attaches another disk. `MelodyVm.UpdateAsync()` [writes the other copy](02-boot-and-self-hosting.md#writing-the-other-copy) from that disk and restarts to try it. Its argument adds kernel parameters to the new copy, which makes a broken one out of a good image. `VmFirmware.DirectWithVariables` starts the kernel through the firmware, for a test that needs its variables and no disk.
 - **Waits:** Wait for a text, never for a time. `WaitForAsync` continues after its last match, so a second wait for the same text means its next occurrence. It fails after 60 seconds (six times longer with TCG), or at once when QEMU ends or the kernel panics, and shows the last 60 lines of the console. `RunAsync` uses one deadline for connecting to the serial input, typing the command and waiting for its reply; its timeout shows the console too.
+- **Long tests:** A test that takes about a minute or more sets `IsLongTest`. Its VMs get a free place first, so that the run does not end with this test alone.
 - **Failures:** A test that fails leaves `serial.log` and `screenshot.png` of each VM in `out/vm-tests/tests/<class>.<test>/` until the next run, and attaches them to its result.
-- **Faults:** The [kernel parameters for tests](02-boot-and-self-hosting.md#failures-of-pid-1) crash Stage 2 or open the recovery console. `VmImage.BuildAsync("label")` builds the same sources as another generation.
+- **Faults:** The [kernel parameters for tests](02-boot-and-self-hosting.md#failures-of-pid-1) crash Stage 2 or open the recovery console. `VmImage.BuildAsync("label")` builds the image of Melody, without the services for tests, as another generation.
 - **Isolation:** Each VM has its own ports, disk and folder. A checkout runs the boot tests once at a time: a second run waits. The image is built in `out/vm-tests/artifacts` and not in `obj/` of the projects, which `dotnet test` uses at the same time.
 - **Interrupted runs:** `QemuRunner` writes the process id and start time of QEMU to `qemu.pid`. The next run ends the QEMU processes that are still there, and no others.
 - **Linux tests:** `LinuxTestImage` packs the kernel of the image, BusyBox, a reduced .NET SDK and the output of the test projects into one initramfs, which runs them as PID 1. BusyBox is in the `linux-tests` package group of `substrate.lock.json`, which no image of Melody contains. The projects are the `LinuxTestProject` items of `XenoAtom.Melody.VmTests.csproj`. A test that is inconclusive there for an unexpected reason is a failure.

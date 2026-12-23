@@ -32,7 +32,7 @@ public sealed class MelodyVmTests : VmTest
             },
         });
 
-        Assert.AreEqual(4, attempts, "Each of the three ports was taken once.");
+        Assert.AreEqual(5, attempts, "Each of the four ports was taken once.");
         await vm.Console.WaitForAsync("Melody OS Stage 1 PID 1 starting");
     }
 

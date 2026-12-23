@@ -15,10 +15,11 @@
 extern "C" {
 #endif
 
-#define XENOLINUX_ABI_VERSION 2u
+#define XENOLINUX_ABI_VERSION 3u
 #define XENOLINUX_MAX_FD_MAPS 256u
 #define XENOLINUX_MAX_TARGET_FD 65535
 #define XENOLINUX_MAX_RLIMITS 32u
+#define XENOLINUX_MAX_GROUPS 32u
 
 /**
  * Stage at which xenolinux_spawn failed.
@@ -88,11 +89,18 @@ typedef struct xenolinux_rlimit_entry {
 
 /**
  * Versioned native spawn specification passed to xenolinux_spawn.
- * Fixed layout on 64-bit little-endian x86_64 and aarch64 (168 bytes).
+ * Fixed layout on 64-bit little-endian x86_64 and aarch64 (184 bytes).
  *
  * mount_namespace_fd names the mount namespace that the child joins, or -1 to stay in the one of the
  * parent. Every path is resolved after that: exec_path, and working_directory (NULL to keep the root of the
  * joined namespace, or the inherited directory), which must be reachable with the credentials of the child.
+ *
+ * With XENOLINUX_SPAWN_FLAG_DROP_SUPPLEMENTARY_GROUPS the child has exactly the supplementary groups of
+ * groups, which are none when group_count is 0. Without the flag group_count must be 0.
+ *
+ * With XENOLINUX_SPAWN_FLAG_DROP_CAPS the program has exactly the capabilities of keep_caps_mask in its five
+ * sets, also as another user than root: they pass the change of the user and execve as ambient capabilities.
+ * The spawn fails with EPERM when the parent does not have one of them.
  */
 typedef struct xenolinux_spawn_spec {
     uint32_t struct_size;
@@ -123,6 +131,9 @@ typedef struct xenolinux_spawn_spec {
     const void* seccomp_insns;
     uint32_t seccomp_insn_count;
     uint32_t seccomp_flags;
+    const uint32_t* groups;
+    uint32_t group_count;
+    uint32_t reserved;
 } xenolinux_spawn_spec;
 
 /**

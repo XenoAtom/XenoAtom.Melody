@@ -35,14 +35,14 @@ public sealed class GuestTelemetryIntegrationTests
             RebuildExecutor = (_, _, _) => Task.FromResult(new GuestRebuildResult(true, "gen-next", 1, new string('x', 17 * 1024 * 1024))),
         });
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        Task<int> run = host.RunAsync(timeout.Token);
+        Task<SystemEnd> run = host.RunAsync(timeout.Token);
         try
         {
             await using var client = new McpClient(pair.ClientStream, leaveOpen: true);
             await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => client.RebuildAsync(null, true, timeout.Token));
             McpInspectResult inspect = await client.InspectAsync(false, timeout.Token);
             Assert.AreEqual("gen-oversized", inspect.Generation);
-            Assert.AreEqual(SystemExitCode.Success, host.ExitCode);
+            Assert.AreEqual(SystemEnd.Stop, host.End);
         }
         finally
         {
@@ -68,7 +68,7 @@ public sealed class GuestTelemetryIntegrationTests
             EnableLinuxInputDevices = false,
         });
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        Task<int> run = host.RunAsync(timeout.Token);
+        Task<SystemEnd> run = host.RunAsync(timeout.Token);
         try
         {
             await using var client = new McpClient(pair.ClientStream, leaveOpen: true);
@@ -82,10 +82,10 @@ public sealed class GuestTelemetryIntegrationTests
             if (failFlush)
             {
                 await stream.FlushExited.Task.WaitAsync(timeout.Token);
-                Assert.AreEqual(SystemExitCode.Success, host.ExitCode);
+                Assert.AreEqual(SystemEnd.Stop, host.End);
                 host.RequestShutdown();
             }
-            Assert.AreEqual((int)(failFlush ? SystemExitCode.Success : SystemExitCode.RebuildRequested),
+            Assert.AreEqual(failFlush ? SystemEnd.Stop : SystemEnd.Restart,
                 await run.WaitAsync(timeout.Token));
         }
         finally
@@ -111,7 +111,7 @@ public sealed class GuestTelemetryIntegrationTests
             UpdateExecutor = static (disk, extraArguments, _) => Task.FromResult(new GuestUpdateResult(disk == "/dev/vdb", $"{disk} with '{extraArguments}'")),
         });
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        Task<int> run = host.RunAsync(timeout.Token);
+        Task<SystemEnd> run = host.RunAsync(timeout.Token);
         await using var client = new McpClient(pair.ClientStream, leaveOpen: true);
 
         Assert.IsFalse((await client.UpdateAsync("/dev/vdc", cancellationToken: timeout.Token)).Succeeded);
@@ -120,7 +120,7 @@ public sealed class GuestTelemetryIntegrationTests
         var result = await client.UpdateAsync("/dev/vdb", "melody.recovery=1", timeout.Token);
         Assert.IsTrue(result.Succeeded);
         Assert.AreEqual("/dev/vdb with 'melody.recovery=1'", result.Message);
-        Assert.AreEqual((int)SystemExitCode.MachineRestartRequested, await run.WaitAsync(timeout.Token));
+        Assert.AreEqual(SystemEnd.Reboot, await run.WaitAsync(timeout.Token));
     }
 
     [TestMethod]
@@ -139,14 +139,12 @@ public sealed class GuestTelemetryIntegrationTests
         try
         {
             await using var pair = await ConnectedTcpPair.CreateAsync();
-            using var readinessStream = new MemoryStream();
             var swapchain = LavapipeDrmSwapchain.CreateHeadlessSoftware(1024, 600);
 
             using var host = new MelodySystemHost(new MelodySystemHostOptions
             {
                 GenerationId = "gen-e2e-99",
                 BootConfig = new BootConfig(mode: MelodyBootMode.SelfHost, devChannelEnabled: true),
-                ReadinessStream = readinessStream,
                 PolicyFilePath = null,
                 SourceRootDirectory = guestSrcRoot,
                 DevChannelStream = pair.ServerStream,
@@ -154,19 +152,19 @@ public sealed class GuestTelemetryIntegrationTests
                 EnableLinuxInputDevices = false,
                 ExitOnRebuildRequest = true,
                 FrameInterval = TimeSpan.FromMilliseconds(10),
-                LogQuery = static (boot, warningsOnly, count) => $"boot={boot} warnings={warningsOnly} count={count}",
+                LogQuery = static (boot, warningsOnly, count, _) => Task.FromResult($"boot={boot} warnings={warningsOnly} count={count}"),
             });
 
             using var runCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            Task<int> hostTask = host.RunAsync(runCts.Token);
+            Task<SystemEnd> hostTask = host.RunAsync(runCts.Token);
 
-            // Wait until host signals readiness.
-            for (int i = 0; i < 200 && !host.IsReadySignaled; i++)
+            // Wait until the host is ready.
+            for (int i = 0; i < 200 && !host.IsReady; i++)
             {
                 await Task.Delay(10, runCts.Token);
             }
 
-            Assert.IsTrue(host.IsReadySignaled);
+            Assert.IsTrue(host.IsReady);
 
             await using var mcpClient = new McpClient(pair.ClientStream, leaveOpen: true);
 
@@ -225,7 +223,7 @@ public sealed class GuestTelemetryIntegrationTests
             Assert.IsFalse(unknownTarget.Succeeded);
             Assert.IsFalse(hostTask.IsCompleted);
 
-            // 3. guest_rebuild returns full response frame AND triggers clean rebuild exit (75)!
+            // 3. guest_rebuild returns full response frame AND triggers a clean end for the rebuild!
             McpRebuildResult rebuild = await mcpClient.RebuildAsync(
                 target: "XenoAtom.Melody.System",
                 restartAfterBuild: true,
@@ -234,8 +232,8 @@ public sealed class GuestTelemetryIntegrationTests
             Assert.IsTrue(rebuild.Succeeded);
             Assert.AreEqual("gen-e2e-99", rebuild.Generation);
 
-            int exitCode = await hostTask.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.AreEqual((int)SystemExitCode.RebuildRequested, exitCode);
+            SystemEnd end = await hostTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.AreEqual(SystemEnd.Restart, end);
         }
         finally
         {
@@ -269,9 +267,9 @@ public sealed class GuestTelemetryIntegrationTests
             });
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            Task<int> hostTask = host.RunAsync(cts.Token);
+            Task<SystemEnd> hostTask = host.RunAsync(cts.Token);
 
-            for (int i = 0; i < 200 && !host.IsReadySignaled; i++)
+            for (int i = 0; i < 200 && !host.IsReady; i++)
             {
                 await Task.Delay(10, cts.Token);
             }
@@ -290,9 +288,9 @@ public sealed class GuestTelemetryIntegrationTests
             await Assert.ThrowsExactlyAsync<InvalidOperationException>(() =>
                 mcpClient.RebuildAsync(target: "XenoAtom.Melody.System", restartAfterBuild: true, cancellationToken: cts.Token));
 
-            host.RequestShutdown(SystemExitCode.Success);
-            int exitCode = await hostTask.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.AreEqual((int)SystemExitCode.Success, exitCode);
+            host.RequestShutdown();
+            SystemEnd end = await hostTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.AreEqual(SystemEnd.Stop, end);
         }
         finally
         {

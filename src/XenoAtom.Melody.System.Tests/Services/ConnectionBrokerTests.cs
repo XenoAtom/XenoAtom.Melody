@@ -1,0 +1,564 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Runtime.CompilerServices;
+using XenoAtom.JsonRpc;
+using XenoAtom.Linux;
+using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Services;
+using XenoAtom.Melody.SystemHost;
+
+namespace XenoAtom.Melody.System.Tests;
+
+/// <summary>Each test runs with connections in memory, and on Linux with sockets.</summary>
+[TestClass]
+[DoNotParallelize]
+public sealed class ConnectionBrokerTests
+{
+    private const string Log = "melody.log";
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task FirstCall_StartsTheProviderAndWaitsForIt(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        BrokerClient client = CreateClient(new ContractRight(Log, 1, ["read"]));
+        var isReady = new TaskCompletionSource();
+        machine.Harness.Launcher.Prepare = process => process.OnStart = () => isReady.Task;
+
+        Task<LogBoot[]> boots = ReadAsync(machine.Open<ILog>(client).ListBootsAsync());
+        await machine.UntilAsync(() => machine.Harness.Launcher.Processes.Count == 1);
+        Assert.AreEqual(1, await machine.RunAsync(broker => broker.GetWaitingCount(Log)));
+        Assert.IsFalse(boots.IsCompleted);
+
+        isReady.SetResult();
+        Assert.HasCount(1, await boots.WaitAsync(ManagerHarness.Timeout));
+        Assert.AreEqual(0, await machine.RunAsync(broker => broker.GetWaitingCount(Log)));
+        Assert.AreEqual((client.Id, Log), (await machine.RunAsync(broker => broker.GetPairs())).Single());
+
+        // The provider learns who calls, and only what the image has granted for this contract.
+        Assert.AreEqual("a.client", machine.Caller!.Component);
+        Assert.AreEqual(950u, machine.Caller.User);
+        CollectionAssert.AreEqual(new[] { "melody.log/read" }, machine.Caller.Permissions);
+        ServiceExplanation explanation = await machine.Harness.RunAsync(manager => manager.Explain(Log, 0));
+        Assert.AreEqual("demand", explanation.Reason);
+        Assert.AreEqual("a.client", explanation.RequestedBy);
+    }
+
+    [TestMethod]
+    [DataRow(false, "melody.log", 1)]
+    [DataRow(true, "melody.log", 1)]
+    [DataRow(false, "melody.services", 2)]
+    [DataRow(false, "melody.nothing", 1)]
+    [DataRow(false, "", int.MinValue)]
+    [DataRow(true, "\0\n../é", 0)]
+    public async Task ContractWithoutAGrant_IsDenied(bool isReal, string contract, int version)
+    {
+        await using var machine = new Machine(isReal);
+        BrokerClient client = CreateClient(new ContractRight("melody.services", 1, []), new ContractRight("other.log", 1, ["read"]));
+        JsonRpcException exception = await machine.GetEndAsync(client, contract, version);
+        Assert.AreEqual(JsonRpcErrorCodes.Denied, exception.Code);
+        Assert.IsEmpty(machine.Harness.Launcher.Processes, "Somebody without a grant can start nothing.");
+        await machine.UntilAsync(() => client.ConnectionCount == 0);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ContractThatNobodyOffers_IsNotFound(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await machine.GetEndAsync(new BrokerClient("melody.developer", 0, null), "melody.nothing", 1)).Code);
+        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await machine.GetEndAsync(new BrokerClient("melody.developer", 0, null), Log, 2)).Code);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task FailedStart_EndsTheClientsThatWait(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        machine.Harness.Launcher.Prepare = static process => process.OnStart = static () => FakeProcess.Fail("The disk is full.");
+        BrokerClient client = CreateClient(new ContractRight(Log, 1, []));
+        JsonRpcException exception = await machine.GetEndAsync(client, Log, 1);
+        Assert.AreEqual(JsonRpcErrorCodes.Unavailable, exception.Code);
+        Assert.Contains("The disk is full.", exception.Message);
+        await machine.UntilAsync(() => client.ConnectionCount == 0);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ServiceThatHasFailed_IsRefusedAtOnce(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        machine.Harness.Launcher.Prepare = static _ => throw new InvalidOperationException("No memory.");
+        for (int i = 0; i < 5; i++)
+        {
+            Assert.AreEqual(JsonRpcErrorCodes.Unavailable, (await machine.GetEndAsync(CreateClient(new ContractRight(Log, 1, [])), Log, 1)).Code);
+            await machine.Harness.AdvanceAsync(2);
+        }
+        Assert.AreEqual(ServiceState.Failed, await machine.Harness.GetStateAsync(Log));
+        JsonRpcException exception = await machine.GetEndAsync(CreateClient(new ContractRight(Log, 1, [])), Log, 1);
+        Assert.AreEqual(JsonRpcErrorCodes.Unavailable, exception.Code);
+        Assert.Contains("No memory.", exception.Message);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ProviderThatCrashes_ReachesItsClients(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+
+        // As with a descriptor that is still on its way when the process dies: nobody has read it, and only System can end the connection.
+        machine.Harness.Launcher.Prepare = static process => process.OnAccept = static (_, _, _, _) => Task.CompletedTask;
+        BrokerClient client = CreateClient(new ContractRight(Log, 1, []));
+        JsonRpcConnection connection = machine.Connect(client, Log, 1);
+        await machine.UntilAsync(() => machine.Harness.Launcher.Processes.Count == 1);
+        await machine.Harness.SettleAsync();
+        Assert.IsFalse(connection.Completion.IsCompleted);
+
+        await machine.Harness.ProcessAsync(Log, static process => process.End(signal: 11));
+        await connection.Completion.WaitAsync(ManagerHarness.Timeout);
+        Assert.AreEqual(0, client.ConnectionCount);
+
+        // The next connection goes to the next process.
+        machine.Harness.Launcher.Prepare = null;
+        Task<LogBoot[]> boots = ReadAsync(machine.Open<ILog>(CreateClient(new ContractRight(Log, 1, ["read"]))).ListBootsAsync());
+        await machine.Harness.AdvanceAsync(1);
+        Assert.HasCount(1, await boots.WaitAsync(ManagerHarness.Timeout));
+        Assert.HasCount(2, machine.Harness.Launcher.Processes);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task StopOfAProvider_LetsItAnswer(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        var stop = new TaskCompletionSource();
+        machine.Harness.Launcher.Prepare = process => process.OnStop = async (process, _) =>
+        {
+            await stop.Task;
+            process.End(exitCode: 0);
+        };
+        var answer = new TaskCompletionSource();
+        machine.BeforeAnswer = answer.Task;
+        Task<LogBoot[]> boots = ReadAsync(machine.Open<ILog>(CreateClient(new ContractRight(Log, 1, ["read"]))).ListBootsAsync());
+        await machine.UntilAsync(() => machine.Calls == 1);
+
+        Task stopped = machine.Harness.RunAsync(static manager => { _ = manager.StopAsync(Log); });
+        await stopped;
+        Assert.AreEqual(ServiceState.Stopping, await machine.Harness.GetStateAsync(Log));
+        answer.SetResult();
+        Assert.HasCount(1, await boots.WaitAsync(ManagerHarness.Timeout));
+        stop.SetResult();
+        await machine.UntilAsync(() => machine.Harness.Manager.List().Single().State == ServiceState.Stopped);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ProviderThatStops_GetsNoNewConnection(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        var stop = new TaskCompletionSource();
+        machine.Harness.Launcher.Prepare = process => process.OnStop = async (process, _) =>
+        {
+            await stop.Task;
+            process.End(exitCode: 0);
+        };
+        await machine.Harness.RunAsync(static manager => { _ = manager.StartAsync(Log, "test"); });
+        await machine.UntilAsync(() => machine.Harness.Manager.GetReadyProcess(Log) is not null);
+        await machine.Harness.RunAsync(static manager => { _ = manager.StopAsync(Log); });
+        Assert.AreEqual(ServiceState.Stopping, await machine.Harness.GetStateAsync(Log));
+
+        // Its calls would end with the process, and nobody would know whether they ran.
+        Task<LogBoot[]> boots = ReadAsync(machine.Open<ILog>(CreateClient(new ContractRight(Log, 1, ["read"]))).ListBootsAsync());
+        await machine.UntilAsync(() => machine.Broker.GetWaitingCount(Log) == 1);
+        await machine.Harness.SettleAsync();
+        Assert.IsNull(machine.Caller);
+        Assert.HasCount(1, machine.Harness.Launcher.Processes);
+
+        stop.SetResult();
+        Assert.HasCount(1, await boots.WaitAsync(ManagerHarness.Timeout));
+        Assert.HasCount(2, machine.Harness.Launcher.Processes);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ProviderThatHangs_LosesItsClientsAtOnce(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        machine.Harness.Launcher.Prepare = static process =>
+        {
+            process.OnPing = FakeProcess.Never;
+            process.IsAbortIgnored = true;
+            process.OnAccept = static (_, _, _, _) => Task.CompletedTask;
+        };
+        JsonRpcConnection connection = machine.Connect(CreateClient(new ContractRight(Log, 1, [])), Log, 1);
+        await machine.UntilAsync(() => machine.Harness.Launcher.Processes.Count == 1);
+        while (await machine.Harness.GetStateAsync(Log) == ServiceState.Ready)
+        {
+            Assert.IsFalse(connection.Completion.IsCompleted);
+            await machine.Harness.AdvanceAsync(1);
+        }
+
+        // Without another second: it has the time to stop only when somebody has asked it to.
+        await connection.Completion.WaitAsync(ManagerHarness.Timeout);
+        Assert.IsFalse(machine.Harness.Launcher.Last(Log).HasEnded);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task RefusalThatCannotBeSent_StillEndsTheConnection(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        var isReady = new TaskCompletionSource();
+        machine.Harness.Launcher.Prepare = process => process.OnStart = () => isReady.Task;
+        BrokerClient client = CreateClient(new ContractRight(Log, 1, []));
+        JsonRpcConnection first = machine.Connect(client, Log, 1);
+        JsonRpcConnection second = machine.Connect(client, Log, 1);
+        await machine.UntilAsync(() => client.ConnectionCount == 2);
+
+        // Only the first one, so the second one still learns the reason.
+        machine.Sockets.FailingTransports = 1;
+        isReady.SetException(new JsonRpcException(ServiceErrorCodes.StartFailed, "The disk is full."));
+        await first.Completion.WaitAsync(ManagerHarness.Timeout);
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => second.Completion.WaitAsync(ManagerHarness.Timeout));
+        Assert.Contains("The disk is full.", exception.Message);
+        await machine.UntilAsync(() => client.ConnectionCount == 0);
+
+        // Many of them do not use up the places of the client.
+        machine.Sockets.FailingTransports = ConnectionBroker.MaxConnectionsOfClient * 2;
+        for (int i = 0; i < ConnectionBroker.MaxConnectionsOfClient; i++)
+        {
+            await machine.Connect(client, "melody.nothing", 1).Completion.WaitAsync(ManagerHarness.Timeout);
+        }
+        Assert.AreEqual(0, client.ConnectionCount);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ProviderThatTakesNoConnection_IsUnavailable(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        machine.Harness.Launcher.Prepare = static process => process.OnAccept = static (_, _, _, _) => FakeProcess.Fail("Too much waits.", JsonRpcErrorCodes.Exhausted);
+        BrokerClient client = CreateClient(new ContractRight(Log, 1, []));
+        Assert.AreEqual(JsonRpcErrorCodes.Unavailable, (await machine.GetEndAsync(client, Log, 1)).Code);
+        await machine.UntilAsync(() => client.ConnectionCount == 0);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task EndThatIsStillSent_StaysOpen(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+
+        // The provider reads nothing at the moment, so the message with the descriptor waits. If the descriptor were closed now, the message could not leave, and the provider would lose
+        // its connection to System because of a client.
+        var isSent = new TaskCompletionSource();
+        OwnedFd? end = null;
+        machine.Harness.Launcher.Prepare = process => process.OnAccept = (_, _, _, connection) =>
+        {
+            end = connection;
+            return isSent.Task;
+        };
+        BrokerClient client = CreateClient(new ContractRight(Log, 1, []));
+        JsonRpcConnection connection = machine.Connect(client, Log, 1);
+        await machine.UntilAsync(() => end is not null);
+        await connection.CloseAsync();
+        await machine.UntilAsync(() => machine.Broker.GetPairs().Length == 0);
+        Assert.IsFalse(end!.IsClosed);
+        Assert.AreEqual(1, client.ConnectionCount, "It is still an open file of System because of this client.");
+
+        isSent.SetResult();
+        await machine.UntilAsync(() => end.IsClosed);
+        Assert.AreEqual(0, client.ConnectionCount);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ClientThatEnds_IsForgotten(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        BrokerClient client = CreateClient(new ContractRight(Log, 1, []));
+        var isReady = new TaskCompletionSource();
+        machine.Harness.Launcher.Prepare = process => process.OnStart = () => isReady.Task;
+
+        JsonRpcConnection waiting = machine.Connect(client, Log, 1);
+        await machine.UntilAsync(() => client.ConnectionCount == 1);
+        await waiting.CloseAsync();
+        await machine.UntilAsync(() => client.ConnectionCount == 0);
+
+        JsonRpcConnection used = machine.Connect(client, Log, 1);
+        isReady.SetResult();
+        await machine.UntilAsync(() => machine.Caller is not null);
+        Assert.HasCount(1, await machine.RunAsync(broker => broker.GetPairs()));
+        await used.CloseAsync();
+        await machine.UntilAsync(() => client.ConnectionCount == 0);
+        Assert.IsEmpty(await machine.RunAsync(broker => broker.GetPairs()));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task EndOfAClient_EndsItsConnectionsToSystem(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        BrokerClient client = CreateClient(new ContractRight("melody.services", 1, [])), other = CreateClient(new ContractRight("melody.services", 1, []));
+        JsonRpcConnection connection = machine.Connect(client, "melody.services", 1);
+        IServices services = machine.Open<IServices>(other);
+        Assert.HasCount(1, await connection.GetClient<IServices>().ListAsync());
+        await services.ListAsync();
+
+        await machine.RunAsync(broker =>
+        {
+            broker.EndClient(client);
+            return 0;
+        });
+        await connection.Completion.WaitAsync(ManagerHarness.Timeout);
+        await machine.UntilAsync(() => client.ConnectionCount == 0);
+        Assert.HasCount(1, await services.ListAsync());
+        Assert.AreEqual(1, other.ConnectionCount);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task OnlySoManyConnections_WaitForOneProvider(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        machine.Harness.Launcher.Prepare = static process => process.OnStart = FakeProcess.Never;
+        BrokerClient greedy = CreateClient(new ContractRight(Log, 1, []));
+        for (int i = 0; i < ConnectionBroker.MaxWaitingOfClient; i++) machine.Connect(greedy, Log, 1);
+        Assert.AreEqual(JsonRpcErrorCodes.Exhausted, (await machine.GetEndAsync(greedy, Log, 1)).Code);
+
+        // The others still have their places, until all are taken.
+        while (await machine.RunAsync(broker => broker.GetWaitingCount(Log)) < ConnectionBroker.MaxWaiting) machine.Connect(CreateClient(new ContractRight(Log, 1, [])), Log, 1);
+        Assert.AreEqual(JsonRpcErrorCodes.Exhausted, (await machine.GetEndAsync(CreateClient(new ContractRight(Log, 1, [])), Log, 1)).Code);
+        Assert.AreEqual(ConnectionBroker.MaxWaiting, await machine.RunAsync(broker => broker.GetWaitingCount(Log)));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ClientWithManyConnections_TakesNoMoreFiles(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        BrokerClient client = CreateClient(new ContractRight("melody.services", 1, []));
+        for (int i = 0; i < ConnectionBroker.MaxConnectionsOfClient; i++) machine.Connect(client, "melody.services", 1);
+        await machine.UntilAsync(() => client.ConnectionCount == ConnectionBroker.MaxConnectionsOfClient);
+
+        // Without a reason, because that would also need a file.
+        await machine.Connect(client, "melody.services", 1).Completion.WaitAsync(ManagerHarness.Timeout);
+        await machine.Connect(client, "melody.nothing", 1).Completion.WaitAsync(ManagerHarness.Timeout);
+        Assert.AreEqual(ConnectionBroker.MaxConnectionsOfClient, client.ConnectionCount);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DescriptorThatIsNoConnection_IsClosed(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        OwnedFd other = machine.Sockets.CreateOther();
+        BrokerClient client = CreateClient(new ContractRight(Log, 1, []));
+        await machine.RunAsync(broker =>
+        {
+            Assert.AreEqual(JsonRpcErrorCodes.InvalidParams, Assert.ThrowsExactly<JsonRpcException>(() => broker.Open(client, Log, 1, other)).Code);
+            return 0;
+        });
+        Assert.IsTrue(other.IsClosed);
+        Assert.AreEqual(0, client.ConnectionCount);
+        Assert.IsEmpty(machine.Harness.Launcher.Processes);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task Services_AreOfferedBySystem(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        IServices services = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, [])));
+        Assert.AreEqual(Log, (await services.ListAsync()).Single().Id);
+
+        // Everybody can look, but not change anything.
+        foreach (Func<Task> call in new Func<Task>[] { () => services.StartAsync(Log), () => services.StopAsync(Log), () => services.RestartAsync(Log), () => services.PowerOffAsync(), () => services.RebootAsync() })
+        {
+            JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(call);
+            Assert.AreEqual(JsonRpcErrorCodes.Denied, exception.Code);
+        }
+        Assert.IsEmpty(machine.Harness.Launcher.Processes);
+        Assert.IsEmpty(machine.Ended);
+
+        // One permission is not the other one.
+        IServices control = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, ["control"])));
+        Assert.AreEqual(JsonRpcErrorCodes.Denied, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => control.PowerOffAsync())).Code);
+        await using IAsyncEnumerator<ServiceStatus[]> states = control.WatchAsync().GetAsyncEnumerator();
+        Assert.IsTrue(await states.MoveNextAsync());
+        Assert.AreEqual(ServiceState.Stopped, states.Current.Single().State);
+        await control.StartAsync(Log);
+        while (states.Current.Single().State != ServiceState.Ready) Assert.IsTrue(await states.MoveNextAsync().AsTask().WaitAsync(ManagerHarness.Timeout));
+        ServiceExplanation explanation = await control.ExplainAsync(Log);
+        Assert.AreEqual("hand", explanation.Reason);
+        Assert.AreEqual("a.client", explanation.RequestedBy);
+        Assert.AreEqual(Log, (await control.GetBootTraceAsync()).Services.Single().Service);
+        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => control.ExplainAsync("melody.nothing"))).Code);
+        await control.StopAsync(Log);
+
+        IServices power = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, ["power"])));
+        await power.RebootAsync();
+        await power.PowerOffAsync();
+        CollectionAssert.AreEqual(new[] { "restart by a.client", "off by a.client" }, machine.Ended);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task EndOfTheBroker_EndsAllConnections(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        machine.Harness.Launcher.Prepare = static process => process.OnStart = FakeProcess.Never;
+        BrokerClient client = CreateClient(new ContractRight(Log, 1, []), new ContractRight("melody.services", 1, []));
+        JsonRpcConnection waiting = machine.Connect(client, Log, 1);
+        JsonRpcConnection own = machine.Connect(client, "melody.services", 1);
+        await machine.UntilAsync(() => client.ConnectionCount == 2);
+        await machine.RunAsync(static broker =>
+        {
+            broker.Dispose();
+            return 0;
+        });
+        await waiting.Completion.WaitAsync(ManagerHarness.Timeout);
+        await own.Completion.WaitAsync(ManagerHarness.Timeout);
+        await machine.Connect(client, Log, 1).Completion.WaitAsync(ManagerHarness.Timeout);
+    }
+
+    private static BrokerClient CreateClient(params ContractRight[] contracts) => new("a.client", 950, contracts);
+
+    private static async Task<T[]> ReadAsync<T>(IAsyncEnumerable<T> items)
+    {
+        var result = new List<T>();
+        await foreach (T item in items) result.Add(item);
+        return [.. result];
+    }
+
+    /// <summary>The real manager and the real broker. Only the processes, and in memory the sockets, are played.</summary>
+    private sealed class Machine : IAsyncDisposable, ILog
+    {
+        private readonly ServiceLoop _clients;
+        private readonly List<JsonRpcConnection> _connections = [];
+        private readonly ConnectionBroker _broker;
+
+        internal Machine(bool isReal)
+        {
+            // First, because it ends the test where there are no sockets, and a loop that nobody stops would keep the process alive.
+            Sockets = TestSockets.Create(isReal);
+            _clients = ServiceLoop.Start("clients");
+            ServiceEntry log = ManagerHarness.Service(Log);
+            log = log with { Manifest = log.Manifest with { Provides = [log.Manifest.Provides[0] with { Permissions = new() { ["read"] = PermissionLevel.Sensitive, ["add-source"] = PermissionLevel.Restricted } }] } };
+            Harness = new ManagerHarness(log);
+            _broker = new ConnectionBroker(new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget { Services = [Log] } }, Services = [log] }, Harness.Manager, Sockets, Harness.Time);
+            Harness.Launcher.Created = process => process.OnAccept = Accept;
+            Harness.Manager.Loop.InvokeAsync(() =>
+            {
+                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, (isRestart, by) =>
+                {
+                    Ended.Add($"{(isRestart ? "restart" : "off")} by {by}");
+                }));
+                return Task.CompletedTask;
+            }).GetAwaiter().GetResult();
+        }
+
+        internal TestSockets Sockets { get; }
+
+        internal ManagerHarness Harness { get; }
+
+        internal ConnectionBroker Broker => _broker;
+
+        internal ServiceCaller? Caller { get; private set; }
+
+        internal int Calls { get; private set; }
+
+        internal Task BeforeAnswer { get; set; } = Task.CompletedTask;
+
+        internal List<string> Ended { get; } = [];
+
+        internal JsonRpcConnection Connect(BrokerClient client, string contract, int version)
+        {
+            (IJsonRpcTransport own, OwnedFd end) = Sockets.CreatePair(_clients);
+            var connection = new JsonRpcConnection(own);
+            lock (_connections) _connections.Add(connection);
+            connection.Start();
+            Harness.Manager.Loop.Post(_ => _broker.Open(client, contract, version, end), null);
+            return connection;
+        }
+
+        internal T Open<T>(BrokerClient client) where T : class => Connect(client, JsonRpcContract<T>.Info.Name, JsonRpcContract<T>.Info.Version).GetClient<T>();
+
+        /// <summary>Opens a contract, and waits for the reason of the end.</summary>
+        internal Task<JsonRpcException> GetEndAsync(BrokerClient client, string contract, int version) =>
+            Assert.ThrowsExactlyAsync<JsonRpcException>(() => Connect(client, contract, version).Completion.WaitAsync(ManagerHarness.Timeout));
+
+        internal async Task<T> RunAsync<T>(Func<ConnectionBroker, T> action)
+        {
+            T result = default!;
+            await Harness.RunAsync(_ => { result = action(_broker); });
+            return result;
+        }
+
+        /// <summary>Waits for something that other threads do. The condition runs on the loop of the manager.</summary>
+        internal async Task UntilAsync(Func<bool> condition, [CallerArgumentExpression(nameof(condition))] string text = "")
+        {
+            for (long end = Environment.TickCount64 + (long)ManagerHarness.Timeout.TotalMilliseconds; !await RunAsync(_ => condition());)
+            {
+                Assert.IsLessThan(end, Environment.TickCount64, text);
+                await Task.Delay(1);
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await RunAsync(static broker =>
+            {
+                broker.Dispose();
+                return 0;
+            });
+            foreach (JsonRpcConnection connection in _connections.ToArray()) await connection.CloseAsync();
+            await Harness.DisposeAsync();
+            _clients.Stop();
+            await _clients.Ended;
+        }
+
+        private Task Accept(string contract, int version, ServiceCaller caller, OwnedFd end)
+        {
+            Caller = caller;
+            var connection = new JsonRpcConnection(Sockets.Accept(_clients, end), new JsonRpcOptions { State = caller, Authorize = authorization => caller.HasPermission(authorization.Permission) });
+            lock (_connections) _connections.Add(connection);
+            connection.Serve<ILog>(this);
+            connection.Start();
+            return Task.CompletedTask;
+        }
+
+        public async IAsyncEnumerable<LogBoot> ListBootsAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            Calls++;
+            await BeforeAnswer;
+            yield return new LogBoot(0, DateTimeOffset.UnixEpoch, null, "7.1.3");
+        }
+
+        public IAsyncEnumerable<LogEntry> QueryAsync(LogQuery query, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public IAsyncEnumerable<LogEntry> FollowAsync(LogQuery query, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task AddSourceAsync(LogSource source, OwnedFd socket, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+}

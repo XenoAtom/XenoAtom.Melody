@@ -383,6 +383,7 @@ public sealed class QemuRunner : IAsyncDisposable, IDisposable
         {
             TryDeleteSocketFile(_plan.DevChannelEndpoint);
         }
+        if (_plan.RpcEndpoint is not null) TryDeleteSocketFile(_plan.RpcEndpoint);
     }
 
     private void TryDeleteSocketFile(string endpoint)

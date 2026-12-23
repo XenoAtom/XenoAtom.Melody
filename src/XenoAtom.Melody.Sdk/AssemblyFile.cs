@@ -117,6 +117,9 @@ internal static class AttributeValues
     /// <summary>Gets an argument of the constructor.</summary>
     internal static T Get<T>(this CustomAttributeValue<string> attribute, int index) => (T)attribute.FixedArguments[index].Value!;
 
+    /// <summary>Gets an argument of the constructor that is an array.</summary>
+    internal static T[] GetArray<T>(this CustomAttributeValue<string> attribute, int index) => ToArray<T>(attribute.Get<ImmutableArray<CustomAttributeTypedArgument<string>>>(index));
+
     /// <summary>Gets a property, or a default value if it was not set.</summary>
     internal static T Get<T>(this CustomAttributeValue<string> attribute, string property, T defaultValue)
     {
@@ -125,6 +128,7 @@ internal static class AttributeValues
     }
 
     /// <summary>Gets a property that is an array, or an empty array.</summary>
-    internal static T[] GetArray<T>(this CustomAttributeValue<string> attribute, string property) =>
-        attribute.Get(property, ImmutableArray<CustomAttributeTypedArgument<string>>.Empty).Select(static item => (T)item.Value!).ToArray();
+    internal static T[] GetArray<T>(this CustomAttributeValue<string> attribute, string property) => ToArray<T>(attribute.Get(property, ImmutableArray<CustomAttributeTypedArgument<string>>.Empty));
+
+    private static T[] ToArray<T>(ImmutableArray<CustomAttributeTypedArgument<string>> values) => values.Select(static item => (T)item.Value!).ToArray();
 }

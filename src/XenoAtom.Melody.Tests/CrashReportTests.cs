@@ -181,6 +181,17 @@ public sealed class CrashReportTests
     [DataRow("0::/melody/-12345678\n", null)]
     [DataRow("0::/\n", null)]
     [DataRow("0::/other/melody/melody.demo-0a1b2c3d\n", null)]
+    [DataRow("0::/melody/system/melody.clock\n", "melody.clock")]
+    [DataRow("0::/melody/system/melody.clock-1/nested\n", "melody.clock-1")]
+    [DataRow("0::/melody/system\n", null)]
+    [DataRow("0::/melody/system/\n", null)]
+    [DataRow("0::/melody/system/../x\n", null)]
+    [DataRow("0::/melody/system/melody.clock (deleted)\n", null)]
+    [DataRow("0::/melody-last/melody.log-7\n", "melody.log")]
+    [DataRow("0::/melody-last/melody.log-0a1b2c3d/nested\n", "melody.log")]
+    [DataRow("0::/melody-last/melody.log\n", null)]
+    [DataRow("0::/melody-last/melody.log-\n", null)]
+    [DataRow("0::/melody-last/-7\n", null)]
     [DataRow("", null)]
     public void Component_ComesFromTheCgroup(string cgroup, string? expected) =>
         Assert.AreEqual(expected, CrashReporter.ParseComponent(cgroup));

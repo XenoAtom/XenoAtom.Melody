@@ -20,9 +20,9 @@ using XenoAtom.UnixTools;
 namespace XenoAtom.Melody.Builder.Native;
 
 /// <summary>
-/// Cross-compiles Stage 1 NativeAOT (<c>XenoAtom.Melody.Bootstrap</c>) and publishes Stage 2 managed
-/// assemblies (<c>XenoAtom.Melody.System</c>, <c>XenoAtom.Melody.DemoApp</c>) for Linux musl targets
+/// Cross-compiles NativeAOT programs such as Stage 1 (<c>XenoAtom.Melody.Bootstrap</c>) for Linux musl targets
 /// directly from Windows, macOS, or Linux using the cached Zig toolchain and Alpine musl/libgcc packages.
+/// <see cref="Stage2Publisher"/> builds the managed programs.
 /// </summary>
 public static class NativeAotCrossBuilder
 {
@@ -65,7 +65,7 @@ public static class NativeAotCrossBuilder
     };
 
     /// <summary>
-    /// Cross-publishes a project of the OS, such as <c>/init</c> or the log service, as a dynamically linked Linux musl
+    /// Cross-publishes a project of the OS, such as <c>/init</c>, as a dynamically linked Linux musl
     /// NativeAOT PIE executable using the cached Zig toolchain and Alpine <c>musl</c>/<c>libgcc</c> libraries.
     /// </summary>
     /// <param name="projectPath">Full path to the project. Its executable has the name of the project file.</param>
@@ -189,110 +189,20 @@ public static class NativeAotCrossBuilder
         return fullOutput;
     }
 
-    /// <summary>
-    /// Publishes framework-dependent Stage 2 managed assemblies (<c>XenoAtom.Melody.System</c> and
-    /// <c>XenoAtom.Melody.DemoApp</c>) into isolated <c>system/</c> and <c>demoapp/</c> subdirectories beneath
-    /// <paramref name="outputDirectory"/> so <see cref="Runtime.MelodySharedFrameworkPacker"/> can construct the
-    /// layered <c>XenoAtom.Melody.App</c> shared framework and clean per-app packages.
-    /// </summary>
-    public static async Task<(string SystemDirectory, string DemoAppDirectory)> PublishStage2SplitAsync(
-        string repoRoot,
-        string outputDirectory,
-        TargetArchitecture architecture,
-        string? artifactsDirectory,
-        bool offline,
-        Logger logger,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(repoRoot);
-        ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
-        ArgumentNullException.ThrowIfNull(logger);
+    /// <summary>Gets the properties of MSBuild for all projects of an image, as <c>dotnet publish</c> sets them for its options.</summary>
+    /// <param name="artifactsDirectory">The value of <c>--artifacts-path</c>, which <c>dotnet msbuild</c> does not have, or <see langword="null"/>.</param>
+    internal static string[] GetReleaseProperties(string? artifactsDirectory)
+        => artifactsDirectory is null ? ["-p:Configuration=Release"] : ["-p:Configuration=Release", $"-p:ArtifactsPath={Path.GetFullPath(artifactsDirectory)}"];
 
-        var fullOut = Path.GetFullPath(outputDirectory);
-        if (Directory.Exists(fullOut))
-        {
-            Directory.Delete(fullOut, recursive: true);
-        }
-
-        var systemDir = Path.Combine(fullOut, "system");
-        var demoAppDir = Path.Combine(fullOut, "demoapp");
-        Directory.CreateDirectory(systemDir);
-        Directory.CreateDirectory(demoAppDir);
-
-        await PublishFrameworkDependentProjectAsync(
-            repoRoot,
-            Path.Combine(repoRoot, "src", "XenoAtom.Melody.System", "XenoAtom.Melody.System.csproj"),
-            systemDir,
-            architecture,
-            artifactsDirectory,
-            offline,
-            logger,
-            cancellationToken).ConfigureAwait(false);
-
-        await PublishFrameworkDependentProjectAsync(
-            repoRoot,
-            Path.Combine(repoRoot, "src", "XenoAtom.Melody.DemoApp", "XenoAtom.Melody.DemoApp.csproj"),
-            demoAppDir,
-            architecture,
-            artifactsDirectory,
-            offline,
-            logger,
-            cancellationToken).ConfigureAwait(false);
-
-        return (systemDir, demoAppDir);
-    }
-
-    /// <summary>
-    /// Publishes a single framework-dependent managed project for <paramref name="architecture"/> into <paramref name="outputDirectory"/>.
-    /// </summary>
-    public static async Task PublishFrameworkDependentProjectAsync(
-        string repoRoot,
-        string projectPath,
-        string outputDirectory,
-        TargetArchitecture architecture,
-        string? artifactsDirectory,
-        bool offline,
-        Logger logger,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(repoRoot);
-        ArgumentException.ThrowIfNullOrWhiteSpace(projectPath);
-        ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
-        ArgumentNullException.ThrowIfNull(logger);
-
-        if (!File.Exists(projectPath))
-        {
-            throw new FileNotFoundException($"Managed project not found: '{projectPath}'.", projectPath);
-        }
-
-        var rid = GetLinuxMuslRid(architecture);
-        var env = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
-            ["DOTNET_NOLOGO"] = "1",
-        };
-
-        logger.Info($"Publishing '{Path.GetFileNameWithoutExtension(projectPath)}' ({rid})...");
-        var args = new List<string>
-        {
-            "publish",
-            Path.GetFullPath(projectPath),
-            "-c", "Release",
-            "-r", rid,
-            "--no-self-contained",
-            "-p:RestoreIgnoreFailedSources=true",
-            "-o", Path.GetFullPath(outputDirectory),
-        };
-        AddArtifactsDirectory(args, artifactsDirectory);
-        if (offline)
-        {
-            args.Add("--no-restore");
-        }
-
-        var dotnetExe = ResolveDotNetExecutable();
-        var projectDir = Path.GetDirectoryName(Path.GetFullPath(projectPath))!;
-        await RunProcessAsync(dotnetExe, args, projectDir, env, cancellationToken).ConfigureAwait(false);
-    }
+    /// <summary>Runs <c>dotnet</c>.</summary>
+    /// <returns>What it wrote to its output.</returns>
+    internal static Task<string> RunDotNetAsync(IReadOnlyList<string> args, string workingDirectory, CancellationToken cancellationToken)
+        => RunProcessAsync(
+            ResolveDotNetExecutable(),
+            args,
+            workingDirectory,
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1", ["DOTNET_NOLOGO"] = "1" },
+            cancellationToken);
 
     private static void AddArtifactsDirectory(List<string> args, string? artifactsDirectory)
     {
@@ -594,7 +504,7 @@ public static class NativeAotCrossBuilder
         throw new InvalidDataException($"Symlink loop resolving Alpine sysroot file '{path}'.");
     }
 
-    internal static async Task RunProcessAsync(
+    internal static async Task<string> RunProcessAsync(
         string fileName,
         IReadOnlyList<string> args,
         string workingDirectory,
@@ -665,5 +575,7 @@ public static class NativeAotCrossBuilder
 
             throw new InvalidOperationException($"Command '{fileName} {string.Join(' ', args.Take(4))}...' failed with exit code {process.ExitCode}:{Environment.NewLine}{details}");
         }
+
+        return output.ToString();
     }
 }

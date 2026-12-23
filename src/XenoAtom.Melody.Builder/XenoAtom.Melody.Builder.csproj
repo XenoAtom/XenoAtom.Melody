@@ -11,6 +11,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="XenoAtom.Melody.Builder.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.VmTests" />
+    <Compile Include="..\XenoAtom.Melody.Sdk\AssemblyFile.cs" Link="Image\AssemblyFile.cs" />
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
     <PackageReference Include="LibObjectFile" />
     <PackageReference Include="LTRData.DiscUtils.Core" />

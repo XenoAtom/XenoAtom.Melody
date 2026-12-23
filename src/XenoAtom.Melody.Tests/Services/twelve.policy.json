@@ -1,0 +1,190 @@
+{
+  "format": 2,
+  "rules": [
+    {
+      "id": "melody.crash",
+      "uid": 902,
+      "signer": "image",
+      "contracts": [
+        "melody.services"
+      ],
+      "limits": {
+        "memoryMiB": 96,
+        "processes": 32,
+        "cpuPercent": 100,
+        "openFiles": 512
+      }
+    },
+    {
+      "id": "melody.dashboard",
+      "uid": 911,
+      "signer": "image",
+      "contracts": [
+        "melody.display",
+        "melody.log/read",
+        "melody.services/control"
+      ],
+      "limits": {
+        "memoryMiB": 96,
+        "processes": 32,
+        "cpuPercent": 100,
+        "openFiles": 512
+      }
+    },
+    {
+      "id": "melody.demo",
+      "uid": 913,
+      "signer": "image",
+      "devices": [
+        "gpu:write"
+      ],
+      "contracts": [
+        "melody.display"
+      ],
+      "limits": {
+        "memoryMiB": 96,
+        "processes": 32,
+        "cpuPercent": 100,
+        "openFiles": 512
+      }
+    },
+    {
+      "id": "melody.devices",
+      "uid": 903,
+      "signer": "image",
+      "limits": {
+        "memoryMiB": 96,
+        "processes": 32,
+        "cpuPercent": 100,
+        "openFiles": 512
+      }
+    },
+    {
+      "id": "melody.display",
+      "uid": 909,
+      "signer": "image",
+      "devices": [
+        "display:write"
+      ],
+      "contracts": [
+        "melody.input/read"
+      ],
+      "createScopes": [
+        "app"
+      ],
+      "limits": {
+        "memoryMiB": 512,
+        "processes": 64,
+        "cpuPercent": 200,
+        "openFiles": 512
+      }
+    },
+    {
+      "id": "melody.input",
+      "uid": 910,
+      "signer": "image",
+      "devices": [
+        "input"
+      ],
+      "contracts": [
+        "melody.devices",
+        "melody.services/power"
+      ],
+      "limits": {
+        "memoryMiB": 96,
+        "processes": 32,
+        "cpuPercent": 100,
+        "openFiles": 512
+      }
+    },
+    {
+      "id": "melody.log",
+      "uid": 901,
+      "signer": "image",
+      "kernelRights": [
+        "read-kernel-log"
+      ],
+      "limits": {
+        "memoryMiB": 96,
+        "processes": 32,
+        "cpuPercent": 100,
+        "openFiles": 512
+      }
+    },
+    {
+      "id": "melody.network",
+      "uid": 905,
+      "signer": "image",
+      "contracts": [
+        "melody.devices"
+      ],
+      "listenPorts": [
+        68,
+        546
+      ],
+      "limits": {
+        "memoryMiB": 96,
+        "processes": 32,
+        "cpuPercent": 100,
+        "openFiles": 512
+      }
+    },
+    {
+      "id": "melody.storage",
+      "uid": 904,
+      "signer": "image",
+      "limits": {
+        "memoryMiB": 64,
+        "processes": 32,
+        "cpuPercent": 100,
+        "openFiles": 64
+      }
+    },
+    {
+      "id": "melody.time",
+      "uid": 906,
+      "signer": "image",
+      "kernelRights": [
+        "set-time"
+      ],
+      "contracts": [
+        "melody.network"
+      ],
+      "network": true,
+      "limits": {
+        "memoryMiB": 96,
+        "processes": 32,
+        "cpuPercent": 100,
+        "openFiles": 512
+      }
+    },
+    {
+      "id": "melody.update",
+      "uid": 908,
+      "signer": "image",
+      "contracts": [
+        "melody.network"
+      ],
+      "limits": {
+        "memoryMiB": 256,
+        "processes": 32,
+        "cpuPercent": 100,
+        "openFiles": 512
+      }
+    },
+    {
+      "id": "sample.clock",
+      "uid": 912,
+      "signer": "image",
+      "contracts": [
+        "melody.time/set"
+      ],
+      "limits": {
+        "memoryMiB": 96,
+        "processes": 32,
+        "cpuPercent": 100,
+        "openFiles": 512
+      }
+    }
+  ]
+}

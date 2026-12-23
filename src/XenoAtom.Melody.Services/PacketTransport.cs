@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks.Sources;
 using XenoAtom.JsonRpc;
@@ -22,6 +23,9 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
     /// <summary>After so many packets in a row, the rest of the loop gets its turn.</summary>
     private const int MaxPacketsPerTurn = 64;
 
+    /// <summary>The same after this time, because the other side chooses how much work a packet is. The timers of the loop must not wait for it.</summary>
+    private static readonly TimeSpan s_maxTurn = TimeSpan.FromMilliseconds(2);
+
     private readonly ServiceLoop _loop;
     private readonly OwnedFd _socket;
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -31,6 +35,7 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
     private LoopWatch? _watch;
     private byte[]? _buffer;
     private int _packetCount;
+    private long _turnStart = Stopwatch.GetTimestamp();
 
     // The receive that waits. It ends on the loop, and the connection goes on right there. After an async method it would go on on the thread pool, because the loop is a SynchronizationContext.
     private readonly Action _onReadable;
@@ -89,7 +94,7 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
     {
         // The connection can come from another thread: when it starts, and after it has waited for the other side to read its answers.
         bool isOnLoop = _loop.IsCurrent;
-        if (isOnLoop && ++_packetCount <= MaxPacketsPerTurn && TryReceive(maxBytes, out JsonRpcMessage? message)) return new ValueTask<JsonRpcMessage?>(message);
+        if (isOnLoop && ++_packetCount <= MaxPacketsPerTurn && Stopwatch.GetElapsedTime(_turnStart) < s_maxTurn && TryReceive(maxBytes, out JsonRpcMessage? message)) return new ValueTask<JsonRpcMessage?>(message);
 
         _received.Reset();
         _maxBytes = maxBytes;
@@ -201,6 +206,7 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
         }
 
         _packetCount = 0;
+        _turnStart = Stopwatch.GetTimestamp();
         JsonRpcMessage? message;
         try
         {
@@ -279,6 +285,7 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
                         received.Dispose();
                         return true;
                     }
+
                     message = new JsonRpcMessage(_buffer.AsMemory(0, received.BytesReceived), received.ReceivedFds);
                     return true;
                 }

@@ -3,14 +3,9 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using Clock.Contracts;
 using Clock.Tests;
 using XenoAtom.JsonRpc;
-using XenoAtom.Linux;
-using XenoAtom.Linux.FileSystem;
-using XenoAtom.Linux.Process;
-using XenoAtom.Melody.Services.Control;
 
 namespace XenoAtom.Melody.Services.Tests;
 
@@ -22,7 +17,6 @@ public sealed class MelodyHostTests
     private const int CloseOnExec = 0x80000; // O_CLOEXEC
 
     private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(30);
-    private static readonly string s_dotnet = Path.GetFullPath(Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"));
 
     public required TestContext TestContext { get; init; }
 
@@ -126,7 +120,7 @@ public sealed class MelodyHostTests
     [TestMethod]
     public async Task ProgramThatSystemDidNotStart_TellsHowToTryIt()
     {
-        var start = new ProcessStartInfo(s_dotnet, [typeof(MelodyHostTests).Assembly.Location]) { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false };
+        var start = new ProcessStartInfo(ServiceProcess.DotNetPath, [typeof(MelodyHostTests).Assembly.Location]) { RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false };
         using var process = System.Diagnostics.Process.Start(start)!;
         string error = await process.StandardError.ReadToEndAsync(TestContext.CancellationToken);
         await process.WaitForExitAsync(TestContext.CancellationToken);
@@ -140,56 +134,5 @@ public sealed class MelodyHostTests
         process.Provide<IStore>("test.store", new FakeStore());
         await process.StartAsync("test.counter", ["test.store"]);
         return process;
-    }
-
-    /// <summary>A process with the socket of System as descriptor 3.</summary>
-    private sealed class ServiceProcess : TestSystem
-    {
-        private const int Kill = 9; // SIGKILL
-
-        private readonly SpawnResult _process;
-        private readonly Task<int> _ended;
-
-        internal ServiceProcess(string assembly)
-        {
-            using OwnedFd other = TakeOther();
-            using FdLease lease = other.Borrow();
-            using OwnedFd nothing = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/dev/null"u8, OpenHow.Create(OpenFlags.ReadWrite | OpenFlags.CloExec)).ThrowIfError("open /dev/null");
-            using FdLease input = nothing.Borrow();
-
-            // With the same settings as ComponentSupervisor.
-            _process = LinuxSpawn.Spawn(new SpawnOptions
-            {
-                ExecutablePath = s_dotnet,
-                Arguments = [s_dotnet, assembly],
-                Environment = ["DOTNET_EnableDiagnostics=0", "DOTNET_EnableWriteXorExecute=1", "PATH=/usr/bin:/bin", $"XENOATOM_LINUX_SHIM_PATH={Environment.GetEnvironmentVariable("XENOATOM_LINUX_SHIM_PATH")}"],
-                FdMappings = [new(input.Fd, 0), new(BorrowedFd.FromRaw(1), 1), new(BorrowedFd.FromRaw(2), 2), new(lease.Fd, MelodyHost.ControlFd)],
-            });
-            Assert.IsTrue(_process.IsSuccess, $"{_process.FailedStage}: {_process.Error}");
-            _ended = Task.Factory.StartNew(() =>
-            {
-                using FdLease process = _process.PidFd!.Borrow();
-                SigInfo info = PidFd.WaitId(process.Fd).ThrowIfError("waitid");
-                return info.ChildCode == ChildWaitCode.Exited ? info.Status : 128 + info.Status;
-            }, TaskCreationOptions.LongRunning);
-        }
-
-        internal int Id => _process.Pid;
-
-        internal Task StartAsync(string id, string[] contracts, bool isDevelopment = false) =>
-            Process.StartAsync(new StartInfo(id, "1.0.0", isDevelopment, StateDirectory: null, contracts, []), default).WaitAsync(s_timeout);
-
-        internal Task<int> WaitForExitAsync() => _ended.WaitAsync(s_timeout);
-
-        public override async ValueTask DisposeAsync()
-        {
-            using (FdLease process = _process.PidFd!.Borrow())
-            {
-                if (!_ended.IsCompleted) PidFd.SendSignal(process.Fd, Kill);
-            }
-            await _ended;
-            await base.DisposeAsync();
-            _process.Dispose();
-        }
     }
 }

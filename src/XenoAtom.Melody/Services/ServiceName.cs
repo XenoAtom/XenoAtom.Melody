@@ -45,4 +45,15 @@ public static class ServiceName
         }
         return words >= 2 && previous is not ('.' or '-');
     }
+
+    /// <summary>Checks the name of a permission, a class of devices or a target: one word, which starts with a letter from <c>a</c> to <c>z</c> and has only these letters, digits and hyphens.</summary>
+    internal static bool IsWord(string? name)
+    {
+        if (name is null || name.Length is 0 or > MaxLength || name[0] is < 'a' or > 'z') return false;
+        foreach (char c in name)
+        {
+            if (c is not ((>= 'a' and <= 'z') or (>= '0' and <= '9') or '-')) return false;
+        }
+        return true;
+    }
 }

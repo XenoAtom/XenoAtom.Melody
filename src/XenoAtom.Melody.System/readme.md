@@ -1,23 +1,26 @@
 # Melody Stage 2 / Track 3A
 
-`MelodySystemHost` owns the broker, input, display, readiness endpoint and optional
+`MelodySystemHost` owns the broker, input, display and optional
 development-channel server. `RunAsync` is a single-use lifecycle. `Initialize`
 and `StepOnce` support deterministic host tests; `DisposeAsync` (or `Dispose`)
 cancels and joins all work before releasing shared resources.
 
 ## Lifecycle contract
 
-- Readiness is exactly `MELODY_READY:<generationId>\n`, after broker setup,
-  display/console fallback, input initialization and the first rendered frame.
-  Failed readiness is a startup failure, not a successful signal. The inherited
-  pipe stays owned until teardown.
+- The host is ready after broker setup, display/console fallback, input
+  initialization and the first rendered frame. `Program` then tells `SystemServices`,
+  which says [`ready` to PID 1](../../doc/01-design/02-boot-and-self-hosting.md#link-between-pid-1-and-stage-2)
+  when the required services work too.
+- `RequestShutdown` takes the reason (`SystemEnd`), and the first one counts.
+  `RunAsync` returns it. The services end after the host, and the last message to
+  PID 1 says what happens next.
 - Self-test and demo requests coalesce while active. The original request's
   cancellation token and host lifetime cancel that work; cancellation propagates.
   With `ShowDemoApp`, the demo keeps submitting frames after its verification, so
   its request stays active until the app stops.
 - Teardown joins development handlers and verification workers, stops/reaps
   children (including descendants), revokes leases, releases client surfaces and
-  input/uevent FDs, then disposes renderer/swapchain, readiness and final logging.
+  input/uevent FDs, then disposes renderer/swapchain and final logging.
 - Virtio-serial is opened only when the boot configuration enables
   `melody.dev_channel=1`. Bootstrap's environment override accepts only `1`.
   An explicitly injected test stream may serve inspection when disabled, but
@@ -72,6 +75,6 @@ require VM acceptance.
 require `BootConfig.CanSelfHostRebuild` (`melody.mode=selfhost` without
 `melody.prebuilt=1`) unless a custom `RebuildExecutor` is injected. On standard
 and dev prebuilt images, rebuild requests are rejected cleanly with an explicit
-error instead of exiting with code 75. When `CanSelfHostRebuild` is active, Stage
-2 exits with code 75 and Stage 1 `BootstrapController` intercepts exit 75 to run
-the isolated rebuild and stage a new pending generation.
+error. When `CanSelfHostRebuild` is active, Stage 2 ends with `restart`, and
+`BootstrapController` in PID 1 runs the isolated rebuild and stages a new pending
+generation.

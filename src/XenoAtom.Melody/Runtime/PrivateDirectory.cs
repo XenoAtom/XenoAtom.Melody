@@ -2,16 +2,15 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using System.Runtime.InteropServices;
 using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 
-namespace XenoAtom.Melody.SystemHost;
+namespace XenoAtom.Melody.Runtime;
 
-// Setup shared by the demo and SDK runner. Never mkdir/chown through an untrusted
+// Setup shared by the services, the demo and the SDK runner. Never mkdir/chown through an untrusted
 // pathname: pin each ancestor and reject links before creating the next segment.
-internal static partial class PrivateDirectory
+internal static class PrivateDirectory
 {
     internal static OwnedFd OpenOrCreate(string path, uint uid = 0, uint gid = 0)
     {
@@ -52,8 +51,8 @@ internal static partial class PrivateDirectory
                 LinuxFs.Statx(leaf.Fd, [], StatxAtFlags.EmptyPath, StatxMask.BasicStats, out var stat).ThrowIfError("stat private directory");
                 if (stat.Uid != 0 && stat.Uid != uid)
                     throw new UnauthorizedAccessException("Private directory has an unexpected owner.");
-                if (Fchown(leaf.RawFd, uid, gid) != 0 || Fchmod(leaf.RawFd, uid == 0 ? 0x1EDu : 0x1C0u) != 0)
-                    throw new IOException($"Unable to set private directory identity/mode (errno={Marshal.GetLastPInvokeError()}).");
+                LinuxFs.Fchown(leaf.Fd, uid, gid).ThrowIfError("set the owner of a private directory");
+                LinuxFs.Fchmod(leaf.Fd, uid == 0 ? 0x1EDu : 0x1C0u).ThrowIfError("set the mode of a private directory");
             }
             return current;
         }
@@ -67,10 +66,4 @@ internal static partial class PrivateDirectory
     // Root-owned sticky /tmp is safe for creation: another UID cannot rename our entries.
     internal static bool IsTrustedParent(uint uid, ushort mode) =>
         uid == 0 && ((mode & 0x12) == 0 || (mode & 0x200) != 0);
-
-    [LibraryImport("libc", EntryPoint = "fchown", SetLastError = true)]
-    private static partial int Fchown(int fd, uint uid, uint gid);
-
-    [LibraryImport("libc", EntryPoint = "fchmod", SetLastError = true)]
-    private static partial int Fchmod(int fd, uint mode);
 }

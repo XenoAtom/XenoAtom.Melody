@@ -144,7 +144,7 @@ public enum SpawnFlags : ulong
     SetParentDeathSignal = 1UL << 7,
     /// <summary>Write <c>deny\n</c> to <c>/proc/&lt;pid&gt;/setgroups</c> before <c>gid_map</c> in a user namespace.</summary>
     WriteSetgroupsDeny = 1UL << 8,
-    /// <summary>Clear supplementary groups via <c>setgroups(0, NULL)</c> in child.</summary>
+    /// <summary>Replace the inherited supplementary groups with exactly <see cref="SpawnOptions.SupplementaryGroups"/>, by default none.</summary>
     DropSupplementaryGroups = 1UL << 9,
 }
 
@@ -181,14 +181,14 @@ public struct XenolinuxRLimitEntry
 }
 
 /// <summary>
-/// Native ABI <c>xenolinux_spawn_spec</c> (168 bytes, identical on <c>x86_64</c> and <c>aarch64</c>).
+/// Native ABI <c>xenolinux_spawn_spec</c> (184 bytes, identical on <c>x86_64</c> and <c>aarch64</c>).
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public unsafe struct XenolinuxSpawnSpec
 {
-    /// <summary>Must equal <c>sizeof(XenolinuxSpawnSpec)</c> (168).</summary>
+    /// <summary>Must equal <c>sizeof(XenolinuxSpawnSpec)</c> (184).</summary>
     public uint StructSize;
-    /// <summary>Must equal <see cref="LinuxSyscall.ExpectedAbiVersion"/> (2).</summary>
+    /// <summary>Must equal <see cref="LinuxSyscall.ExpectedAbiVersion"/> (3).</summary>
     public uint AbiVersion;
     /// <summary>Spawn flags bitmask.</summary>
     public ulong Flags;
@@ -242,6 +242,12 @@ public unsafe struct XenolinuxSpawnSpec
     public uint SeccompInsnCount;
     /// <summary>Flags passed to <c>seccomp(SECCOMP_SET_MODE_FILTER, ...)</c>.</summary>
     public uint SeccompFlags;
+    /// <summary>Pointer to the supplementary group IDs when <see cref="SpawnFlags.DropSupplementaryGroups"/> is set.</summary>
+    public uint* Groups;
+    /// <summary>Count of entries in <see cref="Groups"/>.</summary>
+    public uint GroupCount;
+    /// <summary>Reserved (must be 0).</summary>
+    public uint Reserved;
 }
 
 /// <summary>
@@ -366,7 +372,17 @@ public sealed class SpawnOptions
     /// <summary>Gets or sets optional <c>gid_map</c> entries when <see cref="CloneFlags.NewUser"/> is set.</summary>
     public IReadOnlyList<UidGidMap> GidMappings { get; set; } = [];
 
-    /// <summary>Gets or sets the 64-bit mask of capabilities to retain when <see cref="SpawnFlags.DropCapabilities"/> is set.</summary>
+    /// <summary>
+    /// Gets or sets the supplementary groups of the child, at most 32. They replace the inherited ones, so they require
+    /// <see cref="SpawnFlags.DropSupplementaryGroups"/>, and they exclude <see cref="SpawnFlags.WriteSetgroupsDeny"/>.
+    /// </summary>
+    public IReadOnlyList<uint> SupplementaryGroups { get; set; } = [];
+
+    /// <summary>
+    /// Gets or sets the 64-bit mask of the capabilities that the program has when <see cref="SpawnFlags.DropCapabilities"/> is set.
+    /// The program then has exactly these in its effective, permitted, inheritable, bounding and ambient sets, also when it does
+    /// not run as root. The spawn fails when the caller does not have all of them.
+    /// </summary>
     public ulong KeepCapabilitiesMask { get; set; }
 
     /// <summary>Gets or sets an optional seccomp BPF filter installed immediately before <c>execveat</c>.</summary>
@@ -433,7 +449,7 @@ public static unsafe class LinuxSpawn
     {
         ArgumentNullException.ThrowIfNull(options);
         if (options.Arguments is null || options.Environment is null || options.FdMappings is null ||
-            options.RLimits is null || options.UidMappings is null || options.GidMappings is null)
+            options.RLimits is null || options.UidMappings is null || options.GidMappings is null || options.SupplementaryGroups is null)
             return new SpawnResult(-1, null, SpawnStage.Validate, LinuxError.InvalidArgument);
 
         // Snapshot lists before allocating pointer/count pairs. Callers must not mutate
@@ -442,7 +458,8 @@ public static unsafe class LinuxSpawn
         var rlimits = options.RLimits.ToArray();
         var uidMappings = options.UidMappings.ToArray();
         var gidMappings = options.GidMappings.ToArray();
-        var validation = Validate(options, fdMappings, rlimits);
+        var groups = options.SupplementaryGroups.ToArray();
+        var validation = Validate(options, fdMappings, rlimits, groups);
         if (validation != LinuxError.None)
             return new SpawnResult(-1, null, SpawnStage.Validate, validation);
 
@@ -539,6 +556,13 @@ public static unsafe class LinuxSpawn
                 insns.CopyTo(new Span<SockFilter>(seccompPtr, insns.Length));
             }
 
+            uint* groupsPtr = null;
+            if (groups.Length > 0)
+            {
+                groupsPtr = (uint*)AllocBytes((nuint)(groups.Length * sizeof(uint)), allocations);
+                groups.CopyTo(new Span<uint>(groupsPtr, groups.Length));
+            }
+
             var spec = new XenolinuxSpawnSpec
             {
                 StructSize = (uint)sizeof(XenolinuxSpawnSpec),
@@ -569,6 +593,8 @@ public static unsafe class LinuxSpawn
                 SeccompInsns = seccompPtr,
                 SeccompInsnCount = seccompCount,
                 SeccompFlags = (uint)options.SeccompFlags,
+                Groups = groupsPtr,
+                GroupCount = (uint)groups.Length,
             };
 
             XenolinuxSpawnResult result = default;
@@ -620,14 +646,15 @@ public static unsafe class LinuxSpawn
         }
     }
 
-    private static LinuxError Validate(SpawnOptions options, ReadOnlySpan<FdMapping> mappings, ReadOnlySpan<RLimitEntry> limits)
+    private static LinuxError Validate(SpawnOptions options, ReadOnlySpan<FdMapping> mappings, ReadOnlySpan<RLimitEntry> limits, ReadOnlySpan<uint> groups)
     {
         const CloneFlags allowed = CloneFlags.PidFd | CloneFlags.ClearSigHand | CloneFlags.IntoCgroup |
             CloneFlags.NewMount | CloneFlags.NewCgroup | CloneFlags.NewUts | CloneFlags.NewIpc |
             CloneFlags.NewUser | CloneFlags.NewNet | CloneFlags.AutoReap | CloneFlags.NoNewPrivs | CloneFlags.PidFdAutoKill;
         if (((ulong)options.Flags & ~0x3FFUL) != 0 || (options.CloneFlags & ~allowed) != 0 ||
             ((uint)options.SeccompFlags & ~7u) != 0 ||
-            mappings.Length > 256 || limits.Length > 32 ||
+            mappings.Length > 256 || limits.Length > 32 || groups.Length > 32 || groups.Contains(uint.MaxValue) ||
+            (groups.Length > 0 && (options.Flags & (SpawnFlags.DropSupplementaryGroups | SpawnFlags.WriteSetgroupsDeny)) != SpawnFlags.DropSupplementaryGroups) ||
             (options.CloneFlags & (CloneFlags.PidFdAutoKill | CloneFlags.AutoReap)) == CloneFlags.PidFdAutoKill ||
             ((options.Flags & SpawnFlags.SetParentDeathSignal) != 0 && options.ParentDeathSignal is < 1 or > 64) ||
             ((options.CloneFlags & CloneFlags.IntoCgroup) != 0 && !options.CgroupFd.IsValid) ||

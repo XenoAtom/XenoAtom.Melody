@@ -213,6 +213,8 @@ public sealed class LinuxIntegrationTests
         using var memoryLease = memory.Borrow();
         Assert.AreEqual(SocketType.SeqPacket, UnixSocket.GetSocketType(aLease.Fd).ThrowIfError());
         Assert.AreEqual(LinuxError.NotASocket, UnixSocket.GetSocketType(memoryLease.Fd).Error);
+        Assert.AreEqual(SocketDomain.Unix, UnixSocket.GetSocketDomain(aLease.Fd).ThrowIfError());
+        Assert.AreEqual(LinuxError.NotASocket, UnixSocket.GetSocketDomain(memoryLease.Fd).Error);
 
         LinuxResult refuse = UnixSocket.SetPassRights(bLease.Fd, isAllowed: false);
         if (refuse.IsError && refuse.Error == LinuxError.ProtocolNotAvailable) Assert.Inconclusive("Needs Linux 6.16.");
@@ -222,6 +224,61 @@ public sealed class LinuxIntegrationTests
 
         UnixSocket.SetPassRights(bLease.Fd, isAllowed: true).ThrowIfError();
         UnixSocket.SendMsg(aLease.Fd, "test"u8, [memoryLease.Fd]).ThrowIfError();
+    }
+
+    [TestMethod]
+    public void Linux_UnixSocket_PeeksAtPacketsAndRemovesThemLater()
+    {
+        RequireLinux();
+        var (first, second) = UnixSocket.SocketPair().ThrowIfError();
+        using var a = first;
+        using var b = second;
+        using var memory = MemFd.Create("peek"u8).ThrowIfError();
+        using var aLease = a.Borrow();
+        using var bLease = b.Borrow();
+        using var memoryLease = memory.Borrow();
+        using var copy = new OwnedFd((int)LinuxIO.Fcntl(bLease.Fd, FcntlCommand.DupFdCloExec).ThrowIfError());
+        using var copyLease = copy.Borrow();
+        var receiver = bLease.Fd;
+        Span<byte> buffer = stackalloc byte[4];
+
+        Assert.AreEqual(UnixSocket.GetCookie(receiver).ThrowIfError(), UnixSocket.GetCookie(copyLease.Fd).ThrowIfError());
+        Assert.AreNotEqual(UnixSocket.GetCookie(receiver).ThrowIfError(), UnixSocket.GetCookie(aLease.Fd).ThrowIfError());
+
+        UnixSocket.SetPeekOffset(receiver, 0).ThrowIfError();
+        Assert.AreEqual(LinuxError.TryAgain, UnixSocket.PeekPacket(receiver, buffer).Error);
+        UnixSocket.SendMsg(aLease.Fd, "one"u8).ThrowIfError();
+        UnixSocket.SendMsg(aLease.Fd, "a long one"u8, [memoryLease.Fd]).ThrowIfError();
+        UnixSocket.SendMsg(aLease.Fd, []).ThrowIfError();
+        UnixSocket.SendMsg(aLease.Fd, "four"u8).ThrowIfError();
+
+        Assert.AreEqual(3, UnixSocket.PeekPacket(receiver, buffer).ThrowIfError());
+        Assert.IsTrue(buffer[..3].SequenceEqual("one"u8));
+        Assert.AreEqual(10, UnixSocket.PeekPacket(receiver, buffer).ThrowIfError());
+        Assert.IsTrue(buffer.SequenceEqual("a lo"u8));
+        UnixSocket.SetPeekOffset(receiver, 3 + 10).ThrowIfError();
+        Assert.AreEqual(0, UnixSocket.PeekPacket(receiver, buffer).ThrowIfError());
+        Assert.AreEqual(4, UnixSocket.PeekPacket(copyLease.Fd, buffer).ThrowIfError(), "The copy goes on where the socket is.");
+        Assert.IsTrue(buffer.SequenceEqual("four"u8));
+        Assert.AreEqual(LinuxError.TryAgain, UnixSocket.PeekPacket(receiver, buffer).Error);
+        Assert.AreEqual(3 + 10 + 4, UnixSocket.GetWaitingBytes(copyLease.Fd).ThrowIfError());
+
+        // A packet that comes later is still found, before and after the first ones are removed.
+        UnixSocket.SendMsg(aLease.Fd, "five"u8).ThrowIfError();
+        foreach (int length in new[] { 3, 10 }) Assert.AreEqual(length, UnixSocket.RemovePacket(receiver).ThrowIfError());
+        Assert.AreEqual(4, UnixSocket.PeekPacket(receiver, buffer).ThrowIfError());
+        Assert.IsTrue(buffer.SequenceEqual("five"u8));
+        foreach (int length in new[] { 0, 4 }) Assert.AreEqual(length, UnixSocket.RemovePacket(receiver).ThrowIfError());
+
+        // Another reader begins again with what was not removed.
+        UnixSocket.SetPeekOffset(copyLease.Fd, 0).ThrowIfError();
+        Assert.AreEqual(4, UnixSocket.PeekPacket(copyLease.Fd, buffer).ThrowIfError());
+        Assert.IsTrue(buffer.SequenceEqual("five"u8));
+        UnixSocket.Shutdown(aLease.Fd, ShutdownHow.ReadWrite).ThrowIfError();
+        Assert.AreEqual(0, UnixSocket.PeekPacket(receiver, buffer).ThrowIfError());
+        Assert.AreEqual(4, UnixSocket.RemovePacket(receiver).ThrowIfError());
+        Assert.AreEqual(0, UnixSocket.RemovePacket(receiver).ThrowIfError());
+        Assert.AreEqual(0, UnixSocket.GetWaitingBytes(receiver).ThrowIfError());
     }
 
     [TestMethod]
@@ -242,7 +299,7 @@ public sealed class LinuxIntegrationTests
             UnixSocket.SendMsg(aLease.Fd, "test"u8, [memoryLease.Fd, memoryLease.Fd]).ThrowIfError();
             var received = UnixSocket.RecvMsg(bLease.Fd, new byte[payloadSize], capacity);
             Assert.IsTrue(received.IsError);
-            Assert.AreEqual(before, Directory.GetFileSystemEntries("/proc/self/fd").Length);
+            Assert.IsTrue(SpinWait.SpinUntil(() => Directory.GetFileSystemEntries("/proc/self/fd").Length == before, TimeSpan.FromSeconds(30)), "The thread pool closes them.");
         }
 
         UnixSocket.SendMsg(aLease.Fd, "test"u8, [memoryLease.Fd]).ThrowIfError();
@@ -386,6 +443,48 @@ public sealed class LinuxIntegrationTests
             Assert.IsTrue(File.Exists(root + "/started"));
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [TestMethod]
+    [DataRow(1UL << (int)LinuxCapability.SysTime, new uint[] { 27, 98 }, "0000000002000000", "27 98")]
+    [DataRow(1UL << (int)LinuxCapability.CheckpointRestore | 1UL << (int)LinuxCapability.Chown, new uint[] { 97 }, "0000010000000001", "97")]
+    [DataRow(0UL, new uint[0], "0000000000000000", "")]
+    public void Linux_Spawn_GivesAUserExactlyTheCapabilitiesAndTheGroups(ulong capabilities, uint[] groups, string expectedSet, string expectedGroups)
+    {
+        RequireLinux();
+        if (LinuxProcess.GetEuid() != 0) Assert.Inconclusive("Requires root.");
+        using OwnedFd output = MemFd.Create("status"u8).ThrowIfError();
+        using FdLease outputLease = output.Borrow();
+        // The shell starts another program, which must have the same capabilities.
+        using var child = LinuxSpawn.Spawn(new SpawnOptions
+        {
+            ExecutablePath = "/bin/sh", Arguments = ["/bin/sh", "-c", "cat /proc/self/status; exit 0"], Environment = ["PATH=/usr/bin:/bin"],
+            Flags = SpawnFlags.CloseOtherFds | SpawnFlags.SetNoNewPrivs | SpawnFlags.ResetSignals | SpawnFlags.SetUidGid | SpawnFlags.DropCapabilities | SpawnFlags.DropSupplementaryGroups,
+            Uid = 900, Gid = 900, KeepCapabilitiesMask = capabilities, SupplementaryGroups = groups, FdMappings = [new(outputLease.Fd, 1)],
+        });
+        Assert.IsTrue(child.IsSuccess, $"{child.FailedStage}: {child.Error}");
+        using var pid = child.PidFd!.Borrow();
+        Assert.AreEqual(0, PidFd.WaitId(pid.Fd).ThrowIfError().Status);
+
+        Dictionary<string, string> status = File.ReadLines($"/proc/self/fd/{outputLease.RawFd}").Select(static line => line.Split(':', 2)).ToDictionary(static pair => pair[0], static pair => pair[1].Trim());
+        Assert.AreEqual("900\t900\t900\t900", status["Uid"]);
+        Assert.AreEqual("900\t900\t900\t900", status["Gid"]);
+        Assert.AreEqual(expectedGroups, status["Groups"]);
+        foreach (string set in new[] { "CapEff", "CapPrm", "CapInh", "CapBnd", "CapAmb" }) Assert.AreEqual(expectedSet, status[set], set);
+    }
+
+    [TestMethod]
+    public void Linux_Spawn_FailsWithoutTheRequestedCapability()
+    {
+        RequireLinux();
+        if (LinuxProcess.GetEuid() != 0) Assert.Inconclusive("Requires root.");
+        using var child = LinuxSpawn.Spawn(new SpawnOptions
+        {
+            ExecutablePath = "/bin/true", Arguments = ["/bin/true"],
+            Flags = SpawnFlags.SetUidGid | SpawnFlags.DropCapabilities, Uid = 900, Gid = 900,
+            KeepCapabilitiesMask = CapabilitySet.Bit(LinuxCapability.SysTime) | 1UL << 63, // No kernel has 63.
+        });
+        Assert.AreEqual((SpawnStage.Capabilities, LinuxError.OperationNotPermitted), (child.FailedStage, child.Error));
     }
 
     [TestMethod]

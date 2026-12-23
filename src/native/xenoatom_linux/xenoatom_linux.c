@@ -28,7 +28,7 @@ _Static_assert(sizeof(struct xl_kernel_sigaction) == 32, "kernel sigaction must 
 _Static_assert(offsetof(struct xl_kernel_sigaction, sa_mask) == 24, "kernel signal mask offset mismatch");
 _Static_assert(sizeof(xenolinux_fd_map) == 16, "xenolinux_fd_map must be 16 bytes");
 _Static_assert(sizeof(xenolinux_rlimit_entry) == 24, "xenolinux_rlimit_entry must be 24 bytes");
-_Static_assert(sizeof(xenolinux_spawn_spec) == 168, "xenolinux_spawn_spec must be 168 bytes");
+_Static_assert(sizeof(xenolinux_spawn_spec) == 184, "xenolinux_spawn_spec must be 184 bytes");
 _Static_assert(sizeof(xenolinux_spawn_result) == 16, "xenolinux_spawn_result must be 16 bytes");
 _Static_assert(offsetof(xenolinux_spawn_spec, flags) == 8, "flags offset mismatch");
 _Static_assert(offsetof(xenolinux_spawn_spec, clone_flags) == 16, "clone_flags offset mismatch");
@@ -41,6 +41,7 @@ _Static_assert(offsetof(xenolinux_spawn_spec, uid) == 104, "uid offset mismatch"
 _Static_assert(offsetof(xenolinux_spawn_spec, uid_map) == 112, "uid_map offset mismatch");
 _Static_assert(offsetof(xenolinux_spawn_spec, keep_caps_mask) == 144, "keep_caps_mask offset mismatch");
 _Static_assert(offsetof(xenolinux_spawn_spec, seccomp_insns) == 152, "seccomp_insns offset mismatch");
+_Static_assert(offsetof(xenolinux_spawn_spec, groups) == 168, "groups offset mismatch");
 
 /* Linux kernel constants (architecture-identical across x86_64 and aarch64) */
 #define XL_EPERM   1
@@ -88,10 +89,12 @@ _Static_assert(offsetof(xenolinux_spawn_spec, seccomp_insns) == 152, "seccomp_in
 #define XL_WEXITED 4
 
 #define XL_PR_SET_PDEATHSIG       1
+#define XL_PR_SET_KEEPCAPS        8
 #define XL_PR_CAPBSET_READ        23
 #define XL_PR_CAPBSET_DROP        24
 #define XL_PR_SET_NO_NEW_PRIVS    38
 #define XL_PR_CAP_AMBIENT         47
+#define XL_PR_CAP_AMBIENT_RAISE   2
 #define XL_PR_CAP_AMBIENT_CLEAR_ALL 4
 
 #define XL_CAP_VERSION_3 0x20080522u
@@ -368,6 +371,13 @@ static int32_t xl_validate_spec(const xenolinux_spawn_spec* spec) {
     if (spec->rlimit_count > 0 && !spec->rlimits) {
         return XL_EINVAL;
     }
+    /* Groups replace the inherited ones, so they need the flag, and setgroups(2) must be possible. */
+    if (spec->reserved != 0 || spec->group_count > XENOLINUX_MAX_GROUPS ||
+        (spec->group_count > 0 && (!spec->groups ||
+            (spec->flags & (XENOLINUX_SPAWN_FLAG_DROP_SUPPLEMENTARY_GROUPS | XENOLINUX_SPAWN_FLAG_WRITE_SETGROUPS_DENY)) !=
+                XENOLINUX_SPAWN_FLAG_DROP_SUPPLEMENTARY_GROUPS))) {
+        return XL_EINVAL;
+    }
     if (spec->seccomp_insn_count > XL_BPF_MAXINSNS || (spec->seccomp_flags & ~7u) != 0) {
         return XL_EINVAL;
     }
@@ -452,22 +462,6 @@ static void xl_child_main(
         r = xl_raw_syscall2(XL_SYS_setns, (intptr_t)spec->mount_namespace_fd, (intptr_t)XL_CLONE_NEWNS);
         if (xl_is_err(r)) {
             xl_child_fail(err_fd, XENOLINUX_STAGE_MOUNT, xl_to_errno(r));
-        }
-    }
-
-    /* Apply resource limits */
-    for (uint32_t i = 0; i < spec->rlimit_count; i++) {
-        struct xl_rlimit64 rl;
-        rl.rlim_cur = spec->rlimits[i].soft_limit;
-        rl.rlim_max = spec->rlimits[i].hard_limit;
-        r = xl_raw_syscall4(
-            XL_SYS_prlimit64,
-            0,
-            (intptr_t)spec->rlimits[i].resource,
-            (intptr_t)&rl,
-            0);
-        if (xl_is_err(r)) {
-            xl_child_fail(err_fd, XENOLINUX_STAGE_RLIMIT, xl_to_errno(r));
         }
     }
 
@@ -562,6 +556,24 @@ static void xl_child_main(
         }
     }
 
+    /* Apply resource limits. Not before the descriptors are in place: a parent with more open files than the
+     * child may have leaves no free number below RLIMIT_NOFILE for the copies. Not after the capabilities are
+     * dropped: a higher limit needs one. */
+    for (uint32_t i = 0; i < spec->rlimit_count; i++) {
+        struct xl_rlimit64 rl;
+        rl.rlim_cur = spec->rlimits[i].soft_limit;
+        rl.rlim_max = spec->rlimits[i].hard_limit;
+        r = xl_raw_syscall4(
+            XL_SYS_prlimit64,
+            0,
+            (intptr_t)spec->rlimits[i].resource,
+            (intptr_t)&rl,
+            0);
+        if (xl_is_err(r)) {
+            xl_child_fail(err_fd, XENOLINUX_STAGE_RLIMIT, xl_to_errno(r));
+        }
+    }
+
     /* Step 6a: Drop bounding capabilities BEFORE setresuid (while CAP_SETPCAP may still exist) */
     if ((spec->flags & XENOLINUX_SPAWN_FLAG_DROP_CAPS) != 0) {
         for (uint32_t cap = 0; cap < 64u; cap++) {
@@ -591,7 +603,7 @@ static void xl_child_main(
             r = xl_raw_syscall2(XL_SYS_getgroups, 0, 0);
             if (r > 0) xl_child_fail(err_fd, XENOLINUX_STAGE_CREDENTIALS, XL_EPERM);
         } else {
-            r = xl_raw_syscall2(XL_SYS_setgroups, 0, 0);
+            r = xl_raw_syscall2(XL_SYS_setgroups, (intptr_t)spec->group_count, (intptr_t)spec->groups);
         }
         if (xl_is_err(r)) {
             xl_child_fail(err_fd, XENOLINUX_STAGE_CREDENTIALS, xl_to_errno(r));
@@ -606,6 +618,13 @@ static void xl_child_main(
             (intptr_t)spec->gid);
         if (xl_is_err(r)) {
             xl_child_fail(err_fd, XENOLINUX_STAGE_CREDENTIALS, xl_to_errno(r));
+        }
+        /* The change from root to another user would clear the permitted set. execve clears this flag. */
+        if ((spec->flags & XENOLINUX_SPAWN_FLAG_DROP_CAPS) != 0 && spec->keep_caps_mask != 0) {
+            r = xl_raw_syscall5(XL_SYS_prctl, (intptr_t)XL_PR_SET_KEEPCAPS, 1, 0, 0, 0);
+            if (xl_is_err(r)) {
+                xl_child_fail(err_fd, XENOLINUX_STAGE_CAPABILITIES, xl_to_errno(r));
+            }
         }
         r = xl_raw_syscall3(
             XL_SYS_setresuid,
@@ -627,7 +646,8 @@ static void xl_child_main(
         }
     }
 
-    /* Step 6c: Clear ambient caps and set effective/permitted/inheritable to keep_caps_mask */
+    /* Step 6c: The program gets exactly keep_caps_mask. For a user that is not root, execve only keeps
+     * ambient capabilities, and those must be permitted and inheritable. */
     if ((spec->flags & XENOLINUX_SPAWN_FLAG_DROP_CAPS) != 0) {
         r = xl_raw_syscall5(
             XL_SYS_prctl,
@@ -641,31 +661,39 @@ static void xl_child_main(
         }
 
         struct xl_cap_header hdr;
-        struct xl_cap_data cur[2];
         struct xl_cap_data next[2];
         hdr.version = XL_CAP_VERSION_3;
         hdr.pid = 0;
-        xl_memzero(cur, sizeof(cur));
         xl_memzero(next, sizeof(next));
 
         if (spec->keep_caps_mask != 0) {
+            struct xl_cap_data cur[2];
+            xl_memzero(cur, sizeof(cur));
             r = xl_raw_syscall2(XL_SYS_capget, (intptr_t)&hdr, (intptr_t)cur);
             if (xl_is_err(r)) {
                 xl_child_fail(err_fd, XENOLINUX_STAGE_CAPABILITIES, xl_to_errno(r));
             }
-            uint32_t keep_lo = (uint32_t)(spec->keep_caps_mask & 0xFFFFFFFFULL);
-            uint32_t keep_hi = (uint32_t)(spec->keep_caps_mask >> 32);
-            next[0].effective = cur[0].effective & keep_lo;
-            next[0].permitted = cur[0].permitted & keep_lo;
-            next[0].inheritable = cur[0].inheritable & keep_lo;
-            next[1].effective = cur[1].effective & keep_hi;
-            next[1].permitted = cur[1].permitted & keep_hi;
-            next[1].inheritable = cur[1].inheritable & keep_hi;
+            /* A program must not start with less than its caller asked for. */
+            for (uint32_t i = 0; i < 2; i++) {
+                uint32_t keep = (uint32_t)(spec->keep_caps_mask >> (32u * i));
+                if ((keep & ~cur[i].permitted) != 0) {
+                    xl_child_fail(err_fd, XENOLINUX_STAGE_CAPABILITIES, XL_EPERM);
+                }
+                next[i].effective = next[i].permitted = next[i].inheritable = keep;
+            }
         }
 
         r = xl_raw_syscall2(XL_SYS_capset, (intptr_t)&hdr, (intptr_t)next);
         if (xl_is_err(r)) {
             xl_child_fail(err_fd, XENOLINUX_STAGE_CAPABILITIES, xl_to_errno(r));
+        }
+
+        for (uint32_t cap = 0; cap < 64u; cap++) {
+            if ((spec->keep_caps_mask & (1ULL << cap)) == 0) continue;
+            r = xl_raw_syscall5(XL_SYS_prctl, (intptr_t)XL_PR_CAP_AMBIENT, (intptr_t)XL_PR_CAP_AMBIENT_RAISE, (intptr_t)cap, 0, 0);
+            if (xl_is_err(r)) {
+                xl_child_fail(err_fd, XENOLINUX_STAGE_CAPABILITIES, xl_to_errno(r));
+            }
         }
     }
 
