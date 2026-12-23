@@ -10,7 +10,7 @@ namespace XenoAtom.Melody.SystemHost;
 /// <summary>Starts the processes of services. The real one calls Linux, and the one of the tests does not.</summary>
 internal interface IServiceLauncher
 {
-    /// <summary>Starts a process of a service. It returns at once, and the service is not ready: the manager then calls <see cref="IMelodyProcess.StartAsync"/>.</summary>
+    /// <summary>Starts a process of a service. It returns at once, and the service is not ready: the manager then calls <see cref="IMelodyProcess.StartAsync"/>. It is called on the loop of the manager, which is <see cref="SynchronizationContext.Current"/>.</summary>
     /// <param name="service">The service. No other process of it exists.</param>
     /// <param name="attempt">1 for the first process of the service since the machine started, then one more each time.</param>
     /// <returns>The process.</returns>
@@ -18,7 +18,7 @@ internal interface IServiceLauncher
     IServiceProcess Launch(ServiceEntry service, int attempt);
 }
 
-/// <summary>A process of a service. The manager uses it on its loop, and disposes it after <see cref="Ended"/>.</summary>
+/// <summary>A process of a service. The manager uses it on its loop, and disposes it once after <see cref="Ended"/>. No call of the process may reach System after that, because the next process has the same id of a service.</summary>
 internal interface IServiceProcess : IDisposable
 {
     /// <summary>Gets the id of the process.</summary>
