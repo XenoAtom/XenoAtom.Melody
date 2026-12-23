@@ -36,9 +36,10 @@ public sealed class SetupRunnerTests
     // The data of a disk is only lost when a person names this disk. All other rows are mistakes that somebody can make.
     [TestMethod]
     [DataRow("melody.install=/dev/vda melody.install_force=1", DiskContent.Other, true)]
-    [DataRow("melody.install=/dev/vda melody.install_force=1", DiskContent.Damaged, true)]
     [DataRow("melody.install=/dev/vda melody.install_force=1", DiskContent.Blank, true)]
     [DataRow("melody.install=/dev/vda melody.install_force=1", DiskContent.Melody, false)]
+    [DataRow("melody.install=/dev/vda melody.install_force=1", DiskContent.Damaged, false)]
+    [DataRow("melody.install=/dev/vda melody.install_force=1", "new", false)]
     [DataRow("melody.install=/dev/vda melody.install_force=0", DiskContent.Other, false)]
     [DataRow("melody.install=/dev/vda", DiskContent.Other, false)]
     [DataRow("melody.install=auto melody.install_force=1", DiskContent.Other, false)]
@@ -59,6 +60,7 @@ public sealed class SetupRunnerTests
     [DataRow("", DiskContent.Other, false, true)]
     [DataRow("", DiskContent.Other, true, false)]
     [DataRow("", DiskContent.Melody, false, false)]
+    [DataRow("", DiskContent.Damaged, false, false)]
     [DataRow("melody.install=/dev/vda melody.install_force=1", DiskContent.Other, false, false)]
     public async Task Refusal_SaysWhy_AndHowToAllowIt(string commandLine, string content, bool isReadOnly, bool hasHint)
     {
