@@ -75,6 +75,25 @@ public sealed class ConnectionBrokerTests
         Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await machine.GetEndAsync(new BrokerClient("melody.developer", 0, null), Log, 2)).Code);
     }
 
+    /// <summary>The PC calls the service that it has just deployed, through a process that started before.</summary>
+    [TestMethod]
+    public async Task AllContracts_AreThoseOfTheMachineThen()
+    {
+        await using var machine = new Machine(isReal: false);
+        BootPlan plan = machine.Harness.Manager.Plan with { IsDevelopment = true };
+        ServiceManifest link = ManagerHarness.Service("a.link").Manifest with { Use = new() { AllContracts = true } };
+        var client = new BrokerClient("a.link", ServiceRights.Compute(plan, link, new ServiceRule { Id = "a.link", Uid = 950, Contracts = ["*"] }));
+        Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await machine.GetEndAsync(client, "a.new", 1)).Code);
+
+        ServiceEntry added = ManagerHarness.Service("a.new");
+        added = added with { Manifest = added.Manifest with { Provides = [added.Manifest.Provides[0] with { Permissions = new() { ["set"] = PermissionLevel.Restricted } }] } };
+        await machine.Harness.RunAsync(manager => manager.ChangePlan(plan with { Services = [.. plan.Services, added] }, manager.Policy));
+        machine.Connect(client, "a.new", 1);
+        await machine.UntilAsync(() => machine.Caller is not null);
+        Assert.AreEqual("a.link", machine.Caller!.Component);
+        CollectionAssert.AreEqual(new[] { "a.new/set" }, machine.Caller.Permissions);
+    }
+
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]

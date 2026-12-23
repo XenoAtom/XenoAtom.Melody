@@ -57,7 +57,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
             opened = [.. KernelRights.OpenDescriptors(rights.Kernel).Select(static item => new NamedDescriptor(item.Name, item.Descriptor))];
             log = _logs.Open(service);
             (IJsonRpcTransport own, controlEnd) = sockets.CreatePair(_manager.Loop, ServicePlatform.GetMaxAttachments(JsonRpcContract<IMelodySystem>.Info));
-            control = new ServiceControl(new BrokerClient(service.Id, rights.UserId, rights.Contracts), [.. opened.Select(static item => item.Name)], own, _manager, _broker, _kept);
+            control = new ServiceControl(new BrokerClient(service.Id, rights), [.. opened.Select(static item => item.Name)], own, _manager, _broker, _kept);
 
             // PID 1 waits for the log service, so that it stores the last messages of System. No other service may stay when System is gone. The number is always the same,
             // because then the start also removes what is left of the process before.

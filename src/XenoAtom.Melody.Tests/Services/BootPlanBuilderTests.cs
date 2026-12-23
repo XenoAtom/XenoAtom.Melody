@@ -134,8 +134,11 @@ public sealed class BootPlanBuilderTests
         // The files say it to System, which computes the rights again. Without the word in the plan, the same policy gives nothing.
         BootPlan plan = BootPlan.Parse(Encoding.UTF8.GetBytes(result.Plan!.ToJson()));
         ServiceRule rule = ServicePolicy.Parse(Encoding.UTF8.GetBytes(result.Policy!.ToJson())).Find("a.link")!;
-        Assert.HasCount(4, ServiceRights.Compute(plan, plan.Find("a.link")!.Manifest, rule).Contracts);
-        Assert.IsEmpty(ServiceRights.Compute(plan with { IsDevelopment = false }, plan.Find("a.link")!.Manifest, rule).Contracts);
+        ServiceRights rights = ServiceRights.Compute(plan, plan.Find("a.link")!.Manifest, rule), none = ServiceRights.Compute(plan with { IsDevelopment = false }, plan.Find("a.link")!.Manifest, rule);
+        Assert.HasCount(4, rights.Contracts);
+        Assert.IsTrue(rights.AllContracts);
+        Assert.IsEmpty(none.Contracts);
+        Assert.IsFalse(none.AllContracts);
 
         static string[] Describe(ServiceRights rights) => [.. rights.Contracts.Select(static right => $"{right.Contract} {right.Major}: {string.Join(' ', right.Permissions.Order(StringComparer.Ordinal))}")];
     }
@@ -147,6 +150,7 @@ public sealed class BootPlanBuilderTests
         ServiceEntry clock = Service("a.clock", provides: [Provides("a.clock", permissions: [("set", PermissionLevel.Restricted), ("read", PermissionLevel.Sensitive)])]);
         BootPlanResult result = BuildForDevelopment([Grant("a.client", 900, ["*"]), Grant("a.clock", 901)], [client, clock]);
         Assert.IsEmpty(result.Errors);
+        Assert.IsFalse(GetRights(result, "a.client").AllContracts);
         ContractRight right = GetRights(result, "a.client").Contracts.Single();
         Assert.AreEqual("a.clock", right.Contract);
         CollectionAssert.AreEqual(new[] { "set" }, right.Permissions);
