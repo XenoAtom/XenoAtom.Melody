@@ -52,6 +52,8 @@ internal sealed class FakePackages : IPackages
 
     public Task<PackageSetCheck> CheckAsync(PackageSet set, string? package, CancellationToken cancellationToken)
     {
+        // As System: it believes nothing of a set that it can check itself.
+        if (set.FindProblem() is { } problem) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"The set is not valid: {problem}");
         Checked.Enqueue(set);
         string[] accepted = package is null ? [] : set.Find(package)?.Accepted ?? [];
         RequestedRight[] rights = package is null ? [] : [.. Rights.Select(right => right with { NeedsAcceptance = RightLevels.NeedsAcceptance(new PackageRight(right.Name, right.Level, right.Description), accepted) })];
@@ -60,6 +62,7 @@ internal sealed class FakePackages : IPackages
 
     public async IAsyncEnumerable<DeploymentState> ApplyAsync(PackageSet set, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        if (set.FindProblem() is { } problem) throw new JsonRpcException(PackagesErrorCodes.Refused, $"The set is not valid: {problem}");
         int? failure = FailApply?.Invoke(set);
         if (failure == PackagesErrorCodes.Busy) throw new JsonRpcException(PackagesErrorCodes.Busy, "System changes other services now.");
         Applied.Enqueue(set);

@@ -530,8 +530,11 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
     {
         // What a person has accepted for the installed version counts for a new one from the same source, as far as it asks for it.
         string[] all = [.. accepted.Concat(installed is not null && installed.Source == entry.Source ? installed.Accepted : []).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+        // The set that would come after the current one. StoreNew gives it its number once it is installed.
         PackageSet set = current with
         {
+            Number = current.Number + 1,
+            Previous = current.Number,
             Reason = installed is null ? $"install {entry.Id} {entry.Version}" : $"update {entry.Id} {installed.Version} to {entry.Version}",
             Packages = [.. current.Packages.Where(package => package.Id != entry.Id).Append(entry with { Accepted = all }).OrderBy(static package => package.Id, StringComparer.Ordinal)],
         };
