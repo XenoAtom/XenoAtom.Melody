@@ -220,7 +220,7 @@ dotnet test samples/Clock/Clock.Tests
 ```
 
 - `version` is the `<Version>` of the project.
-- The permission `ask-time` is there because the code calls `AskTimeAsync`, which needs it. The build finds each such call, also in the libraries that the service brings along. So you neither forget a permission nor ask for too much.
+- The permission `ask-time` is there because the code calls `AskTimeAsync`, which needs it. The build finds each such call, also in helpers beside the contract and in the libraries that the service brings along. Generated dispatchers do not request permissions: they answer calls from other programs.
 
 ## The Life of a Service
 

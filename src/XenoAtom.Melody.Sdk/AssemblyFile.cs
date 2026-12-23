@@ -7,7 +7,10 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 
 namespace XenoAtom.Melody.Services.Build;
@@ -15,6 +18,11 @@ namespace XenoAtom.Melody.Services.Build;
 /// <summary>An assembly that is only read and never loaded, so it can be for any platform.</summary>
 internal sealed class AssemblyFile : IDisposable
 {
+    // Only the build task reflects over the framework's opcode table; the inspected assemblies are never loaded.
+    private static readonly Dictionary<ushort, OpCode> s_opCodes = typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static)
+        .Where(static field => field.FieldType == typeof(OpCode)).Select(static field => (OpCode)field.GetValue(null)!)
+        .ToDictionary(static code => unchecked((ushort)code.Value));
+
     private readonly PEReader _file;
 
     internal AssemblyFile(string path)
@@ -38,6 +46,39 @@ internal sealed class AssemblyFile : IDisposable
     internal string Name { get; }
 
     public void Dispose() => _file.Dispose();
+
+    /// <summary>Finds references to methods defined in this assembly. They are IL tokens, not entries of MemberRef.</summary>
+    internal IEnumerable<MethodDefinitionHandle> GetLocalMethodReferences(MethodDefinition method)
+    {
+        if (method.RelativeVirtualAddress == 0) yield break;
+        BlobReader body = _file.GetMethodBody(method.RelativeVirtualAddress).GetILReader();
+        while (body.RemainingBytes > 0)
+        {
+            ushort value = body.ReadByte();
+            if (value == 0xfe) value = (ushort)(0xfe00 | body.ReadByte());
+            if (!s_opCodes.TryGetValue(value, out OpCode code)) throw new BadImageFormatException($"Unknown IL opcode {value:x4}.");
+
+            if (code.OperandType is OperandType.InlineMethod or OperandType.InlineTok)
+            {
+                EntityHandle handle = MetadataTokens.EntityHandle(body.ReadInt32());
+                if (handle.Kind == HandleKind.MethodDefinition) yield return (MethodDefinitionHandle)handle;
+                continue;
+            }
+
+            int size = code.OperandType switch
+            {
+                OperandType.InlineNone => 0,
+                OperandType.ShortInlineBrTarget or OperandType.ShortInlineI or OperandType.ShortInlineVar => 1,
+                OperandType.InlineVar => 2,
+                OperandType.InlineBrTarget or OperandType.InlineField or OperandType.InlineI or OperandType.InlineSig or OperandType.InlineString or OperandType.InlineType or OperandType.ShortInlineR => 4,
+                OperandType.InlineI8 or OperandType.InlineR => 8,
+                OperandType.InlineSwitch => checked(body.ReadInt32() * 4),
+                _ => throw new BadImageFormatException($"Unknown operand of IL opcode {value:x4}."),
+            };
+            if (size < 0 || size > body.RemainingBytes) throw new BadImageFormatException("An IL operand extends past the method body.");
+            body.Offset += size;
+        }
+    }
 
     /// <summary>Gets the attributes that have a name.</summary>
     /// <param name="attributes">All attributes of a type, a method or a parameter.</param>

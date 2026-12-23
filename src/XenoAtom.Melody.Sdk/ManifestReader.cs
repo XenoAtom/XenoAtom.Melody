@@ -198,7 +198,39 @@ internal sealed class ManifestReader : IDisposable
                         permissions[fullName].Add(permission.Name);
                 }
             }
+
+            // A helper beside its contract calls MethodDef, not MemberRef. Generated dispatchers also call every method,
+            // but those are calls received from somebody else, not permissions that this service asks for.
+            Dictionary<string, Contract> local = contracts.Where(contract => contract.Assembly == file.Name && contract.Permissions.Count > 0)
+                .ToDictionary(static contract => contract.FullName, StringComparer.Ordinal);
+            if (local.Count == 0) return;
+            foreach (TypeDefinitionHandle typeHandle in file.Reader.TypeDefinitions)
+            {
+                if (IsDispatcher(file, typeHandle)) continue;
+                foreach (MethodDefinitionHandle methodHandle in file.Reader.GetTypeDefinition(typeHandle).GetMethods())
+                {
+                    foreach (MethodDefinitionHandle calledHandle in file.GetLocalMethodReferences(file.Reader.GetMethodDefinition(methodHandle)))
+                    {
+                        MethodDefinition called = file.Reader.GetMethodDefinition(calledHandle);
+                        string name = file.GetFullName(called.GetDeclaringType());
+                        if (local.TryGetValue(name, out Contract? contract) && contract.Permissions.TryGetValue(file.Reader.GetString(called.Name), out var permission))
+                            permissions[name].Add(permission.Name);
+                    }
+                }
+            }
         }
+    }
+
+    private bool IsDispatcher(AssemblyFile file, TypeDefinitionHandle handle)
+    {
+        // Include nested lambdas and state machines belonging to the dispatcher.
+        for (; !handle.IsNil; handle = file.Reader.GetTypeDefinition(handle).GetDeclaringType())
+        {
+            if (Resolve(file, file.Reader.GetTypeDefinition(handle).BaseType) is { } parent &&
+                parent.File.Name == "XenoAtom.JsonRpc" && parent.FullName == "XenoAtom.JsonRpc.JsonRpcContractInfo`1")
+                return true;
+        }
+        return false;
     }
 
     private Contract? GetContract(AssemblyFile file, EntityHandle handle)
