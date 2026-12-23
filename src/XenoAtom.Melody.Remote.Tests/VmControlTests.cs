@@ -225,6 +225,70 @@ public sealed class VmControlTests
         await machine.Device.CaptureScreenAsync(surface: 7);
     }
 
+    /// <summary>Melody and QEMU have a keyboard and a pointer each. What one of them holds, the other one cannot release.</summary>
+    [TestMethod]
+    public async Task AKey_IsReleasedByTheOneThatHasPressedIt()
+    {
+        var input = new FakeInput();
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: input);
+        await using MockQmpServer qemu = CreateQemu(null);
+        await using MelodyDevice device = CreateVm(machine, qemu, Process.GetCurrentProcess());
+        await device.CaptureScreenAsync(cancellationToken: TestContext.CancellationToken);
+        _commands.Clear();
+
+        // QEMU has pressed it, and then Melody answers again.
+        input.Answers = false;
+        Assert.Contains("The input is gone.", await device.SendKeysAsync(["shift"], KeyAction.Down) ?? "");
+        Assert.IsNotNull(await device.SendPointerAsync(new PointerInput(PointerAction.Down, 0, 0)));
+        input.Answers = true;
+        Assert.IsNull(await device.TypeAsync("a"));
+        Assert.AreEqual("QEMU has pressed it.", await device.SendKeysAsync(["shift"], KeyAction.Up));
+        Assert.AreEqual("QEMU has pressed it.", await device.SendPointerAsync(new PointerInput(PointerAction.Up, 3, 1)));
+        AssertCalls("type a");
+        AssertCommands("key shift True", "abs x 0, abs y 0", "btn left True", "key shift False", "abs x 32767, abs y 32767", "btn left False");
+
+        // It is released now. Melody releases what another program can have pressed.
+        Assert.IsNull(await device.SendKeysAsync(["shift"], KeyAction.Up));
+        AssertCalls("keys LeftShift False");
+
+        // Melody has pressed it, and does not answer any more. The other key is QEMU's.
+        Assert.IsNull(await device.SendKeysAsync(["ctrl"], KeyAction.Down));
+        input.Answers = false;
+        MelodyDeviceException error = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.SendKeysAsync(["ctrl"], KeyAction.Up));
+        Assert.Contains("Melody has pressed LeftCtrl", error.Message);
+        AssertCommands();
+        Assert.IsNotNull(await device.SendKeysAsync(["shift"], KeyAction.Down));
+        input.Answers = true;
+        Assert.AreEqual("QEMU has pressed it.", await device.SendKeysAsync(["ctrl", "shift"], KeyAction.Up));
+        AssertCalls("keys LeftCtrl True", "keys LeftCtrl+LeftShift False");
+        AssertCommands("key shift True", "key ctrl False, key shift False");
+
+        // After a reset, nothing is pressed.
+        Assert.IsNull(await device.SendKeysAsync(["ctrl"], KeyAction.Down));
+        await machine.Server.StopAsync(new CancellationToken(canceled: true));
+        using (var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken))
+        {
+            Task reset = device.ResetVmAsync(stop.Token);
+            while (_commands.IsEmpty) await Task.Delay(20, TestContext.CancellationToken);
+            await stop.CancelAsync();
+            await Assert.ThrowsAsync<Exception>(() => reset);
+        }
+        Assert.AreEqual("test-vm does not answer.", await device.SendKeysAsync(["ctrl"], KeyAction.Up));
+        AssertCommands("system_reset", "key ctrl False");
+
+        void AssertCalls(params string[] calls)
+        {
+            CollectionAssert.AreEqual(calls, input.Calls.ToArray());
+            input.Calls.Clear();
+        }
+
+        void AssertCommands(params string[] commands)
+        {
+            CollectionAssert.AreEqual(commands, _commands.ToArray());
+            _commands.Clear();
+        }
+    }
+
     /// <summary>The names of Melody and those of QEMU are two lists of the same keys.</summary>
     [TestMethod]
     public void EachKey_HasBothNames()
