@@ -17,7 +17,7 @@ public enum RecoveryAction
     /// <summary>Retry launching the active/newly-built generation.</summary>
     RetryLaunch = 0,
 
-    /// <summary>Sync filesystems and reboot the machine.</summary>
+    /// <summary>Sync filesystems and reboot the machine, also after a rollback to the other copy of the system.</summary>
     Reboot = 1,
 
     /// <summary>Sync filesystems and power off the machine.</summary>
@@ -26,7 +26,7 @@ public enum RecoveryAction
     /// <summary>Input stream closed (EOF) or canceled.</summary>
     Exit = 3,
 
-    /// <summary>The installer has already mounted and populated <c>/melody</c>.</summary>
+    /// <summary>The installer has already mounted the installed disk on <c>/melody</c>.</summary>
     Installed = 4,
 
     /// <summary>The operator chose a generation by rebuilding or rolling back.</summary>
@@ -44,7 +44,7 @@ public sealed class RecoveryConsole
     private static readonly Logger Log = LogManager.GetLogger("recovery");
     private readonly Func<string> _statusProvider;
     private readonly Func<CancellationToken, Task<(bool Succeeded, string Message)>> _rebuildHandler;
-    private readonly Func<(bool Succeeded, string Message)> _rollbackHandler;
+    private readonly Func<(RecoveryAction? Next, string Message)> _rollbackHandler;
     private readonly Func<string>? _disksProvider;
     private readonly Func<string, bool, CancellationToken, Task<(bool Succeeded, string Message)>>? _installHandler;
     private readonly Func<string>? _crashesProvider;
@@ -66,7 +66,7 @@ public sealed class RecoveryConsole
         TextWriter output,
         Func<string> statusProvider,
         Func<CancellationToken, Task<(bool Succeeded, string Message)>> rebuildHandler,
-        Func<(bool Succeeded, string Message)> rollbackHandler,
+        Func<(RecoveryAction? Next, string Message)> rollbackHandler,
         Func<string>? disksProvider = null,
         Func<string, bool, CancellationToken, Task<(bool Succeeded, string Message)>>? installHandler = null,
         Func<string>? crashesProvider = null,
@@ -138,7 +138,7 @@ public sealed class RecoveryConsole
                         await _output.WriteLineAsync("  retry         - Retry the failed boot step without rebuilding or rolling back").ConfigureAwait(false);
                         await _output.WriteLineAsync("  install <dev> - Erase a writable whole disk and install Melody (standalone MelodyOS disks are protected)").ConfigureAwait(false);
                         await _output.WriteLineAsync("  rebuild       - Run isolated offline build and attempt boot").ConfigureAwait(false);
-                        await _output.WriteLineAsync("  rollback      - Roll back to previous known-good generation").ConfigureAwait(false);
+                        await _output.WriteLineAsync("  rollback      - Go back to the previous generation of this image, or restart with the other copy of the system").ConfigureAwait(false);
                         await _output.WriteLineAsync("  reboot        - Sync filesystems and restart system").ConfigureAwait(false);
                         await _output.WriteLineAsync("  poweroff      - Sync filesystems and power off system").ConfigureAwait(false);
                         break;
@@ -214,13 +214,13 @@ public sealed class RecoveryConsole
                         break;
 
                     case "rollback":
-                        (bool rolled, string rollMsg) = _rollbackHandler();
+                        (RecoveryAction? next, string rollMsg) = _rollbackHandler();
                         await _output.WriteLineAsync(rollMsg).ConfigureAwait(false);
-                        if (rolled)
+                        if (next is { } action)
                         {
-                            await _output.WriteLineAsync("Rollback selected; returning to supervision loop.").ConfigureAwait(false);
+                            await _output.WriteLineAsync(action == RecoveryAction.Reboot ? "Syncing filesystems and rebooting..." : "Rollback selected; returning to supervision loop.").ConfigureAwait(false);
                             await _output.FlushAsync(cancellationToken).ConfigureAwait(false);
-                            return RecoveryAction.GenerationSelected;
+                            return action;
                         }
 
                         break;

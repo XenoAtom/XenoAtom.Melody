@@ -103,6 +103,18 @@ public sealed class VmConsole : IAsyncDisposable
         return answer.StartsWith(command + "\n", StringComparison.Ordinal) ? answer[(command.Length + 1)..] : answer;
     }
 
+    /// <summary>
+    /// Types a command that leaves the recovery console, such as <c>retry</c>, after a wait for its prompt. No prompt follows it.
+    /// </summary>
+    /// <param name="command">The command.</param>
+    /// <exception cref="AssertFailedException">QEMU ended. The message has the last lines of the console.</exception>
+    public async Task LeaveAsync(string command)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(command);
+        ThrowIfEnded();
+        await TypeAsync(command + "\n", _settings.CancellationToken);
+    }
+
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {

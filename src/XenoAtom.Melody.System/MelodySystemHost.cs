@@ -88,6 +88,12 @@ public sealed class MelodySystemHostOptions
 
     /// <summary>Gets or sets an optional custom <c>guest_rebuild</c> executor callback.</summary>
     public Func<string?, bool, CancellationToken, Task<GuestRebuildResult>>? RebuildExecutor { get; set; }
+
+    /// <summary>
+    /// Gets or sets how <c>update</c> writes the other copy of the system: the disk with the new version, and the kernel parameters to
+    /// add. After a success, the host ends with <see cref="SystemExitCode.MachineRestartRequested"/>.
+    /// </summary>
+    public Func<string, string?, CancellationToken, Task<GuestUpdateResult>>? UpdateExecutor { get; set; }
 }
 
 /// <summary>
@@ -185,6 +191,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
                     ? (boot, warningsOnly, count, _) => Task.FromResult(new GuestLogsResult(query(boot, warningsOnly, count)))
                     : null,
                 RebuildHandler = HandleGuestRebuildAsync,
+                UpdateHandler = _options.UpdateExecutor is null ? null : HandleGuestUpdateAsync,
             });
     }
 
@@ -901,6 +908,13 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         return result;
     }
 
+    private async Task<GuestUpdateResult> HandleGuestUpdateAsync(string disk, string? extraArguments, CancellationToken cancellationToken)
+    {
+        GuestUpdateResult result = await _options.UpdateExecutor!(disk, extraArguments, cancellationToken).ConfigureAwait(false);
+        if (result.Succeeded) _activeDevChannelStream?.AfterSuccessfulResponseFlush(() => RequestShutdown(SystemExitCode.MachineRestartRequested));
+        return result;
+    }
+
     private void StartDevChannelIfConfigured(CancellationToken devChannelToken)
     {
         if (_options.DevChannelStream is not null)
@@ -1454,7 +1468,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
 
     /// <summary>
     /// Delegating stream wrapper tracking completed <see cref="FlushAsync(CancellationToken)"/> calls so
-    /// <c>guest_rebuild(restartAfterBuild: true)</c> waits deterministically until its response frame is flushed
+    /// <c>guest_rebuild(restartAfterBuild: true)</c> and <c>update</c> wait deterministically until their response frame is flushed
     /// before canceling the dev-channel server and exiting.
     /// </summary>
     private sealed class FlushTrackingStream : Stream
@@ -1543,5 +1557,6 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         ShowDemoApp = source.ShowDemoApp,
         LogQuery = source.LogQuery,
         RebuildExecutor = source.RebuildExecutor,
+        UpdateExecutor = source.UpdateExecutor,
     };
 }

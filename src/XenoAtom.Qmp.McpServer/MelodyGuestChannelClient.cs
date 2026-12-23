@@ -122,6 +122,18 @@ public sealed record GuestRebuildResult(
     string? Output);
 
 /// <summary>
+/// Request payload for <c>update</c>.
+/// </summary>
+internal sealed record GuestUpdateRequestPayload(string Disk, string? ExtraArguments);
+
+/// <summary>
+/// Result returned by <c>update</c>.
+/// </summary>
+/// <param name="Succeeded">Whether the other copy of the system was written and starts next.</param>
+/// <param name="Message">What happened, for people.</param>
+public sealed record GuestUpdateResult(bool Succeeded, string Message);
+
+/// <summary>
 /// Framed length-prefixed JSON/binary client for the Melody <c>virtio-serial</c> guest telemetry and dev channel.
 /// Each message is framed as a 4-byte little-endian unsigned byte length followed by a UTF-8 JSON envelope.
 /// </summary>
@@ -382,6 +394,24 @@ public sealed class MelodyGuestChannelClient : IAsyncDisposable
         JsonElement response = await SendRequestAsync("rebuild", payload, cancellationToken).ConfigureAwait(false);
         return response.Deserialize(McpJsonContext.Default.GuestRebuildResult)
             ?? throw new InvalidDataException("Guest channel 'rebuild' returned null payload.");
+    }
+
+    /// <summary>
+    /// Writes the copy of the system that does not run, from another disk of the guest, and restarts the guest to try it once.
+    /// </summary>
+    /// <param name="disk">The disk with the new version, by its name in the guest, such as <c>/dev/vdb</c>.</param>
+    /// <param name="extraArguments">Kernel parameters to add to those of the new version, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">A cancellation token. The guest goes on without an answer.</param>
+    /// <returns>The answer of the guest. It restarts only after a success.</returns>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="disk"/> is empty.</exception>
+    /// <exception cref="InvalidDataException">Thrown when the guest returns no result.</exception>
+    public async Task<GuestUpdateResult> UpdateAsync(string disk, string? extraArguments = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(disk);
+        JsonElement payload = JsonSerializer.SerializeToElement(new GuestUpdateRequestPayload(disk, extraArguments), McpJsonContext.Default.GuestUpdateRequestPayload);
+        JsonElement response = await SendRequestAsync("update", payload, cancellationToken).ConfigureAwait(false);
+        return response.Deserialize(McpJsonContext.Default.GuestUpdateResult)
+            ?? throw new InvalidDataException("Guest channel 'update' returned null payload.");
     }
 
     /// <summary>

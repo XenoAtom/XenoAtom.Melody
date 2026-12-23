@@ -24,6 +24,7 @@ using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Builder.Runtime;
 using XenoAtom.Melody.Builder.Substrate;
+using XenoAtom.Melody.Storage;
 using XenoAtom.UnixTools;
 using XenoAtom.UnixTools.Erofs;
 using XenoAtom.UnixTools.Tar;
@@ -275,11 +276,6 @@ public static class MelodyDevOrchestrator
         UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
         UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
 
-    private static readonly UnixFileMode Mode0644 =
-        UnixFileMode.UserRead | UnixFileMode.UserWrite |
-        UnixFileMode.GroupRead |
-        UnixFileMode.OtherRead;
-
     /// <summary>
     /// Runs the full <c>dev</c> workflow (build and/or launch QEMU with live serial streaming).
     /// </summary>
@@ -424,6 +420,7 @@ public static class MelodyDevOrchestrator
     /// <param name="error">Writer for the reason when the host cannot run this VM.</param>
     /// <param name="logger">Logger instance.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="configure">Changes the QEMU profile before the arguments are composed, or <see langword="null"/>.</param>
     /// <returns>The VM to start, or <see langword="null"/> when this host cannot run it.</returns>
     internal static async Task<MelodyLaunch?> PrepareLaunchAsync(
         MelodyDevOptions options,
@@ -431,7 +428,8 @@ public static class MelodyDevOrchestrator
         TextWriter output,
         TextWriter error,
         Logger logger,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<QemuProfileOptions>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(image);
@@ -575,6 +573,7 @@ public static class MelodyDevOrchestrator
             qemuOptions.ExtraKernelCommandLine = AppendExtraKernelArguments(extraCmdline, options);
         }
 
+        configure?.Invoke(qemuOptions);
         return new MelodyLaunch(QemuProfileBuilder.Build(qemuOptions), firmware, effectiveHeadless);
     }
 
@@ -840,7 +839,7 @@ public static class MelodyDevOrchestrator
 
         // 5. Pack .NET 11 runtime subset, layered XenoAtom.Melody.App shared framework,
         //    content-addressed Stage 2 generation + integrity manifest, and distributed DemoApp into melody-os.erofs.
-        var (generationId, _) = PackManagedOsIntoInitramfs(
+        var (generationId, sharedFramework) = PackManagedOsIntoInitramfs(
             osBuilder,
             sdkTarballPath,
             sdkArtifact.Version,
@@ -870,46 +869,25 @@ public static class MelodyDevOrchestrator
         string erofsMiB = (erofsResult.TotalBytes / (1024.0 * 1024.0)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
         logger.Info($"Emitted tiny boot initramfs ({initrdMiB} MiB zstd) + read-only EROFS OS image ({erofsMiB} MiB, {erofsResult.FileCount} files, {erofsResult.SymlinkCount} symlinks).");
 
+        var initramfsBytes = await File.ReadAllBytesAsync(finalInitramfsPath, cancellationToken).ConfigureAwait(false);
+        SystemImageFile osFile;
+        await using (var osImage = File.OpenRead(finalOsImagePath)) osFile = SystemImageFile.FromStream(osImage);
+        var imageInfo = new SystemImageInfo(
+            SystemImageInfo.CurrentFormat,
+            sharedFramework.FrameworkVersion,
+            generationId,
+            options.TargetArchitecture == TargetArchitecture.Arm64 ? "arm64" : "x64",
+            osFile,
+            SystemImageFile.FromBytes(kernelImage),
+            SystemImageFile.FromBytes(initramfsBytes));
+        WriteFileAtomic(Path.Combine(outDir, SystemDiskLayout.ImageInfoFileName), imageInfo.ToJson());
+
         string? uefiLoaderPath = null;
         if (standaloneDiskPath is not null)
         {
-            var efiFileName = options.TargetArchitecture == TargetArchitecture.Arm64 ? "BOOTAA64.EFI" : "BOOTX64.EFI";
-            uefiLoaderPath = Path.Combine(outDir, efiFileName);
-            var uefiBootSourceDir = Path.Combine(repoRoot, "src", "native", "melody_boot");
-            logger.Info($"Cross-building freestanding UEFI loader '{efiFileName}' using Zig...");
-            var uefiBootResult = await NativeUefiBootBuilder.BuildAsync(new NativeUefiBootBuildOptions
-            {
-                SourceDirectory = uefiBootSourceDir,
-                OutputFilePath = uefiLoaderPath,
-                TargetArchitecture = options.TargetArchitecture,
-                ZigExecutablePath = resolvedZig,
-                VerifyPeAudit = true,
-            }, cancellationToken).ConfigureAwait(false);
-            string efiKiB = (new FileInfo(uefiLoaderPath).Length / 1024.0).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
-            logger.Info($"Built verified UEFI loader '{efiFileName}' ({efiKiB} KiB, {uefiBootResult.PeAudit?.Machine}/{uefiBootResult.PeAudit?.Subsystem}).");
-
-            var cmdline = BuildStandaloneUefiCommandLine(options);
-            long blankDataBytes = ShouldIncludeUefiDataPartition(options)
-                ? (long)options.DiskSizeMiB * 1024L * 1024L
-                : 0;
-
-            var efiBytes = await File.ReadAllBytesAsync(uefiLoaderPath, cancellationToken).ConfigureAwait(false);
-            var initramfsBytes = await File.ReadAllBytesAsync(finalInitramfsPath, cancellationToken).ConfigureAwait(false);
-            var diskResult = DiskImageBuilder.BuildToFile(standaloneDiskPath, new DiskImageBuildOptions
-            {
-                Architecture = options.TargetArchitecture,
-                // Leave room for FATs and directories when custom module sets outgrow the default ESP.
-                EspSizeBytes = Math.Max(64L << 20, (efiBytes.LongLength + kernelImage.LongLength + initramfsBytes.LongLength) * 105 / 100 + (1L << 20)),
-                EfiLoaderBytes = efiBytes,
-                KernelBytes = kernelImage,
-                InitramfsBytes = initramfsBytes,
-                InitramfsEspPath = "/melody/initramfs.cpio.zst",
-                KernelCommandLine = cmdline,
-                OsPartitionImagePath = finalOsImagePath,
-                BlankDataPartitionSizeBytes = blankDataBytes,
-            }, overwrite: false);
-            string diskMiB = (diskResult.TotalSizeBytes / (1024.0 * 1024.0)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
-            logger.Info($"Emitted standalone UEFI GPT disk image '{standaloneDiskPath}' ({diskMiB} MiB, ESP + MelodyOS EROFS{(diskResult.HasDataPartition ? " + blank MelodyData" : "")}).");
+            uefiLoaderPath = GetUefiLoaderPath(options);
+            var files = new MelodyDevImage(finalKernelPath, finalInitramfsPath, finalOsImagePath, UefiDiskPath: null);
+            await BuildStandaloneDiskAsync(options, files, standaloneDiskPath, resolvedZig, configure: null, logger, cancellationToken).ConfigureAwait(false);
         }
 
         return new MelodyDevBuildResult(
@@ -922,6 +900,67 @@ public static class MelodyDevOrchestrator
             uefiLoaderPath,
             standaloneDiskPath,
             generationId);
+    }
+
+    private static string GetUefiLoaderPath(MelodyDevOptions options)
+        => Path.Combine(Path.GetFullPath(options.OutputDirectory), options.TargetArchitecture == TargetArchitecture.Arm64 ? "BOOTAA64.EFI" : "BOOTX64.EFI");
+
+    /// <summary>
+    /// Builds the boot loader and writes a new disk that starts an image. The boot tests use it as well, so they start the disk of <c>dev --uefi</c>.
+    /// </summary>
+    /// <param name="options">Workflow options.</param>
+    /// <param name="image">The files of the image, with <see cref="SystemDiskLayout.ImageInfoFileName"/> beside the OS image.</param>
+    /// <param name="diskPath">Path of the new disk.</param>
+    /// <param name="zigPath">Path of the Zig compiler.</param>
+    /// <param name="configure">Changes the disk before it is written, or <see langword="null"/>.</param>
+    /// <param name="logger">Logger instance.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Where the partitions are.</returns>
+    internal static async Task<DiskImageBuildResult> BuildStandaloneDiskAsync(
+        MelodyDevOptions options,
+        MelodyDevImage image,
+        string diskPath,
+        string zigPath,
+        Action<DiskImageBuildOptions>? configure,
+        Logger logger,
+        CancellationToken cancellationToken = default)
+    {
+        var loaderPath = GetUefiLoaderPath(options);
+        var loaderName = Path.GetFileName(loaderPath);
+        logger.Info($"Cross-building freestanding UEFI loader '{loaderName}' using Zig...");
+        var loader = await NativeUefiBootBuilder.BuildAsync(new NativeUefiBootBuildOptions
+        {
+            SourceDirectory = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(options.LockPath))!, "src", "native", "melody_boot"),
+            OutputFilePath = loaderPath,
+            TargetArchitecture = options.TargetArchitecture,
+            ZigExecutablePath = zigPath,
+            VerifyPeAudit = true,
+        }, cancellationToken).ConfigureAwait(false);
+        string efiKiB = (new FileInfo(loaderPath).Length / 1024.0).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+        logger.Info($"Built verified UEFI loader '{loaderName}' ({efiKiB} KiB, {loader.PeAudit?.Machine}/{loader.PeAudit?.Subsystem}).");
+
+        var kernel = await File.ReadAllBytesAsync(image.KernelPath, cancellationToken).ConfigureAwait(false);
+        var initramfs = await File.ReadAllBytesAsync(image.InitramfsPath, cancellationToken).ConfigureAwait(false);
+        var infoPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(image.OsImagePath!))!, SystemDiskLayout.ImageInfoFileName);
+        var disk = new DiskImageBuildOptions
+        {
+            Architecture = options.TargetArchitecture,
+            // Both copies have their kernel and their initramfs here. An update must find room for larger ones.
+            EspSizeBytes = Math.Max(256L << 20, (kernel.LongLength + initramfs.LongLength) * 3 + (1L << 20)),
+            EfiLoaderBytes = await File.ReadAllBytesAsync(loaderPath, cancellationToken).ConfigureAwait(false),
+            KernelBytes = kernel,
+            InitramfsBytes = initramfs,
+            ImageInfo = SystemImageInfo.Parse(await File.ReadAllBytesAsync(infoPath, cancellationToken).ConfigureAwait(false)),
+            KernelCommandLine = BuildStandaloneUefiCommandLine(options),
+            OsPartitionImagePath = image.OsImagePath,
+            BlankDataPartitionSizeBytes = ShouldIncludeUefiDataPartition(options) ? (long)options.DiskSizeMiB << 20 : 0,
+        };
+        configure?.Invoke(disk);
+
+        var result = DiskImageBuilder.BuildToFile(diskPath, disk, overwrite: false);
+        string diskMiB = (result.TotalSizeBytes / (1024.0 * 1024.0)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+        logger.Info($"Emitted standalone UEFI GPT disk image '{diskPath}' ({diskMiB} MiB, ESP + system copy A + empty copy B{(result.HasDataPartition ? " + blank MelodyData" : "")}).");
+        return result;
     }
 
     internal static void WriteGenerationLabel(string systemStageDir, string label)
@@ -1037,7 +1076,7 @@ public static class MelodyDevOrchestrator
     /// <list type="bullet">
     /// <item><c>/usr/dotnet/</c> runtime subset (<c>dotnet</c>, <c>host/</c>, <c>shared/Microsoft.NETCore.App/</c>).</item>
     /// <item>Content-addressed layered shared framework <c>/usr/dotnet/shared/XenoAtom.Melody.App/&lt;ver&gt;/</c>.</item>
-    /// <item>Content-addressed Stage 2 host <c>/melody/bin/gen-&lt;prefix&gt;-&lt;hash8&gt;/</c> with <c>rollForward: Disable</c>, <c>generation-manifest.json</c>, and <c>boot-record.json</c>.</item>
+    /// <item>Content-addressed Stage 2 host <c>/melody/bin/gen-&lt;prefix&gt;-&lt;hash8&gt;/</c> with <c>rollForward: Disable</c> and <c>generation-manifest.json</c>. It is the only one in an image.</item>
     /// <item>Distributed framework-dependent <c>/melody/apps/melody.demo/</c> with <c>melody-app.json</c>.</item>
     /// </list>
     /// </summary>
@@ -1098,7 +1137,6 @@ public static class MelodyDevOrchestrator
             "XenoAtom.Melody.System.dll",
             systemPack,
             sharedFramework);
-        WriteBootRecord(initramfs, generationId);
         logger.Info($"Packed {systemPack.PackedFiles.Count} Stage 2 host file(s) + integrity manifest into {systemPack.GuestDirectory}/.");
 
         var demoAppPack = MelodySharedFrameworkPacker.PackFrameworkDependentModule(
@@ -1196,17 +1234,6 @@ public static class MelodyDevOrchestrator
                string.Equals(relativePath, "shared", StringComparison.Ordinal) ||
                string.Equals(relativePath, "shared/Microsoft.NETCore.App", StringComparison.Ordinal) ||
                relativePath.StartsWith("shared/Microsoft.NETCore.App/", StringComparison.Ordinal);
-    }
-
-    private static void WriteBootRecord(InitramfsBuilder initramfs, string generationId)
-    {
-        var json = "{\n" +
-                   "  \"schemaVersion\": 1,\n" +
-                   $"  \"confirmedGenerationId\": \"{generationId}\",\n" +
-                   "  \"maxAttempts\": 3,\n" +
-                   $"  \"updatedAtUtc\": \"{DateTimeOffset.UtcNow:O}\"\n" +
-                   "}\n";
-        initramfs.AddOrReplaceFile("/melody/bin/boot-record.json", Encoding.UTF8.GetBytes(json), Mode0644);
     }
 
     private static byte[] ReadGuestFile(UnixInMemoryFileSystem fs, string path)

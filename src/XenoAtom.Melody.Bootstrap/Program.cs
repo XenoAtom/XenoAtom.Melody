@@ -108,6 +108,7 @@ public static class Program
         {
             // Also why PID 1 cannot continue: nobody else stores it before the power is cut.
             if (second % 10 == 0) platform.CopyKernelLog();
+            platform.FeedWatchdog();
             platform.ReapOrphanedChildren();
             _ = platform.PollHotplugEvents();
             if (controller.RequestedShutdownCommand is { } command) platform.ExecuteReboot(command);

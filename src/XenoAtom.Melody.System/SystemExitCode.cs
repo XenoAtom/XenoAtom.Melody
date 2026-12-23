@@ -22,4 +22,7 @@ public enum SystemExitCode
 
     /// <summary>An in-guest source rebuild and activation was requested via the UI or dev channel.</summary>
     RebuildRequested = 75,
+
+    /// <summary>A restart of the machine was requested, to start the copy of the system that an update has written.</summary>
+    MachineRestartRequested = 76,
 }

@@ -41,10 +41,10 @@ public sealed class GptLayoutOptions
     public long EspSizeBytes { get; set; } = 64L * 1024 * 1024;
 
     /// <summary>Gets or sets the GPT partition name for Partition 1 (ESP). Defaults to <c>MelodyEFI</c>.</summary>
-    public string EspPartitionName { get; set; } = "MelodyEFI";
+    public string EspPartitionName { get; set; } = SystemDiskLayout.EspPartitionName;
 
     /// <summary>Gets or sets the GPT partition name for Partition 2 (ext4 data). Defaults to <c>MelodyData</c>.</summary>
-    public string DataPartitionName { get; set; } = "MelodyData";
+    public string DataPartitionName { get; set; } = SystemDiskLayout.DataPartitionName;
 
     /// <summary>Gets or sets an optional deterministic disk GUID (random if null).</summary>
     public Guid? DiskGuid { get; set; }
@@ -92,16 +92,20 @@ public sealed record GptInspectionResult(
     bool BackupHeaderValid)
 {
     /// <summary>
-    /// Gets the <c>MelodyOS</c> read-only EROFS partition if present on this GPT disk.
+    /// Gets the partition with the read-only image of one copy of the system.
     /// </summary>
-    public GptPartitionRecord? MelodyOsPartition =>
-        Kind == DiskPartitionTableKind.Gpt && PrimaryHeaderValid
-            ? Partitions.FirstOrDefault(static p =>
-                string.Equals(p.Name, "MelodyOS", StringComparison.Ordinal) &&
-                (p.TypeGuid == GptDiskFormatter.LinuxRootX64TypeGuid ||
-                 p.TypeGuid == GptDiskFormatter.LinuxRootArm64TypeGuid ||
-                 p.TypeGuid == GptDiskFormatter.LinuxFilesystemDataTypeGuid))
+    /// <param name="copy">The letter of the copy, <c>A</c> or <c>B</c>.</param>
+    /// <returns>The partition, or <see langword="null"/> when the disk has none for this copy.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="copy"/> is neither <c>A</c> nor <c>B</c>.</exception>
+    public GptPartitionRecord? GetOsPartition(char copy)
+    {
+        var name = SystemDiskLayout.GetOsPartitionName(copy);
+        return Kind == DiskPartitionTableKind.Gpt && PrimaryHeaderValid
+            ? Partitions.FirstOrDefault(p =>
+                string.Equals(p.Name, name, StringComparison.Ordinal) &&
+                (p.TypeGuid == GptDiskFormatter.LinuxRootX64TypeGuid || p.TypeGuid == GptDiskFormatter.LinuxRootArm64TypeGuid))
             : null;
+    }
 
     /// <summary>
     /// Gets the <c>MelodyData</c> persistent ext4 partition if present on this GPT disk.
@@ -110,24 +114,28 @@ public sealed record GptInspectionResult(
         Kind == DiskPartitionTableKind.Gpt && PrimaryHeaderValid
             ? Partitions.FirstOrDefault(static p =>
                 p.TypeGuid == GptDiskFormatter.LinuxFilesystemDataTypeGuid &&
-                string.Equals(p.Name, "MelodyData", StringComparison.Ordinal))
+                string.Equals(p.Name, SystemDiskLayout.DataPartitionName, StringComparison.Ordinal))
             : null;
 
     private bool HasMelodyEsp =>
         Kind == DiskPartitionTableKind.Gpt && PrimaryHeaderValid &&
-        Partitions.Count >= 2 && Partitions[0] is { PartitionNumber: 1, Name: "MelodyEFI" } esp &&
+        Partitions.Count >= 2 && Partitions[0] is { PartitionNumber: 1, Name: SystemDiskLayout.EspPartitionName } esp &&
         esp.TypeGuid == GptDiskFormatter.EfiSystemPartitionTypeGuid;
 
-    /// <summary>Whether this is the standalone ESP + MelodyOS layout, optionally with MelodyData.</summary>
+    /// <summary>
+    /// Whether Melody starts from this disk: it has the ESP, both copies of the system, and optionally <c>MelodyData</c>.
+    /// </summary>
     public bool HasStandaloneMelodyOsLayout =>
-        HasMelodyEsp && MelodyOsPartition is { PartitionNumber: 2 } &&
-        (Partitions.Count == 2 || (Partitions.Count == 3 && MelodyDataPartition is { PartitionNumber: 3 }));
+        HasMelodyEsp && GetOsPartition('A') is { PartitionNumber: 2 } && GetOsPartition('B') is { PartitionNumber: 3 } &&
+        (Partitions.Count == 3 || (Partitions.Count == 4 && MelodyDataPartition is { PartitionNumber: 4 }));
 
-    /// <summary>Whether this is a recognized direct-boot or standalone layout with a data partition.</summary>
+    /// <summary>
+    /// Whether this disk has <c>MelodyData</c>: alone, for a system that QEMU starts directly, or beside the copies of the system.
+    /// </summary>
     public bool HasMelodyLayout =>
         HasMelodyEsp &&
         (Partitions.Count == 2 && MelodyDataPartition is { PartitionNumber: 2 } ||
-         Partitions.Count == 3 && HasStandaloneMelodyOsLayout);
+         Partitions.Count == 4 && HasStandaloneMelodyOsLayout);
 }
 
 /// <summary>

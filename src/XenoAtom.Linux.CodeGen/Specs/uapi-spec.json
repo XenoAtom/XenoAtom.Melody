@@ -89,6 +89,7 @@
     { "name": "fsync", "csharpName": "Fsync", "category": "filesystem" },
     { "name": "fdatasync", "csharpName": "Fdatasync", "category": "filesystem" },
     { "name": "syncfs", "csharpName": "SyncFs", "category": "filesystem" },
+    { "name": "fadvise64", "csharpName": "Fadvise64", "category": "filesystem" },
     { "name": "ftruncate", "csharpName": "Ftruncate", "category": "filesystem" },
     { "name": "getdents64", "csharpName": "GetDents64", "category": "filesystem" },
     { "name": "chdir", "csharpName": "Chdir", "category": "filesystem" },

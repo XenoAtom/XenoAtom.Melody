@@ -36,9 +36,6 @@ public sealed class MelodyInstallOptions
     /// <summary>Gets or sets the mount point where Partition 2 (<c>MelodyData</c>) will be mounted (defaults to <c>/melody</c>).</summary>
     public string MountPoint { get; set; } = "/melody";
 
-    /// <summary>Gets or sets an optional source directory whose contents are copied onto the newly mounted persistent volume.</summary>
-    public string? StageSourceDirectory { get; set; } = "/melody";
-
     /// <summary>Gets or sets the optional explicit path to <c>mkfs.fat</c> (probed automatically if null).</summary>
     public string? MkfsFatPath { get; set; }
 
@@ -58,8 +55,7 @@ public sealed record MelodyInstallResult(
     string EspPartitionPath,
     string DataPartitionPath,
     string Message,
-    GptPartitionLayout? Layout = null,
-    int CopiedFiles = 0);
+    GptPartitionLayout? Layout = null);
 
 /// <summary>
 /// Abstraction for invoking pinned native installer commands (<c>mkfs.fat</c>, <c>mke2fs</c>) without a shell,
@@ -103,7 +99,7 @@ public interface IInstallerStoragePlatform
 /// Orchestrates Melody OS disk installation: validates blank/confirmed target disk, writes a pure-C# GPT
 /// layout (FAT32 ESP + ext4 <c>MelodyData</c>), invokes pinned Alpine <c>mkfs.fat</c> and <c>mke2fs</c> directly
 /// via <c>xenolinux_spawn</c> (zero <c>/bin/sh</c>), mounts the persistent ext4 volume onto <c>/melody</c>,
-/// and copies staged OS generation files durably onto disk.
+/// and writes the installation manifest. OS generations remain in the read-only image.
 /// </summary>
 public sealed class MelodyInstaller
 {
@@ -113,6 +109,9 @@ public sealed class MelodyInstaller
     private readonly IInstallerCommandRunner _commandRunner;
     private readonly IInstallerStoragePlatform _platform;
     private static readonly Logger Log = LogManager.GetLogger("installer");
+
+    /// <summary>Gets what to call after each part of a check that can take minutes.</summary>
+    internal Action? OnProgress { get; init; }
 
     /// <summary>
     /// Initializes a new <see cref="MelodyInstaller"/>.
@@ -178,14 +177,14 @@ public sealed class MelodyInstaller
         // A whole-disk reinstall would destroy the ESP and the mounted OS before BLKRRPART.
         if (inspection.Kind == DiskPartitionTableKind.Gpt &&
             (!inspection.PrimaryHeaderValid || !inspection.BackupHeaderValid ||
-             inspection.Partitions.Any(static p => p.Name == "MelodyOS")))
+             inspection.Partitions.Any(static p => p.Name.StartsWith("MelodyOS", StringComparison.Ordinal))))
         {
             return new MelodyInstallResult(false, diskPath, espPath, dataPath,
                 $"Refusing whole-disk install on '{diskPath}': protected MelodyOS or damaged GPT.");
         }
 
         if (!options.AllowOverwriteExisting && (inspection.Kind != DiskPartitionTableKind.Blank ||
-            !IsPartitionBlank(diskPath, diskSize, cancellationToken)))
+            !IsPartitionBlank(diskPath, diskSize, OnProgress, cancellationToken)))
         {
             return new MelodyInstallResult(
                 false,
@@ -199,7 +198,7 @@ public sealed class MelodyInstaller
     }
 
     /// <summary>
-    /// Formats only the verified MelodyData GPT partition, mounts it and seeds the staged files and manifest.
+    /// Formats only the verified MelodyData GPT partition, mounts it and writes the manifest.
     /// Overwrite never authorizes a different partition, a read-only partition or an invalid GPT.
     /// </summary>
     /// <exception cref="ArgumentException">A required path is empty.</exception>
@@ -208,7 +207,6 @@ public sealed class MelodyInstaller
         string targetDiskPath,
         string dataPartitionPath,
         string mountPoint = "/melody",
-        string? stageSourceDirectory = "/melody",
         bool allowOverwrite = false,
         string? mke2fsPath = null,
         CancellationToken cancellationToken = default)
@@ -242,7 +240,7 @@ public sealed class MelodyInstaller
 
         string? mke2fs = ResolveTool(mke2fsPath, DefaultMke2fsCandidates);
         if (mke2fs is null) return Refuse("Required ext4 formatter 'mke2fs' was not found in /sbin or /usr/sbin.");
-        if (!allowOverwrite && !IsPartitionBlank(dataPartitionPath, (long)data.SizeBytes, cancellationToken))
+        if (!allowOverwrite && !IsPartitionBlank(dataPartitionPath, (long)data.SizeBytes, OnProgress, cancellationToken))
         {
             return Refuse($"Refusing to format non-blank partition '{dataPartitionPath}' or incomplete device read.");
         }
@@ -250,7 +248,7 @@ public sealed class MelodyInstaller
         var layout = new GptPartitionLayout(size, diskGuid, inspection.Partitions[0], data);
         return await InstallCoreAsync(new MelodyInstallOptions
         {
-            TargetDiskPath = targetDiskPath, MountPoint = mountPoint, StageSourceDirectory = stageSourceDirectory,
+            TargetDiskPath = targetDiskPath, MountPoint = mountPoint,
         }, espPath, dataPartitionPath, size, mke2fs, layout, cancellationToken).ConfigureAwait(false);
     }
 
@@ -259,24 +257,9 @@ public sealed class MelodyInstaller
         GptPartitionLayout? existingLayout, CancellationToken cancellationToken)
     {
         string diskPath = options.TargetDiskPath;
-        // Preserve staged initramfs files before mounting over the source directory.
-        string? tempStageDir = null;
-        string? copySourceDir = null;
         bool mounted = false;
         try
         {
-            if (!string.IsNullOrWhiteSpace(options.StageSourceDirectory) && Directory.Exists(options.StageSourceDirectory))
-            {
-                copySourceDir = options.StageSourceDirectory;
-                if (Path.TrimEndingDirectorySeparator(Path.GetFullPath(copySourceDir)) ==
-                    Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.MountPoint)))
-                {
-                    tempStageDir = Path.Combine(Directory.Exists("/run") ? "/run" : Path.GetTempPath(), "melody-install-stage-" + Guid.NewGuid().ToString("N"));
-                    CopyDirectoryRecursive(copySourceDir, tempStageDir, installing: true);
-                    copySourceDir = tempStageDir;
-                }
-            }
-
             cancellationToken.ThrowIfCancellationRequested();
             var layout = existingLayout;
             if (layout is null)
@@ -317,55 +300,23 @@ public sealed class MelodyInstaller
                 return new MelodyInstallResult(false, diskPath, espPath, dataPath, $"mke2fs failed on '{dataPath}' (exit={extExit}): {extOut}", layout);
             }
 
-            // Both paths seed the same generation, shared frameworks and install manifest.
             if (!_platform.MountExt4(dataPath, options.MountPoint, out string? mountErr))
             {
                 return new MelodyInstallResult(false, diskPath, espPath, dataPath, $"Failed to mount freshly formatted '{dataPath}' on '{options.MountPoint}': {mountErr}", layout);
             }
 
             mounted = true;
-            foreach (string subDir in new[] { "apps", "bin", "config", "shared", "state" })
-            {
-                Directory.CreateDirectory(Path.Combine(options.MountPoint, subDir));
-            }
-
-            int copiedFiles = 0;
-            if (copySourceDir is not null && Directory.Exists(copySourceDir))
-            {
-                copiedFiles = CopyDirectoryRecursive(copySourceDir, options.MountPoint, installing: true);
-            }
-
-            // Persist the booted image's immutable shared framework version(s) onto /melody/shared/
-            // so future OS upgrades and rollbacks never lose a previous generation's framework closure.
-            copiedFiles += SyncPersistentSharedFrameworks(
-                persistentSharedRoot: Path.Combine(options.MountPoint, "shared"),
-                runtimeSharedRoot: MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot);
-
             WriteInstallManifest(options.MountPoint, diskPath, espPath, dataPath, layout);
             _platform.SyncMount(options.MountPoint);
 
-            string summary = $"Installed Melody OS onto '{diskPath}' (ESP={espPath} {layout.EspPartition.SizeBytes / (1024UL * 1024UL)} MiB FAT32, Data={dataPath} {layout.DataPartition.SizeBytes / (1024UL * 1024UL)} MiB ext4, copied={copiedFiles} file(s)).";
+            string summary = $"Installed Melody OS onto '{diskPath}' (ESP={espPath} {layout.EspPartition.SizeBytes / (1024UL * 1024UL)} MiB FAT32, Data={dataPath} {layout.DataPartition.SizeBytes / (1024UL * 1024UL)} MiB ext4).";
             Log.Info(summary);
-            return new MelodyInstallResult(true, diskPath, espPath, dataPath, summary, layout, copiedFiles);
+            return new MelodyInstallResult(true, diskPath, espPath, dataPath, summary, layout);
         }
         catch when (mounted)
         {
             _platform.DetachMount(options.MountPoint);
             throw;
-        }
-        finally
-        {
-            if (tempStageDir is not null && Directory.Exists(tempStageDir))
-            {
-                try
-                {
-                    Directory.Delete(tempStageDir, recursive: true);
-                }
-                catch
-                {
-                    // Best-effort temp cleanup.
-                }
-            }
         }
     }
 
@@ -395,9 +346,9 @@ public sealed class MelodyInstaller
     }
 
     /// <summary>Checks an entire partition for zeroes. Unreadable or truncated devices are never considered blank.</summary>
-    public static bool IsPartitionBlank(string devicePath) => IsPartitionBlank(devicePath, null, CancellationToken.None);
+    public static bool IsPartitionBlank(string devicePath) => IsPartitionBlank(devicePath, null, null, CancellationToken.None);
 
-    private static bool IsPartitionBlank(string devicePath, long? expectedBytes, CancellationToken cancellationToken)
+    private static bool IsPartitionBlank(string devicePath, long? expectedBytes, Action? onProgress, CancellationToken cancellationToken)
     {
         // Superblocks and user data can start far beyond the first 8 KiB. Only scan on first install,
         // never on the warm ext4 mount path. Linux block devices report st_size == 0.
@@ -410,6 +361,7 @@ public sealed class MelodyInstaller
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 int read = stream.Read(buffer);
+                onProgress?.Invoke();
                 if (read == 0) return total >= 8192 && (expectedBytes is null || total == expectedBytes);
                 if (buffer.AsSpan(0, read).ContainsAnyExcept((byte)0)) return false;
                 total += read;
@@ -469,185 +421,6 @@ public sealed class MelodyInstaller
 
     private static string EscapeJson(string value) =>
         value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
-
-    private static int CopyDirectoryRecursive(string sourceDir, string destinationDir, bool installing = false)
-    {
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
-        try
-        {
-            return CopyDirectoryRecursiveCore(sourceDir, destinationDir, buffer, installing);
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
-    }
-
-    private static int CopyDirectoryRecursiveCore(string sourceDir, string destinationDir, byte[] buffer, bool installing = false)
-    {
-        Directory.CreateDirectory(destinationDir);
-        int copied = 0;
-
-        foreach (string entry in Directory.EnumerateFileSystemEntries(sourceDir))
-        {
-            string name = Path.GetFileName(entry);
-            // Never copy a live SQLite database or its WAL. Only the root of the staged tree is /melody.
-            if (name == "lost+found" || (installing && name == "log"))
-            {
-                continue;
-            }
-
-            string destEntry = Path.Combine(destinationDir, name);
-            var attrs = File.GetAttributes(entry);
-            bool isReparsePoint = (attrs & FileAttributes.ReparsePoint) != 0;
-            bool isDirectory = (attrs & FileAttributes.Directory) != 0;
-
-            if (isReparsePoint)
-            {
-                string? linkTarget = isDirectory
-                    ? new DirectoryInfo(entry).LinkTarget
-                    : new FileInfo(entry).LinkTarget;
-                if (linkTarget is not null)
-                {
-                    if (File.Exists(destEntry))
-                    {
-                        File.Delete(destEntry);
-                    }
-                    else if (Directory.Exists(destEntry))
-                    {
-                        Directory.Delete(destEntry, recursive: false);
-                    }
-
-                    if (isDirectory)
-                    {
-                        Directory.CreateSymbolicLink(destEntry, linkTarget);
-                    }
-                    else
-                    {
-                        File.CreateSymbolicLink(destEntry, linkTarget);
-                    }
-
-                    copied++;
-                    continue;
-                }
-            }
-
-            if (isDirectory)
-            {
-                copied += CopyDirectoryRecursiveCore(entry, destEntry, buffer);
-                continue;
-            }
-
-            using (var src = File.OpenRead(entry))
-            using (var dst = File.Create(destEntry))
-            {
-                int read;
-                while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
-                {
-                    dst.Write(buffer, 0, read);
-                }
-            }
-
-            if (!OperatingSystem.IsWindows())
-            {
-                try
-                {
-                    File.SetUnixFileMode(destEntry, File.GetUnixFileMode(entry));
-                }
-                catch
-                {
-                    // Best-effort mode preservation.
-                }
-            }
-
-            copied++;
-        }
-
-        return copied;
-    }
-
-    /// <summary>
-    /// Synchronizes immutable <c>XenoAtom.Melody.App</c> shared framework versions bidirectionally between
-    /// the booted runtime (<paramref name="runtimeSharedRoot"/>) and persistent storage
-    /// (<paramref name="persistentSharedRoot"/>) without overwriting existing immutable version directories:
-    /// <list type="bullet">
-    /// <item><description>Copies newly booted framework versions into persistent storage so future rollbacks retain them.</description></item>
-    /// <item><description>Exposes previously persisted framework versions under <paramref name="runtimeSharedRoot"/> (via symlink or copy) so rolled-back generations run against their exact original framework closure.</description></item>
-    /// </list>
-    /// </summary>
-    public static int SyncPersistentSharedFrameworks(
-        string persistentSharedRoot = MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot,
-        string runtimeSharedRoot = MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot,
-        string frameworkName = MelodySharedFrameworkInfo.DefaultFrameworkName)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(persistentSharedRoot);
-        ArgumentException.ThrowIfNullOrWhiteSpace(runtimeSharedRoot);
-        ArgumentException.ThrowIfNullOrWhiteSpace(frameworkName);
-
-        string runtimeFwRoot = Path.Combine(runtimeSharedRoot, frameworkName);
-        string persistentFwRoot = Path.Combine(persistentSharedRoot, frameworkName);
-        int synced = 0;
-
-        // 1. Persist any newly booted immutable framework version onto /melody/shared/XenoAtom.Melody.App/<ver>/
-        if (Directory.Exists(runtimeFwRoot))
-        {
-            Directory.CreateDirectory(persistentFwRoot);
-            foreach (string runtimeVerDir in Directory.EnumerateDirectories(runtimeFwRoot))
-            {
-                string versionName = Path.GetFileName(runtimeVerDir);
-                string persistentVerDir = Path.Combine(persistentFwRoot, versionName);
-                if (!Directory.Exists(persistentVerDir))
-                {
-                    string tempCopy = persistentVerDir + ".tmp." + Guid.NewGuid().ToString("N")[..8];
-                    try
-                    {
-                        synced += CopyDirectoryRecursive(runtimeVerDir, tempCopy);
-                        Directory.Move(tempCopy, persistentVerDir);
-                    }
-                    catch
-                    {
-                        if (Directory.Exists(tempCopy))
-                        {
-                            try { Directory.Delete(tempCopy, recursive: true); } catch { }
-                        }
-
-                        throw;
-                    }
-                }
-            }
-        }
-
-        // 2. Expose previously persisted framework versions into /usr/dotnet/shared/XenoAtom.Melody.App/<ver>
-        //    so any rolled-back generation resolves its exact original immutable framework version via hostfxr.
-        if (Directory.Exists(persistentFwRoot))
-        {
-            Directory.CreateDirectory(runtimeFwRoot);
-            foreach (string persistentVerDir in Directory.EnumerateDirectories(persistentFwRoot))
-            {
-                string versionName = Path.GetFileName(persistentVerDir);
-                if (versionName.Contains(".tmp.", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                string runtimeVerDir = Path.Combine(runtimeFwRoot, versionName);
-                if (!Directory.Exists(runtimeVerDir) && !File.Exists(runtimeVerDir))
-                {
-                    try
-                    {
-                        Directory.CreateSymbolicLink(runtimeVerDir, persistentVerDir);
-                        synced++;
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
-                    {
-                        synced += CopyDirectoryRecursive(persistentVerDir, runtimeVerDir);
-                    }
-                }
-            }
-        }
-
-        return synced;
-    }
 }
 
 /// <summary>

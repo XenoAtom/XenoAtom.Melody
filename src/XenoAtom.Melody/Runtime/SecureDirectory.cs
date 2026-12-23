@@ -127,6 +127,30 @@ internal sealed partial class SecureDirectory : IDisposable
         }
     }
 
+    /// <summary>Creates or replaces a file. After a power cut, it has the old or the new content.</summary>
+    internal void WriteAtomically(string name, ReadOnlySpan<byte> content)
+    {
+        ValidateName(name);
+        string temporary = Path.Combine(AccessPath, $".{name}.tmp.{Guid.NewGuid():N}");
+        try
+        {
+            using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                file.Write(content);
+                file.Flush(flushToDisk: true);
+            }
+
+            File.Move(temporary, Path.Combine(AccessPath, name), overwrite: true);
+            Flush();
+        }
+        catch
+        {
+            try { File.Delete(temporary); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
+    }
+
     internal void Flush()
     {
         if (_fd is null) return;

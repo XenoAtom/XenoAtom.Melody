@@ -13,7 +13,7 @@ using XenoAtom.Melody.Tests;
 namespace XenoAtom.Melody.Bootstrap.Tests;
 
 [TestClass]
-public sealed class BootstrapControllerTests
+public sealed partial class BootstrapControllerTests
 {
     [TestMethod]
     public void UnhandledExceptionStillHasACauseWhenFormattingFails()
@@ -38,11 +38,14 @@ public sealed class BootstrapControllerTests
         var standalone = new GptInspectionResult(DiskPartitionTableKind.Gpt, Guid.NewGuid(),
         [
             new(1, GptDiskFormatter.EfiSystemPartitionTypeGuid, Guid.NewGuid(), 2048, 9999, 0, "MelodyEFI"),
-            new(2, GptDiskFormatter.LinuxRootX64TypeGuid, Guid.NewGuid(), 10000, 19999, 0, "MelodyOS"),
-            new(3, GptDiskFormatter.LinuxFilesystemDataTypeGuid, Guid.NewGuid(), 20000, 99999, 0, "MelodyData"),
+            new(2, GptDiskFormatter.LinuxRootX64TypeGuid, Guid.NewGuid(), 10000, 19999, 0, "MelodyOS-A"),
+            new(3, GptDiskFormatter.LinuxRootX64TypeGuid, Guid.NewGuid(), 20000, 29999, 0, "MelodyOS-B"),
+            new(4, GptDiskFormatter.LinuxFilesystemDataTypeGuid, Guid.NewGuid(), 30000, 99999, 0, "MelodyData"),
         ], true, true);
         var boot = other with { Name = "vdb", DevicePath = "/dev/vdb", Inspection = standalone };
         Assert.AreEqual(boot, LinuxBootstrapPlatform.SelectInstallDisk([other, boot], "auto", "/dev/vdb2"));
+        Assert.AreEqual(boot, LinuxBootstrapPlatform.SelectInstallDisk([other, boot], "auto", "/dev/vdb3"));
+        Assert.IsNull(LinuxBootstrapPlatform.SelectInstallDisk([other, boot], "auto", "/dev/vdb4"));
         Assert.IsNull(LinuxBootstrapPlatform.SelectInstallDisk([other, boot with { IsReadOnly = true }], "auto", "/dev/vdb2"));
         Assert.IsNull(LinuxBootstrapPlatform.SelectInstallDisk([other], "auto", "/dev/vdb2"));
         Assert.IsNull(LinuxBootstrapPlatform.SelectInstallDisk([other, boot], "auto", null));
@@ -51,33 +54,48 @@ public sealed class BootstrapControllerTests
         Assert.AreEqual(other, LinuxBootstrapPlatform.SelectInstallDisk(
             [boot with { Inspection = blank, IsReadOnly = true }, other], "auto", "/dev/vdb"));
         StringAssert.Contains(BlockDeviceDiscovery.FormatDiskTable([boot]), "MelodyOS");
-        StringAssert.Contains(BlockDeviceDiscovery.FormatDiskTable([boot]), "/dev/vdb3");
+        StringAssert.Contains(BlockDeviceDiscovery.FormatDiskTable([boot]), "/dev/vdb4");
     }
 
     [TestMethod]
-    public void OsDiscovery_RequiresErofsAndUniqueCompatiblePartition()
+    public void OsDiscovery_UsesOnlyTheCopyThatTheBootLoaderStarted()
     {
         string root = Directory.CreateTempSubdirectory("melody-os-probe-").FullName;
         try
         {
-            var inspection = new GptInspectionResult(DiskPartitionTableKind.Gpt, Guid.NewGuid(),
+            BlockDeviceInfo first = CreateDisk("nvme0n1"), second = CreateDisk("vda");
+            var copy = new BootCopy('B', BootCopyReason.Trial, second.Inspection.Partitions[0].UniqueGuid);
+            string partition = second.DevicePath + "3";
+            WriteErofs(first.DevicePath + "p2");
+            WriteErofs(first.DevicePath + "p3");
+            WriteErofs(second.DevicePath + "2");
+            File.WriteAllBytes(partition, new byte[4096]);
+
+            Assert.IsNull(LinuxBootstrapPlatform.SelectOsImageDevice([first, second], copy), "Copy B of this disk has no image, so nothing replaces it.");
+            WriteErofs(partition);
+            Assert.AreEqual(partition, LinuxBootstrapPlatform.SelectOsImageDevice([first, second], copy));
+            Assert.IsNull(LinuxBootstrapPlatform.SelectOsImageDevice([first], copy));
+
+            // Without the boot loader, only a read-only disk is an image.
+            Assert.IsNull(LinuxBootstrapPlatform.SelectOsImageDevice([first, second], copy: null));
+            var raw = new BlockDeviceInfo("vdb", Path.Combine(root, "vdb"), 1 << 20, true, false, "", "", new GptInspectionResult(DiskPartitionTableKind.RawData, null, [], false, false), [], "melody-os");
+            WriteErofs(raw.DevicePath);
+            Assert.AreEqual(raw.DevicePath, LinuxBootstrapPlatform.SelectOsImageDevice([first, second, raw], copy: null));
+            Assert.AreEqual(partition, LinuxBootstrapPlatform.SelectOsImageDevice([first, second, raw], copy));
+
+            BlockDeviceInfo CreateDisk(string name) => new(name, Path.Combine(root, name), 256L << 20, false, false, "", "", new GptInspectionResult(DiskPartitionTableKind.Gpt, Guid.NewGuid(),
             [
                 new(1, GptDiskFormatter.EfiSystemPartitionTypeGuid, Guid.NewGuid(), 2048, 9999, 0, "MelodyEFI"),
-                new(2, GptDiskFormatter.LinuxRootArm64TypeGuid, Guid.NewGuid(), 10000, 19999, 0, "MelodyOS"),
-            ], true, true);
-            var disk = new BlockDeviceInfo("nvme0n1", Path.Combine(root, "nvme0n1"), 256L << 20, true, false, "", "", inspection, []);
-            string part = disk.DevicePath + "p2";
-            File.WriteAllBytes(part, new byte[4096]);
-            Assert.IsNull(LinuxBootstrapPlatform.SelectOsImageDevice([disk], arm64: true));
-            using (var file = File.OpenWrite(part))
+                new(2, GptDiskFormatter.LinuxRootX64TypeGuid, Guid.NewGuid(), 10000, 19999, 0, "MelodyOS-A"),
+                new(3, GptDiskFormatter.LinuxRootX64TypeGuid, Guid.NewGuid(), 20000, 29999, 0, "MelodyOS-B"),
+            ], true, true), []);
+
+            static void WriteErofs(string path)
             {
+                using var file = File.Create(path);
                 file.Position = 1024;
                 file.Write([0xe2, 0xe1, 0xf5, 0xe0]);
             }
-            Assert.AreEqual(part, LinuxBootstrapPlatform.SelectOsImageDevice([disk], arm64: true));
-            Assert.IsNull(LinuxBootstrapPlatform.SelectOsImageDevice([disk], arm64: false));
-            Assert.IsNull(LinuxBootstrapPlatform.SelectOsImageDevice(
-                [disk, disk with { DevicePath = Path.Combine(root, "vda") }], arm64: true));
         }
         finally { Directory.Delete(root, true); }
     }
@@ -292,7 +310,7 @@ public sealed class BootstrapControllerTests
         string root = Directory.CreateTempSubdirectory("melody-crash-retry-").FullName;
         try
         {
-            var store = new GenerationStore(root, defaultMaxAttempts: 1);
+            var store = new GenerationStore(root, maxAttempts: 1);
             if (!selfHost || command == "rollback")
             {
                 InstallFakeGeneration(store, "old");
@@ -457,7 +475,7 @@ public sealed class BootstrapControllerTests
         var output = new StringWriter();
         var console = new RecoveryConsole(new StringReader("rebuild\npoweroff\n"), output,
             () => "status",
-            _ => throw new IOException("build unavailable"), () => (false, "none"));
+            _ => throw new IOException("build unavailable"), () => (null, "none"));
         Assert.AreEqual(RecoveryAction.PowerOff, await console.RunAsync("test"));
         StringAssert.Contains(output.ToString(), "build unavailable");
     }
@@ -477,7 +495,7 @@ public sealed class BootstrapControllerTests
         var output = new StringWriter();
         var console = new RecoveryConsole(new StringReader("crashes\npoweroff\n"), output,
             () => "status",
-            _ => throw new IOException("build unavailable"), () => (false, "none"), crashesProvider: () => "component   melody.system");
+            _ => throw new IOException("build unavailable"), () => (null, "none"), crashesProvider: () => "component   melody.system");
         Assert.AreEqual(RecoveryAction.PowerOff, await console.RunAsync("test"));
         StringAssert.Contains(output.ToString(), "component   melody.system");
     }
@@ -496,7 +514,7 @@ public sealed class BootstrapControllerTests
         var output = new StringWriter();
         var console = new RecoveryConsole(new StringReader(command + "\npoweroff\n"), output,
             () => "status",
-            _ => throw new IOException("build unavailable"), () => (false, "none"), logProvider: static warningsOnly => $"warningsOnly={warningsOnly}");
+            _ => throw new IOException("build unavailable"), () => (null, "none"), logProvider: static warningsOnly => $"warningsOnly={warningsOnly}");
         Assert.AreEqual(RecoveryAction.PowerOff, await console.RunAsync("test"));
         StringAssert.Contains(output.ToString(), expected);
     }
@@ -507,7 +525,7 @@ public sealed class BootstrapControllerTests
         string root = Directory.CreateTempSubdirectory("melody-kernel-copy-").FullName;
         try
         {
-            var store = new GenerationStore(root, defaultMaxAttempts: 1);
+            var store = new GenerationStore(root, maxAttempts: 1);
             InstallFakeGeneration(store, "gen-1");
             store.RecordPendingGeneration("gen-1");
             var events = new List<string>();
@@ -543,7 +561,7 @@ public sealed class BootstrapControllerTests
         string root = Directory.CreateTempSubdirectory("melody-kernel-wait-").FullName;
         try
         {
-            var store = new GenerationStore(root, defaultMaxAttempts: 1);
+            var store = new GenerationStore(root, maxAttempts: 1);
             int copies = 0;
             var platform = new FakeBootstrapPlatform(store) { SourceIdentity = "gen-1", OnCopyKernelLog = () => Interlocked.Increment(ref copies) };
             platform.CustomBuildHandler = async (id, _) =>
@@ -607,7 +625,7 @@ public sealed class BootstrapControllerTests
         string tempBin = Directory.CreateTempSubdirectory("melody-boot-first-").FullName;
         try
         {
-            var store = new GenerationStore(tempBin, defaultMaxAttempts: 2);
+            var store = new GenerationStore(tempBin, maxAttempts: 2);
             var platform = new FakeBootstrapPlatform(store)
             {
                 SourceIdentity = "gen-v1",
@@ -659,7 +677,7 @@ public sealed class BootstrapControllerTests
         string tempBin = Directory.CreateTempSubdirectory("melody-boot-warm-").FullName;
         try
         {
-            var store = new GenerationStore(tempBin, defaultMaxAttempts: 2);
+            var store = new GenerationStore(tempBin, maxAttempts: 2);
             InstallFakeGeneration(store, "gen-warm");
             store.ConfirmActiveGeneration("gen-warm");
 
@@ -697,7 +715,7 @@ public sealed class BootstrapControllerTests
         string tempBin = Directory.CreateTempSubdirectory("melody-boot-buildfail-").FullName;
         try
         {
-            var store = new GenerationStore(tempBin, defaultMaxAttempts: 2);
+            var store = new GenerationStore(tempBin, maxAttempts: 2);
             InstallFakeGeneration(store, "gen-good");
             store.ConfirmActiveGeneration("gen-good");
 
@@ -738,7 +756,7 @@ public sealed class BootstrapControllerTests
         string tempBin = Directory.CreateTempSubdirectory("melody-boot-rollback-").FullName;
         try
         {
-            var store = new GenerationStore(tempBin, defaultMaxAttempts: 2);
+            var store = new GenerationStore(tempBin, maxAttempts: 2);
             InstallFakeGeneration(store, "gen-v1");
             store.ConfirmActiveGeneration("gen-v1");
 
@@ -792,7 +810,7 @@ public sealed class BootstrapControllerTests
         string tempBin = Directory.CreateTempSubdirectory("melody-boot-recovery-").FullName;
         try
         {
-            var store = new GenerationStore(tempBin, defaultMaxAttempts: 1);
+            var store = new GenerationStore(tempBin, maxAttempts: 1);
             var platform = new FakeBootstrapPlatform(store)
             {
                 SourceIdentity = "gen-fixed",
@@ -843,7 +861,7 @@ public sealed class BootstrapControllerTests
             // Second test: recovery console `reboot` command triggers clean RebootCommand.Restart.
             string emptyBin = Path.Combine(tempBin, "empty-bin");
             Directory.CreateDirectory(emptyBin);
-            var emptyStore = new GenerationStore(emptyBin, defaultMaxAttempts: 1);
+            var emptyStore = new GenerationStore(emptyBin, maxAttempts: 1);
             var rebootPlatform = new FakeBootstrapPlatform(emptyStore) { SourceIdentity = null };
             var rebootOut = new StringWriter();
             var rebootController = new BootstrapController(
@@ -888,6 +906,8 @@ public sealed class BootstrapControllerTests
         }
 
         public string? SourceIdentity { get; set; }
+
+        public Action? OnComputeSourceIdentity { get; set; }
         public bool FailBuild { get; set; }
         public bool MountSucceeded { get; set; } = true;
         public int PendingOrphansToReap { get; set; }
@@ -952,6 +972,21 @@ public sealed class BootstrapControllerTests
 
         public void CopyKernelLog() => OnCopyKernelLog?.Invoke();
 
+        public int ConfirmedImages { get; private set; }
+        public int MountsForLog { get; private set; }
+        public Action? OnConfirmImage { get; set; }
+        public (bool Succeeded, string Message) OtherCopy { get; set; } = (false, "no other copy");
+
+        public void ConfirmImage(BootConfig config)
+        {
+            OnConfirmImage?.Invoke();
+            ConfirmedImages++;
+        }
+
+        public (bool Succeeded, string Message) OrderOtherCopy(BootConfig config) => OtherCopy;
+
+        public void MountStorageForLog(BootConfig config) => MountsForLog++;
+
         public Action? OnInstall { get; set; }
 
         public Task<(bool Succeeded, string Message)> InstallToDiskAsync(string targetDiskPath, bool allowOverwrite, CancellationToken cancellationToken)
@@ -964,7 +999,11 @@ public sealed class BootstrapControllerTests
 
         public bool MountPersistentStorage(BootConfig config) => OnMountPersistentStorage?.Invoke() ?? MountSucceeded;
 
-        public string? ComputeSourceIdentity(BootConfig config) => SourceIdentity;
+        public string? ComputeSourceIdentity(BootConfig config)
+        {
+            OnComputeSourceIdentity?.Invoke();
+            return SourceIdentity;
+        }
 
         public Task<BuildWorkerResult> RunBuildAsync(string generationId, CancellationToken cancellationToken)
         {
@@ -996,6 +1035,12 @@ public sealed class BootstrapControllerTests
             PendingOrphansToReap = 0;
             return n;
         }
+
+        private int _watchdogFeeds;
+
+        public int WatchdogFeeds => Volatile.Read(ref _watchdogFeeds);
+
+        public void FeedWatchdog() => Interlocked.Increment(ref _watchdogFeeds);
 
         public void SyncFilesystems() => SyncedFilesystems = true;
 
@@ -1100,94 +1145,61 @@ public sealed class BootstrapControllerTests
     }
 
     [TestMethod]
-    public async Task PersistentUpgrade_AndRollback_PreservesPriorImmutableSharedFrameworkAndManifestIntegrity()
+    public async Task A_failing_image_does_not_start_the_generation_of_another_one()
     {
-        string tempRoot = Directory.CreateTempSubdirectory("melody-c1-upgrade-").FullName;
+        string root = Directory.CreateTempSubdirectory("melody-boot-images-").FullName;
         try
         {
-            string persistentBin = Path.Combine(tempRoot, "melody", "bin");
-            string persistentShared = Path.Combine(tempRoot, "melody", "shared");
-            string bootAShared = Path.Combine(tempRoot, "bootA-runtime-shared");
-            string bootBShared = Path.Combine(tempRoot, "bootB-runtime-shared");
-            Directory.CreateDirectory(persistentBin);
-            Directory.CreateDirectory(persistentShared);
-
-            // Boot A: immutable framework 0.1.0-g11111111 + confirmed generation gen-a with SHA-256 manifest.
-            string fwA = Path.Combine(bootAShared, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-g11111111");
-            Directory.CreateDirectory(fwA);
-            byte[] melodyDllA = "melody-v1-bytes"u8.ToArray();
-            File.WriteAllBytes(Path.Combine(fwA, "XenoAtom.Melody.dll"), melodyDllA);
-            string melodyShaA = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(melodyDllA));
-
-            // Persist Boot A's framework to /melody/shared.
-            XenoAtom.Melody.Storage.MelodyInstaller.SyncPersistentSharedFrameworks(persistentShared, bootAShared);
-            Assert.IsTrue(File.Exists(Path.Combine(persistentShared, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-g11111111", "XenoAtom.Melody.dll")));
-
-            // The frameworks are those of this test, and not those that the host may have in /usr/dotnet/shared.
-            var storeOfBootA = new GenerationStore(persistentBin, defaultMaxAttempts: 1) { SharedFrameworksRoot = bootAShared };
-            string genAStage = Path.Combine(tempRoot, "stage-a");
-            CreateVerifiedGenerationTree(genAStage, "gen-a", "0.1.0-g11111111", "XenoAtom.Melody.dll", melodyShaA);
-            storeOfBootA.StageAndInstallGeneration("gen-a", genAStage, [
-                "XenoAtom.Melody.System.dll",
-                "XenoAtom.Melody.System.runtimeconfig.json",
-                "XenoAtom.Melody.System.deps.json",
-            ]);
-            storeOfBootA.ConfirmActiveGeneration("gen-a");
-
-            // Boot B: newer image ships 0.1.0-g22222222 + gen-b. Sync mirrors 0.1.0-g22222222 to /melody/shared
-            // AND exposes 0.1.0-g11111111 back into Boot B's runtime shared root!
-            string fwB = Path.Combine(bootBShared, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-g22222222");
-            Directory.CreateDirectory(fwB);
-            byte[] melodyDllB = "melody-v2-bytes"u8.ToArray();
-            File.WriteAllBytes(Path.Combine(fwB, "XenoAtom.Melody.dll"), melodyDllB);
-            string melodyShaB = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(melodyDllB));
-
-            XenoAtom.Melody.Storage.MelodyInstaller.SyncPersistentSharedFrameworks(persistentShared, bootBShared);
-            Assert.IsTrue(Directory.Exists(Path.Combine(bootBShared, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-g11111111")),
-                "Previous immutable framework must remain reachable in Boot B runtime shared root for rollback.");
-
-            string genBStage = Path.Combine(tempRoot, "stage-b");
-            CreateVerifiedGenerationTree(genBStage, "gen-b", "0.1.0-g22222222", "XenoAtom.Melody.dll", melodyShaB);
-
-            // Stage Boot B as pending upgrade against existing persistent disk.
-            var store = new GenerationStore(persistentBin, defaultMaxAttempts: 1) { SharedFrameworksRoot = bootBShared };
-            Assert.IsTrue(LinuxBootstrapPlatform.StageBootImageUpgradeIfNewer(store, "gen-b", genBStage));
-
-            // Re-calling with gen-b does not duplicate or overwrite; Boot B fails to become ready -> rollback launches gen-a!
-            var platform = new FakeBootstrapPlatform(store);
-            BootstrapController? controller = null;
-            platform.OnLaunchSystem = (genId, genDir) =>
+            string bin = Path.Combine(root, "bin");
+            var stores = new List<GenerationStore>();
+            foreach (string id in new[] { "os-1", "os-2" })
             {
-                if (genId == "gen-b")
-                {
-                    return new FakeSystemHandle(201, genId, becomesReady: false);
-                }
+                var image = new GenerationStore(Path.Combine(root, "image-" + id));
+                InstallFakeGeneration(image, id);
+                var store = new GenerationStore(bin, maxAttempts: 2);
+                store.UseImage(image.RootDirectory);
+                stores.Add(store);
+            }
 
-                // Rolled-back gen-a MUST pass full SHA-256 verification against Boot B's shared frameworks root!
-                string manifestJson = File.ReadAllText(Path.Combine(genDir, MelodySharedFrameworkInfo.GenerationManifestFileName));
-                MelodyGenerationManifest.Parse(manifestJson).VerifyIntegrity(genDir, bootBShared);
-                return new FakeSystemHandle(202, genId, becomesReady: true, onAfterReady: () => controller!.RequestShutdown(RebootCommand.PowerOff));
+            stores[0].ConfirmActiveGeneration("os-1");
+            var platform = new FakeBootstrapPlatform(stores[1])
+            {
+                OnLaunchSystem = static (genId, _) => new FakeSystemHandle(201, genId, becomesReady: false),
             };
+            var output = new StringWriter();
+            var controller = new BootstrapController(BootConfig.Parse(""), stores[1], platform, new StringReader("status\npoweroff\n"), output);
 
-            controller = new BootstrapController(
-                BootConfig.Parse("melody.mode=standard melody.max_attempts=1"),
-                store,
-                platform,
-                new StringReader(string.Empty),
-                TextWriter.Null,
-                new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
+            await controller.RunAsync();
 
-            int exitCode = await controller.RunAsync();
-            Assert.AreEqual(0, exitCode);
-            CollectionAssert.AreEqual(new[] { "gen-b", "gen-a" }, platform.LaunchedGenerations);
-            Assert.AreEqual("gen-a", store.LoadBootRecord(out _).ConfirmedGenerationId);
-
-            // On a subsequent reboot with the same failed Boot B image, StageBootImageUpgradeIfNewer must NOT re-arm gen-b!
-            Assert.IsFalse(LinuxBootstrapPlatform.StageBootImageUpgradeIfNewer(store, "gen-b", genBStage));
+            CollectionAssert.AreEqual(new[] { "os-2", "os-2" }, platform.LaunchedGenerations);
+            StringAssert.Contains(output.ToString(), "Reason: Generation 'os-2' exited before readiness");
+            StringAssert.Contains(output.ToString(), "Image generation:     os-2");
+            Assert.AreEqual("os-1", stores[0].SelectGenerationToLaunch().GenerationId);
         }
         finally
         {
-            Directory.Delete(tempRoot, recursive: true);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void Only_frameworks_that_the_image_does_not_have_are_added()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-frameworks-").FullName;
+        try
+        {
+            string added = Path.Combine(root, "added"), image = Path.Combine(root, "image");
+            Assert.IsEmpty(LinuxBootstrapPlatform.FindAddedFrameworks(added, image));
+            foreach (string path in new[] { "added/0.1.0-g1", "added/0.1.0-g2", "added/0.1.0-g3.tmp.1234", "image/0.1.0-g1" })
+            {
+                Directory.CreateDirectory(Path.Combine(root, path));
+            }
+
+            CollectionAssert.AreEqual(new[] { Path.Combine(added, "0.1.0-g2") }, LinuxBootstrapPlatform.FindAddedFrameworks(added, image));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
         }
     }
 
@@ -1197,7 +1209,7 @@ public sealed class BootstrapControllerTests
         string tempBin = Directory.CreateTempSubdirectory("melody-boot-no-rebuild-").FullName;
         try
         {
-            var store = new GenerationStore(tempBin, defaultMaxAttempts: 1);
+            var store = new GenerationStore(tempBin, maxAttempts: 1);
             InstallFakeGeneration(store, "gen-dev");
             store.ConfirmActiveGeneration("gen-dev");
 
@@ -1232,37 +1244,6 @@ public sealed class BootstrapControllerTests
         }
     }
 
-    private static void CreateVerifiedGenerationTree(string dir, string genId, string fwVersion, string fwAsmName, string fwAsmSha)
-    {
-        Directory.CreateDirectory(dir);
-        byte[] dll = System.Text.Encoding.UTF8.GetBytes("sys-" + genId);
-        byte[] rc = System.Text.Encoding.UTF8.GetBytes($"{{\"runtimeOptions\":{{\"framework\":{{\"name\":\"XenoAtom.Melody.App\",\"version\":\"{fwVersion}\"}}}}}}");
-        byte[] deps = "{}"u8.ToArray();
-        File.WriteAllBytes(Path.Combine(dir, "XenoAtom.Melody.System.dll"), dll);
-        File.WriteAllBytes(Path.Combine(dir, "XenoAtom.Melody.System.runtimeconfig.json"), rc);
-        File.WriteAllBytes(Path.Combine(dir, "XenoAtom.Melody.System.deps.json"), deps);
-
-        var manifest = new MelodyGenerationManifest
-        {
-            GenerationId = genId,
-            EntryAssembly = "XenoAtom.Melody.System.dll",
-            FrameworkName = MelodySharedFrameworkInfo.DefaultFrameworkName,
-            FrameworkVersion = fwVersion,
-            Files = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["XenoAtom.Melody.System.dll"] = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(dll)),
-                ["XenoAtom.Melody.System.runtimeconfig.json"] = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(rc)),
-                ["XenoAtom.Melody.System.deps.json"] = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(deps)),
-            },
-            FrameworkAssemblies = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                [fwAsmName] = fwAsmSha,
-            },
-        };
-        string json = System.Text.Json.JsonSerializer.Serialize(manifest, MelodyAppManifestJsonContext.Default.MelodyGenerationManifest);
-        File.WriteAllText(Path.Combine(dir, MelodySharedFrameworkInfo.GenerationManifestFileName), json);
-    }
-
     [TestMethod]
     public async Task RecoveryConsole_DisksAndInstallCommands_RequireYesConfirmationAndRetryLaunch()
     {
@@ -1279,7 +1260,7 @@ public sealed class BootstrapControllerTests
                 output,
                 statusProvider: () => "status-ok",
                 rebuildHandler: _ => Task.FromResult((false, "unused")),
-                rollbackHandler: () => (false, "unused"),
+                rollbackHandler: () => (null, "unused"),
                 disksProvider: () => "DEVICE  SIZE\n/dev/vda  1024 MiB  Blank\n",
                 installHandler: (dev, overwrite, _) =>
                 {

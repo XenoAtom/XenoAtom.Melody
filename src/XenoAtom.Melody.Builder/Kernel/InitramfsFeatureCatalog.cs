@@ -35,6 +35,7 @@ public static class InitramfsFeatureCatalog
     public static IReadOnlyList<string> DefaultFeatures { get; } =
     [
         "base",
+        "watchdog",
         "virtio",
         "nvme",
         "ata",
@@ -54,13 +55,24 @@ public static class InitramfsFeatureCatalog
         [
             new(
                 "base",
-                "Core checksum/CRC crypto, hardware RNG, RTC drivers, and the EFI storage of the log of a kernel panic",
+                "Core checksum/CRC crypto, hardware RNG, RTC drivers, and the EFI variables with the log of a kernel panic",
                 [
                     "kernel/crypto/crc32*",
                     "kernel/arch/*/crypto/crc32*",
                     "kernel/drivers/char/hw_random/*",
                     "kernel/drivers/rtc/*",
                     "kernel/drivers/firmware/efi/efi-pstore*",
+                    "kernel/fs/efivarfs/*",
+                ]),
+            new(
+                "watchdog",
+                "Hardware watchdogs (Intel iTCO, AMD SP5100, ACPI WDAT), and the drivers that create the device of the first one",
+                [
+                    "kernel/drivers/watchdog/iTCO_wdt*",
+                    "kernel/drivers/watchdog/sp5100_tco*",
+                    "kernel/drivers/watchdog/wdat_wdt*",
+                    "kernel/drivers/mfd/lpc_ich*",
+                    "kernel/drivers/i2c/busses/i2c-i801*",
                 ]),
             new(
                 "virtio",
@@ -177,6 +189,7 @@ public static class InitramfsFeatureCatalog
                 "FAT32 / VFAT EFI System Partition filesystem and NLS codepages",
                 [
                     "kernel/fs/fat/*",
+                    "kernel/fs/nls/nls_ascii*",
                     "kernel/fs/nls/nls_utf8*",
                     "kernel/fs/nls/nls_cp437*",
                     "kernel/fs/nls/nls_iso8859-1*",

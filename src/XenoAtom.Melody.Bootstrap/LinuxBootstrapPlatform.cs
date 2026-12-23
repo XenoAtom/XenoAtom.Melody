@@ -3,10 +3,10 @@
 // See license.txt file in the project root for full license information.
 
 using System.Globalization;
-using System.Runtime.InteropServices;
 using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
+using XenoAtom.Linux.Firmware;
 using XenoAtom.Linux.Process;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Capabilities;
@@ -41,6 +41,9 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     private CrashReporter? _crashReporter;
     private readonly KernelCrashLog _kernelCrashes = new();
     private readonly EarlySystemInit _earlySystem = new();
+    private readonly MachineWatchdog _watchdog = new();
+    private readonly WorkProgress _installerProgress = new();
+    private TimeSpan _watchdogTimeout;
     private string? _kernelRelease;
     private KernelLogCopy? _kernelLogCopy;
     private string? _kernelLogCopyError;
@@ -74,13 +77,26 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         ArgumentNullException.ThrowIfNull(config);
         EarlySystemInitReport report = _earlySystem.Initialize(bringUpLoopback: true);
         _kernelRelease = report.KernelFeatures.KernelRelease;
+        _watchdogTimeout = config.WatchdogTimeout;
         if (_crashReporter is null && report.Mounts.All(static mount => mount.Succeeded))
         {
             StartCrashReporter(config);
             ReadKernelCrashes(config);
+            if (config.Copy is not null) MountFirmwareVariables();
         }
 
         return report;
+    }
+
+    // Before the devices, like the log of a panic: the recovery console orders the other copy even when a driver brings the kernel down.
+    private void MountFirmwareVariables()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return;
+        LinuxResult loaded = _deviceManager.ModuleLoader.LoadFromKernel(_kernelRelease ?? "unknown", "kernel/fs/efivarfs/efivarfs.ko");
+        MountStepResult mount = loaded.IsError
+            ? new MountStepResult(EfiVariables.MountPoint, "efivarfs", false, loaded.Error)
+            : EarlySystemInit.MountVirtualFs(EfiVariables.MountPoint, "efivarfs", MountAttrFlags.NoDev | MountAttrFlags.NoSuid | MountAttrFlags.NoExec);
+        if (!mount.Succeeded) BootstrapLog.Warn($"The variables of the firmware are not available, so the other copy of the system cannot be started: {mount.Error}.");
     }
 
     // Before the devices: their drivers are the most likely to bring the kernel down.
@@ -121,6 +137,74 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         {
             CrashLog.Error(ex, "The kernel failures of the earlier boots cannot be saved.");
         }
+    }
+
+    /// <inheritdoc />
+    public void ConfirmImage(BootConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return;
+        IReadOnlyList<BlockDeviceInfo> disks = BlockDeviceDiscovery.EnumerateDisks();
+        if (config.Copy is not { } copy)
+        {
+            // Each start can have another image, so nobody comes back to the older ones, except to the copies on a disk.
+            if (!disks.Any(static disk => disk.Inspection.HasStandaloneMelodyOsLayout)) _generationStore.ForgetOtherImages([]);
+            return;
+        }
+
+        // The default copy changes nothing.
+        if (copy.Reason is BootCopyReason.Default or BootCopyReason.Fallback) return;
+        using SystemCopies copies = SystemCopies.Open(copy, disks, _generationStore);
+        copies.ConfirmCurrent();
+        BootstrapLog.Info($"Copy {copy.Letter} of the system is the default one from now on.");
+        if (!copies.Other.CanStart) _generationStore.ForgetOtherImages([]);
+        else if (copies.Other.Image is { } other) _generationStore.ForgetOtherImages([other.Generation]);
+    }
+
+    /// <inheritdoc />
+    public (bool Succeeded, string Message) OrderOtherCopy(BootConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        if (config.Copy is not { } copy) return (false, "The boot loader did not start this system, so there is no other copy.");
+        char other = SystemDiskLayout.GetOtherCopy(copy.Letter);
+        if (copy.Reason == BootCopyReason.Only) return (false, $"Copy {other} of the system, the default one, cannot be started: its files are missing or damaged.");
+
+        // Without the disk, the boot loader finds out whether the other copy exists. It starts this one again when it does not.
+        IReadOnlyList<BlockDeviceInfo> disks = BlockDeviceDiscovery.EnumerateDisks();
+        if (SystemCopies.FindDisk(disks, copy.EspPartition) is null || !CrashReporter.IsMount("/melody", out _))
+        {
+            SystemCopies.OrderOnce(other, copy.EspPartition);
+        }
+        else
+        {
+            LoadFatDrivers();
+            using SystemCopies copies = SystemCopies.Open(copy, disks, _generationStore);
+            // The boot reason is a snapshot: a trial may already have changed the default, even if its final cleanup failed.
+            if (copies.Default != copy.Letter) return (true, $"Copy {other} of the system is the default one.");
+            if (!copies.Other.CanStart) return (false, $"There is no copy {other} of the system.");
+            copies.StartOtherOnce();
+        }
+
+        return (true, $"Copy {other} of the system starts next.");
+    }
+
+    // The kernel cannot load the tables for the names by itself: CONFIG_FAT_DEFAULT_CODEPAGE and CONFIG_FAT_DEFAULT_IOCHARSET. System
+    // also needs these drivers, for an update.
+    private void LoadFatDrivers()
+    {
+        _ = _deviceManager.EnsureFileSystemModuleLoaded("vfat");
+        foreach (string table in (ReadOnlySpan<string>)["nls_cp437", "nls_ascii"]) _ = _deviceManager.ModuleLoader.LoadByNameOrAlias(table);
+    }
+
+    /// <inheritdoc />
+    public void MountStorageForLog(BootConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget || config.Copy is not { } copy || CrashReporter.IsMount("/melody", out _)) return;
+        if (SystemCopies.FindDisk(BlockDeviceDiscovery.EnumerateDisks(), copy.EspPartition)?.DataDevicePath is not { } data || !MelodyInstaller.HasExt4Superblock(data)) return;
+        _ = _deviceManager.EnsureFileSystemModuleLoaded("ext4");
+        MountStepResult mount = EarlySystemInit.MountBlockDevice(data, "/melody");
+        if (!mount.Succeeded) BootstrapLog.Error($"The log of this boot is lost: '{data}' cannot be mounted: {mount.Error}.");
     }
 
     /// <inheritdoc />
@@ -200,8 +284,12 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     }
 
     /// <inheritdoc />
-    public DeviceManagerReport InitializeDeviceManager(string moduleListPath) =>
-        _deviceManager.InitializeAndColdplug(modulesRootDirectory: null, bootModulesListPath: moduleListPath);
+    public DeviceManagerReport InitializeDeviceManager(string moduleListPath)
+    {
+        DeviceManagerReport report = _deviceManager.InitializeAndColdplug(modulesRootDirectory: null, bootModulesListPath: moduleListPath);
+        if (LinuxRuntimeInfo.IsSupportedLinuxTarget) _watchdog.Start(_watchdogTimeout);
+        return report;
+    }
 
     /// <inheritdoc />
     public int PollHotplugEvents() => _deviceManager.PollHotplugEvents();
@@ -221,7 +309,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         if (!string.IsNullOrWhiteSpace(requested) || !initramfsIsSystem)
         {
             requested = string.IsNullOrWhiteSpace(requested) ? "auto" : requested;
-            osDev = ResolveOsImageDevice(requested);
+            osDev = ResolveOsImageDevice(requested, config.Copy);
             if (osDev is null && !initramfsIsSystem)
             {
                 BootstrapLog.Error($"Read-only EROFS OS image device '{requested}' not found.");
@@ -301,11 +389,10 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
     private bool MountStatelessStorage()
     {
-        MountStepResult melody = EarlySystemInit.MountVirtualFs("/melody", "tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev);
-        return FinishStorageMount(melody, static () => CopyDirectorySimple(StageSourceDirectory, "/melody"));
+        return FinishStorageMount(EarlySystemInit.MountVirtualFs("/melody", "tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev));
     }
 
-    private bool FinishStorageMount(MountStepResult mount, Action populate)
+    private bool FinishStorageMount(MountStepResult mount)
     {
         if (!mount.Succeeded)
         {
@@ -313,23 +400,47 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             return false;
         }
 
+        AddImageContent();
+        return true;
+    }
+
+    // Nothing of the image is copied to /melody: its generation starts from the image, and its apps are only visible in /melody/apps.
+    // So a copy of the system never finds there what another one left.
+    private void AddImageContent()
+    {
         try
         {
-            populate();
-            return true;
+            foreach (string directory in (ReadOnlySpan<string>)["apps", "bin", "config", "shared", "state"]) Directory.CreateDirectory("/melody/" + directory);
+
+            _generationStore.UseImage(ImageMelodyDirectory + "/bin");
+            string apps = ImageMelodyDirectory + "/apps";
+            foreach (string app in Directory.Exists(apps) ? Directory.GetDirectories(apps) : [])
+            {
+                BindImageDirectory(app, Path.Combine(MelodySharedFrameworkInfo.DefaultAppsDirectory, Path.GetFileName(app)));
+            }
+
+            // Last, because this one is outside of /melody.
+            ShowAddedFrameworks();
         }
         catch
         {
-            // A retry must not stack another filesystem over a partially populated /melody.
-            LinuxFs.Umount2(Encoding.UTF8.GetBytes(mount.TargetPath), UmountFlags.Detach).ThrowIfError($"detach {mount.TargetPath}");
+            // A retry must not stack another filesystem over an incomplete /melody.
+            LinuxFs.Umount2("/melody"u8, UmountFlags.Detach).ThrowIfError("detach /melody");
             throw;
         }
+    }
+
+    // A mount and not a link: the image view is hidden from the components.
+    private static void BindImageDirectory(string source, string target)
+    {
+        MountStepResult mount = EarlySystemInit.BindMount(source, target, readOnly: true, recursive: false);
+        if (!mount.Succeeded) throw new LinuxException(mount.Error, $"mount {source} on {target}");
     }
 
     internal static bool HaveSameContent(string first, string second) =>
         File.ReadAllBytes(first).AsSpan().SequenceEqual(File.ReadAllBytes(second));
 
-    private string? ResolveOsImageDevice(string requested)
+    private string? ResolveOsImageDevice(string requested, BootCopy? copy)
     {
         if (string.Equals(requested, "auto", StringComparison.OrdinalIgnoreCase))
         {
@@ -338,10 +449,16 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             long deadline = Environment.TickCount64 + 10_000;
             while (Environment.TickCount64 < deadline)
             {
+                FeedWatchdog();
                 _ = _deviceManager.PollHotplugEvents();
                 var disks = BlockDeviceDiscovery.EnumerateDisks();
-                string? match = SelectOsImageDevice(disks, RuntimeInformation.ProcessArchitecture == Architecture.Arm64);
-                if (match is not null) return match;
+                string? match = SelectOsImageDevice(disks, copy);
+                if (match is not null)
+                {
+                    if (copy is not null && SystemCopies.FindSameDisks(disks, copy.EspPartition).Count > 1)
+                        BootstrapLog.Error($"Several disks have the identity {copy.EspPartition}, because one is a copy of another. Melody uses '{match}'.");
+                    return match;
+                }
 
                 Thread.Sleep(25);
             }
@@ -352,28 +469,22 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         return WaitForBlockDeviceNode(requested, 3000) ? requested : null;
     }
 
-    internal static string? SelectOsImageDevice(IReadOnlyList<BlockDeviceInfo> disks, bool arm64)
+    internal static string? SelectOsImageDevice(IReadOnlyList<BlockDeviceInfo> disks, BootCopy? copy)
     {
-        // Direct boot explicitly tags its read-only raw OS drive. Otherwise require a unique
-        // architecture-compatible GPT candidate, even if a second partition node is still pending.
+        if (copy is not null)
+        {
+            // The boot loader started one copy on one disk. Nothing replaces it, even when another disk also has Melody.
+            string? partition = SystemCopies.FindDisk(disks, copy.EspPartition)?.GetOsDevicePath(copy.Letter);
+            return partition is not null && HasErofsSuperblock(partition) ? partition : null;
+        }
+
+        // Direct boot explicitly tags its read-only raw OS drive.
         var tagged = disks.Where(static d => d.IsReadOnly &&
             string.Equals(d.Serial, OsDeviceSerial, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
         if (tagged.Length != 0)
         {
             return tagged.Length == 1 && HasErofsSuperblock(tagged[0].DevicePath) ? tagged[0].DevicePath : null;
         }
-
-        Guid rootType = arm64 ? GptDiskFormatter.LinuxRootArm64TypeGuid : GptDiskFormatter.LinuxRootX64TypeGuid;
-        string? candidate = null;
-        foreach (var disk in disks)
-        {
-            if (!disk.Inspection.HasStandaloneMelodyOsLayout || disk.Inspection.MelodyOsPartition is not { } os ||
-                (os.TypeGuid != rootType && os.TypeGuid != GptDiskFormatter.LinuxFilesystemDataTypeGuid)) continue;
-            if (candidate is not null) return null;
-            candidate = BlockDeviceDiscovery.GetPartitionDevicePath(disk.DevicePath, os.PartitionNumber);
-        }
-
-        if (candidate is not null) return HasErofsSuperblock(candidate) ? candidate : null;
 
         var raw = disks.Where(static d => d.IsReadOnly && HasErofsSuperblock(d.DevicePath)).Take(2).ToArray();
         return raw.Length == 1 ? raw[0].DevicePath : null;
@@ -419,6 +530,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             }
         }
 
+        if (config.Copy is not null) LoadFatDrivers();
         if (!string.IsNullOrWhiteSpace(config.InstallTarget))
         {
             return MountOrInstallTargetDisk(config);
@@ -442,7 +554,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         bool allowOverwrite,
         CancellationToken cancellationToken)
     {
-        if (!Directory.Exists(StageSourceDirectory))
+        if (!Directory.Exists(ImageMelodyDirectory))
         {
             return (false, "Refusing to install: no OS image is mounted, so there is nothing to install.");
         }
@@ -459,9 +571,9 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             TargetDiskPath = targetDiskPath,
             AllowOverwriteExisting = allowOverwrite,
             MountPoint = "/melody",
-            StageSourceDirectory = StageSourceDirectory,
         }, cancellationToken).ConfigureAwait(false);
 
+        if (result.Succeeded) AddImageContent();
         return (result.Succeeded, result.Message);
     }
 
@@ -469,10 +581,13 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         new LinuxInstallerCommandRunner(),
         new LinuxInstallerStoragePlatform(
             fs => _ = _deviceManager.EnsureFileSystemModuleLoaded(fs),
-            () => _deviceManager.PollHotplugEvents()));
+            () => _deviceManager.PollHotplugEvents()))
+    {
+        OnProgress = _installerProgress.Report,
+    };
 
-    // Files that a new /melody starts with: the image keeps them below the filesystem mounted on /melody.
-    private const string StageSourceDirectory = RootFileSystem.ImagePath + "/melody";
+    // What the image has below the filesystem mounted on /melody: its generation and its apps.
+    private const string ImageMelodyDirectory = RootFileSystem.ImagePath + "/melody";
 
     private bool MountOrInstallTargetDisk(BootConfig config)
     {
@@ -489,10 +604,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         // reinstall of the standalone boot medium. A failed ext4 mount is never a format request.
         bool force = config.InstallForce && !inspection.HasStandaloneMelodyOsLayout &&
                      !string.Equals(config.InstallTarget, "auto", StringComparison.OrdinalIgnoreCase);
-        GptPartitionRecord? dataRecord = inspection.MelodyDataPartition;
-        if (inspection.HasMelodyLayout && dataRecord is not null && !force)
+        if (inspection.HasMelodyLayout && selected.DataDevicePath is { } dataPart && !force)
         {
-            string dataPart = BlockDeviceDiscovery.GetPartitionDevicePath(targetDisk, dataRecord.PartitionNumber);
             if (!WaitForBlockDeviceNode(dataPart, 3000))
             {
                 InstallerLog.Error($"Detected MelodyData partition '{dataPart}' on '{targetDisk}', but its device node did not appear.");
@@ -506,9 +619,9 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             }
 
             InstallerLog.Info($"Checking MelodyData partition '{dataPart}' before first-boot formatting...");
-            MelodyInstallResult result = CreateInstaller().FormatExistingDataPartitionAsync(
-                targetDisk, dataPart, mountPoint: "/melody", stageSourceDirectory: StageSourceDirectory).GetAwaiter().GetResult();
-            if (!result.Succeeded) InstallerLog.Error(result.Message);
+            MelodyInstallResult result = WaitForInstaller(() => CreateInstaller().FormatExistingDataPartitionAsync(targetDisk, dataPart, mountPoint: "/melody"));
+            if (result.Succeeded) AddImageContent();
+            else InstallerLog.Error(result.Message);
             return result.Succeeded;
         }
 
@@ -525,13 +638,22 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         }
 
         InstallerLog.Info($"Running Melody Installer on '{targetDisk}' (blank={inspection.Kind == DiskPartitionTableKind.Blank}, force={force})...");
-        var (ok, message) = InstallToDiskAsync(targetDisk, force, CancellationToken.None).GetAwaiter().GetResult();
+        var (ok, message) = WaitForInstaller(() => InstallToDiskAsync(targetDisk, force, CancellationToken.None));
         if (!ok)
         {
             InstallerLog.Error(message);
         }
 
         return ok;
+    }
+
+    // The installer reads a whole partition to prove that it is blank, which takes longer than the watchdog waits. It reports each part.
+    // After that, it only creates file systems, which takes seconds.
+    private T WaitForInstaller<T>(Func<Task<T>> install)
+    {
+        Task<T> task = Task.Run(install);
+        _installerProgress.Wait(task, limit: TimeSpan.FromMinutes(10), interval: TimeSpan.FromSeconds(1), FeedWatchdog);
+        return task.GetAwaiter().GetResult();
     }
 
     private bool WaitForBlockDeviceNode(string devicePath, int timeoutMs)
@@ -544,6 +666,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         long deadline = Environment.TickCount64 + timeoutMs;
         while (!File.Exists(devicePath) && Environment.TickCount64 < deadline)
         {
+            FeedWatchdog();
             _ = _deviceManager.PollHotplugEvents();
             Thread.Sleep(25);
         }
@@ -556,6 +679,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         long deadline = Environment.TickCount64 + 3000;
         do
         {
+            FeedWatchdog();
             _ = _deviceManager.PollHotplugEvents();
             var disk = SelectInstallDisk(BlockDeviceDiscovery.EnumerateDisks(), requested, _osImageDevice);
             if (disk is not null && File.Exists(disk.DevicePath)) return disk;
@@ -578,8 +702,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             // The mounted OS is a partition, not a raw drive. If its parent vanished, is
             // read-only or failed GPT inspection, never fall back to another writable disk.
             return disks.FirstOrDefault(d => !d.IsReadOnly && d.Inspection.HasStandaloneMelodyOsLayout &&
-                d.Inspection.MelodyOsPartition is { } os &&
-                BlockDeviceDiscovery.GetPartitionDevicePath(d.DevicePath, os.PartitionNumber) == osDevice);
+                (d.GetOsDevicePath('A') == osDevice || d.GetOsDevicePath('B') == osDevice));
         }
 
         BlockDeviceInfo? target = null;
@@ -612,153 +735,46 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         }
 
         MountStepResult mount = EarlySystemInit.MountBlockDevice(devicePath, "/melody", fsType: "ext4");
-        return FinishStorageMount(mount, PopulatePersistentStorage);
+        return FinishStorageMount(mount);
     }
 
-    private static void SyncSharedFrameworks()
+    // A generation that was added to this image can have a framework of its own in /melody/shared. The folder of the runtime is
+    // read-only, so a small overlay shows it beside those of the image.
+    private static void ShowAddedFrameworks()
     {
         const string name = MelodySharedFrameworkInfo.DefaultFrameworkName;
         string runtime = Path.Combine(MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, name);
         string image = RootFileSystem.ImagePath + runtime;
-        string persistent = Path.Combine(MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, name);
-
-        // Only rollback needs to add names to the read-only runtime. Make its image versions visible
-        // in a small overlay, then use the same mirror and rollback logic as a fresh installation.
-        bool needsOverlay = Directory.Exists(persistent) && Directory.EnumerateDirectories(persistent).Any(dir =>
-            !Path.GetFileName(dir).Contains(".tmp.", StringComparison.Ordinal) &&
-            !Directory.Exists(Path.Combine(image, Path.GetFileName(dir))));
-        if (!needsOverlay)
-        {
-            MelodyInstaller.SyncPersistentSharedFrameworks();
-            return;
-        }
+        string[] added = FindAddedFrameworks(Path.Combine(MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, name), image);
+        if (added.Length == 0) return;
 
         var flags = MountAttrFlags.NoDev | MountAttrFlags.NoSuid | MountAttrFlags.NoExec;
         MountStepResult overlay = EarlySystemInit.MountVirtualFs(runtime, "tmpfs", flags, sizeOption: "size=1m");
         if (!overlay.Succeeded)
         {
-            throw new LinuxException(overlay.Error, $"mount rollback frameworks on {runtime}");
+            throw new LinuxException(overlay.Error, $"mount the added frameworks on {runtime}");
         }
 
         try
         {
-            foreach (string version in Directory.EnumerateDirectories(image))
-            {
-                // A mount and not a link: the image view is hidden from the components that load the framework.
-                MountStepResult mount = EarlySystemInit.BindMount(
-                    version, Path.Combine(runtime, Path.GetFileName(version)), readOnly: true, recursive: false);
-                if (!mount.Succeeded) throw new LinuxException(mount.Error, $"mount framework {version}");
-            }
+            foreach (string version in Directory.GetDirectories(image)) BindImageDirectory(version, Path.Combine(runtime, Path.GetFileName(version)));
+            foreach (string version in added) Directory.CreateSymbolicLink(Path.Combine(runtime, Path.GetFileName(version)), version);
 
-            MelodyInstaller.SyncPersistentSharedFrameworks();
             var attr = new MountAttr { AttrSet = MountAttrFlags.ReadOnly };
-            LinuxFs.MountSetAttr(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(runtime), 0, in attr)
-                .ThrowIfError("seal the rollback framework overlay");
+            LinuxFs.MountSetAttr(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(runtime), 0, in attr).ThrowIfError("seal the added frameworks");
         }
         catch
         {
-            LinuxFs.Umount2(Encoding.UTF8.GetBytes(runtime), UmountFlags.Detach).ThrowIfError("detach the rollback framework overlay");
+            LinuxFs.Umount2(Encoding.UTF8.GetBytes(runtime), UmountFlags.Detach).ThrowIfError("detach the added frameworks");
             throw;
         }
     }
 
-    private void PopulatePersistentStorage()
-    {
-        // Booting a newer image with an existing persistent disk stages the generation of the image as pending, and
-        // keeps the previous confirmed generation for rollback.
-        string imageBin = StageSourceDirectory + "/bin";
-        if (Directory.Exists(imageBin))
-        {
-            var imageStore = new GenerationStore(imageBin);
-            BootRecord imageRecord = imageStore.LoadBootRecord(out bool corrupted);
-            if (!corrupted && !string.IsNullOrWhiteSpace(imageRecord.ConfirmedGenerationId))
-            {
-                StageBootImageUpgradeIfNewer(
-                    _generationStore,
-                    imageRecord.ConfirmedGenerationId,
-                    imageStore.GetGenerationDirectory(imageRecord.ConfirmedGenerationId));
-            }
-        }
-
-        // Ensure any newly bundled apps of the image exist on persistent /melody/apps/.
-        string imageApps = StageSourceDirectory + "/apps";
-        if (Directory.Exists(imageApps))
-        {
-            Directory.CreateDirectory(MelodySharedFrameworkInfo.DefaultAppsDirectory);
-            foreach (string appSrc in Directory.EnumerateDirectories(imageApps))
-            {
-                string appDest = Path.Combine(MelodySharedFrameworkInfo.DefaultAppsDirectory, Path.GetFileName(appSrc));
-                if (!Directory.Exists(appDest))
-                {
-                    CopyDirectorySimple(appSrc, appDest);
-                }
-            }
-        }
-
-        // Mount the rollback overlay last, so a failed copy cannot leave it behind.
-        SyncSharedFrameworks();
-    }
-
-    internal static bool StageBootImageUpgradeIfNewer(
-        GenerationStore persistentStore,
-        string bootGenerationId,
-        string stagedBootGenerationDirectory)
-    {
-        ArgumentNullException.ThrowIfNull(persistentStore);
-        if (string.IsNullOrWhiteSpace(bootGenerationId) || !Directory.Exists(stagedBootGenerationDirectory))
-        {
-            return false;
-        }
-
-        BootRecord persistentRecord = persistentStore.LoadBootRecord(out _);
-        if (string.Equals(persistentRecord.ConfirmedGenerationId, bootGenerationId, StringComparison.Ordinal) ||
-            string.Equals(persistentRecord.PendingGenerationId, bootGenerationId, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        string targetGenDir = persistentStore.GetGenerationDirectory(bootGenerationId);
-        if (Directory.Exists(targetGenDir))
-        {
-            // This generation was already staged on disk previously (e.g. rolled back or superseded);
-            // do not re-arm it as pending on reboot.
-            return false;
-        }
-
-        string tempDest = targetGenDir + ".tmp." + Guid.NewGuid().ToString("N")[..8];
-        try
-        {
-            CopyDirectorySimple(stagedBootGenerationDirectory, tempDest);
-            Directory.Move(tempDest, targetGenDir);
-        }
-        catch
-        {
-            if (Directory.Exists(tempDest))
-            {
-                try { Directory.Delete(tempDest, recursive: true); } catch { }
-            }
-
-            throw;
-        }
-
-        persistentStore.RecordPendingGeneration(bootGenerationId);
-        BootstrapLog.Info($"Staged upgraded prebuilt generation '{bootGenerationId}' as pending (rollback preserved: '{persistentRecord.ConfirmedGenerationId ?? "none"}').");
-        return true;
-    }
-
-    private static void CopyDirectorySimple(string sourceDir, string destDir)
-    {
-        Directory.CreateDirectory(destDir);
-        foreach (string subDir in Directory.EnumerateDirectories(sourceDir))
-        {
-            CopyDirectorySimple(subDir, Path.Combine(destDir, Path.GetFileName(subDir)));
-        }
-
-        foreach (string file in Directory.EnumerateFiles(sourceDir))
-        {
-            File.Copy(file, Path.Combine(destDir, Path.GetFileName(file)), overwrite: true);
-        }
-    }
+    // A version of the image always wins over the same one in /melody/shared.
+    internal static string[] FindAddedFrameworks(string added, string image) =>
+        !Directory.Exists(added) ? [] : [.. Directory.EnumerateDirectories(added).Where(version =>
+            !Path.GetFileName(version).Contains(".tmp.", StringComparison.Ordinal) &&
+            !Directory.Exists(Path.Combine(image, Path.GetFileName(version))))];
 
     /// <inheritdoc />
     public string? ComputeSourceIdentity(BootConfig config)
@@ -855,7 +871,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
         Directory.CreateDirectory("/run/melody-system");
 
-        if (config.TestCrash is "managed" or "native") CrashForTest(config.TestCrash);
+        if (config.TestCrash is "managed" or "native" or "hang") CrashForTest(config.TestCrash);
 
         // Leave PID 1's recovery streams alone. Map a devtmpfs console directly to the child,
         // even if open returned 0, 1 or 2. ComponentSupervisor supplies /dev/null without a console.
@@ -879,10 +895,11 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         return new SupervisedSystemProcessHandle(_supervisor.Launch(spec), _cgroupManager);
     }
 
-    // Ends PID 1 like a defect would, to check on a machine that the reason survives the restart.
+    // Ends or stops PID 1 like a defect would, to check on a machine what follows.
     private static unsafe void CrashForTest(string kind)
     {
-        BootstrapLog.Warn($"Crashing PID 1 as melody.test_crash={kind} asks.");
+        BootstrapLog.Warn($"{(kind == "hang" ? "Stopping" : "Crashing")} PID 1 as melody.test_crash={kind} asks.");
+        if (kind == "hang") Thread.Sleep(Timeout.Infinite);
         if (kind == "native") *(int*)0x123456789 = 1;
         // The controller catches the exceptions of this thread.
         var thread = new Thread(static () => throw new InvalidOperationException("Test crash of PID 1."));
@@ -934,6 +951,9 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     }
 
     /// <inheritdoc />
+    public void FeedWatchdog() => _watchdog.Feed();
+
+    /// <inheritdoc />
     public void SyncFilesystems()
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
@@ -941,6 +961,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             return;
         }
 
+        _watchdog.ExpectShutdown();
         SyncPath("/melody");
         SyncPath("/");
     }
@@ -956,6 +977,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         // The last messages of this boot. PID 1 tries again every second when the kernel refuses.
         if (!_rebootFailed) CopyKernelLog();
         SyncFilesystems();
+        if (command is RebootCommand.PowerOff or RebootCommand.Halt) _watchdog.Stop();
         LinuxResult result = LinuxProcess.Reboot(command);
         if (result.IsError && !_rebootFailed)
         {
