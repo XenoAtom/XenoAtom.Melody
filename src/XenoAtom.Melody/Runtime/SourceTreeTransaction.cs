@@ -25,6 +25,14 @@ internal sealed class SourceTreeTransaction : IDisposable
         _name = Path.GetFileName(root);
         try
         {
+            if (!OperatingSystem.IsLinux() && Directory.Exists(root + OldSuffix))
+            {
+                // Windows may have stopped between the two renames. Never discard the only complete tree.
+                _retainsOld = true;
+                if (!Directory.Exists(root)) Directory.Move(root + OldSuffix, root);
+                else Directory.Delete(root + OldSuffix, recursive: true);
+                _retainsOld = false;
+            }
             // The power was cut during an earlier one.
             if (Directory.Exists(Folder)) Directory.Delete(Folder, recursive: true);
             Directory.CreateDirectory(Folder);
