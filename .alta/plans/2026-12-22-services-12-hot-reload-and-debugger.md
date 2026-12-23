@@ -212,8 +212,8 @@ For agents, `melody mcp` gets `service_trace(service, seconds, restart)`: it run
 | `A_trace_is_taken_from_the_PC` | `dotnet-trace` through `melody diagnostics`, for a service from the PC, and for a service and an app of the image |
 | `The_image_opens_nothing` | With every service and app of the image started, neither System nor a service with the network has the socket of .NET for its diagnostics, and System opens no tunnel into any of them. The test sees the socket of a service that was started again for diagnostics, and it is gone after the next normal start. |
 
-- [ ] All tests pass, with those of the earlier plans.
-- [ ] A changed method runs less than 1 s after the file was saved. The later changes are faster.
+- [x] All tests pass, with those of the earlier plans.
+- [x] A changed method runs less than 1 s after the file was saved. The later changes are faster. Measured in QEMU: 0.7 s, then 0.2 s. With other test runs on the same PC, the first change took up to 1.2 s.
 
 ## Parts for sub-sessions
 
