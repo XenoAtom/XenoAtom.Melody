@@ -16,8 +16,8 @@ public static class MelodyHost
     /// <summary>The descriptor over which System and the process of a service talk, with the contracts in <c>XenoAtom.Melody.Services.Control</c>.</summary>
     public const int ControlFd = 3;
 
-    /// <summary>The time for a service to end by itself after System is gone.</summary>
-    private static readonly TimeSpan s_endTimeout = TimeSpan.FromSeconds(1);
+    /// <summary>The time for a service to end by itself after System is gone. More than one second, because a connection whose other side does not read needs that to close.</summary>
+    private static readonly TimeSpan s_endTimeout = TimeSpan.FromSeconds(2);
 
     /// <summary>Runs a service until System stops it.</summary>
     /// <typeparam name="T">The class with the <see cref="MelodyServiceAttribute"/>.</typeparam>
@@ -44,7 +44,7 @@ public static class MelodyHost
         ServiceLoop loop = ServiceLoop.Start(service.Id);
         var platform = new MachinePlatform();
         var host = new ServiceHost(service, loop, platform.CreateTransport(loop, socket, UnixSocket.MaxRightsFds), platform);
-        host.Ended.ContinueWith(_ =>
+        Task told = host.Ended.ContinueWith(_ =>
         {
             using FdLease lease = ended.Borrow();
             EventFd.Write(lease.Fd);
@@ -52,8 +52,8 @@ public static class MelodyHost
         host.Start();
 
         WaitForEnd(pin.Fd, ended);
-        bool isFailed = !host.Ended.Wait(s_endTimeout) || host.Ended.Result is not null;
-        SystemLog.Stop(s_endTimeout);
+        bool isFailed = !told.Wait(s_endTimeout) || host.Ended.Result is not null;
+        SystemLog.Stop(TimeSpan.FromSeconds(1));
         return isFailed ? 1 : 0;
     }
 

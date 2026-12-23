@@ -61,7 +61,9 @@ public sealed class MelodyClient
             _isClosed = true;
             connections = [.. _connections.Values];
         }
-        foreach (ContractConnection connection in connections) await connection.CloseAsync();
+
+        // All at the same time: a side that does not read holds its connection for up to one second.
+        await Task.WhenAll(connections.Select(static connection => connection.CloseAsync().AsTask()));
     }
 
     private ContractConnection GetConnection(JsonRpcContractInfo contract)
