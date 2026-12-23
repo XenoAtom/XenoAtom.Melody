@@ -42,6 +42,22 @@ device_release (changes)
 device_status (reads)
   Shows whether a machine answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services.
   - device?: string. The name of the machine. Leave it out when only one runs.
+package_install (changes)
+  Installs a service for good, or another version of it, and waits until it works. To try a build, service_deploy is faster and leaves nothing. When the package asks for rights that nobody has accepted, nothing is installed, and the error lists them: show them to the person you work for with what each one allows, and call this again with 'accept' only when they agree. Never accept a right yourself. The 'result' is 'Done', or 'Undone' with the reason in 'error', and then the version from before runs.
+  - package: string. The absolute path of a .nupkg file or of the folder of a project, which is packed first, such as C:/code/Clock/Clock.Service. Or the id of a package with its version, such as Sample.Clock@1.2.0, which this PC downloads when it does not have it. Without a version, it is the highest one that this PC has.
+  - accept?: array. The names of the rights that the person has accepted, from the error of an earlier call, such as ["listen:7000"].
+  - device?: string. The name of the machine. Leave it out when only one runs.
+package_list (reads)
+  Shows the installed packages: services that are not part of the image and stay after a restart. 'problem' tells why one does not run. 'accepted' has the rights that a person has accepted. service_list shows all services, also those of the image.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+package_remove (changes)
+  Removes an installed package. A service of the image that it has replaced runs again. It fails, and names the others, when they need the package. package_undo brings it back. The 'result' is 'Done', or 'Undone' with the reason in 'error'.
+  - package: string. The id of the package, from package_list.
+  - deleteState?: boolean = False. Deletes the data of its service too. Nothing brings the data back, not even package_undo, so only do it when the person you work for asks for it.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+package_undo (changes)
+  Takes the last package_install or package_remove back, and with each further call the one before. The data of the services stays as it is. The 'title' tells what was taken back. The 'result' is 'Done', or 'Undone' with the reason in 'error', and then nothing has changed.
+  - device?: string. The name of the machine. Leave it out when only one runs.
 screen_capture (reads)
   Takes a picture of the screen of a virtual machine.
   - device?: string. The name of the machine. Leave it out when only one runs.

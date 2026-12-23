@@ -154,7 +154,7 @@ The image has no grant for it, so it runs only until the next start of the machi
   [assembly: Grant("sample.hello", Uid = 990)]
 ```
 
-Unlike `dotnet run`, `melody deploy` returns, and the new version stays until the machine starts again. `melody undeploy sample.hello` removes it at once.
+Unlike `dotnet run`, `melody deploy` returns, and the new version stays until the machine starts again. `melody undeploy sample.hello` removes it at once. To keep a service without a new image, [install it as a package](05-packages-and-updates.md#the-tools).
 
 ### 6. Break it
 
@@ -227,6 +227,7 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image.
 | `melody boot` | When each service was asked for, started and ready |
 | `melody contracts`, `melody contracts <contract>` | All contracts, or the methods of one |
 | `melody call <contract>/<method>` | Calls any method. Of a stream, it shows the first 10 values |
+| `melody packages`, `melody install`, `melody remove`, `melody undo` | The services that are [installed as packages](05-packages-and-updates.md#the-tools) |
 | `melody power off\|reboot` | Stops all services first |
 | `melody vm start\|stop\|reset\|console` | A virtual machine of this PC. `stop` cuts the power only when the machine does not end within 20 seconds. `console` also works when the machine does not answer |
 

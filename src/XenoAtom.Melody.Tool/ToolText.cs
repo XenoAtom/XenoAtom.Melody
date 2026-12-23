@@ -137,6 +137,30 @@ internal static partial class ToolText
         return Clean(text);
     }
 
+    public static string Format(InstalledPackage[] packages) => packages.Length == 0
+        ? "No package is installed. The services of the image are not packages: 'melody services' shows all."
+        : Clean(string.Join('\n', [FormatTable(["PACKAGE", "VERSION", "FROM", "ACCEPTED RIGHTS"], packages.Select(static package => new[] { package.Id, package.Version, package.Source, string.Join(", ", package.Accepted) })),
+            .. packages.Where(static package => package.Problem is not null).Select(static package => $"{package.Id} does not run: {package.Problem}")]));
+
+    /// <summary>Shows what a package is and what it asks for, before somebody installs it.</summary>
+    public static string Format(PackageCheck check)
+    {
+        string text = $"{check.Id} {check.Version}, from {check.Source}{(check.InstalledVersion is { } version ? $", in the place of {version}" : "")}, asks for {(check.Rights.Length == 0 ? "no rights." : "these rights:")}";
+        if (check.Rights.Length > 0) text += $"\n{FormatTable(["RIGHT", "LEVEL", "", "WHAT IT CAN DO"], check.Rights.Select(static right => new[] { right.Name, right.Level.ToString(), right.NeedsAcceptance ? "to accept" : "", right.Description }))}";
+        return Clean(text);
+    }
+
+    /// <summary>Tells which rights nobody has accepted.</summary>
+    public static string FormatMissing(PackageCheck check, RequestedRight[] missing) => Clean(
+        $"{check.Id} {check.Version} asks for rights that nobody has accepted:\n{string.Join('\n', missing.Select(static right => $"  {right.Name} ({right.Level}): {right.Description}."))}\nNothing was installed.");
+
+    public static string Format(UpdateState state) => Clean(state.Result switch
+    {
+        DeploymentResult.Done => $"Done: {state.Title}.",
+        DeploymentResult.Undone => $"Not done: {state.Title}. {state.Error}",
+        _ => $"{state.Title}: {state.Step}.",
+    });
+
     public static string Format(CrashInfo[] crashes) => crashes.Length == 0
         ? "The machine knows no crash."
         : Clean($"{FormatTable(["CRASH", "TIME", "WHO", "REASON", "METHOD"], crashes.Select(static crash => new[] { crash.Id, FormatTime(crash.Time), crash.Component, FormatReason(crash), crash.Method ?? "" }))}\n'melody crashes <crash>' shows the report of one.");
@@ -187,6 +211,20 @@ internal static partial class ToolText
         if (answer.Values.Length == 0) return answer.HasMore ? "It has given nothing yet." : "It is done.";
         string text = string.Join('\n', answer.Values.Select(static value => value.ValueKind == JsonValueKind.Null ? "It is done." : JsonSerializer.Serialize(value, ToolJson.Indented.JsonElement)));
         return Clean(answer.HasMore ? $"{text}\nThere is more: '--count' and '--time' tell how much to read." : text);
+    }
+
+    /// <summary>Creates what tells the steps of a change: each one when it begins, and then every 10 percent.</summary>
+    /// <param name="tell">Gets the text, such as <c>writing 40 %</c>.</param>
+    public static Action<UpdateProgress> CreateProgress(Action<string> tell)
+    {
+        (string Step, int Tenth) last = ("", 0);
+        return progress =>
+        {
+            (string Step, int Tenth) next = (progress.Step, progress.Percent / 10);
+            if (next == last || next.Step == UpdateSteps.Done) return;
+            last = next;
+            tell(Clean(next.Tenth == 0 ? next.Step : $"{next.Step} {progress.Percent} %"));
+        };
     }
 
     /// <summary>Gives a JSON Schema as a short name: <c>string?</c>, <c>ServiceStatus[]</c>.</summary>

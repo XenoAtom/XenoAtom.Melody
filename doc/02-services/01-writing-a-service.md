@@ -273,6 +273,8 @@ Sample.Clock.1.2.0.nupkg
 - `app/` has what `dotnet publish` would write, without symbols and without the libraries that each machine has, such as `XenoAtom.Melody.Services`. The program runs with the ones of the machine, also after an update of its image. [`Framework.txt`](../../src/XenoAtom.Melody.Sdk/Sdk/Framework.txt) lists them.
 - The program needs no other package on the machine. Programs that call the service need its contracts, so pack `Clock.Contracts` too: it is a normal library.
 
+`melody install <folder of the project>` packs the service and installs it, see [The Tools](05-packages-and-updates.md#the-tools).
+
 The projects in `samples/` have `<IsPackable>false</IsPackable>`. To try it with the clock, add `-p:IsPackable=true`.
 
 ## The Life of a Service

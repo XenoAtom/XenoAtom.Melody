@@ -9,6 +9,41 @@ flowchart LR
     U -->|"set of packages"| S["<b>System</b><br/>computes the plan,<br/>starts and stops services"]
 ```
 
+## The Tools
+
+| Command | MCP tool | Does |
+| :--- | :--- | :--- |
+| `melody packages` | `package_list` | Shows the installed packages, and why one does not run |
+| `melody install <package> [--accept <right>]...` | `package_install` | Installs a package, or another version of it |
+| `melody remove <id> [--delete-state]` | `package_remove` | Removes a package. Its data stays, except with `--delete-state` |
+| `melody undo` | `package_undo` | Takes the last installation or removal back, and the next time the one before |
+
+```
+> melody install Sample.Clock@1.2.0
+  downloading Sample.Clock 1.2.0
+sample.clock 1.2.0, from nuget.org/XenoAtom, asks for these rights:
+RIGHT        LEVEL                 WHAT IT CAN DO
+network      Normal                Connects to other machines
+listen:7000  Sensitive  to accept  Other machines can connect to the port 7000
+Do you accept listen:7000, and install it? [y/N] y
+  checking
+  applying
+Done: install sample.clock 1.2.0.
+```
+
+**The PC gets the package**, never the machine, which knows neither a feed nor an account. `<package>` is one of these, and the first one that exists counts:
+
+| `<package>` | Where the file comes from |
+| :--- | :--- |
+| The folder of a project, or its project file | `dotnet pack` with the configuration `Release` |
+| A `.nupkg` file | |
+| `Sample.Clock@1.2.0` | The packages that NuGet has on the PC (`~/.nuget/packages`, or `NUGET_PACKAGES`). When it is not there, NuGet downloads it, with the sources of the `NuGet.Config` of the user |
+| `Sample.Clock` | The highest version that is on the PC. Nothing is downloaded |
+
+**A person accepts the rights.** `melody install` shows [what the package asks for](#what-a-package-may-do), and asks when somebody has to accept something. A script gets an error with the list and with the command that accepts it: `melody install Sample.Clock@1.2.0 --accept listen:7000`. An agent also gets the list as an error, which tells it to ask its person before it calls `package_install` with `accept`.
+
+**The tool follows the change until its end**, also when the connection breaks. When a package changes what connects both sides, the tool confirms over a new connection that the PC still reaches the machine.
+
 ## A Package
 
 `dotnet pack` of a service project writes a NuGet package of the type `MelodyService` (see [Writing a Service](01-writing-a-service.md)):

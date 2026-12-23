@@ -21,11 +21,17 @@ internal static class MelodyTool
     private static readonly TimeSpan s_timeForStatus = TimeSpan.FromSeconds(3);
 
     /// <summary>Runs a command.</summary>
+    /// <param name="arguments">The command, with its options.</param>
+    /// <param name="output">Gets the result.</param>
+    /// <param name="error">Gets the errors, and what a person reads meanwhile.</param>
+    /// <param name="cancellationToken">Ends the command.</param>
+    /// <param name="input">The input, or <see langword="null"/> for the one of the console.</param>
+    /// <param name="isInteractive">Whether a person reads and answers questions, or <see langword="null"/> to ask the console.</param>
     /// <returns>0 when it has worked, otherwise 1.</returns>
-    public static async Task<int> RunAsync(string[] arguments, TextWriter output, TextWriter error, CancellationToken cancellationToken, TextReader? input = null) =>
-        await CreateApp(output, error, input ?? Console.In, cancellationToken).RunAsync(arguments, new CommandRunConfig { Out = output, Error = error, ShowLicenseOnRun = false });
+    public static async Task<int> RunAsync(string[] arguments, TextWriter output, TextWriter error, CancellationToken cancellationToken, TextReader? input = null, bool? isInteractive = null) =>
+        await CreateApp(output, error, input ?? Console.In, isInteractive ?? !(Console.IsInputRedirected || Console.IsErrorRedirected), cancellationToken).RunAsync(arguments, new CommandRunConfig { Out = output, Error = error, ShowLicenseOnRun = false });
 
-    private static CommandApp CreateApp(TextWriter output, TextWriter error, TextReader input, CancellationToken cancellationToken)
+    private static CommandApp CreateApp(TextWriter output, TextWriter error, TextReader input, bool isInteractive, CancellationToken cancellationToken)
     {
         return new CommandApp("melody", "Work with a machine that runs Melody.")
         {
@@ -51,6 +57,18 @@ internal static class MelodyTool
             Create("undeploy", "Bring the installed version of a service back", UndeployAsync, Options.All, AddService),
             Create("run", "Deploy a service and show its messages. Ctrl+C brings the installed version back", RunServiceAsync, Options.All, static (command, values) =>
                 command.Add("<assembly>", "The assembly of the service, such as bin/Debug/net11.0/Clock.Service.dll", value => values["assembly"] = value)),
+            Create("packages", "Show the installed packages", ListPackagesAsync, Options.Device | Options.Json),
+            Create("install", "Install a service for good, or another version of it", InstallAsync, Options.All, static (command, values) =>
+            {
+                command.Add("accept=", "Accept a {RIGHT} that the package asks for. It can be given several times. Without it, the command shows the rights and asks", value => values.Accepted.Add(value!));
+                command.Add("<package>", "A .nupkg file, the folder of a project, or the id of a package with or without a version, such as Sample.Clock@1.2.0", value => values["package"] = value);
+            }),
+            Create("remove", "Remove an installed package. Its data stays", RemoveAsync, Options.All, static (command, values) =>
+            {
+                command.Add("delete-state", "Delete the data of the package too. Nothing brings it back", value => values["delete-state"] = value);
+                command.Add("<package>", "The id of the package, such as sample.clock", value => values["package"] = value);
+            }),
+            Create("undo", "Take the last installation or removal back, and the next time the one before", UndoAsync, Options.All),
             Create("logs", "Show the latest messages of all services, of System and of the kernel", ShowLogAsync, Options.Device | Options.Json, AddLog),
             Create("crashes", "Show the crashes of all services, of System and of the kernel, or the report of one", ShowCrashesAsync, Options.Device | Options.Json, static (command, values) =>
                 command.Add("<crash>?", "The crash, from the list", value => values["crash"] = value)),
@@ -120,7 +138,7 @@ internal static class MelodyTool
             command.Add(new HelpOption());
             command.Add(async (_, _) =>
             {
-                await using var toolRun = new ToolRun(output, error, toolOptions, cancellationToken);
+                await using var toolRun = new ToolRun(output, error, isInteractive ? input : null, toolOptions, cancellationToken);
                 return await RunAsync(toolRun, values, run, error);
             });
             return command;
@@ -300,6 +318,57 @@ internal static class MelodyTool
         return state.Result == DeploymentResult.Done ? 0 : 1;
     }
 
+    private static async Task<int> ListPackagesAsync(ToolRun run, Values values)
+    {
+        MelodyDevice device = await run.ConnectAsync();
+        run.Write(await device.ListPackagesAsync(run.CancellationToken), ToolJson.Indented.InstalledPackageArray, ToolText.Format);
+        return 0;
+    }
+
+    private static async Task<int> InstallAsync(ToolRun run, Values values)
+    {
+        string package = values.Get("package");
+        MelodyDevice device = await run.ConnectAsync(); // Before a build or a download, which take longer.
+        using PackageFile file = await PackageFile.FindAsync(package, run.Tell, run.CancellationToken);
+        PackageCandidate candidate = await device.CheckPackageAsync(file.FilePath, run.CancellationToken);
+        run.Tell(ToolText.Format(candidate.Check));
+        RequestedRight[] missing = PackageRights.FindMissing(candidate.Check, values.Accepted);
+        if (missing.Length > 0)
+        {
+            if (!run.CanAsk)
+            {
+                string[] command = ["melody", "install", package, .. values.Accepted.Concat(missing.Select(static right => right.Name)).SelectMany(static right => (string[])["--accept", right]), .. run.Options.Device is { } name ? ["--device", name] : (string[])[]];
+                throw new MelodyDeviceException(ToolText.FormatMissing(candidate.Check, missing), $"When you accept them, run: {string.Join(' ', command.Select(static word => word.Contains(' ') ? $"\"{word}\"" : word))}");
+            }
+            if (!await run.AskAsync($"Do you accept {string.Join(", ", missing.Select(static right => right.Name))}, and install it?"))
+            {
+                run.Tell("Nothing was installed.");
+                return 1;
+            }
+        }
+        return WriteChange(run, await device.InstallPackageAsync(candidate.Sha256, [.. values.Accepted, .. missing.Select(static right => right.Name)], TellProgress(run), run.CancellationToken));
+    }
+
+    private static async Task<int> RemoveAsync(ToolRun run, Values values)
+    {
+        MelodyDevice device = await run.ConnectAsync();
+        return WriteChange(run, await device.RemovePackageAsync(values.Get("package"), values["delete-state"] is not null, TellProgress(run), run.CancellationToken));
+    }
+
+    private static async Task<int> UndoAsync(ToolRun run, Values values)
+    {
+        MelodyDevice device = await run.ConnectAsync();
+        return WriteChange(run, await device.UndoPackagesAsync(TellProgress(run), run.CancellationToken));
+    }
+
+    private static Action<UpdateProgress> TellProgress(ToolRun run) => ToolText.CreateProgress(text => run.Tell($"  {text}"));
+
+    private static int WriteChange(ToolRun run, UpdateState state)
+    {
+        run.Write(state, ToolJson.Indented.UpdateState, ToolText.Format);
+        return state.Result == DeploymentResult.Done ? 0 : 1;
+    }
+
     private static async Task<int> ShowLogAsync(ToolRun run, Values values)
     {
         var query = new LogQuery(values.GetInt32("boot", 0, -1000, 0), ToolText.ParseLevel(values["level"]), values["service"], values.GetInt32("count", 200, 1, 1000));
@@ -411,6 +480,9 @@ internal static class MelodyTool
     private sealed class Values(TextReader input)
     {
         private readonly Dictionary<string, string?> _values = [];
+
+        /// <summary>Gets the rights that a person accepts, one for each option.</summary>
+        public List<string> Accepted { get; } = [];
 
         /// <summary>Gets or sets an option or an argument. It is <see langword="null"/> when it was not given.</summary>
         public string? this[string name]

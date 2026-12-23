@@ -15,7 +15,7 @@
   </PropertyGroup>
 
   <PropertyGroup>
-    <Description>The command melody: see what a machine with Melody does, deploy a service to it, and call it, for people and for agents (MCP)</Description>
+    <Description>The command melody: see what a machine with Melody does, deploy or install a service, and call it, for people and for agents (MCP)</Description>
   </PropertyGroup>
 
   <ItemGroup>
