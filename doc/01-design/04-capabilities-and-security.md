@@ -139,7 +139,7 @@ A [service](../02-services/02-service-manager.md) starts through the same launch
 
 - **What System reads from a service is untrusted:** a message that is no JSON, too long, or not in the contract ends the connection, and with it the process. A method can only take as many descriptors as its contract allows, and every other one is closed.
 - **A service that does not read** cannot block System: its queue is limited, and the connection ends when it is full.
-- **A service that asks for too much** reaches a [limit](../02-services/02-service-manager.md#connections) for itself, and not for the others.
+- **A service that asks for too much** reaches a [limit](../02-services/02-service-manager.md#connections) for itself, and not for the others. A new process does not get around it: when a process has ended, System ends its connections, also those whose end it has hidden in a descriptor that System keeps.
 
 ## IPC: Safe Baseline, Then Shared Memory
 

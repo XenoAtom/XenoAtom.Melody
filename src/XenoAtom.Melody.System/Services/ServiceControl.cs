@@ -67,11 +67,13 @@ internal sealed class ServiceControl : IMelodySystem, IDisposable
     /// </summary>
     internal Task<string?> Disconnected { get; }
 
-    /// <summary>Ends the connection. What the process has sent before and nobody has read has no effect anymore, because the next process of the service has the same id.</summary>
+    /// <summary>The process has ended, so its connection and all that it has opened end too. What it has sent before and nobody has read has no effect anymore, because the next process of the service has the same id.</summary>
     public void Dispose()
     {
+        if (_isDisposed) return;
         _isDisposed = true;
         _ = _connection.CloseAsync();
+        _broker.EndClient(_client);
     }
 
     Task IMelodySystem.OpenAsync(string contract, int version, OwnedFd connection, CancellationToken cancellationToken)

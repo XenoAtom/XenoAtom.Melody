@@ -149,6 +149,8 @@ sequenceDiagram
 | Open connections of one client | 128 | `Exhausted` |
 | Descriptors that System [keeps](01-writing-a-service.md#file-descriptors) for one service | 16 | `Exhausted` |
 
+The connections of a client end with its process.
+
 ## Stopping the Machine
 
 The operating system ends when somebody presses the power button or calls `PowerOffAsync` or `RebootAsync` of `IServices`, and after an update.

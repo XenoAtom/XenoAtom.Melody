@@ -49,7 +49,7 @@ internal sealed class ConnectionBroker : IDisposable
 
     // In the order in which they came, so the first calls are also the first that a provider gets.
     private readonly Dictionary<string, List<Connection>> _connections = [];
-    private readonly HashSet<JsonRpcConnection> _served = [];
+    private readonly Dictionary<JsonRpcConnection, BrokerClient> _served = [];
 
     // The providers that System prepares after each start, and whether their clients still wait for it.
     private readonly Dictionary<string, bool> _held = [];
@@ -144,6 +144,20 @@ internal sealed class ConnectionBroker : IDisposable
             Connect(new Connection(client, contract, major, caller, end), provider);
     }
 
+    /// <summary>
+    /// Ends all connections of a client whose process has ended. The kernel has already done it for those whose other end was in the process. But a process can also hide this end, for example in a
+    /// socket that System keeps for the service. The next process has the same id and begins with no connection, so a service could take all places of a provider in a few starts.
+    /// </summary>
+    /// <param name="client">The client. It opens nothing anymore.</param>
+    internal void EndClient(BrokerClient client)
+    {
+        foreach (List<Connection> connections in _connections.Values) Shutdown(connections, connection => connection.Client == client);
+        foreach ((JsonRpcConnection connection, BrokerClient owner) in _served.ToArray())
+        {
+            if (owner == client) _ = connection.CloseAsync();
+        }
+    }
+
     /// <summary>Gets how many connections wait for a provider.</summary>
     internal int GetWaitingCount(string provider) => _connections.TryGetValue(provider, out List<Connection>? connections) ? connections.Count(static connection => connection.IsWaiting) : 0;
 
@@ -159,7 +173,7 @@ internal sealed class ConnectionBroker : IDisposable
         _manager.Ready -= OnReady;
         _manager.Down -= OnDown;
         foreach (List<Connection> connections in _connections.Values) Shutdown(connections, static _ => true);
-        foreach (JsonRpcConnection connection in _served.ToArray()) _ = connection.CloseAsync();
+        foreach (JsonRpcConnection connection in _served.Keys.ToArray()) _ = connection.CloseAsync();
     }
 
     private void Connect(Connection connection, string provider)
@@ -310,7 +324,7 @@ internal sealed class ConnectionBroker : IDisposable
             MaxQueuedBytes = 256 * 1024,
         });
         serve(connection);
-        _served.Add(connection);
+        _served.Add(connection, client);
         client.ConnectionCount++;
         _ = ForgetAfterEndAsync(client, connection);
         connection.Start();
