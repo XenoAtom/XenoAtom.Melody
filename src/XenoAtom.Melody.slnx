@@ -9,6 +9,7 @@
     <File Path="../doc/01-design/05-graphics-and-runtime.md" />
     <File Path="../doc/01-design/06-build-qemu-and-mcp.md" />
     <File Path="../doc/01-design/07-open-questions.md" />
+    <File Path="../doc/02-services/03-network-and-time.md" />
   </Folder>
   <Folder Name="/general/">
     <File Path="../.editorconfig" />
