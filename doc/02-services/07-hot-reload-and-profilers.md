@@ -28,7 +28,7 @@ It builds the service, deploys it and shows its messages, as [`dotnet run`](04-f
 | :--- | :--- |
 | The body of a method, a new `await`, a new method | The process gets it |
 | What .NET cannot change in a running program, such as a new interface on a class | `dotnet watch` asks, then builds the service and deploys it again. With `DOTNET_WATCH_RESTART_ON_RUDE_EDIT=1` it does not ask |
-| The service ends, by a failure or because somebody else has started it again | `melody` says why, and `dotnet watch` waits for a file to change. The next change deploys the service again |
+| The service ends, by a failure or because somebody else has started it again | `melody` says why, and `dotnet watch` says `Waiting for a file to change`. The next change deploys the service again |
 | An app ends, because it has nothing more to do or somebody has closed it | The same: the next change starts it again |
 
 - **A method that runs keeps its old code** until somebody calls it again. So a loop calls a method for its work:
@@ -44,6 +44,7 @@ It builds the service, deploys it and shows its messages, as [`dotnet run`](04-f
   }
   ```
 
+- **A file that you save just when the service ends** can be too early: `dotnet watch` has to say `Waiting for a file to change` first. Save the file once more, and the service starts with all your changes.
 - **Only your project changes.** The assemblies of .NET and of Melody are optimized, and stay as they are.
 - **Ctrl+C** brings the installed version back after 15 seconds. `dotnet watch` ends the command `melody` in the same way before each new version, and nobody knows yet whether another one comes. A service that has failed stays for 10 minutes.
 - **When the PC goes away**, the service goes on with its last code. The next `dotnet watch` replaces it.
