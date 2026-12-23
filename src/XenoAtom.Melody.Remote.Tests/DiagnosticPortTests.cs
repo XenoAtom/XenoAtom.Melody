@@ -4,6 +4,7 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Diagnostics.Tracing;
 using System.IO.Pipes;
 using System.Net.Sockets;
 using System.Security.AccessControl;
@@ -102,6 +103,31 @@ public sealed class DiagnosticPortTests
         await using DiagnosticPort next = home.Device.OpenDiagnosticPort(Service);
         await using Stream nextTool = await ConnectAsync(next);
         (await home.AcceptAsync()).Dispose();
+    }
+
+    [TestMethod]
+    public async Task AnEndedConnection_LeavesNoCancellationWait()
+    {
+        using var waits = new DelayTracker();
+
+        // Check the observer too: an infinite delay really is pending until its cancellation.
+        using (var stop = new CancellationTokenSource())
+        {
+            Task delay = Task.Delay(Timeout.Infinite, stop.Token);
+            Assert.AreEqual(1, waits.Pending);
+            await stop.CancelAsync();
+            await delay.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            Assert.AreEqual(0, waits.Pending);
+        }
+
+        // A service that ends at once, without the other waits of a machine or a tunnel.
+        await using var port = new DiagnosticPort($"melody-test-{Guid.NewGuid():N}", static _ => Task.FromResult<Stream?>(new MemoryStream()));
+        for (int i = 0; i < 3; i++)
+        {
+            await using Stream tool = await ConnectAsync(port);
+            Assert.AreEqual(0, await tool.ReadAsync(new byte[1]).AsTask().WaitAsync(s_timeout));
+            Assert.AreEqual(0, waits.Pending, "The connection has ended, but its cancellation wait lives until the port closes.");
+        }
     }
 
     [TestMethod]
@@ -209,6 +235,42 @@ public sealed class DiagnosticPortTests
         {
             Assert.IsLessThan(s_timeout, Stopwatch.GetElapsedTime(start));
             await Task.Delay(10);
+        }
+    }
+
+    /// <summary>Observes the lifetime of delays in this test, without inspecting private fields of the runtime or measuring memory.</summary>
+    private sealed class DelayTracker : EventListener
+    {
+        private static readonly AsyncLocal<DelayTracker?> s_current = new();
+        private readonly Lock _gate = new();
+        private readonly HashSet<int> _pending = [];
+
+        internal DelayTracker() => s_current.Value = this;
+
+        internal int Pending
+        {
+            get { lock (_gate) return _pending.Count; }
+        }
+
+        protected override void OnEventSourceCreated(EventSource eventSource)
+        {
+            if (eventSource.Name == "System.Threading.Tasks.TplEventSource") EnableEvents(eventSource, EventLevel.Verbose);
+        }
+
+        protected override void OnEventWritten(EventWrittenEventArgs eventData)
+        {
+            if (eventData.Payload is not { Count: > 0 } payload || payload[0] is not int id) return;
+            lock (_gate)
+            {
+                if (eventData.EventName == "TraceOperationBegin" && payload.Count > 1 && payload[1] is "Task.Delay" && s_current.Value == this) _pending.Add(id);
+                else if (eventData.EventName == "TraceOperationEnd") _pending.Remove(id);
+            }
+        }
+
+        public override void Dispose()
+        {
+            s_current.Value = null;
+            base.Dispose();
         }
     }
 

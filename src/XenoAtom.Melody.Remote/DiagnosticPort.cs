@@ -144,7 +144,8 @@ public sealed class DiagnosticPort : IAsyncDisposable
             {
                 Task toService = tool.CopyToAsync(service, CancellationToken.None), toTool = service.CopyToAsync(tool, CancellationToken.None);
                 copies = Task.WhenAll(toService, toTool);
-                await Task.WhenAny(toService, toTool, Task.Delay(Timeout.Infinite, _stop.Token)).ConfigureAwait(false);
+                Task end = Task.WhenAny(toService, toTool);
+                await end.WaitAsync(_stop.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
                 // What one side has sent before its end is on its way already. The end of both streams also ends the other copy.
                 await tool.DisposeAsync().ConfigureAwait(false);
