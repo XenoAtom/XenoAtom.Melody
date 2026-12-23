@@ -44,10 +44,29 @@ public sealed class RtNetlinkConnection : IDisposable
         return socket.IsError ? socket.Error : LinuxResult<RtNetlinkConnection>.Success(new RtNetlinkConnection(socket.Value));
     }
 
-    /// <summary>Lists the network cards, the loopback included.</summary>
+    /// <summary>Lists the network cards, the loopback included. A card may lose packets for a moment after it got its cable, see <see cref="GetLink"/>.</summary>
     /// <returns>The cards, or the error of the kernel.</returns>
     /// <exception cref="ObjectDisposedException">The connection is closed.</exception>
     public LinuxResult<RtLink[]> GetLinks() => List<RtLink, IfInfoMsg>(RtNetlink.RtmGetLink, RtNetlink.RtmNewLink, RtLink.TryParse);
+
+    /// <summary>
+    /// Gets one network card. If it has a cable (<see cref="InterfaceFlags.LowerUp"/>), it sends what it gets. The list of <see cref="GetLinks"/> does not promise this: a driver reports a
+    /// cable before the kernel opens the queue of the card, and packets in between are lost without an error. For this question, the kernel opens the queue before it answers.
+    /// </summary>
+    /// <param name="linkIndex">The index of the card.</param>
+    /// <returns>The card, or the error of the kernel: <see cref="LinuxError.NoSuchDevice"/> when it is gone.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="linkIndex"/> is not positive.</exception>
+    /// <exception cref="ObjectDisposedException">The connection is closed.</exception>
+    public LinuxResult<RtLink> GetLink(int linkIndex)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(linkIndex);
+        var request = new RtNetlinkRequest(stackalloc byte[MaxRequestLength], RtNetlink.RtmGetLink, NetlinkMessageFlags.Ack, ++_sequence);
+        request.Append(new IfInfoMsg { Index = linkIndex });
+        var links = new List<RtLink>(1);
+        var answer = new RtNetlinkAnswer<RtLink>(_sequence, RtNetlink.RtmNewLink, links, RtLink.TryParse);
+        var result = Exchange(request.Complete(), ref answer);
+        return result.IsError ? result.Error : links.Count == 1 ? LinuxResult<RtLink>.Success(links[0]) : LinuxError.ProtocolError;
+    }
 
     /// <summary>Lists the IPv4 and IPv6 addresses of all cards.</summary>
     /// <returns>The addresses, or the error of the kernel.</returns>

@@ -17,7 +17,7 @@ internal sealed record KernelNetwork(RtLink[] Links, RtAddress[] Addresses, RtRo
 /// <summary>What the service needs from the kernel. Everything that decides is outside of it, so a test replaces it.</summary>
 internal interface INetworkKernel
 {
-    /// <summary>Reads the network as it is now.</summary>
+    /// <summary>Reads the network as it is now. A managed card with a cable (<see cref="InterfaceFlags.LowerUp"/>) sends what it gets.</summary>
     LinuxResult<KernelNetwork> Read();
 
     /// <summary>Waits until something has changed since the last <see cref="Read"/>.</summary>
