@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Net;
 using System.Net.Security;
 using System.Net.WebSockets;
@@ -20,6 +21,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Primitives;
 using XenoAtom.Melody.Services.Devlink;
 
 namespace XenoAtom.Melody.DevlinkService;
@@ -186,7 +188,7 @@ internal sealed class DevlinkServer
     private async Task OpenContractAsync(HttpContext context, string contract)
     {
         int version = 1;
-        if (context.Request.Query.TryGetValue("version", out var text) && (!int.TryParse(text, out version) || version < 1))
+        if (context.Request.Query.TryGetValue("version", out StringValues text) && (text is not [{ } digits] || !int.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out version) || version < 1))
         {
             await AnswerAsync(context, StatusCodes.Status400BadRequest, "The version of a contract is a number from 1 on.").ConfigureAwait(false);
             return;

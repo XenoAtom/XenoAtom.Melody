@@ -315,6 +315,10 @@ public sealed class MelodyDeviceTests
         {
             ("GET /", "404", "There are /rpc/<contract>?version=1 for a WebSocket"),
             ("GET /rpc/test.echo?version=1", "400", "A contract is opened with a WebSocket."),
+            ("GET /rpc/test.echo?version=0", "400", "a number from 1 on"),
+            ("GET /rpc/test.echo?version=+1", "400", "a number from 1 on"),
+            ("GET /rpc/test.echo?version=%201", "400", "a number from 1 on"),
+            ("GET /rpc/test.echo?version=1&version=2", "400", "a number from 1 on"),
             ($"GET /files/{hash}", "405", "with PUT"),
             ("PUT /files/..%2f..%2fetc%2fpasswd", "400", "64 hexadecimal digits"),
             ($"PUT /files/{hash.ToUpperInvariant()}", "400", "64 hexadecimal digits"),
