@@ -68,15 +68,8 @@ public sealed class NetworkTests : VmTest
         Assert.IsTrue(state.IsOnline);
         await WaitForNetworkAsync(network, "no network", static state => !state.IsOnline);
         TimeSpan offline = clock.Elapsed;
-        clock.Restart();
-        await vm.SetCableAsync(true);
-        await WaitForNetworkAsync(network, "the address again", static state => state.IsOnline && state.Cards.Single().Addresses.Contains(Address));
-        TestContext.WriteLine($"The pulled cable was seen after {seen.TotalMilliseconds:0} ms, the network was gone after {offline.TotalSeconds:0.0} s, and back {clock.Elapsed.TotalMilliseconds:0} ms after the cable.");
-        Assert.IsGreaterThan(9, offline.TotalSeconds);
-        Assert.IsLessThan(TimeSpan.FromSeconds(2) * VmRun.Current.TimeoutFactor, clock.Elapsed);
-        using (TcpClient client = await ConnectAsync(vm)) await AssertEchoAsync(client, "again");
 
-        // Nobody answers the question for the time here, and that is worth one message for each time server, not one for each attempt.
+        // Nobody answers the question for the time here, and that is worth one message for each time server, not one for each attempt. With the cable, it is another network, and each server is asked and reported again.
         ILog log = vm.Open<ILog>();
         foreach (string service in (string[])["melody.network", "melody.time"])
         {
@@ -84,6 +77,14 @@ public sealed class NetworkTests : VmTest
             foreach (string warning in warnings) TestContext.WriteLine($"{service}: {warning}");
             CollectionAssert.AllItemsAreUnique(warnings);
         }
+
+        clock.Restart();
+        await vm.SetCableAsync(true);
+        await WaitForNetworkAsync(network, "the address again", static state => state.IsOnline && state.Cards.Single().Addresses.Contains(Address));
+        TestContext.WriteLine($"The pulled cable was seen after {seen.TotalMilliseconds:0} ms, the network was gone after {offline.TotalSeconds:0.0} s, and back {clock.Elapsed.TotalMilliseconds:0} ms after the cable.");
+        Assert.IsGreaterThan(9, offline.TotalSeconds);
+        Assert.IsLessThan(TimeSpan.FromSeconds(2) * VmRun.Current.TimeoutFactor, clock.Elapsed);
+        using (TcpClient client = await ConnectAsync(vm)) await AssertEchoAsync(client, "again");
     }
 
     [TestMethod]
