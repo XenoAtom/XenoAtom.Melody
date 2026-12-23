@@ -1,6 +1,6 @@
 ---
 title: "Services 7: the machine has an address and a correct clock"
-status: in-progress
+status: done
 created: 2026-12-22
 summary: Two new services. melody.network gets an address by DHCP and gives names to all services, melody.time sets the clock from the network. QEMU gets a network card, and services get settings.
 ---
