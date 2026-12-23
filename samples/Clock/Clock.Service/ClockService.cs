@@ -9,9 +9,10 @@ namespace Clock.Service;
 [MelodyService("sample.clock", Start = ServiceStart.Boot)]
 [SetsCondition("clock.synchronized")]
 [ServiceLimits(MemoryMiB = 64)]
-internal sealed class ClockService(ServiceContext context, TimeProvider time, ISampleNetwork network) : IClock, IServiceStart
+internal sealed class ClockService(ServiceContext context, TimeProvider time, ISampleNetwork network) : IClock, IClock2, IServiceStart
 {
-    private readonly Watched<ClockState> _state = new(new(TimeSpan.Zero, IsSynchronized: false));
+    // The state of the newest version. The one of the old version is made from it.
+    private readonly Watched<ClockState2> _state = new(new(TimeSpan.Zero, Source: "machine"));
 
     // The service is ready when this method returns.
     public Task StartAsync(CancellationToken cancellationToken)
@@ -20,25 +21,32 @@ internal sealed class ClockService(ServiceContext context, TimeProvider time, IS
         return Task.CompletedTask;
     }
 
-    public Task<ClockState> GetStateAsync(CancellationToken cancellationToken) => Task.FromResult(_state.Value);
+    public Task<ClockState2> GetStateAsync(CancellationToken cancellationToken) => Task.FromResult(_state.Value);
 
-    public Task SetTimeAsync(DateTimeOffset now, CancellationToken cancellationToken) => SetAsync(now, isSynchronized: false, cancellationToken);
+    // The same in both versions, so one method is enough.
+    public Task SetTimeAsync(DateTimeOffset now, CancellationToken cancellationToken) => SetAsync(now, "hand", cancellationToken);
 
-    public IAsyncEnumerable<ClockState> WatchStateAsync(CancellationToken cancellationToken) => _state.WatchAsync(cancellationToken);
+    public IAsyncEnumerable<ClockState2> WatchStateAsync(CancellationToken cancellationToken) => _state.WatchAsync(cancellationToken);
+
+    Task<ClockState> IClock.GetStateAsync(CancellationToken cancellationToken) => Task.FromResult(ToVersion1(_state.Value));
+
+    IAsyncEnumerable<ClockState> IClock.WatchStateAsync(CancellationToken cancellationToken) => _state.WatchAsync(cancellationToken).Select(ToVersion1);
+
+    private static ClockState ToVersion1(ClockState2 state) => new(state.Offset, IsSynchronized: state.Source == "network");
 
     // The network may come late, go away and come back. Nothing waits for it.
     private async Task SynchronizeAsync(CancellationToken stopping)
     {
         await foreach (NetworkState state in network.WatchStateAsync(stopping))
         {
-            if (state.IsOnline) await SetAsync(await network.AskTimeAsync(stopping), isSynchronized: true, stopping);
+            if (state.IsOnline) await SetAsync(await network.AskTimeAsync(stopping), "network", stopping);
         }
     }
 
-    private Task SetAsync(DateTimeOffset now, bool isSynchronized, CancellationToken cancellationToken)
+    private Task SetAsync(DateTimeOffset now, string source, CancellationToken cancellationToken)
     {
-        _state.Value = new(now - time.GetUtcNow(), isSynchronized);
+        _state.Value = new(now - time.GetUtcNow(), source);
         context.Log.Info($"The time is {now}");
-        return context.SetConditionAsync("clock.synchronized", isSynchronized, cancellationToken);
+        return context.SetConditionAsync("clock.synchronized", source == "network", cancellationToken);
     }
 }
