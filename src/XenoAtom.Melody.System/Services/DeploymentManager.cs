@@ -58,6 +58,10 @@ internal sealed partial class DeploymentManager : IDeploy
 
     // The latest one at the end.
     private readonly List<Deployment> _deployments = [];
+
+    /// <summary>The number of the deployment that has brought the version of each deployed service. It counts only while <see cref="IsDeployed(string)"/> is true.</summary>
+    private readonly Dictionary<string, int> _versions = new(StringComparer.Ordinal);
+
     private Deployment? _running;
 
     /// <summary>Creates the object. On the loop, or before the loop has something to do.</summary>
@@ -125,6 +129,15 @@ internal sealed partial class DeploymentManager : IDeploy
             return await RemoveServiceAsync(deployment);
         });
         return Task.FromResult(deployment.Number);
+    }
+
+    /// <inheritdoc />
+    public Task<int> RemoveDeploymentAsync(int deployment, CancellationToken cancellationToken = default)
+    {
+        string? service = _versions.FirstOrDefault(version => version.Value == deployment).Key;
+        if (service is null || !IsDeployed(service) || _running?.Target == service)
+            throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The version of deployment {deployment} is not there any more, or another one of the same service replaces it now. Nothing was removed.");
+        return RemoveAsync(service, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -220,7 +233,8 @@ internal sealed partial class DeploymentManager : IDeploy
         else Log.Warn($"{deployment.Title} is undone: {error}");
         if (error?.Length > MaxErrorLength) error = $"{error.AsSpan(0, MaxErrorLength)}…";
 
-        // First this one, because whoever sees the result can begin the next one.
+        // First these, because whoever sees the result can begin the next one.
+        if (error is null && deployment is { Kind: DeploymentKind.Service, Set: null }) _versions[deployment.Target] = deployment.Number;
         _running = null;
         deployment.State.Value = deployment.State.Value with { Result = error is null ? DeploymentResult.Done : DeploymentResult.Undone, NeedsConfirmation = false, Error = error, Messages = messages, CrashReport = crashReport };
         deployment.Finished.TrySetResult();

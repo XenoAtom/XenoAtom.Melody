@@ -70,6 +70,19 @@ public sealed partial class MelodyDevice
         return await FollowAsync(await Open<IDeploy>().RemoveAsync(service, cancellationToken).ConfigureAwait(false), s_maxAbsence, onState, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Removes the version that a deployment has brought, unless another one has replaced it. The installed version comes back.</summary>
+    /// <param name="deployment">The <see cref="DeploymentState.Id"/> of the deployment.</param>
+    /// <param name="onState">Is told each state of the removal, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Stops to wait. A removal that has begun goes on.</param>
+    /// <returns>The last state.</returns>
+    /// <exception cref="MelodyDeviceException">The removal could not begin, or its end is unknown.</exception>
+    /// <exception cref="JsonRpcException">The machine does not answer, or, with <see cref="JsonRpcErrorCodes.NotFound"/>, the version is not there any more.</exception>
+    public async Task<DeploymentState> UndeployAsync(int deployment, Action<DeploymentState>? onState = null, CancellationToken cancellationToken = default)
+    {
+        await ClaimAsync(cancellationToken).ConfigureAwait(false);
+        return await FollowAsync(await Open<IDeploy>().RemoveDeploymentAsync(deployment, cancellationToken).ConfigureAwait(false), s_maxAbsence, onState, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Finds what the builder command <c>generation</c> has written.</summary>
     /// <returns>The id of the generation, or <see langword="null"/>.</returns>
     private static string? FindGeneration(string folder)

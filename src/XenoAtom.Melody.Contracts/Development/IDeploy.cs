@@ -60,6 +60,16 @@ public interface IDeploy
     Task<int> RemoveAsync(string service, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Removes the version that a deployment has brought, as <see cref="RemoveAsync"/> does. It is for the tool that has deployed it, and that can end after somebody else has deployed another
+    /// version: the call then fails with <see cref="JsonRpcErrorCodes.NotFound"/>, and the other version stays. A later deployment that has failed does not count.
+    /// </summary>
+    /// <param name="deployment">The number of the deployment.</param>
+    /// <param name="cancellationToken">Has no effect after the deployment has begun.</param>
+    /// <returns>The number of the deployment that brings the installed version back.</returns>
+    [RequiresPermission("deploy", PermissionLevel.Development)]
+    Task<int> RemoveDeploymentAsync(int deployment, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Starts a service again with the diagnostics of .NET, so that a profiler can connect, and waits until it is ready. It is for a service of the image, which runs without them; one that was
     /// deployed always has them. The next start of a service of the image is a normal one again, whatever the reason for it is. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when the
     /// machine has no such service, with <see cref="DeployErrorCodes.StartFailed"/> and the reason when it does not start, with <see cref="JsonRpcErrorCodes.WrongState"/> outside of the normal

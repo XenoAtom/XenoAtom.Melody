@@ -154,6 +154,57 @@ public sealed class DeploymentReplacementTests
         Assert.AreEqual("3.0.0", await GetVersionAsync(machine));
     }
 
+    /// <summary>Two tools have deployed the same service, and the first one ends last.</summary>
+    [TestMethod]
+    public async Task RemoveDeployment_RemovesOnlyItsOwnVersion()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        int first = await machine.DeployAsync(Clock);
+        int second = await machine.DeployAsync(Clock, "watching", static manifest => manifest with { Version = "3.0.0" });
+        await AssertRefusedAsync(first); // While the other one is not done.
+        await machine.Harness.AdvanceAsync(3);
+        await machine.GetResultAsync(second);
+        await AssertRefusedAsync(first);
+        Assert.AreEqual("3.0.0", await GetVersionAsync(machine));
+
+        int removal = await machine.Developer.RemoveDeploymentAsync(second);
+        await machine.UntilAsync(removal, "watching");
+        await machine.Harness.AdvanceAsync(3);
+        await machine.GetResultAsync(removal);
+        Assert.AreEqual("1.0.0", await GetVersionAsync(machine));
+        foreach (int number in new[] { int.MinValue, 0, first, second, removal, removal + 1 }) await AssertRefusedAsync(number);
+
+        async Task AssertRefusedAsync(int number)
+        {
+            int count = (await machine.Developer.ListAsync()).Length;
+            JsonRpcException failure = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Developer.RemoveDeploymentAsync(number));
+            Assert.AreEqual(JsonRpcErrorCodes.NotFound, failure.Code);
+            Assert.HasCount(count, await machine.Developer.ListAsync());
+        }
+    }
+
+    /// <summary>A tool can stay open for days. Its version is still its own after a failed one, and after more deployments than System lists.</summary>
+    [TestMethod]
+    public async Task RemoveDeployment_StillFindsAnOldVersionThatRuns()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        int number = await machine.DeployAsync(Clock);
+        machine.Harness.Launcher.Prepare = static process => process.OnStart = process.Id == Clock ? static () => throw new InvalidOperationException("It is broken.") : process.OnStart;
+        int failed = await machine.DeployAsync(Clock, "starting", static manifest => manifest with { Version = "3.0.0" });
+        machine.Harness.Launcher.Prepare = null;
+        await machine.Harness.AdvanceAsync(10);
+        Assert.AreEqual(DeploymentResult.Undone, (await machine.GetResultAsync(failed)).Result);
+        Assert.AreEqual("2.0.0", await GetVersionAsync(machine));
+        for (int i = 0; i < SystemHost.DeploymentManager.MaxDeployments; i++) await machine.DeployAsync(LogId);
+        Assert.IsFalse((await machine.Developer.ListAsync()).Any(state => state.Id == number));
+
+        int removal = await machine.Developer.RemoveDeploymentAsync(number);
+        await machine.UntilAsync(removal, "watching");
+        await machine.Harness.AdvanceAsync(3);
+        await machine.GetResultAsync(removal);
+        Assert.AreEqual("1.0.0", await GetVersionAsync(machine));
+    }
+
     [TestMethod]
     public async Task InstalledVersion_WaitsForAnotherDeployment()
     {
