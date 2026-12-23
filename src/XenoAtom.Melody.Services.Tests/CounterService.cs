@@ -133,6 +133,8 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
     {
         switch (what)
         {
+            case "count slowly": Thread.Sleep(3); _count.Value++; return "";
+            case "counted": return $"{_count.Value}";
             case "count and write much":
                 _count.Value++;
                 return new string('x', 60_000);

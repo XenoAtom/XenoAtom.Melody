@@ -60,7 +60,9 @@ internal sealed class EpollPoller : LoopPoller
 {
     private const ulong WakeId = 0;
 
-    private readonly EpollEvent[] _events = new EpollEvent[64];
+    // The kernel writes into it while the loop sleeps, so the garbage collector must not have to work around it.
+    private EpollEvent[] _events = GC.AllocateArray<EpollEvent>(64, pinned: true);
+    private bool _isFull;
     private readonly Dictionary<ulong, LoopWatch> _watches = [];
     private readonly OwnedFd _epoll;
     private readonly OwnedFd _wake;
@@ -86,9 +88,14 @@ internal sealed class EpollPoller : LoopPoller
 
     internal override int Wait(TimeSpan timeout)
     {
+        // What does not fit comes in a later turn. A client with very many connections could make all others wait for that again and again.
+        if (_isFull) _events = GC.AllocateArray<EpollEvent>(_events.Length * 2, pinned: true);
+
         // Only the loop closes the descriptor, so it needs no lease here.
         LinuxResult<int> result = Epoll.Wait(new BorrowedFd(_epoll.DangerousGetRawFd()), _events, timeout == Timeout.InfiniteTimeSpan ? null : KernelTimespec.FromTimeSpan(timeout));
-        return result.IsError && result.Error == LinuxError.Interrupted ? 0 : result.ThrowIfError("epoll_pwait2");
+        int count = result.IsError && result.Error == LinuxError.Interrupted ? 0 : result.ThrowIfError("epoll_pwait2");
+        _isFull = count == _events.Length;
+        return count;
     }
 
     internal override void Dispatch(int index)

@@ -67,15 +67,15 @@ internal class TestSystem : IMelodySystem, IAsyncDisposable
         return client;
     }
 
-    internal async Task AcceptAsync(string contract, int version, OwnedFd connection)
+    internal async Task AcceptAsync(string contract, int version, OwnedFd connection, uint user = 1000)
     {
-        using (connection) await Process.AcceptAsync(contract, version, new ServiceCaller("sample.app", 1000, ["test.counter/reset"]), connection, default);
+        using (connection) await Process.AcceptAsync(contract, version, new ServiceCaller("sample.app", user, ["test.counter/reset"]), connection, default);
     }
 
     public async Task OpenAsync(string contract, int version, OwnedFd connection, CancellationToken cancellationToken)
     {
         (Action<JsonRpcConnection> serve, int maxAttachments) = _provided[contract];
-        var service = new JsonRpcConnection(new PacketTransport(_loop, connection, maxAttachments), new JsonRpcOptions { Context = _loop, CreateObjectPair = () => _platform.CreateObjectPair(_loop) });
+        var service = new JsonRpcConnection(new PacketTransport(_loop, connection, maxAttachments), new JsonRpcOptions { Context = _loop, CreateObjectPair = () => _platform.CreateObjectPair(new LoopShare(_loop)) });
         lock (_connections) _connections.Add(service);
         if (Refusal is not null)
         {

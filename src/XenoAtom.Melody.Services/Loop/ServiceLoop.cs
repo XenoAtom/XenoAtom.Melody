@@ -43,6 +43,11 @@ public sealed partial class ServiceLoop : SynchronizationContext
     private long _sliceStart;
     private string? _method;
     private byte[]? _buffer;
+
+    // Whose packets the callback that runs has read, and since when. And the shares whose connections wait for a later turn.
+    private LoopShare? _share;
+    private long _shareStart;
+    private readonly Queue<LoopShare> _waitingShares = new();
     private bool _hasOpenGroup;
 
     private ServiceLoop(string name, LoopPoller poller)
@@ -71,6 +76,15 @@ public sealed partial class ServiceLoop : SynchronizationContext
 
     /// <summary>Gets the loop of this thread, or <see langword="null"/>.</summary>
     internal static ServiceLoop? OfThread => t_current;
+
+    /// <summary>Gets the number of the turn. In each one, the loop runs what was posted, the timers and what the descriptors report, and then sleeps if nothing waits. On the loop.</summary>
+    internal long Turn { get; private set; }
+
+    /// <summary>
+    /// Gets whether callbacks still wait that were posted before those of this turn began. Most are the rest of a call, after an <c>await</c>. A client that calls faster than they run would let the calls of all others
+    /// wait behind them, so little is read until then. On the loop.
+    /// </summary>
+    internal bool IsBehind => _running.Count > 0;
 
     /// <summary>Gets how often another thread had to wake the loop.</summary>
     internal long WakeCount => _poller.WakeCount;
@@ -223,6 +237,25 @@ public sealed partial class ServiceLoop : SynchronizationContext
     /// <summary>Gives a buffer back that nobody reads anymore. On the loop.</summary>
     internal void ReturnBuffer(byte[] buffer) => _buffer = buffer;
 
+    /// <summary>Counts the callback that runs for a share, unless it already counts for another one, whose packet has caused all that it does.</summary>
+    /// <returns>What the callback has used until now.</returns>
+    internal long UseShare(LoopShare share)
+    {
+        if (_share is null)
+        {
+            _share = share;
+            _shareStart = _sliceStart;
+        }
+        return Stopwatch.GetTimestamp() - _shareStart;
+    }
+
+    /// <summary>Goes on with the connections of a share in a later turn. Until then, the loop does not sleep.</summary>
+    internal void AddWaiting(LoopShare share)
+    {
+        share.IsListed = true;
+        _waitingShares.Enqueue(share);
+    }
+
     /// <summary>Tells that code of another method runs from now on. See <see cref="LoopMethods"/>.</summary>
     internal static void OnMethodChanged(string? method)
     {
@@ -240,6 +273,7 @@ public sealed partial class ServiceLoop : SynchronizationContext
         {
             while (!_isStopping)
             {
+                Turn++;
                 _sliceStart = Stopwatch.GetTimestamp();
                 RunPosted();
                 RunTimers();
@@ -252,6 +286,7 @@ public sealed partial class ServiceLoop : SynchronizationContext
                 {
                     Run(static state => ((ServiceLoop)state!).DispatchEvent(), this);
                 }
+                RunWaiting();
             }
         }
         finally
@@ -269,28 +304,66 @@ public sealed partial class ServiceLoop : SynchronizationContext
             }
             _running.Clear();
             _posted.Clear();
+            while (_waitingShares.TryDequeue(out LoopShare? share))
+            {
+                while (share.HasWaiting) ReadNext(share);
+            }
             _ended.SetResult();
         }
     }
 
     private void RunPosted()
     {
+        bool areFromEarlierTurns = true;
         for (int i = 0; i < MaxCallbacksPerTurn && !_isStopping; i++)
         {
             if (_running.Count == 0)
             {
-                lock (_gate)
-                {
-                    if (_posted.Count == 0) return;
-                    (_posted, _running) = (_running, _posted);
-                }
+                if (!TakePosted()) return;
+                areFromEarlierTurns = false;
             }
             Callback callback = _running.Dequeue();
             Run(callback.Method, callback.State);
         }
+
+        // All that ran were left over, so what was posted in the meantime can wait since an earlier turn too. See IsBehind.
+        if (areFromEarlierTurns && _running.Count == 0) TakePosted();
+    }
+
+    /// <summary>Takes what was posted, when nothing is left to run.</summary>
+    /// <returns><see langword="false"/> if nothing was posted.</returns>
+    private bool TakePosted()
+    {
+        lock (_gate)
+        {
+            if (_posted.Count == 0) return false;
+            (_posted, _running) = (_running, _posted);
+            return true;
+        }
     }
 
     private void DispatchEvent() => _poller.Dispatch(_eventIndex);
+
+    /// <summary>
+    /// Goes on with the callers that have used up their share, one after the other. When they have used the time of one share together, the next one is the first of the next turn. So a turn does not get longer
+    /// with the number of callers that send too much.
+    /// </summary>
+    private void RunWaiting()
+    {
+        long start = _sliceStart;
+        for (int count = _waitingShares.Count; count > 0 && !_isStopping; count--)
+        {
+            LoopShare share = _waitingShares.Peek();
+            while (share.HasWaiting && share.HasRest() && !_isStopping) ReadNext(share);
+
+            _waitingShares.Dequeue();
+            if (share.HasWaiting) _waitingShares.Enqueue(share);
+            else share.IsListed = false;
+            if ((IsBehind && share.HasRead) || _sliceStart - start >= LoopShare.MaxTime) return;
+        }
+    }
+
+    private void ReadNext(LoopShare share) => Run(static state => ((LoopShare)state!).ReadNext(), share);
 
     private void Run(SendOrPostCallback callback, object? state)
     {
@@ -307,6 +380,11 @@ public sealed partial class ServiceLoop : SynchronizationContext
         // As the thread pool: what the callback has changed on this thread must not reach the next one.
         EndSlice();
         _method = null;
+        if (_share is not null)
+        {
+            _share.CountTime(_sliceStart - _shareStart);
+            _share = null;
+        }
         if (Current != this) SetSynchronizationContext(this);
         if (ExecutionContext.Capture() != _context) ExecutionContext.Restore(_context!);
     }
@@ -324,7 +402,7 @@ public sealed partial class ServiceLoop : SynchronizationContext
     /// <summary>Gets how long the loop can sleep. From here on, another thread has to wake it.</summary>
     private TimeSpan BeginWait()
     {
-        if (_running.Count > 0) return TimeSpan.Zero;
+        if (_running.Count > 0 || _waitingShares.Count > 0) return TimeSpan.Zero;
         lock (_gate)
         {
             if (_posted.Count > 0) return TimeSpan.Zero;

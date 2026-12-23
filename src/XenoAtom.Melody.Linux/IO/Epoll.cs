@@ -128,8 +128,6 @@ public readonly record struct EpollEvent(EpollEvents Events, ulong Data);
 /// </summary>
 public static unsafe class Epoll
 {
-    private const int StackEventThreshold = 64;
-
     /// <summary>Creates a new epoll instance via <c>epoll_create1(2)</c>.</summary>
     public static LinuxResult<OwnedFd> Create(EpollCreateFlags flags = EpollCreateFlags.CloExec)
     {
@@ -192,67 +190,40 @@ public static unsafe class Epoll
         KernelSigSet mask = sigMask.GetValueOrDefault();
         KernelSigSet* pMask = sigMask.HasValue ? &mask : null;
 
-        int maxEvents = events.Length;
-
-        if (LinuxRuntimeInfo.CurrentArchitecture == LinuxArchitecture.Arm64)
+        // The kernel writes its entries into the memory of the caller, so a wait of any size needs no other buffer. They are not larger than those of the caller.
+        fixed (EpollEvent* pEvents = events)
         {
-            Span<EpollEventArm64> nativeBuf = maxEvents <= StackEventThreshold
-                ? stackalloc EpollEventArm64[maxEvents]
-                : new EpollEventArm64[maxEvents];
-
-            fixed (EpollEventArm64* pNative = nativeBuf)
+            nint raw = LinuxSyscall.Syscall6(
+                LinuxSyscallId.EpollPWait2,
+                epollFd.RawFd,
+                (nint)pEvents,
+                events.Length,
+                (nint)pTs,
+                (nint)pMask,
+                sizeof(KernelSigSet));
+            if (LinuxError.TryGetError(raw, out var err))
             {
-                nint raw = LinuxSyscall.Syscall6(
-                    LinuxSyscallId.EpollPWait2,
-                    epollFd.RawFd,
-                    (nint)pNative,
-                    maxEvents,
-                    (nint)pTs,
-                    (nint)pMask,
-                    sizeof(KernelSigSet));
-                if (LinuxError.TryGetError(raw, out var err))
-                {
-                    return err;
-                }
-
-                int count = (int)raw;
-                for (int i = 0; i < count; i++)
-                {
-                    events[i] = new EpollEvent(nativeBuf[i].Events, nativeBuf[i].Data);
-                }
-
-                return LinuxResult<int>.Success(count);
+                return err;
             }
-        }
-        else
-        {
-            Span<EpollEventX64> nativeBuf = maxEvents <= StackEventThreshold
-                ? stackalloc EpollEventX64[maxEvents]
-                : new EpollEventX64[maxEvents];
 
-            fixed (EpollEventX64* pNative = nativeBuf)
+            // From the last one to the first, because each one can cover the native entries that come after it.
+            int count = (int)raw;
+            bool isArm64 = LinuxRuntimeInfo.CurrentArchitecture == LinuxArchitecture.Arm64;
+            for (int i = count - 1; i >= 0; i--)
             {
-                nint raw = LinuxSyscall.Syscall6(
-                    LinuxSyscallId.EpollPWait2,
-                    epollFd.RawFd,
-                    (nint)pNative,
-                    maxEvents,
-                    (nint)pTs,
-                    (nint)pMask,
-                    sizeof(KernelSigSet));
-                if (LinuxError.TryGetError(raw, out var err))
+                if (isArm64)
                 {
-                    return err;
+                    EpollEventArm64 native = ((EpollEventArm64*)pEvents)[i];
+                    pEvents[i] = new EpollEvent(native.Events, native.Data);
                 }
-
-                int count = (int)raw;
-                for (int i = 0; i < count; i++)
+                else
                 {
-                    events[i] = new EpollEvent(nativeBuf[i].Events, nativeBuf[i].Data);
+                    EpollEventX64 native = ((EpollEventX64*)pEvents)[i];
+                    pEvents[i] = new EpollEvent(native.Events, native.Data);
                 }
-
-                return LinuxResult<int>.Success(count);
             }
+
+            return LinuxResult<int>.Success(count);
         }
     }
 }

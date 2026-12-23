@@ -46,9 +46,9 @@ public sealed class MelodyClientTests
 
         internal override TimeProvider GetTime(ServiceLoop loop) => Time;
 
-        internal override IJsonRpcTransport CreateTransport(ServiceLoop loop, OwnedFd connection, int maxAttachments) => throw new NotSupportedException();
+        internal override IJsonRpcTransport CreateTransport(LoopShare share, OwnedFd connection, int maxAttachments) => throw new NotSupportedException();
 
-        internal override (IJsonRpcTransport Own, OwnedFd Other) CreatePair(ServiceLoop loop, int maxAttachments)
+        internal override (IJsonRpcTransport Own, OwnedFd Other) CreatePair(LoopShare share, int maxAttachments)
         {
             var transport = new StuckTransport();
             Transports.Add(transport);

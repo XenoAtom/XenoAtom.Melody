@@ -27,6 +27,9 @@ internal sealed class BrokerClient(string id, uint user, ContractRight[]? contra
     /// <summary>Gets or sets how many connections it has. Only for <see cref="ConnectionBroker"/>.</summary>
     internal int ConnectionCount { get; set; }
 
+    /// <summary>Gets or sets what it can use of each turn of System's loop, with all its connections to System together. Only for <see cref="ConnectionBroker"/>.</summary>
+    internal LoopShare? Share { get; set; }
+
     /// <summary>Gets what the provider learns about the client.</summary>
     /// <param name="contract">The name of the contract.</param>
     /// <param name="major">Its major version.</param>

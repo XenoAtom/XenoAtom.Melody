@@ -27,6 +27,9 @@ public interface IBook : IAsyncDisposable
 
     Task<string> ReadAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>Counts what was written slowly, into all books.</summary>
+    Task<int> CountSlowAsync(CancellationToken cancellationToken = default);
+
     /// <summary>Writes the name of a file, or the number of its descriptor on Windows.</summary>
     Task WriteNameAsync(OwnedFd file, CancellationToken cancellationToken = default);
 
@@ -45,9 +48,13 @@ internal sealed class LibraryService(ServiceContext context, IOtherLibrary? othe
 {
     private readonly Watched<string> _open = new("");
     private readonly List<string> _titles = [];
+    private int _slowCount;
 
     /// <summary>Gets what the last service of a test has left open when it stopped.</summary>
     internal static string? OpenAtTheEnd { get; set; }
+
+    /// <summary>What a test writes into a book when the call has to take 3 ms.</summary>
+    internal const string Slowly = "slowly";
 
     public Task<IBook> OpenAsync(string title, CancellationToken cancellationToken)
     {
@@ -68,11 +75,18 @@ internal sealed class LibraryService(ServiceContext context, IOtherLibrary? othe
 
         public Task WriteAsync(string text, CancellationToken cancellationToken)
         {
+            if (text == Slowly)
+            {
+                Thread.Sleep(3);
+                library._slowCount++;
+            }
             _text += text;
             return Task.CompletedTask;
         }
 
         public Task<string> ReadAsync(CancellationToken cancellationToken) => Task.FromResult(_text);
+
+        public Task<int> CountSlowAsync(CancellationToken cancellationToken) => Task.FromResult(library._slowCount);
 
         public Task WriteNameAsync(OwnedFd file, CancellationToken cancellationToken)
         {

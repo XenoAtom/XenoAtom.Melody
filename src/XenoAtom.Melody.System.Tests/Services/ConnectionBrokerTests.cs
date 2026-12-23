@@ -78,6 +78,22 @@ public sealed class ConnectionBrokerTests
         Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await machine.GetEndAsync(new BrokerClient("melody.devlink", 0, null), Log, 2)).Code);
     }
 
+    /// <summary>System serves its own contracts on the loop that also starts and watches the services.</summary>
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ConnectionsOfOneClientToSystem_HaveOneShare(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        BrokerClient one = CreateClient(new ContractRight("melody.services", 1, [])), other = CreateClient(new ContractRight("melody.services", 1, []));
+        foreach (BrokerClient client in new[] { one, one, other }) await machine.Open<IServices>(client).ListAsync().WaitAsync(ManagerHarness.Timeout);
+
+        LoopShare[] shares = await machine.RunAsync(_ => machine.Sockets.Shares.ToArray());
+        Assert.HasCount(3, shares);
+        Assert.AreSame(shares[0], shares[1]);
+        Assert.AreNotSame(shares[0], shares[2]);
+    }
+
     /// <summary>The PC calls the service that it has just deployed, through a process that started before.</summary>
     [TestMethod]
     public async Task AllContracts_AreThoseOfTheMachineThen()

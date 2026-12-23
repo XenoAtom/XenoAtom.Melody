@@ -13,11 +13,11 @@ namespace XenoAtom.Melody.Services;
 /// <summary>A service on a machine: its connections are sockets, and its messages go to the log.</summary>
 internal sealed class MachinePlatform : ServicePlatform
 {
-    internal override IJsonRpcTransport CreateTransport(ServiceLoop loop, OwnedFd connection, int maxAttachments)
+    internal override IJsonRpcTransport CreateTransport(LoopShare share, OwnedFd connection, int maxAttachments)
     {
         try
         {
-            return new PacketTransport(loop, connection, maxAttachments);
+            return new PacketTransport(share, connection, maxAttachments);
         }
         catch
         {
@@ -26,10 +26,10 @@ internal sealed class MachinePlatform : ServicePlatform
         }
     }
 
-    internal override (IJsonRpcTransport Own, OwnedFd Other) CreatePair(ServiceLoop loop, int maxAttachments)
+    internal override (IJsonRpcTransport Own, OwnedFd Other) CreatePair(LoopShare share, int maxAttachments)
     {
         (OwnedFd own, OwnedFd other) = UnixSocket.SocketPair().ThrowIfError("socketpair");
-        return (CreateTransport(loop, own, maxAttachments), other);
+        return (CreateTransport(share, own, maxAttachments), other);
     }
 
     internal override void Report(string service, LogLevel level, string message, Exception? exception = null)
