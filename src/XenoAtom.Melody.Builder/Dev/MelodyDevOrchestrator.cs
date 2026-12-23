@@ -426,7 +426,7 @@ public static class MelodyDevOrchestrator
         var outDir = Path.GetFullPath(options.OutputDirectory);
         var kernelPath = Path.Combine(outDir, "vmlinuz");
         var initramfsPath = Path.Combine(outDir, "initramfs.cpio.zst");
-        var osImagePath = Path.Combine(outDir, "melody-os.erofs");
+        var osImagePath = Path.Combine(outDir, SystemImageInfo.OsFileName);
         if (options.UseUefiDiskBoot)
         {
             var uefiDiskPath = ResolveUefiDiskPath(options, forBuild: false);
@@ -893,7 +893,7 @@ public static class MelodyDevOrchestrator
         // 6. Write vmlinuz, tiny zstd initramfs.cpio.zst, and demand-paged melody-os.erofs atomically.
         var finalKernelPath = Path.Combine(outDir, "vmlinuz");
         var finalInitramfsPath = Path.Combine(outDir, "initramfs.cpio.zst");
-        var finalOsImagePath = Path.Combine(outDir, "melody-os.erofs");
+        var finalOsImagePath = Path.Combine(outDir, SystemImageInfo.OsFileName);
         WriteFileAtomic(finalKernelPath, kernelImage);
         bootInitramfs.WriteToFile(finalInitramfsPath, new InitramfsBuildOptions { Compression = InitramfsCompression.Zstd });
         var erofsResult = ErofsImageBuilder.WriteToFile(osRootFs, finalOsImagePath, new ErofsBuildOptions

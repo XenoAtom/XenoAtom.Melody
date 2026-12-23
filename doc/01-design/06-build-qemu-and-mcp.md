@@ -84,7 +84,7 @@ melody-builder dev --arch aarch64 --uefi --disk ./arm64.img --no-build
 
 ## Signing an Image
 
-A machine takes a new image over the network when a key has signed it that the running image trusts. A development image also takes one without a signature from its PC.
+A machine takes a new image over the network when a key has signed it that the running image trusts. A development image also takes one without a signature from its PC. [`melody update`](../02-services/05-packages-and-updates.md#a-new-image) sends it.
 
 ```sh
 # Once: create the key, and show its public part.
@@ -232,6 +232,7 @@ string status = await again.Console.RunAsync("status");
 | `device_list`, `device_status`, `device_claim`, `device_release`, `device_power`, `device_console` | The machines that this PC knows, and who changes something on them. `device_console` also works when a VM does not answer |
 | `service_list`, `service_why`, `service_log`, `service_restart`, `service_settings`, `service_set`, `service_deploy`, `service_undeploy` | The services, and new versions of them and of System |
 | `package_list`, `package_install`, `package_remove`, `package_undo` | The [installed packages](../02-services/05-packages-and-updates.md). An agent gets the rights that a package asks for as an error, so that a person sees them first |
+| `image_deploy`, `image_rollback` | A [new image](../02-services/05-packages-and-updates.md#a-new-image) for the whole system, and the way back. Both restart the machine |
 | `contract_list`, `contract_describe`, `contract_call` | Any contract of a machine, so a new service needs no new tool |
 | `crash_list`, `crash_get`, `boot_trace` | Why something has failed, and when each service has started |
 | `screen_capture`, `screen_key`, `screen_type`, `screen_pointer` | The screen, the keyboard and the pointer of a VM, over QMP |

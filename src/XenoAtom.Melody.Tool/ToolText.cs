@@ -41,6 +41,32 @@ internal static partial class ToolText
         return Clean(string.Join('\n', [text, .. devices.SelectMany(GetProblems)]));
     }
 
+    public static string Format(DeviceStatus device) => string.Join('\n', (string[])[Format([device]), .. device.System is { } system ? ["", Format(system)] : (string[])[], .. device.SystemProblem is { } problem ? ["", Clean($"The copies of its system are not known: {problem}")] : (string[])[]]);
+
+    public static string Format(SystemVersions system)
+    {
+        string text = FormatTable(["COPY", "STATE", "VERSION", "GENERATION"], system.Copies.Select(copy => new[]
+        {
+            copy.Copy,
+            string.Join(", ", (string[])[.. copy.Copy == system.Running ? ["runs"] : (string[])[], .. copy.Copy == system.Default ? ["default"] : (string[])[], .. copy.CanStart ? [] : (string[])["cannot start"]]),
+            copy.Version ?? "",
+            copy.Generation ?? "",
+        }));
+        if (system.LastTrial is { } trial)
+        {
+            text += $"\nThe copy {trial.Copy} {(trial.HasFailed ? "has failed its trial of" : "is on trial since")} {FormatTime(trial.Time)}" + trial switch
+            {
+                { HasFailed: true } => ", so the machine has gone back to the other one.",
+                { WaitsForPc: true } => ", and waits for the PC. Without it, the machine goes back to the other one.",
+                _ => ". It becomes the default when everything has worked for a while, which 'melody status' shows then.",
+            };
+        }
+        return Clean(text);
+    }
+
+    public static string Format(ImageUpdate update) => $"{Format(update.System)}\n\n{FormatTable(["PART", "SECONDS"],
+        ((string, TimeSpan)[])[($"send {update.SentFiles} of 3 files", update.Send), ("check and write", update.Write), ("verify", update.Verify), ("restart until it answers", update.Restart), ("confirm", update.Confirm), ("total", update.Total)])}";
+
     public static string Format(MachineStart start) => Clean(string.Join('\n', [start.Status.IsOnline ? $"{start.Status.Name} runs, with Melody {start.Status.Version}." : $"{start.Status.Name}: {start.Status.Status}.", .. GetProblems(start.Status), Format(start.Messages)]));
 
     /// <summary>
@@ -254,6 +280,8 @@ internal static partial class ToolText
         int[] widths = [.. header.Select((_, column) => all.Max(row => row[column].Length))];
         return string.Join('\n', all.Select(row => string.Join("  ", row.Select((cell, column) => cell.PadRight(widths[column]))).TrimEnd()));
     }
+
+    private static string FormatTable(string[] header, IEnumerable<(string Name, TimeSpan Time)> times) => FormatTable(header, times.Select(static item => new[] { item.Name, item.Time.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) }));
 
     private static string FormatReason(CrashInfo crash) => crash.Exception is null ? crash.Signal : $"{crash.Signal} {crash.Exception}";
 

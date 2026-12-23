@@ -31,6 +31,7 @@ internal sealed class ToolHome : IAsyncDisposable
         var deploy = new FakeDeploy();
         var update = new FakeUpdate();
         PairedMachine machine = await PairedMachine.StartAsync(provide: [log, services, deploy, update, new FakeCrashes()]);
+        update.Restart = machine.RestartAsync;
         var home = new ToolHome(machine, log, services, deploy, update);
         Environment.SetEnvironmentVariable(MelodyHome.Variable, machine.Folder);
         new DeviceStore().Save(machine.Known);
@@ -53,6 +54,7 @@ internal sealed class ToolHome : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        await Update.Restarted;
         Environment.SetEnvironmentVariable(MelodyHome.Variable, _previous);
         await Machine.DisposeAsync();
     }

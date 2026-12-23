@@ -110,6 +110,26 @@ public sealed partial class MelodyMcpTests
     }
 
     [TestMethod]
+    [Timeout(20_000)]
+    public async Task AnImage_IsInstalled_AndRolledBack()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        await using Agent agent = await Agent.StartAsync();
+        string folder = FakeUpdate.CreateImage(home.Machine.Folder);
+        JsonElement error = await agent.CallAsync("image_deploy", new() { ["folder"] = folder }, isError: true);
+        Assert.Contains("not started from a disk with two copies", error.GetProperty("error").GetString()!);
+        home.Update.System = FakeUpdate.FirstImage;
+        JsonElement data = await agent.CallAsync("image_deploy", new() { ["folder"] = folder });
+        Assert.AreEqual("B", data.GetProperty("system").GetProperty("running").GetString());
+        await home.Update.Restarted;
+        data = await agent.CallAsync("image_rollback");
+        Assert.AreEqual("A", data.GetProperty("running").GetString());
+        await home.Update.Restarted;
+        data = await agent.CallAsync("device_status");
+        Assert.AreEqual("A", data.GetProperty("system").GetProperty("running").GetString());
+    }
+
+    [TestMethod]
     public async Task AChange_ComesWithTheMessagesThatItCaused()
     {
         await using ToolHome home = await ToolHome.StartAsync();
@@ -149,6 +169,7 @@ public sealed partial class MelodyMcpTests
         foreach ((string tool, Dictionary<string, object?> parameters, string[] command) in ((string, Dictionary<string, object?>, string[])[])
         [
             ("device_list", [], ["devices"]),
+            ("device_status", [], ["status"]),
             ("service_list", [], ["services"]),
             ("service_why", new() { ["service"] = "test.good" }, ["services", "why", "test.good"]),
             ("service_settings", new() { ["service"] = "test.good" }, ["services", "settings", "test.good"]),

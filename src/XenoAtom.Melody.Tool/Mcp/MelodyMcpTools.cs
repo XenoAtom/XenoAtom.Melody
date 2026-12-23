@@ -52,9 +52,9 @@ internal sealed class MelodyMcpTools(McpMachines machines)
         Give("the machines", await MelodyDevice.ListAsync(machines.Store, machines.Key, s_timeForStatus, cancellationToken), ToolJson.Lines.DeviceStatusArray));
 
     [McpServerTool(Name = "device_status", ReadOnly = true)]
-    [Description("Shows whether a machine answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services.")]
+    [Description("Shows whether a machine answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services. 'system' has the two copies of the system on its disk: the 'running' one, the 'default' one that starts after a reset, and in 'lastTrial' the copy that still has to prove that it works, or that has failed to. Without 'system', 'systemProblem' tells why, for example because the machine has no disk with two copies.")]
     public Task<CallToolResult> GetStatusAsync([Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
-        RunAsync(device, machine => machine.GetStatusAsync(cancellationToken), ToolJson.Lines.DeviceStatus);
+        RunAsync(device, machine => machine.GetFullStatusAsync(cancellationToken), ToolJson.Lines.DeviceStatus);
 
     [McpServerTool(Name = "device_claim", Destructive = false, Idempotent = true)]
     [Description("Tells the other tools and agents that you change something on the machine, for the next 10 minutes. Each tool that changes something does it by itself, so this is only for a longer pause between two of them.")]
@@ -222,6 +222,18 @@ internal sealed class MelodyMcpTools(McpMachines machines)
     [Description("Takes the last package_install or package_remove back, and with each further call the one before. The data of the services stays as it is. The 'title' tells what was taken back. The 'result' is 'Done', or 'Undone' with the reason in 'error', and then nothing has changed.")]
     public Task<CallToolResult> UndoPackagesAsync(IProgress<ProgressNotificationValue> progress, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
         RunAsync(device, async machine => Give(machine.Name, await machine.UndoPackagesAsync(ToolText.CreateProgress(CreateReport(progress)), cancellationToken)));
+
+    [McpServerTool(Name = "image_deploy", Destructive = true)]
+    [Description("Replaces the whole system of a machine with an image from the builder: it sends the files, writes the copy of the system that does not run, restarts the machine with it, and confirms it. This takes about a minute, and nothing on the machine can be used meanwhile, so tell the person you work for when somebody else could use it. When the new copy does not work or cannot be reached, the machine goes back to the old one by itself, and the error tells it. The answer has the copies and the time of each part. The new copy becomes the 'default' when it has also worked for a while, about 30 seconds: check it then with device_status. For a changed service, use service_deploy or package_install, which need no restart.")]
+    public Task<CallToolResult> InstallImageAsync(
+        [Description("The absolute path of the output folder of the builder, with image.json. 'dotnet run --project src/XenoAtom.Melody.Builder -- dev --no-run' in the sources of Melody builds one.")] string folder,
+        IProgress<ProgressNotificationValue> progress, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+        RunAsync(device, machine => machine.InstallImageAsync(folder, ToolText.CreateProgress(CreateReport(progress)), cancellationToken), ToolJson.Lines.ImageUpdate);
+
+    [McpServerTool(Name = "image_rollback", Destructive = true)]
+    [Description("Restarts a machine with the other copy of its system, which was the running one before the last image_deploy, and confirms it. device_status shows before what is in this copy. The installed packages and all data stay. When the copy does not work, the machine comes back with the one of now, and the error tells it. The answer has both copies.")]
+    public Task<CallToolResult> RollBackImageAsync(IProgress<ProgressNotificationValue> progress, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+        RunAsync(device, machine => machine.RollBackImageAsync(ToolText.CreateProgress(CreateReport(progress)), cancellationToken), ToolJson.Lines.SystemVersions);
 
     [McpServerTool(Name = "contract_list", ReadOnly = true)]
     [Description("Shows the contracts of a machine. A contract is an interface that a service offers.")]

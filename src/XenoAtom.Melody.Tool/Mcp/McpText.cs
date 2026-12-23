@@ -14,6 +14,7 @@ internal static partial class McpText
     private static readonly (string Command, string Tool, string? Parameter, string? Action)[] s_tools =
     [
         ("devices", "device_list", null, null),
+        ("status", "device_status", null, null),
         ("vm start", "device_power", null, "start"),
         ("vm stop", "device_power", null, "off"),
         ("vm reset", "device_power", null, "reset"),
@@ -33,6 +34,8 @@ internal static partial class McpText
         ("install", "package_install", "package", null),
         ("remove", "package_remove", "package", null),
         ("undo", "package_undo", null, null),
+        ("update", "image_deploy", "folder", null),
+        ("rollback", "image_rollback", null, null),
         ("logs", "service_log", null, null),
         ("crashes", "crash_get", "crash", null),
         ("crashes", "crash_list", null, null),

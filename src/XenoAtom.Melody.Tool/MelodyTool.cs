@@ -43,6 +43,7 @@ internal static class MelodyTool
             "",
             "Commands:",
             Create("devices", "Show the machines that this PC knows, and what does not work on them", ListDevicesAsync, Options.Json, static (command, values) => command.Add("msbuild", "Write one line for each machine that answers, for the SDK", value => values["msbuild"] = value)),
+            Create("status", "Show whether a machine answers, what does not work on it, and the two copies of its system", ShowStatusAsync, Options.Device | Options.Json),
             CreateGroup("vm", "Start and stop a virtual machine of this PC",
                 Create("start", "Start it again, and wait until it answers", StartVmAsync, Options.Device | Options.Json),
                 Create("stop", "Stop its services, and switch it off", StopVmAsync, Options.Device | Options.Force),
@@ -69,6 +70,9 @@ internal static class MelodyTool
                 command.Add("<package>", "The id of the package, such as sample.clock", value => values["package"] = value);
             }),
             Create("undo", "Take the last installation or removal back, and the next time the one before", UndoAsync, Options.All),
+            Create("update", "Replace the whole system with another image, and restart the machine with it. When the new one does not work, the old one comes back", UpdateAsync, Options.All, static (command, values) =>
+                command.Add("<folder>", "The output folder of the builder, with image.json", value => values["folder"] = value)),
+            Create("rollback", "Restart the machine with the system from before the last update", RollBackAsync, Options.All),
             Create("logs", "Show the latest messages of all services, of System and of the kernel", ShowLogAsync, Options.Device | Options.Json, AddLog),
             Create("crashes", "Show the crashes of all services, of System and of the kernel, or the report of one", ShowCrashesAsync, Options.Device | Options.Json, static (command, values) =>
                 command.Add("<crash>?", "The crash, from the list", value => values["crash"] = value)),
@@ -173,6 +177,13 @@ internal static class MelodyTool
         }
         run.Write(devices, ToolJson.Indented.DeviceStatusArray, values["msbuild"] is null ? ToolText.Format : ToolText.FormatForMSBuild);
         return 0;
+    }
+
+    private static async Task<int> ShowStatusAsync(ToolRun run, Values values)
+    {
+        DeviceStatus status = await run.Choose().GetFullStatusAsync(run.CancellationToken);
+        run.Write(status, ToolJson.Indented.DeviceStatus, ToolText.Format);
+        return status.IsOnline ? 0 : 1;
     }
 
     private static async Task<int> StartVmAsync(ToolRun run, Values values)
@@ -359,6 +370,20 @@ internal static class MelodyTool
     {
         MelodyDevice device = await run.ConnectAsync();
         return WriteChange(run, await device.UndoPackagesAsync(TellProgress(run), run.CancellationToken));
+    }
+
+    private static async Task<int> UpdateAsync(ToolRun run, Values values)
+    {
+        MelodyDevice device = await run.ConnectAsync();
+        run.Write(await device.InstallImageAsync(values.Get("folder"), TellProgress(run), run.CancellationToken), ToolJson.Indented.ImageUpdate, ToolText.Format);
+        return 0;
+    }
+
+    private static async Task<int> RollBackAsync(ToolRun run, Values values)
+    {
+        MelodyDevice device = await run.ConnectAsync();
+        run.Write(await device.RollBackImageAsync(TellProgress(run), run.CancellationToken), ToolJson.Indented.SystemVersions, ToolText.Format);
+        return 0;
     }
 
     private static Action<UpdateProgress> TellProgress(ToolRun run) => ToolText.CreateProgress(text => run.Tell($"  {text}"));

@@ -41,6 +41,7 @@ internal sealed record ToolError(string Error, string NextStep)
 [JsonSerializable(typeof(DeploymentState))]
 [JsonSerializable(typeof(DeviceStatus))]
 [JsonSerializable(typeof(DeviceStatus[]))]
+[JsonSerializable(typeof(ImageUpdate))]
 [JsonSerializable(typeof(InstalledPackage[]))]
 [JsonSerializable(typeof(LogEntry))]
 [JsonSerializable(typeof(LogEntry[]))]
@@ -54,6 +55,7 @@ internal sealed record ToolError(string Error, string NextStep)
 [JsonSerializable(typeof(ServiceStatus[]))]
 [JsonSerializable(typeof(SettingChange))]
 [JsonSerializable(typeof(string[]))]
+[JsonSerializable(typeof(SystemVersions))]
 [JsonSerializable(typeof(ToolError))]
 [JsonSerializable(typeof(UpdateState))]
 internal sealed partial class ToolJson : JsonSerializerContext
