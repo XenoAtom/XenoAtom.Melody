@@ -114,6 +114,68 @@ public sealed class LoopShareTests
     }
 
     [TestMethod]
+    public async Task ManySocketsThatAreReadable_AreAllReportedInOneTurn()
+    {
+        const int Connections = 300;
+        var share = new LoopShare(_loop);
+        var read = new List<(int Connection, int Number, long Turn)>();
+        _loop.Send(_ =>
+        {
+            for (int i = 0; i <= Connections; i++) _ = ReadAsync(CreateConnection(i < Connections ? share : new LoopShare(_loop)).Transport, i, read);
+        }, null);
+
+        // The loop learns with the first rounds how many there are.
+        const int Rounds = 4;
+        for (int round = 0; round < Rounds; round++)
+        {
+            long sentInTurn = 0;
+            _loop.Send(_ =>
+            {
+                foreach (OwnedFd peer in _peers) Send(peer, round);
+                sentInTurn = _loop.Turn;
+            }, null);
+            int count = 0;
+            while (count < (round + 1) * (Connections + 1))
+            {
+                await Task.Delay(5);
+                _loop.Send(_ => count = read.Count, null);
+            }
+            if (round == Rounds - 1) Assert.AreEqual(sentInTurn, read.Last(static packet => packet.Connection == Connections).Turn);
+        }
+    }
+
+    [TestMethod]
+    public async Task ManyConnectionsThatEndAtOnce_DoNotEndInOneTurn()
+    {
+        const int Connections = 300;
+        var share = new LoopShare(_loop);
+        var ended = new List<long>();
+        var tasks = new List<Task>();
+        _loop.Send(_ =>
+        {
+            for (int i = 0; i < Connections; i++) tasks.Add(WaitForEndAsync(CreateConnection(share).Transport));
+        }, null);
+
+        // All sockets are readable once, so that the loop learns how many there are.
+        _loop.Send(_ =>
+        {
+            foreach (OwnedFd peer in _peers) Send(peer, 0);
+        }, null);
+        _loop.Send(_ => ClosePeers(), null);
+        await Task.WhenAll(tasks).WaitAsync(s_timeout);
+        Assert.HasCount(Connections, ended);
+        Assert.IsLessThanOrEqualTo(64, ended.GroupBy(static turn => turn).Max(static turn => turn.Count()));
+
+        async Task WaitForEndAsync(PacketTransport transport)
+        {
+            while (await transport.ReceiveAsync(1000, default).ConfigureAwait(false) is not null)
+            {
+            }
+            ended.Add(_loop.Turn);
+        }
+    }
+
+    [TestMethod]
     public async Task Packets_KeepTheirOrderAndNoneIsLost()
     {
         const int Connections = 20, Before = 200, After = 500;

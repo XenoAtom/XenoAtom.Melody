@@ -317,6 +317,10 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
         {
             if (_buffer is null || _buffer.Length < maxBytes) _buffer = _loop.RentBuffer(maxBytes);
             LinuxResult<UnixRecvResult> result = UnixSocket.ReceivePacket(socket.Fd, _buffer.AsSpan(0, maxBytes), MaxAttachments);
+            if (result.IsError && result.Error == LinuxError.TryAgain) return false;
+
+            // The end counts too: a caller can close very many connections at once, and each end is work.
+            _share.CountPacket();
             if (result.IsSuccess)
             {
                 UnixRecvResult received = result.Value;
@@ -326,12 +330,10 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
                     return true;
                 }
 
-                _share.CountPacket();
                 message = new JsonRpcMessage(_buffer.AsMemory(0, received.BytesReceived), received.ReceivedFds);
                 return true;
             }
 
-            if (result.Error == LinuxError.TryAgain) return false;
             if (result.Error == LinuxError.MessageTooLong)
             {
                 // The kernel reports all of these in the same way.
