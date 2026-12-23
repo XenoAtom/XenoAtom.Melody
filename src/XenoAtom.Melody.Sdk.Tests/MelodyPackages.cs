@@ -42,7 +42,9 @@ internal sealed class MelodyPackages
               </packageSourceMapping>
             </configuration>
             """, cancellationToken);
-        await RunDotnetAsync(folder, ["pack", solution, "--configuration", configuration, "--no-build", "--output", Path.Combine(folder, "feed"), "-nologo", "-nodeReuse:false"], cancellationToken);
+        // A version of its own: two branches can have the same one, and the folder of the user the packages of the other branch.
+        string version = $"-property:MinVerVersionOverride=0.0.0-test.{Guid.NewGuid():N}";
+        await RunDotnetAsync(folder, ["pack", solution, "--configuration", configuration, "--no-build", "--output", Path.Combine(folder, "feed"), version, "-nologo", "-nodeReuse:false"], cancellationToken);
         return new MelodyPackages(folder);
     }
 
@@ -177,6 +179,7 @@ internal sealed class MelodyPackages
     public static Process CreateDotnet(string folder, string[] arguments)
     {
         var start = new ProcessStartInfo("dotnet", arguments) { WorkingDirectory = folder, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        start.Environment.Remove("NUGET_PACKAGES"); // It would win against nuget.config, and the packages of the test would stay in the folder of the user.
         start.Environment.Remove("MSBUILDENSURESTDOUTFORTASKPROCESSES"); // `dotnet test` sets it, and then a node of MSBuild keeps the pipes open.
         start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0"; // It would be a child of the command, and end with it, in the middle of the builds of others: they fail then without a word.
         start.Environment["DOTNET_CLI_UI_LANGUAGE"] = "en";
