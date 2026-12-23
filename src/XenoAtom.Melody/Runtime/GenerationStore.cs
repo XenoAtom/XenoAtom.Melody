@@ -671,8 +671,8 @@ public sealed class GenerationStore
         string[] kept = [GetBootRecordFileName(ImageGenerationId), .. imageGenerationIds.Select(GetBootRecordFileName)];
         string[] records = [.. Directory.GetFiles(root.AccessPath, "boot-record*.json").Select(path => Path.GetFileName(path))];
         var added = new HashSet<string>(StringComparer.Ordinal);
-        foreach (string name in records.Except(kept)) added.UnionWith(GetGenerations(name));
-        foreach (string name in records.Intersect(kept)) added.ExceptWith(GetGenerations(name));
+        foreach (string name in records.Except(kept)) added.UnionWith(ReadRecordedGenerations(name, out _));
+        foreach (string name in records.Intersect(kept)) added.ExceptWith(ReadRecordedGenerations(name, out _));
 
         // The records last: without them, nobody would find these generations again.
         foreach (string id in added)
@@ -685,13 +685,28 @@ public sealed class GenerationStore
 
         // Otherwise a power cut could bring a record back, and with it the failures of an image that was written again since.
         root.Flush();
+    }
 
-        IEnumerable<string> GetGenerations(string name)
+    /// <summary>Gets the generations that a boot record names, of any image on the disk. Nobody may delete them.</summary>
+    /// <returns>Their ids, or <see langword="null"/> when a record cannot be read, so nobody knows them all.</returns>
+    internal HashSet<string>? FindRecordedGenerations()
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        if (ImageGenerationId is { } image) ids.Add(image);
+        foreach (string path in Directory.Exists(_rootDirectory) ? Directory.GetFiles(_rootDirectory, "boot-record*.json") : [])
         {
-            // Not through root.AccessPath: it is a link on Linux, which the safe reader refuses.
-            BootRecord? record = ReadBootRecord(Path.Combine(_rootDirectory, name), out _);
-            return new[] { record?.ConfirmedGenerationId, record?.PendingGenerationId, record?.PreviousGenerationId }.OfType<string>();
+            ids.UnionWith(ReadRecordedGenerations(Path.GetFileName(path), out bool isDamaged));
+            if (isDamaged) return null;
         }
+        return ids;
+    }
+
+    private IEnumerable<string> ReadRecordedGenerations(string recordName, out bool isDamaged)
+    {
+        // Not through the access path of the folder: it is a link on Linux, which the safe reader refuses.
+        BootRecord? record = ReadBootRecord(Path.Combine(_rootDirectory, recordName), out string? corruption);
+        isDamaged = corruption is not null;
+        return new[] { record?.ConfirmedGenerationId, record?.PendingGenerationId, record?.PreviousGenerationId }.OfType<string>();
     }
 
     /// <summary>
@@ -775,7 +790,8 @@ public sealed class GenerationStore
         }
     }
 
-    private static void FlushDirectoryTree(string directory)
+    /// <summary>Waits until the disk has everything in a folder, also the content of the files.</summary>
+    internal static void FlushDirectoryTree(string directory)
     {
         using var root = new SecureDirectory(directory);
         ValidateTree(root, flush: true);

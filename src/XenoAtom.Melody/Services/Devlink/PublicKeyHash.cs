@@ -54,5 +54,5 @@ public static class PublicKeyHash
     /// <summary>Gets whether a text is the name of a key.</summary>
     /// <param name="hash">The text.</param>
     /// <returns>Whether it has 64 hexadecimal digits in lower case.</returns>
-    public static bool IsValid(string? hash) => hash?.Length == SHA256.HashSizeInBytes * 2 && hash.AsSpan().IndexOfAnyExcept("0123456789abcdef") < 0;
+    public static bool IsValid(string? hash) => FileHash.IsValid(hash);
 }
