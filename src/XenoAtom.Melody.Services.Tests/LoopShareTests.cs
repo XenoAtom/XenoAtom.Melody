@@ -93,12 +93,13 @@ public sealed class LoopShareTests
         }, null);
         await Task.WhenAll(tasks).WaitAsync(s_timeout);
 
-        // One packet in each turn for all of them, and each caller gets every fourth. The first turns can differ, until all wait, and the last ones, when some have ended.
+        // One packet in each turn for all of them, and each caller gets every fourth. The first turns can differ, until all wait. In the last ones, a caller can lose a turn with a look at a connection that has
+        // nothing left, when the system takes the processor away at this moment.
         const int Total = Callers * Connections * Packets;
         (int Connection, int Number, long Turn)[] packets = [.. read.Where(static packet => packet.Connection < Callers).Skip(2 * Callers)];
         Assert.HasCount(Total - 2 * Callers, packets);
         Assert.HasCount(packets.Length, packets.DistinctBy(static packet => packet.Turn).ToArray());
-        for (int i = 0; i < packets.Length - 2 * Callers; i += Callers) Assert.HasCount(Callers, packets.Skip(i).Take(Callers).DistinctBy(static packet => packet.Connection).ToArray());
+        for (int i = 0; i < packets.Length - Connections * Callers; i += Callers) Assert.HasCount(Callers, packets.Skip(i).Take(Callers).DistinctBy(static packet => packet.Connection).ToArray());
 
         // In the turn in which it comes, or in the next one.
         Assert.IsInRange(sentInTurn, sentInTurn + 1, read.Single(static packet => packet.Connection == Callers).Turn);
@@ -177,32 +178,28 @@ public sealed class LoopShareTests
         }
     }
 
-    /// <summary>A connection whose client has used up its share looks at its socket again in a later turn. To look at very many of them is work too.</summary>
+    /// <summary>A connection whose client has used up its share looks at its socket again in a later turn. Without a limit for these looks, a turn would do all of very many connections.</summary>
     [TestMethod]
-    public async Task ManyConnectionsThatWaitWithoutAPacket_DoNotGoOnInOneTurn()
+    public async Task LookAtAnEmptySocket_CountsForTheShare()
     {
-        const int Connections = 1000;
-        var share = new LoopShare(_loop);
-        var read = new List<(int Connection, int Number, long Turn)>();
-        long turns = 0;
         await _loop.InvokeAsync(async () =>
         {
-            for (int i = 0; i < Connections; i++)
-            {
-                (OwnedFd peer, PacketTransport transport) = CreateConnection(share);
-                Send(peer, 0);
+            var share = new LoopShare(_loop);
+            (OwnedFd peer, PacketTransport transport) = CreateConnection(share);
+            Send(peer, 0);
+            Assert.IsNotNull(await transport.ReceiveAsync(1000, default));
+            Thread.Sleep(3);
+            Task<JsonRpcMessage?> receiving = transport.ReceiveAsync(1000, default).AsTask();
+            for (long turn = _loop.Turn; _loop.Turn == turn;) await Task.Yield();
 
-                // The only packet of each connection uses the whole share, so in the end all of them wait and nothing is left to read.
-                _ = ReadAsync(transport, i, read, 1);
-            }
-            while (read.Count < Connections) await Task.Yield();
-            long last = _loop.Turn;
-            while (share.HasWaiting) await Task.Yield();
-            turns = _loop.Turn - last;
+            // The first look of a turn comes in any case, and the next one only when time is left.
+            Assert.IsTrue(share.HasWaiting);
+            Assert.IsTrue(share.HasRest(LoopShare.MaxTime));
+            share.ReadNext();
+            Assert.IsFalse(share.HasWaiting);
+            Assert.IsFalse(receiving.IsCompleted);
+            Assert.IsFalse(share.HasRest(LoopShare.MaxTime));
         }).WaitAsync(s_timeout);
-
-        // This takes about 2 ms, which is four shares.
-        Assert.IsGreaterThan(1, turns);
     }
 
     /// <summary>A connection with too many open calls reads again when one of them ends. The others of its client that wait come first, or they would never read.</summary>
@@ -270,29 +267,36 @@ public sealed class LoopShareTests
         }).WaitAsync(s_timeout);
     }
 
-    /// <summary>A client that has read its packet waits for its turn with an empty socket. The loop looks at all of these in one turn, or each of them would delay the next call of the others.</summary>
+    /// <summary>While the loop is behind, a client waits for its turn after each packet, mostly with an empty socket. The loop looks at all of these in one turn, or each would hold up the next call of the others.</summary>
     [TestMethod]
     public async Task QuietCallers_DoNotWaitForEachOtherWhileTheLoopIsBehind()
     {
         const int Callers = 60;
+        var shares = new List<LoopShare>();
         var read = new List<(int Connection, int Number, long Turn)>();
         bool isOver = false;
-        long sentInTurn = 0;
+        long turns = 0;
         await _loop.InvokeAsync(async () =>
         {
-            for (int i = 0; i < Callers; i++) _ = ReadAsync(CreateConnection(new LoopShare(_loop)).Transport, i, read);
+            for (int i = 0; i < Callers; i++)
+            {
+                shares.Add(new LoopShare(_loop));
+                (OwnedFd peer, PacketTransport transport) = CreateConnection(shares[i]);
+                _ = ReadAsync(transport, i, read);
+                Send(peer, 0);
+            }
 
             // More callbacks than a turn runs, in each turn.
             for (int i = 0; i < 300; i++) _loop.Post(Repeat, null);
-            for (int round = 0; round < 2; round++)
-            {
-                sentInTurn = _loop.Turn;
-                foreach (OwnedFd peer in _peers) Send(peer, round);
-                while (read.Count < (round + 1) * Callers) await Task.Yield();
-            }
+            while (read.Count < Callers) await Task.Yield();
+            long last = _loop.Turn;
+            while (shares.Exists(static share => share.HasWaiting)) await Task.Yield();
+            turns = _loop.Turn - last;
             isOver = true;
         }).WaitAsync(s_timeout);
-        Assert.IsLessThan(Callers / 2, read.Max(static packet => packet.Turn) - sentInTurn);
+
+        // A few, because the time of a share limits this too.
+        Assert.IsLessThan(Callers / 2, turns);
 
         void Repeat(object? state)
         {
