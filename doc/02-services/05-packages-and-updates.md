@@ -23,7 +23,7 @@ Sample.Clock.1.2.0.nupkg
 
 NuGet resolves the dependencies on the PC. The machine only opens a zip file, and runs no code of the package while it installs it. `melody.update` refuses a package when:
 
-- the file is not one zip file as `dotnet pack` writes it: a comment, several disks, zip64, encryption, an entry with a compression other than none or deflate, or bytes that two entries share;
+- the file is not one zip file as `dotnet pack` writes it: a comment, several disks, zip64, encryption, an entry with a compression other than none or deflate, bytes that two entries share or that belong to no entry, a local header or a descriptor that differs from the central directory, a second name in an extra field, or a wrong CRC-32. Another reader could see other files in such a file;
 - a name is absolute, has `..`, `.`, an empty part, a backslash or a control character, has more than 1,024 bytes or a part of more than 255 bytes, or is there twice (also in another case);
 - an entry is a link, or there are more than 10,000 entries or more than 1 GiB to extract;
 - the `.nuspec` is not of the type `MelodyService` alone, has dependencies, or has another id or version than `service.json` (the id may differ in case: `Sample.Clock` is `sample.clock`);

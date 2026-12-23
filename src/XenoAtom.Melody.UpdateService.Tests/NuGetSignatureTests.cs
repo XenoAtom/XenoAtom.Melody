@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
 using System.Text;
@@ -86,6 +87,7 @@ public sealed class NuGetSignatureTests
         cms.Decode(archive.ReadAll(entry, 1 << 20));
         int value = IndexOf(file, cms.SignerInfos[0].GetSignature(), (int)entry.DataOffset);
         file[value + 10] ^= 1;
+        FixCrc(file, archive, entry);
 
         Assert.Contains("not valid", Assert.Throws<InvalidDataException>(() => Check(file, NuGetSignature.Certificates)).Message);
     }
@@ -95,11 +97,14 @@ public sealed class NuGetSignatureTests
     {
         // Only what nuget.org has signed counts. A byte elsewhere, as in the time stamp, which Melody does not read, may change.
         byte[] file = File.ReadAllBytes(RealPackages.Find("xenoatom.jsonrpc", "1.1.0"));
-        ArchiveEntry signature = Open(file).Entries[^1];
+        PackageArchive archive = Open(file);
+        ArchiveEntry signature = archive.Entries[^1];
+        int believed = 0;
         for (long offset = signature.DataOffset; offset < signature.End; offset += 101)
         {
             byte[] changed = (byte[])file.Clone();
             changed[offset] ^= 1;
+            FixCrc(changed, archive, signature);
             NuGetSignatureCheck check;
             try
             {
@@ -109,8 +114,21 @@ public sealed class NuGetSignatureTests
             {
                 continue;
             }
-            if (check.Signer is { } signer) CollectionAssert.AreEqual(new[] { "XenoAtom" }, signer.Owners, $"The byte at {offset} has changed the owners.");
+            if (check.Signer is { } signer)
+            {
+                CollectionAssert.AreEqual(new[] { "XenoAtom" }, signer.Owners, $"The byte at {offset} has changed the owners.");
+                believed++;
+            }
         }
+        Assert.IsGreaterThan(0, believed, "No change reached the check of the signature.");
+    }
+
+    /// <summary>Gives an entry the CRC-32 of its changed content, so that only the check of the signature can find the change.</summary>
+    private static void FixCrc(byte[] file, PackageArchive archive, ArchiveEntry entry)
+    {
+        uint crc = TestZip.Crc32(file.AsSpan((int)entry.DataOffset, (int)entry.Length));
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan((int)entry.LocalHeaderOffset + 14), crc);
+        BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan((int)archive.CentralDirectoryOffset + entry.RecordOffset + 16), crc);
     }
 
     [TestMethod]

@@ -16,12 +16,13 @@ namespace XenoAtom.Melody.UpdateService;
 /// <param name="HasDescriptor">Whether its sizes follow its data again.</param>
 /// <param name="CompressedLength">The bytes of its data in the file.</param>
 /// <param name="Length">The bytes of its content.</param>
+/// <param name="Crc32">The CRC-32 of its content.</param>
 /// <param name="LocalHeaderOffset">Where its local header begins in the file.</param>
 /// <param name="DataOffset">Where its data begins in the file.</param>
 /// <param name="End">Where it ends in the file, after its data and its descriptor.</param>
 /// <param name="RecordOffset">Where its record begins in the central directory.</param>
 /// <param name="RecordLength">The bytes of its record in the central directory.</param>
-internal sealed record ArchiveEntry(string Name, bool IsCompressed, bool HasDescriptor, long CompressedLength, long Length, long LocalHeaderOffset, long DataOffset, long End, int RecordOffset, int RecordLength)
+internal sealed record ArchiveEntry(string Name, bool IsCompressed, bool HasDescriptor, long CompressedLength, long Length, uint Crc32, long LocalHeaderOffset, long DataOffset, long End, int RecordOffset, int RecordLength)
 {
     /// <summary>Gets whether it is a folder, which has no content.</summary>
     public bool IsFolder => Name.EndsWith('/');
@@ -51,10 +52,11 @@ internal sealed class PackageArchive
     private const uint EndSignature = 0x06054b50, RecordSignature = 0x02014b50, LocalSignature = 0x04034b50, DescriptorSignature = 0x08074b50;
     private const int Stored = 0, Deflated = 8;
     private const int EncryptedFlag = 1 << 0, DescriptorFlag = 1 << 3, StrongEncryptionFlag = 1 << 6, Utf8Flag = 1 << 11, MaskedHeadersFlag = 1 << 13;
-    private const int UnixHost = 3, Zip64Field = 1;
+    private const int UnixHost = 3, MacHost = 19, Zip64Field = 0x0001, UnicodePathField = 0x7075;
     private const int TypeMask = 0xF000, RegularType = 0x8000, FolderType = 0x4000;
 
     private static readonly UTF8Encoding s_utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private static readonly uint[] s_crcTable = CreateCrcTable();
 
     private readonly SafeFileHandle _file;
     private readonly byte[] _centralDirectory;
@@ -96,6 +98,7 @@ internal sealed class PackageArchive
         byte[] end = new byte[EndRecordLength];
         ReadExactly(file, end, length - EndRecordLength);
         if (BinaryPrimitives.ReadUInt32LittleEndian(end) != EndSignature) throw new InvalidDataException("It is not a zip file without a comment: its last bytes are not the end of a central directory.");
+        if (U16(end, 20) != 0) throw new InvalidDataException("Its end record says that a comment follows: another reader would look for another end record before it.");
         int disk = U16(end, 4), centralDisk = U16(end, 6), diskEntries = U16(end, 8), count = U16(end, 10);
         long size = U32(end, 12), offset = U32(end, 16);
         if (disk != 0 || centralDisk != 0 || diskEntries != count) throw new InvalidDataException("It is a zip file on several disks.");
@@ -157,6 +160,7 @@ internal sealed class PackageArchive
         using Stream source = entry.IsCompressed ? new DeflateStream(data, CompressionMode.Decompress) : data;
         byte[] buffer = new byte[81920];
         long left = entry.Length;
+        uint crc = 0xFFFFFFFF;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -172,10 +176,12 @@ internal sealed class PackageArchive
             }
             if (read == 0) break;
             if (read > left) throw new InvalidDataException($"'{PackageText.Show(entry.Name)}' has more content than the {entry.Length} bytes that it says.");
+            crc = AppendToCrc32(crc, buffer.AsSpan(0, read));
             destination.Write(buffer, 0, read);
             left -= read;
         }
         if (left != 0) throw new InvalidDataException($"'{PackageText.Show(entry.Name)}' has less content than the {entry.Length} bytes that it says.");
+        if (~crc != entry.Crc32) throw new InvalidDataException($"'{PackageText.Show(entry.Name)}' does not have the CRC-32 that it says: it is damaged.");
     }
 
     /// <summary>Adds a part of the file to a hash.</summary>
@@ -201,6 +207,7 @@ internal sealed class PackageArchive
         int start = position;
         if (directory.Length - start < RecordHeaderLength || BinaryPrimitives.ReadUInt32LittleEndian(directory.AsSpan(start)) != RecordSignature) throw new InvalidDataException("Its central directory is damaged.");
         int host = directory[start + 5], flags = U16(directory, start + 8), method = U16(directory, start + 10);
+        uint crc = BinaryPrimitives.ReadUInt32LittleEndian(directory.AsSpan(start + 16));
         long compressed = U32(directory, start + 20), length = U32(directory, start + 24);
         int nameLength = U16(directory, start + 28), extraLength = U16(directory, start + 30), commentLength = U16(directory, start + 32), disk = U16(directory, start + 34);
         uint attributes = BinaryPrimitives.ReadUInt32LittleEndian(directory.AsSpan(start + 38));
@@ -215,34 +222,56 @@ internal sealed class PackageArchive
         if ((flags & (EncryptedFlag | StrongEncryptionFlag | MaskedHeadersFlag)) != 0) throw new InvalidDataException($"'{shown}' is encrypted.");
         if (method is not (Stored or Deflated)) throw new InvalidDataException($"'{shown}' is compressed with the method {method}. A package uses deflate or nothing.");
         if (method == Stored && compressed != length) throw new InvalidDataException($"'{shown}' is stored with two different lengths.");
-        if (disk != 0 || compressed == 0xFFFFFFFF || length == 0xFFFFFFFF || local == 0xFFFFFFFF || HasZip64Field(directory.AsSpan(start + RecordHeaderLength + nameLength, extraLength)))
-            throw new InvalidDataException($"'{shown}' is a zip64 entry. A package has at most 10,000 files and 1 GiB.");
-        if (host == UnixHost)
+        bool hasDescriptor = (flags & DescriptorFlag) != 0;
+        if (method == Stored && hasDescriptor) throw new InvalidDataException($"'{shown}' is stored with its lengths after its data, where a reader of the stream cannot find its end.");
+        if (disk != 0 || compressed == 0xFFFFFFFF || length == 0xFFFFFFFF || local == 0xFFFFFFFF) throw new InvalidDataException($"'{shown}' is a zip64 entry. A package has at most 10,000 files and 1 GiB.");
+        CheckExtra(directory.AsSpan(start + RecordHeaderLength + nameLength, extraLength), shown);
+        if (host is UnixHost or MacHost)
         {
             int type = (int)(attributes >> 16) & TypeMask;
             if (type != 0 && type != (name.EndsWith('/') ? FolderType : RegularType)) throw new InvalidDataException($"'{shown}' is a link or a special file. A package only has files and folders.");
         }
-        if (name.EndsWith('/') && length != 0) throw new InvalidDataException($"The folder '{shown}' has a content.");
+        // An empty deflate stream has 2 bytes.
+        if (name.EndsWith('/') && (length != 0 || compressed > (method == Deflated ? 2 : 0))) throw new InvalidDataException($"The folder '{shown}' has a content.");
 
         // The local header has to say the same, because another reader would take its values.
         if (local > centralDirectoryOffset - LocalHeaderLength) throw new InvalidDataException($"'{shown}' begins outside of the data of the file.");
         byte[] header = new byte[LocalHeaderLength + nameLength];
         ReadExactly(file, header, local);
         if (BinaryPrimitives.ReadUInt32LittleEndian(header) != LocalSignature || U16(header, 6) != flags || U16(header, 8) != method || U16(header, 26) != nameLength
-            || !header.AsSpan(LocalHeaderLength).SequenceEqual(rawName))
+            || !header.AsSpan(LocalHeaderLength).SequenceEqual(rawName)
+            || !IsLocalValue(BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(14)), crc, hasDescriptor) || !IsLocalValue(U32(header, 18), compressed, hasDescriptor)
+            || !IsLocalValue(U32(header, 22), length, hasDescriptor))
             throw new InvalidDataException($"The local header of '{shown}' does not match its central record.");
-        long data = local + LocalHeaderLength + nameLength + U16(header, 28);
+        long data = local + LocalHeaderLength + nameLength;
+        int localExtraLength = U16(header, 28);
+        if (data + localExtraLength > centralDirectoryOffset) throw new InvalidDataException($"The local header of '{shown}' goes beyond the data of the file.");
+        byte[] localExtra = new byte[localExtraLength];
+        ReadExactly(file, localExtra, data);
+        CheckExtra(localExtra, shown);
+        data += localExtraLength;
         long end = data + compressed;
-        bool hasDescriptor = (flags & DescriptorFlag) != 0;
         if (end > centralDirectoryOffset) throw new InvalidDataException($"The data of '{shown}' goes beyond the data of the file.");
-        if (hasDescriptor)
-        {
-            byte[] signature = new byte[4];
-            if (centralDirectoryOffset - end >= 4) ReadExactly(file, signature, end);
-            end += BinaryPrimitives.ReadUInt32LittleEndian(signature) == DescriptorSignature ? 16 : 12;
-            if (end > centralDirectoryOffset) throw new InvalidDataException($"The descriptor of '{shown}' goes beyond the data of the file.");
-        }
-        return new ArchiveEntry(name, method == Deflated, hasDescriptor, compressed, length, local, data, end, start, recordLength);
+        if (hasDescriptor) end += ReadDescriptor(file, end, centralDirectoryOffset, crc, compressed, length, shown);
+        return new ArchiveEntry(name, method == Deflated, hasDescriptor, compressed, length, crc, local, data, end, start, recordLength);
+    }
+
+    /// <summary>Finds out whether a value of the local header fits the central record. With a descriptor, a writer of a stream leaves it 0.</summary>
+    private static bool IsLocalValue(long value, long central, bool hasDescriptor) => value == central || (hasDescriptor && value == 0);
+
+    /// <summary>Reads the descriptor after the data of an entry, with or without its signature, and checks that it says what the central record says.</summary>
+    /// <returns>Its bytes.</returns>
+    private static int ReadDescriptor(SafeFileHandle file, long offset, long centralDirectoryOffset, uint crc, long compressed, long length, string shown)
+    {
+        Span<byte> descriptor = stackalloc byte[16];
+        descriptor = descriptor[..(int)Math.Min(descriptor.Length, centralDirectoryOffset - offset)];
+        ReadExactly(file, descriptor, offset);
+        if (Matches(descriptor, 4)) return 16;
+        if (Matches(descriptor, 0)) return 12;
+        throw new InvalidDataException($"The descriptor of '{shown}' does not match its central record.");
+
+        bool Matches(ReadOnlySpan<byte> bytes, int start) => bytes.Length >= start + 12 && (start == 0 || BinaryPrimitives.ReadUInt32LittleEndian(bytes) == DescriptorSignature)
+            && BinaryPrimitives.ReadUInt32LittleEndian(bytes[start..]) == crc && U32(bytes, start + 4) == compressed && U32(bytes, start + 8) == length;
     }
 
     private static string DecodeName(ReadOnlySpan<byte> raw, int flags)
@@ -300,28 +329,59 @@ internal sealed class PackageArchive
         }
     }
 
-    /// <summary>Refuses entries that share bytes: the same content could then be read in two ways.</summary>
+    /// <summary>
+    /// Refuses entries that share bytes, and bytes that belong to no entry: the same content could be read in two ways, and a reader of the stream would find an entry that the central directory
+    /// does not have.
+    /// </summary>
     private static void CheckPlaces(ArchiveEntry[] entries, long centralDirectoryOffset)
     {
         ArchiveEntry[] sorted = [.. entries.OrderBy(static entry => entry.LocalHeaderOffset)];
-        for (int i = 0; i < sorted.Length; i++)
+        long expected = 0;
+        string? previous = null;
+        foreach (ArchiveEntry entry in sorted)
         {
-            long next = i + 1 < sorted.Length ? sorted[i + 1].LocalHeaderOffset : centralDirectoryOffset;
-            if (sorted[i].End > next) throw new InvalidDataException($"'{PackageText.Show(sorted[i].Name)}' shares bytes with another entry.");
+            if (entry.LocalHeaderOffset < expected) throw new InvalidDataException($"'{PackageText.Show(previous)}' shares bytes with another entry.");
+            if (entry.LocalHeaderOffset > expected) throw NotPlaced(previous);
+            expected = entry.End;
+            previous = entry.Name;
         }
+        if (expected != centralDirectoryOffset) throw NotPlaced(previous);
+
+        static InvalidDataException NotPlaced(string? previous) => new(previous is null
+            ? "It has bytes before its first entry, which belong to no entry."
+            : $"'{PackageText.Show(previous)}' is followed by bytes that belong to no entry.");
     }
 
-    private static bool HasZip64Field(ReadOnlySpan<byte> extra)
+    /// <summary>Checks an extra field. A zip64 field would give other lengths, and a field with a second name would give another name to other readers.</summary>
+    private static void CheckExtra(ReadOnlySpan<byte> extra, string shown)
     {
         while (extra.Length >= 4)
         {
             int id = BinaryPrimitives.ReadUInt16LittleEndian(extra), size = BinaryPrimitives.ReadUInt16LittleEndian(extra[2..]);
-            if (id == Zip64Field) return true;
-            if (extra.Length - 4 < size) throw new InvalidDataException("An entry has a damaged extra field.");
+            if (id == Zip64Field) throw new InvalidDataException($"'{shown}' is a zip64 entry. A package has at most 10,000 files and 1 GiB.");
+            if (id == UnicodePathField) throw new InvalidDataException($"'{shown}' has a second name in an extra field.");
+            if (extra.Length - 4 < size) throw new InvalidDataException($"'{shown}' has a damaged extra field.");
             extra = extra[(4 + size)..];
         }
-        if (extra.Length != 0) throw new InvalidDataException("An entry has a damaged extra field.");
-        return false;
+        if (extra.Length != 0) throw new InvalidDataException($"'{shown}' has a damaged extra field.");
+    }
+
+    private static uint AppendToCrc32(uint crc, ReadOnlySpan<byte> data)
+    {
+        foreach (byte value in data) crc = s_crcTable[(crc ^ value) & 0xFF] ^ (crc >> 8);
+        return crc;
+    }
+
+    private static uint[] CreateCrcTable()
+    {
+        var table = new uint[256];
+        for (uint i = 0; i < table.Length; i++)
+        {
+            uint value = i;
+            for (int bit = 0; bit < 8; bit++) value = (value & 1) != 0 ? 0xEDB88320 ^ (value >> 1) : value >> 1;
+            table[i] = value;
+        }
+        return table;
     }
 
     private static void ReadExactly(SafeFileHandle file, Span<byte> buffer, long offset)

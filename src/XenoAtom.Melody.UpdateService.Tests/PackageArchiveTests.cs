@@ -65,7 +65,9 @@ public sealed class PackageArchiveTests
     }
 
     [TestMethod]
-    public void Link_IsRefused() => AssertRefused(new TestZip().Add(new TestZipEntry { Name = "melody/app/a.dll", Content = "/etc/passwd"u8.ToArray(), UnixMode = 0xA1FF }).Build(), "a link");
+    [DataRow(3)]
+    [DataRow(19)]
+    public void Link_IsRefused(int host) => AssertRefused(new TestZip().Add(new TestZipEntry { Name = "melody/app/a.dll", Content = "/etc/passwd"u8.ToArray(), UnixMode = 0xA1FF, Host = host }).Build(), "a link");
 
     [TestMethod]
     public void UnixModesOfFilesAndFolders_AreAccepted()
@@ -85,7 +87,12 @@ public sealed class PackageArchiveTests
     public void FileWithTheNameOfAFolder_IsRefused() => AssertRefused(new TestZip().Add("melody/app", "1").Add("melody/App/a.dll", "2").Build(), "a file and a folder");
 
     [TestMethod]
-    public void FolderWithContent_IsRefused() => AssertRefused(new TestZip().Add(new TestZipEntry { Name = "melody/", Content = "x"u8.ToArray() }).Build(), "has a content");
+    public void FolderWithContent_IsRefused()
+    {
+        AssertRefused(new TestZip().Add(new TestZipEntry { Name = "melody/", Content = "x"u8.ToArray() }).Build(), "has a content");
+        AssertRefused(new TestZip().Add(new TestZipEntry { Name = "melody/", Content = "hidden"u8.ToArray(), DeclaredLength = 0 }).Build(), "has a content");
+        WithArchive(new TestZip().Add(new TestZipEntry { Name = "melody/" }).Build(), archive => Assert.IsTrue(archive.Entries[0].IsFolder));
+    }
 
     [TestMethod]
     public void EncryptedEntry_IsRefused() => AssertRefused(new TestZip().Add(new TestZipEntry { Name = "a", Content = "x"u8.ToArray(), Flags = 1 }).Build(), "encrypted");
@@ -107,6 +114,65 @@ public sealed class PackageArchiveTests
     [TestMethod]
     public void TooManyEntries_AreRefused() =>
         AssertRefused(new TestZip { ChangeEnd = static end => { BinaryPrimitives.WriteUInt16LittleEndian(end.AsSpan(8), 10_001); BinaryPrimitives.WriteUInt16LittleEndian(end.AsSpan(10), 10_001); } }.Add("a", "x").Build(), "10000");
+
+    [TestMethod]
+    public void CommentThatTheEndRecordAnnounces_IsRefused() =>
+        AssertRefused(new TestZip { ChangeEnd = static end => end[20] = 1 }.Add("a", "x").Build(), "a comment follows");
+
+    [TestMethod]
+    [DataRow(14)]
+    [DataRow(18)]
+    [DataRow(22)]
+    public void LocalHeaderWithOtherLengthsOrCrc_IsRefused(int offset) =>
+        AssertRefused(new TestZip().Add(new TestZipEntry { Name = "a", Content = "x"u8.ToArray(), ChangeLocal = header => header[offset] ^= 1 }).Build(), "does not match its central record");
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void Descriptor_IsRead(bool signature)
+    {
+        byte[] file = new TestZip().Add(new TestZipEntry { Name = "a", Content = "content"u8.ToArray(), Descriptor = true, DescriptorSignature = signature }).Add("b", "other").Build();
+        WithArchive(file, archive =>
+        {
+            CollectionAssert.AreEqual("content"u8.ToArray(), archive.ReadAll(archive.Entries[0], 100));
+            CollectionAssert.AreEqual("other"u8.ToArray(), archive.ReadAll(archive.Entries[1], 100));
+        });
+    }
+
+    [TestMethod]
+    [DataRow(4)]
+    [DataRow(8)]
+    [DataRow(12)]
+    public void DescriptorThatDiffers_IsRefused(int offset) =>
+        AssertRefused(new TestZip().Add(new TestZipEntry { Name = "a", Content = "x"u8.ToArray(), Descriptor = true, ChangeDescriptor = descriptor => descriptor[offset] ^= 1 }).Build(), "descriptor of 'a' does not match");
+
+    [TestMethod]
+    public void StoredEntryWithDescriptor_IsRefused() =>
+        AssertRefused(new TestZip().Add(new TestZipEntry { Name = "a", Content = "x"u8.ToArray(), Deflate = false, Descriptor = true }).Build(), "cannot find its end");
+
+    [TestMethod]
+    public void ExtraFieldThatOtherReadersBelieve_IsRefused()
+    {
+        byte[] secondName = [0x75, 0x70, 1, 0, 0];
+        AssertRefused(new TestZip().Add(new TestZipEntry { Name = "a", Content = "x"u8.ToArray(), Extra = secondName }).Build(), "second name");
+        AssertRefused(new TestZip().Add(new TestZipEntry { Name = "a", Content = "x"u8.ToArray(), LocalExtra = secondName }).Build(), "second name");
+        AssertRefused(new TestZip().Add(new TestZipEntry { Name = "a", Content = "x"u8.ToArray(), LocalExtra = [1, 0, 0, 0] }).Build(), "zip64");
+        AssertRefused(new TestZip().Add(new TestZipEntry { Name = "a", Content = "x"u8.ToArray(), LocalExtra = [9, 0, 5, 0] }).Build(), "damaged extra field");
+    }
+
+    [TestMethod]
+    public void BytesThatBelongToNoEntry_AreRefused()
+    {
+        // A reader of the stream would find the entry that they hide.
+        byte[] hidden = new TestZip().Add("melody/app/evil.dll", "evil").Build();
+        AssertRefused(new TestZip().Add(new TestZipEntry { Name = "a", Content = "x"u8.ToArray(), Gap = hidden }).Build(), "before its first entry");
+        AssertRefused(new TestZip().Add("a", "x").Add(new TestZipEntry { Name = "b", Content = "y"u8.ToArray(), Gap = hidden }).Build(), "'a' is followed by bytes");
+    }
+
+    [TestMethod]
+    public void WrongCrc_IsRefusedWhileItIsRead() =>
+        WithArchive(new TestZip().Add(new TestZipEntry { Name = "a", Content = "x"u8.ToArray(), Crc = 1234 }).Build(), archive =>
+            Assert.Contains("CRC-32", Assert.Throws<InvalidDataException>(() => archive.ReadAll(archive.Entries[0], 100)).Message));
 
     [TestMethod]
     public void Comment_IsRefused() => AssertRefused(new TestZip { Comment = "PK\u0005\u0006 another end"u8.ToArray() }.Add("a", "x").Build(), "without a comment");

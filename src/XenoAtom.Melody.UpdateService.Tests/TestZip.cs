@@ -34,6 +34,30 @@ internal sealed class TestZipEntry
     public long? DeclaredLength { get; init; }
 
     public byte[] Extra { get; init; } = [];
+
+    /// <summary>Gets the extra field of the local header, when it differs from the one of the central record.</summary>
+    public byte[]? LocalExtra { get; init; }
+
+    /// <summary>Gets whether the CRC-32 and the lengths follow the data, with zeros in the local header, as a writer of a stream does it.</summary>
+    public bool Descriptor { get; init; }
+
+    /// <summary>Gets whether the descriptor begins with its signature.</summary>
+    public bool DescriptorSignature { get; init; } = true;
+
+    /// <summary>Gets a change of the descriptor before it is written.</summary>
+    public Action<byte[]>? ChangeDescriptor { get; init; }
+
+    /// <summary>Gets a change of the 30 bytes of the local header before they are written.</summary>
+    public Action<byte[]>? ChangeLocal { get; init; }
+
+    /// <summary>Gets the CRC-32 that the headers say, when it is not the real one.</summary>
+    public uint? Crc { get; init; }
+
+    /// <summary>Gets bytes before the local header, which belong to no entry.</summary>
+    public byte[] Gap { get; init; } = [];
+
+    /// <summary>Gets the system that wrote the entry with <see cref="UnixMode"/>: 3 for Unix, 19 for macOS.</summary>
+    public int Host { get; init; } = 3;
 }
 
 /// <summary>Writes zip files byte by byte, as NuGet writes them, and also wrong ones.</summary>
@@ -66,18 +90,37 @@ internal sealed class TestZip
             byte[] localName = entry.LocalName ?? name;
             byte[] data = entry.Deflate ? Compress(entry.Content) : entry.Content;
             int method = entry.Method ?? (entry.Deflate ? 8 : 0);
-            uint crc = Crc32(entry.Content);
+            uint crc = entry.Crc ?? Crc32(entry.Content);
             long length = entry.DeclaredLength ?? entry.Content.Length;
+            byte[] localExtra = entry.LocalExtra ?? entry.Extra;
+            int flags = entry.Flags | (entry.Descriptor ? 8 : 0);
+            file.Write(entry.Gap);
             long local = file.Position;
 
-            Write(file, 0x04034b50u, (ushort)20, (ushort)entry.Flags, (ushort)method, (ushort)0, (ushort)0, crc, (uint)data.Length, (uint)length, (ushort)localName.Length, (ushort)entry.Extra.Length);
+            using (var header = new MemoryStream())
+            {
+                bool zero = entry.Descriptor;
+                Write(header, 0x04034b50u, (ushort)20, (ushort)flags, (ushort)method, (ushort)0, (ushort)0, zero ? 0u : crc, zero ? 0u : (uint)data.Length, zero ? 0u : (uint)length, (ushort)localName.Length, (ushort)localExtra.Length);
+                byte[] bytes = header.ToArray();
+                entry.ChangeLocal?.Invoke(bytes);
+                file.Write(bytes);
+            }
             file.Write(localName);
-            file.Write(entry.Extra);
+            file.Write(localExtra);
             file.Write(data);
+            if (entry.Descriptor)
+            {
+                using var descriptor = new MemoryStream();
+                if (entry.DescriptorSignature) Write(descriptor, 0x08074b50u);
+                Write(descriptor, crc, (uint)data.Length, (uint)length);
+                byte[] bytes = descriptor.ToArray();
+                entry.ChangeDescriptor?.Invoke(bytes);
+                file.Write(bytes);
+            }
 
-            ushort madeBy = entry.UnixMode is null ? (ushort)20 : (ushort)(3 << 8 | 20);
+            ushort madeBy = entry.UnixMode is null ? (ushort)20 : (ushort)(entry.Host << 8 | 20);
             uint attributes = entry.UnixMode is { } mode ? (uint)mode << 16 : 0;
-            Write(directory, 0x02014b50u, madeBy, (ushort)20, (ushort)entry.Flags, (ushort)method, (ushort)0, (ushort)0, crc, (uint)data.Length, (uint)length, (ushort)name.Length, (ushort)entry.Extra.Length,
+            Write(directory, 0x02014b50u, madeBy, (ushort)20, (ushort)flags, (ushort)method, (ushort)0, (ushort)0, crc, (uint)data.Length, (uint)length, (ushort)name.Length, (ushort)entry.Extra.Length,
                 (ushort)0, (ushort)0, (ushort)0, attributes, (uint)local);
             directory.Write(name);
             directory.Write(entry.Extra);
