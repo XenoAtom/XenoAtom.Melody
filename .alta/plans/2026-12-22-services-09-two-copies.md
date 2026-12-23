@@ -262,7 +262,7 @@ Also on Windows: `SystemCopies` with a disk in a file, stopped after each write.
 - **The old version may find data of the new one.** A service may change its files only in a way that the version before still reads. Plan 10 writes this rule in its guide.
 - **A machine without a watchdog** needs somebody to press the button when the new copy hangs. Then A starts.
 - **Bad firmware.** When the variable cannot be written, the update ends with an error, and the default stays.
-- **Two disks with the same GUIDs** (a cloned disk): PID 1 takes the first one and logs an error.
+- **Two disks with the same GUIDs** (a cloned disk): PID 1 takes the first one and logs an error, and an update refuses, because it could write to the wrong one.
 
 ## Out of scope
 

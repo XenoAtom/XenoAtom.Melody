@@ -90,6 +90,9 @@ public sealed class SystemCopies : IDisposable
     /// <summary>Gets how the firmware gets the order, for tests without a firmware.</summary>
     internal Action<char, Guid> WriteOrder { get; init; } = OrderOnce;
 
+    /// <summary>Gets all disks that can be the one that was started, because they have the same identity.</summary>
+    internal IReadOnlyList<BlockDeviceInfo> SameDisks { get; init; } = [];
+
     /// <summary>Gets what happens after each single change of the disk by <see cref="WriteOtherAsync"/>, for tests.</summary>
     internal Action? AfterChange { get; init; }
 
@@ -105,6 +108,12 @@ public sealed class SystemCopies : IDisposable
         ArgumentNullException.ThrowIfNull(disks);
         return disks.FirstOrDefault(disk => disk.Inspection.HasStandaloneMelodyOsLayout && disk.Inspection.Partitions[0].UniqueGuid == espPartition);
     }
+
+    /// <summary>
+    /// Finds all disks with an EFI system partition: more than one when a disk is a copy of another. Nothing says then which one was started.
+    /// </summary>
+    internal static IReadOnlyList<BlockDeviceInfo> FindSameDisks(IReadOnlyList<BlockDeviceInfo> disks, Guid espPartition) =>
+        [.. disks.Where(disk => disk.Inspection.Partitions.Any(partition => partition.UniqueGuid == espPartition))];
 
     /// <summary>
     /// Opens the copies on the disk that the boot loader was started from. The drivers of FAT are already loaded.
@@ -123,7 +132,7 @@ public sealed class SystemCopies : IDisposable
         EspVolume esp = EspVolume.Open(BlockDeviceDiscovery.GetPartitionDevicePath(disk.DevicePath, disk.Inspection.Partitions[0].PartitionNumber), readOnly: false);
         try
         {
-            return new SystemCopies(esp, current, copy => disk.GetOsDevicePath(copy)!, generations);
+            return new SystemCopies(esp, current, copy => disk.GetOsDevicePath(copy)!, generations) { SameDisks = FindSameDisks(disks, current.EspPartition) };
         }
         catch
         {
@@ -158,7 +167,7 @@ public sealed class SystemCopies : IDisposable
     /// <param name="cancellationToken">Stops between two parts of the content. The other copy then does not exist.</param>
     /// <exception cref="ArgumentNullException"><paramref name="source"/> is null.</exception>
     /// <exception cref="ArgumentException">The boot loader does not accept the kernel command line. Nothing has changed.</exception>
-    /// <exception cref="InvalidOperationException">The copy that runs is not the default one, so the other copy is needed. Nothing has changed.</exception>
+    /// <exception cref="InvalidOperationException">The copy that runs is not the default one, so the other copy is needed. Or another disk has the same identity, so this one could be the wrong one. Nothing has changed.</exception>
     /// <exception cref="InvalidDataException">The version does not fit this machine, and nothing has changed. Or its content is damaged.</exception>
     /// <exception cref="IOException">The source cannot be read, or the disk cannot be written.</exception>
     /// <exception cref="LinuxException">The disk cannot be written.</exception>
@@ -167,6 +176,8 @@ public sealed class SystemCopies : IDisposable
         ArgumentNullException.ThrowIfNull(source);
         if (Default != Current.Letter || !Current.CanStart)
             throw new InvalidOperationException($"Copy {Current.Letter} of the system does not start after a reset, so copy {Other.Letter} cannot be replaced.");
+        if (SameDisks.Count > 1)
+            throw new InvalidOperationException($"The disks {string.Join(", ", SameDisks.Select(static disk => disk.DevicePath))} have the same identity, because one is a copy of another. An update could write to the wrong one. Remove the others first.");
 
         char copy = Other.Letter;
         SystemImageInfo image = source.Image;

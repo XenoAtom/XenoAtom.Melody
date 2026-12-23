@@ -262,7 +262,7 @@ melody/b/…
 - The kernel command line is that of `boot.cfg`, then of `machine.cfg`, then `melody.esp=<partition GUID of the ESP> melody.copy=…`. A copy whose command line gets longer than 2,047 characters is refused. A damaged `machine.cfg` is ignored.
 - When the loader or the firmware hangs before the kernel has taken control, the timer of the firmware resets the machine after 5 minutes.
 
-PID 1 reads both parameters. `melody.os=auto` then means the partition of this copy on the disk with this ESP, and nothing else: another disk with Melody does not matter. When two disks have the same GUIDs, because one is a copy of the other, PID 1 takes the first one and logs an error.
+PID 1 reads both parameters. `melody.os=auto` then means the partition of this copy on the disk with this ESP, and nothing else: another disk with Melody does not matter. When two disks have the same GUIDs, because one is a copy of the other, PID 1 takes the first one and logs an error. An update refuses then, because it could write to the wrong disk.
 
 ### Writing the Other Copy
 
@@ -278,7 +278,7 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
 
 - **Only the default copy can write the other one.** While the default does not start, the other copy is the one that the machine needs. The kernel also refuses to open the partition of the running image for writing, because it is mounted.
 - **A new start for the image:** Step 2 also deletes the [boot records](#generations-and-recovery) of the other images. An image that failed before and is written again gets all its attempts.
-- **What an interruption leaves on the EFI system partition** can be files whose space is marked as free, because FAT writes both separately. So no file is written over, and the partition is mounted with `errors=continue`: otherwise Linux makes it read-only at the first such file. The builder creates the folders of both copies, and an update never changes them.
+- **What an interruption leaves on the EFI system partition** can be files whose space is marked as free, because FAT writes both separately. So no file is written over, and the partition is mounted with `errors=continue`: otherwise Linux makes it read-only at the first such file. The builder creates the folders of both copies, and an update never changes them. The opposite is rarer: space that is marked as used and belongs to no file. Nothing frees it, so after many such power cuts an update can report that the space is missing.
 - **The source** is an `ISystemImageSource`. The only one is `SystemDiskSource`: the default copy of another disk with Melody, which is opened read-only.
 - **The order for the trial comes last.** When the firmware refuses it, the update ends with an error and the default stays.
 

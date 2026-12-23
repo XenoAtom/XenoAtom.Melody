@@ -264,6 +264,25 @@ public sealed class SystemCopiesTests
     }
 
     [TestMethod]
+    public async Task An_update_refuses_when_two_disks_have_the_same_identity()
+    {
+        WriteCopy('B', "os-0");
+        BlockDeviceInfo own = CreateDisk("/dev/vda", Esp), clone = CreateDisk("/dev/vdb", Esp), other = CreateDisk("/dev/vdc", Guid.NewGuid());
+        using (SystemCopies copies = Open('A', afterChange: () => Assert.Fail("Something was written."), disks: [own, clone, other]))
+        {
+            var exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => copies.WriteOtherAsync(new TestImage("os-2"), onStep: null));
+            Assert.Contains("/dev/vda, /dev/vdb", exception.Message);
+        }
+
+        AssertComplete('B', "os-0");
+        using (SystemCopies copies = Open('A', disks: [own, other])) await copies.WriteOtherAsync(new TestImage("os-2"), onStep: null);
+        AssertComplete('B', "os-2");
+
+        static BlockDeviceInfo CreateDisk(string path, Guid esp) => new(Path.GetFileName(path), path, 1L << 30, false, false, "", "",
+            new GptInspectionResult(DiskPartitionTableKind.Gpt, Guid.NewGuid(), [new(1, GptDiskFormatter.EfiSystemPartitionTypeGuid, esp, 2048, 4095, 0, SystemDiskLayout.EspPartitionName)], true, true), []);
+    }
+
+    [TestMethod]
     public async Task An_image_that_is_written_again_gets_all_its_attempts()
     {
         // It failed as the default copy, and somebody went back to A.
@@ -306,11 +325,12 @@ public sealed class SystemCopiesTests
 
     private const int PartitionSize = 4 << 20;
 
-    private SystemCopies Open(char current, Action<char, Guid>? writeOrder = null, Action? afterChange = null) =>
+    private SystemCopies Open(char current, Action<char, Guid>? writeOrder = null, Action? afterChange = null, IReadOnlyList<BlockDeviceInfo>? disks = null) =>
         new(new EspVolume(Path.Combine(_root, "esp")), new BootCopy(current, BootCopyReason.Default, Esp), GetOsPath, OpenGenerations())
         {
             WriteOrder = writeOrder ?? ((copy, esp) => _events.Add($"order {copy} on {esp}, trial of {SystemTrial.Load(Trial)?.Copy}")),
             AfterChange = afterChange,
+            SameDisks = SystemCopies.FindSameDisks(disks ?? [], Esp),
         };
 
     private GenerationStore OpenGenerations()

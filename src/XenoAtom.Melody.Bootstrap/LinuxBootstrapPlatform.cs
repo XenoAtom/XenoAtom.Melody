@@ -454,7 +454,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
                 string? match = SelectOsImageDevice(disks, copy);
                 if (match is not null)
                 {
-                    if (copy is not null && disks.Count(disk => SystemCopies.FindDisk([disk], copy.EspPartition) is not null) > 1)
+                    if (copy is not null && SystemCopies.FindSameDisks(disks, copy.EspPartition).Count > 1)
                         BootstrapLog.Error($"Several disks have the identity {copy.EspPartition}, because one is a copy of another. Melody uses '{match}'.");
                     return match;
                 }

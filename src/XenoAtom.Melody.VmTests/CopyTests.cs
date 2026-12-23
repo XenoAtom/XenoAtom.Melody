@@ -106,6 +106,20 @@ public sealed class CopyTests : VmTest
     }
 
     [TestMethod]
+    public async Task Refuses_an_update_beside_a_copy_of_its_disk()
+    {
+        using var disk = await VmDisk.FromImageAsync();
+        using var backup = disk.Copy();
+        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = backup });
+        await vm.Console.WaitForAsync("Several disks have the identity");
+        await vm.Console.WaitForAsync("Confirmed active generation");
+
+        var result = await vm.UpdateAsync();
+        Assert.IsFalse(result.Succeeded, result.Message);
+        Assert.Contains("The disks /dev/vda, /dev/vdb have the same identity", result.Message);
+    }
+
+    [TestMethod]
     [DataRow("rdinit=/missing", "Kernel panic - not syncing")]
     [DataRow("melody.test_crash=system-start", "exited before readiness")]
     [DataRow("melody.test_crash=hang melody.watchdog_sec=5", "Stopping PID 1 as melody.test_crash=hang asks.")]
