@@ -10,6 +10,8 @@ namespace XenoAtom.Melody.Tool;
 /// <summary>Builds System from the sources of Melody.</summary>
 internal static class SystemBuild
 {
+    private const int MaxLines = 20;
+
     /// <summary>Builds System and the services of the image with the builder command <c>generation</c>.</summary>
     /// <param name="folder">A folder in the sources.</param>
     /// <param name="tell">Gets each line that the build writes.</param>
@@ -20,7 +22,9 @@ internal static class SystemBuild
     {
         string root = FindRoot(folder) ?? throw new MelodyDeviceException($"The folder '{folder}' is not in the sources of Melody.", "Go there, or give the output of the builder command 'generation'.");
         string output = Path.Combine(root, "out", "deploy");
-        var start = new ProcessStartInfo("dotnet", ["run", "--project", Path.Combine(root, "src", "XenoAtom.Melody.Builder"), "-c", "Release", "--", "generation", "--out", output])
+        // The builder has a folder of its own here: the one that runs the machine locks its files on Windows.
+        string[] arguments = ["run", "--project", Path.Combine(root, "src", "XenoAtom.Melody.Builder"), "-c", "Release", "--no-launch-profile", "--artifacts-path", Path.Combine(root, "out", "deploy-builder"), "--", "generation", "--out", output];
+        var start = new ProcessStartInfo("dotnet", arguments)
         {
             WorkingDirectory = root,
             RedirectStandardInput = true, // The one of an MCP server belongs to its client.
@@ -32,6 +36,7 @@ internal static class SystemBuild
 
         using var process = new Process { StartInfo = start };
         var last = new Queue<string>();
+        var errors = new List<string>();
         process.OutputDataReceived += OnLine;
         process.ErrorDataReceived += OnLine;
         try
@@ -55,7 +60,7 @@ internal static class SystemBuild
             throw;
         }
         if (process.ExitCode == 0) return output;
-        lock (last) throw new MelodyDeviceException($"System was not built. The machine runs as before.\n{string.Join('\n', last)}", "Correct the errors, and deploy it again.");
+        lock (last) throw new MelodyDeviceException($"System was not built. The machine runs as before.\n{string.Join('\n', errors.Count > 0 ? errors : last.ToList())}", "Correct the errors, and deploy it again.");
 
         void OnLine(object sender, DataReceivedEventArgs line)
         {
@@ -63,7 +68,10 @@ internal static class SystemBuild
             lock (last)
             {
                 last.Enqueue(line.Data);
-                if (last.Count > 20) last.Dequeue();
+                if (last.Count > MaxLines) last.Dequeue();
+                // The compiler writes each error twice.
+                string text = line.Data.Trim();
+                if (text.Contains(": error ", StringComparison.Ordinal) && errors.Count < MaxLines && !errors.Contains(text)) errors.Add(text);
                 tell(line.Data);
             }
         }

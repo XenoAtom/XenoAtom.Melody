@@ -161,7 +161,7 @@ public sealed class DotnetRunTests
 
     private static string GetService() => Path.GetFullPath(Path.Combine(MelodyToolTests.GetSourceFolder(), "..", "samples", "Clock", "Clock.Service", "Clock.Service.csproj"));
 
-    private static Process CreateDotnet(string folder, string[] arguments)
+    internal static Process CreateDotnet(string folder, string[] arguments)
     {
         var start = new ProcessStartInfo("dotnet", arguments)
         {
