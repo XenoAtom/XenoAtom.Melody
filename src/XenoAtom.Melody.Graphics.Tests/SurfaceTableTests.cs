@@ -27,7 +27,7 @@ public sealed class SurfaceTableTests
         SurfaceTable table = CreateTable();
         SurfaceImages surface = table.AddSurface(7);
         AppImage[] images = table.Check(7, [Shared(), Shared(offset: 64), Dma(0, (0, 40)), Dma(Tiled, (0, 128), (4096, 64))]);
-        Assert.AreEqual((1, 4, 3 * 160L + 8192), table.GetTotal());
+        Assert.AreEqual((1, 4, 2 * 160L + 2 * 8192), table.GetTotal());
 
         // One descriptor for each image is enough.
         CollectionAssert.AreEqual(new[] { 104 }, _closed);

@@ -27,6 +27,9 @@ internal sealed class RealDisplay : IAsyncDisposable
 
     internal FakeInput Input { get; } = new();
 
+    /// <summary>Gets the cards of the service.</summary>
+    internal DrmMachine Cards { get; private set; } = null!;
+
     /// <summary>Gets the lines of the log.</summary>
     internal ConcurrentQueue<string> Log { get; } = [];
 
@@ -46,7 +49,7 @@ internal sealed class RealDisplay : IAsyncDisposable
             {
                 Provide = [display.Input, display._devices], Output = display.Log.Enqueue, Settings = way is null ? [] : new Dictionary<string, string> { [DisplayService.WaySetting] = way },
             },
-            context => DisplayService.Create(context, context.Melody.Open<IInput>(), context.Melody.Open<IDevices>(), display._recorder = new Recorder(new DrmMachine(context, isSoftwareGpuAllowed: true))));
+            context => DisplayService.Create(context, context.Melody.Open<IInput>(), context.Melody.Open<IDevices>(), display._recorder = new Recorder(display.Cards = new DrmMachine(context, isSoftwareGpuAllowed: true))));
         display.All = TestSurface.Open(display.Machine, 0, "melody.display/capture");
         await display.All.GetFormatsAsync();
         display._reader = ScreenCard.Take(Pictures.Copy(display._recorder.Card!.Descriptor), DrmNodeDiscovery.DiscoverNodes())!;

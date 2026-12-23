@@ -106,6 +106,47 @@ public sealed class DrmCardTests
     }
 
     [TestMethod]
+    public async Task ImageThatTheGpuDoesNotFinish_EndsOnlyItsSurface()
+    {
+        await using RealDisplay display = await RealDisplay.StartAsync();
+        using var gpu = new VirtualGpu();
+        using VirtualBuffer one = gpu.CreateBuffer(320, 200, static (x, y) => GetPixel(1, x, y)), two = gpu.CreateBuffer(320, 200, static (x, y) => GetPixel(2, x, y));
+        await using TestSurface drawn = await display.ShowAsync(1, one.Describe());
+        TestSurface copied = await display.ShowAsync(2, CreateShared(3, display.Width, display.Height));
+        TestSurface bad = await display.ShowAsync(3, two.Describe());
+        string way = display.GetWay();
+        Assert.Contains(": Drawn.", way);
+
+        // No time is enough for no image, except when this test has to wait for a processor.
+        display.Cards.DrawTimeout = TimeSpan.Zero;
+        Task<JsonRpcException> end = bad.WaitForEndAsync();
+        while (!end.IsCompleted)
+        {
+            try
+            {
+                await bad.Surface.PresentAsync(1, null);
+            }
+            catch (JsonRpcException)
+            {
+                break; // It has ended meanwhile.
+            }
+            await Task.WhenAny(end, Task.Delay(20));
+        }
+        JsonRpcException reason = await end;
+        Assert.AreEqual(JsonRpcErrorCodes.DeadlineExceeded, reason.Code, reason.Message);
+
+        // The one behind it needs no GPU, and the next one gets a new program of the GPU, which knows nothing of its image.
+        await TestDisplay.WaitUntilAsync(() => display.GetWay().Contains(": Copied."));
+        display.Cards.DrawTimeout = TimeSpan.FromSeconds(10);
+        await copied.DisposeAsync();
+        await drawn.WaitForAsync(static item => item.HasFocus == true);
+        AssertPicture(1, display.Read(), display.Width, 320, 200);
+        Assert.HasCount(2, display.Log.Where(static line => line.Contains("Its driver was loaded")));
+        await drawn.DisposeAsync();
+        Assert.AreEqual((0, 0), await display.UnplugAsync());
+    }
+
+    [TestMethod]
     public async Task WrongImagesAndFences_AreRefused_WithTheReason()
     {
         await using RealDisplay display = await RealDisplay.StartAsync();

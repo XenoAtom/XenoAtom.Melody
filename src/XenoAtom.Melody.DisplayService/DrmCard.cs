@@ -17,17 +17,18 @@ namespace XenoAtom.Melody.DisplayService;
 /// <summary>A card of the kernel, with its GPU.</summary>
 internal sealed class DrmCard : DisplayCard
 {
-    /// <summary>How long the GPU of the display can need for one image. A good one needs less than a refresh.</summary>
-    private static readonly TimeSpan s_drawTimeout = TimeSpan.FromSeconds(2);
+    /// <summary>How many programs of the GPU can still wait for the images of apps. Each one has the memory of a driver.</summary>
+    private const int MaxLostGpus = 3;
 
     /// <summary>How long a screen can need for a picture. To change its mode takes much longer than a refresh.</summary>
     private static readonly TimeSpan s_showTimeout = TimeSpan.FromSeconds(5);
 
     private readonly ServiceContext _context;
+    private readonly DrmMachine _machine;
     private readonly ScreenCard _card;
     private readonly LoopWatch _events;
-    private readonly bool _isSoftwareGpuAllowed;
     private readonly bool _onlyCopies;
+    private readonly List<GpuComposer> _lostGpus = [];
     private DrmResources? _found;
     private CardScreen? _screen;
     private Task<GpuComposer?>? _gpuStart;
@@ -42,10 +43,10 @@ internal sealed class DrmCard : DisplayCard
     private bool _usesLinearPictures;
     private bool _isDisposed;
 
-    internal DrmCard(ServiceContext context, ScreenCard card, bool isSoftwareGpuAllowed)
+    internal DrmCard(ServiceContext context, DrmMachine machine, ScreenCard card)
     {
-        _isSoftwareGpuAllowed = isSoftwareGpuAllowed;
         _context = context;
+        _machine = machine;
         _card = card;
         _events = context.Loop.Watch(card.Descriptor);
         _onlyCopies = context.GetSetting(DisplayService.WaySetting) == "copy";
@@ -258,13 +259,7 @@ internal sealed class DrmCard : DisplayCard
                     _drawn[_nextPicture] = null;
                     _drawn[_nextPicture] = picture = await CreatePictureAsync(gpu, _screen!);
                 }
-                if (!await gpu.DrawAsync(image, picture.Picture, s_drawTimeout))
-                {
-                    // The GPU still writes into it.
-                    _drawn[_nextPicture] = null;
-                    picture.Dispose();
-                    throw new JsonRpcException(JsonRpcErrorCodes.DeadlineExceeded, $"The GPU did not finish to draw the image in {s_drawTimeout.TotalSeconds:0} seconds.");
-                }
+                if (!await gpu.DrawAsync(image, picture.Picture, _machine.DrawTimeout)) throw OnGpuTooSlow(gpu);
                 if (await TryShowAsync(picture.Framebuffer)) break;
                 if (_usesLinearPictures) throw new InvalidOperationException($"The screen {_screen!.Info.Name} refuses the pictures of {gpu.Name}.");
 
@@ -338,20 +333,27 @@ internal sealed class DrmCard : DisplayCard
     /// <returns>Why the GPU does not take it, or <see langword="null"/> if it does.</returns>
     private async Task<string?> ImportAsync(AppImage image)
     {
-        if (await GetGpuAsync() is not { } gpu) return "The display has no GPU that can draw the image, and the screen cannot read it itself.";
-        if (image.OnGpu is GpuImage known && known.IsFrom(gpu)) return null;
         image.Use();
         try
         {
-            GpuImage imported = await gpu.ImportAsync(image);
-            image.OnGpu?.Dispose();
-            image.OnGpu = imported;
-            return null;
-        }
-        catch (GraphicsException exception)
-        {
-            if (gpu.IsLost) OnGpuFailed(gpu, exception);
-            return $"The GPU of the display does not take the image: {exception.Message}";
+            for (bool isAgain = false; ; isAgain = true)
+            {
+                if (await GetGpuAsync() is not { } gpu) return "The display has no GPU that can draw the image, and the screen cannot read it itself.";
+                if (image.OnGpu is GpuImage known && known.IsFrom(gpu)) return null;
+                try
+                {
+                    GpuImage imported = await gpu.ImportAsync(image);
+                    image.OnGpu?.Dispose();
+                    image.OnGpu = imported;
+                }
+                catch (GraphicsException exception)
+                {
+                    if (gpu.IsLost) OnGpuFailed(gpu, exception);
+
+                    // While it waited, the image of another app has stopped the GPU.
+                    if (!gpu.IsLost || isAgain) return $"The GPU of the display does not take the image: {exception.Message}";
+                }
+            }
         }
         finally
         {
@@ -365,8 +367,7 @@ internal sealed class DrmCard : DisplayCard
         GpuComposer gpu = (await GetGpuAsync())!;
         try
         {
-            if (!await gpu.ReadAsync((GpuImage)image.OnGpu!, width, height, (y, line) => line.CopyTo(memory.AsSpan()[(y * stride)..]), s_drawTimeout))
-                throw new JsonRpcException(JsonRpcErrorCodes.DeadlineExceeded, "The GPU did not finish to read the image.");
+            if (!await gpu.ReadAsync((GpuImage)image.OnGpu!, width, height, (y, line) => line.CopyTo(memory.AsSpan()[(y * stride)..]), _machine.DrawTimeout)) throw OnGpuTooSlow(gpu);
         }
         catch (GraphicsException exception)
         {
@@ -390,17 +391,22 @@ internal sealed class DrmCard : DisplayCard
     private Task<GpuComposer?> GetGpuAsync()
     {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
+        if (_gpuStart is null)
+        {
+            _lostGpus.RemoveAll(static gpu => gpu.HasEnded);
+            if (_lostGpus.Count >= MaxLostGpus) return Task.FromResult<GpuComposer?>(null);
+        }
         return _gpuStart ??= StartAsync();
 
         async Task<GpuComposer?> StartAsync()
         {
-            string? reason = _isSoftwareGpuAllowed ? null : GpuComposer.WhyNoGpu(_card.Node);
+            string? reason = _machine.IsSoftwareGpuAllowed ? null : GpuComposer.WhyNoGpu(_card.Node);
             try
             {
                 if (reason is null)
                 {
                     long start = _context.Time.GetTimestamp();
-                    GpuComposer gpu = await GpuComposer.StartAsync(_card.Node, _isSoftwareGpuAllowed);
+                    GpuComposer gpu = await GpuComposer.StartAsync(_card.Node, _machine.IsSoftwareGpuAllowed);
                     reason = await WhyNotForScreenAsync(gpu);
                     if (reason is null && !_isDisposed)
                     {
@@ -445,14 +451,26 @@ internal sealed class DrmCard : DisplayCard
     /// <summary>After a reset of the GPU, everything that it knew is gone. The surface that was drawn ends, because its image can be the reason. For the others, the next picture starts the GPU again.</summary>
     private JsonRpcException OnGpuFailed(GpuComposer gpu, GraphicsException exception)
     {
-        _context.Log.Error(exception, "The GPU has failed.");
-        if (gpu.IsLost && gpu == _gpu)
-        {
-            gpu.Dispose();
-            _gpu = null;
-            _gpuStart = null;
-        }
+        if (gpu == _gpu) _context.Log.Error(exception, "The GPU has failed.");
+        if (gpu.IsLost) Replace(gpu);
         return new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The GPU of the display has failed. Create the surface again.", exception);
+    }
+
+    /// <summary>An app can let the GPU wait for its image after the display has looked at it. Only its own surface ends.</summary>
+    private JsonRpcException OnGpuTooSlow(GpuComposer gpu)
+    {
+        Replace(gpu);
+        return new JsonRpcException(JsonRpcErrorCodes.DeadlineExceeded, $"The GPU did not finish the image in {_machine.DrawTimeout.TotalSeconds:0} seconds.");
+    }
+
+    /// <summary>Lets the next image start the GPU again.</summary>
+    private void Replace(GpuComposer gpu)
+    {
+        if (gpu != _gpu) return;
+        gpu.Dispose();
+        _lostGpus.Add(gpu);
+        _gpu = null;
+        _gpuStart = null;
     }
 
     private void DisposePictures()

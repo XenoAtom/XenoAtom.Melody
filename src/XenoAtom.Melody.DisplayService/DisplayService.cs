@@ -43,7 +43,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     private readonly Watched<ScreenInfo[]> _screens = new([]);
     private readonly Watched<string> _order;
     private readonly TaskCompletionSource _hasLooked = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly SemaphoreSlim _capture = new(1);
+    private readonly SemaphoreSlim _capture = new(1), _preparation = new(1);
     private DisplayCard? _card;
     private string? _state;
     private int _lastId;
@@ -167,7 +167,16 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         foreach (AppImage image in images)
         {
             if (image.Memory == ImageMemory.SharedMemory) continue;
-            string? reason = await AskAsync(card.PrepareAsync(image));
+            string? reason;
+            await _preparation.WaitAsync(cancellationToken); // The next picture waits for one image at most, however many the apps bring.
+            try
+            {
+                reason = await AskAsync(card.PrepareAsync(image));
+            }
+            finally
+            {
+                _preparation.Release();
+            }
             if (card != _presenter.Card) throw CreateCardChanged();
             if (reason is not null) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, reason);
         }

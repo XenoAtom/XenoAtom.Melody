@@ -575,6 +575,16 @@ public sealed class DisplayServiceTests
     }
 
     [TestMethod]
+    public async Task ManyImagesOfAGpu_AreMadeKnownOneByOne()
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        List<TestSurface> surfaces = [];
+        for (uint i = 1; i <= 4; i++) surfaces.Add(await display.CreateSurfaceAsync(i));
+        await Task.WhenAll(surfaces.Select(static surface => surface.AttachAsync(memory: ImageMemory.DmaBuf)));
+        Assert.AreEqual(1, display.Card!.MostPreparations, "The pictures of the others have to wait for all of them.");
+    }
+
+    [TestMethod]
     public async Task Pictures_NeedThePermission()
     {
         await using TestDisplay display = await TestDisplay.StartAsync();

@@ -24,7 +24,7 @@ internal sealed class FakeMachine(ServiceContext context, TestDisplay test) : Di
     /// <summary>Creates a descriptor. On Linux it has to be a real one, because each message copies it.</summary>
     internal static OwnedFd CreateDescriptor() => LinuxRuntimeInfo.IsSupportedLinuxTarget ? MemFd.Create("test"u8, MemFdFlags.CloExec).ThrowIfError("memfd") : OwnedFd.CreateForTesting(Interlocked.Increment(ref s_number), static _ => 0);
 
-    internal override BufferInfo Inspect(OwnedFd buffer, ImageMemory memory) => new(1L << 30, FileSeals.Shrink | FileSeals.Grow, (0, 0, (ulong)buffer.DangerousGetRawFd()));
+    internal override BufferInfo Inspect(OwnedFd buffer, ImageMemory memory) => new(2L << 20, FileSeals.Shrink | FileSeals.Grow, (0, 0, (ulong)buffer.DangerousGetRawFd()));
 
     internal override async ValueTask WaitUntilFinishedAsync(AppImage image, OwnedFd? rendered, CancellationToken cancellationToken) => await test.WaitUntilFinished(image, cancellationToken);
 

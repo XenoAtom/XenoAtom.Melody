@@ -126,7 +126,8 @@ public sealed class SurfaceTable
             if (Inspect(plane, image.Memory, index).Identity != buffer.Identity) throw Refuse($"The parts of image {index} are not in the same memory.");
         }
 
-        long bytes = isLinear ? (long)image.Planes[0].Stride * image.Height : buffer.Size;
+        // The display keeps a whole buffer of a GPU alive. The memory of a file counts for the app itself, which can have several images in one file.
+        long bytes = image.Memory == ImageMemory.DmaBuf ? buffer.Size : (long)image.Planes[0].Stride * image.Height;
         ref Usage usage = ref CollectionsMarshal.GetValueRefOrAddDefault(_apps, user, out _);
         if (usage.Images >= Limits.Images) throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"An app can have {Limits.Images} images.");
         if (usage.Bytes + bytes > Limits.Bytes) throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"The images of an app can have {Limits.Bytes >> 20} MiB together.");

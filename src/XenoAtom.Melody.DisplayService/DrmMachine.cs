@@ -18,6 +18,11 @@ namespace XenoAtom.Melody.DisplayService;
 /// <param name="isSoftwareGpuAllowed">Whether the display also draws with a driver that uses the CPU. Only tests do it, because a copy is faster.</param>
 internal sealed class DrmMachine(ServiceContext context, bool isSoftwareGpuAllowed = false) : DisplayMachine
 {
+    /// <summary>Gets or sets how long the GPU of the display can need for one image. A good one needs less than a refresh.</summary>
+    internal TimeSpan DrawTimeout { get; set; } = TimeSpan.FromSeconds(2);
+
+    internal bool IsSoftwareGpuAllowed => isSoftwareGpuAllowed;
+
     internal override BufferInfo Inspect(OwnedFd buffer, ImageMemory memory) => BufferInspector.Inspect(buffer, memory);
 
     internal override async ValueTask WaitUntilFinishedAsync(AppImage image, OwnedFd? rendered, CancellationToken cancellationToken)
@@ -107,7 +112,7 @@ internal sealed class DrmMachine(ServiceContext context, bool isSoftwareGpuAllow
     {
         try
         {
-            return await Task.Run(open) is { } card ? new DrmCard(context, card, isSoftwareGpuAllowed) : null;
+            return await Task.Run(open) is { } card ? new DrmCard(context, this, card) : null;
         }
         catch (InvalidOperationException exception)
         {

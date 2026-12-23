@@ -21,9 +21,6 @@ namespace XenoAtom.Melody.Graphics.Screens;
 /// </remarks>
 public sealed class GpuComposer : IDisposable
 {
-    /// <summary>How long the GPU can need for the pictures of before. The kernel resets it earlier when it hangs.</summary>
-    private static readonly TimeSpan BusyTimeout = TimeSpan.FromSeconds(30);
-
     private const PixelFormat PictureFormat = PixelFormat.B8_G8_R8_A8_UNorm;
     private const GraphicsFeatures UsedFeatures = GraphicsFeatures.ExternalMemoryDmaBuf | GraphicsFeatures.DrmFormatModifier | GraphicsFeatures.ForeignQueueFamily;
 
@@ -42,9 +39,8 @@ public sealed class GpuComposer : IDisposable
     private GraphicsDevice _device = null!;
     private CommandBuffer _commands = null!;
     private Pipeline _pipeline = null!;
-    private SubmissionToken _last;
 
-    private volatile bool _isLost;
+    private volatile bool _isLost, _hasEnded;
     private bool _isDisposed;
 
     private GpuComposer(DrmNodeInfo card, bool isSoftwareAllowed, TaskCompletionSource<GpuComposer> started)
@@ -58,8 +54,14 @@ public sealed class GpuComposer : IDisposable
     /// <summary>Gets the layouts of images that the GPU can read, for each format.</summary>
     public IReadOnlyDictionary<DrmPixelFormat, ulong[]> Formats { get; private set; } = new Dictionary<DrmPixelFormat, ulong[]>();
 
-    /// <summary>Gets whether the GPU does not work anymore. The composer and all its images have to be made again.</summary>
+    /// <summary>
+    /// Gets whether the GPU has failed, or has not finished in time. The composer and all its images have to be made again. The kernel lets each program wait for its own images: a program that waits for the
+    /// image of an app that never finishes would not draw anything else either, and a new composer does not wait.
+    /// </summary>
     public bool IsLost => _isLost;
+
+    /// <summary>Gets whether the composer has given back everything. After <see cref="Dispose"/>, it can still wait for the GPU.</summary>
+    internal bool HasEnded => _hasEnded;
 
     /// <summary>Says why a card has no GPU, without the cost of loading a driver.</summary>
     /// <param name="card">The card.</param>
@@ -165,7 +167,7 @@ public sealed class GpuComposer : IDisposable
     /// <param name="image">The image. It has to be in use until the task ends.</param>
     /// <param name="picture">The picture. No screen may show it.</param>
     /// <param name="timeout">How long the GPU can need for it.</param>
-    /// <returns><see langword="false"/> if the time is over. Then the GPU still reads the image and writes the picture until another call has ended.</returns>
+    /// <returns><see langword="false"/> if the time is over. Then <see cref="IsLost"/> is <see langword="true"/>.</returns>
     /// <exception cref="GraphicsException">The GPU has failed.</exception>
     public Task<bool> DrawAsync(GpuImage image, GpuPicture picture, TimeSpan timeout)
     {
@@ -173,16 +175,14 @@ public sealed class GpuComposer : IDisposable
         ArgumentNullException.ThrowIfNull(picture);
         return RunAsync(() =>
         {
-            WaitForLast();
             Record(image.Texture, picture.Framebuffer);
             _commands.End();
-            _last = _device.Submit(new SubmitDescription
+            return Submit(timeout, new SubmitDescription
             {
                 CommandBuffers = [_commands],
                 AcquiredTextures = [new(image.Texture, Outside), new(picture.Texture, ExternalTextureState.Discarded)],
                 ReleasedTextures = [new(image.Texture, Outside), new(picture.Texture, Outside)],
             });
-            return _last.Wait(timeout);
         });
     }
 
@@ -192,7 +192,7 @@ public sealed class GpuComposer : IDisposable
     /// <param name="height">The height of the result in pixels.</param>
     /// <param name="write">Gets each line, with its number: blue, green, red and an unused byte. The thread of the composer calls it.</param>
     /// <param name="timeout">How long the GPU can need for it.</param>
-    /// <returns><see langword="false"/> if the time is over.</returns>
+    /// <returns><see langword="false"/> if the time is over. Then <see cref="IsLost"/> is <see langword="true"/>.</returns>
     /// <exception cref="GraphicsException">The GPU has failed.</exception>
     public Task<bool> ReadAsync(GpuImage image, int width, int height, GpuLineWriter write, TimeSpan timeout)
     {
@@ -200,15 +200,13 @@ public sealed class GpuComposer : IDisposable
         ArgumentNullException.ThrowIfNull(write);
         return RunAsync(() =>
         {
-            WaitForLast();
             using Texture picture = _device.CreateTexture(Describe(width, height, PictureFormat, TextureUsage.RenderTarget));
             using Framebuffer framebuffer = _device.CreateFramebuffer(new FramebufferDescription(null, picture));
             using Texture readable = _device.CreateTexture(Describe(width, height, PictureFormat, TextureUsage.Staging));
             Record(image.Texture, framebuffer);
             _commands.CopyTexture(picture, readable);
             _commands.End();
-            _last = _device.Submit(new SubmitDescription { CommandBuffers = [_commands], AcquiredTextures = [new(image.Texture, Outside)], ReleasedTextures = [new(image.Texture, Outside)] });
-            if (!_last.Wait(timeout)) return false;
+            if (!Submit(timeout, new SubmitDescription { CommandBuffers = [_commands], AcquiredTextures = [new(image.Texture, Outside)], ReleasedTextures = [new(image.Texture, Outside)] })) return false;
 
             MappedResourceView<byte> pixels = _device.Map<byte>(readable, MapMode.Read);
             try
@@ -270,6 +268,7 @@ public sealed class GpuComposer : IDisposable
         {
             foreach (IDisposable texture in _textures) texture.Dispose();
             for (int i = _resources.Count - 1; i >= 0; i--) _resources[i].Dispose();
+            _hasEnded = true;
         }
     }
 
@@ -344,10 +343,11 @@ public sealed class GpuComposer : IDisposable
         _commands.Draw(3);
     }
 
-    /// <summary>Waits for a picture that has taken too long. Its image is to blame for it, and not the next one.</summary>
-    private void WaitForLast()
+    private bool Submit(TimeSpan timeout, in SubmitDescription work)
     {
-        if (!_last.Wait(BusyTimeout)) throw new GraphicsDeviceLostException();
+        if (_device.Submit(work).Wait(timeout)) return true;
+        _isLost = true;
+        return false;
     }
 
     private Task<T> RunAsync<T>(Func<T> action)
@@ -358,6 +358,7 @@ public sealed class GpuComposer : IDisposable
         {
             try
             {
+                if (_isLost) throw new GraphicsDeviceLostException();
                 completion.SetResult(action());
             }
             catch (Exception exception)

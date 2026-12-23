@@ -65,7 +65,7 @@ public sealed unsafe class CardScreen : IDisposable
         HasPointer = libdrm.drmModeSetCursor2(lease.RawFd, _crtc, 0, 0, 0, 0, 0) == 0;
 
         // Without a fence of its own, a commit would wait for whatever the app has put on the buffer.
-        Formats = output.AtomicProperties.SupportsInFence && card.Node.SupportsPrime ? output.PrimaryPlane.FormatsWithModifiers : DrmFormatModifierSet.Empty;
+        Formats = output.AtomicProperties.SupportsInFence && card.GetSignaledFence() is not null ? output.PrimaryPlane.FormatsWithModifiers : DrmFormatModifierSet.Empty;
     }
 
     /// <summary>Gets the name, the size and the speed of the screen.</summary>

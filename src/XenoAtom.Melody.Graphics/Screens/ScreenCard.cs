@@ -154,7 +154,7 @@ public sealed unsafe class ScreenCard : IDisposable
     /// <remarks>
     /// An app can put an unfinished fence on its buffer at any time, and a commit would wait for it, with the screen of everybody. But the kernel ignores the fences of a buffer when a commit brings one itself.
     /// </remarks>
-    /// <returns>The fence, or <see langword="null"/> when the card cannot share buffers. Then it cannot show those of apps either.</returns>
+    /// <returns>The fence, or <see langword="null"/> when the card cannot make one. Then it must not show the images of apps itself.</returns>
     internal OwnedFd? GetSignaledFence()
     {
         if (_signaledFence is not null) return _signaledFence;
