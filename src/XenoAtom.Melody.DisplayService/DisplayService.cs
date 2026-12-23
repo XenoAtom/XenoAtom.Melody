@@ -62,7 +62,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         _stack = new SurfaceStack<Surface>(_order.Value.Split('\n', StringSplitOptions.RemoveEmptyEntries));
         _router = new InputRouter { OnNextSurface = ShowNextSurface, OnPointerMoved = () => _pointer!.OnChanged() };
         _presenter = new Presenter(context, _stack) { GetPointer = GetPointer, OnCardChanged = OnCardChanged, OnShown = OnShown };
-        _pointer = new PointerPresenter(context, _presenter) { GetPointer = () => GetPointer(_router!.Focused) };
+        _pointer = new PointerPresenter(context, _presenter) { GetPointer = () => GetPointer(_router!.Focused), OnRefused = OnPointerRefused };
     }
 
     internal Logger Log => _context.Log;
@@ -252,21 +252,35 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         return picture is null ? null : new Pointer(position.X, position.Y, picture);
     }
 
+    /// <summary>From the presenter of the pointer: the CPU has to draw it, and it can only draw into a copy of an image.</summary>
+    private void OnPointerRefused()
+    {
+        Log.Warn($"The card {_presenter.Card!.ToString()} does not take the picture of the pointer. From now on, the CPU draws it into each picture of the screen.");
+        EndGpuSurfaces(new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The display only copies images in shared memory from now on, because the card does not draw the cursor. Create the surface again."));
+    }
+
+    /// <summary>Ends the surfaces with images that cannot be shown anymore. Their apps create them again, like after a crash.</summary>
+    private void EndGpuSurfaces(JsonRpcException reason)
+    {
+        foreach (Surface surface in _surfaces.ToArray())
+        {
+            if (surface.Images.HasGpuMemory) surface.End(reason);
+        }
+    }
+
     /// <summary>From the presenter, between two pictures.</summary>
     private void OnCardChanged()
     {
         DisplayCard? card = _presenter.Card;
         if (card != _card)
         {
-            // Only the card of before knows their images. The apps create their surfaces again, like after a crash.
-            foreach (Surface surface in _surfaces.ToArray())
-            {
-                if (surface.Images.HasGpuMemory) surface.End(CreateCardChanged());
-            }
+            // Only the card of before knows their images.
+            EndGpuSurfaces(CreateCardChanged());
             _card = card;
         }
 
         string state = card is null ? "There is no card that can show something." : $"The card {card} has {(card.Screen is { } monitor ? $"the screen {monitor.Name} with {monitor.Width} x {monitor.Height} pixels at {monitor.RefreshRate:0.##} Hz" : "no monitor")}.";
+        if (card is { Screen: not null, DrawsPointer: true }) state += " It has no cursor, so the CPU draws it into each picture.";
         if (state != _state) Log.Info(state);
         _state = state;
 

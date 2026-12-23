@@ -18,6 +18,9 @@ internal sealed class PointerPresenter(ServiceContext context, Presenter present
     /// <summary>Gets what says where the pointer is and how it looks now, or <see langword="null"/> without one.</summary>
     internal required Func<Pointer?> GetPointer { get; init; }
 
+    /// <summary>Gets what is called when the card does not draw the pointer anymore, so that the CPU does it from now on.</summary>
+    internal required Action OnRefused { get; init; }
+
     /// <summary>Tells that the pointer or the screen can be another one.</summary>
     internal void OnChanged() => _changed.Set();
 
@@ -38,7 +41,8 @@ internal sealed class PointerPresenter(ServiceContext context, Presenter present
                     if (hasNewPicture) await Task.Delay(GetPause(screen), context.Time, stopping);
                     continue;
                 }
-                context.Log.Warn($"The card {card.ToString()} does not take the picture of the pointer. From now on, the CPU draws it into each picture of the screen.");
+                if (card != presenter.Card) continue; // It is gone, which says nothing about the next one.
+                OnRefused();
             }
             if (pointer != presenter.DrawnPointer) presenter.Refresh();
         }

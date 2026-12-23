@@ -171,6 +171,7 @@ public sealed class CursorTests
         await display.Card!.NextAsync();
         await display.Input.SendAsync(new InputEvent(1, Pointer: s_middle));
         Assert.AreEqual((0u, 0), await display.Card.NextAsync());
+        Assert.HasCount(1, display.Log.Where(static line => line.Contains("It has no cursor, so the CPU draws it")));
         Assert.AreEqual(GetPointer(320, 240, CursorShape.Arrow), display.Card.Pointers.Last(), "Where no surface is, it is the arrow.");
         await using TestSurface one = await display.CreateSurfaceAsync(1), two = await display.CreateSurfaceAsync(2);
         await one.SetCursorAsync(CursorShape.Hand);
@@ -196,10 +197,13 @@ public sealed class CursorTests
     {
         await using TestDisplay display = await TestDisplay.StartAsync();
         await using TestSurface app = await display.ShowSurfaceAsync(1);
+        await using TestSurface buffers = await display.CreateSurfaceAsync(2);
+        await buffers.AttachAsync(memory: ImageMemory.DmaBuf);
         while (display.Card!.HasNext) await display.Card.NextAsync();
         display.Card.RefusesPointer = true;
         await display.Input.SendAsync(new InputEvent(1, Pointer: s_middle));
         Assert.AreEqual((1u, 1), await display.Card.NextAsync());
+        Assert.AreEqual(JsonRpcErrorCodes.Unavailable, (await buffers.WaitForEndAsync()).Code, "The CPU cannot draw into the image of a GPU.");
         Assert.AreEqual(GetPointer(320, 240, CursorShape.Arrow), display.Card.Pointers.Last());
         await app.SetCursorAsync(CursorShape.Text);
         Assert.AreEqual((1u, 1), await display.Card.NextAsync());
