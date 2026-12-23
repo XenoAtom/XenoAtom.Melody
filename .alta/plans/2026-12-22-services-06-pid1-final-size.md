@@ -187,7 +187,7 @@ To leave it, `melody.services` gets one more method. PID 1 then forgets the fail
 Task StartGenerationAsync(string? generation, CancellationToken cancellationToken = default);
 ```
 
-**After kernel panics:** three boots in a row that ended with a panic lead to `rescue`. A fourth one leads to the console, before any other driver is loaded, because the panic may come from a driver.
+**After failed boots:** three boots in a row that ended with a kernel panic lead to `rescue`. A fourth one leads to the console, before any other driver is loaded, because the panic may come from a driver. A hang, or a panic that the firmware cannot store, leaves no trace. So the boot record counts each start until the system works, and the same limits hold for this number.
 
 ### The console of PID 1
 
@@ -246,6 +246,7 @@ The steps 1 to 4 have two parts, because PID 1 does the work until System starts
 | `A_crash_shows_both_stacks` | `test.probe` crashes once with an exception: the C# stacks and the dump are one report. Once in native code: the report has the dump. |
 | `A_broken_system_ends_in_rescue_mode` | `system-start-normal`: `ILog` answers, `ICrash` shows the three crashes that happened before its service ran, the machine has its address, and `StartGenerationAsync` tries the normal target again. A start without the switch is normal. |
 | `A_broken_rescue_ends_in_the_console` | `system-start` for all: the prompt `melody-rescue> `, then `status`, `log` and `poweroff` |
+| `A_machine_that_never_starts_does_not_restart_for_ever` | PID 1 hangs, or ends, in each start, and the firmware keeps nothing: twice more, then `rescue`, then the console |
 | `The_console_works_on_a_PC_with_a_USB_keyboard` | UEFI, a VGA card and `console=tty0`: the console is on the screen and takes the keys of a USB keyboard that is plugged in later. Once without a system image, and once after four kernel panics, the last one in the rescue mode |
 | `A_new_device_gets_its_rights` | A USB mouse is added over QMP (`device_add`): `IDevices` reports it, and its file has the group `input` and mode 0660 |
 | `Crash_and_device_services_can_restart` | Both are killed. A crash and a new device right after that are not lost. |
