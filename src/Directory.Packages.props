@@ -34,7 +34,6 @@
     <PackageVersion Include="LTRData.DiscUtils.Core" Version="1.0.47" />
     <PackageVersion Include="LTRData.DiscUtils.Fat" Version="1.0.47" />
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
-    <PackageVersion Include="ModelContextProtocol" Version="2.5.0" />
     <PackageVersion Include="ModelContextProtocol.Core" Version="2.5.0" />
     <PackageVersion Include="XenoAtom.UnixTools" Version="2.0.0" />
   </ItemGroup>

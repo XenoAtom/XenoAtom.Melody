@@ -62,9 +62,9 @@ Missing tracepoints produce a warning, not a change to confinement.
 
 Build each of System, DemoApp and System.Tests with `-c Release -warnaserror`, then
 run `dotnet test src/XenoAtom.Melody.System.Tests/XenoAtom.Melody.System.Tests.csproj -c Release --no-build`
-from the repository root. Tests include headless rendering, MCP client wire
-round-trips, blocked/failed response flushes, policy and cancellation regressions,
-and tracked-descriptor cleanup. Linux-only tests exercise actual memfd/SCM_RIGHTS
+from the repository root. Tests include headless rendering, blocked/failed response
+flushes, policy and cancellation regressions, and tracked-descriptor cleanup.
+Linux-only tests exercise actual memfd/SCM_RIGHTS
 and descriptor-relative directory setup; Windows skips those tests.
 
 Headless tests do not qualify Linux DRM/CRTC restoration, VT handoff, virtio-serial

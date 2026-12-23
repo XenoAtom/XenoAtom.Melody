@@ -243,7 +243,7 @@ The test without a network card (plan 7) and those that look at the time before 
 - [x] 4. **`XenoAtom.Melody.Remote`:** `MelodyDevice`, upload, `DeployAsync` with new connection and confirmation. Its provider returns a `JsonRpcConnection` that opens the WebSocket itself (`XenoAtom.JsonRpc` 0.4.0). The function that opens it tries again until it works, first after 50 ms and later once a second, so a call waits for a machine that still boots until its own deadline. Only a refusal, such as another key, ends it at once: with an error that has a code. Then `vm.Open<T>()` uses it.
 - [x] 5. **Deployment in System:** `DeploymentManager` with the steps above, first without Linux calls and with a fake clock, then the folder in memory, and generations. The builder command `generation`.
 - [x] 6. **`XenoAtom.Melody.Tool`:** the commands. Each prints from a data type, so that `--json` and MCP give the same. `dev` registers its VM.
-- [ ] 7. **`melody mcp`.** Delete `XenoAtom.Qmp.McpServer` (open).
+- [x] 7. **`melody mcp`.** Delete `XenoAtom.Qmp.McpServer`.
 - [x] 8. **SDK:** the two targets, the packages with their committed list (`Packages.txt`), a service outside of the repository that needs only the packages, also in a VM with `dotnet run`.
 - [ ] 9. **Delete** both serial ports, and add `melody.selfhost`. Open: the port `org.xenoatom.melody.dev` and `melody.selfhost`, which need the `SystemCompiler` of plan 6.
 - [ ] 10. **Documents.** New: `doc/02-services/04-from-the-pc.md` with one path from an empty folder to a running service. Changed: the guide of plan 4, `06-build-qemu-and-mcp.md` (tools), `04-capabilities-and-security.md` (this access), `01-architecture.md`, `readme.md`.

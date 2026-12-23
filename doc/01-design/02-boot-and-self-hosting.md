@@ -226,7 +226,7 @@ flowchart LR
 
 In a stateless boot the database is in memory, and lost at the restart. So is it in the setup mode. The normal system then starts a new database on the new disk, with all messages of this boot that the kernel log still has, also those of the setup mode.
 
-In the [console of PID 1](#setup-and-rescue-mode), `log` reads the kernel log and works without the service. It shows the last 100 messages of this boot: what PID 1, Stage 2 and the kernel said before the failure. `log warnings` shows only warnings and errors. The console has no access to the boots before: the rescue mode has it with the contract `ILog`, and the normal system also with the operation `logs` of the development channel, which is the tool [`guest_logs`](06-build-qemu-and-mcp.md#qmp-and-mcp).
+In the [console of PID 1](#setup-and-rescue-mode), `log` reads the kernel log and works without the service. It shows the last 100 messages of this boot: what PID 1, Stage 2 and the kernel said before the failure. `log warnings` shows only warnings and errors. The console has no access to the boots before. The rescue mode and the normal system have it with the contract `ILog`: on the PC, `melody logs --boot -1` shows the boot before this one, and the tool `service_log` does the same [for an agent](06-build-qemu-and-mcp.md#qmp-and-mcp).
 
 ### Failures of PID 1
 

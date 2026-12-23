@@ -82,7 +82,6 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Melody.System` / `.Tests` | Stage 2 CoreCLR OS Core: [service manager](../02-services/02-service-manager.md) and broker, display/input host, offline `.NET 11` SDK self-test, confined app launcher, and virtio-serial guest dev channel |
 | `XenoAtom.Melody.DemoApp` | Capability-confined V1b sample application: verifies the sealed `memfd` surface handoff and the sandbox denial, then shows a live 3D scene rendered with `XenoAtom.Graphics` |
 | `XenoAtom.Qmp` / `.Tests` | Pure C# AOT-compatible QMP framing, negotiation, correlated commands, events, and pure-C# PPM→PNG fallback; no Melody guest protocol |
-| `XenoAtom.Qmp.McpServer` / `.Tests` | Host MCP server built on official `ModelContextProtocol` 2.5.0 (`vm_*`, `guest_*` tools over stdio) |
 | `XenoAtom.Melody.Builder` / `.Tests` | Pure C# CLI (`dev`, `usb`, `build`, `run`, `fetch`, `lock`, `verify-lock`, `build-shim`, `pack`), SHA-256 cache, Alpine `.apk` extractor, `mkinitfs`-style module planner, ELF64 auditor, Zig cross-builder (`NativeAotCrossBuilder` + `NativeShimBuilder`), CPIO/GPT/FAT32 packers, and cross-host QEMU runner/provisioner |
 
 Do not put `QemuProcess`, source sync, or Melody telemetry in the protocol-only `XenoAtom.Qmp` library.
@@ -97,7 +96,7 @@ Do not put `QemuProcess`, source sync, or Melody telemetry in the protocol-only 
 | `XenoAtom.Melody.Services` | Root: what a service uses; `.Control`: the contracts between System and the process of a service; `.Generated`: for generated code |
 | `XenoAtom.Melody.Contracts` | Root: all contracts and their types |
 | `XenoAtom.Melody.Graphics` | Root: swapchain factory, blitting, diagnostic UI; `.Drm`, `.Vulkan`, `.Compositor` |
-| Host tools (`Builder`, `Qmp`, `Qmp.McpServer`) | Match assembly names (`XenoAtom.Melody.Builder.{Alpine,Cache,Dev,Disk,Elf,Image,Initramfs,Kernel,Native,Packaging,Qemu,Runtime,Substrate}`) |
+| Host tools (`Builder`, `Qmp`) | Match assembly names (`XenoAtom.Melody.Builder.{Alpine,Cache,Dev,Disk,Elf,Image,Initramfs,Kernel,Native,Packaging,Qemu,Runtime,Substrate}`) |
 
 Use JSON + source-generated `System.Text.Json` for manifests; no extra configuration parser. There is no library for the network: programs use the sockets of .NET, and `XenoAtom.Linux.Net` covers Unix sockets, uevents and rtnetlink.
 
@@ -109,7 +108,7 @@ Use JSON + source-generated `System.Text.Json` for manifests; no extra configura
 | Distributed user apps | Framework-dependent packages under `/melody/apps/<id>/` shipping only their entry `.dll`, `.runtimeconfig.json` (referencing `XenoAtom.Melody.App`), trimmed `.deps.json`, app-private dependencies, and `melody-app.json`; self-contained/NativeAOT apps also supported under the same sandbox |
 | Optional guest SDK | Pinned `.NET 11.0.101` Linux musl SDK (optional developer workload for opt-in `melody.mode=selfhost` builds; omitted from standard runtime-only OS images) |
 | Native substrate | Pinned Alpine Linux `v3.25` packages (`substrate.lock.json`): `linux-lts` / `linux-virt` `7.3.10-r0`, `musl 1.2.6`, `libgcc`/`libstdc++ 15.2.0`, `icu 78.3`, `openssl 3.5.10`, `sqlite-libs 3.54.1`, `mesa 26.3.2`, `llvm23-libs 23.1.6`, `libdrm 2.4.134`, `vulkan-loader 1.4.360` |
-| Host tooling | `XenoAtom.UnixTools` 2.0.0 (`Cpio`, `Erofs`, `Tar`), `LibObjectFile` 2.4.0 (ELF64 inspection), `XenoAtom.CommandLine`, `LTRData.DiscUtils.Core`/`.Fat`, official `ModelContextProtocol` 2.5.0, Zig `0.14.0`; never implicitly copied into OS services |
+| Host tooling | `XenoAtom.UnixTools` 2.0.0 (`Cpio`, `Erofs`, `Tar`), `LibObjectFile` 2.4.0 (ELF64 inspection), `XenoAtom.CommandLine`, `LTRData.DiscUtils.Core`/`.Fat`, official `ModelContextProtocol.Core` 2.5.0, Zig `0.14.0`; never implicitly copied into OS services |
 
 `substrate.lock.json` records SHA-256/SHA-512 hashes, authenticated HTTPS origins, transitive dependency closures, licenses, and provenance. `SubstrateLockManager.UpdateAsync` re-resolves closures strictly from root packages so obsolete transitive packages are dropped cleanly across Alpine release upgrades.
 

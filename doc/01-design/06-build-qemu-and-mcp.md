@@ -195,21 +195,22 @@ string status = await again.Console.RunAsync("status");
 
 `XenoAtom.Qmp`: source-generated JSON, negotiation, command IDs, interleaved events, bounded framing, cancellation/timeouts, disconnect and schema discovery. Stream reads may split/combine messages.
 
-Use official `ModelContextProtocol`: **2.5.0**, published **2026-12-18**, verified **2026-12-20**.[^mcp] Recheck at implementation and pin, never float. Start with stdio/stderr-only logs; authenticated HTTP is optional.
+`melody mcp` is the MCP server for agents, over its standard input and output. It is a part of the command `melody`, so an agent does with the same code what a person does with a command. It uses the official package `ModelContextProtocol.Core`.[^mcp]
 
-| Tools | Behavior |
+| Tools | What they are for |
 | :--- | :--- |
-| `vm_start`, `vm_stop`, `vm_reset` | Typed VM profile/lifecycle; no arbitrary host command execution |
-| `vm_screenshot` | QMP `screendump` to a runner-owned file; PNG when supported, otherwise PPM conversion; return MCP image |
-| `vm_key`, `vm_type`, `vm_pointer` | Key/button state and display-aware coordinates; text typing is layout-dependent, not arbitrary Unicode injection |
-| `vm_console_read` | Bounded serial log with cursor/truncation reporting |
-| `guest_inspect` | Versioned telemetry, generation, service/graphics state and optional UI tree |
-| `guest_logs` | The latest messages of a boot from the [log service](02-boot-and-self-hosting.md#log-service): `boot` (0 for this one, -1 for the one before), `warningsOnly`, `count` (at most 1000) |
-| `guest_sync`, `guest_rebuild` | Dev-only bounded file transfer into a staging tree, hash/commit acknowledgement; `guest_rebuild` requires `melody.mode=selfhost` (with `melody.prebuilt=0`) or an explicit custom executor |
+| `device_list`, `device_status`, `device_claim`, `device_release`, `device_power`, `device_console` | The machines that this PC knows, and who changes something on them. `device_console` also works when a VM does not answer |
+| `service_list`, `service_why`, `service_log`, `service_restart`, `service_settings`, `service_set`, `service_deploy`, `service_undeploy` | The services, and new versions of them and of System |
+| `contract_list`, `contract_describe`, `contract_call` | Any contract of a machine, so a new service needs no new tool |
+| `crash_list`, `crash_get`, `boot_trace` | Why something has failed, and when each service has started |
+| `screen_capture`, `screen_key`, `screen_type`, `screen_pointer` | The screen, the keyboard and the pointer of a VM, over QMP |
 
-Qualify `screendump` for each display/headless backend; success alone is not proof of scanout.[^qmp] Test changing pixels/input and distinguish guest readback from display capture.
+- **What a tool offers:** [`McpTools.txt`](../../src/XenoAtom.Melody.Tool.Tests/McpTools.txt) has each tool with its description and parameters. A test compares it with the server, so that a change of them is seen.
+- **Answers:** A tool gives the same data as the command with `--json`. A tool that changes something also gives the messages that it has caused, and an error names the tool that helps. Each answer says that its texts come from the machine, so that an agent does not take a message of a service for an instruction.
+- **Text of `screen_type`:** The keys are those of a US keyboard. It is no way to enter any Unicode text.
+- **Pictures:** Qualify `screendump` for each display/headless backend; success alone is not proof of scanout.[^qmp] Test changing pixels/input and distinguish guest readback from display capture.
 
-The dev channel is admin-equivalent: enable explicitly, bind to the VM session, reject path/link escapes and oversized transfers, snapshot updates atomically. Non-dev images expose neither source sync, nor unauthenticated rebuild, nor the operation `update` of the boot tests, which no MCP tool offers.
+The development channel, a virtio-serial port with a protocol of its own, stays for the sources of `melody.mode=selfhost` until they have a contract. It gives full control over the machine, only a development image opens it, and no tool of the PC uses it any more.
 
 ## Milestones and Acceptance Gates
 
