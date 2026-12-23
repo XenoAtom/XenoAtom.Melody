@@ -246,6 +246,10 @@ Outside of this repository, the SDK is a package, and its name replaces the two 
 
 No package is published yet. `dotnet pack src -c Release -o <folder>` makes them, and the `nuget.config` of your project then names this folder as a source.
 
+### 6. On a machine
+
+`dotnet run --device melody-vm` builds the service and runs it on a machine, without a new image. [Developing From the PC](04-from-the-pc.md) shows the whole path.
+
 ## The Life of a Service
 
 | Moment | What happens |

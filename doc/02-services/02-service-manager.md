@@ -192,7 +192,7 @@ When only System ends, for example after a crash, the kernel ends all its servic
 
 ## Why Does It Not Run?
 
-The contract `IServices` (`melody.services`, in `XenoAtom.Melody.Contracts`) answers this question:
+On the PC, `melody services why <service>` [answers this question](04-from-the-pc.md#look-at-the-machine), and `melody boot` shows when each service has started. Both ask the contract `IServices` (`melody.services`, in `XenoAtom.Melody.Contracts`):
 
 | Method | Answers |
 | :--- | :--- |

@@ -247,7 +247,7 @@ The test without a network card (plan 7) and those that look at the time before 
 - [x] 7. **`melody mcp`.** Delete `XenoAtom.Qmp.McpServer`.
 - [x] 8. **SDK:** the two targets, the packages with their committed list (`Packages.txt`), a service outside of the repository that needs only the packages, also in a VM with `dotnet run`.
 - [ ] 9. **Delete** both serial ports, and add `melody.selfhost`. Open: the port `org.xenoatom.melody.dev` and `melody.selfhost`, which need the `SystemCompiler` of plan 6.
-- [ ] 10. **Documents.** New: `doc/02-services/04-from-the-pc.md` with one path from an empty folder to a running service. Changed: the guide of plan 4, `06-build-qemu-and-mcp.md` (tools), `04-capabilities-and-security.md` (this access), `01-architecture.md`, `readme.md`.
+- [x] 10. **Documents.** New: `doc/02-services/04-from-the-pc.md` with one path from an empty folder to a running service. Changed: the guide of plan 4, `06-build-qemu-and-mcp.md` (tools), `04-capabilities-and-security.md` (this access), `01-architecture.md`, `readme.md`.
 
 ## How it is verified
 

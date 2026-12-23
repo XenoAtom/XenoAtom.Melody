@@ -17,6 +17,7 @@
 - **`XenoAtom.Melody.NetworkService`** & **`XenoAtom.Melody.TimeService`** — Services that [give the network cards an address and set the clock](doc/02-services/03-network-and-time.md), with DHCP and SNTP clients of their own.
 - **`XenoAtom.Melody.StorageService`** — Service that [prepares the disk of Melody](doc/01-design/02-boot-and-self-hosting.md#preparing-a-disk) at the first start, and never erases data without permission.
 - **`XenoAtom.Melody.DevicesService`** — Service that [finds the devices, loads their drivers and decides who can open them](doc/01-design/02-boot-and-self-hosting.md#devices-service).
+- **`XenoAtom.Melody.Tool`**, **`XenoAtom.Melody.Remote`** & **`XenoAtom.Melody.DevlinkService`** — The command `melody` and its MCP server, the library behind both, and the service that lets the paired PC in: [develop from the PC](doc/02-services/04-from-the-pc.md) on a running machine.
 - **`XenoAtom.Melody.Graphics`** — Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain` cross-host baseline, qualified `GbmVulkanSwapchain` zero-copy `dma-buf` path, interactive V1 diagnostic console UI, and V1b client surface protocol).
 - **`XenoAtom.Melody.System`** & **`XenoAtom.Melody.DemoApp`** — Stage 2 CoreCLR OS Core ([service manager](doc/02-services/02-service-manager.md), broker, display/input host, guest telemetry) and a distributed capability-confined V1b app under `/melody/apps/melody.demo/` reusing the layered `/usr/dotnet/shared/XenoAtom.Melody.App/` shared framework. The demo and the offline build worker each see only their own grants; Stage 2 keeps the system view. The demo verifies [its mount namespace, Landlock and seccomp](doc/01-design/04-capabilities-and-security.md#component-file-view) at startup and renders a spinning cube with `XenoAtom.Graphics` on the dashboard.
 - **`XenoAtom.Qmp`** — Pure C# AOT-compatible QEMU Machine Protocol client (with pure-C# PPM→PNG fallback).
@@ -31,6 +32,14 @@ dotnet run --project src/XenoAtom.Melody.Builder -- dev
 ```
 
 This automatically fetches the pinned Alpine `v3.25` kernel/packages, `.NET 11` runtime, and Zig toolchain into `.melody-cache/`, cross-builds Stage 1 NativeAOT `/init` and `libxenoatom_linux.so`, builds the layered `XenoAtom.Melody.App` `.NET 11` shared framework, Stage 2 (`Melody.System`), and distributed `Melody.DemoApp` (`/melody/apps/melody.demo/`), emits a production split image (`out/dev-<arch>/{vmlinuz,initramfs.cpio.zst,melody-os.erofs}` — ~8 MiB zstd boot initramfs + demand-paged read-only EROFS OS rootfs), ensures QEMU is installed (`winget` / `apt-get` / `apk` / `dnf` / `brew`), and opens a `1280×720` QEMU display window with live serial output in your terminal.
+
+In another terminal, the command `melody` works with this machine. It shows its services and messages, and runs a new version of a service or of System without a new image:
+
+```sh
+dotnet run --project src/XenoAtom.Melody.Tool -- services
+```
+
+[Developing From the PC](doc/02-services/04-from-the-pc.md) leads from an empty folder to a service of your own on the machine.
 
 Useful flags:
 - `--uefi` — create a new standalone GPT disk (`melody-uefi.img`) and boot it via OVMF/AAVMF, without QEMU kernel arguments. **Existing images are never replaced by this command**: use `dev --uefi --no-build` to boot again or choose a new `--out` or `--disk` path.
@@ -80,6 +89,7 @@ dotnet run --project src/XenoAtom.Melody.Builder -c Release -- verify-lock
 - [User Guide](doc/readme.md)
 - [V1 Architecture & Design](doc/01-design/readme.md)
 - [Writing a Service in C#](doc/02-services/01-writing-a-service.md)
+- [Developing From the PC](doc/02-services/04-from-the-pc.md)
 
 ## 🪪 License
 
