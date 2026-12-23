@@ -14,12 +14,29 @@ namespace XenoAtom.Melody.Remote;
 /// <param name="Messages">What the service and System have written about it since then, 100 messages at most.</param>
 public sealed record ServiceChange(ServiceStatus Status, string? Error, LogEntry[] Messages);
 
+/// <summary>Why a service runs or does not run, with what it has said.</summary>
+/// <param name="Explanation">What System knows about it.</param>
+/// <param name="Messages">Its last messages, 20 at most.</param>
+public sealed record ServiceReport(ServiceExplanation Explanation, LogEntry[] Messages);
+
 public sealed partial class MelodyDevice
 {
     private const int MaxChangeMessages = 100;
 
     /// <summary>The largest <see cref="LogQuery.Count"/>.</summary>
     private const int MaxLogCount = 1000;
+
+    /// <summary>Tells why a service runs or does not run.</summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>What System knows about it, and its last messages.</returns>
+    /// <exception cref="JsonRpcException">There is no such service, or the machine does not answer.</exception>
+    public async Task<ServiceReport> ExplainServiceAsync(string service, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(service);
+        ServiceExplanation explanation = await Open<IServices>().ExplainAsync(service, cancellationToken).ConfigureAwait(false);
+        return new ServiceReport(explanation, await TryReadLogAsync(new LogQuery(Component: service, Count: 20), cancellationToken).ConfigureAwait(false));
+    }
 
     /// <summary>Starts a service, and waits until it is ready.</summary>
     /// <param name="service">The id of the service.</param>
@@ -104,6 +121,28 @@ public sealed partial class MelodyDevice
         }
     }
 
+    /// <summary>Gives what a service writes and what System writes about it, and goes on as <see cref="FollowLogAsync"/> does.</summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="after">Only messages with a higher <see cref="LogEntry.Id"/>, such as the one that <see cref="GetLastLogIdAsync"/> has given before a change.</param>
+    /// <param name="cancellationToken">Ends the stream.</param>
+    /// <returns>The messages.</returns>
+    /// <exception cref="JsonRpcException">The machine does not come back.</exception>
+    public async IAsyncEnumerable<LogEntry> FollowServiceAsync(string service, long after, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(service);
+        await foreach (LogEntry entry in FollowLogAsync(new LogQuery(Count: MaxLogCount), cancellationToken).ConfigureAwait(false))
+        {
+            if (entry.Id > after && IsAbout(entry, service)) yield return entry;
+        }
+    }
+
+    /// <summary>Gets the number of the last message of the log, to see later what is new.</summary>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>Its <see cref="LogEntry.Id"/>, or 0 when there is no message or no log.</returns>
+    public async Task<long> GetLastLogIdAsync(CancellationToken cancellationToken = default) => (await TryReadLogAsync(new LogQuery(Count: 1), cancellationToken).ConfigureAwait(false)).LastOrDefault()?.Id ?? 0;
+
+    private static bool IsAbout(LogEntry entry, string service) => entry.Component == service || (entry.Component == SystemComponent && entry.Text.Contains(service, StringComparison.Ordinal));
+
     private async Task WaitUntilItAnswersAsync(CancellationToken cancellationToken)
     {
         long start = TimeProvider.System.GetTimestamp();
@@ -125,7 +164,7 @@ public sealed partial class MelodyDevice
     {
         ArgumentException.ThrowIfNullOrEmpty(service);
         await ClaimAsync(cancellationToken).ConfigureAwait(false);
-        long last = (await TryReadLogAsync(new LogQuery(Count: 1), cancellationToken).ConfigureAwait(false)).LastOrDefault()?.Id ?? 0;
+        long last = await GetLastLogIdAsync(cancellationToken).ConfigureAwait(false);
         string? error = null;
         try
         {
@@ -138,7 +177,7 @@ public sealed partial class MelodyDevice
         ServiceExplanation after = await Open<IServices>().ExplainAsync(service, cancellationToken).ConfigureAwait(false);
         LogEntry[] messages = await TryReadLogAsync(new LogQuery(Count: MaxLogCount), cancellationToken).ConfigureAwait(false);
         return new ServiceChange(after.Status, error,
-            [.. messages.Where(entry => entry.Id > last && (entry.Component == service || (entry.Component == SystemComponent && entry.Text.Contains(service, StringComparison.Ordinal)))).TakeLast(MaxChangeMessages)]);
+            [.. messages.Where(entry => entry.Id > last && IsAbout(entry, service)).TakeLast(MaxChangeMessages)]);
     }
 
     /// <summary>Reads the log for an answer that is also useful without it, as when the log itself was stopped.</summary>

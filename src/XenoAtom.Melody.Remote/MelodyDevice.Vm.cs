@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Qmp;
@@ -99,10 +100,63 @@ public sealed partial class MelodyDevice
 {
     private const int MaxTypedLength = 4096, MaxInputBatch = 64, MaxScrollSteps = 50, MaxConsoleRead = 64 * 1024;
 
-    private static readonly TimeSpan s_maxShutdown = TimeSpan.FromSeconds(20), s_maxQuit = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan s_maxShutdown = TimeSpan.FromSeconds(20), s_maxQuit = TimeSpan.FromSeconds(5), s_timeToFail = TimeSpan.FromMilliseconds(500);
 
     /// <summary>The size of the last picture, in which the caller has found the places.</summary>
     private volatile ScreenSize? _screenSize;
+
+    /// <summary>Starts a virtual machine of this PC again, with the disk that it had. It goes on when this program ends.</summary>
+    /// <param name="store">The machines.</param>
+    /// <param name="name">Its name, or <see langword="null"/> when there is only one.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The machine. It does not answer yet. One that runs already is returned as it is.</returns>
+    /// <exception cref="MelodyDeviceException">There is no such machine, or QEMU does not start.</exception>
+    public static async Task<KnownDevice> StartVmAsync(DeviceStore store, string? name = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        const string Build = "Build and start one with 'dotnet run --project XenoAtom.Melody.Builder -- dev' in the folder src of Melody.";
+        KnownDevice[] machines = [.. store.List().Where(static device => device.Vm is not null)];
+        KnownDevice device = name is not null ? store.Choose(name) : machines.Length switch
+        {
+            1 => machines[0],
+            0 => throw new MelodyDeviceException("This PC knows no virtual machine.", Build),
+            _ => throw new MelodyDeviceException($"There is more than one virtual machine: {string.Join(", ", machines.Select(static device => device.Name))}.", $"Name the one that you mean, for example with '--device {machines[0].Name}'."),
+        };
+        if (device.Vm is not { } vm) throw new MelodyDeviceException($"{device.Name} is not a virtual machine.", "Switch it on by hand.");
+        if (vm.IsRunning) return device;
+        if (vm.Program is null || !File.Exists(vm.Program) || !Directory.Exists(vm.Folder)) throw new MelodyDeviceException($"{device.Name} cannot be started again: its program or its folder {vm.Folder} does not exist.", Build);
+
+        string log = Path.Combine(vm.Folder, "qemu.log");
+        using Process process = StartDetached(vm, log);
+        KnownDevice started = device with { Vm = vm with { ProcessId = process.Id, Started = process.StartTime.ToUniversalTime() } };
+        // A wrong option or a port that another program uses ends it at once.
+        using var time = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        time.CancelAfter(s_timeToFail);
+        try
+        {
+            await process.WaitForExitAsync(time.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            store.Save(started);
+            return started;
+        }
+        string reason = string.Join(' ', (await File.ReadAllLinesAsync(log, cancellationToken).ConfigureAwait(false)).Select(static line => line.Trim()).Where(static line => line.Length > 0).TakeLast(3));
+        throw new MelodyDeviceException($"QEMU has ended with the code {process.ExitCode}: {(reason.Length == 0 ? "it says nothing" : reason)}", $"Its messages are in {log}. When another program uses a port, end that program, or use other ports: {Build}");
+    }
+
+    private static Process StartDetached(VirtualMachine vm, string log)
+    {
+        try
+        {
+            using SafeFileHandle output = File.OpenHandle(log, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            return Process.Start(new ProcessStartInfo(vm.Program!, vm.Arguments) { WorkingDirectory = vm.Folder, StartDetached = true, StandardOutputHandle = output, StandardErrorHandle = output })!;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            throw new MelodyDeviceException($"QEMU does not start: {exception.Message}", $"Check {vm.Program} and the folder {vm.Folder}.", exception);
+        }
+    }
 
     /// <summary>Switches a virtual machine off. It stops its services first when it answers.</summary>
     /// <param name="cancellationToken">Stops to wait.</param>

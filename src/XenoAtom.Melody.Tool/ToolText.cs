@@ -1,0 +1,198 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using XenoAtom.Logging;
+using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Remote;
+
+namespace XenoAtom.Melody.Tool;
+
+/// <summary>Makes the text for a person from the data. What comes from a machine loses its control characters, which could change what the terminal shows.</summary>
+internal static partial class ToolText
+{
+    /// <summary>Removes what controls a terminal. Line breaks and tabs stay.</summary>
+    public static string Clean(string text)
+    {
+        if (!text.Any(IsControl)) return text;
+        return string.Concat(TerminalSequence.Replace(text, "").ReplaceLineEndings("\n").Where(static c => !IsControl(c)));
+    }
+
+    public static string Format(DeviceStatus[] devices)
+    {
+        if (devices.Length == 0) return "This PC knows no machine. The builder adds a virtual one when it starts it: 'dotnet run --project XenoAtom.Melody.Builder -- dev' in the folder src of Melody.";
+        string text = FormatTable(["MACHINE", "TYPE", "STATUS", "ADDRESS", "VERSION", "USED BY"],
+            devices.Select(static device => new[] { device.Name, device.Type, device.Status, device.Address, device.Version ?? "", device.ClaimedBy ?? "" }));
+        foreach (DeviceStatus device in devices)
+        {
+            if (device.Problem is { } problem) text += $"\n{problem}";
+            foreach (ServiceStatus service in device.Services ?? []) text += $"\n{device.Name}: {service.Id} does not run ({service.State}). See 'melody services why {service.Id} --device {device.Name}'.";
+        }
+        return Clean(text);
+    }
+
+    /// <summary>Gives a line for each machine: name, type, status and description. The target <c>ComputeAvailableDevices</c> of the SDK reads it.</summary>
+    public static string FormatForMSBuild(DeviceStatus[] devices) => string.Join('\n', devices.Select(static device =>
+        $"{device.Name}|{device.Type}|{device.Status}|{(device.Version is { } version ? $"Melody {Clean(version).Replace('|', ' ')}" : "Melody")} at {device.Address}"));
+
+    public static string Format(ServiceStatus[] services) => Clean(FormatTable(["SERVICE", "VERSION", "STATE", "SINCE", "PROCESS", "RESTARTS"],
+        services.Select(static service => new[] { service.Id, service.Version, service.State.ToString(), FormatTime(service.Since), service.ProcessId?.ToString(CultureInfo.InvariantCulture) ?? "", service.Restarts.ToString(CultureInfo.InvariantCulture) })));
+
+    public static string Format(ServiceReport report)
+    {
+        ServiceExplanation why = report.Explanation;
+        ServiceStatus status = why.Status;
+        var text = new StringBuilder();
+        text.AppendLine(status.State switch
+        {
+            ServiceState.Ready => $"{status.Id} {status.Version} runs since {FormatTime(status.Since)}, as process {status.ProcessId}.",
+            ServiceState.Starting => $"{status.Id} starts since {FormatTime(status.Since)}, and is not ready yet.",
+            ServiceState.Stopping => $"{status.Id} is asked to end since {FormatTime(status.Since)}.",
+            ServiceState.Waiting => $"{status.Id} does not run: it waits.",
+            ServiceState.Backoff => $"{status.Id} does not run. It has failed, and starts again after a delay.",
+            ServiceState.Failed => $"{status.Id} does not run. It has failed too often, and starts again only by hand.",
+            ServiceState.Stopped when why.Reason is null => $"{status.Id} does not run. Nobody has needed it since the machine started.",
+            _ => $"{status.Id} does not run since {FormatTime(status.Since)}. It starts when somebody calls it.",
+        });
+        if (why.Reason is not null)
+        {
+            text.AppendLine(why.Reason switch
+            {
+                "boot" => $"  It belongs to the target \"{why.RequestedBy}\".",
+                "demand" => $"  {why.RequestedBy} has called it.",
+                "hand" => $"  It was started by hand: {why.RequestedBy}.",
+                _ => $"  It was started because of {why.Reason}: {why.RequestedBy}.",
+            });
+        }
+        if (why.WaitsFor.Length > 0) text.AppendLine($"  It waits for: {string.Join(", ", why.WaitsFor)}.");
+        if (why.WaitingConnections > 0) text.AppendLine($"  Clients that wait for it: {why.WaitingConnections}.");
+        if (status.Restarts > 0) text.AppendLine($"  Starts after a failure since the machine started: {status.Restarts}.");
+        if (why.LastFailure is not null) text.AppendLine($"  The last failure: {why.LastFailure}");
+        if (why.NextAttempt is { } next) text.AppendLine($"  The next start is at {FormatTime(next)}.");
+        if (status.State is ServiceState.Backoff or ServiceState.Failed && report.Messages.Length > 0) text.AppendLine().AppendLine("Its last messages:").AppendLine(Format(report.Messages));
+        if (status.State == ServiceState.Failed) text.AppendLine().AppendLine($"Start it again with 'melody services start {status.Id}'.");
+        return Clean(text.ToString());
+    }
+
+    public static string Format(ServiceChange change)
+    {
+        string text = change.Error is { } error ? $"{change.Status.Id} does not start: {error}" : change.Status.State == ServiceState.Ready
+            ? $"{change.Status.Id} {change.Status.Version} runs, as process {change.Status.ProcessId}."
+            : $"{change.Status.Id}: {change.Status.State}.";
+        if (change.Messages.Length > 0) text += $"\n{Format(change.Messages)}";
+        if (change.Error is not null) text += $"\n'melody services why {change.Status.Id}' tells more.";
+        return Clean(text);
+    }
+
+    public static string Format(LogEntry[] entries) => string.Join('\n', entries.Select(Format));
+
+    public static string Format(LogEntry entry)
+    {
+        string text = Clean(entry.Exception is null ? entry.Text : $"{entry.Text}\n{entry.Exception}").TrimEnd().Replace("\n", "\n    ");
+        return $"{FormatTime(entry.Time, "HH:mm:ss.fff")} {entry.Level.ToShortString(),-5} {Clean(entry.Component)}  {text}";
+    }
+
+    public static string Format(DeploymentState state)
+    {
+        string text = state.Result switch
+        {
+            DeploymentResult.Done => $"{state.Target} is deployed.",
+            DeploymentResult.Undone => $"{state.Target} is not deployed. The version from before is back. {state.Error}",
+            _ => $"{state.Target}: {state.Step}.",
+        };
+        if (state.Messages.Length > 0) text += $"\n{Format(state.Messages)}";
+        if (state.CrashReport is { } report) text += $"\nIt has crashed: 'melody crashes {report}' shows the report.";
+        if (state.MissingGrant is { } grant) text += $"\nThe image has no grant for it, so it runs only until the next start of the machine. To keep it, add to the image:\n  {grant}";
+        if (state.Result == DeploymentResult.Undone) text += $"\n'melody services why {state.Target}' tells what runs now. Correct the service, build it and deploy it again.";
+        return Clean(text);
+    }
+
+    public static string Format(BootTrace trace) => Clean($"The target \"{trace.Target}\", in seconds since the start of the kernel:\n" + FormatTable(["SERVICE", "NEEDED", "STARTED", "READY", "TOOK", "BECAUSE OF"],
+        trace.Services.Select(static service => new[] { service.Service, FormatSeconds(service.Requested), FormatSeconds(service.Started), FormatSeconds(service.Ready), FormatSeconds(service.Ready - service.Started), $"{service.Reason}: {service.RequestedBy}" })));
+
+    public static string Format(ContractInfo[] contracts) => Clean(FormatTable(["CONTRACT", "VERSION", "SERVICE", "PERMISSIONS"],
+        contracts.Select(static contract => new[] { contract.Name, contract.Version, contract.Provider, string.Join(", ", contract.Permissions) })));
+
+    public static string Format(ContractDescription contract)
+    {
+        var text = new StringBuilder($"{contract.Name} {contract.Version}\n");
+        if (contract.Description is { } description) text.AppendLine($"  {Indent(description, 2)}");
+        foreach (ContractMethod method in contract.Methods)
+        {
+            string result = method.Kind switch
+            {
+                ContractMethodKind.OneWay => " (no answer)",
+                ContractMethodKind.Stream => $" -> {GetTypeName(method.Result)}, {GetTypeName(method.Result)}, ...",
+                _ => method.Result is null ? "" : $" -> {GetTypeName(method.Result)}",
+            };
+            text.AppendLine().AppendLine($"{method.Name}({string.Join(", ", method.Parameters.Select(static parameter => $"{parameter.Name}{(parameter.IsRequired ? "" : "?")}: {GetTypeName(parameter.Schema)}"))}){result}");
+            if (method.Description is not null) text.AppendLine($"  {Indent(method.Description, 2)}");
+            foreach (ContractParameter parameter in method.Parameters) if (parameter.Description is not null) text.AppendLine($"  {parameter.Name}: {Indent(parameter.Description, 4)}");
+            if (method.Permission is not null) text.AppendLine($"  A service needs the permission {method.Permission}.");
+        }
+
+        if (contract.Schemas is { ValueKind: JsonValueKind.Object } schemas)
+        {
+            text.AppendLine().AppendLine("Types:");
+            foreach (JsonProperty schema in schemas.EnumerateObject())
+            {
+                text.AppendLine(schema.Value.TryGetProperty("enum", out JsonElement values)
+                    ? $"  {schema.Name}: {string.Join(" | ", values.EnumerateArray())}"
+                    : schema.Value.TryGetProperty("properties", out JsonElement properties)
+                        ? $"  {schema.Name}: {{ {string.Join(", ", properties.EnumerateObject().Select(static property => $"{property.Name}: {GetTypeName(property.Value)}"))} }}"
+                        : $"  {schema.Name}: {GetTypeName(schema.Value)}");
+            }
+        }
+        return Clean(text.ToString());
+    }
+
+    public static string Format(ContractAnswer answer)
+    {
+        if (answer.Values.Length == 0) return answer.HasMore ? "It has given nothing yet." : "It is done.";
+        string text = string.Join('\n', answer.Values.Select(static value => value.ValueKind == JsonValueKind.Null ? "It is done." : JsonSerializer.Serialize(value, ToolJson.Indented.JsonElement)));
+        return Clean(answer.HasMore ? $"{text}\nThere is more: '--count' and '--time' tell how much to read." : text);
+    }
+
+    /// <summary>Gives a JSON Schema as a short name: <c>string?</c>, <c>ServiceStatus[]</c>.</summary>
+    private static string GetTypeName(JsonElement? type)
+    {
+        if (type is not { ValueKind: JsonValueKind.Object } schema) return "any";
+        if (schema.TryGetProperty("$ref", out JsonElement reference)) return reference.GetString()!.Split('/')[^1];
+        foreach (string choice in (ReadOnlySpan<string>)["anyOf", "oneOf", "allOf"])
+        {
+            if (!schema.TryGetProperty(choice, out JsonElement choices)) continue;
+            string[] names = [.. choices.EnumerateArray().Select(static item => GetTypeName(item))];
+            return names.Contains("null") ? $"{string.Join(" | ", names.Where(static name => name != "null"))}?" : string.Join(" | ", names);
+        }
+        if (!schema.TryGetProperty("type", out JsonElement name)) return "any";
+        string[] types = name.ValueKind == JsonValueKind.Array ? [.. name.EnumerateArray().Select(static item => item.GetString()!)] : [name.GetString()!];
+        string first = types.FirstOrDefault(static item => item != "null") ?? "null";
+        if (first == "array") first = $"{GetTypeName(schema.TryGetProperty("items", out JsonElement items) ? items : null)}[]";
+        return types.Length > 1 && types.Contains("null") ? $"{first}?" : first;
+    }
+
+    private static string FormatTable(string[] header, IEnumerable<string[]> rows)
+    {
+        string[][] all = [header, .. rows.Select(static row => row.Select(static cell => cell.ReplaceLineEndings(" ")).ToArray())];
+        int[] widths = [.. header.Select((_, column) => all.Max(row => row[column].Length))];
+        return string.Join('\n', all.Select(row => string.Join("  ", row.Select((cell, column) => cell.PadRight(widths[column]))).TrimEnd()));
+    }
+
+    /// <summary>Gives a time of the machine in the time zone of this PC.</summary>
+    private static string FormatTime(DateTimeOffset time, string format = "HH:mm:ss") =>
+        time.ToLocalTime().ToString(time.ToLocalTime().Date == DateTime.Today ? format : $"yyyy-MM-dd {format}", CultureInfo.InvariantCulture);
+
+    private static string FormatSeconds(long? microseconds) => microseconds is { } value ? (value / 1_000_000.0).ToString("0.000", CultureInfo.InvariantCulture) : "-";
+
+    private static string Indent(string text, int count) => text.ReplaceLineEndings("\n").Replace("\n", $"\n{new string(' ', count)}");
+
+    /// <summary>Tells also those characters that change the direction of a text, and so what a person reads.</summary>
+    private static bool IsControl(char c) => (char.IsControl(c) && c is not ('\n' or '\t')) || c is (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069') or '\u2028' or '\u2029';
+
+    [GeneratedRegex(@"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)?|[@-Z\\-_])")]
+    private static partial Regex TerminalSequence { get; }
+}

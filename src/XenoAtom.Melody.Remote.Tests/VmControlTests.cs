@@ -111,6 +111,49 @@ public sealed class VmControlTests
     }
 
     [TestMethod]
+    public async Task AMachine_StartsAgain_WithWhatStartedIt()
+    {
+        string folder = Directory.CreateTempSubdirectory("melody-vm-").FullName;
+        try
+        {
+            var store = new DeviceStore(folder);
+            MelodyDeviceException error = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => MelodyDevice.StartVmAsync(store));
+            Assert.Contains("knows no virtual machine", error.Message);
+
+            (string program, string[] arguments) = OperatingSystem.IsWindows() ? (Path.Combine(Environment.SystemDirectory, "PING.EXE"), ["-n", "60", "127.0.0.1"]) : ("/bin/sleep", new[] { "60" });
+            var ended = new KnownDevice
+            {
+                Name = "vm", Address = "127.0.0.1", Port = 1, MachineKey = new string('0', 64),
+                Vm = new VirtualMachine { ProcessId = int.MaxValue, Started = default, Folder = folder, Program = program, Arguments = arguments },
+            };
+            store.Save(ended);
+            KnownDevice started = await MelodyDevice.StartVmAsync(store, cancellationToken: TestContext.CancellationToken);
+            using Process process = Process.GetProcessById(started.Vm!.ProcessId);
+            try
+            {
+                Assert.IsTrue(store.Find("vm")!.IsPossible);
+                Assert.AreEqual(process.Id, (await MelodyDevice.StartVmAsync(store, "vm")).Vm!.ProcessId); // It runs already.
+            }
+            finally
+            {
+                process.Kill();
+            }
+            await process.WaitForExitAsync(TestContext.CancellationToken);
+
+            // A program that ends at once, with a reason.
+            store.Save(ended with { Vm = ended.Vm with { Arguments = ["--wrong-option"] } });
+            error = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => MelodyDevice.StartVmAsync(store));
+            Assert.Contains("ended with the code 1", error.Message);
+            Assert.Contains(File.ReadAllLines(Path.Combine(folder, "qemu.log")).Last(static line => line.Trim().Length > 0).Trim(), error.Message);
+            Assert.IsFalse(store.Find("vm")!.IsPossible);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public async Task AMachineOfSomebodyElse_IsNotTouched()
     {
         await using PairedMachine machine = await PairedMachine.StartAsync();

@@ -19,7 +19,7 @@ public sealed class DeployTests
     public async Task AFolder_IsSent_WithoutWhatTheMachineHas()
     {
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: _deploy);
-        string folder = CreateService(machine);
+        string folder = FakeDeploy.CreateService(machine);
         File.Copy(Path.Combine(machine.FrameworkFolder, "Library.dll"), Path.Combine(folder, "Library.dll"));
         File.WriteAllText(Path.Combine(folder, "text.txt"), "a text");
 
@@ -46,7 +46,7 @@ public sealed class DeployTests
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: _deploy);
         JsonRpcConnection? watching = null;
         _deploy.Watch = Watch;
-        DeploymentState state = await machine.Device.DeployAsync(CreateService(machine));
+        DeploymentState state = await machine.Device.DeployAsync(FakeDeploy.CreateService(machine));
         Assert.AreEqual(DeploymentResult.Done, state.Result);
         Assert.IsNotNull(_deploy.Confirming);
         Assert.AreNotSame(watching, _deploy.Confirming);
@@ -66,7 +66,7 @@ public sealed class DeployTests
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: _deploy);
         int count = 0;
         _deploy.Watch = Watch;
-        DeploymentState state = await machine.Device.DeployAsync(CreateService(machine));
+        DeploymentState state = await machine.Device.DeployAsync(FakeDeploy.CreateService(machine));
         Assert.AreEqual(DeploymentResult.Undone, state.Result);
         Assert.AreEqual("It does not work.", state.Error);
         Assert.HasCount(1, _deploy.Requests);
@@ -90,7 +90,7 @@ public sealed class DeployTests
     {
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: _deploy);
         _deploy.Watch = static _ => throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "This boot has no deployment 1.");
-        MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => machine.Device.DeployAsync(CreateService(machine)));
+        MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => machine.Device.DeployAsync(FakeDeploy.CreateService(machine)));
         Assert.StartsWith("test-vm does not know the deployment 1 anymore, because it has started again.", exception.Message);
         Assert.Contains("melody boot --device test-vm", exception.NextStep);
     }
@@ -100,7 +100,7 @@ public sealed class DeployTests
     {
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: _deploy);
         await machine.Device.Open<IDevlink>().ClaimAsync("an agent", 10);
-        string folder = CreateService(machine);
+        string folder = FakeDeploy.CreateService(machine);
         MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => machine.Device.DeployAsync(folder));
         Assert.AreEqual("test-vm is used by an agent, who has claimed it for 10 more minutes. Nothing was changed.", exception.Message);
         await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => machine.Device.UndeployAsync("test.sample"));
@@ -116,7 +116,7 @@ public sealed class DeployTests
     public async Task AFolderThatCannotBeDeployed_IsAnErrorThatTellsWhatToDo()
     {
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: _deploy);
-        string folder = CreateService(machine);
+        string folder = FakeDeploy.CreateService(machine);
         for (int i = 0; i < 500; i++) File.WriteAllText(Path.Combine(folder, $"a-file-with-some-text-{i}.txt"), $"{i}");
         MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => machine.Device.DeployAsync(folder));
         Assert.StartsWith("test.sample has 504 files, and their list is too long: ", exception.Message);
@@ -130,64 +130,5 @@ public sealed class DeployTests
         exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => machine.Device.DeployAsync(machine.FrameworkFolder));
         Assert.EndsWith("has no service.json, so it is not the output of a service.", exception.Message);
         Assert.IsEmpty(_deploy.Requests);
-    }
-
-    /// <summary>Creates what the build of a service writes.</summary>
-    private static string CreateService(PairedMachine machine)
-    {
-        string folder = Directory.CreateDirectory(Path.Combine(machine.Folder, "service")).FullName;
-        File.WriteAllText(Path.Combine(folder, "Sample.dll"), "an assembly");
-        File.WriteAllText(Path.Combine(folder, "Sample.runtimeconfig.json"), """{ "runtimeOptions": { "framework": { "name": "Microsoft.NETCore.App", "version": "11.0.0" } } }""");
-        File.WriteAllText(Path.Combine(folder, "Sample.deps.json"), """{ "targets": { ".NETCoreApp,Version=v11.0": { "Sample/1.0.0": { "runtime": { "Sample.dll": {} } } } }, "libraries": { "Sample/1.0.0": {} } }""");
-        File.WriteAllText(Path.Combine(folder, "service.json"), """{ "format": 1, "id": "test.sample", "version": "1.0.0", "entry": "Sample.dll", "start": "boot" }""");
-        return folder;
-    }
-
-    private sealed class FakeDeploy : IDeploy
-    {
-        internal FakeDeploy() => Watch = static _ => WatchSuccess();
-
-        internal List<DeploymentRequest> Requests { get; } = [];
-
-        internal List<string> Removed { get; } = [];
-
-        internal Func<CancellationToken, IAsyncEnumerable<DeploymentState>> Watch { get; set; }
-
-        internal TaskCompletionSource Confirmed { get; } = new();
-
-        /// <summary>Gets the connection over which the confirmation has come.</summary>
-        internal JsonRpcConnection? Confirming { get; private set; }
-
-        internal static DeploymentState Create(DeploymentResult result, string step) => new(1, DeploymentKind.Service, "test.sample", result, step, false, null, null, [], null);
-
-        public Task<int> StartAsync(DeploymentRequest request, CancellationToken cancellationToken)
-        {
-            Requests.Add(request);
-            return Task.FromResult(1);
-        }
-
-        public IAsyncEnumerable<DeploymentState> WatchAsync(int deployment, CancellationToken cancellationToken) => Watch(cancellationToken);
-
-        public Task ConfirmAsync(int deployment, CancellationToken cancellationToken)
-        {
-            Confirming = JsonRpcConnection.Current;
-            Confirmed.TrySetResult();
-            return Task.CompletedTask;
-        }
-
-        public Task<int> RemoveAsync(string service, CancellationToken cancellationToken)
-        {
-            Removed.Add(service);
-            return Task.FromResult(1);
-        }
-
-        public Task<DeploymentState[]> ListAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
-
-        private static async IAsyncEnumerable<DeploymentState> WatchSuccess()
-        {
-            yield return Create(DeploymentResult.Running, "starting");
-            await Task.Yield();
-            yield return Create(DeploymentResult.Done, "done");
-        }
     }
 }

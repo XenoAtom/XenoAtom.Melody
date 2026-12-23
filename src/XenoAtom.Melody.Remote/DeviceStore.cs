@@ -53,6 +53,12 @@ public sealed record VirtualMachine
     /// <summary>Gets the file to which it writes its console, or <see langword="null"/> when it writes none.</summary>
     public string? Console { get; init; }
 
+    /// <summary>Gets the program of QEMU, to start it again, or <see langword="null"/> when this is not possible.</summary>
+    public string? Program { get; init; }
+
+    /// <summary>Gets the arguments of <see cref="Program"/>.</summary>
+    public string[] Arguments { get; init; } = [];
+
     /// <summary>Gets whether the process still runs.</summary>
     [JsonIgnore]
     public bool IsRunning
@@ -71,6 +77,15 @@ public sealed record VirtualMachine
             }
         }
     }
+
+    /// <summary>Compares the values, also those of <see cref="Arguments"/>.</summary>
+    /// <param name="other">Another virtual machine.</param>
+    /// <returns>Whether all are equal.</returns>
+    public bool Equals(VirtualMachine? other) => other is not null &&
+        (ProcessId, Started, Qmp, Folder, Console, Program) == (other.ProcessId, other.Started, other.Qmp, other.Folder, other.Console, other.Program) && Arguments.AsSpan().SequenceEqual(other.Arguments);
+
+    /// <inheritdoc/>
+    public override int GetHashCode() => HashCode.Combine(ProcessId, Started, Folder);
 
     /// <summary>Describes a process that was just started.</summary>
     /// <param name="process">The process of QEMU.</param>

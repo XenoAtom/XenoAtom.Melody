@@ -65,6 +65,7 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Melody.Image.Development` | The image for the work on Melody. It adds `melody.devlink`, which a release must not have, and is marked with `[DevelopmentImage]`. |
 | `XenoAtom.Melody.DevlinkService` | The service `melody.devlink`: lets the one paired PC in, with TLS 1.3 and the keys of both sides. It passes the messages of each contract on and stores files. |
 | `XenoAtom.Melody.Remote` / `.Tests` | The PC side: `MelodyDevice` calls the contracts of a machine and sends files to it. It also has the key of the PC and the machines that it knows. The tests run it against `melody.devlink`. |
+| `XenoAtom.Melody.Tool` | The command `melody`: the actions of `XenoAtom.Melody.Remote` for a person, as text, and for a script, with `--json`. It starts a virtual machine again without the builder, with the command that started it the last time. |
 | `XenoAtom.Melody.Services.Testing` | `TestMachine`: runs a service in a normal test, on Windows too, with the real host and event loop and the connections in memory |
 | `XenoAtom.Melody.Services.Generators` / `.Tests` | Roslyn generator that writes the code that creates a service and connects it with its clients, without reflection, and the analyzers `MEL001` to `MEL007` |
 | `XenoAtom.Melody.Bootstrap` / `.Tests` | Permanent Stage 1 NativeAOT PID 1 (`/init`); cross-published directly from Windows, Linux, or macOS via cached Zig + Alpine `musl`/`libgcc` |

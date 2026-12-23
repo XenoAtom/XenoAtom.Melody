@@ -53,6 +53,8 @@
   <Project Path="XenoAtom.Melody.LogService/XenoAtom.Melody.LogService.csproj" />
   <Project Path="XenoAtom.Melody.Remote.Tests/XenoAtom.Melody.Remote.Tests.csproj" />
   <Project Path="XenoAtom.Melody.Remote/XenoAtom.Melody.Remote.csproj" />
+  <Project Path="XenoAtom.Melody.Tool.Tests/XenoAtom.Melody.Tool.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.Tool/XenoAtom.Melody.Tool.csproj" />
   <Project Path="XenoAtom.Melody.LogService.Tests/XenoAtom.Melody.LogService.Tests.csproj" />
   <Project Path="XenoAtom.Melody.Graphics/XenoAtom.Melody.Graphics.csproj" />
   <Project Path="XenoAtom.Melody.Graphics.Tests/XenoAtom.Melody.Graphics.Tests.csproj" />

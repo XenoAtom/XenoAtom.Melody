@@ -70,6 +70,13 @@ public sealed partial class MelodyDevice : IAsyncDisposable
     /// <summary>Gets the name of the machine.</summary>
     public string Name => Device.Name;
 
+    /// <summary>Finds a machine that this PC knows. The first call connects.</summary>
+    /// <param name="name">Its name, or <see langword="null"/> when only one machine runs.</param>
+    /// <param name="options">The settings, or <see langword="null"/> for the default ones.</param>
+    /// <returns>The machine.</returns>
+    /// <exception cref="MelodyDeviceException">There is no such machine.</exception>
+    public static MelodyDevice Create(string? name = null, MelodyDeviceOptions? options = null) => new(new DeviceStore().Choose(name), PcKey.LoadOrCreate(), options, ownsKey: true);
+
     /// <summary>Connects with a machine that this PC knows, and waits until it answers.</summary>
     /// <param name="name">Its name, or <see langword="null"/> when only one machine runs.</param>
     /// <param name="options">The settings, or <see langword="null"/> for the default ones.</param>
@@ -78,8 +85,7 @@ public sealed partial class MelodyDevice : IAsyncDisposable
     /// <exception cref="MelodyDeviceException">There is no such machine, it does not answer, or it refuses this PC.</exception>
     public static async Task<MelodyDevice> ConnectAsync(string? name = null, MelodyDeviceOptions? options = null, CancellationToken cancellationToken = default)
     {
-        KnownDevice known = new DeviceStore().Choose(name);
-        var device = new MelodyDevice(known, PcKey.LoadOrCreate(), options, ownsKey: true);
+        MelodyDevice device = Create(name, options);
         try
         {
             await device.Open<IDevlink>().GetDeviceAsync(cancellationToken).ConfigureAwait(false);
@@ -129,6 +135,12 @@ public sealed partial class MelodyDevice : IAsyncDisposable
         throw new MelodyDeviceException($"{Name} is used by {claim.Owner}, who has claimed it for {Math.Ceiling(claim.Left.TotalMinutes):0} more minutes. Nothing was changed.",
             "Wait until they have finished, or use another machine. When nobody works with it anymore, do it again with '--force'.");
     }
+
+    /// <summary>Tells the other tools that this one is done. Without it, the claim ends by itself.</summary>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>A task that ends when the machine is free.</returns>
+    /// <exception cref="JsonRpcException">The machine does not answer.</exception>
+    public Task ReleaseAsync(CancellationToken cancellationToken = default) => Open<IDevlink>().ReleaseAsync(_options.Owner, cancellationToken);
 
     /// <summary>Makes an error of a call understandable: what failed, and what to do next.</summary>
     /// <param name="exception">What a call to this machine has thrown.</param>

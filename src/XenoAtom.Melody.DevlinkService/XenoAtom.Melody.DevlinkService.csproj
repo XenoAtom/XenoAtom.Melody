@@ -10,6 +10,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="XenoAtom.Melody.Remote.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.Tool.Tests" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../XenoAtom.Melody.Contracts/XenoAtom.Melody.Contracts.csproj" />
   </ItemGroup>

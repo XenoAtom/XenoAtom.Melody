@@ -123,7 +123,15 @@ public sealed partial class MelodyDevice
         ArgumentNullException.ThrowIfNull(method);
         int slash = method.IndexOf('/');
         if (slash <= 0 || slash == method.Length - 1) throw new MelodyDeviceException($"'{method}' is not the name of a method.", "It has the contract and the method, such as melody.services/list. 'melody contracts' lists the contracts.");
-        string contract = method[..slash];
+        return ParseContractName(method[..slash]);
+    }
+
+    /// <summary>Gets the major version that is in the name of a contract: <c>sample.clock.v2</c> is <c>sample.clock</c> 2.</summary>
+    /// <param name="contract">The name.</param>
+    /// <returns>The name without the version, and the version. It is 1 when the name has none.</returns>
+    public static (string Contract, int Version) ParseContractName(string contract)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(contract);
         int dot = contract.LastIndexOf(".v", StringComparison.Ordinal);
         return dot > 0 && int.TryParse(contract.AsSpan(dot + 2), System.Globalization.NumberStyles.None, null, out int version) && version > 1 ? (contract[..dot], version) : (contract, 1);
     }

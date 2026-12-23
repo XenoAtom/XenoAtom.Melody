@@ -95,6 +95,23 @@ public sealed class ServicesTests
     }
 
     [TestMethod]
+    public async Task AService_IsFollowed_WithWhatSystemSaysAboutIt()
+    {
+        await using PairedMachine machine = await StartAsync();
+        Assert.AreEqual(0, await machine.Device.GetLastLogIdAsync());
+        _log.Add("test.good", "from before");
+        long last = await machine.Device.GetLastLogIdAsync();
+        await machine.Device.StartServiceAsync("test.good");
+        var texts = new List<string>();
+        await foreach (LogEntry entry in machine.Device.FollowServiceAsync("test.good", last, TestContext.CancellationToken))
+        {
+            texts.Add(entry.Text);
+            if (texts.Count == 2) break;
+        }
+        Assert.AreSequenceEqual(["test.good starts", "The service test.good was started."], texts);
+    }
+
+    [TestMethod]
     public async Task ALog_IsFollowed_AcrossARestartOfDevlink()
     {
         await using PairedMachine machine = await StartAsync();
