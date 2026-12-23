@@ -121,6 +121,7 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
             case "fail": throw new FormatException("not for the caller");
             case "error": throw new JsonRpcException(7, "for the caller");
             case "block": Thread.Sleep(150); return "";
+            case "hang": new ManualResetEventSlim().Wait(CancellationToken.None); return "";
             case "hour": await Task.Delay(TimeSpan.FromHours(1), time, cancellationToken); return "over";
             case "wait": await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken); return "";
             case "ignore": await _never.Task; return "";
@@ -140,6 +141,10 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
                 return $"{await read} {await name}";
             case "open group":
                 // The mistake: nothing disposes it.
+                context.Melody.BeginGroup();
+                return $"{await store.ReadAsync(cancellationToken)}";
+            case "open group later":
+                await Task.Yield();
                 context.Melody.BeginGroup();
                 return "";
             case "background":

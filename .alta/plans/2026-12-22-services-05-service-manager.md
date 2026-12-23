@@ -51,7 +51,7 @@ The new project `src/XenoAtom.Melody.Image` has no code, only attributes and the
 | Attribute | Properties | Meaning |
 | :--- | :--- | :--- |
 | `[Target(name, services…)]` | `Includes`, `Required`, `IsDefault` | A named list of services. Those with `Start = Boot` and the `Required` ones start with it, the others when somebody calls them. When a `Required` one fails, the generation is bad. |
-| `[Grant(id)]` | `Uid`, `Devices`, `KernelRights`, `Contracts`, `Network`, `ListenPorts`, `CreateScopes`, `MemoryMiB`, `Processes`, `CpuPercent`, `OpenFiles` | The most this service can get. `Contracts` contains `"melody.time"` or `"melody.time:set"`, `Devices` contains `"input"` or `"input:write"`. `Network` is the network without a port. |
+| `[Grant(id)]` | `Uid`, `Devices`, `KernelRights`, `Contracts`, `Network`, `ListenPorts`, `CreateScopes`, `MemoryMiB`, `Processes`, `CpuPercent`, `OpenFiles` | The most this service can get. `Contracts` contains `"melody.time"` or `"melody.time/set"`, `Devices` contains `"input"` or `"input:write"`. `Network` is the network without a port. |
 
 A service *requests* (its own attributes, plan 4), the image *grants*. A service gets what is in both: `ServiceRights.Compute` is the only place that decides it, for the builder and for System. Two things need no grant, because they are harmless: a permission with the level `Normal`, and a state directory. The attributes are in `XenoAtom.Melody/Services/Image/`, which the task of the SDK does not compile. The builder reads them from the compiled assembly with the reader of plan 4 (`AssemblyFile`).
 

@@ -5,6 +5,8 @@
     <OutputType>Exe</OutputType>
     <UsesContracts>true</UsesContracts>
     <IsPackable>false</IsPackable>
+    <!-- Program.cs has a Main method: the tests start this assembly as a service too. -->
+    <GenerateProgramFile>false</GenerateProgramFile>
   </PropertyGroup>
 
   <ItemGroup>
@@ -17,6 +19,17 @@
     <ProjectReference Include="..\XenoAtom.Melody.Services\XenoAtom.Melody.Services.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Services.Testing\XenoAtom.Melody.Services.Testing.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Services.Generators\XenoAtom.Melody.Services.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <!-- The clock runs in a process of its own. -->
+    <ProjectReference Include="..\..\samples\Clock\Clock.Contracts\Clock.Contracts.csproj" />
+    <ProjectReference Include="..\..\samples\Clock\Clock.Service\Clock.Service.csproj" ReferenceOutputAssembly="false" />
+    <Compile Include="..\..\samples\Clock\Clock.Tests\FakeNetwork.cs" Link="FakeNetwork.cs" />
   </ItemGroup>
+
+  <Target Name="CopyClock" AfterTargets="CopyFilesToOutputDirectory">
+    <ItemGroup>
+      <ClockFile Include="$(MSBuildThisFileDirectory)..\..\samples\Clock\Clock.Service\bin\$(Configuration)\$(TargetFramework)\**" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ClockFile)" DestinationFiles="@(ClockFile->'$(OutDir)clock\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
 
 </Project>

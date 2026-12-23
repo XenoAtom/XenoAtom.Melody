@@ -4,7 +4,6 @@
 
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
-using XenoAtom.Linux.Net;
 using XenoAtom.Melody.Services.Control;
 using XenoAtom.Melody.Services.Generated;
 
@@ -203,103 +202,37 @@ public sealed class ServiceHostTests
     }
 
     /// <summary>System, a service and its host in one process, with a socket between them.</summary>
-    private sealed class Machine : IMelodySystem, IAsyncDisposable
+    private sealed class Machine : TestSystem
     {
-        private readonly ServiceLoop _loop = ServiceLoop.Start("system");
         private readonly ServiceLoop _serviceLoop = ServiceLoop.Start("test.counter");
-        private readonly JsonRpcConnection _control;
-        private readonly List<JsonRpcConnection> _connections = [];
 
         internal Machine()
         {
-            (OwnedFd own, OwnedFd other) = UnixSocket.SocketPair().ThrowIfError("socketpair");
-            _control = new JsonRpcConnection(new PacketTransport(_loop, own, maxAttachments: 16), new JsonRpcOptions { Context = _loop });
-            _control.Serve<IMelodySystem>(this);
-            Process = _control.GetClient<IMelodyProcess>();
-            _control.Start();
-
             var platform = new MachinePlatform();
-            Host = new ServiceHost(MelodyServiceInfo<CounterService>.Info, _serviceLoop, platform.CreateTransport(_serviceLoop, other, 16), platform);
+            Host = new ServiceHost(MelodyServiceInfo<CounterService>.Info, _serviceLoop, platform.CreateTransport(_serviceLoop, TakeOther(), 16), platform);
             Host.Start();
+            Provide<IStore>("test.store", Store);
         }
 
         internal ServiceHost Host { get; }
-
-        internal IMelodyProcess Process { get; }
 
         internal string Id { get; set; } = "test.counter";
 
         internal FakeStore Store { get; } = new();
 
-        internal JsonRpcException? Refusal { get; set; }
-
-        internal List<string> Conditions { get; } = [];
-
-        internal Dictionary<string, OwnedFd> Kept { get; } = [];
-
         internal Task StartAsync(params NamedDescriptor[] descriptors) =>
             Process.StartAsync(new StartInfo(Id, "1.2.3", IsDevelopment: true, StateDirectory: null, ["test.store"], descriptors), default).WaitAsync(s_timeout);
 
-        /// <summary>Creates a client and the socket for the service.</summary>
-        internal (ICounter Client, OwnedFd Other) CreateClient()
-        {
-            (OwnedFd own, OwnedFd other) = UnixSocket.SocketPair().ThrowIfError("socketpair");
-            var connection = new JsonRpcConnection(new PacketTransport(_loop, own, maxAttachments: 1));
-            lock (_connections) _connections.Add(connection);
-            connection.Start();
-            return (connection.GetClient<ICounter>(), other);
-        }
+        internal (ICounter Client, OwnedFd Other) CreateClient() => CreateClient<ICounter>(maxAttachments: 1);
 
-        internal ICounter Connect()
-        {
-            (ICounter client, OwnedFd other) = CreateClient();
-            _ = AcceptAsync("test.counter", 1, other);
-            return client;
-        }
+        internal ICounter Connect() => Connect<ICounter>("test.counter", maxAttachments: 1);
 
-        internal async Task AcceptAsync(string contract, int version, OwnedFd connection)
+        public override async ValueTask DisposeAsync()
         {
-            using (connection) await Process.AcceptAsync(contract, version, new ServiceCaller("sample.app", 1000, ["test.counter/reset"]), connection, default);
-        }
-
-        public async Task OpenAsync(string contract, int version, OwnedFd connection, CancellationToken cancellationToken)
-        {
-            var service = new JsonRpcConnection(new PacketTransport(_loop, connection), new JsonRpcOptions { Context = _loop });
-            lock (_connections) _connections.Add(service);
-            if (Refusal is not null)
-            {
-                await service.CloseAsync(Refusal);
-                return;
-            }
-            service.Serve<IStore>(Store);
-            service.Start();
-        }
-
-        public Task SetConditionAsync(string name, bool value, CancellationToken cancellationToken)
-        {
-            Conditions.Add($"{name} {value}");
-            return Task.CompletedTask;
-        }
-
-        public Task KeepAsync(string name, OwnedFd descriptor, CancellationToken cancellationToken)
-        {
-            Kept.Add(name, descriptor);
-            return Task.CompletedTask;
-        }
-
-        internal Task CloseAsync() => _control.CloseAsync().AsTask();
-
-        public async ValueTask DisposeAsync()
-        {
-            await CloseAsync();
+            await base.DisposeAsync();
             await Host.Ended.WaitAsync(s_timeout);
-            JsonRpcConnection[] connections;
-            lock (_connections) connections = [.. _connections];
-            foreach (JsonRpcConnection connection in connections) await connection.CloseAsync();
-            foreach (OwnedFd descriptor in Kept.Values) descriptor.Dispose();
             _serviceLoop.Stop();
-            _loop.Stop();
-            await Task.WhenAll(_serviceLoop.Ended, _loop.Ended).WaitAsync(s_timeout);
+            await _serviceLoop.Ended.WaitAsync(s_timeout);
         }
     }
 }

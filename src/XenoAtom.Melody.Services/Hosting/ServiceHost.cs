@@ -371,7 +371,7 @@ internal sealed class ServiceHost : IMelodyProcess
     }
 
     private void OnCallFailed(JsonRpcFailure failure) =>
-        Platform.Report(Service.Id, LogLevel.Error, $"{failure.Method?.Name ?? "A connection"} failed with an unexpected exception. The caller got the reference {failure.Reference}.", failure.Exception);
+        Platform.Report(Service.Id, LogLevel.Error, $"{failure.Method?.Name ?? "A connection"} failed with an unexpected exception, reference {failure.Reference}.", failure.Exception);
 
     private void OnBlocked(TimeSpan time, string? method) =>
         Platform.Report(Service.Id, LogLevel.Warn, $"{method ?? "Something"} blocked the service for {time.TotalMilliseconds:0} ms. Nothing else ran meanwhile. Give long work to Task.Run.");

@@ -20,8 +20,15 @@ internal static class LinuxOnly
         var targets = new List<string>();
         foreach (string path in Directory.GetFiles("/proc/self/fd"))
         {
-            // The one of the enumeration is already closed. The runtime opens assemblies and their symbols when it needs them.
-            if (File.ResolveLinkTarget(path, returnFinalTarget: false) is { } target && target.Extension is not (".dll" or ".pdb")) targets.Add($"{Path.GetFileName(path)} {target.Name}");
+            try
+            {
+                // The runtime opens assemblies and their symbols when it needs them.
+                if (File.ResolveLinkTarget(path, returnFinalTarget: false) is { } target && target.Extension is not (".dll" or ".pdb")) targets.Add($"{Path.GetFileName(path)} {target.Name}");
+            }
+            catch (FileNotFoundException)
+            {
+                // Another thread has closed it since the enumeration, so it is not open.
+            }
         }
         return [.. targets];
     }
