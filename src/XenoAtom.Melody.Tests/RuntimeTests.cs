@@ -322,6 +322,7 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
+    [OSCondition(ConditionMode.Exclude, OperatingSystems.Windows, IgnoreMessage = "Windows does not replace a file that another thread reads.")]
     public void WaitUntilEmpty_WaitsForTheProcessesWithoutKillingThem()
     {
         string root = Directory.CreateTempSubdirectory("melody-cgroup-test-").FullName;
@@ -337,18 +338,7 @@ public sealed class RuntimeTests
             // As the kernel does, the change is there at once.
             string next = Path.Combine(root, "next");
             File.WriteAllText(next, "populated 0\nfrozen 0\n");
-            while (true)
-            {
-                try
-                {
-                    File.Move(next, events, overwrite: true);
-                    break;
-                }
-                catch (Exception ex) when (OperatingSystem.IsWindows() && ex is IOException or UnauthorizedAccessException)
-                {
-                    // The other thread reads the file.
-                }
-            }
+            File.Move(next, events, overwrite: true);
 
             Assert.IsTrue(wait.Result);
             Assert.HasCount(1, Directory.GetFileSystemEntries(root), "No group was killed or removed.");

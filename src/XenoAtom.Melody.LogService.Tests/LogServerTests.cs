@@ -131,7 +131,8 @@ public sealed class LogServerTests
 
         // Also for a message that waits already.
         server.IsFollowed = true;
-        Assert.IsLessThanOrEqualTo(Environment.TickCount64 + 100, server.Run(commit: false, completeKernel: false).WakeAt);
+        LogTurn turn = server.Run(commit: false, completeKernel: false);
+        Assert.IsLessThanOrEqualTo(Environment.TickCount64 + 100, turn.WakeAt);
     }
 
     [TestMethod]
