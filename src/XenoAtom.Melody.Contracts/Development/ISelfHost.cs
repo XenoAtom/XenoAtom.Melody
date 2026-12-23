@@ -10,11 +10,10 @@ namespace XenoAtom.Melody.Contracts;
 [MelodyContract("melody.selfhost", 1, Json = typeof(SelfHostJson))]
 public interface ISelfHost
 {
-    /// <summary>Gives the files of the source that the machine has.</summary>
+    /// <summary>Gives the files of the source that the machine has, one after the other. When the connection breaks, the stream fails, and the caller starts again from the first file.</summary>
     /// <param name="cancellationToken">Ends the stream.</param>
     /// <returns>The files, sorted by their path.</returns>
     [RequiresPermission("change", PermissionLevel.Development)]
-    [Idempotent]
     IAsyncEnumerable<DeployedFile> ListFilesAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Writes files of the source, all or none. They have to be on the machine already, which <see cref="IDevlink.GetMissingFilesAsync"/> tells.</summary>

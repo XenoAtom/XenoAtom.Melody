@@ -29,6 +29,21 @@ public sealed class SystemContractsTests
         foreach (MethodInfo method in type.GetMethods()) Assert.AreEqual(PermissionLevel.Development, method.GetCustomAttribute<RequiresPermissionAttribute>()?.Level, method.Name);
     }
 
+    /// <summary>
+    /// After a lost connection, the library calls an idempotent method again without telling the caller. So such a stream begins with the whole state. One that gives items would give the first ones twice.
+    /// </summary>
+    [TestMethod]
+    public void OnlyAStreamOfWholeStates_IsRepeated()
+    {
+        string[] repeated =
+        [
+            .. typeof(IServices).Assembly.GetTypes().Where(static type => type.IsDefined(typeof(MelodyContractAttribute))).SelectMany(static type => type.GetMethods())
+                .Where(static method => method.IsDefined(typeof(IdempotentAttribute)) && method.ReturnType.IsGenericType && method.ReturnType.GetGenericTypeDefinition() == typeof(IAsyncEnumerable<>))
+                .Select(static method => $"{method.DeclaringType!.Name}.{method.Name}").Order(StringComparer.Ordinal),
+        ];
+        Assert.AreSequenceEqual(["IDeploy.WatchAsync", "IServices.WatchAsync"], repeated);
+    }
+
     private static void AssertList(ProvidedContract[] list, params Type[] contracts)
     {
         Assert.HasCount(contracts.Length, list);
