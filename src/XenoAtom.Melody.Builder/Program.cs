@@ -162,6 +162,9 @@ public static class Program
         var usbHeadless = false;
         var usbIncludeHwGpu = true;
 
+        // generation options
+        string? generationOutDir = null;
+
         // run options
         string? qemuPath = null;
         string? runKernelPath = null;
@@ -391,6 +394,26 @@ public static class Program
                     }
 
                     return exitCode;
+                }
+            },
+            new Command("generation", "Build only System and the services of an image, to deploy them to a machine that runs")
+            {
+                new CommandUsage(),
+                _,
+                { "arch=", "Target Alpine architecture: x86_64 or aarch64 {ARCH}", (string? v) => SetArchitecture(v) },
+                { "out=", "Output directory for bin/gen-<id>/ and shared/XenoAtom.Melody.App/<version>/ (defaults to out/generation-<arch>) {DIR}", v => generationOutDir = v },
+                { "image-project=", imageProjectHelp, v => imageProject = v },
+                new HelpOption(),
+                async (ctx, _) =>
+                {
+                    var repoRoot = Path.GetDirectoryName(Path.GetFullPath(lockPath)) ?? Directory.GetCurrentDirectory();
+                    var resolvedOut = Path.GetFullPath(generationOutDir ?? Path.Combine(repoRoot, "out", $"generation-{arch}"));
+                    var result = await GenerationBuilder.BuildAsync(
+                        new GenerationBuildOptions(lockPath, cacheDir, resolvedOut, ParseTargetArchitecture(arch), imageProject, offline),
+                        logger,
+                        cancellationToken).ConfigureAwait(false);
+                    ctx.Out.WriteLine($"Generation '{result.Id}' with the framework {result.FrameworkVersion} ({result.FileCount} files, {result.Size / (1024.0 * 1024.0):F1} MiB): {resolvedOut}");
+                    return 0;
                 }
             },
             new Command("verify-lock", "Validate substrate.lock.json schema, HTTPS origins, and pinned hashes")
