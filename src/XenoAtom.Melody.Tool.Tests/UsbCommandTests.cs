@@ -30,11 +30,7 @@ public sealed class UsbCommandTests
     private string Image => Path.Combine(_sources.Root, "out", "usb-x64", "melody-lab-pc.img");
 
     [TestInitialize]
-    public void Initialize()
-    {
-        Environment.SetEnvironmentVariable(MelodyHome.Variable, _home);
-        Directory.CreateDirectory(Path.GetDirectoryName(Image)!);
-    }
+    public void Initialize() => Environment.SetEnvironmentVariable(MelodyHome.Variable, _home);
 
     [TestCleanup]
     public void Cleanup()
@@ -48,7 +44,8 @@ public sealed class UsbCommandTests
     [Timeout(120_000, CooperativeCancellation = true)]
     public async Task AStick_HasThePairing_AndThePcKnowsTheMachine()
     {
-        File.WriteAllText($"{Image}.new", "The rest of a build that was ended.");
+        // Nothing was built in these sources before.
+        Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(Image)));
         (string output, string told) = await RunAsync("lab-pc");
         Assert.StartsWith(Image, output);
         Assert.Contains("It has the key of lab-pc. Delete the file when the stick is written.", output);
@@ -75,6 +72,7 @@ public sealed class UsbCommandTests
         AssertNoRest();
 
         File.Delete(Path.Combine(_sources.Root, "fail"));
+        File.WriteAllText($"{Image}.new", "The rest of a build that was ended.");
         (output, _) = await RunAsync("lab-pc", replaces: true, isJson: true);
         JsonElement stick = JsonElement.Parse(output);
         Assert.AreEqual(("lab-pc", Image, new FileInfo(Image).Length), (stick.GetProperty("device").GetString(), stick.GetProperty("file").GetString(), stick.GetProperty("size").GetInt64()));

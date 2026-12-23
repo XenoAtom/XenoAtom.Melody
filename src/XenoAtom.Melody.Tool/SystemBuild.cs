@@ -56,6 +56,7 @@ internal static class SystemBuild
         string output = Path.Combine(root, "out", "usb-x64"), file = Path.Combine(output, $"melody-{pairing.Name}.img");
         if (!replaces && File.Exists(file)) throw new MelodyDeviceException($"The file '{file}' exists already.", "Delete it, or add '--replace'.");
         string pairingFile = Path.Combine(MelodyHome.Folder, $"usb-{Guid.NewGuid():N}.json"), newFile = $"{file}.new";
+        Directory.CreateDirectory(output);
         MelodyHome.WritePrivateFile(pairingFile, pairing.ToJson());
         try
         {
