@@ -87,12 +87,15 @@ internal sealed partial class DeploymentManager
         deployment.Since = Uptime;
         foreach (string id in deployment.Services) deployment.Starting.Add(id);
         if (deployment.Starting.Count == 0) deployment.ReadyAt = Uptime;
+
+        // The packages of the set are installed versions while they are tried, and not versions from the PC: they start without Hot Reload and diagnostics.
+        DeploymentPlan installedBefore = _installed;
+        _installed = next.Installed;
         Use(plan);
         string? error = await StartSetAsync(deployment);
         if (error is null)
         {
             Packages = next;
-            _installed = next.Installed;
             return null;
         }
 
@@ -104,6 +107,7 @@ internal sealed partial class DeploymentManager
             return $"{error}\nThe set from before is not back, because a new version does not end: {hangs} Start the machine again.";
         }
         deployment.Until = Uptime;
+        _installed = installedBefore;
         Use(before);
         string[] again = await Task.WhenAll(changed.Where(id => states[id] == ServiceState.Ready && _manager.Plan.Find(id) is not null).Select(async id => await StartOnceAsync(deployment, id) is { } reason ? $"{id}: {reason}" : null!));
         again = Array.FindAll(again, static reason => reason is not null);

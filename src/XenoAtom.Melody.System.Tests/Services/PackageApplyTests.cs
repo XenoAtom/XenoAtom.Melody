@@ -5,6 +5,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using XenoAtom.JsonRpc;
+using XenoAtom.Linux;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Packaging;
 using XenoAtom.Melody.Services;
@@ -38,6 +39,7 @@ public sealed class PackageApplyTests
         Assert.AreEqual((2, DeploymentResult.Done, null, Zone), (state.Id, state.Result, state.Error, state.Target));
         Assert.AreEqual(2, machine.Deployments.Packages.Set.Number);
         Assert.AreEqual("/state/packages/sample.zone/1.0.0/app", machine.Harness.Launcher.Last(Zone).Path);
+        Assert.IsNull(machine.Harness.Launcher.Last(Zone).Settings, "A package starts as a service of the image: without Hot Reload and diagnostics, also while its set is tried.");
         Assert.AreEqual((1, 1, 1), (machine.Harness.Launcher.Count(Clock), machine.Harness.Launcher.Count(Network), machine.Harness.Launcher.Count(Zone)), "The others go on.");
 
         // A caller that has lost the connection asks again, and learns that it is done.
@@ -48,6 +50,46 @@ public sealed class PackageApplyTests
         Assert.AreEqual((DeploymentResult.Done, Zone), ((await GetResultAsync(machine, applied)).Result, applied.Value.Target), "Nothing starts, so nothing is watched.");
         Assert.IsNull(machine.Harness.Manager.Plan.Find(Zone));
         Assert.AreEqual((1, 1), (machine.Harness.Launcher.Count(Clock), machine.Harness.Launcher.Count(Zone)));
+    }
+
+    [TestMethod]
+    public async Task Package_IsNoVersionFromThePc()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+
+        // The PC has deployed sample.zone and taken it back, so its last deployment has a number.
+        await machine.DeployAsync(Zone);
+        int removed = await machine.Developer.RemoveAsync(Zone);
+        Assert.AreEqual(DeploymentResult.Done, (await machine.GetResultAsync(removed)).Result);
+
+        // A tool waits for Hot Reload in each later process of the service.
+        using var cancellation = new CancellationTokenSource();
+        Task<OwnedFd> hotReload = await OpenTunnelAsync(TunnelKind.HotReload);
+        Watched<DeploymentState> applied = await ApplyAsync(machine, Plan(machine, 2, Package(Zone)));
+        await UntilAsync(machine, applied, "watching");
+        await AssertInstalledAsync("while its set is tried");
+        await machine.Harness.AdvanceAsync(3);
+        Assert.AreEqual(DeploymentResult.Done, (await GetResultAsync(machine, applied)).Result);
+        await AssertInstalledAsync("after its set");
+
+        // Nothing takes it away later.
+        await machine.Harness.AdvanceAsync(10);
+        Assert.AreEqual(ServiceState.Ready, await machine.Harness.GetStateAsync(Zone));
+        Assert.AreEqual(2, machine.Harness.Launcher.Count(Zone), "The one from the PC, and the package.");
+        Assert.IsFalse(hotReload.IsCompleted, "No Hot Reload reaches a package.");
+        await machine.Harness.RunAsync(_ => cancellation.Cancel());
+
+        async Task AssertInstalledAsync(string when)
+        {
+            JsonRpcException later = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Developer.RemoveLaterAsync(removed, 5));
+            Assert.AreEqual((JsonRpcErrorCodes.NotFound, $"No version of {Zone} is deployed, so there is nothing to remove."), (later.Code, later.Message), when);
+            JsonRpcException diagnostics = await Assert.ThrowsExactlyAsync<JsonRpcException>(async () => await await OpenTunnelAsync(TunnelKind.Diagnostics));
+            Assert.AreEqual(DeployErrorCodes.NoDiagnostics, diagnostics.Code, when);
+            await machine.Harness.SettleAsync();
+            Assert.IsFalse(hotReload.IsCompleted, when);
+        }
+
+        Task<Task<OwnedFd>> OpenTunnelAsync(TunnelKind kind) => machine.Harness.RunAsync(_ => machine.Deployments.OpenTunnelAsync(new TunnelRequest(kind, Zone), cancellation.Token));
     }
 
     [TestMethod]
@@ -113,6 +155,7 @@ public sealed class PackageApplyTests
         ServiceStatus clock = await machine.Harness.GetStatusAsync(Clock);
         Assert.AreEqual((ServiceState.Ready, "1.0.0"), (clock.State, clock.Version));
         Assert.AreSame(machine.Image.Plan.Find(Clock), machine.Harness.Manager.Plan.Find(Clock));
+        Assert.IsNull(machine.Harness.Launcher.Last(Clock).Settings, "The service of the image is not one from the PC.");
     }
 
     [TestMethod]

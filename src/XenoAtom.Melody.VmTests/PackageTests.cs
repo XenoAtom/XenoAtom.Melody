@@ -37,6 +37,7 @@ public sealed partial class PackageTests : VmTest
         await InstallAsync(vm, TestPackages.Create(newer, "1.1.0", framework, WithState));
         await WaitForVersionAsync(probe, Newer);
         Assert.AreEqual(992, GetUser(await probe.GetProcessAsync()), "It has the user of the service of the image, which owns its data.");
+        Assert.IsFalse(await vm.Device.HasDiagnosticsAsync(Probe, TestContext.CancellationToken), "A package starts without diagnostics, as a service of the image.");
         Assert.AreEqual("allowed", await probe.TryAsync("create", State));
         Dictionary<string, int> others = await GetOtherProcessesAsync(vm);
 

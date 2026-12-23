@@ -148,6 +148,7 @@ A package asks for its rights in `service.json`, as every service does. Each rig
 - An accepted limit includes each lower one, and `input:write` includes `input`.
 - What was accepted for the installed version still counts for a new version from the same source. A new version that asks for more asks again.
 - An owner cannot get more than the image trusts them with, also in a development image. There, a package from the paired PC can have everything, and so a signed package that asks for more than its owner may is installed as one from the PC, unless `melody.update:strict` is 1.
+- A package is an installed version, as a service of the image is, and not one from the PC, also while its set is tried: it starts without [Hot Reload and diagnostics](07-hot-reload-and-profilers.md), and the end of `dotnet run` or `dotnet watch` does not take it away. Only a paired PC can start it again with diagnostics, for one start.
 
 ## If a Package Takes melody.update Over
 
