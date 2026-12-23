@@ -216,7 +216,7 @@ One turn of the loop:
 
 After each callback, the loop checks that no group of calls was left open (`JsonRpcGroup.IsOpen`). This is a failure of the service, as an exception that nobody catches. The library itself ends a group that a method leaves open before its first `await`: only its calls fail.
 
-`Post` from another thread wakes the loop through an `eventfd`, and only when it sleeps. On Windows a semaphore replaces `epoll`, which is all that `TestMachine` needs.
+`Post` from another thread wakes the loop through an `eventfd`, and only when it sleeps. On Windows a semaphore replaces `epoll`, which is all that `TestMachine` needs. When the loop ends, a send, a receive or an `InvokeAsync` that it has not come to fails, so nobody waits for ever.
 
 Something that has blocked the loop for 100 ms is a warning in the log, from the moment the service is ready. In development it has the name of the method, such as `sample.clock/setTime`. The name comes from the `Activity` that `XenoAtom.JsonRpc` creates for each call when somebody listens. .NET cannot read the stack of another thread. When the loop never comes back, System ends the process, and the crash report has all stacks.
 

@@ -95,7 +95,7 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
         _maxBytes = maxBytes;
         var received = new ValueTask<JsonRpcMessage?>(this, _received.Version);
         if (isOnLoop) WaitUntilReadable();
-        else if (!_loop.TryPost(static state => ((PacketTransport)state!).Receive(), this)) _received.SetResult(null);
+        else if (!_loop.TryPost(static state => ((PacketTransport)state!).Receive(), this, runsAtEnd: true)) _received.SetResult(null);
         return received;
     }
 
@@ -111,11 +111,9 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
                 using (lease) UnixSocket.Shutdown(lease.Fd, ShutdownHow.ReadWrite);
             }
 
-            if (_loop.IsCurrent || !_loop.TryPost(static state => ((PacketTransport)state!).Close(), this)) Close();
+            if (_loop.IsCurrent || !_loop.TryPost(static state => ((PacketTransport)state!).Close(), this, runsAtEnd: true)) Close();
         }
-
-        // When the loop ends before it comes to the callback, nobody reads anymore, and the socket is closed with the process.
-        return _closed.Task.IsCompleted ? ValueTask.CompletedTask : new ValueTask(Task.WhenAny(_closed.Task, _loop.Ended));
+        return new ValueTask(_closed.Task);
     }
 
     /// <summary>On the loop, or after its end.</summary>
@@ -152,13 +150,14 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
 
     private async ValueTask WaitAndSendAsync(ReadOnlyMemory<byte> json, FdPin[] descriptors, CancellationToken cancellationToken)
     {
-        await _loop.SwitchAsync();
         try
         {
+            await _loop.SwitchAsync();
             while (!TrySend(json.Span, descriptors)) await GetWatch().WaitAsync(EpollEvents.Out, cancellationToken).ConfigureAwait(false);
         }
-        catch (ObjectDisposedException exception)
+        catch (InvalidOperationException exception)
         {
+            // This side has closed the connection (ObjectDisposedException), or the loop has ended.
             throw CreateNotSent("The connection is closed.", exception);
         }
         finally
@@ -195,6 +194,12 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
     /// <summary>Ends the receive that waits, or goes on waiting. On the loop.</summary>
     private void Receive()
     {
+        if (_loop.HasEnded)
+        {
+            _received.SetResult(null);
+            return;
+        }
+
         _packetCount = 0;
         JsonRpcMessage? message;
         try

@@ -52,7 +52,7 @@ public sealed partial class ServiceLoop : SynchronizationContext
         _poller = poller;
     }
 
-    private readonly record struct Callback(SendOrPostCallback Method, object? State);
+    private readonly record struct Callback(SendOrPostCallback Method, object? State, bool RunsAtEnd);
 
     /// <summary>Gets the name of the loop and of its thread.</summary>
     public string Name { get; }
@@ -65,6 +65,9 @@ public sealed partial class ServiceLoop : SynchronizationContext
 
     /// <summary>Gets a task that ends with the loop.</summary>
     public Task Ended => _ended.Task;
+
+    /// <summary>Gets whether the loop has ended. A callback that <see cref="TryPost"/> also runs at the end uses it, and the code after a <see cref="TryPost"/> that has returned <see langword="false"/>.</summary>
+    internal bool HasEnded => _hasEnded;
 
     /// <summary>Gets the loop of this thread, or <see langword="null"/>.</summary>
     internal static ServiceLoop? OfThread => t_current;
@@ -115,14 +118,19 @@ public sealed partial class ServiceLoop : SynchronizationContext
     }
 
     /// <summary>Runs a callback as <see cref="Post"/> does.</summary>
-    /// <returns><see langword="false"/> if the loop has ended.</returns>
-    internal bool TryPost(SendOrPostCallback callback, object? state)
+    /// <param name="callback">The callback.</param>
+    /// <param name="state">Its argument.</param>
+    /// <param name="runsAtEnd">
+    /// Whether it also runs when the loop ends before it comes to the callback. Somebody waits for it, or it closes something. Then <see cref="HasEnded"/> is <see langword="true"/>, and nothing can be watched anymore.
+    /// </param>
+    /// <returns><see langword="false"/> if the loop has ended. The callback never runs then.</returns>
+    internal bool TryPost(SendOrPostCallback callback, object? state, bool runsAtEnd = false)
     {
         bool isWaiting;
         lock (_gate)
         {
             if (_hasEnded) return false;
-            _posted.Enqueue(new Callback(callback, state));
+            _posted.Enqueue(new Callback(callback, state, runsAtEnd));
             isWaiting = _isWaiting;
             _isWaiting = false;
         }
@@ -143,13 +151,11 @@ public sealed partial class ServiceLoop : SynchronizationContext
             return;
         }
 
-        Task sent = InvokeAsync(() =>
+        InvokeAsync(() =>
         {
             d(state);
             return Task.CompletedTask;
-        });
-        if (Task.WaitAny(sent, Ended) == 1 && !sent.IsCompleted) throw CreateEnded();
-        sent.GetAwaiter().GetResult();
+        }).GetAwaiter().GetResult();
     }
 
     /// <summary>Returns this loop: a copy would not be the same thread.</summary>
@@ -158,7 +164,9 @@ public sealed partial class ServiceLoop : SynchronizationContext
 
     /// <summary>Starts an async method on the loop. What it does after an <c>await</c> is on the loop too.</summary>
     /// <param name="work">The method.</param>
-    /// <returns>A task that ends as the one of the method. It does not end when the loop ends before the method.</returns>
+    /// <returns>
+    /// A task that ends as the one of the method. It fails with an <see cref="InvalidOperationException"/> when the loop ends before the method starts, and it never ends when the loop ends in the middle of the method.
+    /// </returns>
     public Task InvokeAsync(Func<Task> work)
     {
         ArgumentNullException.ThrowIfNull(work);
@@ -167,13 +175,13 @@ public sealed partial class ServiceLoop : SynchronizationContext
         {
             try
             {
-                started.SetResult(work());
+                started.SetResult(HasEnded ? Task.FromException(CreateEnded()) : work());
             }
             catch (Exception exception)
             {
                 started.SetException(exception);
             }
-        }, null);
+        }, null, runsAtEnd: true);
         return isPosted ? started.Task.Unwrap() : Task.FromException(CreateEnded());
     }
 
@@ -190,7 +198,7 @@ public sealed partial class ServiceLoop : SynchronizationContext
         return _poller is EpollPoller poller ? new LoopWatch(this, poller, descriptor) : throw new PlatformNotSupportedException("A loop can only watch descriptors on Linux.");
     }
 
-    /// <summary>Gets an awaitable whose code goes on on the loop. It never does after the end of the loop.</summary>
+    /// <summary>Gets an awaitable whose code goes on on the loop. When the loop has ended, the <c>await</c> throws an <see cref="InvalidOperationException"/>.</summary>
     internal LoopSwitch SwitchAsync() => new(this);
 
     /// <summary>Gets a buffer for a packet. All connections of the loop share one, because each one only needs it while it reads. On the loop.</summary>
@@ -239,12 +247,17 @@ public sealed partial class ServiceLoop : SynchronizationContext
         {
             lock (_gate)
             {
+                // From here on, nobody can post anymore.
                 _hasEnded = true;
-                _posted.Clear();
                 while (_timers.Count > 0) Remove(_timers[^1]);
             }
-            _running.Clear();
             _poller.Dispose();
+            foreach (Callback callback in _running.Concat(_posted))
+            {
+                if (callback.RunsAtEnd) Run(callback.Method, callback.State);
+            }
+            _running.Clear();
+            _posted.Clear();
             _ended.SetResult();
         }
     }
@@ -330,11 +343,15 @@ public sealed partial class ServiceLoop : SynchronizationContext
 
         public void GetResult()
         {
+            if (loop.HasEnded) throw loop.CreateEnded();
         }
 
         public void OnCompleted(Action continuation) => UnsafeOnCompleted(continuation);
 
-        public void UnsafeOnCompleted(Action continuation) => loop.TryPost(static state => ((Action)state!)(), continuation);
+        public void UnsafeOnCompleted(Action continuation)
+        {
+            if (!loop.TryPost(static state => ((Action)state!)(), continuation, runsAtEnd: true)) ThreadPool.UnsafeQueueUserWorkItem(static continuation => continuation(), continuation, preferLocal: false);
+        }
     }
 
     private InvalidOperationException CreateEnded() => new($"The loop '{Name}' has ended.");
