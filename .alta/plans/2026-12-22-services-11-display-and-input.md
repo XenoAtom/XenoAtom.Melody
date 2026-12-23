@@ -1,6 +1,6 @@
 ---
 title: "Services 11: display and input leave System"
-status: in-progress
+status: done
 created: 2026-12-22
 summary: The screen, the keyboard and the pointer become services. The dashboard and the demo become normal apps that show images of their GPU without a copy. System draws nothing, and a crash of the display is only a short pause.
 ---
