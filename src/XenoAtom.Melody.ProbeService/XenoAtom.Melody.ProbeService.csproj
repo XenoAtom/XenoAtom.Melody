@@ -1,0 +1,16 @@
+<Project>
+  <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.props" />
+
+  <!-- A service that does on request what a bad one does. Only the image of the boot tests has it, without any grant. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>MelodyService</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../XenoAtom.Melody.Probe/XenoAtom.Melody.Probe.csproj" />
+  </ItemGroup>
+
+  <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.targets" />
+</Project>

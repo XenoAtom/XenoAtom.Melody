@@ -1,0 +1,49 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Text.Json.Serialization;
+
+namespace XenoAtom.Melody.Probe;
+
+/// <summary>Does what a bad service does, for the tests of the limits. The image grants nothing to it.</summary>
+[MelodyContract("test.probe", 1, Json = typeof(ProbeJson))]
+public interface IProbe
+{
+    /// <summary>Gets what the kernel says about the process.</summary>
+    [Idempotent]
+    Task<ProbeProcess> GetProcessAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Tries something that needs a grant. See <see cref="ProbeActions"/>.</summary>
+    /// <param name="action">What to try, such as <c>read</c>.</param>
+    /// <param name="argument">With what, such as a path.</param>
+    /// <param name="cancellationToken">Ends the call.</param>
+    /// <returns><c>allowed</c>, or <c>refused: </c> with the reason.</returns>
+    Task<string> TryAsync(string action, string argument = "", CancellationToken cancellationToken = default);
+
+    /// <summary>Does something that ends the process, or hangs it. There is no answer.</summary>
+    /// <param name="how">What to do. See <c>ProbeService</c>.</param>
+    /// <param name="cancellationToken">Not used, because there is no answer.</param>
+    [OneWay]
+    Task FailAsync(string how, CancellationToken cancellationToken = default);
+
+    /// <summary>Logs numbered messages.</summary>
+    /// <param name="text">What each message begins with. A space and its number follow.</param>
+    /// <param name="first">The first number.</param>
+    /// <param name="count">How many messages.</param>
+    /// <param name="cancellationToken">Ends the call.</param>
+    Task LogAsync(string text, int first, int count, CancellationToken cancellationToken = default);
+}
+
+/// <summary>What the kernel says about a process.</summary>
+/// <param name="ProcessId">The id of the process.</param>
+/// <param name="Status">The text of <c>/proc/self/status</c>.</param>
+/// <param name="Descriptors">The number of each open file and what it is, such as <c>3 socket:[42]</c>.</param>
+/// <param name="Environment">The names of the environment variables.</param>
+public sealed record ProbeProcess(int ProcessId, string Status, string[] Descriptors, string[] Environment);
+
+/// <summary>The JSON of <see cref="IProbe"/> and of the probe with grants.</summary>
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
+[JsonSerializable(typeof(ProbeProcess))]
+[JsonSerializable(typeof(string[]))]
+public sealed partial class ProbeJson : JsonSerializerContext;
