@@ -60,7 +60,9 @@ The kernel modules of an image are chosen by declarative `mkinitfs`-style hardwa
 | `base`, `watchdog`, `virtio`, `nvme`, `ata`, `scsi`, `usb`, `erofs`, `ext4`, `vfat` | Initramfs and system image: what finds and mounts the system image |
 | `console` (USB keyboards, and the screen that the firmware has set up) | Initramfs and system image: for the [console of PID 1](#setup-and-rescue-mode) when there is no system image |
 | `virtio-devices` (GPU, input, network, memory balloon, `virtiofs`), `hid` (also the driver of the power button), `drm`, `network` | Only the system image |
-| `drm-hw`, `btrfs`, `xfs` | Optional, only the system image |
+| `nvme-vmd` (disks behind a controller of Intel) | Only with [`--hardware`](#real-machines): initramfs and system image |
+| `drm-hw` (graphics cards), `network-hw` (network cards, also at USB), `machine` (temperature, fans, battery, input at I2C) | Only with `--hardware`: the system image |
+| `btrfs`, `xfs` | Optional, only the system image |
 
 PID 1 only loads drivers of the initramfs, and mounts the system image as its root. All others are loaded by the [devices service](#devices-service).
 
@@ -71,6 +73,18 @@ PID 1 only loads drivers of the initramfs, and mounts the system image as its ro
   - Netlink can silently drop broadcasts until the queue empties. Only `EAGAIN` confirms it is empty. Each monitor coalesces losses, refreshes from sysfs after the drain at most once per second, and logs one warning per refresh. If a poll stops early, the refresh waits for the polls that empty the queue. When a flood does not let them within a second, it is done anyway and a final one stays pending.
   - A refresh loads drivers, updates the inventory and reapplies rights and symlinks.
 - **Least-privilege `/dev` rights & symlinks (`DeviceNodeRules` / `DeviceNodePolicyApplier`):** Initramfs ships baseline `/etc/passwd`, `/etc/group` (`tty:5`, `disk:6`, `kmem:9`, `audio:18`, `video:27`, `input:97`, `render:98`, `kvm:99`, `plugdev:100`), and early `/dev` nodes. After `devtmpfs` mounts, `EarlySystemInit` and `DeviceManager` maintain `/dev/{fd,stdin,stdout,stderr}`, `/dev/virtio-ports/<name>`, `/dev/{char,block}/<M>:<m>`, sticky `1777` on `/tmp` and `/dev/shm`, and symlink-safe (`fchownat`/`fchmodat2` with `AT_SYMLINK_NOFOLLOW`) least-privilege node modes (`0666` for stateless pseudo-devices, `0660` for `video`/`render`/`input`/`audio`/`disk`/`plugdev`/`kvm`, fail-closed `0600 root:root` for `virtio-ports` and unrecognized nodes).
+
+### Real Machines
+
+`melody-builder` builds an image for a real machine with `--hardware`. An image for a VM has none of this, and its initramfs stays the same:
+
+| Part | Where | Size |
+| :--- | :--- | ---: |
+| The features `nvme-vmd`, `drm-hw`, `network-hw` and `machine` | See the table above | 79 modules |
+| The firmware of graphics and network cards: the groups `gpu-firmware` and `hardware` of `substrate.lock.json` | `/lib/firmware` of the system image | 245 MiB more than for a VM, with the modules and the Vulkan drivers |
+| The updates for processors (`intel-ucode`, `amd-ucode`) | Only in the initramfs | 16 MiB |
+
+**The updates for the processor come first in the initramfs**, and are not compressed: the kernel reads them before it can decompress anything. They are archives of their own (`InitramfsBuildOptions.ProcessorUpdates`). In a VM, the kernel does not load them.
 
 ### Devices Service
 
@@ -484,7 +498,7 @@ In every boot mode Stage 1 makes the system image the **read-only root** before 
 ```mermaid
 flowchart TD
     Root["/ (read-only EROFS: raw melody-os or GPT MelodyOS-A/B)"]
-    Root --> Lib["/lib (ld-musl, libxenoatom_linux.so, modules/, firmware/ with --hw-gpu)"]
+    Root --> Lib["/lib (ld-musl, libxenoatom_linux.so, modules/, firmware/ with --hardware)"]
     Root --> Etc["/etc, /sbin/mke2fs+mkfs.fat"]
     Root --> Usr["/usr"]
     Root --> MntOs["/mnt/os (the same image, without the mounts that cover it)"]
@@ -519,7 +533,7 @@ With no separate OS image, a complete initramfs (`melody-builder build --with-ma
 
 | Mountpoint | Source / Backing | FS Type | Flags / Size | Ownership & Purpose |
 | :--- | :--- | :--- | :--- | :--- |
-| `/` | raw `melody-os.erofs`, or GPT `MelodyOS-A` or `MelodyOS-B` | `erofs` | `ro,nosuid,nodev` (~392 MiB on disk) | Immutable OS image, demand-paged from block storage: `/usr` (native libraries, shared data, pinned `.NET 11` runtime, content-addressed `XenoAtom.Melody.App/0.1.0-g<hash8>/`), `/lib` (`ld-musl`, `libxenoatom_linux.so`, every packed kernel module for hotplug, and `firmware/` with `--hw-gpu`), pinned `/sbin/{mke2fs,e2fsck,mkfs.fat,fsck.fat}`, and `/etc/{passwd,group,ssl,mke2fs.conf}` (zero `/bin/sh`) |
+| `/` | raw `melody-os.erofs`, or GPT `MelodyOS-A` or `MelodyOS-B` | `erofs` | `ro,nosuid,nodev` (~392 MiB on disk) | Immutable OS image, demand-paged from block storage: `/usr` (native libraries, shared data, pinned `.NET 11` runtime, content-addressed `XenoAtom.Melody.App/0.1.0-g<hash8>/`), `/lib` (`ld-musl`, `libxenoatom_linux.so`, every packed kernel module for hotplug, and `firmware/` with `--hardware`), pinned `/sbin/{mke2fs,e2fsck,mkfs.fat,fsck.fat}`, and `/etc/{passwd,group,ssl,mke2fs.conf}` (zero `/bin/sh`) |
 | `/proc` | kernel | `proc` | `nodev,nosuid,noexec` | Process & kernel status, `/proc/cmdline` |
 | `/sys` | kernel | `sysfs` | `nodev,nosuid,noexec` | Hardware topology, `MODALIAS`, `/sys/block/*/serial` |
 | `/sys/firmware/efi/efivars` *(started by the boot loader)* | firmware | `efivarfs` | `nodev,nosuid,noexec` | Variables of the firmware, with the order to [start the other copy once](#which-copy-starts) |

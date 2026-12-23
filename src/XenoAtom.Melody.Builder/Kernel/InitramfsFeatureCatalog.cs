@@ -52,6 +52,17 @@ public static class InitramfsFeatureCatalog
     ];
 
     /// <summary>
+    /// What an image for a real machine has in addition to its other features. A virtual machine needs none of them.
+    /// </summary>
+    public static IReadOnlyList<string> HardwareFeatures { get; } =
+    [
+        "nvme-vmd",
+        "drm-hw",
+        "network-hw",
+        "machine",
+    ];
+
+    /// <summary>
     /// The features that the initramfs of an image with a system image can hold: what finds and mounts the system image, the watchdog,
     /// which starts before that, and the console of PID 1 for the case that there is no system image. The drivers of all other features
     /// are only in the system image.
@@ -62,6 +73,7 @@ public static class InitramfsFeatureCatalog
         "watchdog",
         "virtio",
         "nvme",
+        "nvme-vmd",
         "ata",
         "scsi",
         "usb",
@@ -124,6 +136,12 @@ public static class InitramfsFeatureCatalog
                 "NVMe PCIe block storage host controllers",
                 [
                     "kernel/drivers/nvme/host/*",
+                ]),
+            new(
+                "nvme-vmd",
+                "NVMe disks behind a controller of Intel (VMD), which many PCs switch on in their firmware",
+                [
+                    "kernel/drivers/pci/controller/vmd",
                 ]),
             new(
                 "ata",
@@ -210,6 +228,34 @@ public static class InitramfsFeatureCatalog
                     "kernel/drivers/net/virtio_net*",
                     "kernel/drivers/net/ethernet/intel/e1000/*",
                     "kernel/drivers/net/ethernet/intel/e1000e/*",
+                ]),
+            new(
+                "network-hw",
+                "Network cards of real machines, on the board and at USB. Those of Intel's e1000e are in the feature network",
+                [
+                    "kernel/drivers/net/ethernet/intel/igc/*",
+                    "kernel/drivers/net/ethernet/intel/igb/*",
+                    "kernel/drivers/net/ethernet/realtek/*",
+                    "kernel/drivers/net/phy/realtek/*",
+                    "kernel/drivers/net/ethernet/aquantia/atlantic/*",
+                    "kernel/drivers/net/ethernet/broadcom/tg3",
+                    "kernel/drivers/net/ethernet/atheros/alx/*",
+                    "kernel/drivers/net/usb/r8152",
+                    "kernel/drivers/net/usb/ax88179_178a",
+                    "kernel/drivers/net/usb/cdc_ether",
+                    "kernel/drivers/net/usb/cdc_ncm",
+                ]),
+            new(
+                "machine",
+                "The board of a real machine: temperature, fans, battery, and input devices at I2C such as the touchpad of a laptop",
+                [
+                    "kernel/drivers/acpi/thermal",
+                    "kernel/drivers/acpi/fan",
+                    "kernel/drivers/acpi/battery",
+                    "kernel/drivers/acpi/ac",
+                    "kernel/drivers/thermal/intel/int340x_thermal/processor_thermal_device*",
+                    "kernel/drivers/hid/i2c-hid/i2c-hid-acpi",
+                    "kernel/drivers/pinctrl/intel/*",
                 ]),
             new(
                 "erofs",

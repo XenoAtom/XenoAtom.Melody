@@ -58,14 +58,14 @@ Useful flags:
 - `--no-run` — build `out/dev-<arch>/` without launching QEMU
 - `--persistent` / `--disk <path>` — attach a persistent disk. With `--uefi`, these add a blank `MelodyData` partition on the boot disk, formatted as ext4 on first boot. `--disk-size <MiB>` sets the new data partition size (minimum 128; direct boot: whole disk, minimum 130), default 1024. It does not resize existing images.
 - `--gpu sw|venus|auto` — select portable `virtio-gpu-pci` + Lavapipe (`sw`, default), Linux QEMU `virtio-gpu-gl-pci` + Mesa Venus (`venus`), or host-probed `auto`
-- `--hw-gpu` — include bare-metal GPU kernel modules (`drm-hw`: `i915`, `xe`, `amdgpu`, `nouveau`, ARM64 SoC GPUs), bare-metal Vulkan ICDs, and pinned `/lib/firmware` GPU microcode
+- `--hardware` — an image for a real machine: the drivers and the firmware of its graphics and network cards, their Vulkan drivers, and the updates for its processor. A VM needs none of them
 - `--verbose-kernel` — print full Linux kernel `dmesg` boot output to serial instead of `loglevel=3`
 - `--network none|pc|full` — what the VM reaches: nothing (no network card), only the PC reaches the VM, or everything that the PC reaches (`full`, default). See [Network of a VM](doc/01-design/06-build-qemu-and-mcp.md#network-of-a-vm)
 - `--name <name>` — the name of the VM for the command `melody`, which reaches it without any setup (default `melody-vm`). See [The VM of `dev`](doc/01-design/06-build-qemu-and-mcp.md#the-vm-of-dev-and-the-command-melody)
 - `--headless` — run without a GUI window (also auto-enabled on Linux when `DISPLAY`/`WAYLAND_DISPLAY` are unset)
 - `--arch aarch64` — target ARM64 instead of `x86_64`
 
-For a build-only image, run `dev --uefi --persistent --no-run`, then `dev --uefi --no-build` to start it. To build a **bare-metal flashable USB image** (hardware GPU drivers + `/lib/firmware`, `melody.mode=standard`, `console=tty0` + serial, and persistent `MelodyData` formatted on first boot):
+For a build-only image, run `dev --uefi --persistent --no-run`, then `dev --uefi --no-build` to start it. To build a **bare-metal flashable USB image** (with `--hardware`, `melody.mode=standard`, `console=tty0` + serial, and persistent `MelodyData` formatted on first boot):
 
 ```sh
 dotnet run --project src/XenoAtom.Melody.Builder -- usb

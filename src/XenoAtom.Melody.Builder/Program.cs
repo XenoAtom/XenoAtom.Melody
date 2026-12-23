@@ -120,6 +120,7 @@ public static class Program
         // dev, usb and build options
         string? imageProject = null;
         const string imageProjectHelp = "Project with the services of the image, their targets and their grants (default src/XenoAtom.Melody.Image) {PATH}";
+        const string hardwareHelp = "An image for a real machine: the drivers and the firmware of its graphics and network cards, and the updates for its processor. A VM needs none of them";
         const string developmentImageProjectHelp = "Project with the services of the image, their targets and their grants (default src/XenoAtom.Melody.Image.Development) {PATH}";
 
         // build options
@@ -147,7 +148,7 @@ public static class Program
         string? devDiskPath = null;
         int? devDiskSizeMiB = null;
         var gpuModeStr = "sw";
-        var includeHwGpu = false;
+        var includeHardware = false;
         var verboseKernel = false;
         var devUefi = false;
         string? devFirmwareCode = null;
@@ -163,7 +164,7 @@ public static class Program
         var usbTestQemu = false;
         var usbNoBuild = false;
         var usbHeadless = false;
-        var usbIncludeHwGpu = true;
+        var usbIncludeHardware = true;
 
         // generation options
         string? generationOutDir = null;
@@ -233,7 +234,7 @@ public static class Program
                 { "disk=", "Persistent disk path; with --uefi create a new disk here or reuse it with --no-build {PATH}", v => devDiskPath = v },
                 { "disk-size=", "Size in MiB: direct disk (min 130) or UEFI MelodyData (min 128), default 1024 {MIB}", (int v) => devDiskSizeMiB = v },
                 { "gpu=", "QEMU GPU mode: sw (virtio-gpu + Lavapipe), venus (virtio-gpu-gl + Venus), or auto (default sw) {MODE}", v => gpuModeStr = v },
-                { "hw-gpu", "Include bare-metal GPU kernel modules (drm-hw: i915, xe, amdgpu, nouveau, ARM64) and pinned /lib/firmware GPU microcode", v => includeHwGpu = v is not null },
+                { "hardware", hardwareHelp, v => includeHardware = v is not null },
                 { "uefi", "Create a standalone UEFI GPT disk via OVMF/AAVMF; use --no-build to boot an existing disk", v => devUefi = v is not null },
                 { "firmware-code=", "Explicit OVMF/AAVMF read-only UEFI firmware code path for --uefi {PATH}", v => devFirmwareCode = v },
                 { "firmware-vars=", "Explicit OVMF/AAVMF blank NVRAM template path for --uefi {PATH}", v => devFirmwareVars = v },
@@ -275,7 +276,7 @@ public static class Program
                             CpuCount = devCpus,
                             Accelerator = accel,
                             GpuMode = gpuMode,
-                            IncludeHardwareGpuSupport = includeHwGpu,
+                            IncludeHardware = includeHardware,
                             UseUefiDiskBoot = devUefi,
                             FirmwareCodePath = devFirmwareCode,
                             FirmwareVarsPath = devFirmwareVars,
@@ -299,7 +300,7 @@ public static class Program
                         cancellationToken).ConfigureAwait(false);
                 }
             },
-            new Command("usb", "Build a bare-metal flashable UEFI GPT USB image (hardware GPUs + firmware + standard mode + console=tty0) and optionally test-boot it via emulated xHCI USB in QEMU")
+            new Command("usb", "Build a bare-metal flashable UEFI GPT USB image (drivers and firmware of real machines + standard mode + console=tty0) and optionally test-boot it via emulated xHCI USB in QEMU")
             {
                 new CommandUsage(),
                 _,
@@ -308,7 +309,7 @@ public static class Program
                 { "disk=", "Output path for the raw flashable USB .img (defaults to <out>/melody-usb-<arch>.img) {PATH}", v => usbDiskPath = v },
                 { "disk-size=", "Size in MiB for the persistent MelodyData partition formatted on first boot (min 128, default 512) {MIB}", (int v) => usbDiskSizeMiB = v },
                 { "stateless", "Build a 2-partition read-only live USB image without a persistent MelodyData partition", v => usbStateless = v is not null },
-                { "no-hw-gpu", "Exclude bare-metal GPU drivers (drm-hw) and /lib/firmware GPU microcode for a smaller software-only USB image", v => usbIncludeHwGpu = v is null },
+                { "no-hardware", "A smaller image without the drivers and the firmware of real machines, for a VM", v => usbIncludeHardware = v is null },
                 { "flavor=", "Kernel flavor (linux-lts or linux-virt) {FLAVOR}", v => kernelFlavor = v },
                 { "features=", "Comma-separated mkinitfs feature list overriding lockfile features {LIST}", v => featuresCsv = v },
                 { "image-project=", imageProjectHelp, v => imageProject = v },
@@ -363,7 +364,7 @@ public static class Program
                         CpuCount = devCpus,
                         Accelerator = accel,
                         GpuMode = QemuGpuMode.Software,
-                        IncludeHardwareGpuSupport = usbIncludeHwGpu,
+                        IncludeHardware = usbIncludeHardware,
                         UseUefiDiskBoot = true,
                         StandardMode = true,
                         EnableFramebufferConsole = true,
@@ -631,7 +632,7 @@ public static class Program
                 { "nupkg-dir=", "Optional local directory containing locked .nupkg files to pack guest sources {DIR}", v => localNuGetDir = v },
                 { "version=", "Recorded semantic version for MinVerSkip=true when packing guest sources {VERSION}", v => recordedVersion = v },
                 { "zig=", "Explicit path to zig executable {PATH}", v => zigPath = v },
-                { "hw-gpu", "Include bare-metal GPU kernel modules (drm-hw) and pinned GPU firmware blobs", v => includeHwGpu = v is not null },
+                { "hardware", hardwareHelp, v => includeHardware = v is not null },
                 { "with-managed-os", "Also publish and pack prebuilt .NET 11 runtime, XenoAtom.Melody.App shared framework, and Stage 2 host generation with the services and apps of the image", v => withManagedOs = v is not null },
                 new HelpOption(),
                 async (ctx, _) =>
@@ -679,10 +680,7 @@ public static class Program
                     var selectedFeatures = (!string.IsNullOrWhiteSpace(featuresCsv)
                         ? featuresCsv.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                         : selectedFlavor.Features.ToArray()).ToList();
-                    if (includeHwGpu && !selectedFeatures.Any(f => string.Equals(f, "drm-hw", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        selectedFeatures.Add("drm-hw");
-                    }
+                    if (includeHardware) selectedFeatures.AddRange(InitramfsFeatureCatalog.HardwareFeatures.Except(selectedFeatures, StringComparer.OrdinalIgnoreCase));
                     var modulePackageSet = KernelModulePlanner.BuildPackageSet(
                         kernelFs,
                         release,
@@ -703,22 +701,9 @@ public static class Program
                         });
                     }
 
-                    if (includeHwGpu &&
-                        archLock.OptionalPackages is not null &&
-                        archLock.OptionalPackages.TryGetValue("gpu-firmware", out var gpuFwPackages))
-                    {
-                        foreach (var fwPkg in gpuFwPackages)
-                        {
-                            var fwPath = await cache.EnsureArtifactAsync(fwPkg.Url, fwPkg.Sha256, null, cancellationToken).ConfigureAwait(false);
-                            await using var fwStream = File.OpenRead(fwPath);
-                            ApkExtractor.ExtractToFileSystem(fwStream, rootFs, new ApkExtractionOptions
-                            {
-                                StripDocumentationAndHeaders = true,
-                                AllowAbsoluteSymlinks = true,
-                                AllowOverwrite = false,
-                            });
-                        }
-                    }
+                    IReadOnlyList<byte[]> processorUpdates = includeHardware
+                        ? await HardwarePackages.ExtractAsync(archLock, cache, rootFs, logger, cancellationToken).ConfigureAwait(false)
+                        : [];
 
                     if (!skipShim)
                     {
@@ -790,7 +775,7 @@ public static class Program
                     }
 
                     var initramfsFile = Path.Combine(outputDir, "initramfs.cpio.gz");
-                    initramfs.WriteToFile(initramfsFile, new InitramfsBuildOptions { CompressGzip = true });
+                    initramfs.WriteToFile(initramfsFile, new InitramfsBuildOptions { CompressGzip = true, ProcessorUpdates = processorUpdates });
                     WriteKernelImage(Path.Combine(outputDir, "vmlinuz"), kernelImage);
                     if (!string.IsNullOrWhiteSpace(localNuGetDir))
                     {

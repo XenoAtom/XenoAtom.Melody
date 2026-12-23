@@ -591,6 +591,48 @@
               "purpose": "NVIDIA GPU microcode firmware (/lib/firmware/nvidia)"
             }
           ],
+          "hardware": [
+            {
+              "name": "intel-ucode",
+              "version": "20261110-r0",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/intel-ucode-20261110-r0.apk",
+              "sha256": "775fb10db574b83c4b017dc50a59767fafda0a4e84fd268367a4bc867c563cdf",
+              "apkChecksum": "Q1Go/6MZ21i0WznbdCaJV8FFMkL/U=",
+              "license": "custom",
+              "purpose": "Updates for Intel processors, at the start of the initramfs"
+            },
+            {
+              "name": "amd-ucode",
+              "version": "20261124-r0",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/amd-ucode-20261124-r0.apk",
+              "sha256": "a98a9ca4d40d1223f49f7a4a5ba21fe0a601122fdb708afcc234c44be7dd24d2",
+              "apkChecksum": "Q1akxN7uCtE88EsIxH9BnYErAfpnc=",
+              "license": "custom",
+              "purpose": "Updates for AMD processors, at the start of the initramfs"
+            },
+            {
+              "name": "linux-firmware-rtl_nic",
+              "version": "20261124-r0",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/linux-firmware-rtl_nic-20261124-r0.apk",
+              "sha256": "afe91561f560827980c43e27d10815019fcbe18ea1402e2c055ba8568cc05e98",
+              "apkChecksum": "Q1h3pVGsA5zGqGuvQEyUnyItOX3oc=",
+              "license": "custom",
+              "purpose": "Firmware of Realtek network cards (/lib/firmware/rtl_nic)"
+            },
+            {
+              "name": "linux-firmware-tigon",
+              "version": "20261124-r0",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/linux-firmware-tigon-20261124-r0.apk",
+              "sha256": "0f432fcf36a9b945de564bbe72c07c9674739f70abdee4e7a15ec02af23e6594",
+              "apkChecksum": "Q1LsvcN4vqmCSNv0wrwg2cjLHd66o=",
+              "license": "custom",
+              "purpose": "Firmware of Broadcom network cards (/lib/firmware/tigon)"
+            }
+          ],
           "linux-tests": [
             {
               "name": "musl",
@@ -1177,6 +1219,28 @@
               "apkChecksum": "Q1hrQD/ptgy7eRKlp2MoMjTznn7iY=",
               "license": "custom",
               "purpose": "NVIDIA GPU microcode firmware (/lib/firmware/nvidia)"
+            }
+          ],
+          "hardware": [
+            {
+              "name": "linux-firmware-rtl_nic",
+              "version": "20261124-r0",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/linux-firmware-rtl_nic-20261124-r0.apk",
+              "sha256": "624a6f0c056bace07555eeb016745eca3f67c07db553a3c4c2fa7c6e1d48695e",
+              "apkChecksum": "Q1e2anbnV/PVvVCQgC4kSfa84FcjI=",
+              "license": "custom",
+              "purpose": "Firmware of Realtek network cards (/lib/firmware/rtl_nic)"
+            },
+            {
+              "name": "linux-firmware-tigon",
+              "version": "20261124-r0",
+              "repository": "main",
+              "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/linux-firmware-tigon-20261124-r0.apk",
+              "sha256": "927afaa283ad416a66e0e0ae5d477d0d205e6b7eb25d54d157ab3ae2db4e0144",
+              "apkChecksum": "Q1vAAOT6YHaIQtmdPCCMB49/kJXR8=",
+              "license": "custom",
+              "purpose": "Firmware of Broadcom network cards (/lib/firmware/tigon)"
             }
           ],
           "linux-tests": [

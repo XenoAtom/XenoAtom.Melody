@@ -1,6 +1,6 @@
 ---
 title: "Services 13: the real machine"
-status: draft
+status: in-progress
 created: 2026-12-22
 summary: "Melody starts from a USB stick on a PC with a network cable, is found in the network by its name, installs itself on the disk of the PC, and is developed with the same tools as the VM. All of it is prepared and tested in QEMU first. The second part begins when a person has set up the machine."
 ---
@@ -26,12 +26,13 @@ flowchart LR
 
 ### Drivers and firmware
 
-The kernel package has the drivers, but the image takes only those of a VM. A real machine needs more, so there are two new features in `InitramfsFeatureCatalog`:
+The kernel package has the drivers, but the image takes only those of a VM. A real machine needs more, so there are three new features in `InitramfsFeatureCatalog`:
 
 | Feature | Modules | Firmware (Alpine package, size) |
 | :--- | :--- | :--- |
-| `network-hw` | `igc`, `igb`, `r8169` with `realtek`, `atlantic`, `tg3`, `alx`, and for USB `r8152`, `ax88179_178a`, `cdc_ether`, `cdc_ncm` | `linux-firmware-rtl_nic` (0.1 MB), `linux-firmware-tigon` |
-| `machine` | `vmd` (NVMe disks behind Intel VMD), `thermal`, `fan`, `processor_thermal_device`, `battery`, `ac`, `i2c-hid-acpi`, the `pinctrl` modules | `intel-ucode` (16.8 MB), `amd-ucode` (0.3 MB) |
+| `network-hw` | `igc`, `igb`, `r8169` with `realtek`, `atlantic`, `tg3`, `alx`, and for USB `r8152`, `ax88179_178a`, `cdc_ether`, `cdc_ncm`. Also the cards `8139cp` and `8139too`, which QEMU has | `linux-firmware-rtl_nic` (0.1 MB), `linux-firmware-tigon` |
+| `nvme-vmd` | `vmd` (NVMe disks behind Intel VMD). Also in the initramfs, which has to find an installed system there | |
+| `machine` | `thermal`, `fan`, `processor_thermal_device`, `battery`, `ac`, `i2c-hid-acpi`, the `pinctrl` modules | `intel-ucode` (16.8 MB), `amd-ucode` (0.3 MB) |
 
 - **One option turns on all of it: `--hardware`**, with the graphics drivers and their firmware that `--hw-gpu` adds today (`--hw-gpu` disappears). `melody usb` sets it. `GetDeviceAsync` says whether a machine is a VM, and `melody update` then builds the right image by itself.
 - **Processor updates:** `boot/intel-ucode.img` and `boot/amd-ucode.img` in these packages are small archives without compression. The kernel reads them when they come first in the initramfs, so the builder writes them before the compressed part.

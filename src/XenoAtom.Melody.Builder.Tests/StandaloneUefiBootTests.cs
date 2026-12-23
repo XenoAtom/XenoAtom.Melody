@@ -423,7 +423,7 @@ public sealed class StandaloneUefiBootTests
         Assert.AreEqual(1, await Program.Main(["usb", "--no-build"]));
     }
 
-    private static string FindRepoRoot()
+    internal static string FindRepoRoot()
     {
         var dir = AppContext.BaseDirectory;
         while (!string.IsNullOrEmpty(dir))

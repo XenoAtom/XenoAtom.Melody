@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -119,6 +120,82 @@ public sealed class InitramfsBuilderTests
         Assert.AreEqual("127.0.0.1 localhost\n::1 localhost\n", Encoding.UTF8.GetString(entries["etc/hosts"].Data!));
         Assert.AreEqual(CpioFileType.SymbolicLink, entries["etc/resolv.conf"].Entry.FileType);
         Assert.AreEqual("/run/melody/network/resolv.conf", entries["etc/resolv.conf"].Entry.LinkName);
+    }
+
+    [TestMethod]
+    [DataRow(InitramfsCompression.Gzip)]
+    [DataRow(InitramfsCompression.Zstd)]
+    public void WriteTo_PutsTheUpdatesForTheProcessorsBeforeTheCompressedPart(InitramfsCompression compression)
+    {
+        byte[] intel = CreateUpdate("kernel/x86/microcode/GenuineIntel.bin", "for Intel"u8, padding: 512);
+        byte[] amd = CreateUpdate("kernel/x86/microcode/AuthenticAMD.bin", "for AMD"u8, padding: 1); // Its length is no multiple of 4.
+        var builder = new InitramfsBuilder();
+        builder.SetInitBinary("init"u8.ToArray());
+
+        using var output = new MemoryStream();
+        builder.WriteTo(output, new InitramfsBuildOptions { Compression = compression, ProcessorUpdates = [amd, intel] });
+        byte[] bytes = output.ToArray();
+
+        // The kernel finds both before it can decompress anything: it goes from header to header, and between two archives over zeros.
+        Dictionary<string, string> early = ReadLikeTheKernel(bytes, out int compressedStart);
+        Assert.AreEqual("for AMD", early["kernel/x86/microcode/AuthenticAMD.bin"]);
+        Assert.AreEqual("for Intel", early["kernel/x86/microcode/GenuineIntel.bin"]);
+
+        var rest = new MemoryStream(bytes, compressedStart, bytes.Length - compressedStart);
+        using Stream decompressed = compression == InitramfsCompression.Gzip ? new GZipStream(rest, CompressionMode.Decompress) : new ZstandardStream(rest, CompressionMode.Decompress);
+        using var reader = new CpioReader(decompressed);
+        List<string> names = [];
+        while (reader.TryGetNextEntry(out var entry))
+        {
+            names.Add(entry.Name);
+            entry.DataStream?.CopyTo(Stream.Null);
+        }
+        CollectionAssert.Contains(names, "init");
+        Assert.IsFalse(names.Exists(static name => name.StartsWith("kernel", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    public void WriteTo_RefusesAnUpdateForTheProcessorsThatIsCompressed()
+    {
+        // The kernel would not find it, and would say nothing.
+        var options = new InitramfsBuildOptions { ProcessorUpdates = [[0x1F, 0x8B, 8, 0]] };
+        Assert.ThrowsExactly<ArgumentException>(() => new InitramfsBuilder().WriteTo(new MemoryStream(), options));
+    }
+
+    private static byte[] CreateUpdate(string name, ReadOnlySpan<byte> content, int padding)
+    {
+        var files = new UnixInMemoryFileSystem();
+        files.CreateFile("/" + name, new UnixFileContent(content.ToArray()), createIntermediateDirectories: true);
+        using var stream = new MemoryStream();
+        using (var writer = new CpioWriter(stream, leaveOpen: true)) files.WriteTo(writer, new CpioWriteOptions());
+        stream.Write(new byte[(4 - (int)stream.Length % 4) % 4 + padding]);
+        return stream.ToArray();
+    }
+
+    /// <summary>Reads the archives that are not compressed as <c>find_cpio_data</c> in <c>lib/earlycpio.c</c> of the kernel does.</summary>
+    private static Dictionary<string, string> ReadLikeTheKernel(ReadOnlySpan<byte> bytes, out int end)
+    {
+        const int HeaderLength = 110;
+        Dictionary<string, string> files = [];
+        end = 0;
+        while (bytes.Length - end > HeaderLength)
+        {
+            if (bytes[end] == 0)
+            {
+                end += 4;
+                continue;
+            }
+            if (!bytes[end..].StartsWith("070701"u8)) break;
+            int size = ReadNumber(bytes, end, 6), nameSize = ReadNumber(bytes, end, 11);
+            int data = Align(end + HeaderLength + nameSize);
+            string name = Encoding.ASCII.GetString(bytes.Slice(end + HeaderLength, nameSize - 1));
+            if (size > 0) files[name] = Encoding.ASCII.GetString(bytes.Slice(data, size));
+            end = Align(data + size);
+        }
+        return files;
+
+        static int ReadNumber(ReadOnlySpan<byte> bytes, int header, int field) => int.Parse(Encoding.ASCII.GetString(bytes.Slice(header + 6 + field * 8, 8)), System.Globalization.NumberStyles.HexNumber, null);
+        static int Align(int value) => (value + 3) & ~3;
     }
 
     [TestMethod]

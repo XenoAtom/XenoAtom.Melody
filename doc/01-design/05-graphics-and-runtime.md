@@ -22,7 +22,7 @@ flowchart LR
 | QEMU with `virtio-gpu` (`--gpu sw`, all hosts) | Copied. The apps draw with llvmpipe or the CPU | Each boot test uses it |
 | `vkms` and `vgem`, the test drivers of the kernel | All three | The [Linux tests](06-build-qemu-and-mcp.md#boot-tests) use them. The GPU of the display is llvmpipe there, which only reads images without a layout of their own (linear) |
 | QEMU with Venus (`--gpu venus`, Linux host) | Direct or drawn | Not tried yet |
-| A real graphics card (`--hw-gpu`) | Direct or drawn | Not tried yet |
+| A real graphics card (`--hardware`) | Direct or drawn | Not tried yet |
 
 ### Cards
 
@@ -47,7 +47,7 @@ An app uses [`XenoAtom.Melody.Surfaces`](../02-services/01-writing-a-service.md#
 ### Drivers in the Image
 
 - **Vulkan** is the only interface to a GPU. The image has the drivers for Venus, Intel (ANV), AMD (RADV), NVIDIA (NVK) and llvmpipe, and on ARM64 those for `panfrost`, `freedreno` and `broadcom`.
-- **The kernel drivers of real cards** (`i915`, `xe`, `amdgpu`, `nouveau` and those of ARM64) and their firmware come with `--hw-gpu`.
+- **The kernel drivers of real cards** (`i915`, `xe`, `amdgpu`, `nouveau` and those of ARM64) and their firmware come with `--hardware`.
 - **Venus** gives the VM the GPU of the host. It needs a Linux host where QEMU, virglrenderer, the driver of the host and shared memory work together: `venus=on` alone is not enough.[^venus] QEMU on Windows and macOS has nothing like it.
 
 ## .NET Runtime Contract
