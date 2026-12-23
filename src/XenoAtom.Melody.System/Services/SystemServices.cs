@@ -42,6 +42,7 @@ internal sealed class SystemServices
     private readonly PackagesService _packages;
     private readonly SelfHostService? _selfHost;
     private readonly SystemLink? _link;
+    private readonly MachineReport? _report;
     private readonly ServiceSettings _settings;
     private readonly Action<SystemEnd, string?> _end;
     private readonly GenerationStore _generations;
@@ -78,6 +79,10 @@ internal sealed class SystemServices
         if (plan.IsDevelopment && compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));
         _packages = new PackagesService(_deployments, image, new LinuxPackagesMachine(config, settings.GenerationId, generations, StateRoot, isStored, () => End(new SystemMessage(SystemMessageKind.Reboot), PackageLayout.UpdateService)),
             DescribePackagesRefusal(target, plan), IsStrict);
+
+        // The setup mode has no network, and what it does is on the screen.
+        if (plan.Find(MachineReport.DevlinkService) is not null && config.Copy is { } copy && target.Disk is null)
+            _report = new MachineReport(_manager, _system, new MachineReportHeader(config.MachineName, settings.GenerationId, LinuxProcess.Uname().ThrowIfError("uname").Release, target.Reason, config.ReportDelay), report => MachineReport.Write(copy.EspPartition, report), time);
 
         TimeSpan confirmAfter = SystemTestCrash.NeverGetsReady(config, settings.GenerationId) ? Timeout.InfiniteTimeSpan : config.ConfirmPeriod;
         _reporter = new SystemReporter(_manager, Send, settings.GenerationId, confirmAfter, Task.WhenAll(_deployments.CanBeReady, _packages.CanBeReady), reason => _end(reason, null), time);
@@ -288,6 +293,7 @@ internal sealed class SystemServices
         if (target is not null) _manager.StartTarget(target);
         _deployments.Start();
         _reporter.Start();
+        if (_report is not null) _ = _report.RunAsync();
         if (_link is not null) _ = ReceiveAsync(_link);
     }
 

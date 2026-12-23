@@ -235,7 +235,7 @@ public sealed class MelodyDeviceTests
         using PcKey key = PcKey.LoadOrCreate(folder);
         PairingFile pairing = PairingFile.Create("test-vm", key.Hash);
         var service = new DeafService();
-        var server = new DevlinkServer(new DevlinkSettings(pairing, new IPEndPoint(IPAddress.Loopback, 0), folder), new FileStore(folder, TimeProvider.System),
+        var server = new DevlinkServer(new DevlinkSettings(pairing, new IPEndPoint(IPAddress.Loopback, 0), folder), new FileStore(folder, TimeProvider.System), new SessionList(TimeProvider.System),
             (_, _, _) => Task.FromResult<IJsonRpcTransport>(service), new TunnelServer(static (_, _) => throw new NotSupportedException()), LogManager.GetLogger("test"));
         await server.StartAsync(CancellationToken.None);
         try

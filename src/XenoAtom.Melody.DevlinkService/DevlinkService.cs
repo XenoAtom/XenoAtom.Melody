@@ -25,6 +25,8 @@ internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy) : 
 {
     private const int MaxOwnerLength = 200, MaxClaimMinutes = 60;
 
+    private readonly SessionList _sessions = new(context.Time);
+
     private DevlinkSettings _settings = null!;
     private FileStore _files = null!;
     private DevlinkServer? _server;
@@ -39,11 +41,11 @@ internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy) : 
         if (_settings.Pairing is null)
         {
             // No failure of the service: it would end System, whose target needs this service, and nobody can reach the machine anyway.
-            context.Log.Warn($"This machine is not paired with a PC, so nobody can reach it. A virtual machine gets the pairing from QEMU, with -fw_cfg name={PairingFile.FirmwareName}, and a real machine has {PairingFile.InstalledPath}.");
+            context.Log.Warn($"This machine is not paired with a PC, so nobody can reach it. A virtual machine gets the pairing from QEMU, with -fw_cfg name={PairingFile.FirmwareName}, and a real machine from the stick that 'melody usb' has made.");
             return;
         }
 
-        var server = new DevlinkServer(_settings, _files, context.Melody.OpenTransportAsync, new TunnelServer(OpenTunnelAsync), context.Log);
+        var server = new DevlinkServer(_settings, _files, _sessions, context.Melody.OpenTransportAsync, new TunnelServer(OpenTunnelAsync), context.Log);
         _server = server;
         await Task.Run(() => server.StartAsync(cancellationToken), cancellationToken);
         context.Log.Info($"The paired PC can reach {_settings.Pairing.Name} on port {server.EndPoint.Port}.");
@@ -80,6 +82,8 @@ internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy) : 
         if (_claim?.Owner == owner) _claim = null;
         return Task.CompletedTask;
     }
+
+    public IAsyncEnumerable<DevlinkSession[]> WatchSessionsAsync(CancellationToken cancellationToken) => _sessions.WatchAsync(cancellationToken);
 
     /// <summary>Opens a tunnel. The server calls it on the thread pool.</summary>
     private async Task<Socket> OpenTunnelAsync(TunnelRequest request, CancellationToken cancellationToken)

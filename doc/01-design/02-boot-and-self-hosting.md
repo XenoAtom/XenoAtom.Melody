@@ -94,6 +94,8 @@ PID 1 only loads drivers of the initramfs, and mounts the system image as its ro
 - **`melody/machine.cfg` has `cmdline=console=tty0 melody.name=lab-pc`.** The image itself has `console=ttyS0,115200` (ARM64: `ttyAMA0`). The last console is the one of PID 1, so its progress and its console are on the screen, and the messages of the kernel are also on a serial port, if there is one.
 - **`melody/pairing.json` is the [pairing](04-capabilities-and-security.md#access-from-the-pc)** of the machine with the PC. System moves it to `/melody/pairing.json` before the services start (`PairingImport`), where only root can read it. It writes zeros over the file on the stick before it deletes it. A new file on the partition replaces the pairing, so whoever has the stick can also pair the machine again. When `/melody` is only in memory, the file stays on the stick for the next start.
 
+**The report:** The machine writes `melody/report.txt` to the first partition when no PC has connected for `melody.report_sec`, 60 seconds by default, after the start of the services (`MachineReport`). It has the network cards with their addresses, all hardware with [what is wrong with it](#devices-service), the services, and the last 200 warnings. So a machine without a network can be understood by putting its stick into a PC. The rescue mode writes it too, and it says there why the normal system does not run. A disk that is no stick gets none, because Windows would not show it, and neither does an image without `melody.devlink`.
+
 ### Devices Service
 
 The service `melody.devices` (`XenoAtom.Melody.DevicesService`) does the work of `DeviceManager` in a [sandbox](04-capabilities-and-security.md#kernel-rights), with the same classes, and offers the contract `IDevices`. It is in the target `headless`. The services that open a device, such as [`melody.display` and `melody.input`](../02-services/06-display-and-input.md), wait for its condition `devices.ready`.
@@ -292,6 +294,7 @@ They count until a system works. An orderly end of the rescue mode also erases t
 | `efi_pstore.pstore_disable=1` | Never write to the firmware variables, for a machine whose firmware does not support it. A panic then leaves no record there, and only the boot record counts it |
 | `melody.grace_sec=N` | How long Stage 2 may take until it is [ready](#link-between-pid-1-and-stage-2) (90 seconds by default) |
 | `melody.confirm_sec=N` | How long everything has to work before Stage 2 is ready (30 seconds by default). It is at most half of `melody.grace_sec` |
+| `melody.report_sec=N` | How long a PC has time to connect before a machine that runs from a stick writes its [report](#a-stick-for-a-real-machine) (60 seconds by default) |
 | `melody.target=<name>` | The [target](../02-services/02-service-manager.md#targets) whose services start, instead of the default one of the image |
 | `melody.name=<name>` | The name of the machine, which its DHCP server shows: up to 63 letters, digits and hyphens (`melody` by default). System gives it to the kernel before the first service starts |
 | `melody.set=<service>:<name>=<value>` | The value of a [setting](../02-services/02-service-manager.md#settings) of a service, once for each setting |
@@ -402,6 +405,7 @@ EFI/BOOT/BOOTX64.EFI          the boot loader. An update never touches it.
 melody/default                512 bytes. The first letter is A or B.
 melody/machine.cfg            optional, one line: cmdline=…   What belongs to this machine, not to an image.
 melody/pairing.json           only until the first start of a real machine
+melody/report.txt             only on a stick, when no PC has connected
 melody/a/boot.cfg             kernel=, initrd=, cmdline=      Without this file the copy does not exist.
 melody/a/image.json           version, generation, architecture, kernel command line, length and SHA-256 of the image, the kernel and the initramfs
 melody/a/vmlinuz

@@ -51,8 +51,8 @@ The names come from the package `hwdata-pci`, which the image has already.
 
 ### A PC has no serial port
 
-- The stick has `cmdline=console=ttyS0,115200 console=tty0` in `melody/machine.cfg` (plan 9). The last console is `/dev/console`, so progress and the rescue console are on the screen, with a USB keyboard. On x64 the kernel has all it needs for the screen (`simpledrm`, `FRAMEBUFFER_CONSOLE`), and the initramfs has the driver of the keyboard. On ARM64 `simpledrm` is a module that no coldplug finds: only the console of PID 1 loads it, so the progress before that is not on the screen, and nobody has tried it.
-- **A report that Windows can read.** When no PC could connect 60 s after the start, System writes `melody/report.txt` on the first partition of the stick, which is FAT: the list of `melody hardware`, the addresses, and the last 200 warnings. So a machine without a working network card can be diagnosed by putting the stick back into the PC.
+- The image has `console=ttyS0,115200`, and the stick adds `cmdline=console=tty0 melody.name=lab-pc` in `melody/machine.cfg` (plan 9): the kernel ignores the options of a console that is named twice. The last console is `/dev/console`, so progress and the rescue console are on the screen, with a USB keyboard. On x64 the kernel has all it needs for the screen (`simpledrm`, `FRAMEBUFFER_CONSOLE`), and the initramfs has the driver of the keyboard. On ARM64 `simpledrm` is a module that no coldplug finds: only the console of PID 1 loads it, so the progress before that is not on the screen, and nobody has tried it.
+- **A report that Windows can read.** When no PC could connect 60 s after the start (`melody.report_sec`), System writes `melody/report.txt` on the first partition of the stick, which is FAT: the list of `melody hardware`, the addresses, the services, and the last 200 warnings. `IDevlink.WatchSessionsAsync` tells it who has connected. So a machine without a working network card can be diagnosed by putting the stick back into the PC.
 
 ### The stick
 
@@ -63,6 +63,7 @@ out/usb-x64/melody-lab-pc.img    2.8 GB
   Windows: Rufus, "DD image".   Linux: dd if=<file> of=/dev/sdX bs=4M
 ```
 
+- **The first partition has the type Basic Data**, because Windows does not show an EFI system partition, and nobody could read the report there.
 - It is the development image with `--hardware`, in the layout of plan 9 with both copies. **So the whole system can run and be updated from the stick**, and the disk of the machine stays as it is.
 - **This is the pairing.** The command creates the key of the machine and `devices/lab-pc.json` on the PC, and puts `melody/pairing.json` on the first partition. At its first start, System moves the file to `/melody/pairing.json` with mode 0600, and deletes it from the partition.
 - It replaces `melody-builder usb`. That command stays for a release image without pairing.
@@ -150,7 +151,7 @@ A graphics card of Intel or AMD tests the most: images in the layout of the GPU,
 
 - [x] 1. **Drivers and firmware.** The three features, the packages in the lock file, the processor updates, `--hardware`, `Problem` of a device, `melody hardware`.
 - [x] 2. **A VM like a PC.** In `XenoAtom.Melody.VmTests`: `VmOptions.Cards` (`igb`, `e1000e`, `rtl8139`, `usb-net`, `vmxnet3`), `VmDisk.Bus` (`Usb`, `Nvme`, `Sata`) and `VmDisk.Speed`, `VmOptions.HasSerialPort = false`, and `VmNetwork.Wire`: with `-netdev dgram` the test itself is the other end of the cable, and reads and writes the packets.
-- [ ] 3. **The stick:** `melody usb`, the pairing on the first partition, `machine.cfg`, `report.txt`.
+- [x] 3. **The stick:** `melody usb`, the pairing on the first partition, `machine.cfg`, `report.txt`.
 - [ ] 4. **Finding,** with `XenoAtom.Mdns`: the answer of `melody.devlink`, `DeviceFinder`, `melody devices`.
 - [ ] 5. **Installing:** `EfiBootEntry`, `SystemCopies.For`, the two methods, `melody setup`, the refusal in `contract_call`.
 - [ ] 6. **Who is connected**, and the second PC.

@@ -30,6 +30,9 @@ public static class SystemDiskLayout
     /// </summary>
     public const string PairingFile = "melody/pairing.json";
 
+    /// <summary>What System writes for a person when no PC reaches the machine. Windows can read it.</summary>
+    public const string ReportFile = "melody/report.txt";
+
     /// <summary>The settings of a copy for the boot loader. A copy without this file does not exist.</summary>
     public const string BootConfigFileName = "boot.cfg";
 

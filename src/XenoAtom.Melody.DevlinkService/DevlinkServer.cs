@@ -54,6 +54,7 @@ internal sealed class DevlinkServer
 
     private readonly DevlinkSettings _settings;
     private readonly FileStore _files;
+    private readonly SessionList _sessions;
     private readonly ScreenPictures _pictures;
     private readonly Func<string, int, CancellationToken, Task<IJsonRpcTransport>> _open;
     private readonly Logger _log;
@@ -68,13 +69,15 @@ internal sealed class DevlinkServer
     /// <summary>Creates the server. It does not listen before <see cref="StartAsync"/>.</summary>
     /// <param name="settings">The keys, without which there is no server, and where to listen.</param>
     /// <param name="files">Stores the files.</param>
+    /// <param name="sessions">Learns which PC is connected.</param>
     /// <param name="open">Opens a contract by its name and its major version.</param>
     /// <param name="tunnels">Connects the PC with the process of a service.</param>
     /// <param name="log">The log of the service.</param>
-    internal DevlinkServer(DevlinkSettings settings, FileStore files, Func<string, int, CancellationToken, Task<IJsonRpcTransport>> open, TunnelServer tunnels, Logger log)
+    internal DevlinkServer(DevlinkSettings settings, FileStore files, SessionList sessions, Func<string, int, CancellationToken, Task<IJsonRpcTransport>> open, TunnelServer tunnels, Logger log)
     {
         _settings = settings;
         _files = files;
+        _sessions = sessions;
         _pictures = new ScreenPictures(open);
         _open = open;
         Tunnels = tunnels;
@@ -139,6 +142,7 @@ internal sealed class DevlinkServer
         options.Use(Gate.Enter);
         options.UseHttps(new TlsHandshakeCallbackOptions { OnConnection = context => new ValueTask<SslServerAuthenticationOptions>(CreateTlsOptions(context.Connection)), HandshakeTimeout = s_handshakeTimeout });
         options.Use(Gate.Pass);
+        options.Use(_sessions.Track);
     }
 
     private SslServerAuthenticationOptions CreateTlsOptions(BaseConnectionContext connection) => new()

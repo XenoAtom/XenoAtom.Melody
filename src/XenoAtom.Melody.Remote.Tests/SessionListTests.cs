@@ -1,0 +1,93 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.Extensions.Time.Testing;
+using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.DevlinkService;
+using XenoAtom.Melody.Services.Devlink;
+
+namespace XenoAtom.Melody.Remote.Tests;
+
+/// <summary>A machine knows which PC is connected with it.</summary>
+[TestClass]
+[DoNotParallelize] // There can be one PairedMachine at a time.
+public sealed class SessionListTests
+{
+    private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(30);
+
+    [TestMethod]
+    public async Task Pc_IsThereOnce_UntilSomeTimeAfterItsLastConnection()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 23, 12, 0, 0, TimeSpan.Zero));
+        await using PairedMachine machine = await PairedMachine.StartAsync(time);
+        await using IAsyncEnumerator<DevlinkSession[]> sessions = machine.Machine.Open<IDevlink>().WatchSessionsAsync().GetAsyncEnumerator();
+        Assert.IsEmpty(await NextAsync(sessions));
+
+        SslStream first = await ConnectAsync(machine);
+        DevlinkSession session = (await NextAsync(sessions)).Single();
+        Assert.AreEqual(new DevlinkSession(Environment.MachineName, "127.0.0.1", time.GetUtcNow()), session);
+
+        // A second connection is the same PC, and nothing changes when only one of them ends.
+        SslStream second = await ConnectAsync(machine);
+        await first.DisposeAsync();
+        await UntilAsync(() => machine.Server.Gate.Counts.Proven == 1);
+        time.Advance(SessionList.Linger * 2);
+
+        // The next command comes in time.
+        await second.DisposeAsync();
+        await UntilAsync(() => machine.Server.Gate.Counts.Proven == 0);
+        time.Advance(SessionList.Linger / 2);
+        SslStream third = await ConnectAsync(machine);
+        time.Advance(SessionList.Linger * 2);
+        ValueTask<bool> next = sessions.MoveNextAsync();
+        Assert.IsFalse(next.IsCompleted);
+
+        await third.DisposeAsync();
+        await UntilAsync(() => machine.Server.Gate.Counts.Proven == 0);
+        time.Advance(SessionList.Linger);
+        Assert.IsTrue(await next.AsTask().WaitAsync(s_timeout));
+        Assert.IsEmpty(sessions.Current);
+    }
+
+    [TestMethod]
+    public async Task PcWithAnotherKey_IsNeverThere()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync();
+        await using IAsyncEnumerator<DevlinkSession[]> sessions = machine.Machine.Open<IDevlink>().WatchSessionsAsync().GetAsyncEnumerator();
+        Assert.IsEmpty(await NextAsync(sessions));
+        using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using (X509Certificate2 stranger = PairingFile.CreateCertificate("STRANGER", key))
+        {
+            // With TLS 1.3, the client learns only from its first read that the machine does not want it.
+            await using SslStream stream = await machine.ConnectAsync(stranger);
+            await Assert.ThrowsAsync<IOException>(async () => await stream.ReadExactlyAsync(new byte[1]).AsTask().WaitAsync(s_timeout));
+        }
+
+        await using SslStream paired = await ConnectAsync(machine);
+        Assert.AreEqual(Environment.MachineName, (await NextAsync(sessions)).Single().Pc);
+    }
+
+    /// <summary>Connects as the paired PC. The answer proves that the machine has counted the connection.</summary>
+    private static async Task<SslStream> ConnectAsync(PairedMachine machine)
+    {
+        SslStream stream = await machine.ConnectAsync(machine.Key.Certificate);
+        await stream.WriteAsync("GET /nothing HTTP/1.1\r\nHost: machine\r\n\r\n"u8.ToArray());
+        await stream.ReadExactlyAsync(new byte[1]).AsTask().WaitAsync(s_timeout);
+        return stream;
+    }
+
+    private static async Task<DevlinkSession[]> NextAsync(IAsyncEnumerator<DevlinkSession[]> sessions)
+    {
+        Assert.IsTrue(await sessions.MoveNextAsync().AsTask().WaitAsync(s_timeout));
+        return sessions.Current;
+    }
+
+    private static async Task UntilAsync(Func<bool> condition)
+    {
+        for (long end = Environment.TickCount64 + (long)s_timeout.TotalMilliseconds; !condition(); await Task.Delay(1)) Assert.IsLessThan(end, Environment.TickCount64);
+    }
+}

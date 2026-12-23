@@ -49,6 +49,12 @@ public interface IDevlink
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>A task that ends when the claim is gone.</returns>
     Task ReleaseAsync(string owner, CancellationToken cancellationToken = default);
+
+    /// <summary>Gives the PCs that are connected now, then each time one comes or goes. A PC stays some seconds after its last connection, because a command opens one only for a moment.</summary>
+    /// <param name="cancellationToken">Ends the stream.</param>
+    /// <returns>All PCs each time, the one that came first at the start.</returns>
+    [Idempotent]
+    IAsyncEnumerable<DevlinkSession[]> WatchSessionsAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>A machine.</summary>
@@ -72,9 +78,16 @@ public sealed record DeviceAssembly(string File, string Sha256);
 /// <param name="Left">How long the claim lasts, without another call.</param>
 public sealed record DeviceClaim(bool IsGranted, string Owner, TimeSpan Left);
 
+/// <summary>A PC that is connected with a machine. It has shown its key.</summary>
+/// <param name="Pc">Its name, for people.</param>
+/// <param name="Address">The address from which it came first.</param>
+/// <param name="Since">Since when, by the clock of the machine.</param>
+public sealed record DevlinkSession(string Pc, string Address, DateTimeOffset Since);
+
 /// <summary>The types of <see cref="IDevlink"/>.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(DeviceInfo))]
 [JsonSerializable(typeof(DeviceClaim))]
+[JsonSerializable(typeof(DevlinkSession[]))]
 [JsonSerializable(typeof(string[]))]
 public sealed partial class DevlinkJson : JsonSerializerContext;
