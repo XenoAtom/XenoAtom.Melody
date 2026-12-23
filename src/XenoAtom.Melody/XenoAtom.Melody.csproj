@@ -45,6 +45,8 @@
     <InternalsVisibleTo Include="XenoAtom.Melody.StorageService.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.System" />
     <InternalsVisibleTo Include="XenoAtom.Melody.System.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.UpdateService" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.UpdateService.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.VmTests" />
     <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
   </ItemGroup>

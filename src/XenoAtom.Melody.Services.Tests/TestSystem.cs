@@ -63,7 +63,7 @@ internal class TestSystem : IMelodySystem, IAsyncDisposable
     internal T Connect<T>(string contract, int maxAttachments = 0) where T : class
     {
         (T client, OwnedFd other) = CreateClient<T>(maxAttachments);
-        _ = AcceptAsync(contract, 1, other);
+        _ = AcceptAsync(contract, JsonRpcContract<T>.Info.Version, other);
         return client;
     }
 

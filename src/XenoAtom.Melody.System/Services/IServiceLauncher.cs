@@ -11,6 +11,14 @@ namespace XenoAtom.Melody.SystemHost;
 /// <summary>Starts the processes of services. The real one calls Linux, and the one of the tests does not.</summary>
 internal interface IServiceLauncher
 {
+    /// <summary>
+    /// Prepares what a process of a service needs before it can start, such as its data, which must belong to its user. The manager calls it on its loop before each <see cref="Launch"/>, and
+    /// again after the task has ended: the service waits meanwhile. What takes long runs beside the loop.
+    /// </summary>
+    /// <param name="service">The service. No process of it exists.</param>
+    /// <returns>A task that has ended when there is nothing to do. When it fails, the start has failed, and the message of its exception is the reason.</returns>
+    Task PrepareAsync(ServiceEntry service);
+
     /// <summary>Starts a process of a service. It returns at once, and the service is not ready: the manager then calls <see cref="IMelodyProcess.StartAsync"/>. It is called on the loop of the manager, which is <see cref="SynchronizationContext.Current"/>.</summary>
     /// <param name="service">The service. No other process of it exists.</param>
     /// <param name="attempt">1 for the first process of the service since the machine started, then one more each time.</param>

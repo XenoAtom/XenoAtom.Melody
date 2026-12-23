@@ -73,42 +73,6 @@ public sealed class DeploymentGenerationTests
         StringAssert.Contains(state.Error, "PID 1 has started 'rescue', and not 'image' from before.");
         Assert.IsTrue(rescue.Deployments.CanBeReady.IsCompleted);
         Assert.AreEqual("Not in the rescue mode.", await ManagerHarness.GetFailureAsync(rescue.Developer.StartAsync(rescue.CreateRequest(Clock)), JsonRpc.JsonRpcErrorCodes.WrongState));
-        Assert.AreEqual("Not in the rescue mode.", await ManagerHarness.GetFailureAsync(rescue.Developer.UpdateFromDiskAsync("/dev/vdb", null), JsonRpc.JsonRpcErrorCodes.WrongState));
-        Assert.AreEqual(0, rescue.RebootCount);
-    }
-
-    [TestMethod]
-    public async Task UpdateFromADisk_RestartsTheMachine_AndNothingElseChangesMeanwhile()
-    {
-        await using DeploymentMachine system = await StartAsync(_folders);
-        var written = new TaskCompletionSource<DiskUpdate>();
-        (string, string?) asked = default;
-        system.OnUpdate = (disk, extraArguments, _) =>
-        {
-            asked = (disk, extraArguments);
-            return written.Task;
-        };
-        Task<DiskUpdate> update = system.Developer.UpdateFromDiskAsync("/dev/vdb", "quiet");
-        StringAssert.Contains(await ManagerHarness.GetFailureAsync(system.Developer.StartAsync(system.CreateRequest(Clock)), DeployErrorCodes.Busy), "/dev/vdb");
-        await ManagerHarness.GetFailureAsync(system.Developer.UpdateFromDiskAsync("/dev/vdc", null), DeployErrorCodes.Busy);
-        Assert.AreEqual(("/dev/vdb", "quiet"), asked);
-        Assert.AreEqual(0, system.RebootCount);
-
-        var expected = new DiskUpdate("B", "2.0.0", "next");
-        written.SetResult(expected);
-        Assert.AreEqual(expected, await update.WaitAsync(DeploymentMachine.Timeout));
-        Assert.AreEqual(1, system.RebootCount);
-    }
-
-    [TestMethod]
-    public async Task UpdateFromADisk_ThatFails_ChangesNothing()
-    {
-        await using DeploymentMachine system = await StartAsync(_folders);
-        system.OnUpdate = static (disk, _, _) => throw new JsonRpc.JsonRpcException(JsonRpc.JsonRpcErrorCodes.WrongState, $"There is no disk {disk}.");
-        Assert.AreEqual("There is no disk /dev/vdb.", await ManagerHarness.GetFailureAsync(system.Developer.UpdateFromDiskAsync("/dev/vdb", null), JsonRpc.JsonRpcErrorCodes.WrongState));
-        await ManagerHarness.GetFailureAsync(system.Developer.UpdateFromDiskAsync(" ", null), JsonRpc.JsonRpcErrorCodes.InvalidParams);
-        Assert.AreEqual(0, system.RebootCount);
-        await system.DeployAsync(Clock);
     }
 
     [TestMethod]

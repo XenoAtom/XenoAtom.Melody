@@ -26,7 +26,7 @@ public sealed class ServiceDevelopmentTests
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
         string[] services = [.. machine.Harness.Manager.Plan.Services.Select(static service => service.Id)];
-        CollectionAssert.AreEquivalent(new[] { Clock, LogId, Network, Devlink, Viewer }, services);
+        CollectionAssert.AreEquivalent(new[] { Clock, LogId, Network, Devlink, Viewer, Panel }, services);
 
         // By the target or by hand, again by hand, after a failure, and while the same machine has services from the PC.
         foreach (string service in services) await machine.Harness.RunAsync(manager => manager.StartAsync(service, "test"));

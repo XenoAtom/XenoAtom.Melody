@@ -32,14 +32,4 @@ internal interface IDeploymentMachine
     /// <param name="generation">The id of the generation.</param>
     /// <returns>A task that ends when PID 1 has the message. This System ends soon after it.</returns>
     Task StartGenerationAsync(string generation);
-
-    /// <summary>Writes the copy of the system that does not run, and orders its trial at the next start of the machine.</summary>
-    /// <param name="disk">The disk with the new version.</param>
-    /// <param name="extraArguments">Kernel parameters to add to those of the new version, or <see langword="null"/>.</param>
-    /// <param name="cancellationToken">Ends the update.</param>
-    /// <returns>What was written.</returns>
-    Task<DiskUpdate> UpdateFromDiskAsync(string disk, string? extraArguments, CancellationToken cancellationToken);
-
-    /// <summary>Restarts the machine soon after this call.</summary>
-    void Reboot();
 }

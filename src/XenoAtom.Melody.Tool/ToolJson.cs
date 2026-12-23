@@ -49,6 +49,8 @@ internal sealed record Screenshot(
 [JsonSerializable(typeof(DeploymentState))]
 [JsonSerializable(typeof(DeviceStatus))]
 [JsonSerializable(typeof(DeviceStatus[]))]
+[JsonSerializable(typeof(ImageUpdate))]
+[JsonSerializable(typeof(InstalledPackage[]))]
 [JsonSerializable(typeof(LogEntry))]
 [JsonSerializable(typeof(LogEntry[]))]
 [JsonSerializable(typeof(MachineStart))]
@@ -63,7 +65,10 @@ internal sealed record Screenshot(
 [JsonSerializable(typeof(ServiceSetting[]))]
 [JsonSerializable(typeof(ServiceStatus[]))]
 [JsonSerializable(typeof(SettingChange))]
+[JsonSerializable(typeof(string[]))]
+[JsonSerializable(typeof(SystemVersions))]
 [JsonSerializable(typeof(ToolError))]
+[JsonSerializable(typeof(UpdateState))]
 internal sealed partial class ToolJson : JsonSerializerContext
 {
     /// <summary>Gets the types for a person or a script: with line breaks, and letters as they are.</summary>

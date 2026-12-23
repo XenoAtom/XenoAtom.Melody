@@ -119,7 +119,7 @@ public sealed partial class MelodyDevice
 
     private async Task<DeploymentState> DeployAsync(DeploymentKind kind, string id, (string Path, RemoteFile File)[] files, DevelopmentLaunch? launch, Action<DeploymentState>? onState, CancellationToken cancellationToken)
     {
-        var request = new DeploymentRequest(kind, id, [.. files.Select(static file => new DeployedFile(file.Path, file.File.Sha256, file.File.Content.Length))], _options.Owner) { Launch = launch };
+        var request = new DeploymentRequest(kind, id, [.. files.Select(static file => new DeployedFile(file.Path, file.File.Sha256, file.File.Length))], _options.Owner) { Launch = launch };
         int length = JsonSerializer.SerializeToUtf8Bytes(request, DeployJson.Default.DeploymentRequest).Length;
         if (length > MaxRequestLength)
         {

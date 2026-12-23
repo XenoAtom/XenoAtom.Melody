@@ -4,7 +4,7 @@ A service is a process that offers something to the other programs of the machin
 
 An [image](02-service-manager.md) says which services a machine has, and what each of them can get at most.
 
-A service has three projects. This guide builds a small clock, which is complete in [`samples/Clock`](../../samples/Clock).
+A service has three projects. This guide builds a small clock. [`samples/Clock`](../../samples/Clock) is the complete one, which also has a [second version](#a-new-version) of its contract.
 
 | Project | Contains | Who needs it |
 | :--- | :--- | :--- |
@@ -252,6 +252,33 @@ No package is published yet. `dotnet pack src -c Release -o <folder>` makes them
 
 What a service writes to `Console` goes nowhere. Use `context.Log`: its messages are in the log of the machine, and `dotnet run` shows them.
 
+### 7. As a package
+
+`dotnet pack` makes one file of the service, a NuGet package that a machine can keep:
+
+```sh
+dotnet pack -c Release
+```
+
+```text
+Sample.Clock.1.2.0.nupkg
+├── Sample.Clock.nuspec                        The type MelodyService, and no dependencies
+└── melody/
+    ├── service.json                           As the build wrote it
+    ├── contracts/sample.clock.openrpc.json    The description of each contract that the service offers
+    └── app/                                   The program and its own libraries
+```
+
+- **The id of the package is the id of the service.** Leave `<PackageId>` out: `sample.clock` becomes `Sample.Clock`. When the name of the assembly is the id, as `XenoAtom.Clock` for `xenoatom.clock`, its spelling is used. Upper and lower case make no difference.
+- **`<Version>` is the version of both.** Write three numbers, such as `1.2.0` or `1.2.0-beta.1`, because NuGet changes `1.2` into `1.2.0`.
+- **One package is for all machines**, x64 and ARM64. So the project has no `<RuntimeIdentifier>`. A native library comes from its NuGet package, in `runtimes/<rid>/native`.
+- `app/` has what `dotnet publish` would write, without symbols and without the libraries that each machine has, such as `XenoAtom.Melody.Services`. The program runs with the ones of the machine, also after an update of its image. [`Framework.txt`](../../src/XenoAtom.Melody.Sdk/Sdk/Framework.txt) lists them.
+- The program needs no other package on the machine. Programs that call the service need its contracts, so pack `Clock.Contracts` too: it is a normal library.
+
+`melody install <folder of the project>` packs the service and installs it, see [The Tools](05-packages-and-updates.md#the-tools).
+
+The projects in `samples/` have `<IsPackable>false</IsPackable>`. To try it with the clock, add `-p:IsPackable=true`.
+
 ## The Life of a Service
 
 | Moment | What happens |
@@ -489,12 +516,54 @@ From then on, the build compares the interface with this file:
 | Change | Result |
 | :--- | :--- |
 | A new method, a new optional parameter, a new member in an answer | `JRPC102`, until you raise `Minor`: `[MelodyContract("sample.clock", 1, Minor = 1)]` |
-| Something is removed or renamed, has another type or needs another permission, or `[Idempotent]` is gone | `JRPC101`. It needs a new version, see below. |
+| Something is removed or renamed, has another type or needs another permission, or `[Idempotent]` is gone | `JRPC101`. It needs a [new version](#a-new-version). |
 | **A new value of an enum, or a new derived type, in an answer** | `JRPC101` too, because an older client cannot read it. In a parameter it is only `JRPC102`. |
 
 So use an enum in an answer only when its values will never change. For a set that grows, use a `string` and document its values.
 
-A new version is a second interface, `[MelodyContract("sample.clock", 2)]`. The class can implement both, until no program uses the old one.
+### A new version
+
+A new version is a second interface with the same name and the next number. Here, the state says where the time comes from, and no longer only whether it is the network:
+
+```csharp
+[MelodyContract("sample.clock", 2, Json = typeof(ClockJson))]
+public interface IClock2
+{
+    [Idempotent]
+    Task<ClockState2> GetStateAsync(CancellationToken cancellationToken = default);
+
+    [RequiresPermission("set", PermissionLevel.Restricted)]
+    Task SetTimeAsync(DateTimeOffset time, CancellationToken cancellationToken = default);
+
+    [Idempotent]
+    IAsyncEnumerable<ClockState2> WatchStateAsync(CancellationToken cancellationToken = default);
+}
+
+public sealed record ClockState2(TimeSpan Offset, string Source);
+```
+
+The class implements both, until no program uses the old one. One process then serves the clients of both:
+
+```csharp
+internal sealed class ClockService(ServiceContext context, TimeProvider time, ISampleNetwork network) : IClock, IClock2, IServiceStart
+{
+    private readonly Watched<ClockState2> _state = new(new(TimeSpan.Zero, Source: "machine"));
+
+    public Task<ClockState2> GetStateAsync(CancellationToken cancellationToken) => Task.FromResult(_state.Value);
+
+    // The same in both versions, so one method is enough.
+    public Task SetTimeAsync(DateTimeOffset now, CancellationToken cancellationToken) => SetAsync(now, "hand", cancellationToken);
+
+    Task<ClockState> IClock.GetStateAsync(CancellationToken cancellationToken) => Task.FromResult(ToVersion1(_state.Value));
+
+    private static ClockState ToVersion1(ClockState2 state) => new(state.Offset, IsSynchronized: state.Source == "network");
+```
+
+- **Keep only the state of the new version**, and make the old one from it. Two states would differ one day.
+- **For the machine, the two versions are two contracts.** `service.json` lists both, and a client gets the one of the interface in its constructor. A test opens them with `machine.Open<IClock>()` and `machine.Open<IClock2>()`.
+- Where a name has to say the version, it is `sample.clock.v2`: in the full name of a method, `sample.clock.v2/setTime`, and in the file `contracts/sample.clock.v2.openrpc.json`.
+- **A permission has no version.** `sample.clock/set` is the name in both, and a [grant](02-service-manager.md#grants) for it is for both. So a permission that allows more than before needs a new name.
+- Within one version, a client needs at least the `Minor` that it was built with. The [build of the image](02-service-manager.md#errors-of-the-image) and the installation of a package check it, and no call does.
 
 ## Apps
 
@@ -624,5 +693,8 @@ Send something larger as a stream, or as a descriptor of a file or of shared mem
 | `MEL103` | A contract has no description, because its project does not use the SDK |
 | `MEL104` | One permission has two levels |
 | `MEL105` | The service or the app calls a contract that is a part of its own project. Its other side needs it too, so it belongs to a project of its own. |
+| `MEL201` | `<PackageId>` is not the id of the service |
+| `MEL202` | The package and the service would have different versions, or NuGet would write the version in another way |
+| `MEL203` | The service cannot be packed. The message says why, for example because of a `<RuntimeIdentifier>`, or because it was not built before `dotnet pack --no-build`. |
 
 The codes `JRPC001` to `JRPC011` are mistakes in a contract, such as a type that cannot be sent.

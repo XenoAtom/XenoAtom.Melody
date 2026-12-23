@@ -89,7 +89,7 @@ internal sealed partial class DeploymentManager
         try
         {
             await Task.Delay(time, _time, stopped);
-            while (_running is not null || _updateDisk is not null) await Task.Delay(s_busyDelay, _time, stopped);
+            while (_running is not null) await Task.Delay(s_busyDelay, _time, stopped);
         }
         catch (OperationCanceledException)
         {

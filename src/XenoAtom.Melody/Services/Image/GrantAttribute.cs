@@ -28,6 +28,7 @@ public sealed class GrantAttribute(string id) : Attribute
 
     /// <summary>
     /// Gets or sets the contracts of other services. <c>melody.time</c> is the contract with everything that is harmless, <c>melody.time/set</c> also has the permission <c>set</c>.
+    /// Both are for all major versions of the contract: the service gets in each version only what it asks for there.
     /// <c>*</c> is every contract with every permission, which only a <see cref="DevelopmentImageAttribute">development image</see> can grant.
     /// </summary>
     public string[] Contracts { get; set; } = [];

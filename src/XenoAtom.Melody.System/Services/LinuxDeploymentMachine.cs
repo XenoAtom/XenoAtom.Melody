@@ -16,9 +16,8 @@ namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>The machine of a <see cref="DeploymentManager"/>: it asks the services of this machine. On the loop.</summary>
 /// <param name="client">Opens their contracts.</param>
-/// <param name="update">Writes the other copy of the system from a disk, on any thread.</param>
 /// <param name="end">Stops everything, and then sends a message to PID 1. It must not wait.</param>
-internal sealed class LinuxDeploymentMachine(SystemClient client, Func<string, string?, CancellationToken, Task<DiskUpdate>> update, Action<SystemMessage> end) : IDeploymentMachine
+internal sealed class LinuxDeploymentMachine(SystemClient client, Action<SystemMessage> end) : IDeploymentMachine
 {
     // The log returns at most this many.
     private const int MaxMessages = 1000;
@@ -63,11 +62,6 @@ internal sealed class LinuxDeploymentMachine(SystemClient client, Func<string, s
         end(new SystemMessage(SystemMessageKind.Restart, generation));
         return Task.CompletedTask;
     }
-
-    // It writes some hundred megabytes, and the loop has to answer PID 1 meanwhile.
-    public Task<DiskUpdate> UpdateFromDiskAsync(string disk, string? extraArguments, CancellationToken cancellationToken) => Task.Run(() => update(disk, extraArguments, cancellationToken), CancellationToken.None);
-
-    public void Reboot() => end(new SystemMessage(SystemMessageKind.Reboot));
 
     private async Task<TResult> AskAsync<T, TResult>(Func<T, Task<TResult>> ask) where T : class
     {

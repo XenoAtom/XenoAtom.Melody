@@ -22,6 +22,12 @@ internal sealed class ServiceLaunchSpec
     /// <summary>Gets the file name of the assembly to start, in <see cref="Folder"/>.</summary>
     internal required string Entry { get; init; }
 
+    /// <summary>
+    /// Gets the version of the shared framework <c>XenoAtom.Melody.App</c> that the service runs with, or <see langword="null"/> for the highest one. An installed package names the framework
+    /// without a version, and the machine has two of them while a generation from the PC runs.
+    /// </summary>
+    internal string? FrameworkVersion { get; init; }
+
     /// <summary>Gets what the service asked for and the image grants. The sandbox gives exactly this.</summary>
     internal required ServiceRights Rights { get; init; }
 

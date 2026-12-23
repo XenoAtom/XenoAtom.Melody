@@ -380,6 +380,67 @@ public sealed class ServiceManagerTests
     }
 
     [TestMethod]
+    public async Task Preparation_ThatTakesTime_LetsTheServiceWait()
+    {
+        await using var harness = new ManagerHarness(Service("a"));
+        // Completed on the loop, so that the manager has seen it when the call returns.
+        var prepared = new TaskCompletionSource();
+        int calls = 0;
+        harness.Launcher.OnPrepare = _ => ++calls == 1 ? prepared.Task : Task.CompletedTask;
+        Task started = await harness.RunAsync(static manager => manager.StartAsync("a", "developer"));
+
+        // A large tree of data takes as long as it takes: there is no limit as for a start.
+        await harness.AdvanceAsync(60);
+        Assert.AreEqual(ServiceState.Waiting, await harness.GetStateAsync("a"));
+        Assert.AreEqual(0, harness.Launcher.Count("a"));
+        Assert.IsFalse(started.IsCompleted);
+
+        await harness.RunAsync(_ => prepared.SetResult());
+        await started.WaitAsync(ManagerHarness.Timeout);
+        CollectionAssert.AreEqual(new[] { "prepare a", "prepare a", "launch a" }, harness.Launcher.Journal);
+        Assert.AreEqual(1, harness.Launcher.Last("a").Attempt);
+    }
+
+    [TestMethod]
+    [DataRow(false, DisplayName = "At once")]
+    [DataRow(true, DisplayName = "Later")]
+    public async Task Preparation_ThatFails_IsAFailedStart(bool isLater)
+    {
+        await using var harness = new ManagerHarness(Service("a"));
+        var prepared = new TaskCompletionSource();
+        int calls = 0;
+        harness.Launcher.OnPrepare = _ => ++calls > 1 ? Task.CompletedTask : isLater ? prepared.Task : throw new IOException("Its data belongs to the user 7.");
+        Task started = await harness.RunAsync(static manager => manager.StartAsync("a", "developer"));
+        if (isLater) await harness.RunAsync(_ => prepared.SetException(new IOException("Its data belongs to the user 7.")));
+
+        Assert.AreEqual("Its data belongs to the user 7.", await GetFailureAsync(started));
+        CollectionAssert.AreEqual(new[] { "down a: Its data belongs to the user 7." }, harness.Events);
+        Assert.AreEqual(ServiceState.Backoff, await harness.GetStateAsync("a"));
+        Assert.AreEqual(0, harness.Launcher.Count("a"));
+
+        // It is an attempt as a failed launch is: the next one counts as a restart.
+        await harness.AdvanceAsync(1);
+        Assert.AreEqual(ServiceState.Ready, await harness.GetStateAsync("a"));
+        Assert.AreEqual((2, 1), (harness.Launcher.Last("a").Attempt, (await harness.GetStatusAsync("a")).Restarts));
+    }
+
+    [TestMethod]
+    public async Task Stop_DuringThePreparation_LaunchesNothing()
+    {
+        await using var harness = new ManagerHarness(Service("a"));
+        var prepared = new TaskCompletionSource();
+        harness.Launcher.OnPrepare = _ => prepared.Task;
+        Task started = await harness.RunAsync(static manager => manager.StartAsync("a", "developer"));
+        Task stopped = await harness.RunAsync(static manager => manager.StopAsync("a"));
+        await stopped.WaitAsync(ManagerHarness.Timeout);
+        await GetFailureAsync(started);
+
+        await harness.RunAsync(_ => prepared.SetResult());
+        Assert.AreEqual(ServiceState.Stopped, await harness.GetStateAsync("a"));
+        CollectionAssert.AreEqual(new[] { "prepare a" }, harness.Launcher.Journal);
+    }
+
+    [TestMethod]
     public async Task Start_ThatTakes30Seconds_IsAHang()
     {
         await using var harness = new ManagerHarness(Service("a"));

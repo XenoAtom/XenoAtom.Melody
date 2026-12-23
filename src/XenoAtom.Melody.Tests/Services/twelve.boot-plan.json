@@ -380,7 +380,9 @@
             {
               "contract": "melody.packages",
               "version": "1.0",
-              "optional": true
+              "permissions": [
+                "apply"
+              ]
             }
           ],
           "state": true

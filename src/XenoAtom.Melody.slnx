@@ -11,6 +11,7 @@
     <File Path="../doc/01-design/07-open-questions.md" />
     <File Path="../doc/02-services/01-writing-a-service.md" />
     <File Path="../doc/02-services/03-network-and-time.md" />
+    <File Path="../doc/02-services/05-packages-and-updates.md" />
     <File Path="../doc/02-services/07-hot-reload-and-profilers.md" />
   </Folder>
   <Folder Name="/general/">
@@ -65,6 +66,8 @@
   <Project Path="XenoAtom.Melody.NetworkService.Tests/XenoAtom.Melody.NetworkService.Tests.csproj" />
   <Project Path="XenoAtom.Melody.TimeService/XenoAtom.Melody.TimeService.csproj" />
   <Project Path="XenoAtom.Melody.TimeService.Tests/XenoAtom.Melody.TimeService.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.UpdateService/XenoAtom.Melody.UpdateService.csproj" />
+  <Project Path="XenoAtom.Melody.UpdateService.Tests/XenoAtom.Melody.UpdateService.Tests.csproj" />
   <Project Path="XenoAtom.Melody.StorageService/XenoAtom.Melody.StorageService.csproj" />
   <Project Path="XenoAtom.Melody.StorageService.Tests/XenoAtom.Melody.StorageService.Tests.csproj" />
   <Project Path="XenoAtom.Melody.DevicesService/XenoAtom.Melody.DevicesService.csproj" />

@@ -41,6 +41,32 @@ internal static partial class ToolText
         return Clean(string.Join('\n', [text, .. devices.SelectMany(GetProblems)]));
     }
 
+    public static string Format(DeviceStatus device) => string.Join('\n', (string[])[Format([device]), .. device.System is { } system ? ["", Format(system)] : (string[])[], .. device.SystemProblem is { } problem ? ["", Clean($"The copies of its system are not known: {problem}")] : (string[])[]]);
+
+    public static string Format(SystemVersions system)
+    {
+        string text = FormatTable(["COPY", "STATE", "VERSION", "GENERATION"], system.Copies.Select(copy => new[]
+        {
+            copy.Copy,
+            string.Join(", ", (string[])[.. copy.Copy == system.Running ? ["runs"] : (string[])[], .. copy.Copy == system.Default ? ["default"] : (string[])[], .. copy.CanStart ? [] : (string[])["cannot start"]]),
+            copy.Version ?? "",
+            copy.Generation ?? "",
+        }));
+        if (system.LastTrial is { } trial)
+        {
+            text += $"\nThe copy {trial.Copy} {(trial.HasFailed ? "has failed its trial of" : "is on trial since")} {FormatTime(trial.Time)}" + trial switch
+            {
+                { HasFailed: true } => ", so the machine has gone back to the other one.",
+                { WaitsForPc: true } => ", and waits for the PC. Without it, the machine goes back to the other one.",
+                _ => ". It becomes the default when everything has worked for a while, which 'melody status' shows then.",
+            };
+        }
+        return Clean(text);
+    }
+
+    public static string Format(ImageUpdate update) => $"{Format(update.System)}\n\n{FormatTable(["PART", "SECONDS"],
+        ((string, TimeSpan)[])[($"send {update.SentFiles} of 3 files", update.Send), ("check and write", update.Write), ("verify", update.Verify), ("restart until it answers", update.Restart), ("confirm", update.Confirm), ("trial until it is the default", update.Trial), ("total", update.Total)])}";
+
     public static string Format(MachineStart start) => Clean(string.Join('\n', [start.Status.IsOnline ? $"{start.Status.Name} runs, with Melody {start.Status.Version}." : $"{start.Status.Name}: {start.Status.Status}.", .. GetProblems(start.Status), Format(start.Messages)]));
 
     /// <summary>
@@ -137,6 +163,30 @@ internal static partial class ToolText
         return Clean(text);
     }
 
+    public static string Format(InstalledPackage[] packages) => packages.Length == 0
+        ? "No package is installed. The services of the image are not packages: 'melody services' shows all."
+        : Clean(string.Join('\n', [FormatTable(["PACKAGE", "VERSION", "FROM", "ACCEPTED RIGHTS"], packages.Select(static package => new[] { package.Id, package.Version, package.Source, string.Join(", ", package.Accepted) })),
+            .. packages.Where(static package => package.Problem is not null).Select(static package => $"{package.Id} does not run: {package.Problem}")]));
+
+    /// <summary>Shows what a package is and what it asks for, before somebody installs it.</summary>
+    public static string Format(PackageCheck check)
+    {
+        string text = $"{check.Id} {check.Version}, from {check.Source}{(check.InstalledVersion is { } version ? $", in the place of {version}" : "")}, asks for {(check.Rights.Length == 0 ? "no rights." : "these rights:")}";
+        if (check.Rights.Length > 0) text += $"\n{FormatTable(["RIGHT", "LEVEL", "", "WHAT IT CAN DO"], check.Rights.Select(static right => new[] { right.Name, right.Level.ToString(), right.NeedsAcceptance ? "to accept" : "", right.Description }))}";
+        return Clean(text);
+    }
+
+    /// <summary>Tells which rights nobody has accepted.</summary>
+    public static string FormatMissing(PackageCheck check, RequestedRight[] missing) => Clean(
+        $"{check.Id} {check.Version} asks for rights that nobody has accepted:\n{string.Join('\n', missing.Select(static right => $"  {right.Name} ({right.Level}): {right.Description}."))}\nNothing was installed.");
+
+    public static string Format(UpdateState state) => Clean(state.Result switch
+    {
+        DeploymentResult.Done => $"Done: {state.Title}.",
+        DeploymentResult.Undone => $"Not done: {state.Title}. {state.Error}",
+        _ => $"{state.Title}: {state.Step}.",
+    });
+
     public static string Format(CrashInfo[] crashes) => crashes.Length == 0
         ? "The machine knows no crash."
         : Clean($"{FormatTable(["CRASH", "TIME", "WHO", "REASON", "METHOD"], crashes.Select(static crash => new[] { crash.Id, FormatTime(crash.Time), crash.Component, FormatReason(crash), crash.Method ?? "" }))}\n'melody crashes <crash>' shows the report of one.");
@@ -189,6 +239,20 @@ internal static partial class ToolText
         return Clean(answer.HasMore ? $"{text}\nThere is more: '--count' and '--time' tell how much to read." : text);
     }
 
+    /// <summary>Creates what tells the steps of a change: each one when it begins, and then every 10 percent.</summary>
+    /// <param name="tell">Gets the text, such as <c>writing 40 %</c>.</param>
+    public static Action<UpdateProgress> CreateProgress(Action<string> tell)
+    {
+        (string Step, int Tenth) last = ("", 0);
+        return progress =>
+        {
+            (string Step, int Tenth) next = (progress.Step, progress.Percent / 10);
+            if (next == last || next.Step == UpdateSteps.Done) return;
+            last = next;
+            tell(Clean(next.Tenth == 0 ? next.Step : $"{next.Step} {progress.Percent} %"));
+        };
+    }
+
     /// <summary>Gives a JSON Schema as a short name: <c>string?</c>, <c>ServiceStatus[]</c>.</summary>
     private static string GetTypeName(JsonElement? type)
     {
@@ -216,6 +280,8 @@ internal static partial class ToolText
         int[] widths = [.. header.Select((_, column) => all.Max(row => row[column].Length))];
         return string.Join('\n', all.Select(row => string.Join("  ", row.Select((cell, column) => cell.PadRight(widths[column]))).TrimEnd()));
     }
+
+    private static string FormatTable(string[] header, IEnumerable<(string Name, TimeSpan Time)> times) => FormatTable(header, times.Select(static item => new[] { item.Name, item.Time.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) }));
 
     private static string FormatReason(CrashInfo crash) => crash.Exception is null ? crash.Signal : $"{crash.Signal} {crash.Exception}";
 

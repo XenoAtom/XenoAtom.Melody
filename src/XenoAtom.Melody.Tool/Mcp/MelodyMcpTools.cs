@@ -57,9 +57,9 @@ internal sealed class MelodyMcpTools(McpMachines machines)
         Give("the machines", await MelodyDevice.ListAsync(machines.Store, machines.Key, s_timeForStatus, cancellationToken), ToolJson.Lines.DeviceStatusArray));
 
     [McpServerTool(Name = "device_status", ReadOnly = true)]
-    [Description("Shows whether a machine answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services.")]
+    [Description("Shows whether a machine answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services. 'system' has the two copies of the system on its disk: the 'running' one, the 'default' one that starts after a reset, and in 'lastTrial' the copy that still has to prove that it works, or that has failed to. Without 'system', 'systemProblem' tells why, for example because the machine has no disk with two copies.")]
     public Task<CallToolResult> GetStatusAsync([Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
-        RunAsync(device, machine => machine.GetStatusAsync(cancellationToken), ToolJson.Lines.DeviceStatus);
+        RunAsync(device, machine => machine.GetFullStatusAsync(cancellationToken), ToolJson.Lines.DeviceStatus);
 
     [McpServerTool(Name = "device_claim", Destructive = false, Idempotent = true)]
     [Description("Tells the other tools and agents that you change something on the machine, for the next 10 minutes. Each tool that changes something does it by itself, so this is only for a longer pause between two of them.")]
@@ -177,21 +177,68 @@ internal sealed class MelodyMcpTools(McpMachines machines)
         [Description("Builds System with the services of the image from the sources, and deploys it. This takes several seconds.")] bool system = false,
         [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) => RunAsync(device, async machine =>
         {
-            int steps = 0;
-            string? last = null;
-            string output = system ? await SystemBuild.RunAsync(folder, Report, cancellationToken) : folder;
-            return Give(machine.Name, await machine.DeployAsync(output, state => Report(state.Step), cancellationToken));
-
-            void Report(string message)
-            {
-                if (message != last) progress.Report(new ProgressNotificationValue { Progress = ++steps, Message = last = message });
-            }
+            Action<string> report = CreateReport(progress);
+            string output = system ? await SystemBuild.RunAsync(folder, report, cancellationToken) : folder;
+            return Give(machine.Name, await machine.DeployAsync(output, state => report(state.Step), cancellationToken));
         });
 
     [McpServerTool(Name = "service_undeploy", Destructive = true)]
     [Description("Brings the installed version of a service back, in place of the one that was deployed.")]
     public Task<CallToolResult> UndeployAsync([Description(ServiceHelp)] string service, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
         RunAsync(device, async machine => Give(machine.Name, await machine.UndeployAsync(service, cancellationToken: cancellationToken)));
+
+    [McpServerTool(Name = "package_list", ReadOnly = true)]
+    [Description("Shows the installed packages: services that are not part of the image and stay after a restart. 'problem' tells why one does not run. 'accepted' has the rights that a person has accepted. service_list shows all services, also those of the image.")]
+    public Task<CallToolResult> ListPackagesAsync([Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+        RunAsync(device, machine => machine.ListPackagesAsync(cancellationToken), ToolJson.Lines.InstalledPackageArray);
+
+    [McpServerTool(Name = "package_install", Destructive = true)]
+    [Description("Installs a service for good, or another version of it, and waits until it works. To try a build, service_deploy is faster and leaves nothing. When the package asks for rights that nobody has accepted, nothing is installed, and the error lists them: show them to the person you work for with what each one allows, and call this again with 'accept' only when they agree. Never accept a right yourself. The 'result' is 'Done', or 'Undone' with the reason in 'error', and then the version from before runs.")]
+    public Task<CallToolResult> InstallPackageAsync(
+        [Description("The absolute path of a .nupkg file or of the folder of a project, which is packed first, such as C:/code/Clock/Clock.Service. Or the id of a package with its version, such as Sample.Clock@1.2.0, which this PC downloads when it does not have it. Without a version, it is the highest one that this PC has.")] string package,
+        IProgress<ProgressNotificationValue> progress,
+        [Description("The names of the rights that the person has accepted, from the error of an earlier call, such as [\"listen:7000\"].")] string[]? accept = null,
+        [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) => RunAsync(device, async machine =>
+        {
+            Action<string> report = CreateReport(progress);
+            accept ??= [];
+            using PackageFile file = await PackageFile.FindAsync(package, report, cancellationToken);
+            PackageCandidate candidate = await machine.CheckPackageAsync(file.FilePath, cancellationToken);
+            RequestedRight[] missing = PackageRights.FindMissing(candidate.Check, accept);
+            if (missing.Length > 0)
+            {
+                string names = JsonSerializer.Serialize([.. accept, .. missing.Select(static right => right.Name)], ToolJson.Lines.StringArray);
+                throw new MelodyDeviceException(ToolText.FormatMissing(candidate.Check, missing),
+                    $"Show these rights to the person you work for, and ask whether they accept them. Only when they do, call package_install again with the same package and \"accept\": {names}.");
+            }
+            return Give(machine.Name, await machine.InstallPackageAsync(candidate.Sha256, accept, ToolText.CreateProgress(report), cancellationToken));
+        });
+
+    [McpServerTool(Name = "package_remove", Destructive = true)]
+    [Description("Removes an installed package. A service of the image that it has replaced runs again. It fails, and names the others, when they need the package. package_undo brings it back. The 'result' is 'Done', or 'Undone' with the reason in 'error'.")]
+    public Task<CallToolResult> RemovePackageAsync(
+        [Description("The id of the package, from package_list.")] string package,
+        IProgress<ProgressNotificationValue> progress,
+        [Description("Deletes the data of its service too. Nothing brings the data back, not even package_undo, so only do it when the person you work for asks for it.")] bool deleteState = false,
+        [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+        RunAsync(device, async machine => Give(machine.Name, await machine.RemovePackageAsync(package, deleteState, ToolText.CreateProgress(CreateReport(progress)), cancellationToken)));
+
+    [McpServerTool(Name = "package_undo", Destructive = true)]
+    [Description("Takes the last package_install or package_remove back, and with each further call the one before. The data of the services stays as it is. The 'title' tells what was taken back. The 'result' is 'Done', or 'Undone' with the reason in 'error', and then nothing has changed.")]
+    public Task<CallToolResult> UndoPackagesAsync(IProgress<ProgressNotificationValue> progress, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+        RunAsync(device, async machine => Give(machine.Name, await machine.UndoPackagesAsync(ToolText.CreateProgress(CreateReport(progress)), cancellationToken)));
+
+    [McpServerTool(Name = "image_deploy", Destructive = true)]
+    [Description("Replaces the whole system of a machine with an image from the builder: it sends the files, writes the copy of the system that does not run, restarts the machine with it, confirms it, and waits until the new copy is the 'default', because all of it has worked for about 30 seconds. This takes about a minute, and nothing on the machine can be used meanwhile, so tell the person you work for when somebody else could use it. When the new copy does not work or cannot be reached, also after the confirmation, the machine goes back to the old one by itself, and the error tells it. The answer has the copies and the time of each part. For a changed service, use service_deploy or package_install, which need no restart.")]
+    public Task<CallToolResult> InstallImageAsync(
+        [Description("The absolute path of the output folder of the builder, with image.json. 'dotnet run --project src/XenoAtom.Melody.Builder -- dev --no-run' in the sources of Melody builds one.")] string folder,
+        IProgress<ProgressNotificationValue> progress, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+        RunAsync(device, machine => machine.InstallImageAsync(folder, ToolText.CreateProgress(CreateReport(progress)), cancellationToken), ToolJson.Lines.ImageUpdate);
+
+    [McpServerTool(Name = "image_rollback", Destructive = true)]
+    [Description("Restarts a machine with the other copy of its system, which was the running one before the last image_deploy, confirms it, and waits until it is the default. device_status shows before what is in this copy. The installed packages and all data stay. When the copy does not work, the machine comes back with the one of now, and the error tells it. The answer has both copies.")]
+    public Task<CallToolResult> RollBackImageAsync(IProgress<ProgressNotificationValue> progress, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+        RunAsync(device, machine => machine.RollBackImageAsync(ToolText.CreateProgress(CreateReport(progress)), cancellationToken), ToolJson.Lines.SystemVersions);
 
     [McpServerTool(Name = "service_trace", Destructive = true)]
     [Description("Finds the functions in which a service spends its time. It records the service for some seconds with the program dotnet-trace of this PC, and gives the 20 functions with the most time and the path of the trace on this PC, which stays there until you delete it. 'exclusive' is the time in the function itself, 'inclusive' also has what it has called, both in percent of the time of all threads. A thread that waits counts too, so a service that has nothing to do shows functions that wait: let it work meanwhile. When dotnet-trace is missing, the answer has the command that installs it.")]
@@ -314,6 +361,19 @@ internal sealed class MelodyMcpTools(McpMachines machines)
     }
 
     private static CallToolResult Give(string machine, DeploymentState state) => Give(machine, state, ToolJson.Lines.DeploymentState, isError: state.Result != DeploymentResult.Done);
+
+    private static CallToolResult Give(string machine, UpdateState state) => Give(machine, state, ToolJson.Lines.UpdateState, isError: state.Result != DeploymentResult.Done);
+
+    /// <summary>Creates what tells the client of a long call each new step.</summary>
+    private static Action<string> CreateReport(IProgress<ProgressNotificationValue> progress)
+    {
+        int steps = 0;
+        string? last = null;
+        return message =>
+        {
+            if (message != last) progress.Report(new ProgressNotificationValue { Progress = ++steps, Message = last = message.Trim() });
+        };
+    }
 
     private static CallToolResult Give<T>(string machine, T data, JsonTypeInfo<T> type, bool isError = false)
     {

@@ -2,10 +2,12 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using Stopwatch = System.Diagnostics.Stopwatch;
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Process;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Services.Control;
@@ -23,6 +25,8 @@ internal sealed record LaunchSettings(string Folder, string GenerationId, string
 /// <summary>Starts each process of a service in a sandbox of its own, with exactly the rights that the image grants.</summary>
 internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSockets sockets) : IServiceLauncher
 {
+    private static readonly Logger Log = LogManager.GetLogger("services");
+
     private readonly ComponentSupervisor _supervisor = new();
     private ServiceManager _manager = null!;
     private ConnectionBroker _broker = null!;
@@ -42,11 +46,47 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
         _serviceSettings = serviceSettings;
     }
 
+    // The one of System, which an installed package runs with too.
+    private static readonly Lazy<string?> s_frameworkVersion = new(static () => FindFrameworkVersion((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")));
+
+    /// <summary>Finds the version of the shared framework among the assemblies that this process loads: <c>…/XenoAtom.Melody.App/&lt;version&gt;/…</c>.</summary>
+    /// <param name="assemblies">The paths of the assemblies, separated as in <c>TRUSTED_PLATFORM_ASSEMBLIES</c>.</param>
+    /// <returns>The version, or <see langword="null"/> without the framework.</returns>
+    internal static string? FindFrameworkVersion(string? assemblies)
+    {
+        const string name = $"/{MelodySharedFrameworkInfo.DefaultFrameworkName}/";
+        string? assembly = Array.Find((assemblies ?? string.Empty).Split(Path.PathSeparator), static path => path.Replace('\\', '/').Contains(name, StringComparison.Ordinal));
+        return assembly is null ? null : Path.GetFileName(Path.GetDirectoryName(assembly));
+    }
+
+    /// <inheritdoc />
+    public Task PrepareAsync(ServiceEntry service)
+    {
+        (_, ServiceRights rights) = GetRights(service);
+        string path = $"{_supervisor.StateRoot}/{service.Id}";
+        if (!rights.State || StateOwner.FindOtherOwner(path, rights.UserId) is not { } owner) return Task.CompletedTask;
+
+        // The user of the id has changed. The data stays the one of the service, and a tree of many files must not hold the loop.
+        return Task.Run(() =>
+        {
+            long started = Stopwatch.GetTimestamp();
+            long changed;
+            try
+            {
+                changed = StateOwner.GiveTo(path, rights.UserId);
+            }
+            catch (Exception exception) when (exception is LinuxException or IOException or UnauthorizedAccessException)
+            {
+                throw new IOException($"Its data in {path} belongs to the user {owner}, and cannot be given to its user {rights.UserId}: {exception.Message}", exception);
+            }
+            Log.Info($"The data of {service.Id} belonged to the user {owner}. {changed} files and folders now belong to its user {rights.UserId}, after {Stopwatch.GetElapsedTime(started).TotalMilliseconds:0} ms.");
+        });
+    }
+
     /// <inheritdoc />
     public IServiceProcess Launch(ServiceEntry service, int attempt, DevelopmentLaunch? development)
     {
-        ServiceRule rule = _manager.Policy.Find(service.Id) ?? throw new InvalidOperationException($"The image has no grant for {service.Id}.");
-        ServiceRights rights = ServiceRights.Compute(_manager.Plan, service.Manifest, rule);
+        (ServiceRule rule, ServiceRights rights) = GetRights(service);
         NamedDescriptor[] opened = [];
         ServiceLogs.ProcessLog? log = null;
         ServiceControl? control = null;
@@ -67,6 +107,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
                 Id = service.Id,
                 Folder = service.Path[0] == '/' ? service.Path : $"{settings.Folder.TrimEnd('/')}/{service.Path}",
                 Entry = service.Manifest.Entry,
+                FrameworkVersion = rule.Signer == ServiceRule.ImageSigner ? null : s_frameworkVersion.Value,
                 Rights = rights,
                 Control = controlEnd,
                 Log = log?.Write,
@@ -99,6 +140,13 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
             // The process has its own copy. It sees the end of System only when no other one is left.
             controlEnd?.Dispose();
         }
+    }
+
+    /// <summary>Gets the grant of a service, and what it gets with it in the plan of now.</summary>
+    private (ServiceRule Rule, ServiceRights Rights) GetRights(ServiceEntry service)
+    {
+        ServiceRule rule = _manager.Policy.Find(service.Id) ?? throw new InvalidOperationException($"The image has no grant for {service.Id}.");
+        return (rule, ServiceRights.Compute(_manager.Plan, service.Manifest, rule));
     }
 
     private sealed class ServiceProcess : IServiceProcess

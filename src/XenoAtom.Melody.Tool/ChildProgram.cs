@@ -30,6 +30,8 @@ internal static class ChildProgram
         };
         // With this variable, a new node of MSBuild gets the pipes below. It stays after the build, so they would never end.
         start.Environment.Remove("MSBUILDENSURESTDOUTFORTASKPROCESSES");
+        // It would be a child of this command and end with it, in the middle of the builds of others.
+        start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
 
         using var process = new Process { StartInfo = start };
         process.OutputDataReceived += OnLine;

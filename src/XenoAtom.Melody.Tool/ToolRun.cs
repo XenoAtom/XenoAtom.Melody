@@ -19,7 +19,12 @@ internal sealed class ToolOptions
 }
 
 /// <summary>One run of a command. Several threads can write at the same time.</summary>
-internal sealed class ToolRun(TextWriter output, TextWriter error, ToolOptions options, CancellationToken cancellationToken) : IAsyncDisposable
+/// <param name="output">Gets the result.</param>
+/// <param name="error">Gets the errors, and what a person reads meanwhile.</param>
+/// <param name="answers">Gives what a person answers, or <see langword="null"/> when nobody is there.</param>
+/// <param name="options">The options.</param>
+/// <param name="cancellationToken">Ends the command.</param>
+internal sealed class ToolRun(TextWriter output, TextWriter error, TextReader? answers, ToolOptions options, CancellationToken cancellationToken) : IAsyncDisposable
 {
     private readonly Lock _gate = new();
 
@@ -54,6 +59,19 @@ internal sealed class ToolRun(TextWriter output, TextWriter error, ToolOptions o
     {
         if (options.IsJson) return;
         lock (_gate) error.WriteLine(text);
+    }
+
+    /// <summary>Gets whether a person can answer a question.</summary>
+    public bool CanAsk => answers is not null && !options.IsJson;
+
+    /// <summary>Asks a person, who has to say yes.</summary>
+    /// <param name="question">The question, without the possible answers.</param>
+    public async Task<bool> AskAsync(string question)
+    {
+        Tell($"{question} [y/N]");
+        // A console does not end its wait for a line when the command ends.
+        string? answer = await Task.Run(answers!.ReadLine, cancellationToken).WaitAsync(cancellationToken);
+        return answer?.Trim().ToLowerInvariant() is "y" or "yes";
     }
 
     /// <summary>Writes what has failed: the data, or a text for a person.</summary>

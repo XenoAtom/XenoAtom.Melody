@@ -64,7 +64,7 @@ internal sealed partial class DeploymentManager
         if (state is ServiceState.Stopped or ServiceState.Failed) return error;
 
         // One that was not ready can still have waited for something, so it does not have to be ready now either.
-        Task<string?> isBack = StartOnceAsync(deployment);
+        Task<string?> isBack = StartOnceAsync(deployment, deployment.Target);
         return state == ServiceState.Ready && await isBack is { } again ? $"{error}\nThe version from before does not start either: {again}" : error;
     }
 
@@ -79,7 +79,7 @@ internal sealed partial class DeploymentManager
         }
         else
         {
-            if (await StartOnceAsync(deployment) is { } reason) return reason;
+            if (await StartOnceAsync(deployment, deployment.Target) is { } reason) return reason;
             SetStep(deployment, WatchingStep);
             await WaitAsync(Task.WhenAny(deployment.Down.Task, deployment.Replaced.Task), deployment.ReadyAt!.Value + WatchTime - Uptime);
             if (deployment.Down.Task.IsCompleted && await deployment.Down.Task is { } failure) return $"It was ready, and then failed: {failure}";
@@ -96,18 +96,18 @@ internal sealed partial class DeploymentManager
 
     private TimeSpan GetConfirmTime(Deployment deployment) => deployment.ReadyAt!.Value + ConfirmTimeout - Uptime;
 
-    /// <summary>Starts the service of the plan that runs now, and waits until it is ready.</summary>
+    /// <summary>Starts a service of the plan that runs now, and waits until it is ready.</summary>
     /// <returns>Why it is not ready in time, or <see langword="null"/>.</returns>
-    private async Task<string?> StartOnceAsync(Deployment deployment)
+    private async Task<string?> StartOnceAsync(Deployment deployment, string service)
     {
         try
         {
-            await _manager.StartAsync(deployment.Target, $"deployment {deployment.Number}").WaitAsync(StartTimeout, _time);
+            await _manager.StartAsync(service, deployment.Set is null ? $"deployment {deployment.Number}" : $"the set {deployment.Number}").WaitAsync(StartTimeout, _time);
             return null;
         }
         catch (TimeoutException)
         {
-            string[] waitsFor = _manager.Explain(deployment.Target, 0).WaitsFor;
+            string[] waitsFor = _manager.Explain(service, 0).WaitsFor;
             return $"It was not ready after {StartTimeout.TotalSeconds:0} seconds{(waitsFor.Length > 0 ? $", because it waits for {string.Join(" and ", waitsFor)}" : string.Empty)}.";
         }
         catch (JsonRpcException exception)
@@ -146,40 +146,50 @@ internal sealed partial class DeploymentManager
 
     private void OnReady(string service, IServiceProcess process)
     {
-        // Here, because the next message can already be the confirmation.
-        if (GetRunning(service) is { IsReady: false } deployment) deployment.ReadyAt = Uptime;
+        // Here, because the next message can already be the confirmation. A set is ready with the last of its services.
+        if (GetRunning(service) is { IsReady: false } deployment && (deployment.Set is null || (deployment.Starting.Remove(service) && deployment.Starting.Count == 0))) deployment.ReadyAt = Uptime;
     }
 
     private void OnDown(string service, string reason)
     {
-        if (GetRunning(service) is { IsReady: true } deployment && !IsApp(service)) deployment.Down.TrySetResult(reason);
+        // An app may end when it has nothing more to do: only the end of its process tells whether it has failed.
+        if (IsApp(service) || GetRunning(service) is not { } deployment || (deployment.Set is null ? !deployment.IsReady : deployment.Starting.Contains(service))) return;
+        if (deployment.Set is not null) deployment.Component ??= service;
+        deployment.Down.TrySetResult(reason);
     }
 
     private void OnChanged()
     {
-        if (_running is { IsReady: true } deployment && GetRunning(deployment.Target) is not null)
+        if (_running is { IsReady: true } deployment)
         {
-            ServiceExplanation now = _manager.Explain(deployment.Target, 0);
-
-            // An app may end when it has nothing more to do. It closes its connection first, and only the end of its process tells whether it has failed.
-            if (IsApp(deployment.Target) && now.Status.State is not (ServiceState.Ready or ServiceState.Stopping)) deployment.Down.TrySetResult(now.LastFailure);
-            if (now.Status.State == ServiceState.Failed)
+            foreach (string service in deployment.Services)
             {
+                if (GetRunning(service) is null) continue;
+                ServiceExplanation now = _manager.Explain(service, 0);
+
+                // An app may end when it has nothing more to do. It closes its connection first, and only the end of its process tells whether it has failed. In a set, an app that has
+                // ended by itself must not end the watch of the other services.
+                if (IsApp(service) && now.Status.State is not (ServiceState.Ready or ServiceState.Stopping) && (deployment.Set is null || now.LastFailure is not null))
+                {
+                    if (deployment.Set is not null) deployment.Component ??= service;
+                    deployment.Down.TrySetResult(now.LastFailure);
+                }
+                if (now.Status.State != ServiceState.Failed) continue;
                 deployment.Ended.TrySetResult(now.LastFailure ?? "It is not started again.");
 
                 // It is undone now. At once, before anybody ends System because of the failed service.
-                _ = StopAsync(deployment.Target);
+                _ = StopAsync(service);
             }
         }
         CheckTrial();
         CheckDoors();
     }
 
-    /// <summary>Gets whether a deployment changes a service, or has to wait before it does. It can be stopped for a moment then.</summary>
-    internal bool IsReplacing(string service) => (_running is { Kind: DeploymentKind.Service } deployment && deployment.Target == service) || _doorsToRestore.Contains(service);
+    /// <summary>Gets whether a deployment or a set changes a service, or has to wait before it does. It can be stopped for a moment then.</summary>
+    internal bool IsReplacing(string service) => (_running is { Kind: DeploymentKind.Service } deployment && deployment.Services.Contains(service)) || _doorsToRestore.Contains(service);
 
     /// <summary>Gets the deployment whose new version is the service now.</summary>
-    private Deployment? GetRunning(string service) => _running is { Kind: DeploymentKind.Service, Since: not null, IsGoingBack: false } deployment && deployment.Target == service ? deployment : null;
+    private Deployment? GetRunning(string service) => _running is { Kind: DeploymentKind.Service, Since: not null, IsGoingBack: false } deployment && deployment.Services.Contains(service) ? deployment : null;
 
     /// <summary>
     /// When a deployed service without which no PC reaches the machine has failed for good, nobody could deploy anything else. So the installed one returns. Another service stays as it is, because
@@ -232,6 +242,6 @@ internal sealed partial class DeploymentManager
         }
         Use(DeploymentPlan.Restore(_installed, Current, deployment.Target));
         if (_manager.Plan.Find(deployment.Target) is null) return $"{error}\nThe image does not have this service, so it is gone.";
-        return await StartOnceAsync(deployment) is { } again ? $"{error}\nThe installed version does not start either: {again}" : $"{error}\nThe installed version runs again, so that the machine can be reached.";
+        return await StartOnceAsync(deployment, deployment.Target) is { } again ? $"{error}\nThe installed version does not start either: {again}" : $"{error}\nThe installed version runs again, so that the machine can be reached.";
     }
 }

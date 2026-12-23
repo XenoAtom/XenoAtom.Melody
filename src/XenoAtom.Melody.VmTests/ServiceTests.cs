@@ -7,6 +7,7 @@ using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Probe;
+using XenoAtom.Melody.Remote;
 
 namespace XenoAtom.Melody.VmTests;
 
@@ -258,10 +259,9 @@ public sealed class ServiceTests : VmTest
     public async Task A_bad_required_service_brings_back_the_other_copy()
     {
         using var disk = await VmDisk.FromImageAsync(await VmImage.BuildAsync("update"));
-        using var source = await VmDisk.FromImageAsync(await VmImage.WithTestServices);
-        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = source });
+        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk });
         await vm.Console.WaitForAsync("Confirmed active generation");
-        await vm.UpdateAsync("melody.target=broken");
+        Task update = vm.UpdateAsync(await VmImage.WithTestServices, "melody.target=broken");
 
         await vm.Console.WaitForAsync("Copy B of the system is on trial.");
         await vm.Console.WaitForAsync("Copy A of the system runs.");
@@ -270,6 +270,7 @@ public sealed class ServiceTests : VmTest
         Assert.Contains("System ends, because the target needs test.failing: ", log);
         Assert.Contains("This service never starts.", log);
         Assert.Contains("did not pass its trial", await vm.LogsAsync());
+        StringAssert.Contains((await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => update)).Message, "The copy B does not work");
     }
 
     [TestMethod]

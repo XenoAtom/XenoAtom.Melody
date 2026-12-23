@@ -19,6 +19,9 @@ public sealed record ServicePolicy
     /// <summary>Gets one rule for each service, sorted by their id.</summary>
     public required ServiceRule[] Rules { get; init; }
 
+    /// <summary>Gets from whom the machine accepts packages and other images.</summary>
+    public ImageTrust Trust { get; init => field = value ?? new(); } = new();
+
     /// <summary>Reads a <c>policy.json</c>.</summary>
     /// <param name="json">The content of the file.</param>
     /// <returns>The policy.</returns>
@@ -34,6 +37,7 @@ public sealed record ServicePolicy
             string? problem = rule.FindProblem() ?? (ids.Add(rule.Id) ? users.Add(rule.Uid) ? null : $"Two rules have the user id {rule.Uid}." : $"The service {rule.Id} has two rules.");
             if (problem is not null) throw new InvalidDataException($"{FileName} is not valid: {problem}");
         }
+        if (policy.Trust.FindProblem() is { } wrong) throw new InvalidDataException($"{FileName} is not valid: {wrong}");
         return policy;
     }
 
@@ -62,7 +66,7 @@ public sealed record ServiceRule
     /// <summary>Gets the id of the user and of the group under which the service runs.</summary>
     public required int Uid { get; init; }
 
-    /// <summary>Gets who vouches for the service. <c>image</c> is the image itself.</summary>
+    /// <summary>Gets who vouches for the service. <c>image</c> is the image itself, and an installed package has its <see cref="Packaging.PackageSource">source</see>.</summary>
     public string Signer { get; init => field = value ?? string.Empty; } = ImageSigner;
 
     /// <summary>Gets the classes of devices, such as <c>input</c> or <c>input:write</c>.</summary>
@@ -74,7 +78,7 @@ public sealed record ServiceRule
     /// <summary>Gets the programs of the image that the service can start.</summary>
     public string[] Programs { get; init => field = value ?? []; } = [];
 
-    /// <summary>Gets the contracts, such as <c>melody.time</c> or <c>melody.time/set</c>, or <see cref="AllContracts"/>.</summary>
+    /// <summary>Gets the contracts in all their major versions, such as <c>melody.time</c> or <c>melody.time/set</c>, or <see cref="AllContracts"/>.</summary>
     public string[] Contracts { get; init => field = value ?? []; } = [];
 
     /// <summary>Gets whether the service can use the network of the machine.</summary>
@@ -97,9 +101,11 @@ public sealed record ServiceRule
     {
         if (!ServiceName.IsValid(Id)) return $"'{Id}' is not a valid name. It needs {ServiceName.Rule}.";
 
-        // 0 is root, and the others belong to the system or to users.
-        if (Uid is < FirstUid or > LastUid) return $"{Id} has the user id {Uid}. It has to be from {FirstUid} to {LastUid}.";
-        if (Signer != ImageSigner) return $"{Id} has the unknown signer '{Signer}'.";
+        // 0 is root, and the others belong to the system or to users. An installed package has a user of its own, or the one of the service of the image that it replaces, whose data it gets.
+        bool isPackage = Signer != ImageSigner;
+        if (isPackage && !Packaging.PackageSource.IsValid(Signer)) return $"{Id} has the unknown signer '{Signer}'.";
+        if (Uid is < FirstUid or > LastUid && !(isPackage && Uid is >= Packaging.PackageEntry.FirstUser and <= Packaging.PackageEntry.LastUser))
+            return isPackage ? $"{Id} has the user id {Uid}. It has to be from {Packaging.PackageEntry.FirstUser} to {Packaging.PackageEntry.LastUser}, or the one of the service of the image that it replaces." : $"{Id} has the user id {Uid}. It has to be from {FirstUid} to {LastUid}.";
         foreach (string contract in Contracts)
         {
             if (contract == AllContracts) continue;

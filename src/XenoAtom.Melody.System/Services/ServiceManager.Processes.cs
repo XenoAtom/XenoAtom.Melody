@@ -78,15 +78,59 @@ internal sealed partial class ServiceManager
         internal bool IsCurrent => Service.Instance == this;
     }
 
-    private void Launch(Service service)
+    /// <summary>Starts a service whose conditions are true, once the launcher has prepared what its process needs. The service waits meanwhile.</summary>
+    private void Prepare(Service service)
     {
-        service.Attempts++;
-        if (service.HasFailed)
+        // The end of the one that runs looks again.
+        if (service.Preparing is not null) return;
+        Task prepared;
+        try
         {
-            service.HasFailed = false;
-            service.Restarts++;
+            prepared = _launcher.PrepareAsync(service.Entry);
+        }
+        catch (Exception exception)
+        {
+            prepared = Task.FromException(exception);
         }
 
+        if (prepared.IsCompletedSuccessfully)
+        {
+            Launch(service);
+            return;
+        }
+        service.Preparing = prepared;
+        _ = WaitPreparedAsync(service, service.Entry, prepared);
+    }
+
+    private async Task WaitPreparedAsync(Service service, ServiceEntry entry, Task prepared)
+    {
+        Exception? failure = null;
+        try
+        {
+            await prepared;
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
+        }
+
+        using Scope scope = Enter();
+        service.Preparing = null;
+        if (service.State != ServiceState.Waiting) return;
+
+        // What was prepared for another version says nothing about this one, which is prepared again.
+        if (failure is null || !ReferenceEquals(service.Entry, entry))
+        {
+            PostLaunch(service);
+            return;
+        }
+        CountAttempt(service);
+        OnNotLaunched(service, failure.Message);
+    }
+
+    private void Launch(Service service)
+    {
+        CountAttempt(service);
         long started = GetMicroseconds();
         Instance instance;
         try
@@ -95,10 +139,7 @@ internal sealed partial class ServiceManager
         }
         catch (Exception exception)
         {
-            AddFailure(service, exception.Message);
-            if (ComesBack(service)) Retry(service);
-            else SetState(service, ServiceState.Stopped);
-            RaiseDown(service, service.Refusal ?? exception.Message);
+            OnNotLaunched(service, exception.Message);
             return;
         }
 
@@ -113,6 +154,25 @@ internal sealed partial class ServiceManager
         _ = StartProcessAsync(instance);
         _ = WatchConnectionAsync(instance);
         _ = WatchEndAsync(instance);
+    }
+
+    private static void CountAttempt(Service service)
+    {
+        service.Attempts++;
+        if (service.HasFailed)
+        {
+            service.HasFailed = false;
+            service.Restarts++;
+        }
+    }
+
+    /// <summary>A start that has failed before there was a process.</summary>
+    private void OnNotLaunched(Service service, string reason)
+    {
+        AddFailure(service, reason);
+        if (ComesBack(service)) Retry(service);
+        else SetState(service, ServiceState.Stopped);
+        RaiseDown(service, service.Refusal ?? reason);
     }
 
     private async Task StartProcessAsync(Instance instance)

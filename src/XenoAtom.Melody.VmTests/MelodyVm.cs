@@ -51,7 +51,8 @@ public sealed class MelodyVm : IAsyncDisposable
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan UpdateTimeout = TimeSpan.FromMinutes(2);
+    // Longer than the 3 minutes in which MelodyDevice waits for a copy on trial, so that its message comes first.
+    private static readonly TimeSpan UpdateTimeout = TimeSpan.FromMinutes(4);
 
     // Until the end of the start of the machine.
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(60);
@@ -62,6 +63,9 @@ public sealed class MelodyVm : IAsyncDisposable
     private readonly int _timeoutFactor;
     private readonly MelodyDevice? _device;
     private readonly ForwardedPort[] _forwardedPorts;
+
+    // Ends what waits for the machine, as a power cut does.
+    private readonly CancellationTokenSource _ended = new();
     private int _screenshotCount;
     private int _disposed;
 
@@ -321,17 +325,50 @@ public sealed class MelodyVm : IAsyncDisposable
     public T Open<T>() where T : class => Device.Open<T>();
 
     /// <summary>
-    /// Has System write the copy of the system that does not run, from <see cref="VmOptions.SecondDisk"/>. After a success, the machine
-    /// restarts to try it once.
+    /// Installs an image over the network, as <c>melody update</c> does: <c>melody.update</c> has System write the copy of the system that does not run, the machine
+    /// restarts to try it, and the PC confirms it. The kernel parameters of the test are in <c>machine.cfg</c>, so the new copy has them too.
     /// </summary>
-    /// <param name="extraArguments">Kernel parameters for the new copy, or <see langword="null"/>.</param>
-    /// <returns>What was written.</returns>
-    /// <exception cref="OperationCanceledException">System did not answer.</exception>
-    /// <exception cref="JsonRpcException">System refuses the update, or QEMU has ended.</exception>
-    public async Task<DiskUpdate> UpdateAsync(string? extraArguments = null)
+    /// <param name="image">The image.</param>
+    /// <param name="extraArguments">Kernel parameters to add to the command line of the image, or <see langword="null"/>. The image then has no signature, which only a development image accepts.</param>
+    /// <returns>The copies after it, and the time of each part.</returns>
+    /// <exception cref="OperationCanceledException">It took too long, or the machine has ended.</exception>
+    /// <exception cref="MelodyDeviceException">The machine refuses the image, or the new copy does not work.</exception>
+    public Task<ImageUpdate> UpdateAsync(VmImage image, string? extraArguments = null) => UpdateAsync(extraArguments is null ? image.Folder : image.Copy(extraArguments));
+
+    /// <summary>
+    /// Installs the image of a folder over the network, as <c>melody update</c> does.
+    /// </summary>
+    /// <param name="folder">A folder with <c>image.json</c> and the files that it describes.</param>
+    /// <returns>The copies after it, and the time of each part.</returns>
+    /// <exception cref="OperationCanceledException">It took too long, or the machine has ended.</exception>
+    /// <exception cref="MelodyDeviceException">The machine refuses the image, or the new copy does not work.</exception>
+    public async Task<ImageUpdate> UpdateAsync(string folder)
     {
         using var timeout = CreateTimeout(UpdateTimeout * _timeoutFactor);
-        return await Open<IDeploy>().UpdateFromDiskAsync("/dev/vdb", $"{ConfirmSoon} {extraArguments}".TrimEnd(), timeout.Token);
+        return await Device.InstallImageAsync(folder, cancellationToken: timeout.Token);
+    }
+
+    /// <summary>
+    /// Tells the copy of the system on trial that the PC reaches it, as <c>melody update</c> does after the restart. Without it, a trial that waits for the PC fails.
+    /// It tries again until <c>melody.update</c> answers.
+    /// </summary>
+    /// <exception cref="OperationCanceledException">It took too long, or the machine has ended.</exception>
+    public async Task ConfirmCopyAsync()
+    {
+        using var timeout = CreateTimeout(CallTimeout * _timeoutFactor);
+        while (true)
+        {
+            try
+            {
+                await Open<IUpdate>().ConfirmAsync(timeout.Token);
+                return;
+            }
+            catch (JsonRpcException)
+            {
+                // The service does not run yet.
+                await Task.Delay(100, timeout.Token);
+            }
+        }
     }
 
     /// <summary>
@@ -356,6 +393,7 @@ public sealed class MelodyVm : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        await _ended.CancelAsync();
         try
         {
             try
@@ -559,7 +597,7 @@ public sealed class MelodyVm : IAsyncDisposable
 
     private CancellationTokenSource CreateTimeout(TimeSpan timeout)
     {
-        var source = CancellationTokenSource.CreateLinkedTokenSource(_testFolder.CancellationToken);
+        var source = CancellationTokenSource.CreateLinkedTokenSource(_testFolder.CancellationToken, _ended.Token);
         source.CancelAfter(timeout);
         return source;
     }

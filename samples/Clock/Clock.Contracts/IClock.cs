@@ -30,4 +30,5 @@ public sealed record ClockState(TimeSpan Offset, bool IsSynchronized);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
 [JsonSerializable(typeof(ClockState))]
+[JsonSerializable(typeof(ClockState2))]
 public sealed partial class ClockJson : JsonSerializerContext;

@@ -24,6 +24,7 @@ The dashboard and the cube of `melody.demo` are two apps, each in a sandbox. The
 - **`XenoAtom.Melody.StorageService`** — Service that [prepares the disk of Melody](doc/01-design/02-boot-and-self-hosting.md#preparing-a-disk) at the first start, and never erases data without permission.
 - **`XenoAtom.Melody.DevicesService`** — Service that [finds the devices, loads their drivers and decides who can open them](doc/01-design/02-boot-and-self-hosting.md#devices-service).
 - **`XenoAtom.Melody.Tool`**, **`XenoAtom.Melody.Remote`** & **`XenoAtom.Melody.DevlinkService`** — The command `melody` and its MCP server, the library behind both, and the service that lets the paired PC in: [develop from the PC](doc/02-services/04-from-the-pc.md) on a running machine.
+- **`XenoAtom.Melody.UpdateService`** — The service `melody.update`, which [installs, updates and takes back packages](doc/02-services/05-packages-and-updates.md) of nuget.org or of the PC, and writes a new image into the other copy of the system. It checks the signature before it reads anything else, and runs without root.
 - **`XenoAtom.Melody.DisplayService`** — The service `melody.display`, which [shows the surfaces of all apps](doc/02-services/06-display-and-input.md). It never trusts what an app sends, and a crash is only a pause for the apps.
 - **`XenoAtom.Melody.InputService`** — The service `melody.input`, which [reads all keyboards and pointers](doc/02-services/06-display-and-input.md#the-input) for the display, and the power button.
 - **`XenoAtom.Melody.Surfaces`** — Library for [apps on the screen](doc/02-services/01-writing-a-service.md#apps-on-the-screen), which draw with the CPU or with `XenoAtom.Graphics`. `XenoAtom.Melody.Dashboard`, which the image starts, and `XenoAtom.Melody.DemoApp`, a cube, use it.
@@ -48,7 +49,7 @@ In another terminal, the command `melody` works with this machine. It shows its 
 dotnet run --project src/XenoAtom.Melody.Tool -- services
 ```
 
-[Developing From the PC](doc/02-services/04-from-the-pc.md) leads from an empty folder to a service of your own on the machine.
+[Developing From the PC](doc/02-services/04-from-the-pc.md) leads from an empty folder to a service of your own on the machine. `melody install` keeps it there, and `melody update` brings a new image: see [Packages and Updates](doc/02-services/05-packages-and-updates.md).
 
 Useful flags:
 - `--uefi` — create a new standalone GPT disk (`melody-uefi.img`) and boot it via OVMF/AAVMF, without QEMU kernel arguments. **Existing images are never replaced by this command**: use `dev --uefi --no-build` to boot again or choose a new `--out` or `--disk` path.
@@ -99,6 +100,7 @@ dotnet run --project src/XenoAtom.Melody.Builder -c Release -- verify-lock
 - [V1 Architecture & Design](doc/01-design/readme.md)
 - [Writing a Service in C#](doc/02-services/01-writing-a-service.md)
 - [Developing From the PC](doc/02-services/04-from-the-pc.md)
+- [Packages and Updates](doc/02-services/05-packages-and-updates.md)
 - [Hot Reload and Profilers](doc/02-services/07-hot-reload-and-profilers.md)
 
 ## 🪪 License

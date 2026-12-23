@@ -15,6 +15,37 @@ internal static class PrivateDirectory
 {
     internal static OwnedFd OpenOrCreate(string path, uint uid = 0, uint gid = 0)
     {
+        OwnedFd current = Open(path, isCreated: true, leafMode: uid != 0 ? 0x1C0u : 0x1EDu); // 0700 / 0755
+        try
+        {
+            using (var leaf = current.Borrow())
+            {
+                LinuxFs.Statx(leaf.Fd, [], StatxAtFlags.EmptyPath, StatxMask.BasicStats, out var stat).ThrowIfError("stat private directory");
+                if (stat.Uid != 0 && stat.Uid != uid)
+                    throw new UnauthorizedAccessException("Private directory has an unexpected owner.");
+                LinuxFs.Fchown(leaf.Fd, uid, gid).ThrowIfError("set the owner of a private directory");
+                LinuxFs.Fchmod(leaf.Fd, uid == 0 ? 0x1EDu : 0x1C0u).ThrowIfError("set the mode of a private directory");
+            }
+            return current;
+        }
+        catch
+        {
+            current.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Opens a directory that exists, with the checks of <see cref="OpenOrCreate"/> on the way, but without creating or changing anything, and whoever its owner is.</summary>
+    /// <param name="path">The directory, as a canonical absolute path.</param>
+    /// <returns>The directory.</returns>
+    /// <exception cref="ArgumentException">The path is not canonical.</exception>
+    /// <exception cref="UnauthorizedAccessException">A parent belongs to somebody else than root, or others may write in it.</exception>
+    /// <exception cref="LinuxException">It does not exist, a part of it is a link, or it is on another file system than its parent.</exception>
+    internal static OwnedFd OpenExisting(string path) => Open(path, isCreated: false, leafMode: 0);
+
+    /// <summary>Opens each part of the path in the one before, from the root: a parent must belong to root and not be freely writable, and no part may be a link.</summary>
+    private static OwnedFd Open(string path, bool isCreated, uint leafMode)
+    {
         if (!path.StartsWith('/') || path == "/" || path.Contains('\\') || path.Contains('\0') ||
             path[1..].Split('/').Any(static part => part.Length == 0 || part is "." or ".."))
             throw new ArgumentException("Expected a canonical non-root Linux directory.", nameof(path));
@@ -35,9 +66,12 @@ internal static class PrivateDirectory
 
                 byte[] name = Encoding.UTF8.GetBytes(parts[i]);
                 bool leaf = i == parts.Length - 1;
-                var mkdir = LinuxFs.MkdirAt(parent.Fd, name, leaf && uid != 0 ? 0x1C0u : 0x1EDu); // 0700 / 0755
-                if (mkdir.IsError && mkdir.Error != LinuxError.FileExists)
-                    mkdir.ThrowIfError("create private directory");
+                if (isCreated)
+                {
+                    var mkdir = LinuxFs.MkdirAt(parent.Fd, name, leaf ? leafMode : 0x1EDu);
+                    if (mkdir.IsError && mkdir.Error != LinuxError.FileExists)
+                        mkdir.ThrowIfError("create private directory");
+                }
 
                 var childHow = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.Directory | OpenFlags.CloExec | OpenFlags.NoFollow,
                     resolve: ResolveFlags.Beneath | ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks |
@@ -45,15 +79,6 @@ internal static class PrivateDirectory
                 OwnedFd next = LinuxFs.OpenAt2(parent.Fd, name, in childHow).ThrowIfError("open private directory without links");
                 current.Dispose();
                 current = next;
-            }
-
-            using (var leaf = current.Borrow())
-            {
-                LinuxFs.Statx(leaf.Fd, [], StatxAtFlags.EmptyPath, StatxMask.BasicStats, out var stat).ThrowIfError("stat private directory");
-                if (stat.Uid != 0 && stat.Uid != uid)
-                    throw new UnauthorizedAccessException("Private directory has an unexpected owner.");
-                LinuxFs.Fchown(leaf.Fd, uid, gid).ThrowIfError("set the owner of a private directory");
-                LinuxFs.Fchmod(leaf.Fd, uid == 0 ? 0x1EDu : 0x1C0u).ThrowIfError("set the mode of a private directory");
             }
             return current;
         }

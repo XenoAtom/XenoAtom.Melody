@@ -3,6 +3,7 @@
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <OutputType>Exe</OutputType>
+    <UsesContracts>true</UsesContracts>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
@@ -14,6 +15,8 @@
   <ItemGroup>
     <ProjectReference Include="..\XenoAtom.Melody.System\XenoAtom.Melody.System.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Services.Testing\XenoAtom.Melody.Services.Testing.csproj" />
+    <!-- For a provider with the generated code of a service. -->
+    <ProjectReference Include="..\XenoAtom.Melody.Services.Generators\XenoAtom.Melody.Services.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
     <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
   </ItemGroup>

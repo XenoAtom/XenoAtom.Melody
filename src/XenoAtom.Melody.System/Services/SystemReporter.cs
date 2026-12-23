@@ -98,6 +98,8 @@ internal sealed class SystemReporter
     private async Task ConfirmAsync(long since)
     {
         await Task.Delay(_confirmAfter, _time);
+        if (!_canBeReady.IsCompleted && _since == since)
+            Log.Info("Everything works. PID 1 learns it after the confirmation of the PC that has installed this generation or copy of the system, and goes back by itself without it.");
         await _canBeReady;
         // Another failure or the end came in between, or PID 1 does not read for a moment.
         while (_since == since && !_isReadySent && !TrySendReady()) await Task.Delay(AliveInterval, _time);

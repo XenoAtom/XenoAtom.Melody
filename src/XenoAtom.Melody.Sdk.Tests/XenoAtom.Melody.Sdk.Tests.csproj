@@ -23,10 +23,18 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- PackageTests packs them without a build. -->
-    <PackedProject Include="Linux;Melody.Contracts;Melody.Graphics;Melody.Remote;Melody.Services.Testing;Melody.Tool;Qmp" />
+    <!-- PackageTests packs them without a build. ServicePackageTests publishes System the same way, because its libraries are the shared framework of a machine. -->
+    <PackedProject Include="Linux;Melody.Contracts;Melody.Graphics;Melody.Remote;Melody.Services.Testing;Melody.System;Melody.Tool;Qmp" />
     <ProjectReference Include="@(PackedProject->'..\XenoAtom.%(Identity)\XenoAtom.%(Identity).csproj')" ReferenceOutputAssembly="false" />
     <AssemblyMetadata Include="Configuration" Value="$(Configuration)" />
     <None Update="Packages.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <!-- A package that every build of the repository has restored, so the tests need no network. -->
+  <Target Name="AddSqliteVersion" BeforeTargets="GetAssemblyAttributes">
+    <ItemGroup>
+      <_Sqlite Include="@(PackageVersion)" Condition="'%(Identity)' == 'XenoAtom.Interop.sqlite'" />
+      <AssemblyMetadata Include="SqliteVersion" Value="@(_Sqlite->'%(Version)')" />
+    </ItemGroup>
+  </Target>
 </Project>

@@ -25,7 +25,7 @@ public sealed class SystemContractsTests
     [TestMethod]
     public void Lists_AreWhatTheContractsSay()
     {
-        AssertList(SystemContracts.All, typeof(IServices));
+        AssertList(SystemContracts.All, typeof(IServices), typeof(IPackages));
         AssertList(SystemContracts.Development, typeof(IDeploy), typeof(ISelfHost));
     }
 
@@ -36,6 +36,20 @@ public sealed class SystemContractsTests
     public void ContractForDevelopers_HasNoFreeMethod(Type type)
     {
         foreach (MethodInfo method in type.GetMethods()) Assert.AreEqual(PermissionLevel.Development, method.GetCustomAttribute<RequiresPermissionAttribute>()?.Level, method.Name);
+    }
+
+    /// <summary>Whoever installs can give rights to a program, so only reading what is installed is free.</summary>
+    [TestMethod]
+    public void ContractForPackages_IsForTheTrustedOnly()
+    {
+        AssertFree(typeof(IPackages));
+        AssertFree(typeof(IUpdate), nameof(IUpdate.GetSystemAsync), nameof(IUpdate.ListPackagesAsync), nameof(IUpdate.WatchAsync));
+
+        static void AssertFree(Type type, params string[] free)
+        {
+            MethodInfo[] methods = type.GetMethods();
+            Assert.AreSequenceEqual(free, methods.Where(static method => method.GetCustomAttribute<RequiresPermissionAttribute>()?.Level != PermissionLevel.Restricted).Select(static method => method.Name).Order(StringComparer.Ordinal));
+        }
     }
 
     /// <summary>
@@ -50,7 +64,7 @@ public sealed class SystemContractsTests
                 .Where(static method => method.IsDefined(typeof(IdempotentAttribute)) && method.ReturnType.IsGenericType && method.ReturnType.GetGenericTypeDefinition() == typeof(IAsyncEnumerable<>))
                 .Select(static method => $"{method.DeclaringType!.Name}.{method.Name}").Order(StringComparer.Ordinal),
         ];
-        Assert.AreSequenceEqual(["ICrash.WatchAsync", "IDeploy.WatchAsync", "IDevices.WatchAsync", "IDisplay.WatchScreensAsync", "INetwork.WatchStateAsync", "IServices.WatchAsync", "IStorage.WatchDisksAsync", "ITime.WatchStateAsync"], repeated);
+        Assert.AreSequenceEqual(["ICrash.WatchAsync", "IDeploy.WatchAsync", "IDevices.WatchAsync", "IDisplay.WatchScreensAsync", "INetwork.WatchStateAsync", "IServices.WatchAsync", "IStorage.WatchDisksAsync", "ITime.WatchStateAsync", "IUpdate.WatchAsync"], repeated);
     }
 
     private static void AssertList(ProvidedContract[] list, params Type[] contracts)

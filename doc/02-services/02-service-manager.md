@@ -53,6 +53,8 @@ A service gets what it [asks for](01-writing-a-service.md#what-a-service-asks-fo
 | `Network`, `ListenPorts` | The network, and the ports to listen on |
 | `MemoryMiB`, `Processes`, `CpuPercent`, `OpenFiles` | 96 MiB, 32 processes and threads, 100 percent of one processor, and 512 files, connections included, when the image does not say more |
 
+**A grant is for all [major versions](01-writing-a-service.md#a-new-version) of a contract**, because it does not name one. So a client can move to a new version without a change of the image. It still gets in each version only what it asks for there, and the level of a permission is the one of that version: `set` can be harmless in the first version, and need `melody.time/set` for the second one. The right of an [installed package](05-packages-and-updates.md#what-a-package-may-do) has no version either. When a package uses two versions with different levels, the higher one counts. Otherwise, a package could offer itself a version with a lower level.
+
 What these rights are in the kernel is in [Sandbox of a Service](../01-design/04-capabilities-and-security.md#sandbox-of-a-service).
 
 ### Settings
@@ -88,10 +90,10 @@ It is not the time of the build, because the same source has to give the same im
 | Code | What is wrong |
 | :--- | :--- |
 | `PLAN001` | A service needs a contract that nobody offers |
-| `PLAN002` | Two services offer the same contract, or set the same condition |
+| `PLAN002` | Two services offer the same major version of a contract, or set the same condition |
 | `PLAN003` | Services wait for each other |
 | `PLAN004` | A service asks for something that the image does not grant |
-| `PLAN005` | A service needs a newer version of a contract than the one in the image |
+| `PLAN005` | A service needs a version of a contract that the image does not have: another major version, or a higher minor version of the same one |
 | `PLAN006` | A service waits for a condition that nobody sets |
 | `PLAN007` | A target or a grant is wrong: a service that does not exist, a user that two services have, or `gpu` or `display` only to read |
 | `PLAN008` | The image sets something that the service does not have, or to a value that no setting can have |
@@ -110,7 +112,7 @@ The result is a part of the generation, `/melody/bin/gen-<id>/`, and goes into i
 stateDiagram-v2
     [*] --> Stopped
     Stopped --> Waiting: somebody needs it
-    Waiting --> Starting: its conditions are true
+    Waiting --> Starting: its conditions are true, and its data belongs to it
     Starting --> Ready: StartAsync has returned
     Starting --> Backoff: it fails
     Ready --> Backoff: it fails
@@ -140,12 +142,13 @@ A start costs little. Measured in a VM with two processors: System needs about 5
 - **The end of a process on its own is a failure**, also with the exit code 0. Only an [app](01-writing-a-service.md#apps) may end like this, and is `Stopped` then.
 - **An app that fails starts again only when the target has it.** An app that a person has started is `Stopped`, and `ExplainAsync` tells the reason.
 - **A process that the kernel cannot end**, for example one that waits for a broken disk, makes its service `Failed` with the reason `Hangs in the kernel`. A second process beside it would write the same files.
+- **A service waits until its data belongs to its user.** When the user of its id has changed, System first gives it its state directory (see [Data](05-packages-and-updates.md#data)). A failure there is a failure of the start.
 - **A condition that becomes false** does not stop a service. It only holds back the next start. The condition of a service is false as soon as this service ends.
 - **A service that waits for a condition waits as long as it takes**, for example without a network cable. Each call to it ends with its own deadline, and `ExplainAsync` names the condition.
 
 ## Connections
 
-A client asks System for a contract and gets one end of a socket. The other end goes to the process that offers the contract. After that, System is not involved in the calls. The provider is told by System who the client is and which permissions it has, so a client cannot claim to be somebody else.
+A client asks System for a contract and gets one end of a socket. The other end goes to the process that offers the contract. System compares the name and the major version. The minor version was checked before, with [the plan](#errors-of-the-image). After that, System is not involved in the calls. The provider is told by System who the client is and which permissions it has, so a client cannot claim to be somebody else.
 
 ```mermaid
 sequenceDiagram

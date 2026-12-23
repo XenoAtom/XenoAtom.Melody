@@ -165,6 +165,17 @@ internal sealed class MelodyPackages
     public static async Task<string> RunDotnetAsync(string folder, string[] arguments, CancellationToken cancellationToken)
     {
         using Process process = CreateDotnet(folder, arguments);
+        return await RunAsync(process, expectedExitCode: 0, cancellationToken);
+    }
+
+    /// <summary>Runs a process of <see cref="CreateDotnet"/>.</summary>
+    /// <param name="process">The process, which nobody has started yet.</param>
+    /// <param name="expectedExitCode">The exit code that it must have.</param>
+    /// <param name="cancellationToken">Ends the process.</param>
+    /// <returns>What it has written.</returns>
+    public static async Task<string> RunAsync(Process process, int expectedExitCode, CancellationToken cancellationToken)
+    {
+        string command = $"dotnet {string.Join(' ', process.StartInfo.ArgumentList)}";
         var output = new StringBuilder();
         process.OutputDataReceived += Add;
         process.ErrorDataReceived += Add;
@@ -179,11 +190,11 @@ internal sealed class MelodyPackages
         catch (OperationCanceledException)
         {
             process.Kill(entireProcessTree: true);
-            lock (output) Assert.Fail($"dotnet {string.Join(' ', arguments)} did not end:\n{output}");
+            lock (output) Assert.Fail($"{command} did not end:\n{output}");
         }
         lock (output)
         {
-            Assert.AreEqual(0, process.ExitCode, $"dotnet {string.Join(' ', arguments)}\n{output}");
+            Assert.AreEqual(expectedExitCode, process.ExitCode, $"{command}\n{output}");
             return output.ToString();
         }
 
@@ -201,6 +212,7 @@ internal sealed class MelodyPackages
         var start = new ProcessStartInfo("dotnet", arguments) { WorkingDirectory = folder, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
         start.Environment.Remove("NUGET_PACKAGES"); // It would win against nuget.config, and the packages of the test would stay in the folder of the user.
         start.Environment.Remove("MSBUILDENSURESTDOUTFORTASKPROCESSES"); // `dotnet test` sets it, and then a node of MSBuild keeps the pipes open.
+        start.Environment.Remove("NUGET_PACKAGES"); // It would replace the folder "packages" of the nuget.config, and the packages of the tests would stay in the folder of the user.
         start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0"; // It would be a child of the command, and end with it, in the middle of the builds of others: they fail then without a word.
         start.Environment["DOTNET_CLI_UI_LANGUAGE"] = "en";
         return new Process { StartInfo = start };

@@ -19,6 +19,7 @@ internal sealed class VmTestFolder
     private readonly Lazy<PcKey> _key;
     private int _diskCount;
     private int _vmCount;
+    private int _folderCount;
 
     private VmTestFolder(TestContext context, string path)
     {
@@ -84,6 +85,8 @@ internal sealed class VmTestFolder
     public string NewDiskPath(string extension) => System.IO.Path.Combine(Path, $"disk-{Interlocked.Increment(ref _diskCount)}{extension}");
 
     public string NewVmFolder() => Directory.CreateDirectory(System.IO.Path.Combine(Path, $"vm-{Interlocked.Increment(ref _vmCount)}")).FullName;
+
+    public string NewFolder(string name) => Directory.CreateDirectory(System.IO.Path.Combine(Path, $"{name}-{Interlocked.Increment(ref _folderCount)}")).FullName;
 
     /// <summary>
     /// Gets whether a machine of the test was not ended.

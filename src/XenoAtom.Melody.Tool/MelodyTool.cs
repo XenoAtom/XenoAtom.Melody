@@ -31,7 +31,8 @@ internal static class MelodyTool
     /// <param name="isTerminal">Whether a person can answer a question there, or <see langword="null"/> to find it out.</param>
     /// <returns>0 when it has worked, otherwise 1.</returns>
     public static async Task<int> RunAsync(string[] arguments, TextWriter output, TextWriter error, CancellationToken cancellationToken, TextReader? input = null, bool? isTerminal = null) =>
-        await CreateApp(output, error, input ?? Console.In, isTerminal ?? (input is null && !Console.IsInputRedirected), cancellationToken).RunAsync(arguments, new CommandRunConfig { Out = output, Error = error, ShowLicenseOnRun = false });
+        // A question goes to the errors, so a person has to see them too.
+        await CreateApp(output, error, input ?? Console.In, isTerminal ?? (input is null && !Console.IsInputRedirected && !Console.IsErrorRedirected), cancellationToken).RunAsync(arguments, new CommandRunConfig { Out = output, Error = error, ShowLicenseOnRun = false });
 
     private static CommandApp CreateApp(TextWriter output, TextWriter error, TextReader input, bool isTerminal, CancellationToken cancellationToken)
     {
@@ -45,6 +46,7 @@ internal static class MelodyTool
             "",
             "Commands:",
             Create("devices", "Show the machines that this PC knows, and what does not work on them", ListDevicesAsync, Options.Json, static (command, values) => command.Add("msbuild", "Write one line for each machine that answers, for the SDK", value => values["msbuild"] = value)),
+            Create("status", "Show whether a machine answers, what does not work on it, and the two copies of its system", ShowStatusAsync, Options.Device | Options.Json),
             CreateGroup("vm", "Start and stop a virtual machine of this PC",
                 Create("start", "Start it again, and wait until it answers", StartVmAsync, Options.Device | Options.Json),
                 Create("stop", "Stop its services, and switch it off", StopVmAsync, Options.Device | Options.Force),
@@ -59,8 +61,23 @@ internal static class MelodyTool
             Create("undeploy", "Bring the installed version of a service back", UndeployAsync, Options.All, AddService),
             Create("run", "Deploy a service or an app and show its messages. Ctrl+C, or the end of the app, brings the installed version back", static (run, values) => ServiceRun.RunAsync(run, values.Get("assembly")), Options.All, static (command, values) =>
                 command.Add("<assembly>", "The assembly of the service, such as bin/Debug/net11.0/Clock.Service.dll", value => values["assembly"] = value)),
-            Create("diagnostics", "Open the diagnostic port of a service on this PC until Ctrl+C, for dotnet-trace, dotnet-counters and other tools of .NET", (run, values) =>
-                DiagnosticsCommand.RunAsync(run, values.Get("service"), values["restart"] is not null, isTerminal ? input : null), Options.All, static (command, values) =>
+            Create("packages", "Show the installed packages", ListPackagesAsync, Options.Device | Options.Json),
+            Create("install", "Install a service for good, or another version of it", InstallAsync, Options.All, static (command, values) =>
+            {
+                command.Add("accept=", "Accept a {RIGHT} that the package asks for. It can be given several times. Without it, the command shows the rights and asks", value => values.Accepted.Add(value!));
+                command.Add("<package>", "A .nupkg file, the folder of a project, or the id of a package with or without a version, such as Sample.Clock@1.2.0", value => values["package"] = value);
+            }),
+            Create("remove", "Remove an installed package. Its data stays", RemoveAsync, Options.All, static (command, values) =>
+            {
+                command.Add("delete-state", "Delete the data of the package too. Nothing brings it back", value => values["delete-state"] = value);
+                command.Add("<package>", "The id of the package, such as sample.clock", value => values["package"] = value);
+            }),
+            Create("undo", "Take the last installation or removal back, and the next time the one before", UndoAsync, Options.All),
+            Create("update", "Replace the whole system with another image, and restart the machine with it. When the new one does not work, the old one comes back", UpdateAsync, Options.All, static (command, values) =>
+                command.Add("<folder>", "The output folder of the builder, with image.json", value => values["folder"] = value)),
+            Create("rollback", "Restart the machine with the system from before the last update", RollBackAsync, Options.All),
+            Create("diagnostics", "Open the diagnostic port of a service on this PC until Ctrl+C, for dotnet-trace, dotnet-counters and other tools of .NET", static (run, values) =>
+                DiagnosticsCommand.RunAsync(run, values.Get("service"), values["restart"] is not null), Options.All, static (command, values) =>
             {
                 command.Add("restart", "Start a service of the image again without a question. It has no diagnostics before that", value => values["restart"] = value);
                 AddService(command, values);
@@ -151,7 +168,7 @@ internal static class MelodyTool
             command.Add(new HelpOption());
             command.Add(async (_, _) =>
             {
-                await using var toolRun = new ToolRun(output, error, toolOptions, cancellationToken);
+                await using var toolRun = new ToolRun(output, error, isTerminal ? input : null, toolOptions, cancellationToken);
                 return await RunAsync(toolRun, values, run);
             });
             return command;
@@ -186,6 +203,13 @@ internal static class MelodyTool
         }
         run.Write(devices, ToolJson.Indented.DeviceStatusArray, values["msbuild"] is null ? ToolText.Format : ToolText.FormatForMSBuild);
         return 0;
+    }
+
+    private static async Task<int> ShowStatusAsync(ToolRun run, Values values)
+    {
+        DeviceStatus status = await run.Choose().GetFullStatusAsync(run.CancellationToken);
+        run.Write(status, ToolJson.Indented.DeviceStatus, ToolText.Format);
+        return status.IsOnline ? 0 : 1;
     }
 
     private static async Task<int> StartVmAsync(ToolRun run, Values values)
@@ -310,6 +334,71 @@ internal static class MelodyTool
     internal static int WriteDeployment(ToolRun run, DeploymentState state)
     {
         run.Write(state, ToolJson.Indented.DeploymentState, ToolText.Format);
+        return state.Result == DeploymentResult.Done ? 0 : 1;
+    }
+
+    private static async Task<int> ListPackagesAsync(ToolRun run, Values values)
+    {
+        MelodyDevice device = await run.ConnectAsync();
+        run.Write(await device.ListPackagesAsync(run.CancellationToken), ToolJson.Indented.InstalledPackageArray, ToolText.Format);
+        return 0;
+    }
+
+    private static async Task<int> InstallAsync(ToolRun run, Values values)
+    {
+        string package = values.Get("package");
+        MelodyDevice device = await run.ConnectAsync(); // Before a build or a download, which take longer.
+        using PackageFile file = await PackageFile.FindAsync(package, run.Tell, run.CancellationToken);
+        PackageCandidate candidate = await device.CheckPackageAsync(file.FilePath, run.CancellationToken);
+        run.Tell(ToolText.Format(candidate.Check));
+        RequestedRight[] missing = PackageRights.FindMissing(candidate.Check, values.Accepted);
+        if (missing.Length > 0)
+        {
+            if (!run.CanAsk)
+            {
+                string[] command = ["melody", "install", package, .. values.Accepted.Concat(missing.Select(static right => right.Name)).SelectMany(static right => (string[])["--accept", right]), .. run.Options.Device is { } name ? ["--device", name] : (string[])[]];
+                throw new MelodyDeviceException(ToolText.FormatMissing(candidate.Check, missing), $"When you accept them, run: {string.Join(' ', command.Select(static word => word.Contains(' ') ? $"\"{word}\"" : word))}");
+            }
+            if (!await run.AskAsync($"Do you accept {string.Join(", ", missing.Select(static right => right.Name))}, and install it?"))
+            {
+                run.Tell("Nothing was installed.");
+                return 1;
+            }
+        }
+        return WriteChange(run, await device.InstallPackageAsync(candidate.Sha256, [.. values.Accepted, .. missing.Select(static right => right.Name)], TellProgress(run), run.CancellationToken));
+    }
+
+    private static async Task<int> RemoveAsync(ToolRun run, Values values)
+    {
+        MelodyDevice device = await run.ConnectAsync();
+        return WriteChange(run, await device.RemovePackageAsync(values.Get("package"), values["delete-state"] is not null, TellProgress(run), run.CancellationToken));
+    }
+
+    private static async Task<int> UndoAsync(ToolRun run, Values values)
+    {
+        MelodyDevice device = await run.ConnectAsync();
+        return WriteChange(run, await device.UndoPackagesAsync(TellProgress(run), run.CancellationToken));
+    }
+
+    private static async Task<int> UpdateAsync(ToolRun run, Values values)
+    {
+        MelodyDevice device = await run.ConnectAsync();
+        run.Write(await device.InstallImageAsync(values.Get("folder"), TellProgress(run), run.CancellationToken), ToolJson.Indented.ImageUpdate, ToolText.Format);
+        return 0;
+    }
+
+    private static async Task<int> RollBackAsync(ToolRun run, Values values)
+    {
+        MelodyDevice device = await run.ConnectAsync();
+        run.Write(await device.RollBackImageAsync(TellProgress(run), run.CancellationToken), ToolJson.Indented.SystemVersions, ToolText.Format);
+        return 0;
+    }
+
+    private static Action<UpdateProgress> TellProgress(ToolRun run) => ToolText.CreateProgress(text => run.Tell($"  {text}"));
+
+    private static int WriteChange(ToolRun run, UpdateState state)
+    {
+        run.Write(state, ToolJson.Indented.UpdateState, ToolText.Format);
         return state.Result == DeploymentResult.Done ? 0 : 1;
     }
 
@@ -466,6 +555,9 @@ internal static class MelodyTool
     private sealed class Values(TextReader input)
     {
         private readonly Dictionary<string, string?> _values = [];
+
+        /// <summary>Gets the rights that a person accepts, one for each option.</summary>
+        public List<string> Accepted { get; } = [];
 
         /// <summary>Gets or sets an option or an argument. It is <see langword="null"/> when it was not given.</summary>
         public string? this[string name]

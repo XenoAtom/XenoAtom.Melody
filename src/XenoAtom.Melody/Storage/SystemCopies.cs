@@ -181,13 +181,13 @@ public sealed class SystemCopies : IDisposable
 
         char copy = Other.Letter;
         SystemImageInfo image = source.Image;
-        byte[] bootConfig = SystemDiskLayout.CreateBootConfig(copy, source.CommandLine);
+        byte[] bootConfig = SystemDiskLayout.CreateBootConfig(copy, image.CommandLine);
         string architecture = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
         if (image.Architecture != architecture) throw new InvalidDataException($"This version of the system is for {image.Architecture}, and this machine is {architecture}.");
 
         await using FileStream partition = OpenPartition(Other.OsDevicePath, out long partitionSize);
         if (image.Os.Length > partitionSize) throw new InvalidDataException($"The image has {image.Os.Length} bytes, and its partition only {partitionSize}.");
-        long needed = image.Kernel.Length + image.Initramfs.Length + BufferSize;
+        Int128 needed = (Int128)image.Kernel.Length + image.Initramfs.Length + BufferSize; // No length of the description can make it overflow
         if (_esp.GetAvailableBytes(copy) is var available && needed > available)
             throw new InvalidDataException($"The kernel and the initramfs need {needed} bytes on the EFI system partition, and only {available} are free.");
         await StepAsync(SystemCopyStep.Checked).ConfigureAwait(false);
@@ -308,16 +308,17 @@ public sealed class SystemCopies : IDisposable
     /// <summary>
     /// Orders that the boot loader starts the other copy at the next start, and only at that one.
     /// </summary>
+    /// <param name="waitForPc">Whether the copy only counts as working after the PC has confirmed it. See <see cref="SystemTrial.WaitForPc"/>.</param>
     /// <exception cref="InvalidOperationException">The other copy cannot start, or it is the default one, which starts after any reset.</exception>
     /// <exception cref="IOException">The trial cannot be stored.</exception>
     /// <exception cref="LinuxException">The firmware does not take the order.</exception>
-    public void StartOtherOnce()
+    public void StartOtherOnce(bool waitForPc)
     {
         if (!Other.CanStart) throw new InvalidOperationException($"Copy {Other.Letter} of the system does not exist.");
         if (Default != Current.Letter) throw new InvalidOperationException($"Copy {Other.Letter} of the system is the default one, so it cannot be tried.");
 
         // The file first: after a power cut between both, the log has one trial too many, and not a start that nobody can explain.
-        new SystemTrial(Other.Letter, Other.Image?.Generation, DateTimeOffset.UtcNow).Save(_generations.RootDirectory);
+        new SystemTrial(Other.Letter, Other.Image?.Generation, DateTimeOffset.UtcNow) { WaitForPc = waitForPc }.Save(_generations.RootDirectory);
         try
         {
             WriteOrder(Other.Letter, _espPartition);

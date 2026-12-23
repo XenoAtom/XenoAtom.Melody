@@ -32,6 +32,18 @@ internal sealed class FakeLauncher(Func<ServiceLoop> loop, ManualTime time) : IS
 
     internal ManualTime Time => time;
 
+    /// <summary>Gets or sets what prepares a process before it is launched, or <see langword="null"/> when there is nothing to do. Only then does the journal have <c>prepare a</c>.</summary>
+    internal Func<ServiceEntry, Task>? OnPrepare { get; set; }
+
+    public Task PrepareAsync(ServiceEntry service)
+    {
+        Check(Loop.IsCurrent, "PrepareAsync is not on the loop.");
+        Check(Processes.Where(process => process.Id == service.Id).All(static process => process.DisposeCount == 1), $"A preparation while a process of {service.Id} exists.");
+        if (OnPrepare is null) return Task.CompletedTask;
+        Journal.Add($"prepare {service.Id}");
+        return OnPrepare(service);
+    }
+
     public IServiceProcess Launch(ServiceEntry service, int attempt, DevelopmentLaunch? development)
     {
         Check(Loop.IsCurrent, "Launch is not on the loop.");

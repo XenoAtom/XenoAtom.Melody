@@ -70,6 +70,43 @@ public sealed class ClockServiceTests
     }
 
     [TestMethod]
+    public async Task ClientsOfBothVersions_UseTheSameClock()
+    {
+        await using TestMachine machine = await TestMachine.StartAsync<ClockService>(new TestMachineOptions { Provide = [_network], Time = new FakeTimeProvider(s_wrongTime) });
+        IClock first = machine.Open<IClock>();
+        IClock2 second = machine.Open<IClock2>();
+        Assert.AreEqual(new ClockState(TimeSpan.Zero, IsSynchronized: false), await first.GetStateAsync());
+        Assert.AreEqual(new ClockState2(TimeSpan.Zero, "machine"), await second.GetStateAsync());
+
+        // What a client of one version changes, the clients of the other one see.
+        await using IAsyncEnumerator<ClockState> firstStates = first.WatchStateAsync().GetAsyncEnumerator();
+        await using IAsyncEnumerator<ClockState2> secondStates = second.WatchStateAsync().GetAsyncEnumerator();
+        Assert.IsTrue(await firstStates.MoveNextAsync());
+        Assert.IsTrue(await secondStates.MoveNextAsync());
+        await second.SetTimeAsync(s_wrongTime.AddHours(1));
+        Assert.IsTrue(await firstStates.MoveNextAsync());
+        Assert.AreEqual(new ClockState(TimeSpan.FromHours(1), IsSynchronized: false), firstStates.Current);
+        Assert.IsTrue(await secondStates.MoveNextAsync());
+        Assert.AreEqual(new ClockState2(TimeSpan.FromHours(1), "hand"), secondStates.Current);
+        await first.SetTimeAsync(s_wrongTime.AddHours(2));
+        Assert.AreEqual(new ClockState2(TimeSpan.FromHours(2), "hand"), await second.GetStateAsync());
+
+        _network.GoOnline();
+        await machine.WaitForConditionAsync("clock.synchronized");
+        Assert.AreEqual(new ClockState(FakeNetwork.Time - s_wrongTime, IsSynchronized: true), await first.GetStateAsync());
+        Assert.AreEqual(new ClockState2(FakeNetwork.Time - s_wrongTime, "network"), await second.GetStateAsync());
+    }
+
+    [TestMethod]
+    public async Task SetTime_NeedsThePermissionInTheSecondVersionToo()
+    {
+        await using TestMachine machine = await TestMachine.StartAsync<ClockService>(provide: _network);
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Open<IClock2>(permissions: []).SetTimeAsync(s_wrongTime));
+        Assert.AreEqual(JsonRpcErrorCodes.Denied, exception.Code);
+        Assert.AreEqual("sample.clock/set", exception.Permission);
+    }
+
+    [TestMethod]
     public async Task SlowReader_GetsOnlyTheLatestState()
     {
         await using TestMachine machine = await TestMachine.StartAsync<ClockService>(new TestMachineOptions { Provide = [_network], Time = new FakeTimeProvider(s_wrongTime) });

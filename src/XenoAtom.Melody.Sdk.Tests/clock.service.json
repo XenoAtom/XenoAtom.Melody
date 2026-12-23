@@ -12,6 +12,14 @@
       "permissions": {
         "set": "restricted"
       }
+    },
+    {
+      "contract": "sample.clock",
+      "version": "2.0",
+      "hash": "sha256:06d6d5ddcb1dd380d8d43d5cf9f185cf315e33c0a49e54b37e0950b1defdc63f",
+      "permissions": {
+        "set": "restricted"
+      }
     }
   ],
   "use": {

@@ -17,7 +17,7 @@ namespace XenoAtom.Melody.System.Tests;
 /// </summary>
 internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
 {
-    internal const string Clock = "sample.clock", LogId = "sample.log", Network = "melody.network", Devlink = "melody.devlink", Hello = "sample.hello", Viewer = "sample.viewer";
+    internal const string Clock = "sample.clock", LogId = "sample.log", Network = "melody.network", Devlink = "melody.devlink", Hello = "sample.hello", Viewer = "sample.viewer", Panel = "sample.panel";
 
     /// <summary>Only for a test that fails, as <see cref="ManagerHarness.Timeout"/>.</summary>
     internal static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
@@ -33,6 +33,7 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
     {
         Folders = folders;
         BootPlanResult image = BuildImage();
+        Image = new DeploymentPlan(image.Plan!, image.Policy!, null);
         Harness = new ManagerHarness(image.Plan!, new FixedRandom(0.5), image.Policy);
         Harness.Time.MoveToNext(uptime);
         _broker = new ConnectionBroker(Harness.Manager, _sockets, Harness.Time);
@@ -40,6 +41,9 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
     }
 
     internal DeploymentFolders Folders { get; }
+
+    /// <summary>Gets the plan of the image, without packages.</summary>
+    internal DeploymentPlan Image { get; }
 
     internal ManagerHarness Harness { get; }
 
@@ -59,12 +63,6 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
 
     /// <summary>Gets or sets the answer of PID 1.</summary>
     internal Func<Task> OnStartGeneration { get; set; } = static () => Task.CompletedTask;
-
-    /// <summary>Gets or sets what writes the other copy of the system.</summary>
-    internal Func<string, string?, CancellationToken, Task<DiskUpdate>> OnUpdate { get; set; } = static (_, _, _) => Task.FromResult(new DiskUpdate("B", "2.0.0", "next"));
-
-    /// <summary>Gets how often the machine was asked to restart.</summary>
-    internal int RebootCount { get; private set; }
 
     /// <summary>Gets or sets what changes a file while it is opened.</summary>
     internal Func<byte[], Stream> OnOpen { get; set; } = static content => new MemoryStream(content, writable: false);
@@ -102,16 +100,20 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
         return connection;
     }
 
-    /// <summary>Opens a contract of System for the developer.</summary>
-    internal JsonRpcConnection Open(string contract)
+    /// <summary>Opens a contract of System for the developer, or for a service that may call every contract.</summary>
+    internal JsonRpcConnection Open(string contract, string? client = null)
     {
         (IJsonRpcTransport own, OwnedFd end) = _sockets.CreatePair(_clients, maxAttachments: 1);
         var connection = new JsonRpcConnection(own);
         _connections.Add(connection);
         connection.Start();
-        Harness.Manager.Loop.Post(_ => _broker.Open(s_developer, contract, 1, end), null);
+        BrokerClient caller = client is null ? s_developer : new BrokerClient(client, 908, null);
+        Harness.Manager.Loop.Post(_ => _broker.Open(caller, contract, 1, end), null);
         return connection;
     }
+
+    /// <summary>Offers another contract of System.</summary>
+    internal Task ProvideAsync<T>(T service) where T : class => Harness.RunAsync(_ => _broker.Provide(service));
 
     /// <summary>Describes a version of a service of the image, or of another one, and stores its files.</summary>
     internal DeploymentRequest CreateRequest(string id, Func<ServiceManifest, ServiceManifest>? change = null)
@@ -208,10 +210,6 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
         return OnStartGeneration();
     }
 
-    Task<DiskUpdate> IDeploymentMachine.UpdateFromDiskAsync(string disk, string? extraArguments, CancellationToken cancellationToken) => OnUpdate(disk, extraArguments, cancellationToken);
-
-    void IDeploymentMachine.Reboot() => RebootCount++;
-
     /// <summary>Lets a process fail at its start.</summary>
     internal static void Break(FakeProcess process, string reason) => process.OnStart = () =>
     {
@@ -234,6 +232,7 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
         ManagerHarness.Service(Network, start: ServiceStart.Boot),
         ManagerHarness.Service(Devlink, sets: ["melody.reachable"], start: ServiceStart.Boot),
         ManagerHarness.App(Viewer),
+        ManagerHarness.App(Panel),
     ];
 
     private static BootPlanResult BuildImage()
@@ -242,8 +241,8 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
         var image = new ImageDeclaration
         {
             IsDevelopment = true,
-            Targets = [new ImageTarget("test", [Clock, Network, Devlink]) { Required = [Network], IsDefault = true }],
-            Grants = [.. services.Select(static (service, i) => new ServiceRule { Id = service.Id, Uid = service.Id == Viewer ? 980 : 990 + i, Contracts = service.Id == Clock ? [LogId] : [] })],
+            Targets = [new ImageTarget("test", [Clock, Network, Devlink, Panel]) { Required = [Network], IsDefault = true }],
+            Grants = [.. services.Select(static (service, i) => new ServiceRule { Id = service.Id, Uid = service.Id switch { Viewer => 980, Panel => 981, _ => 990 + i }, Contracts = service.Id == Clock ? [LogId] : [] })],
         };
         BootPlanResult result = BootPlanBuilder.Build(image, services);
         Assert.IsEmpty(result.Errors);

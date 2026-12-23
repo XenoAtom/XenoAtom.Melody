@@ -78,6 +78,59 @@ public sealed class BootPlanBuilderTests
         Assert.IsNull(result.Plan!.FindProvider("a.clock", 3, out _));
     }
 
+    /// <summary>A provider that still serves its old clients. Each client needs at least its minor version within its own major version.</summary>
+    [TestMethod]
+    [DataRow("1.1", null)]
+    [DataRow("2.4", null)]
+    [DataRow("1.2", "PLAN005: a.client needs a.clock 1.2, and a.clock offers 1.1.")]
+    [DataRow("2.5", "PLAN005: a.client needs a.clock 2.5, and a.clock offers 2.4.")]
+    [DataRow("3.0", "PLAN005: a.client needs a.clock 3.0, and a.clock offers 1.1 and a.clock offers 2.4.")]
+    public void ProviderOfTwoMajorVersions_ServesTheClientsOfBoth(string version, string? message)
+    {
+        ServiceRule[] grants = [Grant("a.client", 900, contracts: ["a.clock"]), Grant("a.clock", 901)];
+        ServiceEntry[] services = [Service("a.client", uses: [Uses("a.clock", version)]), Service("a.clock", provides: [Provides("a.clock", "1.1"), Provides("a.clock", "2.4")])];
+        if (message is not null)
+        {
+            AssertErrors(grants, services, message);
+            return;
+        }
+        BootPlanResult result = Build(grants, services);
+        Assert.IsEmpty(result.Errors);
+        Assert.AreEqual(Version(version).Major, GetRights(result, "a.client").Contracts.Single().Major);
+    }
+
+    [TestMethod]
+    public void Grant_IsForAllMajorVersionsOfAContract()
+    {
+        ServiceEntry clock = Service("a.clock", provides:
+        [
+            Provides("a.clock", "1.0", ("set", PermissionLevel.Normal), ("read", PermissionLevel.Sensitive)),
+            Provides("a.clock", "2.0", ("set", PermissionLevel.Restricted), ("read", PermissionLevel.Sensitive)),
+        ]);
+        ServiceEntry client = Service("a.client", uses: [Uses("a.clock", "1.0", ["set"]), Uses("a.clock", "2.0", ["read", "set"])]);
+        BootPlanResult result = Build([Grant("a.client", 900, contracts: ["a.clock/set", "a.clock/read"]), Grant("a.clock", 901)], [client, clock]);
+        Assert.IsEmpty(result.Errors);
+        Assert.AreEqual("a.clock 1: set, a.clock 2: read set", Describe(GetRights(result, "a.client")), "The client gets in each version only what it asks for there.");
+
+        // The level is the one of the version that the client uses: what is harmless in the first one is not in the second one.
+        AssertErrors([Grant("a.client", 900, contracts: ["a.clock/read"]), Grant("a.clock", 901)], [client, clock],
+            "PLAN004: a.client asks for the permission set of a.clock and the image does not grant it. If it should, its grant needs Contracts = [\"a.clock/set\"].");
+
+        static string Describe(ServiceRights rights) => string.Join(", ", rights.Contracts.Select(static right => $"{right.Contract} {right.Major}: {string.Join(' ', right.Permissions)}"));
+    }
+
+    [TestMethod]
+    public void WhatIsNotGrantedOfTwoMajorVersions_IsOneMistake()
+    {
+        ProvidedContract[] provides = [.. new[] { "1.0", "2.0" }.Select(static version => Provides("a.clock", version, ("set", PermissionLevel.Restricted), ("debug", PermissionLevel.Development)))];
+        AssertClient([], [], "PLAN004: a.client asks for the contract a.clock and the image does not grant it. If it should, its grant needs Contracts = [\"a.clock\"].");
+        AssertClient(["set"], ["a.clock"], "PLAN004: a.client asks for the permission set of a.clock and the image does not grant it. If it should, its grant needs Contracts = [\"a.clock/set\"].");
+        AssertClient(["debug"], ["a.clock/debug"], "PLAN009: a.client asks for the permission debug of a.clock, which is for developers. Only an image with [assembly: DevelopmentImage] can grant it.");
+
+        void AssertClient(string[] permissions, string[] grants, string message) => AssertErrors([Grant("a.client", 900, grants), Grant("a.clock", 901)],
+            [Service("a.client", uses: [Uses("a.clock", "1.0", permissions), Uses("a.clock", "2.0", permissions)]), Service("a.clock", provides: provides)], message);
+    }
+
     [TestMethod]
     public void ServicesThatWaitForEachOther_AreRefused()
     {
@@ -88,6 +141,22 @@ public sealed class BootPlanBuilderTests
 
         ServiceEntry alone = new() { Path = "a", Manifest = Manifest("a.a") with { WaitFor = ["a.ready"], Sets = ["a.ready"] } };
         AssertErrors([Grant("a.a", 900)], [alone], "PLAN003: No service of this circle can start: a.a waits for a.ready of a.a.");
+    }
+
+    [TestMethod]
+    public void Mistake_NamesTheServicesItBelongsTo()
+    {
+        // System leaves out the installed packages that a mistake belongs to, and keeps the others.
+        Assert.AreEqual("a.client", Errors([Grant("a.client", 900, contracts: ["a.missing"])], [Service("a.client", uses: [Uses("a.missing")])]));
+        Assert.AreEqual("a.one a.two", Errors([Grant("a.one", 900), Grant("a.two", 901)], [Service("a.one", provides: [Provides("a.clock")]), Service("a.two", provides: [Provides("a.clock")])]));
+        Assert.AreEqual("a.one", Errors([Grant("a.one", 900)], [Service("a.one", provides: [Provides("melody.services")])]), "System is no service of a package.");
+        ServiceEntry a = new() { Path = "a", Manifest = Manifest("a.a") with { WaitFor = ["b.ready"], Sets = ["a.ready"] } };
+        ServiceEntry b = new() { Path = "b", Manifest = Manifest("a.b") with { WaitFor = ["a.ready"], Sets = ["b.ready"] } };
+        Assert.AreEqual("a.a a.b", Errors([Grant("a.a", 900), Grant("a.b", 901)], [a, b]));
+        Assert.AreEqual("a.client", Errors([Grant("a.client", 900), Grant("a.clock", 901)], [Service("a.client", uses: [Uses("a.clock")]), Service("a.clock", provides: [Provides("a.clock")])]));
+        Assert.AreEqual("a.client", Errors([], [Service("a.client")]));
+
+        static string Errors(ServiceRule[] grants, ServiceEntry[] services) => string.Join(" | ", Build(grants, services).Errors.Select(static error => string.Join(' ', error.Services)));
     }
 
     [TestMethod]
@@ -129,13 +198,13 @@ public sealed class BootPlanBuilderTests
 
         BootPlanResult result = BuildForDevelopment(grants, [link, clock]);
         Assert.IsEmpty(result.Errors);
-        CollectionAssert.AreEqual(new[] { "melody.services 1: control power", "melody.deploy 1: deploy", "melody.selfhost 1: change", "a.clock 2: ask debug set" }, Describe(GetRights(result, "a.link")));
+        CollectionAssert.AreEqual(new[] { "melody.services 1: control power", "melody.packages 1: apply", "melody.deploy 1: deploy", "melody.selfhost 1: change", "a.clock 2: ask debug set" }, Describe(GetRights(result, "a.link")));
 
         // The files say it to System, which computes the rights again. Without the word in the plan, the same policy gives nothing.
         BootPlan plan = BootPlan.Parse(Encoding.UTF8.GetBytes(result.Plan!.ToJson()));
         ServiceRule rule = ServicePolicy.Parse(Encoding.UTF8.GetBytes(result.Policy!.ToJson())).Find("a.link")!;
         ServiceRights rights = ServiceRights.Compute(plan, plan.Find("a.link")!.Manifest, rule), none = ServiceRights.Compute(plan with { IsDevelopment = false }, plan.Find("a.link")!.Manifest, rule);
-        Assert.HasCount(4, rights.Contracts);
+        Assert.HasCount(5, rights.Contracts);
         Assert.IsTrue(rights.AllContracts);
         Assert.IsEmpty(none.Contracts);
         Assert.IsFalse(none.AllContracts);
@@ -381,6 +450,17 @@ public sealed class BootPlanBuilderTests
         StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => ServicePolicy.Parse(Encoding.UTF8.GetBytes(json.Replace(text, replacement)))).Message, message);
     }
 
+    [TestMethod]
+    [DataRow("image", 1_000_001, "a.a has the user id 1000001. It has to be from 900 to 999.")]
+    [DataRow("pc", 899, "a.a has the user id 899. It has to be from 1000001 to 1099999, or the one of the service of the image that it replaces.")]
+    [DataRow("nuget.org/XenoAtom", 1_100_000, "a.a has the user id 1100000. It has to be from 1000001 to 1099999, or the one of the service of the image that it replaces.")]
+    [DataRow("nuget.org/", 1_000_001, "a.a has the unknown signer 'nuget.org/'.")]
+    [DataRow("pc", 1_000_001, null)]
+    [DataRow("nuget.org/XenoAtom", 1_099_999, null)]
+    [DataRow("nuget.org/XenoAtom", 905, null)]
+    public void RuleOfAPackage_HasAUserOfPackages_OrTheOneOfTheServiceThatItReplaces(string signer, int uid, string? problem) =>
+        Assert.AreEqual(problem, (Grant("a.a", uid) with { Signer = signer }).FindProblem());
+
     private static ServiceRights GetRights(BootPlanResult result, string id) => ServiceRights.Compute(result.Plan!, result.Plan!.Find(id)!.Manifest, result.Policy!.Find(id)!);
 
     private static void AssertErrors(ServiceRule[] grants, ServiceEntry[] services, string message, params ImageTarget[] targets)
@@ -440,7 +520,7 @@ public sealed class BootPlanBuilderTests
             Boot("melody.display", new() { Contracts = [Uses("melody.input", permissions: ["read"])], Devices = [new() { Class = "display", ReadWrite = true }] }, [Provides("melody.display")], waitFor: ["devices.ready"]),
             Boot("melody.dashboard", new() { Contracts = [Uses("melody.display"), Uses("melody.log", "1.1", ["read"]), Uses("melody.services", permissions: ["control"])] }, []),
             Demand("melody.demo", new() { Contracts = [Uses("melody.display")], Devices = [new() { Class = "gpu", ReadWrite = true }] }, []),
-            Demand("melody.update", new() { Contracts = [Uses("melody.network"), Uses("melody.packages") with { IsOptional = true }], State = true }, [Provides("melody.update", permissions: ("install", PermissionLevel.Restricted))], waitFor: ["clock.synchronized", "network.online"]),
+            Demand("melody.update", new() { Contracts = [Uses("melody.network"), Uses("melody.packages", permissions: ["apply"])], State = true }, [Provides("melody.update", permissions: ("install", PermissionLevel.Restricted))], waitFor: ["clock.synchronized", "network.online"]),
             Boot("sample.clock", new() { Contracts = [Uses("melody.time", permissions: ["set"])] }, [Provides("sample.clock", "2.3")]) with { Path = "/melody/packages/sample.clock" },
         ];
         services[^2] = services[^2] with { Manifest = services[^2].Manifest with { Limits = new() { MemoryMiB = 200 } } };
@@ -462,7 +542,7 @@ public sealed class BootPlanBuilderTests
                 Grant("melody.storage", 904) with { Limits = new() { MemoryMiB = 64, OpenFiles = 64 } },
                 Grant("melody.network", 905, ["melody.devices"]) with { ListenPorts = [68, 546] },
                 Grant("melody.time", 906, ["melody.network"]) with { KernelRights = [KernelRight.SetTime], Network = true },
-                Grant("melody.update", 908, ["melody.network"]) with { Limits = new() { MemoryMiB = 256 } },
+                Grant("melody.update", 908, ["melody.network", "melody.packages/apply"]) with { Limits = new() { MemoryMiB = 256 } },
                 Grant("melody.display", 909, ["melody.input/read"]) with { Devices = ["display:write"], CreateScopes = ["app"], Limits = new() { MemoryMiB = 512, Processes = 64, CpuPercent = 200 } },
                 Grant("melody.input", 910, ["melody.devices", "melody.services/power"]) with { Devices = ["input"] },
                 Grant("melody.dashboard", 911, ["melody.display", "melody.log/read", "melody.services/control"]),

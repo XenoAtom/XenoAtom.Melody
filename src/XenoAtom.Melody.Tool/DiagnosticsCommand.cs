@@ -19,16 +19,13 @@ internal static class DiagnosticsCommand
     /// <param name="run">The run of the command.</param>
     /// <param name="service">The id of the service.</param>
     /// <param name="canRestart">Whether a service of the image starts again without a question.</param>
-    /// <param name="person">Reads what the person at the terminal answers, or <see langword="null"/> when nobody can.</param>
-    public static async Task<int> RunAsync(ToolRun run, string service, bool canRestart, TextReader? person)
+    public static async Task<int> RunAsync(ToolRun run, string service, bool canRestart)
     {
         MelodyDevice device = await run.ConnectAsync();
-        if (!canRestart && person is not null && !run.Options.IsJson && !await device.HasDiagnosticsAsync(service, run.CancellationToken))
+        if (!canRestart && run.CanAsk && !await device.HasDiagnosticsAsync(service, run.CancellationToken))
         {
-            run.Tell($"{service} runs without diagnostics, as every service of the image does. It has to start again with them: its callers wait meanwhile, and it loses what it only has in memory.\nStart it again? [y/N]");
-            // A terminal does not know the token, so the wait ends without the reader.
-            string? answer = await Task.Run(person.ReadLine).WaitAsync(run.CancellationToken);
-            if (answer?.Trim().ToLowerInvariant() is not ("y" or "yes"))
+            run.Tell($"{service} runs without diagnostics, as every service of the image does. It has to start again with them: its callers wait meanwhile, and it loses what it only has in memory.");
+            if (!await run.AskAsync("Start it again?"))
             {
                 run.Tell("Nothing was changed.");
                 return 1;

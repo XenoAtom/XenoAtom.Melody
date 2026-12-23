@@ -53,7 +53,7 @@ public static class Program
         SystemLink? link = SystemLink.TryOpenInherited();
         if (link is null) Log.Warn("There is no link to PID 1, so nobody confirms this generation.");
 
-        SystemCompiler? compiler = target.IsNormal && bootConfig.CanSelfHostRebuild ? new SystemCompiler(generationId, SystemUpdate.OpenGenerations(), new BuildWorkerOptions()) : null;
+        SystemCompiler? compiler = target.IsNormal && bootConfig.CanSelfHostRebuild ? new SystemCompiler(generationId, SystemGenerations.Open(), new BuildWorkerOptions()) : null;
 
         // The host uses the services only while it runs.
         SystemServices services = null!;

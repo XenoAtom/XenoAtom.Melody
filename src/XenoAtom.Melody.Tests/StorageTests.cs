@@ -333,7 +333,7 @@ public sealed class StorageTests
             OsPartitionImageStream = new MemoryStream(os),
             OsPartitionSizeBytes = 1 << 20,
             BlankDataPartitionSizeBytes = GptLayoutOptions.MinimumDataSizeBytes,
-            ImageInfo = new SystemImageInfo(1, "0.1.0", "dev-1", "x64", SystemImageFile.FromBytes(os), SystemImageFile.FromBytes([2]), SystemImageFile.FromBytes([3])),
+            ImageInfo = new SystemImageInfo(1, "0.1.0", "dev-1", "x64", "quiet", SystemImageFile.FromBytes(os), SystemImageFile.FromBytes([2]), SystemImageFile.FromBytes([3])),
         };
     }
 }

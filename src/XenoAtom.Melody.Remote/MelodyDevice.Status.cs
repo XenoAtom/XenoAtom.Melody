@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text.Json.Serialization;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 
@@ -19,8 +20,16 @@ namespace XenoAtom.Melody.Remote;
 /// <param name="ServicesNotWorking">The services that failed or wait, or <see langword="null"/> when it cannot be reached.</param>
 public sealed record DeviceStatus(string Name, string Type, string Status, string Address, string? Problem, string? Version, string? Generation, string? ClaimedBy, ServiceStatus[]? ServicesNotWorking)
 {
+    /// <summary>Gets the two copies of its system, or <see langword="null"/> when nobody has asked for them or <see cref="SystemProblem"/> tells why they are not known.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SystemVersions? System { get; init; }
+
+    /// <summary>Gets why the copies of its system are not known, or <see langword="null"/>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SystemProblem { get; init; }
+
     /// <summary>Gets whether it answers.</summary>
-    [System.Text.Json.Serialization.JsonIgnore]
+    [JsonIgnore]
     public bool IsOnline => Status == OnlineStatus;
 
     internal const string OnlineStatus = "Online", OfflineStatus = "Offline", NotReachableStatus = "NotReachable";
@@ -64,6 +73,23 @@ public sealed partial class MelodyDevice
         catch (JsonRpcException exception)
         {
             return new DeviceStatus(Name, type, DeviceStatus.NotReachableStatus, address, Explain(exception).Message, null, null, null, null);
+        }
+    }
+
+    /// <summary>Tells the same as <see cref="GetStatusAsync"/>, and what is in the two copies of the system.</summary>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The status. When the machine answers and does not know its copies, <see cref="DeviceStatus.SystemProblem"/> tells why.</returns>
+    public async Task<DeviceStatus> GetFullStatusAsync(CancellationToken cancellationToken = default)
+    {
+        DeviceStatus status = await GetStatusAsync(cancellationToken).ConfigureAwait(false);
+        if (!status.IsOnline) return status;
+        try
+        {
+            return status with { System = await GetSystemAsync(cancellationToken).ConfigureAwait(false) };
+        }
+        catch (Exception exception) when (exception is MelodyDeviceException or JsonRpcException)
+        {
+            return status with { SystemProblem = exception.Message };
         }
     }
 }

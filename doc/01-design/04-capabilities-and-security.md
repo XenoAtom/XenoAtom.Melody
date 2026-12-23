@@ -101,7 +101,7 @@ A [service or an app](../02-services/02-service-manager.md) starts with `Compone
 | `gpu` | `/dev/dri`, only the render nodes | `render` | The list of the Vulkan drivers (`/usr/share/vulkan`), `/sys/dev/char`, and the directory of each GPU in `/sys/devices` |
 | `display` | `/dev/dri` | `video`, `render` | `/usr/share/vulkan`, `/sys/class/drm`, `/sys/dev/char`, `/sys/devices` |
 
-- **State:** `/melody/state/<id>` belongs to the user of the service and has the mode `0700`. System refuses to start a service whose directory belongs to somebody else. So **the user id of a service must not change** between two versions of an image. The directory has no limit of its size yet.
+- **State:** `/melody/state/<id>` belongs to the user of the service and has the mode `0700`. The data belongs to the id of the service: when the user of an id changes, with a package or a new image, System gives the directory and its content to the new user before the start, without following a link or crossing a mount (see [Data](../02-services/05-packages-and-updates.md#data)). Any other directory of another owner is refused. The directory has no limit of its size yet.
 - **`gpu` and `display`** are always to write. Their drivers do not ask how a node was opened, so a service that may only read could also draw. An image that wants to grant only the reading is not built (`PLAN007`). With `gpu` alone, the names of the other nodes are visible, but it cannot open them.
 - **What a driver reads about its GPU** is in `/sys`. Each app can have `gpu`, so it does not see the rest there, such as network addresses and serial numbers. A GPU that is plugged in later is only there after the next start of the app. The display sees all devices, because its card can appear at any time.
 - **`input` for reading** does not change a device. The drivers would also allow it: a service could keep all input to itself (`EVIOCGRAB`), or make another key the power button (`EVIOCSKEYCODE`). So the seccomp filter refuses these `ioctl` calls.
@@ -191,6 +191,22 @@ A development image lets one PC in over the network, with the service `melody.de
 The key of the PC and the machines that it knows are in `%LOCALAPPDATA%\XenoAtom.Melody` (`~/.local/share/XenoAtom.Melody` on Linux), or in the folder that `MELODY_HOME` names. Only the user can read them, but each program of this user can. Whoever has the key has the machine.
 
 In QEMU, port 7700 of the machine is a port of `127.0.0.1` on the PC, so nobody else in its network can try it.
+
+## Installed Packages
+
+A [package](../02-services/05-packages-and-updates.md) brings a service that the image does not contain. It runs in the same sandbox as a service of the image, with the rights that its own `service.json` asks for and nothing that the service of the image had.
+
+| Layer | Rule |
+| :--- | :--- |
+| Source | The signature of nuget.org names the owners of the package. The image trusts an owner with a level (`[TrustedOwner]`); a development image also takes unsigned packages from the paired PC, unless `melody.update:strict` is 1 |
+| Rights | `RightLevels` gives each right a level, and is the only place that does. A right above `Normal` needs the word of a person, and one above the level of the owner is refused. A new version that asks for more asks again |
+| Reader | `melody.update` reads what comes from outside, without root, and checks the signature before anything else of the file |
+| System | It believes no result of `melody.update` that it can check itself: it reads each `service.json` without following a link, computes the rights again, checks the source against the image, the signature of an image, and refuses `pc` in a release image |
+| User | Each package has a user of its own, 1,000,000 + its number. One that takes the place of a service of the image keeps that user, and so its data |
+| Start | No package runs in `setup` or `rescue`, nor replaces `melody.update`, `melody.network`, `melody.devlink` or a service that the target requires |
+
+> [!WARNING]
+> A package that takes `melody.update` over can install other packages in the name of an owner that the image trusts, up to the level of this owner. It cannot give them more, and cannot write an image that the image keys have not signed.
 
 ## IPC: Safe Baseline, Then Shared Memory
 
