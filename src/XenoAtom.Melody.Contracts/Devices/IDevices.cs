@@ -17,6 +17,7 @@ public interface IDevices
 
     /// <summary>
     /// Gives the devices of one subsystem now, then again after each event of one of them, also when a monitor is plugged into a card. A slow reader misses some states, but never the last one.
+    /// The call fails with <see cref="JsonRpcErrorCodes.Exhausted"/> when the devices do not fit into one message, which has room for about 300. <see cref="ListAsync"/> then still gives them.
     /// </summary>
     /// <param name="subsystem">The name that the kernel gives to the subsystem, such as <c>input</c>, <c>drm</c> or <c>block</c>.</param>
     /// <param name="cancellationToken">Ends the stream.</param>
