@@ -62,7 +62,7 @@ internal sealed class DeviceLink : IDisposable
         internal volatile bool IsConnected;
     }
 
-    /// <summary>Gets why the last attempt to connect has failed, or <see langword="null"/> when it has not.</summary>
+    /// <summary>Gets why there is no connection yet, or <see langword="null"/> when the last attempt has worked.</summary>
     internal string? LastFailure => _lastFailure;
 
     public void Dispose() => _http.Dispose();
@@ -75,6 +75,7 @@ internal sealed class DeviceLink : IDisposable
         long start = TimeProvider.System.GetTimestamp();
         TimeSpan pause = s_firstPause;
         int closed = 0;
+        _lastFailure ??= "it has not answered yet";
         for (int i = 0; ; i++)
         {
             var attempt = new Attempt();

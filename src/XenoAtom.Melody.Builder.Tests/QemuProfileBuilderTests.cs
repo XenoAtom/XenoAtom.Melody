@@ -65,6 +65,16 @@ public sealed class QemuProfileBuilderTests
     }
 
     [TestMethod]
+    public void Build_WithAPairingFile_PassesItOverTheFirmware()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "a, b");
+        string path = Path.Combine(folder, "pairing.json");
+        QemuLaunchPlan plan = QemuProfileBuilder.Build(new QemuProfileOptions { VmStateDirectory = folder, PairingFilePath = path });
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-fw_cfg", $"name=opt/org.xenoatom.melody/pairing,file={path.Replace(",", ",,", StringComparison.Ordinal)}"));
+        Assert.DoesNotContain("-fw_cfg", QemuProfileBuilder.Build(new QemuProfileOptions { VmStateDirectory = folder }).Arguments);
+    }
+
+    [TestMethod]
     public void Build_MacOsArm64_GeneratesVirtHvfProfileWithTtyAma0AndPerVmUnixSockets()
     {
         var vmDir = Path.Combine(Path.GetTempPath(), "melody-test-vm-mac");

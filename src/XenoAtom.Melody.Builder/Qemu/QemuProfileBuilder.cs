@@ -10,6 +10,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Kernel;
+using XenoAtom.Melody.Services.Devlink;
 
 namespace XenoAtom.Melody.Builder.Qemu;
 
@@ -275,6 +276,12 @@ public sealed class QemuProfileOptions
     /// Gets or sets the loopback TCP port for the Melody virtio-serial dev channel when using <see cref="QemuControlTransport.LoopbackTcp"/>.
     /// </summary>
     public int DevChannelPort { get; set; } = 4446;
+
+    /// <summary>
+    /// Gets or sets the <c>pairing.json</c> that lets this PC in, or <see langword="null"/> when no PC can come in. The VM reads it from its firmware, so it is not in the command line, which every user
+    /// of the PC sees.
+    /// </summary>
+    public string? PairingFilePath { get; set; }
 
     /// <summary>
     /// Gets or sets the loopback TCP port for calls from tests to the services of the machine, or <see langword="null"/> for none. With <see cref="QemuControlTransport.UnixSocket"/>
@@ -571,6 +578,12 @@ public static class QemuProfileBuilder
         args.Add("rng-builtin,id=rng0");
         args.Add("-device");
         args.Add("virtio-rng-pci,rng=rng0");
+
+        if (options.PairingFilePath is not null)
+        {
+            args.Add("-fw_cfg");
+            args.Add($"name={PairingFile.FirmwareName},file={EscapeOptionPath(options.PairingFilePath)}");
+        }
 
         // Offline acceptance profile: explicitly disable NICs.
         if (options.Offline)

@@ -56,6 +56,23 @@ public sealed class MelodyHomeTests
     }
 
     [TestMethod]
+    public void AVirtualMachine_KeepsItsKey_UntilAnotherPCStartsIt()
+    {
+        string path = Path.Combine(_folder, "vm", PairingFile.FileName);
+        using PcKey key = PcKey.LoadOrCreate(_folder), other = PcKey.LoadOrCreate(Path.Combine(_folder, "other"));
+        PairingFile first = VmPairing.Prepare(path, "melody-vm", key);
+        Assert.AreEqual(key.Hash, first.PcKey);
+        Assert.AreEqual(first.GetMachineKeyHash(), PairingFile.Parse(File.ReadAllBytes(path)).GetMachineKeyHash());
+        Assert.AreEqual(first.GetMachineKeyHash(), VmPairing.Prepare(path, "melody-vm", key).GetMachineKeyHash());
+
+        PairingFile second = VmPairing.Prepare(path, "melody-vm", other);
+        Assert.AreEqual(other.Hash, second.PcKey);
+        Assert.AreNotEqual(first.GetMachineKeyHash(), second.GetMachineKeyHash());
+        File.WriteAllText(path, "{");
+        Assert.AreEqual("melody-vm-2", VmPairing.Prepare(path, "melody-vm-2", key).Name);
+    }
+
+    [TestMethod]
     public void Machines_AreFoundByTheirName()
     {
         var store = new DeviceStore(_folder);

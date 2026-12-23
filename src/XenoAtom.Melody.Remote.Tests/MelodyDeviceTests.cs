@@ -77,11 +77,14 @@ public sealed class MelodyDeviceTests
     {
         await using PairedMachine machine = await PairedMachine.StartAsync();
         await machine.Machine.StopAsync();
-        await using var device = new MelodyDevice(machine.Known, machine.Key, new MelodyDeviceOptions { Deadline = TimeSpan.FromSeconds(1) });
-        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => device.Open<IDevlink>().GetDeviceAsync());
-        MelodyDeviceException explained = device.Explain(exception);
-        Assert.StartsWith($"test-vm does not answer at 127.0.0.1:{machine.Known.Port}: ", explained.Message);
-        Assert.AreEqual("Check that it runs and that its cable is connected.", explained.NextStep);
+        foreach (double seconds in (double[])[0.1, 1.5])
+        {
+            await using var device = new MelodyDevice(machine.Known, machine.Key, new MelodyDeviceOptions { Deadline = TimeSpan.FromSeconds(seconds) });
+            JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => device.Open<IDevlink>().GetDeviceAsync());
+            MelodyDeviceException explained = device.Explain(exception);
+            Assert.StartsWith($"test-vm does not answer at 127.0.0.1:{machine.Known.Port}: ", explained.Message);
+            Assert.AreEqual("Check that it runs and that its cable is connected.", explained.NextStep);
+        }
     }
 
     [TestMethod]
