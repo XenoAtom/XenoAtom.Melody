@@ -8,6 +8,7 @@ using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Process;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 
@@ -68,7 +69,7 @@ internal sealed class SystemServices
         if (plan.IsDevelopment)
         {
             // Before the reporter: what it hears about a failure, the deployment has written down for the next System.
-            var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
+            var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, RootFileSystem.ImagePath + MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
             var machine = new LinuxDeploymentMachine(_system, (disk, extraArguments, cancellationToken) => SystemUpdate.RunAsync(config, settings.GenerationId, disk, extraArguments, cancellationToken),
                 message => End(message, SystemContracts.Provider));
             _deployments = new DeploymentManager(_manager, storage, machine, settings.GenerationId, DeploymentRecord.Folder, time) { Refusal = DescribeRefusal(target) };

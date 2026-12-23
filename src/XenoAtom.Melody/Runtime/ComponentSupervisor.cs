@@ -657,7 +657,7 @@ public sealed class ComponentLaunchSpec
     /// The last two paths are reserved: specify them here, not as directory grants. At the same path rights add up,
     /// but a grant with <see cref="ResolvedDirectoryGrant.NoCrossMount"/> excludes submounts.
     /// </summary>
-    public IReadOnlyList<string> ReadOnlyRuntimePaths { get; init; } = ["/usr/dotnet", .. RuntimeDependencies];
+    public IReadOnlyList<string> ReadOnlyRuntimePaths { get; init; } = ["/usr/dotnet", MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, .. RuntimeDependencies];
 
     internal static IReadOnlyList<string> RuntimeDependencies { get; } =
     [

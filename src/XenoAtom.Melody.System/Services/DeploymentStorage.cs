@@ -19,7 +19,7 @@ internal delegate Task<Stream> OpenDeployedFile(string sha256, CancellationToken
 /// <summary>Where the files of a deployment are. It only needs a file system, so it has no Linux call.</summary>
 /// <param name="servicesFolder">The folder in memory for services, <c>/run/melody/dev</c>. It is a file system of its own, without <c>noexec</c>, and somebody else mounts it.</param>
 /// <param name="sharedFolder">The folder for the frameworks of added generations, <c>/melody/shared</c>.</param>
-/// <param name="imageFrameworks">The folder with the frameworks of the image, <c>/usr/dotnet/shared</c>.</param>
+/// <param name="imageFrameworks">The folder with the frameworks of the image, <c>/mnt/os/usr/dotnet/shared</c>. In <c>/usr/dotnet/shared</c>, PID 1 also shows the added ones.</param>
 /// <param name="generations">The generations of the machine, <c>/melody/bin</c>, with the one of the image.</param>
 /// <param name="getFreeSpace">Gets how many bytes the disk with the generations has left, or <see langword="null"/> to ask it.</param>
 /// <remarks>
