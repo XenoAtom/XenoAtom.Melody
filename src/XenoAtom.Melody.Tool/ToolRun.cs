@@ -56,6 +56,9 @@ internal sealed class ToolRun(TextWriter output, TextWriter error, ToolOptions o
         lock (_gate) error.WriteLine(text);
     }
 
+    /// <summary>Writes what has failed: the data, or a text for a person.</summary>
+    public void WriteError(ToolError failure) => error.WriteLine(options.IsJson ? JsonSerializer.Serialize(failure, ToolJson.Lines.ToolError) : ToolText.Clean($"{failure.Error}\n{failure.NextStep}"));
+
     public ValueTask DisposeAsync() => Device?.DisposeAsync() ?? ValueTask.CompletedTask;
 
     private MelodyDeviceOptions CreateOptions() => new() { IgnoresClaims = options.IsForced };
