@@ -157,6 +157,11 @@ public sealed class SystemInstaller : IDisposable
         await StepAsync(SystemCopyStep.Checked).ConfigureAwait(false);
 
         // What an interrupted installation has left. The copy has no settings yet, see FindProblem.
+        if (File.Exists(_esp.GetPath(SystemDiskLayout.PairingFile)))
+        {
+            _esp.EraseFile(SystemDiskLayout.PairingFile);
+            AfterChange?.Invoke();
+        }
         foreach (string name in (string[])[SystemDiskLayout.NewBootConfigFileName, SystemDiskLayout.ImageInfoFileName, SystemDiskLayout.KernelFileName, SystemDiskLayout.InitramfsFileName]) Delete(_esp.GetPath(FirstCopy, name));
         foreach (string name in files.Select(static file => file.Name).Append(SystemDiskLayout.MachineConfigFile)) Delete(_esp.GetPath(name));
         foreach (string folder in (string[])[Path.GetDirectoryName(loader)!, SystemDiskLayout.GetCopyFolder('A'), SystemDiskLayout.GetCopyFolder('B')])

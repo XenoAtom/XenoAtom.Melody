@@ -113,6 +113,23 @@ public sealed class SystemInstallerTests
         Assert.IsGreaterThan(15, stop);
     }
 
+    /// <summary>The pairing has a key of the machine, and FAT only frees the space of a file that is deleted.</summary>
+    [TestMethod]
+    public async Task The_key_that_an_interrupted_installation_has_left_is_overwritten()
+    {
+        string pairing = Path.Combine(_root, "disk", "melody", "pairing.json"), space = Path.Combine(_root, "space");
+        using (SystemInstaller installer = Open(() =>
+        {
+            if (File.Exists(pairing)) throw new PowerCutException();
+        })) await Assert.ThrowsExactlyAsync<PowerCutException>(() => installer.WriteAsync(s_pairing, onStep: null));
+        CollectionAssert.AreEqual(s_pairing, File.ReadAllBytes(pairing));
+
+        File.CreateHardLink(space, pairing);
+        using (SystemInstaller installer = Open()) await installer.WriteAsync(s_pairing, onStep: null);
+        CollectionAssert.AreEqual(new byte[s_pairing.Length], File.ReadAllBytes(space));
+        AssertComplete();
+    }
+
     [TestMethod]
     [DataRow("running-os-b")]
     [DataRow("stick/melody/b/vmlinuz")]
