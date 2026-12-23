@@ -246,6 +246,32 @@ public sealed class PacketTransportTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Receive_GoesOnOnTheLoop(bool beginsOnLoop)
+    {
+        (PacketTransport one, PacketTransport two) = CreatePair();
+        var goesOnOnLoop = new List<bool>();
+        async Task ReadAsync()
+        {
+            while (await two.ReceiveAsync(MaxBytes, default).ConfigureAwait(false) is not null) goesOnOnLoop.Add(_loop.IsCurrent);
+        }
+
+        // As the connection does. With a detour over the thread pool, each message would need two more changes of the thread.
+        Task reading = beginsOnLoop ? _loop.InvokeAsync(ReadAsync) : Task.Run(ReadAsync);
+        for (int i = 0; i < 10; i++)
+        {
+            await Task.Delay(10);
+            await one.SendAsync(new JsonRpcMessage("1"u8.ToArray(), []), default);
+        }
+        await one.DisposeAsync();
+        await reading.WaitAsync(s_timeout);
+        await two.DisposeAsync();
+        Assert.HasCount(10, goesOnOnLoop);
+        Assert.DoesNotContain(false, goesOnOnLoop);
+    }
+
+    [TestMethod]
     public async Task Dispose_EndsAReceiveThatWaits()
     {
         (PacketTransport one, PacketTransport two) = CreatePair();

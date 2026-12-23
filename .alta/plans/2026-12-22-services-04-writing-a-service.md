@@ -228,6 +228,7 @@ Something that has blocked the loop for 100 ms is a warning in the log, from the
 - **It holds the descriptors of a message from the call of `SendAsync` until the packet has left.** The caller of a cancelled call can close them before. A descriptor that is already closed fails only its call.
 - **After `ECONNRESET` it reads on until the end.** When System refuses a connection whose first call nobody has read, the kernel reports `ECONNRESET` first and gives the reason afterwards (tried).
 - **The receive buffer of 64 KiB belongs to the loop, not to the connection.** The transport takes it when its socket can be read, and gives it back when the socket is empty. So 20 connections need one buffer.
+- **A receive ends on the loop.** Its `ValueTask` has a source of its own (`IValueTaskSource`), so the connection goes on right there. After an `async` method it goes on on the thread pool, because the loop is a `SynchronizationContext`, and each message costs two more changes of the thread.
 - A contract with `MaxAttachments = 0` tells the kernel to refuse descriptors (`SO_PASSRIGHTS`, new in `UnixSocket`). Otherwise the limit is the one of the kernel, 253, because a group has the descriptors of all its calls. The library checks each call.
 - `OwnedFdConverter` writes `{"$fd":0}`. It is registered once for all contracts: `[assembly: JsonRpcAttachment(typeof(OwnedFd), typeof(OwnedFdConverter))]`.
 
@@ -368,7 +369,7 @@ Members that are empty are left out. Only the provider states the level of a per
 - [ ] `dotnet test -c Release` in `src` passes on Windows, and the VM of [plan 1](2026-12-22-services-01-boot-tests.md) runs the Linux tests of the new projects too.
 - [ ] `dotnet build -c Release -p:MelodyRuntimeAsync=false` passes.
 - [ ] The boot tests of plans 1 and 2 still pass: the image has not changed.
-- [ ] Somebody who did not work on this plan writes `sample.hello` with the guide only.
+- [x] Somebody who did not work on this plan writes `sample.hello` with the guide only. A session did: no build failed, and its six tests passed. What it had to guess is in the guide now.
 - [ ] What was wrong or missing in `XenoAtom.JsonRpc` is corrected there. Then 1.0.0 is released, and all checks above pass with the package and without `Local.props`.
 
 ## Parts for sub-sessions
@@ -394,6 +395,7 @@ After step 2:
 ## Risks
 
 - **The public types are wrong in some detail.** Plans 5 to 8 use them at once. Until the first stable release of Melody they can change without `[Obsolete]`.
+- **A service that calls another one still takes one detour over the thread pool per call.** The `await` of runtime async causes it: 143 µs for a call between two loops in WSL, against 86 µs when the caller is compiled without runtime async. The library can avoid it, and its session knows.
 - **A service author blocks the loop in a way that `MEL003` does not see**, for example with synchronous file access. The warning after 100 ms shows it.
 
 ## Out of scope
