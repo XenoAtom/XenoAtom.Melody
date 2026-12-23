@@ -153,6 +153,7 @@ public sealed class DotnetRunTests
             RedirectStandardError = true,
         };
         start.Environment.Remove("MSBUILDENSURESTDOUTFORTASKPROCESSES"); // `dotnet test` sets it, and then a node of MSBuild keeps the pipes open.
+        start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0"; // It would be a child of the command, and end with it, in the middle of the builds of others: they fail then without a word.
         start.Environment["DOTNET_CLI_UI_LANGUAGE"] = "en";
         return new Process { StartInfo = start };
     }
