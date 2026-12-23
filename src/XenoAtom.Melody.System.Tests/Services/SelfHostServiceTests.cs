@@ -171,6 +171,39 @@ public sealed class SelfHostServiceTests : IBuildProcessRunner
         Assert.IsEmpty(machine.Started);
     }
 
+    [TestMethod]
+    public async Task EndOfTheCall_EndsAPendingSourceCopy()
+    {
+        await using DeploymentMachine machine = await StartAsync();
+        ISelfHost developer = Open(machine);
+        var opening = new TaskCompletionSource<CancellationToken>();
+        var finish = new TaskCompletionSource<Stream>();
+        var ended = new TaskCompletionSource();
+        using var cancellation = new CancellationTokenSource();
+        machine.OnOpenAsync = async token =>
+        {
+            opening.SetResult(token);
+            try { return await finish.Task.WaitAsync(token); }
+            finally { ended.SetResult(); }
+        };
+        Task write = developer.WriteFilesAsync([_folders.Store("Program.cs", "one")], cancellation.Token);
+        try
+        {
+            CancellationToken token = await opening.Task.WaitAsync(DeploymentMachine.Timeout, TestContext.CancellationToken);
+            Assert.IsTrue(token.CanBeCanceled, "A pending file open must not outlive the caller and keep the sources locked.");
+            await cancellation.CancelAsync();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => write);
+            await ended.Task.WaitAsync(DeploymentMachine.Timeout, TestContext.CancellationToken);
+            Assert.IsFalse((await developer.RebuildAsync(TestContext.CancellationToken)).Succeeded, "The write has released the build lock without committing.");
+            Assert.IsEmpty(await ListAsync(developer));
+        }
+        finally
+        {
+            finish.TrySetResult(new MemoryStream(Encoding.UTF8.GetBytes("one")));
+            await write.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
     async Task<BuildProcessResult> IBuildProcessRunner.RunAsync(BuildProcessInvocation invocation, CancellationToken cancellationToken)
     {
         if (invocation.Arguments[0] != "build") return new BuildProcessResult(0, "", false);

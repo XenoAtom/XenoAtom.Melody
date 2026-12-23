@@ -36,7 +36,7 @@ public interface ISelfHost
 /// <param name="Succeeded">Whether it worked.</param>
 /// <param name="Generation">The new generation, or <see langword="null"/>.</param>
 /// <param name="Duration">How long it took.</param>
-/// <param name="Output">The end of the output of the build, 16 KiB at most.</param>
+/// <param name="Output">The end of the output of the build: at most 16 KiB, and less when they do not fit into one message.</param>
 public sealed record RebuildResult(bool Succeeded, string? Generation, TimeSpan Duration, string Output);
 
 /// <summary>The types of <see cref="ISelfHost"/>.</summary>

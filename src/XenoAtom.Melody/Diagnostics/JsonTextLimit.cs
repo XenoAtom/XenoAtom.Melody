@@ -54,6 +54,24 @@ internal static class JsonTextLimit
         return text.Length;
     }
 
+    /// <summary>Gets where the end of a text starts to fit into a number of JSON bytes, without splitting a surrogate pair.</summary>
+    /// <param name="text">The text.</param>
+    /// <param name="maxBytes">The most bytes, without the quotation marks.</param>
+    internal static int GetFittingStart(ReadOnlySpan<char> text, int maxBytes)
+    {
+        int bytes = 0;
+        for (int i = text.Length - 1; i >= 0; i--)
+        {
+            bytes += GetBytes(text[i]);
+            if (bytes > maxBytes)
+            {
+                int start = i + 1;
+                return start < text.Length && char.IsLowSurrogate(text[start]) ? start + 1 : start;
+            }
+        }
+        return 0;
+    }
+
     /// <summary>Gets the most bytes that a text has in JSON, without the quotation marks.</summary>
     internal static int GetBytes(string text)
     {

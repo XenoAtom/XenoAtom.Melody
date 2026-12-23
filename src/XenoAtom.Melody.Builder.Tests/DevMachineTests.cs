@@ -62,6 +62,39 @@ public sealed class DevMachineTests
     });
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void RunningFolder_WithATrailingSeparator_IsStillInUse(bool storedWithSeparator) => WithMachines((folder, store, key) =>
+    {
+        string vmFolder = Path.Combine(folder, "vm");
+        using DevMachine machine = DevMachine.Pair(null, vmFolder, store, key);
+        machine.Save(DevMachine.Describe(CreatePlan(storedWithSeparator ? vmFolder + Path.DirectorySeparatorChar : vmFolder), Environment.ProcessId)!);
+        Assert.ThrowsExactly<ArgumentException>(() => DevMachine.Pair("other", storedWithSeparator ? vmFolder : vmFolder + Path.DirectorySeparatorChar, store, key));
+    });
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void InterruptedReservation_KeepsThePreviousVmRestartable(bool registered) => WithMachines((folder, store, key) =>
+    {
+        var before = new KnownDevice
+        {
+            Name = "melody-vm", Address = "127.0.0.1", Port = 12345, MachineKey = key.Hash,
+            Vm = DevMachine.Describe(CreatePlan(Path.Combine(folder, "old")), Environment.ProcessId)! with { ProcessId = int.MaxValue },
+        };
+        store.Save(before);
+        using DevMachine reservation = DevMachine.Pair(null, Path.Combine(folder, "next"), store, key);
+        if (registered) reservation.Save(DevMachine.Describe(CreatePlan(Path.Combine(folder, "next")), Environment.ProcessId)!);
+        KnownDevice starting = store.Find(reservation.Name)!;
+        Assert.IsTrue(starting.IsPossible);
+
+        // Model the launcher ending without Dispose; no VM or process needs to be started or killed.
+        KnownDevice ended = starting with { Vm = starting.Vm! with { ProcessId = int.MaxValue } };
+        store.Save(ended);
+        Assert.AreEqual(registered ? ended : before, new DeviceStore(folder).Find(before.Name), "Until a VM is registered, the old address, key, folder and launch arguments must survive a failed start.");
+    });
+
+    [TestMethod]
     public void TwoVms_HaveTwoNames() => WithMachines((folder, store, key) =>
     {
         // A process that runs as long as the test.

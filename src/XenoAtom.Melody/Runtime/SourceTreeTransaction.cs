@@ -16,22 +16,33 @@ internal sealed class SourceTreeTransaction : IDisposable
 
     /// <summary>Copies the folder. One that does not exist is empty.</summary>
     /// <param name="root">The folder of the sources.</param>
+    /// <param name="cancellationToken">Stops copying before the transaction is published.</param>
     /// <exception cref="UnauthorizedAccessException">The folder contains a link.</exception>
     /// <exception cref="IOException">The folder cannot be copied.</exception>
-    internal SourceTreeTransaction(string root)
+    /// <exception cref="OperationCanceledException">Copying was canceled.</exception>
+    internal SourceTreeTransaction(string root, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         _parent = new SecureDirectory(Path.GetDirectoryName(root) ?? throw new ArgumentException("The root of a file system cannot be replaced.", nameof(root)));
         _name = Path.GetFileName(root);
         try
         {
+            if (!OperatingSystem.IsLinux() && Directory.Exists(root + OldSuffix))
+            {
+                // Windows may have stopped between the two renames. Never discard the only complete tree.
+                _retainsOld = true;
+                if (!Directory.Exists(root)) Directory.Move(root + OldSuffix, root);
+                else Directory.Delete(root + OldSuffix, recursive: true);
+                _retainsOld = false;
+            }
             // The power was cut during an earlier one.
             if (Directory.Exists(Folder)) Directory.Delete(Folder, recursive: true);
             Directory.CreateDirectory(Folder);
             if (Directory.Exists(root))
             {
                 using SecureDirectory source = _parent.OpenDirectory(_name);
-                CopyTree(source, Folder);
+                CopyTree(source, Folder, cancellationToken);
             }
             else if (OperatingSystem.IsLinux())
             {
@@ -91,16 +102,17 @@ internal sealed class SourceTreeTransaction : IDisposable
         _parent.Dispose();
     }
 
-    private static void CopyTree(SecureDirectory source, string destination)
+    private static void CopyTree(SecureDirectory source, string destination, CancellationToken cancellationToken)
     {
         foreach (var (name, isDirectory) in source.Entries())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             string path = Path.Combine(destination, name);
             if (isDirectory)
             {
                 using SecureDirectory child = source.OpenDirectory(name);
                 Directory.CreateDirectory(path);
-                CopyTree(child, path);
+                CopyTree(child, path, cancellationToken);
             }
             else
             {

@@ -328,20 +328,22 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
     /// <param name="folder">The folder. It has no links.</param>
     /// <param name="files">The files, whose paths are checked.</param>
     /// <param name="open">Opens the files.</param>
+    /// <param name="cancellationToken">Stops opening and copying files. Deployments use no token because they outlive their caller.</param>
     /// <exception cref="InvalidDataException">A copy is not what the caller says.</exception>
     /// <exception cref="IOException">A file cannot be written.</exception>
-    internal static async Task AddAsync(string folder, DeployedFile[] files, OpenDeployedFile open)
+    internal static async Task AddAsync(string folder, DeployedFile[] files, OpenDeployedFile open, CancellationToken cancellationToken = default)
     {
         await Task.Run(() =>
         {
             foreach (string parent in files.Select(static file => Path.GetDirectoryName(file.Path)!).Where(static parent => parent.Length > 0).Distinct()) CreateFolder(folder, parent);
-        });
+        }, cancellationToken);
         foreach (DeployedFile file in files)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             Stream source;
             try
             {
-                source = await open(file.Sha256, CancellationToken.None);
+                source = await open(file.Sha256, cancellationToken);
             }
             catch (JsonRpcException exception)
             {
@@ -349,21 +351,25 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
             }
             await Task.Run(() =>
             {
-                using (source) Copy(source, Path.Combine(folder, file.Path), file);
+                // Always run the disposal, even when cancellation arrives before this work starts.
+                using (source) Copy(source, Path.Combine(folder, file.Path), file, cancellationToken);
             });
         }
     }
 
     /// <summary>Copies a file. The hash is that of the bytes that are written, because somebody else can still change the source.</summary>
-    private static void Copy(Stream source, string path, DeployedFile file)
+    private static void Copy(Stream source, string path, DeployedFile file, CancellationToken cancellationToken)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         using (var target = new FileStream(path, System.IO.FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 0))
         {
             var buffer = new byte[Math.Clamp(file.Length + 1, 1, BufferSize)];
             long length = 0;
-            while (source.Read(buffer) is > 0 and var count)
+            while (true)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                int count = source.Read(buffer);
+                if (count == 0) break;
                 length += count;
 
                 // Not one byte more, because the limit for all files counts what the request says.

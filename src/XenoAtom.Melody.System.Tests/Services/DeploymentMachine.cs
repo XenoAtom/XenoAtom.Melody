@@ -69,6 +69,9 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
     /// <summary>Gets or sets what changes a file while it is opened.</summary>
     internal Func<byte[], Stream> OnOpen { get; set; } = static content => new MemoryStream(content, writable: false);
 
+    /// <summary>Gets or sets a pending file open, for testing cancellation.</summary>
+    internal Func<CancellationToken, Task<Stream>>? OnOpenAsync { get; set; }
+
     /// <summary>Starts System with the target of the image.</summary>
     /// <param name="folders">The folders of the machine, which can be those of a System before.</param>
     /// <param name="generation">The generation of this System.</param>
@@ -191,6 +194,7 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
     Task<Stream> IDeploymentMachine.OpenFileAsync(string sha256, CancellationToken cancellationToken)
     {
         Harness.Launcher.Check(Harness.Manager.Loop.IsCurrent, "OpenFileAsync is not on the loop.");
+        if (OnOpenAsync is not null) return OnOpenAsync(cancellationToken);
         return Folders.Stored.TryGetValue(sha256, out byte[]? content) ? Task.FromResult(OnOpen(content)) : Task.FromException<Stream>(new JsonRpcException(JsonRpcErrorCodes.NotFound, "The machine does not have it."));
     }
 
