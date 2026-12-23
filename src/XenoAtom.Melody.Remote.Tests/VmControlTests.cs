@@ -4,6 +4,7 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net.Security;
 using System.Text;
 using System.Text.Json;
 using XenoAtom.Melody.Contracts;
@@ -167,6 +168,13 @@ public sealed class VmControlTests
         MelodyDeviceException error = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => machine.Device.CaptureScreenAsync(surface: 8));
         Assert.Contains("There is no surface 8.", error.Message);
 
+        // Half a picture is an error and not a file, and the next one is right.
+        display.IsCut = true;
+        error = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => machine.Device.CaptureScreenAsync());
+        Assert.Contains("gives no picture", error.Message);
+        display.IsCut = false;
+        AssertPicture(null, await machine.Device.CaptureScreenAsync());
+
         static void AssertPicture(int? surface, ScreenCapture capture)
         {
             Assert.AreEqual((3, 2), (capture.Width, capture.Height));
@@ -181,6 +189,40 @@ public sealed class VmControlTests
             })))];
             CollectionAssert.AreEqual(expected, pixels.ToArray());
         }
+    }
+
+    /// <summary>The pictures of all requests together would need more memory than the service has.</summary>
+    [TestMethod]
+    public async Task APicture_WaitsUntilTheOneBeforeIsSent()
+    {
+        LinuxOnly.Require();
+        const int width = 4000, height = 3000; // More than 24 MB in a PNG file, so most of it waits for the reader.
+        var display = new FakeDisplay(width, height);
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: display);
+        await using SslStream slow = await machine.ConnectAsync(machine.Key.Certificate);
+        await slow.WriteAsync("GET /screen.png HTTP/1.1\r\nHost: melody\r\nConnection: close\r\n\r\n"u8.ToArray());
+        byte[] buffer = new byte[64 * 1024];
+        long length = await slow.ReadAsync(buffer);
+        Assert.StartsWith("HTTP/1.1 200 ", Encoding.ASCII.GetString(buffer, 0, 13));
+
+        Task<ScreenCapture> next = machine.Device.CaptureScreenAsync(surface: 7);
+        await Task.Delay(200, TestContext.CancellationToken); // Time for a wrong one. The right one does not depend on it.
+        while (await slow.ReadAsync(buffer) is > 0 and int read)
+        {
+            if (length < width * height) Assert.HasCount(1, display.Calls);
+            length += read;
+        }
+        Assert.IsGreaterThan(width * height * 2, length);
+        ScreenCapture capture = await next;
+        Assert.AreEqual((width, height), (capture.Width, capture.Height));
+
+        // A PC that goes away in the middle does not keep the others waiting.
+        await using (SslStream gone = await machine.ConnectAsync(machine.Key.Certificate))
+        {
+            await gone.WriteAsync("GET /screen.png HTTP/1.1\r\nHost: melody\r\n\r\n"u8.ToArray());
+            await gone.ReadExactlyAsync(buffer);
+        }
+        await machine.Device.CaptureScreenAsync(surface: 7);
     }
 
     /// <summary>The names of Melody and those of QEMU are two lists of the same keys.</summary>

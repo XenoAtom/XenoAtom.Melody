@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.IO.Pipelines;
 using XenoAtom.Linux;
 using XenoAtom.Linux.IO;
 using XenoAtom.Melody.Contracts;
@@ -17,40 +18,55 @@ internal sealed class ScreenPictures(Func<string, int, CancellationToken, Task<I
     /// <summary>How long a picture waits at most until the screen does not change.</summary>
     internal static readonly TimeSpan MaxWait = TimeSpan.FromSeconds(10);
 
-    /// <summary>One picture at a time: the largest ones need much of the memory of the service.</summary>
+    /// <summary>One picture at a time, until it is sent. Otherwise, some slow connections could hold a large memory file each.</summary>
     private readonly SemaphoreSlim _turn = new(1);
 
-    /// <summary>Takes a picture.</summary>
+    /// <summary>Takes a picture. The next one waits until the caller disposes this one.</summary>
     /// <param name="surface">The number of a surface, or <see langword="null"/> for the screen.</param>
     /// <param name="quiet">How long the screen must not have changed before.</param>
     /// <param name="cancellationToken">Ends it.</param>
-    /// <returns>The PNG file, and whether the screen was quiet. After <see cref="MaxWait"/> it takes the picture anyway.</returns>
+    /// <returns>The picture. After <see cref="MaxWait"/> it takes it anyway.</returns>
     /// <exception cref="JsonRpcException">There is no such surface, no screen or no display.</exception>
-    internal async Task<(byte[] Png, bool IsQuiet)> TakeAsync(int? surface, TimeSpan quiet, CancellationToken cancellationToken)
+    internal async Task<ScreenPicture> TakeAsync(int? surface, TimeSpan quiet, CancellationToken cancellationToken)
     {
         await _turn.WaitAsync(cancellationToken).ConfigureAwait(false);
+        CapturedImage? image = null;
         try
         {
+            bool isQuiet;
             var connection = new JsonRpcConnection(async token => await open("melody.display", 1, token).ConfigureAwait(false));
             await using (connection.ConfigureAwait(false))
             {
                 connection.Start();
                 IDisplay display = JsonRpcContract<IDisplay>.Info.CreateClient(connection);
-                bool isQuiet = quiet == TimeSpan.Zero || await display.WaitUntilQuietAsync(quiet, MaxWait, cancellationToken).ConfigureAwait(false);
-                CapturedImage image = await display.CaptureAsync(surface, cancellationToken).ConfigureAwait(false);
-                using OwnedFd pixels = image.Pixels;
-                return (await Task.Run(() => Encode(image), cancellationToken).ConfigureAwait(false), isQuiet);
+                isQuiet = quiet == TimeSpan.Zero || await display.WaitUntilQuietAsync(quiet, MaxWait, cancellationToken).ConfigureAwait(false);
+                image = await display.CaptureAsync(surface, cancellationToken).ConfigureAwait(false);
             }
+            return new ScreenPicture(image, isQuiet, _turn);
         }
-        finally
+        catch
         {
+            image?.Pixels.Dispose();
             _turn.Release();
+            throw;
         }
     }
+}
 
-    private static byte[] Encode(CapturedImage image)
+/// <summary>A picture of the screen.</summary>
+/// <param name="image">Its pixels, which it owns.</param>
+/// <param name="isQuiet">Whether the screen was quiet.</param>
+/// <param name="turn">What it releases at its end.</param>
+internal sealed class ScreenPicture(CapturedImage image, bool isQuiet, SemaphoreSlim turn) : IDisposable
+{
+    internal bool IsQuiet => isQuiet;
+
+    /// <summary>Writes the picture as a PNG file. Only a small part of it is in memory at a time, so a slow reader costs nothing.</summary>
+    /// <param name="output">Where to write it. When nobody reads it any more, the rest is left out.</param>
+    /// <param name="cancellationToken">Ends it.</param>
+    internal async Task WriteAsync(PipeWriter output, CancellationToken cancellationToken)
     {
-        using var writer = new PngWriter(image.Width, image.Height);
+        using var writer = new PngWriter(output, image.Width, image.Height);
         byte[] line = new byte[image.Width * 4];
         for (int y = 0; y < image.Height; y++)
         {
@@ -58,10 +74,21 @@ internal sealed class ScreenPictures(Func<string, int, CancellationToken, Task<I
             {
                 if (LinuxIO.PRead(file.Fd, line, (long)y * image.Stride).ThrowIfError("read the picture") != line.Length) throw new InvalidDataException("The picture of the display ends too early.");
             }
-            Span<byte> row = writer.Row;
-            for (int source = 0, target = 0; source < line.Length; source += 4, target += 3) (row[target], row[target + 1], row[target + 2]) = (line[source + 2], line[source + 1], line[source]);
-            writer.WriteRow();
+            Convert(line, writer.Row);
+            if (writer.WriteRow() && (await output.FlushAsync(cancellationToken).ConfigureAwait(false)).IsCompleted) return;
         }
-        return writer.Complete();
+        writer.Complete();
+        await output.FlushAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public void Dispose()
+    {
+        image.Pixels.Dispose();
+        turn.Release();
+    }
+
+    private static void Convert(ReadOnlySpan<byte> line, Span<byte> row)
+    {
+        for (int source = 0, target = 0; source < line.Length; source += 4, target += 3) (row[target], row[target + 1], row[target + 2]) = (line[source + 2], line[source + 1], line[source]);
     }
 }

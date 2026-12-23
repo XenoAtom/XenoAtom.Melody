@@ -2,31 +2,46 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
 
 namespace XenoAtom.Qmp;
 
-/// <summary>Writes a PNG file with 8 bits for red, green and blue, row by row. The service <c>melody.devlink</c> compiles this file too.</summary>
+/// <summary>
+/// Writes a PNG file with 8 bits for red, green and blue, row by row and in parts, so that a large picture does not have to wait in memory. The service <c>melody.devlink</c> compiles this
+/// file too.
+/// </summary>
 internal sealed class PngWriter : IDisposable
 {
+    /// <summary>When a part of the picture is written. It is larger by what one row adds.</summary>
+    private const int PartLength = 32 * 1024;
+
     private static readonly uint[] s_crcTable = CreateCrcTable();
 
-    private readonly int _width, _height;
+    private readonly IBufferWriter<byte> _output;
 
     /// <summary>The filter of the row, which is 0 for none, and its pixels.</summary>
     private readonly byte[] _row;
 
-    private readonly MemoryStream _data;
+    /// <summary>The compressed rows of the next part.</summary>
+    private readonly MemoryStream _part = new();
     private readonly ZLibStream _compressor;
 
-    internal PngWriter(int width, int height)
+    /// <summary>Begins the file.</summary>
+    internal PngWriter(IBufferWriter<byte> output, int width, int height)
     {
-        _width = width;
-        _height = height;
+        _output = output;
         _row = new byte[1 + width * 3];
-        _data = new MemoryStream((int)Math.Clamp((long)height * _row.Length / 2, 256, 1024 * 1024));
-        _compressor = new ZLibStream(_data, CompressionLevel.Fastest, leaveOpen: true);
+        _compressor = new ZLibStream(_part, CompressionLevel.Fastest, leaveOpen: true);
+
+        output.Write(Signature);
+        Span<byte> header = stackalloc byte[13]; // The last three are 0: the usual compression and filter, and no interlace.
+        BinaryPrimitives.WriteInt32BigEndian(header, width);
+        BinaryPrimitives.WriteInt32BigEndian(header[4..], height);
+        header[8] = 8; // Bits for each color
+        header[9] = 2; // Red, green and blue
+        WriteChunk("IHDR"u8, header);
     }
 
     /// <summary>Gets the first bytes of each PNG file.</summary>
@@ -35,51 +50,54 @@ internal sealed class PngWriter : IDisposable
     /// <summary>Gets the pixels of the next row, which the caller fills: red, green and blue. They still have the values of the row before.</summary>
     internal Span<byte> Row => _row.AsSpan(1);
 
-    /// <summary>Writes <see cref="Row"/>.</summary>
-    internal void WriteRow() => _compressor.Write(_row);
+    /// <summary>Adds <see cref="Row"/> to the picture.</summary>
+    /// <returns><see langword="true"/> when a part is in the output now, which the caller can send before the next row.</returns>
+    internal bool WriteRow()
+    {
+        _compressor.Write(_row);
+        if (_part.Length < PartLength) return false;
+        WritePart();
+        return true;
+    }
 
     /// <summary>Ends the file after its last row.</summary>
-    internal byte[] Complete()
+    internal void Complete()
     {
         _compressor.Dispose();
-        ReadOnlySpan<byte> data = _data.GetBuffer().AsSpan(0, (int)_data.Length);
-        var result = new byte[Signature.Length + (12 + 13) + (12 + data.Length) + 12];
-        Signature.CopyTo(result);
-        Span<byte> rest = result.AsSpan(Signature.Length);
-
-        Span<byte> header = stackalloc byte[13]; // The last three are 0: the usual compression and filter, and no interlace.
-        BinaryPrimitives.WriteInt32BigEndian(header, _width);
-        BinaryPrimitives.WriteInt32BigEndian(header[4..], _height);
-        header[8] = 8; // Bits for each color
-        header[9] = 2; // Red, green and blue
-        rest = WriteChunk(rest, "IHDR"u8, header);
-        rest = WriteChunk(rest, "IDAT"u8, data);
-        WriteChunk(rest, "IEND"u8, []);
-        return result;
+        if (_part.Length > 0) WritePart();
+        WriteChunk("IEND"u8, []);
     }
 
     public void Dispose()
     {
         _compressor.Dispose();
-        _data.Dispose();
+        _part.Dispose();
     }
 
-    internal static uint ComputeCrc32(ReadOnlySpan<byte> data)
+    internal static uint ComputeCrc32(ReadOnlySpan<byte> data) => AddToCrc32(0xFFFFFFFFu, data) ^ 0xFFFFFFFFu;
+
+    private static uint AddToCrc32(uint crc, ReadOnlySpan<byte> data)
     {
-        uint crc = 0xFFFFFFFFu;
         foreach (byte value in data) crc = s_crcTable[(crc ^ value) & 0xFF] ^ (crc >> 8);
-        return crc ^ 0xFFFFFFFFu;
+        return crc;
     }
 
-    /// <summary>Writes a part of the file.</summary>
-    /// <returns>What is left of the destination.</returns>
-    private static Span<byte> WriteChunk(Span<byte> destination, scoped ReadOnlySpan<byte> type, scoped ReadOnlySpan<byte> content)
+    /// <summary>Writes what is compressed. A PNG file can have its picture in any number of such chunks.</summary>
+    private void WritePart()
     {
-        BinaryPrimitives.WriteInt32BigEndian(destination, content.Length);
-        type.CopyTo(destination[4..]);
-        content.CopyTo(destination[8..]);
-        BinaryPrimitives.WriteUInt32BigEndian(destination[(8 + content.Length)..], ComputeCrc32(destination.Slice(4, 4 + content.Length)));
-        return destination[(12 + content.Length)..];
+        WriteChunk("IDAT"u8, _part.GetBuffer().AsSpan(0, (int)_part.Length));
+        _part.SetLength(0);
+    }
+
+    private void WriteChunk(ReadOnlySpan<byte> type, ReadOnlySpan<byte> content)
+    {
+        Span<byte> number = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32BigEndian(number, content.Length);
+        _output.Write(number);
+        _output.Write(type);
+        _output.Write(content);
+        BinaryPrimitives.WriteUInt32BigEndian(number, AddToCrc32(AddToCrc32(0xFFFFFFFFu, type), content) ^ 0xFFFFFFFFu);
+        _output.Write(number);
     }
 
     private static uint[] CreateCrcTable()

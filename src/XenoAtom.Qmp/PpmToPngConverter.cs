@@ -291,7 +291,8 @@ public static class PpmToPngConverter
 
     private static byte[] EncodeRgbPng(int width, int height, int maxVal, ReadOnlySpan<byte> pixels)
     {
-        using var writer = new PngWriter(width, height);
+        var output = new ArrayBufferWriter<byte>();
+        using var writer = new PngWriter(output, width, height);
         int samples = width * 3;
         for (int y = 0; y < height; y++)
         {
@@ -321,6 +322,7 @@ public static class PpmToPngConverter
             }
             writer.WriteRow();
         }
-        return writer.Complete();
+        writer.Complete();
+        return output.WrittenSpan.ToArray();
     }
 }

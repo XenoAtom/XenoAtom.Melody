@@ -266,20 +266,23 @@ internal sealed class DevlinkServer
             return;
         }
 
-        byte[] png;
+        ScreenPicture picture;
         try
         {
-            (png, bool isQuiet) = await _pictures.TakeAsync(surface, TimeSpan.FromMilliseconds(quiet ?? 0), context.RequestAborted).ConfigureAwait(false);
-            if (quiet is not null) context.Response.Headers[QuietHeader] = isQuiet ? "true" : "false";
+            picture = await _pictures.TakeAsync(surface, TimeSpan.FromMilliseconds(quiet ?? 0), context.RequestAborted).ConfigureAwait(false);
         }
         catch (JsonRpcException exception) when (!context.RequestAborted.IsCancellationRequested)
         {
             await AnswerAsync(context, exception.Code == JsonRpcErrorCodes.NotFound ? StatusCodes.Status404NotFound : StatusCodes.Status503ServiceUnavailable, exception.Message).ConfigureAwait(false);
             return;
         }
-        context.Response.ContentType = "image/png";
-        context.Response.ContentLength = png.Length;
-        await context.Response.Body.WriteAsync(png, context.RequestAborted).ConfigureAwait(false);
+        using (picture)
+        {
+            context.Response.ContentType = "image/png";
+            if (quiet is not null) context.Response.Headers[QuietHeader] = picture.IsQuiet ? "true" : "false";
+            await context.Response.StartAsync(context.RequestAborted).ConfigureAwait(false); // An error from here on ends the connection, because no message can follow a part of a picture.
+            await picture.WriteAsync(context.Response.BodyWriter, context.RequestAborted).ConfigureAwait(false);
+        }
 
         bool TryGetNumber(string name, out int? number)
         {

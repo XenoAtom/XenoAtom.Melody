@@ -9,32 +9,40 @@ using XenoAtom.Melody.Contracts;
 
 namespace XenoAtom.Melody.Remote.Tests;
 
-/// <summary>A display with a screen of 3 x 2 pixels and the surface 7. Its pictures are real files, so they need Linux.</summary>
-internal sealed class FakeDisplay : IDisplay
+/// <summary>A display with a screen and the surface 7. Its pictures are real files, so they need Linux.</summary>
+internal sealed class FakeDisplay(int width = 3, int height = 2) : IDisplay
 {
-    private const int Width = 3, Height = 2, Stride = 16;
+    private readonly int _stride = width * 4 + 4;
 
     /// <summary>Gets or sets whether the screen comes to rest.</summary>
     internal bool IsQuiet { get; set; } = true;
 
+    /// <summary>Gets or sets whether the last pixel of a picture is missing.</summary>
+    internal bool IsCut { get; set; }
+
     /// <summary>Gets what the PC has asked for.</summary>
     internal ConcurrentQueue<string> Calls { get; } = [];
 
-    /// <summary>Gets the red, green and blue of a pixel.</summary>
-    internal static (byte Red, byte Green, byte Blue) GetPixel(int? surface, int x, int y) => ((byte)(surface ?? 1), (byte)(100 + x), (byte)(200 + y));
+    /// <summary>Gets the red, green and blue of a pixel. Green and blue have no pattern, so a picture stays large in a PNG file.</summary>
+    internal static (byte Red, byte Green, byte Blue) GetPixel(int? surface, int x, int y)
+    {
+        uint value = (uint)(x * 73856093 ^ y * 19349663) * 2654435761;
+        return ((byte)(surface ?? 1), (byte)(value >> 24), (byte)(value >> 16));
+    }
 
     public Task<CapturedImage> CaptureAsync(int? surface, CancellationToken cancellationToken)
     {
         Calls.Enqueue($"capture {surface}");
         if (surface is not (null or 7)) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"There is no surface {surface}.");
-        byte[] pixels = new byte[Stride * Height];
-        for (int y = 0; y < Height; y++)
+        byte[] pixels = new byte[_stride * height];
+        for (int y = 0; y < height; y++)
         {
-            for (int x = 0; x < Width; x++) (pixels[y * Stride + x * 4 + 2], pixels[y * Stride + x * 4 + 1], pixels[y * Stride + x * 4]) = GetPixel(surface, x, y);
+            for (int x = 0; x < width; x++) (pixels[y * _stride + x * 4 + 2], pixels[y * _stride + x * 4 + 1], pixels[y * _stride + x * 4]) = GetPixel(surface, x, y);
         }
+        if (IsCut) pixels = pixels[..^8];
         OwnedFd file = MemFd.Create("picture"u8, MemFdFlags.CloExec).ThrowIfError("create a memory file");
         using (FdLease lease = file.Borrow()) Assert.AreEqual(pixels.Length, LinuxIO.Write(lease.Fd, pixels).ThrowIfError("write the picture"));
-        return Task.FromResult(new CapturedImage(Width, Height, Stride, 0x34325258, file));
+        return Task.FromResult(new CapturedImage(width, height, _stride, 0x34325258, file));
     }
 
     public Task<bool> WaitUntilQuietAsync(TimeSpan quiet, TimeSpan timeout, CancellationToken cancellationToken)
@@ -58,10 +66,14 @@ internal sealed class FakeInput : IInput
     /// <summary>Gets what the PC has done.</summary>
     internal ConcurrentQueue<string> Calls { get; } = [];
 
+    /// <summary>Gets or sets whether the service answers. It fails at the first question otherwise.</summary>
+    internal bool Answers { get; set; } = true;
+
     /// <summary>Gets or sets a call that fails, by the begin of its text.</summary>
     internal string? Failing { get; set; }
 
-    public Task<InputDevice[]> ListDevicesAsync(CancellationToken cancellationToken) => Task.FromResult<InputDevice[]>([]);
+    public Task<InputDevice[]> ListDevicesAsync(CancellationToken cancellationToken) =>
+        Answers ? Task.FromResult<InputDevice[]>([]) : throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The input is gone.");
 
     public IAsyncEnumerable<InputEvent> ReadEventsAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
 
