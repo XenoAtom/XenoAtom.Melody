@@ -594,7 +594,7 @@ public sealed class ServiceSandboxTests
     {
         File.WriteAllText("/tmp/of-the-machine", "");
         using Service service = Start(new());
-        string folder = AppContext.BaseDirectory.TrimEnd('/');
+        const string folder = $"/melody/services/{Id}";
         // Everything that is mounted. The directories above are empty, and cannot be listed either.
         string[] mounts = service.Mounts("/");
         TestContext.WriteLine(string.Join(' ', mounts));
@@ -602,7 +602,8 @@ public sealed class ServiceSandboxTests
         CollectionAssert.IsSubsetOf(new[] { folder, "/usr/dotnet", "/tmp", "/proc" }, mounts);
         foreach (string directory in new[] { "/", "/dev", "/sys" }) Assert.AreEqual(Denied, service.Ask($"open {directory} 0"), directory);
         Assert.AreEqual("", service.Ask("list /tmp"));
-        Assert.AreEqual(NotFound, service.Ask("open /melody 0"));
+        foreach (string path in new[] { "/melody/bin", "/mnt", AppContext.BaseDirectory }) Assert.AreEqual(NotFound, service.Ask($"open {path} 0"), path);
+        Assert.AreEqual(Denied, service.Ask("open /melody/services 0"));
         Assert.AreEqual(NotFound, service.Ask($"open {_state} 0"), "Without the right there is no state directory.");
         Assert.IsFalse(Directory.Exists($"{_state}/{Id}"));
 
@@ -636,6 +637,16 @@ public sealed class ServiceSandboxTests
     [DataRow("program")]
     [DataRow("")]
     public void WrongEntry_IsRefused(string entry) => Assert.ThrowsExactly<ArgumentException>(() => Start(new(), entry: entry));
+
+    [TestMethod]
+    [DataRow("/")]
+    [DataRow("/mnt")]
+    [DataRow("/mnt/os")]
+    [DataRow("/mnt/os/")]
+    [DataRow("/usr/..")]
+    [DataRow("tests")]
+    [DataRow("")]
+    public void WrongFolder_IsRefused(string folder) => Assert.ThrowsExactly<ArgumentException>(() => Start(new(), folder: folder));
 
     [TestMethod]
     public void FolderBehindALink_IsRefused()

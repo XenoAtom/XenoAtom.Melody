@@ -372,7 +372,7 @@ internal sealed class ComponentFileView : IDisposable
         return path;
     }
 
-    private static bool IsBeneath(string path, string directory) =>
+    internal static bool IsBeneath(string path, string directory) =>
         path.StartsWith(directory, StringComparison.Ordinal) && (path.Length == directory.Length || path[directory.Length] == '/');
 
     private enum FileKind

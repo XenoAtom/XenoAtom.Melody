@@ -13,7 +13,10 @@ internal sealed class ServiceLaunchSpec
     /// <summary>Gets the id of the service.</summary>
     internal required string Id { get; init; }
 
-    /// <summary>Gets the folder of the service. It can read and execute the files in it. No part of the path can be a link.</summary>
+    /// <summary>
+    /// Gets the folder of the service in the generation. No part of the path can be a link. The service can read and execute the files in
+    /// it, and finds them in <c>/melody/services/&lt;id&gt;</c>.
+    /// </summary>
     internal required string Folder { get; init; }
 
     /// <summary>Gets the file name of the assembly to start, in <see cref="Folder"/>.</summary>
