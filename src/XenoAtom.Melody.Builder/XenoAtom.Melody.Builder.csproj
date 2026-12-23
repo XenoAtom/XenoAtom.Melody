@@ -13,6 +13,7 @@
     <InternalsVisibleTo Include="XenoAtom.Melody.VmTests" />
     <Compile Include="..\XenoAtom.Melody.Sdk\AssemblyFile.cs" Link="Image\AssemblyFile.cs" />
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Remote\XenoAtom.Melody.Remote.csproj" />
     <PackageReference Include="LibObjectFile" />
     <PackageReference Include="LTRData.DiscUtils.Core" />
     <PackageReference Include="LTRData.DiscUtils.Fat" />

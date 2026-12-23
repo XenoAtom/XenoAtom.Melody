@@ -25,6 +25,7 @@ using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Builder.Runtime;
 using XenoAtom.Melody.Builder.Substrate;
+using XenoAtom.Melody.Remote;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Storage;
 using XenoAtom.UnixTools;
@@ -106,6 +107,11 @@ public sealed class MelodyDevOptions
 
     /// <summary>Gets or sets what the VM reaches. Defaults to <see cref="VmNetwork.Full"/>.</summary>
     public VmNetwork Network { get; set; } = VmNetwork.Full;
+
+    /// <summary>
+    /// Gets or sets the name of the VM for the command <c>melody</c> and in its network. By default, it is <c>melody-vm</c>, or <c>melody-vm-2</c> and so on while another VM has this name.
+    /// </summary>
+    public string? MachineName { get; set; }
 
     /// <summary>
     /// Gets or sets an optional raw disk image path to attach via <c>virtio-blk-pci</c>.
@@ -250,7 +256,7 @@ public static class MelodyDevOrchestrator
     private const string DevGenerationPrefix = "dev";
 
     // Only an image for a real machine is without them.
-    private const string DevArguments = "melody.mode=dev melody.dev_channel=1 melody.name=melody-vm";
+    private const string DevArguments = $"melody.mode=dev melody.dev_channel=1 melody.name={DevMachine.DefaultName}";
 
     /// <summary>
     /// Minimal Alpine packages included in the tiny Stage 1 boot <c>initramfs.cpio.zst</c> so NativeAOT
@@ -340,7 +346,12 @@ public static class MelodyDevOrchestrator
             return 0;
         }
 
-        var launch = await PrepareLaunchAsync(options, image, output, error, logger, cancellationToken).ConfigureAwait(false);
+        // Only a development image lets this PC in, and only over a network card.
+        DevMachine? machine = options.StandardMode || options.Network == VmNetwork.None
+            ? null
+            : DevMachine.Pair(options.MachineName, ResolveVmStateDirectory(options, QemuProfileOptions.DetectCurrentHostPlatform()), new DeviceStore(), PcKey.LoadOrCreate());
+        if (machine is not null) options.MachineName = machine.Name;
+        var launch = await PrepareLaunchAsync(options, image, output, error, logger, cancellationToken, profile => machine?.Configure(profile)).ConfigureAwait(false);
         if (launch is null)
         {
             return 1;
@@ -355,6 +366,9 @@ public static class MelodyDevOrchestrator
         {
             output.WriteLine($"  Dev channel: {plan.DevChannelEndpoint}");
         }
+        output.WriteLine(machine is null
+            ? "  Machine:     the command melody does not reach it"
+            : $"  Machine:     {machine.Name}, for example: melody services --device {machine.Name}");
         output.WriteLine("Press Ctrl+C or close the QEMU window to stop.");
         output.WriteLine(new string('-', 72));
 
@@ -362,6 +376,7 @@ public static class MelodyDevOrchestrator
         runner.Start(
             onStandardOutput: line => output.WriteLine($"[qemu] {line}"),
             onStandardError: line => error.WriteLine($"[qemu] {line}"));
+        if (runner.ProcessId is { } processId) machine?.Save(plan, processId);
 
         using var serialCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var serialTask = StreamSerialConsoleAsync(plan.SerialEndpoint, output, serialCts.Token);
@@ -586,6 +601,7 @@ public static class MelodyDevOrchestrator
             qemuOptions.OsImagePath = effectiveOsImage;
             qemuOptions.DiskImagePath = diskPath;
             qemuOptions.QuietKernel = !options.VerboseKernel;
+            if (options.MachineName is { } name && name != DevMachine.DefaultName) extraCmdline += $" melody.name={name}"; // The last one counts.
             qemuOptions.ExtraKernelCommandLine = AppendExtraKernelArguments(extraCmdline, options);
         }
 
