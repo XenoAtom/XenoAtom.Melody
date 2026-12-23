@@ -121,6 +121,7 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
             case "fail": throw new FormatException("not for the caller");
             case "error": throw new JsonRpcException(7, "for the caller");
             case "block": Thread.Sleep(150); return "";
+            case "hang": new ManualResetEventSlim().Wait(CancellationToken.None); return "";
             case "hour": await Task.Delay(TimeSpan.FromHours(1), time, cancellationToken); return "over";
             case "wait": await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken); return "";
             case "ignore": await _never.Task; return "";
