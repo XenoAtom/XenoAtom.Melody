@@ -51,7 +51,7 @@ The new project `src/XenoAtom.Melody.Image` has no code, only attributes and the
 | Attribute | Properties | Meaning |
 | :--- | :--- | :--- |
 | `[Target(name, services…)]` | `Includes`, `Required` | A named list of services. When a `Required` one fails, the generation is bad. |
-| `[Grant(id)]` | `Uid`, `Devices`, `KernelRights`, `Contracts`, `ListenPorts`, `CreateScopes`, `MemoryMiB`, `Processes`, `CpuPercent`, `OpenFiles` | The most this service can get. `Contracts` contains `"melody.time"` or `"melody.time:set"`. |
+| `[Grant(id)]` | `Uid`, `Devices`, `KernelRights`, `Contracts`, `ListenPorts`, `CreateScopes`, `MemoryMiB`, `Processes`, `CpuPercent`, `OpenFiles` | The most this service can get. `Contracts` contains `"melody.time"` or `"melody.time/set"`. |
 
 A service *requests* (its own attributes, plan 4), the image *grants*. A service gets what is in both. The attributes are in `XenoAtom.Melody/Services/`, because the builder reads them from the compiled assembly with the reader of plan 4.
 

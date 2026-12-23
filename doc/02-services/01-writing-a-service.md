@@ -1,0 +1,430 @@
+# 01 — Writing a Service in C#
+
+A service is a process that offers something to the other programs of the machine: the time, the network, the settings. You write a C# interface, a class and one line in `Program.cs`. The build writes the rest, and a normal test runs the service on your PC, also on Windows, without a machine.
+
+> [!NOTE]
+> Today a service runs only in its tests. No image starts one yet.
+
+A service has three projects. This guide builds a small clock, which is complete in [`samples/Clock`](../../samples/Clock).
+
+| Project | Contains | Who needs it |
+| :--- | :--- | :--- |
+| `Clock.Contracts` | The interface `IClock` and its types | The service, and each program that calls it |
+| `Clock.Service` | The class `ClockService` and `Program.cs` | The machine |
+| `Clock.Tests` | Normal MSTest tests | You |
+
+## In Ten Minutes
+
+### 1. The contract
+
+A contract is an interface with `[MelodyContract]`: its name, and its [version](#versions-of-a-contract).
+
+```csharp
+using System.Text.Json.Serialization;
+
+namespace Clock.Contracts;
+
+/// <summary>The right time, also when the clock of the machine is wrong.</summary>
+[MelodyContract("sample.clock", 1, Json = typeof(ClockJson))]
+public interface IClock
+{
+    /// <summary>Gets the state of the clock.</summary>
+    [Idempotent]
+    Task<ClockState> GetStateAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Sets the time by hand, until the clock synchronizes itself again.</summary>
+    [RequiresPermission("set", PermissionLevel.Restricted)]
+    Task SetTimeAsync(DateTimeOffset time, CancellationToken cancellationToken = default);
+
+    /// <summary>Gives the state now, then each time it changes.</summary>
+    [Idempotent]
+    IAsyncEnumerable<ClockState> WatchStateAsync(CancellationToken cancellationToken = default);
+}
+
+public sealed record ClockState(TimeSpan Offset, bool IsSynchronized);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
+[JsonSerializable(typeof(ClockState))]
+public sealed partial class ClockJson : JsonSerializerContext;
+```
+
+- Names, such as `sample.clock`, have at least two words with dots between them, in lowercase letters, digits and hyphens. This is also true for services and conditions.
+- Each method returns a `Task`, a `Task<T>` or an `IAsyncEnumerable<T>`, and its last parameter is a `CancellationToken`.
+- `ClockJson` lists the types of the contract. When one is missing, the error of the build contains the line to add. A contract that uses only simple types, such as `string`, `int` or `DateTimeOffset`, needs neither this class nor `Json = …`.
+
+The project `Clock.Contracts.csproj`:
+
+```xml
+<Project>
+  <Import Project="../../../src/XenoAtom.Melody.Sdk/Sdk/Sdk.props" />
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+
+  <Import Project="../../../src/XenoAtom.Melody.Sdk/Sdk/Sdk.targets" />
+</Project>
+```
+
+The two imports are the SDK for services. It exists only inside of this repository for now, so put your three projects beside the clock, in `samples/<Name>/`: the paths in this guide are then the same. The namespaces `XenoAtom.Melody.Services`, `XenoAtom.JsonRpc` and `XenoAtom.Logging` need no `using` in a project with this SDK.
+
+### 2. The service
+
+The class implements the contract. Its constructor and its attributes say what it uses, and nothing else does:
+
+```csharp
+using Clock.Contracts;
+
+namespace Clock.Service;
+
+[MelodyService("sample.clock", Start = ServiceStart.Boot)]
+[SetsCondition("clock.synchronized")]
+[ServiceLimits(MemoryMiB = 64)]
+internal sealed class ClockService(ServiceContext context, TimeProvider time, ISampleNetwork network) : IClock, IServiceStart
+{
+    private readonly Watched<ClockState> _state = new(new(TimeSpan.Zero, IsSynchronized: false));
+
+    // The service is ready when this method returns.
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        context.RunInBackground(SynchronizeAsync);
+        return Task.CompletedTask;
+    }
+
+    public Task<ClockState> GetStateAsync(CancellationToken cancellationToken) => Task.FromResult(_state.Value);
+
+    public Task SetTimeAsync(DateTimeOffset now, CancellationToken cancellationToken) => SetAsync(now, isSynchronized: false, cancellationToken);
+
+    public IAsyncEnumerable<ClockState> WatchStateAsync(CancellationToken cancellationToken) => _state.WatchAsync(cancellationToken);
+
+    // The network may come late, go away and come back. Nothing waits for it.
+    private async Task SynchronizeAsync(CancellationToken stopping)
+    {
+        await foreach (NetworkState state in network.WatchStateAsync(stopping))
+        {
+            if (state.IsOnline) await SetAsync(await network.AskTimeAsync(stopping), isSynchronized: true, stopping);
+        }
+    }
+
+    private Task SetAsync(DateTimeOffset now, bool isSynchronized, CancellationToken cancellationToken)
+    {
+        _state.Value = new(now - time.GetUtcNow(), isSynchronized);
+        context.Log.Info($"The time is {now}");
+        return context.SetConditionAsync("clock.synchronized", isSynchronized, cancellationToken);
+    }
+}
+```
+
+The whole `Program.cs`:
+
+```csharp
+using Clock.Service;
+
+return await MelodyHost.RunAsync<ClockService>(args);
+```
+
+The project `Clock.Service.csproj` has the same two imports, and between them:
+
+```xml
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>MelodyService</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Clock.Contracts/Clock.Contracts.csproj" />
+  </ItemGroup>
+```
+
+### 3. The test
+
+`TestMachine` runs the real service, with its own thread, the real calls, permissions and JSON. Only the sockets are replaced by memory. The test provides the other services that the constructor asks for:
+
+```csharp
+[TestMethod]
+public async Task Clock_IsSynchronizedWhenTheNetworkArrives()
+{
+    await using TestMachine machine = await TestMachine.StartAsync<ClockService>(provide: _network);
+    IClock clock = machine.Open<IClock>();
+    Assert.IsFalse((await clock.GetStateAsync()).IsSynchronized);
+
+    _network.GoOnline();
+
+    await machine.WaitForConditionAsync("clock.synchronized");
+    Assert.IsTrue((await clock.GetStateAsync()).IsSynchronized);
+}
+```
+
+`_network` is a `FakeNetwork`, a class of the test that implements `ISampleNetwork`. The project `Clock.Tests.csproj` is a normal one:
+
+```xml
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MSTest" />
+    <ProjectReference Include="../Clock.Service/Clock.Service.csproj" />
+    <ProjectReference Include="../../../src/XenoAtom.Melody.Services.Testing/XenoAtom.Melody.Services.Testing.csproj" />
+  </ItemGroup>
+</Project>
+```
+
+The file with the tests needs `using XenoAtom.Melody.Services.Testing;`. The class of a service is `internal`, and the tests see it when their project is called `Clock.Tests` or `Clock.Service.Tests`.
+
+```sh
+dotnet test samples/Clock/Clock.Tests
+```
+
+### 4. What the build writes
+
+`service.json` appears beside the assembly. It tells the machine what the service offers and what it asks for. You never edit it:
+
+```json
+{
+  "format": 1,
+  "id": "sample.clock",
+  "version": "1.0.0",
+  "entry": "Clock.Service.dll",
+  "start": "boot",
+  "provides": [
+    {
+      "contract": "sample.clock",
+      "version": "1.0",
+      "hash": "sha256:40860a06e99d3fa63e4ae73bc5d9b6b2960b13e045b9036e563f372e823fa249",
+      "permissions": {
+        "set": "restricted"
+      }
+    }
+  ],
+  "use": {
+    "contracts": [
+      {
+        "contract": "sample.network",
+        "version": "1.0",
+        "permissions": [
+          "ask-time"
+        ]
+      }
+    ]
+  },
+  "sets": [
+    "clock.synchronized"
+  ],
+  "limits": {
+    "memoryMiB": 64
+  }
+}
+```
+
+- `version` is the `<Version>` of the project.
+- The permission `ask-time` is there because the code calls `AskTimeAsync`, which needs it. The build finds each such call, also in the libraries that the service brings along. So you neither forget a permission nor ask for too much.
+
+## The Life of a Service
+
+| Moment | What happens |
+| :--- | :--- |
+| Start | The constructor runs, then `IServiceStart.StartAsync` if the class has it. When it returns, the service is ready and gets its first call. When it fails, the start has failed. |
+| Work | Calls arrive. `context.RunInBackground` runs work beside them. |
+| Stop | The clients are disconnected, and all tokens are cancelled. The calls and the work in the background have two seconds to end. Then `IServiceStop.StopAsync` runs, which can still call other services, then `Dispose`. |
+| Failure | An exception in `RunInBackground` or in an `async void` method ends the process, and System starts it again: a service that starts again is better than half a service. An exception in a call ends only this call. |
+
+- **Do not wait for another service in `StartAsync`.** Use `RunInBackground`. The machine starts faster, and it works when the other service does not.
+- **A crash runs no code.** Nothing important may depend on `StopAsync`.
+- The process ends with the code 0 after a stop and 1 after a failure. It is 2 when somebody starts the program by hand, which only prints a hint.
+
+## One Thread
+
+A service has one thread. **Two methods never run at the same time**: between two `await`, nothing else changes a field. Most services need no lock.
+
+The other side of it: code that takes long holds up everything else. This is a computation, a `Thread.Sleep`, or the synchronous access to a large file. Give it to `Task.Run`:
+
+```csharp
+byte[] hash = await Task.Run(() => ComputeHash(file), cancellationToken);
+_hashes.Add(name, hash);   // On the thread of the service again
+```
+
+- Calls overlap at an `await`. So check a field again after an `await`, when another call can have changed it.
+- Do not write `ConfigureAwait(false)` in the class of a service: the code after it is on another thread.
+- Something that blocks the service for 100 ms or more is a warning in the log. In a development image and in a test, it has the name of the method.
+- Use the parameter `TimeProvider`, or `context.Time`, for everything that waits: `Task.Delay(delay, time, cancellationToken)`. A test can then move the time.
+
+## What a Service Asks For
+
+A constructor parameter can be:
+
+| Parameter | What it is |
+| :--- | :--- |
+| `ServiceContext` | The id, the log, the state directory, the token `Stopping`, `RunInBackground`, the conditions |
+| `TimeProvider` | The clock. Its timers fire on the thread of the service. |
+| A contract, such as `ISampleNetwork` | Another service |
+| A contract with a question mark, such as `ISettings?` | Another service, or `null` when the machine does not have it |
+| `MelodyClient` | The same as `context.Melody`, for [several calls at once](#several-calls-at-once) |
+
+The attributes of the class ask for the rest. A service gets nothing that it does not ask for:
+
+| Attribute | Meaning |
+| :--- | :--- |
+| `[MelodyService("id", Start = ServiceStart.Boot)]` | The id of the service. It starts with the machine, or with `ServiceStart.Demand`, the default, at the first call. |
+| `[UseStateDirectory]` | A private directory that stays when the service starts again or is updated: `context.StateDirectory` |
+| `[UseNetwork(Listen = [443])]` | The network of the machine, and the ports to listen on |
+| `[UseDevice("input", ReadWrite = true)]` | A class of devices |
+| `[UseKernelRight(KernelRight.SetTime)]` | One privilege of the kernel |
+| `[SetsCondition("clock.synchronized")]` | The service may set this condition with `context.SetConditionAsync` |
+| `[WaitFor("time.synchronized")]` | The service starts only when this condition is true. Rarely needed: a call to another service waits by itself. |
+| `[ServiceLimits(MemoryMiB = 64)]` | Also `Processes`, `CpuPercent` and `OpenFiles`. What is not set has the default of the image. |
+
+## Permissions
+
+`[RequiresPermission("set", PermissionLevel.Restricted)]` on a method of a contract makes the permission `sample.clock/set`. It is checked before the parameters are read, so the code of the service does nothing for it. Without the attribute, each program that may open the contract can call the method.
+
+| Level | For | Who agrees |
+| :--- | :--- | :--- |
+| `Normal` | Harmless | Nobody has to |
+| `Sensitive` | Shows something private, such as the messages of other services | The person who installs the program |
+| `Restricted` | Changes the machine, such as its clock | Only for a program from an owner that the machine trusts |
+| `Development` | Tools of developers | Exists only in a development image |
+
+`ServiceCaller.Current` says in a method who calls: `Component`, `User` and `Permissions`. No message of the caller can change it. Read it when an answer depends on the caller.
+
+## Calling Other Services
+
+A client is an object with the interface of the contract. It never needs a `Dispose`, and it never has to be opened again: the first call connects it, and also starts a service with `ServiceStart.Demand`. When the other service starts again, the client uses its new process:
+
+| Open when the other process ended | What you see |
+| :--- | :--- |
+| A call that has certainly not run | Nothing. It goes to the new process. |
+| A call or a stream with `[Idempotent]` | Nothing. It is asked again. |
+| Another call or stream | `Unavailable`. `MayHaveRun` is `true` when it may have run. |
+| Any call, when the machine refuses the connection | The reason, for example `Denied` and the missing permission |
+
+So put `[Idempotent]` on each method of your contract that can run twice without harm: usually everything that reads. An idempotent stream has to begin with the current state.
+
+A call goes to a new process only once, and a stream once until its next value. A second end of the process is `Unavailable`. So a call that crashes each process it reaches does not go on for ever.
+
+**A call has 10 seconds**, then it fails with `DeadlineExceeded`. `[Deadline(60)]` on the method changes it for all callers. The time also runs while the other service starts. Waiting for the next value of a stream has no limit.
+
+### States that change
+
+Do not make clients ask again and again. Keep the state in a `Watched<T>`, and return `WatchAsync` from a method of the contract, as the clock does. Each reader gets the state now, then the new one after a change. A slow reader gets only the latest state, so it never holds up the service. `T` is best a record: setting an equal state does nothing.
+
+### Several calls at once
+
+Calls in a group leave in one message for each service. It saves time when a method needs several answers:
+
+```csharp
+Task<DateTimeOffset> now;
+Task<string> name;
+using (context.Melody.BeginGroup())
+{
+    now = network.AskTimeAsync(cancellationToken);
+    name = settings.GetNameAsync(cancellationToken);
+}
+return $"{await name}: {await now}";
+```
+
+There must be no `await` inside of the `using`: the calls leave at its end, so it would wait for itself. The group notices this mistake, and its calls fail.
+
+### File descriptors
+
+An open file, a socket or shared memory travels as an `OwnedFd` (`XenoAtom.Linux`). The contract says how many one call can carry: `[MelodyContract("…", 1, MaxAttachments = 1)]`.
+
+- **As a parameter**, the descriptor still belongs to the caller. The method gets a copy, and disposes it.
+- **As a result**, it goes to the caller for good, who disposes it. The service must not use it any more.
+
+`context.KeepAsync(name, descriptor)` gives System a copy to hold. The next process of the service finds it with `context.TakeDescriptor(name)`, also after a crash.
+
+## Errors
+
+Throw a `JsonRpcException` for an error that the caller should understand. The message goes to the caller, so it must not contain a secret:
+
+```csharp
+throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"There is no network '{name}'.");
+```
+
+| Code (`JsonRpcErrorCodes`) | Meaning | Who throws it |
+| :--- | :--- | :--- |
+| `InvalidParams` | A parameter is missing or wrong | You, and the library |
+| `NotFound` | What the caller named does not exist | You |
+| `WrongState` | Not possible at the moment | You |
+| `Exhausted` | A limit was reached | You, and the library |
+| `Denied` | The permission in `Permission` is missing | The library |
+| `DeadlineExceeded`, `Unavailable` | Too slow, or the connection has ended. See `MayHaveRun`. | The library |
+| `InternalError` | An exception that nobody expected | The library |
+| 1 and above | The errors of your contract. Make constants for them in the project of the contract. | You |
+
+**Every other exception becomes `InternalError`.** The caller gets only a `Reference`, and the log of the service has the exception with the same reference. This is also true for the `JsonRpcException` of another service that your method called: catch it, and throw one that makes sense to your own caller.
+
+## Versions of a Contract
+
+A contract can change freely until it is published. To publish it, write its description to `contracts/sample.clock.openrpc.json` in its project, and commit the file:
+
+```sh
+dotnet build samples/Clock/Clock.Contracts
+dotnet build samples/Clock/Clock.Contracts --no-dependencies -p:UpdateContracts=true
+```
+
+Without `--no-dependencies`, the second command also publishes the contracts of the projects that this one references.
+
+From then on, the build compares the interface with this file:
+
+| Change | Result |
+| :--- | :--- |
+| A new method, a new optional parameter, a new member in an answer | `JRPC102`, until you raise `Minor`: `[MelodyContract("sample.clock", 1, Minor = 1)]` |
+| Something is removed or renamed, has another type or needs another permission, or `[Idempotent]` is gone | `JRPC101`. It needs a new version, see below. |
+| **A new value of an enum, or a new derived type, in an answer** | `JRPC101` too, because an older client cannot read it. In a parameter it is only `JRPC102`. |
+
+So use an enum in an answer only when its values will never change. For a set that grows, use a `string` and document its values.
+
+A new version is a second interface, `[MelodyContract("sample.clock", 2)]`. The class can implement both, until no program uses the old one.
+
+## Testing
+
+| `TestMachine` | What it does |
+| :--- | :--- |
+| `StartAsync<T>(provide: …)` | Starts the service, with objects that implement the contracts of its constructor |
+| `StartAsync<T>(TestMachineOptions)` | Also with another clock (`Time`), `StateDirectory`, `Descriptors`, `Version`, `IsDevelopment` and `Output` |
+| `Open<T>()` | A client with all permissions of the contract |
+| `Open<T>(permissions: ["sample.clock/set"])` | A client with only these. An empty list tests the refusal. |
+| `Open<T>(new ServiceCaller(…))` | A client that the service sees as this caller |
+| `WaitForConditionAsync`, `GetCondition` | The conditions that the service sets |
+| `RestartAsync` | Ends the service as a crash does, in the middle of its work, and starts it again |
+| `WaitForFailureAsync` | Waits until the service fails, and returns the exception |
+| `StopAsync` | Stops the service as a machine does |
+
+- The log of the service is in the output of the test.
+- Nothing waits longer than 10 seconds, except in a debugger.
+- For a clock that stands still, add the package `Microsoft.Extensions.TimeProvider.Testing` and set `Time = new FakeTimeProvider(…)`.
+- Descriptors are real only on Linux. A test that opens files or devices needs a condition such as `[OSCondition(OperatingSystems.Linux)]`.
+
+## Limits
+
+| Limit | Value |
+| :--- | ---: |
+| One message: the parameters of a call, an answer, or one value of a stream | 64 KiB |
+| Open calls, and open streams, of one client | 256, 64 |
+| Calls in one group | 64 |
+| Descriptors in one message | 253 |
+
+Send something larger as a stream, or as a descriptor of a file or of shared memory.
+
+## Errors of the Build
+
+| Code | What is wrong |
+| :--- | :--- |
+| `MEL001` | Two services in one project. A process runs one service. |
+| `MEL002` | A constructor parameter that a service cannot get |
+| `MEL003` | Warning: a call blocks the thread of the service, such as `.Result`, `.Wait()` or `Thread.Sleep` |
+| `MEL004` | `MelodyClient.Open` for a contract that is not in the constructor |
+| `MEL005` | `SetConditionAsync` without `[SetsCondition]` |
+| `MEL006` | The name of a service, a contract or a condition is not valid |
+| `MEL007` | The class cannot be a service. The message says why. |
+| `MEL101` | The project has the output type `MelodyService`, and no class with `[MelodyService]` |
+| `MEL102` | An attribute has an impossible value, such as the port 70000 |
+| `MEL103` | A contract has no description, because its project does not use the SDK |
+| `MEL104` | One permission has two levels |
+| `MEL105` | The service calls a contract that is a part of its own project. Its other side needs it too, so it belongs to a project of its own. |
+
+The codes `JRPC001` to `JRPC010` are mistakes in a contract, such as a type that cannot be sent.
