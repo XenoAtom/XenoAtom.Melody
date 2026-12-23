@@ -124,7 +124,9 @@ public sealed class SwapchainTests
                 }
                 await screen.Display.RestartAsync();
             }
-            Assert.AreEqual(1, screen.Display.OpenCount);
+
+            // The display disposes the surface of an ended connection a moment later.
+            await screen.Display.WaitForAsync(() => screen.Display.OpenCount == 1);
             await screen.Display.WaitForAsync(() => screen.Display.Surface!.AttachCount == 1);
 
             // Three images of the app and the same ones of the display.

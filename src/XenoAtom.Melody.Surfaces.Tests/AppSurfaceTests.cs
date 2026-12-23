@@ -341,7 +341,9 @@ public sealed class AppSurfaceTests
             await stop.CancelAsync();
             Assert.IsGreaterThan(100, await drawing.WaitAsync(s_timeout));
             Assert.AreEqual(1001, display.SurfaceCount);
-            Assert.AreEqual(1, display.OpenCount);
+
+            // The display disposes the surface of an ended connection a moment later.
+            await display.WaitForAsync(() => display.OpenCount == 1);
             Assert.AreEqual(3, _openDescriptors);
         }
         Assert.AreEqual(0, _openDescriptors);
