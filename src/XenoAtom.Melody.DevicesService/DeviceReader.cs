@@ -79,7 +79,7 @@ internal static class DeviceReader
     }
 
     /// <summary>Reads a file, or returns <see langword="null"/> when it is missing or empty. A device can go at any time.</summary>
-    private static string? ReadText(string folder, string file)
+    internal static string? ReadText(string folder, string file)
     {
         string path = Path.Combine(folder, file);
         try

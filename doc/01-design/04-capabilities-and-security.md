@@ -141,7 +141,7 @@ A service has no capability and no directory of the kernel, unless the policy of
 | `ReceiveCrashDumps` | | | Descriptor `coredump-socket`, `/sys/fs/cgroup` of the whole machine to read |
 | `ReadKernelCrashes` | | | `/sys/fs/pstore`, whose group becomes the one of the service, with the mode 0770: it can delete the records |
 | `LoadModules` | `CAP_SYS_MODULE` | `init_module`, `finit_module`, `delete_module` | |
-| `ManageDevices` | `CAP_CHOWN`, `CAP_FOWNER`, `CAP_DAC_OVERRIDE` | | Descriptor `uevents`, `/sys` to read, `/dev` to change owners, modes, folders and links |
+| `ManageDevices` | `CAP_CHOWN`, `CAP_FOWNER`, `CAP_DAC_OVERRIDE` | | Descriptor `uevents`, `/sys` and the names of cards in `/usr/share/hwdata` to read, `/dev` to change owners, modes, folders and links |
 
 - **Capabilities without root:** The launcher keeps the capabilities of the rights in the ambient set and drops all others from every set, the bounding set included. `no_new_privs` keeps a program from getting more.
 - **`LoadModules` is safe only with a check of the signature:** who may load any module controls the kernel. So every start of Melody has [`module.sig_enforce=1`](02-boot-and-self-hosting.md#failures-of-pid-1), and the kernel takes only modules that its own package has signed. Nobody can switch it off while the machine runs.

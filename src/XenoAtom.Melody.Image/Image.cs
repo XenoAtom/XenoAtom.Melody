@@ -17,7 +17,7 @@ using XenoAtom.Melody.Services;
 [assembly: Grant("melody.crash", Uid = 902, KernelRights = [KernelRight.ReceiveCrashDumps, KernelRight.ReadKernelCrashes], MemoryMiB = 96)]
 
 // It decompresses drivers itself. The one of a graphics card needs 30 MiB.
-[assembly: Grant("melody.devices", Uid = 903, KernelRights = [KernelRight.LoadModules, KernelRight.ManageDevices], MemoryMiB = 192)]
+[assembly: Grant("melody.devices", Uid = 903, Contracts = ["melody.log/read"], KernelRights = [KernelRight.LoadModules, KernelRight.ManageDevices], MemoryMiB = 192)]
 
 [assembly: Grant("melody.storage", Uid = 904, Contracts = ["melody.devices"], Devices = ["disks:write"], Programs = ["mkfs.fat", "mke2fs"], MemoryMiB = 128)]
 

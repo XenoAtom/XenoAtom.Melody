@@ -42,6 +42,9 @@ device_release (changes)
 device_status (reads)
   Shows whether a machine answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services. 'system' has the two copies of the system on its disk: the 'running' one, the 'default' one that starts after a reset, and in 'lastTrial' the copy that still has to prove that it works, or that has failed to. Without 'system', 'systemProblem' tells why, for example because the machine has no disk with two copies.
   - device?: string. The name of the machine. Leave it out when only one runs.
+hardware_list (reads)
+  Shows the cards of a machine and its devices at USB, with their numbers, names and drivers. 'problem' tells why one does not work: the image has no driver for it, its firmware is missing, or its driver has failed. A bridge needs no driver, and has neither.
+  - device?: string. The name of the machine. Leave it out when only one runs.
 image_deploy (changes)
   Replaces the whole system of a machine with an image from the builder: it sends the files, writes the copy of the system that does not run, restarts the machine with it, confirms it, and waits until the new copy is the 'default', because all of it has worked for about 30 seconds. This takes about a minute, and nothing on the machine can be used meanwhile, so tell the person you work for when somebody else could use it. When the new copy does not work or cannot be reached, also after the confirmation, the machine goes back to the old one by itself, and the error tells it. The answer has the copies and the time of each part. For a changed service, use service_deploy or package_install, which need no restart.
   - folder: string. The absolute path of the output folder of the builder, with image.json. 'dotnet run --project src/XenoAtom.Melody.Builder -- dev --no-run' in the sources of Melody builds one.

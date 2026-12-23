@@ -233,6 +233,7 @@ string status = await again.Console.RunAsync("status");
 | Tools | What they are for |
 | :--- | :--- |
 | `device_list`, `device_status`, `device_claim`, `device_release`, `device_power`, `device_console` | The machines that this PC knows, and who changes something on them. `device_console` also works when a VM does not answer |
+| `hardware_list` | The cards and the USB devices, and why one does not work |
 | `service_list`, `service_why`, `service_log`, `service_restart`, `service_settings`, `service_set`, `service_deploy`, `service_undeploy` | The services, and new versions of them and of System |
 | `package_list`, `package_install`, `package_remove`, `package_undo` | The [installed packages](../02-services/05-packages-and-updates.md). An agent gets the rights that a package asks for as an error, so that a person sees them first |
 | `image_deploy`, `image_rollback` | A [new image](../02-services/05-packages-and-updates.md#a-new-image) for the whole system, and the way back. Both restart the machine |

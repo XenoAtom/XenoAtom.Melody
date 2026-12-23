@@ -170,6 +170,7 @@ public sealed partial class MelodyMcpTests
         [
             ("device_list", [], ["devices"]),
             ("device_status", [], ["status"]),
+            ("hardware_list", [], ["hardware"]),
             ("service_list", [], ["services"]),
             ("service_why", new() { ["service"] = "test.good" }, ["services", "why", "test.good"]),
             ("service_settings", new() { ["service"] = "test.good" }, ["services", "settings", "test.good"]),

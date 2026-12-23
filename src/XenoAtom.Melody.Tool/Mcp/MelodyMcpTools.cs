@@ -117,6 +117,11 @@ internal sealed class MelodyMcpTools(McpMachines machines)
             return Task.FromResult(part with { Text = ToolText.Clean(part.Text) });
         }, ToolJson.Lines.ConsoleText);
 
+    [McpServerTool(Name = "hardware_list", ReadOnly = true)]
+    [Description("Shows the cards of a machine and its devices at USB, with their numbers, names and drivers. 'problem' tells why one does not work: the image has no driver for it, its firmware is missing, or its driver has failed. A bridge needs no driver, and has neither.")]
+    public Task<CallToolResult> ListHardwareAsync([Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+        RunAsync(device, machine => machine.ListHardwareAsync(cancellationToken), ToolJson.Lines.HardwareDeviceArray);
+
     [McpServerTool(Name = "service_list", ReadOnly = true)]
     [Description("Shows all services of a machine: their version, state and process, and how often each one was started again after a failure of this version.")]
     public Task<CallToolResult> ListServicesAsync([Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>

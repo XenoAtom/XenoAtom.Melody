@@ -47,6 +47,7 @@ internal static class MelodyTool
             "Commands:",
             Create("devices", "Show the machines that this PC knows, and what does not work on them", ListDevicesAsync, Options.Json, static (command, values) => command.Add("msbuild", "Write one line for each machine that answers, for the SDK", value => values["msbuild"] = value)),
             Create("status", "Show whether a machine answers, what does not work on it, and the two copies of its system", ShowStatusAsync, Options.Device | Options.Json),
+            Create("hardware", "Show the cards of a machine and its devices at USB, their drivers, and what does not work", ShowHardwareAsync, Options.Device | Options.Json),
             CreateGroup("vm", "Start and stop a virtual machine of this PC",
                 Create("start", "Start it again, and wait until it answers", StartVmAsync, Options.Device | Options.Json),
                 Create("stop", "Stop its services, and switch it off", StopVmAsync, Options.Device | Options.Force),
@@ -210,6 +211,13 @@ internal static class MelodyTool
         DeviceStatus status = await run.Choose().GetFullStatusAsync(run.CancellationToken);
         run.Write(status, ToolJson.Indented.DeviceStatus, ToolText.Format);
         return status.IsOnline ? 0 : 1;
+    }
+
+    private static async Task<int> ShowHardwareAsync(ToolRun run, Values values)
+    {
+        MelodyDevice device = await run.ConnectAsync();
+        run.Write(await device.ListHardwareAsync(run.CancellationToken), ToolJson.Indented.HardwareDeviceArray, ToolText.Format);
+        return 0;
     }
 
     private static async Task<int> StartVmAsync(ToolRun run, Values values)

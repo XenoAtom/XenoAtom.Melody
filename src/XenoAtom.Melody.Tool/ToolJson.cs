@@ -49,6 +49,7 @@ internal sealed record Screenshot(
 [JsonSerializable(typeof(DeploymentState))]
 [JsonSerializable(typeof(DeviceStatus))]
 [JsonSerializable(typeof(DeviceStatus[]))]
+[JsonSerializable(typeof(HardwareDevice[]))]
 [JsonSerializable(typeof(ImageUpdate))]
 [JsonSerializable(typeof(InstalledPackage[]))]
 [JsonSerializable(typeof(LogEntry))]

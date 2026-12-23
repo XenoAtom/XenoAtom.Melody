@@ -21,6 +21,9 @@ internal sealed class DeviceMachine
     /// <summary>Gets the folder with the modules of the running kernel.</summary>
     internal required string ModulesFolder { get; init; }
 
+    /// <summary>Gets the list with the names of all PCI devices.</summary>
+    internal string PciNamesFile { get; init; } = "/usr/share/hwdata/pci.ids";
+
     /// <summary>Gets how a module is loaded. It can take long, or never end.</summary>
     internal required Func<string, LinuxResult> LoadModule { get; init; }
 

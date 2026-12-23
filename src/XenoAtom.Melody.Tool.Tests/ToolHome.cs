@@ -37,7 +37,7 @@ internal sealed class ToolHome : IAsyncDisposable
         var update = new FakeUpdate();
         var display = new FakeDisplay();
         var input = new FakeInput();
-        PairedMachine machine = await PairedMachine.StartAsync(name, log, services, deploy, update, display, input, new FakeCrashes());
+        PairedMachine machine = await PairedMachine.StartAsync(name, log, services, deploy, update, display, input, new FakeCrashes(), new FakeDevices());
         update.Restart = machine.RestartAsync;
         var home = new ToolHome(machine, log, services, deploy, update, display, input);
         Environment.SetEnvironmentVariable(MelodyHome.Variable, machine.Folder);

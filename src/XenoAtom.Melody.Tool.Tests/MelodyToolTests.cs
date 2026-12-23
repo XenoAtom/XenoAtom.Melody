@@ -33,6 +33,20 @@ public sealed partial class MelodyToolTests
     }
 
     [TestMethod]
+    public async Task Hardware_IsShown_WithWhatDoesNotWork()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        (int exitCode, string output, _) = await ToolHome.RunAsync(["hardware"]);
+        Assert.AreEqual(0, exitCode);
+        Assert.AreEqual("""
+              8086:4660  Host Bridge
+              8086:15f3  Ethernet Controller I225-V  igc
+            ! 8086:7a70  Wi-Fi 6 AX201               no driver in this image
+            ! 046d:c52b  A keyboard              usbhid, no driver in this image
+            """.ReplaceLineEndings("\n"), output);
+    }
+
+    [TestMethod]
     public async Task Services_AreShown_AndExplained()
     {
         await using ToolHome home = await ToolHome.StartAsync();

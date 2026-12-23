@@ -29,11 +29,19 @@ public interface IDevices
 /// <summary>A device.</summary>
 /// <param name="Path">Its folder in <c>/sys</c>, which names the device, such as <c>/devices/pci0000:00/0000:00:03.0</c>. The folder of a part, such as the partition of a disk, is in the one of the whole.</param>
 /// <param name="Subsystem">The subsystem of the kernel that it belongs to, or an empty text without one.</param>
-/// <param name="Name">What the device says of itself, such as the model of a disk, or <see langword="null"/>.</param>
+/// <param name="Name">What the device says of itself, such as the model of a disk. A PCI device says nothing, and has its name from the list of all makers. <see langword="null"/> without a name.</param>
 /// <param name="Id">The maker and the model as numbers, such as <c>pci:8086:15f3</c>, or <see langword="null"/>.</param>
 /// <param name="Driver">The driver that runs it, or <see langword="null"/> without one.</param>
 /// <param name="File">Its file in <c>/dev</c>, such as <c>input/event3</c>, or <see langword="null"/> without one. It has its final owner and mode.</param>
-public sealed record DeviceEntry(string Path, string Subsystem, string? Name, string? Id, string? Driver, string? File);
+public sealed record DeviceEntry(string Path, string Subsystem, string? Name, string? Id, string? Driver, string? File)
+{
+    /// <summary>
+    /// Gets why the device does not work, for a person: "no driver in this image" or "firmware is missing: rtl_nic/rtl8125b-2.fw". <see langword="null"/> when nothing is known to be wrong.
+    /// Only the devices at PCI (<c>pci</c>) and the interfaces of those at USB (<c>usb</c>) have it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Problem { get; init; }
+}
 
 /// <summary>The types of <see cref="IDevices"/>.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]

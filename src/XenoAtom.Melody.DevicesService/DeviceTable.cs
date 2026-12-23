@@ -18,14 +18,13 @@ internal sealed class DeviceList
     internal DeviceList(IEnumerable<DeviceEntry> devices)
     {
         Devices = [.. devices.OrderBy(static device => device.Path, StringComparer.Ordinal)];
-        FitsInMessage = JsonSerializer.SerializeToUtf8Bytes(Devices, DevicesJson.Default.DeviceEntryArray).Length <= MaxBytes;
     }
 
     /// <summary>Gets the devices, sorted by their path.</summary>
     internal DeviceEntry[] Devices { get; }
 
-    /// <summary>Gets whether one message can hold all of them.</summary>
-    internal bool FitsInMessage { get; }
+    /// <summary>Gets whether one message can hold some devices.</summary>
+    internal static bool FitInMessage(DeviceEntry[] devices) => JsonSerializer.SerializeToUtf8Bytes(devices, DevicesJson.Default.DeviceEntryArray).Length <= MaxBytes;
 }
 
 /// <summary>The devices of the machine at one moment. It never changes.</summary>

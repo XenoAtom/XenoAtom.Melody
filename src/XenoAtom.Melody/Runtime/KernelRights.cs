@@ -94,6 +94,7 @@ internal static class KernelRights
             Directories =
             [
                 new("/sys"),
+                new("/usr/share/hwdata"), // The names of cards.
                 new("/dev", LandlockAccessFs.ReadDir | LandlockAccessFs.MakeDir | LandlockAccessFs.MakeSym | LandlockAccessFs.RemoveDir | LandlockAccessFs.RemoveFile),
             ],
             DescriptorName = "uevents",

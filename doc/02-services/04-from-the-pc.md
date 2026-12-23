@@ -224,6 +224,7 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image: [`
 | :--- | :--- |
 | `melody devices` | The machines that this PC knows, and what does not work on them |
 | `melody status` | The same for one machine, and the two copies of its system |
+| `melody hardware` | The cards and the USB devices, their drivers, and [why one does not work](../01-design/02-boot-and-self-hosting.md#devices-service) |
 | `melody services` | What all services do |
 | `melody services why <service>` | Why a service runs or does not run, with its last messages and its last crash |
 | `melody services log <service>` | The messages of one service |

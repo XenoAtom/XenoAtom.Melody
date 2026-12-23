@@ -117,6 +117,27 @@ internal sealed class FakeServices(FakeLog log) : IServices
     }
 }
 
+/// <summary>The devices of a small PC: a bridge, a network card that works, one without a driver, and a keyboard at USB.</summary>
+internal sealed class FakeDevices : IDevices
+{
+    private const string Usb = "/devices/pci0000:00/0000:00:14.0/usb1";
+
+    public async IAsyncEnumerable<DeviceEntry> ListAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await Task.Yield();
+        yield return new("/devices/pci0000:00/0000:00:00.0", "pci", "Host Bridge", "pci:8086:4660", null, null);
+        yield return new($"{Usb}", "usb", "xHCI Host Controller", "usb:1d6b:0002", "usb", null);
+        yield return new($"{Usb}/1-1", "usb", "A keyboard\u001b[2J", "usb:046d:c52b", "usb", null);
+        yield return new($"{Usb}/1-1/1-1:1.0", "usb", null, null, "usbhid", null);
+        yield return new($"{Usb}/1-1/1-1:1.1", "usb", null, null, null, null) { Problem = "no driver in this image" };
+        yield return new("/devices/pci0000:00/0000:00:1f.6", "pci", "Ethernet Controller I225-V", "pci:8086:15f3", "igc", null);
+        yield return new("/devices/pci0000:00/0000:00:1f.6/net/eth0", "net", null, "pci:8086:15f3", "igc", null);
+        yield return new("/devices/pci0000:00/0000:02:00.0", "pci", "Wi-Fi 6 AX201", "pci:8086:7a70", null, null) { Problem = "no driver in this image" };
+    }
+
+    public IAsyncEnumerable<DeviceEntry[]> WatchAsync(string subsystem, CancellationToken cancellationToken) => throw new NotSupportedException();
+}
+
 /// <summary>Two crashes. The machine forgets the one of the kernel as soon as somebody reads it.</summary>
 internal sealed class FakeCrashes : ICrash
 {
