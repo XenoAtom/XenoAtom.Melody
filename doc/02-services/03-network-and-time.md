@@ -1,7 +1,6 @@
 # 03 — Network and Time
 
-> [!NOTE]
-> Today both services run only in their tests. No image starts them yet.
+Both services are in the image of Melody, and start with the machine.
 
 ## The Network
 

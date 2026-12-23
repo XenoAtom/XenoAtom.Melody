@@ -204,13 +204,13 @@ There is no firewall. A port is open only when the image has granted it to a ser
 ## Steps
 
 - [x] 1. **Settings and name.** `UseSettingAttribute`, `SettingAttribute`, `PLAN008`, `StartInfo.Settings`, `ServiceContext.GetSetting`, both methods of `IServices`, `melody.set` (a list in `BootConfig`), `melody.name`. `TestMachine.StartAsync` accepts settings.
-- [ ] 2. **QEMU and harness.** `VmNetwork`, forwarded ports, `vm.GetPort`, `vm.SetCableAsync`, `dev --network`. `test.probe` gets `ConnectAsync`, `ResolveAsync`, `ListenAsync(port)` and a small DNS server for one name. *Open: `test.probe`.*
+- [x] 2. **QEMU and harness.** `VmNetwork`, forwarded ports, `vm.GetPort`, `vm.SetCableAsync`, `VmOptions.StartTime`, `vm.GetHardwareClockAsync`, `dev --network`. The probes of plan 5 get the actions `resolve`, `echo` (a TCP server), `answer-names` (a DNS server for one name) and `add-address`. `test.granted` has the network, and `test.probe` stays without it. With `melody.test_crash=service-signals`, a file in the state directory of `test.granted` kills or stops one of the two new services.
 - [x] 3. **`XenoAtom.Linux`.** `RtNetlinkConnection` sends requests and reads answers of several packets (`NLM_F_DUMP`): lists of cards, addresses and routes, `SetUp`, `ReplaceAddress`, `RemoveAddress`, `ReplaceRoute`, `RemoveRoute`. `RtNetlinkEvents` tells that cards, addresses or routes have changed. Both are apart from `RtNetlink`, which is part of PID 1. New: `Time/SystemClock.cs`.
-- [ ] 4. **Image.** `resolv.conf` and `hosts` in `/etc`, the kernel right `ManageNetwork`, the directory in `/run`, the view of services with `[UseNetwork]`.
+- [x] 4. **Image.** `resolv.conf` and `hosts` in `/etc`, the kernel right `ManageNetwork`, the directory in `/run`, the view of services with `[UseNetwork]`. The time of the image: `SOURCE_DATE_EPOCH`, or the last commit of the repository with the image project. It is in `boot-plan.json`, and a service reads it as `context.ImageTime`.
 - [x] 5. **`XenoAtom.Melody.NetworkService`** with `DhcpMessage`, `DhcpClient`, `NetworkService`, and the contract in `XenoAtom.Melody.Contracts/Network`.
 - [x] 6. **`XenoAtom.Melody.TimeService`** with `SntpMessage`, `ClockFilter`, `TimeService`, and the contract in `XenoAtom.Melody.Contracts/Time`.
-- [ ] 7. **Image declaration.** Both services in `headless`, `melody.network` also in `rescue` when plan 6 is done.
-- [ ] 8. **Documents.** New: `doc/02-services/03-network-and-time.md`. Changed: `02-boot-and-self-hosting.md` (clock, network, parameters), `04-capabilities-and-security.md` (network), `06-build-qemu-and-mcp.md` (`--network`, ports), `07-open-questions.md` (Q14), the guide of plan 4 (settings), `readme.md`.
+- [ ] 7. **Image declaration.** Both services in `headless`, `melody.network` also in `rescue` when plan 6 is done. *Open: `rescue`.*
+- [x] 8. **Documents.** New: `doc/02-services/03-network-and-time.md`. Changed: `02-boot-and-self-hosting.md` (clock, network, parameters), `04-capabilities-and-security.md` (network), `06-build-qemu-and-mcp.md` (`--network`, ports), `07-open-questions.md` (Q14), the guide of plan 4 (settings), `readme.md`.
 
 ## How it is verified
 
@@ -229,14 +229,13 @@ There is no firewall. A port is open only when the image has granted it to a ser
 
 | Test | What it must see |
 | :--- | :--- |
-| `The_VM_gets_an_address` | `10.0.2.15` and an IPv6 address, less than 1 s after the start of the service. The PC connects to a port of `test.probe`. |
+| `The_VM_gets_an_address` | `10.0.2.15` and an IPv6 address, less than 1 s after the start of the service. The PC connects to a port of `test.granted`. The log has no warning twice. |
 | `Melody_boots_without_a_network_card` | `None`: the boot is confirmed, `IsOnline` is false |
-| `A_cable_is_pulled_and_plugged_in` | `HasCable` becomes false at once, the condition after 10 s. With the cable, the address is back within 1 s. |
-| `The_network_service_restarts_without_cutting_a_connection` | The PC is connected to `test.probe` while `melody.network` is killed. The same connection still carries data after that, and the address is the same. |
-| `A_fixed_address_is_used` | `melody.set=melody.network:address=10.0.2.50/24` |
-| `A_service_resolves_a_name` | A first probe is the DNS server, `dns=127.0.0.1` names it, a second probe finds the name |
-| `The_clock_comes_from_the_network` | The VM starts with `-rtc base=2020-01-01`. A time server in the test process gives the time. The clock is right within 2 s, and QMP (`rtc-time` of `/machine`) shows that the hardware clock was written. After a reset without a network the time is still right. |
-| `The_network_is_only_for_those_who_have_it` | A probe without `[UseNetwork]` has no card. A probe with it cannot change the address, listen on a port that was not granted, listen without `bind`, or set the clock. |
+| The same boot: a cable is pulled and plugged in | `HasCable` becomes false at once, the condition after 10 s. With the cable, the address is back within 1 s. |
+| `The_network_service_dies_and_hangs_without_cutting_a_connection` | The PC is connected to `test.granted` while `melody.network` is killed, and then while it hangs until System ends it. The same connection carries data all the time, and the address is the same. |
+| `A_fixed_address_and_a_name_server_are_used` | `melody.set=melody.network:address=10.0.2.50/24`. `test.granted` is the DNS server, `dns=127.0.0.1` names it, and it finds the name through the C library. A changed setting counts at once and after a reset. |
+| `The_clock_comes_from_the_network` | The VM starts with `-rtc base=2020-01-01`. A time server in the test process gives the time. The clock is right within 2 s, and QMP (`rtc-time` of `/machine`) shows that the hardware clock was written. Without a network, `melody.time` is killed, and its next process still knows that the clock is right. After a reset without a network the time is still right. |
+| The first boot again: the network is only for those who have it | A probe without `[UseNetwork]` has no card, and cannot listen at all. A probe with it cannot change the address or the name servers, or listen on a port that was not granted. |
 
 - [ ] All tests pass, with those of the plans before.
 - [ ] No test needs the internet: the whole run passes with the network cable of the PC unplugged.

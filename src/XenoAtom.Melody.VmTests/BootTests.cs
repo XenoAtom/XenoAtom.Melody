@@ -4,6 +4,7 @@
 
 using System.Text.RegularExpressions;
 using XenoAtom.Melody.Builder.Qemu;
+using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Qmp;
 
@@ -62,6 +63,9 @@ public sealed partial class BootTests : VmTest
         await using var vm = await MelodyVm.StartAsync(new() { Network = VmNetwork.None });
         await vm.Console.WaitForAsync(ConfirmedGeneration());
         await Assert.ThrowsExactlyAsync<QmpCommandException>(() => vm.SetCableAsync(false));
+        NetworkState network = await RetryAsync("the state of the network", async cancellationToken => (true, await vm.Open<INetwork>().GetStateAsync(cancellationToken)));
+        Assert.IsFalse(network.IsOnline);
+        Assert.IsEmpty(network.Cards);
     }
 
     [TestMethod]
