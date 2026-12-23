@@ -97,7 +97,6 @@ internal sealed class InputDevices(ServiceContext context, Keyboard keyboard, Ev
         string name = entry.Name ?? "Unknown device";
         if (file.Abilities.Kind is not { } kind)
         {
-            if (file.Abilities.IsTouchpad) context.Log.Warn($"The touchpad '{name}' ({fileName}) is not used: touchpads are not supported yet.");
             _skipped.Add(entry.Path);
             file.Dispose();
             return;
@@ -116,7 +115,7 @@ internal sealed class InputDevices(ServiceContext context, Keyboard keyboard, Ev
         _open.Add(fileName, device);
         _refused.Remove(entry.Path);
         if (file.Abilities.HasLights) TakeLights(file);
-        context.Log.Info($"Device {info.Id} is the {kind} '{name}' ({fileName}).");
+        context.Log.Info($"Device {info.Id} is the {kind} '{name}' ({fileName}){(device.Decoder.Description is { } description ? $": {description}" : "")}.");
         context.RunInBackground(stopping => ReadAsync(device, stopping));
     }
 

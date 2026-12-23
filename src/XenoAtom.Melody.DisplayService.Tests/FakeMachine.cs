@@ -199,9 +199,11 @@ internal sealed class FakeInput : IInput
 }
 
 /// <summary>Tells the display that something has changed with the cards.</summary>
-internal sealed class FakeDevices : IDevices
+/// <param name="kind">Which devices the service asks for.</param>
+/// <param name="devices">Those that exist.</param>
+internal sealed class FakeDevices(string kind = "drm", params DeviceEntry[] devices) : IDevices
 {
-    private readonly Watched<DeviceEntry[]> _state = new([]);
+    private readonly Watched<DeviceEntry[]> _state = new(devices);
     private CancellationTokenSource _failure = new();
     private int _changes;
 
@@ -214,7 +216,7 @@ internal sealed class FakeDevices : IDevices
 
     public async IAsyncEnumerable<DeviceEntry[]> WatchAsync(string subsystem, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        Assert.AreEqual("drm", subsystem);
+        Assert.AreEqual(kind, subsystem);
         CancellationToken failure = _failure.Token;
         using var end = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, failure);
         await using IAsyncEnumerator<DeviceEntry[]> states = _state.WatchAsync(end.Token).GetAsyncEnumerator(CancellationToken.None);

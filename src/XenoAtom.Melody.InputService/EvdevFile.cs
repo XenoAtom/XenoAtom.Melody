@@ -36,7 +36,14 @@ internal sealed class EvdevFile : IInputFile
     {
         OpenHow how = OpenHow.Create(OpenFlags.ReadWrite | OpenFlags.NonBlocking | OpenFlags.CloExec | OpenFlags.NoFollow, resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
         LinuxResult<OwnedFd> opened = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes($"/dev/{file}"), in how);
-        return opened.IsError ? opened.Error : LinuxResult<IInputFile>.Success(new EvdevFile(loop, opened.Value));
+        if (opened.IsError) return opened.Error;
+
+        // How long a finger touches a touchpad must not depend on somebody who sets the time of the machine.
+        LinuxResult hasClock;
+        using (FdLease lease = opened.Value.Borrow()) hasClock = Evdev.SetClock(lease.Fd, ClockId.Monotonic);
+        if (hasClock.IsSuccess) return LinuxResult<IInputFile>.Success(new EvdevFile(loop, opened.Value));
+        opened.Value.Dispose();
+        return hasClock.Error;
     }
 
     public LinuxResult Take()
@@ -68,6 +75,12 @@ internal sealed class EvdevFile : IInputFile
     {
         using FdLease lease = _descriptor.Borrow();
         return Evdev.GetAbsInfo(lease.Fd, (byte)axis);
+    }
+
+    public LinuxResult ReadSlots(int axis, Span<int> values)
+    {
+        using FdLease lease = _descriptor.Borrow();
+        return Evdev.GetSlots(lease.Fd, (byte)axis, values);
     }
 
     public KeyModifiers ReadLights()

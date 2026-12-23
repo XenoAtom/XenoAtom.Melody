@@ -86,16 +86,16 @@ public interface IInput
 /// <param name="Id">Its number. No other device gets it before the service starts again. The events of <see cref="IInput.TypeTextAsync"/> and of the calls like it have the number 0.</param>
 /// <param name="Name">What the device says of itself.</param>
 /// <param name="File">Its file in <c>/dev</c>, such as <c>input/event3</c>.</param>
-/// <param name="Kind">What it is: <c>keyboard</c>, <c>mouse</c>, <c>tablet</c>, which gives a position instead of a movement, or <c>buttons</c>, such as the power button. Later versions can have more.</param>
+/// <param name="Kind">What it is: <c>keyboard</c>, <c>mouse</c>, <c>touchpad</c>, which gives the same events as a mouse, <c>tablet</c>, which gives a position instead of a movement, or <c>buttons</c>, such as the power button. Later versions can have more.</param>
 public sealed record InputDevice(int Id, string Name, string File, string Kind);
 
 /// <summary>What happened at a device: one member is set besides its number, and the others are not sent. Without one, it is an event of a newer version, which the reader ignores.</summary>
 /// <param name="Device">The <see cref="InputDevice.Id"/>, or 0.</param>
 /// <param name="Key">A key went down or up, or repeats.</param>
 /// <param name="Pointer">The pointer is at this position, which goes from 0 to 1.</param>
-/// <param name="Moved">A mouse has moved. Only the display knows where the pointer is then.</param>
+/// <param name="Moved">A mouse has moved, or a finger on a touchpad. Only the display knows where the pointer is then.</param>
 /// <param name="Button">A button of the pointer went down or up.</param>
-/// <param name="Scroll">A wheel has turned.</param>
+/// <param name="Scroll">A wheel has turned, or two fingers have moved on a touchpad.</param>
 public sealed record InputEvent(
     int Device,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] KeyEvent? Key = null,
@@ -118,9 +118,9 @@ public sealed record KeyEvent(string Key, int Code, bool IsDown, bool IsRepeat, 
 /// <param name="Y">From the top.</param>
 public sealed record PointerEvent(double X, double Y);
 
-/// <summary>A movement of a mouse.</summary>
-/// <param name="X">To the right, in the steps of the mouse. One is a pixel.</param>
-/// <param name="Y">Down, in the steps of the mouse.</param>
+/// <summary>A movement of a mouse or a touchpad.</summary>
+/// <param name="X">To the right, in pixels. One is a step of a mouse. A touchpad also gives parts of one.</param>
+/// <param name="Y">Down, in pixels.</param>
 public sealed record PointerMovement(double X, double Y);
 
 /// <summary>A button of the pointer.</summary>
@@ -128,7 +128,7 @@ public sealed record PointerMovement(double X, double Y);
 /// <param name="IsDown">Whether it is down.</param>
 public sealed record ButtonEvent(PointerButton Button, bool IsDown);
 
-/// <summary>A turn of the wheels.</summary>
+/// <summary>A turn of the wheels. Many mice and all touchpads also give parts of a step.</summary>
 /// <param name="X">How many steps to the right.</param>
 /// <param name="Y">How many steps down.</param>
 public sealed record ScrollEvent(double X, double Y);
