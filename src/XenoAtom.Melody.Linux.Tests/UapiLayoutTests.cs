@@ -208,6 +208,8 @@ public sealed class UapiLayoutTests
         Assert.AreEqual(32, Unsafe.SizeOf<DrmModeCreateDumb>());
         Assert.AreEqual(16, Unsafe.SizeOf<DrmModeMapDumb>());
         Assert.AreEqual(4, Unsafe.SizeOf<DrmModeDestroyDumb>());
+        Assert.AreEqual(36, Unsafe.SizeOf<DrmModeCursor2>());
+        Assert.AreEqual(24, OffsetOf<DrmModeCursor2>(nameof(DrmModeCursor2.Handle)));
         Assert.AreEqual(12, Unsafe.SizeOf<DrmPrimeHandle>());
 
         Assert.AreEqual(8, Unsafe.SizeOf<DmaBufSync>());
@@ -231,6 +233,7 @@ public sealed class UapiLayoutTests
         Assert.AreEqual(0xC02064B2u, DrmIoctl.ModeCreateDumb);
         Assert.AreEqual(0xC01064B3u, DrmIoctl.ModeMapDumb);
         Assert.AreEqual(0xC00464B4u, DrmIoctl.ModeDestroyDumb);
+        Assert.AreEqual(0xC02464BBu, DrmIoctl.ModeCursor2);
         Assert.AreEqual(0xC00C642Du, DrmIoctl.PrimeHandleToFd);
         Assert.AreEqual(0xC00C642Eu, DrmIoctl.PrimeFdToHandle);
         Assert.AreEqual(0x80044501u, Evdev.EviocGVersion);
