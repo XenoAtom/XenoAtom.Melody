@@ -20,6 +20,10 @@ public enum DrmCapability : ulong
     TimestampMonotonic = 0x6,
     /// <summary>Supports async page flips (<c>DRM_CAP_ASYNC_PAGE_FLIP</c>).</summary>
     AsyncPageFlip = 0x7,
+    /// <summary>Width of a cursor that the card can show (<c>DRM_CAP_CURSOR_WIDTH</c>).</summary>
+    CursorWidth = 0x8,
+    /// <summary>Height of a cursor that the card can show (<c>DRM_CAP_CURSOR_HEIGHT</c>).</summary>
+    CursorHeight = 0x9,
     /// <summary>Supports DRM syncobj (<c>DRM_CAP_SYNCOBJ</c>).</summary>
     SyncObj = 0x13,
     /// <summary>Supports DRM timeline syncobj (<c>DRM_CAP_SYNCOBJ_TIMELINE</c>).</summary>
@@ -110,6 +114,42 @@ public struct DrmModeDestroyDumb
     public uint Handle;
 }
 
+/// <summary>What <c>DRM_IOCTL_MODE_CURSOR2</c> changes.</summary>
+[Flags]
+public enum DrmCursorChanges : uint
+{
+    /// <summary>The picture and its hotspot (<c>DRM_MODE_CURSOR_BO</c>).</summary>
+    Picture = 0x1,
+    /// <summary>The position (<c>DRM_MODE_CURSOR_MOVE</c>).</summary>
+    Position = 0x2,
+}
+
+/// <summary>
+/// Linux kernel UAPI <c>struct drm_mode_cursor2</c> (36 bytes).
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct DrmModeCursor2
+{
+    /// <summary>What to change (<c>flags</c>).</summary>
+    public DrmCursorChanges Changes;
+    /// <summary>Number of the CRTC whose cursor it is (<c>crtc_id</c>).</summary>
+    public uint CrtcId;
+    /// <summary>Position of the left column of the picture, without regard to the hotspot. It can be negative (<c>x</c>).</summary>
+    public int X;
+    /// <summary>Position of the top row of the picture, without regard to the hotspot. It can be negative (<c>y</c>).</summary>
+    public int Y;
+    /// <summary>Picture width in pixels (<c>width</c>).</summary>
+    public uint Width;
+    /// <summary>Picture height in pixels (<c>height</c>).</summary>
+    public uint Height;
+    /// <summary>GEM handle of the picture, whose lines follow each other without a gap, or 0 to hide the cursor (<c>handle</c>).</summary>
+    public uint Handle;
+    /// <summary>Column of the picture that points at something. Only a virtual card uses it (<c>hot_x</c>).</summary>
+    public int HotspotX;
+    /// <summary>Row of the picture that points at something. Only a virtual card uses it (<c>hot_y</c>).</summary>
+    public int HotspotY;
+}
+
 /// <summary>
 /// Linux kernel UAPI <c>struct drm_prime_handle</c> (12 bytes).
 /// </summary>
@@ -152,6 +192,9 @@ public static class DrmIoctl
     /// <summary><c>DRM_IOCTL_MODE_DESTROY_DUMB</c> (<c>0xC00464B4</c>).</summary>
     public static readonly uint ModeDestroyDumb = LinuxIoctl.IoWR<DrmModeDestroyDumb>(DrmMagic, 0xB4);
 
+    /// <summary><c>DRM_IOCTL_MODE_CURSOR2</c> (<c>0xC02464BB</c>).</summary>
+    public static readonly uint ModeCursor2 = LinuxIoctl.IoWR<DrmModeCursor2>(DrmMagic, 0xBB);
+
     /// <summary>Gets the name of the DRM driver of a device, such as <c>virtio_gpu</c> or <c>i915</c>, via <c>DRM_IOCTL_VERSION</c>. The driver in sysfs can be the one of the bus.</summary>
     public static unsafe LinuxResult<string> GetDriverName(BorrowedFd drmFd)
     {
@@ -190,6 +233,23 @@ public static class DrmIoctl
     {
         var req = new DrmModeDestroyDumb { Handle = handle };
         return LinuxIoctl.InvokeReadWrite(drmFd, ModeDestroyDumb, ref req);
+    }
+
+    /// <summary>
+    /// Changes the cursor of a CRTC via <c>DRM_IOCTL_MODE_CURSOR2</c>. The picture, its hotspot and the position change in one step, which two calls of <c>libdrm</c> cannot do. With some drivers, the
+    /// call waits until the screen shows the last picture that was sent to it.
+    /// </summary>
+    public static LinuxResult SetCursor(BorrowedFd drmFd, in DrmModeCursor2 cursor)
+    {
+        // Like drmIoctl: a signal ends the call before it has changed something.
+        LinuxResult result;
+        do
+        {
+            DrmModeCursor2 req = cursor;
+            result = LinuxIoctl.InvokeReadWrite(drmFd, ModeCursor2, ref req);
+        }
+        while (result.IsError && (result.Error == LinuxError.Interrupted || result.Error == LinuxError.TryAgain));
+        return result;
     }
 
     /// <summary>Exports a DRM GEM handle as an owned <c>dma-buf</c> FD (marked <c>O_CLOEXEC</c>) via <c>DRM_IOCTL_PRIME_HANDLE_TO_FD</c>.</summary>

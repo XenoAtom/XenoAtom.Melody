@@ -5,6 +5,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.Time.Testing;
+using XenoAtom.Melody.Graphics.Screens;
 using XenoAtom.Melody.Graphics.Surfaces;
 using XenoAtom.Melody.Services.Testing;
 using XenoAtom.Melody.TimeService.Tests;
@@ -25,6 +26,9 @@ internal sealed class TestDisplay : IAsyncDisposable
 
     /// <summary>Gets or sets the last file that the service has written for its next process.</summary>
     internal WrittenFile? LastFile { get; set; }
+
+    /// <summary>Gets or sets the memory with the position of the pointer.</summary>
+    internal KeptPosition? Position { get; set; }
 
     /// <summary>Gets or sets what says when an image is finished.</summary>
     internal Func<AppImage, CancellationToken, Task> WaitUntilFinished { get; set; } = static (_, _) => Task.CompletedTask;
@@ -70,12 +74,15 @@ internal sealed class TestDisplay : IAsyncDisposable
 
     /// <summary>Ends the service without a warning, and starts the next one with another card.</summary>
     /// <param name="users">The apps that the next process has to know, the one in front first.</param>
-    internal async Task CrashAsync(params uint[] users)
+    internal Task CrashAsync(params uint[] users) => CrashAsync(new FakeCard(Screen), users);
+
+    /// <inheritdoc cref="CrashAsync(uint[])"/>
+    internal async Task CrashAsync(FakeCard card, params uint[] users)
     {
-        // The service closes the file when System has it.
+        // The service closes a file when System has it.
         string order = string.Join('\n', users.Select(static user => $"app.{user}"));
-        await WaitUntilAsync(() => LastFile is { } last && last.Text == order && last.File.IsClosed);
-        Card = new FakeCard(Screen);
+        await WaitUntilAsync(() => LastFile is { } last && last.Text == order && last.File.IsClosed && Position?.File.IsClosed != false);
+        Card = card;
         await Machine.RestartAsync();
     }
 
@@ -85,6 +92,22 @@ internal sealed class TestDisplay : IAsyncDisposable
         await WaitUntilAsync(() => Clock.IsWaiting(time));
         Time.Advance(time);
     }
+
+    internal static PointerPicture GetPicture(CursorShape shape) => PointerPicture.Get(shape, Screen.Height)!;
+
+    /// <summary>Waits until the card shows the pointer. The clock goes on whenever the service waits for the next refresh.</summary>
+    internal async Task WaitForPointerAsync(Func<Pointer?, bool> isExpected)
+    {
+        await WaitUntilAsync(() =>
+        {
+            if (isExpected(Card!.Pointer)) return Task.FromResult(true);
+            TimeSpan pause = PointerPresenter.GetPause(Screen);
+            if (Clock.IsWaiting(pause)) Time.Advance(pause);
+            return Task.FromResult(false);
+        }, () => $"The pointer is {Card!.Pointer}.");
+    }
+
+    internal Task WaitForPointerAsync((int X, int Y) position, CursorShape shape) => WaitForPointerAsync(pointer => pointer == new Pointer(position.X, position.Y, GetPicture(shape)));
 
     internal static Task WaitUntilAsync(Func<bool> condition) => WaitUntilAsync(() => Task.FromResult(condition()));
 

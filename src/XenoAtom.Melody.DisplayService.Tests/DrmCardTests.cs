@@ -3,7 +3,9 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using XenoAtom.Melody.Graphics;
+using XenoAtom.Melody.Graphics.Screens;
 using XenoAtom.Melody.Graphics.Tests;
 using XenoAtom.Melody.Linux.IO;
 using static XenoAtom.Melody.DisplayService.Tests.Pictures;
@@ -182,22 +184,105 @@ public sealed class DrmCardTests
     }
 
     [TestMethod]
-    public async Task Pointer_IsOnTheScreen_AndInItsPicture()
+    public async Task Cursor_IsTheSameOnTheScreenAndInItsPicture()
+    {
+        await using RealDisplay display = await RealDisplay.StartAsync();
+        await using TestSurface app = await display.ShowAsync(1, CreateShared(1, display.Width, display.Height));
+
+        // The hotspot is the only pixel with this color, so it shows where a click goes.
+        const uint mark = 0xFF00FF;
+        const int width = 48, height = 32, hotspotX = 30, hotspotY = 9;
+        var pixels = new byte[width * height * 4];
+        for (int i = 0; i < pixels.Length; i++) pixels[i] = (byte)(i % 4 == 3 ? i / 24 : i * 5);
+        new byte[] { 0xFF, 0, 0xFF, 0xFF }.CopyTo(pixels, (hotspotY * width + hotspotX) * 4);
+        var image = new CursorImage(width, height, hotspotX, hotspotY, pixels);
+        await app.Surface.SetCursorImageAsync(image);
+        var picture = new PointerPicture(image);
+        foreach ((double x, double y) in new[] { (0.5, 0.5), (0, 0), (1, 0), (0, 1), (1, 1) })
+        {
+            await display.Input.SendAsync(new InputEvent(1, Pointer: new PointerEvent(x, y)));
+            PointerEvent position = (await app.WaitForAsync(static item => item.Pointer is not null)).Pointer!;
+            var pointer = new Pointer((int)position.X, (int)position.Y, picture);
+            uint[] screen = await AssertPointerAsync(pointer);
+            Assert.AreEqual(mark, screen[pointer.Y * display.Width + pointer.X], $"The cursor points beside {pointer}.");
+        }
+
+        await display.Input.SendAsync(new InputEvent(1, Pointer: new PointerEvent(0.5, 0.5)));
+        foreach (CursorShape shape in Enum.GetValues<CursorShape>())
+        {
+            await app.SetCursorAsync(shape);
+            await AssertPointerAsync(PointerPicture.Get(shape, display.Height) is { } known ? new Pointer(display.Width / 2, display.Height / 2, known) : null);
+        }
+
+        // The picture of a surface is without it.
+        await app.SetCursorAsync(CursorShape.Arrow);
+        AssertPicture(1, Read(await display.All.CaptureAsync((await display.All.ListSurfacesAsync())[0].Id)), display.Width);
+
+        async Task<uint[]> AssertPointerAsync(Pointer? pointer)
+        {
+            var expected = new uint[display.Width * display.Height];
+            for (int i = 0; i < expected.Length; i++) expected[i] = GetPixel(1, i % display.Width, i / display.Width);
+            pointer?.DrawOver(MemoryMarshal.AsBytes(expected.AsSpan()), display.Width * 4, display.Width, display.Height);
+            for (int i = 0; i < expected.Length; i++) expected[i] &= 0xFFFFFF;
+
+            await display.WaitForPointerAsync(pointer);
+            uint[] shown = display.Read();
+            Assert.IsNull(FindDifference(shown, expected), $"{pointer}");
+            CollectionAssert.AreEqual(expected, Read(await display.All.CaptureAsync(null)));
+            return shown;
+        }
+
+        // The card calculates with 16 bits for each color, so the last bit can be another one.
+        string? FindDifference(uint[] shown, uint[] expected)
+        {
+            for (int i = 0; i < shown.Length; i++)
+            {
+                for (int shift = 0; shift < 24; shift += 8)
+                {
+                    if (Math.Abs((int)(shown[i] >> shift & 255) - (int)(expected[i] >> shift & 255)) > 1) return $"The pixel {i % display.Width}, {i / display.Width} is {shown[i]:x6} and not {expected[i]:x6}.";
+                }
+            }
+            return null;
+        }
+    }
+
+    [TestMethod]
+    public async Task ThousandCursors_DoNotHoldTheOtherApps()
     {
         await using RealDisplay display = await RealDisplay.StartAsync();
         await using TestSurface app = await display.ShowAsync(1, CreateShared(1, display.Width, display.Height));
         await display.Input.SendAsync(new InputEvent(1, Pointer: new PointerEvent(0.5, 0.5)));
-        PointerEvent position = (await app.WaitForAsync(static item => item.Pointer is not null)).Pointer!;
-        int tip = (int)position.Y * display.Width + (int)position.X;
-        foreach (uint[] pixels in new[] { display.Read(), Read(await display.All.CaptureAsync(null)) })
+        await display.WaitForPointerAsync(new Pointer(display.Width / 2, display.Height / 2, PointerPicture.Get(CursorShape.Arrow, display.Height)!));
+        IDisplay other = TestSurface.Open(display.Machine, 2);
+        TimeSpan quiet = await MeasureAsync(Task.Delay(500));
+
+        // The largest pictures, as fast as the app can send them. The last one is a shape.
+        CursorImage[] images = [.. Enumerable.Range(0, 2).Select(static i => new CursorImage(64, 64, i, i, Enumerable.Repeat((byte)(255 * i), 64 * 64 * 4).ToArray()))];
+        long start = Stopwatch.GetTimestamp();
+        TimeSpan busy = await MeasureAsync(FloodAsync());
+        TimeSpan time = Stopwatch.GetElapsedTime(start);
+        await app.SetCursorAsync(CursorShape.Hidden);
+        await display.WaitForPointerAsync(null);
+        foreach ((int index, uint pixel) in display.Read().Index()) Assert.AreEqual(GetPixel(1, index % display.Width, index / display.Width), pixel);
+        TestContext.WriteLine($"2000 cursors in {time.TotalMilliseconds:0} ms. A call of another app takes at most {busy.TotalMilliseconds:0.0} ms meanwhile, and {quiet.TotalMilliseconds:0.0} ms without them.");
+
+        async Task FloodAsync()
         {
-            Assert.AreEqual(0u, pixels[tip]);
-            Assert.AreEqual(0xFFFFFFu, pixels[tip + 2 * display.Width + 1]);
-            Assert.AreEqual(GetPixel(1, (int)position.X - 1, (int)position.Y), pixels[tip - 1]);
+            for (int i = 0; i < 2000; i++) await app.Surface.SetCursorImageAsync(images[i % 2]);
         }
 
-        // The picture of a surface is without it.
-        AssertPicture(1, Read(await display.All.CaptureAsync((await display.All.ListSurfacesAsync())[0].Id)), display.Width);
+        async Task<TimeSpan> MeasureAsync(Task meanwhile)
+        {
+            TimeSpan longest = default;
+            while (!meanwhile.IsCompleted)
+            {
+                long start = Stopwatch.GetTimestamp();
+                await other.GetFormatsAsync();
+                longest = TimeSpan.FromTicks(Math.Max(longest.Ticks, Stopwatch.GetElapsedTime(start).Ticks));
+            }
+            await meanwhile;
+            return longest;
+        }
     }
 
     [TestMethod]

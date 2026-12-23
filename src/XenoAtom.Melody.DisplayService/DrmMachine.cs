@@ -96,6 +96,8 @@ internal sealed class DrmMachine(ServiceContext context, bool isSoftwareGpuAllow
         return Encoding.UTF8.GetString(text, 0, count);
     }
 
+    internal override KeptPosition OpenPosition(OwnedFd? kept) => MemoryPosition.Open(kept);
+
     private async ValueTask WaitUntilReadableAsync(OwnedFd fence, CancellationToken cancellationToken)
     {
         using (FdLease lease = fence.Borrow())

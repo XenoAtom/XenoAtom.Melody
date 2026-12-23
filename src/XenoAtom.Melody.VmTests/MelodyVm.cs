@@ -395,6 +395,19 @@ public sealed class MelodyVm : IAsyncDisposable
     }
 
     /// <summary>
+    /// Reads the cursor that the virtual card has given to QEMU. No picture of QEMU contains it.
+    /// </summary>
+    /// <returns>The last cursor. QEMU does not say whether it is hidden now.</returns>
+    /// <exception cref="InvalidOperationException">The machine was started without <see cref="VmOptions.HasVnc"/>.</exception>
+    public async Task<QemuCursor> ReadCursorAsync()
+    {
+        if (VncPort is not { } port) throw new InvalidOperationException($"The machine needs {nameof(VmOptions)}.{nameof(VmOptions.HasVnc)}.");
+        using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
+        await using var stream = await ConnectAsync($"127.0.0.1:{port}", timeout.Token);
+        return await QemuCursor.ReadAsync(stream, timeout.Token);
+    }
+
+    /// <summary>
     /// Ends the machine at once, like a power cut.
     /// </summary>
     public async ValueTask DisposeAsync()
@@ -424,6 +437,8 @@ public sealed class MelodyVm : IAsyncDisposable
         }
     }
 
+    private int? VncPort { get; init; }
+
     internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     private static async Task<MelodyVm> StartCoreAsync(VmOptions options, VmImage image, VmTestFolder testFolder)
@@ -437,10 +452,11 @@ public sealed class MelodyVm : IAsyncDisposable
                 : null;
             var folder = testFolder.NewVmFolder();
             int[] vmPorts = HasQemuNetwork(options) ? [.. options.ForwardedPorts.Union([KnownDevice.DefaultPort])] : [.. options.ForwardedPorts];
-            int controlPortCount = options.IsVirtualForTools ? 3 : 2; // QMP, the console, and QMP for the tools
+            int controlPortCount = 2 + (options.IsVirtualForTools ? 1 : 0) + (options.HasVnc ? 1 : 0); // QMP, the console, QMP for the tools, and VNC
             var ports = options.FindPorts(controlPortCount + vmPorts.Length);
             ForwardedPort[] forwardedPorts = [.. vmPorts.Select((port, index) => new ForwardedPort(ports[controlPortCount + index], port) { VmAddress = options.Address })];
             int? toolControlPort = options.IsVirtualForTools ? ports[2] : null;
+            int? vncPort = options.HasVnc ? ports[controlPortCount - 1] : null;
             var pairing = testFolder.Pair();
             var devOptions = VmRun.Current.CreateOptions(Path.GetDirectoryName(image.Files.KernelPath)!);
             devOptions.VmStateDirectory = folder;
@@ -476,15 +492,14 @@ public sealed class MelodyVm : IAsyncDisposable
             // The runner starts with new variables each time. Those of a disk survive the end of QEMU, as its content.
             if (isUefi) options.Disk!.PrepareFirmware(launch.Firmware!);
             var errors = new StringBuilder();
-            var plan = toolControlPort is null ? launch.Plan : launch.Plan with
-            {
-                Arguments = [.. launch.Plan.Arguments, "-chardev", $"socket,id=tools,host=127.0.0.1,port={toolControlPort},server=on,wait=off", "-mon", "chardev=tools,mode=control"],
-            };
+            string[] toolArguments = toolControlPort is null ? [] : ["-chardev", $"socket,id=tools,host=127.0.0.1,port={toolControlPort},server=on,wait=off", "-mon", "chardev=tools,mode=control"];
+            string[] vncArguments = vncPort is null ? [] : ["-vnc", $"127.0.0.1:{vncPort - QemuCursor.FirstVncPort}"];
+            var plan = launch.Plan with { Arguments = [.. launch.Plan.Arguments, .. toolArguments, .. vncArguments] };
             var runner = new QemuRunner(plan) { FirmwareTemplate = isUefi ? null : directFirmware ?? launch.Firmware };
             try
             {
                 runner.Start(onStandardError: line => { lock (errors) errors.AppendLine(line); });
-                if (await TryConnectQmpAsync(runner, testFolder.CancellationToken) is { } qmp) return new MelodyVm(testFolder, folder, runner, qmp, errors, options, forwardedPorts, pairing, toolControlPort);
+                if (await TryConnectQmpAsync(runner, testFolder.CancellationToken) is { } qmp) return new MelodyVm(testFolder, folder, runner, qmp, errors, options, forwardedPorts, pairing, toolControlPort) { VncPort = vncPort };
 
                 var exitCode = await runner.WaitForExitAsync(testFolder.CancellationToken);
                 var message = ReadErrors(errors);

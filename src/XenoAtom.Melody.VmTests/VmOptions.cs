@@ -132,6 +132,11 @@ public sealed record VmOptions
     public string? VgaCard { get; init; }
 
     /// <summary>
+    /// Gets whether QEMU also shows the screen over VNC, for <see cref="MelodyVm.ReadCursorAsync"/>.
+    /// </summary>
+    public bool HasVnc { get; init; }
+
+    /// <summary>
     /// Gets whether the tools on the PC know the machine as a virtual one, as they know that of <c>dev</c>. They then have a control port of QEMU of their own, because each one has only one user.
     /// </summary>
     public bool IsVirtualForTools { get; init; }

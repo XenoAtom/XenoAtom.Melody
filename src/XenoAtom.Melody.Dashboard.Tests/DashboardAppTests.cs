@@ -101,6 +101,7 @@ public sealed class DashboardAppTests
         _display.Surface!.Send(Button(isDown: false));
         _display.Surface!.Send(new SurfaceEvent(Pointer: new PointerEvent(button.X + 0.5, button.Y + 0.5)));
         await ExpectAsync(state => state with { IsButtonHovered = true });
+        await _display.WaitForAsync(() => _display.Surface!.Cursors is ["Hand"]);
         Assert.AreEqual(0, _services.StartCount);
 
         _display.Surface!.Send(Button(isDown: true));
@@ -112,6 +113,7 @@ public sealed class DashboardAppTests
         _display.Surface!.Send(new SurfaceEvent(HasFocus: true));
         _display.Surface!.Send(new SurfaceEvent(HasFocus: false)); // The demo is in front.
         await ExpectAsync(state => state with { IsButtonHovered = false });
+        await _display.WaitForAsync(() => _display.Surface!.Cursors is ["Hand", "Arrow"]);
         Assert.AreEqual(1, _services.StartCount);
     });
 

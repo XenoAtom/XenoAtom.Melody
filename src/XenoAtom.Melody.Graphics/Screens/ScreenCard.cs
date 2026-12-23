@@ -138,16 +138,17 @@ public sealed unsafe class ScreenCard : IDisposable
         return Map(framebuffer, buffer);
     }
 
-    /// <summary>Creates the picture of the pointer.</summary>
-    /// <param name="size">Its width and height in pixels.</param>
+    /// <summary>Creates a buffer for the picture of the pointer.</summary>
+    /// <param name="width">Its width in pixels.</param>
+    /// <param name="height">Its height in pixels.</param>
     /// <returns>The buffer. It has no framebuffer, because the kernel makes one itself.</returns>
     /// <exception cref="LinuxException">The kernel has no memory for it.</exception>
-    internal CardBuffer CreateCursorBuffer(int size)
+    internal CardBuffer CreateCursorBuffer(int width, int height)
     {
         using FdLease card = Descriptor.Borrow();
-        DrmModeCreateDumb buffer = DrmIoctl.CreateDumbBuffer(card.Fd, (uint)size, (uint)size).ThrowIfError("create the buffer of the pointer");
+        DrmModeCreateDumb buffer = DrmIoctl.CreateDumbBuffer(card.Fd, (uint)width, (uint)height).ThrowIfError("create the buffer of the pointer");
         AddHandle(buffer.Handle);
-        return Map(new CardFramebuffer(this, 0, buffer.Handle, size, size), buffer);
+        return Map(new CardFramebuffer(this, 0, buffer.Handle, width, height), buffer);
     }
 
     /// <summary>Gets a fence that is signaled already.</summary>
@@ -158,7 +159,7 @@ public sealed unsafe class ScreenCard : IDisposable
     internal OwnedFd? GetSignaledFence()
     {
         if (_signaledFence is not null) return _signaledFence;
-        using CardBuffer empty = CreateCursorBuffer(64);
+        using CardBuffer empty = CreateCursorBuffer(64, 64);
         using OwnedFd? shared = empty.TryShare();
         if (shared is null) return null;
         using FdLease lease = shared.Borrow();

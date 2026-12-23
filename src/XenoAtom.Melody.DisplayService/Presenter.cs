@@ -31,8 +31,11 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
     /// <summary>Gets the image that is on the screen. It is <see langword="null"/> when the screen is black, or shows a picture of the process before.</summary>
     internal AppImage? Shown { get; private set; }
 
-    /// <summary>Gets what says where the pointer is.</summary>
-    internal required Func<(int X, int Y)?> GetPointer { get; init; }
+    /// <summary>Gets the pointer that is in the last picture, or in the one on its way. It is <see langword="null"/> when the card draws it.</summary>
+    internal Pointer? DrawnPointer { get; private set; }
+
+    /// <summary>Gets what says where the pointer is, and how it looks over a surface.</summary>
+    internal required Func<Surface?, Pointer?> GetPointer { get; init; }
 
     /// <summary>Gets what is called when <see cref="Card"/> or its screen can be another one.</summary>
     internal required Action OnCardChanged { get; init; }
@@ -46,7 +49,7 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
     /// <summary>Tells that the surface in front has a new image.</summary>
     internal void OnImage() => _changed.Set();
 
-    /// <summary>Tells that the picture is not right anymore, because of another surface, another screen or the pointer.</summary>
+    /// <summary>Tells that the picture is not right anymore, because of another surface, another screen or a pointer that is a part of it.</summary>
     internal void Refresh()
     {
         _isOld = true;
@@ -104,8 +107,11 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
         image?.Use();
         try
         {
-            FramePlan plan = await card.ShowAsync(image, card.DrawsPointer ? GetPointer() : null);
-            if (plan.Way == FrameWay.None) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, plan.Reason);
+            DrawnPointer = card.DrawsPointer ? GetPointer(front) : null;
+            FramePlan plan = await card.ShowAsync(image, DrawnPointer);
+
+            // The display has taken the image before. When the card does not draw the pointer anymore since then, the app has made no mistake, and creates its surface again.
+            if (plan.Way == FrameWay.None) throw new JsonRpcException(card.DrawsPointer ? JsonRpcErrorCodes.Unavailable : JsonRpcErrorCodes.InvalidParams, plan.Reason);
             if (plan != _plan) context.Log.Info($"The way to the screen: {plan.ToString()}");
             _plan = plan;
             TimeSpan time = await card.WaitUntilShownAsync(stopping);
@@ -164,28 +170,4 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
     }
 
     internal static TimeSpan GetRefreshTime(ScreenInfo screen) => screen.RefreshRate > 0 ? TimeSpan.FromSeconds(1 / screen.RefreshRate) : TimeSpan.Zero;
-
-    /// <summary>Wakes one waiter. Several signals before it waits count as one.</summary>
-    private sealed class Signal
-    {
-        private TaskCompletionSource? _waiter;
-        private bool _isSet;
-
-        internal void Set()
-        {
-            _isSet = true;
-            _waiter?.TrySetResult();
-        }
-
-        internal async Task WaitAsync(CancellationToken cancellationToken)
-        {
-            if (!_isSet)
-            {
-                _waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                await _waiter.Task.WaitAsync(cancellationToken);
-                _waiter = null;
-            }
-            _isSet = false;
-        }
-    }
 }

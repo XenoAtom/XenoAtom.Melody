@@ -7,6 +7,7 @@ using XenoAtom.Interop;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Graphics.Drm;
 using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Devices;
 using XenoAtom.Melody.Linux.IO;
 
 namespace XenoAtom.Melody.Graphics.Screens;
@@ -25,24 +26,24 @@ public enum CommitResult
 }
 
 /// <summary>
-/// A monitor and what feeds it: a mode, a CRTC and its primary plane. No call waits for the screen. Only the loop of the display uses it.
+/// A monitor and what feeds it: a mode, a CRTC with its primary plane, and the pointer. Only the loop of the display uses it, and no call waits for the screen, except <see cref="SetPointer"/>.
 /// </summary>
 public sealed unsafe class CardScreen : IDisposable
 {
     private const int Busy = -16;
     private const uint FlipComplete = 2;
 
-    /// <summary>The size of the picture of the pointer, which every card can show.</summary>
-    private const int PointerSize = 64;
-
     private readonly ScreenCard _card;
     private readonly KmsSelectionResult _output;
     private readonly uint _crtc;
     private uint _mode;
     private uint _modeOfBefore;
-    private bool _isOn;
-    private CardBuffer? _pointer;
-    private bool _hasVisiblePointer;
+    private volatile bool _isOn;
+
+    // For the pointer, which another thread sets. One of its buffers is on the screen, the card can read a second one until the next refresh, and the third one is free for the next picture.
+    private readonly Lock _pointerGate = new();
+    private readonly CardBuffer[] _pointerBuffers = [];
+    private int _nextPointerBuffer;
 
     // Events of a process that had the descriptor before have other numbers.
     private ulong _flip = (ulong)Random.Shared.NextInt64(long.MaxValue / 2);
@@ -55,17 +56,18 @@ public sealed unsafe class CardScreen : IDisposable
         double refresh = mode is { clock: > 0, htotal: > 0, vtotal: > 0 } ? mode.clock * 1000.0 / (mode.htotal * mode.vtotal) : mode.vrefresh;
         Info = new ScreenInfo(output.Connector.Name, output.Mode.Width, output.Mode.Height, Math.Round(refresh, 3));
 
+        // Without a fence of its own, a commit would wait for whatever the app has put on the buffer.
+        Formats = output.AtomicProperties!.SupportsInFence && card.GetSignaledFence() is not null ? output.PrimaryPlane.FormatsWithModifiers : DrmFormatModifierSet.Empty;
+
         using FdLease lease = card.Descriptor.Borrow();
         uint blob = 0;
         if (libdrm.drmModeCreatePropertyBlob(lease.RawFd, &mode, (nuint)sizeof(libdrm.drmModeModeInfo), &blob) != 0) throw new InvalidOperationException($"The card does not take the mode {output.Mode.Name}.");
         _mode = blob;
-        _modeOfBefore = ReadValue(lease.RawFd, _crtc, (uint)libdrm.DRM_MODE_OBJECT_CRTC, output.AtomicProperties!.CrtcModeId);
+        _modeOfBefore = ReadValue(lease.RawFd, _crtc, (uint)libdrm.DRM_MODE_OBJECT_CRTC, output.AtomicProperties.CrtcModeId);
 
         // Without a picture, this hides the pointer that somebody has left, and it says whether there is one at all.
-        HasPointer = libdrm.drmModeSetCursor2(lease.RawFd, _crtc, 0, 0, 0, 0, 0) == 0;
-
-        // Without a fence of its own, a commit would wait for whatever the app has put on the buffer.
-        Formats = output.AtomicProperties.SupportsInFence && card.GetSignaledFence() is not null ? output.PrimaryPlane.FormatsWithModifiers : DrmFormatModifierSet.Empty;
+        if (DrmIoctl.SetCursor(lease.Fd, new DrmModeCursor2 { Changes = DrmCursorChanges.Picture, CrtcId = _crtc }).IsSuccess) _pointerBuffers = CreatePointerBuffers(card);
+        HasPointer = _pointerBuffers.Length > 0;
     }
 
     /// <summary>Gets the name, the size and the speed of the screen.</summary>
@@ -74,8 +76,11 @@ public sealed unsafe class CardScreen : IDisposable
     /// <summary>Gets the formats and layouts of images that it can read itself.</summary>
     public DrmFormatModifierSet Formats { get; }
 
-    /// <summary>Gets whether the card draws the pointer over the picture.</summary>
-    public bool HasPointer { get; }
+    /// <summary>Gets whether the card draws the pointer over the picture. It does not do it anymore after it has refused one.</summary>
+    public bool HasPointer { get; private set; }
+
+    /// <summary>Gets the pointer that the card shows, or <see langword="null"/> without one.</summary>
+    internal Pointer? Pointer { get; private set; }
 
     /// <summary>Gets whether a card has a monitor that it can drive.</summary>
     internal static bool HasMonitor(DrmResources resources) => SelectOutput(resources) is not null;
@@ -157,34 +162,73 @@ public sealed unsafe class CardScreen : IDisposable
         return isShown;
     }
 
-    /// <summary>Moves the pointer, and makes it visible. It costs no picture.</summary>
-    /// <param name="x">The position from the left in pixels.</param>
-    /// <param name="y">The position from the top in pixels.</param>
-    public void MovePointer(int x, int y)
+    /// <summary>
+    /// Shows the pointer, moves it, or gives it another picture. It costs no picture of the screen. The position, the picture and its hotspot change in one step, so the pointer never points at a wrong place.
+    /// </summary>
+    /// <remarks>
+    /// <para>With some drivers it waits until the screen shows the picture of the last <see cref="Show"/>, which takes up to one refresh. So any thread can call it, and the loop of the display does not.</para>
+    /// <para>There has to be one refresh between two pictures at least. Otherwise the card can still read the buffer in which the next one is drawn.</para>
+    /// </remarks>
+    /// <param name="pointer">The pointer, or <see langword="null"/> to hide it.</param>
+    /// <returns><see langword="false"/> if the card does not draw the pointer. Then it has to be in the picture of the screen.</returns>
+    internal bool SetPointer(Pointer? pointer)
     {
-        if (!HasPointer) return;
-        using FdLease lease = _card.Descriptor.Borrow();
-        if (!_hasVisiblePointer)
+        lock (_pointerGate)
         {
-            if (_pointer is null)
+            if (!HasPointer) return false;
+
+            // A card can refuse everything for a screen that is off, which says nothing about the pointer.
+            if (_mode == 0 || !_isOn) return true;
+
+            var cursor = new DrmModeCursor2 { CrtcId = _crtc };
+            if (pointer is not null) (cursor.Changes, cursor.X, cursor.Y) = (DrmCursorChanges.Position, pointer.Left, pointer.Top);
+            if (pointer?.Picture != Pointer?.Picture)
             {
-                _pointer = _card.CreateCursorBuffer(PointerSize);
-                PointerPicture.Draw(_pointer.Pixels, _pointer.Stride);
+                cursor.Changes |= DrmCursorChanges.Picture;
+                if (pointer?.Picture is { } picture)
+                {
+                    CardBuffer buffer = _pointerBuffers[_nextPointerBuffer];
+                    _nextPointerBuffer = (_nextPointerBuffer + 1) % _pointerBuffers.Length;
+
+                    // The kernel does not ask for the length of a line. For it, the lines of a cursor have no gap between them.
+                    (int width, int height) = (buffer.Framebuffer.Width, buffer.Framebuffer.Height);
+                    picture.CopyTo(MemoryMarshal.Cast<byte, uint>(buffer.Pixels)[..(width * height)], width);
+                    (cursor.Handle, cursor.Width, cursor.Height) = (buffer.Framebuffer.Handle, (uint)width, (uint)height);
+                    (cursor.HotspotX, cursor.HotspotY) = (picture.HotspotX, picture.HotspotY);
+                }
             }
-            libdrm.drmModeMoveCursor(lease.RawFd, _crtc, x, y);
-            _hasVisiblePointer = libdrm.drmModeSetCursor2(lease.RawFd, _crtc, _pointer.Framebuffer.Handle, PointerSize, PointerSize, 0, 0) == 0;
+            if (cursor.Changes == 0) return true;
+
+            using FdLease lease = _card.Descriptor.Borrow();
+            if (DrmIoctl.SetCursor(lease.Fd, cursor).IsSuccess)
+            {
+                Pointer = pointer;
+                return true;
+            }
+
+            // Without a new picture, the card has shown the pointer before, and the next movement can be a good one.
+            if ((cursor.Changes & DrmCursorChanges.Picture) == 0) return true;
+            HidePointer(lease.Fd);
+            HasPointer = false;
+            return false;
         }
-        libdrm.drmModeMoveCursor(lease.RawFd, _crtc, x, y);
     }
 
     /// <summary>Turns the screen off, for example when its monitor is gone.</summary>
     public void TurnOff()
     {
-        if (!_isOn) return;
-        _isOn = false;
+        using FdLease lease = _card.Descriptor.Borrow();
+        lock (_pointerGate)
+        {
+            if (!_isOn) return;
+            _isOn = false;
+
+            // Some drivers do not turn off a screen that still has a pointer.
+            HidePointer(lease.Fd);
+        }
+
         libdrm.drmModeAtomicReqPtr request = libdrm.drmModeAtomicAlloc();
         KmsAtomicPropertyIds properties = _output.AtomicProperties;
-        using FdLease lease = _card.Descriptor.Borrow();
         libdrm.drmModeAtomicAddProperty(request, _output.Connector.ConnectorId, properties.ConnectorCrtcId, 0);
         libdrm.drmModeAtomicAddProperty(request, _crtc, properties.CrtcActive, 0);
         libdrm.drmModeAtomicAddProperty(request, _crtc, properties.CrtcModeId, 0);
@@ -197,12 +241,52 @@ public sealed unsafe class CardScreen : IDisposable
     /// <summary>Gives back what the screen has used. The picture stays until another one is shown or its framebuffer is disposed.</summary>
     public void Dispose()
     {
-        if (_mode == 0) return;
-        using FdLease lease = _card.Descriptor.Borrow();
-        if (_hasVisiblePointer) libdrm.drmModeSetCursor2(lease.RawFd, _crtc, 0, 0, 0, 0, 0);
-        _pointer?.Dispose();
-        libdrm.drmModeDestroyPropertyBlob(lease.RawFd, _mode);
-        _mode = 0;
+        lock (_pointerGate)
+        {
+            if (_mode == 0) return;
+
+            // When the card is closed, everything in it has ended, but the buffers are still in the memory of this process.
+            if (_card.Descriptor.TryBorrow(out FdLease lease))
+            {
+                HidePointer(lease.Fd);
+                libdrm.drmModeDestroyPropertyBlob(lease.RawFd, _mode);
+                lease.Dispose();
+            }
+            foreach (CardBuffer buffer in _pointerBuffers) buffer.Dispose();
+            _mode = 0;
+        }
+    }
+
+    private void HidePointer(BorrowedFd card)
+    {
+        if (Pointer is null) return;
+        DrmIoctl.SetCursor(card, new DrmModeCursor2 { Changes = DrmCursorChanges.Picture, CrtcId = _crtc });
+        Pointer = null;
+    }
+
+    /// <summary>Creates the buffers for the picture of the pointer. They have the size that the card tells, because it is the only one that each driver takes, and a virtual card ignores others.</summary>
+    /// <returns>The buffers, or none when the card has no buffers for it or its pointer is too small.</returns>
+    private static CardBuffer[] CreatePointerBuffers(ScreenCard card)
+    {
+        int width, height;
+        using (FdLease lease = card.Descriptor.Borrow())
+        {
+            LinuxResult<ulong> maxWidth = DrmIoctl.GetCapability(lease.Fd, DrmCapability.CursorWidth), maxHeight = DrmIoctl.GetCapability(lease.Fd, DrmCapability.CursorHeight);
+            if (maxWidth.IsError || maxHeight.IsError || maxWidth.Value is < CursorImage.MaxSize or > 1024 || maxHeight.Value is < CursorImage.MaxSize or > 1024) return [];
+            (width, height) = ((int)maxWidth.Value, (int)maxHeight.Value);
+        }
+
+        var buffers = new List<CardBuffer>(3);
+        try
+        {
+            while (buffers.Count < 3) buffers.Add(card.CreateCursorBuffer(width, height));
+            return [.. buffers];
+        }
+        catch (LinuxException)
+        {
+            foreach (CardBuffer buffer in buffers) buffer.Dispose();
+            return [];
+        }
     }
 
     private int Commit(CardFramebuffer framebuffer, uint flags, OwnedFd? fence, ulong userData)

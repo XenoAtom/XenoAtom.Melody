@@ -129,11 +129,15 @@ public sealed class CardScreenTests
         crashed.Show(old.Framebuffer);
         CardFramebuffer image = crashed.Card.TryAddFramebuffer(CreateTable().Check(1, [buffer.Describe()])[0])!;
         Assert.IsNotNull(image);
-        using (FdLease lease = crashed.Card.Descriptor.Borrow()) kept = new OwnedFd((int)LinuxIO.Fcntl(lease.Fd, FcntlCommand.DupFdCloExec).ThrowIfError("dup"));
+        Assert.IsTrue(crashed.Screen.SetPointer(new Pointer(200, 100, PointerPicture.Get(CursorShape.Arrow, crashed.Height)!)));
+        uint[] before = crashed.Read();
+        kept = Copy(crashed.Card.Descriptor);
 
         // The process is gone, and nothing was given back. The kernel closes its descriptor and its mappings.
         crashed.Card.Dispose();
+        crashed.Screen.Dispose();
         old.Dispose();
+        using (ScreenCard reader = ScreenCard.Take(Copy(kept), [crashed.Node])!) CollectionAssert.AreEqual(before, VirtualScreen.Read(reader, crashed.Width, crashed.Height), "The picture has to stay with its pointer.");
         using var screen = new VirtualScreen(kept);
         AssertPicture(screen, 0);
         using CardBuffer own = CreatePicture(screen, 1);
@@ -146,6 +150,12 @@ public sealed class CardScreenTests
         Assert.IsGreaterThanOrEqualTo(2, buffers);
         AssertPicture(screen, 1);
         Assert.AreEqual((0, 0), screen.Card.RemoveLeftovers());
+
+        static OwnedFd Copy(OwnedFd descriptor)
+        {
+            using FdLease lease = descriptor.Borrow();
+            return new OwnedFd((int)LinuxIO.Fcntl(lease.Fd, FcntlCommand.DupFdCloExec).ThrowIfError("dup"));
+        }
     }
 
     [TestMethod]
@@ -158,18 +168,149 @@ public sealed class CardScreenTests
         screen.Show(white.Framebuffer);
         Assert.AreEqual(0x7F7F7Fu, screen.Read()[100 * screen.Width + 200]);
 
+        PointerPicture arrow = PointerPicture.Get(CursorShape.Arrow, screen.Height)!;
         long start = Stopwatch.GetTimestamp();
-        for (int i = 0; i < 100; i++) screen.Screen.MovePointer(100 + i, 100);
+        for (int i = 0; i < 100; i++) Assert.IsTrue(screen.Screen.SetPointer(new Pointer(100 + i, 100, arrow)));
         TestContext.WriteLine($"One movement of the pointer takes {Stopwatch.GetElapsedTime(start).TotalMilliseconds / 100:F3} ms.");
-        screen.Screen.MovePointer(200, 100);
+        Assert.IsTrue(screen.Screen.SetPointer(new Pointer(200, 100, arrow)));
         uint[] pixels = screen.Read();
         Assert.AreEqual(0u, pixels[100 * screen.Width + 200]);
-        Assert.AreEqual(0xFFFFFFu, pixels[102 * screen.Width + 201]);
+        Assert.AreEqual(0xFFFFFFu, pixels[110 * screen.Width + 202]);
         Assert.AreEqual(0x7F7F7Fu, pixels[100 * screen.Width + 199]);
 
-        // At the edge, only a part of it is visible.
-        screen.Screen.MovePointer(screen.Width - 1, screen.Height - 1);
-        Assert.AreEqual(0u, screen.Read()[^1]);
+        Assert.IsTrue(screen.Screen.SetPointer(null));
+        Assert.IsNull(screen.Screen.Pointer);
+        Assert.IsFalse(Array.Exists(screen.Read(), static pixel => pixel != 0x7F7F7F));
+    }
+
+    [TestMethod]
+    public void EachPointer_LooksTheSameFromTheCardAndFromTheCpu()
+    {
+        using var screen = new VirtualScreen();
+        using CardBuffer under = CreatePicture(screen, 1);
+        screen.Show(under.Framebuffer);
+
+        // The hotspot is the only pixel with this color. The others have each alpha.
+        const uint mark = 0xFF00FF;
+        var image = new byte[64 * 64 * 4];
+        for (int i = 0; i < image.Length; i++) image[i] = (byte)(i % 4 == 3 ? i / 16 : i * 7);
+        const int hotspotX = 41, hotspotY = 13;
+        new byte[] { 0xFF, 0, 0xFF, 0xFF }.CopyTo(image, (hotspotY * 64 + hotspotX) * 4);
+        var own = new PointerPicture(new CursorImage(64, 64, hotspotX, hotspotY, image));
+
+        // It is cut off at each edge.
+        (int X, int Y)[] places = [(300, 200), (0, 0), (screen.Width - 1, 0), (0, screen.Height - 1), (screen.Width - 1, screen.Height - 1), (hotspotX - 1, 400), (400, hotspotY - 1)];
+        foreach ((int x, int y) in places)
+        {
+            Check(new Pointer(x, y, own));
+            Assert.AreEqual(mark, screen.Read()[y * screen.Width + x], $"The pointer at {x}, {y} points at something else.");
+        }
+
+        // A small one after a large one leaves nothing of it.
+        foreach (int height in new[] { 1080, 2160 })
+        {
+            foreach (CursorShape shape in Enum.GetValues<CursorShape>())
+            {
+                if (shape != CursorShape.Hidden) Check(new Pointer(5, screen.Height - 5, PointerPicture.Get(shape, height)!));
+            }
+        }
+
+        void Check(Pointer pointer)
+        {
+            Assert.IsTrue(screen.Screen.SetPointer(pointer));
+            Assert.AreEqual(pointer, screen.Screen.Pointer);
+            uint[] shown = screen.Read();
+            var expected = new uint[shown.Length];
+            for (int i = 0; i < expected.Length; i++) expected[i] = GetPixel(1, i % screen.Width, i / screen.Width);
+            pointer.DrawOver(System.Runtime.InteropServices.MemoryMarshal.AsBytes(expected.AsSpan()), screen.Width * 4, screen.Width, screen.Height);
+            for (int i = 0; i < shown.Length; i++)
+            {
+                // The card calculates with 16 bits for each color.
+                for (int shift = 0; shift < 24; shift += 8)
+                {
+                    if (Math.Abs((int)(shown[i] >> shift & 255) - (int)(expected[i] >> shift & 255)) > 1) Assert.Fail($"The pixel {i % screen.Width}, {i / screen.Width} is {shown[i]:x6} and not {expected[i] & 0xFFFFFF:x6} with {pointer}.");
+                }
+            }
+        }
+    }
+
+    [TestMethod]
+    public void Pointer_WaitsForAPictureOfTheScreen_AndEndsWithIt()
+    {
+        using var screen = new VirtualScreen();
+        var pointer = new Pointer(1, 1, PointerPicture.Get(CursorShape.Arrow, screen.Height)!);
+        Assert.IsTrue(screen.Screen.SetPointer(pointer));
+        Assert.IsNull(screen.Screen.Pointer, "The screen is off.");
+
+        using CardBuffer picture = CreatePicture(screen, 1);
+        screen.Show(picture.Framebuffer);
+        Assert.IsTrue(screen.Screen.SetPointer(pointer));
+        Assert.AreEqual(pointer, screen.Screen.Pointer);
+        screen.Screen.Dispose();
+        AssertPicture(screen, 1);
+        Assert.IsTrue(screen.Screen.SetPointer(pointer));
+        AssertPicture(screen, 1);
+    }
+
+    [TestMethod]
+    public void Pointer_EndsWithTheScreen_AndComesBackWithIt()
+    {
+        using var screen = new VirtualScreen();
+        using CardBuffer picture = CreatePicture(screen, 1);
+        var pointer = new Pointer(200, 100, PointerPicture.Get(CursorShape.Arrow, screen.Height)!);
+        screen.Show(picture.Framebuffer);
+        Assert.IsTrue(screen.Screen.SetPointer(pointer));
+        uint[] before = screen.Read();
+        screen.Screen.TurnOff();
+        Assert.IsNull(screen.Screen.Pointer);
+        Assert.IsTrue(screen.Screen.SetPointer(pointer));
+        Assert.IsNull(screen.Screen.Pointer, "The screen is off.");
+
+        screen.Show(picture.Framebuffer);
+        AssertPicture(screen, 1);
+        Assert.IsTrue(screen.Screen.SetPointer(pointer));
+        CollectionAssert.AreEqual(before, screen.Read());
+    }
+
+    [TestMethod]
+    public void Pointer_DuringAPictureOnItsWay_DoesNotHoldTheScreen()
+    {
+        using var screen = new VirtualScreen();
+        using CardBuffer first = CreatePicture(screen, 1), second = CreatePicture(screen, 2);
+        PointerPicture arrow = PointerPicture.Get(CursorShape.Arrow, screen.Height)!;
+        screen.Show(first.Framebuffer);
+        Assert.IsTrue(screen.Screen.SetPointer(new Pointer(0, 0, arrow)));
+
+        // While one thread shows pictures, another one moves the pointer.
+        TimeSpan longestShow = default, longestMove = default;
+        using var end = new CancellationTokenSource();
+        Task<int> mover = Task.Run(() =>
+        {
+            int count = 0;
+            while (!end.IsCancellationRequested)
+            {
+                long start = Stopwatch.GetTimestamp();
+                Assert.IsTrue(screen.Screen.SetPointer(new Pointer(count++ % 500, 100, arrow)));
+                longestMove = TimeSpan.FromTicks(Math.Max(longestMove.Ticks, Stopwatch.GetElapsedTime(start).Ticks));
+            }
+            return count;
+        });
+        try
+        {
+            for (int i = 0; i < 100; i++)
+            {
+                long start = Stopwatch.GetTimestamp();
+                Assert.AreEqual(CommitResult.Done, screen.Screen.Show((i % 2 == 0 ? second : first).Framebuffer));
+                longestShow = TimeSpan.FromTicks(Math.Max(longestShow.Ticks, Stopwatch.GetElapsedTime(start).Ticks));
+                screen.WaitUntilShown();
+            }
+        }
+        finally
+        {
+            end.Cancel();
+            Task.WaitAny(mover); // It uses the screen.
+        }
+        TestContext.WriteLine($"{mover.Result} movements during 100 pictures. The longest call for a movement took {longestMove.TotalMilliseconds:F2} ms, and the longest one for a picture {longestShow.TotalMilliseconds:F2} ms.");
     }
 
     private static uint GetPixel(int picture, int x, int y) => (uint)((x * 7 + picture * 91) & 255) << 16 | (uint)((y * 5) & 255) << 8 | (uint)((x ^ y) & 255);

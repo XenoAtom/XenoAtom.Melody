@@ -68,6 +68,18 @@ internal sealed class ProbeService(ServiceContext context, IDisplay display) : I
         await _surface.ShowAsync(color);
     }
 
+    public Task SetCursorAsync(CursorShape shape, CancellationToken cancellationToken)
+    {
+        GetSurface().SetCursor(shape);
+        return Task.CompletedTask;
+    }
+
+    public Task SetCursorImageAsync(CursorImage image, CancellationToken cancellationToken)
+    {
+        GetSurface().SetCursor(image);
+        return Task.CompletedTask;
+    }
+
     public async Task HideAsync(CancellationToken cancellationToken)
     {
         if (_surface is not { } surface) return;
@@ -76,6 +88,8 @@ internal sealed class ProbeService(ServiceContext context, IDisplay display) : I
     }
 
     public Task<SurfaceEvent[]> GetEventsAsync(CancellationToken cancellationToken) => Task.FromResult(_surface?.TakeEvents() ?? []);
+
+    private ProbeSurface GetSurface() => _surface ?? throw new InvalidOperationException("The probe has no surface. ShowAsync creates it.");
 
     private static void ThrowOnThread() => throw new InvalidOperationException("The probe was asked to throw on a thread.");
 
