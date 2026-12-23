@@ -475,7 +475,7 @@ public async Task Sets_the_clock_when_the_network_arrives()
   <p class="fine block">One call on one CPU, NativeAOT on both sides to have the least noise. Async costs nothing that matters. Changing the thread does.</p>
   <div class="note care"><h4>A hole in the compiler of today</h4><p>With runtime async, SDK 11.0.101 accepts a <code>Span&lt;T&gt;</code> or a <code>ref struct</code> that is used after an <code>await</code>. Its content is then lost without a message. The <a href="https://github.com/dotnet/roslyn/issues/86469">correction</a> is in the sources of Roslyn since 17 November, but not in this SDK. Until it is, two rules apply to all code of Melody:</p>
     <ul>
-      <li>A method with an <code>await</code> uses <code>byte[]</code>, or another <code>T[]</code>, where a span would be natural. It carries <code>[ArrayInsteadOfSpan]</code>, so that all of them are found again when the SDK is corrected.</li>
+      <li>A method with an <code>await</code> takes <code>Memory&lt;T&gt;</code> or <code>ReadOnlyMemory&lt;T&gt;</code> where a span would be natural. Both can be a part of an array.</li>
       <li>The CI builds everything a second time without runtime async. That build reports a forgotten span as <code>CS4007</code>.</li>
     </ul></div>
 </section>

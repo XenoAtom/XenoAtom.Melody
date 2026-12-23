@@ -26,7 +26,7 @@ public sealed class LinuxTimePlatformTests
         using ITimeConnection connection = platform.Connect(IPAddress.Loopback, ((IPEndPoint)server.Client.LocalEndPoint!).Port);
         using var timeout = new CancellationTokenSource(s_timeout);
 
-        await connection.SendAsync([1, 2, 3], timeout.Token);
+        await connection.SendAsync(new byte[] { 1, 2, 3 }, timeout.Token);
         UdpReceiveResult question = await server.ReceiveAsync(timeout.Token);
         CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, question.Buffer);
 
@@ -47,7 +47,7 @@ public sealed class LinuxTimePlatformTests
         for (int i = 0; i < 10; i++)
         {
             using ITimeConnection connection = platform.Connect(IPAddress.Loopback, ((IPEndPoint)server.Client.LocalEndPoint!).Port);
-            await connection.SendAsync([1], timeout.Token);
+            await connection.SendAsync(new byte[] { 1 }, timeout.Token);
             ports.Add((await server.ReceiveAsync(timeout.Token)).RemoteEndPoint.Port);
         }
         Assert.IsGreaterThan(5, ports.Count);
@@ -164,7 +164,7 @@ public sealed class LinuxTimePlatformTests
 
         public byte[]? ReadKept() => hasRealSockets ? fake.ReadKept() : real.ReadKept();
 
-        public Task KeepAsync(byte[] content) => hasRealSockets ? fake.KeepAsync(content) : real.KeepAsync(content);
+        public Task KeepAsync(ReadOnlyMemory<byte> content) => hasRealSockets ? fake.KeepAsync(content) : real.KeepAsync(content);
 
         public Task<IPAddress[]> FindAddressesAsync(string host) => fake.FindAddressesAsync(host);
 

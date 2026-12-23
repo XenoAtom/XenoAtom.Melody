@@ -22,4 +22,12 @@
     <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
   </ItemGroup>
 
+  <!-- NuGetSignatureTests reads these packages from the cache of NuGet, in the versions that this project has restored. -->
+  <Target Name="AddRealPackageVersions" BeforeTargets="GetAssemblyAttributes">
+    <ItemGroup>
+      <_RealPackage Include="@(PackageVersion)" Condition="'%(Identity)' == 'XenoAtom.JsonRpc' or '%(Identity)' == 'MSTest'" />
+      <AssemblyMetadata Include="@(_RealPackage->'%(Identity).Version')" Value="%(Version)" />
+    </ItemGroup>
+  </Target>
+
 </Project>

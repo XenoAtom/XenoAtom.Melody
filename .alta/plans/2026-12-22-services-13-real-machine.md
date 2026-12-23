@@ -79,7 +79,7 @@ The address comes from the router and can change. So a machine says its name in 
 | `TXT` | `key=<SHA-256 of the public key>`, `version=…` |
 | `A`, `AAAA` | The addresses of the network card that was asked, with the link-local one |
 
-- **`melody.devlink` answers**, so a release image says nothing in the network. It uses `MdnsResponder` of the library `XenoAtom.Mdns`, which has [a plan of its own](2026-12-23-xenoatom-mdns.md), with the cards that `melody.network` names, on UDP port 5353: `[UseNetwork(Listen = [7700, 5353])]`, and the same in its grant.
+- **`melody.devlink` answers**, so a release image says nothing in the network. It uses `MdnsResponder` of the library [`XenoAtom.Mdns`](https://github.com/XenoAtom/XenoAtom.Mdns), with the cards that `melody.network` names, on UDP port 5353: `[UseNetwork(Listen = [7700, 5353])]`, and the same in its grant.
 - The host name contains a part of the key, so two machines with the same name do not collide. The library gives the second one another name in the network, such as `lab-pc (2)`, and the key tells which one is meant.
 - **On the PC**, `DeviceFinder` in `XenoAtom.Melody.Remote` asks with `MdnsBrowser` of the same library, on each network card and from a free port. It needs no service and no open port. Names from the network are cleaned before they are shown.
 - `MelodyDevice.ConnectAsync("lab-pc")` tries the last known address, and asks the network when there is no answer after 300 ms. **The key decides, not the name:** TLS refuses a machine with another key, as before.
@@ -108,11 +108,11 @@ sequenceDiagram
     U->>S: install the running system on this disk
     Note over S: writes copy A from the running copy,<br/>the boot loader, machine.cfg and the pairing
     Note over S: adds the entry "Melody" to the firmware
-    P->>P: "Remove the stick", restart
+    P->>P: restart, "Remove the stick as soon as the machine starts again"
 ```
 
 - `PrepareOptions` of plan 6 gets `bool WithSystem`, for the four partitions of plan 9. The disk of a VM has only the first and the last one, because QEMU brings the image.
-- `SystemCopies` has the source for it since plan 9: another disk with Melody. The stick is this source now, and the new disk is the target: `SystemCopies.For(disk)`.
+- `SystemInstaller` has the running copy as its source, and the new disk as its target. It shares `SystemCopyWriter` with `SystemCopies` of plan 9. The disk starts only after everything on it was read and compared, and an interrupted installation goes on without erasing the disk again.
 - `InstallToDiskAsync(string disk)`, in `IUpdate` for the tool and in `IPackages` for System, does for a new disk what `InstallImageAsync` and `WriteOtherCopyAsync` do for the other copy.
 - **The firmware gets an entry**, because many PCs start the loader at the default path only from a stick. `EfiBootEntry` in `XenoAtom.Linux/Firmware/` writes `Boot####` and puts it first in `BootOrder`, both with the vendor GUID `8be4df61-93ca-11d2-aa0d-00e098032b8c`:
 
@@ -126,7 +126,7 @@ sequenceDiagram
 | 4 | End: `7F FF 04 00` |
 
 > [!WARNING]
-> **Only a person erases a disk.** There is no MCP tool for it, and `contract_call` refuses `melody.storage/prepareDisk`. The command needs a terminal and the name of the disk, and has no option that skips the question.
+> **Only a person erases a disk.** There is no MCP tool for it, and `contract_call` and `melody call` refuse `melody.storage/prepareDisk` and `installToDisk`. The command needs a terminal and the name of the disk, and has no option that skips the question. An agent that wants to get around it still can, with a terminal or a program of its own: it has the key of the PC. [The document](../../doc/01-design/04-capabilities-and-security.md#only-a-person-erases-a-disk) says how.
 
 ### Who is connected
 
@@ -152,8 +152,8 @@ A graphics card of Intel or AMD tests the most: images in the layout of the GPU,
 - [x] 1. **Drivers and firmware.** The three features, the packages in the lock file, the processor updates, `--hardware`, `Problem` of a device, `melody hardware`.
 - [x] 2. **A VM like a PC.** In `XenoAtom.Melody.VmTests`: `VmOptions.Cards` (`igb`, `e1000e`, `rtl8139`, `usb-net`, `vmxnet3`), `VmDisk.Bus` (`Usb`, `Nvme`, `Sata`) and `VmDisk.Speed`, `VmOptions.HasSerialPort = false`, and `VmNetwork.Wire`: with `-netdev dgram` the test itself is the other end of the cable, and reads and writes the packets.
 - [x] 3. **The stick:** `melody usb`, the pairing on the first partition, `machine.cfg`, `report.txt`.
-- [ ] 4. **Finding,** with `XenoAtom.Mdns`: the answer of `melody.devlink`, `DeviceFinder`, `melody devices`.
-- [ ] 5. **Installing:** `EfiBootEntry`, `SystemCopies.For`, the two methods, `melody setup`, the refusal in `contract_call`.
+- [ ] 4. **Finding,** with `XenoAtom.Mdns`: the answer of `melody.devlink`, `DeviceFinder`, `melody devices`. The library is written at the same time in its own repository. `XenoAtomMdnsPath` in `Local.props` uses it from a folder, as `XenoAtomJsonRpcPath` does for `XenoAtom.JsonRpc`. `main` gets this step when the package is on NuGet.
+- [x] 5. **Installing:** `EfiBootEntry`, `SystemInstaller`, the two methods, `melody setup`, the refusal in `contract_call` and `melody call`.
 - [x] 6. **Who is connected**, and the second PC.
 - [ ] 7. **Documents.** New: `doc/02-services/08-real-machine.md`: what to prepare, the first start with a picture of each screen, what to do when something fails, and a table of tested machines, still empty. Changed: `06-build-qemu-and-mcp.md` (the stick), `02-boot-and-self-hosting.md` (initramfs), `04-capabilities-and-security.md` (what is visible in the network), `readme.md`.
 

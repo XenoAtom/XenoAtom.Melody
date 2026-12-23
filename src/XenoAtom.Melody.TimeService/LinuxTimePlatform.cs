@@ -35,19 +35,19 @@ internal sealed class LinuxTimePlatform(ServiceContext context) : ITimePlatform,
         return content.AsSpan(0, length).TrimEnd((byte)' ').ToArray();
     }
 
-    public async Task KeepAsync(byte[] content)
+    public async Task KeepAsync(ReadOnlyMemory<byte> content)
     {
         // The copy of System is the same file, so it sees each later write.
         if (_kept is not null)
         {
-            Write(_kept, content);
+            Write(_kept, content.Span);
             return;
         }
 
         OwnedFd file = MemFd.Create("time"u8).ThrowIfError("memfd_create");
         try
         {
-            Write(file, content);
+            Write(file, content.Span);
             await context.KeepAsync(KeptName, file, context.Stopping);
         }
         catch
@@ -62,12 +62,12 @@ internal sealed class LinuxTimePlatform(ServiceContext context) : ITimePlatform,
         _kept = file;
     }
 
-    private static void Write(OwnedFd file, byte[] content)
+    private static void Write(OwnedFd file, ReadOnlySpan<byte> content)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(content.Length, KeptSize);
         byte[] page = new byte[KeptSize];
         page.AsSpan().Fill((byte)' ');
-        content.CopyTo(page, 0);
+        content.CopyTo(page);
         using FdLease lease = file.Borrow();
         LinuxIO.PWrite(lease.Fd, page, 0).ThrowIfError("pwrite");
     }
@@ -103,11 +103,9 @@ internal sealed class LinuxTimePlatform(ServiceContext context) : ITimePlatform,
 
     private sealed class Connection(Socket socket) : ITimeConnection
     {
-        [ArrayInsteadOfSpan]
-        public async Task SendAsync(byte[] packet, CancellationToken cancellationToken) => await socket.SendAsync(packet, SocketFlags.None, cancellationToken);
+        public async Task SendAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken) => await socket.SendAsync(packet, SocketFlags.None, cancellationToken);
 
-        [ArrayInsteadOfSpan]
-        public async Task<int> ReceiveAsync(byte[] buffer, CancellationToken cancellationToken) => await socket.ReceiveAsync(buffer, SocketFlags.None, cancellationToken);
+        public async Task<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken) => await socket.ReceiveAsync(buffer, SocketFlags.None, cancellationToken);
 
         public void Dispose() => socket.Dispose();
     }

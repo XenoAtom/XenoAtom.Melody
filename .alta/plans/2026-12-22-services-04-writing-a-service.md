@@ -336,7 +336,7 @@ Members that are empty are left out. Only the provider states the level of a per
 
 ## Steps
 
-- [x] 1. **The library and runtime async.** `src/Directory.Build.targets` turns on runtime async as in the overview. For projects with `<UsesContracts>true</UsesContracts>` it also references `XenoAtom.JsonRpc`, in one of two ways ([below](#the-library-from-a-package-or-from-a-folder)). `MelodyRuntimeAsync` is `false` in the projects that are part of a NativeAOT program until plan 6: `XenoAtom.Linux`, `XenoAtom.Melody`, `XenoAtom.Melody.Bootstrap`, `XenoAtom.Melody.LogService`. Add `ArrayInsteadOfSpanAttribute` and the second build in `ci.yml`.
+- [x] 1. **The library and runtime async.** `src/Directory.Build.targets` turns on runtime async as in the overview. For projects with `<UsesContracts>true</UsesContracts>` it also references `XenoAtom.JsonRpc`, in one of two ways ([below](#the-library-from-a-package-or-from-a-folder)). `MelodyRuntimeAsync` is `false` in the projects that are part of a NativeAOT program until plan 6: `XenoAtom.Linux`, `XenoAtom.Melody`, `XenoAtom.Melody.Bootstrap`, `XenoAtom.Melody.LogService`. Add the second build in `ci.yml`.
 - [x] 2. **`XenoAtom.Melody.Services`, public types only:** attributes, the two control contracts, `ServiceContext`, `IServiceStart`, `IServiceStop`, `Watched<T>`, `MelodyHost`, `MelodyClient`. From here on, the parts below work at the same time.
 - [x] 3. **The loop**, with both ways to wait, and its time provider.
 - [x] 4. **The packets:** `PacketTransport`, `OwnedFdConverter`, `UnixSocket.SetPassRights`.

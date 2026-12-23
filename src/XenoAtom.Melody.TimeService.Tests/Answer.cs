@@ -39,7 +39,7 @@ internal sealed record Answer
     }
 
     /// <summary>Gets the random number of a question.</summary>
-    internal static ulong GetRandom(byte[] question) => BinaryPrimitives.ReadUInt64BigEndian(question.AsSpan(40));
+    internal static ulong GetRandom(ReadOnlySpan<byte> question) => BinaryPrimitives.ReadUInt64BigEndian(question[40..]);
 
     internal static ulong ToNtp(DateTimeOffset time)
     {

@@ -99,18 +99,17 @@ Four habits keep the contracts simple and robust:
 - **What will grow is a text or an optional member** when it is in an answer, and not an enum or a derived type: a client cannot read a value or a type that it does not know. So an event of several kinds is a record with one optional member for each kind. An older client ignores the kinds that it does not know.
 - **A message has at most 64 KiB.** What can become larger is a stream, whose values go in several messages, or a descriptor.
 
-### 4. Arrays instead of spans in a method with an `await`
+### 4. `Memory<T>` instead of spans in a method with an `await`
 
 The compiler of SDK 11.0.101 does not report a `Span<T>` that is used after an `await` with runtime async ([roslyn#86469](https://github.com/dotnet/roslyn/issues/86469)). The program compiles, and the content of the span is lost.
 
-So a method that contains an `await` uses `byte[]`, or another `T[]`, where a span would be natural, and says so:
+So a method that contains an `await` takes `ReadOnlyMemory<T>` for what it reads and `Memory<T>` for what it fills. Both can be a part of an array, such as one of `ArrayPool<T>`:
 
 ```csharp
-[ArrayInsteadOfSpan] // Change it when the compiler is corrected
-private async Task<int> ReadAsync(byte[] buffer, int start, int length, CancellationToken cancellationToken)
+private async Task<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken)
 ```
 
-- `ArrayInsteadOfSpanAttribute` is public in `XenoAtom.Melody`. `XenoAtom.JsonRpc` has an internal one. Searching for the name finds every method to change later.
+- Get `.Span` where it is used, and never keep it over an `await`.
 - Methods without an `await` use spans as always.
 - The CI builds everything a second time with `MelodyRuntimeAsync=false`. That compiler reports a forgotten span as `CS4007`.
 

@@ -91,7 +91,7 @@ public sealed partial class PackageTests : VmTest
         string? package = null;
 
         // The step of melody.update after which the power goes, and the version that runs after it.
-        foreach ((string step, string version) in (ReadOnlySpan<(string, string)>)[("extracted", First), ("stored", First), ("applied", First), ("named", Newer)])
+        foreach ((string step, string version) in new[] { ("extracted", First), ("stored", First), ("applied", First), ("named", Newer) })
         {
             using var cut = new CancellationTokenSource();
             Task<UpdateState> installation;

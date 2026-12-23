@@ -149,7 +149,7 @@ public sealed class DashboardAppTests
         // Another app is in front, so the drawing waits for a free image. The end must not wait with it.
         for (int i = 1; i <= 3; i++)
         {
-            await _display.WaitForAsync(() => _display.Surface?.Presented.Count == i);
+            await _display.WaitForAsync(() => _display.Surface?.Presented.Count >= i);
             _services.Send(Samples.Service("melody.log", restarts: i));
         }
         _display.Surface!.Send(new SurfaceEvent(CloseRequested: true));
