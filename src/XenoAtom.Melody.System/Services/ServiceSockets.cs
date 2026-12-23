@@ -29,10 +29,10 @@ internal abstract class ServiceSockets
     internal abstract void Shutdown(OwnedFd end);
 
     /// <summary>Makes System itself the other side.</summary>
-    /// <param name="loop">The loop that reads.</param>
+    /// <param name="share">What the client can use of the loop that reads.</param>
     /// <param name="end">The end, which belongs to the transport. When this method fails, the connection has ended.</param>
     /// <param name="maxAttachments">How many descriptors one message can carry.</param>
-    internal abstract IJsonRpcTransport CreateTransport(ServiceLoop loop, OwnedFd end, int maxAttachments);
+    internal abstract IJsonRpcTransport CreateTransport(LoopShare share, OwnedFd end, int maxAttachments);
 
     /// <summary>Creates a connection of System to a service.</summary>
     /// <param name="loop">The loop that reads the side of System.</param>
@@ -70,11 +70,11 @@ internal sealed class LinuxSockets : ServiceSockets
         UnixSocket.Shutdown(socket.Fd, ShutdownHow.ReadWrite);
     }
 
-    internal override IJsonRpcTransport CreateTransport(ServiceLoop loop, OwnedFd end, int maxAttachments)
+    internal override IJsonRpcTransport CreateTransport(LoopShare share, OwnedFd end, int maxAttachments)
     {
         try
         {
-            return new PacketTransport(loop, end, maxAttachments);
+            return new PacketTransport(share, end, maxAttachments);
         }
         catch
         {
@@ -89,7 +89,7 @@ internal sealed class LinuxSockets : ServiceSockets
         (OwnedFd own, OwnedFd other) = UnixSocket.SocketPair().ThrowIfError("create a connection");
         try
         {
-            return (CreateTransport(loop, own, maxAttachments), other);
+            return (CreateTransport(new LoopShare(loop), own, maxAttachments), other);
         }
         catch
         {

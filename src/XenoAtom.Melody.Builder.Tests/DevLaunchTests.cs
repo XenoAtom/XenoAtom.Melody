@@ -63,7 +63,7 @@ public sealed class DevLaunchTests
             "-object", "rng-builtin,id=rng0",
             "-device", "virtio-rng-pci,rng=rng0",
             "-netdev", "user,id=net0",
-            "-device", "virtio-net-pci,netdev=net0",
+            "-device", "virtio-net-pci,romfile=,netdev=net0",
         ];
         CollectionAssert.AreEqual(expected, plan.Arguments.Take(expected.Length).ToArray());
     });

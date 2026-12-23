@@ -23,9 +23,9 @@ internal sealed class TestPlatform(TestDescriptors descriptors, TestOutput outpu
 
     internal override object CreateService(MelodyServiceInfo service, ServiceContext context) => create?.Invoke(context) ?? service.CreateService(context);
 
-    internal override IJsonRpcTransport CreateTransport(ServiceLoop loop, OwnedFd connection, int maxAttachments) => Add(descriptors.Take(connection));
+    internal override IJsonRpcTransport CreateTransport(LoopShare share, OwnedFd connection, int maxAttachments) => Add(descriptors.Take(connection));
 
-    internal override (IJsonRpcTransport Own, OwnedFd Other) CreatePair(ServiceLoop loop, int maxAttachments)
+    internal override (IJsonRpcTransport Own, OwnedFd Other) CreatePair(LoopShare share, int maxAttachments)
     {
         (IJsonRpcTransport own, OwnedFd other) = descriptors.CreatePair(maxAttachments);
         return (Add(own), other);

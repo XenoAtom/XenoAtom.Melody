@@ -50,16 +50,20 @@ internal abstract class TestSockets : ServiceSockets
     /// <summary>Gets or sets how many of the next transports cannot be created, as when System has no memory for them.</summary>
     internal int FailingTransports { get; set; }
 
-    internal sealed override IJsonRpcTransport CreateTransport(ServiceLoop loop, OwnedFd end, int maxAttachments)
+    /// <summary>Gets the shares of the transports in the order in which System has created them. Only the loop of System changes it.</summary>
+    internal List<LoopShare> Shares { get; } = [];
+
+    internal sealed override IJsonRpcTransport CreateTransport(LoopShare share, OwnedFd end, int maxAttachments)
     {
-        if (FailingTransports == 0) return Create(loop, end, maxAttachments);
+        Shares.Add(share);
+        if (FailingTransports == 0) return Create(share, end, maxAttachments);
         FailingTransports--;
         Shutdown(end);
         end.Dispose();
         throw new LinuxException(LinuxError.OutOfMemory, "epoll_ctl");
     }
 
-    private protected abstract IJsonRpcTransport Create(ServiceLoop loop, OwnedFd end, int maxAttachments);
+    private protected abstract IJsonRpcTransport Create(LoopShare share, OwnedFd end, int maxAttachments);
 
     private sealed class RealSockets : TestSockets
     {
@@ -71,7 +75,7 @@ internal abstract class TestSockets : ServiceSockets
 
         internal override void Shutdown(OwnedFd end) => _sockets.Shutdown(end);
 
-        private protected override IJsonRpcTransport Create(ServiceLoop loop, OwnedFd end, int maxAttachments) => _sockets.CreateTransport(loop, end, maxAttachments);
+        private protected override IJsonRpcTransport Create(LoopShare share, OwnedFd end, int maxAttachments) => _sockets.CreateTransport(share, end, maxAttachments);
 
         internal override (IJsonRpcTransport Own, OwnedFd Other) CreatePair(ServiceLoop loop, int maxAttachments) => _sockets.CreatePair(loop, maxAttachments);
 
@@ -187,9 +191,9 @@ internal abstract class TestSockets : ServiceSockets
 
         internal override void Shutdown(OwnedFd end) => Find(end).End();
 
-        private protected override IJsonRpcTransport Create(ServiceLoop loop, OwnedFd end, int maxAttachments)
+        private protected override IJsonRpcTransport Create(LoopShare share, OwnedFd end, int maxAttachments)
         {
-            IJsonRpcTransport transport = Accept(loop, end, maxAttachments);
+            IJsonRpcTransport transport = Accept(share.Loop, end, maxAttachments);
             end.Dispose();
             return transport;
         }

@@ -321,7 +321,7 @@ public sealed class QemuProfileBuilderTests
         });
 
         Assert.IsTrue(ContainsPair(plan.Arguments, "-netdev", expected));
-        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "virtio-net-pci,netdev=net0"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "virtio-net-pci,romfile=,netdev=net0"));
         Assert.DoesNotContain("-nic", plan.Arguments);
     }
 
@@ -359,7 +359,7 @@ public sealed class QemuProfileBuilderTests
 
         // Each card has a network of its own, and the PC comes in through the first one.
         Assert.IsTrue(ContainsPair(plan.Arguments, "-netdev", "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:17700-:7700"));
-        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "igb,netdev=net0"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "igb,romfile=,netdev=net0"));
         Assert.IsTrue(ContainsPair(plan.Arguments, "-netdev", "user,id=net1,net=10.0.3.0/24,restrict=on"));
         Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "usb-net,bus=xhci.0,netdev=net1"));
 
@@ -405,7 +405,7 @@ public sealed class QemuProfileBuilderTests
     {
         QemuLaunchPlan plan = Build(new QemuWire(20001, 20002), ["e1000e"]);
         Assert.IsTrue(ContainsPair(plan.Arguments, "-netdev", "dgram,id=net0,local.type=inet,local.host=127.0.0.1,local.port=20001,remote.type=inet,remote.host=127.0.0.1,remote.port=20002"));
-        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "e1000e,netdev=net0"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "e1000e,romfile=,netdev=net0"));
         Assert.ThrowsExactly<ArgumentException>(() => Build(null, ["e1000e"]));
         Assert.ThrowsExactly<ArgumentException>(() => Build(new QemuWire(20001, 20002), ["e1000e", "igb"]));
         Assert.ThrowsExactly<ArgumentException>(() => Build(new QemuWire(20001, 20002), ["igb,romfile=x"]));

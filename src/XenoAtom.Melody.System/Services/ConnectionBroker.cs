@@ -319,7 +319,7 @@ internal sealed class ConnectionBroker : IDisposable
             return;
         }
 
-        var connection = new JsonRpcConnection(_sockets.CreateTransport(_loop, end, own.MaxAttachments), new JsonRpcOptions
+        var connection = new JsonRpcConnection(_sockets.CreateTransport(GetShare(client), end, own.MaxAttachments), new JsonRpcOptions
         {
             Context = _loop,
             State = caller,
@@ -341,7 +341,7 @@ internal sealed class ConnectionBroker : IDisposable
         IJsonRpcTransport transport;
         try
         {
-            transport = _sockets.CreateTransport(_loop, end, maxAttachments: 0);
+            transport = _sockets.CreateTransport(GetShare(client), end, maxAttachments: 0);
         }
         catch (Exception exception)
         {
@@ -354,6 +354,8 @@ internal sealed class ConnectionBroker : IDisposable
         client.ConnectionCount++;
         _ = RefuseAsync(client, new JsonRpcConnection(transport, new JsonRpcOptions { Context = _loop, IsTracingEnabled = false }), new JsonRpcException(code, reason));
     }
+
+    private LoopShare GetShare(BrokerClient client) => client.Share ??= new LoopShare(_loop);
 
     private static async Task RefuseAsync(BrokerClient client, JsonRpcConnection connection, JsonRpcException reason)
     {

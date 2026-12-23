@@ -187,6 +187,48 @@ public sealed class ServiceHostTests
     }
 
     [TestMethod]
+    public async Task ManyConnectionsOfOneClient_LeaveTheServiceToOthers()
+    {
+        await _machine.StartAsync();
+        (ICounter counter, OwnedFd end) = _machine.CreateClient();
+        await _machine.AcceptAsync("test.counter", 1, end, user: 1001).WaitAsync(s_timeout);
+        var sockets = new List<OwnedFd>();
+        try
+        {
+            for (int i = 0; i < 100; i++)
+            {
+                (OwnedFd own, OwnedFd other) = UnixSocket.SocketPair().ThrowIfError("socketpair");
+                sockets.Add(own);
+                await _machine.AcceptAsync("test.counter", 1, other).WaitAsync(s_timeout);
+            }
+
+            // The service has accepted all of them before it answers, and starts to read them in a callback.
+            await _machine.Process.PingAsync(default).WaitAsync(s_timeout);
+            _machine.Host.Loop.Send(_ => { }, null);
+
+            // All calls are there before the service goes on, and the one of the other client is the last.
+            Task<string> counted = Task.FromResult("");
+            _machine.Host.Loop.Send(_ =>
+            {
+                foreach (OwnedFd own in sockets)
+                {
+                    using FdLease socket = own.Borrow();
+                    UnixSocket.SendMsg(socket.Fd, """{"jsonrpc":"2.0","method":"test.counter/do","params":{"what":"count slowly"}}"""u8, []).ThrowIfError("send");
+                }
+                counted = counter.DoAsync("counted");
+            }, null);
+
+            // The kernel reports 64 sockets at once, so the other client comes with the second turn. Each call takes the whole share of a turn.
+            Assert.IsInRange(0, 3, int.Parse(await counted.WaitAsync(s_timeout)));
+            while (await counter.DoAsync("counted").WaitAsync(s_timeout) != "100") await Task.Delay(5);
+        }
+        finally
+        {
+            foreach (OwnedFd own in sockets) own.Dispose();
+        }
+    }
+
+    [TestMethod]
     public async Task StopRightAfterAClient_IsAStop()
     {
         for (int i = 0; i < 50; i++)

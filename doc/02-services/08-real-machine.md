@@ -5,7 +5,7 @@ Melody starts on a PC from a USB stick. The PC needs nothing installed, and its 
 This page has two computers: **your PC**, with the sources of Melody, and **the machine**, which starts from the stick.
 
 > [!NOTE]
-> All of this was tested in QEMU, with machines that have the parts of a PC. No real machine has run it yet: see [Tested Machines](#tested-machines).
+> Melody has run on a real x64 PC. The [boot tests](../01-design/06-build-qemu-and-mcp.md#boot-tests) check all of this in QEMU, with machines that have the parts of a PC: see [Tested Machines](#tested-machines).
 
 ## What You Have to Do
 
@@ -156,9 +156,9 @@ Melody counts the starts that did not get to a working system. **A start that yo
 
 ## Tested Machines
 
-There is none yet. Each machine that has run Melody gets a line here.
+Melody has run on a real x64 PC, whose parts are not listed yet. Each machine gets a line here.
 
 | Machine | Processor | Graphics | Network | Starts from | What does not work | Version |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 
-**ARM64** was never tried on hardware, and `melody usb` builds only for x64. The virtual machine of a Mac with Apple Silicon is ARM64.
+**ARM64** runs in the virtual machine of a Mac with Apple Silicon. `melody usb` builds only for x64.

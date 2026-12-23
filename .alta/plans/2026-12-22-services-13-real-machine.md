@@ -2,7 +2,7 @@
 title: "Services 13: the real machine"
 status: blocked
 created: 2026-12-22
-summary: "Melody starts from a USB stick on a PC with a network cable, is found in the network by its name, installs itself on the disk of the PC, and is developed with the same tools as the VM. All of it is prepared and tested in QEMU first. The second part begins when a person has set up the machine."
+summary: "Melody starts from a USB stick on a PC with a network cable, is found in the network by its name, installs itself on the disk of the PC, and is developed with the same tools as the VM. All of it is prepared and tested in QEMU first. Melody has already run on a real x64 PC, but the second part, with its checks and measurements, is not done yet."
 ---
 
 # Services 13: the real machine
@@ -12,7 +12,7 @@ Until now everything runs in QEMU. After this plan, a PC starts Melody from a US
 Read the [overview](2026-12-22-services-00-overview.md) first. This plan needs all the others.
 
 > [!IMPORTANT]
-> **This plan has two parts. Part 1 needs no machine and is tested in QEMU. Then the work stops, until a person has set up the machine** ([what is needed](#what-the-person-prepares)).
+> **This plan has two parts. Part 1 needs no machine and is tested in QEMU. Part 2 needs [the machine](#what-the-person-prepares).** It is not done yet: Melody has already run on a real x64 PC, but without these steps.
 
 ```mermaid
 flowchart LR

@@ -20,19 +20,26 @@ internal abstract class ServicePlatform
     internal virtual object CreateService(MelodyServiceInfo service, ServiceContext context) => service.CreateService(context);
 
     /// <summary>Creates the transport of a connection that came with a message.</summary>
-    /// <param name="loop">The loop that reads.</param>
+    /// <param name="share">What the caller can use of the loop that reads.</param>
     /// <param name="connection">The connection. The transport owns it, also when this method fails.</param>
     /// <param name="maxAttachments">How many descriptors one message can carry.</param>
-    internal abstract IJsonRpcTransport CreateTransport(ServiceLoop loop, OwnedFd connection, int maxAttachments);
+    internal abstract IJsonRpcTransport CreateTransport(LoopShare share, OwnedFd connection, int maxAttachments);
+
+    /// <summary>Creates a transport as the other method does, with a share of its own.</summary>
+    internal IJsonRpcTransport CreateTransport(ServiceLoop loop, OwnedFd connection, int maxAttachments) => CreateTransport(new LoopShare(loop), connection, maxAttachments);
 
     /// <summary>Creates a new connection.</summary>
-    /// <param name="loop">The loop that reads this side.</param>
+    /// <param name="share">What the other side can use of the loop that reads this side.</param>
     /// <param name="maxAttachments">How many descriptors one message can carry.</param>
     /// <returns>This side, and the other one, which can travel with a message.</returns>
-    internal abstract (IJsonRpcTransport Own, OwnedFd Other) CreatePair(ServiceLoop loop, int maxAttachments);
+    internal abstract (IJsonRpcTransport Own, OwnedFd Other) CreatePair(LoopShare share, int maxAttachments);
+
+    /// <summary>Creates a connection as the other method does, with a share of its own.</summary>
+    internal (IJsonRpcTransport Own, OwnedFd Other) CreatePair(ServiceLoop loop, int maxAttachments) => CreatePair(new LoopShare(loop), maxAttachments);
 
     /// <summary>Creates the connection of an object that a method returns, for <see cref="JsonRpcOptions.CreateObjectPair"/>.</summary>
-    internal (IJsonRpcTransport Own, IDisposable ForPeer) CreateObjectPair(ServiceLoop loop) => CreatePair(loop, UnixSocket.MaxRightsFds);
+    /// <param name="share">The share of the client that gets the object.</param>
+    internal (IJsonRpcTransport Own, IDisposable ForPeer) CreateObjectPair(LoopShare share) => CreatePair(share, UnixSocket.MaxRightsFds);
 
     /// <summary>Opens the connection of an object that a method has returned, for <see cref="JsonRpcOptions.OpenObject"/>.</summary>
     internal IJsonRpcTransport OpenObject(ServiceLoop loop, IDisposable end) => CreateTransport(loop, (OwnedFd)end, UnixSocket.MaxRightsFds);
