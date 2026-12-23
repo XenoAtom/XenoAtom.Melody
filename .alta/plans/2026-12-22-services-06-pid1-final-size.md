@@ -253,10 +253,10 @@ The steps 1 to 4 have two parts, because PID 1 does the work until System starts
 
 The boot tests of the plans 1 and 2 that called `vm.LogsAsync` or typed `crashes` in the console call `ILog` and `ICrash`.
 
-- [ ] All tests pass, on Windows, on Melody's kernel and in QEMU.
-- [ ] `XenoAtom.Melody.Bootstrap` contains none of these names: `CrashReporter`, `MelodyInstaller`, `IsolatedBuildWorker`, `LogService`.
-- [ ] The size of `init` (6,428,080 bytes when this plan was written) and the lines of `XenoAtom.Melody.Bootstrap` (2,524) are in the document, before and after.
-- [ ] A normal boot in QEMU is not slower than before. A first boot may take one more start of System, about 3 s.
+- [x] All tests pass, on Windows, on Melody's kernel and in QEMU.
+- [x] `XenoAtom.Melody.Bootstrap` contains none of these names: `CrashReporter`, `MelodyInstaller`, `IsolatedBuildWorker`, `LogService`.
+- [x] The size of `init` (6,428,080 bytes when this plan was written) and the lines of `XenoAtom.Melody.Bootstrap` (2,524) are in the document, before and after.
+- [x] A normal boot in QEMU is not slower than before. A first boot may take one more start of System, about 3 s.
 
 ## Parts for sub-sessions
 
