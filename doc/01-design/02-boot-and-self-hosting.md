@@ -393,6 +393,19 @@ The build worker sees its configured SDK and runtime dependencies, not the demo,
 
 Durable V1 needs ownership, symlinks, case sensitivity, atomic rename and `fsync`. FAT32 is an ESP/archive carrier, not the build filesystem. First-boot installation is handled by `MelodyInstaller` (resolved in [Q5](07-open-questions.md#q5-persistent-storage-with-a-managed-builder)): `GptDiskFormatter` writes a pure-C# GPT table (`MelodyEFI` + `MelodyData`), triggers `BLKFLSBUF`+`BLKRRPART` via `LinuxBlockDevice`, invokes pinned Alpine `v3.25` `/sbin/mkfs.fat` and `/sbin/mke2fs` directly through `xenolinux_spawn` (zero `/bin/sh`), mounts Partition 2 onto `/melody`, creates its directories, and writes `/melody/config/install-manifest.json`. For a [standalone UEFI disk](06-build-qemu-and-mcp.md#storage-and-uefi), the host has already written the GPT, ESP and OS. Stage 1 initializes only a verified blank `MelodyData` partition, with the same directories and manifest. Never auto-format state after a mount failure.
 
+### Preparing a Disk
+
+The service `melody.storage` (`XenoAtom.Melody.StorageService`) is the only one that can partition and format a disk. No image starts it yet: PID 1 still does this work with `MelodyInstaller`. Four rules protect the data of a person, and in doubt the disk stays as it is:
+
+1. **Data is only erased with permission.** A disk that is not blank stays as it is without `EraseExisting`, which only a person can give, for one disk. Also with it, a disk with a system of Melody on it stays.
+2. **Blank means that every byte is zero.** The service reads the whole disk once, and meanwhile nobody can mount a part of it. A disk with a sector that cannot be read is not blank.
+3. **The disk that Melody runs from is never partitioned.** Only its data partition is formatted, when that one is blank. When the service cannot find out which disk it is, it partitions none.
+4. **Damage is no reason to format.** A disk with a damaged GPT stays as it is, also with `EraseExisting`. A partition whose file system cannot be mounted has data like any other.
+
+The service first writes the partition table, then creates each file system on a partition that is still blank. So a preparation that ended between two steps goes on the next time. One that ended in the middle of `mke2fs` has left data, and only `EraseExisting` starts it again.
+
+The kernel does not know the new partitions before it reads the table again, which only root can ask for. So `mkfs.fat` and `mke2fs` get the whole disk with the offset of the partition. `mke2fs` runs with `nodiscard`: otherwise it first tells the disk to forget its content, and a wrong offset would take the partition table with it. Before each program, the service checks that the disk still has the table that it has written or checked, because a disk that was pulled out leaves its name to the next one.
+
 [^landlock]: [Linux Landlock configuration and ABI probing](https://docs.kernel.org/7.3/userspace-api/landlock.html#kernel-support).
 [^modules]: [Linux `finit_module` compression and version checks](https://man7.org/linux/man-pages/man2/finit_module.2.html).
 [^nullfs]: [`pivot_root` from the initramfs over `nullfs`](https://docs.kernel.org/7.3/filesystems/ramfs-rootfs-initramfs.html#what-is-initramfs), added by [this series](https://lkml.iu.edu/hypermail/linux/kernel/2602.0/09476.html).

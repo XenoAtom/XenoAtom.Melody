@@ -31,7 +31,10 @@ internal static class LinuxTestImage
     public const string EndMarker = "melody-tests: done";
 
     // The drivers that the tests need, by their names in InitramfsFeatureCatalog.
-    private static readonly string[] ModuleFeatures = ["base", "watchdog", "hid"];
+    private static readonly string[] ModuleFeatures = ["base", "watchdog", "hid", "scsi", "ext4", "vfat"];
+
+    // No image of Melody has these. With scsi_debug, a test makes its own disks.
+    private static readonly string[] TestModules = ["scsi_debug"];
 
     private const string MetadataPrefix = "LinuxTestProject:";
     private const string DotNetFolder = "/usr/dotnet";
@@ -111,7 +114,7 @@ internal static class LinuxTestImage
         await using (var stream = File.OpenRead(await cache.EnsureArtifactAsync(kernel.Url, kernel.Sha256, null, cancellationToken)))
             ApkExtractor.ExtractToFileSystem(stream, kernelFileSystem, new ApkExtractionOptions { AllowAbsoluteSymlinks = true });
         var release = ((UnixDirectory)kernelFileSystem.GetEntry("/lib/modules")).Entries.OfType<UnixDirectory>().Single().Name;
-        builder.AddKernelModulePackage(KernelModulePlanner.BuildPackageSet(kernelFileSystem, release, ModuleFeatures), writeBootModulesList: false);
+        builder.AddKernelModulePackage(KernelModulePlanner.BuildPackageSet(kernelFileSystem, release, ModuleFeatures, TestModules), writeBootModulesList: false);
 
         // The package creates the commands in a script. This file has their paths, without the first slash.
         foreach (var command in Encoding.UTF8.GetString(ReadFile(builder.FileSystem, "/etc/busybox-paths.d/busybox")).Split('\n', StringSplitOptions.RemoveEmptyEntries))

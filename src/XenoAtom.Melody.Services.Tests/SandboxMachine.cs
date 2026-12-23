@@ -7,6 +7,8 @@ using XenoAtom.Linux.Net;
 using XenoAtom.Linux.Process;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services.Control;
+using Command = System.Diagnostics.Process;
+using CommandStartInfo = System.Diagnostics.ProcessStartInfo;
 
 namespace XenoAtom.Melody.Services.Tests;
 
@@ -45,6 +47,17 @@ internal sealed class SandboxMachine : IDisposable
         BootPlan plan = BootPlanBuilder.Build(new ImageDeclaration { Grants = [new() { Id = "a.other", Uid = 950 }], Targets = [new("main", ["a.other"]) { IsDefault = true }] },
             [new() { Path = "services/a.other", Manifest = manifest with { Id = "a.other", Entry = "other.dll", Use = new() } }]).Plan!;
         return new SandboxedService(_supervisor, manifest, ServiceRights.Compute(plan, manifest, rule), environment ?? []);
+    }
+
+    /// <summary>Runs a command as root, outside of the sandbox.</summary>
+    /// <returns>Its output.</returns>
+    internal static string Shell(string command)
+    {
+        using var process = Command.Start(new CommandStartInfo("/bin/sh", ["-c", $"{{ {command}; }} 2>&1"]) { RedirectStandardOutput = true })!;
+        string output = process.StandardOutput.ReadToEnd().Trim();
+        process.WaitForExit();
+        Assert.AreEqual(0, process.ExitCode, $"{command}: {output}");
+        return output;
     }
 
     public void Dispose()

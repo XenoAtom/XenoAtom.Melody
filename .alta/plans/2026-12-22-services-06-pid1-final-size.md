@@ -153,10 +153,10 @@ public sealed record PrepareProgress(string Step, int Percent);   // "checking",
 
 ```sh
 mkfs.fat -F 32 -s 1 -n MELODYEFI --offset 2048 /dev/vda 65536
-mke2fs -t ext4 -F -L MelodyData -q -E offset=68157440 /dev/vda 980992k
+mke2fs -t ext4 -F -L MelodyData -q -E offset=68157440,nodiscard /dev/vda 980992k
 ```
 
-`-s 1` corrects a fault of today. Without it, a partition of 64 MiB gets 16,344 clusters, and FAT32 needs at least 65,525. Some firmware then reads it as FAT16.
+`-s 1` corrects a fault of today. Without it, a partition of 64 MiB gets 16,344 clusters, and FAT32 needs at least 65,525. Some firmware then reads it as FAT16. Without `nodiscard`, `mke2fs` first tells the disk to forget its content, and a wrong offset would take the partition table with it.
 
 **The safety rules of `MelodyInstaller` stay, and move with it:**
 
@@ -222,7 +222,7 @@ The last step. The property `MelodyRuntimeAsync=false` disappears from `XenoAtom
 
 ## How it is verified
 
-**On Windows:** the tests of `BootstrapController` for each arrow of the first diagram, with a fake platform. `DiskPreparer` with a file as disk: blank, one byte in the middle, a foreign partition table, a damaged one, the boot disk. Joining a report of .NET with a dump, and with an untrusted text in it.
+**On Windows:** the tests of `BootstrapController` for each arrow of the first diagram, with a fake platform. `DiskPreparer` with a disk in memory: blank, one byte in the middle, a foreign partition table, a damaged one, the boot disk. Joining a report of .NET with a dump, and with an untrusted text in it.
 
 **In QEMU:**
 

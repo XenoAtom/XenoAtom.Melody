@@ -25,6 +25,7 @@
     <LinuxTestProject Include="..\XenoAtom.Melody.Services.Tests\XenoAtom.Melody.Services.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.Bootstrap.Tests\XenoAtom.Melody.Bootstrap.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.LogService.Tests\XenoAtom.Melody.LogService.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.StorageService.Tests\XenoAtom.Melody.StorageService.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.System.Tests\XenoAtom.Melody.System.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.Graphics.Tests\XenoAtom.Melody.Graphics.Tests.csproj" />
     <ProjectReference Include="@(LinuxTestProject)" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
