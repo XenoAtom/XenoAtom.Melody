@@ -312,9 +312,10 @@ public sealed class VmControlTests
         };
     }
 
-    /// <summary>Starts a process that waits for its input until the test ends it.</summary>
+    /// <summary>Gets a program that runs for a minute when nobody ends it.</summary>
     private static (string Program, string[] Arguments) GetLongProgram() => OperatingSystem.IsWindows() ? (Path.Combine(Environment.SystemDirectory, "PING.EXE"), ["-n", "60", "127.0.0.1"]) : ("/bin/sleep", ["60"]);
 
+    /// <summary>Starts a process that waits for its input until the test ends it.</summary>
     private static Process StartProcess() => Process.Start(new ProcessStartInfo(OperatingSystem.IsWindows() ? "findstr" : "cat")
     {
         Arguments = OperatingSystem.IsWindows() ? "x" : "",
