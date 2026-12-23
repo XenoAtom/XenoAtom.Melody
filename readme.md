@@ -99,6 +99,7 @@ dotnet run --project src/XenoAtom.Melody.Builder -c Release -- verify-lock
 - [V1 Architecture & Design](doc/01-design/readme.md)
 - [Writing a Service in C#](doc/02-services/01-writing-a-service.md)
 - [Developing From the PC](doc/02-services/04-from-the-pc.md)
+- [Hot Reload and Profilers](doc/02-services/07-hot-reload-and-profilers.md)
 
 ## 🪪 License
 

@@ -11,6 +11,7 @@
     <File Path="../doc/01-design/07-open-questions.md" />
     <File Path="../doc/02-services/01-writing-a-service.md" />
     <File Path="../doc/02-services/03-network-and-time.md" />
+    <File Path="../doc/02-services/07-hot-reload-and-profilers.md" />
   </Folder>
   <Folder Name="/general/">
     <File Path="../.editorconfig" />

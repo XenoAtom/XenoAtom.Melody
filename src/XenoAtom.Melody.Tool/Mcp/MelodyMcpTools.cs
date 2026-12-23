@@ -193,6 +193,18 @@ internal sealed class MelodyMcpTools(McpMachines machines)
     public Task<CallToolResult> UndeployAsync([Description(ServiceHelp)] string service, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
         RunAsync(device, async machine => Give(machine.Name, await machine.UndeployAsync(service, cancellationToken: cancellationToken)));
 
+    [McpServerTool(Name = "service_trace", Destructive = true)]
+    [Description("Finds the functions in which a service spends its time. It records the service for some seconds with the program dotnet-trace of this PC, and gives the 20 functions with the most time and the path of the trace on this PC, which stays there until you delete it. 'exclusive' is the time in the function itself, 'inclusive' also has what it has called, both in percent of the time of all threads. A thread that waits counts too, so a service that has nothing to do shows functions that wait: let it work meanwhile. When dotnet-trace is missing, the answer has the command that installs it.")]
+    public Task<CallToolResult> TraceServiceAsync(
+        [Description(ServiceHelp)] string service, [Description("How many seconds to record, 300 at most.")] int seconds = 5,
+        [Description("Starts the service again when it runs without diagnostics, as every service of the image does. Its callers wait meanwhile, and it loses what it only has in memory. Without it, the call fails for such a service and changes nothing. A service from service_deploy does not need it.")] bool restart = false,
+        [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) => RunAsync(device, async machine =>
+        {
+            var tool = DotnetTrace.Find(); // Before the service starts again for it.
+            await machine.EnsureDiagnosticsAsync(service, restart, cancellationToken);
+            return await tool.RunAsync(machine, service, TimeSpan.FromSeconds(Math.Clamp(seconds, 1, 300)), cancellationToken);
+        }, ToolJson.Lines.RecordedTrace);
+
     [McpServerTool(Name = "contract_list", ReadOnly = true)]
     [Description("Shows the contracts of a machine. A contract is an interface that a service offers.")]
     public Task<CallToolResult> ListContractsAsync([Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>

@@ -27,7 +27,7 @@ public sealed class RealNetworkTests
     public TestContext TestContext { get; set; } = null!;
 
     [TestMethod]
-    public void A_connection_survives_a_restart_and_the_cable_can_be_pulled() => NetworkNamespace.Run(() =>
+    public void A_connection_survives_a_restart_and_the_cable_can_be_pulled() => TestNetwork.Run(() =>
     {
         var server = new DhcpServer { LeaseSeconds = 3600 };
         using var router = new RealRouter(server);
@@ -117,11 +117,11 @@ public sealed class RealNetworkTests
     });
 
     [TestMethod]
-    public void The_first_question_is_not_lost() => NetworkNamespace.Run(() =>
+    public void The_first_question_is_not_lost() => TestNetwork.Run(() =>
     {
         var server = new DhcpServer();
         using var router = new RealRouter(server);
-        NetworkNamespace.Ip("link set eth0 up");
+        TestNetwork.Ip("link set eth0 up");
         using var kernel = new NetworkKernel(loop: null!);
         using IDhcpSocket socket = kernel.OpenDhcpSocket("eth0");
         byte[] question = new DhcpMessage { Type = DhcpMessageType.Discover, IsBroadcast = true, HardwareAddress = Card }.ToBytes();
@@ -144,10 +144,10 @@ public sealed class RealNetworkTests
     });
 
     [TestMethod]
-    public void A_packet_that_is_not_from_a_server_is_given_to_the_caller_as_empty() => NetworkNamespace.Run(() =>
+    public void A_packet_that_is_not_from_a_server_is_given_to_the_caller_as_empty() => TestNetwork.Run(() =>
     {
         using var router = new RealRouter(new DhcpServer());
-        NetworkNamespace.Ip("link set eth0 up");
+        TestNetwork.Ip("link set eth0 up");
         using var kernel = new NetworkKernel(loop: null!);
         using IDhcpSocket socket = kernel.OpenDhcpSocket("eth0");
 

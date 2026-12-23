@@ -71,9 +71,18 @@ internal sealed class DeviceLink : IDisposable
 
     /// <summary>Opens a contract. It tries again until the machine answers, or refuses this PC.</summary>
     /// <exception cref="JsonRpcException">The machine refuses, or it will never answer.</exception>
-    internal async ValueTask<IJsonRpcTransport> OpenAsync(string contract, int version, CancellationToken cancellationToken)
+    internal async ValueTask<IJsonRpcTransport> OpenAsync(string contract, int version, CancellationToken cancellationToken) =>
+        new JsonRpcWebSocketTransport(await OpenWebSocketAsync($"rpc/{Uri.EscapeDataString(contract)}?version={version}", $"{contract} {version}", cancellationToken).ConfigureAwait(false));
+
+    /// <summary>Opens a WebSocket. It tries again until the machine answers, or refuses this PC.</summary>
+    /// <param name="path">The address on the machine.</param>
+    /// <param name="name">What it is, for an error.</param>
+    /// <param name="cancellationToken">Ends it.</param>
+    /// <returns>The WebSocket. The caller disposes it.</returns>
+    /// <exception cref="JsonRpcException">The machine refuses, or it will never answer.</exception>
+    internal async Task<WebSocket> OpenWebSocketAsync(string path, string name, CancellationToken cancellationToken)
     {
-        var address = new Uri($"ws://melody/rpc/{Uri.EscapeDataString(contract)}?version={version}");
+        var address = new Uri($"ws://melody/{path}");
         long start = TimeProvider.System.GetTimestamp();
         TimeSpan pause = s_firstPause;
         int closed = 0;
@@ -93,7 +102,7 @@ internal sealed class DeviceLink : IDisposable
                 using var handler = new HttpMessageInvoker(CreateHandler(attempt));
                 await webSocket.ConnectAsync(address, handler, timeout.Token).ConfigureAwait(false);
                 _lastFailure = null;
-                return new JsonRpcWebSocketTransport(webSocket);
+                return webSocket;
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
@@ -101,7 +110,7 @@ internal sealed class DeviceLink : IDisposable
                 if (FindRefusal(exception) is { } refusal) throw refusal;
                 if (webSocket.HttpStatusCode == HttpStatusCode.ServiceUnavailable)
                     throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"{_device.Name} has too many open connections. Close some of the programs that use it.");
-                if (webSocket.HttpStatusCode is not 0) throw new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, $"{_device.Name} does not accept a WebSocket for {contract} {version}: HTTP status {(int)webSocket.HttpStatusCode}.");
+                if (webSocket.HttpStatusCode is not 0) throw new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, $"{_device.Name} does not accept a WebSocket for {name}: HTTP status {(int)webSocket.HttpStatusCode}.");
 
                 _lastFailure = Describe(exception);
                 closed = attempt.IsConnected && exception is not OperationCanceledException ? closed + 1 : 0;

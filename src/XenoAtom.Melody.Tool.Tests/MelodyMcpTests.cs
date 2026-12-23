@@ -192,6 +192,58 @@ public sealed partial class MelodyMcpTests
         Assert.IsEmpty(home.Deploy.Requests);
     }
 
+    /// <summary>The real <c>dotnet-trace</c> records this process, which is in the place of the service.</summary>
+    [TestMethod]
+    [Timeout(120_000, CooperativeCancellation = true)]
+    public async Task ATrace_HasTheFunctionsWithTheMostTime()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        await using Agent agent = await Agent.StartAsync();
+        using var variable = new TraceVariable(TraceTool.Path);
+        home.Deploy.OpenTunnel = async (_, _) => home.Deploy.Restarted.Count == 0 ? throw new JsonRpcException(DeployErrorCodes.NoDiagnostics, "It has none.") : await OwnDiagnostics.ConnectAsync();
+
+        JsonElement error = await agent.CallAsync("service_trace", new() { ["service"] = "test.good", ["seconds"] = 1 }, isError: true);
+        Assert.AreEqual("test.good runs without diagnostics, as every service of the image does.", error.GetProperty("error").GetString());
+        Assert.Contains("""do it again with "restart".""", error.GetProperty("nextStep").GetString()!);
+        Assert.IsEmpty(home.Deploy.Restarted);
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
+        var working = new Thread(() => OwnDiagnostics.Work(stop.Token));
+        working.Start();
+        JsonElement data = await agent.CallAsync("service_trace", new() { ["service"] = "test.good", ["seconds"] = 2, ["restart"] = true });
+        await stop.CancelAsync();
+        working.Join();
+        Assert.AreEqual("test.good", home.Deploy.Restarted.Single());
+        JsonElement[] functions = [.. data.GetProperty("functions").EnumerateArray()];
+        Assert.IsLessThanOrEqualTo(20, functions.Length);
+        JsonElement work = functions.Single(static function => function.GetProperty("name").GetString()!.Contains("OwnDiagnostics.Multiply(", StringComparison.Ordinal));
+        Assert.IsGreaterThan(0.0, work.GetProperty("exclusive").GetDouble());
+        string file = data.GetProperty("file").GetString()!, folder = Path.Combine(home.Machine.Folder, "traces");
+        Assert.AreEqual(file, Directory.GetFiles(folder).Single(), "Nothing else is left.");
+        Assert.MatchesRegex(@"^test-vm\.test\.good-\d{8}-\d{6}-\d{3}\.nettrace$", Path.GetFileName(file));
+        Assert.AreEqual(new FileInfo(file).Length, data.GetProperty("length").GetInt64());
+    }
+
+    [TestMethod]
+    [Timeout(120_000, CooperativeCancellation = true)]
+    public async Task ATraceThatFails_TellsWhy()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        await using Agent agent = await Agent.StartAsync();
+        using (new TraceVariable(Path.Combine(home.Machine.Folder, "no-such.dll")))
+        {
+            JsonElement missing = await agent.CallAsync("service_trace", new() { ["service"] = "test.good", ["restart"] = true }, isError: true);
+            Assert.Contains("'dotnet tool install --global dotnet-trace'", missing.GetProperty("nextStep").GetString()!);
+            Assert.IsEmpty(home.Deploy.Tunnels, "Nothing was asked from the machine.");
+        }
+
+        // The service ends between the check and the trace.
+        using var variable = new TraceVariable(TraceTool.Path);
+        home.Deploy.OpenTunnel = async (_, _) => home.Deploy.Tunnels.Count > 1 ? throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "It does not run.") : await OwnDiagnostics.ConnectAsync();
+        JsonElement error = await agent.CallAsync("service_trace", new() { ["service"] = "test.good" }, isError: true);
+        Assert.AreEqual("It does not run.", error.GetProperty("error").GetString());
+    }
+
     /// <summary>What an agent does with a machine that is not a virtual one.</summary>
     [TestMethod]
     public async Task AnAgent_UsesTheKeyboardAndSeesTheScreen()
@@ -235,6 +287,16 @@ public sealed partial class MelodyMcpTests
 
     [GeneratedRegex("'(?:melody |--)[^']+'")]
     private static partial Regex WholeCommand();
+
+    /// <summary>Names the program for the time of a test.</summary>
+    private sealed class TraceVariable : IDisposable
+    {
+        private readonly string? _previous = Environment.GetEnvironmentVariable(DotnetTrace.Variable);
+
+        public TraceVariable(string path) => Environment.SetEnvironmentVariable(DotnetTrace.Variable, path);
+
+        public void Dispose() => Environment.SetEnvironmentVariable(DotnetTrace.Variable, _previous);
+    }
 
     /// <summary>An agent with its MCP server.</summary>
     private sealed class Agent : IAsyncDisposable

@@ -23,7 +23,7 @@ flowchart LR
     P6 & P7 --> P8["8 devlink,<br/>melody, MCP"]
     P6 & P7 --> P11["11 Display<br/>and input"]
     P8 --> P10["10 Packages<br/>and updates"]
-    P8 --> P12["12 Hot Reload,<br/>debugger"]
+    P8 --> P12["12 Hot Reload,<br/>profilers"]
     P10 & P11 & P12 --> P13["13 The real<br/>machine"]
 ```
 
@@ -45,7 +45,7 @@ Each step is one plan. Tick it here when its own plan is `done`.
 - [x] 9. [Two copies of the system](2026-12-22-services-09-two-copies.md): a broken image repairs itself.
 - [ ] 10. [Packages and updates](2026-12-22-services-10-packages-and-updates.md): install, update and go back without a reboot.
 - [x] 11. [Display and input](2026-12-22-services-11-display-and-input.md) leave System: apps show their GPU images, System draws nothing.
-- [ ] 12. [Hot Reload and debugger](2026-12-22-services-12-hot-reload-and-debugger.md): a change in less than a second.
+- [ ] 12. [Hot Reload and profilers](2026-12-22-services-12-hot-reload-and-debugger.md): a change in less than a second. The debugger has [its own plan](2026-12-23-services-debugger.md), which waits for a decision and belongs to no milestone.
 - [ ] 13. [The real machine](2026-12-22-services-13-real-machine.md): the same tools, on a PC with a network cable. **The work stops in the middle of this plan, until a person has set up the machine.**
 
 ## Rules for every plan

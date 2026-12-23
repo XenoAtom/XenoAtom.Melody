@@ -6,7 +6,7 @@ namespace XenoAtom.Linux.Tests;
 /// <summary>
 /// Runs a test in an empty network, which ends with the test. Its cards are pairs (<c>veth</c>): what one card sends, the other receives.
 /// </summary>
-internal static class NetworkNamespace
+internal static class TestNetwork
 {
     /// <summary>
     /// Runs an action on a thread of its own, in a network without cards. The test is inconclusive on another system than Linux, and

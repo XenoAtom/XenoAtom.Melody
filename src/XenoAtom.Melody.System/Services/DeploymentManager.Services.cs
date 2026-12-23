@@ -47,6 +47,7 @@ internal sealed partial class DeploymentManager
 
         SetStep(deployment, StartingStep);
         deployment.Since = Uptime;
+        _development.Prepare(deployment.Target, deployment.Launch);
         Use(plan);
         if (await StartAsync(deployment) is not { } error) return null;
 
@@ -58,6 +59,7 @@ internal sealed partial class DeploymentManager
             return $"{error}\nThe version from before is not back, because the new one does not end: {hangs} Start the machine again.";
         }
         deployment.Until = Uptime;
+        _development.Prepare(deployment.Target, null);
         Use(before);
         if (state is ServiceState.Stopped or ServiceState.Failed) return error;
 
@@ -79,7 +81,8 @@ internal sealed partial class DeploymentManager
         {
             if (await StartOnceAsync(deployment) is { } reason) return reason;
             SetStep(deployment, WatchingStep);
-            if (await WaitAsync(deployment.Down.Task, deployment.ReadyAt!.Value + WatchTime - Uptime) && await deployment.Down.Task is { } failure) return $"It was ready, and then failed: {failure}";
+            await WaitAsync(Task.WhenAny(deployment.Down.Task, deployment.Replaced.Task), deployment.ReadyAt!.Value + WatchTime - Uptime);
+            if (deployment.Down.Task.IsCompleted && await deployment.Down.Task is { } failure) return $"It was ready, and then failed: {failure}";
         }
         if (!s_doors.Contains(deployment.Target)) return null;
 
@@ -131,7 +134,9 @@ internal sealed partial class DeploymentManager
 
     private void Use(DeploymentPlan plan) => _manager.ChangePlan(plan.Plan, plan.Policy);
 
-    private bool IsDeployed(string service) => _manager.Plan.Find(service) is { } entry && !ReferenceEquals(entry, _installed.Plan.Find(service));
+    private bool IsDeployed(string service) => _manager.Plan.Find(service) is { } entry && IsDeployed(entry);
+
+    private bool IsDeployed(ServiceEntry entry) => !ReferenceEquals(entry, _installed.Plan.Find(entry.Id));
 
     private bool IsApp(string service) => _manager.Plan.Find(service)?.Manifest.Kind == ServiceKind.App;
 

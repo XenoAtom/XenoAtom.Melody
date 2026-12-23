@@ -3,6 +3,8 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text.Json.Serialization;
+using XenoAtom.Linux;
+using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Contracts;
 
@@ -10,12 +12,12 @@ namespace XenoAtom.Melody.Contracts;
 /// Replaces a service or System itself while the machine runs. System offers it, only in a development image. A deployment belongs to System and not to the connection of the one who started it. It
 /// reports success when the new version works; otherwise it attempts to restore the old one. <see cref="DeploymentState.Error"/> also reports a failure to restore it.
 /// </summary>
-[MelodyContract("melody.deploy", 1, Json = typeof(DeployJson))]
+[MelodyContract("melody.deploy", 1, Json = typeof(DeployJson), MaxAttachments = 1)]
 public interface IDeploy
 {
     /// <summary>
     /// Starts a deployment. All files have to be on the machine already, which <see cref="IDevlink.GetMissingFilesAsync"/> tells. The call fails with <see cref="DeployErrorCodes.Busy"/> while
-    /// another deployment runs, and with <see cref="JsonRpcErrorCodes.WrongState"/> outside of the normal system: the setup and rescue modes always run what is in the read-only image.
+    /// another deployment runs. One that only watches a version, whose next version the same owner sends now, is done instead. It fails with <see cref="JsonRpcErrorCodes.WrongState"/> outside of the normal system: the setup and rescue modes always run what is in the read-only image.
     /// </summary>
     /// <param name="request">What to deploy.</param>
     /// <param name="cancellationToken">Has no effect after the deployment has begun.</param>
@@ -57,6 +59,44 @@ public interface IDeploy
     [RequiresPermission("deploy", PermissionLevel.Development)]
     Task<int> RemoveAsync(string service, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Starts a service again with the diagnostics of .NET, so that a profiler can connect, and waits until it is ready. It is for a service of the image, which runs without them; one that was
+    /// deployed always has them. The next start of a service of the image is a normal one again, whatever the reason for it is. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when the
+    /// machine has no such service, with <see cref="DeployErrorCodes.StartFailed"/> and the reason when it does not start, with <see cref="JsonRpcErrorCodes.WrongState"/> outside of the normal
+    /// system, and with <see cref="DeployErrorCodes.Busy"/> while a deployment runs. A service that carries the connection of the caller also ends this call. It starts again anyway.
+    /// </summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="cancellationToken">Stops to wait. The service still starts again.</param>
+    /// <returns>A task that ends when the service is ready.</returns>
+    [RequiresPermission("deploy", PermissionLevel.Development)]
+    [Deadline(60)]
+    Task RestartForDiagnosticsAsync(string service, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Brings the installed version of a service back after a time, as <see cref="RemoveAsync"/> does, unless another version is deployed before. It is for a tool that does not know whether another
+    /// one comes: <c>dotnet watch</c> ends <c>melody run</c> for each new version, and also at its own end. A deployment that still runs counts too. When it has failed, this is about the version before it.
+    /// The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when no version of the service is deployed or a later deployment of it has begun, so nobody removes the version of somebody else, and with
+    /// <see cref="JsonRpcErrorCodes.WrongState"/> for a service without which no PC reaches the machine: its removal needs a confirmation at once.
+    /// </summary>
+    /// <param name="deployment">The number of the latest deployment of the service.</param>
+    /// <param name="seconds">The time, from 1 second to 1 hour. It replaces the one of an earlier call.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>A task that ends at once.</returns>
+    [RequiresPermission("deploy", PermissionLevel.Development)]
+    Task RemoveLaterAsync(int deployment, int seconds, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Opens a connection into the process of a service that runs for development. System opens it, so nobody else needs a right to look into other processes. A descriptor cannot leave the machine:
+    /// a program on the PC uses <c>MelodyDevice.OpenTunnelAsync</c>. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when the machine has no such service, with
+    /// <see cref="DeployErrorCodes.NoDiagnostics"/> when it runs without diagnostics, and with <see cref="JsonRpcErrorCodes.WrongState"/> when it takes no connection now.
+    /// </summary>
+    /// <param name="request">What to connect with.</param>
+    /// <param name="cancellationToken">Stops to wait. An open connection stays.</param>
+    /// <returns>The connection. The caller disposes it. It ends with the process of the service.</returns>
+    [RequiresPermission("deploy", PermissionLevel.Development)]
+    [Deadline(24 * 60 * 60)] // Hot Reload waits until the service starts, and a developer can take a break.
+    Task<OwnedFd> OpenTunnelAsync(TunnelRequest request, CancellationToken cancellationToken = default);
+
     /// <summary>Gives the latest deployments of this boot, the latest one first, without their messages.</summary>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>At most 20 deployments.</returns>
@@ -86,6 +126,12 @@ public static class DeployErrorCodes
 
     /// <summary>The deployment is undone already.</summary>
     public const int Undone = 2;
+
+    /// <summary>The service runs without the diagnostics of .NET. <see cref="IDeploy.RestartForDiagnosticsAsync"/> starts it with them.</summary>
+    public const int NoDiagnostics = 3;
+
+    /// <summary>The service was started for development, and is not ready. The message tells why.</summary>
+    public const int StartFailed = 4;
 }
 
 /// <summary>What to deploy.</summary>
@@ -96,7 +142,14 @@ public static class DeployErrorCodes
 /// <c>shared/XenoAtom.Melody.App/&lt;version&gt;/…</c>.
 /// </param>
 /// <param name="Owner">Who asks, for people: the same name as in <see cref="IDevlink.ClaimAsync"/>.</param>
-public sealed record DeploymentRequest(DeploymentKind Kind, string Id, DeployedFile[] Files, string Owner);
+public sealed record DeploymentRequest(DeploymentKind Kind, string Id, DeployedFile[] Files, string Owner)
+{
+    /// <summary>
+    /// Gets what the first start of the new version of a service needs, or <see langword="null"/>. Each service that is deployed has the diagnostics of .NET, also without this. The machine does not
+    /// take variables of the environment, so nothing else can be set for a process.
+    /// </summary>
+    public DevelopmentLaunch? Launch { get; init; }
+}
 
 /// <summary>What a deployment replaces.</summary>
 public enum DeploymentKind
@@ -154,6 +207,7 @@ public sealed record DiskUpdate(string Copy, string Version, string Generation);
 [JsonSerializable(typeof(DeploymentState))]
 [JsonSerializable(typeof(DeploymentState[]))]
 [JsonSerializable(typeof(DiskUpdate))]
+[JsonSerializable(typeof(TunnelRequest))]
 [JsonSerializable(typeof(int))]
 [JsonSerializable(typeof(string))]
 public sealed partial class DeployJson : JsonSerializerContext;

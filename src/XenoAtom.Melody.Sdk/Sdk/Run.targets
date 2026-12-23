@@ -1,6 +1,6 @@
 <Project>
   <!--
-    `dotnet run` for a service or an app. It asks the first target for the machines, builds the project, and starts what the second one gives: `melody run`, which deploys the service and shows its messages.
+    `dotnet run` and `dotnet watch` for a service or an app. Both ask the first target for the machines, build the project, and start what the second one gives: `melody run`, which deploys the service and shows its messages.
 
     Only a service or an app imports this file. `dotnet run` and `dotnet test` ask for a device as soon as the first target exists, so the tests of a service must not have it.
   -->
@@ -11,6 +11,11 @@
     <MelodyTool Condition="'$(MelodyTool)' == ''">melody</MelodyTool>
     <_MelodyToolIsAssembly Condition="$(MelodyTool.EndsWith('.dll'))">true</_MelodyToolIsAssembly>
   </PropertyGroup>
+
+  <!-- `dotnet watch` then sends its changes over a WebSocket, whose address and key `melody run` finds in its environment. The .NET SDK has it for phones. -->
+  <ItemGroup>
+    <ProjectCapability Include="HotReloadWebSockets" />
+  </ItemGroup>
 
   <Target Name="FindMelodyTool">
     <Error Condition="'$(_MelodyToolIsAssembly)' == 'true' and !Exists('$(MelodyTool)')"

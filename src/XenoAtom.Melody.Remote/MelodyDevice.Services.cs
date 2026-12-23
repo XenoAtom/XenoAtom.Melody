@@ -76,9 +76,16 @@ public sealed partial class MelodyDevice
     /// <exception cref="MelodyDeviceException">Somebody else has claimed the machine.</exception>
     public Task<ServiceChange> RestartServiceAsync(string service, CancellationToken cancellationToken = default) => ChangeAsync(service, Open<IServices>().RestartAsync, cancellationToken);
 
-    /// <summary>Waits until a service does not run and will not start by itself, or does not exist any more, also when the connection breaks meanwhile.</summary>
-    private async Task WaitUntilStoppedAsync(string service, CancellationToken cancellationToken)
+    /// <summary>
+    /// Waits until a service or an app does not run and will not start by itself, or does not exist any more, also when the connection breaks meanwhile. The log can get its last messages a moment later.
+    /// After it, <see cref="IServices.ExplainAsync"/> tells whether an app has failed or has ended by itself.
+    /// </summary>
+    /// <param name="service">The id of the service or of the app.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>A task that ends then.</returns>
+    public async Task WaitUntilStoppedAsync(string service, CancellationToken cancellationToken = default)
     {
+        ArgumentException.ThrowIfNullOrEmpty(service);
         while (true)
         {
             try
@@ -164,7 +171,11 @@ public sealed partial class MelodyDevice
         return new MachineStart(await GetStatusAsync(cancellationToken).ConfigureAwait(false), await TryReadLogAsync(new LogQuery(Level: LogLevel.Warn, Count: MaxChangeMessages), cancellationToken).ConfigureAwait(false));
     }
 
-    private async Task<ServiceChange> ChangeAsync(string service, Func<string, CancellationToken, Task> change, CancellationToken cancellationToken)
+    /// <param name="service">The id of the service.</param>
+    /// <param name="change">The change.</param>
+    /// <param name="cancellationToken">Stops to wait.</param>
+    /// <param name="startFailed">The code with which the contract of the change says that the service does not start.</param>
+    private async Task<ServiceChange> ChangeAsync(string service, Func<string, CancellationToken, Task> change, CancellationToken cancellationToken, int startFailed = ServicesErrorCodes.StartFailed)
     {
         ArgumentException.ThrowIfNullOrEmpty(service);
         await ClaimAsync(cancellationToken).ConfigureAwait(false);
@@ -174,7 +185,7 @@ public sealed partial class MelodyDevice
         {
             await change(service, cancellationToken).ConfigureAwait(false);
         }
-        catch (JsonRpcException exception) when (exception.Code == ServicesErrorCodes.StartFailed)
+        catch (JsonRpcException exception) when (exception.Code == startFailed)
         {
             error = exception.Message;
         }

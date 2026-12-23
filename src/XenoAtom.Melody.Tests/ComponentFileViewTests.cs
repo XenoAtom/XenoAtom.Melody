@@ -333,7 +333,7 @@ public sealed class ComponentFileViewTests
             var manager = new CgroupManager(Path.Combine(parent, $"view-test-{Guid.NewGuid():N}"));
             var supervisor = new ComponentSupervisor(manager);
             string[] hostMounts = Mounts();
-            ulong[] before = ListMountNamespaces();
+            ulong[] before = ListNamespaces(CloneFlags.NewMount);
 
             ComponentLaunchSpec Component(string executable) =>
                 Spec(["/bin", "/usr/bin", "/lib", "/usr/lib", "/proc", Cgroup], executable, workingDirectory: root + "/data", [(root + "/data", DirectoryRights.ReadWrite)]);
@@ -344,24 +344,24 @@ public sealed class ComponentFileViewTests
                 string marker = root + "/data/started";
                 Assert.IsTrue(SpinWait.SpinUntil(() => process.TryPollExit(out _) || File.Exists(marker), 10_000));
                 Assert.IsTrue(File.Exists(marker), "The component did not start.");
-                Assert.HasCount(before.Length + 1, ListMountNamespaces());
+                Assert.HasCount(before.Length + 1, ListNamespaces(CloneFlags.NewMount));
                 Assert.IsEmpty(NamespaceDescriptors(), "Only the component keeps its namespace.");
                 process.StopAndReap(TimeSpan.Zero);
             }
-            CollectionAssert.AreEquivalent(before, ListMountNamespaces(), "after a stop");
+            CollectionAssert.AreEquivalent(before, ListNamespaces(CloneFlags.NewMount), "after a stop");
 
             using (SupervisedProcess process = supervisor.Launch(Component("/bin/true")))
             {
                 Assert.IsTrue(process.WaitForExit(TimeSpan.FromSeconds(4)));
                 process.StopAndReap(TimeSpan.Zero);
             }
-            CollectionAssert.AreEquivalent(before, ListMountNamespaces(), "after an exit");
+            CollectionAssert.AreEquivalent(before, ListNamespaces(CloneFlags.NewMount), "after an exit");
 
             var error = Assert.ThrowsExactly<LinuxException>(() => supervisor.Launch(Component("/bin/missing")).Dispose());
             Assert.AreEqual(LinuxError.NoSuchFileOrDirectory, error.Error);
             StringAssert.Contains(error.Message, "Exec");
             Assert.IsEmpty(NamespaceDescriptors());
-            CollectionAssert.AreEquivalent(before, ListMountNamespaces(), "after a failed start");
+            CollectionAssert.AreEquivalent(before, ListNamespaces(CloneFlags.NewMount), "after a failed start");
             CollectionAssert.AreEqual(hostMounts, Mounts());
             Directory.Delete(manager.RootPath);
         });
@@ -375,12 +375,12 @@ public sealed class ComponentFileViewTests
         }).Where(static name => name.StartsWith("mnt:", StringComparison.Ordinal)).ToArray();
 
     // listns(2) lists the namespaces that are in use, and not only those of the visible processes.
-    private static ulong[] ListMountNamespaces()
+    internal static ulong[] ListNamespaces(CloneFlags type)
     {
         // struct ns_id_req { u32 size; u32 spare; u64 ns_id; u32 ns_type; u32 spare2; u64 user_ns_id; }
         byte[] request = GC.AllocateArray<byte>(32, pinned: true);
         BinaryPrimitives.WriteInt32LittleEndian(request, request.Length);
-        BinaryPrimitives.WriteUInt32LittleEndian(request.AsSpan(16), (uint)CloneFlags.NewMount);
+        BinaryPrimitives.WriteUInt32LittleEndian(request.AsSpan(16), (uint)type);
         ulong[] ids = GC.AllocateArray<ulong>(256, pinned: true);
         nint count = LinuxSyscall.Syscall4(LinuxSyscallId.ListNs, Marshal.UnsafeAddrOfPinnedArrayElement(request, 0),
             Marshal.UnsafeAddrOfPinnedArrayElement(ids, 0), ids.Length, 0);

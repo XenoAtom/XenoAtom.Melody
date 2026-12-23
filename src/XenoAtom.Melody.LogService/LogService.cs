@@ -52,6 +52,7 @@ internal sealed class LogService(ServiceContext context) : ILog, IServiceStart, 
     private long _turns;
     private long _endAt = long.MaxValue;
     private int _catchingUp;
+    private int _following;
     private bool _isStopped;
 
     /// <summary>Gets what the machine tells the service. A test replaces it.</summary>
@@ -135,16 +136,25 @@ internal sealed class LogService(ServiceContext context) : ILog, IServiceStart, 
 
         if (!isFollowing) yield break;
         long last = search.LastId;
-        await foreach ((_, LogTurn turn) in _turn.WatchAsync(cancellationToken))
+        _following++;
+        Wake();
+        try
         {
-            if (turn.LastId == last) continue;
-            long before;
-            do
+            await foreach ((_, LogTurn turn) in _turn.WatchAsync(cancellationToken))
             {
-                before = last;
-                foreach (LogEntry entry in await ReadAsync(store => store.ReadNewEntries(search, ref last), cancellationToken)) yield return entry;
+                if (turn.LastId == last) continue;
+                long before;
+                do
+                {
+                    before = last;
+                    foreach (LogEntry entry in await ReadAsync(store => store.ReadNewEntries(search, ref last), cancellationToken)) yield return entry;
+                }
+                while (last != before);
             }
-            while (last != before);
+        }
+        finally
+        {
+            _following--;
         }
     }
 
@@ -158,8 +168,12 @@ internal sealed class LogService(ServiceContext context) : ILog, IServiceStart, 
             {
                 long number = ++_turns;
                 // At the end, each turn can be the last one.
-                bool isEnding = _endAt != long.MaxValue, isComplete = _catchingUp > 0;
-                LogTurn turn = await UseServerAsync(server => server.Run(commit: isEnding, completeKernel: isComplete));
+                bool isEnding = _endAt != long.MaxValue, isComplete = _catchingUp > 0, isFollowed = _following > 0;
+                LogTurn turn = await UseServerAsync(server =>
+                {
+                    server.IsFollowed = isFollowed;
+                    return server.Run(commit: isEnding, completeKernel: isComplete);
+                });
                 _turn.Value = (number, turn);
                 if (_isStopped) return;
 

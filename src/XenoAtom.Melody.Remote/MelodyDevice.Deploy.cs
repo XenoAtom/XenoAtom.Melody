@@ -31,10 +31,16 @@ public sealed partial class MelodyDevice
     /// <returns>The last state: <see cref="DeploymentResult.Done"/>, or <see cref="DeploymentResult.Undone"/> with the reason.</returns>
     /// <exception cref="MelodyDeviceException">The deployment could not begin, or its end is unknown.</exception>
     /// <exception cref="JsonRpcException">The machine does not answer.</exception>
-    public async Task<DeploymentState> DeployAsync(string folder, Action<DeploymentState>? onState = null, CancellationToken cancellationToken = default)
+    public Task<DeploymentState> DeployAsync(string folder, Action<DeploymentState>? onState = null, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
-        if (FindGeneration(folder) is { } generation) return await DeployAsync(DeploymentKind.Generation, generation, ReadGeneration(folder, generation), onState, cancellationToken).ConfigureAwait(false);
+        return FindGeneration(folder) is { } generation
+            ? DeployAsync(DeploymentKind.Generation, generation, ReadGeneration(folder, generation), launch: null, onState, cancellationToken)
+            : DeployServiceAsync(folder, development: null, onState, cancellationToken);
+    }
+
+    private async Task<DeploymentState> DeployServiceAsync(string folder, DevelopmentOptions? development, Action<DeploymentState>? onState, CancellationToken cancellationToken)
+    {
         ServiceManifest manifest = ReadManifest(folder);
         DeviceInfo info = await Open<IDevlink>().GetDeviceAsync(cancellationToken).ConfigureAwait(false);
         List<ModuleFile> files;
@@ -47,7 +53,8 @@ public sealed partial class MelodyDevice
         {
             throw new MelodyDeviceException($"The service {manifest.Id} cannot be deployed: {exception.Message}", $"Build it again with 'dotnet build', and deploy the folder with its {ServiceManifest.FileName}.", exception);
         }
-        return await DeployAsync(DeploymentKind.Service, manifest.Id, [.. files.Select(static file => (file.Path, new RemoteFile(file.Content)))], onState, cancellationToken).ConfigureAwait(false);
+        ((string, RemoteFile)[] all, DevelopmentLaunch? launch) = AddDevelopment([.. files.Select(static file => (file.Path, new RemoteFile(file.Content)))], development);
+        return await DeployAsync(DeploymentKind.Service, manifest.Id, all, launch, onState, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Removes the deployed version of a service. The installed version comes back.</summary>
@@ -91,8 +98,13 @@ public sealed partial class MelodyDevice
         }
     }
 
-    private static ServiceManifest ReadManifest(string folder)
+    /// <summary>Reads what a service or an app says about itself in the output of its build.</summary>
+    /// <param name="folder">The output of the build, with its <c>service.json</c>.</param>
+    /// <returns>Its manifest.</returns>
+    /// <exception cref="MelodyDeviceException">The folder has no service.</exception>
+    public static ServiceManifest ReadManifest(string folder)
     {
+        ArgumentException.ThrowIfNullOrEmpty(folder);
         string path = Path.Combine(folder, ServiceManifest.FileName);
         try
         {
@@ -105,9 +117,9 @@ public sealed partial class MelodyDevice
         }
     }
 
-    private async Task<DeploymentState> DeployAsync(DeploymentKind kind, string id, (string Path, RemoteFile File)[] files, Action<DeploymentState>? onState, CancellationToken cancellationToken)
+    private async Task<DeploymentState> DeployAsync(DeploymentKind kind, string id, (string Path, RemoteFile File)[] files, DevelopmentLaunch? launch, Action<DeploymentState>? onState, CancellationToken cancellationToken)
     {
-        var request = new DeploymentRequest(kind, id, [.. files.Select(static file => new DeployedFile(file.Path, file.File.Sha256, file.File.Content.Length))], _options.Owner);
+        var request = new DeploymentRequest(kind, id, [.. files.Select(static file => new DeployedFile(file.Path, file.File.Sha256, file.File.Content.Length))], _options.Owner) { Launch = launch };
         int length = JsonSerializer.SerializeToUtf8Bytes(request, DeployJson.Default.DeploymentRequest).Length;
         if (length > MaxRequestLength)
         {

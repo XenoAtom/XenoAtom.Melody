@@ -32,11 +32,11 @@ internal sealed class FakeLauncher(Func<ServiceLoop> loop, ManualTime time) : IS
 
     internal ManualTime Time => time;
 
-    public IServiceProcess Launch(ServiceEntry service, int attempt)
+    public IServiceProcess Launch(ServiceEntry service, int attempt, DevelopmentLaunch? development)
     {
         Check(Loop.IsCurrent, "Launch is not on the loop.");
         Check(Processes.Where(process => process.Id == service.Id).All(static process => process.DisposeCount == 1), $"A second process of {service.Id}.");
-        var process = new FakeProcess(this, service.Id, attempt, 100 + Processes.Count) { Path = service.Path };
+        var process = new FakeProcess(this, service.Id, attempt, 100 + Processes.Count) { Path = service.Path, Settings = development, Development = development is null ? null : new FakeDevelopmentAccess(development.HotReload is not null) };
         Created?.Invoke(process);
         Prepare?.Invoke(process);
         Processes.Add(process);
@@ -68,6 +68,12 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
     internal required string Path { get; init; }
 
     internal int Attempt => attempt;
+
+    /// <summary>Gets what development opens in the sandbox, or <see langword="null"/> for a normal start.</summary>
+    internal required DevelopmentLaunch? Settings { get; init; }
+
+    /// <summary>Gets the way into the sandbox, which only a start for development has.</summary>
+    internal required FakeDevelopmentAccess? Development { get; init; }
 
     /// <summary>Gets or sets the answer to the start. The default is an answer at once.</summary>
     internal Func<Task> OnStart { get; set; } = static () => Task.CompletedTask;
@@ -102,6 +108,8 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
 
     public IMelodyProcess Control => this;
 
+    IDevelopmentAccess? IServiceProcess.Development => Development;
+
     public Task<string?> Disconnected => _disconnected.Task;
 
     public Task<ServiceExit> Ended => _ended.Task;
@@ -117,7 +125,11 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
     internal void EndWithoutDisconnect(int? exitCode = null, int? signal = null)
     {
         HasEnded = true;
-        launcher.Loop.Post(_ => _ended.TrySetResult(new ServiceExit(exitCode, signal)), null);
+        launcher.Loop.Post(_ =>
+        {
+            Development?.End();
+            _ended.TrySetResult(new ServiceExit(exitCode, signal));
+        }, null);
     }
 
     internal void Disconnect(string? reason) => launcher.Loop.Post(_ => _disconnected.TrySetResult(reason), null);
@@ -189,4 +201,33 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
         launcher.Check(launcher.Loop.IsCurrent, "A call is not on the loop.");
         launcher.Check(DisposeCount == 0, $"{id} is called after it was disposed.");
     }
+}
+
+/// <summary>The openings of a process that exists only in the test. Its descriptors are numbers.</summary>
+internal sealed class FakeDevelopmentAccess(bool hasHotReload) : IDevelopmentAccess
+{
+    private readonly TaskCompletionSource _ended = new();
+    private readonly TaskCompletionSource<int> _agent = new();
+
+    public bool HasHotReload => hasHotReload;
+
+    /// <summary>Gets or sets the answer to a connection for diagnostics.</summary>
+    internal Func<OwnedFd> OnConnectDiagnostics { get; set; } = static () => CreateDescriptor(1);
+
+    internal static OwnedFd CreateDescriptor(int number) => OwnedFd.CreateForTesting(number, static _ => 0);
+
+    /// <summary>The agent of Hot Reload connects. On the loop.</summary>
+    internal void Connect(int number) => _agent.SetResult(number);
+
+    internal void End() => _ended.TrySetResult();
+
+    public async Task<OwnedFd?> AcceptHotReloadAsync(CancellationToken cancellationToken)
+    {
+        await Task.WhenAny(_agent.Task, _ended.Task).WaitAsync(cancellationToken);
+        if (_ended.Task.IsCompleted) return null;
+        End(); // A process has one agent.
+        return CreateDescriptor(await _agent.Task);
+    }
+
+    public OwnedFd ConnectDiagnostics() => OnConnectDiagnostics();
 }

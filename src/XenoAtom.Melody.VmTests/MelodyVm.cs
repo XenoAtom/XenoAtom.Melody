@@ -27,8 +27,9 @@ namespace XenoAtom.Melody.VmTests;
 /// </summary>
 /// <param name="Path">The PNG file.</param>
 /// <param name="ColorCount">The number of different colors. A screen that shows nothing has one.</param>
+/// <param name="Corner">The color of the first pixel, as 0xRRGGBB.</param>
 /// <param name="Picture">What it shows, in the form in which <see cref="IGrantedProbe.CaptureAsync"/> gives it.</param>
-public sealed record VmScreenshot(string Path, int ColorCount, ProbePicture Picture);
+public sealed record VmScreenshot(string Path, int ColorCount, int Corner, ProbePicture Picture);
 
 /// <summary>
 /// One QEMU process that runs Melody with the settings of <c>melody-builder dev</c>.
@@ -549,8 +550,11 @@ public sealed class MelodyVm : IAsyncDisposable
         var picture = new ProbePicture(int.Parse(size[0]), int.Parse(size[1]), Convert.ToHexString(SHA256.HashData(screen)));
 
         var colors = new HashSet<int>();
-        for (; screen.Length >= 3; screen = screen[3..]) colors.Add(screen[0] << 16 | screen[1] << 8 | screen[2]);
-        return new VmScreenshot(path, colors.Count, picture);
+        int corner = GetColor(screen);
+        for (; screen.Length >= 3; screen = screen[3..]) colors.Add(GetColor(screen));
+        return new VmScreenshot(path, colors.Count, corner, picture);
+
+        static int GetColor(ReadOnlySpan<byte> pixel) => pixel[0] << 16 | pixel[1] << 8 | pixel[2];
     }
 
     private CancellationTokenSource CreateTimeout(TimeSpan timeout)
