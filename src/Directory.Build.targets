@@ -1,0 +1,36 @@
+<Project>
+  <!--
+    Runtime async. It is here and not in Directory.Build.props, because the target framework is not known there.
+    A project that is part of a NativeAOT program sets MelodyRuntimeAsync to false. Compile everything without it with -p:MelodyRuntimeAsync=false:
+    this build also reports a span that is used after an await (CS4007), which the compiler misses with runtime async.
+  -->
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net11.0' and '$(MelodyRuntimeAsync)' != 'false'">
+    <Features>$(Features);runtime-async=on</Features>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- MSBuild compiles again when this changes. It does not look at Features itself. -->
+    <CoreCompileCache Include="$(Features)" />
+  </ItemGroup>
+
+  <!--
+    A project with <UsesContracts>true</UsesContracts> gets XenoAtom.JsonRpc and its source generator: from NuGet, or from the folder XenoAtomJsonRpcPath (see Local.props in
+    Directory.Build.props), which is for work on both at the same time.
+  -->
+  <PropertyGroup Condition="'$(UsesContracts)' == 'true' and '$(XenoAtomJsonRpcPath)' != ''">
+    <XenoAtomJsonRpcPath>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '$(XenoAtomJsonRpcPath)'))</XenoAtomJsonRpcPath>
+    <JsonRpcBuildAssembly>$(XenoAtomJsonRpcPath)XenoAtom.JsonRpc.Build\bin\$(Configuration)\netstandard2.0\XenoAtom.JsonRpc.Build.dll</JsonRpcBuildAssembly>
+    <JsonRpcTaskFactory>TaskHostFactory</JsonRpcTaskFactory>
+    <!-- The solution does not contain these projects, and would build them as Debug. -->
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(UsesContracts)' == 'true' and '$(XenoAtomJsonRpcPath)' == ''">
+    <PackageReference Include="XenoAtom.JsonRpc" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(UsesContracts)' == 'true' and '$(XenoAtomJsonRpcPath)' != ''">
+    <ProjectReference Include="$(XenoAtomJsonRpcPath)XenoAtom.JsonRpc\XenoAtom.JsonRpc.csproj" />
+    <ProjectReference Include="$(XenoAtomJsonRpcPath)XenoAtom.JsonRpc.Generators\XenoAtom.JsonRpc.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="$(XenoAtomJsonRpcPath)XenoAtom.JsonRpc.Build\XenoAtom.JsonRpc.Build.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <Import Project="$(XenoAtomJsonRpcPath)XenoAtom.JsonRpc\buildTransitive\XenoAtom.JsonRpc.targets" Condition="'$(UsesContracts)' == 'true' and '$(XenoAtomJsonRpcPath)' != ''" />
+</Project>

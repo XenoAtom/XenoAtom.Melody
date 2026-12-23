@@ -201,6 +201,30 @@ public sealed class LinuxIntegrationTests
     }
 
     [TestMethod]
+    public void Linux_UnixSocket_TellsItsTypeAndRefusesDescriptors()
+    {
+        RequireLinux();
+        var (first, second) = UnixSocket.SocketPair().ThrowIfError();
+        using var a = first;
+        using var b = second;
+        using var memory = MemFd.Create("pass-rights"u8).ThrowIfError();
+        using var aLease = a.Borrow();
+        using var bLease = b.Borrow();
+        using var memoryLease = memory.Borrow();
+        Assert.AreEqual(SocketType.SeqPacket, UnixSocket.GetSocketType(aLease.Fd).ThrowIfError());
+        Assert.AreEqual(LinuxError.NotASocket, UnixSocket.GetSocketType(memoryLease.Fd).Error);
+
+        LinuxResult refuse = UnixSocket.SetPassRights(bLease.Fd, isAllowed: false);
+        if (refuse.IsError && refuse.Error == LinuxError.ProtocolNotAvailable) Assert.Inconclusive("Needs Linux 6.16.");
+        refuse.ThrowIfError();
+        Assert.AreEqual(LinuxError.OperationNotPermitted, UnixSocket.SendMsg(aLease.Fd, "test"u8, [memoryLease.Fd]).Error);
+        UnixSocket.SendMsg(aLease.Fd, "test"u8).ThrowIfError();
+
+        UnixSocket.SetPassRights(bLease.Fd, isAllowed: true).ThrowIfError();
+        UnixSocket.SendMsg(aLease.Fd, "test"u8, [memoryLease.Fd]).ThrowIfError();
+    }
+
+    [TestMethod]
     public void Linux_RecvMsg_TruncationAndCapacityRejectionCloseEveryReceivedFd()
     {
         RequireLinux();

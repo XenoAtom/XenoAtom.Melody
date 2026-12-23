@@ -1,4 +1,6 @@
 <Project>
+  <!-- Settings of one checkout, ignored by git. Example: <XenoAtomJsonRpcPath>../../XenoAtom.JsonRpc/src/</XenoAtomJsonRpcPath> -->
+  <Import Project="$(MSBuildThisFileDirectory)Local.props" Condition="Exists('$(MSBuildThisFileDirectory)Local.props')" />
   <PropertyGroup>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

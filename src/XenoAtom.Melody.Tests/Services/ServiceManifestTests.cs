@@ -1,0 +1,183 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Text;
+using XenoAtom.Melody.Services;
+
+namespace XenoAtom.Melody.Tests.Services;
+
+[TestClass]
+public sealed class ServiceManifestTests
+{
+    private const string Small = """
+        {
+          "format": 1,
+          "id": "sample.clock",
+          "version": "1.0.0",
+          "entry": "Clock.Service.dll",
+          "start": "demand"
+        }
+
+        """;
+
+    private const string Large = """
+        {
+          "format": 1,
+          "id": "sample.clock",
+          "version": "1.2.0-beta.1",
+          "entry": "Clock.Service.dll",
+          "start": "boot",
+          "provides": [
+            {
+              "contract": "sample.clock",
+              "version": "2.3",
+              "hash": "sha256:6b1f",
+              "permissions": {
+                "read": "sensitive",
+                "set": "restricted"
+              }
+            }
+          ],
+          "use": {
+            "contracts": [
+              {
+                "contract": "sample.network",
+                "version": "1.0",
+                "optional": true,
+                "permissions": [
+                  "ask-time"
+                ]
+              }
+            ],
+            "devices": [
+              {
+                "class": "input",
+                "readWrite": true
+              }
+            ],
+            "kernel": [
+              "read-kernel-log",
+              "set-time"
+            ],
+            "network": {
+              "listen": [
+                443
+              ]
+            },
+            "state": true
+          },
+          "waitFor": [
+            "network.online"
+          ],
+          "sets": [
+            "clock.synchronized"
+          ],
+          "limits": {
+            "memoryMiB": 64,
+            "processes": 16,
+            "cpuPercent": 150,
+            "openFiles": 100
+          }
+        }
+
+        """;
+
+    [TestMethod]
+    [DataRow(Small)]
+    [DataRow(Large)]
+    public void File_IsWrittenAsItWasRead(string json)
+    {
+        json = json.ReplaceLineEndings("\n");
+        Assert.AreEqual(json, Parse(json).ToJson());
+    }
+
+    [TestMethod]
+    public void File_HasTheValues()
+    {
+        ServiceManifest manifest = Parse(Large);
+        Assert.AreEqual(ServiceStart.Boot, manifest.Start);
+        Assert.AreEqual(new ContractVersion(2, 3), manifest.Provides[0].Version);
+        Assert.AreEqual(PermissionLevel.Restricted, manifest.Provides[0].Permissions["set"]);
+        Assert.IsTrue(manifest.Use.Contracts[0].IsOptional);
+        CollectionAssert.AreEqual(new[] { KernelRight.ReadKernelLog, KernelRight.SetTime }, manifest.Use.Kernel);
+        CollectionAssert.AreEqual(new[] { 443 }, manifest.Use.Network!.Listen);
+        Assert.AreEqual(64, manifest.Limits.MemoryMiB);
+        Assert.IsNull(Parse(Small).Use.Network);
+        Assert.IsEmpty(Parse(Small).Provides);
+    }
+
+    [TestMethod]
+    public void NetworkWithoutPorts_IsNotTheSameAsNone()
+    {
+        ServiceManifest manifest = Parse(Small) with { Use = new ServiceRequests { Network = new NetworkRequest() } };
+        StringAssert.Contains(manifest.ToJson(), "\"network\": {}");
+        Assert.IsNotNull(Parse(manifest.ToJson()).Use.Network);
+    }
+
+    [TestMethod]
+    [DataRow("\"format\": 1", "\"format\": 2, \"kind\": \"app\"", "service.json has the format 2. This version of Melody reads the format 1.")]
+    [DataRow("\"format\": 1,", "", "service.json has the format 0.")]
+    [DataRow("\"kernel\":", "\"programs\": [\"mke2fs\"], \"kernel\":", "programs")]
+    [DataRow("\"id\": \"sample.clock\",", "", "id")]
+    [DataRow("\"id\": \"sample.clock\"", "\"id\": \"../clock\"", "'../clock' is not a valid name. It needs at least two words separated by dots")]
+    [DataRow("\"network.online\"", "\"online\"", "'online' is not a valid name.")]
+    [DataRow("\"1.2.0-beta.1\"", "\"../../1\"", "'../../1' is not a version such as '1.2.0'.")]
+    [DataRow("\"1.2.0-beta.1\"", "\"\"", "'' is not a version")]
+    [DataRow("\"Clock.Service.dll\"", "\"../Clock.Service.dll\"", "'../Clock.Service.dll' is not the name of an assembly beside this file.")]
+    [DataRow("\"Clock.Service.dll\"", "\"--help\"", "'--help' is not the name of an assembly")]
+    [DataRow("\"Clock.Service.dll\"", "null", "'' is not the name of an assembly")]
+    [DataRow("\"boot\"", "\"later\"", "$.start")]
+    [DataRow("\"boot\"", "1", "$.start")]
+    [DataRow("\"set-time\"", "\"load-module\"", "$.use.kernel")]
+    [DataRow("\"2.3\"", "\"2\"", "The version of a contract is a text such as \"1.0\".")]
+    [DataRow("\"2.3\"", "\"0.3\"", "The version of a contract is a text such as \"1.0\".")]
+    [DataRow("\"2.3\"", "\"2.-3\"", "The version of a contract is a text such as \"1.0\".")]
+    [DataRow("\"ask-time\"", "\"ask/time\"", "'ask/time' is not the name of a permission")]
+    [DataRow("\"input\"", "\"../input\"", "'../input' is not the name of a permission or of a class of devices.")]
+    [DataRow("443", "70000", "70000 is not a port.")]
+    [DataRow("\"memoryMiB\": 64", "\"memoryMiB\": -1", "The limit for memory is -1. It has to be greater than 0.")]
+    [DataRow("\"openFiles\": 100", "\"openFiles\": 0", "The limit for open files is 0.")]
+    [DataRow("[\n    \"network.online\"\n  ]", "[null]", "'' is not a valid name.")]
+    [DataRow("\"sha256:6b1f\"", "null", "A value is null.")]
+    [DataRow("\"class\": \"input\"", "\"class\": null", "A value is null.")]
+    public void WrongFile_IsRefusedWithTheReason(string text, string replacement, string message)
+    {
+        string json = Large.ReplaceLineEndings("\n");
+        Assert.Contains(text, json);
+        InvalidDataException exception = Assert.ThrowsExactly<InvalidDataException>(() => Parse(json.Replace(text, replacement)));
+        StringAssert.Contains(exception.Message, message);
+    }
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("null")]
+    [DataRow("[]")]
+    [DataRow("{")]
+    [DataRow("{ \"format\": \"1\" }")]
+    public void FileThatIsNoManifest_IsRefused(string json) => StringAssert.StartsWith(Assert.ThrowsExactly<InvalidDataException>(() => Parse(json)).Message, "service.json ");
+
+    [TestMethod]
+    public void ContractThatIsThereTwice_IsRefused()
+    {
+        ServiceManifest manifest = Parse(Large);
+        ContractRequest request = manifest.Use.Contracts[0];
+        StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => (manifest with { Provides = [manifest.Provides[0], manifest.Provides[0] with { Version = new(2, 4) }] }).ToJson()).Message, "The service offers sample.clock 2 twice.");
+        StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => (manifest with { Use = new ServiceRequests { Contracts = [request, request] } }).ToJson()).Message, "The service uses sample.network 1 twice.");
+        _ = (manifest with { Provides = [manifest.Provides[0], manifest.Provides[0] with { Version = new(3, 0) }] }).ToJson();
+    }
+
+    [TestMethod]
+    [DataRow("1.0", "1.0", true)]
+    [DataRow("1.3", "1.0", true)]
+    [DataRow("1.1", "1.3", false)]
+    [DataRow("2.0", "1.0", false)]
+    public void Version_OfAService_CanServeAClient(string service, string client, bool expected)
+    {
+        Assert.IsTrue(ContractVersion.TryParse(service, out ContractVersion first));
+        Assert.IsTrue(ContractVersion.TryParse(client, out ContractVersion second));
+        Assert.AreEqual(expected, first.CanServe(second));
+    }
+
+    private static ServiceManifest Parse(string json) => ServiceManifest.Parse(Encoding.UTF8.GetBytes(json));
+}

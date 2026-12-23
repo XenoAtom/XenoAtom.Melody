@@ -21,6 +21,7 @@
   <ItemGroup>
     <LinuxTestProject Include="..\XenoAtom.Linux.Tests\XenoAtom.Linux.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.Tests\XenoAtom.Melody.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.Services.Tests\XenoAtom.Melody.Services.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.Bootstrap.Tests\XenoAtom.Melody.Bootstrap.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.LogService.Tests\XenoAtom.Melody.LogService.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.System.Tests\XenoAtom.Melody.System.Tests.csproj" />

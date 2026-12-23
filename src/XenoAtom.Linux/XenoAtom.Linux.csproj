@@ -2,6 +2,8 @@
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <TargetFramework>net11.0</TargetFramework>
+    <!-- Part of a NativeAOT program: runtime async is not used there yet. -->
+    <MelodyRuntimeAsync>false</MelodyRuntimeAsync>
     <Nullable>enable</Nullable>
     <IsPackable>true</IsPackable>
     <IsAotCompatible>true</IsAotCompatible>
