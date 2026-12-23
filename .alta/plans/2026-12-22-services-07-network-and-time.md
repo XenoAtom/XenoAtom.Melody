@@ -7,7 +7,7 @@ summary: Two new services. melody.network gets an address by DHCP and gives name
 
 # Services 7: the machine has an address and a correct clock
 
-Melody has no network today: QEMU starts without a card, and nothing in the image can ask for an address. After this plan, the VM gets an address about a tenth of a second after `melody.network` runs, services can use names such as `nuget.org`, the clock is right, and the PC can connect to a port of the VM. Plan 8 builds the access from the PC on this.
+Melody has no network today: QEMU starts without a card, and nothing in the image can ask for an address. After this plan, the VM gets an address about a tenth of a second after `melody.network` is ready, services can use names such as `nuget.org`, the clock is right, and the PC can connect to a port of the VM. Plan 8 builds the access from the PC on this.
 
 Read the [overview](2026-12-22-services-00-overview.md) first. This plan needs [plan 5](2026-12-22-services-05-service-manager.md).
 
@@ -229,7 +229,7 @@ There is no firewall. A port is open only when the image has granted it to a ser
 
 | Test | What it must see |
 | :--- | :--- |
-| `The_VM_gets_an_address` | `10.0.2.15` and an IPv6 address, less than 1 s after the start of the service. The PC connects to a port of `test.granted`. The log has no warning twice. |
+| `The_VM_gets_an_address` | `10.0.2.15` and an IPv6 address, less than 1 s after the service is ready. From the start of its process it is 0.5 to 1 s, nearly all of it the start of .NET. The PC connects to a port of `test.granted`. The log has no warning twice. |
 | `Melody_boots_without_a_network_card` | `None`: the boot is confirmed, `IsOnline` is false |
 | The same boot: a cable is pulled and plugged in | `HasCable` becomes false at once, the condition after 10 s. With the cable, the address is back within 1 s. |
 | `The_network_service_dies_and_hangs_without_cutting_a_connection` | The PC is connected to `test.granted` while `melody.network` is killed, and then while it hangs until System ends it. The same connection carries data all the time, and the address is the same. |

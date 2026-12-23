@@ -121,6 +121,8 @@ internal sealed class FakeKernel(TimeProvider time) : INetworkKernel
 
     public RtRoute[] GetRoutes(int index) => [.. Read().Value.Routes.Where(route => route.LinkIndex == index && route.Destination.AddressFamily == AddressFamily.InterNetwork)];
 
+    public uint CreateRandomNumber() => (uint)Random.Shared.NextInt64();
+
     LinuxResult<KernelNetwork> INetworkKernel.Read()
     {
         lock (_gate)

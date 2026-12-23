@@ -28,6 +28,16 @@ IPv6 is done by the kernel alone, from the messages of the routers. The service 
 
 **Online** means that a card with a cable has an address and a route to other networks, for IPv4 or IPv6. It says nothing about the internet. The condition `network.address` has the same value. When it becomes true, the name servers are already written.
 
+### How long it takes at the boot
+
+| Until the address is there | 15 starts in QEMU, on a PC that also did other work |
+| :--- | :--- |
+| After the service is ready | 10 to 110 ms |
+| After the start of its process | 0.5 to 1 s |
+| After the start of the kernel | 2.8 to 4.5 s |
+
+Until the service is ready, .NET starts, at the same time as the other services. DHCP is the short part at the end. A program that connects from outside has to try again until the address is there, and a client of `INetwork` hears of it at once.
+
 ### Which answers count
 
 DHCP has no signature: everybody on the same cable can answer, and then decides which router and which name servers the machine uses. What must be secret or true has to be protected by the connection itself, for example with TLS.
