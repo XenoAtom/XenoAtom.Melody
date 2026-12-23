@@ -454,18 +454,21 @@ public sealed class BootstrapController
     private async Task SuperviseAsync(SystemLaunch launch, CancellationToken cancellationToken)
     {
         string generationId = launch.GenerationId;
-        bool isNormal = launch.Target.IsNormal;
+        bool isNormal = launch.Target.IsNormal, endsMachine = false;
         ISystemProcessHandle? process = null;
+
+        // How long PID 1 has watched. When the whole machine stands still, such as a VM whose PC sleeps, PID 1 can go on before Stage 2,
+        // which had no time either.
+        TimeSpan now = TimeSpan.Zero;
+        TimeSpan? confirmed = null;
         try
         {
             process = _platform.LaunchSystem(launch, _config);
             Volatile.Write(ref _activeGenerationId, generationId);
             SupervisorLog.Info(BootEvents.SystemStarted, $"Spawned Stage 2 generation '{generationId}' (pid={process.Pid}); awaiting readiness within {_config.GraceSeconds}s.");
 
-            // How long PID 1 has watched. When the whole machine stands still, such as a VM whose PC sleeps, PID 1 can go on before Stage 2,
-            // which had no time either.
-            TimeSpan now = TimeSpan.Zero, lastCopy = now;
-            TimeSpan? lastMessage = null, confirmed = null;
+            TimeSpan lastCopy = now;
+            TimeSpan? lastMessage = null;
             bool ranWell = false;
             long round = _options.TimeProvider.GetTimestamp();
             while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
@@ -484,20 +487,8 @@ public sealed class BootstrapController
                     lastMessage = now;
                     switch (message.Kind)
                     {
-                        case SystemMessageKind.Ready when confirmed is null && message.Generation == generationId:
-                            confirmed = now;
-                            if (!isNormal)
-                            {
-                                // That it can help says nothing about the normal system.
-                                SupervisorLog.Info(BootEvents.SystemReady, $"The {launch.Target.Name} mode works.");
-                                break;
-                            }
-
-                            _generationStore.ConfirmActiveGeneration(generationId);
-                            // The earlier panics no longer count, although the crash service has not erased their logs yet.
-                            _panicsReported = true;
-                            ConfirmImage();
-                            SupervisorLog.Info(BootEvents.SystemReady, $"Confirmed active generation '{generationId}' durably.");
+                        case SystemMessageKind.Ready:
+                            Confirm(message);
                             break;
 
                         case SystemMessageKind.Restart:
@@ -549,6 +540,7 @@ public sealed class BootstrapController
             // Clean shutdown requested while Stage 2 was healthy.
             if (EndsRow() && !process.TryPollExit(out _)) ForgetFailures();
             SupervisorLog.Info($"Stopping Stage 2 generation '{generationId}' for shutdown...");
+            endsMachine = true;
 
             // Somebody who ends the rescue mode has seen what is wrong, and gets the normal system at the next start.
             bool EndsRow() => !isNormal || (confirmed is not null && !ranWell);
@@ -567,18 +559,42 @@ public sealed class BootstrapController
             await StopAndCleanupAsync().ConfigureAwait(false);
         }
 
+        void Confirm(SystemMessage ready)
+        {
+            if (confirmed is not null || ready.Generation != generationId) return;
+            confirmed = now;
+            if (!isNormal)
+            {
+                // That it can help says nothing about the normal system.
+                SupervisorLog.Info(BootEvents.SystemReady, $"The {launch.Target.Name} mode works.");
+                return;
+            }
+
+            _generationStore.ConfirmActiveGeneration(generationId);
+            // The earlier panics no longer count, although the crash service has not erased their logs yet.
+            _panicsReported = true;
+            ConfirmImage();
+            SupervisorLog.Info(BootEvents.SystemReady, $"Confirmed active generation '{generationId}' durably.");
+        }
+
         async Task StopAndCleanupAsync()
         {
             if (process is null) return;
-            var handle = process;
+            using ISystemProcessHandle handle = process;
             process = null; // Stop exactly once.
             Volatile.Write(ref _activeGenerationId, null);
             try
             {
                 // Stage 2 tells its services whether the machine ends, or only itself.
                 SystemMessageKind reason = _shutdownRequested == 0 ? SystemMessageKind.Stop : _requestedShutdownCommand == RebootCommand.Restart ? SystemMessageKind.Reboot : SystemMessageKind.PowerOff;
-                Task stop = Task.Run(() => { using (handle) handle.StopAndCleanup(reason); });
-                await WaitAsync(stop, feedFor: _options.StopTimeout).ConfigureAwait(false);
+                await WaitAsync(Task.Run(() => handle.StopAndCleanup(reason)), feedFor: _options.StopTimeout).ConfigureAwait(false);
+
+                // When a person ends the machine before Stage 2 could confirm this boot, it says at its end whether everything worked.
+                while (endsMachine && isNormal && confirmed is null && handle.TryReceive(out SystemMessage message))
+                {
+                    if (message.Kind == SystemMessageKind.Ready) Confirm(message);
+                    if (confirmed is not null) ForgetFailures();
+                }
             }
             catch (Exception ex)
             {
