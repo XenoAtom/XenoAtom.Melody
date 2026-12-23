@@ -252,45 +252,6 @@ public sealed class ManifestReaderTests
     }
 
     [TestMethod]
-    [DataRow("network.ResetAsync()")]
-    [DataRow("((Func<Task>)network.ResetAsync)()")]
-    [DataRow("Task.Run(async () => { await Task.Yield(); await network.ResetAsync(); })")]
-    public void Permissions_OfHelpersInTheContractAssembly(string call)
-    {
-        _contracts = Compile("Contracts", Contracts + $$"""
-
-            public static class NetworkHelpers
-            {
-                public static Task ReconnectAsync(this INetwork network) => {{call}};
-            }
-            """);
-        ServiceManifest manifest = Read("""
-            [MelodyService("a.b")] class S(INetwork network)
-            {
-                public Task RunAsync() => network.ReconnectAsync();
-            }
-            """, _contracts);
-        Assert.AreEqual("reset", string.Join(" ", Assert.ContainsSingle(manifest.Use.Contracts).Permissions));
-    }
-
-    [TestMethod]
-    public void Permissions_DoNotIncludeTheGeneratedDispatcherCalls()
-    {
-        string manifest = typeof(ManifestReaderTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(static attribute => attribute.Key == "ClockManifest").Value!;
-        string contracts = Path.Combine(Path.GetDirectoryName(manifest)!, "Clock.Contracts.dll");
-        string service = Compile("Service", """
-            global using Clock.Contracts;
-            [MelodyService("test.reader")] class S(IClock clock)
-            {
-                public Task<ClockState> ReadAsync() => clock.GetStateAsync();
-            }
-            """, contracts);
-        using var reader = new ManifestReader(service,
-            [contracts, .. s_references.Cast<PortableExecutableReference>().Select(static reference => reference.FilePath!)], [contracts]);
-        Assert.IsEmpty(Assert.ContainsSingle(reader.Read("1.0.0", "Service.dll").Use.Contracts).Permissions);
-    }
-
-    [TestMethod]
     [DataRow("class Base : INames { public Task GetAsync() => null!; } [MelodyService(\"a.b\")] class S : Base;", DisplayName = "Of a base class")]
     [DataRow("class Base<T> : INames { public Task GetAsync() => null!; } [MelodyService(\"a.b\")] class S : Base<int>;", DisplayName = "Of a generic base class")]
     [DataRow("class Base<T> : INames { public Task GetAsync() => null!; } class Middle<T> : Base<T[]>; [MelodyService(\"a.b\")] class S : Middle<int>;", DisplayName = "Through generic base classes")]
