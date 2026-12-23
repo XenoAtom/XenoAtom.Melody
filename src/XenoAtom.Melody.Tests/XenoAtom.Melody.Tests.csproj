@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <None Include="..\XenoAtom.Linux.CodeGen\Specs\*" LinkBase="Specs" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Services\twelve.*.json" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>
