@@ -5,7 +5,9 @@
 using XenoAtom.Melody.Services;
 
 // Without a display.
-[assembly: Target("headless", "melody.log")]
+[assembly: Target("headless", "melody.log", "melody.network", "melody.time")]
 [assembly: Target("desktop", Includes = ["headless"], IsDefault = true)]
 
 [assembly: Grant("melody.log", Uid = 901, KernelRights = [KernelRight.ReadKernelLog], MemoryMiB = 96)]
+[assembly: Grant("melody.network", Uid = 905, KernelRights = [KernelRight.ManageNetwork], ListenPorts = [68])]
+[assembly: Grant("melody.time", Uid = 906, Contracts = ["melody.network"], KernelRights = [KernelRight.SetTime], Network = true)]

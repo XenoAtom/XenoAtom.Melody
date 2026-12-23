@@ -277,7 +277,7 @@ public sealed class TestMachine : IAsyncDisposable
     {
         NamedDescriptor[] descriptors;
         lock (_gate) descriptors = [.. _kept.Select(static kept => new NamedDescriptor(kept.Key, kept.Value))];
-        return process.StartAsync(new StartInfo(_service.Id, _options.Version, _options.IsDevelopment, _stateDirectory, [.. _provided.Keys], descriptors) { Settings = _settings });
+        return process.StartAsync(new StartInfo(_service.Id, _options.Version, _options.IsDevelopment, _stateDirectory, [.. _provided.Keys], descriptors) { Settings = _settings, ImageTime = _options.ImageTime });
     }
 
     /// <summary>Gives the service the connection of a client, as System does.</summary>

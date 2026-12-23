@@ -22,6 +22,9 @@ public sealed record BootPlan
     /// <summary>Gets the format of the file.</summary>
     public int Format { get; init; } = KnownFormat;
 
+    /// <summary>Gets the time of the source of the image: of its last commit, or what the build says with <c>SOURCE_DATE_EPOCH</c>. No machine with this image is at an earlier time. It is 1970 when nobody knows it.</summary>
+    public DateTimeOffset ImageTime { get; init => field = value > DateTimeOffset.UnixEpoch ? value : DateTimeOffset.UnixEpoch; } = DateTimeOffset.UnixEpoch;
+
     /// <summary>Gets the target that starts when the kernel command line has no <c>melody.target</c>.</summary>
     public required string DefaultTarget { get; init; }
 

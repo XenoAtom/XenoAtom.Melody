@@ -42,9 +42,9 @@ V1 uses a pinned distro kernel/module/firmware set. **No kernel/module compilati
 | Sandbox | Probe Landlock ABI (v10 minimum for confined components), active LSM, seccomp, namespaces, `openat2`, and [lifetimes bound to a pidfd](03-linux-uapi.md#process-lifetime). Missing enforcement blocks untrusted apps; recovery may run trusted diagnostics only[^landlock] |
 | Optional acceleration | Probe `io_uring` setup/opcodes and policy; use `epoll_pwait2` + ordinary I/O when unavailable. Probe EROFS only if the selected storage profile needs it |
 | Storage and display | Validate actual mount support and DRM/KMS capabilities, not merely `uname`. Keep serial recovery if disks, firmware, or graphics fail |
-| Clock | UTC RTC/virtual RTC initializes wall time; verify/report implausible time. Use monotonic clocks for deadlines. No NTP in V1 |
+| Clock | UTC RTC/virtual RTC initializes wall time. [`melody.time`](../02-services/03-network-and-time.md#the-time) corrects it from the network, and never lets it be earlier than the build of the image. Use monotonic clocks for deadlines |
 | Entropy | Provide kernel random devices; wait for initialized `getrandom` rather than inventing seeds. Include `virtio-rng` and its prebuilt driver in VM profiles |
-| Network | Bring up loopback through rtnetlink in profiles that need it. External interfaces/DHCP/DNS management are deferred; QMP and virtio-serial do not require a guest network |
+| Network | Bring up loopback through rtnetlink in profiles that need it. [`melody.network`](../02-services/03-network-and-time.md#the-network) gives the network cards their addresses, and nothing waits for it at the boot. QMP and virtio-serial do not require a guest network |
 
 ### Prebuilt Module Loading & Plug-and-Play Device Management
 
@@ -229,6 +229,7 @@ Until Stage 2 is ready, PID 1 counts panics, not individual records or oopses. P
 | `melody.test_crash=system-ready` | Crash Stage 2 on purpose one second after it is ready, once per boot, to test its restart and the [crash reports](#crash-reports) |
 | `melody.test_crash=update-N` | Stop an [update](#writing-the-other-copy) for ever after its step N, or after the order with `update-6`, to cut the power there |
 | `melody.test_crash=log-service` | Kill the [log service](#log-service) one second after Stage 2 is ready, once per boot, to test its restart |
+| `melody.test_crash=service-signals` | Let a boot test choose which service dies or hangs, and when: the service `test.granted` of the test image creates a file such as `melody.time.kill` or `melody.network.stop` in its state directory, and Stage 2 sends `SIGKILL` or `SIGSTOP` to that service |
 
 With `,<generation>` after `system-start`, `system-ready`, `system-freeze`, `log-service` or `kernel`, only the Stage 2 of that generation follows it. `melody-builder dev --append` sets these switches, and the [boot tests](06-build-qemu-and-mcp.md#boot-tests) use them.
 

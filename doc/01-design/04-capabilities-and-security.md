@@ -21,7 +21,7 @@ Melody uses **capability-oriented policy over Linux**, not a claim that Linux be
 | GPU surface | dma-buf plus explicit fence and metadata | Buffer access, not trusted contents or revocation; validate dimensions, format, planes, offsets, strides and lifetime |
 | Device | Pre-opened DRM/input FD | Device ioctls expose substantial authority. Primary DRM/input stay privileged; render-node access is an explicit trusted graphics profile |
 | Service | Connected `AF_UNIX/SOCK_SEQPACKET` | Bounded typed RPC, with rights bound to the connection; no ambient discovery directory |
-| Network | Dedicated net namespace and socket grants | No external interfaces/routes or inherited network sockets by default. Landlock also refuses to bind, connect or send over TCP and UDP. Its rights select ports, not addresses, so they are a second layer and not a firewall |
+| Network | Dedicated net namespace and socket grants | No external interfaces/routes or inherited network sockets by default. A service with the network shares the one of the machine, and only [`melody.network`](../02-services/03-network-and-time.md#the-network) can change its addresses and routes. Landlock also refuses to bind, connect or send over TCP and UDP. Its rights select ports, not addresses, so they are a second layer and not a firewall |
 
 ## Spawn Confinement
 

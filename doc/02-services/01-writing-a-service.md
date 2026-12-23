@@ -437,7 +437,7 @@ A new version is a second interface, `[MelodyContract("sample.clock", 2)]`. The 
 | `TestMachine` | What it does |
 | :--- | :--- |
 | `StartAsync<T>(provide: …)` | Starts the service, with objects that implement the contracts of its constructor. Without such contracts, it is `StartAsync<T>()`. |
-| `StartAsync<T>(TestMachineOptions)` | Also with another clock (`Time`), `Settings`, `StateDirectory`, `Descriptors`, `Version`, `IsDevelopment` and `Output` |
+| `StartAsync<T>(TestMachineOptions)` | Also with another clock (`Time`), `Settings`, `StateDirectory`, `Descriptors`, `Version`, `ImageTime`, `IsDevelopment` and `Output` |
 | `StartAsync(options, context => …)` | The test creates the service itself, see below |
 | `Open<T>()` | A client with all permissions of the contract |
 | `Open<T>(permissions: ["sample.clock/set"])` | A client with only these. An empty list tests the refusal. |

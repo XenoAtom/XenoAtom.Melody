@@ -9,7 +9,7 @@ namespace XenoAtom.Melody.GrantedProbeService;
 
 [MelodyService("test.granted")]
 [UseStateDirectory]
-[UseNetwork(Listen = [8080])]
+[UseNetwork(Listen = [53, 8080])]
 [UseDevice("input")]
 [UseKernelRight(KernelRight.SetTime)]
 [ServiceLimits(MemoryMiB = 128)]
@@ -18,7 +18,7 @@ internal sealed class GrantedProbeService(ServiceContext context, IServices serv
     public Task<ProbeProcess> GetProcessAsync(CancellationToken cancellationToken) => Task.FromResult(ProbeActions.GetProcess());
 
     public Task<string> TryAsync(string action, string argument, CancellationToken cancellationToken) =>
-        ProbeActions.TryAsync(context.Loop, action, argument.Replace("{state}", context.StateDirectory, StringComparison.Ordinal), cancellationToken);
+        ProbeActions.TryAsync(context, action, argument.Replace("{state}", context.StateDirectory, StringComparison.Ordinal), cancellationToken);
 
     public async Task<string[]> ListServicesAsync(CancellationToken cancellationToken) => [.. (await services.ListAsync(cancellationToken)).Select(static service => service.Id)];
 }

@@ -718,7 +718,7 @@ public static class MelodyDevOrchestrator
             options.Offline,
             logger,
             cancellationToken).ConfigureAwait(false);
-        var services = ImageServices.Read(images, stage2.ServiceDirectories);
+        var services = await ImageServices.ReadAsync(images, stage2.ServiceDirectories, logger, cancellationToken).ConfigureAwait(false);
 
         if (!string.IsNullOrWhiteSpace(options.GenerationLabel))
         {

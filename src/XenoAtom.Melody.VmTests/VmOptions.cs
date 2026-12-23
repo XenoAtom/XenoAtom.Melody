@@ -69,6 +69,11 @@ public sealed record VmOptions
     public IReadOnlyList<int> ForwardedPorts { get; init; } = [];
 
     /// <summary>
+    /// Gets what the hardware clock shows at the start. It is the time of this PC by default.
+    /// </summary>
+    public DateTimeOffset? StartTime { get; init; }
+
+    /// <summary>
     /// Gets the memory in MiB.
     /// </summary>
     public int MemoryMiB { get; init; } = 1536;

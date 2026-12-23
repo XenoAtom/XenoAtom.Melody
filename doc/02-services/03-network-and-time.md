@@ -1,7 +1,6 @@
 # 03 — Network and Time
 
-> [!NOTE]
-> Today both services run only in their tests. No image starts them yet.
+Both services are in the image of Melody, and start with the machine.
 
 ## The Network
 
@@ -28,6 +27,16 @@ With several cards, each has its own default route. The first card is preferred:
 IPv6 is done by the kernel alone, from the messages of the routers. The service only shows these addresses.
 
 **Online** means that a card with a cable has an address and a route to other networks, for IPv4 or IPv6. It says nothing about the internet. The condition `network.address` has the same value. When it becomes true, the name servers are already written.
+
+### How long it takes at the boot
+
+| Until the address is there | 15 starts in QEMU, on a PC that also did other work |
+| :--- | :--- |
+| After the service is ready | 10 to 110 ms |
+| After the start of its process | 0.5 to 1 s |
+| After the start of the kernel | 2.8 to 4.5 s |
+
+Until the service is ready, .NET starts, at the same time as the other services. DHCP is the short part at the end. A program that connects from outside has to try again until the address is there, and a client of `INetwork` hears of it at once.
 
 ### Which answers count
 
@@ -101,7 +110,7 @@ The machine never waits for it. Without a network, or without an answer, everyth
 
 | Situation | What happens |
 | :--- | :--- |
-| The machine starts, and the clock is before the build of the image or before the last known time | The clock is set to the later one of the two, with a warning in the log. So a PC with an empty battery still accepts certificates. |
+| The machine starts, and the clock is before the build of the image or before the last known time | The clock is set to the later one of the two, with a warning in the log. So a PC with an empty battery still accepts certificates. "Build of the image" here is a day before the [time of the image](02-service-manager.md#time-of-the-image), because the clock of the PC that made it can be wrong too. |
 | The network is there | One server gets four questions, 250 ms apart. The answer with the shortest way counts. |
 | The clock is wrong by more than 128 ms | It jumps to the right time. The log has the old and the new time. When the clock was synchronized before, this needs [a second answer](#which-answers-count-1). |
 | The clock is wrong by less | It runs a little faster or slower, until most of the difference is gone after some minutes. |

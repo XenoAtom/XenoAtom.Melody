@@ -19,6 +19,9 @@ public sealed record StartInfo(string Id, string Version, bool IsDevelopment, st
 {
     /// <summary>Gets the settings that have a value, also a default one, by their name.</summary>
     public Dictionary<string, string> Settings { get; init => field = value ?? []; } = [];
+
+    /// <summary>Gets the time of the source of the image, or 1970.</summary>
+    public DateTimeOffset ImageTime { get; init => field = value > DateTimeOffset.UnixEpoch ? value : DateTimeOffset.UnixEpoch; } = DateTimeOffset.UnixEpoch;
 }
 
 /// <summary>A descriptor with a name.</summary>

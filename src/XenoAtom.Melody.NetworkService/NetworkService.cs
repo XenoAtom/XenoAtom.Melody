@@ -3,7 +3,6 @@
 // See license.txt file in the project root for full license information.
 
 using System.Net.Sockets;
-using System.Security.Cryptography;
 using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.Net;
@@ -159,7 +158,7 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
 
     private DhcpClient CreateDhcpClient(RtLink link, TimeSpan now)
     {
-        var client = new DhcpClient(link.HardwareAddress, HostName, static () => BitConverter.ToUInt32(RandomNumberGenerator.GetBytes(sizeof(uint))));
+        var client = new DhcpClient(link.HardwareAddress, HostName, Kernel.CreateRandomNumber);
         DhcpLease? saved = _leases.Find(link.HardwareAddress);
 
         // The card still has the address from before a restart of the service. One that never ends is only from DHCP when it was saved.

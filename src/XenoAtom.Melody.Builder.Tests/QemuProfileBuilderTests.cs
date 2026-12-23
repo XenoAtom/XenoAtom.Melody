@@ -324,6 +324,7 @@ public sealed class QemuProfileBuilderTests
             DiskImagePath = "/disks/own.qcow2",
             DiskImageFormat = QemuDiskFormat.Qcow2,
             SecondDiskImagePath = "/disks/a,b.img",
+            StartTime = new DateTimeOffset(2020, 1, 1, 2, 0, 0, TimeSpan.FromHours(1)),
             VmStateDirectory = "/tmp/vm",
         });
 
@@ -331,6 +332,7 @@ public sealed class QemuProfileBuilderTests
         Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "virtio-blk-pci,drive=disk0,bootindex=1"));
         Assert.IsTrue(ContainsPair(plan.Arguments, "-drive", $"id=disk1,if=none,format=raw,file={Path.GetFullPath("/disks/a,b.img").Replace(",", ",,", StringComparison.Ordinal)}"));
         Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "virtio-blk-pci,drive=disk1"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-rtc", "base=2020-01-01T01:00:00"));
     }
 
     [TestMethod]

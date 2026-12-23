@@ -38,6 +38,9 @@ internal interface INetworkKernel
     /// <inheritdoc cref="RtNetlinkConnection.RemoveRoute"/>
     LinuxResult RemoveRoute(RtRoute route);
 
+    /// <summary>Creates a number that nobody can guess.</summary>
+    uint CreateRandomNumber();
+
     /// <summary>Opens the port of DHCP clients on one card.</summary>
     /// <exception cref="System.Net.Sockets.SocketException">The kernel refused it, for example because the card is gone.</exception>
     IDhcpSocket OpenDhcpSocket(string cardName);

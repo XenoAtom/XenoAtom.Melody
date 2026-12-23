@@ -4,10 +4,12 @@
 
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
+using XenoAtom.Linux.Process;
 using SocketType = System.Net.Sockets.SocketType;
 
 namespace XenoAtom.Melody.NetworkService;
@@ -54,6 +56,14 @@ internal sealed class NetworkKernel(ServiceLoop loop) : INetworkKernel, IDisposa
     public LinuxResult ReplaceRoute(RtRoute route) => Connection.ReplaceRoute(route);
 
     public LinuxResult RemoveRoute(RtRoute route) => Connection.RemoveRoute(route);
+
+    // RandomNumberGenerator would load OpenSSL for this, which takes 20 to 60 ms at the boot. DHCP itself often needs less.
+    public uint CreateRandomNumber()
+    {
+        uint number = 0;
+        LinuxProcess.GetRandom(MemoryMarshal.AsBytes(new Span<uint>(ref number))).ThrowIfError("Get a random number");
+        return number;
+    }
 
     public IDhcpSocket OpenDhcpSocket(string cardName)
     {
