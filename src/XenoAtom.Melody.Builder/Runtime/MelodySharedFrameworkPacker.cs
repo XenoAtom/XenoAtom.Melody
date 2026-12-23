@@ -9,7 +9,6 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using XenoAtom.Melody.Builder.Image;
 using XenoAtom.Melody.Builder.Initramfs;
 using XenoAtom.Melody.Services;
@@ -58,16 +57,6 @@ public sealed record MelodyModulePackageResult(
     IReadOnlyList<string> PackedFiles,
     IReadOnlyDictionary<string, string> FileHashes);
 
-/// <summary>A file of a module or of a generation, as the image gets it.</summary>
-/// <param name="Path">The path below the folder of the module, with <c>/</c>.</param>
-/// <param name="Content">The content.</param>
-/// <param name="Mode">The permissions.</param>
-internal sealed record PackedFile(string Path, byte[] Content, UnixFileMode Mode)
-{
-    /// <summary>Gets the lowercase SHA-256 hex digest of the content.</summary>
-    internal string Sha256 { get; } = Convert.ToHexStringLower(SHA256.HashData(Content));
-}
-
 /// <summary>
 /// Builds and packs the layered Melody OS .NET shared framework (<c>/usr/dotnet/shared/XenoAtom.Melody.App/&lt;version&gt;/</c>)
 /// parented to <c>Microsoft.NETCore.App</c>, and packages framework-dependent OS hosts (<c>/melody/bin/gen-&lt;id&gt;/</c>)
@@ -86,16 +75,6 @@ public static class MelodySharedFrameworkPacker
 
     /// <summary>Canonical filename for a generation integrity manifest inside <c>/melody/bin/gen-&lt;id&gt;/</c>.</summary>
     public const string GenerationManifestFileName = "generation-manifest.json";
-
-    private static readonly UnixFileMode Mode0644 =
-        UnixFileMode.UserRead | UnixFileMode.UserWrite |
-        UnixFileMode.GroupRead |
-        UnixFileMode.OtherRead;
-
-    private static readonly UnixFileMode Mode0755 =
-        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
-        UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
-        UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
 
     /// <summary>
     /// Detects the highest installed <c>Microsoft.NETCore.App</c> version beneath <c>/usr/dotnet/shared/Microsoft.NETCore.App</c>
@@ -209,15 +188,15 @@ public static class MelodySharedFrameworkPacker
         var packedNames = new List<string>(assemblyPayloadList.Count);
         foreach (var (fileName, bytes, _) in assemblyPayloadList)
         {
-            initramfs.AddOrReplaceFile($"{guestFrameworkDir}/{fileName}", bytes, Mode0644);
+            initramfs.AddOrReplaceFile($"{guestFrameworkDir}/{fileName}", bytes, ModuleFile.Readable);
             packedNames.Add(fileName);
         }
 
         byte[] runtimeConfigBytes = BuildSharedFrameworkRuntimeConfig(parentRuntimeVersion);
         byte[] depsJsonBytes = BuildSharedFrameworkDepsJson(frameworkName, resolvedVersion, targetRid, packedNames, versionMetadata);
 
-        initramfs.AddOrReplaceFile($"{guestFrameworkDir}/{frameworkName}.runtimeconfig.json", runtimeConfigBytes, Mode0644);
-        initramfs.AddOrReplaceFile($"{guestFrameworkDir}/{frameworkName}.deps.json", depsJsonBytes, Mode0644);
+        initramfs.AddOrReplaceFile($"{guestFrameworkDir}/{frameworkName}.runtimeconfig.json", runtimeConfigBytes, ModuleFile.Readable);
+        initramfs.AddOrReplaceFile($"{guestFrameworkDir}/{frameworkName}.deps.json", depsJsonBytes, ModuleFile.Readable);
 
         return new MelodySharedFrameworkPackageResult(
             frameworkName,
@@ -263,36 +242,15 @@ public static class MelodySharedFrameworkPacker
     }
 
     /// <summary>Reads a published module and changes it as <see cref="PackFrameworkDependentModule"/> does, without writing it.</summary>
-    private static List<PackedFile> ReadFrameworkDependentModule(
+    private static List<ModuleFile> ReadFrameworkDependentModule(
         string publishDirectory,
         string entryAssemblyFileName,
         MelodySharedFrameworkPackageResult sharedFramework,
         MelodyAppPackageSpec? appManifest,
         string rollForward)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(publishDirectory);
-        ArgumentException.ThrowIfNullOrWhiteSpace(entryAssemblyFileName);
         ArgumentNullException.ThrowIfNull(sharedFramework);
         ArgumentException.ThrowIfNullOrWhiteSpace(rollForward);
-
-        if (!Directory.Exists(publishDirectory))
-        {
-            throw new DirectoryNotFoundException($"Module publish directory not found: '{publishDirectory}'.");
-        }
-
-        if (!entryAssemblyFileName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
-            entryAssemblyFileName.Contains('/') ||
-            entryAssemblyFileName.Contains('\\'))
-        {
-            throw new ArgumentException($"Entry assembly '{entryAssemblyFileName}' must be a local '.dll' filename.", nameof(entryAssemblyFileName));
-        }
-
-        if (sharedFramework.AssemblyHashes.ContainsKey(entryAssemblyFileName))
-        {
-            throw new InvalidDataException(
-                $"Entry assembly '{entryAssemblyFileName}' collides with a shared framework assembly in '{sharedFramework.FrameworkName} {sharedFramework.FrameworkVersion}'.");
-        }
-
         if (appManifest is not null &&
             !string.Equals(appManifest.EntryAssembly, entryAssemblyFileName, StringComparison.Ordinal))
         {
@@ -300,129 +258,27 @@ public static class MelodySharedFrameworkPacker
                 $"App manifest entryAssembly '{appManifest.EntryAssembly}' does not match '{entryAssemblyFileName}'.");
         }
 
-        string entryBaseName = entryAssemblyFileName[..^4];
-        string runtimeConfigName = entryBaseName + ".runtimeconfig.json";
-        string depsJsonName = entryBaseName + ".deps.json";
-
-        // Preflight completeness: validate all required files exist and are non-empty.
-        string[] requiredFiles = [entryAssemblyFileName, runtimeConfigName, depsJsonName];
-        foreach (string req in requiredFiles)
-        {
-            string reqPath = Path.Combine(publishDirectory, req);
-            if (!File.Exists(reqPath))
-            {
-                throw new InvalidDataException($"Incomplete framework-dependent publish in '{publishDirectory}': missing required '{req}'.");
-            }
-
-            if (new FileInfo(reqPath).Length == 0)
-            {
-                throw new InvalidDataException($"Incomplete framework-dependent publish in '{publishDirectory}': '{req}' is empty.");
-            }
-        }
-
-        var sharedSet = new HashSet<string>(sharedFramework.SharedAssemblies, StringComparer.OrdinalIgnoreCase);
-
-        var allFiles = Directory.EnumerateFiles(publishDirectory, "*", SearchOption.AllDirectories)
-            .Select(p => (FullPath: p, RelPath: Path.GetRelativePath(publishDirectory, p).Replace('\\', '/')))
-            .OrderBy(static x => x.RelPath, StringComparer.Ordinal)
-            .ToList();
-
-        // Track sibling .dll relative paths so we only skip XML documentation files paired with a .dll,
-        // preserving arbitrary application .xml configuration or data files.
-        var dllRelPaths = new HashSet<string>(
-            allFiles
-                .Where(static x => x.RelPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
-                .Select(static x => x.RelPath),
-            StringComparer.OrdinalIgnoreCase);
-
-        var files = new List<PackedFile>();
-
-        foreach (var (fullPath, relPath) in allFiles)
-        {
-            string fileName = Path.GetFileName(relPath);
-
-            // Skip debug symbols, XML docs paired with a sibling .dll, and the top-level native apphost binary
-            // (Melody invokes /usr/dotnet/dotnet <entry.dll>).
-            if (fileName.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(relPath, entryBaseName, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            if (fileName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase) &&
-                dllRelPaths.Contains(relPath[..^4] + ".dll"))
-            {
-                continue;
-            }
-
-            // Skip top-level .dll files provided by XenoAtom.Melody.App ONLY after verifying exact SHA-256 parity.
-            if (!relPath.Contains('/') &&
-                fileName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) &&
-                sharedFramework.AssemblyHashes.TryGetValue(fileName, out string? expectedSharedHash))
-            {
-                byte[] candidateBytes = File.ReadAllBytes(fullPath);
-                string candidateHash = Convert.ToHexStringLower(SHA256.HashData(candidateBytes));
-                if (!string.Equals(candidateHash, expectedSharedHash, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidDataException(
-                        $"Shared framework assembly conflict for '{fileName}' in '{publishDirectory}': " +
-                        $"module copy SHA-256 ({candidateHash}) does not match '{sharedFramework.FrameworkName} {sharedFramework.FrameworkVersion}' ({expectedSharedHash}). " +
-                        "Rebuild the module against the matching OS framework or keep incompatible dependencies out of the shared framework.");
-                }
-
-                continue;
-            }
-
-            byte[] content;
-            if (string.Equals(relPath, runtimeConfigName, StringComparison.OrdinalIgnoreCase))
-            {
-                content = RewriteModuleRuntimeConfig(
-                    File.ReadAllBytes(fullPath),
-                    sharedFramework.FrameworkName,
-                    sharedFramework.FrameworkVersion,
-                    rollForward);
-            }
-            else if (string.Equals(relPath, depsJsonName, StringComparison.OrdinalIgnoreCase))
-            {
-                content = RewriteModuleDepsJson(File.ReadAllBytes(fullPath), sharedSet);
-            }
-            else
-            {
-                content = File.ReadAllBytes(fullPath);
-            }
-
-            UnixFileMode mode = Mode0644;
-            if (!OperatingSystem.IsWindows())
-            {
-                UnixFileMode hostMode = File.GetUnixFileMode(fullPath);
-                if ((hostMode & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0)
-                {
-                    mode = Mode0755;
-                }
-            }
-
-            files.Add(new PackedFile(relPath, content, mode));
-        }
-
+        var framework = new ModuleFramework(sharedFramework.FrameworkName, sharedFramework.FrameworkVersion, sharedFramework.AssemblyHashes);
+        List<ModuleFile> files = ModuleFiles.Read(publishDirectory, entryAssemblyFileName, framework, new ModuleReadOptions { RollForward = rollForward });
         if (appManifest is not null)
         {
-            files.Add(new PackedFile("melody-app.json", BuildAppManifestJson(appManifest, sharedFramework.FrameworkName, sharedFramework.FrameworkVersion), Mode0644));
+            files.Add(new ModuleFile("melody-app.json", BuildAppManifestJson(appManifest, sharedFramework.FrameworkName, sharedFramework.FrameworkVersion), ModuleFile.Readable));
         }
 
         return files;
     }
 
-    private static MelodyModulePackageResult WriteFiles(InitramfsBuilder initramfs, string guestDirectory, IReadOnlyList<PackedFile> files)
+    private static MelodyModulePackageResult WriteFiles(InitramfsBuilder initramfs, string guestDirectory, IReadOnlyList<ModuleFile> files)
     {
         string normalizedGuestDir = "/" + guestDirectory.Trim('/');
         var packedFiles = new List<string>(files.Count);
         var fileHashes = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (PackedFile file in files)
+        foreach (ModuleFile file in files)
         {
             string guestPath = $"{normalizedGuestDir}/{file.Path}";
             initramfs.AddOrReplaceFile(guestPath, file.Content, file.Mode);
             packedFiles.Add(guestPath);
-            fileHashes.Add(file.Path, file.Sha256);
+            fileHashes.Add(file.Path, file.ComputeSha256());
         }
 
         packedFiles.Sort(StringComparer.Ordinal);
@@ -449,16 +305,16 @@ public static class MelodySharedFrameworkPacker
     {
         // A generation always runs with the framework that it was built with, and so do its services.
         const string entryAssembly = "XenoAtom.Melody.System.dll", rollForward = "Disable";
-        List<PackedFile> files = ReadFrameworkDependentModule(systemPublishDirectory, entryAssembly, sharedFramework, appManifest: null, rollForward);
-        files.Add(new PackedFile(BootPlan.FileName, Encoding.UTF8.GetBytes(services.Plan.ToJson()), Mode0644));
-        files.Add(new PackedFile(ServicePolicy.FileName, Encoding.UTF8.GetBytes(services.Policy.ToJson()), Mode0644));
+        List<ModuleFile> files = ReadFrameworkDependentModule(systemPublishDirectory, entryAssembly, sharedFramework, appManifest: null, rollForward);
+        files.Add(new ModuleFile(BootPlan.FileName, Encoding.UTF8.GetBytes(services.Plan.ToJson()), ModuleFile.Readable));
+        files.Add(new ModuleFile(ServicePolicy.FileName, Encoding.UTF8.GetBytes(services.Policy.ToJson()), ModuleFile.Readable));
         foreach (ServiceEntry service in services.Plan.Services)
         {
             files.AddRange(ReadFrameworkDependentModule(services.Directories[service.Id], service.Manifest.Entry, sharedFramework, appManifest: null, rollForward)
-                .Select(file => new PackedFile($"{service.Path}/{file.Path}", file.Content, file.Mode)));
+                .Select(file => new ModuleFile($"{service.Path}/{file.Path}", file.Content, file.Mode)));
         }
 
-        string generationId = ComputeGenerationId(generationPrefix, files.ToDictionary(static file => file.Path, static file => file.Sha256, StringComparer.Ordinal), sharedFramework);
+        string generationId = ComputeGenerationId(generationPrefix, files.ToDictionary(static file => file.Path, static file => file.ComputeSha256(), StringComparer.Ordinal), sharedFramework);
         MelodyModulePackageResult pack = WriteFiles(initramfs, $"/melody/bin/gen-{generationId}", files);
         WriteGenerationManifest(initramfs, generationId, entryAssembly, pack, sharedFramework);
         return (generationId, pack);
@@ -525,7 +381,7 @@ public static class MelodySharedFrameworkPacker
         }
 
         string manifestPath = $"{systemPack.GuestDirectory.TrimEnd('/')}/{GenerationManifestFileName}";
-        initramfs.AddOrReplaceFile(manifestPath, ms.ToArray(), Mode0644);
+        initramfs.AddOrReplaceFile(manifestPath, ms.ToArray(), ModuleFile.Readable);
         return manifestPath;
     }
 
@@ -675,236 +531,6 @@ public static class MelodySharedFrameworkPacker
         }
 
         return ms.ToArray();
-    }
-
-    internal static byte[] RewriteModuleRuntimeConfig(
-        byte[] originalJsonBytes,
-        string frameworkName,
-        string frameworkVersion,
-        string rollForward = "LatestPatch")
-    {
-        JsonObject root;
-        try
-        {
-            root = JsonNode.Parse(originalJsonBytes) as JsonObject
-                ?? throw new InvalidDataException("Malformed .runtimeconfig.json: root must be a JSON object.");
-        }
-        catch (JsonException ex)
-        {
-            throw new InvalidDataException($"Malformed .runtimeconfig.json: {ex.Message}", ex);
-        }
-
-        if (root["runtimeOptions"] is not JsonObject runtimeOptions)
-        {
-            throw new InvalidDataException("Malformed .runtimeconfig.json: missing 'runtimeOptions' object.");
-        }
-
-        bool hasFramework = runtimeOptions["framework"] is JsonObject;
-        bool hasFrameworks = runtimeOptions["frameworks"] is JsonArray;
-        if (!hasFramework && !hasFrameworks)
-        {
-            throw new InvalidDataException(
-                "Unsupported .runtimeconfig.json: neither 'framework' nor 'frameworks' is declared (self-contained apps cannot be retargeted to a shared framework).");
-        }
-
-        if (runtimeOptions["framework"] is JsonObject singleFw)
-        {
-            string? existingName = singleFw["name"]?.GetValue<string>();
-            if (!IsSupportedBaseFramework(existingName, frameworkName))
-            {
-                throw new InvalidDataException(
-                    $"Unsupported .runtimeconfig.json base framework '{existingName ?? "<null>"}'. Expected 'Microsoft.NETCore.App' or '{frameworkName}'.");
-            }
-        }
-
-        if (runtimeOptions["frameworks"] is JsonArray fwArray)
-        {
-            if (fwArray.Count == 0)
-            {
-                throw new InvalidDataException("Unsupported .runtimeconfig.json: 'frameworks' array is empty.");
-            }
-
-            foreach (JsonNode? node in fwArray)
-            {
-                string? existingName = (node as JsonObject)?["name"]?.GetValue<string>();
-                if (!IsSupportedBaseFramework(existingName, frameworkName))
-                {
-                    throw new InvalidDataException(
-                        $"Unsupported .runtimeconfig.json additional framework '{existingName ?? "<null>"}'. Only 'Microsoft.NETCore.App' can be retargeted to '{frameworkName}'.");
-                }
-            }
-        }
-
-        runtimeOptions.Remove("frameworks");
-        runtimeOptions["tfm"] = "net11.0";
-        runtimeOptions["rollForward"] = rollForward;
-        runtimeOptions["framework"] = new JsonObject
-        {
-            ["name"] = frameworkName,
-            ["version"] = frameworkVersion,
-        };
-
-        return Encoding.UTF8.GetBytes(root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-    }
-
-    internal static byte[] RewriteModuleDepsJson(byte[] originalDepsBytes, IReadOnlySet<string> sharedFrameworkDlls)
-    {
-        JsonObject root;
-        try
-        {
-            root = JsonNode.Parse(originalDepsBytes) as JsonObject
-                ?? throw new InvalidDataException("Malformed .deps.json file.");
-        }
-        catch (JsonException ex)
-        {
-            throw new InvalidDataException($"Malformed .deps.json file: {ex.Message}", ex);
-        }
-
-        var removedLibraryKeys = new HashSet<string>(StringComparer.Ordinal);
-        var retainedLibraryKeys = new HashSet<string>(StringComparer.Ordinal);
-
-        if (root["targets"] is JsonObject targets)
-        {
-            foreach (var targetEntry in targets)
-            {
-                if (targetEntry.Value is not JsonObject targetLibs)
-                {
-                    continue;
-                }
-
-                var libsToRemove = new List<string>();
-                var retainedNamesInTarget = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-                foreach (var libEntry in targetLibs)
-                {
-                    if (libEntry.Value is not JsonObject libObj)
-                    {
-                        retainedLibraryKeys.Add(libEntry.Key);
-                        retainedNamesInTarget.Add(ExtractLibraryName(libEntry.Key));
-                        continue;
-                    }
-
-                    bool hadRuntime = false;
-                    if (libObj["runtime"] is JsonObject runtimeObj)
-                    {
-                        hadRuntime = runtimeObj.Count > 0;
-                        var runtimeKeysToRemove = new List<string>();
-                        foreach (var rt in runtimeObj)
-                        {
-                            string fileName = Path.GetFileName(rt.Key);
-                            if (rt.Value is JsonObject rtObj &&
-                                rtObj["localPath"]?.GetValue<string>() is string localPath &&
-                                !string.IsNullOrWhiteSpace(localPath))
-                            {
-                                fileName = Path.GetFileName(localPath);
-                            }
-
-                            if (sharedFrameworkDlls.Contains(fileName))
-                            {
-                                runtimeKeysToRemove.Add(rt.Key);
-                            }
-                        }
-
-                        foreach (string rk in runtimeKeysToRemove)
-                        {
-                            runtimeObj.Remove(rk);
-                        }
-
-                        if (runtimeObj.Count == 0)
-                        {
-                            libObj.Remove("runtime");
-                        }
-                    }
-
-                    // Preserve any library that still carries non-dependency asset groups
-                    // (runtime, native, resources, runtimeTargets, or any unrecognized asset section).
-                    bool hasRemainingAssetGroup = false;
-                    foreach (var prop in libObj)
-                    {
-                        if (string.Equals(prop.Key, "dependencies", StringComparison.Ordinal))
-                        {
-                            continue;
-                        }
-
-                        if (prop.Value is JsonObject subObj)
-                        {
-                            if (subObj.Count > 0)
-                            {
-                                hasRemainingAssetGroup = true;
-                                break;
-                            }
-                        }
-                        else if (prop.Value is not null)
-                        {
-                            hasRemainingAssetGroup = true;
-                            break;
-                        }
-                    }
-
-                    if (hadRuntime && !hasRemainingAssetGroup)
-                    {
-                        libsToRemove.Add(libEntry.Key);
-                        removedLibraryKeys.Add(libEntry.Key);
-                    }
-                    else
-                    {
-                        retainedLibraryKeys.Add(libEntry.Key);
-                        retainedNamesInTarget.Add(ExtractLibraryName(libEntry.Key));
-                    }
-                }
-
-                foreach (string key in libsToRemove)
-                {
-                    targetLibs.Remove(key);
-                }
-
-                // Prune dependency edges only when no retained library in this target shares that package name.
-                var removedExclusiveNames = new HashSet<string>(
-                    libsToRemove
-                        .Select(ExtractLibraryName)
-                        .Where(name => !retainedNamesInTarget.Contains(name)),
-                    StringComparer.OrdinalIgnoreCase);
-
-                foreach (var libEntry in targetLibs)
-                {
-                    if (libEntry.Value is JsonObject libObj && libObj["dependencies"] is JsonObject depsObj)
-                    {
-                        foreach (string depKey in depsObj.Select(static kv => kv.Key).Where(removedExclusiveNames.Contains).ToList())
-                        {
-                            depsObj.Remove(depKey);
-                        }
-
-                        if (depsObj.Count == 0)
-                        {
-                            libObj.Remove("dependencies");
-                        }
-                    }
-                }
-            }
-        }
-
-        if (root["libraries"] is JsonObject libraries)
-        {
-            foreach (string key in removedLibraryKeys)
-            {
-                if (!retainedLibraryKeys.Contains(key))
-                {
-                    libraries.Remove(key);
-                }
-            }
-        }
-
-        return Encoding.UTF8.GetBytes(root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-    }
-
-    private static bool IsSupportedBaseFramework(string? existingName, string targetFrameworkName) =>
-        string.Equals(existingName, "Microsoft.NETCore.App", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(existingName, targetFrameworkName, StringComparison.OrdinalIgnoreCase);
-
-    private static string ExtractLibraryName(string libraryKey)
-    {
-        int slash = libraryKey.IndexOf('/');
-        return slash > 0 ? libraryKey[..slash] : libraryKey;
     }
 
     private static (int Major, int Minor, int Patch, int IsRelease, string Prerelease, string Raw) ParseSemVerKey(string version)

@@ -370,41 +370,6 @@ public sealed class DevWorkflowTests
             Assert.ThrowsExactly<InvalidDataException>(() =>
                 XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.PackFrameworkDependentModule(
                     initramfs, appDir, "/melody/apps/incomplete", "MyApp.dll", fw));
-
-            // M5: Self-contained runtimeconfig and non-NETCoreApp additional framework must throw!
-            Assert.ThrowsExactly<InvalidDataException>(() =>
-                XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.RewriteModuleRuntimeConfig(
-                    """{"runtimeOptions":{"tfm":"net11.0"}}"""u8.ToArray(), "XenoAtom.Melody.App", fw.FrameworkVersion));
-            Assert.ThrowsExactly<InvalidDataException>(() =>
-                XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.RewriteModuleRuntimeConfig(
-                    """{"runtimeOptions":{"tfm":"net11.0","frameworks":[{"name":"Microsoft.NETCore.App","version":"11.0.0"},{"name":"Microsoft.AspNetCore.App","version":"11.0.0"}]}}"""u8.ToArray(),
-                    "XenoAtom.Melody.App", fw.FrameworkVersion));
-
-            // M4: runtimeTargets must NOT be dropped even when top-level runtime DLL is stripped!
-            byte[] depsWithRuntimeTargets = """
-                {
-                  "targets": {
-                    ".NETCoreApp,Version=v11.0": {
-                      "MyApp/1.0.0": { "dependencies": { "HybridPkg": "1.0.0" }, "runtime": { "MyApp.dll": {} } },
-                      "HybridPkg/1.0.0": {
-                        "runtime": { "XenoAtom.Melody.dll": {} },
-                        "runtimeTargets": { "runtimes/linux-musl-x64/native/libhybrid.so": { "rid": "linux-musl-x64", "assetType": "native" } }
-                      }
-                    }
-                  },
-                  "libraries": {
-                    "MyApp/1.0.0": { "type": "project" },
-                    "HybridPkg/1.0.0": { "type": "package" }
-                  }
-                }
-                """u8.ToArray();
-            string rewrittenDeps = Encoding.UTF8.GetString(
-                XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.RewriteModuleDepsJson(
-                    depsWithRuntimeTargets,
-                    new HashSet<string>(["XenoAtom.Melody.dll"], StringComparer.OrdinalIgnoreCase)));
-            StringAssert.Contains(rewrittenDeps, "HybridPkg/1.0.0");
-            StringAssert.Contains(rewrittenDeps, "libhybrid.so");
-            StringAssert.Contains(rewrittenDeps, "\"HybridPkg\": \"1.0.0\"");
         });
     }
 
