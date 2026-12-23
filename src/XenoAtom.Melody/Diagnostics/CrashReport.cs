@@ -31,8 +31,8 @@ internal sealed class CrashReport
     /// <summary>Gets the process ID.</summary>
     internal required int Pid { get; init; }
 
-    /// <summary>Gets the user ID.</summary>
-    internal uint Uid { get; init; }
+    /// <summary>Gets the user ID, or <see langword="null"/> when nobody knows it.</summary>
+    internal uint? Uid { get; init; }
 
     /// <summary>Gets the signal that ended the process.</summary>
     internal required int Signal { get; init; }
@@ -43,8 +43,8 @@ internal sealed class CrashReport
     /// <summary>Gets the time of the crash.</summary>
     internal required DateTimeOffset Time { get; init; }
 
-    /// <summary>Gets the time since the boot.</summary>
-    internal TimeSpan Uptime { get; init; }
+    /// <summary>Gets the time since the boot, or <see langword="null"/> when it was an earlier boot.</summary>
+    internal TimeSpan? Uptime { get; init; }
 
     /// <summary>Gets or sets the name of the process.</summary>
     internal string? Name { get; set; }
@@ -83,10 +83,11 @@ internal sealed class CrashReport
         Line("component", Component);
         Line("generation", GenerationId ?? "none");
         string thread = Core is { ThreadId: not 0 } core ? $", thread {core.ThreadId}" : string.Empty;
-        Line("process", string.Create(CultureInfo.InvariantCulture, $"{Name ?? "?"}, pid {Pid}{thread}, uid {Uid}"));
+        Line("process", string.Create(CultureInfo.InvariantCulture, $"{Name ?? "?"}, pid {Pid}{thread}, uid {Uid?.ToString(CultureInfo.InvariantCulture) ?? "?"}"));
         if (CommandLine is not null) Line("command", CommandLine);
         Line("signal", DescribeSignal());
-        Line("time", string.Create(CultureInfo.InvariantCulture, $"{Time.UtcDateTime:yyyy-MM-dd'T'HH:mm:ss.fff'Z'}, {Uptime.TotalSeconds:F1} s after the boot"));
+        string uptime = Uptime is { } time ? string.Create(CultureInfo.InvariantCulture, $", {time.TotalSeconds:F1} s after the boot") : string.Empty;
+        Line("time", string.Create(CultureInfo.InvariantCulture, $"{Time.UtcDateTime:yyyy-MM-dd'T'HH:mm:ss.fff'Z'}{uptime}"));
         if (Threads is not null) Line("threads", Threads);
         if (ResidentMemory is not null) Line("resident", ResidentMemory);
         if (Dump is not null) Line("dump", Dump);
@@ -144,23 +145,28 @@ internal sealed class CrashReport
     private string DescribeAddress(ulong address) => Clean(Core?.Locate(address) ?? $"0x{address:x}");
 
     // Names and codes of include/uapi/asm-generic/signal.h and siginfo.h, for the signals that dump core (SIG_KERNEL_COREDUMP_MASK).
+    private const int SigSegv = 11, SigSys = 31;
+
+    /// <summary>Gets the name of a signal that dumps core, or <see langword="null"/> for another number.</summary>
+    internal static string? GetSignalName(int signal) => signal switch
+    {
+        3 => "SIGQUIT",
+        4 => "SIGILL",
+        5 => "SIGTRAP",
+        6 => "SIGABRT",
+        7 => "SIGBUS",
+        8 => "SIGFPE",
+        SigSegv => "SIGSEGV",
+        24 => "SIGXCPU",
+        25 => "SIGXFSZ",
+        SigSys => "SIGSYS",
+        _ => null,
+    };
+
     private string DescribeSignal()
     {
-        const int SigSegv = 11, SigSys = 31, SiUser = 0, SiTKill = -6, SiKernel = 0x80;
-        string name = Signal switch
-        {
-            3 => "SIGQUIT",
-            4 => "SIGILL",
-            5 => "SIGTRAP",
-            6 => "SIGABRT",
-            7 => "SIGBUS",
-            8 => "SIGFPE",
-            SigSegv => "SIGSEGV",
-            24 => "SIGXCPU",
-            25 => "SIGXFSZ",
-            SigSys => "SIGSYS",
-            _ => "signal",
-        };
+        const int SiUser = 0, SiTKill = -6, SiKernel = 0x80;
+        string name = GetSignalName(Signal) ?? "signal";
 
         string code = (Signal, SignalCode) switch
         {
@@ -180,12 +186,13 @@ internal sealed class CrashReport
         return string.Create(CultureInfo.InvariantCulture, $"{name} ({Signal}){code}{detail}");
     }
 
-    private static string Clean(string text)
+    /// <summary>Makes a text of the process harmless: at most 1024 characters, on one line.</summary>
+    internal static string Clean(string text)
     {
         ReadOnlySpan<char> bounded = text.AsSpan(0, Math.Min(text.Length, MaxNameLength));
         return string.Create(bounded.Length, bounded, static (span, value) =>
         {
-            for (int i = 0; i < value.Length; i++) span[i] = char.IsControl(value[i]) ? ' ' : value[i];
+            for (int i = 0; i < value.Length; i++) span[i] = SystemLog.CleanChar(value[i]);
         });
     }
 }

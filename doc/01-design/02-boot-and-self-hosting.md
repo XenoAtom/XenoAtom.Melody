@@ -48,7 +48,15 @@ V1 uses a pinned distro kernel/module/firmware set. **No kernel/module compilati
 
 ### Prebuilt Module Loading & Plug-and-Play Device Management
 
-Initramfs images are assembled from declarative `mkinitfs`-style hardware and filesystem feature profiles (`base`, `watchdog`, `virtio`, `nvme`, `ata`, `scsi`, `usb`, `hid`, `drm`, `network`, `ext4`, `vfat`, plus optional `drm-hw`, `btrfs`, `xfs`) defined in `InitramfsFeatureCatalog` and configured in `substrate.lock.json`. `hid` also has the driver of the power button.
+The kernel modules of an image are chosen by declarative `mkinitfs`-style hardware and filesystem feature profiles, defined in `InitramfsFeatureCatalog` and configured in `substrate.lock.json`:
+
+| Features | Where |
+| :--- | :--- |
+| `base`, `watchdog`, `virtio`, `nvme`, `ata`, `scsi`, `usb`, `erofs`, `ext4`, `vfat` | Initramfs and system image: what finds and mounts the system image |
+| `virtio-devices` (GPU, input, network, memory balloon, `virtiofs`), `hid` (also the driver of the power button), `drm`, `network` | Only the system image |
+| `drm-hw`, `btrfs`, `xfs` | Optional, only the system image |
+
+PID 1 loads the drivers of the initramfs, mounts the system image as its root, and loads all others from there before it mounts `/melody`. So a recovery console that opens because the system image was not found has the serial port, but no driver for a USB keyboard.
 
 - **Compressed modules preserved verbatim:** `KernelModulePlanner.BuildPackageSet` resolves feature globs plus transitive `modules.dep` hard dependencies and `modules.softdep` (`pre:`/`post:` via `modules.alias`) soft dependencies, packs the kernel's original compressed `.ko.gz`/`.ko.zst`/`.ko.xz` (or `.ko`) payloads without build-time decompression, and emits filtered `modules.dep`, `modules.alias`, `modules.softdep`, `modules.builtin`, and `modules.order` under `/lib/modules/<release>/`.
 - **Kernel compression contract:** `ModuleLoader` first passes the compressed file to `finit_module(2)` with `MODULE_INIT_COMPRESSED_FILE`, which needs `CONFIG_MODULE_DECOMPRESS=y`. The pinned Alpine `linux-lts` kernels set `CONFIG_MODULE_COMPRESS_GZIP=y` without it and return `EOPNOTSUPP`/`EINVAL`. `ModuleLoader` then logs a one-time warning and streams `.ko.gz` or `.ko.zst` (using `.NET 11` `GZipStream`/`ZstandardStream` + `ArrayPool<byte>.Shared`) into a sealed read-only `memfd` before calling `finit_module(2)`. Release pairing, vermagic, and module signatures are always preserved (never force-loaded).
@@ -57,6 +65,22 @@ Initramfs images are assembled from declarative `mkinitfs`-style hardware and fi
   - Netlink can silently drop broadcasts until the queue empties. Only `EAGAIN` confirms it is empty. Each monitor coalesces losses, refreshes from sysfs after the drain at most once per second, and logs one warning per refresh. If a poll stops early, the refresh waits for the polls that empty the queue. When a flood does not let them within a second, it is done anyway and a final one stays pending.
   - PID 1 loads drivers, updates the inventory and reapplies rights and symlinks. Stage 2 tracks only input devices and reattaches readers when a replacement reuses a removed device’s node name.
 - **Least-privilege `/dev` rights & symlinks (`DeviceNodeRules` / `DeviceNodePolicyApplier`):** Initramfs ships baseline `/etc/passwd`, `/etc/group` (`tty:5`, `disk:6`, `kmem:9`, `audio:18`, `video:27`, `input:97`, `render:98`, `kvm:99`, `plugdev:100`), and early `/dev` nodes. After `devtmpfs` mounts, `EarlySystemInit` and `DeviceManager` maintain `/dev/{fd,stdin,stdout,stderr}`, `/dev/virtio-ports/<name>`, `/dev/{char,block}/<M>:<m>`, sticky `1777` on `/tmp` and `/dev/shm`, and symlink-safe (`fchownat`/`fchmodat2` with `AT_SYMLINK_NOFOLLOW`) least-privilege node modes (`0666` for stateless pseudo-devices, `0660` for `video`/`render`/`input`/`audio`/`disk`/`plugdev`/`kvm`, fail-closed `0600 root:root` for `virtio-ports` and unrecognized nodes).
+
+### Devices Service
+
+The service `melody.devices` (`XenoAtom.Melody.DevicesService`) does the work of `DeviceManager` in a [sandbox](04-capabilities-and-security.md#kernel-rights), with the same classes, and offers the contract `IDevices`. It is not in the image yet: PID 1 still loads all drivers.
+
+| Step | What it does |
+| :--- | :--- |
+| 1. Take over | Reads `/sys`, sets the owner, mode and links of all files that are already there, and removes the links to devices that are gone. It loads no driver, so nothing can hold this up |
+| 2. Load drivers | Loads the drivers for all devices, and for those that appear behind them |
+| 3. First pass ends | When no event came for 100 ms, or after 8 seconds: sets the condition `devices.ready` and answers its clients |
+| 4. Events | Waits for the events of the kernel, handles them, and then shows the new state |
+
+- **Events:** System opens the socket `uevents` before it starts the process, and a new one for each instance. So an instance misses nothing after its start, and step 1 finds what happened before.
+- **A driver that hangs:** Nothing can end it. After 3 seconds the other devices go on without it, and the log has its name. When it ends later, its devices come as events. At the end of a first pass that took too long, the log names all drivers that have not started.
+- **`WatchAsync`:** Every event of a subsystem gives a new state, also a `change` that alters no text, such as a monitor plugged into a card. After lost events, every subsystem with devices gives one. The files of the devices in a state already have their owner and mode.
+- **Limits:** A message has at most 64 KiB, so a name is cut after 128 characters. When the devices of a subsystem still need more than 60 KiB, about 300 of them, `WatchAsync` fails with `Exhausted`, because a part of them would look like all. `ListAsync` gives them one by one.
 
 ## Optional Offline Self-Hosting Contract (`melody.mode=selfhost`)
 
@@ -84,7 +108,7 @@ Pin the image SDK despite repository `latestMinor` roll-forward. `InvariantGloba
 - **Failures in a row:** Stage 2 fails when it is not ready in time, hangs, or ends without being asked to. The next failure continues the row, also after a restart. The row ends when Stage 2 has run for 10 minutes, when it runs while the machine is asked to stop, or when somebody types `retry` in the recovery console. To be ready is not enough: a Stage 2 that ends one minute after each start would start for ever.
 - **Limits:** Code/config rollback does not undo user state; avoid incompatible migrations. The commands of the immutable serial recovery console are `status`, `logs`, `crashes`, `disks`, `retry`, `install <dev>`, `rebuild`, `rollback`, `reboot` and `poweroff`. `install` needs the mounted image as its source and explicit confirmation. After success, Stage 1 launches from the newly installed disk without mounting the configured target over it.
 - **PID 1 duties:** Watch Stage 2 through its pidfd and its [link](#link-between-pid-1-and-stage-2), reap orphans, [log](#logs), receive [crash reports](#crash-reports), sync on shutdown, and use runtime-compatible signal handling. The kernel reaps the processes that Melody starts, so `waitid(P_ALL)` only returns orphans.
-- **Prebuilt default & production split rootfs:** Standard and dev images split early boot from the OS payload: a tiny **~10 MiB** `zstd`-compressed boot initramfs (`initramfs.cpio.zst`, produced with `.NET 11` `ZstandardStream`, unpacking in ~200 ms) starts NativeAOT PID 1 `/init` in under 1 s, and switches to the pure-C#-built read-only **EROFS** OS image (`melody-os.erofs`, `melody.os=auto`) as its root, so `.NET 11`, `XenoAtom.Melody.App`, and Mesa/LLVM demand-page directly from block storage instead of copying hundreds of megabytes into tmpfs RAM. Prebuilt generations boot to `DemoApp PASS` in ~3.5 s on QEMU WHPX without compiling on boot. Opt-in cold/warm offline self-hosting (`melody.mode=selfhost`, `IsolatedBuildWorker` with `-m:1`, `NUGET_CERT_REVOCATION_MODE=offline`) also remains verified when sources and SDK are explicitly installed.
+- **Prebuilt default & production split rootfs:** Standard and dev images split early boot from the OS payload: a tiny **~8 MiB** `zstd`-compressed boot initramfs (`initramfs.cpio.zst`, produced with `.NET 11` `ZstandardStream`, unpacking in ~200 ms) starts NativeAOT PID 1 `/init` in under 1 s, and switches to the pure-C#-built read-only **EROFS** OS image (`melody-os.erofs`, `melody.os=auto`) as its root, so `.NET 11`, `XenoAtom.Melody.App`, and Mesa/LLVM demand-page directly from block storage instead of copying hundreds of megabytes into tmpfs RAM. Prebuilt generations boot to `DemoApp PASS` in ~3.5 s on QEMU WHPX without compiling on boot. Opt-in cold/warm offline self-hosting (`melody.mode=selfhost`, `IsolatedBuildWorker` with `-m:1`, `NUGET_CERT_REVOCATION_MODE=offline`) also remains verified when sources and SDK are explicitly installed.
 
 Build diagnostics are serial-first; a framebuffer banner cannot require Vulkan to report a broken build.
 
@@ -185,6 +209,7 @@ Until Stage 2 is ready, PID 1 counts panics, not individual records or oopses. P
 | Kernel parameter | Effect |
 | :--- | :--- |
 | `panic=10 printk.devkmsg=on log_buf_len=2M` | Set by the builder: restart after a panic, do not limit the rate of `/dev/kmsg`, and keep 2 MiB of the kernel log for the log service. The kernel needs 10.5 MiB of memory for it, because it reserves descriptions for many short records |
+| `module.sig_enforce=1` | Set by the builder: the kernel loads only [modules that its own package has signed](04-capabilities-and-security.md#kernel-rights). It refuses all others with `EKEYREJECTED`, also from PID 1 |
 | `watchdog.stop_on_reboot=0` | Set by the builder: the [watchdog](#hangs) also covers a restart that hangs. The drivers for Intel and AMD would stop it when the restart begins |
 | `efi_pstore.pstore_disable=1` | Never write to the firmware variables, for a machine whose firmware does not support it. A failure then leaves no record, and the machine keeps restarting |
 | `melody.grace_sec=N` | How long Stage 2 may take until it is [ready](#link-between-pid-1-and-stage-2) (90 seconds by default) |
@@ -252,6 +277,29 @@ They are the feature `watchdog` of the initramfs. Without a watchdog, PID 1 logs
 - **Cut dumps:** Small mappings come first. The reporter saves whole Zstandard frames up to the compressed size limit. If a limit cuts the dump or the kernel stops early, the report marks it incomplete.
 - **Failures:** Boot continues if reporting cannot start. A failed dump does not prevent a short report. Files are flushed before publication. The kernel log and process dump writers can run at the same time, so each removes only its own interrupted `.partial` files.
 - **Reading:** `crashes` in the recovery console lists the reports, those of the kernel included, and shows the newest one even if the process dump listener could not start. Reports and dumps hold data of the process: [only root can read them](04-capabilities-and-security.md#spawn-confinement).
+
+### Crash Service
+
+The service `melody.crash` (`XenoAtom.Melody.CrashService`) replaces `CrashReporter`. It is ready, but the image does not start it yet. Clients read the reports with `ICrash`.
+
+A report has up to two parts, which become one file, whichever comes first:
+
+| Part | From | Content |
+| :--- | :--- | :--- |
+| .NET | The JSON file that .NET writes when it crashes. System gives it to the service with `AddFileAsync`. | The type of the exception, the C# stacks of all threads |
+| Dump | The kernel, over [the coredump socket](03-linux-uapi.md#core-dumps), or a file `core.<pid>` from the time before the service | Component, process, signal and address, registers of the crashed thread, mapped files |
+
+- **Native crashes have only the dump.** After a wrong memory access in native code (`SIGSEGV`), the crash reporter of .NET 11.0.1 crashes itself on musl. It leaves an empty `*.crashreport.json.tmp`, and the address in the dump is then the one in `libcoreclr.so`, not the first one. Exceptions, `Environment.FailFast` and `SIGABRT` give both parts.
+- **C# stacks are those of the threads at the end.** An exception that nobody catches after an `await` shows the method that waited, not the one that failed first.
+- **Joining:** Both parts have the same boot and process id, a time less than 5 minutes apart, and the same component. So a process id that is used again gives a new report, and of two crashes that match, the part joins the one closest in time. A file from before this boot is never joined.
+- **Waiting:** The crashed process stays until its report is on the disk, but at most 8 seconds. The kernel has 3 seconds to send the notes. The service never reads the memory of the process.
+- **Threads:** Each dump has a thread of its own, at most 16 at the same time. The loop only accepts connections, so a slow dump holds up neither other crashes nor clients.
+- **Restart:** System keeps the socket. A crash waits in its queue for the next process of the service. When the service itself crashes, it ends at once, because it is not dumpable. Nobody receives its dump, so System then gives the report of .NET to the next process of the service, or only the signal with `AddExitAsync` when there is none.
+- **Trust:** The kernel says who crashed: it gives the cgroup of the process. The JSON file and the names in a dump come from the process. The service reads at most 256 KiB of JSON, 16 levels deep, and keeps what is readable of a damaged file. Control characters and line breaks in it become spaces.
+- **Limits:** As in the table above: 5 crashes per component in 60 seconds, 5 reports per component and 50 in total. The two parts of a crash count once.
+- **Disk errors:** Up to 16 reports of dumps stay in memory. The service writes them again each minute and when it stops. `AddFileAsync` and `AddExitAsync` fail instead, so that System tries again.
+- **Crashes of the kernel:** The service copies the records of [`pstore`](#failures-of-pid-1) when it starts, the latest 5. Only `BootConfirmedAsync` erases them, and only when their reports are on the disk. If a deletion fails, the call fails with `Unavailable`; a later call retries the failed records without erasing any new ones from this boot.
+- **Files:** `<number>-<component>-<pid>.txt` in the state directory. The first line is what `ListAsync` shows, in JSON.
 
 ## Two Copies of the System
 
@@ -419,6 +467,22 @@ The app finds no other path (`ENOENT`), such as the directories of other apps, t
 The build worker sees its configured SDK and runtime dependencies, not the demo, Vulkan manifests or probe socket. Its sources, package feed and NuGet configuration are read-only; only its work and staging directories are writable. Stage 2 keeps the system view. In a stateless boot the data is on a tmpfs and **not persistent**.
 
 Durable V1 needs ownership, symlinks, case sensitivity, atomic rename and `fsync`. FAT32 is an ESP/archive carrier, not the build filesystem. First-boot installation is handled by `MelodyInstaller` (resolved in [Q5](07-open-questions.md#q5-persistent-storage-with-a-managed-builder)): `GptDiskFormatter` writes a pure-C# GPT table (`MelodyEFI` + `MelodyData`), triggers `BLKFLSBUF`+`BLKRRPART` via `LinuxBlockDevice`, invokes pinned Alpine `v3.25` `/sbin/mkfs.fat` and `/sbin/mke2fs` directly through `xenolinux_spawn` (zero `/bin/sh`), mounts Partition 2 onto `/melody`, creates its directories, and writes `/melody/config/install-manifest.json`. For a [standalone UEFI disk](06-build-qemu-and-mcp.md#storage-and-uefi), the host has already written the GPT, ESP and OS. Stage 1 initializes only a verified blank `MelodyData` partition, with the same directories and manifest. Never auto-format state after a mount failure.
+
+### Preparing a Disk
+
+The service `melody.storage` (`XenoAtom.Melody.StorageService`) is the only one that can partition and format a disk. No image starts it yet: PID 1 still does this work with `MelodyInstaller`. Four rules protect the data of a person, and in doubt the disk stays as it is:
+
+1. **Data is only erased with permission.** A disk that is not blank stays as it is without `EraseExisting`, which only a person can give, for one disk. Also with it, a disk with a system of Melody on it stays.
+2. **Blank means that every byte is zero.** The service reads the whole disk once, from the disk itself and not from a cache, and meanwhile nobody can mount a part of it. A disk with a sector that cannot be read is not blank.
+3. **The disk that Melody runs from is never partitioned.** Only its data partition is formatted, when that one is blank. When the service cannot find out which disk it is, it partitions none.
+4. **Damage is no reason to format.** A disk with a damaged GPT stays as it is, also with `EraseExisting`. So does one with only the protective MBR of a GPT. A partition whose file system cannot be mounted has data like any other.
+
+The service first writes the partition table, then creates each file system on a partition that is still blank. So a preparation that ended between two steps goes on the next time, when the table is exactly one that Melody writes and the rest of the disk is blank. One that ended in the middle of a file system has left data, and only `EraseExisting` starts it again. One that ended in the middle of the partition table, which takes a moment, has left a damaged GPT. By rule 4 Melody never touches that disk again, and a person has to erase its first and last MiB on another computer.
+
+The kernel does not know the new partitions before it reads the table again, which only root can ask for. So `mkfs.fat` and `mke2fs` get the whole disk with the offset of the partition. `mke2fs` runs with `nodiscard`: otherwise it first tells the disk to forget its content, and a wrong offset would take the partition table with it. 
+A disk that is pulled out can leave its name to the next one. So the service keeps the disk open from the first check to the end, and the kernel gives the name to nobody else meanwhile. Before each program, it compares the number, the size and the table of the disk with those that it has checked.
+
+One disk can also have two names, for example with two cables, and the kernel does not know that both are the same. So a disk with the partition table of another one stays as it is. Two names of a disk without a GPT are not recognized.
 
 [^landlock]: [Linux Landlock configuration and ABI probing](https://docs.kernel.org/7.3/userspace-api/landlock.html#kernel-support).
 [^modules]: [Linux `finit_module` compression and version checks](https://man7.org/linux/man-pages/man2/finit_module.2.html).

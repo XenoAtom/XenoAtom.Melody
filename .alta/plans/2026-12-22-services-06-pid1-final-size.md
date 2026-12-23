@@ -1,6 +1,6 @@
 ---
 title: "Services 6: PID 1 keeps only what nobody else can do"
-status: draft
+status: in-progress
 created: 2026-12-22
 summary: Crash reports, devices and disks become services. PID 1 mounts the disk, starts System, watches it and stops the machine. When no system starts, a rescue mode does, with the same services and tools.
 ---
@@ -55,6 +55,7 @@ public interface ICrash
 
     // Only System has this permission
     [RequiresPermission("system", PermissionLevel.Restricted)] Task AddFileAsync(CrashFile kind, string component, int processId, OwnedFd file, CancellationToken cancellationToken = default);
+    [RequiresPermission("system", PermissionLevel.Restricted)] Task AddExitAsync(string component, int processId, int signal, DateTimeOffset time, CancellationToken cancellationToken = default);
     [RequiresPermission("system", PermissionLevel.Restricted)] Task BootConfirmedAsync(CancellationToken cancellationToken = default);
 }
 
@@ -81,20 +82,20 @@ sequenceDiagram
 ```
 
 - **System creates the socket** `/run/melody-crash/coredump.sock`, keeps it for its whole life, and gives a copy to each instance of the service. A crash while the service restarts waits in the queue.
-- **`core_pattern` names the socket only while the service is `Ready`.** Nobody else would accept the connection, and a crashed process then hangs until it gets `SIGKILL` (also tested). At all other times the pattern is the file `/melody/crash-early/core.%p`. Only System can write there, because services do not see this folder. PID 1 gives System a limit of 512 MiB for it (`RLIMIT_CORE`).
-- **The service gives no dump of itself** (`PR_SET_DUMPABLE`, first statement of its program). It would wait for itself.
+- **`core_pattern` names the socket only while the service is `Ready`.** Nobody else would accept the connection, and a crashed process then hangs until it gets `SIGKILL` (also tested). At all other times the pattern is the file `/melody/crash-early/core.%p.%u`, with the process and the user, which names the service. Only System can write there, because services do not see this folder. PID 1 gives System a limit of 512 MiB for it (`RLIMIT_CORE`), which its services need too: with a limit of 0 there is no file. When no instance of the service becomes `Ready`, System itself accepts the connections that wait and closes them.
+- **The service gives no dump of itself** (`PR_SET_DUMPABLE`, first statement of its program). It would wait for itself. Its crash is not lost: System waits for the end of the process, and gives the next one the report of .NET, or with `AddExitAsync` only the signal. After a wrong memory access in native code there is no usable report, because the reporter of .NET crashes itself on musl.
 - **The kernel says which component crashed, not the process.** In `/proc` a service sees only itself. But the connection gives a descriptor of the crashed process (`SO_PEERPIDFD`), and `PidFd.GetInfo` the id of its cgroup. This is the inode number of a folder in `/sys/fs/cgroup`, whose name only the supervisor gives: `melody/system/<service>`, or `melody-last/<service>-<number>` for the log. Name, arguments and number of threads come from the notes of the dump.
 - When System starts, it passes the files in `crash-early` to the service with `AddFileAsync` and deletes them.
 
-**.NET's own report** shows the C# methods, which a core dump does not. .NET 11 writes one before the process ends (tested, 13 KB, with exceptions and with `SIGABRT`). System sets three variables for each service, and for itself through PID 1:
+**.NET's own report** shows the C# methods, which a core dump does not. .NET 11 writes one before the process ends (tested, 13 KB, with exceptions, `Environment.FailFast` and `SIGABRT`). After a wrong memory access in native code, its reporter crashes itself on musl, so there is only the dump. System sets three variables for each service, and for itself through PID 1:
 
 ```text
 DOTNET_EnableCrashReportOnly=1
 DOTNET_CrashReportRootPath=/run/melody/crash        a folder that exists, one for each service
-DOTNET_CrashReportTimeoutSeconds=10
+DOTNET_CrashReportTimeoutSeconds=5                  less than the 10 s after which System kills a process that it has aborted
 ```
 
-- The file is `<folder>/.dotnet/crash-reports/report-<time>-<process>.crashreport.json`, and only its owner may read it. So System opens it when the process has ended, and passes it on. The service wrote the folder: open it without links (`RESOLVE_NO_SYMLINKS`), accept a regular file of 256 KiB at most, and escape its text as `SystemLog.CleanLines` does.
+- The file is `<folder>/.dotnet/crash-reports/report-<time>-<process>.crashreport.json`, and only its owner may read it. So System opens it when the process has ended, and passes it on. It deletes the file when it is stored or refused as `Exhausted`, and a `*.crashreport.json.tmp` without reading it. The service wrote the folder: open it without links (`RESOLVE_NO_SYMLINKS`), accept a regular file of 256 KiB at most, and escape its text as `SystemLog.CleanLines` does.
 - `melody.crash` joins both by the process id: exception and C# stacks of all threads, then signal, registers and modules.
 
 **Kernel panics:** PID 1 still mounts `pstore` and loads `efi-pstore` before any other driver, and counts the records whose first line starts with `Panic#`. Reading, joining and erasing them moves to the service. It erases them in `BootConfirmedAsync`, because the count of PID 1 means "boots in a row that failed".
@@ -109,7 +110,7 @@ It does what PID 1 does today with `DeviceManager`: listen for new devices, load
 [MelodyContract("melody.devices", 1, Json = typeof(DevicesJson))]
 public interface IDevices
 {
-    IAsyncEnumerable<DeviceEntry> ListAsync(CancellationToken cancellationToken = default);   // A PC has hundreds
+    IAsyncEnumerable<DeviceEntry> ListAsync(CancellationToken cancellationToken = default);   // A PC has hundreds. Not [Idempotent]: asked again, it would give each device twice.
 
     /// <summary>The devices of one subsystem, such as "input" or "drm". Again after each event of one of them, also when a monitor is plugged into a card.</summary>
     [Idempotent]
@@ -143,8 +144,8 @@ public interface IStorage
     IAsyncEnumerable<PrepareProgress> PrepareDiskAsync(string disk, PrepareOptions options, CancellationToken cancellationToken = default);
 }
 
-public sealed record DiskInfo(string Path, string Model, long Bytes, bool IsReadOnly, bool IsBootDisk, DiskContent Content);
-public enum DiskContent { Blank, Melody, Other, Damaged }
+public sealed record DiskInfo(string Path, string Model, long Bytes, bool IsReadOnly, bool IsBootDisk, string Content);
+public static class DiskContent { /* The texts "blank", "melody", "other", "damaged". An enum in an answer could never get a new value. */ }
 public sealed record PrepareOptions(bool EraseExisting);
 public sealed record PrepareProgress(string Step, int Percent);   // "checking", "partitioning", "formatting", "done"
 ```
@@ -153,10 +154,10 @@ public sealed record PrepareProgress(string Step, int Percent);   // "checking",
 
 ```sh
 mkfs.fat -F 32 -s 1 -n MELODYEFI --offset 2048 /dev/vda 65536
-mke2fs -t ext4 -F -L MelodyData -q -E offset=68157440 /dev/vda 980992k
+mke2fs -t ext4 -F -L MelodyData -q -E offset=68157440,nodiscard /dev/vda 980992k
 ```
 
-`-s 1` corrects a fault of today. Without it, a partition of 64 MiB gets 16,344 clusters, and FAT32 needs at least 65,525. Some firmware then reads it as FAT16.
+`-s 1` corrects a fault of today. Without it, a partition of 64 MiB gets 16,344 clusters, and FAT32 needs at least 65,525. Some firmware then reads it as FAT16. Without `nodiscard`, `mke2fs` first tells the disk to forget its content, and a wrong offset would take the partition table with it.
 
 **The safety rules of `MelodyInstaller` stay, and move with it:**
 
@@ -198,8 +199,8 @@ Task StartGenerationAsync(string? generation, CancellationToken cancellationToke
 | :--- | :--- | :--- | :--- |
 | `ReceiveCrashDumps` | | | Descriptor `coredump-socket`, `/sys/fs/cgroup` read-only |
 | `ReadKernelCrashes` | | | `/sys/fs/pstore`, group of the service, mode 0770 |
-| `LoadModules` | `CAP_SYS_MODULE` | `init_module`, `finit_module`, `delete_module` | `/lib/modules` read-only |
-| `ManageDevices` | `CAP_CHOWN`, `CAP_FOWNER`, `CAP_DAC_OVERRIDE` | | `/dev` writable, `/sys` read-only, descriptor `uevents` (the netlink socket with its buffer of 8 MiB) |
+| `LoadModules` | `CAP_SYS_MODULE` | `init_module`, `finit_module`, `delete_module` | Nothing: every service sees `/lib`, and so `/lib/modules` |
+| `ManageDevices` | `CAP_CHOWN`, `CAP_FOWNER`, `CAP_DAC_OVERRIDE` | | `/dev` writable but `nodev`, `/sys` read-only, descriptor `uevents` (the netlink socket with its buffer of 8 MiB) |
 
 - **Device class `disks`:** `/dev` with the group `disk` (6). The other devices in it belong to other groups, so the service cannot open them.
 - **`[UseProgram("mke2fs")]`** is new: a program of the image that a service may start, visible as `/sbin/<name>`. `service.json` has `use.programs`, and `[Grant]` has `Programs`. A service starts it with `System.Diagnostics.Process`.
@@ -211,10 +212,20 @@ The last step. The property `MelodyRuntimeAsync=false` disappears from `XenoAtom
 
 ## Steps
 
-- [ ] 1. **Rights and targets.** The four kernel rights, the class `disks`, `[UseProgram]`, `MELODY_TARGET`, and `StartGenerationAsync`. The contracts `Crashes/ICrash.cs`, `Devices/IDevices.cs` and `Storage/IStorage.cs` in `XenoAtom.Melody.Contracts`. The switch `melody.test_crash=system-start-normal`: System crashes only with its normal target.
-- [ ] 2. **`melody.crash`.** First the test `A_crash_of_System_is_reported`, then move the classes. `CoreDumpMode.Kernel | CoreDumpMode.Wait`. The variables for .NET's report, and joining both. PID 1 keeps only the count of panics.
-- [ ] 3. **`melody.devices`.** Split the features of the initramfs, move the work, `module.sig_enforce=1` in `KernelCommandLine`.
-- [ ] 4. **`melody.storage`.** `MelodyInstaller` becomes `DiskPreparer` in the service, without mounting and copying. `GptDiskFormatter` and `BlockDeviceDiscovery` stay in `XenoAtom.Melody`, because the builder and PID 1 use them.
+The steps 1 to 4 have two parts, because PID 1 does the work until System starts the services of plan 5.
+
+- [ ] 1. **Rights and targets.**
+  - [x] The four kernel rights, the class `disks`, `[UseProgram]`. The contracts `Crashes/ICrash.cs`, `Devices/IDevices.cs` and `Storage/IStorage.cs` in `XenoAtom.Melody.Contracts`.
+  - [ ] `MELODY_TARGET`, and `StartGenerationAsync`. The switch `melody.test_crash=system-start-normal`: System crashes only with its normal target.
+- [ ] 2. **`melody.crash`.**
+  - [x] The service, with `CoreDumpMode.Kernel | CoreDumpMode.Wait`, and joining both reports.
+  - [ ] First the test `A_crash_of_System_is_reported`, then System starts the service and the classes move. The variables for .NET's report. PID 1 keeps only the count of panics.
+- [ ] 3. **`melody.devices`.**
+  - [x] The service. The features of the initramfs are split. `module.sig_enforce=1` in `KernelCommandLine`.
+  - [ ] System starts it, and PID 1 loads only the drivers of the initramfs.
+- [ ] 4. **`melody.storage`.**
+  - [x] The service: `DiskPreparer` does the work of `MelodyInstaller`, without mounting and copying.
+  - [ ] System starts it, and `MelodyInstaller` disappears. `GptDiskFormatter` and `BlockDeviceDiscovery` stay in `XenoAtom.Melody`, because the builder and PID 1 use them.
 - [ ] 5. **`setup` and `rescue`.** `SetupRunner` in System. In PID 1: the decisions of the first diagram, the System of the image, the three failures in a row before the console. `RescueConsole`.
 - [ ] 6. **Compiling on the machine** moves to System: `HandleGuestRebuildAsync` runs `IsolatedBuildWorker` itself and then starts the new generation. With `melody.mode=selfhost`, System compares the sources with its own generation when it starts. The exit code 42 disappears.
 - [ ] 7. **Runtime async** for PID 1 and the two libraries.
@@ -222,17 +233,17 @@ The last step. The property `MelodyRuntimeAsync=false` disappears from `XenoAtom
 
 ## How it is verified
 
-**On Windows:** the tests of `BootstrapController` for each arrow of the first diagram, with a fake platform. `DiskPreparer` with a file as disk: blank, one byte in the middle, a foreign partition table, a damaged one, the boot disk. Joining a report of .NET with a dump, and with an untrusted text in it.
+**On Windows:** the tests of `BootstrapController` for each arrow of the first diagram, with a fake platform. `DiskPreparer` with a disk in memory: blank, one byte in the middle, a foreign partition table, a damaged one, the boot disk. Joining a report of .NET with a dump, and with an untrusted text in it.
 
 **In QEMU:**
 
 | Test | What it must see |
 | :--- | :--- |
 | `The_first_boot_prepares_a_blank_disk` | `setup`, then the normal target. The next boot goes there at once. |
-| `A_disk_with_data_is_never_touched` | One byte in the middle of the disk is not zero. `ListDisksAsync` says `Other`, and the file of the disk has the same hash after the test. |
+| `A_disk_with_data_is_never_touched` | One byte in the middle of the disk is not zero. `PrepareDiskAsync` refuses it, `ListDisksAsync` then says `other`, and the file of the disk has the same hash after the test. |
 | `A_crash_of_System_is_reported` | `melody.test_crash=system-ready`: after the restart, `ICrash` has a report of `melody.system` with `SIGABRT` and the C# method |
 | `A_crash_before_the_crash_service_is_kept` | `system-start-normal` until `rescue`: there, `ICrash` shows the early dumps |
-| `A_crash_shows_both_stacks` | `test.probe` crashes once with an exception and once in native code |
+| `A_crash_shows_both_stacks` | `test.probe` crashes once with an exception: the C# stacks and the dump are one report. Once in native code: the report has the dump. |
 | `A_broken_system_ends_in_rescue_mode` | `system-start-normal`: `ILog` and `ICrash` answer, and `StartGenerationAsync` tries the normal target again. A start without the switch is normal. |
 | `A_broken_rescue_ends_in_the_console` | `system-start` for all: the prompt `melody-rescue> `, then `status`, `log` and `poweroff` |
 | `A_new_device_gets_its_rights` | A USB mouse is added over QMP (`device_add`): `IDevices` reports it, and its file has the group `input` and mode 0660 |

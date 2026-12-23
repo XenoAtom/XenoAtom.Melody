@@ -31,6 +31,7 @@ public sealed partial class LinuxTests : VmTest
 
         // The kernel ignores a parameter that it does not know, without a message.
         Assert.Contains("melody-tests: stop_on_reboot=0\n", vm.Console.Text);
+        Assert.Contains("melody-tests: sig_enforce=Y\n", vm.Console.Text);
 
         var problems = new StringBuilder();
         foreach (var project in LinuxTestImage.Projects)

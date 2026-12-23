@@ -1,0 +1,16 @@
+<Project>
+  <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.props" />
+
+  <!-- The devices of the machine: it loads their drivers and sets who can open them. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>MelodyService</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../XenoAtom.Melody.Contracts/XenoAtom.Melody.Contracts.csproj" />
+  </ItemGroup>
+
+  <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.targets" />
+</Project>

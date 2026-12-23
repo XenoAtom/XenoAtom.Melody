@@ -23,6 +23,9 @@ public sealed record ServiceRights
     /// <summary>Gets the privileges of the kernel.</summary>
     public required KernelRight[] Kernel { get; init; }
 
+    /// <summary>Gets the programs of the image that the service can start.</summary>
+    public required string[] Programs { get; init; }
+
     /// <summary>Gets the access to the network, or <see langword="null"/> for none.</summary>
     public required NetworkRequest? Network { get; init; }
 
@@ -67,6 +70,7 @@ public sealed record ServiceRights
             Contracts = [.. contracts],
             Devices = [.. devices],
             Kernel = [.. service.Use.Kernel.Intersect(rule.KernelRights)],
+            Programs = [.. service.Use.Programs.Intersect(rule.Programs)],
             Network = service.Use.Network is { } network && (rule.Network || rule.ListenPorts.Length > 0) ? new NetworkRequest { Listen = [.. network.Listen.Intersect(rule.ListenPorts)] } : null,
             State = service.Use.State,
             Limits = new ResourceLimits

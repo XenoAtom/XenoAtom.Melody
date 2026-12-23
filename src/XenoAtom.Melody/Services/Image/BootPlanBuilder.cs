@@ -255,6 +255,7 @@ public static class BootPlanBuilder
         foreach (DeviceRequest request in service.Use.Devices.Where(static request => !request.ReadWrite && DeviceClass.Find(request.Class) is { IsAlwaysWritten: true }))
             errors.Add(new(PlanError.WrongDeclaration, $"{service.Id} asks for the devices of the class {request.Class} only to read, but their drivers also draw then. It needs [UseDevice(\"{request.Class}\", ReadWrite = true)]."));
         foreach (KernelRight right in service.Use.Kernel.Except(rights.Kernel)) Add($"the kernel right {right}", $"KernelRights = [KernelRight.{right}]");
+        foreach (string program in service.Use.Programs.Except(rights.Programs)) Add($"the program {program}", $"Programs = [\"{program}\"]");
         if (service.Use.Network is { } network)
         {
             if (rights.Network is null) Add("the network", network.Listen.Length > 0 ? $"ListenPorts = [{string.Join(", ", network.Listen)}]" : "Network = true");

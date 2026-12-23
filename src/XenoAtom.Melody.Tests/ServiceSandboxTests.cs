@@ -136,7 +136,15 @@ public sealed class ServiceSandboxTests
             Assert.AreEqual(NotPermitted, service.Ask($"call {LinuxSyscallId.SetHostName} 0 0"));
         }
 
-        using (Service service = Start(new() { Kernel = [KernelRight.ReadKernelLog] })) AssertStatus(service, "0000000000000000", "");
+        foreach (KernelRight right in new[] { KernelRight.ReadKernelLog, KernelRight.ReceiveCrashDumps, KernelRight.ReadKernelCrashes })
+        {
+            using Service service = Start(new() { Kernel = [right] });
+            AssertStatus(service, "0000000000000000", "");
+        }
+
+        using (Service service = Start(new() { Kernel = [KernelRight.LoadModules] })) AssertStatus(service, "0000000000010000", "");
+        using (Service service = Start(new() { Kernel = [KernelRight.ManageDevices] })) AssertStatus(service, "000000000000000b", ""); // CAP_CHOWN, CAP_DAC_OVERRIDE, CAP_FOWNER
+        using (Service service = Start(new() { Devices = [new() { Class = "disks", ReadWrite = true }] })) AssertStatus(service, "0000000000000000", "6");
 
         static void AssertStatus(Service service, string capabilities, string groups)
         {
@@ -322,8 +330,203 @@ public sealed class ServiceSandboxTests
         {
             (string Name, OwnedFd Descriptor)[] opened = KernelRights.OpenDescriptors([right]);
             foreach ((_, OwnedFd descriptor) in opened) descriptor.Dispose();
-            CollectionAssert.AreEqual(right == KernelRight.ReadKernelLog ? new[] { "kernel-log" } : [], opened.Select(static item => item.Name).ToArray());
+            string? name = right switch { KernelRight.ReadKernelLog => "kernel-log", KernelRight.ReceiveCrashDumps => "coredump-socket", KernelRight.ManageDevices => "uevents", _ => null };
+            CollectionAssert.AreEqual(name is null ? [] : new[] { name }, opened.Select(static item => item.Name).ToArray());
         }
+    }
+
+    [TestMethod]
+    public void CrashDumps_AreReceivedByEachInstanceInTurn()
+    {
+        ServiceRequests use = new() { Kernel = [KernelRight.ReceiveCrashDumps] };
+        long memory;
+        using (Service service = Start(new())) memory = long.Parse(service.Ask("available-memory"));
+
+        using (Service service = Start(use))
+        {
+            using OwnedFd socket = KernelRights.OpenDescriptors(use.Kernel).Single().Descriptor;
+            Assert.AreEqual("11" /* EAGAIN */, service.Ask("received-accept", socket));
+            using Sockets.Socket first = Connect();
+            Assert.AreEqual(Allowed, service.Ask("received-accept"));
+
+            // Another crash, while the service starts again: it waits for the next instance.
+            using Sockets.Socket second = Connect();
+            using Service next = Start(use);
+            using OwnedFd again = KernelRights.OpenDescriptors(use.Kernel).Single().Descriptor;
+            Assert.AreEqual(Allowed, next.Ask("received-accept", again));
+
+            // It sees all groups, to find the one of the process that crashed, and changes none.
+            string own = $"{_cgroups}/{Group}";
+            Assert.AreEqual(Shell($"stat -c %i {own}"), next.Ask($"inode {own}"));
+            CollectionAssert.IsSubsetOf(new[] { Path.GetFileName(_cgroups) }, next.Ask("list /sys/fs/cgroup").Split(' '));
+            Assert.AreNotEqual(Allowed, next.Ask($"open {own}/cgroup.kill {WriteOnly}"));
+            Assert.AreNotEqual(Allowed, next.Ask($"open {own}/memory.max {WriteOnly}"));
+            Assert.AreNotEqual(Allowed, next.Ask("mkdir /sys/fs/cgroup/new"));
+            Assert.AreEqual(NotFound, next.Ask("open /sys/kernel 0"));
+            Assert.AreEqual(memory, long.Parse(next.Ask("available-memory")), "The runtime still finds its own limit among all groups.");
+        }
+
+        Assert.AreEqual("700 0 0", Shell("stat -c '%a %u %g' /run/melody-crash"));
+
+        static Sockets.Socket Connect()
+        {
+            var socket = new Sockets.Socket(Sockets.AddressFamily.Unix, Sockets.SocketType.Stream, Sockets.ProtocolType.Unspecified);
+            socket.Connect(new Sockets.UnixDomainSocketEndPoint(CoreDumpSocket.SocketPath));
+            return socket;
+        }
+    }
+
+    [TestMethod]
+    public void KernelCrashes_CanBeReadAndDeletedWithTheRight()
+    {
+        const string Directory = "/sys/fs/pstore";
+        using (Service service = Start(new() { Kernel = [KernelRight.ReadKernelCrashes] })) Assert.AreEqual(NotFound, service.Ask($"open {Directory} 0"), "The service also starts without it.");
+
+        // A panic would end the machine of the tests. The files of its log belong to root, and anybody could read them in a directory that is open.
+        Shell($"mount -t tmpfs -o mode=750 tmpfs {Directory} && echo -n panic > {Directory}/dmesg-efi-1 && chmod 444 {Directory}/dmesg-efi-1");
+        try
+        {
+            using (Service service = Start(new())) Assert.AreEqual(NotFound, service.Ask($"open {Directory} 0"));
+            using (Service service = Start(new() { Kernel = [KernelRight.ReadKernelCrashes] }))
+            {
+                Assert.AreEqual($"770 0 {UserId}", Shell($"stat -c '%a %u %g' {Directory}"));
+                Assert.AreEqual("dmesg-efi-1", service.Ask($"list {Directory}"));
+                Assert.AreEqual("panic", service.Ask($"read {Directory}/dmesg-efi-1"));
+                foreach (string request in new[] { $"open {Directory}/new {CreateFile}", $"mkdir {Directory}/new", $"link target {Directory}/new" }) Assert.AreEqual(Denied, service.Ask(request), request);
+                Assert.AreEqual(Allowed, service.Ask($"delete {Directory}/dmesg-efi-1"));
+                Assert.AreEqual("", Shell($"ls {Directory}"));
+            }
+        }
+        finally { Shell($"umount {Directory}"); }
+    }
+
+    [TestMethod]
+    public void Modules_AreLoadedOnlyWithTheRightAndTheSignature()
+    {
+        string module = Shell("find /lib/modules -name 'psmouse.ko*'");
+        Shell($"mkdir -p {_state}/{Id} && (rmmod psmouse 2>/dev/null; gzip -dc {module} > {_state}/{Id}/original.ko && chown -R {UserId}:{UserId} {_state}/{Id} && chmod 700 {_state}/{Id})");
+        using (Service service = Start(new() { State = true }))
+        {
+            Assert.AreEqual(NotPermitted, service.Ask($"load-file {_state}/{Id}/original.ko"));
+            Assert.AreEqual(NotPermitted, service.Ask($"call {LinuxSyscallId.InitModule} 0 0 0"));
+            Assert.AreEqual(NotPermitted, service.Ask($"call {LinuxSyscallId.DeleteModule} 0 0"));
+        }
+
+        // The package of the kernel has signed the content without the compression.
+        Shell($"cd {_state}/{Id} && cp original.ko changed.ko && printf x | dd of=changed.ko bs=1 seek=4096 conv=notrunc 2>/dev/null && head -c $(($(stat -c %s original.ko) - 600)) original.ko > unsigned.ko && chown {UserId}:{UserId} *.ko");
+        using (Service service = Start(new() { State = true, Kernel = [KernelRight.LoadModules] }))
+        {
+            Assert.AreEqual("129" /* EKEYREJECTED */, service.Ask($"load-file {_state}/{Id}/changed.ko"));
+            Assert.AreEqual("129", service.Ask($"load-file {_state}/{Id}/unsigned.ko"));
+            Assert.IsFalse(Directory.Exists("/sys/module/psmouse"));
+
+            // From the image, with everything that it needs, as the service for devices does it.
+            string report = service.Ask("load-module psmouse");
+            TestContext.WriteLine(report);
+            StringAssert.Contains(report, "psmouse.ko");
+            Assert.IsFalse(report.Contains("False", StringComparison.Ordinal), report);
+            Assert.IsTrue(Directory.Exists("/sys/module/psmouse"));
+        }
+
+        Shell("rmmod psmouse");
+    }
+
+    [TestMethod]
+    public void Devices_AreManagedWithoutOpeningOne()
+    {
+        MakeDevice("/dev/melody-test", 0);
+        try
+        {
+            using Service service = Start(new() { Kernel = [KernelRight.ManageDevices] });
+            CollectionAssert.AreEqual(new[] { "/dev", "/dev/null", "/dev/urandom", "/dev/zero" }, service.Mounts("/dev"));
+            Assert.AreEqual(Allowed, service.Ask("chown /dev/melody-test 97"));
+            Assert.AreEqual(Allowed, service.Ask("chmod /dev/melody-test 640"));
+            Assert.AreEqual("640 0 97", Shell("stat -c '%a %u %g' /dev/melody-test"));
+            Assert.AreEqual(Allowed, service.Ask("mkdir /dev/melody-links"));
+            Assert.AreEqual(Allowed, service.Ask("link ../melody-test /dev/melody-links/one"));
+            Assert.AreEqual("../melody-test", Shell("readlink /dev/melody-links/one"));
+            Assert.AreEqual(Allowed, service.Ask("delete /dev/melody-links/one"));
+            Assert.AreEqual(Allowed, service.Ask("delete-directory /dev/melody-links"));
+
+            // Its capabilities open no device: not one of the machine, and not one that it creates.
+            foreach (string device in new[] { "/dev/melody-test", "/dev/kmsg", "/dev/console", "/dev/tty0" })
+            {
+                foreach (int access in new[] { 0, WriteOnly }) Assert.AreEqual(Denied, service.Ask($"open {device} {access}"), device);
+            }
+
+            Assert.AreEqual(Denied, service.Ask("make-device /dev/melody-new"));
+            Assert.AreNotEqual(Allowed, service.Ask("make-device /tmp/new"), "It cannot create a device anywhere.");
+            Assert.AreEqual(Denied, service.Ask($"open /dev/melody-new {CreateFile}"));
+            Assert.AreEqual(Allowed, service.Ask($"open /dev/null {WriteOnly}"));
+
+            // All of /sys can be read, and nothing changed.
+            Assert.AreEqual(Allowed, service.Ask("open /sys/devices 0"));
+            Assert.AreEqual(Shell("cat /sys/class/tty/tty0/dev"), service.Ask("read /sys/class/tty/tty0/dev").Trim());
+            foreach (string file in new[] { "/sys/class/tty/tty0/uevent", "/sys/module/watchdog/parameters/stop_on_reboot" }) Assert.IsTrue(service.Ask($"open {file} {WriteOnly}") is Denied or ReadOnlyFiles, file);
+            Assert.AreEqual((128L * 1024 * 1024).ToString(), service.Ask("read /sys/fs/cgroup/memory.max").Trim(), "Its own group is still where the runtime looks for it.");
+
+            // The socket of System also works in the network of the service, which is an empty one.
+            using OwnedFd socket = KernelRights.OpenDescriptors([KernelRight.ManageDevices]).Single().Descriptor;
+            Shell("echo change > /sys/class/tty/tty1/uevent");
+            Assert.AreEqual("change tty", service.Ask("received-events tty/tty1", socket));
+        }
+        finally { Shell("rm -rf /dev/melody-test /dev/melody-links /dev/melody-new"); }
+    }
+
+    [TestMethod]
+    public void Disks_AreTheOnlyDevicesOfTheirClass()
+    {
+        MakeDevice("/dev/melody-disk", 6);
+        MakeDevice("/dev/melody-other", 0);
+        MakeDevice("/dev/input/melody-input", 97);
+        try
+        {
+            using (Service service = Start(new() { Devices = [new() { Class = "disks", ReadWrite = true }] }))
+            {
+                Assert.AreEqual(Allowed, service.Ask("open /dev/melody-disk 2"));
+                Assert.AreEqual(NoTerminal, service.Ask("ioctl /dev/melody-disk"));
+                foreach (string device in new[] { "/dev/melody-other", "/dev/input/melody-input", "/dev/console" }) Assert.AreEqual(Denied, service.Ask($"open {device} 0"), device);
+                MakeDevice("/dev/melody-later", 6);
+                Assert.AreEqual(Allowed, service.Ask("open /dev/melody-later 2"));
+                foreach (string request in new[] { "chmod /dev/melody-disk 666", "mkdir /dev/new", $"open /dev/new {CreateFile}", "delete /dev/melody-disk", "make-device /dev/new" }) Assert.AreNotEqual(Allowed, service.Ask(request), request);
+                Assert.IsFalse(File.Exists("/dev/.keep"));
+            }
+
+            using (Service service = Start(new() { Devices = [new() { Class = "disks" }, new() { Class = "input", ReadWrite = true }] }))
+            {
+                Assert.AreEqual(Allowed, service.Ask("open /dev/melody-disk 0"));
+                Assert.AreEqual(Denied, service.Ask($"open /dev/melody-disk {WriteOnly}"));
+                Assert.AreEqual(Allowed, service.Ask($"open /dev/input/melody-input {WriteOnly}"));
+            }
+
+            // The rule for /dev is also one for /dev/input.
+            Assert.ThrowsExactly<ArgumentException>(() => Start(new() { Devices = [new() { Class = "input" }, new() { Class = "disks", ReadWrite = true }] }));
+            Assert.ThrowsExactly<ArgumentException>(() => Start(new() { Kernel = [KernelRight.ManageDevices], Devices = [new() { Class = "disks" }] }));
+        }
+        finally { Shell("rm -f /dev/melody-disk /dev/melody-other /dev/melody-later /dev/input/melody-input"); }
+    }
+
+    [TestMethod]
+    public void Program_IsStartedOnlyWithTheRight()
+    {
+        using (Service service = Start(new())) Assert.AreEqual("not started: 2", service.Ask("run /sbin/mke2fs -V"));
+
+        using (Service service = Start(new() { Programs = ["mke2fs"], State = true }))
+        {
+            StringAssert.StartsWith(service.Ask("run /sbin/mke2fs -V"), "0 mke2fs 1.");
+            Assert.AreEqual("not started: 2", service.Ask("run /sbin/mkfs.fat"));
+            Assert.AreEqual(NotFound, service.Ask("open /sbin/mkfs.fat 0"));
+            Assert.AreNotEqual(Allowed, service.Ask($"open /sbin/mke2fs {WriteOnly}"));
+
+            // It has the sandbox of the service.
+            string file = $"{_state}/{Id}/disk";
+            Shell($"truncate -s 16M {file} && chown {UserId}:{UserId} {file}");
+            StringAssert.StartsWith(service.Ask($"run /sbin/mke2fs -q -t ext4 -F {file}"), "0");
+            StringAssert.StartsWith(service.Ask("run /sbin/mke2fs -q -t ext4 -F /etc/passwd"), "1");
+        }
+
+        Assert.AreEqual(LinuxError.NoSuchFileOrDirectory, Assert.ThrowsExactly<LinuxException>(() => Start(new() { Programs = ["no-such-program"] })).Error);
+        Assert.AreEqual(string.Empty, File.ReadAllText($"{_cgroups}/{Group}/cgroup.procs"), "No process is left of a start that failed.");
     }
 
     [TestMethod]
@@ -852,7 +1055,7 @@ public sealed class ServiceSandboxTests
         foreach ((string name, ServiceRequests use) in new (string, ServiceRequests)[]
         {
             ("no rights", new()),
-            ("every right", new() { State = true, Network = new() { Listen = [80] }, Kernel = Enum.GetValues<KernelRight>(), Devices = [new() { Class = "input" }, new() { Class = "gpu", ReadWrite = true }] }),
+            ("every right", new() { State = true, Network = new() { Listen = [80] }, Kernel = Enum.GetValues<KernelRight>(), Programs = ["mke2fs", "mkfs.fat"], Devices = [new() { Class = "input" }, new() { Class = "gpu", ReadWrite = true }] }),
         })
         {
             var first = new List<double>();
@@ -886,7 +1089,7 @@ public sealed class ServiceSandboxTests
         var manifest = new ServiceManifest { Id = Id, Version = "1.0.0", Entry = entry, Start = ServiceStart.Demand, Use = use };
         var rule = new ServiceRule
         {
-            Id = Id, Uid = (int)userId, Network = use.Network is not null, ListenPorts = use.Network?.Listen ?? [], KernelRights = use.Kernel,
+            Id = Id, Uid = (int)userId, Network = use.Network is not null, ListenPorts = use.Network?.Listen ?? [], KernelRights = use.Kernel, Programs = use.Programs,
             Devices = [.. use.Devices.Select(static device => device.ReadWrite ? $"{device.Class}{ServiceRule.AccessSeparator}{ServiceRule.WriteAccess}" : device.Class)],
             Limits = limits ?? new() { MemoryMiB = 128 },
         };

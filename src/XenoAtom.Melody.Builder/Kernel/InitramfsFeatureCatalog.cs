@@ -29,10 +29,32 @@ public static class InitramfsFeatureCatalog
     private static readonly Dictionary<string, InitramfsFeatureDefinition> FeaturesByName;
 
     /// <summary>
-    /// Default modern feature set included in standard Melody OS initramfs images (virtio, NVMe, SATA/AHCI,
-    /// SCSI, USB, HID/evdev input, DRM/KMS, networking, ext4, vfat, and base crypto/RTC/RNG).
+    /// Default modern feature set of a Melody OS image (virtio, NVMe, SATA/AHCI, SCSI, USB, HID/evdev input, DRM/KMS,
+    /// networking, ext4, vfat, and base crypto/RTC/RNG). Its initramfs only holds those of <see cref="InitramfsFeatures"/>.
     /// </summary>
     public static IReadOnlyList<string> DefaultFeatures { get; } =
+    [
+        "base",
+        "watchdog",
+        "virtio",
+        "virtio-devices",
+        "nvme",
+        "ata",
+        "scsi",
+        "usb",
+        "hid",
+        "drm",
+        "network",
+        "erofs",
+        "ext4",
+        "vfat",
+    ];
+
+    /// <summary>
+    /// The features that the initramfs of an image with a system image can hold: what finds and mounts the system image, and the
+    /// watchdog, which starts before that. The drivers of all other features are only in the system image.
+    /// </summary>
+    public static IReadOnlyList<string> InitramfsFeatures { get; } =
     [
         "base",
         "watchdog",
@@ -41,9 +63,6 @@ public static class InitramfsFeatureCatalog
         "ata",
         "scsi",
         "usb",
-        "hid",
-        "drm",
-        "network",
         "erofs",
         "ext4",
         "vfat",
@@ -76,14 +95,23 @@ public static class InitramfsFeatureCatalog
                 ]),
             new(
                 "virtio",
-                "Virtio PCI/MMIO transport, block, console, GPU, input, RNG, SCSI, network, and virtiofs",
+                "Virtio PCI/MMIO transport, block, SCSI, console, and RNG",
                 [
-                    "kernel/drivers/virtio/*",
+                    "kernel/drivers/virtio/virtio",
+                    "kernel/drivers/virtio/virtio_ring*",
+                    "kernel/drivers/virtio/virtio_pci*",
+                    "kernel/drivers/virtio/virtio_mmio*",
                     "kernel/drivers/block/virtio_blk*",
+                    "kernel/drivers/scsi/virtio_scsi*",
                     "kernel/drivers/char/virtio_console*",
                     "kernel/drivers/char/hw_random/virtio-rng*",
+                ]),
+            new(
+                "virtio-devices",
+                "The other virtio devices: GPU, input, network, memory balloon, and virtiofs",
+                [
+                    "kernel/drivers/virtio/*",
                     "kernel/drivers/gpu/drm/virtio/*",
-                    "kernel/drivers/scsi/virtio_scsi*",
                     "kernel/drivers/net/virtio_net*",
                     "kernel/fs/fuse/virtiofs*",
                 ]),

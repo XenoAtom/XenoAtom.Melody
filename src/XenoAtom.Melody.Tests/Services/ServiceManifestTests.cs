@@ -60,6 +60,9 @@ public sealed class ServiceManifestTests
               "read-kernel-log",
               "set-time"
             ],
+            "programs": [
+              "mkfs.fat"
+            ],
             "network": {
               "listen": [
                 443
@@ -101,6 +104,7 @@ public sealed class ServiceManifestTests
         Assert.AreEqual(PermissionLevel.Restricted, manifest.Provides[0].Permissions["set"]);
         Assert.IsTrue(manifest.Use.Contracts[0].IsOptional);
         CollectionAssert.AreEqual(new[] { KernelRight.ReadKernelLog, KernelRight.SetTime }, manifest.Use.Kernel);
+        CollectionAssert.AreEqual(new[] { "mkfs.fat" }, manifest.Use.Programs);
         CollectionAssert.AreEqual(new[] { 443 }, manifest.Use.Network!.Listen);
         Assert.AreEqual(64, manifest.Limits.MemoryMiB);
         Assert.IsNull(Parse(Small).Use.Network);
@@ -118,7 +122,7 @@ public sealed class ServiceManifestTests
     [TestMethod]
     [DataRow("\"format\": 1", "\"format\": 2, \"kind\": \"app\"", "service.json has the format 2. This version of Melody reads the format 1.")]
     [DataRow("\"format\": 1,", "", "service.json has the format 0.")]
-    [DataRow("\"kernel\":", "\"programs\": [\"mke2fs\"], \"kernel\":", "programs")]
+    [DataRow("\"kernel\":", "\"colors\": [\"red\"], \"kernel\":", "colors")]
     [DataRow("\"id\": \"sample.clock\",", "", "id")]
     [DataRow("\"id\": \"sample.clock\"", "\"id\": \"../clock\"", "'../clock' is not a valid name. It needs at least two words separated by dots")]
     [DataRow("\"network.online\"", "\"online\"", "'online' is not a valid name.")]
@@ -135,6 +139,11 @@ public sealed class ServiceManifestTests
     [DataRow("\"2.3\"", "\"2.-3\"", "The version of a contract is a text such as \"1.0\".")]
     [DataRow("\"ask-time\"", "\"ask/time\"", "'ask/time' is not the name of a permission")]
     [DataRow("\"input\"", "\"../input\"", "'../input' is not the name of a permission or of a class of devices.")]
+    [DataRow("\"mkfs.fat\"", "\"../mkfs.fat\"", "'../mkfs.fat' is not the name of a program. It has only letters, digits")]
+    [DataRow("\"mkfs.fat\"", "\"-mkfs\"", "'-mkfs' is not the name of a program.")]
+    [DataRow("\"mkfs.fat\"", "\"..\"", "'..' is not the name of a program.")]
+    [DataRow("\"mkfs.fat\"", "\"\"", "'' is not the name of a program.")]
+    [DataRow("\"mkfs.fat\"", "null", "A value is null.")]
     [DataRow("443", "70000", "70000 is not a port.")]
     [DataRow("\"memoryMiB\": 64", "\"memoryMiB\": -1", "The limit for memory is -1. It has to be greater than 0.")]
     [DataRow("\"openFiles\": 100", "\"openFiles\": 0", "The limit for open files is 0.")]
