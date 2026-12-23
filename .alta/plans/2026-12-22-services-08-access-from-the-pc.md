@@ -300,6 +300,6 @@ The tools are written against `TestMachine` until the connection exists. Step 9 
 
 ## Out of scope
 
-- Hot Reload, debugger, tunnels to a port: [plan 12](2026-12-22-services-12-hot-reload-and-debugger.md).
+- Hot Reload, profilers, tunnels into a service: [plan 12](2026-12-22-services-12-hot-reload-and-debugger.md). The debugger: [its own plan](2026-12-23-services-debugger.md).
 - Replacing the image itself: plans [9](2026-12-22-services-09-two-copies.md) and [10](2026-12-22-services-10-packages-and-updates.md).
 - `dotnet test --device`, a second paired PC, finding a machine in the network: later, or [plan 13](2026-12-22-services-13-real-machine.md).

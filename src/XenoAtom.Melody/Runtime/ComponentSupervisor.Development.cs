@@ -15,7 +15,7 @@ namespace XenoAtom.Melody.Runtime;
 // What a service gets in addition during development. Everything here needs ServiceLaunchSpec.Development, which no service of the image has by itself.
 public sealed partial class ComponentSupervisor
 {
-    /// <summary>The directory with the folder of each service in which .NET creates the socket for profilers and the pipes for a debugger.</summary>
+    /// <summary>The directory with the folder of each service in which .NET creates the socket for profilers.</summary>
     internal const string DiagnosticsDirectory = "/run/melody/diagnostics";
 
     /// <summary>Builds all variables of the process of a service.</summary>
@@ -32,6 +32,7 @@ public sealed partial class ComponentSupervisor
         var own = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["DOTNET_EnableDiagnostics"] = "1",
+            ["DOTNET_EnableDiagnostics_Debugger"] = "0", // It would need two pipes in the folder, and nothing uses them.
             ["TMPDIR"] = GetDiagnosticsFolder(spec),
         };
         if (development.HotReload is { } hotReload)
@@ -75,14 +76,14 @@ public sealed partial class ComponentSupervisor
     }
 
     /// <summary>
-    /// Adds the folder in which .NET creates its socket and its pipes. As the folder for crash reports it is a file system of its own for each process: System reaches it through its descriptor, and
+    /// Adds the folder in which .NET creates its socket. As the folder for crash reports it is a file system of its own for each process: System reaches it through its descriptor, and
     /// nothing of it is left after the process, however that ends.
     /// </summary>
     private static OwnedFd AddDiagnosticsFolder(ServiceLaunchSpec spec, List<ViewMount> mounts)
     {
         // It is also the folder of the service for temporary files, so it has the size of /tmp.
         OwnedFd tree = CreateTemporaryFiles(spec.Rights);
-        mounts.Add(new ViewMount(GetDiagnosticsFolder(spec), tree, MapDirectoryRightsToLandlock(DirectoryRights.ReadWrite) | LandlockAccessFs.MakeSock | LandlockAccessFs.MakeFifo));
+        mounts.Add(new ViewMount(GetDiagnosticsFolder(spec), tree, MapDirectoryRightsToLandlock(DirectoryRights.ReadWrite) | LandlockAccessFs.MakeSock));
         return OpenRoot(tree, "open the folder for diagnostics");
     }
 

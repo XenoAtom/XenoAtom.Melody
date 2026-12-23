@@ -1,6 +1,8 @@
-# 07 — Hot Reload and Debugger
+# 07 — Hot Reload and Profilers
 
-A profiler and a debugger of .NET look into the process of a service, and Hot Reload changes its code. An installed service lets nobody do this. This page says when a service does, and how to use it.
+Hot Reload changes the code of a service while it runs, and a profiler of .NET looks into its process. An installed service lets nobody do this. This page says when a service does, and how to use it.
+
+There is no debugger yet: Hot Reload with one more line in [the log](04-from-the-pc.md#4-run-it), and [a trace](#profilers), answer most of its questions.
 
 ## Which Service Lets You In
 

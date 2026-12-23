@@ -25,7 +25,7 @@ internal sealed class SandboxAccess : IDisposable
     private readonly uint? _expectedUser;
 
     /// <summary>Creates the object, which owns the descriptors.</summary>
-    /// <param name="diagnostics">The folder in which .NET creates its socket and its pipes.</param>
+    /// <param name="diagnostics">The folder in which .NET creates its socket.</param>
     /// <param name="hotReload">The socket that listens for the agent of Hot Reload, or <see langword="null"/>.</param>
     /// <param name="expectedUser">The user of the service when others can reach the port too, because it is one of the machine.</param>
     internal SandboxAccess(OwnedFd diagnostics, OwnedFd? hotReload, uint? expectedUser)

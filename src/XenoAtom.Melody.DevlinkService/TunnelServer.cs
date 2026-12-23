@@ -64,7 +64,7 @@ internal sealed class TunnelServer(Func<TunnelRequest, CancellationToken, Task<S
             {
                 await RefuseAsync(pc, next, request is null
                     ? new TunnelError(JsonRpcErrorCodes.InvalidParams, "The first message has to be a TunnelRequest that this version of Melody knows.")
-                    : new TunnelError(JsonRpcErrorCodes.Exhausted, $"This PC has {MaxOpen} open tunnels to the machine, and more are not possible. Close some of the profilers and debuggers that use it."), timeout).ConfigureAwait(false);
+                    : new TunnelError(JsonRpcErrorCodes.Exhausted, $"This PC has {MaxOpen} open tunnels to the machine, and more are not possible. Close some of the profilers that use it."), timeout).ConfigureAwait(false);
                 return;
             }
             using var opening = CancellationTokenSource.CreateLinkedTokenSource(isEnding.Token);

@@ -52,11 +52,11 @@ public sealed partial class ServiceSandboxTests
             CollectionAssert.AreEqual((string[])[.. mounts.Append(Diagnostics).Order(StringComparer.Ordinal)], service.Mounts("/"));
             StringAssert.Matches(service.Ask("read /proc/self/mountinfo"), new($@" {Diagnostics} rw,nosuid,nodev,noexec.*[ ,]size=65536k,mode=700,uid=900,gid=900"));
 
-            // What .NET itself creates there: the socket for profilers, and two pipes for a debugger.
+            // What .NET itself creates there. Without the debugger, it has no pipes.
             int pid = service.Process.Pid;
-            StringAssert.Matches(service.Ask($"list {Diagnostics}"), new($@"^clr-debug-pipe-{pid}-\d+-in clr-debug-pipe-{pid}-\d+-out dotnet-diagnostic-{pid}-\d+-socket$"));
+            StringAssert.Matches(service.Ask($"list {Diagnostics}"), new($@"^dotnet-diagnostic-{pid}-\d+-socket$"));
             Assert.AreEqual(Allowed, service.Ask($"make-socket {Diagnostics}/socket"));
-            Assert.AreEqual(Allowed, service.Ask($"make-pipe {Diagnostics}/pipe"));
+            Assert.AreEqual(Denied, service.Ask($"make-pipe {Diagnostics}/pipe"));
             Assert.AreEqual(Denied, service.Ask($"execute {Diagnostics}/program"));
             Assert.AreEqual(Denied, service.Ask($"link /etc/passwd {Diagnostics}/link"));
             Assert.AreEqual(Denied, service.Ask($"make-device {Diagnostics}/device"));
@@ -82,7 +82,7 @@ public sealed partial class ServiceSandboxTests
     [TestMethod]
     public void System_ConnectsToTheDiagnosticsOfTheProcess()
     {
-        using Service service = Start(new(), development: new(WaitForDebugger: true));
+        using Service service = Start(new(), development: new());
         Assert.AreEqual("", service.Ask("list /tmp"));
 
         // Others in the folder: of a program that the service has started, and one that is no socket.
@@ -230,7 +230,7 @@ public sealed partial class ServiceSandboxTests
         Assert.IsTrue(SpinWait.SpinUntil(() => ComponentFileViewTests.ListNamespaces(CloneFlags.NewNet).Length == networks, s_timeout));
     }
 
-    // Sockets and pipes are only for the folder of .NET. A service that needs them in /tmp has to fail during development too.
+    // A socket is only for the folder of .NET. A service that needs one in /tmp has to fail during development too.
     private static void AssertTemporaryFilesAreOnlyFiles(Service service)
     {
         Assert.AreEqual(Denied, service.Ask("make-socket /tmp/socket"));

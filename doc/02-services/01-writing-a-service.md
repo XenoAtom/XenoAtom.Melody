@@ -248,7 +248,7 @@ No package is published yet. `dotnet pack src -c Release -o <folder>` makes them
 
 ### 6. On a machine
 
-`dotnet run --device melody-vm` builds the service and runs it on a machine, without a new image. [Developing From the PC](04-from-the-pc.md) shows the whole path. With `dotnet watch`, a file that you save changes [the running service](07-hot-reload-and-debugger.md#hot-reload).
+`dotnet run --device melody-vm` builds the service and runs it on a machine, without a new image. [Developing From the PC](04-from-the-pc.md) shows the whole path. With `dotnet watch`, a file that you save changes [the running service](07-hot-reload-and-profilers.md#hot-reload).
 
 What a service writes to `Console` goes nowhere. Use `context.Log`: its messages are in the log of the machine, and `dotnet run` shows them.
 

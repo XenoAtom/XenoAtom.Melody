@@ -154,7 +154,7 @@ The image has no grant for it, so it runs only until the next start of the machi
   [assembly: Grant("sample.hello", Uid = 990)]
 ```
 
-With `dotnet watch` in the place of `dotnet run`, each file that you save changes the service while it runs, in less than a second. [Hot Reload](07-hot-reload-and-debugger.md#hot-reload) explains it.
+With `dotnet watch` in the place of `dotnet run`, each file that you save changes the service while it runs, in less than a second. [Hot Reload](07-hot-reload-and-profilers.md#hot-reload) explains it.
 
 Unlike `dotnet run`, `melody deploy` returns, and the new version stays until the machine starts again. `melody undeploy sample.hello` removes it at once.
 
@@ -195,7 +195,7 @@ System runs the new version from memory, in place of the installed one. In the e
 - **Only what has changed is sent.** The machine keeps the files that it has got, and knows each one by its hash.
 - **After the build, it takes about a second.** In a VM on a PC with 32 logical processors, a changed service answered 0.5 to 1.0 s after the call of deploy, and all 8 services of a [new System](#a-new-system) were ready after 1.5 s. While the PC ran other tests as well, it was up to 2.0 s and 2.8 s.
 - **A service that the image does not know** gets what its class asks for. `melody deploy` prints the line that gives it a place in the image, as [above](#5-change-it). [Grants](02-service-manager.md#grants) explains it.
-- **It lets profilers and debuggers in**, unlike an installed service. [Hot Reload and Debugger](07-hot-reload-and-debugger.md) has the details.
+- **It lets profilers in**, unlike an installed service. [Hot Reload and Profilers](07-hot-reload-and-profilers.md) has the details.
 - **In the rescue mode**, nothing can be deployed. `melody logs` and `melody crashes` work there.
 
 ## A New System
@@ -229,7 +229,7 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image.
 | `melody logs` | The messages of everything. `-f` goes on, `-n 500` gives more, `--level warning` leaves out the rest, and `--boot -1` shows the start before this one |
 | `melody crashes`, `melody crashes <crash>` | All crashes, or the report of one with its C# stacks |
 | `melody boot` | When each service was asked for, started and ready |
-| `melody diagnostics <service>` | Opens the service for `dotnet-trace` and other [profilers](07-hot-reload-and-debugger.md#profilers) on the PC, until Ctrl+C |
+| `melody diagnostics <service>` | Opens the service for `dotnet-trace` and other [profilers](07-hot-reload-and-profilers.md#profilers) on the PC, until Ctrl+C |
 | `melody contracts`, `melody contracts <contract>` | All contracts, or the methods of one |
 | `melody call <contract>/<method>` | Calls any method. Of a stream, it shows the first 10 values |
 | `melody power off\|reboot` | Stops all services first |

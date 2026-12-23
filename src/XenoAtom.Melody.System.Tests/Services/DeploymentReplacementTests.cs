@@ -76,12 +76,10 @@ public sealed class DeploymentReplacementTests
         // It carries the connection over which these things would come.
         failure = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Developer.RemoveLaterAsync(service, 5));
         Assert.AreEqual(JsonRpcErrorCodes.WrongState, failure.Code);
-        foreach (DevelopmentLaunch launch in new DevelopmentLaunch[] { new(HotReload: new HotReloadSettings("Test.dll", "MIIB")), new(WaitForDebugger: true) })
-        {
-            failure = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Developer.StartAsync(machine.CreateRequest(service) with { Launch = launch }));
-            Assert.AreEqual(JsonRpcErrorCodes.InvalidParams, failure.Code);
-            StringAssert.Contains(failure.Message, "carries the connection of the PC");
-        }
+        var launch = new DevelopmentLaunch(HotReload: new HotReloadSettings("Test.dll", "MIIB"));
+        failure = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Developer.StartAsync(machine.CreateRequest(service) with { Launch = launch }));
+        Assert.AreEqual(JsonRpcErrorCodes.InvalidParams, failure.Code);
+        StringAssert.Contains(failure.Message, "carries the connection of the PC");
     }
 
     [TestMethod]

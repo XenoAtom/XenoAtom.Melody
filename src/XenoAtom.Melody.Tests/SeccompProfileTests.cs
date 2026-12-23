@@ -127,7 +127,7 @@ public sealed class SeccompProfileTests
     {
         var none = new SandboxRights([], null);
         foreach (SandboxRights rights in new[] { none, new([], []), new([], [80]), new([KernelRight.ReadKernelLog], null), new([KernelRight.SetTime], null), new([KernelRight.LoadModules], null), new([KernelRight.SetTime, KernelRight.LoadModules], [80]), new([], [80], "input") })
-        foreach (DevelopmentLaunch? development in new[] { null, new DevelopmentLaunch(), new DevelopmentLaunch(WaitForDebugger: true, new HotReloadSettings("agent.dll", "key")) })
+        foreach (DevelopmentLaunch? development in new[] { null, new DevelopmentLaunch(), new DevelopmentLaunch(new HotReloadSettings("agent.dll", "key")) })
         {
             SeccompFilter filter = SeccompProfiles.BuildServiceProfile(architecture, rights.Compute(), development);
             var changed = new List<LinuxSyscallId>();

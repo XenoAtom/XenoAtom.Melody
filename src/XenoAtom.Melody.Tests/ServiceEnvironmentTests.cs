@@ -29,6 +29,7 @@ public sealed class ServiceEnvironmentTests
         DOTNET_CrashReportTimeoutSeconds=5
         DOTNET_EnableCrashReportOnly=1
         DOTNET_EnableDiagnostics=1
+        DOTNET_EnableDiagnostics_Debugger=0
         DOTNET_EnableWriteXorExecute=1
         DOTNET_ROOT=/usr/dotnet
         HOME=/tmp
@@ -42,6 +43,7 @@ public sealed class ServiceEnvironmentTests
         DOTNET_CrashReportTimeoutSeconds=5
         DOTNET_EnableCrashReportOnly=1
         DOTNET_EnableDiagnostics=1
+        DOTNET_EnableDiagnostics_Debugger=0
         DOTNET_EnableWriteXorExecute=1
         DOTNET_MODIFIABLE_ASSEMBLIES=debug
         DOTNET_ROOT=/usr/dotnet
@@ -59,9 +61,6 @@ public sealed class ServiceEnvironmentTests
     {
         AssertVariables(Image, null);
         AssertVariables(Development, new DevelopmentLaunch());
-
-        // The service hears from System that it has to wait, so there is no variable for it.
-        AssertVariables(Development, new DevelopmentLaunch(WaitForDebugger: true));
         AssertVariables(HotReload, new DevelopmentLaunch(HotReload: new("hot-reload/Agent.dll", "MIIB+/==")));
 
         static void AssertVariables(string expected, DevelopmentLaunch? development) =>

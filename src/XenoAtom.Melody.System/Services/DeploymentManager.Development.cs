@@ -66,8 +66,8 @@ internal sealed partial class DeploymentManager
     }
 
     /// <summary>A service that carries the tunnel to the PC cannot wait for something that comes through this tunnel.</summary>
-    private static string? FindDoorProblem(DeploymentRequest request) => request.Launch is { WaitForDebugger: true } or { HotReload: not null } && s_doors.Contains(request.Id)
-        ? $"{request.Id} carries the connection of the PC, so neither Hot Reload nor a debugger can wait for it. Deploy it without them, as 'dotnet run' does." : null;
+    private static string? FindDoorProblem(DeploymentRequest request) => request.Launch is { HotReload: not null } && s_doors.Contains(request.Id)
+        ? $"{request.Id} carries the connection of the PC, so Hot Reload cannot reach it. Deploy it without Hot Reload, as 'dotnet run' does." : null;
 
     private void ThrowIfNotDeployed(string service)
     {

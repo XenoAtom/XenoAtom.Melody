@@ -130,11 +130,11 @@ A [service](../02-services/02-service-manager.md) starts through the same launch
 
 ### What Development Opens
 
-A service that a developer works on has the sandbox that it will have when it is installed, so a missing right shows while it is written. Hot Reload, profilers and debuggers need three openings. They are a part of `ServiceLaunchSpec` (`Development`) and of no manifest and no grant, so a service cannot ask for them:
+A service that a developer works on has the sandbox that it will have when it is installed, so a missing right shows while it is written. Hot Reload and profilers need three openings. They are a part of `ServiceLaunchSpec` (`Development`) and of no manifest and no grant, so a service cannot ask for them:
 
 | | Every service | During development |
 | :--- | :--- | :--- |
-| Diagnostics of .NET | Off | On. Their socket and pipes are in `/run/melody/diagnostics/<id>`, the only folder where Landlock allows them. It is a file system of its own for each process, and also its `TMPDIR`. The kernel removes it with the process, also after a crash |
+| Diagnostics of .NET | Off | On, without those for a debugger. Their socket is in `/run/melody/diagnostics/<id>`, the only folder where Landlock allows one. It is a file system of its own for each process, and also its `TMPDIR`. The kernel removes it with the process, also after a crash |
 | `listen` | Only with a granted port | Allowed, because the diagnostics listen on a Unix socket |
 | TCP | Only with the network | With Hot Reload, one port on `127.0.0.1`. Without the right to the network, the service still has a network of its own: System creates it before the process, listens in it, and Landlock allows only this port |
 
@@ -183,7 +183,7 @@ A development image lets one PC in over the network, with the service `melody.de
 | Strangers | At most 64 connections without a proven key, 16 of them from one address, for 5 s and with 128 KiB each. A new one takes the place of one from the address with the most, but not of one from an address that has shown the key |
 | Sandbox | `melody.devlink` is a service like the others: it has a user, a memory limit and a view of the files of its own, and it opens each contract through System |
 | Messages | It passes the messages on and does not read them. The service that gets a message checks it. A file descriptor never leaves the machine |
-| Tunnels | [Hot Reload and profilers](../02-services/07-hot-reload-and-debugger.md) need a connection into the process of a service. System opens it, only into a process that was [started for development](#what-development-opens), and passes it to `melody.devlink`. So `melody.devlink` has no right to look into other processes. It copies the bytes of at most 32 tunnels without reading them, and closes both sides when one of them ends |
+| Tunnels | [Hot Reload and profilers](../02-services/07-hot-reload-and-profilers.md) need a connection into the process of a service. System opens it, only into a process that was [started for development](#what-development-opens), and passes it to `melody.devlink`. So `melody.devlink` has no right to look into other processes. It copies the bytes of at most 32 tunnels without reading them, and closes both sides when one of them ends |
 | Files | A file that the PC sends is stored under its SHA-256, after it was checked. System copies it before it uses it, and checks the copy again |
 
 The key of the PC and the machines that it knows are in `%LOCALAPPDATA%\XenoAtom.Melody` (`~/.local/share/XenoAtom.Melody` on Linux), or in the folder that `MELODY_HOME` names. Only the user can read them, but each program of this user can. Whoever has the key has the machine.

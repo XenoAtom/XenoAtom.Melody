@@ -9,4 +9,4 @@ Melody is an experimental C#/.NET OS on Linux. `XenoAtom.Melody` is its project/
 - [02 — How Services Run](02-services/02-service-manager.md): What an image contains and grants, when a service starts, what happens after a failure, and how to find out why a service does not run.
 - [02 — Network and Time](02-services/03-network-and-time.md): What `melody.network` and `melody.time` do in each situation, which answers of the network they believe, and their settings.
 - [02 — Developing From the PC](02-services/04-from-the-pc.md): Run a service on a machine seconds after its build, replace System, and find out what happens there: with the command `melody`, from an agent, or from C#.
-- [02 — Hot Reload and Debugger](02-services/07-hot-reload-and-debugger.md): Which service lets a profiler, a debugger or `dotnet watch` in, and how to use them.
+- [02 — Hot Reload and Profilers](02-services/07-hot-reload-and-profilers.md): Which service lets a profiler or `dotnet watch` in, and how to use them.
