@@ -50,8 +50,7 @@ internal sealed class TimeService(ServiceContext context, TimeProvider time, INe
     private readonly LastTimeFile _lastTime = new(context.StateDirectory);
     private readonly Dictionary<TimeServer, string> _problems = [];
     private TimeServer[] _ownServers = [];
-    private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private CancellationTokenSource? _round;
+    private CancellationTokenSource? _step;
     private Task? _save;
     private bool _isSaveNeeded;
 
@@ -120,39 +119,26 @@ internal sealed class TimeService(ServiceContext context, TimeProvider time, INe
 
         while (true)
         {
-            Task changed = _changed.Task;
-            if (_schedule.GetNext(out TimeSpan delay) is not { } server)
-            {
-                using var isOver = CancellationTokenSource.CreateLinkedTokenSource(stopping);
-                await Task.WhenAny(Task.Delay(delay, time, isOver.Token), changed);
-                await isOver.CancelAsync();
-                stopping.ThrowIfCancellationRequested();
-                continue;
-            }
-
-            using var round = CancellationTokenSource.CreateLinkedTokenSource(stopping);
-            _round = round;
+            using var step = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+            _step = step;
             try
             {
-                await AskAsync(server, round.Token);
+                if (_schedule.GetNext(out TimeSpan delay) is { } server) await AskAsync(server, step.Token);
+                else await Task.Delay(delay, time, step.Token);
             }
             catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
             {
-                // The network is another one now.
+                // The schedule has another answer now.
             }
             finally
             {
-                _round = null;
+                _step = null;
             }
         }
     }
 
-    /// <summary>Ends the wait for the next question.</summary>
-    private void OnChanged()
-    {
-        _changed.TrySetResult();
-        _changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-    }
+    /// <summary>Ends the wait for the next question, and the questions to a server. The schedule then decides again.</summary>
+    private void OnChanged() => _step?.Cancel();
 
     private async Task AskAsync(TimeServer server, CancellationToken cancellationToken)
     {
@@ -426,7 +412,6 @@ internal sealed class TimeService(ServiceContext context, TimeProvider time, INe
         if (!_schedule.SetNetwork(state.IsOnline, servers)) return;
         _problems.Clear();
         _jump.Reset();
-        _round?.Cancel();
         OnChanged();
     }
 

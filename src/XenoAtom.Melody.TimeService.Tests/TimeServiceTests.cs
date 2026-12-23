@@ -586,6 +586,21 @@ public sealed class TimeServiceTests
     }
 
     [TestMethod]
+    public async Task SetTime_EndsTheQuestionsUnderWay()
+    {
+        FakeServer server = _platform.AddServer(A, s_start);
+        await StartAsync();
+        await ChangeNetworkAsync(true, A);
+        await WaitUntilAsync(() => server.Questions.Count == 1);
+
+        // The second question of the same round would need a clock that moves.
+        await _time.SetTimeAsync(s_start.AddDays(3));
+        await WaitUntilAsync(() => server.Questions.Count == 2);
+        await AdvanceUntilAsync(() => _machine.GetCondition(Condition));
+        AssertClock(server);
+    }
+
+    [TestMethod]
     [DataRow("2026-11-30T23:59:59", "before the build of this Melody")]
     [DataRow("9999-01-01", "cannot have the time")]
     public async Task SetTime_RefusesAnImpossibleTime(string time, string message)
