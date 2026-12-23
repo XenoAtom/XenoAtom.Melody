@@ -34,7 +34,7 @@ public sealed class DisplayServiceTests
         Assert.AreEqual((2u, 1), await card.NextAsync());
         Assert.AreEqual(new SurfaceEvent(HasFocus: false), await one.NextAsync());
         SurfaceInfo[] surfaces = await display.OpenForCapture().ListSurfacesAsync();
-        CollectionAssert.AreEqual(new[] { new SurfaceInfo(2, "app.2", "Title 2", 640, 480), new SurfaceInfo(1, "app.1", "Title 1", 640, 480) }, surfaces);
+        CollectionAssert.AreEqual(new[] { new SurfaceInfo(2, "app.2", "Title 2", 640, 480, HasFocus: true), new SurfaceInfo(1, "app.1", "Title 1", 640, 480, HasFocus: false) }, surfaces);
 
         // When it ends, the one behind it is there again, without a new image.
         await two.DisposeAsync();
@@ -546,6 +546,7 @@ public sealed class DisplayServiceTests
         await TestDisplay.WaitUntilAsync(() => display.Clock.IsWaiting(TimeSpan.FromMilliseconds(100)));
 
         // The screen still shows the first app, and nobody sees that another one is in front of it.
+        CollectionAssert.AreEqual(new[] { ("app.2", false), ("app.1", true) }, (await display.OpenForCapture().ListSurfacesAsync()).Select(static surface => (surface.App, surface.HasFocus)).ToArray());
         InputEvent down = Key("A", KeyA, isDown: true, text: "a"), up = Key("A", KeyA, isDown: false);
         await display.Input.SendAsync(down, up);
         Assert.AreEqual(down.Key, (await one.NextAsync()).Key);

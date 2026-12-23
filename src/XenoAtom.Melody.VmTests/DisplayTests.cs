@@ -252,10 +252,11 @@ public sealed partial class DisplayTests : VmTest
 
     private static ServiceStatus Find(ServiceStatus[] all, string service) => all.Single(status => status.Id == service);
 
+    /// <summary>Waits until the screen shows an app, which gets the keys then.</summary>
     private Task<SurfaceInfo> WaitForFrontAsync(MelodyVm vm, string app) => RetryAsync($"{app} in front", async cancellationToken =>
     {
         SurfaceInfo[] surfaces = await vm.Open<IDisplay>().ListSurfacesAsync(cancellationToken);
-        return (surfaces.Length > 0 && surfaces[0].App == app, surfaces.FirstOrDefault()!);
+        return (surfaces.Length > 0 && surfaces[0].App == app && surfaces[0].HasFocus, surfaces.FirstOrDefault()!);
     });
 
     private Task<ServiceStatus> WaitForStateAsync(IServices services, string service, ServiceState state) => RetryAsync($"{service} to be {state}", async cancellationToken =>
@@ -272,7 +273,7 @@ public sealed partial class DisplayTests : VmTest
         for (int press = 0; press < surfaces.Length; press++)
         {
             string front = (await display.ListSurfacesAsync())[0].App;
-            if (front == app) return;
+            if (front == app) break;
             await vm.PressKeysAsync("alt", "tab");
             await RetryAsync("another app in front", async cancellationToken => ((await display.ListSurfacesAsync(cancellationToken))[0].App != front, front));
         }

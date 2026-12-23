@@ -109,7 +109,8 @@ public sealed record SurfaceOptions(string Title);
 /// <param name="Title">Its title.</param>
 /// <param name="Width">The width of its image in pixels.</param>
 /// <param name="Height">The height of its image in pixels.</param>
-public sealed record SurfaceInfo(int Id, string App, string Title, int Width, int Height);
+/// <param name="HasFocus">Whether the screen shows it, so that it gets the keys. Another surface can be in front already while its picture is still on the way.</param>
+public sealed record SurfaceInfo(int Id, string App, string Title, int Width, int Height, bool HasFocus);
 
 /// <summary>Which images the display can show.</summary>
 /// <param name="RenderNode">The numbers of the file of the GPU that the display uses, such as <c>226:128</c>, or <see langword="null"/> without a GPU. The image of another GPU is slower, or not possible.</param>

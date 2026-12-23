@@ -68,7 +68,7 @@ public interface ISurface : IAsyncDisposable
 
 public sealed record ScreenInfo(string Name, int Width, int Height, double RefreshRate);
 public sealed record SurfaceOptions(string Title);
-public sealed record SurfaceInfo(int Id, string App, string Title, int Width, int Height);
+public sealed record SurfaceInfo(int Id, string App, string Title, int Width, int Height, bool HasFocus);
 public sealed record ImageFormats(string? RenderNode, FormatModifiers[] DmaBuf, uint[] SharedMemory);   // RenderNode: "226:128"
 public sealed record FormatModifiers(uint Format, ulong[] Direct, ulong[] Composed);
 public sealed record SurfaceImage(ImageMemory Memory, int Width, int Height, uint Format, ulong Modifier, ImagePlane[] Planes);
