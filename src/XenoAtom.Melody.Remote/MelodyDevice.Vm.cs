@@ -111,7 +111,7 @@ public sealed partial class MelodyDevice
     /// <summary>Starts a virtual machine of this PC again, with the disk that it had. It goes on when this program ends. When several programs do this at the same moment, it starts once.</summary>
     /// <param name="store">The machines.</param>
     /// <param name="name">Its name, or <see langword="null"/> when there is only one.</param>
-    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <param name="cancellationToken">Stops waiting. A process that has already started remains registered and keeps running.</param>
     /// <returns>The machine. It does not answer yet. One that runs already is returned as it is.</returns>
     /// <exception cref="MelodyDeviceException">There is no such machine, or QEMU does not start.</exception>
     public static async Task<KnownDevice> StartVmAsync(DeviceStore store, string? name = null, CancellationToken cancellationToken = default)
@@ -132,6 +132,7 @@ public sealed partial class MelodyDevice
         if (device.Vm is not { } vm) throw new MelodyDeviceException($"{device.Name} is not a virtual machine.", "Switch it on by hand.");
         if (vm.IsRunning) return device;
         if (vm.Program is null || !File.Exists(vm.Program) || !Directory.Exists(vm.Folder)) throw new MelodyDeviceException($"{device.Name} cannot be started again: its program or its folder {vm.Folder} does not exist.", Build);
+        cancellationToken.ThrowIfCancellationRequested();
 
         string log = Path.Combine(vm.Folder, "qemu.log");
         using Process process = StartDetached(vm, log);
@@ -143,9 +144,10 @@ public sealed partial class MelodyDevice
         {
             await process.WaitForExitAsync(time.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
             store.SaveLocked(started);
+            cancellationToken.ThrowIfCancellationRequested();
             return started;
         }
         string reason = string.Join(' ', (await File.ReadAllLinesAsync(log, cancellationToken).ConfigureAwait(false)).Select(static line => line.Trim()).Where(static line => line.Length > 0).TakeLast(3));
