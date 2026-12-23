@@ -113,31 +113,24 @@ public static class SystemDiskLayout
     /// <exception cref="ArgumentException"><paramref name="commandLine"/> is empty, too long, not one line of printable ASCII characters, or has a quote without its end.</exception>
     public static byte[] CreateBootConfig(char copy, string commandLine)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(commandLine);
-        if (commandLine.Length > MaxCommandLineLength || commandLine.AsSpan().ContainsAnyExceptInRange(' ', '~'))
-            throw new ArgumentException($"The kernel command line must be one line of at most {MaxCommandLineLength} printable ASCII characters.", nameof(commandLine));
-
-        // It would hide what the boot loader adds.
-        if (commandLine.AsSpan().Count('"') % 2 != 0) throw new ArgumentException("The kernel command line has a quote without its end.", nameof(commandLine));
-
+        if (FindCommandLineProblem(commandLine) is { } problem) throw new ArgumentException(problem, nameof(commandLine));
         var folder = GetCopyFolder(copy);
         return Encoding.ASCII.GetBytes($"kernel=/{folder}/{KernelFileName}\ninitrd=/{folder}/{InitramfsFileName}\ncmdline={commandLine}\n");
     }
 
     /// <summary>
-    /// Reads the kernel command line from the content of the file <see cref="BootConfigFileName"/>.
+    /// Finds out why the boot loader does not accept a kernel command line.
     /// </summary>
-    /// <param name="bootConfig">The content of the file.</param>
-    /// <exception cref="InvalidDataException">It has no command line.</exception>
-    public static string ReadCommandLine(ReadOnlySpan<byte> bootConfig)
+    /// <param name="commandLine">The kernel command line of a copy.</param>
+    /// <returns>The reason, or <see langword="null"/> when the boot loader accepts it.</returns>
+    public static string? FindCommandLineProblem(string? commandLine)
     {
-        const string key = "cmdline=";
-        foreach (string line in Encoding.ASCII.GetString(bootConfig).Split('\n'))
-        {
-            if (line.StartsWith(key, StringComparison.Ordinal)) return line[key.Length..].Trim();
-        }
+        if (string.IsNullOrWhiteSpace(commandLine)) return "The kernel command line is missing.";
+        if (commandLine.Length > MaxCommandLineLength || commandLine.AsSpan().ContainsAnyExceptInRange(' ', '~'))
+            return $"The kernel command line must be one line of at most {MaxCommandLineLength} printable ASCII characters.";
 
-        throw new InvalidDataException($"{BootConfigFileName} has no kernel command line.");
+        // It would hide what the boot loader adds.
+        return commandLine.AsSpan().Count('"') % 2 != 0 ? "The kernel command line has a quote without its end." : null;
     }
 
     private static char Validate(char copy)

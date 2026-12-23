@@ -375,13 +375,40 @@ EFI/BOOT/BOOTX64.EFI          the boot loader. An update never touches it.
 melody/default                512 bytes. The first letter is A or B.
 melody/machine.cfg            optional, one line: cmdline=…   What belongs to this machine, not to an image.
 melody/a/boot.cfg             kernel=, initrd=, cmdline=      Without this file the copy does not exist.
-melody/a/image.json           version, generation, architecture, length and SHA-256 of the image, the kernel and the initramfs
+melody/a/image.json           version, generation, architecture, kernel command line, length and SHA-256 of the image, the kernel and the initramfs
 melody/a/vmlinuz
 melody/a/initramfs.cpio.zst
 melody/b/…
 ```
 
-`melody/default` is one sector and is overwritten in place, so a power cut leaves the old letter or the new one. The builder also writes `image.json` beside `melody-os.erofs`.
+`melody/default` is one sector and is overwritten in place, so a power cut leaves the old letter or the new one.
+
+The builder also writes `image.json` beside `melody-os.erofs`. It describes the whole image:
+
+```json
+{
+  "format": 1,
+  "version": "0.1.0-g1a2b3c4d",
+  "generation": "os-68a00699",
+  "architecture": "x64",
+  "commandLine": "console=ttyS0 rdinit=/init … melody.os=auto melody.install=auto",
+  "os": { "length": 412876800, "sha256": "…" },
+  "kernel": { "length": 13107200, "sha256": "…" },
+  "initramfs": { "length": 8388608, "sha256": "…" }
+}
+```
+
+- **The command line belongs to the image,** because it switches protections on, such as `module.sig_enforce=1`. `boot.cfg` is always made from it. What belongs to a machine is in `machine.cfg`.
+- **`melody.install=auto` is part of it,** so that the image also finds the data on the disk of another machine that gets it with an update. Only an image of `usb --stateless` does not have it, and keeps nothing.
+- **A description is refused** when a part is missing or not possible, or when the boot loader would not accept the command line: it has one line of at most 1,976 printable ASCII characters, and closes its quotes.
+
+### The Signature of an Image
+
+`image.sig` beside `image.json` is the signature over its exact bytes: ECDSA with the curve P-256 and SHA-256, in the format of OpenSSL (DER), as one line of Base64. Because `image.json` has the command line and the hashes of the three files, it covers the whole image. [`melody-builder sign`](06-build-qemu-and-mcp.md#signing-an-image) writes it.
+
+- **`ImageSignature.Verify` checks it** with the keys that the running image trusts, those of `[assembly: ImageKey("…")]` in its project. It never throws for a wrong signature or a wrong key, but says why the image is refused and what to do.
+- **The check comes first.** Until then, nobody reads `image.json`, because its content can come from anybody. After it, the hashes decide whether the three files are right.
+- **The copy on the disk has no signature.** It protects the way to the machine, and not a disk that somebody else can write.
 
 ### Which Copy Starts
 
@@ -407,11 +434,11 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
 
 | | Step | The other copy |
 | :---: | :--- | :--- |
-| 1 | Check the architecture, the command line and the sizes | As before |
+| 1 | Check the architecture, the command line of `image.json` and the sizes | As before |
 | 2 | Write zeros over `boot.cfg`, then delete it and all its other files | Does not exist |
 | 3 | Write the image to its partition, then the kernel, the initramfs and `image.json` | Does not exist |
 | 4 | Read all of it from the disk, not from the memory of the kernel, and compare the SHA-256 | Does not exist |
-| 5 | Write `boot.cfg.new`, and rename it to `boot.cfg` | Can start |
+| 5 | Write `boot.cfg.new` with the command line of `image.json`, and rename it to `boot.cfg` | Can start |
 
 - **Only the default copy can write the other one.** While the default does not start, the other copy is the one that the machine needs. The kernel also refuses to open the partition of the running image for writing, because it is mounted.
 - **A new start for the image:** Step 2 also deletes the [boot records](#generations-and-recovery) of the other images. An image that failed before and is written again gets all its attempts.
@@ -419,7 +446,9 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
 - **`errors=continue`** is an option of the mount: without it, Linux makes the partition read-only at the first such file. The builder creates the folders of both copies, and an update never changes them.
 - **Space that is marked as used and belongs to no file** is the opposite, and rarer. Nothing frees it, so after many such power cuts an update can report that the space is missing.
 - **What no order of writes covers:** Both copies share the allocation table of the EFI system partition. A disk that damages more than the sector it writes, when it loses its power, can damage the copy that runs. Flash without protection against power loss can do this, and disks that emulate sectors of 512 bytes on larger ones.
-- **The source** is an `ISystemImageSource`. The only one is `SystemDiskSource`: the default copy of another disk with Melody, which is opened read-only.
+- **The source** is an `ISystemImageSource`: an `image.json` and its three contents.
+  - `SystemDiskSource` is the default copy of another disk with Melody, which is opened read-only.
+  - `SystemFileSource` is three open files that another process has sent. That process can still change them, so neither their length nor their position counts. A file that is too short, or that is not what `image.json` describes, ends the update in step 3 or 4, and what is behind the length in `image.json` is not read.
 - **The order for the trial comes last.** When the firmware refuses it, the update ends with an error and the default stays.
 
 `IDeploy.UpdateFromDiskAsync(disk, extraArguments)` does all of this and restarts the machine. Only a development image has it, and only for the paired PC. The [boot tests](06-build-qemu-and-mcp.md#boot-tests) use it.

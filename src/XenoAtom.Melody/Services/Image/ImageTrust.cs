@@ -68,19 +68,31 @@ public sealed record ImageTrust : ICanBeEmpty
     internal static bool IsOwnerName(string? name) =>
         name is { Length: > 0 and <= MaxOwnerLength } && name.All(static c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_') && char.IsAsciiLetterOrDigit(name[0]);
 
-    private static bool IsImageKey(string? key)
+    /// <summary>Reads a public key that can sign an image.</summary>
+    /// <param name="key">The key, as in <see cref="ImageKeyAttribute"/>.</param>
+    /// <returns>The key, or <see langword="null"/> when it is not valid.</returns>
+    internal static ECDsa? ImportImageKey(string? key)
     {
+        ECDsa ecdsa = ECDsa.Create();
         try
         {
-            using var ecdsa = ECDsa.Create();
             byte[] content = Convert.FromBase64String(key ?? string.Empty);
             ecdsa.ImportSubjectPublicKeyInfo(content, out int read);
-            return read == content.Length && ecdsa.ExportParameters(includePrivateParameters: false).Curve.Oid is { } curve && (curve.Value == ImageKeyCurve || curve.FriendlyName is "nistP256" or "ECDSA_P256");
+            if (read == content.Length && ecdsa.ExportParameters(includePrivateParameters: false).Curve.Oid is { } curve && (curve.Value == ImageKeyCurve || curve.FriendlyName is "nistP256" or "ECDSA_P256"))
+                return ecdsa;
         }
-        catch (Exception exception) when (exception is FormatException or CryptographicException)
+        catch (Exception exception) when (exception is FormatException or CryptographicException or PlatformNotSupportedException)
         {
-            return false;
+            // Not Base64, not a key, or a curve that the system does not know
         }
+        ecdsa.Dispose();
+        return null;
+    }
+
+    private static bool IsImageKey(string? key)
+    {
+        using ECDsa? ecdsa = ImportImageKey(key);
+        return ecdsa is not null;
     }
 }
 

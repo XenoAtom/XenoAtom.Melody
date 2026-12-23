@@ -27,6 +27,7 @@ using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Packaging;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Builder.Substrate;
+using XenoAtom.Melody.Storage;
 using XenoAtom.UnixTools;
 
 namespace XenoAtom.Melody.Builder;
@@ -166,6 +167,11 @@ public static class Program
 
         // generation options
         string? generationOutDir = null;
+
+        // sign options
+        string? signFolder = null;
+        string? signKeyPath = null;
+        var signNewKey = false;
 
         // run options
         string? qemuPath = null;
@@ -421,6 +427,31 @@ public static class Program
                         cancellationToken).ConfigureAwait(false);
                     ctx.Out.WriteLine($"Generation '{result.Id}' with the framework {result.FrameworkVersion} ({result.FileCount} files, {result.Size / (1024.0 * 1024.0):F1} MiB): {resolvedOut}");
                     return 0;
+                }
+            },
+            new Command("sign", "Sign an image, so that a machine whose image trusts the key accepts it as an update")
+            {
+                new CommandUsage(),
+                _,
+                { "<folder>?", "Output folder of dev or usb, with image.json. Without it, the command only shows the public key", v => signFolder = v },
+                { "key=", "Private key: ECDSA with the curve P-256, as PEM without a password {PATH}", v => signKeyPath = v },
+                { "new-key", "Create the key first. A file that exists is never replaced", v => signNewKey = v is not null },
+                new HelpOption(),
+                (ctx, _) =>
+                {
+                    if (string.IsNullOrWhiteSpace(signKeyPath)) throw new ArgumentException("--key is required. With --new-key, the command creates the key.");
+                    if (signNewKey) ImageSigner.CreateKey(signKeyPath);
+                    using var key = ImageSigner.LoadKey(signKeyPath, out var publicKey);
+                    if (signFolder is not null)
+                    {
+                        var info = ImageSigner.Sign(signFolder, key);
+                        ctx.Out.WriteLine($"Signed version {info.Version}, generation '{info.Generation}', for {info.Architecture}: {Path.Combine(signFolder, ImageSignature.FileName)}");
+                        ctx.Out.WriteLine($"Its kernel command line: {info.CommandLine}");
+                    }
+
+                    ctx.Out.WriteLine("A machine accepts images with this key when the project of its image has:");
+                    ctx.Out.WriteLine($"[assembly: ImageKey(\"{publicKey}\")]");
+                    return ValueTask.FromResult(0);
                 }
             },
             new Command("verify-lock", "Validate substrate.lock.json schema, HTTPS origins, and pinned hashes")

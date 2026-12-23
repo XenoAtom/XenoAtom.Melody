@@ -20,15 +20,12 @@ public sealed class SystemDiskSource : ISystemImageSource, IDisposable
         _esp = esp;
         _copy = esp.ReadDefault();
         _osDevicePath = getOsDevicePath(_copy);
-        Image = esp.ReadImageInfo(_copy) ?? throw new InvalidDataException($"Copy {_copy} of the system on this disk has no valid {SystemDiskLayout.ImageInfoFileName}.");
-        CommandLine = $"{SystemDiskLayout.ReadCommandLine(File.ReadAllBytes(esp.GetPath(_copy, SystemDiskLayout.BootConfigFileName)))} {extraArguments}".Trim();
+        SystemImageInfo image = esp.ReadImageInfo(_copy) ?? throw new InvalidDataException($"Copy {_copy} of the system on this disk has no valid {SystemDiskLayout.ImageInfoFileName}.");
+        Image = image with { CommandLine = $"{image.CommandLine} {extraArguments}".Trim() };
     }
 
     /// <inheritdoc />
     public SystemImageInfo Image { get; }
-
-    /// <inheritdoc />
-    public string CommandLine { get; }
 
     /// <summary>
     /// Opens a disk. The drivers of FAT are already loaded.

@@ -671,6 +671,8 @@ public static class MelodyDevOrchestrator
 
         // Refuse existing disks before starting downloads or touching any other build output.
         string? standaloneDiskPath = options.UseUefiDiskBoot ? ResolveUefiDiskPath(options, forBuild: true) : null;
+        var commandLine = BuildStandaloneUefiCommandLine(options);
+        if (SystemDiskLayout.FindCommandLineProblem(commandLine) is { } problem) throw new ArgumentException(problem, nameof(options));
         var lockPath = Path.GetFullPath(options.LockPath);
         var repoRoot = Path.GetDirectoryName(lockPath) ?? Directory.GetCurrentDirectory();
         var cacheDir = Path.GetFullPath(options.CacheDirectory);
@@ -925,10 +927,11 @@ public static class MelodyDevOrchestrator
             sharedFramework.FrameworkVersion,
             generationId,
             options.TargetArchitecture == TargetArchitecture.Arm64 ? "arm64" : "x64",
+            commandLine,
             osFile,
             SystemImageFile.FromBytes(kernelImage),
             SystemImageFile.FromBytes(initramfsBytes));
-        WriteFileAtomic(Path.Combine(outDir, SystemDiskLayout.ImageInfoFileName), imageInfo.ToJson());
+        ImageSigner.WriteUnsigned(outDir, imageInfo);
 
         string? uefiLoaderPath = null;
         if (standaloneDiskPath is not null)
@@ -999,7 +1002,6 @@ public static class MelodyDevOrchestrator
             KernelBytes = kernel,
             InitramfsBytes = initramfs,
             ImageInfo = SystemImageInfo.Parse(await File.ReadAllBytesAsync(infoPath, cancellationToken).ConfigureAwait(false)),
-            KernelCommandLine = BuildStandaloneUefiCommandLine(options),
             OsPartitionImagePath = image.OsImagePath,
             BlankDataPartitionSizeBytes = ShouldIncludeUefiDataPartition(options) ? (long)options.DiskSizeMiB << 20 : 0,
         };
@@ -1035,6 +1037,9 @@ public static class MelodyDevOrchestrator
         return (bootFeatures, bootFeatures.Length == osFeatures.Length ? null : osFeatures);
     }
 
+    /// <summary>
+    /// Composes the kernel command line that <see cref="SystemDiskLayout.ImageInfoFileName"/> has. The boot loader uses it. A direct start in QEMU has one of its own.
+    /// </summary>
     internal static string BuildStandaloneUefiCommandLine(MelodyDevOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -1051,7 +1056,10 @@ public static class MelodyDevOrchestrator
         cmdline += options.StandardMode
             ? " melody.mode=standard melody.os=auto"
             : $" {DevArguments} melody.os=auto";
-        if (ShouldIncludeUefiDataPartition(options))
+
+        // An update can bring the image to another disk than the one of this build, and without the argument it would not use the data there.
+        // An image that keeps no data by choice does not have it: PID 1 would refuse a write-protected USB stick.
+        if (options.IncludeUefiDataPartition is not false)
         {
             cmdline += " melody.install=auto";
         }
@@ -1256,7 +1264,7 @@ public static class MelodyDevOrchestrator
         return ms.ToArray();
     }
 
-    private static void WriteFileAtomic(string path, byte[] bytes)
+    internal static void WriteFileAtomic(string path, byte[] bytes)
     {
         var tempPath = path + ".tmp." + Guid.NewGuid().ToString("N");
         try
