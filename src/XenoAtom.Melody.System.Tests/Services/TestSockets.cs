@@ -151,9 +151,9 @@ internal abstract class TestSockets : ServiceSockets
         }
 
         /// <summary>Tells the others when it is disposed.</summary>
-        private sealed class Side(IJsonRpcTransport transport, Action onDisposed) : IJsonRpcTransport
+        private sealed class Side(IJsonRpcTransport transport, int maxAttachments, Action onDisposed) : IJsonRpcTransport
         {
-            public int MaxAttachments => transport.MaxAttachments;
+            public int MaxAttachments => maxAttachments;
 
             public ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken) => transport.SendAsync(message, cancellationToken);
 
@@ -198,7 +198,7 @@ internal abstract class TestSockets : ServiceSockets
         {
             (IJsonRpcTransport own, IJsonRpcTransport other) = JsonRpcMemoryTransport.CreatePair(maxAttachments, attachment => Copy((OwnedFd)attachment));
             var pair = new Pair(other);
-            return (new Side(own, pair.End), Add(pair));
+            return (new Side(own, maxAttachments, pair.End), Add(pair));
         }
 
         internal override (OwnedFd Write, OwnedFd Read) CreateLogPair()
@@ -234,7 +234,7 @@ internal abstract class TestSockets : ServiceSockets
         {
             Pair pair = Find(end);
             pair.IsAccepted = true;
-            return new Side(pair.Other, pair.End);
+            return new Side(pair.Other, maxAttachments, pair.End);
         }
 
         internal override OwnedFd Duplicate(OwnedFd descriptor) => Copy(descriptor);
@@ -269,7 +269,8 @@ internal abstract class TestSockets : ServiceSockets
             lock (_gate)
             {
                 int number = descriptor.DangerousGetRawFd();
-                _entries[number].Count++;
+                if (!_entries.TryGetValue(number, out Entry? entry)) return OwnedFd.CreateForTesting(number, static _ => 0); // One of the test, and not of a connection.
+                entry.Count++;
                 return OwnedFd.CreateForTesting(number, Close);
             }
         }

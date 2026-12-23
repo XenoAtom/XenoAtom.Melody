@@ -187,6 +187,7 @@ System runs the new version from memory, in place of the installed one. In the e
 | It is `melody.network` or `melody.devlink`, which the PC needs to reach the machine | The PC has to confirm over a new connection within 30 s, which `melody` does by itself. Otherwise, it is undone |
 | The PC sleeps, or somebody pulls the cable | The deployment goes on without the PC, by the same rules |
 | Somebody else deploys at the same time | The second one fails at once and names the first one |
+| You deploy the next version of a service within the 3 s | The version before is done, and the next one begins at once |
 | The machine starts again | The installed version runs. A deployed service is gone |
 
 - **Only what has changed is sent.** The machine keeps the files that it has got, and knows each one by its hash.

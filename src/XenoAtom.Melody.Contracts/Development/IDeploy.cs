@@ -17,7 +17,7 @@ public interface IDeploy
 {
     /// <summary>
     /// Starts a deployment. All files have to be on the machine already, which <see cref="IDevlink.GetMissingFilesAsync"/> tells. The call fails with <see cref="DeployErrorCodes.Busy"/> while
-    /// another deployment runs, and with <see cref="JsonRpcErrorCodes.WrongState"/> outside of the normal system: the setup and rescue modes always run what is in the read-only image.
+    /// another deployment runs. One that only watches a version, whose next version the same owner sends now, is done instead. It fails with <see cref="JsonRpcErrorCodes.WrongState"/> outside of the normal system: the setup and rescue modes always run what is in the read-only image.
     /// </summary>
     /// <param name="request">What to deploy.</param>
     /// <param name="cancellationToken">Has no effect after the deployment has begun.</param>
@@ -71,6 +71,18 @@ public interface IDeploy
     [RequiresPermission("deploy", PermissionLevel.Development)]
     [Deadline(60)]
     Task RestartForDiagnosticsAsync(string service, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Brings the installed version of a service back after a time, as <see cref="RemoveAsync"/> does, unless another version is deployed before. It is for a tool that does not know whether another
+    /// one comes: <c>dotnet watch</c> ends <c>melody run</c> for each new version, and also at its own end. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when no version of this
+    /// service is deployed, and with <see cref="JsonRpcErrorCodes.WrongState"/> for a service without which no PC reaches the machine: its removal needs a confirmation at once.
+    /// </summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="seconds">The time, from 1 second to 1 hour. It replaces the one of an earlier call.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>A task that ends at once.</returns>
+    [RequiresPermission("deploy", PermissionLevel.Development)]
+    Task RemoveLaterAsync(string service, int seconds, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Opens a connection into the process of a service that runs for development. System opens it, so nobody else needs a right to look into other processes. A descriptor cannot leave the machine:

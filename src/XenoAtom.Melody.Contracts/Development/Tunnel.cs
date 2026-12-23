@@ -15,8 +15,8 @@ public sealed record TunnelRequest(TunnelKind Kind, string Service);
 public enum TunnelKind
 {
     /// <summary>
-    /// The agent of Hot Reload in the service, which opens the connection itself. The call waits for it, also when the service does not run yet. When a tunnel waits, a deployed service also starts with its
-    /// <see cref="Melody.Services.HotReloadSettings"/> after a failure. A service has one waiting tunnel: a new one ends the one before.
+    /// The agent of Hot Reload in the service, which opens the connection itself. The call waits for it, also when the service does not run yet. Only the first process of a deployment with
+    /// <see cref="Melody.Services.HotReloadSettings"/> has an agent. A service has one waiting tunnel: a new one ends the one before.
     /// </summary>
     HotReload = 0,
 
