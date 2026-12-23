@@ -44,7 +44,7 @@ public sealed record VirtualMachine
     /// <summary>Gets when it was started. Another process can have the same number later.</summary>
     public required DateTimeOffset Started { get; init; }
 
-    /// <summary>Gets the address of the control port of QEMU, such as <c>127.0.0.1:4444</c>, or <see langword="null"/> when it has none.</summary>
+    /// <summary>Gets the address of the control port of QEMU, such as <c>127.0.0.1:4444</c>, or the path of its socket. It is <see langword="null"/> when it has none.</summary>
     public string? Qmp { get; init; }
 
     /// <summary>Gets the folder with its disk and its files.</summary>

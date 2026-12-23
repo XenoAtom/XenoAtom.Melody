@@ -16,6 +16,8 @@ internal sealed class FakeServices(FakeLog log) : IServices
 
     internal List<string> Calls { get; } = [];
 
+    internal Action? OnPowerOff { get; init; }
+
     public Task<ServiceStatus[]> ListAsync(CancellationToken cancellationToken) => Task.FromResult<ServiceStatus[]>(
         [new("test.bad", "1.0.0", ServiceState.Failed, Since, null, 5), new("test.good", "1.2.3", ServiceState.Ready, Since, 42, 0)]);
 
@@ -52,7 +54,11 @@ internal sealed class FakeServices(FakeLog log) : IServices
 
     public Task RestartAsync(string service, CancellationToken cancellationToken) => Record($"restart {service}");
 
-    public Task PowerOffAsync(CancellationToken cancellationToken) => Record("power off");
+    public Task PowerOffAsync(CancellationToken cancellationToken)
+    {
+        OnPowerOff?.Invoke();
+        return Record("power off");
+    }
 
     public Task RebootAsync(CancellationToken cancellationToken) => Record("reboot");
 
