@@ -98,7 +98,7 @@ public interface IDevlink
 }
 ```
 
-A claim is a courtesy between tools, not a protection: the tools of this plan ask for it before they change something, for 10 minutes, and name the owner when it is taken.
+A claim is a courtesy between tools, not a protection: the tools of this plan ask for it before they change something, for 10 minutes, and name the owner when it is taken. `--force` takes the machine over, so that the other one gets to know it.
 
 **Whoever needs a file asks for it.** System does so for a deployment, and in plan 10 the service that installs packages. Both copy the content first and check the hash of their copy, because the file still belongs to `melody.devlink`. A descriptor of the whole folder would not help a service: Landlock decides about each file by its place, also when it is opened through a folder that somebody else has given.
 
@@ -151,7 +151,7 @@ sequenceDiagram
 - **It is also undone when the PC does not come back.** After a deployment of `melody.network`, `melody.devlink` or a generation, System waits 30 s for `ConfirmAsync`. The tools call it by themselves, over a new connection, as soon as the state has `NeedsConfirmation`.
 - **A service that the image does not know** gets what it requests and a user id from 990 to 999. The tool prints the line that the image needs: `[assembly: Grant("sample.hello", Uid = …, MemoryMiB = 64)]`.
 
-**System itself** (`Kind = Generation`): the files go to `/melody/bin/gen-<id>`, and its shared framework to `/melody/shared/XenoAtom.Melody.App/<version>`, where PID 1 already looks for the frameworks of such generations. The new generation belongs to the image that runs (plan 9). System calls `StartGenerationAsync` (plan 6), and when it does not start, PID 1 takes the previous one. Before System writes a generation, it deletes the earlier deployed ones and their frameworks, except the one that runs and the previous one. Nothing else deletes them as long as their image is on the disk. The builder gets the command `generation`, which writes only these two folders.
+**System itself** (`Kind = Generation`): the files go to `/melody/bin/gen-<id>`, and its shared framework to `/melody/shared/XenoAtom.Melody.App/<version>`, where PID 1 already looks for the frameworks of such generations. The new generation belongs to the image that runs (plan 9). System calls `StartGenerationAsync` (plan 6), and when it does not start, PID 1 takes the previous one. Before System writes a generation, it deletes the earlier deployed ones and their frameworks, except the one that runs and the previous one. Nothing else deletes them as long as their image is on the disk. PID 1 shows the frameworks of deployed generations only when it mounts the storage, so it has to do it again before it starts another generation. The builder gets the command `generation`, which writes only these two folders.
 
 > [!IMPORTANT]
 > **.NET ignores a changed assembly silently.** When a service brings an assembly that the shared framework has too, .NET takes the copy with the higher version, and with equal versions the one of the framework. This was tried. Two builds during development have equal versions. So the tool compares hashes: an identical file is left out, and for a different one it writes the versions `65535.0.0.0` in the `.deps.json` of the service. Then .NET takes the changed copy.
@@ -201,7 +201,7 @@ melody.time does not run.
 | Group | Tools | Replaces |
 | :--- | :--- | :--- |
 | Machine | `device_list`, `device_status`, `device_claim`, `device_release`, `device_power`, `device_console` | `vm_start`, `vm_stop`, `vm_reset`, `vm_status`, `vm_console_read`, `guest_inspect` |
-| Services | `service_list`, `service_why`, `service_log`, `service_restart`, `service_deploy`, `service_undeploy` | `guest_logs` (plan 2) |
+| Services | `service_list`, `service_why`, `service_log`, `service_restart` (also starts and stops), `service_deploy`, `service_undeploy` | `guest_logs` (plan 2) |
 | Any contract | `contract_list`, `contract_describe`, `contract_call` | |
 | Failures | `crash_list`, `crash_get`, `boot_trace` | |
 | Screen | `screen_capture`, `screen_key`, `screen_type`, `screen_pointer` | `vm_screenshot`, `vm_key`, `vm_type`, `vm_pointer` |
@@ -222,7 +222,7 @@ The .NET SDK has [targets for devices](https://github.com/dotnet/sdk/blob/releas
 - The third one, `DeployToDevice`, is not needed, because `melody run` deploys. `dotnet watch` works with these two as well (tried for plan 12).
 - The argument is the assembly, not its folder: `$(OutDir)` ends with `\`, which swallows the closing quote (tried).
 
-`$(MelodyTool)` is the command, `melody` by default. Inside this repository it is `dotnet <output of XenoAtom.Melody.Tool>/melody.dll`.
+`$(MelodyTool)` is the command, `melody` by default, or the path of a `melody.dll`. Inside this repository it is the one that was built there. Only a service has the two targets (`Run.targets`), because `dotnet test` asks for a device too as soon as the first one exists. It gets the machines that answer, so nobody has to choose when one of two is off.
 
 **Packages:** `XenoAtom.Melody.Sdk`, `XenoAtom.Melody.Services` (with its generator), `XenoAtom.Melody.Services.Testing`, `XenoAtom.Melody.Contracts`, `XenoAtom.Melody.Remote`, `XenoAtom.Melody.Tool`, and what they reference. They can be packed after this plan. The tests use a folder as feed. Nothing is published. A release publishes everything that can be packed, so a test compares the names of all packages of the solution with a committed list: no sample, no service of the image. All of them have the version of the release, also `XenoAtom.Qmp`, which has 1.0.0 today.
 
@@ -235,14 +235,14 @@ The test without a network card (plan 7) and those that look at the time before 
 
 ## Steps
 
-- [ ] 1. **Common types.** `DevelopmentImageAttribute`, `PLAN009`, `KernelRight.ReadPairing`, the contracts `IDevlink`, `IDeploy` and `ISelfHost`, `XenoAtom.Melody.Image.Development`, `ModuleFiles`.
-- [ ] 2. **Keys and pairing.** `PairingFile` in `XenoAtom.Melody/Services/Devlink/`, `DeviceStore` and `PcKey` in `XenoAtom.Melody.Remote`, `-fw_cfg` in `QemuProfileBuilder`, the descriptor `pairing` in System. On Windows load the key from its PFX file: a key that exists only in memory does not work for a TLS client.
-- [ ] 3. **`XenoAtom.Melody.DevlinkService`**, and Kestrel in the image.
-- [ ] 4. **`XenoAtom.Melody.Remote`:** `MelodyDevice`, upload, `DeployAsync` with new connection and confirmation. Its provider returns a `JsonRpcConnection` that opens the WebSocket itself (`XenoAtom.JsonRpc` 0.4.0). The function that opens it tries again until it works, first after 50 ms and later once a second, so a call waits for a machine that still boots until its own deadline. Only a refusal, such as another key, ends it at once: with an error that has a code. Then `vm.Open<T>()` uses it.
-- [ ] 5. **Deployment in System:** `DeploymentManager` with the steps above, first without Linux calls and with a fake clock, then the folder in memory, and generations. The builder command `generation`.
-- [ ] 6. **`XenoAtom.Melody.Tool`:** the commands. Each prints from a data type, so that `--json` and MCP give the same.
-- [ ] 7. **`melody mcp`.** Delete `XenoAtom.Qmp.McpServer`.
-- [ ] 8. **SDK:** the two targets, the packages, a test outside of the repository.
+- [x] 1. **Common types.** `DevelopmentImageAttribute`, `PLAN009`, `KernelRight.ReadPairing`, the contracts `IDevlink`, `IDeploy` and `ISelfHost`, `XenoAtom.Melody.Image.Development`, `ModuleFiles`.
+- [ ] 2. **Keys and pairing.** `PairingFile` in `XenoAtom.Melody/Services/Devlink/`, `DeviceStore` and `PcKey` in `XenoAtom.Melody.Remote`, `-fw_cfg` in `QemuProfileBuilder`, the descriptor `pairing` in System (open). On Windows load the key from its PFX file: a key that exists only in memory does not work for a TLS client.
+- [ ] 3. **`XenoAtom.Melody.DevlinkService`**, and Kestrel in the image (open).
+- [ ] 4. **`XenoAtom.Melody.Remote`:** `MelodyDevice`, upload, `DeployAsync` with new connection and confirmation. Its provider returns a `JsonRpcConnection` that opens the WebSocket itself (`XenoAtom.JsonRpc` 0.4.0). The function that opens it tries again until it works, first after 50 ms and later once a second, so a call waits for a machine that still boots until its own deadline. Only a refusal, such as another key, ends it at once: with an error that has a code. Then `vm.Open<T>()` uses it (open).
+- [ ] 5. **Deployment in System:** `DeploymentManager` with the steps above, first without Linux calls and with a fake clock, then the folder in memory, and generations. The builder command `generation`. Open: `SystemServices` creates it, and PID 1 shows new frameworks.
+- [ ] 6. **`XenoAtom.Melody.Tool`:** the commands. Each prints from a data type, so that `--json` and MCP give the same. Open: `crashes` and `services settings`, which need plans 6 and 7, and `dev` has to register its VM.
+- [ ] 7. **`melody mcp`.** Delete `XenoAtom.Qmp.McpServer` (open, with `crash_list` and `crash_get`).
+- [ ] 8. **SDK:** the two targets, the packages (open), a test outside of the repository (open).
 - [ ] 9. **Delete** both serial ports, and add `melody.selfhost`.
 - [ ] 10. **Documents.** New: `doc/02-services/04-from-the-pc.md` with one path from an empty folder to a running service. Changed: the guide of plan 4, `06-build-qemu-and-mcp.md` (tools), `04-capabilities-and-security.md` (this access), `01-architecture.md`, `readme.md`.
 
@@ -260,7 +260,7 @@ The test without a network card (plan 7) and those that look at the time before 
 | `A_service_that_does_not_start_is_undone` | The old version answers, and the result has the exception and the last messages |
 | `A_deployment_survives_its_connection` | `melody.network` and `melody.devlink` are deployed, and confirmed after the reconnection. Without a confirmation the old ones are back after 30 s. |
 | `A_service_that_the_image_does_not_know` | `sample.hello` runs with what it requested |
-| `A_new_System_is_deployed` | All services run again within 5 s. A broken one is replaced by the previous one. After three deployments, two deployed generations are on the disk. |
+| `A_new_System_is_deployed` | All services run again within 5 s. A broken one is replaced by the previous one. After three deployments, at most three deployed generations are on the disk: the one that runs, the one before it and the new one. |
 | `The_command_line_and_the_MCP_server_answer` | `services why`, `logs`, `call`, and over MCP `service_deploy` and `contract_call` |
 | `dotnet_run_deploys_to_the_VM` | A project outside of the repository, with the packages from a folder: text in the output, then Ctrl+C |
 | `Rescue_mode_can_be_reached` | `melody.recovery=1`: `ILog` and `ICrash` answer from the PC |

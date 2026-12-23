@@ -36,7 +36,7 @@ internal static class MelodyTool
             new VersionOption(),
             "",
             "Commands:",
-            Create("devices", "Show the machines that this PC knows, and what does not work on them", ListDevicesAsync, Options.Json, static (command, values) => command.Add("msbuild", "Write one line for each machine, for the SDK", value => values["msbuild"] = value)),
+            Create("devices", "Show the machines that this PC knows, and what does not work on them", ListDevicesAsync, Options.Json, static (command, values) => command.Add("msbuild", "Write one line for each machine that answers, for the SDK", value => values["msbuild"] = value)),
             CreateGroup("vm", "Start and stop a virtual machine of this PC",
                 Create("start", "Start it again, and wait until it answers", StartVmAsync, Options.Device | Options.Json),
                 Create("stop", "Stop its services, and switch it off", StopVmAsync, Options.Device | Options.Force),

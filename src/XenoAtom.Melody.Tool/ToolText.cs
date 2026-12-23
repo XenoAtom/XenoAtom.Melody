@@ -43,8 +43,11 @@ internal static partial class ToolText
 
     public static string Format(MachineStart start) => Clean(string.Join('\n', [start.Status.IsOnline ? $"{start.Status.Name} runs, with Melody {start.Status.Version}." : $"{start.Status.Name}: {start.Status.Status}.", .. GetProblems(start.Status), Format(start.Messages)]));
 
-    /// <summary>Gives a line for each machine: name, type, status and description. The target <c>ComputeAvailableDevices</c> of the SDK reads it.</summary>
-    public static string FormatForMSBuild(DeviceStatus[] devices) => string.Join('\n', devices.Select(static device =>
+    /// <summary>
+    /// Gives a line for each machine that <c>dotnet run</c> can use: name, type, status and description. The target <c>ComputeAvailableDevices</c> of the SDK reads it. These are the ones that answer, so
+    /// that nobody has to choose when it is only one. When none answers it is all, because <c>melody run</c> then tells what to do.
+    /// </summary>
+    public static string FormatForMSBuild(DeviceStatus[] devices) => string.Join('\n', devices.Where(device => device.IsOnline || !devices.Any(static other => other.IsOnline)).Select(static device =>
         $"{device.Name}|{device.Type}|{device.Status}|{(device.Version is { } version ? $"Melody {Clean(version).Replace('|', ' ')}" : "Melody")} at {device.Address}"));
 
     public static string Format(ServiceStatus[] services) => Clean(FormatTable(["SERVICE", "VERSION", "STATE", "SINCE", "PROCESS", "RESTARTS"],

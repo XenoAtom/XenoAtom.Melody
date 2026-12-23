@@ -29,6 +29,8 @@
 
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
 
+  <Import Project="Run.targets" Condition="'$(IsMelodyService)' == 'true'" />
+
   <ItemGroup Condition="'$(IsMelodyService)' == 'true'">
     <!-- The class of a service is internal. Its tests are in Clock.Service.Tests or Clock.Tests for Clock.Service. -->
     <InternalsVisibleTo Include="$(AssemblyName).Tests" />

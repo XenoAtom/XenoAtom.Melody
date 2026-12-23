@@ -21,6 +21,8 @@
     <ProjectReference Include="..\XenoAtom.Melody.DevlinkService\XenoAtom.Melody.DevlinkService.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Services.Testing\XenoAtom.Melody.Services.Testing.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Tool\XenoAtom.Melody.Tool.csproj" />
+    <!-- A test starts it with `dotnet run`. -->
+    <ProjectReference Include="..\..\samples\Clock\Clock.Service\Clock.Service.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
 </Project>
