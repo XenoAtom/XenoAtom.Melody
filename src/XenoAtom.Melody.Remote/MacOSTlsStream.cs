@@ -9,8 +9,8 @@ namespace XenoAtom.Melody.Remote;
 
 /// <summary>
 /// A connection with TLS 1.3 on macOS. Its end closes the socket, and never disposes the <see cref="SslStream"/>: .NET 11 would free a handle that a pending callback of the framework Network still
-/// uses, and this ends the whole process (https://github.com/dotnet/runtime/issues/139655). A few kilobytes stay for each connection instead, until the process ends. .NET 12 waits for the callbacks:
-/// remove this class then.
+/// uses, and this ends the whole process (https://github.com/dotnet/runtime/issues/139655). Some memory and an open file stay for each connection instead, until the process ends, and after some hundred
+/// connections each new one is slower. .NET 12 waits for the callbacks: remove this class then.
 /// </summary>
 /// <param name="stream">The stream after its handshake.</param>
 /// <param name="socket">The socket below it.</param>

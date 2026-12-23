@@ -320,8 +320,9 @@ internal sealed class DeviceLink : IDisposable
             {
                 return await ConnectOnceAsync(device, attempt, cancellationToken).ConfigureAwait(false);
             }
-            // On macOS, QEMU closes some of the connections that are opened at the same time, and the machine never sees them. Nothing was sent yet, so another one does no harm.
-            catch (IOException exception) when (OperatingSystem.IsMacOS() && i < MaxResets && exception.GetBaseException() is SocketException { SocketErrorCode: SocketError.ConnectionReset })
+            // The network of QEMU keeps only one connection waiting (listen(1) of libslirp). macOS resets others that are opened at the same time, and the machine never sees them. Nothing was sent yet, so
+            // another one does no harm.
+            catch (Exception exception) when (OperatingSystem.IsMacOS() && i < MaxResets && exception.GetBaseException() is SocketException { SocketErrorCode: SocketError.ConnectionReset })
             {
                 await Task.Delay(Random.Shared.Next(10, 50) * i, cancellationToken).ConfigureAwait(false);
             }
