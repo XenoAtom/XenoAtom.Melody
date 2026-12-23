@@ -76,7 +76,7 @@ public sealed partial class MelodyDevice
     /// <exception cref="MelodyDeviceException">Somebody else has claimed the machine.</exception>
     public Task<ServiceChange> RestartServiceAsync(string service, CancellationToken cancellationToken = default) => ChangeAsync(service, Open<IServices>().RestartAsync, cancellationToken);
 
-    /// <summary>Waits until a service has stopped or does not exist any more, also when the connection breaks meanwhile.</summary>
+    /// <summary>Waits until a service does not run and will not start by itself, or does not exist any more, also when the connection breaks meanwhile.</summary>
     private async Task WaitUntilStoppedAsync(string service, CancellationToken cancellationToken)
     {
         while (true)
@@ -85,7 +85,7 @@ public sealed partial class MelodyDevice
             {
                 await foreach (ServiceStatus[] services in Open<IServices>().WatchAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    if (Array.Find(services, status => status.Id == service) is null or { State: ServiceState.Stopped }) return;
+                    if (Array.Find(services, status => status.Id == service) is null or { State: ServiceState.Stopped or ServiceState.Failed }) return;
                 }
             }
             catch (JsonRpcException exception) when (IsLost(exception))

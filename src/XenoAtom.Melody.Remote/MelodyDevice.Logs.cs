@@ -57,7 +57,7 @@ public sealed partial class MelodyDevice
         }
     }
 
-    /// <summary>Gives what an app writes and what System writes about it, as <see cref="FollowServiceAsync"/> does, until the app has ended.</summary>
+    /// <summary>Gives what an app writes and what System writes about it, as <see cref="FollowServiceAsync"/> does, until the app has ended and System does not start it again.</summary>
     /// <param name="app">The id of the app.</param>
     /// <param name="after">Only messages that were stored after this place.</param>
     /// <param name="cancellationToken">Ends the stream.</param>

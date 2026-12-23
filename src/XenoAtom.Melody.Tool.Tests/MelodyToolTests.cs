@@ -240,9 +240,10 @@ public sealed partial class MelodyToolTests
     }
 
     [TestMethod]
-    [DataRow(null, DisplayName = "It has done its work")]
-    [DataRow("The process was ended by the signal 11 (SIGSEGV).", DisplayName = "It crashes")]
-    public async Task ARunOfAnApp_EndsWithTheApp(string? failure)
+    [DataRow(ServiceState.Stopped, null, DisplayName = "It has done its work")]
+    [DataRow(ServiceState.Stopped, "The process was ended by the signal 11 (SIGSEGV).", DisplayName = "It crashes")]
+    [DataRow(ServiceState.Failed, "The process was ended by the signal 11 (SIGSEGV).", DisplayName = "It belongs to the target, and has crashed too often")]
+    public async Task ARunOfAnApp_EndsWithTheApp(ServiceState last, string? failure)
     {
         await using ToolHome home = await ToolHome.StartAsync();
         string folder = FakeDeploy.CreateService(home.Machine, "app");
@@ -253,7 +254,7 @@ public sealed partial class MelodyToolTests
         await Task.WhenAny(run, Task.Delay(500, TestContext.CancellationToken));
         Assert.IsFalse(run.IsCompleted, "The app still runs.");
 
-        home.Services.Sample = (ServiceState.Stopped, failure);
+        home.Services.Sample = (last, failure);
         home.Log.Add("test.sample", "Goodbye"); // The log can store a message after the end of its process.
         (int exitCode, string output, string error) = await run;
         Assert.AreEqual(failure is null ? 0 : 1, exitCode);
