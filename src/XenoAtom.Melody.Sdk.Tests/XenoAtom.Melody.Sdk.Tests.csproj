@@ -18,6 +18,7 @@
     <!-- Its service.json is compared with clock.service.json. -->
     <ProjectReference Include="..\..\samples\Clock\Clock.Service\Clock.Service.csproj" ReferenceOutputAssembly="false" />
     <AssemblyMetadata Include="ClockManifest" Value="$(MSBuildThisFileDirectory)..\..\samples\Clock\Clock.Service\bin\$(Configuration)\net11.0\service.json" />
+    <AssemblyMetadata Include="MelodySdkDirectory" Value="$(MSBuildThisFileDirectory)..\XenoAtom.Melody.Sdk\Sdk\" />
     <None Update="clock.service.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

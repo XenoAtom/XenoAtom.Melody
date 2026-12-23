@@ -43,10 +43,12 @@ public sealed class LoopWatch : IDisposable
     /// <param name="cancellationToken">Ends the wait.</param>
     /// <returns>The events that happened. Await it once.</returns>
     /// <remarks>One wait with <see cref="EpollEvents.Out"/> and one without can be open at the same time.</remarks>
+    /// <exception cref="ArgumentException"><paramref name="events"/> is <see cref="EpollEvents.None"/>.</exception>
     /// <exception cref="InvalidOperationException">The code does not run on the loop, or the same kind of wait is already open.</exception>
     /// <exception cref="ObjectDisposedException">The watch is disposed, before or during the wait.</exception>
     public ValueTask<EpollEvents> WaitAsync(EpollEvents events, CancellationToken cancellationToken = default)
     {
+        if (events == EpollEvents.None) throw new ArgumentException("A wait needs an event.", nameof(events));
         VerifyLoop();
         ObjectDisposedException.ThrowIf(_isDisposed, this);
         if (cancellationToken.IsCancellationRequested) return ValueTask.FromCanceled<EpollEvents>(cancellationToken);

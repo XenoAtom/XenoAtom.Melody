@@ -46,6 +46,7 @@ public sealed class ServiceAnalyzer : DiagnosticAnalyzer
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics { get; } =
     [
         Diagnostics.SeveralServices, Diagnostics.WrongParameter, Diagnostics.Blocks, Diagnostics.ContractNotDeclared, Diagnostics.ConditionNotDeclared, Diagnostics.InvalidName, Diagnostics.NotAService,
+        Diagnostics.CallBesideContract,
     ];
 
     /// <inheritdoc />
@@ -61,6 +62,7 @@ public sealed class ServiceAnalyzer : DiagnosticAnalyzer
             context.RegisterSymbolAction(AnalyzeType, SymbolKind.NamedType);
             if (isService) RegisterServiceCount(context);
             RegisterCalls(context, isService);
+            if (context.Compilation.Options.OutputKind == OutputKind.DynamicallyLinkedLibrary) context.RegisterOperationAction(AnalyzeCallBesideContract, OperationKind.Invocation, OperationKind.MethodReference);
         });
     }
 
@@ -123,6 +125,17 @@ public sealed class ServiceAnalyzer : DiagnosticAnalyzer
             if (member.Name is "Open" or "OpenIfAvailable" && SymbolEqualityComparer.Default.Equals(member.ContainingType, client)) AnalyzeOpen(context, call, services.Value);
             else if (member.Name == "SetConditionAsync" && SymbolEqualityComparer.Default.Equals(member.ContainingType, serviceContext)) AnalyzeSetCondition(context, call, services.Value);
         }, OperationKind.Invocation, OperationKind.PropertyReference);
+    }
+
+    /// <summary>
+    /// Finds a method beside a contract that calls it, such as an extension method. The SDK finds the permissions of a service in the references of its assemblies to the methods of others, and this is a method of the same assembly.
+    /// </summary>
+    private static void AnalyzeCallBesideContract(OperationAnalysisContext context)
+    {
+        IMethodSymbol method = context.Operation is IInvocationOperation call ? call.TargetMethod : ((IMethodReferenceOperation)context.Operation).Method;
+        if (method.ContainingType is not { TypeKind: TypeKind.Interface } contract || !SymbolEqualityComparer.Default.Equals(contract.ContainingAssembly, context.Compilation.Assembly)) return;
+        if (ServiceParser.FindAttribute(contract, "MelodyContractAttribute") is null || ServiceParser.GetName(ServiceParser.FindAttribute(method, "RequiresPermissionAttribute")) is not { } permission) return;
+        context.ReportDiagnostic(Diagnostic.Create(Diagnostics.CallBesideContract, context.Operation.Syntax.GetLocation(), $"{contract.Name}.{method.Name}", permission));
     }
 
     private static void AnalyzeOpen(OperationAnalysisContext context, IInvocationOperation call, ImmutableArray<INamedTypeSymbol> services)

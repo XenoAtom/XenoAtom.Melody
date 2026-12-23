@@ -172,7 +172,7 @@ public async Task Clock_IsSynchronizedWhenTheNetworkArrives()
 </Project>
 ```
 
-The file with the tests needs `using XenoAtom.Melody.Services.Testing;`. The class of a service is `internal`, and the tests see it when their project is called `Clock.Tests` or `Clock.Service.Tests`.
+The file with the tests needs `using XenoAtom.Melody.Services.Testing;`, and `using XenoAtom.JsonRpc;` for a [test of an error](#errors). The class of a service is `internal`, and the tests see it when their project is called `Clock.Tests` or `Clock.Service.Tests`.
 
 ```sh
 dotnet test samples/Clock/Clock.Tests
@@ -232,26 +232,28 @@ dotnet test samples/Clock/Clock.Tests
 | Failure | An exception in `RunInBackground` or in an `async void` method ends the process, and System starts it again: a service that starts again is better than half a service. An exception in a call ends only this call. |
 
 - **Do not wait for another service in `StartAsync`.** Use `RunInBackground`. The machine starts faster, and it works when the other service does not.
-- **A crash runs no code.** Nothing important may depend on `StopAsync`.
+- **Only a stop runs `StopAsync` and `Dispose`.** A crash, a failure and a start that failed do not. So nothing important may depend on them.
 - The process ends with the code 0 after a stop and 1 after a failure. It is 2 when somebody starts the program by hand, which only prints a hint.
 
 ## One Thread
 
 A service has one thread. **Two methods never run at the same time**: between two `await`, nothing else changes a field. Most services need no lock.
 
-The other side of it: code that takes long holds up everything else. This is a computation, a `Thread.Sleep`, or the synchronous access to a large file. Give it to `Task.Run`:
+The other side of it: code that takes long holds up everything else. This is a computation, a `Thread.Sleep`, or the synchronous access to a large file. Reading or writing a few KiB is fine. Give the rest to `Task.Run`:
 
 ```csharp
 byte[] hash = await Task.Run(() => ComputeHash(file), cancellationToken);
 _hashes.Add(name, hash);   // On the thread of the service again
 ```
 
-- Calls overlap at an `await`. So check a field again after an `await`, when another call can have changed it.
+- Calls overlap at an `await`. So check a field again after an `await`, when another call can have changed it. Two calls can also write the same file at the same time with `WriteAllTextAsync`, but not with `WriteAllText`.
 - Do not write `ConfigureAwait(false)` in the class of a service: the code after it is on another thread.
 - Something that blocks the service for 100 ms or more is a warning in the log. In a development image and in a test, it has the name of the method.
 - Use the parameter `TimeProvider`, or `context.Time`, for everything that waits: `Task.Delay(delay, time, cancellationToken)`. A test can then move the time.
 
 ## What a Service Asks For
+
+The service needs exactly one constructor that is `public`, `internal` or `protected internal`, so the generated code can create it. Other constructors are ignored.
 
 A constructor parameter can be:
 
@@ -268,13 +270,36 @@ The attributes of the class ask for the rest. A service gets nothing that it doe
 | Attribute | Meaning |
 | :--- | :--- |
 | `[MelodyService("id", Start = ServiceStart.Boot)]` | The id of the service. It starts with the machine, or with `ServiceStart.Demand`, the default, at the first call. |
-| `[UseStateDirectory]` | A private directory that stays when the service starts again or is updated: `context.StateDirectory` |
+| `[UseStateDirectory]` | A private directory that stays when the service starts again or is updated. See [Files That Stay](#files-that-stay). |
 | `[UseNetwork(Listen = [443])]` | The network of the machine, and the ports to listen on |
 | `[UseDevice("input", ReadWrite = true)]` | A class of devices |
 | `[UseKernelRight(KernelRight.SetTime)]` | One privilege of the kernel |
 | `[SetsCondition("clock.synchronized")]` | The service may set this condition with `context.SetConditionAsync` |
 | `[WaitFor("time.synchronized")]` | The service starts only when this condition is true. Rarely needed: a call to another service waits by itself. |
 | `[ServiceLimits(MemoryMiB = 64)]` | Also `Processes`, `CpuPercent` and `OpenFiles`. What is not set has the default of the image. |
+
+## Files That Stay
+
+With `[UseStateDirectory]` on the class, `context.StateDirectory` is the path of a directory that exists and belongs to this service only. Read your files in `StartAsync`, and write them when something changes, because a crash runs no code:
+
+```csharp
+private string CountFile => Path.Combine(context.StateDirectory, "count");
+
+public async Task StartAsync(CancellationToken cancellationToken)
+{
+    if (File.Exists(CountFile)) _count = long.Parse(await File.ReadAllTextAsync(CountFile, cancellationToken), CultureInfo.InvariantCulture);
+}
+
+private void SaveCount()
+{
+    // The rename replaces the file in one step. So a crash leaves the old number or the new one, never a half of it.
+    string temporary = CountFile + ".tmp";
+    File.WriteAllText(temporary, _count.ToString(CultureInfo.InvariantCulture));
+    File.Move(temporary, CountFile, overwrite: true);
+}
+```
+
+This is safe when the service crashes. After a loss of power, the last change can be missing or the file can be empty, so handle a file that you cannot read.
 
 ## Permissions
 
@@ -325,7 +350,9 @@ using (context.Melody.BeginGroup())
 return $"{await name}: {await now}";
 ```
 
-There must be no `await` inside of the `using`: the calls leave at its end, so it would wait for itself. The group notices this mistake, and its calls fail.
+- **The answers come together too.** A slow call holds back those of the others, also beyond their deadlines, so only put calls together that end soon.
+- Each call succeeds or fails alone. When one fails, the others have still happened.
+- There must be no `await` inside of the `using`: the calls leave at its end, so it would wait for itself. The group notices this mistake, and its calls fail.
 
 ### File descriptors
 
@@ -357,16 +384,22 @@ throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"There is no network '{n
 
 **Every other exception becomes `InternalError`.** The caller gets only a `Reference`, and the log of the service has the exception with the same reference. This is also true for the `JsonRpcException` of another service that your method called: catch it, and throw one that makes sense to your own caller.
 
+**The caller catches the same `JsonRpcException`**, with its `Code`, its `Message` and the missing `Permission`. So a test of a refusal is:
+
+```csharp
+IClock visitor = machine.Open<IClock>(permissions: []);
+JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => visitor.SetTimeAsync(time));
+Assert.AreEqual(JsonRpcErrorCodes.Denied, exception.Code);
+Assert.AreEqual("sample.clock/set", exception.Permission);
+```
+
 ## Versions of a Contract
 
 A contract can change freely until it is published. To publish it, write its description to `contracts/sample.clock.openrpc.json` in its project, and commit the file:
 
 ```sh
-dotnet build samples/Clock/Clock.Contracts
-dotnet build samples/Clock/Clock.Contracts --no-dependencies -p:UpdateContracts=true
+dotnet build samples/Clock/Clock.Contracts -p:UpdateContracts=true
 ```
-
-Without `--no-dependencies`, the second command also publishes the contracts of the projects that this one references.
 
 From then on, the build compares the interface with this file:
 
@@ -384,17 +417,29 @@ A new version is a second interface, `[MelodyContract("sample.clock", 2)]`. The 
 
 | `TestMachine` | What it does |
 | :--- | :--- |
-| `StartAsync<T>(provide: …)` | Starts the service, with objects that implement the contracts of its constructor |
+| `StartAsync<T>(provide: …)` | Starts the service, with objects that implement the contracts of its constructor. Without such contracts, it is `StartAsync<T>()`. |
 | `StartAsync<T>(TestMachineOptions)` | Also with another clock (`Time`), `StateDirectory`, `Descriptors`, `Version`, `IsDevelopment` and `Output` |
 | `Open<T>()` | A client with all permissions of the contract |
 | `Open<T>(permissions: ["sample.clock/set"])` | A client with only these. An empty list tests the refusal. |
 | `Open<T>(new ServiceCaller(…))` | A client that the service sees as this caller |
-| `WaitForConditionAsync`, `GetCondition` | The conditions that the service sets |
-| `RestartAsync` | Ends the service as a crash does, in the middle of its work, and starts it again |
+| `WaitForConditionAsync`, `GetCondition` | The conditions that the service sets; they become false when it stops, fails or restarts |
+| `RestartAsync` | Ends the service as a crash does, in the middle of its work, and starts it again. Its state directory and the descriptors that it kept are still there. |
 | `WaitForFailureAsync` | Waits until the service fails, and returns the exception |
 | `StopAsync` | Stops the service as a machine does |
 
 - The log of the service is in the output of the test.
+- Without `StateDirectory` in the options, each machine has an empty directory of its own, and deletes it at its end.
+- To test a stream value by value, use its enumerator:
+
+  ```csharp
+  await using IAsyncEnumerator<ClockState> states = clock.WatchStateAsync().GetAsyncEnumerator();
+  Assert.IsTrue(await states.MoveNextAsync());
+  Assert.IsFalse(states.Current.IsSynchronized);   // The state now
+  _network.GoOnline();
+  Assert.IsTrue(await states.MoveNextAsync());     // Waits for the change
+  Assert.IsTrue(states.Current.IsSynchronized);
+  ```
+
 - Nothing waits longer than 10 seconds, except in a debugger.
 - For a clock that stands still, add the package `Microsoft.Extensions.TimeProvider.Testing` and set `Time = new FakeTimeProvider(…)`.
 - Descriptors are real only on Linux. A test that opens files or devices needs a condition such as `[OSCondition(OperatingSystems.Linux)]`.
@@ -421,6 +466,7 @@ Send something larger as a stream, or as a descriptor of a file or of shared mem
 | `MEL005` | `SetConditionAsync` without `[SetsCondition]` |
 | `MEL006` | The name of a service, a contract or a condition is not valid |
 | `MEL007` | The class cannot be a service. The message says why. |
+| `MEL008` | A helper in the project of a contract calls a method of it that needs a permission. The build of a service does not see this call, so the helper belongs to a project of its own. |
 | `MEL101` | The project has the output type `MelodyService`, and no class with `[MelodyService]` |
 | `MEL102` | An attribute has an impossible value, such as the port 70000 |
 | `MEL103` | A contract has no description, because its project does not use the SDK |

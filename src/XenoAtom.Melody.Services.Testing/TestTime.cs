@@ -58,7 +58,13 @@ internal sealed class TestTime(ServiceLoop loop, TimeProvider time) : TimeProvid
         public ValueTask DisposeAsync()
         {
             Dispose();
-            return ValueTask.CompletedTask;
+            if (loop.IsCurrent) return ValueTask.CompletedTask;
+
+            // The underlying timer only posts. Its callback may still be running on the service loop.
+            var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return loop.TryPost(static state => ((TaskCompletionSource)state!).SetResult(), ended)
+                ? new ValueTask(Task.WhenAny(ended.Task, loop.Ended))
+                : ValueTask.CompletedTask;
         }
     }
 }

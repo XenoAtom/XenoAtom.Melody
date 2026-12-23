@@ -88,6 +88,20 @@ public sealed class GeneratorTests
         Assert.HasCount(2, Compiler.Generate("""namespace A { [MelodyService("a.b")] class S; } namespace B { [MelodyService("b.b")] class S; }"""));
 
     [TestMethod]
+    public async Task PrivateProtectedConstructor_IsNotUsed()
+    {
+        const string Code = """
+            [MelodyService("a.b")] class S
+            {
+                public S(ServiceContext context) { }
+                private protected S(string unused) { }
+            }
+            """;
+        Assert.IsEmpty(await Compiler.AnalyzeAsync(Code));
+        StringAssert.Contains(Assert.ContainsSingle(Compiler.Generate(Code)), "Create(global::XenoAtom.Melody.Services.ServiceContext context) => new(context)");
+    }
+
+    [TestMethod]
     public void Edit_ElsewhereInTheProject_WritesNothingAgain()
     {
         CSharpCompilation compilation = Compiler.Create("""[MelodyService("a.b")] class Small(Contracts.INetwork network) : Contracts.IClock { public Task<string> GetAsync(CancellationToken t) => Task.FromResult($"{network}"); }""");
