@@ -1,0 +1,336 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Runtime.CompilerServices;
+using System.Text;
+using XenoAtom.Melody.Services;
+
+namespace XenoAtom.Melody.Tests.Services;
+
+[TestClass]
+public sealed class BootPlanBuilderTests
+{
+    /// <summary>Twelve services, about as the image will have them once all plans for services are done.</summary>
+    [TestMethod]
+    [DataRow(BootPlan.FileName)]
+    [DataRow(ServicePolicy.FileName)]
+    public void TwelveServices_GiveTheCommittedFiles(string name)
+    {
+        (ImageDeclaration image, ServiceEntry[] services) = GetTwelveServices();
+        BootPlanResult result = BootPlanBuilder.Build(image, services.Reverse());
+        Assert.IsEmpty(result.Errors);
+        string json = name == BootPlan.FileName ? result.Plan!.ToJson() : result.Policy!.ToJson();
+
+        string expected = Path.Combine(GetFolder(), $"twelve.{name}");
+        if (Environment.GetEnvironmentVariable("MELODY_UPDATE_EXPECTED") == "1") File.WriteAllText(expected, json);
+        Assert.AreEqual(File.ReadAllText(expected).ReplaceLineEndings("\n"), json, $"When the change is right, write {expected} again with MELODY_UPDATE_EXPECTED=1.");
+
+        // System reads what the builder has written.
+        byte[] file = Encoding.UTF8.GetBytes(json);
+        Assert.AreEqual(json, name == BootPlan.FileName ? BootPlan.Parse(file).ToJson() : ServicePolicy.Parse(file).ToJson());
+    }
+
+    [TestMethod]
+    public void ContractThatNobodyOffers_IsRefused()
+    {
+        ServiceEntry client = Service("a.client", uses: [Uses("a.missing")]);
+        AssertErrors([Grant("a.client", 900, contracts: ["a.missing"])], [client], "PLAN001: a.client uses a.missing 1.0, and no service offers it.");
+    }
+
+    [TestMethod]
+    public void OptionalContractThatNobodyOffers_IsLeftOut()
+    {
+        BootPlanResult result = Build([Grant("a.client", 900)], [Service("a.client", uses: [Uses("a.missing") with { IsOptional = true }])]);
+        Assert.IsEmpty(result.Errors);
+        Assert.IsEmpty(GetRights(result, "a.client").Contracts);
+    }
+
+    [TestMethod]
+    public void ContractWithTwoProviders_IsRefused()
+    {
+        AssertErrors([Grant("a.one", 900), Grant("a.two", 901)], [Service("a.one", provides: [Provides("a.clock")]), Service("a.two", provides: [Provides("a.clock", "1.4")])],
+            "PLAN002: a.one and a.two offer the same contract a.clock 1.");
+        AssertErrors([Grant("a.one", 900)], [Service("a.one", provides: [Provides("melody.services")])], "PLAN002: melody.system and a.one offer the same contract melody.services 1.");
+        AssertErrors([Grant("a.one", 900), Grant("a.two", 901)], [Service("a.one") with { Manifest = Manifest("a.one") with { Sets = ["clock.ready"] } }, Service("a.two") with { Manifest = Manifest("a.two") with { Sets = ["clock.ready"] } }],
+            "PLAN002: a.one and a.two set the same condition clock.ready.");
+    }
+
+    [TestMethod]
+    public void TwoMajorVersions_AreTwoContracts()
+    {
+        BootPlanResult result = Build([Grant("a.one", 900), Grant("a.two", 901), Grant("a.client", 902, contracts: ["a.clock"])],
+            [Service("a.one", provides: [Provides("a.clock")]), Service("a.two", provides: [Provides("a.clock", "2.0")]), Service("a.client", uses: [Uses("a.clock", "2.0")])]);
+        Assert.IsEmpty(result.Errors);
+        Assert.AreEqual("a.two", result.Plan!.FindProvider("a.clock", 2, out _));
+        Assert.IsNull(result.Plan!.FindProvider("a.clock", 3, out _));
+    }
+
+    [TestMethod]
+    public void ServicesThatWaitForEachOther_AreRefused()
+    {
+        ServiceEntry a = new() { Path = "a", Manifest = Manifest("a.a") with { WaitFor = ["b.ready"], Sets = ["a.ready"] } };
+        ServiceEntry b = new() { Path = "b", Manifest = Manifest("a.b") with { WaitFor = ["a.ready"], Sets = ["b.ready"] } };
+        ServiceEntry c = new() { Path = "c", Manifest = Manifest("a.c") with { WaitFor = ["a.ready", "b.ready"] } };
+        AssertErrors([Grant("a.a", 900), Grant("a.b", 901), Grant("a.c", 902)], [a, b, c], "PLAN003: No service of this circle can start: a.a waits for b.ready of a.b, a.b waits for a.ready of a.a.");
+
+        ServiceEntry alone = new() { Path = "a", Manifest = Manifest("a.a") with { WaitFor = ["a.ready"], Sets = ["a.ready"] } };
+        AssertErrors([Grant("a.a", 900)], [alone], "PLAN003: No service of this circle can start: a.a waits for a.ready of a.a.");
+    }
+
+    [TestMethod]
+    [DataRow("contract", "the contract a.clock and the image does not grant it. If it should, its grant needs Contracts = [\"a.clock\"].")]
+    [DataRow("permission", "the permission set of a.clock and the image does not grant it. If it should, its grant needs Contracts = [\"a.clock:set\"].")]
+    [DataRow("device", "the devices of the class input and the image does not grant it. If it should, its grant needs Devices = [\"input\"].")]
+    [DataRow("write", "the devices of the class input, also to write, and the image does not grant it. If it should, its grant needs Devices = [\"input:write\"].")]
+    [DataRow("kernel", "the kernel right SetTime and the image does not grant it. If it should, its grant needs KernelRights = [KernelRight.SetTime].")]
+    [DataRow("network", "the network and the image does not grant it. If it should, its grant needs Network = true.")]
+    [DataRow("port", "the port 7701 and the image does not grant it. If it should, its grant needs ListenPorts = [7701].")]
+    public void WhatIsNotGranted_IsRefused(string what, string message)
+    {
+        (ServiceRequests request, ServiceRule grant) = what switch
+        {
+            "contract" => (new ServiceRequests { Contracts = [Uses("a.clock")] }, Grant("a.client", 900)),
+            "permission" => (new ServiceRequests { Contracts = [Uses("a.clock", permissions: ["set"])] }, Grant("a.client", 900, contracts: ["a.clock", "a.other:set"])),
+            "device" => (new ServiceRequests { Devices = [new DeviceRequest { Class = "input" }] }, Grant("a.client", 900) with { Devices = ["gpu"] }),
+            "write" => (new ServiceRequests { Devices = [new DeviceRequest { Class = "input", ReadWrite = true }] }, Grant("a.client", 900) with { Devices = ["input"] }),
+            "kernel" => (new ServiceRequests { Kernel = [KernelRight.SetTime] }, Grant("a.client", 900) with { KernelRights = [KernelRight.ReadKernelLog] }),
+            "network" => (new ServiceRequests { Network = new() }, Grant("a.client", 900)),
+            _ => (new ServiceRequests { Network = new() { Listen = [7700, 7701] } }, Grant("a.client", 900) with { ListenPorts = [7700] }),
+        };
+        ServiceEntry client = new() { Path = "client", Manifest = Manifest("a.client") with { Use = request } };
+        ServiceEntry clock = Service("a.clock", provides: [Provides("a.clock", permissions: ("set", PermissionLevel.Restricted))]);
+        AssertErrors([grant, Grant("a.clock", 901)], [client, clock], $"PLAN004: a.client asks for {message}");
+    }
+
+    [TestMethod]
+    [DataRow("1.3", "PLAN005: a.client needs a.clock 1.3, and a.clock offers 1.1.")]
+    [DataRow("2.0", "PLAN005: a.client needs a.clock 2.0, and a.clock offers 1.1.")]
+    public void ProviderThatIsTooOld_IsRefused(string version, string message) =>
+        AssertErrors([Grant("a.client", 900, contracts: ["a.clock"]), Grant("a.clock", 901)], [Service("a.client", uses: [Uses("a.clock", version)]), Service("a.clock", provides: [Provides("a.clock", "1.1")])], message);
+
+    [TestMethod]
+    public void OptionalContractOfAProviderThatIsTooOld_IsRefused()
+    {
+        // System compares only the major version, so the connection would open.
+        AssertErrors([Grant("a.client", 900, contracts: ["a.clock"]), Grant("a.clock", 901)],
+            [Service("a.client", uses: [Uses("a.clock", "1.3") with { IsOptional = true }]), Service("a.clock", provides: [Provides("a.clock", "1.1")])], "PLAN005: a.client needs a.clock 1.3, and a.clock offers 1.1.");
+    }
+
+    [TestMethod]
+    public void ConditionThatNobodySets_IsRefused() =>
+        AssertErrors([Grant("a.a", 900)], [new ServiceEntry { Path = "a", Manifest = Manifest("a.a") with { WaitFor = ["network.online"] } }], "PLAN006: a.a waits for network.online, and no service sets it.");
+
+    [TestMethod]
+    public void WrongGrant_IsRefused()
+    {
+        ServiceEntry a = Service("a.a"), b = Service("a.b");
+        AssertErrors([Grant("a.a", 900), Grant("a.x", 901)], [a], "PLAN007: There is a grant for 'a.x', which is not in the image.");
+        AssertErrors([Grant("a.a", 900), Grant("a.b", 900)], [a, b], "PLAN007: The grants for a.a and a.b have the same Uid 900.");
+        AssertErrors([Grant("a.a", 900), Grant("a.a", 901)], [a], "PLAN007: There are 2 grants for a.a.");
+        AssertErrors([Grant("a.a", 900)], [a, b], "PLAN007: a.b is in the image without a grant. It needs at least [assembly: Grant(\"a.b\", Uid = …)].");
+        AssertErrors([Grant("a.a", 0)], [a], "PLAN007: The grant for a.a is not valid: a.a has the user id 0. It has to be from 900 to 999.");
+        AssertErrors([Grant("a.a", 900) with { Contracts = ["a.b:set:read"] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the contract 'a.b:set:read'. It has to be a text such as 'melody.time' or 'melody.time:set'.");
+        AssertErrors([Grant("a.a", 900) with { Contracts = [null!] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the contract ''. It has to be a text such as 'melody.time' or 'melody.time:set'.");
+        AssertErrors([Grant("a.a", 900) with { Devices = ["input:read"] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the device 'input:read'. It has to be a text such as 'input' or 'input:write'.");
+        AssertErrors([Grant("a.a", 900) with { Devices = ["mouse"] }], [a], "PLAN007: The grant for a.a has the class of devices 'mouse', which does not exist. There are display, gpu, input.");
+        AssertErrors([Grant("a.a", 900) with { ListenPorts = [0] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the port 0. A port is a number from 1 to 65535.");
+        AssertErrors([Grant("a.a", 900) with { Limits = new() { MemoryMiB = 0 } }], [a], "PLAN007: The grant for a.a is not valid: The limit for memory is 0. It has to be greater than 0.");
+    }
+
+    [TestMethod]
+    public void WrongTarget_IsRefused()
+    {
+        ServiceEntry a = Service("a.a"), b = Service("a.b");
+        ServiceRule[] grants = [Grant("a.a", 900), Grant("a.b", 901)];
+        AssertErrors(grants, [a, b], "PLAN007: The target main has the service 'a.x', which is not in the image.", new ImageTarget("main", ["a.x"]) { IsDefault = true });
+        AssertErrors(grants, [a, b], "PLAN007: The target main includes the target 'other', which does not exist.", new ImageTarget("main", []) { IsDefault = true, Includes = ["other"] });
+        AssertErrors(grants, [a, b], "PLAN007: The target main requires a.b, which is not one of its services.", new ImageTarget("main", ["a.a"]) { IsDefault = true, Required = ["a.b"] });
+        AssertErrors(grants, [a, b], "PLAN007: The target main includes itself.", new ImageTarget("main", ["a.a"]) { IsDefault = true, Includes = ["main"] });
+        AssertErrors(grants, [a, b], "PLAN007: No target has IsDefault = true, so the machine would not know what to start.", new ImageTarget("main", ["a.a"]));
+        AssertErrors(grants, [a, b], "PLAN007: 'a.main' is not the name of a target. It has only letters from a to z, digits and hyphens, and starts with a letter.", new ImageTarget("a.main", ["a.a"]) { IsDefault = true });
+    }
+
+    [TestMethod]
+    [DataRow("melody.system")]
+    [DataRow("melody.init")]
+    [DataRow("melody.developer")]
+    public void IdOfTheSystem_IsRefused(string id) => AssertErrors([Grant(id, 900)], [Service(id)], $"PLAN007: No service can have the id {id}. It belongs to the system.");
+
+    [TestMethod]
+    public void TwoServicesWithTheSameId_AreRefused() => AssertErrors([Grant("a.a", 900)], [Service("a.a"), Service("a.a")], "PLAN007: The image has 2 services with the id a.a.");
+
+    [TestMethod]
+    public void AllMistakes_AreReported()
+    {
+        BootPlanResult result = Build([Grant("a.x", 900)], [Service("a.a", uses: [Uses("a.missing")])]);
+        CollectionAssert.AreEquivalent(new[] { "PLAN001", "PLAN007", "PLAN007" }, result.Errors.Select(static error => error.Code).ToArray());
+        Assert.IsNull(result.Plan);
+        Assert.IsNull(result.Policy);
+    }
+
+    [TestMethod]
+    public void ImageThatExtendsAnother_AddsToItsTargetsAndChangesTheDefault()
+    {
+        var image = new ImageDeclaration { Targets = [new("base", ["a.a"]) { Required = ["a.a"] }, new("desktop", []) { Includes = ["base"], IsDefault = true }], Grants = [Grant("a.a", 900)] };
+        var extension = new ImageDeclaration { Targets = [new("base", ["a.b"]) { IsDefault = true }], Grants = [Grant("a.b", 901)] };
+        BootPlanResult result = BootPlanBuilder.Build(image.Add(extension), [Service("a.a"), Service("a.b")]);
+        Assert.IsEmpty(result.Errors);
+        Assert.AreEqual("base", result.Plan!.DefaultTarget);
+        CollectionAssert.AreEqual(new[] { "a.a", "a.b" }, result.Plan.Targets["desktop"].Services);
+        CollectionAssert.AreEqual(new[] { "a.a" }, result.Plan.Targets["desktop"].Required);
+    }
+
+    [TestMethod]
+    public void Rights_AreWhatIsAskedForAndGranted()
+    {
+        ServiceEntry clock = Service("a.clock", provides: [Provides("a.clock", permissions: [("ask", PermissionLevel.Normal), ("read", PermissionLevel.Sensitive), ("set", PermissionLevel.Restricted)])]);
+        var asks = new ServiceRequests
+        {
+            Contracts = [Uses("a.clock", permissions: ["ask", "read"])],
+            Devices = [new() { Class = "input" }],
+            Kernel = [KernelRight.SetTime],
+            Network = new() { Listen = [7700] },
+        };
+        ServiceRule granted = Grant("a.client", 900, contracts: ["a.clock:read", "a.clock:set", "melody.services:power"]) with
+        {
+            Devices = ["input:write", "gpu"],
+            KernelRights = [KernelRight.ReadKernelLog, KernelRight.SetTime],
+            ListenPorts = [7700, 7701],
+            Limits = new() { MemoryMiB = 100, Processes = 10 },
+        };
+        ServiceEntry client = new() { Path = "client", Manifest = Manifest("a.client") with { Use = asks, Limits = new() { MemoryMiB = 50, Processes = 20 } } };
+        BootPlanResult result = Build([granted, Grant("a.clock", 901)], [client, clock]);
+        Assert.IsEmpty(result.Errors);
+
+        ServiceRights rights = GetRights(result, "a.client");
+        Assert.AreEqual(900u, rights.UserId);
+        ContractRight contract = rights.Contracts.Single();
+        Assert.AreEqual("a.clock", contract.Contract);
+        CollectionAssert.AreEqual(new[] { "ask", "read" }, contract.Permissions, "A harmless permission needs no grant, and one that is not asked for is not given.");
+        Assert.AreEqual(new DeviceRequest { Class = "input" }, rights.Devices.Single());
+        CollectionAssert.AreEqual(new[] { KernelRight.SetTime }, rights.Kernel);
+        CollectionAssert.AreEqual(new[] { 7700 }, rights.Network!.Listen);
+        Assert.IsFalse(rights.State);
+        Assert.AreEqual(new ResourceLimits { MemoryMiB = 50, Processes = 10, CpuPercent = 100, OpenFiles = 512 }, rights.Limits);
+
+        // System computes them again. A changed service cannot get more than the policy has.
+        ServiceRights changed = ServiceRights.Compute(result.Plan!, client.Manifest with { Use = asks with { Devices = [new() { Class = "gpu", ReadWrite = true }, new() { Class = "display" }], Network = new() { Listen = [80] } } }, result.Policy!.Find("a.client")!);
+        Assert.AreEqual(new DeviceRequest { Class = "gpu" }, changed.Devices.Single());
+        Assert.IsEmpty(changed.Network!.Listen);
+        Assert.ThrowsExactly<ArgumentException>(() => ServiceRights.Compute(result.Plan!, client.Manifest, result.Policy!.Find("a.clock")!));
+    }
+
+    [TestMethod]
+    [DataRow("\"format\": 1", "\"format\": 2", "boot-plan.json has the format 2.")]
+    [DataRow("\"defaultTarget\": \"main\"", "\"defaultTarget\": \"other\"", "The target 'other' does not exist.")]
+    [DataRow("\"path\": \"services/a.a\"", "\"path\": \"../a.a\"", "'../a.a' is not the path of a folder.")]
+    [DataRow("\"path\": \"services/a.a\"", "\"path\": \"\"", "'' is not the path of a folder.")]
+    [DataRow("\"id\": \"a.a\"", "\"id\": \"a\"", "'a' is not a valid name.")]
+    [DataRow("\"id\": \"a.a\"", "\"id\": \"a.b\"", "The target main has the service 'a.a', which does not exist.")]
+    [DataRow("\"start\": \"demand\"", "\"start\": 1", "boot-plan.json cannot be read")]
+    [DataRow("\"start\": \"demand\"", "\"start\": \"demand\", \"later\": true", "boot-plan.json cannot be read")]
+    public void WrongPlan_IsRefusedWithTheReason(string text, string replacement, string message)
+    {
+        string json = Build([Grant("a.a", 900)], [Service("a.a") with { Path = "services/a.a" }]).Plan!.ToJson();
+        Assert.Contains(text, json);
+        StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => BootPlan.Parse(Encoding.UTF8.GetBytes(json.Replace(text, replacement)))).Message, message);
+    }
+
+    [TestMethod]
+    [DataRow("\"format\": 2", "\"format\": 1", "policy.json has the format 1.")]
+    [DataRow("\"uid\": 900", "\"uid\": 0", "a.a has the user id 0.")]
+    [DataRow("\"uid\": 901", "\"uid\": 900", "Two rules have the user id 900.")]
+    [DataRow("\"id\": \"a.b\"", "\"id\": \"a.a\"", "The service a.a has two rules.")]
+    [DataRow("\"signer\": \"image\"", "\"signer\": \"me\"", "a.a has the unknown signer 'me'.")]
+    public void WrongPolicy_IsRefusedWithTheReason(string text, string replacement, string message)
+    {
+        string json = Build([Grant("a.a", 900), Grant("a.b", 901)], [Service("a.a"), Service("a.b")]).Policy!.ToJson();
+        Assert.Contains(text, json);
+        StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => ServicePolicy.Parse(Encoding.UTF8.GetBytes(json.Replace(text, replacement)))).Message, message);
+    }
+
+    private static ServiceRights GetRights(BootPlanResult result, string id) => ServiceRights.Compute(result.Plan!, result.Plan!.Find(id)!.Manifest, result.Policy!.Find(id)!);
+
+    private static void AssertErrors(ServiceRule[] grants, ServiceEntry[] services, string message, params ImageTarget[] targets)
+    {
+        BootPlanResult result = Build(grants, services, targets);
+        Assert.IsNull(result.Plan);
+        Assert.AreEqual(message, string.Join("\n", result.Errors.Select(static error => error.ToString())));
+    }
+
+    private static BootPlanResult Build(ServiceRule[] grants, ServiceEntry[] services, params ImageTarget[] targets) => BootPlanBuilder.Build(new ImageDeclaration
+    {
+        Grants = grants,
+        Targets = targets.Length > 0 ? targets : [new("main", [.. services.Select(static service => service.Id).Distinct()]) { IsDefault = true }],
+    }, services);
+
+    private static ServiceRule Grant(string id, int uid, string[]? contracts = null) => new() { Id = id, Uid = uid, Contracts = contracts ?? [] };
+
+    private static ServiceManifest Manifest(string id) => new() { Id = id, Version = "1.0.0", Entry = $"{id}.dll", Start = ServiceStart.Demand };
+
+    private static ServiceEntry Service(string id, ProvidedContract[]? provides = null, ContractRequest[]? uses = null) =>
+        new() { Path = $"services/{id}", Manifest = Manifest(id) with { Provides = provides ?? [], Use = new() { Contracts = uses ?? [] } } };
+
+    private static ContractVersion Version(string text) => ContractVersion.TryParse(text, out ContractVersion version) ? version : throw new ArgumentException(text);
+
+    private static ProvidedContract Provides(string contract, string version = "1.0", params (string Name, PermissionLevel Level)[] permissions) =>
+        new() { Contract = contract, Version = Version(version), Hash = "sha256:00", Permissions = new(permissions.ToDictionary(static item => item.Name, static item => item.Level), StringComparer.Ordinal) };
+
+    private static ContractRequest Uses(string contract, string version = "1.0", string[]? permissions = null) => new() { Contract = contract, Version = Version(version), Permissions = permissions ?? [] };
+
+    private static string GetFolder([CallerFilePath] string path = "") => Path.GetDirectoryName(path)!;
+
+    private static (ImageDeclaration, ServiceEntry[]) GetTwelveServices()
+    {
+        ServiceEntry[] services =
+        [
+            Boot("melody.log", new() { Kernel = [KernelRight.ReadKernelLog], State = true }, [Provides("melody.log", "1.2", ("add-source", PermissionLevel.Restricted), ("read", PermissionLevel.Sensitive))]),
+            Boot("melody.crash", new() { Contracts = [Uses("melody.services")], State = true }, [Provides("melody.crash", permissions: ("read", PermissionLevel.Sensitive))]),
+            Boot("melody.devices", new(), [Provides("melody.devices")], sets: ["devices.ready"]),
+            Demand("melody.storage", new(), [Provides("melody.storage", permissions: ("prepare", PermissionLevel.Restricted))]),
+            Boot("melody.network", new() { Contracts = [Uses("melody.devices")], Network = new() { Listen = [68, 546] } }, [Provides("melody.network")], waitFor: ["devices.ready"], sets: ["network.online"]),
+            Boot("melody.time", new() { Contracts = [Uses("melody.network")], Kernel = [KernelRight.SetTime], Network = new() }, [Provides("melody.time", permissions: ("set", PermissionLevel.Restricted))], sets: ["clock.synchronized"]),
+            Boot("melody.input", new() { Contracts = [Uses("melody.devices"), Uses("melody.services", permissions: ["power"])], Devices = [new() { Class = "input" }] }, [Provides("melody.input", permissions: ("read", PermissionLevel.Sensitive))], waitFor: ["devices.ready"]),
+            Boot("melody.display", new() { Contracts = [Uses("melody.input", permissions: ["read"])], Devices = [new() { Class = "display", ReadWrite = true }] }, [Provides("melody.display")], waitFor: ["devices.ready"]),
+            Boot("melody.dashboard", new() { Contracts = [Uses("melody.display"), Uses("melody.log", "1.1", ["read"]), Uses("melody.services", permissions: ["control"])] }, []),
+            Demand("melody.demo", new() { Contracts = [Uses("melody.display")], Devices = [new() { Class = "gpu", ReadWrite = true }] }, []),
+            Demand("melody.update", new() { Contracts = [Uses("melody.network"), Uses("melody.packages") with { IsOptional = true }], State = true }, [Provides("melody.update", permissions: ("install", PermissionLevel.Restricted))], waitFor: ["clock.synchronized", "network.online"]),
+            Boot("sample.clock", new() { Contracts = [Uses("melody.time", permissions: ["set"])] }, [Provides("sample.clock", "2.3")]) with { Path = "/melody/packages/sample.clock" },
+        ];
+        services[^2] = services[^2] with { Manifest = services[^2].Manifest with { Limits = new() { MemoryMiB = 200 } } };
+        var image = new ImageDeclaration
+        {
+            Targets =
+            [
+                new("rescue", ["melody.log", "melody.crash", "melody.devices", "melody.storage", "melody.input"]),
+                new("headless", ["melody.network", "melody.time", "melody.update"]) { Includes = ["rescue"], Required = ["melody.log"] },
+                new("desktop", ["melody.display", "melody.dashboard"]) { Includes = ["headless"], Required = ["melody.display"], IsDefault = true },
+                new("headless", ["sample.clock"]),
+            ],
+            Grants =
+            [
+                Grant("sample.clock", 912, ["melody.time:set"]),
+                Grant("melody.log", 901) with { KernelRights = [KernelRight.ReadKernelLog] },
+                Grant("melody.crash", 902, ["melody.services"]),
+                Grant("melody.devices", 903),
+                Grant("melody.storage", 904) with { Limits = new() { MemoryMiB = 64, OpenFiles = 64 } },
+                Grant("melody.network", 905, ["melody.devices"]) with { ListenPorts = [68, 546] },
+                Grant("melody.time", 906, ["melody.network"]) with { KernelRights = [KernelRight.SetTime], Network = true },
+                Grant("melody.update", 908, ["melody.network"]) with { Limits = new() { MemoryMiB = 256 } },
+                Grant("melody.display", 909, ["melody.input:read"]) with { Devices = ["display:write"], CreateScopes = ["app"], Limits = new() { MemoryMiB = 512, Processes = 64, CpuPercent = 200 } },
+                Grant("melody.input", 910, ["melody.devices", "melody.services:power"]) with { Devices = ["input"] },
+                Grant("melody.dashboard", 911, ["melody.display", "melody.log:read", "melody.services:control"]),
+                Grant("melody.demo", 913, ["melody.display"]) with { Devices = ["gpu:write"] },
+            ],
+        };
+        return (image, services);
+
+        static ServiceEntry Boot(string id, ServiceRequests use, ProvidedContract[] provides, string[]? waitFor = null, string[]? sets = null) => Create(id, ServiceStart.Boot, use, provides, waitFor, sets);
+
+        static ServiceEntry Demand(string id, ServiceRequests use, ProvidedContract[] provides, string[]? waitFor = null) => Create(id, ServiceStart.Demand, use, provides, waitFor, null);
+
+        static ServiceEntry Create(string id, ServiceStart start, ServiceRequests use, ProvidedContract[] provides, string[]? waitFor, string[]? sets) =>
+            new() { Path = $"services/{id}", Manifest = Manifest(id) with { Start = start, Use = use, Provides = provides, WaitFor = waitFor ?? [], Sets = sets ?? [] } };
+    }
+}

@@ -1,0 +1,425 @@
+{
+  "format": 1,
+  "defaultTarget": "desktop",
+  "targets": {
+    "desktop": {
+      "services": [
+        "melody.log",
+        "melody.crash",
+        "melody.devices",
+        "melody.storage",
+        "melody.input",
+        "melody.network",
+        "melody.time",
+        "melody.update",
+        "sample.clock",
+        "melody.display",
+        "melody.dashboard"
+      ],
+      "required": [
+        "melody.log",
+        "melody.display"
+      ]
+    },
+    "headless": {
+      "services": [
+        "melody.log",
+        "melody.crash",
+        "melody.devices",
+        "melody.storage",
+        "melody.input",
+        "melody.network",
+        "melody.time",
+        "melody.update",
+        "sample.clock"
+      ],
+      "required": [
+        "melody.log"
+      ]
+    },
+    "rescue": {
+      "services": [
+        "melody.log",
+        "melody.crash",
+        "melody.devices",
+        "melody.storage",
+        "melody.input"
+      ]
+    }
+  },
+  "services": [
+    {
+      "path": "services/melody.crash",
+      "service": {
+        "format": 1,
+        "id": "melody.crash",
+        "version": "1.0.0",
+        "entry": "melody.crash.dll",
+        "start": "boot",
+        "provides": [
+          {
+            "contract": "melody.crash",
+            "version": "1.0",
+            "hash": "sha256:00",
+            "permissions": {
+              "read": "sensitive"
+            }
+          }
+        ],
+        "use": {
+          "contracts": [
+            {
+              "contract": "melody.services",
+              "version": "1.0"
+            }
+          ],
+          "state": true
+        }
+      }
+    },
+    {
+      "path": "services/melody.dashboard",
+      "service": {
+        "format": 1,
+        "id": "melody.dashboard",
+        "version": "1.0.0",
+        "entry": "melody.dashboard.dll",
+        "start": "boot",
+        "use": {
+          "contracts": [
+            {
+              "contract": "melody.display",
+              "version": "1.0"
+            },
+            {
+              "contract": "melody.log",
+              "version": "1.1",
+              "permissions": [
+                "read"
+              ]
+            },
+            {
+              "contract": "melody.services",
+              "version": "1.0",
+              "permissions": [
+                "control"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "path": "services/melody.demo",
+      "service": {
+        "format": 1,
+        "id": "melody.demo",
+        "version": "1.0.0",
+        "entry": "melody.demo.dll",
+        "start": "demand",
+        "use": {
+          "contracts": [
+            {
+              "contract": "melody.display",
+              "version": "1.0"
+            }
+          ],
+          "devices": [
+            {
+              "class": "gpu",
+              "readWrite": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "path": "services/melody.devices",
+      "service": {
+        "format": 1,
+        "id": "melody.devices",
+        "version": "1.0.0",
+        "entry": "melody.devices.dll",
+        "start": "boot",
+        "provides": [
+          {
+            "contract": "melody.devices",
+            "version": "1.0",
+            "hash": "sha256:00"
+          }
+        ],
+        "sets": [
+          "devices.ready"
+        ]
+      }
+    },
+    {
+      "path": "services/melody.display",
+      "service": {
+        "format": 1,
+        "id": "melody.display",
+        "version": "1.0.0",
+        "entry": "melody.display.dll",
+        "start": "boot",
+        "provides": [
+          {
+            "contract": "melody.display",
+            "version": "1.0",
+            "hash": "sha256:00"
+          }
+        ],
+        "use": {
+          "contracts": [
+            {
+              "contract": "melody.input",
+              "version": "1.0",
+              "permissions": [
+                "read"
+              ]
+            }
+          ],
+          "devices": [
+            {
+              "class": "display",
+              "readWrite": true
+            }
+          ]
+        },
+        "waitFor": [
+          "devices.ready"
+        ]
+      }
+    },
+    {
+      "path": "services/melody.input",
+      "service": {
+        "format": 1,
+        "id": "melody.input",
+        "version": "1.0.0",
+        "entry": "melody.input.dll",
+        "start": "boot",
+        "provides": [
+          {
+            "contract": "melody.input",
+            "version": "1.0",
+            "hash": "sha256:00",
+            "permissions": {
+              "read": "sensitive"
+            }
+          }
+        ],
+        "use": {
+          "contracts": [
+            {
+              "contract": "melody.devices",
+              "version": "1.0"
+            },
+            {
+              "contract": "melody.services",
+              "version": "1.0",
+              "permissions": [
+                "power"
+              ]
+            }
+          ],
+          "devices": [
+            {
+              "class": "input"
+            }
+          ]
+        },
+        "waitFor": [
+          "devices.ready"
+        ]
+      }
+    },
+    {
+      "path": "services/melody.log",
+      "service": {
+        "format": 1,
+        "id": "melody.log",
+        "version": "1.0.0",
+        "entry": "melody.log.dll",
+        "start": "boot",
+        "provides": [
+          {
+            "contract": "melody.log",
+            "version": "1.2",
+            "hash": "sha256:00",
+            "permissions": {
+              "add-source": "restricted",
+              "read": "sensitive"
+            }
+          }
+        ],
+        "use": {
+          "kernel": [
+            "read-kernel-log"
+          ],
+          "state": true
+        }
+      }
+    },
+    {
+      "path": "services/melody.network",
+      "service": {
+        "format": 1,
+        "id": "melody.network",
+        "version": "1.0.0",
+        "entry": "melody.network.dll",
+        "start": "boot",
+        "provides": [
+          {
+            "contract": "melody.network",
+            "version": "1.0",
+            "hash": "sha256:00"
+          }
+        ],
+        "use": {
+          "contracts": [
+            {
+              "contract": "melody.devices",
+              "version": "1.0"
+            }
+          ],
+          "network": {
+            "listen": [
+              68,
+              546
+            ]
+          }
+        },
+        "waitFor": [
+          "devices.ready"
+        ],
+        "sets": [
+          "network.online"
+        ]
+      }
+    },
+    {
+      "path": "services/melody.storage",
+      "service": {
+        "format": 1,
+        "id": "melody.storage",
+        "version": "1.0.0",
+        "entry": "melody.storage.dll",
+        "start": "demand",
+        "provides": [
+          {
+            "contract": "melody.storage",
+            "version": "1.0",
+            "hash": "sha256:00",
+            "permissions": {
+              "prepare": "restricted"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "path": "services/melody.time",
+      "service": {
+        "format": 1,
+        "id": "melody.time",
+        "version": "1.0.0",
+        "entry": "melody.time.dll",
+        "start": "boot",
+        "provides": [
+          {
+            "contract": "melody.time",
+            "version": "1.0",
+            "hash": "sha256:00",
+            "permissions": {
+              "set": "restricted"
+            }
+          }
+        ],
+        "use": {
+          "contracts": [
+            {
+              "contract": "melody.network",
+              "version": "1.0"
+            }
+          ],
+          "kernel": [
+            "set-time"
+          ],
+          "network": {}
+        },
+        "sets": [
+          "clock.synchronized"
+        ]
+      }
+    },
+    {
+      "path": "services/melody.update",
+      "service": {
+        "format": 1,
+        "id": "melody.update",
+        "version": "1.0.0",
+        "entry": "melody.update.dll",
+        "start": "demand",
+        "provides": [
+          {
+            "contract": "melody.update",
+            "version": "1.0",
+            "hash": "sha256:00",
+            "permissions": {
+              "install": "restricted"
+            }
+          }
+        ],
+        "use": {
+          "contracts": [
+            {
+              "contract": "melody.network",
+              "version": "1.0"
+            },
+            {
+              "contract": "melody.packages",
+              "version": "1.0",
+              "optional": true
+            }
+          ],
+          "state": true
+        },
+        "waitFor": [
+          "clock.synchronized",
+          "network.online"
+        ],
+        "limits": {
+          "memoryMiB": 200
+        }
+      }
+    },
+    {
+      "path": "/melody/packages/sample.clock",
+      "service": {
+        "format": 1,
+        "id": "sample.clock",
+        "version": "1.0.0",
+        "entry": "sample.clock.dll",
+        "start": "boot",
+        "provides": [
+          {
+            "contract": "sample.clock",
+            "version": "2.3",
+            "hash": "sha256:00"
+          }
+        ],
+        "use": {
+          "contracts": [
+            {
+              "contract": "melody.time",
+              "version": "1.0",
+              "permissions": [
+                "set"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
