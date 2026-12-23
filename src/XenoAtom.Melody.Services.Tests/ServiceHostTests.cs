@@ -173,7 +173,7 @@ public sealed class ServiceHostTests
             UnixSocket.SendMsg(socket.Fd, Encoding.UTF8.GetBytes($$$"""{"jsonrpc":"2.0","id":{{{i}}},"method":"test.counter/do","params":{"what":"count and write much"}}"""), []).ThrowIfError("send");
         }
 
-        // The memory of a service must be enough for the answers to 128 connections of such a client. Here are 256 KiB of them, and those that are already in the socket.
+        // The memory of a service must be enough for the answers to all connections of such a client. Here are 64 KiB of them, the one that is being sent, and those that are already in the socket.
         ICounter counter = _machine.Connect();
         int count = 0, same = 0;
         while (same < 10)
@@ -183,7 +183,7 @@ public sealed class ServiceHostTests
             same = now > 0 && now == count ? same + 1 : 0;
             count = now;
         }
-        Assert.IsInRange(5, 12, count);
+        Assert.IsInRange(4, 7, count);
     }
 
     [TestMethod]

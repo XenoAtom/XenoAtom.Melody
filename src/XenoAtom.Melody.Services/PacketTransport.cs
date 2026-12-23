@@ -62,6 +62,7 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
         _socket = socket;
         _onReadable = OnReadable;
         MaxAttachments = maxAttachments;
+        share.ConnectionCount++;
         if (maxAttachments > 0) return;
 
         // A kernel before Linux 6.16 does not know this. There, a packet with descriptors ends the connection when it is received.
@@ -141,6 +142,7 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
             _received.SetResult(null);
         }
         _socket.Dispose();
+        _share.ConnectionCount--;
         if (_loop.IsCurrent) GoOnSending();
         _closed.TrySetResult();
     }

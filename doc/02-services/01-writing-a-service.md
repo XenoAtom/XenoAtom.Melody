@@ -473,7 +473,7 @@ string page = await book.ReadPageAsync(5);
 - **It ends with the process of the service.** Its calls then fail with `Unavailable`, and never go to the new process. Ask the contract, whose client goes on working, for a new object.
 - The methods can have the same attributes as those of a contract. `[RequiresPermission("write", …)]` in `IBook` is the permission `sample.library/write`.
 - To end an object from the service, call `JsonRpcConnection.Current!.CloseAsync(reason)` in one of its methods. The client gets the reason.
-- A client can open several connections to a service. When an object costs much, count those of each `ServiceCaller.Current.User`, and refuse one more with `Exhausted`.
+- A client can open several connections to a service, and have [256 connections and objects](#limits) in all. When an object costs much, count those of each `ServiceCaller.Current.User`, and refuse one more with `Exhausted`.
 
 ## Errors
 
@@ -673,10 +673,14 @@ using var swapchain = new MelodySwapchain(device, surface);
 | :--- | ---: |
 | One message: the parameters of a call, an answer, or one value of a stream | 64 KiB |
 | Open calls, open streams and objects of one connection | 256, 64, 64 |
+| Connections and objects of one client in one service, together | 256 |
+| Answers that one connection has not read | 64 KiB |
 | Calls in one group | 64 |
 | Descriptors in one message | 253 |
 
-Send something larger as a stream, or as a descriptor of a file or of shared memory.
+- Send something larger as a stream, or as a descriptor of a file or of shared memory.
+- One object more than a client can have fails with `Exhausted`, and the connection goes on. The service has already created the object, and gets its `DisposeAsync`.
+- When more answers wait for a client, the service reads no further call of this connection until half of them have left. So a client that reads nothing cannot use up the memory of the service, and nobody else waits for it.
 
 ## Errors of the Build
 

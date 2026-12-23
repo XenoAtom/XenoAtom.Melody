@@ -3,12 +3,13 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using XenoAtom.JsonRpc;
 
 namespace XenoAtom.Melody.Services;
 
 /// <summary>
 /// What one caller can use of each turn of a <see cref="ServiceLoop"/>. All its connections read within it, one after the other, and send the answers that have waited for a full socket.
-/// So a caller gets no more of the loop with many connections than with one.
+/// So a caller gets no more of the loop with many connections than with one. Their number has a limit too, because each one needs memory for the answers that the caller does not read.
 /// </summary>
 /// <remarks>Everything runs on the loop, except the constructor.</remarks>
 internal sealed class LoopShare
@@ -40,6 +41,16 @@ internal sealed class LoopShare
     }
 
     internal ServiceLoop Loop { get; }
+
+    /// <summary>Gets how many connections the caller can have, together with its objects, which have a connection each.</summary>
+    internal int MaxConnections { get; init; } = int.MaxValue;
+
+    /// <summary>Gets or sets how many of them are open. Only for <see cref="PacketTransport"/>.</summary>
+    internal int ConnectionCount { get; set; }
+
+    /// <summary>Gets why the caller cannot have one more connection, or <see langword="null"/> if it can.</summary>
+    internal JsonRpcException? GetRefusal() => ConnectionCount < MaxConnections ? null
+        : new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"This client has {MaxConnections} connections and objects of the service, and more are not possible. It must first dispose some of its objects.");
 
     /// <summary>Gets whether connections wait for their turn. A connection that becomes readable goes behind them.</summary>
     internal bool HasWaiting => _waiting.Count > 0;
