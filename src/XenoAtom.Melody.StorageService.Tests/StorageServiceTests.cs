@@ -30,7 +30,7 @@ public sealed class StorageServiceTests
     {
         string boot = _machine.AddDisk("vda"), other = _machine.AddDisk("sda", isReadOnly: true, model: "  Disk\t\n of ü somebody  ");
         _machine.AddDisk("sdb", model: null);
-        _machine.RunFrom(_machine.AddPartition(boot, "vda2", 64 * FakeMachine.MiB));
+        _machine.RunFrom(_machine.AddPartition(boot, "vda2", FakeMachine.MiB, 64 * FakeMachine.MiB));
         _machine.Write(other, 510, 0x55, 0xAA);
         _machine.AddDisk("sdc", 0); // A reader without a card.
         foreach (string name in new[] { "loop0", "ram0", "sr0", "nbd0" }) _machine.AddDisk(name);
@@ -87,6 +87,7 @@ public sealed class StorageServiceTests
         Assert.AreEqual(disk, (await storage.ListDisksAsync()).Single().Path);
         AssertOutput("The disk /dev/sdb is left out: /dev/sdb is gone");
         await AssertFailsAsync(StorageErrorCodes.DiskProtected, "it could be this one", storage.PrepareDiskAsync(disk, new PrepareOptions(EraseExisting: true)));
+        Assert.AreEqual(1, _output.Count(static line => line.Contains("/dev/sdb is left out", StringComparison.Ordinal)), "Once, although the disks were read again.");
     }
 
     [TestMethod]
@@ -141,7 +142,7 @@ public sealed class StorageServiceTests
     [DataRow("/dev/loop0")]
     public async Task Prepare_OnlyTakesADiskOfTheList(string path)
     {
-        _machine.AddPartition(_machine.AddDisk("sda"), "sda1", FakeMachine.Size);
+        _machine.AddPartition(_machine.AddDisk("sda"), "sda1", FakeMachine.MiB, 64 * FakeMachine.MiB);
         _machine.AddDisk("loop0");
         await using TestMachine machine = await StartAsync();
         await AssertFailsAsync(JsonRpcErrorCodes.NotFound, "There is no disk", machine.Open<IStorage>().PrepareDiskAsync(path, new PrepareOptions(EraseExisting: true)));
@@ -223,7 +224,35 @@ public sealed class StorageServiceTests
             await Task.Delay(1);
         }
         Assert.AreEqual(disk, (await answer).Single().Path);
+        Assert.AreEqual(1, _output.Count(static line => line.Contains("The devices are not known", StringComparison.Ordinal)), "Once for each reason.");
     }
+
+    [TestMethod]
+    public async Task PartitionThatCannotBeRead_DoesNotHideItsDisk()
+    {
+        string disk = _machine.AddDisk("sda");
+        _machine.RunFrom(_machine.AddPartition(disk, "sda1", FakeMachine.MiB, 64 * FakeMachine.MiB));
+        string lost = _machine.AddPartition(disk, "sda2", 65 * FakeMachine.MiB, 64 * FakeMachine.MiB);
+        DeviceEntry[] entries = [.. _machine.Entries, .. _machine.Entries.Where(static entry => entry.File == "sda1")]; // Also twice.
+        _machine.Remove(lost);
+        await using TestMachine machine = await StartAsync(entries);
+        Assert.IsTrue((await machine.Open<IStorage>().ListDisksAsync()).Single().IsBootDisk);
+        AssertOutput("The partition /dev/sda2 is left out: /dev/sda2 is gone");
+    }
+
+    [TestMethod]
+    public async Task PartitionWithoutItsDisk_IsNoDisk()
+    {
+        string disk = _machine.AddDisk("sda");
+        _machine.AddPartition(disk, "sda1", FakeMachine.MiB, 64 * FakeMachine.MiB);
+        _machine.Remove(disk);
+        await using TestMachine machine = await StartAsync();
+        Assert.IsEmpty(await machine.Open<IStorage>().ListDisksAsync());
+    }
+
+    [TestMethod]
+    public async Task ProgramThatIsMissing_IsAFailureOfTheProgram() =>
+        Assert.StartsWith("missing-program cannot be started: ", await new LinuxDiskMachine().RunAsync("missing-program", []));
 
     private async Task<TestMachine> StartAsync(DeviceEntry[]? entries = null, TimeProvider? time = null)
     {

@@ -398,13 +398,16 @@ Durable V1 needs ownership, symlinks, case sensitivity, atomic rename and `fsync
 The service `melody.storage` (`XenoAtom.Melody.StorageService`) is the only one that can partition and format a disk. No image starts it yet: PID 1 still does this work with `MelodyInstaller`. Four rules protect the data of a person, and in doubt the disk stays as it is:
 
 1. **Data is only erased with permission.** A disk that is not blank stays as it is without `EraseExisting`, which only a person can give, for one disk. Also with it, a disk with a system of Melody on it stays.
-2. **Blank means that every byte is zero.** The service reads the whole disk once, and meanwhile nobody can mount a part of it. A disk with a sector that cannot be read is not blank.
+2. **Blank means that every byte is zero.** The service reads the whole disk once, from the disk itself and not from a cache, and meanwhile nobody can mount a part of it. A disk with a sector that cannot be read is not blank.
 3. **The disk that Melody runs from is never partitioned.** Only its data partition is formatted, when that one is blank. When the service cannot find out which disk it is, it partitions none.
-4. **Damage is no reason to format.** A disk with a damaged GPT stays as it is, also with `EraseExisting`. A partition whose file system cannot be mounted has data like any other.
+4. **Damage is no reason to format.** A disk with a damaged GPT stays as it is, also with `EraseExisting`. So does one with only the protective MBR of a GPT. A partition whose file system cannot be mounted has data like any other.
 
-The service first writes the partition table, then creates each file system on a partition that is still blank. So a preparation that ended between two steps goes on the next time. One that ended in the middle of `mke2fs` has left data, and only `EraseExisting` starts it again.
+The service first writes the partition table, then creates each file system on a partition that is still blank. So a preparation that ended between two steps goes on the next time, when the table is exactly one that Melody writes and the rest of the disk is blank. One that ended in the middle of a file system has left data, and only `EraseExisting` starts it again. One that ended in the middle of the partition table, which takes a moment, has left a damaged GPT. By rule 4 Melody never touches that disk again, and a person has to erase its first and last MiB on another computer.
 
-The kernel does not know the new partitions before it reads the table again, which only root can ask for. So `mkfs.fat` and `mke2fs` get the whole disk with the offset of the partition. `mke2fs` runs with `nodiscard`: otherwise it first tells the disk to forget its content, and a wrong offset would take the partition table with it. Before each program, the service checks that the disk still has the table that it has written or checked, because a disk that was pulled out leaves its name to the next one.
+The kernel does not know the new partitions before it reads the table again, which only root can ask for. So `mkfs.fat` and `mke2fs` get the whole disk with the offset of the partition. `mke2fs` runs with `nodiscard`: otherwise it first tells the disk to forget its content, and a wrong offset would take the partition table with it. 
+A disk that is pulled out can leave its name to the next one. So the service keeps the disk open from the first check to the end, and the kernel gives the name to nobody else meanwhile. Before each program, it compares the number, the size and the table of the disk with those that it has checked.
+
+One disk can also have two names, for example with two cables, and the kernel does not know that both are the same. So a disk with the partition table of another one stays as it is. Two names of a disk without a GPT are not recognized.
 
 [^landlock]: [Linux Landlock configuration and ABI probing](https://docs.kernel.org/7.3/userspace-api/landlock.html#kernel-support).
 [^modules]: [Linux `finit_module` compression and version checks](https://man7.org/linux/man-pages/man2/finit_module.2.html).

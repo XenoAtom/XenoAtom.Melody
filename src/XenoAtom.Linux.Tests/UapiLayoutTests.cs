@@ -235,6 +235,7 @@ public sealed class UapiLayoutTests
 
         // Block-device ioctl encodings (linux/fs.h)
         Assert.AreEqual(0x0000125Eu, LinuxBlockDevice.BlkRoGet);
+        Assert.AreEqual(0x00000301u, LinuxBlockDevice.HdioGetGeo);
         Assert.AreEqual(0x0000125Fu, LinuxBlockDevice.BlkRrPart);
         Assert.AreEqual(0x00001261u, LinuxBlockDevice.BlkFlsBuf);
         Assert.AreEqual(0x00001268u, LinuxBlockDevice.BlkSszGet);

@@ -26,8 +26,8 @@ public interface IStorage
     /// Partitions and formats a disk for Melody, or only the data partition of the disk that Melody runs from, when that one is blank. Before it writes, it reads the whole disk or partition: without
     /// <see cref="PrepareOptions.EraseExisting"/>, a single byte that is not zero is enough to leave everything as it is. This can take minutes.
     /// <para>
-    /// The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when there is no such disk, with <see cref="StorageErrorCodes.DiskProtected"/> when the disk must stay as it is, and with
-    /// <see cref="StorageErrorCodes.PreparationFailed"/> when a step did not work. The message tells why.
+    /// The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when there is no such disk, with <see cref="JsonRpcErrorCodes.WrongState"/> while another call prepares one, with
+    /// <see cref="StorageErrorCodes.DiskProtected"/> when the disk must stay as it is, and with <see cref="StorageErrorCodes.PreparationFailed"/> when a step did not work. The message tells why.
     /// </para>
     /// </summary>
     /// <param name="disk">The disk, from <see cref="DiskInfo.Path"/>.</param>

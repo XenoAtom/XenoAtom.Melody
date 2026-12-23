@@ -38,10 +38,15 @@ public sealed class StorageServiceSandboxTests
         {
             SandboxMachine.Shell($"echo letter > {MountPoint}/letter && sync");
             await AssertProtectedAsync(storage, disk, "it is in use", eraseExisting: true);
+
+            // The programs too, when somebody mounts it after the check.
+            var linux = new LinuxDiskMachine();
+            Assert.IsNotNull(await linux.RunAsync("mke2fs", ["-t", "ext4", "-F", "-q", "-E", $"offset={65 * FakeMachine.MiB},nodiscard", disk.Path, "65536k"]));
+            Assert.IsNotNull(await linux.RunAsync("mkfs.fat", ["-F", "32", "-s", "1", "--offset", "2048", disk.Path, "65536"]));
         }
         finally { SandboxMachine.Shell($"umount {MountPoint}"); }
 
-        await AssertProtectedAsync(storage, disk, "it has a data partition of Melody with data", eraseExisting: false);
+        await AssertProtectedAsync(storage, disk, "it has the partitions of Melody, with data", eraseExisting: false);
         Mount(disk, 2, "ext4");
         Assert.AreEqual("letter", SandboxMachine.Shell($"cat {MountPoint}/letter; umount {MountPoint}"));
 
@@ -55,6 +60,66 @@ public sealed class StorageServiceSandboxTests
 
         await service.Process.StopAsync(default);
         Assert.AreEqual(0, (await service.WaitForExitAsync()).ExitCode);
+    }
+
+    [TestMethod]
+    public async Task DataThatIsNotInTheCacheOfTheDisk_IsFound()
+    {
+        using var machine = new SandboxMachine();
+        using var disk = new ScsiDisk("delay=0");
+        CreateTable(disk.Path, static (stream, bytes) => TestTable.Create(stream, bytes));
+
+        // Somebody has read the blank disk and still has it open. So its cache stays, and what is written to the partition is not in it.
+        await using FileStream reader = File.OpenRead(disk.Path);
+        await reader.CopyToAsync(Stream.Null);
+        SandboxMachine.Shell($"echo letter | dd of={disk.Path}2 bs=4096 seek=5000 conv=fsync,notrunc 2>/dev/null");
+        reader.Position = (65 * FakeMachine.MiB) + (5000 * 4096);
+        Assert.AreEqual(0, reader.ReadByte(), "The cache of the disk is old. Without that, this test shows nothing.");
+        await using SandboxedService service = await StartAsync(machine, disk);
+        await AssertProtectedAsync(await OpenAsync(service), disk, "it has the partitions of Melody, with data", eraseExisting: false);
+    }
+
+    [TestMethod]
+    public async Task DiskWithTwoNames_StaysAsItIs()
+    {
+        using var machine = new SandboxMachine();
+        using var disk = new ScsiDisk("delay=0 max_luns=2");
+        CreateTable(disk.Path, static (stream, bytes) => TestTable.Create(stream, bytes));
+        SandboxMachine.Shell($"blockdev --flushbufs {disk.Paths[1]} && blockdev --rereadpt {disk.Paths[1]} && mke2fs -q -t ext4 -F {disk.Paths[1]}2 && mkdir -p {MountPoint} && mount -t ext4 {disk.Paths[1]}2 {MountPoint}");
+        try
+        {
+            await using SandboxedService service = await StartAsync(machine, disk);
+            await AssertProtectedAsync(await OpenAsync(service), disk, $"it has the same partition table as {disk.Paths[1]}, so both can be one disk", eraseExisting: true);
+        }
+        finally { SandboxMachine.Shell($"umount {MountPoint}"); }
+    }
+
+    [TestMethod]
+    public async Task BootDisk_OnlyItsBlankDataPartitionIsFormatted()
+    {
+        using var machine = new SandboxMachine();
+        using var disk = new ScsiDisk("delay=0");
+        CreateTable(disk.Path, static (stream, bytes) => TestTable.CreateWithCopies(stream, bytes));
+        SandboxMachine.Shell($"mke2fs -q -t ext4 -F {disk.Path}2 && mkdir -p {MountPoint} && mount -t ext4 {disk.Path}2 {MountPoint}");
+        try
+        {
+            // No test can start Melody from this disk. So the code runs here, and gets the mounted partition as the place of the system.
+            var linux = new LinuxDiskMachine(MountPoint);
+            string name = Path.GetFileName(disk.Path);
+            DeviceEntry[] entries = [new("/devices/disk", "block", null, null, "sd", name), .. Enumerable.Range(1, 4).Select(number => new DeviceEntry($"/devices/disk/{name}{number}", "block", null, null, "sd", $"{name}{number}"))];
+            DiskList disks = DiskList.Read(entries, linux, static failure => Assert.Fail(failure));
+            Assert.IsTrue(disks.IsBootDiskKnown && disks.Disks.Single().IsBootDisk);
+            string before = GetHashes();
+            await new DiskPreparer(linux).PrepareAsync(disks, disks.Disks[0], eraseExisting: false, static _ => { }, default);
+            Assert.AreEqual(before, GetHashes(), "The table and the other partitions.");
+            SandboxMachine.Shell($"e2fsck -f -n {disk.Path}4");
+
+            DiskProtectedException exception = await Assert.ThrowsExactlyAsync<DiskProtectedException>(() => new DiskPreparer(linux).PrepareAsync(disks, disks.Disks[0], eraseExisting: true, static _ => { }, default));
+            Assert.Contains("its data partition has data", exception.Message);
+        }
+        finally { SandboxMachine.Shell($"umount {MountPoint}"); }
+
+        string GetHashes() => SandboxMachine.Shell($"sync; blockdev --flushbufs {disk.Path}; dd if={disk.Path} bs=1M count=1 2>/dev/null | sha256sum; tail -c 16896 {disk.Path} | sha256sum; sha256sum < {disk.Path}1; sha256sum < {disk.Path}3");
     }
 
     [TestMethod]
@@ -100,7 +165,11 @@ public sealed class StorageServiceSandboxTests
         using var disk = new ScsiDisk("delay=0");
         SandboxMachine.Shell($"mke2fs -q -t ext4 -F {disk.Path}");
         SandboxMachine.Shell($"mkdir -p {MountPoint} && mount -t ext4 {disk.Path} {MountPoint}");
-        try { Assert.AreEqual(new SystemDevice(IsKnown: true, new LinuxDiskMachine().GetFacts(disk.Path).Number), new LinuxDiskMachine(MountPoint).GetSystemDevice()); }
+        try
+        {
+            using OpenedDevice opened = new LinuxDiskMachine().OpenToRead(disk.Path);
+            Assert.AreEqual(new SystemDevice(IsKnown: true, opened.Facts.Number), new LinuxDiskMachine(MountPoint).GetSystemDevice());
+        }
         finally { SandboxMachine.Shell($"umount {MountPoint}"); }
 
         Assert.AreEqual(new SystemDevice(IsKnown: true, null), new LinuxDiskMachine("/run").GetSystemDevice(), "In memory.");
@@ -112,7 +181,7 @@ public sealed class StorageServiceSandboxTests
     {
         ServiceManifest manifest = ServiceManifest.Parse(await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "service.json")));
         SandboxedService service = machine.Spawn(manifest, new ServiceRule { Id = manifest.Id, Uid = 904, Devices = ["disks:write"], Programs = ["mkfs.fat", "mke2fs"], Limits = manifest.Limits });
-        service.Provide<IDevices>("melody.devices", new FakeDevices { Entries = [new DeviceEntry("/devices/disk", "block", "scsi_debug", null, "sd", Path.GetFileName(disk.Path))] });
+        service.Provide<IDevices>("melody.devices", new FakeDevices { Entries = [.. disk.Paths.Select(static (path, i) => new DeviceEntry($"/devices/disk{i}", "block", "scsi_debug", null, "sd", Path.GetFileName(path)))] });
         await service.StartAsync();
         return service;
     }
@@ -120,6 +189,13 @@ public sealed class StorageServiceSandboxTests
     private static Task<IStorage> OpenAsync(SandboxedService service) => service.OpenAsync<IStorage>("melody.storage", ["melody.storage/prepare"]);
 
     private static void Mount(ScsiDisk disk, int partition, string type) => SandboxMachine.Shell($"mkdir -p {MountPoint} && mount -t {type} {disk.Path}{partition} {MountPoint}");
+
+    /// <summary>Writes a table that the kernel then reads.</summary>
+    private static void CreateTable(string disk, Action<Stream, long> create)
+    {
+        using (var stream = new FileStream(disk, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite, bufferSize: 0)) create(stream, ScsiDisk.Bytes);
+        SandboxMachine.Shell($"sync && blockdev --rereadpt {disk}");
+    }
 
     private static async Task AssertProtectedAsync(IStorage storage, ScsiDisk disk, string reason, bool eraseExisting)
     {
@@ -141,14 +217,18 @@ public sealed class StorageServiceSandboxTests
         {
             // The kernel looks for the disk after the driver is there.
             SandboxMachine.Shell($"modprobe sd_mod && modprobe scsi_debug dev_size_mb={Bytes / FakeMachine.MiB} {options}");
-            string name = "";
-            Assert.IsTrue(SpinWait.SpinUntil(() => (name = SandboxMachine.Shell("ls /sys/bus/pseudo/drivers/scsi_debug/adapter0/host*/target*/*/block 2>/dev/null || true")).Length > 0, TimeSpan.FromSeconds(10)));
-            Path = $"/dev/{name}";
-            Assert.IsTrue(SpinWait.SpinUntil(() => File.Exists(Path), TimeSpan.FromSeconds(10)));
-            SandboxMachine.Shell($"chown 0:6 {Path} && chmod 660 {Path}"); // As melody.devices does it for the group of the disks.
+            int count = options.Contains("max_luns=2", StringComparison.Ordinal) ? 2 : 1;
+            string[] names = [];
+            Assert.IsTrue(SpinWait.SpinUntil(() => (names = SandboxMachine.Shell("cd /sys/bus/pseudo/drivers/scsi_debug/adapter0 && ls -d host*/target*/*/block/* 2>/dev/null || true").Split('\n', StringSplitOptions.RemoveEmptyEntries)).Length == count, TimeSpan.FromSeconds(10)));
+            Paths = [.. names.Select(static name => $"/dev/{System.IO.Path.GetFileName(name)}").Order(StringComparer.Ordinal)];
+            Assert.IsTrue(SpinWait.SpinUntil(() => Paths.All(File.Exists), TimeSpan.FromSeconds(10)));
+            foreach (string path in Paths) SandboxMachine.Shell($"chown 0:6 {path} && chmod 660 {path}"); // As melody.devices does it for the group of the disks.
         }
 
-        internal string Path { get; }
+        internal string Path => Paths[0];
+
+        /// <summary>Gets all names of the disk. With <c>max_luns=2</c>, it has two.</summary>
+        internal string[] Paths { get; }
 
         public void Dispose() => Assert.IsTrue(SpinWait.SpinUntil(static () => SandboxMachine.Shell("rmmod scsi_debug 2>/dev/null; [ -e /sys/module/scsi_debug ] && echo used || true").Length == 0, TimeSpan.FromSeconds(10)));
     }

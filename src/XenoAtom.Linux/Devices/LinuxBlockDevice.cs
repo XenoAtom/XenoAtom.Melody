@@ -6,12 +6,15 @@ namespace XenoAtom.Linux.Devices;
 
 /// <summary>
 /// Typed Linux block-device <c>ioctl(2)</c> helpers (<c>linux/fs.h</c>: <c>BLKGETSIZE64</c>,
-/// <c>BLKSSZGET</c>, <c>BLKROGET</c>, <c>BLKFLSBUF</c>, and <c>BLKRRPART</c>) for disk sizing, cache flushing,
+/// <c>BLKSSZGET</c>, <c>BLKROGET</c>, <c>BLKFLSBUF</c>, <c>BLKRRPART</c>, and <c>HDIO_GETGEO</c>) for disk sizing, cache flushing,
 /// and kernel partition-table re-reading on <c>x86_64</c> and <c>aarch64</c>.
 /// </summary>
 public static unsafe class LinuxBlockDevice
 {
     private const byte BlkIoctlType = 0x12;
+
+    /// <summary><c>HDIO_GETGEO</c> (<c>linux/hdreg.h</c>): query the geometry and the start of the device (<c>struct hd_geometry*</c>).</summary>
+    public const uint HdioGetGeo = 0x0301;
 
     /// <summary><c>BLKROGET</c> (<c>_IO(0x12, 94)</c>): query whether the device is read-only (<c>int*</c>).</summary>
     public static readonly uint BlkRoGet = LinuxIoctl.Io(BlkIoctlType, 94);
@@ -61,6 +64,19 @@ public static unsafe class LinuxBlockDevice
         int isReadOnly = 0;
         nint raw = LinuxSyscall.Syscall3(LinuxSyscallId.Ioctl, fd.RawFd, (nint)BlkRoGet, (nint)(&isReadOnly));
         return LinuxError.TryGetError(raw, out LinuxError err) ? err : LinuxResult<bool>.Success(isReadOnly != 0);
+    }
+
+    /// <summary>
+    /// Queries where the block device referenced by <paramref name="fd"/> begins on its disk via <c>HDIO_GETGEO</c>.
+    /// </summary>
+    /// <param name="fd">Open block device file descriptor.</param>
+    /// <returns>The first sector of 512 bytes, which is 0 for a whole disk, or a <see cref="LinuxError"/>. Some drivers do not know it.</returns>
+    public static LinuxResult<long> GetStartSector(BorrowedFd fd)
+    {
+        // struct hd_geometry: heads, sectors and cylinders of the disk in 4 bytes, then the start as an unsigned long.
+        long* geometry = stackalloc long[2];
+        nint raw = LinuxSyscall.Syscall3(LinuxSyscallId.Ioctl, fd.RawFd, (nint)HdioGetGeo, (nint)geometry);
+        return LinuxError.TryGetError(raw, out LinuxError err) ? err : LinuxResult<long>.Success(geometry[1]);
     }
 
     /// <summary>

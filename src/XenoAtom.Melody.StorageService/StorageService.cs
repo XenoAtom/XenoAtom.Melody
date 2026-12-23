@@ -26,6 +26,7 @@ internal sealed class StorageService(ServiceContext context, TimeProvider time, 
     private readonly HashSet<string> _withHiddenData = [];
     private DeviceEntry[] _devices = [];
     private DiskList _disks = DiskList.Empty;
+    private string[] _failures = [];
     private bool _isPreparing;
 
     /// <summary>Creates what the service needs from the kernel. A test replaces it.</summary>
@@ -110,12 +111,14 @@ internal sealed class StorageService(ServiceContext context, TimeProvider time, 
 
     private async Task WatchDevicesAsync(CancellationToken stopping)
     {
+        string? lastReason = null;
         while (true)
         {
             try
             {
                 await foreach (DeviceEntry[] entries in devices.WatchAsync("block", stopping))
                 {
+                    lastReason = null;
                     _devices = entries;
                     await ReadDisksAsync();
                 }
@@ -123,7 +126,8 @@ internal sealed class StorageService(ServiceContext context, TimeProvider time, 
             catch (JsonRpcException exception)
             {
                 // The end of this service would also end a program that formats a disk.
-                context.Log.Warn($"The devices are not known at the moment: {exception.Message}");
+                if (exception.Message != lastReason) context.Log.Warn($"The devices are not known at the moment: {exception.Message}");
+                lastReason = exception.Message;
             }
             await Task.Delay(s_retryDelay, time, stopping);
         }
@@ -138,7 +142,8 @@ internal sealed class StorageService(ServiceContext context, TimeProvider time, 
             DeviceEntry[] entries = _devices;
             var failures = new List<string>();
             _disks = await Task.Run(() => DiskList.Read(entries, _machine, failures.Add));
-            foreach (string failure in failures) context.Log.Warn(failure);
+            foreach (string failure in failures.Except(_failures)) context.Log.Warn(failure); // Once, and not again with each other device that comes or goes.
+            _failures = [.. failures];
 
             _withHiddenData.RemoveWhere(path => _disks.Find(path) is null);
             DiskInfo[] infos = [.. _disks.Disks.Select(disk => disk.ToInfo()).Select(info => info.Content == DiskContent.Blank && _withHiddenData.Contains(info.Path) ? info with { Content = DiskContent.Other } : info)];

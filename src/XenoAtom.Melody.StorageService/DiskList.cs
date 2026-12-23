@@ -14,7 +14,8 @@ namespace XenoAtom.Melody.StorageService;
 /// <param name="Partitions">The partitions that the kernel knows, by their device files.</param>
 /// <param name="IsBootDisk">Whether Melody runs from it.</param>
 /// <param name="Content">What is on it, one of <see cref="DiskContent"/>.</param>
-internal sealed record Disk(string Path, string Model, DeviceFacts Facts, IReadOnlyDictionary<string, DeviceFacts> Partitions, bool IsBootDisk, string Content)
+/// <param name="Table">The number in its GPT, which no other disk should have.</param>
+internal sealed record Disk(string Path, string Model, DeviceFacts Facts, IReadOnlyDictionary<string, DeviceFacts> Partitions, bool IsBootDisk, string Content, Guid? Table)
 {
     internal DiskInfo ToInfo() => new(Path, Model, Facts.Bytes, Facts.IsReadOnly, IsBootDisk, Content);
 }
@@ -47,11 +48,13 @@ internal sealed record DiskList(Disk[] Disks, bool IsBootDiskKnown)
             string path = $"/dev/{device.File}";
             try
             {
-                DeviceFacts facts = machine.GetFacts(path);
-                if (facts.Bytes == 0) continue; // A reader without a card.
-                Dictionary<string, DeviceFacts> partitions = parts[device.Path].Where(static part => part.File is not null).ToDictionary(static part => $"/dev/{part.File}", part => machine.GetFacts($"/dev/{part.File}"));
+                using OpenedDevice opened = machine.OpenToRead(path);
+                DeviceFacts facts = opened.Facts;
+                if (facts.Bytes == 0 || facts.StartSector > 0) continue; // A reader without a card, or a partition whose disk is not in the list yet.
+                Dictionary<string, DeviceFacts> partitions = ReadPartitions(parts[device.Path], machine, onFailure);
                 bool isBootDisk = system.Number is { } number && (facts.Number == number || partitions.Values.Any(partition => partition.Number == number));
-                disks.Add(new Disk(path, Clean(device.Name), facts, partitions, isBootDisk, ReadContent(path, facts, machine)));
+                (string content, Guid? table) = ReadContent(opened);
+                disks.Add(new Disk(path, Clean(device.Name), facts, partitions, isBootDisk, content, table));
             }
             catch (IOException exception)
             {
@@ -66,23 +69,43 @@ internal sealed record DiskList(Disk[] Disks, bool IsBootDiskKnown)
         return new DiskList([.. disks.Take(MaxDisks)], isKnown);
     }
 
-    private static string ReadContent(string path, DeviceFacts facts, IDiskMachine machine)
+    private static Dictionary<string, DeviceFacts> ReadPartitions(IEnumerable<DeviceEntry> devices, IDiskMachine machine, Action<string> onFailure)
+    {
+        var partitions = new Dictionary<string, DeviceFacts>();
+        foreach (DeviceEntry device in devices)
+        {
+            if (device.File is null) continue;
+            string path = $"/dev/{device.File}";
+            try
+            {
+                using OpenedDevice opened = machine.OpenToRead(path);
+                partitions[path] = opened.Facts;
+            }
+            catch (IOException exception)
+            {
+                onFailure($"The partition {path} is left out: {exception.Message}");
+            }
+        }
+        return partitions;
+    }
+
+    private static (string Content, Guid? Table) ReadContent(OpenedDevice disk)
     {
         try
         {
-            using Stream stream = machine.OpenToRead(path);
-            GptInspectionResult table = GptDiskFormatter.Inspect(stream, facts.Bytes);
-            return table.Kind switch
+            GptInspectionResult table = disk.ReadTable();
+            string content = table.Kind switch
             {
                 DiskPartitionTableKind.Blank => DiskContent.Blank,
                 DiskPartitionTableKind.Gpt when !table.PrimaryHeaderValid || !table.BackupHeaderValid => DiskContent.Damaged,
                 DiskPartitionTableKind.Gpt when table.HasMelodyLayout || table.HasStandaloneMelodyOsLayout => DiskContent.Melody,
                 _ => DiskContent.Other,
             };
+            return (content, table.DiskGuid);
         }
         catch (IOException)
         {
-            return DiskContent.Damaged;
+            return (DiskContent.Damaged, null);
         }
     }
 

@@ -6,18 +6,21 @@ using System.Security.Cryptography;
 
 namespace XenoAtom.Melody.StorageService.Tests;
 
-/// <summary>A disk in memory. Only the blocks that were written use some, so a large one costs nothing.</summary>
-internal sealed class FakeDisk(long bytes)
+/// <summary>The content of a disk, in memory. Only the blocks that were written use some, so a large one costs nothing.</summary>
+internal sealed class FakeDisk
 {
     private const int BlockSize = 4096;
 
+    /// <summary>A disk can give less than it was asked for. This is no part of a sector or of a block.</summary>
+    private const int MaxRead = 700_001;
+
     private readonly SortedDictionary<long, byte[]> _blocks = [];
 
-    private long Size => bytes;
-
-    /// <summary>Opens it.</summary>
-    /// <param name="badByte">The byte that cannot be read.</param>
-    internal Stream Open(long badByte) => new DiskStream(this, badByte);
+    /// <summary>Opens a part of it.</summary>
+    /// <param name="offset">Where the part begins.</param>
+    /// <param name="bytes">Its size.</param>
+    /// <param name="badByte">The byte of the part that cannot be read.</param>
+    internal Stream Open(long offset, long bytes, long badByte = long.MaxValue) => new DiskStream(this, offset, bytes, badByte);
 
     /// <summary>Gets a text that changes with each byte.</summary>
     internal string GetHash()
@@ -35,7 +38,7 @@ internal sealed class FakeDisk(long bytes)
         return Convert.ToHexString(hash.GetHashAndReset());
     }
 
-    private sealed class DiskStream(FakeDisk disk, long badByte) : Stream
+    private sealed class DiskStream(FakeDisk disk, long start, long bytes, long badByte) : Stream
     {
         public override bool CanRead => true;
 
@@ -43,7 +46,7 @@ internal sealed class FakeDisk(long bytes)
 
         public override bool CanWrite => true;
 
-        public override long Length { get; } = disk.Size;
+        public override long Length => bytes;
 
         public override long Position { get; set; }
 
@@ -53,15 +56,15 @@ internal sealed class FakeDisk(long bytes)
 
         public override int Read(Span<byte> buffer)
         {
-            buffer = buffer[..(int)Math.Clamp(Length - Position, 0, buffer.Length)];
+            buffer = buffer[..(int)Math.Clamp(Length - Position, 0, Math.Min(buffer.Length, MaxRead))];
             if (Position <= badByte && badByte < Position + buffer.Length) throw new IOException("Input/output error");
             buffer.Clear();
             lock (disk._blocks)
             {
                 for (int done = 0; done < buffer.Length;)
                 {
-                    int start = (int)((Position + done) % BlockSize), count = Math.Min(BlockSize - start, buffer.Length - done);
-                    if (disk._blocks.TryGetValue((Position + done) / BlockSize, out byte[]? block)) block.AsSpan(start, count).CopyTo(buffer[done..]);
+                    (long index, int first, int count) = Locate(done, buffer.Length);
+                    if (disk._blocks.TryGetValue(index, out byte[]? block)) block.AsSpan(first, count).CopyTo(buffer[done..]);
                     done += count;
                 }
             }
@@ -78,10 +81,9 @@ internal sealed class FakeDisk(long bytes)
             {
                 for (int done = 0; done < buffer.Length;)
                 {
-                    int start = (int)((Position + done) % BlockSize), count = Math.Min(BlockSize - start, buffer.Length - done);
-                    long index = (Position + done) / BlockSize;
+                    (long index, int first, int count) = Locate(done, buffer.Length);
                     if (!disk._blocks.TryGetValue(index, out byte[]? block)) disk._blocks.Add(index, block = new byte[BlockSize]);
-                    buffer.Slice(done, count).CopyTo(block.AsSpan(start));
+                    buffer.Slice(done, count).CopyTo(block.AsSpan(first));
                     done += count;
                 }
             }
@@ -93,5 +95,12 @@ internal sealed class FakeDisk(long bytes)
         }
 
         public override void SetLength(long value) => throw new NotSupportedException();
+
+        private (long Index, int First, int Count) Locate(int done, int length)
+        {
+            long position = start + Position + done;
+            int first = (int)(position % BlockSize);
+            return (position / BlockSize, first, Math.Min(BlockSize - first, length - done));
+        }
     }
 }
