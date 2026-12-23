@@ -110,7 +110,7 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
             DrawnPointer = card.DrawsPointer ? GetPointer(front) : null;
             FramePlan plan = await card.ShowAsync(image, DrawnPointer);
 
-            // The display has taken the image before. When the card has stopped to draw the pointer since then, the app has made no mistake, and creates its surface again.
+            // The display has taken the image before. When the card does not draw the pointer anymore since then, the app has made no mistake, and creates its surface again.
             if (plan.Way == FrameWay.None) throw new JsonRpcException(card.DrawsPointer ? JsonRpcErrorCodes.Unavailable : JsonRpcErrorCodes.InvalidParams, plan.Reason);
             if (plan != _plan) context.Log.Info($"The way to the screen: {plan.ToString()}");
             _plan = plan;
