@@ -99,7 +99,8 @@ public sealed class CopyTests : VmTest
             await vm.Console.WaitForAsync("Copy B of the system is on trial.");
             await vm.Console.WaitForAsync(new Regex(@"(?=.*Copy B of the system is the default one from now on\.).*DemoApp verification completed: PASS \(", RegexOptions.Singleline));
             SystemVersions system = await vm.Device.GetSystemAsync();
-            Assert.AreEqual(("B", "B", false), (system.Running, system.Default, system.LastTrial!.HasFailed));
+            // A trial that has worked is over.
+            Assert.AreEqual(("B", "B", null), (system.Running, system.Default, system.LastTrial));
             Assert.AreEqual(update.GenerationId, (await vm.Open<IDevlink>().GetDeviceAsync()).Generation);
             StringAssert.Matches(await vm.LogsAsync(), new Regex(@"melody\.grace_sec=50 .*melody\.esp="));
             Assert.Contains("Update of copy B, step 6 of 6", await vm.LogsAsync(-1));

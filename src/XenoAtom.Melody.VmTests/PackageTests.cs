@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using System.Text;
 using System.Text.RegularExpressions;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
@@ -67,7 +68,7 @@ public sealed partial class PackageTests : VmTest
         await InstallAsync(vm, TestPackages.Create(newer, "1.1.0", framework));
         await WaitForVersionAsync(probe, Newer);
 
-        PackageCandidate candidate = await vm.Device.CheckPackageAsync(TestPackages.Create(wrong, "1.2.0", framework));
+        PackageCandidate candidate = await CheckAsync(vm, TestPackages.Create(wrong, "1.2.0", framework));
         UpdateState state = await vm.Device.InstallPackageAsync(candidate.Sha256, Accept(candidate));
         TestContext.WriteLine(state.Error);
         Assert.AreEqual(DeploymentResult.Undone, state.Result);
@@ -96,7 +97,7 @@ public sealed partial class PackageTests : VmTest
                 // A machine that never confirms a start begins to repair itself.
                 await vm.Console.WaitForAsync("Confirmed active generation");
                 package ??= TestPackages.Create(newer, "1.1.0", await TestPackages.GetFrameworkAsync(vm.Device));
-                PackageCandidate candidate = await vm.Device.CheckPackageAsync(package);
+                PackageCandidate candidate = await CheckAsync(vm, package);
                 installation = vm.Device.InstallPackageAsync(candidate.Sha256, Accept(candidate), cancellationToken: cut.Token);
                 await vm.Console.WaitForAsync($"stops after the step '{step}'");
                 if (step == "applied") Assert.AreEqual(Newer, (await vm.Device.Open<IProbe>().GetVersionAsync()).Text, "System runs the new set, which is not named yet.");
@@ -123,7 +124,7 @@ public sealed partial class PackageTests : VmTest
         Assert.StartsWith("refused", await probe.TryAsync("bind-tcp", "7000"));
         string package = TestPackages.Create(newer, "1.1.0", await TestPackages.GetFrameworkAsync(vm.Device), static manifest => manifest with { Use = manifest.Use with { Network = new NetworkRequest { Listen = [7000] } } });
 
-        PackageCandidate candidate = await vm.Device.CheckPackageAsync(package);
+        PackageCandidate candidate = await CheckAsync(vm, package);
         TestContext.WriteLine(string.Join('\n', candidate.Check.Rights.Select(static right => $"{right.Name} {right.Level} {right.NeedsAcceptance}: {right.Description}")));
         Assert.IsTrue(candidate.Check.Rights.Single(static right => right.Name == "listen:7000").NeedsAcceptance);
         Assert.IsTrue(candidate.Check.Rights.Single(static right => right.Name == $"replace:{Probe}").NeedsAcceptance);
@@ -147,6 +148,9 @@ public sealed partial class PackageTests : VmTest
         VmImage update = await VmImage.BuildAsync("update");
         using VmDisk disk = await VmDisk.FromImageAsync(await VmImage.WithTestServices);
         await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, IsLongTest = true });
+
+        // The setup mode prepares the disk first, and has no packages.
+        await vm.Console.WaitForAsync("Confirmed active generation");
         IProbe probe = vm.Device.Open<IProbe>();
         ModuleFramework framework = await TestPackages.GetFrameworkAsync(vm.Device);
         await InstallAsync(vm, TestPackages.Create(newer, "1.1.0", framework));
@@ -179,16 +183,16 @@ public sealed partial class PackageTests : VmTest
         await using var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.set=melody.update:strict=1"] });
         ModuleFramework framework = await TestPackages.GetFrameworkAsync(vm.Device);
 
-        MelodyDeviceException unsigned = await Assert.ThrowsAsync<MelodyDeviceException>(() => vm.Device.CheckPackageAsync(TestPackages.Create(newer, "1.1.0", framework)));
+        MelodyDeviceException unsigned = await Assert.ThrowsAsync<MelodyDeviceException>(() => CheckAsync(vm, TestPackages.Create(newer, "1.1.0", framework)));
         TestContext.WriteLine(unsigned.Message);
         Assert.Contains("not signed", unsigned.Message);
 
-        MelodyDeviceException stranger = await Assert.ThrowsAsync<MelodyDeviceException>(() => vm.Device.CheckPackageAsync(TestPackages.Create(newer, "1.1.0", framework, owners: ["somebody-else"])));
+        MelodyDeviceException stranger = await Assert.ThrowsAsync<MelodyDeviceException>(() => CheckAsync(vm, TestPackages.Create(newer, "1.1.0", framework, owners: ["somebody-else"])));
         TestContext.WriteLine(stranger.Message);
         Assert.Contains("somebody-else", stranger.Message);
 
         // The owner is trusted, but not with kernel rights, nor with the place of a service of the image.
-        PackageCandidate kernel = await vm.Device.CheckPackageAsync(TestPackages.Create(newer, "1.1.0", framework, static manifest => manifest with { Use = manifest.Use with { Kernel = [KernelRight.SetTime] } }, [TestPackages.TrustedOwner]));
+        PackageCandidate kernel = await CheckAsync(vm, TestPackages.Create(newer, "1.1.0", framework, static manifest => manifest with { Use = manifest.Use with { Kernel = [KernelRight.SetTime] } }, [TestPackages.TrustedOwner]));
         string errors = string.Join(' ', kernel.Check.Errors);
         TestContext.WriteLine($"{kernel.Check.Source}: {errors}");
         Assert.Contains(PlanError.NotTrusted, errors);
@@ -214,6 +218,27 @@ public sealed partial class PackageTests : VmTest
         return folder;
     }
 
+    /// <summary>Sends a package and checks it. An internal error of melody.update comes with the warnings of its log, which the console does not show.</summary>
+    private static async Task<PackageCandidate> CheckAsync(MelodyVm vm, string path)
+    {
+        try
+        {
+            return await vm.Device.CheckPackageAsync(path);
+        }
+        catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.InternalError)
+        {
+            // An entry begins with its time, and the lines of its exception follow it.
+            var log = new StringBuilder();
+            bool isUpdate = false;
+            foreach (string line in (await vm.LogsAsync(warningsOnly: true)).Split('\n'))
+            {
+                if (line.StartsWith('[')) isUpdate = line.Contains("[melody.update]", StringComparison.Ordinal);
+                if (isUpdate) log.Append(line).Append('\n');
+            }
+            throw new AssertFailedException($"melody.update failed to check the package: {exception.Message}\n{log}", exception);
+        }
+    }
+
     /// <summary>Accepts all that a package asks for, as a person does after reading it.</summary>
     private static string[] Accept(PackageCandidate candidate) => [.. candidate.Check.Rights.Where(static right => right.NeedsAcceptance).Select(static right => right.Name)];
 
@@ -221,7 +246,7 @@ public sealed partial class PackageTests : VmTest
     private async Task InstallAsync(MelodyVm vm, string path)
     {
         var clock = Stopwatch.StartNew();
-        PackageCandidate candidate = await vm.Device.CheckPackageAsync(path);
+        PackageCandidate candidate = await CheckAsync(vm, path);
         TimeSpan checkTime = clock.Elapsed;
         Assert.IsEmpty(candidate.Check.Errors, string.Join(' ', candidate.Check.Errors));
         var steps = new List<string>();
