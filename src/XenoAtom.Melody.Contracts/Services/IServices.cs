@@ -35,6 +35,12 @@ public interface IServices
     [Idempotent]
     Task<BootTrace> GetBootTraceAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>Gets the contracts of the machine. Each provider describes its own ones: every connection answers <c>rpc.discover</c>.</summary>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The contracts, sorted by their name.</returns>
+    [Idempotent]
+    Task<ContractInfo[]> ListContractsAsync(CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Starts a service, also one that has failed too often, and waits until it is ready. It does nothing when the service runs. The call fails with
     /// <see cref="ServicesErrorCodes.StartFailed"/> and the reason when the service does not start.
@@ -140,9 +146,17 @@ public sealed record BootTrace(string Target, ServiceTrace[] Services);
 /// <param name="Ready">When it was ready, or <see langword="null"/>.</param>
 public sealed record ServiceTrace(string Service, string Reason, string RequestedBy, long Requested, long? Started, long? Ready);
 
+/// <summary>A contract that a service of the machine offers.</summary>
+/// <param name="Name">The name, such as <c>melody.time</c>.</param>
+/// <param name="Version">The version, such as <c>1.2</c>.</param>
+/// <param name="Provider">The id of the service, or <c>melody.system</c>.</param>
+/// <param name="Permissions">The permissions that some of its methods need.</param>
+public sealed record ContractInfo(string Name, string Version, string Provider, string[] Permissions);
+
 /// <summary>The types of <see cref="IServices"/>.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
 [JsonSerializable(typeof(ServiceStatus[]))]
 [JsonSerializable(typeof(ServiceExplanation))]
 [JsonSerializable(typeof(BootTrace))]
+[JsonSerializable(typeof(ContractInfo[]))]
 public sealed partial class ServicesJson : JsonSerializerContext;

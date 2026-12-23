@@ -5,6 +5,7 @@
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
 using XenoAtom.Logging;
+using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Services.Control;
 
@@ -128,6 +129,14 @@ internal sealed class ConnectionBroker : IDisposable
         else
             Connect(new Connection(client, contract, major, caller, end), provider);
     }
+
+    /// <summary>Gets the contracts that somebody can open now, sorted by their name.</summary>
+    internal ContractInfo[] ListContracts() =>
+    [
+        .. _plan.GetContracts().Where(offer => offer.Provider != SystemContracts.Provider || _own.ContainsKey((offer.Contract.Contract, offer.Contract.Version.Major)))
+            .Select(static offer => new ContractInfo(offer.Contract.Contract, offer.Contract.Version.ToString(), offer.Provider, [.. offer.Contract.Permissions.Keys.Order(StringComparer.Ordinal)]))
+            .OrderBy(static contract => contract.Name, StringComparer.Ordinal).ThenBy(static contract => contract.Version, StringComparer.Ordinal),
+    ];
 
     /// <summary>Gets how many connections wait for a provider.</summary>
     internal int GetWaitingCount(string provider) => _connections.TryGetValue(provider, out List<Connection>? connections) ? connections.Count(static connection => connection.IsWaiting) : 0;

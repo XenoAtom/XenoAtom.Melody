@@ -367,6 +367,10 @@ public sealed class ConnectionBrokerTests
         await using var machine = new Machine(isReal);
         IServices services = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, [])));
         Assert.AreEqual(Log, (await services.ListAsync()).Single().Id);
+        ContractInfo[] contracts = await services.ListContractsAsync();
+        CollectionAssert.AreEqual(new[] { $"{Log} {Log}", "melody.services melody.system" }, contracts.Select(static contract => $"{contract.Name} {contract.Provider}").ToArray());
+        Assert.AreEqual("1.0", contracts[1].Version);
+        CollectionAssert.AreEqual(new[] { "control", "power" }, contracts[1].Permissions);
 
         // Everybody can look, but not change anything.
         foreach (Func<Task> call in new Func<Task>[] { () => services.StartAsync(Log), () => services.StopAsync(Log), () => services.RestartAsync(Log), () => services.PowerOffAsync(), () => services.RebootAsync() })

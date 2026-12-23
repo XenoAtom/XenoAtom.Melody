@@ -88,8 +88,8 @@ public interface IDevlink
     [Idempotent] Task<DeviceInfo> GetDeviceAsync(CancellationToken cancellationToken = default);
     [Idempotent] Task<string[]> GetMissingFilesAsync(string[] hashes, CancellationToken cancellationToken = default);
 
-    /// <summary>Opens a file that came with PUT /files, only to read.</summary>
-    [RequiresPermission("files", PermissionLevel.Restricted), Idempotent]
+    /// <summary>Opens a file that came with PUT /files, only to read. For System, and later for the installer.</summary>
+    [RequiresPermission("files", PermissionLevel.Restricted), Idempotent]   // Has a slash in a grant: "melody.devlink/files"
     Task<OwnedFd> OpenFileAsync(string sha256, CancellationToken cancellationToken = default);
 
     /// <summary>Says to the other tools who works with this machine.</summary>
@@ -112,14 +112,16 @@ public interface IDeploy
 {
     Task<int> StartAsync(DeploymentRequest request, CancellationToken cancellationToken = default);
     [Idempotent] IAsyncEnumerable<DeploymentState> WatchAsync(int deployment, CancellationToken cancellationToken = default);
-    Task ConfirmAsync(int deployment, CancellationToken cancellationToken = default);
-    Task RemoveAsync(string service, CancellationToken cancellationToken = default);     // The installed version returns
+    [Idempotent] Task ConfirmAsync(int deployment, CancellationToken cancellationToken = default);
+    Task<int> RemoveAsync(string service, CancellationToken cancellationToken = default);     // The installed version returns, as a deployment too
+    [Idempotent] Task<DeploymentState[]> ListAsync(CancellationToken cancellationToken = default);
 }   // Each method: [RequiresPermission("deploy", PermissionLevel.Development)]
 
-public sealed record DeploymentRequest(DeploymentKind Kind, string Id, DeployedFile[] Files);
+public sealed record DeploymentRequest(DeploymentKind Kind, string Id, DeployedFile[] Files, string Owner);
 public enum DeploymentKind { Service, Generation }
 public sealed record DeployedFile(string Path, string Sha256, long Length);
-public sealed record DeploymentState(int Id, DeploymentResult Result, string Step, string? Error, LogEntry[] Messages, string? CrashReport);   // The last 16 KiB of messages, and the id for ICrash
+public sealed record DeploymentState(int Id, DeploymentKind Kind, string Target, DeploymentResult Result, string Step, string? Error,
+    string? MissingGrant, LogEntry[] Messages, string? CrashReport);   // The last 16 KiB of messages, and the id for ICrash
 public enum DeploymentResult { Running, Done, Undone }
 ```
 
@@ -152,9 +154,9 @@ sequenceDiagram
 **System itself** (`Kind = Generation`): the files go to `/melody/bin/gen-<id>`, and its shared framework to `/melody/shared/XenoAtom.Melody.App/<version>`, where PID 1 already looks for the frameworks of such generations. The new generation belongs to the image that runs (plan 9). System calls `StartGenerationAsync` (plan 6), and when it does not start, PID 1 takes the previous one. Before System writes a generation, it deletes the earlier deployed ones and their frameworks, except the one that runs and the previous one. Nothing else deletes them as long as their image is on the disk. The builder gets the command `generation`, which writes only these two folders.
 
 > [!IMPORTANT]
-> **.NET ignores a changed assembly silently.** When a service brings an assembly that the shared framework has too, .NET takes the copy with the higher version, and with equal versions the one of the framework. This was tried. Two builds during development have equal versions. So the tool compares hashes: an identical file is left out, and for a different one it writes `"fileVersion": "65535.0.0.0"` in the `.deps.json` of the service. Then .NET takes the changed copy.
+> **.NET ignores a changed assembly silently.** When a service brings an assembly that the shared framework has too, .NET takes the copy with the higher version, and with equal versions the one of the framework. This was tried. Two builds during development have equal versions. So the tool compares hashes: an identical file is left out, and for a different one it writes the versions `65535.0.0.0` in the `.deps.json` of the service. Then .NET takes the changed copy.
 
-The code that prepares the files of a module (`PackFrameworkDependentModule`: leaves out what the framework has, rewrites `.runtimeconfig.json` and `.deps.json`) moves to `XenoAtom.Melody/Services/ModuleFiles.cs`, without `InitramfsBuilder`, so that the builder and the tool use the same.
+The code that prepares the files of a module (`PackFrameworkDependentModule`: leaves out what the framework has, rewrites `.runtimeconfig.json` and `.deps.json`) moves to `XenoAtom.Melody/Services/Image/ModuleFiles.cs`, without `InitramfsBuilder`, so that the builder and the tool use the same.
 
 ### The command `melody`
 
@@ -234,7 +236,7 @@ The test without a network card (plan 7) and those that look at the time before 
 ## Steps
 
 - [ ] 1. **Common types.** `DevelopmentImageAttribute`, `PLAN009`, `KernelRight.ReadPairing`, the contracts `IDevlink`, `IDeploy` and `ISelfHost`, `XenoAtom.Melody.Image.Development`, `ModuleFiles`.
-- [ ] 2. **Keys and pairing.** `PairingFile` in `XenoAtom.Melody/Services/`, `DeviceStore` and `PcKey` in `XenoAtom.Melody.Remote`, `-fw_cfg` in `QemuProfileBuilder`, the descriptor `pairing` in System. On Windows load the key from its PFX file: a key that exists only in memory does not work for a TLS client.
+- [ ] 2. **Keys and pairing.** `PairingFile` in `XenoAtom.Melody/Services/Devlink/`, `DeviceStore` and `PcKey` in `XenoAtom.Melody.Remote`, `-fw_cfg` in `QemuProfileBuilder`, the descriptor `pairing` in System. On Windows load the key from its PFX file: a key that exists only in memory does not work for a TLS client.
 - [ ] 3. **`XenoAtom.Melody.DevlinkService`**, and Kestrel in the image.
 - [ ] 4. **`XenoAtom.Melody.Remote`:** `MelodyDevice`, upload, `DeployAsync` with new connection and confirmation. Its provider returns a `JsonRpcConnection` that opens the WebSocket itself (`XenoAtom.JsonRpc` 0.4.0). The function that opens it tries again until it works, first after 50 ms and later once a second, so a call waits for a machine that still boots until its own deadline. Only a refusal, such as another key, ends it at once: with an error that has a code. Then `vm.Open<T>()` uses it.
 - [ ] 5. **Deployment in System:** `DeploymentManager` with the steps above, first without Linux calls and with a fake clock, then the folder in memory, and generations. The builder command `generation`.

@@ -36,6 +36,8 @@ internal sealed class ServicesService : IServices
 
     public Task<BootTrace> GetBootTraceAsync(CancellationToken cancellationToken) => Task.FromResult(_manager.GetBootTrace());
 
+    public Task<ContractInfo[]> ListContractsAsync(CancellationToken cancellationToken) => Task.FromResult(_broker.ListContracts());
+
     public Task StartAsync(string service, CancellationToken cancellationToken) => _manager.StartAsync(service, ServiceCaller.Current.Component, cancellationToken);
 
     public Task StopAsync(string service, CancellationToken cancellationToken) => _manager.StopAsync(service, cancellationToken);

@@ -14,14 +14,28 @@ public sealed class SystemContractsTests
 {
     /// <summary>The build of the image has no <c>service.json</c> of System. It trusts this list.</summary>
     [TestMethod]
-    public void List_IsWhatTheContractsSay()
+    public void Lists_AreWhatTheContractsSay()
     {
-        Type[] contracts = [typeof(IServices)];
-        Assert.HasCount(contracts.Length, SystemContracts.All);
+        AssertList(SystemContracts.All, typeof(IServices));
+        AssertList(SystemContracts.Development, typeof(IDeploy), typeof(ISelfHost));
+    }
+
+    /// <summary>Whoever deploys can replace System, so each method needs the permission.</summary>
+    [TestMethod]
+    [DataRow(typeof(IDeploy))]
+    [DataRow(typeof(ISelfHost))]
+    public void ContractForDevelopers_HasNoFreeMethod(Type type)
+    {
+        foreach (MethodInfo method in type.GetMethods()) Assert.AreEqual(PermissionLevel.Development, method.GetCustomAttribute<RequiresPermissionAttribute>()?.Level, method.Name);
+    }
+
+    private static void AssertList(ProvidedContract[] list, params Type[] contracts)
+    {
+        Assert.HasCount(contracts.Length, list);
         foreach (Type type in contracts)
         {
             var contract = type.GetCustomAttribute<MelodyContractAttribute>()!;
-            ProvidedContract provided = SystemContracts.All.Single(item => item.Contract == contract.Name);
+            ProvidedContract provided = list.Single(item => item.Contract == contract.Name);
             Assert.AreEqual(new ContractVersion(contract.Version, contract.Minor), provided.Version);
             string[] permissions =
             [
