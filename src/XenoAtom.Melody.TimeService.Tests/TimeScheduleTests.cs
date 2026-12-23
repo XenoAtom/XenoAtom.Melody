@@ -130,6 +130,27 @@ public sealed class TimeScheduleTests
     }
 
     [TestMethod]
+    public void NetworkThatComesAndGoes_IsNoFloodWithoutAnAnswerEither()
+    {
+        int count = 0;
+        for (int i = 0; i < 6400; i++)
+        {
+            _schedule.SetNetwork(i % 2 == 0, i % 3 == 0 ? [s_a] : [s_b]);
+            if (_schedule.GetNext(out _) is not null) count++;
+            _time.Advance(TimeSpan.FromMilliseconds(100));
+        }
+        Assert.IsInRange(10, 50, count); // In more than ten minutes
+
+        // It is quiet again.
+        _schedule.SetNetwork(true, [s_a]);
+        _time.Advance(TimeSpan.FromSeconds(64));
+        AssertAsks(s_a);
+        _schedule.SetNetwork(false, [s_a]);
+        _schedule.SetNetwork(true, [s_a]);
+        AssertAsks(s_a);
+    }
+
+    [TestMethod]
     public void ServerThatRefuses_IsLeftAloneForAnHour()
     {
         _schedule.SetNetwork(true, [s_a, s_b]);

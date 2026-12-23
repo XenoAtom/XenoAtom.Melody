@@ -115,7 +115,7 @@ The machine never waits for it. Without a network, or without an answer, everyth
 | The clock is wrong by more than 128 ms | It jumps to the right time. The log has the old and the new time. When the clock was synchronized before, this needs [a second answer](#which-answers-count-1). |
 | The clock is wrong by less | It runs a little faster or slower, until most of the difference is gone after some minutes. |
 | After an answer | The clock is synchronized. The next question comes after 64 s, then after twice the time, up to 2,048 s. After a jump it is 64 s again. |
-| No answer, or one that is refused | The next server is asked at once. When all have failed, they are asked again after 1, 2, 4 … 60 s, or at once when the network comes back. |
+| No answer, or one that is refused | The next server is asked at once. When all have failed, they are asked again after 1, 2, 4 … 60 s, or at once when the network comes back. After five changes of the network in 64 s, the next question waits for the end of this time. |
 | A server does not want to be asked (`RATE`, `DENY`, `RSTR`) | It is left alone for an hour. |
 | The service starts again | The clock is not touched, and it is synchronized again at once if it was before. |
 | Somebody sets the time | It counts until the next answer. The servers are asked at once. |
@@ -139,7 +139,7 @@ The log has one warning for each server and reason.
 
 **A synchronized clock jumps only when two answers agree**: the times that they give for the same moment differ by at most 1 s. The second answer comes from the next server at once. With only one server, it comes from the same one after a second. With several, the same server counts twice only when all others have been silent for 5 minutes. One that does not want to be asked is not silent, so this waits until it was asked again.
 
-So one wrong server among several cannot make the clock jump: it can only move it by less than 128 ms with each answer. When two servers want different times, the clock stays as it is, and the log has a warning. The first answer after the start of the machine counts alone, and so does the first one after somebody has set the time.
+So one wrong server among several cannot make the clock jump: it can only move it by less than 128 ms with each answer. It can also hold up a jump that is needed, when it says that the clock is right: the service then stays with this server as long as it answers. When two servers want different times, the clock stays as it is, and the log has a warning. The first answer after the start of the machine counts alone, and so does the first one after somebody has set the time.
 
 > [!WARNING]
 > A single server that lies is believed, because SNTP has no signature. With two or more servers in the setting `servers`, one of them alone cannot make a synchronized clock jump.

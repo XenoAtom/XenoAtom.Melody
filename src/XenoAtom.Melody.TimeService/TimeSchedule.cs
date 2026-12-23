@@ -16,6 +16,9 @@ internal sealed class TimeSchedule(TimeProvider time)
     /// <summary>How long a server is left alone that does not want to be asked.</summary>
     internal static readonly TimeSpan RefusalTime = TimeSpan.FromHours(1);
 
+    /// <summary>After how many changes of the network the next question has to wait, until <see cref="FirstInterval"/> after the first one. A start of the machine needs two or three.</summary>
+    private const int MaxChangeCount = 5;
+
     private readonly Dictionary<TimeServer, long> _refusals = [];
     private TimeServer[] _servers = [];
     private bool _isOnline;
@@ -26,6 +29,8 @@ internal sealed class TimeSchedule(TimeProvider time)
     private TimeSpan _delay;
     private long _delayStart;
     private long? _lastAnswer;
+    private long? _firstChange;
+    private int _changeCount;
 
     /// <summary>Gets how often all servers have failed. A server with several addresses is asked at another one each time.</summary>
     internal int PassCount { get; private set; }
@@ -34,7 +39,7 @@ internal sealed class TimeSchedule(TimeProvider time)
     internal int ServerCount => _servers.Length;
 
     /// <summary>Tells what the network is like now.</summary>
-    /// <returns><see langword="true"/> if something has changed. The next question can then leave at once, except shortly after an answer.</returns>
+    /// <returns><see langword="true"/> if something has changed. The next question can then leave at once, except shortly after an answer or many other changes.</returns>
     internal bool SetNetwork(bool isOnline, TimeServer[] servers)
     {
         bool isSame = _servers.AsSpan().SequenceEqual(servers);
@@ -47,8 +52,11 @@ internal sealed class TimeSchedule(TimeProvider time)
         }
         ForgetDelays();
 
-        // A network that comes and goes all the time must not become a flood of questions, and the clock was right a moment ago.
-        if (_lastAnswer is { } last) Wait(FirstInterval - time.GetElapsedTime(last));
+        // A network that comes and goes all the time must not become a flood of questions. After an answer, the clock was right a moment ago.
+        if (_firstChange is not { } first || time.GetElapsedTime(first) >= FirstInterval) (_firstChange, _changeCount) = (time.GetTimestamp(), 0);
+        _changeCount++;
+        if (_lastAnswer is { } last && time.GetElapsedTime(last) < FirstInterval) Wait(FirstInterval - time.GetElapsedTime(last));
+        else if (_changeCount > MaxChangeCount) Wait(FirstInterval - time.GetElapsedTime(_firstChange.Value));
         return true;
     }
 
@@ -56,6 +64,7 @@ internal sealed class TimeSchedule(TimeProvider time)
     internal void AskNow()
     {
         _lastAnswer = null;
+        _firstChange = null;
         ForgetDelays();
     }
 
