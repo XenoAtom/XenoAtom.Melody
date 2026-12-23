@@ -588,18 +588,16 @@ public sealed class BootstrapController
     {
         try
         {
-            if (next == current)
+            if (next == current && _config.CanSelfHostRebuild)
             {
-                if (_config.CanSelfHostRebuild) await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
+                await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
+                return;
             }
-            else if (_generationStore.IsGenerationDirectoryValid(next, _options.RequiredSystemFiles))
-            {
-                _generationStore.RecordPendingGeneration(next);
-            }
-            else
-            {
-                SupervisorLog.Warn($"Generation '{next}' cannot start, so generation '{current}' starts again: it is not there, or not complete.");
-            }
+
+            // It may have been added just now, together with its framework.
+            _platform.ShowAddedFrameworks();
+            if (_generationStore.TryStartNext(next, _options.RequiredSystemFiles)) return;
+            SupervisorLog.Warn($"Generation '{next}' cannot start, so generation '{current}' starts again: it is not there, or not complete.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

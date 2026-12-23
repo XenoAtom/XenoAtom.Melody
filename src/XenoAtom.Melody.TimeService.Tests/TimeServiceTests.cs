@@ -35,6 +35,7 @@ public sealed class TimeServiceTests
     private TestMachine _machine = null!;
     private ITime _time = null!;
     private SeenNetwork _seenNetwork = null!;
+    private ServiceClock _serviceClock = null!;
 
     public TestContext TestContext { get; set; } = null!;
 
@@ -768,7 +769,8 @@ public sealed class TimeServiceTests
         _machine = await TestMachine.StartAsync(options, context =>
         {
             _seenNetwork = new SeenNetwork(context.Melody.Open<INetwork>());
-            return new TimeService(context, context.Time, _seenNetwork) { Platform = _platform };
+            _serviceClock = new ServiceClock(context.Time);
+            return new TimeService(context, _serviceClock, _seenNetwork) { Platform = _platform };
         });
         _time = _machine.Open<ITime>();
     }
@@ -812,10 +814,20 @@ public sealed class TimeServiceTests
         }
     }
 
-    /// <summary>Lets the service do what it can do without more time. Each call is a turn of its loop, and of the one of the machine.</summary>
+    /// <summary>
+    /// Lets the service do what it can do without more time. Each call is a turn of its loop, and of the one of the machine. But .NET also sends it over the thread pool, for example after a cancelled delay, and nobody
+    /// can say how many turns that takes on a busy PC. With a network, the service always comes to wait for two points in time: its next step, and the next time that it writes to the disk.
+    /// </summary>
     private async Task SettleAsync()
     {
-        for (int i = 0; i < 8; i++) await _time.GetStateAsync();
+        long start = TimeProvider.System.GetTimestamp();
+        while (true)
+        {
+            for (int i = 0; i < 8; i++) await _time.GetStateAsync();
+            if (_serviceClock.WaitCount == 2 || _seenNetwork.LastState is not { IsOnline: true }) return;
+            Assert.IsLessThan(s_testTimeout, TimeProvider.System.GetElapsedTime(start), "The service waits for nothing.");
+            await Task.Delay(1);
+        }
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition)
