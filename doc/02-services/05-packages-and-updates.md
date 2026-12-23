@@ -73,7 +73,7 @@ sequenceDiagram
 
 ## A Package
 
-`dotnet pack` of a service project writes a NuGet package of the type `MelodyService` (see [Writing a Service](01-writing-a-service.md)):
+`dotnet pack` of a service or an app writes a NuGet package of the type `MelodyService` (see [Writing a Service](01-writing-a-service.md)):
 
 ```text
 Sample.Clock.1.2.0.nupkg
@@ -92,8 +92,7 @@ NuGet resolves the dependencies on the PC. The machine only opens a zip file, an
 - an entry is a link, or there are more than 10,000 entries or more than 1 GiB to extract;
 - the `.nuspec` is not of the type `MelodyService` alone, has dependencies, or has another id or version than `service.json` (the id may differ in case: `Sample.Clock` is `sample.clock`);
 - `melody/` has another file than `service.json`, `app/` and the descriptions of the contracts that the service provides;
-- the program needs another shared framework than Melody's and ASP.NET Core, or contains .NET itself;
-- it is an app (`"kind": "app"`): this version of Melody can only install services.
+- the program needs another shared framework than Melody's and ASP.NET Core, or contains .NET itself.
 
 A name in the zip file is the path of the file as it is: `%41` stays `%41`.
 
@@ -203,6 +202,7 @@ System reads `current` and its set when it starts, and plans the image with the 
 `melody packages` shows the reason, and `melody services why <id>` too.
 
 - **A package runs beside the services of the image.** It takes the place of one of them only when its version is higher and `replace:<id>` was accepted. It then keeps the user and the settings of the service of the image, and so its data. When the image brings a version that is not older, the one of the image runs again.
+- **A new service belongs to the default target**, and starts with it. **A new app belongs to no target:** it starts when somebody asks for it (`IServices.StartAsync`), and not again after a crash. A set does not start it either. An app that replaces one of the image keeps the targets of that one, and when it ends by itself with the exit code 0 while a set is watched, that is no failure.
 - **No package can replace** `melody.update`, `melody.network` or `melody.devlink`: without them, nobody could take the package back, or the PC could not reach the machine. Nor a service that the target requires, or that such a service needs (a contract that is not optional, a condition of `waitFor`), because System ends when that one fails. A new image brings another version of these.
 - **Packages run only in the normal system** (`headless`, `desktop`), with `melody.update` in the image, and with `/melody` on the disk. `setup` and `rescue` run only the image, and `melody packages` says so instead of showing an empty list.
 - **A change applies like a deployment** (see [What a Deployment Does](04-from-the-pc.md#what-a-deployment-does)): System stops and starts only the services that differ, each started one has to be ready within 10 seconds and keep working for 3, and otherwise the whole old set returns. Only one change runs at a time, so a set waits for a deployment, and the other way round.

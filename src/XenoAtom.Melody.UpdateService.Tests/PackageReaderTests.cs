@@ -84,7 +84,12 @@ public sealed class PackageReaderTests
         AssertRefused(new TestPackage { Dependencies = """<dependencies><group targetFramework="net11.0"><dependency id="Other" version="1.0.0" /></group></dependencies>""" }, "names dependencies");
 
     [TestMethod]
-    public void App_IsRefused() => AssertRefused(new TestPackage { ServiceJson = """{ "format": 1, "kind": "app", "id": "sample.clock" }""" }, "It is an app");
+    public void App_IsRead()
+    {
+        (_, PackageContent content) = Read(new TestPackage { ChangeManifest = static manifest => manifest with { Kind = ServiceKind.App } }.Build());
+
+        Assert.AreEqual(ServiceKind.App, content.Manifest.Kind);
+    }
 
     [TestMethod]
     public void PackageWithoutServiceJson_IsRefused()

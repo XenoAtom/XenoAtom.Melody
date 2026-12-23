@@ -218,11 +218,15 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
     }
 
     // The image without the services that packages replace, and with the packages. They get exactly what they ask for: everything above Normal was accepted, or the package is left out.
+    // A new service belongs to the default target. A new app belongs to none: it starts when somebody asks for it, and not again after a crash. A replacement keeps the targets of the image.
     private static DeploymentPlan Compose(DeploymentPlan image, List<Candidate> candidates)
     {
         var targets = new SortedDictionary<string, PlannedTarget>(image.Plan.Targets, StringComparer.Ordinal);
         PlannedTarget main = targets[image.Plan.DefaultTarget];
-        targets[image.Plan.DefaultTarget] = main with { Services = [.. main.Services, .. candidates.Where(static candidate => candidate.Replaced is null).Select(static candidate => candidate.Entry.Id)] };
+        targets[image.Plan.DefaultTarget] = main with
+        {
+            Services = [.. main.Services, .. candidates.Where(static candidate => candidate.Replaced is null && candidate.Service.Manifest.Kind != ServiceKind.App).Select(static candidate => candidate.Entry.Id)],
+        };
         BootPlan plan = image.Plan with
         {
             Targets = targets,

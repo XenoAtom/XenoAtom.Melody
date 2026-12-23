@@ -46,6 +46,17 @@ public sealed class PackagePlanTests
     }
 
     [TestMethod]
+    public void App_BelongsToNoTarget()
+    {
+        PackageEntry notes = Add("sample.notes", """ "kind": "app" """);
+        PackagePlan plan = Create(CreateImage(), notes);
+
+        Assert.IsEmpty(plan.LeftOut);
+        Assert.AreEqual(ServiceKind.App, plan.Installed.Plan.Find("sample.notes")!.Manifest.Kind);
+        Assert.IsFalse(plan.Installed.Plan.Targets.Values.Any(static target => target.Services.Contains("sample.notes")), "It starts when somebody asks for it.");
+    }
+
+    [TestMethod]
     public void RightThatNobodyHasAccepted_LeavesThePackageOut()
     {
         PackageEntry zone = Add("sample.zone", """ "use": { "contracts": [{ "contract": "sample.log", "version": "1.0", "permissions": ["read"] }], "network": { "listen": [7000] } }""", accepted: ["sample.log/read"]);

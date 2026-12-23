@@ -17,7 +17,7 @@ namespace XenoAtom.Melody.System.Tests;
 /// </summary>
 internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
 {
-    internal const string Clock = "sample.clock", LogId = "sample.log", Network = "melody.network", Devlink = "melody.devlink", Hello = "sample.hello", Viewer = "sample.viewer";
+    internal const string Clock = "sample.clock", LogId = "sample.log", Network = "melody.network", Devlink = "melody.devlink", Hello = "sample.hello", Viewer = "sample.viewer", Panel = "sample.panel";
 
     /// <summary>Only for a test that fails, as <see cref="ManagerHarness.Timeout"/>.</summary>
     internal static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
@@ -232,6 +232,7 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
         ManagerHarness.Service(Network, start: ServiceStart.Boot),
         ManagerHarness.Service(Devlink, sets: ["melody.reachable"], start: ServiceStart.Boot),
         ManagerHarness.App(Viewer),
+        ManagerHarness.App(Panel),
     ];
 
     private static BootPlanResult BuildImage()
@@ -240,8 +241,8 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
         var image = new ImageDeclaration
         {
             IsDevelopment = true,
-            Targets = [new ImageTarget("test", [Clock, Network, Devlink]) { Required = [Network], IsDefault = true }],
-            Grants = [.. services.Select(static (service, i) => new ServiceRule { Id = service.Id, Uid = service.Id == Viewer ? 980 : 990 + i, Contracts = service.Id == Clock ? [LogId] : [] })],
+            Targets = [new ImageTarget("test", [Clock, Network, Devlink, Panel]) { Required = [Network], IsDefault = true }],
+            Grants = [.. services.Select(static (service, i) => new ServiceRule { Id = service.Id, Uid = service.Id switch { Viewer => 980, Panel => 981, _ => 990 + i }, Contracts = service.Id == Clock ? [LogId] : [] })],
         };
         BootPlanResult result = BootPlanBuilder.Build(image, services);
         Assert.IsEmpty(result.Errors);

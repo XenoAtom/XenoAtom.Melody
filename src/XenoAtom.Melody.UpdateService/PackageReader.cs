@@ -58,7 +58,6 @@ internal static class PackageReader
 
         ArchiveEntry manifestEntry = archive.Find(ManifestPath) ?? throw new InvalidDataException($"It has no {ManifestPath}, so it is not the package of a Melody service. {UsePackage}");
         byte[] manifestJson = archive.ReadAll(manifestEntry, MaxSmallFileLength);
-        if (IsApp(manifestJson)) throw new InvalidDataException("It is an app. This version of Melody can only install services.");
         ServiceManifest manifest;
         try
         {
@@ -177,22 +176,6 @@ internal static class PackageReader
         {
             XElement[] found = [.. parent.Elements().Where(element => element.Name.LocalName == name)];
             return found.Length <= 1 ? found.FirstOrDefault() : throw new InvalidDataException($"Its .nuspec has the element '{name}' twice.");
-        }
-    }
-
-    /// <summary>Finds out whether a manifest describes an app, which plan 11 adds as <c>"kind": "app"</c>.</summary>
-    private static bool IsApp(byte[] json)
-    {
-        try
-        {
-            using JsonDocument document = JsonDocument.Parse(json);
-            return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("kind", out JsonElement kind) && kind.ValueKind == JsonValueKind.String
-                && kind.ValueEquals("app");
-        }
-        catch (JsonException)
-        {
-            // ServiceManifest.Parse tells what is wrong.
-            return false;
         }
     }
 

@@ -59,7 +59,8 @@ internal sealed partial class DeploymentManager
                 $"Bring the installed versions back with {string.Join(" and ", blamed.Select(static id => $"'melody undeploy {id}'"))} first.");
         }
 
-        string[] started = [.. changed.Where(id => plan.Plan.Find(id) is not null)];
+        // An app of no target starts for somebody who wants to use it, and not because a set has another version of it. The targets of the image do not change with a set.
+        string[] started = [.. changed.Where(id => plan.Plan.Find(id) is { } service && (service.Manifest.Kind != ServiceKind.App || _manager.IsInTarget(id)))];
         var deployment = new Deployment(next.Set.Number, DeploymentKind.Service, changed.Length > 0 ? string.Join(", ", changed) : "packages", owner) { Set = next.Set, Services = started };
         deployment.State.Value = CreateState(next.Set, deployment.Target);
         Log.Info($"{deployment.Title} by {owner} begins: {(changed.Length > 0 ? $"{deployment.Target} change" : "no service changes")}.");

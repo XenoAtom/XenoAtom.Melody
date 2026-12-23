@@ -289,5 +289,5 @@ After step 1:
 ## Out of scope
 
 - A store, automatic updates, sending only the changed parts of an image.
-- Packages for one user, and apps with windows: after plan 11, with accounts.
+- Packages for one user: with accounts. An app of plan 11 is installed for the whole machine like a service, and belongs to no target.
 - Secure Boot.

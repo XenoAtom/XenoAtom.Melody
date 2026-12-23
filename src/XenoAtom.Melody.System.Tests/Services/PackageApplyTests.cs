@@ -95,6 +95,46 @@ public sealed class PackageApplyTests
     }
 
     [TestMethod]
+    public async Task AppOfASet_StartsWhenSomebodyWantsIt()
+    {
+        const string Notes = "sample.notes";
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        Watched<DeploymentState> applied = await ApplyAsync(machine, Plan(machine, 2, App(Notes)));
+        Assert.AreEqual((DeploymentResult.Done, null), ((await GetResultAsync(machine, applied)).Result, applied.Value.Error), "Nothing starts, so nothing is watched.");
+        Assert.AreEqual((ServiceState.Stopped, 0), (await machine.Harness.GetStateAsync(Notes), machine.Harness.Launcher.Count(Notes)));
+        Assert.IsFalse(await machine.Harness.RunAsync(static manager => manager.IsInTarget(Notes)));
+
+        // Somebody opens it. After a crash, it waits until somebody opens it again.
+        Task started = await machine.Harness.RunAsync(static manager => manager.StartAsync(Notes, "somebody"));
+        await started.WaitAsync(DeploymentMachine.Timeout);
+        await machine.Harness.ProcessAsync(Notes, static process => process.End(signal: 11));
+        Assert.AreEqual((ServiceState.Stopped, 1), (await machine.Harness.GetStateAsync(Notes), machine.Harness.Launcher.Count(Notes)));
+    }
+
+    [TestMethod]
+    public async Task AppOfTheTarget_ThatEndsByItself_IsNoFailure()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        Watched<DeploymentState> applied = await ApplyAsync(machine, Plan(machine, 2, App(Panel, "2.0.0", accepted: [$"replace:{Panel}"])));
+        await UntilAsync(machine, applied, "watching");
+        await machine.Harness.ProcessAsync(Panel, static process => process.Disconnect(null));
+        await machine.Harness.ProcessAsync(Panel, static process => process.EndWithoutDisconnect(exitCode: 0));
+        await machine.Harness.AdvanceAsync(3);
+        DeploymentState state = await GetResultAsync(machine, applied);
+        Assert.AreEqual((DeploymentResult.Done, null), (state.Result, state.Error));
+        ServiceStatus panel = await machine.Harness.GetStatusAsync(Panel);
+        Assert.AreEqual((ServiceState.Stopped, "2.0.0", 2), (panel.State, panel.Version, machine.Harness.Launcher.Count(Panel)), "It has ended, and nothing starts it again.");
+
+        // A crash is a failure, and the version from before comes back.
+        applied = await ApplyAsync(machine, Plan(machine, 3, App(Panel, "3.0.0", accepted: [$"replace:{Panel}"])));
+        await UntilAsync(machine, applied, "watching");
+        await machine.Harness.ProcessAsync(Panel, static process => process.End(signal: 11));
+        state = await GetResultAsync(machine, applied);
+        Assert.AreEqual((DeploymentResult.Undone, "sample.panel: It was ready, and then failed: The process was ended by the signal 11 (SIGSEGV)."), (state.Result, state.Error));
+        Assert.AreEqual("2.0.0", (await machine.Harness.GetStatusAsync(Panel)).Version);
+    }
+
+    [TestMethod]
     public async Task Set_WaitsForADeployment_AndKeepsTheDeployedServices()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
@@ -218,6 +258,12 @@ public sealed class PackageApplyTests
     {
         ServiceEntry service = ManagerHarness.Service(id, uses, start: ServiceStart.Boot);
         return (service with { Manifest = service.Manifest with { Version = version } }, accepted ?? []);
+    }
+
+    private static (ServiceEntry, string[]) App(string id, string version = "1.0.0", string[]? accepted = null)
+    {
+        ServiceEntry app = ManagerHarness.App(id);
+        return (app with { Manifest = app.Manifest with { Version = version } }, accepted ?? []);
     }
 
     /// <summary>The service tells why it cannot start, and its process ends.</summary>
