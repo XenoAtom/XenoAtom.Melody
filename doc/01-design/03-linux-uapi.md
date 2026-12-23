@@ -16,7 +16,7 @@
 
 | Export | Contract |
 | :--- | :--- |
-| `xenolinux_abi_version` | Returns ABI version (`2`) for runtime handshake validation |
+| `xenolinux_abi_version` | Returns the version of this interface, which goes up with each change of a function or a structure. The managed library refuses a library with another version when it loads it |
 | `xenolinux_syscall0` … `xenolinux_syscall6` | Architecture-specific raw trampolines, Linux return convention; no `errno` TLS |
 | `xenolinux_spawn` | Versioned native launch specification, explicit input lifetime, child PID/pidfd and bounded setup-error reporting |
 

@@ -14,9 +14,10 @@ public static unsafe partial class LinuxSyscall
     public const string LibraryName = "xenoatom_melody_linux";
 
     /// <summary>
-    /// Expected ABI version exported by <c>xenolinux_abi_version</c>.
+    /// Expected ABI version exported by <c>xenolinux_abi_version</c>. It goes up with every change of an exported function or
+    /// of a structure, together with <c>XENOLINUX_ABI_VERSION</c>: a library with another version is not used.
     /// </summary>
-    public const uint ExpectedAbiVersion = 3u;
+    public const uint ExpectedAbiVersion = 4u;
 
     private static string? _explicitLibraryPath;
 
@@ -46,23 +47,23 @@ public static unsafe partial class LinuxSyscall
         string? explicitPath = Volatile.Read(ref _explicitLibraryPath);
         if (!string.IsNullOrEmpty(explicitPath))
         {
-            return NativeLibrary.Load(explicitPath);
+            return CheckVersion(NativeLibrary.Load(explicitPath), explicitPath);
         }
 
         string? envPath = Environment.GetEnvironmentVariable("XENOATOM_MELODY_LINUX_SHIM_PATH");
         if (!string.IsNullOrEmpty(envPath))
         {
-            return NativeLibrary.Load(envPath);
+            return CheckVersion(NativeLibrary.Load(envPath), envPath);
         }
 
         if (NativeLibrary.TryLoad("libxenoatom_melody_linux.so", assembly, searchPath, out IntPtr defaultHandle))
         {
-            return defaultHandle;
+            return CheckVersion(defaultHandle, "libxenoatom_melody_linux.so");
         }
 
         if (NativeLibrary.TryLoad("libxenoatom_melody_linux.so.1", assembly, searchPath, out IntPtr versionedHandle))
         {
-            return versionedHandle;
+            return CheckVersion(versionedHandle, "libxenoatom_melody_linux.so.1");
         }
 
         string rid = LinuxRuntimeInfo.CurrentArchitecture switch
@@ -92,11 +93,24 @@ public static unsafe partial class LinuxSyscall
         {
             if (File.Exists(candidate) && NativeLibrary.TryLoad(candidate, out IntPtr candidateHandle))
             {
-                return candidateHandle;
+                return CheckVersion(candidateHandle, candidate);
             }
         }
 
         return IntPtr.Zero;
+    }
+
+    // An old copy in an output folder would otherwise refuse each structure that has changed, with nothing but EINVAL.
+    private static IntPtr CheckVersion(IntPtr library, string path)
+    {
+        uint? version = NativeLibrary.TryGetExport(library, "xenolinux_abi_version", out IntPtr function) ? ((delegate* unmanaged<uint>)function)() : null;
+        if (version == ExpectedAbiVersion)
+        {
+            return library;
+        }
+
+        throw new DllNotFoundException($"The native library '{path}' has {(version is null ? "no interface" : $"version {version} of the interface")}, and XenoAtom.Melody.Linux needs version {ExpectedAbiVersion}. " +
+            "It is probably an old copy: delete it and build again, or name a library of the same sources in XENOATOM_MELODY_LINUX_SHIM_PATH.");
     }
 
     [LibraryImport(LibraryName, EntryPoint = "xenolinux_abi_version")]
