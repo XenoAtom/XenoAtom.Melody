@@ -44,6 +44,30 @@ public sealed class ServicesTests
         Assert.AreSequenceEqual(["start test.good", "start test.bad", "restart test.good", "stop test.good", "power off", "reboot"], _services.Calls);
     }
 
+    /// <summary>The service that answers ends too, so its answer can be lost. The machine does what it was asked for.</summary>
+    [TestMethod]
+    public async Task ALostAnswer_OfAMachineThatStops_IsNotAFailure()
+    {
+        await using PairedMachine machine = await StartAsync();
+        _services.LosesAnswer = machine.RestartAsync;
+        MachineStart start = await machine.Device.RebootAsync(TestContext.CancellationToken);
+        Assert.IsTrue(start.Status.IsOnline);
+        _services.LosesAnswer = () => machine.Server.StopAsync(new CancellationToken(canceled: true));
+        await machine.Device.PowerOffAsync(TestContext.CancellationToken);
+        Assert.AreSequenceEqual(["reboot", "power off"], _services.Calls);
+    }
+
+    /// <summary>Nobody knows whether a machine stops that has the call and says nothing.</summary>
+    [TestMethod]
+    public async Task ASystemThatDoesNotAnswer_IsAFailure()
+    {
+        await using PairedMachine machine = await StartAsync();
+        _services.LosesAnswer = static () => Task.CompletedTask;
+        await using var device = new MelodyDevice(machine.Known, machine.Key, new MelodyDeviceOptions { Deadline = TimeSpan.FromSeconds(1) });
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => device.PowerOffAsync(TestContext.CancellationToken));
+        Assert.AreEqual(JsonRpcErrorCodes.DeadlineExceeded, exception.Code);
+    }
+
     [TestMethod]
     public async Task AChange_IsRefused_WhileSomebodyElseWorksWithTheMachine()
     {

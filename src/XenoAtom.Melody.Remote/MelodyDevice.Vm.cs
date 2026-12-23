@@ -168,15 +168,16 @@ public sealed partial class MelodyDevice
         if (!vm.IsRunning) return;
         if (await TryClaimAsync(cancellationToken).ConfigureAwait(false))
         {
+            bool isStopping = true;
             try
             {
                 await Open<IServices>().PowerOffAsync(cancellationToken).ConfigureAwait(false);
-                if (await WaitForEndAsync(vm, s_maxShutdown, cancellationToken).ConfigureAwait(false)) return;
             }
-            catch (JsonRpcException)
+            catch (JsonRpcException exception)
             {
-                // It cannot stop by itself.
+                isStopping = exception.MayHaveRun; // The service that answers ends too, and the connection with it. To end QEMU now would be a power cut.
             }
+            if (isStopping && await WaitForEndAsync(vm, s_maxShutdown, cancellationToken).ConfigureAwait(false)) return;
         }
         await ControlAsync(static (qmp, token) => qmp.QuitAsync(token), cancellationToken).ConfigureAwait(false);
         if (!await WaitForEndAsync(vm, s_maxQuit, cancellationToken).ConfigureAwait(false)) throw new MelodyDeviceException("QEMU does not end.", $"End its process {vm.ProcessId}.");

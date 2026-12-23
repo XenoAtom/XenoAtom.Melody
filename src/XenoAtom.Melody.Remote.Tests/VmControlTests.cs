@@ -97,6 +97,27 @@ public sealed class VmControlTests
         Assert.Contains("melody vm start", error.NextStep);
     }
 
+    /// <summary>To end QEMU while the machine stops would be a power cut.</summary>
+    [TestMethod]
+    public async Task AMachineWhoseAnswerIsLost_StopsByItself()
+    {
+        using Process process = StartProcess();
+        var services = new FakeServices(new FakeLog());
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: services);
+        services.LosesAnswer = async () =>
+        {
+            await machine.Server.StopAsync(new CancellationToken(canceled: true));
+            await Task.Delay(1000);
+            process.Kill();
+        };
+        await using MockQmpServer qemu = CreateQemu(process);
+        await using MelodyDevice device = CreateVm(machine, qemu, process);
+        await device.StopVmAsync(TestContext.CancellationToken);
+        Assert.AreEqual("power off", services.Calls.Single());
+        Assert.IsEmpty(_commands);
+        Assert.IsFalse(device.Device.IsPossible);
+    }
+
     [TestMethod]
     public async Task AMachineThatDoesNotAnswer_IsStoppedByQemu()
     {

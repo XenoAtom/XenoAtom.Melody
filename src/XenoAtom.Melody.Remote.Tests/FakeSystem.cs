@@ -18,6 +18,9 @@ internal sealed class FakeServices(FakeLog log) : IServices
 
     internal Action? OnPowerOff { get; init; }
 
+    /// <summary>Gets or sets what ends the connection while System stops, before its answer has left. Without it, System answers first.</summary>
+    internal Func<Task>? LosesAnswer { get; set; }
+
     internal Action? OnStart { get; init; }
 
     public Task<ServiceStatus[]> ListAsync(CancellationToken cancellationToken) => Task.FromResult<ServiceStatus[]>(
@@ -60,13 +63,21 @@ internal sealed class FakeServices(FakeLog log) : IServices
     public Task PowerOffAsync(CancellationToken cancellationToken)
     {
         OnPowerOff?.Invoke();
-        return Record("power off");
+        return StopMachineAsync("power off", cancellationToken);
     }
 
     public Task RebootAsync(CancellationToken cancellationToken)
     {
         log.Restart(keepsMessages: false);
-        return Record("reboot");
+        return StopMachineAsync("reboot", cancellationToken);
+    }
+
+    private async Task StopMachineAsync(string call, CancellationToken cancellationToken)
+    {
+        await Record(call);
+        if (LosesAnswer is null) return;
+        _ = Task.Run(LosesAnswer, CancellationToken.None);
+        await Task.Delay(Timeout.Infinite, cancellationToken);
     }
 
     private Task Record(string call)

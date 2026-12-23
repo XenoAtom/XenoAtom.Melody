@@ -75,7 +75,14 @@ public sealed partial class MelodyDevice
     public async Task PowerOffAsync(CancellationToken cancellationToken = default)
     {
         await ClaimAsync(cancellationToken).ConfigureAwait(false);
-        await Open<IServices>().PowerOffAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await Open<IServices>().PowerOffAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (JsonRpcException exception) when (exception is { MayHaveRun: true, Code: not JsonRpcErrorCodes.DeadlineExceeded })
+        {
+            // The service that answers ends too, and the connection with it. A machine that has the call and says nothing may not stop, so that is a failure.
+        }
     }
 
     /// <summary>Stops all services, starts the machine again, and waits until it answers.</summary>
@@ -87,7 +94,14 @@ public sealed partial class MelodyDevice
     {
         await ClaimAsync(cancellationToken).ConfigureAwait(false);
         LogPosition before = await GetLogPositionAsync(cancellationToken).ConfigureAwait(false);
-        await Open<IServices>().RebootAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await Open<IServices>().RebootAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (JsonRpcException exception) when (exception.MayHaveRun)
+        {
+            // The service that answers ends too, and the connection with it. The start tells whether it has worked.
+        }
         return await WaitForStartAsync(before, cancellationToken).ConfigureAwait(false);
     }
 
