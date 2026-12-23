@@ -23,7 +23,7 @@ namespace XenoAtom.Melody.VmTests;
 [TestClass]
 public sealed class ToolTests : VmTest
 {
-    private const string ProbeProject = "XenoAtom.Melody.ProbeService";
+    private const string ProbeProject = "XenoAtom.Melody.ProbeService", Probe = "test.probe";
 
     [TestMethod]
     public async Task dotnet_run_deploys_to_the_VM()
@@ -123,28 +123,94 @@ public sealed class ToolTests : VmTest
         Assert.AreEqual("The first version.", answer.GetProperty("values")[0].GetProperty("text").GetString());
 
         // An agent sees only the MCP server. A broken version does not start: the answer has the reason, and the version from before runs.
-        await using McpClient agent = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions
-        {
-            Command = "dotnet",
-            Arguments = ["exec", GetTool(), "mcp"],
-            EnvironmentVariables = new Dictionary<string, string?> { [MelodyHome.Variable] = VmTestFolder.Current.Home },
-        }), cancellationToken: TestContext.CancellationToken);
-        JsonElement result = await CallToolAsync("service_deploy", new() { ["folder"] = CreateProbe("The wrong version.") }, isError: true);
+        await using McpClient agent = await StartAgentAsync();
+        JsonElement result = await CallToolAsync(agent, "service_deploy", new() { ["folder"] = CreateProbe("The wrong version.") }, isError: true);
         Assert.AreEqual("Undone", result.GetProperty("result").GetString());
         Assert.Contains("This version of the probe never starts.", result.GetRawText());
-        result = await CallToolAsync("service_deploy", new() { ["folder"] = CreateProbe("The newer version.") });
+        result = await CallToolAsync(agent, "service_deploy", new() { ["folder"] = CreateProbe("The newer version.") });
         Assert.AreEqual("Done", result.GetProperty("result").GetString());
-        result = await CallToolAsync("contract_call", new() { ["method"] = "test.probe/getVersion" });
+        result = await CallToolAsync(agent, "contract_call", new() { ["method"] = "test.probe/getVersion" });
         Assert.AreEqual("The newer version.", result.GetProperty("values")[0].GetProperty("text").GetString());
+    }
 
-        async Task<JsonElement> CallToolAsync(string tool, Dictionary<string, object?> parameters, bool isError = false)
+    [TestMethod]
+    public async Task The_PC_sees_and_types()
+    {
+        await using var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.WithTestServices, KernelArguments = ["melody.test_crash=service-signals"], IsVirtualForTools = true });
+        await vm.Device.WaitForStartAsync(cancellationToken: TestContext.CancellationToken);
+        IProbe probe = vm.Open<IProbe>();
+        string picture = Path.Combine(VmTestFolder.Current.Path, "picture.png");
+        var events = new List<SurfaceEvent>();
+
+        // The picture has each pixel that QEMU shows. The dashboard draws again when something changes, so both have to be from the same time.
+        int dashboard = (await WaitForFrontAsync(vm, "melody.dashboard")).Id;
+        await RetryAsync("the picture of the screen", async _ =>
         {
-            CallToolResult result = await agent.CallToolAsync(tool, parameters, cancellationToken: TestContext.CancellationToken);
-            string text = ((TextContentBlock)result.Content[0]).Text;
-            TestContext.WriteLine($"{tool}\n{text}");
-            Assert.AreEqual(isError, result.IsError ?? false, text);
-            return JsonElement.Parse(text).GetProperty("data");
+            await RunAsync("screenshot", picture, "--quiet=200");
+            VmScreenshot seen = await vm.ScreenshotAsync();
+            return (File.ReadAllBytes(picture).AsSpan().SequenceEqual(File.ReadAllBytes(seen.Path)), 0);
+        });
+
+        await probe.ShowAsync(0xFF8000);
+        SurfaceInfo surface = await WaitForFrontAsync(vm, Probe);
+        await RunAsync("type", "hi");
+        await RunAsync("press", "Ctrl+Enter");
+        await RunAsync("click", "100", "200", "--button=right");
+        await WaitForEventAsync("the text", static e => e.Key is { IsDown: true, Text: "h" });
+        await WaitForEventAsync("the key", static e => e.Key is { IsDown: true, Key: KeyNames.Enter, Modifiers: KeyModifiers.Ctrl });
+        await WaitForEventAsync("the pointer", static e => e.Pointer is { } place && (int)place.X == 100 && (int)place.Y == 200);
+        await WaitForEventAsync("the click", static e => e.Button is { IsDown: false, Button: PointerButton.Right });
+        JsonElement behind = await RunForJsonAsync("screenshot", picture, $"--surface={dashboard}");
+        Assert.AreEqual((surface.Width, surface.Height), (behind.GetProperty("width").GetInt32(), behind.GetProperty("height").GetInt32()));
+        Assert.IsGreaterThan(10_000, new FileInfo(picture).Length); // The one in front has only one color.
+        await RunAsync("release");
+
+        await using McpClient agent = await StartAgentAsync();
+        await CallToolAsync(agent, "screen_type", new() { ["text"] = "x" });
+        await CallToolAsync(agent, "screen_key", new() { ["keys"] = new[] { "F2" } });
+        await CallToolAsync(agent, "screen_pointer", new() { ["action"] = "scroll", ["x"] = 1, ["y"] = 2, ["steps"] = 3 });
+        await WaitForEventAsync("the text", static e => e.Key is { IsDown: true, Text: "x" });
+        await WaitForEventAsync("the key", static e => e.Key is { IsDown: true, Key: "F2" });
+        await WaitForEventAsync("the wheel", static e => e.Scroll is not null);
+        JsonElement screen = await CallToolAsync(agent, "screen_capture", new() { ["quiet"] = 100 });
+        Assert.IsFalse(screen.TryGetProperty("whyQemu", out _), screen.GetRawText());
+
+        // While the access from the PC hangs, QEMU does the same, and the answer says so.
+        try
+        {
+            await vm.Open<IGrantedProbe>().TryAsync("create", "{state}/melody.devlink.stop").WaitAsync(TimeSpan.FromSeconds(2), TestContext.CancellationToken);
         }
+        catch (Exception exception) when (exception is TimeoutException or JsonRpcException)
+        {
+            // It hangs before it has sent the answer.
+        }
+        await RetryAsync("a picture of QEMU", async cancellationToken => ((screen = await CallToolAsync(agent, "screen_capture", [])).TryGetProperty("whyQemu", out _), 0));
+        Assert.AreEqual((surface.Width, surface.Height), (screen.GetProperty("width").GetInt32(), screen.GetProperty("height").GetInt32()));
+        await CallToolAsync(agent, "screen_key", new() { ["keys"] = new[] { "F3" } });
+        await WaitForEventAsync("the key of QEMU", static e => e.Key is { IsDown: true, Key: "F3" });
+        await RetryAsync("a picture of Melody", async cancellationToken => (!(screen = await CallToolAsync(agent, "screen_capture", [])).TryGetProperty("whyQemu", out _), 0));
+
+        Task WaitForEventAsync(string what, Predicate<SurfaceEvent> condition) => RetryAsync(what, async cancellationToken =>
+        {
+            events.AddRange(await probe.GetEventsAsync(cancellationToken));
+            return (events.Exists(condition), string.Join(", ", events));
+        });
+    }
+
+    private async Task<McpClient> StartAgentAsync() => await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions
+    {
+        Command = "dotnet",
+        Arguments = ["exec", GetTool(), "mcp"],
+        EnvironmentVariables = new Dictionary<string, string?> { [MelodyHome.Variable] = VmTestFolder.Current.Home },
+    }), cancellationToken: TestContext.CancellationToken);
+
+    private async Task<JsonElement> CallToolAsync(McpClient agent, string tool, Dictionary<string, object?> parameters, bool isError = false)
+    {
+        CallToolResult result = await agent.CallToolAsync(tool, parameters, cancellationToken: TestContext.CancellationToken);
+        string text = ((TextContentBlock)result.Content[0]).Text;
+        TestContext.WriteLine($"{tool}\n{text}");
+        Assert.AreEqual(isError, result.IsError ?? false, text);
+        return text.StartsWith('{') ? JsonElement.Parse(text).GetProperty("data") : default;
     }
 
     private static string CreateProbe(string version)

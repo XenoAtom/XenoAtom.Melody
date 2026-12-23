@@ -75,6 +75,15 @@ public abstract class VmTest
     });
 
     /// <summary>
+    /// Waits until the screen shows an app, which gets the keys then.
+    /// </summary>
+    protected Task<SurfaceInfo> WaitForFrontAsync(MelodyVm vm, string app) => RetryAsync($"{app} in front", async cancellationToken =>
+    {
+        SurfaceInfo[] surfaces = await vm.Open<IDisplay>().ListSurfacesAsync(cancellationToken);
+        return (surfaces.Length > 0 && surfaces[0].App == app && surfaces[0].HasFocus, surfaces.FirstOrDefault()!);
+    });
+
+    /// <summary>
     /// Gets the state of a service.
     /// </summary>
     protected static async Task<ServiceStatus> GetStatusAsync(IServices services, string service, CancellationToken cancellationToken = default) =>

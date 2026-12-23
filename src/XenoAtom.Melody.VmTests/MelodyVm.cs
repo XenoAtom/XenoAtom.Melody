@@ -43,7 +43,6 @@ public sealed record VmScreenshot(string Path, int ColorCount, ProbePicture Pict
 public sealed class MelodyVm : IAsyncDisposable
 {
     private const int MaxStartAttempts = 5;
-    private const int ControlPortCount = 2;
     private const string Name = "test-vm";
 
     // Before the arguments of the test, so that it can have another value.
@@ -65,7 +64,7 @@ public sealed class MelodyVm : IAsyncDisposable
     private int _screenshotCount;
     private int _disposed;
 
-    private MelodyVm(VmTestFolder testFolder, string folder, QemuRunner runner, QmpClient qmp, StringBuilder errors, VmOptions options, ForwardedPort[] forwardedPorts, PairingFile pairing)
+    private MelodyVm(VmTestFolder testFolder, string folder, QemuRunner runner, QmpClient qmp, StringBuilder errors, VmOptions options, ForwardedPort[] forwardedPorts, PairingFile pairing, int? toolControlPort)
     {
         _testFolder = testFolder;
         _runner = runner;
@@ -84,6 +83,11 @@ public sealed class MelodyVm : IAsyncDisposable
         });
         if (options.Network == VmNetwork.None) return;
         var known = new KnownDevice { Name = pairing.Name, Address = "127.0.0.1", Port = GetPort(KnownDevice.DefaultPort), MachineKey = pairing.GetMachineKeyHash() };
+        if (toolControlPort is not null)
+        {
+            using var process = Process.GetProcessById(runner.ProcessId!.Value);
+            known = known with { Vm = VirtualMachine.Create(process, folder) with { Qmp = $"127.0.0.1:{toolControlPort}", Console = runner.Plan.SerialLogPath } };
+        }
         new DeviceStore(testFolder.Home).Save(known);
         _device = new MelodyDevice(known, testFolder.Key, new MelodyDeviceOptions { Deadline = CallTimeout * _timeoutFactor, GetEnd = Console.DescribeEnd });
     }
@@ -387,8 +391,10 @@ public sealed class MelodyVm : IAsyncDisposable
                 : null;
             var folder = testFolder.NewVmFolder();
             int[] vmPorts = options.Network == VmNetwork.None ? [.. options.ForwardedPorts] : [.. options.ForwardedPorts.Union([KnownDevice.DefaultPort])];
-            var ports = options.FindPorts(ControlPortCount + vmPorts.Length);
-            ForwardedPort[] forwardedPorts = [.. vmPorts.Select((port, index) => new ForwardedPort(ports[ControlPortCount + index], port) { VmAddress = options.Address })];
+            int controlPortCount = options.IsVirtualForTools ? 3 : 2; // QMP, the console, and QMP for the tools
+            var ports = options.FindPorts(controlPortCount + vmPorts.Length);
+            ForwardedPort[] forwardedPorts = [.. vmPorts.Select((port, index) => new ForwardedPort(ports[controlPortCount + index], port) { VmAddress = options.Address })];
+            int? toolControlPort = options.IsVirtualForTools ? ports[2] : null;
             var pairingPath = Path.Combine(testFolder.Home, "pairing.json");
             var pairing = VmPairing.Prepare(pairingPath, Name, testFolder.Key);
             var devOptions = VmRun.Current.CreateOptions(Path.GetDirectoryName(image.Files.KernelPath)!);
@@ -420,11 +426,15 @@ public sealed class MelodyVm : IAsyncDisposable
             // The runner starts with new variables each time. Those of a disk survive the end of QEMU, as its content.
             if (isUefi) options.Disk!.PrepareFirmware(launch.Firmware!);
             var errors = new StringBuilder();
-            var runner = new QemuRunner(launch.Plan) { FirmwareTemplate = directFirmware };
+            var plan = toolControlPort is null ? launch.Plan : launch.Plan with
+            {
+                Arguments = [.. launch.Plan.Arguments, "-chardev", $"socket,id=tools,host=127.0.0.1,port={toolControlPort},server=on,wait=off", "-mon", "chardev=tools,mode=control"],
+            };
+            var runner = new QemuRunner(plan) { FirmwareTemplate = directFirmware };
             try
             {
                 runner.Start(onStandardError: line => { lock (errors) errors.AppendLine(line); });
-                if (await TryConnectQmpAsync(runner, testFolder.CancellationToken) is { } qmp) return new MelodyVm(testFolder, folder, runner, qmp, errors, options, forwardedPorts, pairing);
+                if (await TryConnectQmpAsync(runner, testFolder.CancellationToken) is { } qmp) return new MelodyVm(testFolder, folder, runner, qmp, errors, options, forwardedPorts, pairing, toolControlPort);
 
                 var exitCode = await runner.WaitForExitAsync(testFolder.CancellationToken);
                 var message = ReadErrors(errors);

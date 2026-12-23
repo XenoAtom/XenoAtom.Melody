@@ -272,13 +272,6 @@ public sealed partial class DisplayTests : VmTest
 
     private static ServiceStatus Find(ServiceStatus[] all, string service) => all.Single(status => status.Id == service);
 
-    /// <summary>Waits until the screen shows an app, which gets the keys then.</summary>
-    private Task<SurfaceInfo> WaitForFrontAsync(MelodyVm vm, string app) => RetryAsync($"{app} in front", async cancellationToken =>
-    {
-        SurfaceInfo[] surfaces = await vm.Open<IDisplay>().ListSurfacesAsync(cancellationToken);
-        return (surfaces.Length > 0 && surfaces[0].App == app && surfaces[0].HasFocus, surfaces.FirstOrDefault()!);
-    });
-
     private Task<ServiceStatus> WaitForStateAsync(IServices services, string service, ServiceState state) => RetryAsync($"{service} to be {state}", async cancellationToken =>
     {
         ServiceStatus status = await GetStatusAsync(services, service, cancellationToken);
