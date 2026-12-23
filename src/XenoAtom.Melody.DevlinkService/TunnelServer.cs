@@ -51,15 +51,18 @@ internal sealed class TunnelServer(Func<TunnelRequest, CancellationToken, Task<S
         using CancellationTokenRegistration startsStop = isEnding.Token.Register(() => stopTimeout.CancelAfter(s_stopTimeout));
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopTimeout.Token);
         bool isOverLimit = Interlocked.Increment(ref _openCount) > MaxOpen;
+        Task lastRead = Task.CompletedTask;
         try
         {
             byte[] buffer = new byte[BufferLength];
             Task<TunnelRequest?> reading = ReadRequestAsync(pc, buffer, timeout.Token);
+            lastRead = reading;
             if (await Task.WhenAny(reading, end, Task.Delay(RequestTimeout, isEnding.Token)).ConfigureAwait(false) != reading) return;
             TunnelRequest? request = await reading.ConfigureAwait(false);
 
             // System can wait for the service for a long time. Meanwhile, only this tells that the PC has closed the tunnel: it sends nothing before the answer.
             Task<ValueWebSocketReceiveResult> next = pc.ReceiveAsync(buffer.AsMemory(), timeout.Token).AsTask();
+            lastRead = next;
             if (request is null || isOverLimit)
             {
                 await RefuseAsync(pc, next, request is null
@@ -105,6 +108,9 @@ internal sealed class TunnelServer(Func<TunnelRequest, CancellationToken, Task<S
             // It changes nothing after a proper end.
             await timeout.CancelAsync().ConfigureAwait(false);
             pc.Abort();
+
+            // The caller disposes the WebSocket, which nobody may read then.
+            await lastRead.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             Interlocked.Decrement(ref _openCount);
         }
     }

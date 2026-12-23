@@ -124,6 +124,21 @@ public sealed class TunnelServerTests
         await AssertEndedAsync(service);
     }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task TheEnd_WaitsForTheLastRead(bool hasRequest)
+    {
+        // The caller disposes the WebSocket right after the end, also after the time for a request, or when no answer can be sent.
+        using var pc = new BrokenWebSocket(hasRequest);
+        Task running = new TunnelServer(static (_, _) => throw new AssertFailedException("System was asked.")) { RequestTimeout = TimeSpan.FromMilliseconds(100) }.RunAsync(pc, CancellationToken.None, CancellationToken.None);
+        await pc.Aborted.WaitAsync(s_timeout);
+        await Task.WhenAny(running, Task.Delay(200));
+        Assert.IsFalse(running.IsCompleted);
+        pc.EndRead();
+        await running.WaitAsync(s_timeout);
+    }
+
     /// <summary>Checks that nobody holds the other side of a socket. What was sent before can still be there.</summary>
     private static async Task AssertEndedAsync(Socket service)
     {
@@ -137,6 +152,46 @@ public sealed class TunnelServerTests
         {
             // It had not read everything.
         }
+    }
+
+    /// <summary>It can send nothing, and a read ends only some time after its cancellation, as with a busy thread pool.</summary>
+    /// <param name="hasRequest">Whether the PC has sent something first, which is no request.</param>
+    private sealed class BrokenWebSocket(bool hasRequest) : WebSocket
+    {
+        private readonly TaskCompletionSource _aborted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<WebSocketReceiveResult> _read = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private bool _hasRequest = hasRequest;
+
+        internal Task Aborted => _aborted.Task;
+
+        public override WebSocketCloseStatus? CloseStatus => null;
+
+        public override string? CloseStatusDescription => null;
+
+        public override WebSocketState State => WebSocketState.Open;
+
+        public override string? SubProtocol => null;
+
+        internal void EndRead() => _read.SetException(new OperationCanceledException());
+
+        public override void Abort() => _aborted.TrySetResult();
+
+        public override void Dispose()
+        {
+        }
+
+        public override Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken cancellationToken)
+        {
+            if (!_hasRequest) return _read.Task;
+            _hasRequest = false;
+            return Task.FromResult(new WebSocketReceiveResult(1, WebSocketMessageType.Binary, endOfMessage: true));
+        }
+
+        public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType messageType, bool endOfMessage, CancellationToken cancellationToken) => Task.FromException(new WebSocketException("It is broken."));
+
+        public override Task CloseAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken) => Task.FromException(new WebSocketException("It is broken."));
+
+        public override Task CloseOutputAsync(WebSocketCloseStatus closeStatus, string? statusDescription, CancellationToken cancellationToken) => Task.FromException(new WebSocketException("It is broken."));
     }
 
     /// <summary>A PC, the tunnel, and a service.</summary>
