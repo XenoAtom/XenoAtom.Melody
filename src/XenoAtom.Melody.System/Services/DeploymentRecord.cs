@@ -14,6 +14,9 @@ internal sealed record DeploymentRecord
     /// <summary>The name of the file.</summary>
     internal const string FileName = "deployment.json";
 
+    /// <summary>The folder on a machine. It is in memory, so that a boot begins without deployments.</summary>
+    internal const string Folder = "/run/melody";
+
     private const int KnownFormat = 1;
     private const int MaxLength = 64 * 1024;
 

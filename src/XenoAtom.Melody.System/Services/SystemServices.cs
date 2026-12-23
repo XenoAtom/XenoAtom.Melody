@@ -35,6 +35,8 @@ internal sealed class SystemServices
     private readonly LogReader _logReader;
     private readonly KeptDescriptors _kept = new();
     private readonly SystemReporter _reporter;
+    // Only in a development image: the paired PC can change what runs.
+    private readonly DeploymentManager? _deployments;
     private readonly SystemLink? _link;
     private readonly ServiceSettings _settings;
     private readonly Action<SystemEnd> _end;
@@ -55,10 +57,18 @@ internal sealed class SystemServices
         _manager = new ServiceManager(plan, policy, launcher, time, Random.Shared);
         _broker = new ConnectionBroker(_manager, sockets, time);
         _logs = new ServiceLogs(plan, _manager, _broker, sockets, time);
-        _logReader = new LogReader(_manager, new SystemClient(_manager, _broker, sockets, time), time);
+        var client = new SystemClient(_manager, _broker, sockets, time);
+        _logReader = new LogReader(_manager, client, time);
         _settings = ServiceSettings.Load(() => _manager.Plan, config.Settings, ServiceSettings.FilePath);
         launcher.Attach(_manager, _broker, _logs, _kept, _settings);
-        _reporter = new SystemReporter(_manager, message => link is null || link.TrySend(message), settings.GenerationId, config.ConfirmPeriod, _end, time);
+        if (plan.IsDevelopment)
+        {
+            // Before the reporter: what it hears about a failure, the deployment has written down for the next System.
+            var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
+            var machine = new LinuxDeploymentMachine(client, generation => End(new SystemMessage(SystemMessageKind.Restart, generation), SystemContracts.Provider));
+            _deployments = new DeploymentManager(_manager, storage, machine, settings.GenerationId, DeploymentRecord.Folder, time);
+        }
+        _reporter = new SystemReporter(_manager, message => link is null || link.TrySend(message), settings.GenerationId, config.ConfirmPeriod, _deployments?.CanBeReady ?? Task.CompletedTask, _end, time);
     }
 
     /// <summary>Starts the target of the generation beside System.</summary>
@@ -88,6 +98,7 @@ internal sealed class SystemServices
 
         string bootId = (await File.ReadAllTextAsync("/proc/sys/kernel/random/boot_id").ConfigureAwait(false)).Trim();
         PrepareKernel(config);
+        if (plan.IsDevelopment) LinuxDeploymentMachine.MountServicesFolder();
         foreach (string parameter in config.IgnoredParameters) Log.Warn($"The kernel parameter '{parameter}' has no effect, because it is not valid.");
 
         var services = new SystemServices(plan, policy, new LaunchSettings(folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), generations, config, link, end);
@@ -165,17 +176,24 @@ internal sealed class SystemServices
     /// <summary>On the loop.</summary>
     private void Start(string target)
     {
-        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, _generations, (message, by) =>
-        {
-            Log.Info($"{by} has asked for: {message.ToString()}.");
-            // Only the first end counts, so this is the generation of that one.
-            if (message.Kind == SystemMessageKind.Restart) _nextGeneration ??= message.Generation;
-            _end(message.Kind switch { SystemMessageKind.Restart => SystemEnd.Restart, SystemMessageKind.Reboot => SystemEnd.Reboot, _ => SystemEnd.PowerOff });
-        }));
+        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, _generations, End));
+        if (_deployments is not null) _broker.Provide<IDeploy>(_deployments);
         _manager.Changed += () => _kept.CloseUnused(_manager.List());
         _manager.StartTarget(target);
+        _deployments?.Start();
         _reporter.Start();
         if (_link is not null) _ = ReceiveAsync(_link);
+    }
+
+    /// <summary>Stops everything, and then sends a message to PID 1.</summary>
+    /// <param name="message">What PID 1 has to do.</param>
+    /// <param name="by">Who asks for it.</param>
+    private void End(SystemMessage message, string by)
+    {
+        Log.Info($"{by} has asked for: {message.ToString()}.");
+        // Only the first end counts, so this is the generation of that one.
+        if (message.Kind == SystemMessageKind.Restart) _nextGeneration ??= message.Generation;
+        _end(message.Kind switch { SystemMessageKind.Restart => SystemEnd.Restart, SystemMessageKind.Reboot => SystemEnd.Reboot, _ => SystemEnd.PowerOff });
     }
 
     /// <summary>Reads what PID 1 asks for. On the loop.</summary>

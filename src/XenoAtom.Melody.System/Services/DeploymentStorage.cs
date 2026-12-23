@@ -32,6 +32,9 @@ internal delegate Task<Stream> OpenDeployedFile(string sha256, CancellationToken
 /// </remarks>
 internal sealed class DeploymentStorage(string servicesFolder, string sharedFolder, string imageFrameworks, GenerationStore generations)
 {
+    /// <summary>The folder in memory for services on a machine.</summary>
+    internal const string ServicesFolder = "/run/melody/dev";
+
     /// <summary>The beginning of the name of a folder that is not complete.</summary>
     internal const string StagingPrefix = ".deploy-";
 
