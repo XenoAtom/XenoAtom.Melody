@@ -1,6 +1,6 @@
 ---
 title: "Services 8: develop Melody from the PC"
-status: in-progress
+status: done
 created: 2026-12-22
 summary: The service melody.devlink, the command melody and an MCP server let the PC and its agents see everything and replace a running service in two seconds, without a new image. dotnet run works with a VM.
 ---
