@@ -58,6 +58,7 @@ public sealed class DevlinkTests : VmTest
         await using var vm = await MelodyVm.StartAsync(new());
         using PcKey laptop = PcKey.LoadOrCreate(Path.Combine(VmTestFolder.Current.Path, "laptop"));
         await using var second = new MelodyDevice(vm.Device.Device, laptop);
+        Assert.IsTrue((await vm.Device.GetStatusAsync(TestContext.CancellationToken)).IsOnline); // The laptop has only 10 s for a call, and the machine still starts.
         await AssertDeniedAsync();
         await vm.Device.AddPcAsync("laptop", laptop.Hash, TestContext.CancellationToken);
         int? process = await GetProcessAsync();
