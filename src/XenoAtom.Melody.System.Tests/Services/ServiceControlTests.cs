@@ -110,6 +110,7 @@ public sealed class ServiceControlTests
     [DataRow("""{"jsonrpc":"2.0","method":"melody.system/open","params":{"contract":null,"version":1,"connection":{"$fd":0}}}""", 1, "'contract'")]
     [DataRow("""{"jsonrpc":"2.0","method":"melody.system/open","params":{"contract":"b","version":1,"connection":{"$fd":0}}}""", 1, "SOCK_SEQPACKET")]
     [DataRow("""{"jsonrpc":"2.0","method":"melody.system/power-off","params":{}}""", 16, "not served")]
+    [DataRow("""{"jsonrpc":"2.0","method":"melody.system/setCondition","params":{"name":"synced","value":true}}""", 0, "does not declare")]
     public async Task Nonsense_EndsTheConnection_AndNothingElse(string text, int descriptors, string expected)
     {
         foreach (bool isReal in LinuxRuntimeInfo.IsSupportedLinuxTarget ? new[] { false, true } : [false])
