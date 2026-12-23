@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Graphics;
 using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.SystemHost;
@@ -82,7 +83,11 @@ public static class Program
             if (target.Disk is null) _ = SystemTestCrash.CrashWhenReadyAsync(bootConfig, generationId, () => services.IsConfirmed, services.KillServices, services.Freeze, host.ShutdownToken);
             _ = SystemTestCrash.SendSignalsAsync(bootConfig, generationId, SystemTestCrash.SignalDirectory, services.SendSignal, host.ShutdownToken);
             await SystemTestCrash.HangAtStartAsync(bootConfig, generationId, host.ShutdownToken).ConfigureAwait(false);
+
+            // Vulkan needs about a second to load, and the devices as long to get their drivers. Both have to end: a Vulkan driver that looks for its devices can keep the display from the host.
+            Task preload = target.IsNormal ? Task.Run(DisplaySwapchainFactory.Preload) : Task.CompletedTask;
             await services.WaitForDevicesAsync(host.ShutdownToken).ConfigureAwait(false);
+            await preload.WaitAsync(host.ShutdownToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
             // Nothing else has to work there, and the preparation of a large disk can take longer than PID 1 waits.
             if (!target.IsNormal) services.SetHostReady();

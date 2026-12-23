@@ -74,7 +74,7 @@ PID 1 only loads drivers of the initramfs, and mounts the system image as its ro
 
 ### Devices Service
 
-The service `melody.devices` (`XenoAtom.Melody.DevicesService`) does the work of `DeviceManager` in a [sandbox](04-capabilities-and-security.md#kernel-rights), with the same classes, and offers the contract `IDevices`. It is in the target `headless`. Stage 2 opens the display and the input devices after `devices.ready`. It waits for 10 seconds at most, and goes on at once when the service cannot start.
+The service `melody.devices` (`XenoAtom.Melody.DevicesService`) does the work of `DeviceManager` in a [sandbox](04-capabilities-and-security.md#kernel-rights), with the same classes, and offers the contract `IDevices`. It is in the target `headless`. Stage 2 opens the display and the input devices after `devices.ready`. It waits for 10 seconds at most, and goes on at once when the service cannot start. While it waits, it already loads Vulkan, which takes about as long and needs no device.
 
 | Step | What it does |
 | :--- | :--- |

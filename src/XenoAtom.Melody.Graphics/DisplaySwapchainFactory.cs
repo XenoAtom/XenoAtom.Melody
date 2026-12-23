@@ -43,6 +43,12 @@ public static class DisplaySwapchainFactory
     }
 
     /// <summary>
+    /// Loads Vulkan and its drivers into this process. That takes most of the time of the first <see cref="Create"/> and needs no display,
+    /// so it can be done before the display is there. It keeps no device open, and without Vulkan it does nothing.
+    /// </summary>
+    public static void Preload() => VulkanContext.ProbePhysicalDevices();
+
+    /// <summary>
     /// Creates a display swapchain according to <paramref name="options"/>.
     /// Never assumes hardware zero-copy importability: any GBM/Venus qualification or import failure
     /// cleanly falls back to <see cref="LavapipeDrmSwapchain"/>.
