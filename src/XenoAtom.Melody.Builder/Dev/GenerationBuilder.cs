@@ -54,7 +54,7 @@ internal static class GenerationBuilder
 
         string runtimeVersion = await GetRuntimeVersionAsync(options, rid, cancellationToken).ConfigureAwait(false);
         Measure("runtime version");
-        ImageProject[] images = await ImageProject.ReadAsync(options.ImageProjectPath ?? ImageProject.GetDefaultPath(repoRoot), artifactsDirectory: null, cancellationToken).ConfigureAwait(false);
+        ImageProject[] images = await ImageProject.ReadAsync(options.ImageProjectPath ?? ImageProject.GetDefaultPath(repoRoot, isDevelopment: true), artifactsDirectory: null, cancellationToken).ConfigureAwait(false);
         Measure("image project");
         // Always the same folder: MSBuild keeps a list of the published files in obj/ for each one.
         Stage2Output programs = await Stage2Publisher.PublishAsync(repoRoot, Path.Combine(repoRoot, "out", $"generation-stage-{rid}"), images, options.Architecture, artifactsDirectory: null, options.Offline, logger, cancellationToken).ConfigureAwait(false);

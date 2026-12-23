@@ -174,6 +174,7 @@ public sealed class KernelModulePlannerTests
     [DataRow("kernel/drivers/scsi/virtio_scsi.ko.gz", true)]
     [DataRow("kernel/drivers/char/virtio_console.ko.gz", true)]
     [DataRow("kernel/drivers/char/hw_random/virtio-rng.ko.gz", true)]
+    [DataRow("kernel/drivers/firmware/qemu_fw_cfg.ko.gz", true)] // System reads the pairing file as soon as it starts.
     [DataRow("kernel/drivers/virtio/virtio_input.ko.gz", false)]
     [DataRow("kernel/drivers/virtio/virtio_balloon.ko.gz", false)]
     [DataRow("kernel/drivers/gpu/drm/virtio/virtio-gpu.ko.gz", false)]

@@ -92,11 +92,12 @@ public sealed class DevWorkflowTests
                 FileEntry("./dotnet", "DOTNET-HOST"u8.ToArray(), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute),
                 FileEntry("./host/fxr/11.0.1/libhostfxr.so", "FXR"u8.ToArray()),
                 FileEntry("./shared/Microsoft.NETCore.App/11.0.1/libcoreclr.so", "CLR"u8.ToArray()),
+                FileEntry("./shared/Microsoft.AspNetCore.App/11.0.1/Kestrel.dll", "KESTREL"u8.ToArray()),
                 FileEntry("./sdk/11.0.101/Roslyn/csc.dll", "SDK-EXCLUDED"u8.ToArray()),
                 FileEntry("./packs/Microsoft.NETCore.App.Ref/ref.dll", "PACK-EXCLUDED"u8.ToArray()));
 
             var builder = new InitramfsBuilder();
-            var count = MelodyDevOrchestrator.PackDotNetRuntimeFromSdkTarball(tarball, builder);
+            var count = MelodyDevOrchestrator.PackDotNetRuntimeFromSdkTarball(tarball, builder, includeAspNetCore: false);
 
             Assert.AreEqual(3, count);
             Assert.IsTrue(builder.FileSystem.TryGetEntry("/usr/dotnet/dotnet", out _));
@@ -104,6 +105,12 @@ public sealed class DevWorkflowTests
             Assert.IsTrue(builder.FileSystem.TryGetEntry("/usr/dotnet/shared/Microsoft.NETCore.App/11.0.1/libcoreclr.so", out _));
             Assert.IsFalse(builder.FileSystem.TryGetEntry("/usr/dotnet/sdk/11.0.101/Roslyn/csc.dll", out _));
             Assert.IsFalse(builder.FileSystem.TryGetEntry("/usr/dotnet/packs/Microsoft.NETCore.App.Ref/ref.dll", out _));
+            Assert.IsFalse(builder.FileSystem.TryGetEntry("/usr/dotnet/shared/Microsoft.AspNetCore.App", out _));
+
+            // Only an image with a service that needs it has 26 MiB more.
+            var withAspNetCore = new InitramfsBuilder();
+            Assert.AreEqual(4, MelodyDevOrchestrator.PackDotNetRuntimeFromSdkTarball(tarball, withAspNetCore, includeAspNetCore: true));
+            Assert.IsTrue(withAspNetCore.FileSystem.TryGetEntry("/usr/dotnet/shared/Microsoft.AspNetCore.App/11.0.1/Kestrel.dll", out _));
         });
     }
 

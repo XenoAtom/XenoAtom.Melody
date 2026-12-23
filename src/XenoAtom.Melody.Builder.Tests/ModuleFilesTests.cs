@@ -118,7 +118,9 @@ public sealed class ModuleFilesTests
     public async Task AspNetCore_IsASecondFramework()
     {
         Write("App.dll", Compile("App", """System.Console.Write(Shared.Text.Get() + ", " + System.Reflection.Assembly.Load("Microsoft.AspNetCore.Server.Kestrel.Core").GetName().Name);""", s_shared));
+        Assert.IsFalse(ModuleFiles.UsesAspNetCore(_folder, "App.dll"));
         Write("App.runtimeconfig.json", WebConfig);
+        Assert.IsTrue(ModuleFiles.UsesAspNetCore(_folder, "App.dll"));
         // A program of a generation runs only with its own framework of Melody, but with each patch of .NET.
         Assert.AreEqual("of the framework, Microsoft.AspNetCore.Server.Kestrel.Core", await RunAsync(Read(new ModuleReadOptions { RollForward = "Disable" })));
     }

@@ -22,7 +22,13 @@ internal sealed record ImageProject(string Path, string AssemblyPath, string[] S
     private static readonly StringComparer s_pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
     /// <summary>Gets the image that a build uses when nobody chooses another one.</summary>
-    internal static string GetDefaultPath(string repoRoot) => System.IO.Path.Combine(repoRoot, "src", "XenoAtom.Melody.Image", "XenoAtom.Melody.Image.csproj");
+    /// <param name="repoRoot">The folder of the repository.</param>
+    /// <param name="isDevelopment">Whether the paired PC can reach the machine. Nothing that leaves this PC has this door.</param>
+    internal static string GetDefaultPath(string repoRoot, bool isDevelopment)
+    {
+        string name = isDevelopment ? "XenoAtom.Melody.Image.Development" : "XenoAtom.Melody.Image";
+        return System.IO.Path.Combine(repoRoot, "src", name, $"{name}.csproj");
+    }
 
     /// <summary>Gets the services of several images, each one once.</summary>
     internal static string[] GetServices(IEnumerable<ImageProject> images) => [.. images.SelectMany(static image => image.Services).Distinct(s_pathComparer)];

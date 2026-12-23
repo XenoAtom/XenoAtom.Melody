@@ -19,7 +19,7 @@ Run ordinary solution commands from `src` (or pass `src/XenoAtom.Melody.slnx`) s
 
 Place global `--offline`, `--arch x86_64|aarch64`, `--lock` and `--cache` options before the command. `dev` also accepts `--arch` after the command name.
 
-`dev`, `usb` and `build --with-managed-os` build the services of `XenoAtom.Melody.Image`. `--image-project <project>` builds those of [another image](../02-services/02-service-manager.md#the-services-of-an-image). It cannot be used with `--no-build`, which starts what is there.
+`dev` and `generation` build the services of `XenoAtom.Melody.Image.Development`, which this PC can reach. `usb` and `build --with-managed-os` build those of `XenoAtom.Melody.Image`, which has no such door. `--image-project <project>` builds those of [another image](../02-services/02-service-manager.md#the-services-of-an-image). It cannot be used with `--no-build`, which starts what is there.
 
 ## Image Pipeline
 

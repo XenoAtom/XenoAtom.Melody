@@ -139,6 +139,28 @@ public static class ModuleFiles
         }
     }
 
+    /// <summary>Finds out whether a program needs <see cref="AspNetCoreFramework"/> on the machine.</summary>
+    /// <param name="folder">The output of the build or of <c>dotnet publish</c>.</param>
+    /// <param name="entry">The assembly that starts, in this folder.</param>
+    /// <returns>Whether its <c>.runtimeconfig.json</c> names the framework. <see cref="Read"/> tells what is wrong with a program that has none.</returns>
+    /// <exception cref="ArgumentException">An argument is empty.</exception>
+    public static bool UsesAspNetCore(string folder, string entry)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(folder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(entry);
+        try
+        {
+            return JsonNode.Parse(File.ReadAllBytes(Path.Combine(folder, $"{Path.GetFileNameWithoutExtension(entry)}.runtimeconfig.json")))?["runtimeOptions"] is JsonObject options
+                && GetFrameworks(options).Any(static framework => (string?)framework?["name"] == AspNetCoreFramework);
+        }
+        catch (Exception exception) when (exception is IOException or JsonException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static JsonNode?[] GetFrameworks(JsonObject options) => options["framework"] is { } single ? [single] : options["frameworks"] is JsonArray several ? [.. several] : [];
+
     private static bool HasExtension(string path, string extension) => path.EndsWith(extension, StringComparison.OrdinalIgnoreCase);
 
     private static UnixFileMode GetMode(string path) =>
@@ -149,7 +171,7 @@ public static class ModuleFiles
     {
         var root = JsonNode.Parse(content) as JsonObject;
         if (root?["runtimeOptions"] is not JsonObject options) throw new InvalidDataException("The .runtimeconfig.json has no object 'runtimeOptions'.");
-        JsonNode?[] named = options["framework"] is { } single ? [single] : options["frameworks"] is JsonArray several ? [.. several] : [];
+        JsonNode?[] named = GetFrameworks(options);
         if (named.Length == 0) throw new InvalidDataException("The .runtimeconfig.json names no framework. A self-contained program cannot run with the framework of Melody.");
 
         var frameworks = new JsonArray(new JsonObject { ["name"] = framework.Name, ["version"] = framework.Version, ["rollForward"] = rollForward });

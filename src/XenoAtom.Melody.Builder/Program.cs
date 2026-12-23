@@ -119,6 +119,7 @@ public static class Program
         // dev, usb and build options
         string? imageProject = null;
         const string imageProjectHelp = "Project with the services of the image, their targets and their grants (default src/XenoAtom.Melody.Image) {PATH}";
+        const string developmentImageProjectHelp = "Project with the services of the image, their targets and their grants (default src/XenoAtom.Melody.Image.Development) {PATH}";
 
         // build options
         var outputDir = Path.Combine(Directory.GetCurrentDirectory(), "out");
@@ -206,7 +207,7 @@ public static class Program
                 { "out=", "Output directory for built dev artifacts (defaults to out/dev-<arch>) {DIR}", v => devOutDir = v },
                 { "flavor=", "Kernel flavor (linux-lts or linux-virt) {FLAVOR}", v => kernelFlavor = v },
                 { "features=", "Comma-separated mkinitfs feature list overriding lockfile features {LIST}", v => featuresCsv = v },
-                { "image-project=", imageProjectHelp, v => imageProject = v },
+                { "image-project=", developmentImageProjectHelp, v => imageProject = v },
                 { "headless", "Run QEMU headless (-display none) instead of opening a GUI window", v => devHeadless = v is not null },
                 { "no-build", "Skip rebuilding and launch existing out/dev-<arch> artifacts", v => devNoBuild = v is not null },
                 { "no-run", "Build complete dev image artifacts without launching QEMU", v => devNoRun = v is not null },
@@ -405,7 +406,7 @@ public static class Program
                 _,
                 { "arch=", "Target Alpine architecture: x86_64 or aarch64 {ARCH}", (string? v) => SetArchitecture(v) },
                 { "out=", "Output directory for bin/gen-<id>/ and shared/XenoAtom.Melody.App/<version>/ (defaults to out/generation-<arch>) {DIR}", v => generationOutDir = v },
-                { "image-project=", imageProjectHelp, v => imageProject = v },
+                { "image-project=", developmentImageProjectHelp, v => imageProject = v },
                 new HelpOption(),
                 async (ctx, _) =>
                 {
@@ -735,7 +736,7 @@ public static class Program
                         var sdkTarballPath = await cache.EnsureArtifactAsync(sdkArtifact.Url, sdkArtifact.Sha256, sdkArtifact.Sha512, cancellationToken).ConfigureAwait(false);
                         var repoRootForOs = Path.GetDirectoryName(Path.GetFullPath(lockPath)) ?? Directory.GetCurrentDirectory();
                         var stage2Dir = Path.Combine(outputDir, $"stage2-{sdkRid}");
-                        var images = await ImageProject.ReadAsync(imageProject ?? ImageProject.GetDefaultPath(repoRootForOs), artifactsDirectory: null, cancellationToken).ConfigureAwait(false);
+                        var images = await ImageProject.ReadAsync(imageProject ?? ImageProject.GetDefaultPath(repoRootForOs, isDevelopment: false), artifactsDirectory: null, cancellationToken).ConfigureAwait(false);
                         var stage2 = await Stage2Publisher.PublishAsync(
                             repoRootForOs,
                             stage2Dir,

@@ -25,6 +25,7 @@ using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Builder.Runtime;
 using XenoAtom.Melody.Builder.Substrate;
+using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Storage;
 using XenoAtom.UnixTools;
 using XenoAtom.UnixTools.Erofs;
@@ -193,7 +194,7 @@ public sealed class MelodyDevOptions
 
     /// <summary>
     /// Gets or sets the project that says which services the image contains and what they may do. It can extend another image, which it references.
-    /// Defaults to <c>src/XenoAtom.Melody.Image</c>.
+    /// Defaults to <c>src/XenoAtom.Melody.Image.Development</c>, or to <c>src/XenoAtom.Melody.Image</c> with <see cref="StandardMode"/>.
     /// </summary>
     public string? ImageProjectPath { get; set; }
 }
@@ -690,7 +691,7 @@ public static class MelodyDevOrchestrator
         }
 
         // First, because a mistake in the path is found in a second.
-        var images = await ImageProject.ReadAsync(options.ImageProjectPath ?? ImageProject.GetDefaultPath(repoRoot), options.ArtifactsDirectory, cancellationToken).ConfigureAwait(false);
+        var images = await ImageProject.ReadAsync(options.ImageProjectPath ?? ImageProject.GetDefaultPath(repoRoot, isDevelopment: !options.StandardMode), options.ArtifactsDirectory, cancellationToken).ConfigureAwait(false);
 
         // 1. Cross-build NativeAOT Stage 1 (/init) and Stage 2 CoreCLR assemblies
         var bootstrapProject = Path.Combine(repoRoot, "src", "XenoAtom.Melody.Bootstrap", "XenoAtom.Melody.Bootstrap.csproj");
@@ -1053,7 +1054,7 @@ public static class MelodyDevOrchestrator
     /// <summary>
     /// Packs the prebuilt managed Melody OS layer into <paramref name="initramfs"/>:
     /// <list type="bullet">
-    /// <item><c>/usr/dotnet/</c> runtime subset (<c>dotnet</c>, <c>host/</c>, <c>shared/Microsoft.NETCore.App/</c>).</item>
+    /// <item><c>/usr/dotnet/</c> runtime subset (<c>dotnet</c>, <c>host/</c>, <c>shared/Microsoft.NETCore.App/</c>, and <c>shared/Microsoft.AspNetCore.App/</c> when a service needs it).</item>
     /// <item>Content-addressed layered shared framework <c>/usr/dotnet/shared/XenoAtom.Melody.App/&lt;ver&gt;/</c>.</item>
     /// <item>Content-addressed Stage 2 host <c>/melody/bin/gen-&lt;prefix&gt;-&lt;hash8&gt;/</c> with <c>rollForward: Disable</c>, its services, <c>boot-plan.json</c>, <c>policy.json</c> and <c>generation-manifest.json</c>. It is the only one in an image.</item>
     /// <item>Distributed framework-dependent <c>/melody/apps/melody.demo/</c> with <c>melody-app.json</c>.</item>
@@ -1091,7 +1092,8 @@ public static class MelodyDevOrchestrator
         ArgumentNullException.ThrowIfNull(logger);
 
         logger.Info($"Packing .NET {sdkVersion} runtime ({sdkRid}) into /usr/dotnet/...");
-        var runtimeFiles = PackDotNetRuntimeFromSdkTarball(sdkTarballPath, initramfs);
+        var needsAspNetCore = services.Plan.Services.Any(service => ModuleFiles.UsesAspNetCore(services.Directories[service.Id], service.Manifest.Entry));
+        var runtimeFiles = PackDotNetRuntimeFromSdkTarball(sdkTarballPath, initramfs, needsAspNetCore);
         logger.Info($"Packed {runtimeFiles} .NET runtime file(s) into /usr/dotnet/.");
 
         var sharedFramework = MelodySharedFrameworkPacker.PackSharedFramework(
@@ -1120,7 +1122,7 @@ public static class MelodyDevOrchestrator
         return (generationId, sharedFramework);
     }
 
-    internal static int PackDotNetRuntimeFromSdkTarball(string sdkTarballPath, InitramfsBuilder initramfs)
+    internal static int PackDotNetRuntimeFromSdkTarball(string sdkTarballPath, InitramfsBuilder initramfs, bool includeAspNetCore)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sdkTarballPath);
         ArgumentNullException.ThrowIfNull(initramfs);
@@ -1139,7 +1141,7 @@ public static class MelodyDevOrchestrator
             Overwrite = true,
             AllowAbsoluteSymlinks = false,
             MaxTotalBytes = long.MaxValue,
-            EntryFilter = static path =>
+            EntryFilter = path =>
             {
                 const string prefix = "/usr/dotnet/";
                 if (!path.StartsWith(prefix, StringComparison.Ordinal))
@@ -1147,7 +1149,7 @@ public static class MelodyDevOrchestrator
                     return false;
                 }
 
-                return ShouldIncludeDotNetRuntimeEntry(path[prefix.Length..]);
+                return ShouldIncludeDotNetRuntimeEntry(path[prefix.Length..], includeAspNetCore);
             },
         });
 
@@ -1185,7 +1187,7 @@ public static class MelodyDevOrchestrator
         return count;
     }
 
-    internal static bool ShouldIncludeDotNetRuntimeEntry(string relativePath)
+    private static bool ShouldIncludeDotNetRuntimeEntry(string relativePath, bool includeAspNetCore)
     {
         if (string.IsNullOrEmpty(relativePath))
         {
@@ -1196,8 +1198,11 @@ public static class MelodyDevOrchestrator
                string.Equals(relativePath, "host", StringComparison.Ordinal) ||
                relativePath.StartsWith("host/", StringComparison.Ordinal) ||
                string.Equals(relativePath, "shared", StringComparison.Ordinal) ||
-               string.Equals(relativePath, "shared/Microsoft.NETCore.App", StringComparison.Ordinal) ||
-               relativePath.StartsWith("shared/Microsoft.NETCore.App/", StringComparison.Ordinal);
+               IsFramework("Microsoft.NETCore.App") ||
+               (includeAspNetCore && IsFramework(ModuleFiles.AspNetCoreFramework));
+
+        bool IsFramework(string name) =>
+            relativePath.StartsWith($"shared/{name}", StringComparison.Ordinal) && (relativePath.Length == "shared/".Length + name.Length || relativePath["shared/".Length + name.Length] == '/');
     }
 
     private static byte[] ReadGuestFile(UnixInMemoryFileSystem fs, string path)
