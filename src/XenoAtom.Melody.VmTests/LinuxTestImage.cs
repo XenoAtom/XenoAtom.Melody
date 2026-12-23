@@ -11,6 +11,7 @@ using XenoAtom.Melody.Builder.Cache;
 using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Initramfs;
+using XenoAtom.Melody.Builder.Kernel;
 using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Substrate;
 using XenoAtom.UnixTools;
@@ -110,6 +111,19 @@ internal static class LinuxTestImage
 
         foreach (var project in Projects) AddProject(builder, project);
         builder.AddOrReplaceFile("/tests/libxenoatom_linux.so", await File.ReadAllBytesAsync(Path.Combine(melodyFolder, "libxenoatom_linux.so"), cancellationToken), InitramfsBuilder.Mode0755);
+
+        // Not built into the kernel. With it, a keyboard that is connected or removed is a change in /dev/input.
+        var kernel = architecture.KernelFlavors[options.KernelFlavor ?? manifest.Alpine.DefaultKernelFlavor];
+        var kernelFiles = new UnixInMemoryFileSystem();
+        await using (var stream = File.OpenRead(await cache.EnsureArtifactAsync(kernel.Url, kernel.Sha256, null, cancellationToken)))
+        {
+            ApkExtractor.ExtractToFileSystem(stream, kernelFiles, new ApkExtractionOptions { AllowAbsoluteSymlinks = true });
+        }
+
+        var release = ((UnixDirectory)kernelFiles.GetEntry("/lib/modules")).Entries.OfType<UnixDirectory>().Single();
+        var evdev = ((UnixDirectory)kernelFiles.GetEntry($"/lib/modules/{release.Name}/kernel/drivers/input")).Entries.Single(static file => file.Name.StartsWith("evdev.ko", StringComparison.Ordinal)).Name;
+        var module = KernelModulePlanner.DecompressModule($"kernel/drivers/input/{evdev}", ReadFile(kernelFiles, $"/lib/modules/{release.Name}/kernel/drivers/input/{evdev}"));
+        builder.AddOrReplaceFile("/tests/evdev.ko", module.Data, Mode0644);
         builder.AddOrReplaceFile("/init", Encoding.UTF8.GetBytes(InitScript.ReplaceLineEndings("\n")), InitramfsBuilder.Mode0755);
 
         File.Copy(melody.KernelPath, Path.Combine(folder, "vmlinuz"), overwrite: true);
