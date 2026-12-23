@@ -17,11 +17,13 @@ internal static partial class TerminalKey
     }
 
     /// <summary>Presses the key for a command and what it has started.</summary>
+    /// <param name="process">The process.</param>
+    /// <param name="isStarter">Whether the command is a child of the process, as with <c>dotnet run</c>, or <see langword="false"/> when it is the process itself.</param>
     /// <remarks>
     /// On Windows it is Ctrl+Break, because Ctrl+C reaches the tests too. A <c>dotnet run</c> that has built the project before, and that a test has started, ends at Ctrl+Break at once
     /// and takes the command with it. Ctrl+C does not do that. So a test builds first, and then uses <c>--no-build</c>.
     /// </remarks>
-    internal static void PressCtrlC(Process process)
+    internal static void PressCtrlC(Process process, bool isStarter = true)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -29,7 +31,7 @@ internal static partial class TerminalKey
             if (!GenerateConsoleCtrlEvent(CtrlBreak, (uint)process.Id)) throw new InvalidOperationException($"The console refuses Ctrl+Break: {Marshal.GetLastPInvokeErrorMessage()}");
             return;
         }
-        using Process kill = Process.Start("pkill", ["-INT", "-P", $"{process.Id}"]);
+        using Process kill = isStarter ? Process.Start("pkill", ["-INT", "-P", $"{process.Id}"]) : Process.Start("kill", ["-INT", $"{process.Id}"]);
         kill.WaitForExit();
     }
 

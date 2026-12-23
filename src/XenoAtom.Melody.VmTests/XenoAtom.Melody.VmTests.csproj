@@ -26,7 +26,7 @@
 
   <!-- A test starts the command melody, and takes the packages of a release for a service outside of the repository. The tests of the SDK build all that is in them. -->
   <ItemGroup>
-    <Compile Include="..\XenoAtom.Melody.Sdk.Tests\MelodyPackages.cs;..\XenoAtom.Melody.Tool.Tests\TerminalKey.cs" LinkBase="Tool" />
+    <Compile Include="..\XenoAtom.Melody.Sdk.Tests\MelodyPackages.cs;..\XenoAtom.Melody.Tool.Tests\TerminalKey.cs;..\XenoAtom.Melody.Tool.Tests\TraceTool.cs" LinkBase="Tool" />
     <ProjectReference Include="..\XenoAtom.Melody.Sdk.Tests\XenoAtom.Melody.Sdk.Tests.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
   </ItemGroup>
 
@@ -55,5 +55,7 @@
     <ProjectReference Include="@(LinuxTestProject)" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
     <AssemblyMetadata Include="@(LinuxTestProject->'LinuxTestProject:%(Filename)')" Value="true" />
   </ItemGroup>
+
+  <Import Project="..\XenoAtom.Melody.Tool.Tests\DotnetTrace.targets" />
 
 </Project>
