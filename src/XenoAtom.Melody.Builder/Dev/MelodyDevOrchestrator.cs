@@ -102,7 +102,6 @@ public sealed class MelodyDevOptions
     /// <summary>Gets or sets the loopback Melody dev-channel port on Windows. Defaults to 4446.</summary>
     public int DevChannelPort { get; set; } = 4446;
 
-
     /// <summary>Gets or sets what the VM reaches. Defaults to <see cref="VmNetwork.Full"/>.</summary>
     public VmNetwork Network { get; set; } = VmNetwork.Full;
 

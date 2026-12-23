@@ -181,7 +181,6 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
                     ? async (boot, warningsOnly, count, cancellationToken) => new GuestLogsResult(await query(boot, warningsOnly, count, cancellationToken).ConfigureAwait(false))
                     : null,
                 RebuildHandler = HandleGuestRebuildAsync,
-
             });
     }
 
@@ -905,7 +904,6 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
 
         return result;
     }
-
 
     private void StartDevChannelIfConfigured(CancellationToken devChannelToken)
     {

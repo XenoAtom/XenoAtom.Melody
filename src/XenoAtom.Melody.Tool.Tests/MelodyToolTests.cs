@@ -268,7 +268,6 @@ public sealed partial class MelodyToolTests
         Assert.IsGreaterThan(10, commands.Length);
         foreach (string command in commands)
         {
-
             (int exitCode, string output, _) = await ToolHome.RunAsync([.. command.Split(' '), "--help"]);
             Assert.AreEqual(0, exitCode, command);
             Assert.StartsWith($"Usage: melody {command} ", output);

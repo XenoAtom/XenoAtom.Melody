@@ -21,7 +21,6 @@ internal static class DeploymentCheck
     /// <summary>The longest <c>service.json</c>.</summary>
     internal const int MaxManifestLength = 32 * 1024;
 
-
     private const long MiB = 1024 * 1024;
     private const int MaxPathLength = 512, MaxNameLength = 200, MaxOwnerLength = 200;
 

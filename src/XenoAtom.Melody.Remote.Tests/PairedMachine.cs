@@ -53,7 +53,6 @@ internal sealed class PairedMachine : IAsyncDisposable
 
     internal PcKey Key { get; }
 
-
     internal DevlinkServer Server { get; private set; } = null!;
 
     internal TestMachine Machine { get; private set; } = null!;

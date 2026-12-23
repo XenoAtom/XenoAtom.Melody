@@ -215,9 +215,9 @@ internal static partial class ToolText
         return string.Join('\n', all.Select(row => string.Join("  ", row.Select((cell, column) => cell.PadRight(widths[column]))).TrimEnd()));
     }
 
-    /// <summary>Gives a time of the machine in the time zone of this PC.</summary>
     private static string FormatReason(CrashInfo crash) => crash.Exception is null ? crash.Signal : $"{crash.Signal} {crash.Exception}";
 
+    /// <summary>Gives a time of the machine in the time zone of this PC.</summary>
     private static string FormatTime(DateTimeOffset time, string format = "HH:mm:ss") =>
         time.ToLocalTime().ToString(time.ToLocalTime().Date == DateTime.Today ? format : $"yyyy-MM-dd {format}", CultureInfo.InvariantCulture);
 

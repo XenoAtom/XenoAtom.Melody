@@ -299,7 +299,6 @@ public sealed class QemuProfileOptions
     /// </summary>
     public string? PairingFilePath { get; set; }
 
-
     /// <summary>
     /// Gets or sets whether to emit QEMU 11.2+ <c>-object monitor-qmp,id=qmp-mon0,chardev=qmp0</c>
     /// instead of the deprecated <c>-mon chardev=qmp0,mode=control</c>.
@@ -359,7 +358,6 @@ public static class QemuProfileBuilder
     /// Virtio-serial port name for the Melody host/guest development channel.
     /// </summary>
     public const string MelodyDevPortName = "org.xenoatom.melody.dev";
-
 
     /// <summary>
     /// The name of the network card for QMP, such as for <c>set_link</c>.
@@ -659,7 +657,6 @@ public static class QemuProfileBuilder
                 args.Add("-device");
                 args.Add($"virtserialport,bus=vserial0.0,chardev=melodydev,name={MelodyDevPortName}");
             }
-
         }
         else
         {
@@ -694,7 +691,6 @@ public static class QemuProfileBuilder
                 args.Add("-device");
                 args.Add($"virtserialport,bus=vserial0.0,chardev=melodydev,name={MelodyDevPortName}");
             }
-
         }
 
         return new QemuLaunchPlan(
