@@ -73,7 +73,7 @@ internal sealed class RealDisplay : IAsyncDisposable
 
         // The service has its own copy of the picture of an app.
         bool IsExpected(Pointer? shown) => (shown?.Left, shown?.Top, shown?.X, shown?.Y, shown?.Picture.Width) == (expected?.Left, expected?.Top, expected?.X, expected?.Y, expected?.Picture.Width)
-            && (expected is not { } pointer || shown!.Value.Picture.Pixels.SequenceEqual(pointer.Picture.Pixels));
+            && (expected is not { } pointer || shown!.Picture.Pixels.SequenceEqual(pointer.Picture.Pixels));
     }
 
     /// <summary>Reads the pixels of the screen, as somebody who sits in front of it.</summary>

@@ -133,6 +133,7 @@ public sealed class CardScreenTests
 
         // The process is gone, and nothing was given back. The kernel closes its descriptor and its mappings.
         crashed.Card.Dispose();
+        crashed.Screen.Dispose();
         old.Dispose();
         using var screen = new VirtualScreen(kept);
         AssertPicture(screen, 0);
@@ -243,6 +244,26 @@ public sealed class CardScreenTests
     }
 
     [TestMethod]
+    public void Pointer_EndsWithTheScreen_AndComesBackWithIt()
+    {
+        using var screen = new VirtualScreen();
+        using CardBuffer picture = CreatePicture(screen, 1);
+        var pointer = new Pointer(200, 100, PointerPicture.Get(CursorShape.Arrow, screen.Height)!);
+        screen.Show(picture.Framebuffer);
+        Assert.IsTrue(screen.Screen.SetPointer(pointer));
+        uint[] before = screen.Read();
+        screen.Screen.TurnOff();
+        Assert.IsNull(screen.Screen.Pointer);
+        Assert.IsTrue(screen.Screen.SetPointer(pointer));
+        Assert.IsNull(screen.Screen.Pointer, "The screen is off.");
+
+        screen.Show(picture.Framebuffer);
+        AssertPicture(screen, 1);
+        Assert.IsTrue(screen.Screen.SetPointer(pointer));
+        CollectionAssert.AreEqual(before, screen.Read());
+    }
+
+    [TestMethod]
     public void Pointer_DuringAPictureOnItsWay_DoesNotHoldTheScreen()
     {
         using var screen = new VirtualScreen();
@@ -265,14 +286,21 @@ public sealed class CardScreenTests
             }
             return count;
         });
-        for (int i = 0; i < 100; i++)
+        try
         {
-            long start = Stopwatch.GetTimestamp();
-            Assert.AreEqual(CommitResult.Done, screen.Screen.Show((i % 2 == 0 ? second : first).Framebuffer));
-            longestShow = TimeSpan.FromTicks(Math.Max(longestShow.Ticks, Stopwatch.GetElapsedTime(start).Ticks));
-            screen.WaitUntilShown();
+            for (int i = 0; i < 100; i++)
+            {
+                long start = Stopwatch.GetTimestamp();
+                Assert.AreEqual(CommitResult.Done, screen.Screen.Show((i % 2 == 0 ? second : first).Framebuffer));
+                longestShow = TimeSpan.FromTicks(Math.Max(longestShow.Ticks, Stopwatch.GetElapsedTime(start).Ticks));
+                screen.WaitUntilShown();
+            }
         }
-        end.Cancel();
+        finally
+        {
+            end.Cancel();
+            Task.WaitAny(mover); // It uses the screen.
+        }
         TestContext.WriteLine($"{mover.Result} movements during 100 pictures. The longest call for a movement took {longestMove.TotalMilliseconds:F2} ms, and the longest one for a picture {longestShow.TotalMilliseconds:F2} ms.");
     }
 

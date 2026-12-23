@@ -56,18 +56,18 @@ public sealed unsafe class CardScreen : IDisposable
         double refresh = mode is { clock: > 0, htotal: > 0, vtotal: > 0 } ? mode.clock * 1000.0 / (mode.htotal * mode.vtotal) : mode.vrefresh;
         Info = new ScreenInfo(output.Connector.Name, output.Mode.Width, output.Mode.Height, Math.Round(refresh, 3));
 
+        // Without a fence of its own, a commit would wait for whatever the app has put on the buffer.
+        Formats = output.AtomicProperties!.SupportsInFence && card.GetSignaledFence() is not null ? output.PrimaryPlane.FormatsWithModifiers : DrmFormatModifierSet.Empty;
+
         using FdLease lease = card.Descriptor.Borrow();
         uint blob = 0;
         if (libdrm.drmModeCreatePropertyBlob(lease.RawFd, &mode, (nuint)sizeof(libdrm.drmModeModeInfo), &blob) != 0) throw new InvalidOperationException($"The card does not take the mode {output.Mode.Name}.");
         _mode = blob;
-        _modeOfBefore = ReadValue(lease.RawFd, _crtc, (uint)libdrm.DRM_MODE_OBJECT_CRTC, output.AtomicProperties!.CrtcModeId);
+        _modeOfBefore = ReadValue(lease.RawFd, _crtc, (uint)libdrm.DRM_MODE_OBJECT_CRTC, output.AtomicProperties.CrtcModeId);
 
         // Without a picture, this hides the pointer that somebody has left, and it says whether there is one at all.
         if (DrmIoctl.SetCursor(lease.Fd, new DrmModeCursor2 { Changes = DrmCursorChanges.Picture, CrtcId = _crtc }).IsSuccess) _pointerBuffers = CreatePointerBuffers(card);
         HasPointer = _pointerBuffers.Length > 0;
-
-        // Without a fence of its own, a commit would wait for whatever the app has put on the buffer.
-        Formats = output.AtomicProperties.SupportsInFence && card.GetSignaledFence() is not null ? output.PrimaryPlane.FormatsWithModifiers : DrmFormatModifierSet.Empty;
     }
 
     /// <summary>Gets the name, the size and the speed of the screen.</summary>
@@ -181,7 +181,7 @@ public sealed unsafe class CardScreen : IDisposable
             if (_mode == 0 || !_isOn) return true;
 
             var cursor = new DrmModeCursor2 { CrtcId = _crtc };
-            if (pointer is { } shown) (cursor.Changes, cursor.X, cursor.Y) = (DrmCursorChanges.Position, shown.Left, shown.Top);
+            if (pointer is not null) (cursor.Changes, cursor.X, cursor.Y) = (DrmCursorChanges.Position, pointer.Left, pointer.Top);
             if (pointer?.Picture != Pointer?.Picture)
             {
                 cursor.Changes |= DrmCursorChanges.Picture;
@@ -217,11 +217,18 @@ public sealed unsafe class CardScreen : IDisposable
     /// <summary>Turns the screen off, for example when its monitor is gone.</summary>
     public void TurnOff()
     {
-        if (!_isOn) return;
-        _isOn = false;
+        using FdLease lease = _card.Descriptor.Borrow();
+        lock (_pointerGate)
+        {
+            if (!_isOn) return;
+            _isOn = false;
+
+            // Some drivers do not turn off a screen that still has a pointer.
+            HidePointer(lease.Fd);
+        }
+
         libdrm.drmModeAtomicReqPtr request = libdrm.drmModeAtomicAlloc();
         KmsAtomicPropertyIds properties = _output.AtomicProperties;
-        using FdLease lease = _card.Descriptor.Borrow();
         libdrm.drmModeAtomicAddProperty(request, _output.Connector.ConnectorId, properties.ConnectorCrtcId, 0);
         libdrm.drmModeAtomicAddProperty(request, _crtc, properties.CrtcActive, 0);
         libdrm.drmModeAtomicAddProperty(request, _crtc, properties.CrtcModeId, 0);
@@ -237,10 +244,15 @@ public sealed unsafe class CardScreen : IDisposable
         lock (_pointerGate)
         {
             if (_mode == 0) return;
-            using FdLease lease = _card.Descriptor.Borrow();
-            HidePointer(lease.Fd);
+
+            // When the card is closed, everything in it has ended, but the buffers are still in the memory of this process.
+            if (_card.Descriptor.TryBorrow(out FdLease lease))
+            {
+                HidePointer(lease.Fd);
+                libdrm.drmModeDestroyPropertyBlob(lease.RawFd, _mode);
+                lease.Dispose();
+            }
             foreach (CardBuffer buffer in _pointerBuffers) buffer.Dispose();
-            libdrm.drmModeDestroyPropertyBlob(lease.RawFd, _mode);
             _mode = 0;
         }
     }

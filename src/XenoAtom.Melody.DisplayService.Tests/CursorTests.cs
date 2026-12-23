@@ -34,7 +34,7 @@ public sealed class CursorTests
 
         await app.Surface.SetCursorImageAsync(CreateImage(5, 3, 4, 2));
         await display.WaitForPointerAsync(static pointer => pointer is { X: 323, Y: 244, Left: 319, Top: 242, Picture: { Width: 5, Height: 3, HotspotX: 4, HotspotY: 2 } });
-        Assert.AreEqual(0x80020201u, display.Card.Pointer!.Value.Picture.Pixels[0], "The colors have to be multiplied with alpha.");
+        Assert.AreEqual(0x80020201u, display.Card.Pointer!.Picture.Pixels[0], "The colors have to be multiplied with alpha.");
         await app.SetCursorAsync(CursorShape.Arrow);
         await display.WaitForPointerAsync((323, 244), CursorShape.Arrow);
     }
@@ -231,7 +231,7 @@ public sealed class CursorTests
         display.Card!.Monitor = new ScreenInfo("Virtual-1", 3840, 2160, 60);
         display.Devices.Change();
         await display.WaitForPointerAsync(static pointer => pointer == new Pointer(1920, 1080, PointerPicture.Get(CursorShape.Arrow, 2160)!));
-        Assert.AreEqual(2 * TestDisplay.GetPicture(CursorShape.Arrow).Height, display.Card.Pointer!.Value.Picture.Height);
+        Assert.AreEqual(2 * TestDisplay.GetPicture(CursorShape.Arrow).Height, display.Card.Pointer!.Picture.Height);
     }
 
     /// <summary>Starts the display with the pointer in the middle.</summary>
@@ -243,7 +243,7 @@ public sealed class CursorTests
         return display;
     }
 
-    private static Pointer? GetPointer(int x, int y, CursorShape shape) => new Pointer(x, y, TestDisplay.GetPicture(shape));
+    private static Pointer GetPointer(int x, int y, CursorShape shape) => new Pointer(x, y, TestDisplay.GetPicture(shape));
 
     private static CursorImage CreateImage(int width, int height, int hotspotX, int hotspotY)
     {

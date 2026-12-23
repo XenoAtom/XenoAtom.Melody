@@ -9,11 +9,11 @@ using XenoAtom.Melody.Contracts;
 
 namespace XenoAtom.Melody.Graphics.Screens;
 
-/// <summary>The pointer on a screen.</summary>
+/// <summary>The pointer on a screen. It never changes, so one thread can read the one that another thread shows.</summary>
 /// <param name="X">The pixel at which it points, from the left.</param>
 /// <param name="Y">The pixel at which it points, from the top.</param>
 /// <param name="Picture">Its picture.</param>
-internal readonly record struct Pointer(int X, int Y, PointerPicture Picture)
+internal sealed record Pointer(int X, int Y, PointerPicture Picture)
 {
     /// <summary>Gets where its picture begins. It is negative when a part of the picture is beside the screen.</summary>
     internal int Left => X - Picture.HotspotX;
