@@ -591,6 +591,45 @@ public sealed class LinuxIntegrationTests
     }
 
     [TestMethod]
+    [DataRow(1)]
+    [DataRow(200)]
+    public void Linux_EpollWait_ReportsManyEventsWithoutAnAllocation(int count)
+    {
+        RequireLinux();
+
+        using var epoll = Epoll.Create().ThrowIfError("epoll_create1");
+        using var epLease = epoll.Borrow();
+        var descriptors = new List<OwnedFd>();
+        try
+        {
+            const ulong High = 0xFEDC_BA98_0000_0000UL;
+            for (int i = 0; i < count; i++)
+            {
+                descriptors.Add(EventFd.Create(1, EventFdFlags.CloExec | EventFdFlags.NonBlocking).ThrowIfError("eventfd2"));
+                using var lease = descriptors[i].Borrow();
+                Epoll.Add(epLease.Fd, lease.Fd, EpollEvents.In, High | (uint)i).ThrowIfError("epoll_ctl");
+            }
+
+            // One entry more than there are events. What lies behind the events stays as it is.
+            var events = new EpollEvent[count + 1];
+            events[count] = new EpollEvent(EpollEvents.Hup, 42);
+            Epoll.Wait(epLease.Fd, events, default(KernelTimespec)).ThrowIfError("epoll_pwait2");
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            int ready = Epoll.Wait(epLease.Fd, events, default(KernelTimespec)).ThrowIfError("epoll_pwait2");
+            Assert.AreEqual(before, GC.GetAllocatedBytesForCurrentThread());
+
+            Assert.AreEqual(count, ready);
+            Assert.AreEqual(new EpollEvent(EpollEvents.Hup, 42), events[count]);
+            Assert.IsTrue(events.AsSpan(0, count).ToArray().All(static ready => ready.Events == EpollEvents.In));
+            CollectionAssert.AreEquivalent(Enumerable.Range(0, count).Select(static i => High | (uint)i).ToArray(), events.Take(count).Select(static ready => ready.Data).ToArray());
+        }
+        finally
+        {
+            foreach (OwnedFd descriptor in descriptors) descriptor.Dispose();
+        }
+    }
+
+    [TestMethod]
     public void Linux_UnixSocket_ScmRightsFdPassing_AndPeerCred()
     {
         RequireLinux();
