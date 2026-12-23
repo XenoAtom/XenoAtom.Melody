@@ -238,7 +238,7 @@ internal static class MelodyTool
     {
         if (values["folder"] is null == values["system"] is null) throw new MelodyDeviceException("It is not clear what to deploy.", "Give the folder with the output of a build, or '--system' to build System and deploy it.");
         MelodyDevice device = await run.ConnectAsync(); // Before the build, which takes longer.
-        return WriteDeployment(run, await DeployAsync(run, device, values["folder"] ?? await SystemBuild.RunAsync(Environment.CurrentDirectory, run.Tell, run.CancellationToken)));
+        return WriteDeployment(run, await DeployAsync(run, device, values["folder"] ?? await SystemBuild.RunAsync(Environment.CurrentDirectory, run.Tell, run.CancellationToken), run.CancellationToken));
     }
 
     private static async Task<int> UndeployAsync(ToolRun run, Values values)
@@ -253,7 +253,8 @@ internal static class MelodyTool
     {
         MelodyDevice device = await run.ConnectAsync();
         LogPosition last = await device.GetLogPositionAsync(run.CancellationToken);
-        DeploymentState state = await DeployAsync(run, device, Path.GetDirectoryName(Path.GetFullPath(values.Get("assembly")))!);
+        // Not even Ctrl+C ends this: the deployment would go on in the machine, and nobody would remove the service.
+        DeploymentState state = await DeployAsync(run, device, Path.GetDirectoryName(Path.GetFullPath(values.Get("assembly")))!, CancellationToken.None);
         if (state.Result != DeploymentResult.Done) return WriteDeployment(run, state);
         try
         {
@@ -270,7 +271,7 @@ internal static class MelodyTool
         return 0;
     }
 
-    private static async Task<DeploymentState> DeployAsync(ToolRun run, MelodyDevice device, string folder)
+    private static async Task<DeploymentState> DeployAsync(ToolRun run, MelodyDevice device, string folder, CancellationToken cancellationToken)
     {
         long start = Stopwatch.GetTimestamp();
         bool isReady = false;
@@ -281,7 +282,7 @@ internal static class MelodyTool
             if (!isReady && state.ReadyAfter is not null) run.Tell($"{state.Target} was ready after {Stopwatch.GetElapsedTime(start).TotalSeconds:0.00} s.");
             isReady |= state.ReadyAfter is not null;
             tellStep(state);
-        }, run.CancellationToken);
+        }, cancellationToken);
     }
 
     private static Action<DeploymentState> TellSteps(ToolRun run)

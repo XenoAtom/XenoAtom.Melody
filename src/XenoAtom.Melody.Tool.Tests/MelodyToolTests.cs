@@ -221,6 +221,35 @@ public sealed partial class MelodyToolTests
         Assert.IsNull((await home.Machine.Device.Open<IDevlink>().GetDeviceAsync()).Claim, "Nothing of the run is left on the machine, so others can use it.");
     }
 
+    /// <summary>The deployment goes on in the machine, whatever the command does. System watches a new version for some seconds, and somebody who is quick has seen enough before their end.</summary>
+    [TestMethod]
+    public async Task ARunThatEndsDuringTheDeployment_LeavesTheInstalledVersion()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        string folder = FakeDeploy.CreateService(home.Machine);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
+        var watching = new TaskCompletionSource();
+        var end = new TaskCompletionSource();
+        home.Deploy.Watch = _ => WatchAsync();
+        Task<(int ExitCode, string, string Error)> run = ToolHome.RunAsync(["run", Path.Combine(folder, "Sample.dll")], cancellationToken: stop.Token);
+        await watching.Task.WaitAsync(TestContext.CancellationToken);
+        await stop.CancelAsync();
+        await Task.WhenAny(run, Task.Delay(200, TestContext.CancellationToken));
+        end.SetResult();
+        (int exitCode, _, string error) = await run;
+        Assert.AreEqual("test.sample", home.Deploy.Removed.SingleOrDefault());
+        Assert.AreEqual(0, exitCode);
+        Assert.EndsWith("The installed version of test.sample is back.", error);
+
+        async IAsyncEnumerable<DeploymentState> WatchAsync()
+        {
+            yield return FakeDeploy.Create(DeploymentResult.Running, "watching");
+            watching.TrySetResult();
+            await end.Task;
+            yield return FakeDeploy.Create(DeploymentResult.Done, "watching");
+        }
+    }
+
     [TestMethod]
     public async Task Crashes_AreListed_AndTheirReportIsRead()
     {
