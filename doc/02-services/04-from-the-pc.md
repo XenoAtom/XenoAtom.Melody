@@ -229,10 +229,14 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image.
 | `melody boot` | When each service was asked for, started and ready |
 | `melody contracts`, `melody contracts <contract>` | All contracts, or the methods of one |
 | `melody call <contract>/<method>` | Calls any method. Of a stream, it shows the first 10 values |
+| `melody screenshot [<file>]` | Writes a picture of the screen as a PNG file. `--surface <number>` takes the surface of one app, also behind another one, and `--quiet 200` waits until nothing has changed for 200 ms |
+| `melody type <text>`, `melody press <keys>` | Types a text, or presses keys together, such as `Ctrl+Shift+T`. The app in front gets them |
+| `melody click <x> <y>` | Clicks on a pixel of the screen. `--button right` and `--double` exist too |
 | `melody power off\|reboot` | Stops all services first |
 | `melody vm start\|stop\|reset\|console` | A virtual machine of this PC. `stop` cuts the power only when the machine does not end within 20 seconds. `console` also works when the machine does not answer |
 
 - `--json` gives the data instead of a text.
+- The screen, the keyboard and the pointer work on each machine that has `melody.display` and `melody.input`. While a virtual machine does not answer, for example during a boot or after a kernel panic, QEMU does it instead, and the command says so.
 - A command that changes something claims the machine for 10 minutes. Meanwhile, the commands of somebody else fail and name the owner. `melody release` ends your claim early, and `--force` takes the machine over from somebody else.
 - `melody <command> --help` has all options.
 
@@ -248,7 +252,7 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image.
 }
 ```
 
-It also has the screen, the keyboard and the pointer of a virtual machine. [QMP and MCP](../01-design/06-build-qemu-and-mcp.md#qmp-and-mcp) lists the tools.
+[QMP and MCP](../01-design/06-build-qemu-and-mcp.md#qmp-and-mcp) lists the tools.
 
 ## From a Test or a Program
 

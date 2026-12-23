@@ -206,12 +206,13 @@ string status = await again.Console.RunAsync("status");
 | `service_list`, `service_why`, `service_log`, `service_restart`, `service_settings`, `service_set`, `service_deploy`, `service_undeploy` | The services, and new versions of them and of System |
 | `contract_list`, `contract_describe`, `contract_call` | Any contract of a machine, so a new service needs no new tool |
 | `crash_list`, `crash_get`, `boot_trace` | Why something has failed, and when each service has started |
-| `screen_capture`, `screen_key`, `screen_type`, `screen_pointer` | The screen, the keyboard and the pointer of a VM, over QMP |
+| `screen_capture`, `screen_key`, `screen_type`, `screen_pointer` | The screen, the keyboard and the pointer |
 
 - **What a tool offers:** [`McpTools.txt`](../../src/XenoAtom.Melody.Tool.Tests/McpTools.txt) has each tool with its description and parameters. A test compares it with the server, so that a change of them is seen.
 - **Answers:** A tool gives the same data as the command with `--json`. A tool that changes something also gives the messages that it has caused, and an error names the tool that helps. Each answer says that its texts come from the machine, so that an agent does not take a message of a service for an instruction.
-- **Text of `screen_type`:** The keys are those of a US keyboard. It is no way to enter any Unicode text.
-- **Pictures:** Qualify `screendump` for each display/headless backend; success alone is not proof of scanout.[^qmp] Test changing pixels/input and distinguish guest readback from display capture.
+- **Who does it:** `melody.display` makes the picture, and `melody.input` has the keyboard and the pointer, so these tools work with every machine. QEMU does it over QMP only for a VM that does not answer: when `melody.devlink` gives no answer within a second, or one of the two services fails at the first question. The answer then has the reason in `whyQemu`. Once a service has begun to type, nobody else does it again.
+- **Keys:** They are those of a US keyboard, so `screen_type` is no way to enter any Unicode text. A key that `screen_key` holds with `down` stays down until `up`, or until `melody.input` starts again.
+- **Pictures:** `GET /screen.png?surface=<number>&quiet=<milliseconds>` of `melody.devlink` gives the picture as a PNG file, one at a time. It waits 10 seconds at most until the screen is quiet, and takes the picture anyway, with the header `Melody-Quiet: false`. `screendump` of QEMU shows what the graphics card shows.[^qmp] A boot test compares both, pixel by pixel.
 
 ## Milestones and Acceptance Gates
 

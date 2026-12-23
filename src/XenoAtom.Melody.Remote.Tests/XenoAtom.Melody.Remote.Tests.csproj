@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <Compile Include="..\XenoAtom.Qmp.Tests\MockQmpServer.cs" Link="MockQmpServer.cs" />
+    <Compile Include="..\XenoAtom.Melody.Services.Tests\LinuxOnly.cs" Link="LinuxOnly.cs" />
     <ProjectReference Include="..\XenoAtom.Melody.DevlinkService\XenoAtom.Melody.DevlinkService.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Remote\XenoAtom.Melody.Remote.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Services.Testing\XenoAtom.Melody.Services.Testing.csproj" />

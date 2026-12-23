@@ -348,6 +348,46 @@ public sealed partial class MelodyToolTests
         Assert.AreEqual("an agent", (await devlink.GetDeviceAsync()).Claim?.Owner);
     }
 
+    [TestMethod]
+    public async Task TheKeyboard_IsUsed_WithoutAnyOutput()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        foreach ((string[] arguments, string input) in new (string[], string)[] { (["type", "hello world"], ""), (["type", "-"], "a secret\n"), (["press", "Ctrl+Shift+t"], "") })
+        {
+            Assert.AreEqual((0, "", ""), await ToolHome.RunAsync(arguments, input));
+        }
+        CollectionAssert.AreEqual(new[] { "type hello world", "type a secret\n", "press LeftCtrl+LeftShift+T" }, home.Input.Calls.ToArray());
+        foreach ((string[] arguments, string message) in new (string[], string)[]
+        {
+            (["press", "Hyper"], "There is no key 'Hyper'."),
+            (["type", "é"], "U+00E9"),
+            (["click", "1", "a"], "'a' is not possible for 'y'."),
+            (["click", "1", "1", "--button", "7"], "There is no button '7'."),
+            (["screenshot", "--surface", "8"], "There is no surface 8."),
+            (["screenshot", "--quiet", "10001"], "'10001' is not possible for 'quiet'."),
+        })
+        {
+            (int exitCode, string output, string error) = await ToolHome.RunAsync(arguments);
+            Assert.AreEqual((1, ""), (exitCode, output));
+            Assert.Contains(message, error);
+        }
+    }
+
+    [TestMethod]
+    public async Task AScreenshot_IsAFile_AndAClickHasItsPixels()
+    {
+        if (!OperatingSystem.IsLinux()) Assert.Inconclusive("The picture is a file of the kernel.");
+        await using ToolHome home = await ToolHome.StartAsync();
+        string path = Path.Combine(home.Machine.Folder, "a.png");
+        Assert.AreEqual((0, $"{path} has 3 x 2 pixels.", ""), await ToolHome.RunAsync(["screenshot", path]));
+        Assert.AreEqual((byte)'P', File.ReadAllBytes(path)[1]);
+        home.Display.IsQuiet = false;
+        (_, string output, _) = await ToolHome.RunAsync(["screenshot", path, "--surface=7", "--quiet=5", "--json"]);
+        Assert.IsFalse(JsonElement.Parse(output).GetProperty("isQuiet").GetBoolean());
+        Assert.AreEqual((0, "", ""), await ToolHome.RunAsync(["click", "2", "0", "--button=right", "--double"]));
+        CollectionAssert.AreEqual(new[] { "move 0.833 0.25", "click Right", "click Right" }, home.Input.Calls.ToArray());
+    }
+
     /// <summary>An error that names a command which does not exist sends a person, or an agent, the wrong way.</summary>
     [TestMethod]
     public async Task EveryCommandThatATextNames_Exists()
@@ -370,6 +410,6 @@ public sealed partial class MelodyToolTests
 
     internal static string GetSourceFolder([System.Runtime.CompilerServices.CallerFilePath] string path = "") => Path.GetDirectoryName(Path.GetDirectoryName(path)!)!;
 
-    [GeneratedRegex(@"'melody ([a-z]+(?: [a-z]+)?)")]
+    [GeneratedRegex(@"'melody ([a-z]+(?: [a-z]+(?![a-z.]))?)")] // A name with a dot is a parameter.
     private static partial Regex CommandInText();
 }

@@ -301,9 +301,10 @@ while (!melody.Stopping.IsCancellationRequested)
 
 ### From the PC
 
-- `melody.devlink` gets the address `GET /screen.png?surface=<n>&quiet=<ms>`. It calls `WaitUntilQuietAsync` and `CaptureAsync`, and writes the PNG. The writer comes from `PpmToPngConverter` of `XenoAtom.Qmp`.
+- `melody.devlink` gets the address `GET /screen.png?surface=<n>&quiet=<ms>`. It calls `WaitUntilQuietAsync` and `CaptureAsync`, and writes the PNG, one picture at a time. The writer comes from `PpmToPngConverter` of `XenoAtom.Qmp`. A screen that is not quiet after 10 s is taken anyway, with the header `Melody-Quiet: false`.
 - New commands: `melody screenshot [file]`, `melody type <text>`, `melody press <keys>`, `melody click <x> <y>`.
-- The MCP tools `screen_capture`, `screen_key`, `screen_type` and `screen_pointer` use the machine itself. They take QMP only when the machine does not answer, for example during a boot or after a kernel panic, and say so in the answer. On a real machine there is no QMP.
+- The MCP tools `screen_capture`, `screen_key`, `screen_type` and `screen_pointer` use the machine itself. They take QMP only when the machine does not answer, for example during a boot or after a kernel panic, and say so in the answer (`whyQemu`). On a real machine there is no QMP.
+- An agent can hold a key or a button (`down`, `up`, `drag`), so `IInput` gets `SetKeysAsync` and `SetButtonAsync`.
 
 ## Steps
 
