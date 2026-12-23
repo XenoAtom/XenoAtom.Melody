@@ -143,7 +143,7 @@ public sealed class GenerationTests
         Verify(second);
         Assert.IsTrue(File.Exists(Path.Combine(output, "notes.txt")));
 
-        GenerationBuildResult Write() => GenerationBuilder.Write(output, _system, CreateServices(), "linux-musl-x64", RuntimeVersion);
+        GenerationBuildResult Write() => GenerationBuilder.Write(output, new GenerationPrograms(_system, CreateServices(), "linux-musl-x64", RuntimeVersion));
 
         void Verify(GenerationBuildResult result)
         {

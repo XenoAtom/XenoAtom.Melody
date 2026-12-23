@@ -25,7 +25,21 @@ namespace XenoAtom.Melody.Builder.Dev;
 /// <param name="Architecture">The architecture of the machine.</param>
 /// <param name="ImageProjectPath">The project with the services of the image, or <see langword="null"/> for the one of Melody.</param>
 /// <param name="Offline">Whether to work without the network.</param>
-internal sealed record GenerationBuildOptions(string LockPath, string CacheDirectory, string OutputDirectory, TargetArchitecture Architecture, string? ImageProjectPath, bool Offline);
+internal sealed record GenerationBuildOptions(string LockPath, string CacheDirectory, string OutputDirectory, TargetArchitecture Architecture, string? ImageProjectPath, bool Offline)
+{
+    /// <summary>Gets the folder for the published programs, or <see langword="null"/> for the one in <c>out/</c>. What it contains is deleted.</summary>
+    internal string? StageDirectory { get; init; }
+
+    /// <summary>Gets the folder for the intermediate files, or <see langword="null"/> to use <c>bin/</c> and <c>obj/</c> of the projects.</summary>
+    internal string? ArtifactsDirectory { get; init; }
+}
+
+/// <summary>Published programs, before they are packed as a generation.</summary>
+/// <param name="SystemDirectory">The files of System.</param>
+/// <param name="Services">The services of the image.</param>
+/// <param name="Rid">The runtime identifier of the machine.</param>
+/// <param name="RuntimeVersion">The version of <c>Microsoft.NETCore.App</c> on the machine.</param>
+internal sealed record GenerationPrograms(string SystemDirectory, ImageServices Services, string Rid, string RuntimeVersion);
 
 /// <summary>A generation in a folder on the PC.</summary>
 /// <param name="Id">The id of the generation. It is the one that <c>dev</c> gives to the same files.</param>
@@ -48,21 +62,36 @@ internal static class GenerationBuilder
     /// <exception cref="InvalidDataException">The lock file has no .NET for the architecture, or the image has mistakes.</exception>
     internal static async Task<GenerationBuildResult> BuildAsync(GenerationBuildOptions options, Logger logger, CancellationToken cancellationToken)
     {
+        long start = Stopwatch.GetTimestamp();
+        GenerationPrograms programs = await PublishAsync(options, logger, cancellationToken).ConfigureAwait(false);
+        long published = Stopwatch.GetTimestamp();
+        GenerationBuildResult result = Write(options.OutputDirectory, programs);
+        logger.Info($"Built the generation '{result.Id}' in {Stopwatch.GetElapsedTime(start).TotalSeconds:F1} s, of which {Stopwatch.GetElapsedTime(published).TotalSeconds:F1} s to pack and write it.");
+        return result;
+    }
+
+    /// <summary>Builds and publishes System and the services of an image.</summary>
+    /// <param name="options">What to build.</param>
+    /// <param name="logger">The logger. It gets the time of each step.</param>
+    /// <param name="cancellationToken">Ends the build.</param>
+    /// <exception cref="InvalidDataException">The lock file has no .NET for the architecture, or the image has mistakes.</exception>
+    internal static async Task<GenerationPrograms> PublishAsync(GenerationBuildOptions options, Logger logger, CancellationToken cancellationToken)
+    {
         string repoRoot = Path.GetDirectoryName(Path.GetFullPath(options.LockPath))!, rid = NativeAotCrossBuilder.GetLinuxMuslRid(options.Architecture);
-        long start = Stopwatch.GetTimestamp(), last = start;
+        long last = Stopwatch.GetTimestamp();
         string times = "";
 
         string runtimeVersion = await GetRuntimeVersionAsync(options, rid, cancellationToken).ConfigureAwait(false);
         Measure("runtime version");
-        ImageProject[] images = await ImageProject.ReadAsync(options.ImageProjectPath ?? ImageProject.GetDefaultPath(repoRoot, isDevelopment: true), artifactsDirectory: null, cancellationToken).ConfigureAwait(false);
+        ImageProject[] images = await ImageProject.ReadAsync(options.ImageProjectPath ?? ImageProject.GetDefaultPath(repoRoot, isDevelopment: true), options.ArtifactsDirectory, cancellationToken).ConfigureAwait(false);
         Measure("image project");
         // Always the same folder: MSBuild keeps a list of the published files in obj/ for each one.
-        Stage2Output programs = await Stage2Publisher.PublishAsync(repoRoot, Path.Combine(repoRoot, "out", $"generation-stage-{rid}"), images, options.Architecture, artifactsDirectory: null, options.Offline, logger, cancellationToken).ConfigureAwait(false);
+        Stage2Output output = await Stage2Publisher.PublishAsync(repoRoot, options.StageDirectory ?? Path.Combine(repoRoot, "out", $"generation-stage-{rid}"), images, options.Architecture, options.ArtifactsDirectory, options.Offline, logger, cancellationToken).ConfigureAwait(false);
         Measure("publish");
-        GenerationBuildResult result = Write(options.OutputDirectory, programs.SystemDirectory, await ImageServices.ReadAsync(images, programs.ServiceDirectories, logger, cancellationToken).ConfigureAwait(false), rid, runtimeVersion);
-        Measure("pack and write");
-        logger.Info($"Built the generation '{result.Id}' in {Stopwatch.GetElapsedTime(start).TotalSeconds:F1} s ({times}).");
-        return result;
+        ImageServices services = await ImageServices.ReadAsync(images, output.ServiceDirectories, logger, cancellationToken).ConfigureAwait(false);
+        Measure("services");
+        logger.Info($"Published the programs ({times}).");
+        return new GenerationPrograms(output.SystemDirectory, services, rid, runtimeVersion);
 
         void Measure(string step)
         {
@@ -74,17 +103,14 @@ internal static class GenerationBuilder
 
     /// <summary>Packs published programs, and writes the two folders. An earlier generation in the output folder is deleted, so there is only one to deploy.</summary>
     /// <param name="outputDirectory">The folder for the result.</param>
-    /// <param name="systemDirectory">The published files of System.</param>
-    /// <param name="services">The services of the image.</param>
-    /// <param name="rid">The runtime identifier of the machine.</param>
-    /// <param name="runtimeVersion">The version of <c>Microsoft.NETCore.App</c> on the machine.</param>
-    internal static GenerationBuildResult Write(string outputDirectory, string systemDirectory, ImageServices services, string rid, string runtimeVersion)
+    /// <param name="programs">The programs.</param>
+    internal static GenerationBuildResult Write(string outputDirectory, GenerationPrograms programs)
     {
         // The packer reads the version of the runtime from the name of its folder, and nothing else of it.
         var image = new InitramfsBuilder(new UnixInMemoryFileSystem(), initializeSkeleton: false);
-        image.FileSystem.CreateDirectory($"/usr/dotnet/shared/{RuntimeName}/{runtimeVersion}", createIntermediateDirectories: true);
-        MelodySharedFrameworkPackageResult framework = MelodySharedFrameworkPacker.PackSharedFramework(image, systemDirectory, rid);
-        (string id, _) = MelodySharedFrameworkPacker.PackGeneration(image, Prefix, systemDirectory, services, framework);
+        image.FileSystem.CreateDirectory($"/usr/dotnet/shared/{RuntimeName}/{programs.RuntimeVersion}", createIntermediateDirectories: true);
+        MelodySharedFrameworkPackageResult framework = MelodySharedFrameworkPacker.PackSharedFramework(image, programs.SystemDirectory, programs.Rid);
+        (string id, _) = MelodySharedFrameworkPacker.PackGeneration(image, Prefix, programs.SystemDirectory, programs.Services, framework);
 
         string bin = Path.Combine(outputDirectory, "bin"), frameworks = Path.Combine(outputDirectory, "shared", framework.FrameworkName);
         Directory.CreateDirectory(bin);

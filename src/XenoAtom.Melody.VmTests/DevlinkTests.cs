@@ -11,6 +11,8 @@ using System.Text;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Services;
+using XenoAtom.UnixTools;
 
 namespace XenoAtom.Melody.VmTests;
 
@@ -48,6 +50,28 @@ public sealed class DevlinkTests : VmTest
         List<LogEntry> warnings = await ReadAsync(vm.Device.Open<ILog>(), new LogQuery(Level: XenoAtom.Logging.LogLevel.Warn, Component: "melody.devlink"));
         foreach (LogEntry warning in warnings) TestContext.WriteLine($"{warning.Time:HH:mm:ss} {warning.Text}");
         Assert.IsNotEmpty(warnings);
+    }
+
+    [TestMethod]
+    public async Task A_release_image_has_no_door()
+    {
+        VmImage image = await VmImage.Release;
+        UnixInMemoryFileSystem files = image.ReadFiles();
+        Assert.IsFalse(files.TryGetEntry($"/usr/dotnet/shared/{ModuleFiles.AspNetCoreFramework}", out _), "ASP.NET Core is only for a development image.");
+        using var content = new MemoryStream();
+        ((UnixFile)files.GetEntry($"/melody/bin/gen-{image.GenerationId}/{BootPlan.FileName}")).Content.CopyTo(content);
+        BootPlan plan = BootPlan.Parse(content.ToArray());
+        Assert.IsFalse(plan.IsDevelopment);
+        Assert.IsNull(plan.Find("melody.devlink"));
+        Assert.IsNotNull(plan.Find("melody.network"), "The machine would be closed only because it has no network.");
+
+        // It gets the pairing file as each VM does, and nothing uses it.
+        await using var vm = await MelodyVm.StartAsync(new() { Image = image });
+        await vm.Console.WaitForAsync("melody.network is ready");
+        await vm.Console.WaitForAsync($"Confirmed active generation '{image.GenerationId}'");
+        await AssertRefusedAsync(vm, SslProtocols.Tls13, VmTestFolder.Current.Key);
+        await AssertRefusedAsync(vm, null, null);
+        Assert.DoesNotContain("development image", await vm.LogsAsync());
     }
 
     /// <summary>Sends a request as somebody without the key, and gets no answer.</summary>

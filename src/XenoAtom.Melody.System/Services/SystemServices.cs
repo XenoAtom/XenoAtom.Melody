@@ -177,7 +177,11 @@ internal sealed class SystemServices
     private void Start(string target)
     {
         _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, _generations, End));
-        if (_deployments is not null) _broker.Provide<IDeploy>(_deployments);
+        if (_deployments is not null)
+        {
+            _broker.Provide<IDeploy>(_deployments);
+            Log.Info("This is a development image: the paired PC can replace System and each service.");
+        }
         _manager.Changed += () => _kept.CloseUnused(_manager.List());
         _manager.StartTarget(target);
         _deployments?.Start();

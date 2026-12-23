@@ -32,7 +32,11 @@ public sealed partial class BootTests : VmTest
         var screenshot = await vm.ScreenshotAsync();
         Assert.IsGreaterThan(1, screenshot.ColorCount, "The screen shows nothing.");
         AssertNameAndSetting(await vm.LogsAsync());
-        await vm.Console.WaitForAsync("DemoApp verification completed: PASS");
+        await RetryAsync("the demo app", async _ =>
+        {
+            string[] lines = [.. (await vm.LogsAsync()).Split('\n').Where(static line => line.Contains("demo", StringComparison.OrdinalIgnoreCase))];
+            return (lines.Any(static line => line.Contains("DemoApp verification completed: PASS", StringComparison.Ordinal)), string.Join('\n', lines));
+        });
 
         await vm.ResetAsync();
         await vm.Console.WaitForAsync("Detected existing Melody GPT installation");
