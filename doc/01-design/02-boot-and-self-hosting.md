@@ -47,7 +47,15 @@ V1 uses a pinned distro kernel/module/firmware set. **No kernel/module compilati
 
 ### Prebuilt Module Loading & Plug-and-Play Device Management
 
-Initramfs images are assembled from declarative `mkinitfs`-style hardware and filesystem feature profiles (`base`, `watchdog`, `virtio`, `nvme`, `ata`, `scsi`, `usb`, `hid`, `drm`, `network`, `ext4`, `vfat`, plus optional `drm-hw`, `btrfs`, `xfs`) defined in `InitramfsFeatureCatalog` and configured in `substrate.lock.json`.
+The kernel modules of an image are chosen by declarative `mkinitfs`-style hardware and filesystem feature profiles, defined in `InitramfsFeatureCatalog` and configured in `substrate.lock.json`:
+
+| Features | Where |
+| :--- | :--- |
+| `base`, `watchdog`, `virtio`, `nvme`, `ata`, `scsi`, `usb`, `erofs`, `ext4`, `vfat` | Initramfs and system image: what finds and mounts the system image |
+| `virtio-devices` (GPU, input, network, memory balloon, `virtiofs`), `hid`, `drm`, `network` | Only the system image |
+| `drm-hw`, `btrfs`, `xfs` | Optional, only the system image |
+
+PID 1 loads the drivers of the initramfs, mounts the system image as its root, and loads all others from there before it mounts `/melody`. So a recovery console that opens because the system image was not found has the serial port, but no driver for a USB keyboard.
 
 - **Compressed modules preserved verbatim:** `KernelModulePlanner.BuildPackageSet` resolves feature globs plus transitive `modules.dep` hard dependencies and `modules.softdep` (`pre:`/`post:` via `modules.alias`) soft dependencies, packs the kernel's original compressed `.ko.gz`/`.ko.zst`/`.ko.xz` (or `.ko`) payloads without build-time decompression, and emits filtered `modules.dep`, `modules.alias`, `modules.softdep`, `modules.builtin`, and `modules.order` under `/lib/modules/<release>/`.
 - **Kernel compression contract:** `ModuleLoader` first passes the compressed file to `finit_module(2)` with `MODULE_INIT_COMPRESSED_FILE`, which needs `CONFIG_MODULE_DECOMPRESS=y`. The pinned Alpine `linux-lts` kernels set `CONFIG_MODULE_COMPRESS_GZIP=y` without it and return `EOPNOTSUPP`/`EINVAL`. `ModuleLoader` then logs a one-time warning and streams `.ko.gz` or `.ko.zst` (using `.NET 11` `GZipStream`/`ZstandardStream` + `ArrayPool<byte>.Shared`) into a sealed read-only `memfd` before calling `finit_module(2)`. Release pairing, vermagic, and module signatures are always preserved (never force-loaded).
@@ -56,6 +64,22 @@ Initramfs images are assembled from declarative `mkinitfs`-style hardware and fi
   - Netlink can silently drop broadcasts until the queue empties. Only `EAGAIN` confirms it is empty. Each monitor coalesces losses, refreshes from sysfs after the drain at most once per second, and logs one warning per refresh. If a poll stops early, the refresh waits for the polls that empty the queue. When a flood does not let them within a second, it is done anyway and a final one stays pending.
   - PID 1 loads drivers, updates the inventory and reapplies rights and symlinks. Stage 2 tracks only input devices and reattaches readers when a replacement reuses a removed device’s node name.
 - **Least-privilege `/dev` rights & symlinks (`DeviceNodeRules` / `DeviceNodePolicyApplier`):** Initramfs ships baseline `/etc/passwd`, `/etc/group` (`tty:5`, `disk:6`, `kmem:9`, `audio:18`, `video:27`, `input:97`, `render:98`, `kvm:99`, `plugdev:100`), and early `/dev` nodes. After `devtmpfs` mounts, `EarlySystemInit` and `DeviceManager` maintain `/dev/{fd,stdin,stdout,stderr}`, `/dev/virtio-ports/<name>`, `/dev/{char,block}/<M>:<m>`, sticky `1777` on `/tmp` and `/dev/shm`, and symlink-safe (`fchownat`/`fchmodat2` with `AT_SYMLINK_NOFOLLOW`) least-privilege node modes (`0666` for stateless pseudo-devices, `0660` for `video`/`render`/`input`/`audio`/`disk`/`plugdev`/`kvm`, fail-closed `0600 root:root` for `virtio-ports` and unrecognized nodes).
+
+### Devices Service
+
+The service `melody.devices` (`XenoAtom.Melody.DevicesService`) does the work of `DeviceManager` in a [sandbox](04-capabilities-and-security.md#kernel-rights), with the same classes, and offers the contract `IDevices`. It is not in the image yet: PID 1 still loads all drivers.
+
+| Step | What it does |
+| :--- | :--- |
+| 1. Take over | Reads `/sys`, sets the owner, mode and links of all files that are already there, and removes the links to devices that are gone. It loads no driver, so nothing can hold this up |
+| 2. Load drivers | Loads the drivers for all devices, and for those that appear behind them |
+| 3. First pass ends | When no event came for 100 ms, or after 8 seconds: sets the condition `devices.ready` and answers its clients |
+| 4. Events | Waits for the events of the kernel, handles them, and then shows the new state |
+
+- **Events:** System opens the socket `uevents` before it starts the process, and a new one for each instance. So an instance misses nothing after its start, and step 1 finds what happened before.
+- **A driver that hangs:** Nothing can end it. After 3 seconds the other devices go on without it, and the log has its name. When it ends later, its devices come as events. At the end of a first pass that took too long, the log names all drivers that have not started.
+- **`WatchAsync`:** Every event of a subsystem gives a new state, also a `change` that alters no text, such as a monitor plugged into a card. After lost events, every subsystem with devices gives one. The files of the devices in a state already have their owner and mode.
+- **Limits:** A message has at most 64 KiB, so a name is cut after 128 characters. When the devices of a subsystem still need more than 60 KiB, about 300 of them, `WatchAsync` fails with `Exhausted`, because a part of them would look like all. `ListAsync` gives them one by one.
 
 ## Optional Offline Self-Hosting Contract (`melody.mode=selfhost`)
 
@@ -83,7 +107,7 @@ Pin the image SDK despite repository `latestMinor` roll-forward. `InvariantGloba
 - **Failures in a row:** Stage 2 fails when it is not ready in time, or ends without being asked to. The next failure continues the row, also after a restart. The row ends when Stage 2 has run for 10 minutes, when it runs while the machine is asked to stop, or when somebody types `retry` in the recovery console. To be ready is not enough: a Stage 2 that ends one minute after each start would start for ever.
 - **Limits:** Code/config rollback does not undo user state; avoid incompatible migrations. The commands of the immutable serial recovery console are `status`, `logs`, `crashes`, `disks`, `retry`, `install <dev>`, `rebuild`, `rollback`, `reboot` and `poweroff`. `install` needs the mounted image as its source and explicit confirmation. After success, Stage 1 launches from the newly installed disk without mounting the configured target over it.
 - **PID 1 duties:** Watch Stage 2 through its pidfd, reap orphans, [log](#logs), receive [crash reports](#crash-reports), sync on shutdown, and use runtime-compatible signal handling. The kernel reaps the processes that Melody starts, so `waitid(P_ALL)` only returns orphans.
-- **Prebuilt default & production split rootfs:** Standard and dev images split early boot from the OS payload: a tiny **~10 MiB** `zstd`-compressed boot initramfs (`initramfs.cpio.zst`, produced with `.NET 11` `ZstandardStream`, unpacking in ~200 ms) starts NativeAOT PID 1 `/init` in under 1 s, and switches to the pure-C#-built read-only **EROFS** OS image (`melody-os.erofs`, `melody.os=auto`) as its root, so `.NET 11`, `XenoAtom.Melody.App`, and Mesa/LLVM demand-page directly from block storage instead of copying hundreds of megabytes into tmpfs RAM. Prebuilt generations boot to `DemoApp PASS` in ~3.5 s on QEMU WHPX without compiling on boot. Opt-in cold/warm offline self-hosting (`melody.mode=selfhost`, `IsolatedBuildWorker` with `-m:1`, `NUGET_CERT_REVOCATION_MODE=offline`) also remains verified when sources and SDK are explicitly installed.
+- **Prebuilt default & production split rootfs:** Standard and dev images split early boot from the OS payload: a tiny **~8 MiB** `zstd`-compressed boot initramfs (`initramfs.cpio.zst`, produced with `.NET 11` `ZstandardStream`, unpacking in ~200 ms) starts NativeAOT PID 1 `/init` in under 1 s, and switches to the pure-C#-built read-only **EROFS** OS image (`melody-os.erofs`, `melody.os=auto`) as its root, so `.NET 11`, `XenoAtom.Melody.App`, and Mesa/LLVM demand-page directly from block storage instead of copying hundreds of megabytes into tmpfs RAM. Prebuilt generations boot to `DemoApp PASS` in ~3.5 s on QEMU WHPX without compiling on boot. Opt-in cold/warm offline self-hosting (`melody.mode=selfhost`, `IsolatedBuildWorker` with `-m:1`, `NUGET_CERT_REVOCATION_MODE=offline`) also remains verified when sources and SDK are explicitly installed.
 
 Build diagnostics are serial-first; a framebuffer banner cannot require Vulkan to report a broken build.
 
@@ -165,6 +189,7 @@ Until Stage 2 is ready, PID 1 counts panics, not individual records or oopses. P
 | Kernel parameter | Effect |
 | :--- | :--- |
 | `panic=10 printk.devkmsg=on log_buf_len=2M` | Set by the builder: restart after a panic, do not limit the rate of `/dev/kmsg`, and keep 2 MiB of the kernel log for the log service. The kernel needs 10.5 MiB of memory for it, because it reserves descriptions for many short records |
+| `module.sig_enforce=1` | Set by the builder: the kernel loads only [modules that its own package has signed](04-capabilities-and-security.md#kernel-rights). It refuses all others with `EKEYREJECTED`, also from PID 1 |
 | `watchdog.stop_on_reboot=0` | Set by the builder: the [watchdog](#hangs) also covers a restart that hangs. The drivers for Intel and AMD would stop it when the restart begins |
 | `efi_pstore.pstore_disable=1` | Never write to the firmware variables, for a machine whose firmware does not support it. A failure then leaves no record, and the machine keeps restarting |
 | `melody.max_attempts=N` | How often this boot starts a generation that fails, 1 to 10 (3 by default). The [failures in a row](#generations-and-recovery) are counted across boots, the limit is not stored |

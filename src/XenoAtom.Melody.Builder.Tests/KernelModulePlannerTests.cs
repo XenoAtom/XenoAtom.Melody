@@ -167,6 +167,28 @@ public sealed class KernelModulePlannerTests
     }
 
     [TestMethod]
+    [DataRow("kernel/drivers/virtio/virtio.ko.gz", true)]
+    [DataRow("kernel/drivers/virtio/virtio_pci.ko.gz", true)]
+    [DataRow("kernel/drivers/virtio/virtio_mmio.ko.gz", true)]
+    [DataRow("kernel/drivers/block/virtio_blk.ko.gz", true)]
+    [DataRow("kernel/drivers/scsi/virtio_scsi.ko.gz", true)]
+    [DataRow("kernel/drivers/char/virtio_console.ko.gz", true)]
+    [DataRow("kernel/drivers/char/hw_random/virtio-rng.ko.gz", true)]
+    [DataRow("kernel/drivers/virtio/virtio_input.ko.gz", false)]
+    [DataRow("kernel/drivers/virtio/virtio_balloon.ko.gz", false)]
+    [DataRow("kernel/drivers/gpu/drm/virtio/virtio-gpu.ko.gz", false)]
+    [DataRow("kernel/drivers/net/virtio_net.ko.gz", false)]
+    [DataRow("kernel/fs/fuse/virtiofs.ko.gz", false)]
+    public void InitramfsFeatureCatalog_SplitsVirtio(string module, bool isInInitramfs)
+    {
+        Assert.AreEqual(isInInitramfs, Matches(InitramfsFeatureCatalog.InitramfsFeatures));
+        Assert.IsTrue(Matches(InitramfsFeatureCatalog.DefaultFeatures));
+
+        bool Matches(IReadOnlyList<string> features) =>
+            InitramfsFeatureCatalog.ExpandFeaturePatterns(features).Any(pattern => InitramfsFeatureCatalog.MatchesModulePattern(pattern, module));
+    }
+
+    [TestMethod]
     public void InitramfsFeatureCatalog_RejectsUnknownFeature()
     {
         Assert.ThrowsExactly<ArgumentException>(() => InitramfsFeatureCatalog.ExpandFeaturePatterns(["virtio", "nonexistent_feature"]));

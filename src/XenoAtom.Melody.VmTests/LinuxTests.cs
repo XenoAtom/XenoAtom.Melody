@@ -25,12 +25,13 @@ public sealed partial class LinuxTests : VmTest
         var image = await LinuxTestImage.BuildAsync(TestContext.CancellationToken);
 
         // The names of some tests contain the text of a panic, so a real one is recognized here.
-        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.DirectWithVariables, Image = image, MemoryMiB = 4096, CpuCount = 4, KernelArguments = ["panic=-1", "module.sig_enforce=1"], ExpectPanic = true });
+        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.DirectWithVariables, Image = image, MemoryMiB = 4096, CpuCount = 4, KernelArguments = ["panic=-1"], ExpectPanic = true });
         var end = await vm.Console.WaitForAsync(EndOfTests(), TimeSpan.FromMinutes(5));
         Assert.AreEqual(LinuxTestImage.EndMarker, end.Value, vm.Console.LastLines());
 
         // The kernel ignores a parameter that it does not know, without a message.
         Assert.Contains("melody-tests: stop_on_reboot=0\n", vm.Console.Text);
+        Assert.Contains("melody-tests: sig_enforce=Y\n", vm.Console.Text);
 
         var problems = new StringBuilder();
         foreach (var project in LinuxTestImage.Projects)

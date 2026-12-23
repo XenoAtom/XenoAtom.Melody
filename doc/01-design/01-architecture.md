@@ -67,6 +67,7 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Melody.Bootstrap` / `.Tests` | Permanent Stage 1 NativeAOT PID 1 (`/init`); cross-published directly from Windows, Linux, or macOS via cached Zig + Alpine `musl`/`libgcc` |
 | `XenoAtom.Melody.LogService` / `.Tests` | The service `melody.log`, the [log service](02-boot-and-self-hosting.md#log-service): stores the messages of all processes with `XenoAtom.Interop.sqlite` and the SQLite library of Alpine |
 | `XenoAtom.Melody.StorageService` / `.Tests` | The service `melody.storage`: knows the disks, and [prepares one for Melody](02-boot-and-self-hosting.md#preparing-a-disk) |
+| `XenoAtom.Melody.DevicesService` / `.Tests` | [Devices service](02-boot-and-self-hosting.md#devices-service): loads the drivers of the devices and sets who can open them, with the classes of `XenoAtom.Melody/Devices`. Not in the image yet |
 | `XenoAtom.Melody.Graphics` / `.Tests` | Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain`, `GbmVulkanSwapchain`, `VulkanQualification`), interactive V1 diagnostic UI, and V1b client surface protocol |
 | `XenoAtom.Melody.System` / `.Tests` | Stage 2 CoreCLR OS Core: broker, display/input host, offline `.NET 11` SDK self-test, confined app launcher, and virtio-serial guest dev channel |
 | `XenoAtom.Melody.DemoApp` | Capability-confined V1b sample application: verifies the sealed `memfd` surface handoff and the sandbox denial, then shows a live 3D scene rendered with `XenoAtom.Graphics` |

@@ -324,6 +324,32 @@ public sealed class DeviceNodePolicyApplier
         return removed;
     }
 
+    /// <summary>
+    /// Removes the symlinks to devices that another process has left, for example when it ended before their devices went away.
+    /// Call it after <see cref="ApplyDevice"/> for all devices.
+    /// </summary>
+    internal int RemoveOtherSymlinks(string devRoot)
+    {
+        HashSet<string> own;
+        lock (_symlinkLock)
+        {
+            own = _managedSymlinksByDevPath.Values.SelectMany(static links => links.Keys).ToHashSet(StringComparer.Ordinal);
+        }
+
+        int removed = 0;
+        foreach (string folder in (ReadOnlySpan<string>)["block", "char", "virtio-ports"])
+        {
+            var directory = new DirectoryInfo(Path.Combine(devRoot, folder));
+            if (!directory.Exists) continue;
+            foreach (FileSystemInfo entry in directory.GetFileSystemInfos())
+            {
+                if (entry.LinkTarget is { } target && !own.Contains(entry.FullName) && TryUnlinkSymlink(entry.FullName, target)) removed++;
+            }
+        }
+
+        return removed;
+    }
+
     private int EnsureDeviceSymlinks(DeviceNodeInfo device, string relativeDevName, string sysfsRoot, string devRoot)
     {
         var links = new Dictionary<string, string>(2, StringComparer.Ordinal);

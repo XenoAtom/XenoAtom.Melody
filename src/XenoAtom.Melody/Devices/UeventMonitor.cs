@@ -165,6 +165,9 @@ public sealed class UeventMonitor : IDisposable
     /// <summary>Gets a value indicating whether the monitor currently holds an open Netlink uevent socket.</summary>
     public bool IsSubscribed => _socketFd is not null && !_socketFd.IsClosed;
 
+    /// <summary>Gets whether <see cref="EventsLost"/> has to be raised by a next poll, which has to come even when no more messages do. Only between two polls.</summary>
+    internal bool IsLossPending => _pendingLoss is not null;
+
     /// <summary>
     /// Opens and binds a non-blocking <c>NETLINK_KOBJECT_UEVENT</c> socket.
     /// Always call this BEFORE <see cref="EnumerateSysfsColdplug"/> to avoid missing hotplug events.

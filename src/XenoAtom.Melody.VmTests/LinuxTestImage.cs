@@ -33,8 +33,8 @@ internal static class LinuxTestImage
     // The drivers that the tests need, by their names in InitramfsFeatureCatalog.
     private static readonly string[] ModuleFeatures = ["base", "watchdog", "hid", "scsi", "ext4", "vfat"];
 
-    // No image of Melody has these. With scsi_debug, a test makes its own disks.
-    private static readonly string[] TestModules = ["scsi_debug"];
+    // No image of Melody has these. With them, a test makes its own disks and input devices.
+    private static readonly string[] TestModules = ["scsi_debug", "uinput"];
 
     private const string MetadataPrefix = "LinuxTestProject:";
     private const string DotNetFolder = "/usr/dotnet";
@@ -51,6 +51,7 @@ internal static class LinuxTestImage
         modprobe efivarfs; mount -t efivarfs efivarfs /sys/firmware/efi/efivars
         modprobe lpc_ich; modprobe iTCO_wdt
         echo "melody-tests: stop_on_reboot=$(cat /sys/module/watchdog/parameters/stop_on_reboot)"
+        echo "melody-tests: sig_enforce=$(cat /sys/module/module/parameters/sig_enforce)"
         dmesg -n 1 # Only a panic. Other messages would split the lines of the results.
         echo "+cpu +memory +pids +io" > /sys/fs/cgroup/cgroup.subtree_control
         ip link set lo up
