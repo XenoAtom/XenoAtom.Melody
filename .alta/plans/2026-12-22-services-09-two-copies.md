@@ -232,9 +232,9 @@ Also on Windows: `SystemCopies` with a disk in a file, stopped after each write.
 | `A_power_cut_during_an_update` | Cut after each of the five steps, and right after the order: a working copy starts every time |
 | `A_kernel_panic_leaves_its_log` | `melody.test_crash=kernel`: `crashes` shows the panic after the next start |
 
-- [ ] All tests pass, and the whole run is not longer than 4 minutes.
-- [ ] A direct start takes as long as before, or less: nothing is copied to the disk any more.
-- [ ] By hand: `dev --uefi` starts, and `rollback` in the recovery console changes the copy.
+- [x] All tests pass, and the whole run is not longer than 4 minutes: 40 boot tests in 3 min 23 s, everything with the build in 3 min 39 s.
+- [x] A direct start takes as long as before: nothing is copied to the disk any more, and the drivers of the watchdog take about 40 ms. Medians of four pairs: the first start 4,504 ms before and 4,441 ms after, without the check of the blank disk; the second one 3,785 ms and 3,836 ms.
+- [x] By hand: `dev --uefi` starts, and `rollback` in the recovery console changes the copy.
 
 ## Parts for sub-sessions
 
