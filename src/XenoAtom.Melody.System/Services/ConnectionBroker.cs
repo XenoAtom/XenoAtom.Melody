@@ -45,7 +45,7 @@ internal sealed class ConnectionBroker : IDisposable
     private readonly ServiceLoop _loop;
     private readonly ServiceSockets _sockets;
     private readonly TimeProvider _time;
-    private readonly Dictionary<(string Contract, int Major), Action<JsonRpcConnection>> _own = [];
+    private readonly Dictionary<(string Contract, int Major), (Action<JsonRpcConnection> Serve, int MaxAttachments)> _own = [];
 
     // In the order in which they came, so the first calls are also the first that a provider gets.
     private readonly Dictionary<string, List<Connection>> _connections = [];
@@ -94,7 +94,7 @@ internal sealed class ConnectionBroker : IDisposable
     internal void Provide<T>(T service) where T : class
     {
         JsonRpcContractInfo contract = JsonRpcContract<T>.Info;
-        _own.Add((contract.Name, contract.Version), connection => connection.Serve(service));
+        _own.Add((contract.Name, contract.Version), (connection => connection.Serve(service), ServicePlatform.GetMaxAttachments(contract)));
     }
 
     /// <summary>Lets the clients of a provider wait after each of its starts until <see cref="ReleaseClients"/>. Only a client with <see cref="BrokerClient.PreparesProviders"/> reaches it before.</summary>
@@ -313,13 +313,13 @@ internal sealed class ConnectionBroker : IDisposable
     /// <summary>System is the provider.</summary>
     private void Serve(BrokerClient client, string contract, int major, ServiceCaller caller, OwnedFd end)
     {
-        if (!_own.TryGetValue((contract, major), out Action<JsonRpcConnection>? serve))
+        if (!_own.TryGetValue((contract, major), out (Action<JsonRpcConnection> Serve, int MaxAttachments) own))
         {
             Refuse(client, end, JsonRpcErrorCodes.NotFound, "System does not offer this contract yet.");
             return;
         }
 
-        var connection = new JsonRpcConnection(_sockets.CreateTransport(_loop, end, maxAttachments: 0), new JsonRpcOptions
+        var connection = new JsonRpcConnection(_sockets.CreateTransport(_loop, end, own.MaxAttachments), new JsonRpcOptions
         {
             Context = _loop,
             State = caller,
@@ -329,7 +329,7 @@ internal sealed class ConnectionBroker : IDisposable
             MaxStreams = 8,
             MaxQueuedBytes = 256 * 1024,
         });
-        serve(connection);
+        own.Serve(connection);
         _served.Add(connection, client);
         client.ConnectionCount++;
         _ = ForgetAfterEndAsync(client, connection);

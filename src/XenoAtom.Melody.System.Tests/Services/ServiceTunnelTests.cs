@@ -45,6 +45,16 @@ public sealed class ServiceTunnelTests
         ServiceDevelopmentTests.AssertLaunches(machine, Clock, null, null, s_hotReload);
     }
 
+    [TestMethod]
+    public async Task Descriptor_ArrivesOverTheConnectionOfTheDeveloper()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        await DeployAsync(machine, Clock, s_hotReload);
+        await ConnectAsync(machine, Clock, 7);
+        Assert.AreEqual(7, await GetNumberAsync(machine.Developer.OpenTunnelAsync(new TunnelRequest(TunnelKind.HotReload, Clock))));
+        Assert.AreEqual(1, await GetNumberAsync(machine.Developer.OpenTunnelAsync(new TunnelRequest(TunnelKind.Diagnostics, Clock))));
+    }
+
     /// <summary><c>dotnet watch</c> takes one agent for each process that it has started, and answers no other one.</summary>
     [TestMethod]
     public async Task HotReload_IsOnlyForTheFirstProcess()
