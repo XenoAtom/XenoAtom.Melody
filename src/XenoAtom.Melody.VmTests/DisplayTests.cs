@@ -3,6 +3,8 @@
 // See license.txt file in the project root for full license information.
 
 using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using XenoAtom.JsonRpc;
 using XenoAtom.Logging;
@@ -181,6 +183,99 @@ public sealed partial class DisplayTests : VmTest
             events.AddRange(await probe.GetEventsAsync(cancellationToken));
             return (events.Exists(e => e.Key is { IsDown: true } down && down.Key == key && down.Text == text), string.Join(", ", events));
         });
+    }
+
+    [TestMethod]
+    [DataRow(null, DisplayName = "The card shows the cursor of an app")]
+    [DataRow("VGA", DisplayName = "The CPU draws the cursor of an app")]
+    public async Task An_app_chooses_the_cursor(string? vgaCard)
+    {
+        using var disk = await VmDisk.CreatePreparedAsync();
+        await using MelodyVm vm = await StartAsync(new VmOptions { Disk = disk, VgaCard = vgaCard, HasVnc = true });
+        IInput input = vm.Open<IInput>();
+        IProbe probe = vm.Open<IProbe>();
+        IGrantedProbe granted = vm.Open<IGrantedProbe>();
+        await WaitForFrontAsync(vm, Dashboard);
+        const uint color = 0x204060;
+        await probe.ShowAsync((int)color);
+        SurfaceInfo surface = await WaitForFrontAsync(vm, TestApp);
+
+        // Each pixel is another one, and the hotspot is not in the middle. At the corners, a part of the cursor is outside.
+        const int width = 24, height = 16, hotspotX = 20, hotspotY = 3;
+        uint[] pixels = [.. Enumerable.Range(0, width * height).Select(static i => (i % width + i / width) % 5 == 0 ? 0 : 0xFF000080 | (uint)(i % width * 10) << 16 | (uint)(i / width * 15) << 8)];
+        ProbePicture plain = Draw(null);
+        await probe.SetCursorImageAsync(new CursorImage(width, height, hotspotX, hotspotY, MemoryMarshal.AsBytes<uint>(pixels).ToArray()));
+        foreach ((double x, double y) in new[] { (0, 0), (1, 1), (0.5, 0.25) }) await ExpectAsync(Draw(await MoveAsync(x, y)));
+
+        // The host gets the picture of the card, which is always this large, and shows the hotspot at its own mouse.
+        if (vgaCard is null)
+        {
+            uint[] ofCard = new uint[64 * 64];
+            for (int y = 0; y < height; y++) pixels.AsSpan(y * width, width).CopyTo(ofCard.AsSpan(y * 64));
+            await RetryAsync("the cursor of the card", async _ =>
+            {
+                QemuCursor cursor = await vm.ReadCursorAsync();
+                return ((cursor.Width, cursor.Height, cursor.HotspotX, cursor.HotspotY) == (64, 64, hotspotX, hotspotY) && cursor.Pixels.SequenceEqual(ofCard), cursor);
+            });
+        }
+
+        // The next display has the cursor of the app again. It does not know where the pointer was.
+        ServiceStatus before = await GetStatusAsync(vm.Open<IServices>(), Display);
+        await SendSignalAsync(vm, Display, "kill");
+        await RetryAsync("another process of the display", async cancellationToken =>
+        {
+            ServiceStatus status = await GetStatusAsync(vm.Open<IServices>(), Display, cancellationToken);
+            return (status.State == ServiceState.Ready && status.ProcessId != before.ProcessId, status);
+        });
+        await WaitForFrontAsync(vm, TestApp);
+        ProbePicture own = Draw(await MoveAsync(0.25, 0.5));
+        await ExpectAsync(own);
+
+        var shapes = new HashSet<ProbePicture> { plain, own };
+        foreach (CursorShape shape in (CursorShape[])[CursorShape.Hand, CursorShape.Cross, CursorShape.Arrow])
+        {
+            await probe.SetCursorAsync(shape);
+            ProbePicture shown = await RetryAsync($"the cursor {shape}", async cancellationToken =>
+            {
+                ProbePicture? captured = await granted.CaptureAsync(null, cancellationToken);
+                return (captured is not null && shapes.Add(captured), captured!);
+            });
+            await ExpectAsync(shown);
+        }
+        await probe.SetCursorAsync(CursorShape.Hidden);
+        await ExpectAsync(plain);
+
+        async Task<PointerEvent> MoveAsync(double x, double y)
+        {
+            await input.MovePointerAsync(x, y);
+            return await RetryAsync("the pointer", async cancellationToken =>
+            {
+                PointerEvent? last = (await probe.GetEventsAsync(cancellationToken)).LastOrDefault(static e => e.Pointer is not null)?.Pointer;
+                return (last is not null && Math.Abs(last.X - x * surface.Width) <= 1 && Math.Abs(last.Y - y * surface.Height) <= 1, last!);
+            });
+        }
+
+        // The picture of the display always has the cursor. That of QEMU only has it when the CPU has drawn it.
+        Task ExpectAsync(ProbePicture expected) => RetryAsync("the cursor on the screen", async cancellationToken =>
+        {
+            ProbePicture? captured = await granted.CaptureAsync(null, cancellationToken);
+            VmScreenshot seen = await vm.ScreenshotAsync();
+            return (captured == expected && seen.Picture == (vgaCard is null ? plain : expected), (captured, seen));
+        });
+
+        ProbePicture Draw(PointerEvent? pointer)
+        {
+            var picture = new byte[surface.Width * surface.Height * 3];
+            for (int i = 0; i < picture.Length; i += 3) Set(i, color);
+            for (int i = 0; pointer is not null && i < pixels.Length; i++)
+            {
+                (int x, int y) = ((int)pointer.X - hotspotX + i % width, (int)pointer.Y - hotspotY + i / width);
+                if (pixels[i] != 0 && x >= 0 && x < surface.Width && y >= 0 && y < surface.Height) Set((y * surface.Width + x) * 3, pixels[i]);
+            }
+            return new ProbePicture(surface.Width, surface.Height, Convert.ToHexString(SHA256.HashData(picture)));
+
+            void Set(int offset, uint pixel) => (picture[offset], picture[offset + 1], picture[offset + 2]) = ((byte)(pixel >> 16), (byte)(pixel >> 8), (byte)pixel);
+        }
     }
 
     [TestMethod]

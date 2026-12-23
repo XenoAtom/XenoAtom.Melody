@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Runtime.InteropServices;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Surfaces;
 
@@ -54,6 +55,10 @@ internal sealed class ProbeSurface : IAsyncDisposable
             _drawing.Release();
         }
     }
+
+    internal void SetCursor(CursorShape shape) => _surface.SetCursor(shape);
+
+    internal void SetCursor(CursorImage image) => _surface.SetCursor(MemoryMarshal.Cast<byte, uint>(image.Pixels.Span), image.Width, image.Height, image.HotspotX, image.HotspotY);
 
     public async ValueTask DisposeAsync()
     {
