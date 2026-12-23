@@ -13,9 +13,10 @@ internal interface IServiceLauncher
     /// <summary>Starts a process of a service. It returns at once, and the service is not ready: the manager then calls <see cref="IMelodyProcess.StartAsync"/>. It is called on the loop of the manager, which is <see cref="SynchronizationContext.Current"/>.</summary>
     /// <param name="service">The service. No other process of it exists.</param>
     /// <param name="attempt">1 for the first process of the service since the machine started, then one more each time.</param>
+    /// <param name="development">What development opens in its sandbox, or <see langword="null"/> for a normal start.</param>
     /// <returns>The process.</returns>
     /// <exception cref="Exception">The process cannot be created. Each kind of exception is a failure of the service, and its message is the reason.</exception>
-    IServiceProcess Launch(ServiceEntry service, int attempt);
+    IServiceProcess Launch(ServiceEntry service, int attempt, DevelopmentLaunch? development);
 }
 
 /// <summary>A process of a service. The manager uses it on its loop, and disposes it once after <see cref="Ended"/>. No call of the process may reach System after that, because the next process has the same id of a service.</summary>

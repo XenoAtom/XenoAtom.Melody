@@ -43,7 +43,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
     }
 
     /// <inheritdoc />
-    public IServiceProcess Launch(ServiceEntry service, int attempt)
+    public IServiceProcess Launch(ServiceEntry service, int attempt, DevelopmentLaunch? development)
     {
         ServiceRule rule = _manager.Policy.Find(service.Id) ?? throw new InvalidOperationException($"The image has no grant for {service.Id}.");
         ServiceRights rights = ServiceRights.Compute(_manager.Plan, service.Manifest, rule);
@@ -74,6 +74,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
                 Group = isLast ? $"{service.Id}-0" : $"system/{service.Id}",
                 OutlivesParent = isLast,
                 Environment = new Dictionary<string, string> { ["MELODY_GENERATION"] = settings.GenerationId, ["MELODY_BOOT_ID"] = settings.BootId },
+                Development = development,
             });
             log?.Start(process.Pid);
 

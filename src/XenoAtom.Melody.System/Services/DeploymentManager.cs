@@ -50,6 +50,7 @@ internal sealed partial class DeploymentManager : IDeploy
     private readonly IDeploymentMachine _machine;
     private readonly TimeProvider _time;
     private readonly DeploymentPlan _installed;
+    private readonly ServiceDevelopment _development;
 
     // The latest one at the end.
     private readonly List<Deployment> _deployments = [];
@@ -74,6 +75,7 @@ internal sealed partial class DeploymentManager : IDeploy
         _recordFolder = recordFolder;
         _time = time == TimeProvider.System ? manager.Loop.Time : time;
         _installed = Current;
+        _development = new ServiceDevelopment(manager, IsDeployed, _time);
         _record = DeploymentRecord.Read(recordFolder, Uptime);
         manager.Ready += OnReady;
         manager.Down += OnDown;
@@ -95,6 +97,7 @@ internal sealed partial class DeploymentManager : IDeploy
         if (DeploymentCheck.FindProblem(request, _storage.GetServicesSize(GetUsedFolders())) is { } problem) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, problem);
         if (request.Kind == DeploymentKind.Generation && request.Id == _generation) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The generation '{_generation}' runs already, so there is nothing to deploy.");
         Deployment deployment = Begin(request.Kind, request.Id, request.Owner);
+        deployment.Launch = request.Launch;
         _ = RunAsync(deployment, () => request.Kind == DeploymentKind.Service ? DeployServiceAsync(deployment, request) : DeployGenerationAsync(deployment, request));
         return Task.FromResult(deployment.Number);
     }
@@ -108,6 +111,14 @@ internal sealed partial class DeploymentManager : IDeploy
         Deployment deployment = Begin(DeploymentKind.Service, service, ServiceCaller.Current.Component);
         _ = RunAsync(deployment, () => RemoveServiceAsync(deployment));
         return Task.FromResult(deployment.Number);
+    }
+
+    /// <inheritdoc />
+    public Task RestartForDiagnosticsAsync(string service, CancellationToken cancellationToken = default)
+    {
+        if (Refusal is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, Refusal);
+        ThrowIfBusy();
+        return _development.RestartAsync(service, ServiceCaller.Current.Component, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -299,6 +310,9 @@ internal sealed partial class DeploymentManager : IDeploy
 
         /// <summary>The new version was ready, and is not started again.</summary>
         internal readonly TaskCompletionSource<string> Ended = new();
+
+        /// <summary>What the first start of the new version gets, or <see langword="null"/>.</summary>
+        internal DevelopmentLaunch? Launch;
 
         /// <summary>When the new version started, or <see langword="null"/> before that.</summary>
         internal TimeSpan? Since;

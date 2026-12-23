@@ -87,7 +87,7 @@ internal sealed partial class ServiceManager
         Instance instance;
         try
         {
-            instance = new Instance(service, _launcher.Launch(service.Entry, service.Attempts));
+            instance = new Instance(service, _launcher.Launch(service.Entry, service.Attempts, Development?.Invoke(service.Entry)));
         }
         catch (Exception exception)
         {

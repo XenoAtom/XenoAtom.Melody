@@ -70,6 +70,9 @@ internal sealed partial class ServiceManager : IAsyncDisposable
     /// <summary>Something in <see cref="List"/> or <see cref="GetTargetStatus"/> has changed. Several changes at once raise it once. On the loop. An exception of a handler is only logged.</summary>
     internal event Action? Changed;
 
+    /// <summary>Gets or sets what decides, at each start of a process, whether it is one for development. Without it, no process is. On the loop.</summary>
+    internal Func<ServiceEntry, DevelopmentLaunch?>? Development { get; set; }
+
     /// <summary>Gets the loop of the manager. From any thread.</summary>
     internal ServiceLoop Loop { get; }
 

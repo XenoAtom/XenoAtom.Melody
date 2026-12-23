@@ -32,11 +32,11 @@ internal sealed class FakeLauncher(Func<ServiceLoop> loop, ManualTime time) : IS
 
     internal ManualTime Time => time;
 
-    public IServiceProcess Launch(ServiceEntry service, int attempt)
+    public IServiceProcess Launch(ServiceEntry service, int attempt, DevelopmentLaunch? development)
     {
         Check(Loop.IsCurrent, "Launch is not on the loop.");
         Check(Processes.Where(process => process.Id == service.Id).All(static process => process.DisposeCount == 1), $"A second process of {service.Id}.");
-        var process = new FakeProcess(this, service.Id, attempt, 100 + Processes.Count) { Path = service.Path };
+        var process = new FakeProcess(this, service.Id, attempt, 100 + Processes.Count) { Path = service.Path, Development = development };
         Created?.Invoke(process);
         Prepare?.Invoke(process);
         Processes.Add(process);
@@ -68,6 +68,9 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
     internal required string Path { get; init; }
 
     internal int Attempt => attempt;
+
+    /// <summary>Gets what development opens in the sandbox, or <see langword="null"/> for a normal start.</summary>
+    internal required DevelopmentLaunch? Development { get; init; }
 
     /// <summary>Gets or sets the answer to the start. The default is an answer at once.</summary>
     internal Func<Task> OnStart { get; set; } = static () => Task.CompletedTask;

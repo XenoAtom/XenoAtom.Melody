@@ -49,6 +49,7 @@ internal static class DeploymentCheck
                 return $"This version of Melody cannot deploy '{(int)request.Kind}'. It knows services and generations.";
         }
 
+        if (FindLaunchProblem(request) is { } launch) return launch;
         if (request.Files is not { Length: > 0 } files) return "The request has no files. It needs all files of the new version, also those that the machine has already.";
         if (request.Kind == DeploymentKind.Service)
         {
@@ -56,6 +57,14 @@ internal static class DeploymentCheck
                 ?? FindServiceProblem(files) ?? FindFolderProblem(files);
         }
         return FindFileProblem(files, MaxGenerationSize, $"A generation can have {MaxGenerationSize / MiB} MiB with its framework.") ?? FindGenerationProblem(request.Id, files) ?? FindFolderProblem(files);
+    }
+
+    private static string? FindLaunchProblem(DeploymentRequest request)
+    {
+        if (request.Launch is null) return null;
+        if (request.Kind != DeploymentKind.Service) return "Only a service can have settings for its start. Leave them out for a generation.";
+        if (request.Launch.HotReload is not { } hotReload) return null;
+        return hotReload.FindProblem() ?? (request.Files?.Any(file => file?.Path == hotReload.Agent) == true ? null : $"The agent of Hot Reload, '{Show(hotReload.Agent)}', is not among the files. Add it to them.");
     }
 
     /// <summary>Finds the first mistake in files for the sources on the machine.</summary>

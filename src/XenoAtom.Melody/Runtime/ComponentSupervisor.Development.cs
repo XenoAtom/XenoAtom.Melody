@@ -18,8 +18,6 @@ public sealed partial class ComponentSupervisor
     /// <summary>The directory with the folder of each service in which .NET creates the socket for profilers and the pipes for a debugger.</summary>
     internal const string DiagnosticsDirectory = "/run/melody/diagnostics";
 
-    private const int MaxHotReloadKeyLength = 4096;
-
     /// <summary>Builds all variables of the process of a service.</summary>
     /// <param name="spec">The service.</param>
     /// <param name="hotReloadPort">The port of <see cref="SandboxAccess"/> for Hot Reload, or 0 without it.</param>
@@ -38,15 +36,11 @@ public sealed partial class ComponentSupervisor
         };
         if (development.HotReload is { } hotReload)
         {
-            // A colon would name a second library.
-            if (!ServiceEntry.IsValidPath(hotReload.Agent) || hotReload.Agent[0] == '/' || hotReload.Agent.Contains(':') || !hotReload.Agent.EndsWith(".dll", StringComparison.Ordinal))
-                throw new ArgumentException($"'{hotReload.Agent}' is not the path of a library of {spec.Id}.", nameof(spec));
-            if (hotReload.Key is not { Length: > 0 and <= MaxHotReloadKeyLength } key || !key.All(static c => char.IsAsciiLetterOrDigit(c) || c is '+' or '/' or '='))
-                throw new ArgumentException("The key for Hot Reload is not Base64.", nameof(spec));
+            if (hotReload.FindProblem() is { } problem) throw new ArgumentException(problem, nameof(spec));
             own["DOTNET_STARTUP_HOOKS"] = $"{GetServiceFolder(spec)}/{hotReload.Agent}";
             own["DOTNET_MODIFIABLE_ASSEMBLIES"] = "debug";
             own["DOTNET_WATCH_HOTRELOAD_WEBSOCKET_ENDPOINT"] = string.Create(CultureInfo.InvariantCulture, $"ws://127.0.0.1:{hotReloadPort}");
-            own["DOTNET_WATCH_HOTRELOAD_WEBSOCKET_KEY"] = key;
+            own["DOTNET_WATCH_HOTRELOAD_WEBSOCKET_KEY"] = hotReload.Key;
         }
         return [.. environment.Where(variable => !own.ContainsKey(variable[..variable.IndexOf('=')])).Concat(own.Select(static variable => $"{variable.Key}={variable.Value}")).Order(StringComparer.Ordinal)];
     }

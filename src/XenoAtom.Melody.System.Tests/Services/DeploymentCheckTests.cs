@@ -53,6 +53,21 @@ public sealed class DeploymentCheckTests
     public void Hashes(string? hash) => AssertProblem("SHA-256 as 64 hexadecimal digits", Service("service.json") with { Files = [new("service.json", hash!, 1)] });
 
     [TestMethod]
+    [DataRow("hot-reload/agent.dll", "MIIB", null)]
+    [DataRow("other.dll", "MIIB", "'other.dll', is not among the files")]
+    [DataRow("service.json", "MIIB", "a library (.dll) of the service")]
+    [DataRow(null, "MIIB", "a library (.dll) of the service")]
+    [DataRow("hot-reload/agent.dll", "a\nLD_PRELOAD=b", "has to be Base64")]
+    [DataRow("hot-reload/agent.dll", null, "has to be Base64")]
+    public void HotReload(string? agent, string? key, string? expected)
+    {
+        DeploymentRequest request = Service("service.json", "hot-reload/agent.dll") with { Launch = new(HotReload: new(agent!, key!)) };
+        if (expected is null) Assert.IsNull(Check(request));
+        else AssertProblem(expected, request);
+        AssertProblem("Only a service", Generation("dev-1", Manifest, Framework) with { Launch = new() });
+    }
+
+    [TestMethod]
     [DataRow(-1L, "has the length -1")]
     [DataRow(32 * 1024 + 1L, "It can have 32768")]
     [DataRow(256 * 1024 * 1024 + 1L, "256 MiB of memory together, and 0 MiB of it are used")]

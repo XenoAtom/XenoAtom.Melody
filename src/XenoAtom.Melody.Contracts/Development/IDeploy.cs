@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text.Json.Serialization;
+using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Contracts;
 
@@ -57,6 +58,19 @@ public interface IDeploy
     [RequiresPermission("deploy", PermissionLevel.Development)]
     Task<int> RemoveAsync(string service, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Starts a service again with the diagnostics of .NET, so that a profiler can connect, and waits until it is ready. It is for a service of the image, which runs without them; one that was
+    /// deployed always has them. The next start of a service of the image is a normal one again, whatever the reason for it is. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when the
+    /// machine has no such service, with <see cref="ServicesErrorCodes.StartFailed"/> and the reason when it does not start, with <see cref="JsonRpcErrorCodes.WrongState"/> outside of the normal
+    /// system, and with <see cref="DeployErrorCodes.Busy"/> while a deployment runs. A service that carries the connection of the caller also ends this call. It starts again anyway.
+    /// </summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="cancellationToken">Stops to wait. The service still starts again.</param>
+    /// <returns>A task that ends when the service is ready.</returns>
+    [RequiresPermission("deploy", PermissionLevel.Development)]
+    [Deadline(60)]
+    Task RestartForDiagnosticsAsync(string service, CancellationToken cancellationToken = default);
+
     /// <summary>Gives the latest deployments of this boot, the latest one first, without their messages.</summary>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>At most 20 deployments.</returns>
@@ -96,7 +110,14 @@ public static class DeployErrorCodes
 /// <c>shared/XenoAtom.Melody.App/&lt;version&gt;/…</c>.
 /// </param>
 /// <param name="Owner">Who asks, for people: the same name as in <see cref="IDevlink.ClaimAsync"/>.</param>
-public sealed record DeploymentRequest(DeploymentKind Kind, string Id, DeployedFile[] Files, string Owner);
+public sealed record DeploymentRequest(DeploymentKind Kind, string Id, DeployedFile[] Files, string Owner)
+{
+    /// <summary>
+    /// Gets what the first start of the new version of a service needs, or <see langword="null"/>. Each service that is deployed has the diagnostics of .NET, also without this. The machine does not
+    /// take variables of the environment, so nothing else can be set for a process.
+    /// </summary>
+    public DevelopmentLaunch? Launch { get; init; }
+}
 
 /// <summary>What a deployment replaces.</summary>
 public enum DeploymentKind
