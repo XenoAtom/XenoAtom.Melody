@@ -341,7 +341,7 @@ public static class MelodyDevOrchestrator
         }
 
         // Only a development image lets this PC in, and only over a network card.
-        DevMachine? machine = options.StandardMode || options.Network == VmNetwork.None
+        using DevMachine? machine = options.StandardMode || options.Network == VmNetwork.None
             ? null
             : DevMachine.Pair(options.MachineName, ResolveVmStateDirectory(options, QemuProfileOptions.DetectCurrentHostPlatform()), new DeviceStore(), PcKey.LoadOrCreate());
         if (machine is not null) options.MachineName = machine.Name;

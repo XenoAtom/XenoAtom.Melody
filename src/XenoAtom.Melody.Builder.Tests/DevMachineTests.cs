@@ -20,8 +20,6 @@ public sealed class DevMachineTests
     {
         DevMachine machine = DevMachine.Pair(null, Path.Combine(folder, "vm"), store, key);
         Assert.AreEqual("melody-vm", machine.Name);
-        Assert.IsNull(store.Find("melody-vm"), "QEMU does not run yet.");
-
         var options = new QemuProfileOptions { VmStateDirectory = Path.Combine(folder, "vm"), ForwardedPorts = [new ForwardedPort(8080, 80)] };
         machine.Configure(options);
         Assert.AreEqual(2, options.ForwardedPorts.Count);
@@ -35,11 +33,32 @@ public sealed class DevMachineTests
         Assert.AreEqual(("qemu", "127.0.0.1:4444", "serial.log"), (known.Vm.Program, known.Vm.Qmp, known.Vm.Console));
         CollectionAssert.AreEqual(new[] { "-m", "2048M" }, known.Vm.Arguments);
 
+        ArgumentException exception = Assert.ThrowsExactly<ArgumentException>(() => DevMachine.Pair("other", Path.Combine(folder, "vm"), store, key));
+        Assert.Contains("melody-vm already runs in the folder", exception.Message);
+
         // Another start from the same folder is the same machine.
-        DevMachine again = DevMachine.Pair(null, Path.Combine(folder, "vm"), store, key);
-        again.Configure(options);
-        Assert.AreEqual("melody-vm", again.Name);
-        Assert.AreEqual(pairing.GetMachineKeyHash(), PairingFile.Parse(File.ReadAllBytes(options.PairingFilePath!)).GetMachineKeyHash());
+        KnownDevice ended = known with { Vm = known.Vm with { ProcessId = int.MaxValue } };
+        store.Save(ended);
+        using (DevMachine again = DevMachine.Pair(null, Path.Combine(folder, "vm"), store, key))
+        {
+            again.Configure(options);
+            Assert.AreEqual("melody-vm", again.Name);
+            Assert.AreEqual(pairing.GetMachineKeyHash(), PairingFile.Parse(File.ReadAllBytes(options.PairingFilePath!)).GetMachineKeyHash());
+        }
+        Assert.AreEqual(ended, store.Find("melody-vm"), "It has not started a VM, so 'melody vm start' still starts the one from before.");
+    });
+
+    [TestMethod]
+    public void SeveralAtTheSameMoment_HaveDifferentNames() => WithMachines((folder, store, key) =>
+    {
+        var machines = new DevMachine[8];
+        Parallel.For(0, machines.Length, i => machines[i] = DevMachine.Pair(null, Path.Combine(folder, $"vm{i}"), new DeviceStore(folder), key));
+        Assert.HasCount(machines.Length, machines.Select(static machine => machine.Name).Distinct());
+        Assert.HasCount(machines.Length, store.List());
+
+        // None of them starts a VM.
+        foreach (DevMachine machine in machines) machine.Dispose();
+        Assert.IsEmpty(store.List());
     });
 
     [TestMethod]
@@ -50,9 +69,8 @@ public sealed class DevMachineTests
         DevMachine second = Pair(null, "second");
         Assert.AreEqual("melody-vm-2", second.Name);
         second.Save(DevMachine.Describe(CreatePlan(Path.Combine(folder, "second")), Environment.ProcessId)!);
-        Assert.AreEqual("melody-vm-3", Pair(null, "third").Name);
-
-        Assert.AreEqual("kitchen", Pair("kitchen", "third").Name);
+        using (DevMachine third = Pair(null, "third")) Assert.AreEqual("melody-vm-3", third.Name);
+        using (DevMachine kitchen = Pair("kitchen", "third")) Assert.AreEqual("kitchen", kitchen.Name);
         ArgumentException exception = Assert.ThrowsExactly<ArgumentException>(() => Pair("melody-vm-2", "third"));
         Assert.Contains("--name", exception.Message);
         Assert.ThrowsExactly<ArgumentException>(() => Pair("Not a name", "third"));
@@ -69,7 +87,7 @@ public sealed class DevMachineTests
             Name = "melody-vm", Address = "127.0.0.1", MachineKey = key.Hash,
             Vm = new VirtualMachine { ProcessId = Environment.ProcessId, Started = DateTimeOffset.UnixEpoch, Folder = other },
         });
-        Assert.AreEqual("melody-vm", DevMachine.Pair(null, Path.Combine(folder, "vm"), store, key).Name);
+        using (DevMachine machine = DevMachine.Pair(null, Path.Combine(folder, "vm"), store, key)) Assert.AreEqual("melody-vm", machine.Name);
 
         store.Save(new KnownDevice { Name = "melody-vm", Address = "192.168.1.20", MachineKey = key.Hash });
         Assert.AreEqual("melody-vm-2", DevMachine.Pair(null, Path.Combine(folder, "vm"), store, key).Name);
