@@ -16,6 +16,27 @@ public sealed class OwnedFdTests
         GC.KeepAlive(owner);
     }
 
+    [TestMethod]
+    public void ClosesInBackground_DoesNotWaitForTheClose()
+    {
+        using var canClose = new ManualResetEventSlim();
+        using var isClosed = new ManualResetEventSlim();
+        var owner = OwnedFd.CreateForTesting(28, _ =>
+        {
+            canClose.Wait();
+            isClosed.Set();
+            return 0;
+        });
+        owner.ClosesInBackground = true;
+        FdPin pin = owner.Pin();
+        owner.Dispose();
+        pin.Dispose();
+        Assert.IsTrue(owner.IsClosed);
+        Assert.IsFalse(isClosed.IsSet);
+        canClose.Set();
+        Assert.IsTrue(isClosed.Wait(TimeSpan.FromSeconds(30)));
+    }
+
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void AbandonPin(OwnedFd owner) => _ = owner.Pin();
 

@@ -93,6 +93,7 @@ public sealed class PacketTransportTests
         for (int i = 0; i < 16; i++)
         {
             using var descriptor = (OwnedFd)received[i];
+            Assert.IsTrue(descriptor.ClosesInBackground, "Nobody knows how long the last close of a descriptor of somebody else takes.");
             StringAssert.Contains(File.ResolveLinkTarget($"/proc/self/fd/{descriptor.DangerousGetRawFd()}", false)!.Name, $"file{i}");
         }
         await one.DisposeAsync();

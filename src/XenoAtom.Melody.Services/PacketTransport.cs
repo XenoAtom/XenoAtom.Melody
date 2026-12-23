@@ -226,6 +226,9 @@ public sealed class PacketTransport : IJsonRpcTransport
                         received.Dispose();
                         return true;
                     }
+
+                    // The other side chooses what they are, so nobody knows how long their close takes. The loop does not wait for it.
+                    foreach (OwnedFd descriptor in received.ReceivedFds) descriptor.ClosesInBackground = true;
                     message = new JsonRpcMessage(_buffer.AsMemory(0, received.BytesReceived), received.ReceivedFds);
                     return true;
                 }
