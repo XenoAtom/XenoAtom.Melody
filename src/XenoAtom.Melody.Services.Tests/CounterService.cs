@@ -142,6 +142,10 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
             case "open group":
                 // The mistake: nothing disposes it.
                 context.Melody.BeginGroup();
+                return $"{await store.ReadAsync(cancellationToken)}";
+            case "open group later":
+                await Task.Yield();
+                context.Melody.BeginGroup();
                 return "";
             case "background":
                 context.RunInBackground(async stopping =>

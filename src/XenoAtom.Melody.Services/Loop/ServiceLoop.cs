@@ -287,7 +287,7 @@ public sealed partial class ServiceLoop : SynchronizationContext
         if (ExecutionContext.Capture() != _emptyContext) ExecutionContext.Restore(_emptyContext!);
     }
 
-    /// <summary>Tells once about a group that a callback has left open: all later calls would join it, and none would leave.</summary>
+    /// <summary>Tells once about a group that a callback has left open. The library finds only those of a method that it has called itself.</summary>
     private void OnGroupChanged()
     {
         _hasOpenGroup = !_hasOpenGroup;

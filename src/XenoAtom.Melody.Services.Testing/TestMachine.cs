@@ -69,7 +69,7 @@ public sealed class TestMachine : IAsyncDisposable
     }
 
     /// <summary>An object of the test that implements a contract.</summary>
-    private sealed record Provided(JsonRpcContractInfo Contract, Action<JsonRpcConnection> Serve);
+    private sealed record Provided(JsonRpcContractInfo Contract, object Service);
 
     private sealed record Waiter(string Condition, bool Value, TaskCompletionSource Changed);
 
@@ -331,10 +331,11 @@ public sealed class TestMachine : IAsyncDisposable
             IsTracingEnabled = false,
             OnFailure = failure => _platform.Report("test machine", LogLevel.Error, $"{failure.Method} of the test failed.", failure.Exception),
         };
-        var client = new JsonRpcConnection(_platform.CreateTransport(_loop, connection, 0), options);
-        if (_provided.TryGetValue(MelodyClient.GetWireName(contract, version), out Provided? provided))
+        Provided? provided = _provided.GetValueOrDefault(MelodyClient.GetWireName(contract, version));
+        var client = new JsonRpcConnection(_platform.CreateTransport(_loop, connection, provided is null ? 0 : ServicePlatform.GetMaxAttachments(provided.Contract)), options);
+        if (provided is not null)
         {
-            provided.Serve(client);
+            client.Serve(provided.Contract, provided.Service);
             client.Start();
         }
         else
@@ -343,7 +344,6 @@ public sealed class TestMachine : IAsyncDisposable
         }
     }
 
-    // A service does not have to use reflection, so the library offers contracts only by their type. A test can.
     private void AddProvided(object service)
     {
         ArgumentNullException.ThrowIfNull(service);
@@ -351,15 +351,13 @@ public sealed class TestMachine : IAsyncDisposable
         foreach (Type type in service.GetType().GetInterfaces())
         {
             if (!type.IsDefined(typeof(JsonRpcContractAttribute), inherit: false)) continue;
-            MethodInfo create = typeof(TestMachine).GetMethod(nameof(CreateProvided), BindingFlags.Static | BindingFlags.NonPublic)!.MakeGenericMethod(type);
-            var provided = (Provided)create.Invoke(null, BindingFlags.DoNotWrapExceptions, null, [service], null)!;
-            if (!_provided.TryAdd(MelodyClient.GetWireName(provided.Contract), provided)) throw new ArgumentException($"Two objects implement {type.Name}.", "provide");
+            PropertyInfo info = typeof(JsonRpcContract<>).MakeGenericType(type).GetProperty(nameof(JsonRpcContract<object>.Info))!;
+            var contract = (JsonRpcContractInfo)info.GetValue(null, BindingFlags.DoNotWrapExceptions, null, null, null)!;
+            if (!_provided.TryAdd(MelodyClient.GetWireName(contract), new Provided(contract, service))) throw new ArgumentException($"Two objects implement {type.Name}.", "provide");
             isUsed = true;
         }
         if (!isUsed) throw new ArgumentException($"{service.GetType().Name} implements no interface with a [MelodyContract].", "provide");
     }
-
-    private static Provided CreateProvided<T>(T service) where T : class => new(JsonRpcContract<T>.Info, connection => connection.Serve(service));
 
     /// <summary>What System does for the service. It runs on the loop of the machine.</summary>
     private sealed class MachineSystem(TestMachine machine) : IMelodySystem

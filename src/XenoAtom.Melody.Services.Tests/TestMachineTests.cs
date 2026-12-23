@@ -95,7 +95,7 @@ public sealed class TestMachineTests
         JsonRpcException unexpected = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => counter.DoAsync("fail"));
         Assert.AreEqual(JsonRpcErrorCodes.InternalError, unexpected.Code);
         Assert.DoesNotContain("not for the caller", unexpected.ToString());
-        StringAssert.Contains(GetOutput(), $"test.counter/do failed with an unexpected exception. The caller got the reference {unexpected.Reference}.");
+        StringAssert.Contains(GetOutput(), $"test.counter/do failed with an unexpected exception, reference {unexpected.Reference}.");
         StringAssert.Contains(GetOutput(), "System.FormatException: not for the caller");
         Assert.AreEqual(1, await counter.AddAsync(1));
     }
@@ -103,7 +103,7 @@ public sealed class TestMachineTests
     [TestMethod]
     [DataRow("background", "background True")]
     [DataRow("void", "async void")]
-    [DataRow("open group", "A group of calls was left open, so its calls never leave. Begin a group in a 'using' without an 'await' inside.")]
+    [DataRow("open group later", "A group of calls was left open, so its calls never leave. Begin a group in a 'using' without an 'await' inside.")]
     public async Task ExceptionThatNobodyCatches_EndsTheService(string what, string message)
     {
         await using TestMachine machine = await StartAsync();
@@ -118,6 +118,18 @@ public sealed class TestMachineTests
 
         // System starts it again.
         await machine.RestartAsync();
+        Assert.AreEqual(1, await counter.AddAsync(1));
+    }
+
+    [TestMethod]
+    public async Task GroupThatAMethodLeavesOpen_FailsItsCalls()
+    {
+        await using TestMachine machine = await StartAsync();
+        ICounter counter = machine.Open<ICounter>();
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => counter.DoAsync("open group"));
+        Assert.AreEqual(JsonRpcErrorCodes.InternalError, exception.Code);
+        StringAssert.Contains(GetOutput(), "test.counter/do failed with an unexpected exception");
+        StringAssert.Contains(GetOutput(), "The group was still open when the code that has begun it returned or began to wait.");
         Assert.AreEqual(1, await counter.AddAsync(1));
     }
 

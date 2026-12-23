@@ -43,12 +43,5 @@ internal abstract class ServicePlatform
     /// Gets how many descriptors one message of a contract can carry: none, or as many as the kernel allows, because a group of calls has those of all its calls.
     /// The library checks the limit of each method.
     /// </summary>
-    internal static int GetMaxAttachments(JsonRpcContractInfo contract)
-    {
-        foreach (JsonRpcMethodInfo method in contract.Methods)
-        {
-            if (method.MaxAttachments > 0) return UnixSocket.MaxRightsFds;
-        }
-        return 0;
-    }
+    internal static int GetMaxAttachments(JsonRpcContractInfo contract) => contract.MaxAttachments == 0 ? 0 : UnixSocket.MaxRightsFds;
 }
