@@ -65,7 +65,7 @@ public static class NativeAotCrossBuilder
     };
 
     /// <summary>
-    /// Cross-publishes a project of the OS, such as <c>/init</c> or the log service, as a dynamically linked Linux musl
+    /// Cross-publishes a project of the OS, such as <c>/init</c>, as a dynamically linked Linux musl
     /// NativeAOT PIE executable using the cached Zig toolchain and Alpine <c>musl</c>/<c>libgcc</c> libraries.
     /// </summary>
     /// <param name="projectPath">Full path to the project. Its executable has the name of the project file.</param>
