@@ -62,7 +62,6 @@ internal sealed class ConnectionGate
         }
     }
 
-
     /// <summary>Tells whether a connection of the paired PC is one too many. It gets an answer that says so, because without an answer the PC would believe that its key is wrong.</summary>
     /// <param name="items">The <see cref="ConnectionContext.Items"/> of the connection.</param>
     internal static bool IsOverLimit(IDictionary<object, object?> items) => ((Entry)items[s_key]!).IsOverLimit;
