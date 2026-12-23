@@ -97,9 +97,13 @@ internal sealed class PackagesService : IPackages
         if (user is < PackageEntry.FirstUser or > PackageEntry.LastUser)
             throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"The user {user} is not one of a package. Those are from {PackageEntry.FirstUser} to {PackageEntry.LastUser}.");
 
-        // The data of a service that is there belongs to it, also when the user is another one.
+        // Outside of the normal system, the packages are not known. And a set that is tried can have this package, before it runs for good.
+        if (_refusal is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, _refusal);
+        if (_deployments.Busy is { } running) throw new JsonRpcException(PackagesErrorCodes.Busy, running);
+
+        // The data of a service that is there belongs to it, also when the user is another one: also of one that the PC has deployed.
         if (_image.Plan.Find(package) is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{package} is a service of the image, so its data stays.");
-        if (_deployments.Packages.Installed.Plan.Find(package) is not null || Array.Exists(_deployments.Packages.Set.Packages, other => other.Id == package))
+        if (_deployments.Current.Plan.Find(package) is not null || Array.Exists(_deployments.Packages.Set.Packages, other => other.Id == package))
             throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{package} is there, so its data stays. Remove the package first.");
         try
         {
@@ -130,31 +134,37 @@ internal sealed class PackagesService : IPackages
     /// <inheritdoc />
     public async IAsyncEnumerable<CopyProgress> WriteOtherCopyAsync(string imageJson, string? signature, OwnedFd os, OwnedFd kernel, OwnedFd initramfs, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(imageJson);
-        ArgumentNullException.ThrowIfNull(os);
-        ArgumentNullException.ThrowIfNull(kernel);
-        ArgumentNullException.ThrowIfNull(initramfs);
-
-        // The descriptors belong to this call until the machine takes them.
+        // The descriptors belong to this call until the machine takes them, also when another argument is missing.
         SystemImageInfo image;
         try
         {
+            if (imageJson is null || os is null || kernel is null || initramfs is null) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "An image needs its image.json and its three files.");
             image = Check(imageJson, signature);
             ThrowIfBusy();
         }
         catch
         {
-            os.Dispose();
-            kernel.Dispose();
-            initramfs.Dispose();
+            os?.Dispose();
+            kernel?.Dispose();
+            initramfs?.Dispose();
             throw;
         }
 
         _busy = $"The copy of the system is written with the image {image.Version} ({image.Generation}).";
         Channel<CopyProgress> progress = Channel.CreateUnbounded<CopyProgress>(new UnboundedChannelOptions { SingleReader = true });
         progress.Writer.TryWrite(new CopyProgress(UpdateSteps.Checking, 0));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         Task written = WriteAsync();
-        await foreach (CopyProgress value in progress.Reader.ReadAllAsync(cancellationToken)) yield return value;
+        try
+        {
+            await foreach (CopyProgress value in progress.Reader.ReadAllAsync(cancellationToken)) yield return value;
+        }
+        finally
+        {
+            // A caller that stops reading stops the copy, and the call ends with it: nothing writes after it, and the next call is not refused as busy.
+            stop.Cancel();
+            await written.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+        }
         await written;
         yield return new CopyProgress(UpdateSteps.Done, 100);
 
@@ -176,7 +186,7 @@ internal sealed class PackagesService : IPackages
                     };
                     if (next is not null) progress.Writer.TryWrite(next);
                     return Task.CompletedTask;
-                }, cancellationToken);
+                }, stop.Token);
             }
             catch (InvalidOperationException exception)
             {
@@ -221,13 +231,22 @@ internal sealed class PackagesService : IPackages
         ThrowIfBusy();
         // A change of the services ends with its check or its undo, which the restart would cut.
         if (_deployments.Busy is { } running) throw new JsonRpcException(PackagesErrorCodes.Busy, running);
+
+        // Nothing writes the other copy while its trial is ordered, nor after: the machine restarts.
+        _busy = "The machine restarts to try the other copy of the system.";
+        bool isOrdered = false;
         try
         {
             await _machine.StartOtherOnceAsync(waitForPc);
+            isOrdered = true;
         }
         catch (Exception exception) when (exception is InvalidOperationException or IOException or LinuxException)
         {
             throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The other copy of the system cannot be tried: {exception.Message}");
+        }
+        finally
+        {
+            if (!isOrdered) _busy = null;
         }
         _hasOrderedTrial = true;
         Log.Info($"The machine restarts to try the other copy of the system{(waitForPc ? ", which waits for the PC" : string.Empty)}.");

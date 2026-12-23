@@ -158,7 +158,8 @@ A package asks for its rights in `service.json`, as every service does. Each rig
 | :--- | :--- |
 | Install, update and remove packages, and choose which of them run | Write an image: System checks its signature again with the keys of the image |
 | Say that a package comes from an owner that the image trusts, and that its rights were accepted | Give a package more than the highest level that the image trusts an owner with, nor anything from the PC in a release image: System computes the rights itself |
-| Delete the data of a package | Delete the data of a service of the image, or replace a service that the image needs |
+| Delete the data of a removed package | Delete the data of a service that is there (of the image, a package, or deployed from the PC), while a set is tried, or outside of the normal system; nor replace a service that the image needs |
+| Wipe the other copy of the system | Write it while a trial is ordered, or two at once |
 
 A release image that trusts no owner on nuget.org therefore lets nothing run that it does not contain, whatever happens to `melody.update`. A development image also takes packages from the paired PC, unless `melody.update:strict` is 1.
 

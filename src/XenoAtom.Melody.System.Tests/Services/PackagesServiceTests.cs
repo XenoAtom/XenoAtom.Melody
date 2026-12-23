@@ -128,6 +128,29 @@ public sealed class PackagesServiceTests
 
         _machine.OnDelete = static () => throw new UnauthorizedAccessException("It is a link.");
         await AssertFailsAsync(JsonRpcErrorCodes.WrongState, "The data of sample.gone cannot be deleted: It is a link.", () => packages.DeleteStateAsync("sample.gone", PackageEntry.FirstUser + 9));
+        _machine.OnDelete = null;
+
+        // Nor of a service that the PC has deployed.
+        await machine.DeployAsync("sample.gone");
+        await AssertFailsAsync(JsonRpcErrorCodes.WrongState, "sample.gone is there, so its data stays.", () => packages.DeleteStateAsync("sample.gone", PackageEntry.FirstUser + 9));
+
+        // Nor while a set is tried, which can have the package.
+        using var timeout = new CancellationTokenSource(DeploymentMachine.Timeout);
+        await using IAsyncEnumerator<DeploymentState> applying = packages.ApplyAsync(Set(3, Package(Zone), Package("sample.later")), timeout.Token).GetAsyncEnumerator(timeout.Token);
+        while (await applying.MoveNextAsync() && applying.Current.Step != "watching")
+        {
+        }
+        await AssertFailsAsync(PackagesErrorCodes.Busy, "The change to the set 3 of installed packages by melody.update runs.", () => packages.DeleteStateAsync("sample.later", PackageEntry.FirstUser + 12));
+        await machine.Harness.AdvanceAsync(3);
+        while (await applying.MoveNextAsync())
+        {
+        }
+        Assert.AreEqual(DeploymentResult.Done, applying.Current.Result);
+
+        // Nor outside of the normal system, where the packages are not known.
+        PackagesService rescue = Create(machine, refusal: "In the rescue mode, only the services of the image run.");
+        await AssertFailsAsync(JsonRpcErrorCodes.WrongState, "In the rescue mode, only the services of the image run.", () => RunAsync(machine, () => rescue.DeleteStateAsync("sample.other", PackageEntry.FirstUser + 12)));
+        Assert.AreEqual(1, _machine.Deleted.Count);
     }
 
     [TestMethod]
@@ -221,6 +244,62 @@ public sealed class PackagesServiceTests
     }
 
     [TestMethod]
+    public async Task Copy_ClosesTheFilesOfACallWithoutImage_AndEndsWithACallThatStops()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        PackagesService service = Create(machine);
+        var files = new Files();
+        JsonRpcException missing = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => WriteAsync(machine, service, null!, null, files));
+        Assert.AreEqual((JsonRpcErrorCodes.InvalidParams, 3), (missing.Code, files.Closed));
+
+        // The caller stops while the copy is written: the copy stops, and the call ends after it.
+        var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _machine.OnWrite = async (_, onStep, cancellationToken) =>
+        {
+            await onStep(SystemCopyStep.Checked);
+            writing.SetResult();
+            await release.Task;
+            cancellationToken.ThrowIfCancellationRequested();
+        };
+        using var cancellation = new CancellationTokenSource();
+        Task<CopyProgress[]> stopped = WriteAsync(machine, service, s_image, null, new Files(), cancellation.Token);
+        await writing.Task.WaitAsync(DeploymentMachine.Timeout);
+        await machine.Harness.RunAsync(_ => cancellation.Cancel());
+        await machine.Harness.SettleAsync();
+        Assert.IsFalse(stopped.IsCompleted, "The copy still runs.");
+        release.SetResult();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => stopped);
+
+        _machine.OnWrite = static (_, onStep, _) => FakePackagesMachine.WriteAllAsync(onStep, SystemCopyStep.Checked);
+        Assert.AreEqual(UpdateSteps.Done, (await WriteAsync(machine, service, s_image, null, new Files()))[^1].Step, "Nothing writes any more.");
+    }
+
+    [TestMethod]
+    public async Task TrialThatIsOrdered_LetsNothingWriteTheCopy()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        PackagesService service = Create(machine);
+        var ordering = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _machine.OnStartOther = async () =>
+        {
+            ordering.SetResult();
+            await release.Task;
+        };
+        Task trial = RunAsync(machine, () => service.TryOtherCopyAsync(false));
+        await ordering.Task.WaitAsync(DeploymentMachine.Timeout);
+
+        var files = new Files();
+        JsonRpcException busy = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => WriteAsync(machine, service, s_image, null, files));
+        Assert.AreEqual((PackagesErrorCodes.Busy, "The machine restarts to try the other copy of the system. Wait until it has ended, and try again.", 3), (busy.Code, busy.Message, files.Closed));
+        release.SetResult();
+        await trial;
+        Assert.AreEqual(1, _machine.RebootCount);
+        Assert.AreEqual(PackagesErrorCodes.Busy, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => WriteAsync(machine, service, s_image, null, new Files()))).Code, "The machine restarts.");
+    }
+
+    [TestMethod]
     public async Task CopyOnTrialThatWaitsForThePc_IsReadyAfterItsConfirmation()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
@@ -290,10 +369,10 @@ public sealed class PackagesServiceTests
     }
 
     /// <summary>Writes the other copy, as melody.update does over its connection. The service runs on the loop of System.</summary>
-    private static Task<CopyProgress[]> WriteAsync(DeploymentMachine machine, PackagesService service, string imageJson, string? signature, Files files) => RunAsync(machine, async () =>
+    private static Task<CopyProgress[]> WriteAsync(DeploymentMachine machine, PackagesService service, string imageJson, string? signature, Files files, CancellationToken cancellationToken = default) => RunAsync(machine, async () =>
     {
         var progress = new List<CopyProgress>();
-        await foreach (CopyProgress item in service.WriteOtherCopyAsync(imageJson, signature, files.Create(), files.Create(), files.Create())) progress.Add(item);
+        await foreach (CopyProgress item in service.WriteOtherCopyAsync(imageJson, signature, files.Create(), files.Create(), files.Create(), cancellationToken)) progress.Add(item);
         return progress.ToArray();
     });
 
@@ -363,7 +442,7 @@ public sealed class PackagesServiceTests
 
         internal SystemImageInfo? Written { get; private set; }
 
-        internal Action? OnStartOther { get; set; }
+        internal Func<Task>? OnStartOther { get; set; }
 
         internal List<bool> Trials { get; } = [];
 
@@ -397,11 +476,10 @@ public sealed class PackagesServiceTests
             }
         }
 
-        public Task StartOtherOnceAsync(bool waitForPc)
+        public async Task StartOtherOnceAsync(bool waitForPc)
         {
-            OnStartOther?.Invoke();
+            if (OnStartOther is { } onStartOther) await onStartOther();
             Trials.Add(waitForPc);
-            return Task.CompletedTask;
         }
 
         public void Reboot() => RebootCount++;

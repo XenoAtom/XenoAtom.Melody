@@ -88,7 +88,8 @@ internal sealed partial class DeploymentManager : IDeploy
     /// <summary>Gets why nothing can be deployed, or <see langword="null"/>. What was deployed before is still known then.</summary>
     internal string? Refusal { get; init; }
 
-    private DeploymentPlan Current => new(_manager.Plan, _manager.Policy, null);
+    /// <summary>Gets the plan that runs: the image, the installed packages and the services deployed from the PC.</summary>
+    internal DeploymentPlan Current => new(_manager.Plan, _manager.Policy, null);
 
     private TimeSpan Uptime => _time.GetElapsedTime(0);
 
