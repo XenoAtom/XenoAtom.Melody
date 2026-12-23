@@ -2,9 +2,13 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Buffers;
+using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.Net;
 using XenoAtom.Linux.Process;
+using XenoAtom.Logging;
+using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services.Control;
 using Command = System.Diagnostics.Process;
@@ -81,7 +85,7 @@ internal sealed class SandboxedService : TestSystem
     private readonly ServiceRights _rights;
     private readonly string? _stateDirectory;
     private readonly NamedDescriptor[] _opened;
-    private readonly OwnedFd _log; // Nobody reads the messages.
+    private readonly OwnedFd _log;
     private readonly Task<ProcessExitStatus> _ended;
 
     internal SandboxedService(ComponentSupervisor supervisor, ServiceManifest manifest, ServiceRights rights, Dictionary<string, string> environment)
@@ -97,6 +101,7 @@ internal sealed class SandboxedService : TestSystem
             Supervised = supervisor.StartService(new ServiceLaunchSpec
             {
                 Id = manifest.Id, Folder = AppContext.BaseDirectory.TrimEnd('/'), Entry = manifest.Entry, Rights = rights, Control = control, Log = log, Group = $"system/{manifest.Id}", Environment = environment,
+                WritesErrorsToKernelLog = true, // Why .NET has ended the process is then on the console of the VM.
             });
         }
 
@@ -125,6 +130,21 @@ internal sealed class SandboxedService : TestSystem
     }
 
     internal Task<ProcessExitStatus> WaitForExitAsync() => _ended.WaitAsync(s_timeout);
+
+    /// <summary>Gets the messages that the service has written since the last call, for a test that fails.</summary>
+    internal string ReadMessages()
+    {
+        var text = new StringBuilder();
+        var packet = new byte[LogServiceProtocol.MaxPacketSize];
+        using FdLease socket = _log.Borrow();
+        while (UnixSocket.PeekPacket(socket.Fd, packet).TryGetValue(out int length) && length > LogServiceProtocol.HeaderSize)
+        {
+            UnixSocket.RemovePacket(socket.Fd).ThrowIfError("recvmsg");
+            if (LogRecord.Read(packet.AsSpan(LogServiceProtocol.HeaderSize, length - LogServiceProtocol.HeaderSize), out LogRecord record, out _) != OperationStatus.Done) continue;
+            text.AppendLine($"{record.Level} {Encoding.UTF8.GetString(record.Text)}").AppendLine(record.HasExceptionText ? Encoding.UTF8.GetString(record.ExceptionText) : "");
+        }
+        return text.ToString();
+    }
 
     public override async ValueTask DisposeAsync()
     {
