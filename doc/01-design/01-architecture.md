@@ -75,6 +75,7 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Melody.CrashService` / `.Tests` | [Crash service](02-boot-and-self-hosting.md#crash-reports): receives the dumps of all processes from the kernel, and keeps the crash reports |
 | `XenoAtom.Melody.LogService` / `.Tests` | The service `melody.log`, the [log service](02-boot-and-self-hosting.md#log-service): stores the messages of all processes with `XenoAtom.Interop.sqlite` and the SQLite library of Alpine |
 | `XenoAtom.Melody.NetworkService` / `.Tests` | The service `melody.network`, which [gives the network cards their addresses](../02-services/03-network-and-time.md#the-network), with a DHCP client of its own |
+| `XenoAtom.Melody.UpdateService` / `.Tests` | The service `melody.update`, which [checks and installs packages](../02-services/05-packages-and-updates.md): the zip file, the signature of nuget.org, and the sets of installed packages |
 | `XenoAtom.Melody.TimeService` / `.Tests` | The service `melody.time`, which [sets the clock from the network](../02-services/03-network-and-time.md#the-time) with SNTP |
 | `XenoAtom.Melody.StorageService` / `.Tests` | The service `melody.storage`: knows the disks, and [prepares one for Melody](02-boot-and-self-hosting.md#preparing-a-disk) |
 | `XenoAtom.Melody.DevicesService` / `.Tests` | [Devices service](02-boot-and-self-hosting.md#devices-service): loads the drivers of the devices and sets who can open them, with the classes of `XenoAtom.Melody/Devices` |

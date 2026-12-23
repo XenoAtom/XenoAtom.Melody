@@ -199,9 +199,9 @@ public sealed record CopyProgress(string Step, int Percent);
 
 A new image whose network does not work is therefore abandoned like one that crashes: without `ready` within `melody.grace_sec` (90 s), PID 1 restarts with the old copy.
 
-`melody rollback` does steps 4 and 5 with the copy that is already there. `melody-builder sign <folder> --key <file>` writes `image.sig`, the signature over the bytes of `image.json`.
+`melody rollback` does steps 4 and 5 with the copy that is already there. `melody-builder sign <folder> --key <file>` writes `image.sig`, the signature over the bytes of `image.json` (Base64 of its DER form; `--new-key` creates the key).
 
-**`image.json` gets the member `commandLine`**, which the builder only writes into `boot.cfg` today. The signature has to cover it: whoever could choose the kernel command line of a signed image could switch off its protections.
+**`image.json` has the member `commandLine`**, and the builder makes `boot.cfg` from it. The signature has to cover it: whoever could choose the kernel command line of a signed image could switch off its protections.
 
 `IDeploy.UpdateFromDiskAsync` (plan 9) is deleted. The source "another disk" stays in `SystemCopies`: plan 13 installs with it.
 
@@ -226,9 +226,9 @@ A new image whose network does not work is therefore abandoned like one that cra
 ## Steps
 
 - [ ] 1. **Common types:** `IUpdate`, `IPackages`, `PackageSet`, `[TrustedOwner]`, `[ImageKey]`, the table of levels as one function (`RightLevels`), and `[assembly: Grant("melody.update", Uid = 908, Contracts = ["melody.packages/apply", "melody.devlink/files"], MemoryMiB = 256)]` in the targets `headless` and `rescue`. `melody.devlink` is optional for it: a release image has none.
-- [ ] 2. **Packages.** `dotnet pack` in `XenoAtom.Melody.Sdk`. `PackageReader` and `NuGetSignature` in `XenoAtom.Melody/Packages/`. The reader refuses `..`, absolute paths, links, two entries with one name, more than 10,000 entries, more than 1 GiB extracted, and an id that differs between `.nuspec` and `service.json`.
+- [ ] 2. **Packages.** `dotnet pack` in `XenoAtom.Melody.Sdk`. `PackageReader` and `NuGetSignature` in `XenoAtom.Melody.UpdateService`, the only process that reads a package (`PackageSet` and `PackageLayout` are in `XenoAtom.Melody/Packaging/`). The reader takes the names in the zip file as written, as `dotnet pack` does not escape them, and refuses `..`, absolute paths, links, two entries with one name, more than 10,000 entries, more than 1 GiB extracted, and an id that differs between `.nuspec` and `service.json`.
 - [ ] 3. **System.** The plan from image and set, packages that replace or are left out, `ApplyAsync` on top of `DeploymentManager`, user ids, `WriteOtherCopyAsync`, `TryOtherCopyAsync`, `ready` after the PC.
-- [ ] 4. **`XenoAtom.Melody.UpdateService`.** Check, extract, sets, and deleting versions that no set names.
+- [x] 4. **`XenoAtom.Melody.UpdateService`.** Check, extract, sets, and deleting versions that no set names.
 - [ ] 5. **Images.** `commandLine` in `image.json`, a source for `WriteOtherAsync` made of three descriptors, `sign` in the builder, `InstallImageAsync`, `ConfirmAsync`, `RollBackImageAsync`.
 - [ ] 6. **Tools:** the commands and the MCP tools.
 - [ ] 7. **Two major versions** in `BootPlanBuilder`, in the broker, and in the sample.
@@ -263,7 +263,7 @@ After step 1:
 
 | Part | Steps | Files |
 | :--- | :---: | :--- |
-| Packages | 2, 4 | `XenoAtom.Melody/Packages`, `XenoAtom.Melody.UpdateService`, `XenoAtom.Melody.Sdk` |
+| Packages | 2, 4 | `XenoAtom.Melody/Packaging`, `XenoAtom.Melody.UpdateService`, `XenoAtom.Melody.Sdk` |
 | System | 3, 7 | `XenoAtom.Melody.System/Services`, `XenoAtom.Melody/Services` |
 | Images and tools | 5, 6 | `XenoAtom.Melody/Storage`, `XenoAtom.Melody.Builder`, `XenoAtom.Melody.Tool` |
 

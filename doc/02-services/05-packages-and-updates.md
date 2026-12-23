@@ -1,0 +1,127 @@
+# 05 — Packages and Updates
+
+A service that is not part of the image is installed as a package. It stays through restarts and through updates of the image, a newer version replaces it, and `undo` takes the last change back. The service `melody.update` reads each package, and it is not root: a package comes from outside, so nothing in it is believed before its signature has been checked.
+
+```mermaid
+flowchart LR
+    PC["PC"] -->|"files, by their hash"| D["melody.devlink"]
+    D -->|"one opened file"| U["<b>melody.update</b>, not root<br/>checks the signature,<br/>extracts the package"]
+    U -->|"set of packages"| S["<b>System</b><br/>computes the plan,<br/>starts and stops services"]
+```
+
+## A Package
+
+`dotnet pack` of a service project writes a NuGet package of the type `MelodyService` (see [Writing a Service](01-writing-a-service.md)):
+
+```text
+Sample.Clock.1.2.0.nupkg
+├── Sample.Clock.nuspec                        <packageType name="MelodyService" />, no dependencies
+├── melody/service.json
+├── melody/contracts/sample.clock.openrpc.json
+└── melody/app/                                Clock.Service.dll, .deps.json, .runtimeconfig.json, private libraries
+```
+
+NuGet resolves the dependencies on the PC. The machine only opens a zip file, and runs no code of the package while it installs it. `melody.update` refuses a package when:
+
+- the file is not one zip file as `dotnet pack` writes it: a comment, several disks, zip64, encryption, an entry with a compression other than none or deflate, or bytes that two entries share;
+- a name is absolute, has `..`, `.`, an empty part, a backslash or a control character, has more than 1,024 bytes or a part of more than 255 bytes, or is there twice (also in another case);
+- an entry is a link, or there are more than 10,000 entries or more than 1 GiB to extract;
+- the `.nuspec` is not of the type `MelodyService` alone, has dependencies, or has another id or version than `service.json` (the id may differ in case: `Sample.Clock` is `sample.clock`);
+- `melody/` has another file than `service.json`, `app/` and the descriptions of the contracts that the service provides;
+- the program needs another shared framework than Melody's and ASP.NET Core, or contains .NET itself;
+- it is an app (`"kind": "app"`): this version of Melody can only install services.
+
+A name in the zip file is the path of the file as it is: `%41` stays `%41`.
+
+## Who May Install What
+
+The project of the image says whom it trusts:
+
+```csharp
+[assembly: TrustedOwner("XenoAtom", PermissionLevel.Restricted)]   // Packages of this owner on nuget.org
+[assembly: ImageKey("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE…")]      // Public key that signs images, ECDSA P-256
+[assembly: PackageCertificate("<sha256>")]                         // A certificate of nuget.org that this version of Melody does not know yet
+```
+
+| Comes from | Accepted when |
+| :--- | :--- |
+| nuget.org | Its signature is valid, and one of the **signed** names of its owners is trusted |
+| The paired PC | In a development image, unless the setting `melody.update:strict` is `1` |
+| Anywhere else | Never |
+
+nuget.org signs every package, with the names of its owners in the signature, so Melody needs no keys of its own for packages. `melody.update` checks it without the NuGet client:
+
+1. `.signature.p7s` is the last entry of the zip file, and not compressed.
+2. The hash (SHA-256) of the file without this entry is the one in the signed text.
+3. The signature is valid, and the certificate of nuget.org that made it is one that Melody knows (those of 2018, 2021 and 2024, and those of `[PackageCertificate]`). No authority and no date is looked at, so the clock of the machine does not matter.
+4. The signature is for `https://api.nuget.org/v3/index.json`, and names the owners. When the author has signed too, the signature of nuget.org is the countersignature.
+
+A package signed by its author alone is refused. When several of its owners are trusted, the one with the highest level counts. The source of an installed package is `nuget.org/<owner>` or `pc`.
+
+> [!NOTE]
+> nuget.org changes its certificate every few years. An image that does not know the new one refuses the packages signed with it, and says which certificate it is. The next version of Melody adds it, and `[PackageCertificate]` adds it before that.
+
+## What a Package May Do
+
+A package asks for its rights in `service.json`, as every service does. Each right has a name, which a person accepts, and a level. `RightLevels` is the one place that decides the level:
+
+| Level | Rights | Result |
+| :--- | :--- | :--- |
+| `Normal` | Contracts (`melody.time`), the network without listening (`network`), a state directory (`state`), the limits of the first column below | Granted |
+| `Sensitive` | Permissions of this level (`melody.log/read`), the device class `gpu` (`gpu:write`), a port from 1024 (`listen:7000`), the limits of the second column | The person who installs must accept it |
+| `Restricted` | Permissions of this level, and those that their provider does not know. Kernel rights (`kernel:set-time`), all other devices (`input`, `input:write`, `disks`, `display:write`), ports below 1024, programs of the image (`program:mke2fs`), higher limits. The place of a service of the image (`replace:melody.time`), and any other name of the system for the package or a contract (`provide:melody.zone`). | Also accepted, and only for an owner trusted with this level |
+| `Development` | Permissions of this level, and all contracts (`*`) | Only in a development image |
+
+| Limit | `Normal` up to | `Sensitive` up to |
+| :--- | ---: | ---: |
+| `memory:<MiB>` | 256 | 1,024 |
+| `processes:<n>` | 32 | 256 |
+| `cpu:<percent>` | 100 | 400 |
+| `open-files:<n>` | 512 | 4,096 |
+
+- Only the provider of a contract knows the level of its permissions, so System computes the rights of a package, and `melody.update` shows them.
+- An accepted limit includes each lower one, and `input:write` includes `input`.
+- What was accepted for the installed version still counts for a new version from the same source. A new version that asks for more asks again.
+- An owner cannot get more than the image trusts them with, also in a development image. There, a package from the paired PC can have everything.
+
+## The Installed Packages
+
+```text
+/melody/state/melody.update/                  the state directory of melody.update
+├── current                                   "7"
+├── sets/7.json, 6.json, …                    the last ten
+├── numbers.json                              the last number of a set, and the user of each package. Never given twice.
+└── packages/sample.clock/1.2.0-<sha256>/     service.json, contracts/, app/. Never changed.
+```
+
+```json
+{ "format": 1, "number": 7, "previous": 6, "time": "2027-01-14T09:12:00Z", "reason": "install sample.clock 1.2.0",
+  "packages": [
+    { "id": "sample.clock", "version": "1.2.0", "sha256": "6b1f0c2a…", "user": 1000001,
+      "source": "nuget.org/XenoAtom", "accepted": ["listen:7000"] } ] }
+```
+
+An installation writes in this order, and each file is replaced as a whole:
+
+1. The package is copied from the PC, and its hash is checked. A check and the installation after it read this copy, so nobody can change the file in between.
+2. It is extracted into `tmp/`, written to the disk, and moved to its folder in `packages/`. Files are readable for everybody (`0644`, folders `0755`).
+3. `numbers.json` takes the number of the new set, then `sets/<n>.json` is written.
+4. System applies the set. When a changed service does not work, the old set returns.
+5. `current` names the new set.
+
+After a power cut, the machine has the old set or the new one. **At its start, `melody.update` applies `current` again**, then deletes what no kept set needs: older sets, their packages, and what an interrupted installation left behind. `undo` makes the previous set the current one again. The number of the set that it leaves is never given again.
+
+## Data
+
+- **Data is not rolled back.** `undo` and an older version find the files that the newer one wrote, so a new version keeps them readable for the version before.
+- The state directory stays when a package is updated or removed. Removing it with its data deletes the directory too.
+- Each package has a user of its own, 1,000,000 + its number, which it keeps when it is removed and installed again.
+
+## When It Does Not Work
+
+| Error of `melody.update` | Meaning |
+| :--- | :--- |
+| `Refused` | The package or the image is not accepted. The message says why, and what to do. |
+| `Busy` | Another operation runs, and the message names it. Try again when it has ended. |
+| `NoDisk` | The machine runs without its disk, for example in `rescue` after a fault, so it neither knows its packages nor changes them. |
+| `NotFound` | The file was not sent, the package is not installed, or there is nothing to take back. |

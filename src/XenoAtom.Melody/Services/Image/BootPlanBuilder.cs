@@ -39,6 +39,15 @@ public sealed record PlanError(string Code, string Message)
     /// <summary>Something that only a <see cref="DevelopmentImageAttribute">development image</see> can have.</summary>
     public const string DevelopmentOnly = "PLAN009";
 
+    /// <summary>An installed package asks for a right that no person has accepted.</summary>
+    public const string NotAccepted = "PLAN010";
+
+    /// <summary>An installed package asks for more than the image trusts its source with, or comes from a source that the image does not trust at all.</summary>
+    public const string NotTrusted = "PLAN011";
+
+    /// <summary>An installed package cannot take the place that it wants, for example that of a service that a target requires, or of a newer version in the image.</summary>
+    public const string WrongPackage = "PLAN012";
+
     /// <summary>Gets the code and the message.</summary>
     /// <returns>The text.</returns>
     public override string ToString() => $"{Code}: {Message}";
