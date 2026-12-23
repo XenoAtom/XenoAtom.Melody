@@ -283,7 +283,7 @@ internal sealed class ServiceCrashes : IDisposable
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Log.Error(exception, "What an earlier System has left when it crashed cannot be read.");
-            return [];
+            throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, exception.Message, exception);
         }
     }
 
@@ -316,6 +316,10 @@ internal sealed class ServiceCrashes : IDisposable
         catch (Exception exception) when (exception is LinuxException or IOException or UnauthorizedAccessException)
         {
             Log.Warn($"What {crash.Component} (pid {crash.ProcessId}) has left when it crashed cannot be read: {exception.Message}");
+            // An earlier System's file is deleted only after the service has taken it, or when it is already gone.
+            if (crash.File is not null && exception is not FileNotFoundException and not DirectoryNotFoundException &&
+                (exception is not LinuxException linux || linux.Error != LinuxError.NoSuchFileOrDirectory))
+                throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, exception.Message, exception);
             return;
         }
 

@@ -348,7 +348,7 @@ While `core_pattern` names a socket that nobody serves, each process that crashe
 
 - **Stage 2 itself:** The service is its child and receives the dump: a process that crashes keeps its children until its dump is taken. PID 1 sets the variables for the report of .NET, whose folder is `/run/melody-crash`. The next Stage 2 finds that report and the files of `/melody/crash-early`, and deletes each one when the service has it.
 - **Services:** Each process has its own small file system in memory at `/run/melody/crash` for the report of .NET. System keeps it open, reads it when a signal has ended the process, and follows no link in it. Then it also tells the service the signal with `AddExitAsync`, which makes a report only if there is none yet. That is how a crash of the service itself gets one: the service is not dumpable, because it would wait for itself.
-- **Nothing is dropped early:** What the service cannot store now, it gets again every 10 seconds. While it does not run, System keeps the last 16 ended processes. A crash that three processes of the service could not store is left out, because it may be the reason why they ended.
+- **Nothing is dropped early:** What the service cannot store now, it gets again every 10 seconds. A failed search or read of an earlier System's crash files is retried too; a file that could not be opened is not deleted. While the service does not run, System keeps the last 16 ended processes. A crash that three processes of the service could not store is left out, because it may be the reason why they ended.
 
 ### Kernel Panics
 

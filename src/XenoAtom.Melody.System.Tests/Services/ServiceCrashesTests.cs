@@ -7,6 +7,7 @@ using XenoAtom.Linux;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.SystemHost;
+using XenoAtom.Melody.Tests;
 
 namespace XenoAtom.Melody.System.Tests;
 
@@ -173,6 +174,34 @@ public class ServiceCrashesTests
     }
 
     [TestMethod]
+    [DataRow("find")]
+    [DataRow("open")]
+    [DataRow("open-linux")]
+    public async Task EarlierCrash_ThatCannotBeRead_IsKeptAndRetried(string operation)
+    {
+        using var logs = new TestLog();
+        await using var machine = new Machine();
+        machine.Files.Left.Add(new("core.5", CrashFile.CoreDump, 5));
+        machine.Files.ReadFailure = operation == "open-linux"
+            ? new LinuxException(LinuxError.IOError, "open crash")
+            : new IOException("The disk cannot be read now.");
+        machine.Files.FailFind = operation == "find";
+        await machine.StartServiceAsync();
+        await machine.UntilAsync(() => logs.Entries.Any(entry => entry.Message.Contains("cannot be read", StringComparison.Ordinal)));
+        await machine.UntilWaitingAsync();
+        await machine.Harness.SettleAsync();
+
+        Assert.HasCount(1, machine.Files.Left, "A read failure is not an acknowledgement from the crash service.");
+        Assert.IsEmpty(machine.Calls);
+        machine.Files.ReadFailure = null;
+        await machine.Harness.AdvanceAsync(ServiceCrashes.RetryDelay);
+        await machine.UntilAsync(() => machine.Calls.Count == 1);
+        await machine.UntilIdleAsync();
+        Assert.AreEqual("CoreDump melody.system 5", machine.Calls[0]);
+        Assert.IsEmpty(machine.Files.Left);
+    }
+
+    [TestMethod]
     public async Task CrashThatEndsTheService_IsNotGivenToEachProcess()
     {
         await using var machine = new Machine();
@@ -321,6 +350,10 @@ public class ServiceCrashesTests
 
         internal Exception? Refusal { get; set; }
 
+        internal Exception? ReadFailure { get; set; }
+
+        internal bool FailFind { get; set; }
+
         internal int WaitingCount { get; set; }
 
         internal override void UseSocket() => Do("socket");
@@ -334,9 +367,10 @@ public class ServiceCrashesTests
             return count;
         }
 
-        internal override IReadOnlyList<SystemCrashFile> Find() => [.. Left];
+        internal override IReadOnlyList<SystemCrashFile> Find() => FailFind && ReadFailure is { } failure ? throw failure : [.. Left];
 
-        internal override OwnedFd Open(SystemCrashFile file) => file.Path == "gone" ? throw new LinuxException(LinuxError.NoSuchFileOrDirectory, "open") : sockets.CreateOther();
+        internal override OwnedFd Open(SystemCrashFile file) => ReadFailure is { } failure ? throw failure :
+            file.Path == "gone" ? throw new LinuxException(LinuxError.NoSuchFileOrDirectory, "open") : sockets.CreateOther();
 
         internal override void Delete(SystemCrashFile file) => Left.Remove(file);
 
