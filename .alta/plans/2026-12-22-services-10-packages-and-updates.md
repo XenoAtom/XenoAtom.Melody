@@ -226,12 +226,12 @@ A new image whose network does not work is therefore abandoned like one that cra
 
 ## Steps
 
-- [ ] 1. **Common types:** `IUpdate`, `IPackages`, `PackageSet`, `[TrustedOwner]`, `[ImageKey]`, the table of levels as one function (`RightLevels`), and `[assembly: Grant("melody.update", Uid = 908, Contracts = ["melody.packages/apply", "melody.devlink/files"], MemoryMiB = 256)]` in the targets `headless` and `rescue`. `melody.devlink` is optional for it: a release image has none.
-- [ ] 2. **Packages.** `dotnet pack` in `XenoAtom.Melody.Sdk`. `PackageReader` and `NuGetSignature` in `XenoAtom.Melody.UpdateService`, the only process that reads a package (`PackageSet` and `PackageLayout` are in `XenoAtom.Melody/Packaging/`). The reader takes the names in the zip file as written, as `dotnet pack` does not escape them, and refuses `..`, absolute paths, links, two entries with one name, more than 10,000 entries, more than 1 GiB extracted, and an id that differs between `.nuspec` and `service.json`.
-- [ ] 3. **System.** The plan from image and set, packages that replace or are left out, `ApplyAsync` on top of `DeploymentManager`, user ids, `WriteOtherCopyAsync`, `TryOtherCopyAsync`, `ready` after the PC.
+- [x] 1. **Common types:** `IUpdate`, `IPackages`, `PackageSet`, `[TrustedOwner]`, `[ImageKey]`, the table of levels as one function (`RightLevels`), and `[assembly: Grant("melody.update", Uid = 908, Contracts = ["melody.packages/apply", "melody.devlink/files"], MemoryMiB = 256)]` in the targets `headless` and `rescue`. `melody.devlink` is optional for it: a release image has none.
+- [x] 2. **Packages.** `dotnet pack` in `XenoAtom.Melody.Sdk`. `PackageReader` and `NuGetSignature` in `XenoAtom.Melody.UpdateService`, the only process that reads a package (`PackageSet` and `PackageLayout` are in `XenoAtom.Melody/Packaging/`). The reader takes the names in the zip file as written, as `dotnet pack` does not escape them, and refuses `..`, absolute paths, links, two entries with one name, more than 10,000 entries, more than 1 GiB extracted, and an id that differs between `.nuspec` and `service.json`.
+- [x] 3. **System.** The plan from image and set, packages that replace or are left out, `ApplyAsync` on top of `DeploymentManager`, user ids, `WriteOtherCopyAsync`, `TryOtherCopyAsync`, `ready` after the PC.
 - [x] 4. **`XenoAtom.Melody.UpdateService`.** Check, extract, sets, and deleting versions that no set names.
 - [ ] 5. **Images.** `commandLine` in `image.json`, a source for `WriteOtherAsync` made of three descriptors, `sign` in the builder, `InstallImageAsync`, `ConfirmAsync`, `RollBackImageAsync`.
-- [ ] 6. **Tools:** the commands and the MCP tools.
+- [x] 6. **Tools:** the commands and the MCP tools.
 - [ ] 7. **Two major versions** in `BootPlanBuilder`, in the broker, and in the sample.
 - [ ] 8. **Documents.** New: `doc/02-services/05-packages-and-updates.md` (package, trust, rights, sets, update of an image, the rule for data). Changed: the guide of plan 4 (packing), `02-boot-and-self-hosting.md`, `04-capabilities-and-security.md`, `readme.md`.
 
