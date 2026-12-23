@@ -291,7 +291,7 @@ It also reports mistakes: `MEL001` two services in one project · `MEL002` const
 </Project>
 ```
 
-- `Sdk.props` imports the one of `Microsoft.NET.Sdk`. `Sdk.targets` first turns `MelodyService` into `Exe`, sets the light settings (no concurrent garbage collector, no tiered PGO, no `EventSource`, invariant globalization, no apphost, roll forward to a newer major version), then imports the original targets. This form was tried and works.
+- `Sdk.props` imports the one of `Microsoft.NET.Sdk`. `Sdk.targets` first turns `MelodyService` into `Exe`, sets the light settings (no tiered PGO, no `EventSource`, invariant globalization, no apphost, roll forward to a newer major version), then imports the original targets. This form was tried and works.
 - It adds the references to `XenoAtom.Melody.Services` and its generator, runtime async, the namespaces that each service uses, and `InternalsVisibleTo` for `<name>.Tests`. For `Clock.Service` this is also `Clock.Tests`.
 - A project with contracts uses the same SDK, without the `OutputType`.
 - Inside this repository the projects import the two files by path. The package comes with plan 8.
