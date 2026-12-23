@@ -44,9 +44,9 @@
   <Import Project="Run.targets" Condition="'$(IsMelodyService)' == 'true'" />
 
   <ItemGroup Condition="'$(IsMelodyService)' == 'true'">
-    <!-- The class of a service is internal. Its tests are in Clock.Service.Tests or Clock.Tests for Clock.Service. -->
+    <!-- The class of a service is internal. Its tests are in Clock.Service.Tests or Clock.Tests for Clock.Service. `dotnet run` evaluates an item also when its condition is false, so this has to work for each name. -->
     <InternalsVisibleTo Include="$(AssemblyName).Tests" />
-    <InternalsVisibleTo Include="$(AssemblyName.Substring(0, $([MSBuild]::Subtract($(AssemblyName.Length), 8)))).Tests" Condition="$(AssemblyName.EndsWith('.Service'))" />
+    <InternalsVisibleTo Include="$([System.Text.RegularExpressions.Regex]::Replace('$(AssemblyName)', '\.Service$', '')).Tests" Condition="$(AssemblyName.EndsWith('.Service'))" />
   </ItemGroup>
 
   <!-- The factory lets go of the assembly after the task, which a build of Melody writes itself. -->

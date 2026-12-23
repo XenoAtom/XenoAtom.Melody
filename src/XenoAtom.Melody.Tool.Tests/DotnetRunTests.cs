@@ -64,6 +64,40 @@ public sealed class DotnetRunTests
         }
     }
 
+    /// <summary><c>dotnet run</c> also evaluates the items of a project whose condition is false, which a build does not.</summary>
+    [TestMethod]
+    [Timeout(120_000, CooperativeCancellation = true)]
+    public async Task AProjectWithAShortName_FindsTheMachines()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        string folder = Directory.CreateTempSubdirectory("melody-short-").FullName;
+        try
+        {
+            string sdk = Path.Combine(MelodyToolTests.GetSourceFolder(), "XenoAtom.Melody.Sdk", "Sdk"), project = Path.Combine(folder, "Hello.csproj");
+            File.WriteAllText(project, $"""
+                <Project>
+                  <Import Project="{sdk}/Sdk.props" />
+                  <PropertyGroup>
+                    <TargetFramework>net11.0</TargetFramework>
+                    <OutputType>MelodyService</OutputType>
+                  </PropertyGroup>
+                  <Import Project="{sdk}/Sdk.targets" />
+                </Project>
+                """);
+            using Process process = CreateDotnet(folder, ["run", "--project", project, "--list-devices", "-c", typeof(DotnetRunTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration]);
+            process.Start();
+            process.StandardInput.Close();
+            Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.CancellationToken), error = process.StandardError.ReadToEndAsync(TestContext.CancellationToken);
+            await process.WaitForExitAsync(TestContext.CancellationToken);
+            Assert.AreEqual(0, process.ExitCode, $"{await output}\n{await error}");
+            Assert.Contains(home.Machine.Known.Name, await output);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     /// <summary>MSBuild gives both streams of a command as one. What the command tells a person is no machine.</summary>
     [TestMethod]
     [DataRow(true)]
