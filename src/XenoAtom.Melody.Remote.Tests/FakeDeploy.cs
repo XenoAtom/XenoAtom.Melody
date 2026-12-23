@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using XenoAtom.Linux;
 using XenoAtom.Melody.Contracts;
 
 namespace XenoAtom.Melody.Remote.Tests;
@@ -18,6 +19,11 @@ internal sealed class FakeDeploy : IDeploy
     internal List<string> Restarted { get; } = [];
 
     internal Func<CancellationToken, IAsyncEnumerable<DeploymentState>> Watch { get; set; }
+
+    internal List<TunnelRequest> Tunnels { get; } = [];
+
+    /// <summary>Gets or sets the answer to <see cref="OpenTunnelAsync"/>.</summary>
+    internal Func<TunnelRequest, CancellationToken, Task<OwnedFd>> OpenTunnel { get; set; } = static (_, _) => throw new NotSupportedException();
 
     internal TaskCompletionSource Confirmed { get; } = new();
 
@@ -51,6 +57,12 @@ internal sealed class FakeDeploy : IDeploy
     {
         Restarted.Add(service);
         return Task.CompletedTask;
+    }
+
+    public Task<OwnedFd> OpenTunnelAsync(TunnelRequest request, CancellationToken cancellationToken)
+    {
+        Tunnels.Add(request);
+        return OpenTunnel(request, cancellationToken);
     }
 
     public Task<DeploymentState[]> ListAsync(CancellationToken cancellationToken) => throw new NotSupportedException();

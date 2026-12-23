@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text.Json.Serialization;
+using XenoAtom.Linux;
 using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Contracts;
@@ -11,7 +12,7 @@ namespace XenoAtom.Melody.Contracts;
 /// Replaces a service or System itself while the machine runs. System offers it, only in a development image. A deployment belongs to System and not to the connection of the one who started it. It
 /// reports success when the new version works; otherwise it attempts to restore the old one. <see cref="DeploymentState.Error"/> also reports a failure to restore it.
 /// </summary>
-[MelodyContract("melody.deploy", 1, Json = typeof(DeployJson))]
+[MelodyContract("melody.deploy", 1, Json = typeof(DeployJson), MaxAttachments = 1)]
 public interface IDeploy
 {
     /// <summary>
@@ -71,6 +72,18 @@ public interface IDeploy
     [Deadline(60)]
     Task RestartForDiagnosticsAsync(string service, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Opens a connection into the process of a service that runs for development. System opens it, so nobody else needs a right to look into other processes. A descriptor cannot leave the machine:
+    /// a program on the PC uses <c>MelodyDevice.OpenTunnelAsync</c>. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when the machine has no such service, with
+    /// <see cref="DeployErrorCodes.NoDiagnostics"/> when it runs without diagnostics, and with <see cref="JsonRpcErrorCodes.WrongState"/> when it takes no connection now.
+    /// </summary>
+    /// <param name="request">What to connect with.</param>
+    /// <param name="cancellationToken">Stops to wait. An open connection stays.</param>
+    /// <returns>The connection. The caller disposes it. It ends with the process of the service.</returns>
+    [RequiresPermission("deploy", PermissionLevel.Development)]
+    [Deadline(24 * 60 * 60)] // Hot Reload waits until the service starts, and a developer can take a break.
+    Task<OwnedFd> OpenTunnelAsync(TunnelRequest request, CancellationToken cancellationToken = default);
+
     /// <summary>Gives the latest deployments of this boot, the latest one first, without their messages.</summary>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>At most 20 deployments.</returns>
@@ -100,6 +113,9 @@ public static class DeployErrorCodes
 
     /// <summary>The deployment is undone already.</summary>
     public const int Undone = 2;
+
+    /// <summary>The service runs without the diagnostics of .NET. <see cref="IDeploy.RestartForDiagnosticsAsync"/> starts it with them.</summary>
+    public const int NoDiagnostics = 3;
 }
 
 /// <summary>What to deploy.</summary>
@@ -175,6 +191,7 @@ public sealed record DiskUpdate(string Copy, string Version, string Generation);
 [JsonSerializable(typeof(DeploymentState))]
 [JsonSerializable(typeof(DeploymentState[]))]
 [JsonSerializable(typeof(DiskUpdate))]
+[JsonSerializable(typeof(TunnelRequest))]
 [JsonSerializable(typeof(int))]
 [JsonSerializable(typeof(string))]
 public sealed partial class DeployJson : JsonSerializerContext;

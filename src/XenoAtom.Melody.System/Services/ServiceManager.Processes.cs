@@ -102,6 +102,8 @@ internal sealed partial class ServiceManager
         SetState(service, ServiceState.Starting);
         service.Timer = new LoopTimer(this, s_startTimeout, () => OnHang(instance, $"It was not ready after {s_startTimeout.TotalSeconds:0} seconds."));
 
+        _notices.Enqueue(new Notice(service, instance.Process, null));
+
         // Each of them can already be over, so nothing may follow here.
         _ = StartProcessAsync(instance);
         _ = WatchConnectionAsync(instance);
@@ -147,7 +149,7 @@ internal sealed partial class ServiceManager
         service.Trace = service.Trace! with { Ready = service.Trace.Ready ?? GetMicroseconds() };
         service.WhenReady?.SetResult();
         service.WhenReady = null;
-        _notices.Enqueue(new Notice(service, instance.Process, null));
+        _notices.Enqueue(new Notice(service, instance.Process, null, IsReady: true));
         service.Timer = new LoopTimer(this, s_pingInterval, () => SendPing(instance));
         Log.Info($"{service.Id} is ready (pid {instance.ProcessId}).");
     }

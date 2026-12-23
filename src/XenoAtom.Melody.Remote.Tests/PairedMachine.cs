@@ -2,11 +2,13 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
+using XenoAtom.Linux;
 using XenoAtom.Logging;
 using XenoAtom.Melody.DevlinkService;
 using XenoAtom.Melody.Services.Devlink;
@@ -23,6 +25,8 @@ namespace XenoAtom.Melody.Remote.Tests;
 internal sealed class PairedMachine : IAsyncDisposable
 {
     private static readonly ListWriter s_log = new();
+    private static readonly ConcurrentDictionary<int, Socket> s_sockets = [];
+    private static int s_lastDescriptor = 1_000;
 
     private readonly PairingFile _pairing;
     private IPEndPoint _endPoint = new(IPAddress.Loopback, 0);
@@ -60,6 +64,9 @@ internal sealed class PairedMachine : IAsyncDisposable
 
     internal KnownDevice Known => new() { Name = _pairing.Name, Address = "127.0.0.1", Port = _endPoint.Port, MachineKey = _pairing.GetMachineKeyHash() };
 
+    /// <summary>Gets the contracts of the test.</summary>
+    internal object[] Provided { get; private init; } = [];
+
     /// <summary>Gets the machine as the paired PC sees it.</summary>
     internal MelodyDevice Device { get; private set; } = null!;
 
@@ -70,10 +77,10 @@ internal sealed class PairedMachine : IAsyncDisposable
 
     private static async Task<PairedMachine> StartAsync(bool isPaired, TimeProvider? time, object[] provide)
     {
-        var machine = new PairedMachine();
+        var machine = new PairedMachine { Provided = provide };
         try
         {
-            DevlinkSettings.Read = _ => new DevlinkSettings(isPaired ? machine._pairing : null, machine._endPoint, machine.FrameworkFolder)
+            DevlinkSettings.Read = _ => CreateSettings(machine, isPaired) with
             {
                 OnListening = server =>
                 {
@@ -94,6 +101,37 @@ internal sealed class PairedMachine : IAsyncDisposable
             await machine.DisposeAsync();
             throw;
         }
+    }
+
+    private static DevlinkSettings CreateSettings(PairedMachine machine, bool isPaired)
+    {
+        var settings = new DevlinkSettings(isPaired ? machine._pairing : null, machine._endPoint, machine.FrameworkFolder);
+        return LinuxRuntimeInfo.IsSupportedLinuxTarget ? settings : settings with { OpenSocket = static descriptor => s_sockets.TryRemove(descriptor.DangerousGetRawFd(), out Socket? socket) ? socket : throw new InvalidOperationException("The test has no such socket.") };
+    }
+
+    /// <summary>Connects two sockets.</summary>
+    internal static async Task<(Socket One, Socket Two)> CreateSocketPairAsync()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var one = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        await one.ConnectAsync(listener.LocalEndpoint);
+        return (one, await listener.AcceptSocketAsync());
+    }
+
+    /// <summary>Makes a descriptor of a socket, as System gives it to a service. On Windows, it is a number that only the service of this test knows.</summary>
+    /// <param name="socket">The socket. It belongs to the descriptor then.</param>
+    internal static OwnedFd CreateDescriptor(Socket socket)
+    {
+        if (LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            var descriptor = new OwnedFd((int)socket.Handle);
+            socket.SafeHandle.SetHandleAsInvalid();
+            return descriptor;
+        }
+        int number = Interlocked.Increment(ref s_lastDescriptor);
+        s_sockets[number] = socket;
+        return OwnedFd.CreateForTesting(number, static _ => 0);
     }
 
     /// <summary>Ends the process of the service and starts another one.</summary>

@@ -28,7 +28,7 @@ namespace XenoAtom.Melody.DevlinkService;
 
 /// <summary>
 /// The server for the paired PC: HTTP/1.1 over TLS 1.3, and nothing before the check of the key. <c>/rpc/&lt;contract&gt;?version=1</c> is a WebSocket with the messages of a contract, and
-/// <c>PUT /files/&lt;sha256&gt;</c> stores a file.
+/// <c>PUT /files/&lt;sha256&gt;</c> stores a file. <c>/tunnel</c> is a WebSocket too, for <see cref="TunnelServer"/>.
 /// </summary>
 /// <remarks>Everything here runs on the thread pool.</remarks>
 internal sealed class DevlinkServer
@@ -65,12 +65,14 @@ internal sealed class DevlinkServer
     /// <param name="settings">The keys, without which there is no server, and where to listen.</param>
     /// <param name="files">Stores the files.</param>
     /// <param name="open">Opens a contract by its name and its major version.</param>
+    /// <param name="tunnels">Connects the PC with the process of a service.</param>
     /// <param name="log">The log of the service.</param>
-    internal DevlinkServer(DevlinkSettings settings, FileStore files, Func<string, int, CancellationToken, Task<IJsonRpcTransport>> open, Logger log)
+    internal DevlinkServer(DevlinkSettings settings, FileStore files, Func<string, int, CancellationToken, Task<IJsonRpcTransport>> open, TunnelServer tunnels, Logger log)
     {
         _settings = settings;
         _files = files;
         _open = open;
+        Tunnels = tunnels;
         _log = log;
         _refusals = new RefusalLog(log);
         PairingFile pairing = settings.Pairing ?? throw new ArgumentException("Without the keys, nobody could be let in.", nameof(settings));
@@ -89,6 +91,9 @@ internal sealed class DevlinkServer
 
     /// <summary>Gets the limits of the connections.</summary>
     internal ConnectionGate Gate { get; } = new();
+
+    /// <summary>Gets what serves <c>/tunnel</c>.</summary>
+    internal TunnelServer Tunnels { get; }
 
     /// <summary>Gets where the server listens.</summary>
     internal IPEndPoint EndPoint { get; private set; } = null!;
@@ -172,7 +177,8 @@ internal sealed class DevlinkServer
             {
                 ["", "rpc", { Length: > 0 and <= MaxContractLength } contract] => OpenContractAsync(context, contract),
                 ["", "files", { } hash] => StoreFileAsync(context, hash),
-                _ => AnswerAsync(context, StatusCodes.Status404NotFound, "This address does not exist. There are /rpc/<contract>?version=1 for a WebSocket and PUT /files/<sha256>."),
+                ["", "tunnel"] => OpenTunnelAsync(context),
+                _ => AnswerAsync(context, StatusCodes.Status404NotFound, "This address does not exist. There are /rpc/<contract>?version=1 and /tunnel for a WebSocket, and PUT /files/<sha256>."),
             }).ConfigureAwait(false);
         }
         catch (Exception exception) when (context.RequestAborted.IsCancellationRequested || _stopping.IsCancellationRequested)
@@ -213,7 +219,7 @@ internal sealed class DevlinkServer
             IJsonRpcTransport service = await _open(contract, version, context.RequestAborted).ConfigureAwait(false);
             await using (service.ConfigureAwait(false))
             {
-                using WebSocket webSocket = await context.WebSockets.AcceptWebSocketAsync(new WebSocketAcceptContext { KeepAliveInterval = s_keepAlive, KeepAliveTimeout = s_keepAliveTimeout }).ConfigureAwait(false);
+                using WebSocket webSocket = await AcceptAsync(context).ConfigureAwait(false);
                 await MessageCopier.RunAsync(webSocket, service, context.RequestAborted, _stopping.Token).ConfigureAwait(false);
             }
         }
@@ -221,6 +227,20 @@ internal sealed class DevlinkServer
         {
             Interlocked.Decrement(ref _openContracts);
         }
+    }
+
+    private static Task<WebSocket> AcceptAsync(HttpContext context) => context.WebSockets.AcceptWebSocketAsync(new WebSocketAcceptContext { KeepAliveInterval = s_keepAlive, KeepAliveTimeout = s_keepAliveTimeout });
+
+    private async Task OpenTunnelAsync(HttpContext context)
+    {
+        if (!context.WebSockets.IsWebSocketRequest)
+        {
+            await AnswerAsync(context, StatusCodes.Status400BadRequest, "A tunnel is opened with a WebSocket.").ConfigureAwait(false);
+            return;
+        }
+
+        using WebSocket webSocket = await AcceptAsync(context).ConfigureAwait(false);
+        await Tunnels.RunAsync(webSocket, context.RequestAborted, _stopping.Token).ConfigureAwait(false);
     }
 
     private async Task StoreFileAsync(HttpContext context, string hash)

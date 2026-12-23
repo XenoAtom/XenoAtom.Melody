@@ -55,6 +55,9 @@ internal sealed partial class ServiceManager : IAsyncDisposable
         UsePlan(plan, policy);
     }
 
+    /// <summary>A process of a service was started. It is not ready, and can have ended already. On the loop. An exception of a handler is only logged.</summary>
+    internal event Action<string, IServiceProcess>? Launched;
+
     /// <summary>
     /// A service is ready, and its process takes connections. The process is not disposed before the handler returns. On the loop. An exception of a handler is only logged.
     /// </summary>
@@ -507,7 +510,7 @@ internal sealed partial class ServiceManager : IAsyncDisposable
         {
             if (_notices.TryDequeue(out Notice notice))
             {
-                if (notice.Process is { } process) Notify(Ready, handler => handler(notice.Service.Id, process));
+                if (notice.Process is { } process) Notify(notice.IsReady ? Ready : Launched, handler => handler(notice.Service.Id, process));
                 else Notify(Down, handler => handler(notice.Service.Id, notice.Reason!));
             }
             else if (_hasChanged)
@@ -543,8 +546,8 @@ internal sealed partial class ServiceManager : IAsyncDisposable
         public void Dispose() => manager.Exit();
     }
 
-    /// <summary>An event that is raised at the end of the change: ready with a process, or down with a reason.</summary>
-    private readonly record struct Notice(Service Service, IServiceProcess? Process, string? Reason);
+    /// <summary>An event that is raised at the end of the change: a process that was started or is ready, or down with a reason.</summary>
+    private readonly record struct Notice(Service Service, IServiceProcess? Process, string? Reason, bool IsReady = false);
 
     /// <summary>What the manager knows about a service of the plan.</summary>
     private sealed class Service(ServiceEntry entry, long since)

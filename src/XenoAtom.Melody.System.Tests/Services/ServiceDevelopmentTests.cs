@@ -44,7 +44,7 @@ public sealed class ServiceDevelopmentTests
             Assert.AreEqual(ServiceState.Ready, await machine.Harness.GetStateAsync(service));
         }
         AssertLaunches(machine, Hello, new DevelopmentLaunch());
-        Assert.IsTrue(machine.Harness.Launcher.Processes.Where(static process => process.Id != Hello).All(static process => process.Development is null));
+        Assert.IsTrue(machine.Harness.Launcher.Processes.Where(static process => process.Id != Hello).All(static process => process.Settings is null && process.Development is null));
     }
 
     [TestMethod]
@@ -76,7 +76,7 @@ public sealed class ServiceDevelopmentTests
 
         // The next version without settings has none.
         await machine.DeployAsync(Clock);
-        Assert.AreEqual(new DevelopmentLaunch(), machine.Harness.Launcher.Last(Clock).Development);
+        Assert.AreEqual(new DevelopmentLaunch(), machine.Harness.Launcher.Last(Clock).Settings);
     }
 
     [TestMethod]
@@ -180,6 +180,6 @@ public sealed class ServiceDevelopmentTests
         while (await machine.Harness.GetStateAsync(Clock) != state) Assert.IsLessThan(ManagerHarness.Timeout, global::System.Diagnostics.Stopwatch.GetElapsedTime(start));
     }
 
-    private static void AssertLaunches(DeploymentMachine machine, string service, params DevelopmentLaunch?[] expected) =>
-        CollectionAssert.AreEqual(expected, machine.Harness.Launcher.Processes.Where(process => process.Id == service).Select(static process => process.Development).ToArray());
+    internal static void AssertLaunches(DeploymentMachine machine, string service, params DevelopmentLaunch?[] expected) =>
+        CollectionAssert.AreEqual(expected, machine.Harness.Launcher.Processes.Where(process => process.Id == service).Select(static process => process.Settings).ToArray());
 }

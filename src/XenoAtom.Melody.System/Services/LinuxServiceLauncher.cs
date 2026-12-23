@@ -111,6 +111,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
         private readonly NamedDescriptor[] _opened;
         private readonly ServiceLogs.ProcessLog? _log;
         private readonly ServiceCrashes _crashes;
+        private readonly LinuxDevelopmentAccess? _development;
 
         internal ServiceProcess(ServiceLoop loop, SupervisedProcess process, ServiceControl control, StartInfo startInfo, NamedDescriptor[] opened, ServiceLogs.ProcessLog? log, ServiceCrashes crashes)
         {
@@ -121,6 +122,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
             _log = log;
             _crashes = crashes;
             StartInfo = startInfo;
+            if (process.SandboxAccess is { } access) _development = new LinuxDevelopmentAccess(loop, access, process.Pid);
             Ended = WaitForEndAsync();
         }
 
@@ -134,12 +136,15 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
 
         public Task<ServiceExit> Ended { get; }
 
+        public IDevelopmentAccess? Development => _development;
+
         public void Abort() => _process.Abort();
 
         public void Kill() => _process.KillGroup();
 
         public void Dispose()
         {
+            _development?.Dispose();
             _control.Dispose();
             _log?.Dispose();
             foreach (NamedDescriptor item in _opened) item.Descriptor.Dispose();

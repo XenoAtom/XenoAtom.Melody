@@ -84,8 +84,10 @@ A service that was sent from the PC starts with other settings than a service of
 ```csharp
 /// <summary>For a service that was sent from the PC, and no other.</summary>
 public sealed record DevelopmentLaunch(bool WaitForDebugger = false, HotReloadSettings? HotReload = null);
-public sealed record HotReloadSettings(string Agent, int Port, string Key);   // Agent: a file of the deployment
+public sealed record HotReloadSettings(string Agent, string Key);   // Agent: a file of the deployment
 ```
+
+The port of the watcher on the PC does not matter to the machine: neither the agent nor the watcher compares it. So System takes a free one, and two services never want the same.
 
 **The PC sends these settings, never variables.** System writes the variables itself, so `EnvironmentAllowlist` goes on refusing `DOTNET_STARTUP_HOOKS` from everybody:
 
@@ -96,10 +98,10 @@ public sealed record HotReloadSettings(string Agent, int Port, string Key);   //
 | `MELODY_WAIT_FOR_DEBUGGER` | – | `1` with `WaitForDebugger` |
 | `DOTNET_STARTUP_HOOKS` | – | Path of `Agent` on the machine |
 | `DOTNET_MODIFIABLE_ASSEMBLIES` | – | `debug` |
-| `DOTNET_WATCH_HOTRELOAD_WEBSOCKET_ENDPOINT` | – | `ws://127.0.0.1:<Port>` |
+| `DOTNET_WATCH_HOTRELOAD_WEBSOCKET_ENDPOINT` | – | `ws://127.0.0.1:<port>` |
 | `DOTNET_WATCH_HOTRELOAD_WEBSOCKET_KEY` | – | `Key` |
 
-With diagnostics, .NET creates a socket (`dotnet-diagnostic-<pid>-<time>-socket`) and two pipes (`clr-debug-pipe-<pid>-<time>-in` and `-out`) in `TMPDIR`. The own `/tmp` of a service is invisible for System, so the folder is another one.
+With diagnostics, .NET creates a socket (`dotnet-diagnostic-<pid>-<time>-socket`) and two pipes (`clr-debug-pipe-<pid>-<time>-in` and `-out`) in `TMPDIR`. The own `/tmp` of a service is invisible for System, so the folder is another one. It is a small file system of its own for each process: the kernel removes it with the last process that uses it, also after a crash.
 
 **The sandbox opens in three places, only with a `DevelopmentLaunch`:**
 
@@ -146,9 +148,11 @@ sequenceDiagram
 public sealed class NetworkNamespace : IDisposable
 {
     public static NetworkNamespace Create();          // unshare(CLONE_NEWNET), turns on lo
-    public OwnedFd Listen(ushort port);               // a listening socket on 127.0.0.1
     public T Run<T>(Func<T> action);                  // setns, action, end of the thread
 }
+
+// XenoAtom.Linux/Net/LoopbackSocket.cs: a listening socket on 127.0.0.1, in the network of the thread
+public static LinuxResult<OwnedFd> Listen(ushort port = 0, int backlog = 8);
 ```
 
 - System calls `LinuxSpawn.Spawn` inside `Run`, without `CloneFlags.NewNet`. The child gets the namespace of the thread. The native library does not change.
@@ -233,9 +237,9 @@ A debugger for .NET is a program on the same machine as the service. The editor 
 
 ## Steps
 
-- [ ] 1. **Settings for development.** `DevelopmentLaunch` and `HotReloadSettings` in `XenoAtom.Melody/Services/`, the variables in the launcher of System, the folder for the diagnostics, the three openings of the sandbox, `IDeploy.RestartForDiagnosticsAsync`. Tests that a service of the image gets none of it.
-- [ ] 2. **`NetworkNamespace`** in `XenoAtom.Linux/Net/`, and the launcher that uses it.
-- [ ] 3. **The tunnel:** `TunnelRequest`, `OpenTunnelAsync` for `HotReload` and `Diagnostics`, `/tunnel` in `XenoAtom.Melody.DevlinkService`, `MelodyDevice.OpenTunnelAsync`.
+- [x] 1. **Settings for development.** `DevelopmentLaunch` and `HotReloadSettings` in `XenoAtom.Melody/Services/Image/`, the variables in the launcher of System, the folder for the diagnostics, the three openings of the sandbox, `IDeploy.RestartForDiagnosticsAsync`. Tests that a service of the image gets none of it.
+- [x] 2. **`NetworkNamespace`** in `XenoAtom.Linux/Net/`, and the launcher that uses it.
+- [x] 3. **The tunnel:** `TunnelRequest`, `OpenTunnelAsync` for `HotReload` and `Diagnostics`, `/tunnel` in `XenoAtom.Melody.DevlinkService`, `MelodyDevice.OpenTunnelAsync`.
 - [ ] 4. **Hot Reload:** `melody run`, the capability in `Sdk.targets`, the loop in the templates.
 - [ ] 5. **Profilers:** `melody diagnostics`, `service_trace`.
 - [ ] 6. **Debugger:** the process beside the service, the pause of the pings, `WaitForDebugger` in the generated `Main`, `melody debug` with `--install` and `--from-start`.

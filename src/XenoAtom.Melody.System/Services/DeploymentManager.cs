@@ -5,6 +5,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using XenoAtom.JsonRpc;
+using XenoAtom.Linux;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Services;
@@ -119,6 +120,18 @@ internal sealed partial class DeploymentManager : IDeploy
         if (Refusal is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, Refusal);
         ThrowIfBusy();
         return _development.RestartAsync(service, ServiceCaller.Current.Component, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<OwnedFd> OpenTunnelAsync(TunnelRequest request, CancellationToken cancellationToken = default)
+    {
+        if (!ServiceName.IsValid(request.Service)) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"A tunnel needs the id of a service. It needs {ServiceName.Rule}.");
+        return request.Kind switch
+        {
+            TunnelKind.HotReload => await _development.AcceptHotReloadAsync(request.Service, cancellationToken),
+            TunnelKind.Diagnostics => _development.ConnectDiagnostics(request.Service),
+            _ => throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"This version of Melody has no tunnel of the kind '{(int)request.Kind}'."),
+        };
     }
 
     /// <inheritdoc />
