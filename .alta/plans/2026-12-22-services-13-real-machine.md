@@ -1,6 +1,6 @@
 ---
 title: "Services 13: the real machine"
-status: in-progress
+status: blocked
 created: 2026-12-22
 summary: "Melody starts from a USB stick on a PC with a network cable, is found in the network by its name, installs itself on the disk of the PC, and is developed with the same tools as the VM. All of it is prepared and tested in QEMU first. The second part begins when a person has set up the machine."
 ---

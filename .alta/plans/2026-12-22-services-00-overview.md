@@ -46,7 +46,7 @@ Each step is one plan. Tick it here when its own plan is `done`.
 - [x] 10. [Packages and updates](2026-12-22-services-10-packages-and-updates.md): install, update and go back without a reboot.
 - [x] 11. [Display and input](2026-12-22-services-11-display-and-input.md) leave System: apps show their GPU images, System draws nothing.
 - [x] 12. [Hot Reload and profilers](2026-12-22-services-12-hot-reload-and-debugger.md): a change in less than a second. The debugger has [its own plan](2026-12-23-services-debugger.md), which waits for a decision and belongs to no milestone.
-- [ ] 13. [The real machine](2026-12-22-services-13-real-machine.md): the same tools, on a PC with a network cable. **The work stops in the middle of this plan, until a person has set up the machine.**
+- [ ] 13. [The real machine](2026-12-22-services-13-real-machine.md): the same tools, on a PC with a network cable. **The first part is done, in QEMU. The second part waits until a person has set up the machine.**
 
 ## Rules for every plan
 
