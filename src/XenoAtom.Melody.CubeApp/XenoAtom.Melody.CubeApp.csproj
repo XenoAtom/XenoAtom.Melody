@@ -1,0 +1,24 @@
+<Project>
+  <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.props" />
+
+  <!-- A cube that turns: the example of an app that draws with the GPU. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>MelodyApp</OutputType>
+    <IsPackable>false</IsPackable>
+    <ShaderCompilerOption_target_env>vulkan1.3</ShaderCompilerOption_target_env>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../XenoAtom.Melody.Contracts/XenoAtom.Melody.Contracts.csproj" />
+    <ProjectReference Include="../XenoAtom.Melody.Surfaces/XenoAtom.Melody.Surfaces.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="XenoAtom.Graphics" />
+    <!-- Only for the build: compiles Shaders/* into the generated class CompiledShaders -->
+    <PackageReference Include="XenoAtom.ShaderCompiler.Build" PrivateAssets="all" />
+  </ItemGroup>
+
+  <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.targets" />
+</Project>

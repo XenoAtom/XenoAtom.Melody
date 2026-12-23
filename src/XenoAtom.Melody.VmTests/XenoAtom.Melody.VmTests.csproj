@@ -32,6 +32,7 @@
     <LinuxTestProject Include="..\XenoAtom.Melody.StorageService.Tests\XenoAtom.Melody.StorageService.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.DevicesService.Tests\XenoAtom.Melody.DevicesService.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.Surfaces.Tests\XenoAtom.Melody.Surfaces.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.CubeApp.Tests\XenoAtom.Melody.CubeApp.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.System.Tests\XenoAtom.Melody.System.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.Graphics.Tests\XenoAtom.Melody.Graphics.Tests.csproj" />
     <ProjectReference Include="@(LinuxTestProject)" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
