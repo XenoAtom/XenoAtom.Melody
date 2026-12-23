@@ -100,6 +100,20 @@ public sealed class PackageStoreTests
     }
 
     [TestMethod]
+    public void CleanTemporary_KeepsThePackagesOfAllSets()
+    {
+        var store = new PackageStore(_root);
+        PackageEntry entry = Entry("sample.clock", "1.0.0", 1);
+        store.Keep(store.CreateTemporaryFolder(), entry);
+        string temporary = store.CreateTemporaryFolder();
+
+        store.CleanTemporary(keepIncoming: null);
+
+        Assert.IsTrue(Directory.Exists(store.GetFolder(entry)), "No set names it, but System may run it.");
+        Assert.IsFalse(Directory.Exists(temporary));
+    }
+
+    [TestMethod]
     public void Clean_DeletesNothingWhenTheCurrentSetIsMissing()
     {
         var store = new PackageStore(_root);
@@ -149,6 +163,7 @@ public sealed class PackageStoreTests
         Assert.IsFalse(File.Exists(firstPath));
         CollectionAssert.AreEqual(second, File.ReadAllBytes(secondPath));
         Assert.Contains("does not have the SHA-256", Assert.Throws<InvalidDataException>(() => store.CopyIncoming(new MemoryStream(first), Hash(second), 100, CancellationToken.None)).Message);
+        Assert.IsEmpty(Directory.GetFiles(Path.Combine(_root, "incoming")), "A copy that fails leaves nothing.");
         Assert.Contains("more than 3 bytes", Assert.Throws<InvalidDataException>(() => store.CopyIncoming(new MemoryStream(first), Hash(first), 3, CancellationToken.None)).Message);
     }
 

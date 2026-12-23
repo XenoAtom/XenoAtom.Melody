@@ -105,13 +105,13 @@ A package asks for its rights in `service.json`, as every service does. Each rig
 
 An installation writes in this order, and each file is replaced as a whole:
 
-1. The package is copied from the PC, and its hash is checked. A check and the installation after it read this copy, so nobody can change the file in between.
-2. It is extracted into `tmp/`, written to the disk, and moved to its folder in `packages/`. Files are readable for everybody (`0644`, folders `0755`).
+1. The package is copied from the PC when the disk has room for it, and its hash is checked. A check and the installation after it read this copy, so nobody can change the file in between.
+2. It is extracted into `tmp/`, written to the disk, and moved to its folder in `packages/`. Files are readable for everybody (`0644`, folders `0755`). The folder of a package that was only checked goes before.
 3. `numbers.json` takes the number of the new set, then `sets/<n>.json` is written.
-4. System applies the set. When a changed service does not work, the old set returns.
+4. System applies the set. When a changed service does not work, the old set returns. When the connection breaks, or System is still busy with an earlier change, `melody.update` asks again for up to 60 seconds, and without an answer it asks for the old set.
 5. `current` names the new set.
 
-After a power cut, the machine has the old set or the new one. **At its start, `melody.update` applies `current` again**, then deletes what no kept set needs: older sets, their packages, and what an interrupted installation left behind. `undo` makes the previous set the current one again. The number of the set that it leaves is never given again.
+A step that fails deletes its files at once, so that a full disk does not stay full. After a power cut, the machine has the old set or the new one. **At its start, `melody.update` applies `current` again**, and when it runs, deletes what no kept set needs: older sets, their packages, and what an interrupted installation left behind. Otherwise System may still run a set that was not stored, and only the temporary files go. `undo` makes the previous set the current one again. The number of the set that it leaves is never given again.
 
 ## Data
 

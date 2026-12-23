@@ -27,6 +27,12 @@ internal sealed class FakePackages : IPackages
     /// <summary>Gets or sets a task that each application waits for, or <see langword="null"/>.</summary>
     public Task? ApplyGate { get; set; }
 
+    /// <summary>
+    /// Gets or sets the code with which an application fails, from the set, or <see langword="null"/>. <see cref="PackagesErrorCodes.Busy"/> comes at once, as when System changes other services;
+    /// another code comes after the first state, as from a connection that breaks.
+    /// </summary>
+    public Func<PackageSet, int?>? FailApply { get; set; }
+
     public ConcurrentQueue<PackageSet> Checked { get; } = new();
 
     public ConcurrentQueue<PackageSet> Applied { get; } = new();
@@ -54,8 +60,11 @@ internal sealed class FakePackages : IPackages
 
     public async IAsyncEnumerable<DeploymentState> ApplyAsync(PackageSet set, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        int? failure = FailApply?.Invoke(set);
+        if (failure == PackagesErrorCodes.Busy) throw new JsonRpcException(PackagesErrorCodes.Busy, "System changes other services now.");
         Applied.Enqueue(set);
         yield return State(set, DeploymentResult.Running, null);
+        if (failure is { } code) throw new JsonRpcException(code, "The connection has broken.");
         if (ApplyGate is { } gate) await gate.WaitAsync(cancellationToken);
         yield return Apply(set);
     }

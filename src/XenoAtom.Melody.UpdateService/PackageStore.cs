@@ -146,16 +146,13 @@ internal sealed class PackageStore
     public void Keep(string temporary, PackageEntry package)
     {
         string folder = GetFolder(package), parent = Path.GetDirectoryName(folder) ?? _root;
-        bool isNew = !Directory.Exists(parent);
         Directory.CreateDirectory(parent);
-        if (Directory.Exists(folder))
-        {
-            Directory.Delete(temporary, recursive: true);
-            return;
-        }
-        Directory.Move(temporary, folder);
+        if (Directory.Exists(folder)) Directory.Delete(temporary, recursive: true);
+        else Directory.Move(temporary, folder);
+
+        // Also when the folder was there: an earlier call could have stopped before its flushes.
         Flush(parent);
-        if (isNew) Flush(Path.Combine(_root, PackageLayout.PackagesFolder));
+        Flush(Path.Combine(_root, PackageLayout.PackagesFolder));
     }
 
     /// <summary>Gets the path of the copy of a file from the PC.</summary>
@@ -175,33 +172,62 @@ internal sealed class PackageStore
         ArgumentNullException.ThrowIfNull(source);
         string path = GetIncomingPath(sha256), part = path + ".part";
         foreach (string other in Directory.EnumerateFiles(Path.Combine(_root, IncomingFolder))) File.Delete(other);
-        using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
-        using (var copy = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        try
         {
-            byte[] buffer = new byte[81920];
-            long length = 0;
-            int read;
-            while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+            using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+            using (var copy = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                length += read;
-                if (length > maxLength) throw new InvalidDataException($"The file has more than {maxLength} bytes, which is the most that a package can have.");
-                hash.AppendData(buffer, 0, read);
-                copy.Write(buffer, 0, read);
+                byte[] buffer = new byte[81920];
+                long length = 0;
+                int read;
+                while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    length += read;
+                    if (length > maxLength) throw new InvalidDataException($"The file has more than {maxLength} bytes, which is the most that a package can have.");
+                    hash.AppendData(buffer, 0, read);
+                    copy.Write(buffer, 0, read);
+                }
+                if (Convert.ToHexStringLower(hash.GetHashAndReset()) != sha256) throw new InvalidDataException($"The file of the PC does not have the SHA-256 {sha256}. Send it again.");
+
+                // After a power cut, the name must not stand for a content that the disk does not have: the copy is used again without its hash.
+                copy.Flush(flushToDisk: true);
             }
-            if (Convert.ToHexStringLower(hash.GetHashAndReset()) != sha256) throw new InvalidDataException($"The file of the PC does not have the SHA-256 {sha256}. Send it again.");
+            File.Move(part, path);
         }
-        File.Move(part, path);
+        catch
+        {
+            // A copy that has failed must not keep a full disk full.
+            File.Delete(part);
+            throw;
+        }
         return path;
     }
 
+    /// <summary>Deletes the temporary folders, the copies from the PC, and the files that a replacement as a whole has left behind. Nothing that a set names is among them.</summary>
+    /// <param name="keepIncoming">The SHA-256 of a copy from the PC that is used now, or <see langword="null"/>.</param>
+    public void CleanTemporary(string? keepIncoming)
+    {
+        foreach (string temporary in Directory.EnumerateFileSystemEntries(Path.Combine(_root, TemporaryFolder))) Delete(temporary);
+
+        // A file that was replaced as a whole leaves its new content behind when the power goes before the rename.
+        foreach (string file in Directory.EnumerateFiles(_root, ".*.tmp.*")) File.Delete(file);
+        foreach (string copy in Directory.EnumerateFiles(Path.Combine(_root, IncomingFolder)))
+        {
+            if (keepIncoming is null || copy != GetIncomingPath(keepIncoming)) File.Delete(copy);
+        }
+    }
+
     /// <summary>
-    /// Deletes what no kept set needs: the sets before the last <see cref="KeptSets"/>, the folders of packages that no kept set names, the temporary folders, and the copies from the PC.
+    /// Deletes what no kept set needs: the sets before the last <see cref="KeptSets"/>, the folders of packages that no kept set names, and what <see cref="CleanTemporary"/> deletes. Only when System
+    /// runs the current set: after a change that it has not answered, it may run another one.
     /// </summary>
     /// <param name="current">The number of the set that runs.</param>
-    /// <param name="keepIncoming">The SHA-256 of a copy from the PC that a following installation may need, or <see langword="null"/>.</param>
+    /// <param name="keepIncoming">The SHA-256 of a copy from the PC that is used now, or <see langword="null"/>.</param>
+    /// <exception cref="InvalidDataException">The current set is missing or damaged. Only the temporary files are deleted then.</exception>
     public void Clean(int current, string? keepIncoming)
     {
+        CleanTemporary(keepIncoming);
         var kept = new List<PackageSet>();
         for (int number = current; number != 0 && kept.Count < KeptSets;)
         {
@@ -222,29 +248,32 @@ internal sealed class PackageStore
         if (current != 0 && kept.Count == 0) throw new InvalidDataException($"The set {current} that runs is missing, so nothing is deleted.");
 
         var numbers = kept.Select(static set => set.Number).ToHashSet();
-        foreach (string file in Directory.EnumerateFiles(Path.Combine(_root, PackageLayout.SetsFolder)))
+        string sets = Path.Combine(_root, PackageLayout.SetsFolder);
+        foreach (string file in Directory.EnumerateFiles(sets))
         {
             if (!int.TryParse(Path.GetFileNameWithoutExtension(file), NumberStyles.None, CultureInfo.InvariantCulture, out int number) || !numbers.Contains(number)) File.Delete(file);
         }
 
+        // A set that the power cut brings back would name a folder that is gone. So the sets are gone first.
+        Flush(sets);
+
+        // A folder leaves its place as a whole: a half-deleted one would look like a package that is there.
+        string packages = Path.Combine(_root, PackageLayout.PackagesFolder);
         var folders = kept.SelectMany(static set => set.Packages).Select(package => GetFolder(package)).ToHashSet(StringComparer.Ordinal);
-        foreach (string package in Directory.EnumerateDirectories(Path.Combine(_root, PackageLayout.PackagesFolder)))
+        foreach (string package in Directory.EnumerateDirectories(packages))
         {
+            bool changed = false;
             foreach (string version in Directory.EnumerateDirectories(package))
             {
-                if (!folders.Contains(version)) Directory.Delete(version, recursive: true);
+                if (folders.Contains(version)) continue;
+                Directory.Move(version, Path.Combine(_root, TemporaryFolder, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8))));
+                changed = true;
             }
             if (!Directory.EnumerateFileSystemEntries(package).Any()) Directory.Delete(package);
+            else if (changed) Flush(package);
         }
-
+        Flush(packages);
         foreach (string temporary in Directory.EnumerateFileSystemEntries(Path.Combine(_root, TemporaryFolder))) Delete(temporary);
-
-        // A file that was replaced as a whole leaves its new content behind when the power goes before the rename.
-        foreach (string file in Directory.EnumerateFiles(_root, ".*.tmp.*")) File.Delete(file);
-        foreach (string copy in Directory.EnumerateFiles(Path.Combine(_root, IncomingFolder)))
-        {
-            if (keepIncoming is null || copy != GetIncomingPath(keepIncoming)) File.Delete(copy);
-        }
     }
 
     private static void Delete(string path)

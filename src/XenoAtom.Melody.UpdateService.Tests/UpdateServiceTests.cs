@@ -170,6 +170,208 @@ public sealed class UpdateServiceTests
     }
 
     [TestMethod]
+    public async Task BrokenConnection_IsAskedAgain()
+    {
+        // System goes on with the set without its caller, so only its answer to a second call says which set runs.
+        string sha256 = _devlink.Add(new TestPackage().Build());
+        var failures = new Queue<int>([JsonRpcErrorCodes.Unavailable]);
+        _packages.FailApply = set => set.Number == 1 && failures.TryDequeue(out int code) ? code : null;
+        await using TestMachine machine = await StartAsync();
+        IUpdate update = machine.Open<IUpdate>();
+
+        await AssertDoneAsync(update, await update.InstallPackageAsync(sha256, []));
+
+        Assert.AreEqual(2, _packages.Applied.Count(static set => set.Number == 1));
+        Assert.AreEqual(1, new PackageStore(State).ReadCurrentNumber());
+    }
+
+    [TestMethod]
+    public async Task SystemThatDoesNotAnswer_EndsTheOperationAndPutsTheOldSetBack()
+    {
+        string sha256 = _devlink.Add(new TestPackage().Build());
+        _packages.FailApply = static set => set.Number == 1 ? JsonRpcErrorCodes.Unavailable : null;
+        await using TestMachine machine = await StartAsync(maxApplyWait: TimeSpan.FromMilliseconds(200));
+        IUpdate update = machine.Open<IUpdate>();
+
+        UpdateState state = await WaitAsync(update, await update.InstallPackageAsync(sha256, []));
+
+        Assert.AreEqual(DeploymentResult.Undone, state.Result);
+        Assert.Contains("has not applied the set 1", state.Error ?? string.Empty);
+        Assert.Contains("The old set runs again", state.Error ?? string.Empty);
+        Assert.AreEqual(0, _packages.Applied.Last().Number);
+        Assert.AreEqual(0, new PackageStore(State).ReadCurrentNumber());
+    }
+
+    [TestMethod]
+    public async Task SystemBusyAtTheStart_IsAskedAgain()
+    {
+        // After a crash of melody.update in the middle of a change, System can still be busy with it.
+        var store = new PackageStore(State);
+        store.WriteSet(new PackageSet(PackageSet.KnownFormat, 4, 0, DateTimeOffset.UnixEpoch, "install sample.clock 1.2.0", []));
+        store.WriteCurrent(4);
+        string leftover = store.CreateTemporaryFolder();
+        var failures = new Queue<int>([PackagesErrorCodes.Busy, PackagesErrorCodes.Busy]);
+        _packages.FailApply = set => failures.TryDequeue(out int code) ? code : null;
+
+        await using TestMachine machine = await StartAsync();
+        await machine.Open<IUpdate>().ListPackagesAsync();
+
+        Assert.AreEqual(4, _packages.Applied.Single().Number);
+        Assert.IsFalse(Directory.Exists(leftover));
+    }
+
+    [TestMethod]
+    public async Task SetThatDoesNotRunAgainAtTheStart_KeepsTheFoldersOfAllPackages()
+    {
+        // System may still run a set that was not stored: its folders must stay.
+        var store = new PackageStore(State);
+        var running = new PackageEntry("sample.clock", "1.3.0", new string('7', 64), PackageEntry.FirstUser, PackageSource.Pc, []);
+        string folder = store.CreateTemporaryFolder();
+        store.Keep(folder, running);
+        string leftover = store.CreateTemporaryFolder();
+        _packages.Apply = static set => FakePackages.State(set, DeploymentResult.Undone, "sample.other does not answer.");
+
+        await using TestMachine machine = await StartAsync();
+        await machine.Open<IUpdate>().ListPackagesAsync();
+
+        Assert.IsTrue(Directory.Exists(store.GetFolder(running)));
+        Assert.IsFalse(Directory.Exists(leftover), "Temporary files go in any case.");
+    }
+
+    [TestMethod]
+    public async Task DamagedContent_IsRefusedAndLeavesNoFiles()
+    {
+        string sha256 = _devlink.Add(new TestPackage { Others = [new TestZipEntry { Name = "melody/app/broken.dll", Content = "x"u8.ToArray(), Crc = 1 }] }.Build());
+        await using TestMachine machine = await StartAsync();
+
+        JsonRpcException refused = await Assert.ThrowsAsync<JsonRpcException>(() => machine.Open<IUpdate>().CheckPackageAsync(sha256));
+
+        Assert.AreEqual(UpdateErrorCodes.Refused, refused.Code);
+        Assert.Contains("CRC-32", refused.Message);
+        Assert.IsEmpty(FilesOf("tmp"));
+        Assert.IsEmpty(FilesOf("packages"));
+    }
+
+    [TestMethod]
+    public async Task PackageLargerThanTheFreeSpace_IsRefusedBeforeItIsCopied()
+    {
+        string sha256 = _devlink.Add(new TestPackage().Build());
+        await using TestMachine machine = await StartAsync(freeSpace: 1000);
+
+        JsonRpcException refused = await Assert.ThrowsAsync<JsonRpcException>(() => machine.Open<IUpdate>().CheckPackageAsync(sha256));
+
+        Assert.AreEqual(UpdateErrorCodes.Refused, refused.Code);
+        Assert.Contains("free some space", refused.Message);
+        Assert.IsEmpty(FilesOf("incoming"));
+    }
+
+    [TestMethod]
+    public async Task CheckOfAnotherPackage_DeletesWhatTheFirstCheckHasLeft()
+    {
+        string first = _devlink.Add(new TestPackage().Build()), second = _devlink.Add(new TestPackage { Version = "1.3.0" }.Build());
+        await using TestMachine machine = await StartAsync();
+        IUpdate update = machine.Open<IUpdate>();
+
+        await update.CheckPackageAsync(first);
+        string folder = Path.Combine(State, "packages", "sample.clock", $"1.2.0-{first}");
+        Assert.IsTrue(Directory.Exists(folder));
+        await update.CheckPackageAsync(second);
+
+        Assert.IsFalse(Directory.Exists(folder));
+        CollectionAssert.AreEqual(new[] { $"1.3.0-{second}" }, Directory.GetDirectories(Path.Combine(State, "packages", "sample.clock")).Select(Path.GetFileName).ToArray());
+        CollectionAssert.AreEqual(new[] { $"{second}.nupkg" }, FilesOf("incoming"));
+    }
+
+    [TestMethod]
+    public async Task InstallationAfterACheck_ExtractsNothingAgain()
+    {
+        string sha256 = _devlink.Add(new TestPackage().Build());
+        await using TestMachine machine = await StartAsync();
+        IUpdate update = machine.Open<IUpdate>();
+        await update.CheckPackageAsync(sha256);
+        string marker = Path.Combine(State, "packages", "sample.clock", $"1.2.0-{sha256}", "marker");
+        File.WriteAllText(marker, "checked");
+
+        await AssertDoneAsync(update, await update.InstallPackageAsync(sha256, []));
+
+        Assert.IsTrue(File.Exists(marker));
+    }
+
+    [TestMethod]
+    public async Task CurrentThatCannotBeWritten_PutsTheOldSetBack()
+    {
+        // A folder in the place of the file: the rename fails, on Windows and on Linux with other exceptions.
+        Directory.CreateDirectory(Path.Combine(State, "current", "in-the-way"));
+        string sha256 = _devlink.Add(new TestPackage().Build());
+        await using TestMachine machine = await StartAsync();
+        IUpdate update = machine.Open<IUpdate>();
+
+        UpdateState state = await WaitAsync(update, await update.InstallPackageAsync(sha256, []));
+
+        Assert.AreEqual(DeploymentResult.Undone, state.Result);
+        Assert.Contains("the disk does not keep it", state.Error ?? string.Empty);
+        Assert.AreEqual(0, _packages.Applied.Last().Number);
+    }
+
+    [TestMethod]
+    public async Task FilesThatCannotBeDeleted_DoNotFailAnInstallation()
+    {
+        if (Environment.UserName == "root") Assert.Inconclusive("root deletes any file.");
+        string locked = Path.Combine(State, "tmp", "locked");
+        Directory.CreateDirectory(locked);
+        File.WriteAllText(Path.Combine(locked, "file"), "x");
+        Lock(locked, true);
+        try
+        {
+            string sha256 = _devlink.Add(new TestPackage().Build());
+            await using TestMachine machine = await StartAsync();
+            IUpdate update = machine.Open<IUpdate>();
+
+            await AssertDoneAsync(update, await update.InstallPackageAsync(sha256, []));
+
+            Assert.AreEqual(1, new PackageStore(State).ReadCurrentNumber());
+            Assert.IsTrue(Directory.Exists(locked));
+        }
+        finally
+        {
+            Lock(locked, false);
+        }
+    }
+
+    [TestMethod]
+    public async Task UndoWhileAnInstallationRuns_IsRefusedBeforeItReadsAnything()
+    {
+        string sha256 = _devlink.Add(new TestPackage().Build());
+        var gate = new TaskCompletionSource();
+        await using TestMachine machine = await StartAsync();
+        IUpdate update = machine.Open<IUpdate>();
+        await update.ListPackagesAsync();
+        _packages.ApplyGate = gate.Task;
+
+        int install = await update.InstallPackageAsync(sha256, []);
+
+        // Nothing is installed yet, so a read of the sets would answer that there is nothing to undo.
+        Assert.AreEqual(UpdateErrorCodes.Busy, (await Assert.ThrowsAsync<JsonRpcException>(() => update.UndoAsync())).Code);
+        gate.SetResult();
+        await AssertDoneAsync(update, install);
+    }
+
+    [TestMethod]
+    public async Task AcceptedRights_AreStoredAsThePackageAsksForThem()
+    {
+        // A wider name would let a later version ask for more without a question.
+        _packages.Rights = [new RequestedRight("memory:512", PermissionLevel.Sensitive, "Uses up to 512 MiB of memory", true)];
+        string sha256 = _devlink.Add(new TestPackage().Build());
+        await using TestMachine machine = await StartAsync();
+        IUpdate update = machine.Open<IUpdate>();
+
+        await AssertDoneAsync(update, await update.InstallPackageAsync(sha256, ["memory:2048"]));
+
+        var store = new PackageStore(State);
+        CollectionAssert.AreEqual(new[] { "memory:512" }, store.ReadSet(store.ReadCurrentNumber()).Packages.Single().Accepted);
+    }
+
+    [TestMethod]
     public async Task Start_AppliesTheStoredSetAgain()
     {
         var store = new PackageStore(State);
@@ -339,9 +541,30 @@ public sealed class UpdateServiceTests
         return (Encoding.UTF8.GetString(info.ToJson()), os);
     }
 
-    private Task<TestMachine> StartAsync(bool strict = false) => TestMachine.StartAsync(
+    private Task<TestMachine> StartAsync(bool strict = false, long freeSpace = long.MaxValue, TimeSpan? maxApplyWait = null) => TestMachine.StartAsync(
         new TestMachineOptions { Provide = [_packages, _devlink], StateDirectory = State, Settings = strict ? new Dictionary<string, string> { ["strict"] = "1" } : new Dictionary<string, string>() },
-        context => new UpdateService(context, context.Melody.Open<IPackages>(), context.Melody.Open<IDevlink>()) { OpenDescriptor = _devlink.Open });
+        context => new UpdateService(context, context.Melody.Open<IPackages>(), context.Melody.Open<IDevlink>())
+        {
+            OpenDescriptor = _devlink.Open,
+            FreeSpace = _ => freeSpace,
+            RetryDelay = TimeSpan.FromMilliseconds(10),
+            MaxApplyWait = maxApplyWait ?? s_timeout,
+        });
+
+    private string[] FilesOf(string folder) => [.. Directory.EnumerateFileSystemEntries(Path.Combine(State, folder)).Select(Path.GetFileName).OfType<string>()];
+
+    /// <summary>Makes the files of a folder impossible to delete for an ordinary user, or possible again.</summary>
+    private static void Lock(string folder, bool locked)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (string file in Directory.GetFiles(folder)) File.SetAttributes(file, locked ? FileAttributes.ReadOnly : FileAttributes.Normal);
+        }
+        else
+        {
+            File.SetUnixFileMode(folder, locked ? UnixFileMode.UserRead | UnixFileMode.UserExecute : UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
 
     private static async Task AssertDoneAsync(IUpdate update, int operation)
     {

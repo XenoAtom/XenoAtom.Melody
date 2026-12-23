@@ -41,8 +41,6 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
 
     private const int MaxAccepted = 100, MaxAcceptedLength = 256, MaxImageJsonLength = 16 * 1024;
     private const string AspNetCorePath = "/usr/dotnet/shared/Microsoft.AspNetCore.App";
-    private const int MaxApplyAttempts = 5;
-    private static readonly TimeSpan s_applyRetry = TimeSpan.FromSeconds(1);
 
     private readonly Dictionary<int, Watched<UpdateState>> _operations = [];
     private readonly Queue<int> _ended = new();
@@ -53,11 +51,23 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
     private string? _busy;
     private PackageStore? _store;
 
+    // Whether System runs the current set, as far as this service knows. After a change that System has not answered, it may run another one, whose folders must stay.
+    private bool _runsCurrent;
+
     /// <summary>Gets how a descriptor from <c>melody.devlink</c> is read. A test on Windows replaces it.</summary>
     internal Func<OwnedFd, Stream> OpenDescriptor { get; init; } = static descriptor => new FileStream(new SafeFileHandle((nint)descriptor.Detach(), ownsHandle: true), FileAccess.Read);
 
     /// <summary>Gets whether the image has ASP.NET Core, which a package can use. A test replaces it.</summary>
     internal bool HasAspNetCore { get; init; } = Directory.Exists(AspNetCorePath);
+
+    /// <summary>Gets the free bytes of the disk of a folder. A test replaces it.</summary>
+    internal Func<string, long> FreeSpace { get; init; } = GetFreeSpace;
+
+    /// <summary>Gets how long the service waits before it asks System again. A test shortens it.</summary>
+    internal TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>Gets how long the service asks System again to apply a set: System can still be busy with a change that began before a crash of this service.</summary>
+    internal TimeSpan MaxApplyWait { get; init; } = TimeSpan.FromSeconds(60);
 
     private PackageStore Store => _store ??= new PackageStore(context.StateDirectory);
 
@@ -101,7 +111,7 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         if (accepted.Length > MaxAccepted || accepted.Any(static name => name is null || name.Length > MaxAcceptedLength || name.Any(char.IsControl)))
             throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"'accepted' has at most {MaxAccepted} names of rights, such as 'listen:7000', each with at most {MaxAcceptedLength} characters.");
         await _restored.Task.WaitAsync(cancellationToken);
-        return Start($"install the package {sha256}", (operation, stopping) => InstallAsync(operation, sha256, accepted, stopping));
+        return await StartAsync($"prepares the installation of {sha256}", () => Task.FromResult(new OperationStart($"install the package {sha256}", (operation, stopping) => InstallAsync(operation, sha256, accepted, stopping))));
     }
 
     public async Task<int> RemovePackageAsync(string package, bool deleteState, CancellationToken cancellationToken)
@@ -109,34 +119,40 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         ArgumentException.ThrowIfNullOrEmpty(package);
         if (!ServiceName.IsValid(package)) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"'{PackageText.Show(package)}' is not the id of a package.");
         await _restored.Task.WaitAsync(cancellationToken);
-        await GetStoredInfoAsync(cancellationToken);
-        (PackageSet current, PackageNumbers numbers) = await Task.Run(() => (Store.ReadSet(Store.ReadCurrentNumber()), Store.ReadNumbers()), cancellationToken);
-        PackageEntry? entry = current.Find(package);
-        if (entry is null && !(deleteState && numbers.Users.ContainsKey(package)))
-            throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The package {package} is not installed. ListPackagesAsync tells which ones are.");
-        string title = entry is null ? $"delete the data of {package}" : $"remove {package} {entry.Version}{(deleteState ? " and its data" : string.Empty)}";
-        return Start(title, (operation, stopping) => RemoveAsync(operation, package, deleteState, stopping));
+        return await StartAsync($"prepares the removal of {package}", async () =>
+        {
+            await GetStoredInfoAsync(cancellationToken);
+            (PackageSet current, PackageNumbers numbers) = await Task.Run(() => (Store.ReadSet(Store.ReadCurrentNumber()), Store.ReadNumbers()), cancellationToken);
+            PackageEntry? entry = current.Find(package);
+            if (entry is null && !(deleteState && numbers.Users.ContainsKey(package)))
+                throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The package {package} is not installed. ListPackagesAsync tells which ones are.");
+            string title = entry is null ? $"delete the data of {package}" : $"remove {package} {entry.Version}{(deleteState ? " and its data" : string.Empty)}";
+            return new OperationStart(title, (operation, stopping) => RemoveAsync(operation, package, deleteState, stopping));
+        });
     }
 
     public async Task<int> UndoAsync(CancellationToken cancellationToken)
     {
         await _restored.Task.WaitAsync(cancellationToken);
-        await GetStoredInfoAsync(cancellationToken);
-        PackageSet current = await Task.Run(() => Store.ReadSet(Store.ReadCurrentNumber()), cancellationToken);
-        if (current.Number == 0) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "No package was installed or removed, so there is nothing to take back.");
-        PackageSet previous;
-        try
+        return await StartAsync("prepares an undo", async () =>
         {
-            previous = await Task.Run(() => Store.ReadSet(current.Previous), cancellationToken);
-        }
-        catch (FileNotFoundException)
-        {
-            throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The machine keeps only the last {PackageStore.KeptSets} sets of packages, and the one before '{current.Reason}' is not among them.");
-        }
-        return Start($"undo '{current.Reason}'", async (operation, stopping) =>
-        {
-            await ChangeAsync(operation, previous, isNew: false, stopping);
-            Finish(operation);
+            await GetStoredInfoAsync(cancellationToken);
+            PackageSet current = await Task.Run(() => Store.ReadSet(Store.ReadCurrentNumber()), cancellationToken);
+            if (current.Number == 0) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "No package was installed or removed, so there is nothing to take back.");
+            PackageSet previous;
+            try
+            {
+                previous = await Task.Run(() => Store.ReadSet(current.Previous), cancellationToken);
+            }
+            catch (FileNotFoundException)
+            {
+                throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The machine keeps only the last {PackageStore.KeptSets} sets of packages, and the one before '{current.Reason}' is not among them.");
+            }
+            return new OperationStart($"undo '{current.Reason}'", async (operation, stopping) =>
+            {
+                await ChangeAsync(operation, previous, isNew: false, stopping);
+                Finish(operation);
+            });
         });
     }
 
@@ -146,27 +162,31 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
     {
         ArgumentNullException.ThrowIfNull(image);
         if (image.ImageJson is not { Length: > 0 and <= MaxImageJsonLength }) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"'imageJson' has to be the content of image.json, with at most {MaxImageJsonLength} characters.");
-
-        // The signature first: nothing of the image is read before.
-        byte[] json = Encoding.UTF8.GetBytes(image.ImageJson);
-        PackagesInfo info = await packages.GetInfoAsync(cancellationToken);
-        if (!ImageSignature.Verify(json, image.Signature, info.Trust.ImageKeys, out string? problem) && (image.Signature is not null || !info.IsDevelopment || IsStrict))
-            throw new JsonRpcException(UpdateErrorCodes.Refused, $"This machine does not accept the image: {problem}");
-        SystemImageInfo parsed;
-        try
+        await _restored.Task.WaitAsync(cancellationToken);
+        return await StartAsync("prepares the installation of an image", async () =>
         {
-            parsed = SystemImageInfo.Parse(json);
-        }
-        catch (InvalidDataException exception)
-        {
-            throw new JsonRpcException(UpdateErrorCodes.Refused, $"The image cannot be installed: {PackageText.Show(exception.Message, 1000)}");
-        }
-        IDevlink link = devlink ?? throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "This image has no door for the PC (melody.devlink), so the machine has no files from it.");
-        return Start($"install the image {PackageText.Show(parsed.Version)} ({parsed.Generation})", (operation, stopping) => WriteImageAsync(operation, image.ImageJson, parsed, link, stopping));
+            // The signature first: nothing of the image is read before.
+            byte[] json = Encoding.UTF8.GetBytes(image.ImageJson);
+            PackagesInfo info = await packages.GetInfoAsync(cancellationToken);
+            if (!ImageSignature.Verify(json, image.Signature, info.Trust.ImageKeys, out string? problem) && (image.Signature is not null || !info.IsDevelopment || IsStrict))
+                throw new JsonRpcException(UpdateErrorCodes.Refused, $"This machine does not accept the image: {problem}");
+            SystemImageInfo parsed;
+            try
+            {
+                parsed = SystemImageInfo.Parse(json);
+            }
+            catch (InvalidDataException exception)
+            {
+                throw new JsonRpcException(UpdateErrorCodes.Refused, $"The image cannot be installed: {PackageText.Show(exception.Message, 1000)}");
+            }
+            IDevlink link = devlink ?? throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "This image has no door for the PC (melody.devlink), so the machine has no files from it.");
+            return new OperationStart($"install the image {PackageText.Show(parsed.Version)} ({parsed.Generation})", (operation, stopping) => WriteImageAsync(operation, image.ImageJson, parsed, link, stopping));
+        });
     }
 
     public async Task RollBackImageAsync(CancellationToken cancellationToken)
     {
+        await _restored.Task.WaitAsync(cancellationToken);
         Enter("restarts with the other copy of the system");
         try
         {
@@ -198,14 +218,25 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         {
             PackagesInfo info = await packages.GetInfoAsync(stopping);
             if (!info.IsStored) return;
-            int current = await Task.Run(Store.ReadCurrentNumber, stopping);
+
+            // Without packages, System uses none of their folders.
+            _runsCurrent = !info.RunsPackages;
             if (info.RunsPackages)
             {
-                PackageSet set = await Task.Run(() => Store.ReadSet(current), stopping);
-                DeploymentState last = await ApplyAsync(set, null, stopping);
-                if (last.Result != DeploymentResult.Done) context.Log.Error($"The installed packages of the set {current} do not run: {last.Error}");
+                try
+                {
+                    int current = await Task.Run(Store.ReadCurrentNumber, stopping);
+                    PackageSet set = await Task.Run(() => Store.ReadSet(current), stopping);
+                    DeploymentState last = await ApplyAsync(set, null, stopping);
+                    _runsCurrent = last.Result == DeploymentResult.Done;
+                    if (!_runsCurrent) context.Log.Error($"The installed packages of the set {current} do not run: {last.Error}");
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException || !stopping.IsCancellationRequested)
+                {
+                    context.Log.Error($"The installed packages cannot be started again: {exception.Message}");
+                }
             }
-            await Task.Run(() => Store.Clean(current, keepIncoming: null), stopping);
+            await CleanAsync(keepIncoming: null, stopping);
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !stopping.IsCancellationRequested)
         {
@@ -278,30 +309,97 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
     private async Task ChangeAsync(Watched<UpdateState> operation, PackageSet target, bool isNew, CancellationToken stopping)
     {
         PackagesInfo info = await GetStoredInfoAsync(stopping);
-        PackageSet set = isNew ? await Task.Run(() => StoreNew(target), stopping) : target;
         PackageSet old = await Task.Run(() => Store.ReadSet(Store.ReadCurrentNumber()), stopping);
+        PackageSet set = isNew ? await Task.Run(() => StoreNew(target), stopping) : target;
         if (info.RunsPackages)
         {
             operation.Value = operation.Value with { Step = UpdateSteps.Applying, Percent = 0 };
-            DeploymentState last = await ApplyAsync(set, operation, stopping);
+            DeploymentState last;
+            try
+            {
+                last = await ApplyAsync(set, operation, stopping);
+            }
+            catch (UnansweredException exception)
+            {
+                // System may run the new set, the old one, or still change: the stored one is asked for again.
+                _runsCurrent = false;
+                bool back = await PutBackAsync(old, stopping);
+                throw new UpdateException($"{exception.Message} {(back ? "The old set runs again." : "Which set runs is not known: the machine runs the stored one, which ListPackagesAsync shows, after its next start.")}");
+            }
             if (last.Result != DeploymentResult.Done)
             {
+                // System has put back what ran before.
                 string error = last.Error ?? "A service of the new set does not work.";
                 throw new UpdateException(last.CrashReport is { } report ? $"{error} The report of the crash is {report}." : error);
             }
         }
 
+        if (await WriteCurrentAsync(set.Number, stopping) is { } problem)
+        {
+            if (info.RunsPackages) await PutBackAsync(old, stopping);
+            throw new UpdateException($"The new set works, but the disk does not keep it ({problem}), so the old one is back. Free some space on the disk, and try again.");
+        }
+        _runsCurrent = true;
+        await CleanAsync(keepIncoming: null, stopping);
+    }
+
+    /// <summary>Names the set that runs. The rename is the commit: when only the flush after it fails, the set is named, and a power cut can still bring back the old one, which System then runs too.</summary>
+    /// <returns>Why the set is not named, or <see langword="null"/> when it is.</returns>
+    private async Task<string?> WriteCurrentAsync(int number, CancellationToken stopping)
+    {
         try
         {
-            await Task.Run(() => Store.WriteCurrent(set.Number), stopping);
+            await Task.Run(() => Store.WriteCurrent(number), stopping);
+            return null;
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            if (info.RunsPackages) await ApplyAsync(old, null, stopping);
-            throw new UpdateException($"The new set works, but the disk does not keep it ({exception.Message}), so the old one is back. Free some space on the disk, and try again.");
+            context.Log.Error($"The set {number} cannot be named as the one that runs: {exception.Message}");
+            try
+            {
+                return await Task.Run(Store.ReadCurrentNumber, CancellationToken.None) == number ? null : exception.Message;
+            }
+            catch (Exception readError) when (readError is not OperationCanceledException)
+            {
+                return exception.Message;
+            }
         }
+    }
 
-        await Task.Run(() => Store.Clean(set.Number, keepIncoming: null), stopping);
+    /// <summary>Lets System apply the stored set again after a change that has failed halfway. An error goes to the log: the error of the change matters more.</summary>
+    /// <returns>Whether the stored set runs.</returns>
+    private async Task<bool> PutBackAsync(PackageSet old, CancellationToken stopping)
+    {
+        try
+        {
+            DeploymentState last = await ApplyAsync(old, null, stopping);
+            _runsCurrent = last.Result == DeploymentResult.Done;
+            if (!_runsCurrent) context.Log.Error($"The set {old.Number} does not run again: {last.Error}");
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !stopping.IsCancellationRequested)
+        {
+            _runsCurrent = false;
+            context.Log.Error($"The set {old.Number} cannot be applied again: {exception.Message}. The service applies the stored set when it starts again.");
+        }
+        return _runsCurrent;
+    }
+
+    /// <summary>Deletes what no set needs, as far as it is safe now. An error goes to the log: nothing depends on it, and the next change or start tries again.</summary>
+    private async Task CleanAsync(string? keepIncoming, CancellationToken cancellationToken)
+    {
+        bool all = _runsCurrent;
+        try
+        {
+            await Task.Run(() =>
+            {
+                if (all) Store.Clean(Store.ReadCurrentNumber(), keepIncoming);
+                else Store.CleanTemporary(keepIncoming);
+            }, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            context.Log.Warn($"The files that no set needs cannot all be deleted: {exception.Message}");
+        }
     }
 
     /// <summary>Gives a set the next number, and stores it. A number is never given twice, also not after an undo.</summary>
@@ -317,10 +415,15 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         return set;
     }
 
-    /// <summary>Lets System apply a set, and asks again with the same set when the connection breaks, because the change goes on without it.</summary>
+    /// <summary>
+    /// Lets System apply a set. When the connection breaks, or System is still busy with an earlier change, it asks again with the same set, for at most <see cref="MaxApplyWait"/>: System goes on
+    /// without its caller, and only its answer says which set runs.
+    /// </summary>
+    /// <exception cref="UnansweredException">System has not answered in time.</exception>
     private async Task<DeploymentState> ApplyAsync(PackageSet set, Watched<UpdateState>? operation, CancellationToken stopping)
     {
-        for (int attempt = 1; ; attempt++)
+        long start = context.Time.GetTimestamp();
+        while (true)
         {
             DeploymentState? last = null;
             try
@@ -336,13 +439,23 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
             {
                 throw new UpdateException(exception.Message);
             }
-            catch (Exception exception) when (exception is not (JsonRpcException or UpdateException or OperationCanceledException) && attempt < MaxApplyAttempts)
+            catch (Exception exception) when (IsUnanswered(exception))
             {
-                context.Log.Warn($"The connection to System broke while it applied the set {set.Number}, so it is asked again: {exception.Message}");
-                await Task.Delay(s_applyRetry, context.Time, stopping);
+                if (context.Time.GetElapsedTime(start) >= MaxApplyWait)
+                    throw new UnansweredException($"System has not applied the set {set.Number} within {MaxApplyWait.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s: {exception.Message}");
+                context.Log.Warn($"System has not answered while it applied the set {set.Number}, so it is asked again: {exception.Message}");
+                await Task.Delay(RetryDelay, context.Time, stopping);
             }
         }
     }
+
+    /// <summary>Finds out whether a failure leaves System changing without its caller: a broken connection, or System still busy with an earlier change.</summary>
+    private static bool IsUnanswered(Exception exception) => exception switch
+    {
+        OperationCanceledException or UpdateException => false,
+        JsonRpcException rpc => rpc.Code is JsonRpcErrorCodes.Unavailable or JsonRpcErrorCodes.DeadlineExceeded or PackagesErrorCodes.Busy,
+        _ => true,
+    };
 
     /// <summary>Copies a package, checks it, extracts it, and lets System check the set with it.</summary>
     private async Task<Candidate> PrepareAsync(string sha256, string[] accepted, Watched<UpdateState>? operation, CancellationToken cancellationToken)
@@ -380,6 +493,8 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
             string folder = Store.GetFolder(entry);
             if (!Directory.Exists(folder))
             {
+                // The folders of packages that were only checked go first, so that the disk keeps one at most.
+                await CleanAsync(keepIncoming: sha256, cancellationToken);
                 if (operation is not null) operation.Value = operation.Value with { Step = UpdateSteps.Extracting, Percent = 0 };
                 await Task.Run(() => Extract(archive, content, entry, operation, cancellationToken), cancellationToken);
             }
@@ -405,7 +520,8 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         };
         PackageSetCheck check = await packages.CheckAsync(set, entry.Id, cancellationToken);
         PackageRight[] rights = [.. check.Rights.Where(static right => right.Level != PermissionLevel.Normal).Select(static right => new PackageRight(right.Name, right.Level, right.Description))];
-        PackageEntry checkedEntry = entry with { Accepted = [.. all.Where(name => rights.Any(right => !RightLevels.NeedsAcceptance(right, [name])))] };
+        // The names of the rights as the package asks for them: a wider name that a person typed would let a later version ask for more without a question.
+        PackageEntry checkedEntry = entry with { Accepted = [.. rights.Where(right => !RightLevels.NeedsAcceptance(right, all)).Select(static right => right.Name).Order(StringComparer.Ordinal)] };
         set = set with { Packages = [.. set.Packages.Select(package => package.Id == entry.Id ? checkedEntry : package)] };
         return new Candidate(set, checkedEntry, installed?.Version ?? check.ImageVersion, check, [.. check.Errors]);
     }
@@ -430,12 +546,23 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
 
     private void Extract(PackageArchive archive, PackageContent content, PackageEntry entry, Watched<UpdateState>? operation, CancellationToken cancellationToken)
     {
-        long free = GetFreeSpace(context.StateDirectory);
+        long free = FreeSpace(context.StateDirectory);
         if (content.Length + SpareSpace > free)
             throw new JsonRpcException(UpdateErrorCodes.Refused, $"{entry.Id} {entry.Version} needs {content.Length} bytes, and the disk has {free} free, of which {SpareSpace} stay free. Remove a package, or free some space.");
         string temporary = Store.CreateTemporaryFolder();
-        PackageReader.Extract(archive, content, temporary, operation is null || content.Length == 0 ? null : written => operation.Value = operation.Value with { Percent = (int)(written * 100 / content.Length) }, cancellationToken);
-        Store.Keep(temporary, entry);
+        try
+        {
+            PackageReader.Extract(archive, content, temporary, operation is null || content.Length == 0 ? null : written => operation.Value = operation.Value with { Percent = (int)(written * 100 / content.Length) }, cancellationToken);
+            Store.Keep(temporary, entry);
+        }
+        catch (Exception exception)
+        {
+            // A step that fails takes its files with it: a full disk would stay full for all services.
+            if (Directory.Exists(temporary)) Directory.Delete(temporary, recursive: true);
+            if (exception is InvalidDataException) throw new JsonRpcException(UpdateErrorCodes.Refused, $"The file {entry.Sha256} is not a package that this machine can install: {exception.Message}");
+            if (exception is IOException) throw new JsonRpcException(UpdateErrorCodes.Refused, $"The disk cannot keep {entry.Id} {entry.Version}: {exception.Message}. Remove a package, or free some space.");
+            throw;
+        }
     }
 
     private static long GetFreeSpace(string folder)
@@ -468,6 +595,9 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         using (descriptor) return await Task.Run(() =>
         {
             using Stream source = OpenDescriptor(descriptor);
+            long length = source.CanSeek ? source.Length : 0, free = FreeSpace(context.StateDirectory);
+            if (length + SpareSpace > free)
+                throw new JsonRpcException(UpdateErrorCodes.Refused, $"The package has {length} bytes, and the disk has {free} free, of which {SpareSpace} stay free. Remove a package, or free some space.");
             try
             {
                 return Store.CopyIncoming(source, sha256, PackageArchive.MaxFileLength, cancellationToken);
@@ -497,11 +627,28 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         _busy = what;
     }
 
-    /// <summary>Starts an operation, which goes on without the caller.</summary>
+    /// <summary>Marks the service as busy while it prepares an operation, then starts it. A second call is refused from the beginning, so that it never reads what the first one changes.</summary>
+    private async Task<int> StartAsync(string what, Func<Task<OperationStart>> prepare)
+    {
+        Enter(what);
+        OperationStart start;
+        try
+        {
+            start = await prepare();
+        }
+        catch
+        {
+            _busy = null;
+            throw;
+        }
+        return Start(start.Title, start.Work);
+    }
+
+    /// <summary>Starts an operation, which goes on without the caller. The service is busy already.</summary>
     private int Start(string title, Func<Watched<UpdateState>, CancellationToken, Task> work)
     {
         int id = _nextOperation++;
-        Enter($"runs the operation {id.ToString(CultureInfo.InvariantCulture)} ({title})");
+        _busy = $"runs the operation {id.ToString(CultureInfo.InvariantCulture)} ({title})";
         var operation = new Watched<UpdateState>(new UpdateState(id, title, DeploymentResult.Running, UpdateSteps.Checking, 0, false, null));
         _operations[id] = operation;
         _ended.Enqueue(id);
@@ -527,9 +674,15 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         return id;
     }
 
+    /// <summary>What an operation is called, and what it does.</summary>
+    private sealed record OperationStart(string Title, Func<Watched<UpdateState>, CancellationToken, Task> Work);
+
     /// <summary>A package that was checked, and the set in which it would run.</summary>
     private sealed record Candidate(PackageSet Set, PackageEntry Package, string? InstalledVersion, PackageSetCheck Check, List<string> Errors);
 
     /// <summary>Ends an operation with a message for the person who started it.</summary>
     private sealed class UpdateException(string message) : Exception(message);
+
+    /// <summary>System has not answered a change in time, so nobody knows which set runs.</summary>
+    private sealed class UnansweredException(string message) : Exception(message);
 }
