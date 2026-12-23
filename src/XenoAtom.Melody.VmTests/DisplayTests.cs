@@ -210,13 +210,14 @@ public sealed partial class DisplayTests : VmTest
             ServiceStatus before = await GetStatusAsync(services, Display);
             VmScreenshot first = await vm.ScreenshotAsync(), second = await vm.ScreenshotAsync();
             ServiceStatus after = await GetStatusAsync(services, Display);
-            if (before.State == ServiceState.Backoff && after == before)
+            // Not their times: System calculates them again for each answer, and they differ by less than a microsecond.
+            if ((before.State, after.State) == (ServiceState.Backoff, ServiceState.Backoff) && after.Restarts == before.Restarts)
             {
                 Assert.IsGreaterThan(10, first.ColorCount, "The old picture stays on the screen.");
                 Assert.AreEqual(first.Picture, second.Picture);
                 break;
             }
-            Assert.IsLessThan(5, attempt, "This PC is too busy to see the pause.");
+            Assert.IsLessThan(5, attempt, $"This PC is too busy to see the pause: {before}, then {after}.");
             await services.RestartAsync(Display); // By hand, so the crashes are forgotten.
         }
 
