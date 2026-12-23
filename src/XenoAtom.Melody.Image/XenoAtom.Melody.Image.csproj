@@ -16,6 +16,7 @@
     <MelodyService Include="..\XenoAtom.Melody.StorageService\XenoAtom.Melody.StorageService.csproj" />
     <MelodyService Include="..\XenoAtom.Melody.NetworkService\XenoAtom.Melody.NetworkService.csproj" />
     <MelodyService Include="..\XenoAtom.Melody.TimeService\XenoAtom.Melody.TimeService.csproj" />
+    <MelodyService Include="..\XenoAtom.Melody.UpdateService\XenoAtom.Melody.UpdateService.csproj" />
   </ItemGroup>
 
   <ItemGroup>
