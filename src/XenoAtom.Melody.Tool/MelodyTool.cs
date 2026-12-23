@@ -4,11 +4,12 @@
 
 using System.Diagnostics;
 using System.Text.Json;
+using ModelContextProtocol.Server;
 using XenoAtom.CommandLine;
 using XenoAtom.JsonRpc;
-using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Tool.Mcp;
 
 namespace XenoAtom.Melody.Tool;
 
@@ -17,7 +18,7 @@ internal static class MelodyTool
 {
     private const int MaxInputLength = 64 * 1024;
 
-    private static readonly TimeSpan s_timeForStatus = TimeSpan.FromSeconds(3), s_timeForStart = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan s_timeForStatus = TimeSpan.FromSeconds(3);
 
     /// <summary>Runs a command.</summary>
     /// <returns>0 when it has worked, otherwise 1.</returns>
@@ -37,13 +38,16 @@ internal static class MelodyTool
             "Commands:",
             Create("devices", "Show the machines that this PC knows, and what does not work on them", ListDevicesAsync, Options.Json, static (command, values) => command.Add("msbuild", "Write one line for each machine, for the SDK", value => values["msbuild"] = value)),
             CreateGroup("vm", "Start and stop a virtual machine of this PC",
-                Create("start", "Start it again, and wait until it answers", StartVmAsync, Options.Device),
+                Create("start", "Start it again, and wait until it answers", StartVmAsync, Options.Device | Options.Json),
                 Create("stop", "Stop its services, and switch it off", StopVmAsync, Options.Device | Options.Force),
-                Create("reset", "Start it again at once, as its reset button does", ResetVmAsync, Options.Device | Options.Force),
+                Create("reset", "Start it again at once, as its reset button does, and wait until it answers", ResetVmAsync, Options.All),
                 Create("console", "Show what it has written to its console", ShowConsoleAsync, Options.Device | Options.Json, AddFollow)),
             CreateServices(),
-            Create("deploy", "Run the version of a service that was just built, in place of the one that runs", DeployAsync, Options.All, static (command, values) =>
-                command.Add("<folder>", "The output of its build, such as bin/Debug/net11.0", value => values["folder"] = value)),
+            Create("deploy", "Run the version of a service or of System that was just built, in place of the one that runs", DeployAsync, Options.All, static (command, values) =>
+            {
+                command.Add("system", "Build System with the services of the image, and deploy it. The current folder has to be in the sources of Melody", value => values["system"] = value);
+                command.Add("<folder>?", "The output of the build of a service, such as bin/Debug/net11.0, or of the builder command 'generation'", value => values["folder"] = value);
+            }),
             Create("undeploy", "Bring the installed version of a service back", UndeployAsync, Options.All, AddService),
             Create("run", "Deploy a service and show its messages. Ctrl+C brings the installed version back", RunServiceAsync, Options.All, static (command, values) =>
                 command.Add("<assembly>", "The assembly of the service, such as bin/Debug/net11.0/Clock.Service.dll", value => values["assembly"] = value)),
@@ -51,16 +55,22 @@ internal static class MelodyTool
             Create("boot", "Show how the services have started: when, why, and how long it took", ShowBootAsync, Options.Device | Options.Json),
             Create("contracts", "Show the contracts of the machine, or the methods of one", ShowContractsAsync, Options.Device | Options.Json, static (command, values) =>
                 command.Add("<contract>?", "The contract, such as melody.services", value => values["contract"] = value)),
-            Create("call", "Call a method of any contract", CallAsync, Options.Device | Options.Json, static (command, values) =>
+            Create("call", "Call a method of any contract", CallAsync, Options.All, static (command, values) =>
             {
                 command.Add("n|count=", "Read at most {COUNT} values of a stream. The default is 10", value => values["count"] = value);
                 command.Add("time=", "Read a stream for at most {SECONDS}. The default is 10", value => values["time"] = value);
                 command.Add("<method>", "The contract and the method, such as melody.services/explain", value => values["method"] = value);
                 command.Add("<parameters>?", "A JSON object with the parameters, or - to read it from the standard input", value => values["parameters"] = value);
             }),
+            Create("mcp", "Serve all this to an agent, over MCP on the standard input and output", static async (run, _) =>
+            {
+                await using var transport = new StdioServerTransport("melody");
+                await MelodyMcpServer.RunAsync(transport, run.CancellationToken);
+                return 0;
+            }, default),
             CreateGroup("power", "Switch the machine off, or start it again",
-                Create("off", "Stop all services, and switch it off", static (run, _) => PowerAsync(run, startsAgain: false), Options.Device | Options.Force),
-                Create("reboot", "Stop all services, and start it again", static (run, _) => PowerAsync(run, startsAgain: true), Options.Device | Options.Force)),
+                Create("off", "Stop all services, and switch it off", PowerOffAsync, Options.Device | Options.Force),
+                Create("reboot", "Stop all services, start it again, and wait until it answers", RebootAsync, Options.All)),
         };
 
         Command CreateServices()
@@ -108,29 +118,19 @@ internal static class MelodyTool
 
     private static async Task<int> RunAsync(ToolRun run, Values values, Func<ToolRun, Values, Task<int>> command, TextWriter error)
     {
-        MelodyDeviceException failure;
         try
         {
             return await command(run, values);
-        }
-        catch (MelodyDeviceException exception)
-        {
-            failure = exception;
-        }
-        catch (JsonRpcException exception) when (run.Device is not null)
-        {
-            failure = run.Device.Explain(exception);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            failure = new MelodyDeviceException(exception.Message, "Check the file and its access.", exception);
         }
         catch (OperationCanceledException) when (run.CancellationToken.IsCancellationRequested)
         {
             return 1;
         }
-        error.WriteLine(run.Options.IsJson ? JsonSerializer.Serialize(new ToolError(failure.Message, failure.NextStep), ToolJson.Lines.ToolError) : ToolText.Clean($"{failure.Message}\n{failure.NextStep}"));
-        return 1;
+        catch (Exception exception) when (ToolError.Create(exception, run.Device) is { } failure)
+        {
+            error.WriteLine(run.Options.IsJson ? JsonSerializer.Serialize(failure, ToolJson.Lines.ToolError) : ToolText.Clean($"{failure.Error}\n{failure.NextStep}"));
+            return 1;
+        }
     }
 
     private static async Task<int> ListDevicesAsync(ToolRun run, Values values)
@@ -148,12 +148,8 @@ internal static class MelodyTool
 
     private static async Task<int> StartVmAsync(ToolRun run, Values values)
     {
-        long start = Stopwatch.GetTimestamp();
-        KnownDevice device = await MelodyDevice.StartVmAsync(new DeviceStore(), run.Options.Device, run.CancellationToken);
-        run.Tell($"{device.Name} starts.");
-        await run.ConnectAsync(device.Name, new MelodyDeviceOptions { Deadline = s_timeForStart });
-        run.Tell($"{device.Name} answers after {Stopwatch.GetElapsedTime(start).TotalSeconds:0.0} s.");
-        return 0;
+        MelodyDevice device = run.Choose((await MelodyDevice.StartVmAsync(new DeviceStore(), run.Options.Device, run.CancellationToken)).Name);
+        return await WaitForStartAsync(run, device, device.WaitForStartAsync(cancellationToken: run.CancellationToken));
     }
 
     private static async Task<int> StopVmAsync(ToolRun run, Values values)
@@ -167,9 +163,7 @@ internal static class MelodyTool
     private static async Task<int> ResetVmAsync(ToolRun run, Values values)
     {
         MelodyDevice device = run.Choose();
-        await device.ResetVmAsync(run.CancellationToken);
-        run.Tell($"{device.Name} starts again.");
-        return 0;
+        return await WaitForStartAsync(run, device, device.ResetVmAsync(run.CancellationToken));
     }
 
     private static async Task<int> ShowConsoleAsync(ToolRun run, Values values)
@@ -215,8 +209,9 @@ internal static class MelodyTool
 
     private static async Task<int> DeployAsync(ToolRun run, Values values)
     {
-        MelodyDevice device = await run.ConnectAsync();
-        return WriteDeployment(run, await DeployAsync(run, device, values.Get("folder")));
+        if (values["folder"] is null == values["system"] is null) throw new MelodyDeviceException("It is not clear what to deploy.", "Give the folder with the output of a build, or '--system' to build System and deploy it.");
+        MelodyDevice device = await run.ConnectAsync(); // Before the build, which takes longer.
+        return WriteDeployment(run, await DeployAsync(run, device, values["folder"] ?? await SystemBuild.RunAsync(Environment.CurrentDirectory, run.Tell, run.CancellationToken)));
     }
 
     private static async Task<int> UndeployAsync(ToolRun run, Values values)
@@ -271,14 +266,7 @@ internal static class MelodyTool
 
     private static async Task<int> ShowLogAsync(ToolRun run, Values values)
     {
-        LogLevel level = values["level"] switch
-        {
-            null => LogLevel.Trace,
-            "warning" => LogLevel.Warn,
-            { } name when Enum.TryParse(name, ignoreCase: true, out LogLevel parsed) && Enum.IsDefined(parsed) => parsed,
-            { } name => throw new MelodyDeviceException($"'{name}' is not a level.", "Use trace, debug, info, warning, error or fatal."),
-        };
-        var query = new LogQuery(values.GetInt32("boot", 0, -1000, 0), level, values["service"], values.GetInt32("count", 200, 1, 1000));
+        var query = new LogQuery(values.GetInt32("boot", 0, -1000, 0), ToolText.ParseLevel(values["level"]), values["service"], values.GetInt32("count", 200, 1, 1000));
         if (values["follow"] is not null && query.Boot != 0) throw new MelodyDeviceException("An earlier boot has no new messages.", "Leave out '--follow' or '--boot'.");
         MelodyDevice device = await run.ConnectAsync();
         if (values["follow"] is null)
@@ -312,29 +300,38 @@ internal static class MelodyTool
 
     private static async Task<int> CallAsync(ToolRun run, Values values)
     {
-        string? text = values["parameters"] == "-" ? await values.ReadInputAsync(MaxInputLength, run.CancellationToken) : values["parameters"];
-        JsonElement? parameters;
-        try
-        {
-            parameters = string.IsNullOrWhiteSpace(text) ? null : JsonElement.Parse(text);
-        }
-        catch (JsonException exception)
-        {
-            throw new MelodyDeviceException($"The parameters are not JSON: {exception.Message}", """Give an object, such as '{ "service": "melody.log" }'. When the shell changes the quotes, give - and write the object to the standard input.""", exception);
-        }
+        JsonElement? parameters = ToolJson.ParseParameters(values["parameters"] == "-" ? await values.ReadInputAsync(MaxInputLength, run.CancellationToken) : values["parameters"]);
         TimeSpan time = TimeSpan.FromSeconds(values.GetInt32("time", 10, 1, 3600));
         int count = values.GetInt32("count", 10, 1, 10_000);
         MelodyDevice device = await run.ConnectAsync();
-        run.Write(await device.CallAsync(values.Get("method"), parameters, count, time, run.CancellationToken), ToolJson.Indented.ContractAnswer, ToolText.Format);
+        ContractAnswer answer = await device.CallAsync(values.Get("method"), parameters, count, time, run.CancellationToken);
+        run.Write(answer, ToolJson.Indented.ContractAnswer, ToolText.Format);
+        if (answer.Messages.Length > 0) run.Tell(ToolText.Format(answer.Messages));
         return 0;
     }
 
-    private static async Task<int> PowerAsync(ToolRun run, bool startsAgain)
+    private static async Task<int> PowerOffAsync(ToolRun run, Values values)
     {
         MelodyDevice device = await run.ConnectAsync();
-        await device.StopMachineAsync(startsAgain, run.CancellationToken);
-        run.Tell($"{device.Name} {(startsAgain ? "starts again" : "switches itself off")}.");
+        await device.PowerOffAsync(run.CancellationToken);
+        run.Tell($"{device.Name} switches itself off.");
         return 0;
+    }
+
+    private static async Task<int> RebootAsync(ToolRun run, Values values)
+    {
+        MelodyDevice device = await run.ConnectAsync();
+        return await WaitForStartAsync(run, device, device.RebootAsync(run.CancellationToken));
+    }
+
+    private static async Task<int> WaitForStartAsync(ToolRun run, MelodyDevice device, Task<MachineStart> starting)
+    {
+        long start = Stopwatch.GetTimestamp();
+        run.Tell($"{device.Name} starts.");
+        MachineStart result = await starting;
+        run.Tell($"It answers after {Stopwatch.GetElapsedTime(start).TotalSeconds:0.0} s.");
+        run.Write(result, ToolJson.Indented.MachineStart, ToolText.Format);
+        return result.Status.IsOnline ? 0 : 1;
     }
 
     private static void AddService(Command command, Values values) => command.Add("<service>", "The id of the service, such as melody.log", value => values["service"] = value);

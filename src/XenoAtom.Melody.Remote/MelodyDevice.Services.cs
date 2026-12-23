@@ -3,9 +3,15 @@
 // See license.txt file in the project root for full license information.
 
 using XenoAtom.JsonRpc;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 
 namespace XenoAtom.Melody.Remote;
+
+/// <summary>How a machine has started.</summary>
+/// <param name="Status">Its status now. Some services can still start.</param>
+/// <param name="Messages">Its warnings and errors since then.</param>
+public sealed record MachineStart(DeviceStatus Status, LogEntry[] Messages);
 
 /// <summary>What a change has done to a service.</summary>
 /// <param name="Status">The state of the service after it.</param>
@@ -21,6 +27,9 @@ public sealed record ServiceReport(ServiceExplanation Explanation, LogEntry[] Me
 public sealed partial class MelodyDevice
 {
     private const int MaxChangeMessages = 100;
+
+    /// <summary>How long a machine that was off needs at most until its log answers.</summary>
+    private static readonly TimeSpan s_maxStart = TimeSpan.FromSeconds(60);
 
     /// <summary>Tells why a service runs or does not run.</summary>
     /// <param name="service">The id of the service.</param>
@@ -58,17 +67,44 @@ public sealed partial class MelodyDevice
     /// <exception cref="MelodyDeviceException">Somebody else has claimed the machine.</exception>
     public Task<ServiceChange> RestartServiceAsync(string service, CancellationToken cancellationToken = default) => ChangeAsync(service, Open<IServices>().RestartAsync, cancellationToken);
 
-    /// <summary>Switches the machine off, or starts it again.</summary>
-    /// <param name="startsAgain">Whether it starts again.</param>
+    /// <summary>Stops all services, and switches the machine off.</summary>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>A task that ends when the machine has begun to stop.</returns>
     /// <exception cref="JsonRpcException">The machine does not answer.</exception>
     /// <exception cref="MelodyDeviceException">Somebody else has claimed the machine.</exception>
-    public async Task StopMachineAsync(bool startsAgain, CancellationToken cancellationToken = default)
+    public async Task PowerOffAsync(CancellationToken cancellationToken = default)
     {
         await ClaimAsync(cancellationToken).ConfigureAwait(false);
-        IServices services = Open<IServices>();
-        await (startsAgain ? services.RebootAsync(cancellationToken) : services.PowerOffAsync(cancellationToken)).ConfigureAwait(false);
+        await Open<IServices>().PowerOffAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Stops all services, starts the machine again, and waits until it answers.</summary>
+    /// <param name="cancellationToken">Stops to wait.</param>
+    /// <returns>How it has started.</returns>
+    /// <exception cref="JsonRpcException">The machine does not answer.</exception>
+    /// <exception cref="MelodyDeviceException">Somebody else has claimed the machine, or it does not stop.</exception>
+    public async Task<MachineStart> RebootAsync(CancellationToken cancellationToken = default)
+    {
+        await ClaimAsync(cancellationToken).ConfigureAwait(false);
+        LogPosition before = await GetLogPositionAsync(cancellationToken).ConfigureAwait(false);
+        await Open<IServices>().RebootAsync(cancellationToken).ConfigureAwait(false);
+        return await WaitForStartAsync(before, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Waits until a machine that starts answers.</summary>
+    /// <param name="before">The end of the log before it was asked to start again, or <see langword="null"/> when it was off.</param>
+    /// <param name="cancellationToken">Stops to wait.</param>
+    /// <returns>How it has started.</returns>
+    /// <exception cref="JsonRpcException">The machine does not come back.</exception>
+    /// <exception cref="MelodyDeviceException">It still answers, and has not started again.</exception>
+    public async Task<MachineStart> WaitForStartAsync(LogPosition? before = null, CancellationToken cancellationToken = default)
+    {
+        TimeSpan maxTime = before is null ? s_maxStart : s_maxAbsenceOfSystem;
+        for (long start = TimeProvider.System.GetTimestamp(); (await WaitForLogAsync(maxTime, cancellationToken).ConfigureAwait(false))[0].Started == before?.Boot;)
+        {
+            if (TimeProvider.System.GetElapsedTime(start) > maxTime) throw new MelodyDeviceException($"{Name} has not started again.", $"A service may not end: 'melody services --device {Name}' shows what still runs.");
+        }
+        return new MachineStart(await GetStatusAsync(cancellationToken).ConfigureAwait(false), await TryReadLogAsync(new LogQuery(Level: LogLevel.Warn, Count: MaxChangeMessages), cancellationToken).ConfigureAwait(false));
     }
 
     private async Task<ServiceChange> ChangeAsync(string service, Func<string, CancellationToken, Task> change, CancellationToken cancellationToken)
@@ -86,8 +122,7 @@ public sealed partial class MelodyDevice
             error = exception.Message;
         }
         ServiceExplanation after = await Open<IServices>().ExplainAsync(service, cancellationToken).ConfigureAwait(false);
-        (DateTimeOffset boot, LogEntry[] messages) = await TryReadBootAsync(cancellationToken).ConfigureAwait(false);
-        return new ServiceChange(after.Status, error, [.. messages.Where(entry => (boot != before.Boot || entry.Id > before.Id) && IsAbout(entry, service)).TakeLast(MaxChangeMessages)]);
+        return new ServiceChange(after.Status, error, await ReadNewMessagesAsync(service, before, cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>Reads the log for an answer that is also useful without it, as when the log itself was stopped.</summary>

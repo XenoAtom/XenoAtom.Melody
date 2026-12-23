@@ -37,8 +37,10 @@ public sealed class ServicesTests
 
         await machine.Device.RestartServiceAsync("test.good");
         await machine.Device.StopServiceAsync("test.good");
-        await machine.Device.StopMachineAsync(startsAgain: false);
-        await machine.Device.StopMachineAsync(startsAgain: true);
+        await machine.Device.PowerOffAsync();
+        MachineStart start = await machine.Device.RebootAsync(TestContext.CancellationToken);
+        Assert.IsTrue(start.Status.IsOnline);
+        Assert.IsEmpty(start.Messages); // Those from before are not of this start.
         Assert.AreSequenceEqual(["start test.good", "start test.bad", "restart test.good", "stop test.good", "power off", "reboot"], _services.Calls);
     }
 
@@ -50,7 +52,7 @@ public sealed class ServicesTests
         await using var other = new MelodyDevice(machine.Known, machine.Key, new MelodyDeviceOptions { Owner = "somebody" });
         MelodyDeviceException error = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => other.StopServiceAsync("test.good"));
         Assert.Contains("an agent", error.Message);
-        await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => other.StopMachineAsync(startsAgain: true));
+        await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => other.RebootAsync());
         Assert.IsEmpty(_services.Calls);
         Assert.AreEqual("an agent", (await other.GetStatusAsync()).ClaimedBy);
     }

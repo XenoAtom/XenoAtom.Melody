@@ -16,7 +16,7 @@ public sealed record MelodyDeviceOptions
     /// <summary>Gets who changes something on the machine, for the people and agents who use it too. The default is the user and the computer.</summary>
     public string Owner { get; init; } = $"{Environment.UserName} on {Environment.MachineName}";
 
-    /// <summary>Gets whether it changes something although somebody else has claimed the machine.</summary>
+    /// <summary>Gets whether it takes the machine over when somebody else has claimed it, before it changes something.</summary>
     public bool IgnoresClaims { get; init; }
 
     /// <summary>Gets what tells why the machine will never answer, or <see langword="null"/> while it can. Without it, the end of the process of a virtual machine does.</summary>
@@ -128,10 +128,26 @@ public sealed partial class MelodyDevice : IAsyncDisposable
     /// <returns>A task that ends when the machine is claimed.</returns>
     /// <exception cref="MelodyDeviceException">Somebody else has claimed it.</exception>
     /// <exception cref="JsonRpcException">The machine does not answer.</exception>
-    public async Task ClaimAsync(CancellationToken cancellationToken = default)
+    public Task ClaimAsync(CancellationToken cancellationToken = default) => ClaimAsync(isForced: false, cancellationToken);
+
+    /// <summary>Claims the machine, also in the place of somebody else.</summary>
+    /// <param name="isForced">Whether it takes the machine over from somebody else.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>A task that ends when the machine is claimed.</returns>
+    /// <exception cref="MelodyDeviceException">Somebody else has claimed it.</exception>
+    /// <exception cref="JsonRpcException">The machine does not answer.</exception>
+    public async Task ClaimAsync(bool isForced, CancellationToken cancellationToken = default)
     {
-        DeviceClaim claim = await Open<IDevlink>().ClaimAsync(_options.Owner, ClaimMinutes, cancellationToken).ConfigureAwait(false);
-        if (claim.IsGranted || _options.IgnoresClaims) return;
+        IDevlink devlink = Open<IDevlink>();
+        DeviceClaim claim = await devlink.ClaimAsync(_options.Owner, ClaimMinutes, cancellationToken).ConfigureAwait(false);
+        if (claim.IsGranted) return;
+        if (isForced || _options.IgnoresClaims)
+        {
+            // Then the other one gets to know that it has lost the machine.
+            await devlink.ReleaseAsync(claim.Owner, cancellationToken).ConfigureAwait(false);
+            claim = await devlink.ClaimAsync(_options.Owner, ClaimMinutes, cancellationToken).ConfigureAwait(false);
+            if (claim.IsGranted) return;
+        }
         throw new MelodyDeviceException($"{Name} is used by {claim.Owner}, who has claimed it for {Math.Ceiling(claim.Left.TotalMinutes):0} more minutes. Nothing was changed.",
             "Wait until they have finished, or use another machine. When nobody works with it anymore, do it again with '--force'.");
     }

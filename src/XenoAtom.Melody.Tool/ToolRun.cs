@@ -28,12 +28,11 @@ internal sealed class ToolRun(TextWriter output, TextWriter error, ToolOptions o
 
     public CancellationToken CancellationToken => cancellationToken;
 
-    public Task<MelodyDevice> ConnectAsync() => ConnectAsync(options.Device, new MelodyDeviceOptions { IgnoresClaims = options.IsForced });
-
-    public async Task<MelodyDevice> ConnectAsync(string? name, MelodyDeviceOptions deviceOptions) => Device = await MelodyDevice.ConnectAsync(name, deviceOptions, cancellationToken);
+    public async Task<MelodyDevice> ConnectAsync() => Device = await MelodyDevice.ConnectAsync(options.Device, CreateOptions(), cancellationToken);
 
     /// <summary>Gets a machine without a connection, for what QEMU does.</summary>
-    public MelodyDevice Choose() => Device = MelodyDevice.Create(options.Device, new MelodyDeviceOptions { IgnoresClaims = options.IsForced });
+    /// <param name="name">Its name, or <see langword="null"/> for the one of the options.</param>
+    public MelodyDevice Choose(string? name = null) => Device = MelodyDevice.Create(name ?? options.Device, CreateOptions());
 
     /// <summary>Writes a result of the command: the data, or the text that is made from it.</summary>
     public void Write<T>(T value, JsonTypeInfo<T> type, Func<T, string> getText) => WriteRaw((options.IsJson ? JsonSerializer.Serialize(value, type) : getText(value).TrimEnd()) + Environment.NewLine);
@@ -52,4 +51,6 @@ internal sealed class ToolRun(TextWriter output, TextWriter error, ToolOptions o
     }
 
     public ValueTask DisposeAsync() => Device?.DisposeAsync() ?? ValueTask.CompletedTask;
+
+    private MelodyDeviceOptions CreateOptions() => new() { IgnoresClaims = options.IsForced };
 }

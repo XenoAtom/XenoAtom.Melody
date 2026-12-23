@@ -15,6 +15,17 @@ namespace XenoAtom.Melody.Tool;
 /// <summary>Makes the text for a person from the data. What comes from a machine loses its control characters, which could change what the terminal shows.</summary>
 internal static partial class ToolText
 {
+    /// <summary>Reads the name of a level, as somebody writes it.</summary>
+    /// <param name="name">The name, or <see langword="null"/> for all messages.</param>
+    /// <exception cref="MelodyDeviceException">There is no such level.</exception>
+    public static LogLevel ParseLevel(string? name) => name switch
+    {
+        null => LogLevel.Trace,
+        "warning" => LogLevel.Warn,
+        _ when Enum.TryParse(name, ignoreCase: true, out LogLevel level) && Enum.IsDefined(level) => level,
+        _ => throw new MelodyDeviceException($"'{name}' is not a level.", "Use trace, debug, info, warning, error or fatal."),
+    };
+
     /// <summary>Removes what controls a terminal. Line breaks and tabs stay.</summary>
     public static string Clean(string text)
     {
@@ -27,13 +38,10 @@ internal static partial class ToolText
         if (devices.Length == 0) return "This PC knows no machine. The builder adds a virtual one when it starts it: 'dotnet run --project XenoAtom.Melody.Builder -- dev' in the folder src of Melody.";
         string text = FormatTable(["MACHINE", "TYPE", "STATUS", "ADDRESS", "VERSION", "USED BY"],
             devices.Select(static device => new[] { device.Name, device.Type, device.Status, device.Address, device.Version ?? "", device.ClaimedBy ?? "" }));
-        foreach (DeviceStatus device in devices)
-        {
-            if (device.Problem is { } problem) text += $"\n{problem}";
-            foreach (ServiceStatus service in device.Services ?? []) text += $"\n{device.Name}: {service.Id} does not run ({service.State}). See 'melody services why {service.Id} --device {device.Name}'.";
-        }
-        return Clean(text);
+        return Clean(string.Join('\n', [text, .. devices.SelectMany(GetProblems)]));
     }
+
+    public static string Format(MachineStart start) => Clean(string.Join('\n', [start.Status.IsOnline ? $"{start.Status.Name} runs, with Melody {start.Status.Version}." : $"{start.Status.Name}: {start.Status.Status}.", .. GetProblems(start.Status), Format(start.Messages)]));
 
     /// <summary>Gives a line for each machine: name, type, status and description. The target <c>ComputeAvailableDevices</c> of the SDK reads it.</summary>
     public static string FormatForMSBuild(DeviceStatus[] devices) => string.Join('\n', devices.Select(static device =>
@@ -174,6 +182,9 @@ internal static partial class ToolText
         if (first == "array") first = $"{GetTypeName(schema.TryGetProperty("items", out JsonElement items) ? items : null)}[]";
         return types.Length > 1 && types.Contains("null") ? $"{first}?" : first;
     }
+
+    private static IEnumerable<string> GetProblems(DeviceStatus device) =>
+        [.. device.Problem is { } problem ? [problem] : (string[])[], .. (device.Services ?? []).Select(service => $"{device.Name}: {service.Id} does not run ({service.State}). See 'melody services why {service.Id} --device {device.Name}'.")];
 
     private static string FormatTable(string[] header, IEnumerable<string[]> rows)
     {

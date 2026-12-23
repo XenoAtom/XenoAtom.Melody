@@ -105,7 +105,14 @@ public sealed class VmControlTests
         await machine.Server.StopAsync(new CancellationToken(canceled: true));
         await using MockQmpServer qemu = CreateQemu(process);
         await using MelodyDevice device = CreateVm(machine, qemu, process);
-        await device.ResetVmAsync(TestContext.CancellationToken);
+        using (var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken))
+        {
+            Task reset = device.ResetVmAsync(stop.Token);
+            while (_commands.IsEmpty) await Task.Delay(20, TestContext.CancellationToken);
+            Assert.IsFalse(reset.IsCompleted); // It waits for a machine that never answers.
+            await stop.CancelAsync();
+            await Assert.ThrowsAsync<Exception>(() => reset);
+        }
         await device.StopVmAsync(TestContext.CancellationToken);
         Assert.AreSequenceEqual(["system_reset", "quit"], _commands);
     }

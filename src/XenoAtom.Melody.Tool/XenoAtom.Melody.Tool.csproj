@@ -26,8 +26,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="XenoAtom.Melody.Tool.Tests" />
-    <PackageReference Include="Microsoft.Extensions.Hosting" />
-    <PackageReference Include="ModelContextProtocol" />
+    <PackageReference Include="ModelContextProtocol.Core" />
     <PackageReference Include="XenoAtom.CommandLine" />
     <ProjectReference Include="..\XenoAtom.Melody.Remote\XenoAtom.Melody.Remote.csproj" />
   </ItemGroup>

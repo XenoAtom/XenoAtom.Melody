@@ -182,15 +182,17 @@ public sealed partial class MelodyDevice
         if (!await WaitForEndAsync(vm, s_maxQuit, cancellationToken).ConfigureAwait(false)) throw new MelodyDeviceException("QEMU does not end.", $"End its process {vm.ProcessId}.");
     }
 
-    /// <summary>Starts a virtual machine again at once, as its reset button does. What was not written to the disk is lost.</summary>
-    /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>A task that ends when it starts again.</returns>
+    /// <summary>Starts a virtual machine again at once, as its reset button does, and waits until it answers. What was not written to the disk is lost.</summary>
+    /// <param name="cancellationToken">Stops to wait.</param>
+    /// <returns>How it has started.</returns>
+    /// <exception cref="JsonRpcException">The machine does not come back.</exception>
     /// <exception cref="MelodyDeviceException">It is not a virtual machine that runs on this PC, or somebody else has claimed it.</exception>
-    public async Task ResetVmAsync(CancellationToken cancellationToken = default)
+    public async Task<MachineStart> ResetVmAsync(CancellationToken cancellationToken = default)
     {
         GetVm();
-        await TryClaimAsync(cancellationToken).ConfigureAwait(false);
+        LogPosition? before = await TryClaimAsync(cancellationToken).ConfigureAwait(false) ? await GetLogPositionAsync(cancellationToken).ConfigureAwait(false) : null;
         await ControlAsync(static (qmp, token) => qmp.SystemResetAsync(token), cancellationToken).ConfigureAwait(false);
+        return await WaitForStartAsync(before, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Takes a picture of the screen of a virtual machine.</summary>

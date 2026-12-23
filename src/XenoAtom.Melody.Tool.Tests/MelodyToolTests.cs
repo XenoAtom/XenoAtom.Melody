@@ -200,11 +200,7 @@ public sealed partial class MelodyToolTests
     [TestMethod]
     public async Task EveryCommandThatATextNames_Exists()
     {
-        string source = GetSourceFolder();
-        string[] commands = [.. ((string[])["XenoAtom.Melody.Remote", "XenoAtom.Melody.Tool"])
-            .SelectMany(project => Directory.EnumerateFiles(Path.Combine(source, project), "*.cs"))
-            .SelectMany(static file => CommandInText().Matches(File.ReadAllText(file)))
-            .Select(static match => match.Groups[1].Value).Distinct().Order()];
+        string[] commands = GetNamedCommands(["XenoAtom.Melody.Remote", "XenoAtom.Melody.Tool"], CommandInText());
         Assert.IsGreaterThan(10, commands.Length);
         foreach (string command in commands)
         {
@@ -215,7 +211,13 @@ public sealed partial class MelodyToolTests
         }
     }
 
-    private static string GetSourceFolder([System.Runtime.CompilerServices.CallerFilePath] string path = "") => Path.GetDirectoryName(Path.GetDirectoryName(path)!)!;
+    /// <summary>Finds what the texts in the sources of some projects name: the last group of the expression.</summary>
+    internal static string[] GetNamedCommands(string[] projects, Regex expression) => [.. projects
+        .SelectMany(static project => Directory.EnumerateFiles(Path.Combine(GetSourceFolder(), project), "*.cs"))
+        .SelectMany(file => expression.Matches(File.ReadAllText(file)))
+        .Select(static match => match.Groups[^1].Value).Distinct().Order()];
+
+    internal static string GetSourceFolder([System.Runtime.CompilerServices.CallerFilePath] string path = "") => Path.GetDirectoryName(Path.GetDirectoryName(path)!)!;
 
     [GeneratedRegex(@"'melody ([a-z]+(?: [a-z]+)?)")]
     private static partial Regex CommandInText();

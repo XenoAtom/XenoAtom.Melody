@@ -63,6 +63,13 @@ public sealed partial class MelodyDevice
         return new LogPosition(boot, entries.Length == 0 ? 0 : entries.Max(static entry => entry.Id)); // The latest one can have been stored before others.
     }
 
+    /// <summary>Gets what a service, and System about it, have written after a place in the log.</summary>
+    private async Task<LogEntry[]> ReadNewMessagesAsync(string service, LogPosition after, CancellationToken cancellationToken)
+    {
+        (DateTimeOffset boot, LogEntry[] messages) = await TryReadBootAsync(cancellationToken).ConfigureAwait(false);
+        return [.. messages.Where(entry => (boot != after.Boot || entry.Id > after.Id) && IsAbout(entry, service)).TakeLast(MaxChangeMessages)];
+    }
+
     private static bool IsAbout(LogEntry entry, string service) => entry.Component == service || (entry.Component == SystemComponent && entry.Text.Contains(service, StringComparison.Ordinal));
 
     private static bool IsLost(JsonRpcException exception) => exception.Code is JsonRpcErrorCodes.Unavailable or JsonRpcErrorCodes.DeadlineExceeded or JsonRpcErrorCodes.Exhausted;
@@ -129,14 +136,14 @@ public sealed partial class MelodyDevice
                     if (given.Add(entries.Current)) yield return (boot, entries.Current);
                 }
             }
-            boots = await WaitForLogAsync(cancellationToken).ConfigureAwait(false);
+            boots = await WaitForLogAsync(s_maxAbsenceOfSystem, cancellationToken).ConfigureAwait(false);
         }
     }
 
     /// <summary>Gets the boots that the log knows, the current one first.</summary>
     private Task<LogBoot[]> ReadBootsAsync(CancellationToken cancellationToken) => ReadAllAsync(Open<ILog>().ListBootsAsync(cancellationToken));
 
-    private async Task<LogBoot[]> WaitForLogAsync(CancellationToken cancellationToken)
+    private async Task<LogBoot[]> WaitForLogAsync(TimeSpan maxTime, CancellationToken cancellationToken)
     {
         long start = TimeProvider.System.GetTimestamp();
         while (true)
@@ -146,7 +153,7 @@ public sealed partial class MelodyDevice
             {
                 return await ReadBootsAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (JsonRpcException exception) when (IsLost(exception) && TimeProvider.System.GetElapsedTime(start) < s_maxAbsenceOfSystem)
+            catch (JsonRpcException exception) when (IsLost(exception) && TimeProvider.System.GetElapsedTime(start) < maxTime)
             {
             }
         }

@@ -63,7 +63,11 @@ internal sealed class FakeServices(FakeLog log) : IServices
         return Record("power off");
     }
 
-    public Task RebootAsync(CancellationToken cancellationToken) => Record("reboot");
+    public Task RebootAsync(CancellationToken cancellationToken)
+    {
+        log.Restart(keepsMessages: false);
+        return Record("reboot");
+    }
 
     private Task Record(string call)
     {

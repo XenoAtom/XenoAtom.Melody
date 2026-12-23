@@ -50,7 +50,8 @@ public sealed record ContractParameter(string Name, bool IsRequired, string? Des
 /// <summary>The answer of a method that was called by its name.</summary>
 /// <param name="Values">The answer, the values of a stream, or nothing for a method without an answer.</param>
 /// <param name="HasMore">Whether the stream had not ended.</param>
-public sealed record ContractAnswer(JsonElement[] Values, bool HasMore);
+/// <param name="Messages">What the service has written to the log meanwhile, when the method can change something.</param>
+public sealed record ContractAnswer(JsonElement[] Values, bool HasMore, LogEntry[] Messages);
 
 public sealed partial class MelodyDevice
 {
@@ -88,15 +89,25 @@ public sealed partial class MelodyDevice
             $"{contract} {description.Version} has no method '{method[(method.IndexOf('/') + 1)..]}'. It has: {string.Join(", ", description.Methods.Select(static method => method.Name[(method.Name.IndexOf('/') + 1)..]))}.",
             $"'melody contracts {contract}' shows the parameters of each method.");
 
+        // A stream only gives what is there. So everything else that does not say that it only reads can change something.
+        bool canChange = found is { IsIdempotent: false, Kind: not ContractMethodKind.Stream };
+        LogPosition? before = null;
+        if (canChange)
+        {
+            await ClaimAsync(cancellationToken).ConfigureAwait(false);
+            before = await GetLogPositionAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         JsonRpcDynamicClient client = OpenDynamic(contract, version);
         var dynamicMethod = new JsonRpcDynamicMethod(found.Name) { IsIdempotent = found.IsIdempotent, Deadline = found.DeadlineSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null };
         switch (found.Kind)
         {
             case ContractMethodKind.OneWay:
                 await client.SendOneWayAsync(dynamicMethod, parameters, cancellationToken).ConfigureAwait(false);
-                return new ContractAnswer([], false);
+                return new ContractAnswer([], false, await ReadMessagesAsync().ConfigureAwait(false));
             case ContractMethodKind.Call:
-                return new ContractAnswer([await client.CallAsync(dynamicMethod, parameters, cancellationToken).ConfigureAwait(false)], false);
+                JsonElement answer = await client.CallAsync(dynamicMethod, parameters, cancellationToken).ConfigureAwait(false);
+                return new ContractAnswer([answer], false, await ReadMessagesAsync().ConfigureAwait(false));
         }
 
         var values = new List<JsonElement>();
@@ -106,14 +117,28 @@ public sealed partial class MelodyDevice
         {
             await foreach (JsonElement value in client.StreamAsync(dynamicMethod, parameters, time.Token).ConfigureAwait(false))
             {
-                if (values.Count == maxValues) return new ContractAnswer([.. values], true);
+                if (values.Count == maxValues) return new ContractAnswer([.. values], true, []);
                 values.Add(value);
             }
-            return new ContractAnswer([.. values], false);
+            return new ContractAnswer([.. values], false, []);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return new ContractAnswer([.. values], true);
+            return new ContractAnswer([.. values], true, []);
+        }
+
+        async Task<LogEntry[]> ReadMessagesAsync()
+        {
+            if (before is null) return [];
+            try
+            {
+                ContractInfo[] contracts = await Open<IServices>().ListContractsAsync(cancellationToken).ConfigureAwait(false);
+                return Array.Find(contracts, info => info.Name == contract) is { } info ? await ReadNewMessagesAsync(info.Provider, before, cancellationToken).ConfigureAwait(false) : [];
+            }
+            catch (JsonRpcException)
+            {
+                return []; // The method has worked. It may have stopped the machine.
+            }
         }
     }
 
