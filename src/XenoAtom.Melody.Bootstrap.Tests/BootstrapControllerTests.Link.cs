@@ -51,6 +51,51 @@ public sealed partial class BootstrapControllerTests
         Assert.AreEqual("added", boot.Store.LoadBootRecord(out _).ConfirmedGenerationId);
     }
 
+    // It was added while System ran, and is only complete together with its framework.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task System_can_ask_for_a_generation_with_a_new_framework(bool fails)
+    {
+        using var logs = new TestLog();
+        await using var boot = new CopyBoot("melody.copy=A");
+        int shown = 0;
+        boot.Platform.OnShowAddedFrameworks = () =>
+        {
+            shown++;
+            Assert.HasCount(1, boot.Platform.LaunchedGenerations);
+            Assert.IsNull(boot.Controller.ActiveGenerationId, "Nothing uses the folder of the frameworks.");
+            if (fails) throw new IOException("The kernel has refused it.");
+            InstallFakeGeneration(boot.Store, "added");
+        };
+        boot.Platform.OnLaunchSystem = (id, _) => boot.Platform.LaunchedGenerations.Count == 1
+            ? new FakeSystemHandle(99, id, becomesReady: true, asks: new(SystemMessageKind.Restart, "added"))
+            : new FakeSystemHandle(100, id, becomesReady: true, onAfterReady: () => boot.Controller.RequestShutdown());
+
+        await boot.RunAsync("");
+
+        Assert.AreEqual(1, shown);
+        CollectionAssert.AreEqual(new[] { "os-1", fails ? "os-1" : "added" }, boot.Platform.LaunchedGenerations);
+        Assert.AreEqual(fails, SystemLog.FormatRecent(100).Contains("Generation 'added' cannot start, so generation 'os-1' starts again", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task System_can_ask_for_its_own_generation_again()
+    {
+        using var logs = new TestLog();
+        await using var boot = new CopyBoot("melody.copy=A");
+        boot.Store.RecordLaunchFailure("os-1", "ended");
+        boot.Store.RecordLaunchFailure("os-1", "ended");
+        boot.Platform.OnLaunchSystem = (id, _) => boot.Platform.LaunchedGenerations.Count == 1
+            ? new FakeSystemHandle(99, id, becomesReady: false) { IsAlive = true }.With(new(SystemMessageKind.Restart, id))
+            : new FakeSystemHandle(100, id, becomesReady: false);
+
+        // Without the failures before, it gets three more attempts.
+        await boot.RunAsync("poweroff\n");
+
+        Assert.HasCount(4, boot.Platform.LaunchedGenerations);
+    }
+
     [TestMethod]
     [DataRow("missing")]
     [DataRow("incomplete")]

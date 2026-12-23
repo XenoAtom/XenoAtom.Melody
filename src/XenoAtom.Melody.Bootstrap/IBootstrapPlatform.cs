@@ -140,6 +140,14 @@ public interface IBootstrapPlatform
     /// <summary>Executes the isolated offline build worker to build and install <paramref name="generationId"/>.</summary>
     Task<BuildWorkerResult> RunBuildAsync(string generationId, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Shows the shared frameworks that were added to <c>/melody</c> since it was mounted. A generation can need one, and is only complete
+    /// with it. No Stage 2 runs meanwhile.
+    /// </summary>
+    void ShowAddedFrameworks()
+    {
+    }
+
     /// <summary>Launches Stage 2 (<c>XenoAtom.Melody.System.dll</c>) for an exact immutable generation.</summary>
     ISystemProcessHandle LaunchSystem(string generationId, string generationDirectory, BootConfig config);
 

@@ -68,10 +68,14 @@ internal static class ServiceParser
             else if (Is(attribute.AttributeClass, "SetsConditionAttribute") && !sets.Contains(name)) sets.Add(name);
         }
 
+        // The build checks the names when it writes service.json.
+        IEnumerable<SettingModel> settings = type.GetAttributes().Where(static attribute => Is(attribute.AttributeClass, "UseSettingAttribute"))
+            .Select(static attribute => new SettingModel(GetName(attribute) ?? "", attribute.NamedArguments.FirstOrDefault(static argument => argument.Key == "Default").Value.Value as string));
+
         if (!isValid) return null;
         string fullName = type.ToDisplayString(s_fullName);
         string infoName = fullName.Replace("global::", "").Replace("@", "").Replace('.', '_') + "Info";
-        return new ServiceModel(fullName, infoName, id, new(parameters.ToImmutable()), new(provides.ToImmutable()), new(sets.ToImmutable()), FindAttribute(type, "UseStateDirectoryAttribute") is not null);
+        return new ServiceModel(fullName, infoName, id, new(parameters.ToImmutable()), new(provides.ToImmutable()), new(sets.ToImmutable()), FindAttribute(type, "UseStateDirectoryAttribute") is not null, new([.. settings]));
     }
 
     /// <summary>Gets the constructor that creates the service, or <see langword="null"/> if it is not clear which one.</summary>

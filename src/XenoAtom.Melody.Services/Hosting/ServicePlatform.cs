@@ -6,6 +6,7 @@ using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
 using XenoAtom.Linux.Net;
 using XenoAtom.Logging;
+using XenoAtom.Melody.Services.Generated;
 
 namespace XenoAtom.Melody.Services;
 
@@ -14,6 +15,9 @@ internal abstract class ServicePlatform
 {
     /// <summary>Gets the clock whose timers fire on the loop.</summary>
     internal virtual TimeProvider GetTime(ServiceLoop loop) => loop.Time;
+
+    /// <summary>Creates the service.</summary>
+    internal virtual object CreateService(MelodyServiceInfo service, ServiceContext context) => service.CreateService(context);
 
     /// <summary>Creates the transport of a connection that came with a message.</summary>
     /// <param name="loop">The loop that reads.</param>

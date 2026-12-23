@@ -14,6 +14,7 @@
 - **`XenoAtom.Melody.Services`** (+ `.Generators`, `.Testing`) & **`XenoAtom.Melody.Sdk`** — [Services in C#](doc/02-services/01-writing-a-service.md): an interface is the contract, a class is the service, the build writes its manifest, and a normal test runs it, also on Windows. The calls use `XenoAtom.JsonRpc`. `samples/Clock` is an example. `XenoAtom.Melody.Image` says which services an image has and [what each one can get](doc/02-services/02-service-manager.md).
 - **`XenoAtom.Melody.CrashService`** — Service that [receives and keeps the crashes](doc/01-design/02-boot-and-self-hosting.md#crash-service) of all processes and of the kernel. It is not in the image yet.
 - **`XenoAtom.Melody.LogService`** — The service `melody.log`, which [stores the log](doc/01-design/02-boot-and-self-hosting.md#log-service) of PID 1, Stage 2 and the kernel in SQLite, across restarts.
+- **`XenoAtom.Melody.NetworkService`** & **`XenoAtom.Melody.TimeService`** — Services that [give the network cards an address and set the clock](doc/02-services/03-network-and-time.md), with DHCP and SNTP clients of their own.
 - **`XenoAtom.Melody.StorageService`** — Service that will [prepare the disk of Melody](doc/01-design/02-boot-and-self-hosting.md#preparing-a-disk) in the place of PID 1, and never erases data without permission. It is not in the image yet.
 - **`XenoAtom.Melody.DevicesService`** — Service that will [find the devices, load their drivers and decide who can open them](doc/01-design/02-boot-and-self-hosting.md#devices-service) in the place of PID 1. It is not in the image yet.
 - **`XenoAtom.Melody.Graphics`** — Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain` cross-host baseline, qualified `GbmVulkanSwapchain` zero-copy `dma-buf` path, interactive V1 diagnostic console UI, and V1b client surface protocol).
@@ -40,6 +41,7 @@ Useful flags:
 - `--gpu sw|venus|auto` — select portable `virtio-gpu-pci` + Lavapipe (`sw`, default), Linux QEMU `virtio-gpu-gl-pci` + Mesa Venus (`venus`), or host-probed `auto`
 - `--hw-gpu` — include bare-metal GPU kernel modules (`drm-hw`: `i915`, `xe`, `amdgpu`, `nouveau`, ARM64 SoC GPUs), bare-metal Vulkan ICDs, and pinned `/lib/firmware` GPU microcode
 - `--verbose-kernel` — print full Linux kernel `dmesg` boot output to serial instead of `loglevel=3`
+- `--network none|pc|full` — what the VM reaches: nothing (no network card), only the PC reaches the VM, or everything that the PC reaches (`full`, default). See [Network of a VM](doc/01-design/06-build-qemu-and-mcp.md#network-of-a-vm)
 - `--headless` — run without a GUI window (also auto-enabled on Linux when `DISPLAY`/`WAYLAND_DISPLAY` are unset)
 - `--arch aarch64` — target ARM64 instead of `x86_64`
 

@@ -14,6 +14,6 @@ using XenoAtom.Melody.Services;
 
 // Two probes that try the same: the first one has nothing, and the second one everything that a test asks for.
 [assembly: Grant("test.probe", Uid = 992)]
-[assembly: Grant("test.granted", Uid = 993, Contracts = ["melody.services"], Devices = ["input"], KernelRights = [KernelRight.SetTime], ListenPorts = [8080])]
+[assembly: Grant("test.granted", Uid = 993, Contracts = ["melody.services"], Devices = ["input"], KernelRights = [KernelRight.SetTime], ListenPorts = [53, 8080])]
 
 [assembly: Grant("test.failing", Uid = 994)]

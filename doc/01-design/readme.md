@@ -38,7 +38,7 @@ flowchart TB
 | DRM/KMS + Vulkan + keyboard/pointer; software baseline + HW/Venus zero-copy scanout | Universal host-GPU acceleration on Windows/macOS; full desktop/Wayland/X11 |
 | Capability broker, enforced sandbox, bounded IPC; measured shared-memory prototype | Claims of complete Linux object-capability isolation or revocable raw FDs |
 | Standalone UEFI disk boot (x64 verified; full ARM64 guest pending) | Secure Boot chain, automatic kernel updates, proprietary GPU support |
-| Loopback and offline operation; QMP/MCP development tools | DHCP/DNS management, external networking, Wi-Fi, audio, Bluetooth |
+| Ethernet with DHCP, the time of the network, and offline operation; QMP/MCP development tools | Wi-Fi, VPN, firewall, audio, Bluetooth |
 
 Kernel version alone is insufficient. The selected distro artifact must pass the feature checks in [02](02-boot-and-self-hosting.md). Unresolved delivery gates are tracked in [07](07-open-questions.md); they cannot be hidden behind fallback claims.
 

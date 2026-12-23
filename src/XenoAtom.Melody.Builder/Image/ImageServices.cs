@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using XenoAtom.Logging;
 using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Builder.Image;
@@ -18,9 +19,15 @@ internal sealed record ImageServices(BootPlan Plan, ServicePolicy Policy, IReadO
     /// <summary>Reads what was built, and checks it.</summary>
     /// <param name="images">The images, each one after those that it extends.</param>
     /// <param name="serviceDirectories">The folder with the published files of each service.</param>
+    /// <param name="logger">Hears what the image does without.</param>
+    /// <param name="cancellationToken">Ends the process that asks for the last commit.</param>
     /// <exception cref="InvalidDataException">The image has mistakes. The message has all of them.</exception>
-    internal static ImageServices Read(IEnumerable<ImageProject> images, IEnumerable<string> serviceDirectories) =>
-        Create(images.Aggregate(new ImageDeclaration(), static (image, extension) => image.Add(ImageDeclarationReader.Read(extension.AssemblyPath))), serviceDirectories);
+    internal static async Task<ImageServices> ReadAsync(IReadOnlyList<ImageProject> images, IEnumerable<string> serviceDirectories, Logger logger, CancellationToken cancellationToken)
+    {
+        ImageServices services = Create(images.Aggregate(new ImageDeclaration(), static (image, extension) => image.Add(ImageDeclarationReader.Read(extension.AssemblyPath))), serviceDirectories);
+        DateTimeOffset time = await SourceTime.ReadAsync(images[^1].Path, Environment.GetEnvironmentVariable(SourceTime.Variable), logger, cancellationToken).ConfigureAwait(false);
+        return services with { Plan = services.Plan with { ImageTime = time } };
+    }
 
     /// <summary>Makes the plan of an image, and checks it.</summary>
     /// <param name="image">The targets and the grants.</param>

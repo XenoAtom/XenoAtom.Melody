@@ -73,6 +73,7 @@ public static class Program
         try
         {
             _ = SystemTestCrash.CrashWhenReadyAsync(bootConfig, generationId, () => services.IsConfirmed, services.KillLogService, services.Freeze, host.ShutdownToken);
+            _ = SystemTestCrash.SendSignalsAsync(bootConfig, generationId, SystemTestCrash.SignalDirectory, services.SendSignal, host.ShutdownToken);
             await SystemTestCrash.HangAtStartAsync(bootConfig, generationId, host.ShutdownToken).ConfigureAwait(false);
             end = await RunHostAsync(host).ConfigureAwait(false);
         }
@@ -84,7 +85,7 @@ public static class Program
         // PID 1 ends what is left of this process, so nothing may follow.
         SystemMessage? message = end switch
         {
-            SystemEnd.Restart => new(SystemMessageKind.Restart, generationId),
+            SystemEnd.Restart => new(SystemMessageKind.Restart, services.NextGeneration ?? generationId),
             SystemEnd.Reboot => new(SystemMessageKind.Reboot),
             SystemEnd.PowerOff => new(SystemMessageKind.PowerOff),
             _ => null,

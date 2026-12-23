@@ -2,9 +2,11 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
+using XenoAtom.Linux.Process;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
@@ -34,12 +36,17 @@ internal sealed class SystemServices
     private readonly KeptDescriptors _kept = new();
     private readonly SystemReporter _reporter;
     private readonly SystemLink? _link;
+    private readonly ServiceSettings _settings;
     private readonly Action<SystemEnd> _end;
+    private readonly GenerationStore _generations;
     private RpcPort? _port;
+    private volatile string? _nextGeneration;
 
-    private SystemServices(LaunchSettings settings, TimeSpan confirmAfter, SystemLink? link, Action<SystemEnd> end)
+    private SystemServices(LaunchSettings settings, GenerationStore generations, TimeSpan confirmAfter, SystemLink? link, Action<SystemEnd> end)
     {
         _link = link;
+        _settings = settings.ServiceSettings;
+        _generations = generations;
         // Whoever ends System may wait for a lock, and the loop goes on meanwhile.
         _end = reason => Task.Run(() => end(reason));
         ServiceSockets sockets = new LinuxSockets();
@@ -66,7 +73,8 @@ internal sealed class SystemServices
         string folder = AppContext.BaseDirectory;
         var plan = new BootPlan { DefaultTarget = "none", Targets = new(StringComparer.Ordinal) { ["none"] = new() }, Services = [] };
         var policy = new ServicePolicy { Rules = [] };
-        if (FindServices(folder, SystemUpdate.OpenGenerations()) is { } found)
+        GenerationStore generations = SystemUpdate.OpenGenerations();
+        if (FindServices(folder, generations) is { } found)
         {
             folder = found;
             plan = BootPlan.Parse(await File.ReadAllBytesAsync(Path.Combine(folder, BootPlan.FileName)).ConfigureAwait(false));
@@ -78,9 +86,11 @@ internal sealed class SystemServices
         }
 
         string bootId = (await File.ReadAllTextAsync("/proc/sys/kernel/random/boot_id").ConfigureAwait(false)).Trim();
-        PrepareKernel();
+        PrepareKernel(config);
+        foreach (string parameter in config.IgnoredParameters) Log.Warn($"The kernel parameter '{parameter}' has no effect, because it is not valid.");
+        ServiceSettings settings = ServiceSettings.Load(plan, config.Settings, ServiceSettings.FilePath);
 
-        var services = new SystemServices(new LaunchSettings(plan, policy, folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), config.ConfirmPeriod, link, end);
+        var services = new SystemServices(new LaunchSettings(plan, policy, settings, folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), generations, config.ConfirmPeriod, link, end);
         await services._manager.Loop.InvokeAsync(() =>
         {
             services.Start(GetTarget(config, plan));
@@ -111,11 +121,33 @@ internal sealed class SystemServices
     /// <summary>Gets whether PID 1 knows that the generation works.</summary>
     internal bool IsConfirmed => _reporter.IsReadySent;
 
+    /// <summary>Gets the generation that starts after <see cref="SystemEnd.Restart"/>, or <see langword="null"/> when nobody has asked for one.</summary>
+    internal string? NextGeneration => _nextGeneration;
+
     /// <summary>What System does besides the services works. PID 1 confirms the generation a while later, when nothing has failed until then.</summary>
     internal void SetHostReady() => _manager.Loop.Post(static state => ((SystemReporter)state!).SetHostReady(), _reporter);
 
     /// <summary>Kills the log service, to test that it starts again.</summary>
     internal void KillLogService() => _manager.Loop.Post(static state => ((ServiceManager)state!).GetReadyProcess(ServiceStopOrder.LogService)?.Kill(), _manager);
+
+    /// <summary>Sends a signal to the process of a service, to test what happens when it dies or hangs.</summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="signal">The number of the signal.</param>
+    internal void SendSignal(string service, int signal) => _manager.Loop.Post(_ =>
+    {
+        int? processId = Array.Find(_manager.List(), status => status.Id == service)?.ProcessId;
+        LinuxError error = processId is { } id ? Send(id, signal) : LinuxError.NoSuchProcess;
+        if (error != LinuxError.None) Log.Warn($"The signal {signal} does not reach {service}: {error}.");
+
+        static LinuxError Send(int processId, int signal)
+        {
+            LinuxResult<OwnedFd> opened = PidFd.Open(processId);
+            if (opened.IsError) return opened.Error;
+            using OwnedFd process = opened.Value;
+            using FdLease lease = process.Borrow();
+            return PidFd.SendSignal(lease.Fd, signal).Error;
+        }
+    }, null);
 
     /// <summary>Blocks the loop for ever, to test that PID 1 notices it.</summary>
     internal void Freeze() => _manager.Loop.Post(static _ => Thread.Sleep(Timeout.Infinite), null);
@@ -133,10 +165,12 @@ internal sealed class SystemServices
     /// <summary>On the loop.</summary>
     private void Start(string target)
     {
-        _broker.Provide<IServices>(new ServicesService(_manager, _broker, (isRestart, by) =>
+        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, _generations, (message, by) =>
         {
-            Log.Info($"{by} {(isRestart ? "restarts the machine" : "switches the machine off")}.");
-            _end(isRestart ? SystemEnd.Reboot : SystemEnd.PowerOff);
+            Log.Info($"{by} has asked for: {message.ToString()}.");
+            // Only the first end counts, so this is the generation of that one.
+            if (message.Kind == SystemMessageKind.Restart) _nextGeneration ??= message.Generation;
+            _end(message.Kind switch { SystemMessageKind.Restart => SystemEnd.Restart, SystemMessageKind.Reboot => SystemEnd.Reboot, _ => SystemEnd.PowerOff });
         }));
         _manager.Changed += () => _kept.CloseUnused(_manager.List());
         _manager.StartTarget(target);
@@ -176,12 +210,13 @@ internal sealed class SystemServices
         return plan.DefaultTarget;
     }
 
-    private static void PrepareKernel()
+    private static void PrepareKernel(BootConfig config)
     {
         try
         {
             ProcessLimits.RaiseOpenFiles(MaxOpenFiles);
             ServiceNetwork.AllowLowPorts();
+            LinuxProcess.SetHostName(Encoding.UTF8.GetBytes(config.MachineName)).ThrowIfError("sethostname"); // Each service starts with a copy of it.
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or LinuxException)
         {
@@ -196,7 +231,7 @@ internal sealed class SystemServices
         try
         {
             var developer = new BrokerClient("melody.developer", 0, null);
-            OwnedFd device = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, System.Text.Encoding.UTF8.GetBytes(path), OpenHow.Create(OpenFlags.ReadWrite | OpenFlags.CloExec | OpenFlags.NonBlocking, resolve: ResolveFlags.NoMagicLinks)).ThrowIfError($"open {path}");
+            OwnedFd device = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), OpenHow.Create(OpenFlags.ReadWrite | OpenFlags.CloExec | OpenFlags.NonBlocking, resolve: ResolveFlags.NoMagicLinks)).ThrowIfError($"open {path}");
             _port = RpcPort.Start(device, (contract, major, end) => _manager.Loop.Post(_ => _broker.Open(developer, contract, major, end), null));
             Log.Info("A PC can call the services over the development port.");
         }

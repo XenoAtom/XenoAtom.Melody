@@ -58,7 +58,8 @@ public sealed class ServiceManifestTests
             ],
             "kernel": [
               "read-kernel-log",
-              "set-time"
+              "set-time",
+              "manage-network"
             ],
             "programs": [
               "mkfs.fat"
@@ -75,6 +76,13 @@ public sealed class ServiceManifestTests
           ],
           "sets": [
             "clock.synchronized"
+          ],
+          "settings": [
+            {
+              "name": "servers",
+              "description": "Time servers",
+              "default": ""
+            }
           ],
           "limits": {
             "memoryMiB": 64,
@@ -117,7 +125,7 @@ public sealed class ServiceManifestTests
         Assert.AreEqual(new ContractVersion(2, 3), manifest.Provides[0].Version);
         Assert.AreEqual(PermissionLevel.Restricted, manifest.Provides[0].Permissions["set"]);
         Assert.IsTrue(manifest.Use.Contracts[0].IsOptional);
-        CollectionAssert.AreEqual(new[] { KernelRight.ReadKernelLog, KernelRight.SetTime }, manifest.Use.Kernel);
+        CollectionAssert.AreEqual(new[] { KernelRight.ReadKernelLog, KernelRight.SetTime, KernelRight.ManageNetwork }, manifest.Use.Kernel);
         CollectionAssert.AreEqual(new[] { "mkfs.fat" }, manifest.Use.Programs);
         CollectionAssert.AreEqual(new[] { 443 }, manifest.Use.Network!.Listen);
         Assert.AreEqual(64, manifest.Limits.MemoryMiB);
@@ -168,6 +176,9 @@ public sealed class ServiceManifestTests
     [DataRow("[\n    \"network.online\"\n  ]", "[null]", "'' is not a valid name.")]
     [DataRow("\"sha256:6b1f\"", "null", "A value is null.")]
     [DataRow("\"class\": \"input\"", "\"class\": null", "A value is null.")]
+    [DataRow("\"name\": \"servers\"", "\"name\": \"\"", "'' is not the name of a setting.")]
+    [DataRow("\"description\": \"Time servers\"", "\"description\": null", "The setting 'servers' has no description.")]
+    [DataRow("\"default\": \"\"", "\"default\": \"\\u0000\"", "The setting 'servers' has a default value that has a line break or another control character.")]
     public void WrongFile_IsRefusedWithTheReason(string text, string replacement, string message)
     {
         string json = Large.ReplaceLineEndings("\n");

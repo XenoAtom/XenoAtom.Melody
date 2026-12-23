@@ -9,6 +9,8 @@
     <File Path="../doc/01-design/05-graphics-and-runtime.md" />
     <File Path="../doc/01-design/06-build-qemu-and-mcp.md" />
     <File Path="../doc/01-design/07-open-questions.md" />
+    <File Path="../doc/02-services/01-writing-a-service.md" />
+    <File Path="../doc/02-services/03-network-and-time.md" />
   </Folder>
   <Folder Name="/general/">
     <File Path="../.editorconfig" />
@@ -52,6 +54,10 @@
   <Project Path="XenoAtom.Melody.CrashService.Tests/XenoAtom.Melody.CrashService.Tests.csproj" />
   <Project Path="XenoAtom.Melody.LogService/XenoAtom.Melody.LogService.csproj" />
   <Project Path="XenoAtom.Melody.LogService.Tests/XenoAtom.Melody.LogService.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.NetworkService/XenoAtom.Melody.NetworkService.csproj" />
+  <Project Path="XenoAtom.Melody.NetworkService.Tests/XenoAtom.Melody.NetworkService.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.TimeService/XenoAtom.Melody.TimeService.csproj" />
+  <Project Path="XenoAtom.Melody.TimeService.Tests/XenoAtom.Melody.TimeService.Tests.csproj" />
   <Project Path="XenoAtom.Melody.StorageService/XenoAtom.Melody.StorageService.csproj" />
   <Project Path="XenoAtom.Melody.StorageService.Tests/XenoAtom.Melody.StorageService.Tests.csproj" />
   <Project Path="XenoAtom.Melody.DevicesService/XenoAtom.Melody.DevicesService.csproj" />

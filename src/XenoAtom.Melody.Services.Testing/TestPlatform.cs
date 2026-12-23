@@ -5,6 +5,7 @@
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
 using XenoAtom.Logging;
+using XenoAtom.Melody.Services.Generated;
 
 namespace XenoAtom.Melody.Services.Testing;
 
@@ -12,12 +13,15 @@ namespace XenoAtom.Melody.Services.Testing;
 /// <param name="descriptors">The descriptors of the machine.</param>
 /// <param name="output">Where the messages go.</param>
 /// <param name="time">The clock, or <see langword="null"/>.</param>
-internal sealed class TestPlatform(TestDescriptors descriptors, TestOutput output, TimeProvider? time) : ServicePlatform
+/// <param name="create">Creates the service, or <see langword="null"/>.</param>
+internal sealed class TestPlatform(TestDescriptors descriptors, TestOutput output, TimeProvider? time, Func<ServiceContext, object>? create = null) : ServicePlatform
 {
     private readonly Lock _gate = new();
     private readonly List<IJsonRpcTransport> _transports = [];
 
     internal override TimeProvider GetTime(ServiceLoop loop) => time is null ? loop.Time : new TestTime(loop, time);
+
+    internal override object CreateService(MelodyServiceInfo service, ServiceContext context) => create?.Invoke(context) ?? service.CreateService(context);
 
     internal override IJsonRpcTransport CreateTransport(ServiceLoop loop, OwnedFd connection, int maxAttachments) => Add(descriptors.Take(connection));
 

@@ -23,6 +23,10 @@
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="XenoAtom.Linux.Tests" />
+  </ItemGroup>
+
   <PropertyGroup>
     <_NativeShimDir>$(MSBuildThisFileDirectory)..\native\xenoatom_linux</_NativeShimDir>
     <_NativeShimSourceFile>$(_NativeShimDir)\xenoatom_linux.c</_NativeShimSourceFile>

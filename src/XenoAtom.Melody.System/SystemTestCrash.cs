@@ -12,12 +12,15 @@ namespace XenoAtom.Melody.SystemHost;
 /// the crash and starts Stage 2 again or goes back to the previous generation. With <c>system-hang</c> it waits instead, to check that
 /// PID 1 stops a Stage 2 that does not get ready, and with <c>system-freeze</c> it says nothing to PID 1 any more. With <c>log-service</c> it kills the log service, to check that Stage 2 starts it again,
 /// with <c>kernel</c> it brings the kernel down, to check that the next boot has the reason, and with <c>update-1</c> to <c>update-6</c>
-/// it stops an update after one of its steps, to cut the power there.
+/// it stops an update after one of its steps, to cut the power there. With <c>service-signals</c>, a test says itself which service dies or hangs, and when.
 /// </summary>
 internal static class SystemTestCrash
 {
     // On a tmpfs, so a new boot crashes again.
     internal const string MarkerPath = "/run/melody-test-crash";
+
+    /// <summary>The state directory of a service of the test image. A file <c>melody.time.kill</c> or <c>melody.time.stop</c> in it is a signal for that service.</summary>
+    internal const string SignalDirectory = "/melody/state/test.granted";
 
     private static readonly Logger Log = LogManager.GetLogger("system");
 
@@ -79,6 +82,39 @@ internal static class SystemTestCrash
             default:
                 Crash("system-ready");
                 break;
+        }
+    }
+
+    /// <summary>
+    /// Sends the signals that a test asks for with files in <paramref name="directory"/>, if <c>service-signals</c> asks for it.
+    /// </summary>
+    public static async Task SendSignalsAsync(BootConfig config, string generationId, string directory, Action<string, int> send, CancellationToken cancellationToken)
+    {
+        if (!IsAsked(config, "service-signals", generationId)) return;
+        while (true)
+        {
+            try
+            {
+                foreach (string path in Directory.Exists(directory) ? Directory.GetFiles(directory) : [])
+                {
+                    int signal = Path.GetExtension(path) switch { ".kill" => 9 /* SIGKILL */, ".stop" => 19 /* SIGSTOP */, _ => 0 };
+                    if (signal == 0) continue;
+                    File.Delete(path);
+                    string service = Path.GetFileNameWithoutExtension(path);
+                    Log.Warn($"Sending the signal {signal} to {service} as melody.test_crash=service-signals asks.");
+                    send(service, signal);
+                }
+                await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                Log.Error(exception, $"The signals of the test cannot be read from {directory}.");
+                return;
+            }
         }
     }
 

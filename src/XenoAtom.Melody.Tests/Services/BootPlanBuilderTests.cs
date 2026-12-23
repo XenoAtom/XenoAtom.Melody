@@ -20,7 +20,8 @@ public sealed class BootPlanBuilderTests
         (ImageDeclaration image, ServiceEntry[] services) = GetTwelveServices();
         BootPlanResult result = BootPlanBuilder.Build(image, services.Reverse());
         Assert.IsEmpty(result.Errors);
-        string json = name == BootPlan.FileName ? result.Plan!.ToJson() : result.Policy!.ToJson();
+        BootPlan plan = result.Plan! with { ImageTime = new(2026, 12, 23, 4, 13, 19, TimeSpan.Zero) };
+        string json = name == BootPlan.FileName ? plan.ToJson() : result.Policy!.ToJson();
 
         string file = $"twelve.{name}";
         if (Environment.GetEnvironmentVariable("MELODY_UPDATE_EXPECTED") == "1") File.WriteAllText(Path.Combine(GetFolder(), file), json);
@@ -38,6 +39,7 @@ public sealed class BootPlanBuilderTests
 
         Assert.IsEmpty(result.Errors);
         Assert.IsEmpty(BootPlan.Parse(Encoding.UTF8.GetBytes(result.Plan!.ToJson())).Services);
+        Assert.AreEqual(DateTimeOffset.UnixEpoch, BootPlan.Parse("""{ "format": 1, "defaultTarget": "rescue", "targets": { "rescue": { "services": [] } }, "services": [] }"""u8).ImageTime);
         Assert.IsEmpty(ServicePolicy.Parse(Encoding.UTF8.GetBytes(result.Policy!.ToJson())).Rules);
     }
 
@@ -179,6 +181,38 @@ public sealed class BootPlanBuilderTests
     }
 
     [TestMethod]
+    public void Settings_OfTheImage_AreInThePlanAndTheLastOneCounts()
+    {
+        ServiceEntry time = WithSettings("a.time", "servers", "zone");
+        var image = new ImageDeclaration { Targets = [new("main", ["a.time"]) { IsDefault = true }], Grants = [Grant("a.time", 900)], Settings = [new("a.time", "servers", "one"), new("a.time", "zone", "")] };
+        BootPlanResult result = BootPlanBuilder.Build(image.Add(new ImageDeclaration { Settings = [new("a.time", "servers", "two")] }), [time]);
+        Assert.IsEmpty(result.Errors);
+
+        // System reads what the builder has written.
+        SortedDictionary<string, string> settings = BootPlan.Parse(Encoding.UTF8.GetBytes(result.Plan!.ToJson())).Find("a.time")!.Settings;
+        Assert.AreEqual("servers=two zone=", string.Join(" ", settings.Select(static setting => $"{setting.Key}={setting.Value}")));
+    }
+
+    [TestMethod]
+    public void WrongSetting_IsRefused()
+    {
+        ServiceEntry time = WithSettings("a.time", "servers", "zone");
+        ServiceRule[] grants = [Grant("a.time", 900), Grant("a.a", 901)];
+        AssertSettingError(new("a.x", "servers", "one"), "PLAN008: The image sets 'servers' of 'a.x', which is not in the image.");
+        AssertSettingError(new("a.time", "server", "one"), "PLAN008: a.time has no setting 'server'. It has: servers, zone.");
+        AssertSettingError(new("a.a", "servers", "one"), "PLAN008: a.a has no setting 'servers'. It has none at all.");
+        AssertSettingError(new("a.time", "servers", "one\ntwo"), "PLAN008: The value for the setting 'servers' of a.time has a line break or another control character.");
+        AssertSettingError(new("a.time", "servers", new string('a', 1025)), "PLAN008: The value for the setting 'servers' of a.time has more than 1024 characters.");
+        AssertSettingError(new("a.time", "servers", null!), "PLAN008: The value for the setting 'servers' of a.time is null.");
+
+        void AssertSettingError(ImageSetting setting, string message)
+        {
+            BootPlanResult result = BootPlanBuilder.Build(new ImageDeclaration { Targets = [new("main", ["a.time", "a.a"]) { IsDefault = true }], Grants = grants, Settings = [setting] }, [time, Service("a.a")]);
+            Assert.AreEqual(message, Assert.ContainsSingle(result.Errors).ToString());
+        }
+    }
+
+    [TestMethod]
     [DataRow("melody.system")]
     [DataRow("melody.init")]
     [DataRow("melody.developer")]
@@ -263,6 +297,7 @@ public sealed class BootPlanBuilderTests
     [DataRow("      \"services\": [", "      \"required\": [null], \"services\": [", "The target main is null, or has a value that is null.")]
     [DataRow("\"start\": \"demand\"", "\"start\": 1", "boot-plan.json cannot be read")]
     [DataRow("\"start\": \"demand\"", "\"start\": \"demand\", \"later\": true", "boot-plan.json cannot be read")]
+    [DataRow("\"path\": \"services/a.a\"", "\"path\": \"services/a.a\", \"settings\": { \"color\": \"red\" }", "a.a has no setting 'color'. It has none at all.")]
     public void WrongPlan_IsRefusedWithTheReason(string text, string replacement, string message)
     {
         string json = Build([Grant("a.a", 900)], [Service("a.a") with { Path = "services/a.a" }]).Plan!.ToJson();
@@ -304,6 +339,9 @@ public sealed class BootPlanBuilderTests
 
     private static ServiceEntry Service(string id, ProvidedContract[]? provides = null, ContractRequest[]? uses = null) =>
         new() { Path = $"services/{id}", Manifest = Manifest(id) with { Provides = provides ?? [], Use = new() { Contracts = uses ?? [] } } };
+
+    private static ServiceEntry WithSettings(string id, params string[] settings) =>
+        new() { Path = $"services/{id}", Manifest = Manifest(id) with { Settings = [.. settings.Select(static name => new SettingDefinition { Name = name, Description = "…" })] } };
 
     private static ContractVersion Version(string text) => ContractVersion.TryParse(text, out ContractVersion version) ? version : throw new ArgumentException(text);
 

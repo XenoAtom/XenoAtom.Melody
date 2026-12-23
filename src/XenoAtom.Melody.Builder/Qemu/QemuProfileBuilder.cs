@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -177,6 +178,11 @@ public sealed class QemuProfileOptions
     public string? SecondDiskImagePath { get; set; }
 
     /// <summary>
+    /// Gets or sets what the hardware clock shows at the start, for a machine whose clock is wrong. It is the time of this PC by default.
+    /// </summary>
+    public DateTimeOffset? StartTime { get; set; }
+
+    /// <summary>
     /// Gets or sets the format of <see cref="SecondDiskImagePath"/>. Defaults to <see cref="QemuDiskFormat.Raw"/>.
     /// </summary>
     public QemuDiskFormat SecondDiskImageFormat { get; set; }
@@ -215,9 +221,14 @@ public sealed class QemuProfileOptions
     public required string VmStateDirectory { get; init; }
 
     /// <summary>
-    /// Gets or sets whether the VM runs in strict offline mode (<c>-nic none</c>). Defaults to <see langword="true"/>.
+    /// Gets or sets what the VM reaches. Defaults to <see cref="VmNetwork.None"/>.
     /// </summary>
-    public bool Offline { get; set; } = true;
+    public VmNetwork Network { get; set; }
+
+    /// <summary>
+    /// Gets or sets the ports of the VM that programs on this PC reach. They need a <see cref="Network"/>.
+    /// </summary>
+    public IReadOnlyList<ForwardedPort> ForwardedPorts { get; set; } = [];
 
     /// <summary>
     /// Gets or sets the requested QEMU GPU mode (defaults to <see cref="QemuGpuMode.Software"/>).
@@ -354,6 +365,11 @@ public static class QemuProfileBuilder
     public const string MelodyRpcPortName = "org.xenoatom.melody.rpc";
 
     /// <summary>
+    /// The name of the network card for QMP, such as for <c>set_link</c>.
+    /// </summary>
+    internal const string NetworkCardName = "net0";
+
+    /// <summary>
     /// Builds a deterministic <see cref="QemuLaunchPlan"/> from <paramref name="options"/>.
     /// </summary>
     /// <param name="options">Profile options.</param>
@@ -366,7 +382,7 @@ public static class QemuProfileBuilder
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.CpuCount);
         if (!Enum.IsDefined(options.TargetArchitecture) || !Enum.IsDefined(options.HostPlatform) ||
             !Enum.IsDefined(options.Accelerator) || !Enum.IsDefined(options.GpuMode) ||
-            !Enum.IsDefined(options.DiskImageFormat) || !Enum.IsDefined(options.SecondDiskImageFormat) ||
+            !Enum.IsDefined(options.DiskImageFormat) || !Enum.IsDefined(options.SecondDiskImageFormat) || !Enum.IsDefined(options.Network) ||
             (options.ControlTransport is { } control && !Enum.IsDefined(control)))
             throw new ArgumentException("Unsupported QEMU profile enum value.", nameof(options));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.VenusHostMemMiB);
@@ -381,15 +397,20 @@ public static class QemuProfileBuilder
             : QemuControlTransport.UnixSocket);
         if (options.RpcPort is not null && !options.EnableDevChannel)
             throw new ArgumentException("The port for calls needs the development channel.", nameof(options));
+        if (options.ForwardedPorts.Count > 0 && options.Network == VmNetwork.None)
+            throw new ArgumentException("A forwarded port needs a network.", nameof(options));
+
+        List<int> ports = [.. options.ForwardedPorts.Select(static port => port.PcPort)];
         if (transport == QemuControlTransport.LoopbackTcp)
         {
-            List<int> ports = [options.QmpPort, options.SerialPort];
+            ports.AddRange([options.QmpPort, options.SerialPort]);
             if (options.EnableDevChannel) ports.Add(options.DevChannelPort);
             if (options.RpcPort is { } rpcPort) ports.Add(rpcPort);
-            foreach (var port in ports)
-                if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(options), "TCP ports must be in 1..65535.");
-            if (ports.Distinct().Count() != ports.Count) throw new ArgumentException("Control ports must be distinct.", nameof(options));
         }
+
+        if (ports.Concat(options.ForwardedPorts.Select(static port => port.VmPort)).Any(static port => port is < 1 or > 65535))
+            throw new ArgumentOutOfRangeException(nameof(options), "TCP ports must be in 1..65535.");
+        if (ports.Distinct().Count() != ports.Count) throw new ArgumentException("The ports of this PC must be distinct.", nameof(options));
 
         var accel = ResolveAccelerator(options);
         var resolvedGpuMode = options.GpuMode switch
@@ -435,6 +456,12 @@ public static class QemuProfileBuilder
             "-smp", options.CpuCount.ToString(),
             "-m", $"{options.MemoryMiB}M",
         };
+
+        if (options.StartTime is { } startTime)
+        {
+            args.Add("-rtc");
+            args.Add(string.Create(CultureInfo.InvariantCulture, $"base={startTime.UtcDateTime:yyyy-MM-ddTHH:mm:ss}"));
+        }
 
         if (resolvedGpuMode == QemuGpuMode.Venus && options.HostPlatform == HostPlatform.Linux)
         {
@@ -572,11 +599,20 @@ public static class QemuProfileBuilder
         args.Add("-device");
         args.Add("virtio-rng-pci,rng=rng0");
 
-        // Offline acceptance profile: explicitly disable NICs.
-        if (options.Offline)
+        if (options.Network == VmNetwork.None)
         {
             args.Add("-nic");
             args.Add("none");
+        }
+        else
+        {
+            var network = $"user,id={NetworkCardName}";
+            if (options.Network == VmNetwork.PcOnly) network += ",restrict=on";
+            foreach (var port in options.ForwardedPorts) network += $",hostfwd=tcp:127.0.0.1:{port.PcPort}-:{port.VmPort}";
+            args.Add("-netdev");
+            args.Add(network);
+            args.Add("-device");
+            args.Add($"virtio-net-pci,netdev={NetworkCardName}");
         }
 
         // Private per-VM QMP, serial, and virtio-serial dev channel endpoints

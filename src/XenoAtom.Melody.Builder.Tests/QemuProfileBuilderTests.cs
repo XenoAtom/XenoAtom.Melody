@@ -15,7 +15,7 @@ namespace XenoAtom.Melody.Builder.Tests;
 public sealed class QemuProfileBuilderTests
 {
     [TestMethod]
-    public void Build_WindowsX64_GeneratesQ35WhpxAndTcgProfilesWithTtyS0OfflineAndPrivateEndpoints()
+    public void Build_WindowsX64_GeneratesQ35WhpxAndTcgProfilesWithTtyS0AndPrivateEndpoints()
     {
         var vmDir = Path.Combine(Path.GetTempPath(), "melody-test-vm-win");
 
@@ -29,7 +29,6 @@ public sealed class QemuProfileBuilderTests
             KernelPath = @"C:\out\vmlinuz",
             InitramfsPath = @"C:\out\initramfs.cpio.gz",
             VmStateDirectory = vmDir,
-            Offline = true,
             QmpPort = 14444,
             SerialPort = 14445,
             DevChannelPort = 14446,
@@ -79,7 +78,6 @@ public sealed class QemuProfileBuilderTests
             KernelPath = "/tmp/vmlinuz",
             InitramfsPath = "/tmp/initramfs.cpio.gz",
             VmStateDirectory = vmDir,
-            Offline = true,
         });
 
         Assert.AreEqual("hvf", hvfPlan.ResolvedAccelerator);
@@ -280,6 +278,42 @@ public sealed class QemuProfileBuilderTests
     }
 
     [TestMethod]
+    [DataRow(VmNetwork.PcOnly, "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:17700-:7700,hostfwd=tcp:127.0.0.1:17701-:80")]
+    [DataRow(VmNetwork.Full, "user,id=net0,hostfwd=tcp:127.0.0.1:17700-:7700,hostfwd=tcp:127.0.0.1:17701-:80")]
+    public void Build_WithNetwork_OpensPortsOnlyForThisPc(VmNetwork network, string expected)
+    {
+        var plan = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-test-vm-network"),
+            Network = network,
+            ForwardedPorts = [new(17700, 7700), new(17701, 80)],
+        });
+
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-netdev", expected));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "virtio-net-pci,netdev=net0"));
+        Assert.DoesNotContain("-nic", plan.Arguments);
+    }
+
+    [TestMethod]
+    public void Build_WithForwardedPortsThatCannotWork_IsRefused()
+    {
+        Assert.ThrowsExactly<ArgumentException>(() => Build(VmNetwork.None, (17700, 7700)));
+        Assert.ThrowsExactly<ArgumentException>(() => Build(VmNetwork.PcOnly, (17700, 7700), (17700, 7701)));
+        Assert.ThrowsExactly<ArgumentException>(() => Build(VmNetwork.PcOnly, (14445, 7700)));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => Build(VmNetwork.PcOnly, (0, 7700)));
+        Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => Build(VmNetwork.PcOnly, (17700, 65536)));
+
+        static void Build(VmNetwork network, params (int Pc, int Vm)[] ports) => QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            HostPlatform = HostPlatform.Windows,
+            VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-test-vm-network"),
+            SerialPort = 14445,
+            Network = network,
+            ForwardedPorts = [.. ports.Select(static port => new ForwardedPort(port.Pc, port.Vm))],
+        });
+    }
+
+    [TestMethod]
     public void Build_TwoDisks_HaveTheirFormatsAndOnlyTheFirstOneStarts()
     {
         var plan = QemuProfileBuilder.Build(new QemuProfileOptions
@@ -290,6 +324,7 @@ public sealed class QemuProfileBuilderTests
             DiskImagePath = "/disks/own.qcow2",
             DiskImageFormat = QemuDiskFormat.Qcow2,
             SecondDiskImagePath = "/disks/a,b.img",
+            StartTime = new DateTimeOffset(2020, 1, 1, 2, 0, 0, TimeSpan.FromHours(1)),
             VmStateDirectory = "/tmp/vm",
         });
 
@@ -297,6 +332,7 @@ public sealed class QemuProfileBuilderTests
         Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "virtio-blk-pci,drive=disk0,bootindex=1"));
         Assert.IsTrue(ContainsPair(plan.Arguments, "-drive", $"id=disk1,if=none,format=raw,file={Path.GetFullPath("/disks/a,b.img").Replace(",", ",,", StringComparison.Ordinal)}"));
         Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "virtio-blk-pci,drive=disk1"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-rtc", "base=2020-01-01T01:00:00"));
     }
 
     [TestMethod]

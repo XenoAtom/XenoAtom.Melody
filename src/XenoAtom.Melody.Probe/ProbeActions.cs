@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -28,12 +29,12 @@ public static partial class ProbeActions
     }
 
     /// <summary>Tries something that needs a grant.</summary>
-    /// <param name="loop">The loop of the service.</param>
+    /// <param name="context">The service that tries it.</param>
     /// <param name="action">What to try. The method has the list.</param>
     /// <param name="argument">With what.</param>
     /// <param name="cancellationToken">Stops to wait.</param>
     /// <returns><c>allowed</c>, or <c>refused: </c> with the reason.</returns>
-    public static async Task<string> TryAsync(ServiceLoop loop, string action, string argument, CancellationToken cancellationToken)
+    public static async Task<string> TryAsync(ServiceContext context, string action, string argument, CancellationToken cancellationToken)
     {
         try
         {
@@ -53,13 +54,19 @@ public static partial class ProbeActions
                 case "raw-socket": new Socket(AddressFamily.InterNetwork, SocketType.Raw, ProtocolType.Icmp).Dispose(); break;
                 case "interfaces": return $"allowed: {string.Join(", ", Directory.GetFiles("/sys/class/net").Select(Path.GetFileName))}";
 
+                // Network, with an answer
+                case "resolve": return $"allowed: {string.Join(", ", (await Dns.GetHostAddressesAsync(argument, cancellationToken)).Select(static address => address.ToString()))}";
+                case "add-address": AddAddress(IPAddress.Parse(argument)); break;
+                case "echo": Echo(context, int.Parse(argument)); break;
+                case "answer-names": AnswerNames(context, argument.Split(' ')[0], IPAddress.Parse(argument.Split(' ')[1])); break;
+
                 // Kernel
                 case "set-clock": SetClock(); break;
 
                 // Other services, without the check that the library makes before
-                case "open": return await OpenAsync(loop, argument, call: null, cancellationToken);
+                case "open": return await OpenAsync(context.Loop, argument, call: null, cancellationToken);
                 // Without the type of the contract: with it, the SDK would write into service.json that the probe asks for the permission.
-                case "stop-service": return await OpenAsync(loop, "melody.services 1", connection => new JsonRpcDynamicClient(connection).CallAsync(new JsonRpcDynamicMethod("melody.services/stop"), JsonElement.Parse(new JsonObject { ["service"] = argument }.ToJsonString()), cancellationToken), cancellationToken);
+                case "stop-service": return await OpenAsync(context.Loop, "melody.services 1", connection => new JsonRpcDynamicClient(connection).CallAsync(new JsonRpcDynamicMethod("melody.services/stop"), JsonElement.Parse(new JsonObject { ["service"] = argument }.ToJsonString()), cancellationToken), cancellationToken);
                 default: throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"The probe does not know '{action}'.");
             }
             return "allowed";
@@ -111,6 +118,85 @@ public static partial class ProbeActions
         {
             // Somebody has answered, so there is a network.
         }
+    }
+
+    /// <summary>Gives another address to the first network card.</summary>
+    private static void AddAddress(IPAddress address)
+    {
+        using RtNetlinkConnection connection = RtNetlinkConnection.Open().ThrowIfError("open netlink");
+        int card = connection.GetLinks().ThrowIfError("list the cards").Where(static link => link.HardwareType == RtLink.Ethernet).Select(static link => link.Index).FirstOrDefault(1);
+        connection.ReplaceAddress(new RtAddress(card, address, 24)).ThrowIfError("add an address");
+    }
+
+    /// <summary>Sends each connection of a port back what it sends, until the service ends.</summary>
+    private static void Echo(ServiceContext context, int port)
+    {
+        var listener = new TcpListener(IPAddress.Any, port);
+        listener.Start();
+        context.RunInBackground(async stopping =>
+        {
+            using (listener)
+            {
+                while (true)
+                {
+                    TcpClient client = await listener.AcceptTcpClientAsync(stopping);
+                    context.RunInBackground(stopping => EchoAsync(client, stopping));
+                }
+            }
+        });
+    }
+
+    private static async Task EchoAsync(TcpClient client, CancellationToken stopping)
+    {
+        using (client)
+        {
+            try
+            {
+                await client.GetStream().CopyToAsync(client.GetStream(), stopping);
+            }
+            catch (IOException)
+            {
+                // The other side has gone.
+            }
+        }
+    }
+
+    /// <summary>Is a name server on this machine that knows one name, until the service ends.</summary>
+    private static void AnswerNames(ServiceContext context, string name, IPAddress address)
+    {
+        var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 53));
+        context.RunInBackground(async stopping =>
+        {
+            using (socket)
+            {
+                while (true)
+                {
+                    UdpReceiveResult question = await socket.ReceiveAsync(stopping);
+                    if (CreateNameAnswer(question.Buffer, name, address) is { } answer) await socket.SendAsync(answer, question.RemoteEndPoint, stopping);
+                }
+            }
+        });
+    }
+
+    /// <summary>Answers one question (RFC 1035): with the address, with nothing when it wants something else than an IPv4 address, or that the name does not exist.</summary>
+    private static byte[]? CreateNameAnswer(ReadOnlySpan<byte> question, string name, IPAddress address)
+    {
+        const int HeaderLength = 12;
+        const byte IsAnswer = 0x81, CanAskOthers = 0x80, UnknownName = 3;
+        int end = HeaderLength;
+        var labels = new List<string>();
+        while (end < question.Length && question[end] is > 0 and < 64 && end + 1 + question[end] < question.Length)
+        {
+            labels.Add(Encoding.ASCII.GetString(question.Slice(end + 1, question[end])));
+            end += 1 + question[end];
+        }
+        if (end + 5 > question.Length || question[end] != 0) return null;
+
+        bool isKnown = string.Equals(string.Join('.', labels), name, StringComparison.OrdinalIgnoreCase);
+        bool hasAddress = isKnown && BinaryPrimitives.ReadUInt16BigEndian(question[(end + 1)..]) == 1; // A
+        byte[] header = [question[0], question[1], IsAnswer, isKnown ? CanAskOthers : (byte)(CanAskOthers | UnknownName), 0, 1, 0, (byte)(hasAddress ? 1 : 0), 0, 0, 0, 0];
+        byte[] record = hasAddress ? [0xC0, HeaderLength, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, .. address.GetAddressBytes()] : []; // The name of the question, A, IN, 60 s
+        return [.. header, .. question[HeaderLength..(end + 5)], .. record];
     }
 
     /// <param name="loop">The loop that reads.</param>

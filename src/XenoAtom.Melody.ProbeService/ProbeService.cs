@@ -17,7 +17,7 @@ internal sealed class ProbeService(ServiceContext context) : IProbe
 {
     public Task<ProbeProcess> GetProcessAsync(CancellationToken cancellationToken) => Task.FromResult(ProbeActions.GetProcess());
 
-    public Task<string> TryAsync(string action, string argument, CancellationToken cancellationToken) => ProbeActions.TryAsync(context.Loop, action, argument, cancellationToken);
+    public Task<string> TryAsync(string action, string argument, CancellationToken cancellationToken) => ProbeActions.TryAsync(context, action, argument, cancellationToken);
 
     public Task FailAsync(string how, CancellationToken cancellationToken)
     {

@@ -274,9 +274,28 @@ The attributes of the class ask for the rest. A service gets nothing that it doe
 | `[UseDevice("input")]` | A class of devices: `input`, `disks`, `gpu` or `display`. With `ReadWrite = true` also to write, which `gpu` and `display` always need |
 | `[UseProgram("mke2fs")]` | A program of the image, in `/sbin`. Start it with `System.Diagnostics.Process`: it has the rights of the service, but none of its connections. |
 | `[UseKernelRight(KernelRight.SetTime)]` | One privilege of the kernel |
+| `[UseSetting("servers", "…")]` | A value from outside: [settings](#settings) |
 | `[SetsCondition("clock.synchronized")]` | The service may set this condition with `context.SetConditionAsync` |
 | `[WaitFor("time.synchronized")]` | The service starts only when this condition is true. Rarely needed: a call to another service waits by itself. |
 | `[ServiceLimits(MemoryMiB = 64)]` | Also `Processes`, `CpuPercent` and `OpenFiles`. What is not set has the default of the image. |
+
+## Settings
+
+A value that depends on the product or on the place of the machine is a setting. The class declares it with a text for the person who sets it, and reads it from its context:
+
+```csharp
+[UseSetting("servers", "Time servers, separated by commas. Empty: those of DHCP.")]
+```
+
+```csharp
+string? servers = context.GetSetting("servers");
+```
+
+- The value is `Default` of the attribute, unless the [image, the machine or the kernel command line](02-service-manager.md#settings) has another one. Without any, it is `null`.
+- It does not change while the service runs. When somebody changes it, System starts the service again.
+- **A person has written it, so it can be wrong.** Say so in the log and go on without it: a service that ends because of a wrong value cannot help to correct it.
+- **It is never a secret.** Everybody who can list the services can read it.
+- The name has only letters from `a` to `z`, digits and hyphens. A value is one line of at most 1,024 characters.
 
 ## Files That Stay
 
@@ -477,7 +496,8 @@ await HelloApp.RunAsync(melody);
 | `TestMachine` | What it does |
 | :--- | :--- |
 | `StartAsync<T>(provide: …)` | Starts the service, with objects that implement the contracts of its constructor. Without such contracts, it is `StartAsync<T>()`. |
-| `StartAsync<T>(TestMachineOptions)` | Also with another clock (`Time`), `StateDirectory`, `Descriptors`, `Version`, `IsDevelopment` and `Output` |
+| `StartAsync<T>(TestMachineOptions)` | Also with another clock (`Time`), `Settings`, `StateDirectory`, `Descriptors`, `Version`, `ImageTime`, `IsDevelopment` and `Output` |
+| `StartAsync(options, context => …)` | The test creates the service itself, see below |
 | `Open<T>()` | A client with all permissions of the contract and of its objects |
 | `Open<T>(permissions: ["sample.clock/set"])` | A client with only these. An empty list tests the refusal. |
 | `Open<T>(new ServiceCaller(…))` | A client that the service sees as this caller |
@@ -503,6 +523,7 @@ await HelloApp.RunAsync(melody);
 
 - Nothing waits longer than 10 seconds, except in a debugger.
 - For a clock that stands still, add the package `Microsoft.Extensions.TimeProvider.Testing` and set `Time = new FakeTimeProvider(…)`.
+- A service that calls the kernel or the network does it through an `internal` property with a default, such as `internal IKernelClock Kernel { get; init; } = new KernelClock();`. A test replaces it when it creates the service: `StartAsync(options, context => new TimeService(context, context.Time) { Kernel = fake })`. A second constructor would be an error.
 - Descriptors are real only on Linux. A test that opens files or devices needs a condition such as `[OSCondition(OperatingSystems.Linux)]`.
 
 ## Limits

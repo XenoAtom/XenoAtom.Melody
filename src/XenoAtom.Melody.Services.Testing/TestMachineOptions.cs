@@ -21,8 +21,14 @@ public sealed class TestMachineOptions
     /// <summary>Gets the clock of the service, or <see langword="null"/> for the real one. Its timers fire on the thread of the service, soon after the test has moved the time.</summary>
     public TimeProvider? Time { get; init; }
 
+    /// <summary>Gets <see cref="ServiceContext.ImageTime"/>. The default is 1970.</summary>
+    public DateTimeOffset ImageTime { get; init; } = DateTimeOffset.UnixEpoch;
+
     /// <summary>Gets <see cref="ServiceContext.StateDirectory"/>, or <see langword="null"/> for an empty directory that the machine deletes at its end.</summary>
     public string? StateDirectory { get; init; }
+
+    /// <summary>Gets what <see cref="ServiceContext.GetSetting"/> finds, by the name of the setting. The others have their default.</summary>
+    public IReadOnlyDictionary<string, string> Settings { get; init; } = new Dictionary<string, string>();
 
     /// <summary>Gets what <see cref="ServiceContext.TakeDescriptor"/> finds, by name. The machine owns the descriptors.</summary>
     public IReadOnlyDictionary<string, OwnedFd> Descriptors { get; init; } = new Dictionary<string, OwnedFd>();

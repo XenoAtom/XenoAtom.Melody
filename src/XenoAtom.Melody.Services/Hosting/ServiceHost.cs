@@ -141,7 +141,7 @@ internal sealed class ServiceHost : ProcessHost
         {
             if (info.Id != Service.Id) throw new InvalidOperationException($"This program is the service '{Service.Id}', and not '{info.Id}'.");
             if (IsDevelopment) LoopMethods.Follow();
-            _instance = Service.CreateService(new ServiceContext(this, info));
+            _instance = Platform.CreateService(Service, new ServiceContext(this, info));
             if (_instance is IServiceStart service)
             {
                 // It is not disposed, because the service can keep its token.
