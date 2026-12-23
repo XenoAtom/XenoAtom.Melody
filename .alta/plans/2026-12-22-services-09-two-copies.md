@@ -1,6 +1,6 @@
 ---
 title: "Services 9: two copies of the system, a broken one is abandoned"
-status: in-progress
+status: done
 created: 2026-12-22
 summary: The disk holds two copies of the system. An update writes the one that does not run and tries it once. When it panics, hangs or fails, the machine comes back alone with the old one. A hardware watchdog covers a hang.
 ---
