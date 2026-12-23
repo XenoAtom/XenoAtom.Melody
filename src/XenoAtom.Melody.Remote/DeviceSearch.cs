@@ -14,8 +14,11 @@ namespace XenoAtom.Melody.Remote;
 /// <param name="machineKey">The key of the one that is looked for. Everybody can say to have it, so each address is only a proposal.</param>
 internal sealed class DeviceSearch(DeviceFinder finder, string machineKey) : IDisposable
 {
-    /// <summary>How many addresses are tried at most. Somebody who invents more of them could keep the PC from finding the machine, but not make it believe another one.</summary>
-    internal const int MaxEndPoints = 16;
+    /// <summary>
+    /// How many of the addresses in one answer of the network are tried at most. A <see cref="DeviceLink"/> has time for them before the usual deadline of a call. Somebody who invents more could keep
+    /// the PC from finding the machine, but not make it believe another one.
+    /// </summary>
+    internal const int MaxEndPoints = 64;
 
     /// <summary>A machine that is there has answered after this time, also when a packet was lost.</summary>
     private static readonly TimeSpan s_timeForAnswer = TimeSpan.FromSeconds(3);

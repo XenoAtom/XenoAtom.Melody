@@ -42,6 +42,12 @@ internal sealed class DeviceLink : IDisposable
     /// <summary>After this time without an answer of its last address, the machine is also looked for in the network.</summary>
     private static readonly TimeSpan s_timeForLastAddress = TimeSpan.FromMilliseconds(300);
 
+    /// <summary>How many addresses are tried at the same time. In the network, everybody can name as many as they like.</summary>
+    private const int MaxConnections = 16;
+
+    /// <summary>How long an address that the network has named keeps its place. A stranger can accept a connection and then say nothing.</summary>
+    private static readonly TimeSpan s_timeForFoundAddress = TimeSpan.FromSeconds(2);
+
     private readonly PcKey _key;
     private readonly Func<string?> _getEnd;
     private readonly DeviceSearch? _search;
@@ -234,10 +240,12 @@ internal sealed class DeviceLink : IDisposable
                 // An expired attempt is not evidence that the old address belongs to another machine.
                 cancellationToken.ThrowIfCancellationRequested();
                 DeviceSearch.Result found = _search.Current;
-                foreach (IPEndPoint endPoint in found.EndPoints.Where(tried.Add))
+                foreach (IPEndPoint endPoint in found.EndPoints)
                 {
+                    if (connections.Count >= MaxConnections) break;
+                    if (!tried.Add(endPoint)) continue;
                     KnownDevice moved = device with { Address = endPoint.Address.ToString(), Port = endPoint.Port };
-                    connections.Add(ConnectAsync(moved, attempt, ended.Token), moved);
+                    connections.Add(ConnectToFoundAsync(moved), moved);
                 }
 
                 // A failed last address can precede the first answer from discovery, also for HTTP callers without a retry loop.
@@ -269,6 +277,13 @@ internal sealed class DeviceLink : IDisposable
         {
             await ended.CancelAsync().ConfigureAwait(false);
             foreach (Task<Stream> connection in connections.Keys) await CloseAsync(connection).ConfigureAwait(false);
+        }
+
+        async Task<Stream> ConnectToFoundAsync(KnownDevice moved)
+        {
+            using var time = CancellationTokenSource.CreateLinkedTokenSource(ended.Token);
+            time.CancelAfter(s_timeForFoundAddress);
+            return await ConnectAsync(moved, attempt, time.Token).ConfigureAwait(false);
         }
 
         static async Task CloseAsync(Task<Stream> connection)

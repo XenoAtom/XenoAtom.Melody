@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -126,6 +127,30 @@ public sealed class DeviceFinderTests
         network.Say(liar, right);
         Assert.AreEqual("found", await call);
         Assert.AreEqual(0, stranger.ReceivedBytes, "The PC has told the liar something.");
+    }
+
+    [TestMethod]
+    public async Task SilentStrangers_DoNotKeepTheMachineAway()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: new Echo());
+        using var network = new TestNetwork();
+        await using var device = new MelodyDevice(machine.Known with { Port = GetFreePort() }, machine.Key);
+        TcpListener[] strangers = [.. Enumerable.Range(0, 20).Select(static _ => new TcpListener(IPAddress.Loopback, 0))];
+        try
+        {
+            // Windows and Linux accept a connection for them, and then nobody says a word.
+            foreach (TcpListener stranger in strangers) stranger.Start();
+            FoundDevice right = Find(machine);
+            network.Say([.. strangers.Select(stranger => right with { EndPoints = [(IPEndPoint)stranger.LocalEndpoint] }), right]);
+
+            var time = Stopwatch.StartNew();
+            Assert.AreEqual("found", await device.Open<IEcho>().EchoAsync("found"));
+            Assert.IsGreaterThan(TimeSpan.FromSeconds(1.5), time.Elapsed, "It has tried all of them at the same time.");
+        }
+        finally
+        {
+            foreach (TcpListener stranger in strangers) stranger.Stop();
+        }
     }
 
     [TestMethod]

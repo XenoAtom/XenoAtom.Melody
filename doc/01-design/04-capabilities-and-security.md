@@ -192,7 +192,7 @@ A development image lets the PCs in that are paired with it, over the network, w
 
 The key of the PC and the machines that it knows are in `%LOCALAPPDATA%\XenoAtom.Melody` (`~/.local/share/XenoAtom.Melody` on Linux), or in the folder that `MELODY_HOME` names. Only the user can read them, but each program of this user can. Whoever has the key has the machine.
 
-In QEMU, port 7700 of the machine is a port of `127.0.0.1` on the PC, so nobody else in its network can try it or read the name of the machine.
+In QEMU, port 7700 of the machine is a port of `127.0.0.1` on the PC, and what the machine tells its network stays inside QEMU. So nobody else in the network of the PC can try it or read its name.
 
 ### Only a Person Erases a Disk
 
