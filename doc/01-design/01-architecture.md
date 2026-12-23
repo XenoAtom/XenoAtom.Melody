@@ -5,7 +5,7 @@
 ```mermaid
 flowchart BT
     K["Prebuilt Linux 7.3 kernel + matching modules / firmware"]
-    N["Native substrate: libc, .NET support libs, Vulkan / Mesa / DRM / GBM"]
+    N["Native substrate: libc, .NET support libs, Vulkan / Mesa / DRM"]
     L["XenoAtom.Linux + freestanding syscall / spawn shim"]
     I["XenoAtom.Interop: native graphics APIs"]
     M["XenoAtom.Melody: capabilities, IPC, runtime, devices"]

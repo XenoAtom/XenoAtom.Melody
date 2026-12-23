@@ -782,7 +782,7 @@ public static class MelodyDevOrchestrator
             logger.Info($"Packaged {bootModulePackageSet.Modules.Count} compressed kernel module(s) for '{release}'.");
         }
 
-        var filteredPackages = FilterPackagesForImageProfile(archLock.Packages, options.IncludeHardwareGpuSupport, options.GpuMode);
+        var filteredPackages = FilterPackagesForImageProfile(archLock.Packages, options.IncludeHardwareGpuSupport);
 
         // Populate tiny boot initramfs with Stage 1's minimal native packages, and full OS EROFS with the complete userland.
         foreach (var pkg in filteredPackages)
@@ -1017,20 +1017,13 @@ public static class MelodyDevOrchestrator
 
     internal static IReadOnlyList<LockedApkPackage> FilterPackagesForImageProfile(
         IReadOnlyList<LockedApkPackage> packages,
-        bool includeHardwareGpuSupport,
-        QemuGpuMode gpuMode)
+        bool includeHardwareGpuSupport)
     {
         ArgumentNullException.ThrowIfNull(packages);
-        bool keepGallium = includeHardwareGpuSupport || gpuMode != QemuGpuMode.Software;
         var filtered = new List<LockedApkPackage>(packages.Count);
         foreach (var pkg in packages)
         {
             if (!includeHardwareGpuSupport && BareMetalGpuIcdPackages.Contains(pkg.Name))
-            {
-                continue;
-            }
-
-            if (!keepGallium && string.Equals(pkg.Name, "mesa-dri-gallium", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }

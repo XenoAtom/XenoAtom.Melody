@@ -141,7 +141,7 @@ internal static class LinuxTestImage
 
     // The drivers of real GPUs find no device here.
     private static bool IsNeeded(string package)
-        => package is not ("mesa-vulkan-ati" or "mesa-vulkan-intel" or "mesa-vulkan-nouveau" or "mesa-vulkan-virtio" or "mesa-dri-gallium");
+        => package is not ("mesa-vulkan-ati" or "mesa-vulkan-intel" or "mesa-vulkan-nouveau" or "mesa-vulkan-virtio");
 
     private static void AddSdk(UnixInMemoryFileSystem fileSystem, string tarballPath)
     {

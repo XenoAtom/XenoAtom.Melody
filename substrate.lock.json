@@ -346,36 +346,6 @@
             "purpose": "Transitive native runtime dependency"
           },
           {
-            "name": "mesa",
-            "version": "26.3.2-r0",
-            "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/mesa-26.3.2-r0.apk",
-            "sha256": "2a9fcd34b68c0837ed291e49107323aa1e2d1ab12924bf8fc509ab8d4809f2d7",
-            "apkChecksum": "Q1tLj/JRVtE8sO/ZxN\u002BNx/Xccp21Y=",
-            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
-            "purpose": "Transitive native runtime dependency"
-          },
-          {
-            "name": "mesa-gbm",
-            "version": "26.3.2-r0",
-            "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/mesa-gbm-26.3.2-r0.apk",
-            "sha256": "57e3a049d2efc298f42e820f97a4877f544c267c2edfb8600594284ac2b7e900",
-            "apkChecksum": "Q1qae9ZjkQTv7Wzvxd4k9PQsQYNHg=",
-            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
-            "purpose": "Generic Buffer Management for DRM/KMS"
-          },
-          {
-            "name": "mesa-dri-gallium",
-            "version": "26.3.2-r0",
-            "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/x86_64/mesa-dri-gallium-26.3.2-r0.apk",
-            "sha256": "303ae396534f33fef86214d6af1957d7eae17a3589dfe8dda0598319d4b51693",
-            "apkChecksum": "Q1xd6gq6KuAnzPpJgPbdwAma2WKMw=",
-            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
-            "purpose": "Mesa Gallium DRI/GBM backend for hardware GPUs and virtio-gpu"
-          },
-          {
             "name": "libdisplay-info",
             "version": "0.3.0-r1",
             "repository": "main",
@@ -980,36 +950,6 @@
             "apkChecksum": "Q14atNVWHD20tz85jw9qMHhm5gGyk=",
             "license": "MIT",
             "purpose": "Transitive native runtime dependency"
-          },
-          {
-            "name": "mesa",
-            "version": "26.3.2-r0",
-            "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/mesa-26.3.2-r0.apk",
-            "sha256": "c151685ee567613b887911424098fd38a2d6f86270f298d5b1e61bd8584ffc8e",
-            "apkChecksum": "Q10A7etbKVFjhol4ftMzMAYFOLAWM=",
-            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
-            "purpose": "Transitive native runtime dependency"
-          },
-          {
-            "name": "mesa-gbm",
-            "version": "26.3.2-r0",
-            "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/mesa-gbm-26.3.2-r0.apk",
-            "sha256": "8ee874008cd53e3cc171c67a4c88216b990fa31d5438a8497fb9c11887e5f326",
-            "apkChecksum": "Q17izHUkqrWKoawj7\u002ByxYr8OR3Jh0=",
-            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
-            "purpose": "Generic Buffer Management for DRM/KMS"
-          },
-          {
-            "name": "mesa-dri-gallium",
-            "version": "26.3.2-r0",
-            "repository": "main",
-            "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/mesa-dri-gallium-26.3.2-r0.apk",
-            "sha256": "8163ae6339beef1e4f2d389b6cf723d1d0fba200c3d4bbe4ef0be862029ce090",
-            "apkChecksum": "Q1c2A/QAbgCE2L1gUxRH4i72hu9oc=",
-            "license": "MIT AND SGI-B-2.0 AND BSL-1.0",
-            "purpose": "Mesa Gallium DRI/GBM backend for hardware GPUs and virtio-gpu"
           },
           {
             "name": "libdisplay-info",

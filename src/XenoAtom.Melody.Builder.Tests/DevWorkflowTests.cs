@@ -472,21 +472,16 @@ public sealed class DevWorkflowTests
             new() { Name = "musl" },
             new() { Name = "mesa-vulkan-swrast" },
             new() { Name = "mesa-vulkan-virtio" },
-            new() { Name = "mesa-dri-gallium" },
             new() { Name = "mesa-vulkan-intel" },
             new() { Name = "mesa-vulkan-ati" },
             new() { Name = "mesa-vulkan-nouveau" },
         };
 
-        var swNames = MelodyDevOrchestrator.FilterPackagesForImageProfile(packages, includeHardwareGpuSupport: false, QemuGpuMode.Software)
+        var vmNames = MelodyDevOrchestrator.FilterPackagesForImageProfile(packages, includeHardwareGpuSupport: false)
             .Select(static p => p.Name).ToArray();
-        CollectionAssert.AreEquivalent(new[] { "musl", "mesa-vulkan-swrast", "mesa-vulkan-virtio" }, swNames);
+        CollectionAssert.AreEquivalent(new[] { "musl", "mesa-vulkan-swrast", "mesa-vulkan-virtio" }, vmNames);
 
-        var venusNames = MelodyDevOrchestrator.FilterPackagesForImageProfile(packages, includeHardwareGpuSupport: false, QemuGpuMode.Venus)
-            .Select(static p => p.Name).ToArray();
-        CollectionAssert.AreEquivalent(new[] { "musl", "mesa-vulkan-swrast", "mesa-vulkan-virtio", "mesa-dri-gallium" }, venusNames);
-
-        var hwNames = MelodyDevOrchestrator.FilterPackagesForImageProfile(packages, includeHardwareGpuSupport: true, QemuGpuMode.Software)
+        var hwNames = MelodyDevOrchestrator.FilterPackagesForImageProfile(packages, includeHardwareGpuSupport: true)
             .Select(static p => p.Name).ToArray();
         Assert.AreEqual(packages.Count, hwNames.Length);
 
