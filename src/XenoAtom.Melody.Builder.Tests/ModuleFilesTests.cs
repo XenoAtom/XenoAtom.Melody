@@ -5,6 +5,7 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using XenoAtom.Melody.Builder.Native;
@@ -112,6 +113,16 @@ public sealed class ModuleFilesTests
         int index = files.FindIndex(static file => file.Path == "App.deps.json");
         files[index] = files[index] with { Content = Encoding.UTF8.GetBytes(GetText(files, "App.deps.json").Replace("65535.0.0.0", "1.0.0.0")) };
         Assert.AreEqual("of the framework", await RunAsync(files));
+    }
+
+    [TestMethod]
+    public void OneFramework_IsNamedAsTheSdkDoes()
+    {
+        // System compares it with the manifest of an app before it starts the app.
+        JsonNode options = JsonNode.Parse(GetText(Read(), "App.runtimeconfig.json"))!["runtimeOptions"]!;
+        Assert.AreEqual(Framework, (string?)options["framework"]?["name"]);
+        Assert.AreEqual(FrameworkVersion, (string?)options["framework"]?["version"]);
+        Assert.IsNull(options["frameworks"]);
     }
 
     [TestMethod]

@@ -184,10 +184,13 @@ public static class ModuleFiles
             frameworks.Add((JsonNode)new JsonObject { ["name"] = name, ["version"] = (string?)node?["version"], ["rollForward"] = "LatestPatch" });
         }
 
+        // As the SDK writes them: one is an object, and only several are a list.
         options.Remove("framework");
+        options.Remove("frameworks");
         options["tfm"] = "net11.0";
         options["rollForward"] = rollForward;
-        options["frameworks"] = frameworks;
+        if (frameworks.Count == 1) options["framework"] = frameworks[0]!.DeepClone();
+        else options["frameworks"] = frameworks;
         return ToBytes(root);
     }
 
