@@ -24,6 +24,7 @@ public sealed class TimeServiceTests
     private static readonly DateTimeOffset s_imageTime = new(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset s_start = new(2027, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan s_step = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan s_testTimeout = TimeSpan.FromSeconds(10);
 
     private readonly FakeNetwork _network = new();
     private readonly ConcurrentQueue<string> _output = [];
@@ -32,6 +33,7 @@ public sealed class TimeServiceTests
     private FakePlatform _platform = null!;
     private TestMachine _machine = null!;
     private ITime _time = null!;
+    private SeenNetwork _seenNetwork = null!;
 
     public TestContext TestContext { get; set; } = null!;
 
@@ -93,7 +95,7 @@ public sealed class TimeServiceTests
         };
         server.Way = TimeSpan.FromMilliseconds(250);
         await StartAsync();
-        _network.Change(true, A);
+        await ChangeNetworkAsync(true, A);
         await AdvanceUntilAsync(() => _machine.GetCondition(Condition));
 
         TimeSpan first = server.Questions.First();
@@ -171,7 +173,7 @@ public sealed class TimeServiceTests
         _platform.AddServer(A, s_start);
         await StartAsync();
         await SynchronizeAsync();
-        _network.Change(false);
+        await ChangeNetworkAsync(false);
         await AdvanceAsync(TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(10));
         Assert.IsTrue((await _time.GetStateAsync()).IsSynchronized);
         Assert.IsTrue(_machine.GetCondition(Condition));
@@ -196,16 +198,16 @@ public sealed class TimeServiceTests
         FakeServer server = _platform.AddServer(A, s_start);
         server.Reply = static _ => [];
         await StartAsync();
-        _network.Change(true, A);
+        await ChangeNetworkAsync(true, A);
         await AdvanceAsync(TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(1));
-        _network.Change(false, A);
+        await ChangeNetworkAsync(false, A);
         await AdvanceAsync(TimeSpan.FromSeconds(3), s_step);
         int count = server.Questions.Count;
         await AdvanceAsync(TimeSpan.FromMinutes(3), TimeSpan.FromSeconds(1));
         Assert.HasCount(count, server.Questions);
 
         // Without more time.
-        _network.Change(true, A);
+        await ChangeNetworkAsync(true, A);
         await WaitUntilAsync(() => server.Questions.Count == count + 1);
         Assert.AreEqual(1, _output.Count(static line => line.Contains("it does not answer")));
     }
@@ -334,7 +336,7 @@ public sealed class TimeServiceTests
         int count = server.Questions.Count;
         await AdvanceUntilAsync(() => server.Questions.Count >= count + 4, TimeSpan.FromMinutes(2));
         await SettleAsync();
-        _network.Change(true, B);
+        await ChangeNetworkAsync(true, B);
         await AdvanceUntilAsync(() => other.Questions.Count >= 4);
         await SettleAsync();
         Assert.IsFalse(IsRight(other));
@@ -374,7 +376,7 @@ public sealed class TimeServiceTests
         FakeServer server = _platform.AddServer(A, s_start);
         server.Reply = static answer => [(answer with { Stratum = 0, Reference = "RATE" }).ToPacket()];
         await StartAsync();
-        _network.Change(true, A);
+        await ChangeNetworkAsync(true, A);
         await AdvanceAsync(TimeSpan.FromMinutes(59), TimeSpan.FromSeconds(10));
         Assert.HasCount(1, server.Questions);
         AssertLogged(A, "does not want to be asked");
@@ -388,7 +390,7 @@ public sealed class TimeServiceTests
         _platform.AddServer(A, s_start).IsPortClosed = true;
         FakeServer server = _platform.AddServer(B, s_start);
         await StartAsync();
-        _network.Change(true, A, B);
+        await ChangeNetworkAsync(true, A, B);
         await WaitUntilAsync(() => server.Questions.Count == 1);
     }
 
@@ -402,7 +404,7 @@ public sealed class TimeServiceTests
         await SynchronizeAsync();
         ClockState before = await _time.GetStateAsync();
         int count = _platform.Changes.Count;
-        _network.Change(false);
+        await ChangeNetworkAsync(false);
 
         // The file is a trap: its time must not count in the same boot.
         await WaitForLastTimeAsync(server.Now);
@@ -424,7 +426,7 @@ public sealed class TimeServiceTests
         await StartAsync();
         await SynchronizeAsync();
         await WaitForLastTimeAsync(server.Now);
-        _network.Change(false);
+        await ChangeNetworkAsync(false);
         await SettleAsync();
         if (isBoot) _platform.Kept = null;
         await _machine.RestartAsync();
@@ -432,7 +434,7 @@ public sealed class TimeServiceTests
 
         server.Now = server.Now.AddHours(1);
         int count = server.Questions.Count;
-        _network.Change(true, A);
+        await ChangeNetworkAsync(true, A);
         await AdvanceUntilAsync(() => server.Questions.Count >= count + 4);
         await AdvanceAsync(TimeSpan.FromSeconds(1), s_step);
         Assert.AreEqual(isBoot ? 0 : 60, (server.Now - _clock.GetUtcNow()).TotalMinutes, 0.01);
@@ -527,7 +529,7 @@ public sealed class TimeServiceTests
         FakeServer server = _platform.AddServer(A, s_start.AddYears(1));
         await StartAsync();
         await SynchronizeAsync();
-        _network.Change(false);
+        await ChangeNetworkAsync(false);
         await SettleAsync();
         _platform.Changes.Clear();
 
@@ -611,7 +613,7 @@ public sealed class TimeServiceTests
         Assert.AreEqual(64, (states.Current.LastAnswer - first)!.Value.TotalSeconds, 3);
 
         // Two states that differ only in the time.
-        _network.Change(false);
+        await ChangeNetworkAsync(false);
         await SettleAsync();
         for (int day = 1; day <= 2; day++)
         {
@@ -644,7 +646,7 @@ public sealed class TimeServiceTests
         _platform.Names["time.cloudflare.com"] = [A];
         _platform.AddServer(A, s_start);
         await StartAsync(setting);
-        _network.Change(true);
+        await ChangeNetworkAsync(true);
         await AdvanceUntilAsync(() => _machine.GetCondition(Condition));
         Assert.AreEqual("time.cloudflare.com", (await _time.GetStateAsync()).Server);
     }
@@ -675,7 +677,7 @@ public sealed class TimeServiceTests
         _platform.Names["missing.example.com"] = [];
         _platform.AddServer(A, s_start);
         await StartAsync($"slow.example.com, missing.example.com, {A}");
-        _network.Change(true);
+        await ChangeNetworkAsync(true);
         await AdvanceAsync(TimeSpan.FromSeconds(14), TimeSpan.FromSeconds(1));
         Assert.IsFalse(_machine.GetCondition(Condition));
         await AdvanceUntilAsync(() => _machine.GetCondition(Condition));
@@ -687,7 +689,7 @@ public sealed class TimeServiceTests
     public async Task Stop_DoesNotWaitForALookup()
     {
         await StartAsync("slow.example.com");
-        _network.Change(true);
+        await ChangeNetworkAsync(true);
         await SettleAsync();
         long start = TimeProvider.System.GetTimestamp();
         await _machine.StopAsync();
@@ -706,6 +708,7 @@ public sealed class TimeServiceTests
         await AdvanceAsync(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(1));
         Assert.AreEqual(1, _output.Count(static line => line.Contains("The state of the network is not known")));
         _network.IsBroken = false;
+        await AdvanceUntilAsync(() => _seenNetwork.LastState is not null);
         await SynchronizeAsync();
     }
 
@@ -716,7 +719,7 @@ public sealed class TimeServiceTests
         _platform.ClockError = LinuxError.OperationNotPermitted;
         _platform.AddServer(A, s_start);
         await StartAsync();
-        _network.Change(true, A);
+        await ChangeNetworkAsync(true, A);
         await AdvanceAsync(TimeSpan.FromSeconds(10), s_step);
         Assert.IsFalse((await _time.GetStateAsync()).IsSynchronized);
         AssertLogged("the kernel does not correct the clock");
@@ -743,25 +746,38 @@ public sealed class TimeServiceTests
             Settings = servers is null ? new Dictionary<string, string>() : new() { ["servers"] = servers },
             Output = _output.Enqueue,
         };
-        _machine = await TestMachine.StartAsync(options, context => new TimeService(context, context.Time, context.Melody.Open<INetwork>()) { Platform = _platform, ImageTime = s_imageTime });
+        _machine = await TestMachine.StartAsync(options, context =>
+        {
+            _seenNetwork = new SeenNetwork(context.Melody.Open<INetwork>());
+            return new TimeService(context, context.Time, _seenNetwork) { Platform = _platform, ImageTime = s_imageTime };
+        });
         _time = _machine.Open<ITime>();
+    }
+
+    /// <summary>Changes the network, and waits until the service knows it. The clock of the test stands still meanwhile.</summary>
+    private async Task ChangeNetworkAsync(bool isOnline, params string[] servers)
+    {
+        _network.Change(isOnline, servers);
+        await WaitUntilAsync(() => _network.State.Equals(_seenNetwork.LastState));
     }
 
     /// <summary>Goes online, and waits for the first answer that counts.</summary>
     private async Task SynchronizeAsync(params string[] servers)
     {
-        _network.Change(true, servers.Length == 0 ? [A] : servers);
+        await ChangeNetworkAsync(true, servers.Length == 0 ? [A] : servers);
         await AdvanceUntilAsync(() => _machine.GetCondition(Condition));
         await SettleAsync();
     }
 
+    /// <summary>Moves the clock until something has happened. Without a limit, it does not matter how far, so that a busy PC changes nothing.</summary>
     private async Task AdvanceUntilAsync(Func<bool> condition, TimeSpan? limit = null)
     {
         await SettleAsync();
-        TimeSpan end = _clock.Uptime + (limit ?? TimeSpan.FromSeconds(30));
+        TimeSpan? end = _clock.Uptime + limit;
+        long start = TimeProvider.System.GetTimestamp();
         while (!condition())
         {
-            Assert.IsLessThan(end, _clock.Uptime, "It did not happen.");
+            Assert.IsTrue(end is null ? TimeProvider.System.GetElapsedTime(start) < s_testTimeout : _clock.Uptime < end, $"It did not happen until {_clock.Uptime}.");
             _clock.Advance(s_step);
             await SettleAsync();
         }
@@ -785,8 +801,9 @@ public sealed class TimeServiceTests
 
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
-        for (int i = 0; i < 1000 && !condition(); i++) await Task.Delay(10);
-        Assert.IsTrue(condition());
+        long start = TimeProvider.System.GetTimestamp();
+        while (!condition() && TimeProvider.System.GetElapsedTime(start) < s_testTimeout) await Task.Delay(5);
+        Assert.IsTrue(condition(), "It did not happen.");
     }
 
     private Task WaitForLastTimeAsync(DateTimeOffset expected) => WaitUntilAsync(() => File.Exists(LastTimePath) && (ReadLastTime() - expected).Duration() < TimeSpan.FromSeconds(30));
