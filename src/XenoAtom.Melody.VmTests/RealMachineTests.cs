@@ -207,6 +207,11 @@ public sealed class RealMachineTests : VmTest
         IServices services = slow.Open<IServices>();
         BootTrace rescue = await services.GetBootTraceAsync(TestContext.CancellationToken);
         Assert.AreEqual("rescue", rescue.Target);
+        await RetryAsync("the reason, again on the screen that the driver of the card has now", async _ =>
+        {
+            string log = await slow.LogsAsync();
+            return (log.Contains("The console has a new screen", StringComparison.Ordinal), log);
+        });
         await services.StartGenerationAsync(null, TestContext.CancellationToken);
         BootTrace trace = await RetryAsync("the normal system", async cancellationToken =>
         {
