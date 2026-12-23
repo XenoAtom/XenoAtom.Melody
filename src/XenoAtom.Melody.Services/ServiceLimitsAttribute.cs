@@ -4,7 +4,7 @@
 
 namespace XenoAtom.Melody.Services;
 
-/// <summary>Sets how much of the machine the service can use. What is not set, or is 0, has the default of the image.</summary>
+/// <summary>Sets how much of the machine the service can use. Each value is at least 1. What is not set has the default of the image.</summary>
 [AttributeUsage(AttributeTargets.Class, Inherited = false)]
 public sealed class ServiceLimitsAttribute : Attribute
 {
