@@ -62,6 +62,9 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Melody.Sdk` / `.Tests` | MSBuild SDK of a service: the settings, the references, and the task that writes `service.json` from the compiled assembly. `samples/Clock` uses it. |
 | `XenoAtom.Melody.Contracts` | The contracts of System and of the services that every Melody has, such as `IServices` and `ILog` |
 | `XenoAtom.Melody.Image` | What the image contains: the list of its services, its targets, and what each service can get at most, as attributes. `BootPlanBuilder` in `XenoAtom.Melody` checks them and makes `boot-plan.json` and `policy.json`. |
+| `XenoAtom.Melody.Image.Development` | The image for the work on Melody. It adds `melody.devlink`, which a release must not have, and is marked with `[DevelopmentImage]`. |
+| `XenoAtom.Melody.DevlinkService` | The service `melody.devlink`: lets the one paired PC in, with TLS 1.3 and the keys of both sides. It passes the messages of each contract on and stores files. |
+| `XenoAtom.Melody.Remote` / `.Tests` | The PC side: `MelodyDevice` calls the contracts of a machine and sends files to it. It also has the key of the PC and the machines that it knows. The tests run it against `melody.devlink`. |
 | `XenoAtom.Melody.Services.Testing` | `TestMachine`: runs a service in a normal test, on Windows too, with the real host and event loop and the connections in memory |
 | `XenoAtom.Melody.Services.Generators` / `.Tests` | Roslyn generator that writes the code that creates a service and connects it with its clients, without reflection, and the analyzers `MEL001` to `MEL007` |
 | `XenoAtom.Melody.Bootstrap` / `.Tests` | Permanent Stage 1 NativeAOT PID 1 (`/init`); cross-published directly from Windows, Linux, or macOS via cached Zig + Alpine `musl`/`libgcc` |

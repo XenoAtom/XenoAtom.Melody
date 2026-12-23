@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The image for the work on Melody: the one of Melody, and the door for the paired PC. A release must not have it. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsMelodyImage>true</IsMelodyImage>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <MelodyService Include="..\XenoAtom.Melody.DevlinkService\XenoAtom.Melody.DevlinkService.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XenoAtom.Melody.Image\XenoAtom.Melody.Image.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,196 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
+using XenoAtom.JsonRpc;
+using XenoAtom.Melody.Services.Devlink;
+
+namespace XenoAtom.Melody.Remote;
+
+/// <summary>
+/// Opens connections to a machine: TCP, then TLS 1.3 in which both sides show the key that the other one knows. HTTP and WebSockets only get connections from here, so nothing is sent before the check
+/// of the key of the machine.
+/// </summary>
+internal sealed class DeviceLink : IDisposable
+{
+    // The host is never resolved: ConnectAsync decides where a connection goes.
+    private static readonly Uri s_baseAddress = new("http://melody/");
+
+    private static readonly TimeSpan s_firstPause = TimeSpan.FromMilliseconds(50), s_lastPause = TimeSpan.FromSeconds(1);
+
+    // A machine that still boots takes the connection of QEMU and does not answer. So the first attempts end soon.
+    private static readonly TimeSpan s_firstTimeout = TimeSpan.FromSeconds(1), s_lastTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>After this time without a machine an attempt ends. The next call begins another one.</summary>
+    private static readonly TimeSpan s_maxTime = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// How often in a row the right machine has to close a connection without an answer before it counts as a refusal. TLS 1.3 tells this side about its own certificate only in this way, and a
+    /// service that is just being stopped does it once too.
+    /// </summary>
+    private const int MaxClosed = 4;
+
+    private readonly KnownDevice _device;
+    private readonly PcKey _key;
+    private readonly Func<string?> _getEnd;
+    private readonly HttpClient _http;
+    private volatile string? _lastFailure;
+
+    /// <summary>Creates the link. It connects nothing.</summary>
+    /// <param name="device">The machine.</param>
+    /// <param name="key">The key of this PC.</param>
+    /// <param name="getEnd">Tells why the machine will never answer, or <see langword="null"/>.</param>
+    internal DeviceLink(KnownDevice device, PcKey key, Func<string?> getEnd)
+    {
+        _device = device;
+        _key = key;
+        _getEnd = getEnd;
+        _http = new HttpClient(CreateHandler(new Attempt())) { BaseAddress = s_baseAddress, Timeout = Timeout.InfiniteTimeSpan };
+    }
+
+    /// <summary>What one attempt has seen.</summary>
+    private sealed class Attempt
+    {
+        /// <summary>Whether TLS has worked, so it is the right machine.</summary>
+        internal volatile bool IsConnected;
+    }
+
+    /// <summary>Gets why the last attempt to connect has failed, or <see langword="null"/> when it has not.</summary>
+    internal string? LastFailure => _lastFailure;
+
+    public void Dispose() => _http.Dispose();
+
+    /// <summary>Opens a contract. It tries again until the machine answers, or refuses this PC.</summary>
+    /// <exception cref="JsonRpcException">The machine refuses, or it will never answer.</exception>
+    internal async ValueTask<IJsonRpcTransport> OpenAsync(string contract, int version, CancellationToken cancellationToken)
+    {
+        var address = new Uri($"ws://melody/rpc/{Uri.EscapeDataString(contract)}?version={version}");
+        long start = TimeProvider.System.GetTimestamp();
+        TimeSpan pause = s_firstPause;
+        int closed = 0;
+        for (int i = 0; ; i++)
+        {
+            var attempt = new Attempt();
+            var webSocket = new ClientWebSocket();
+            // Finds a machine that has disappeared. The machine does the same with this PC.
+            webSocket.Options.KeepAliveInterval = TimeSpan.FromSeconds(5);
+            webSocket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(15);
+            webSocket.Options.CollectHttpResponseDetails = true;
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(i < 5 ? s_firstTimeout : s_lastTimeout);
+                using var handler = new HttpMessageInvoker(CreateHandler(attempt));
+                await webSocket.ConnectAsync(address, handler, timeout.Token).ConfigureAwait(false);
+                _lastFailure = null;
+                return new JsonRpcWebSocketTransport(webSocket);
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                webSocket.Dispose();
+                if (FindRefusal(exception) is { } refusal) throw refusal;
+                if (webSocket.HttpStatusCode == HttpStatusCode.ServiceUnavailable)
+                    throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"{_device.Name} has too many open contracts. Close some of the programs that use it.");
+                if (webSocket.HttpStatusCode is not 0) throw new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, $"{_device.Name} does not accept a WebSocket for {contract} {version}: HTTP status {(int)webSocket.HttpStatusCode}.");
+
+                _lastFailure = Describe(exception);
+                closed = attempt.IsConnected && exception is not OperationCanceledException ? closed + 1 : 0;
+                if (closed == MaxClosed) throw new JsonRpcException(JsonRpcErrorCodes.Denied, $"{_device.Name} does not let this PC in. It is paired with another key than {_key.Hash[..12]}…, the one of this PC.");
+                if (_getEnd() is { } end) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, end);
+                if (TimeProvider.System.GetElapsedTime(start) > s_maxTime) throw new IOException(_lastFailure, exception);
+            }
+            await Task.Delay(pause, cancellationToken).ConfigureAwait(false);
+            pause = pause * 2 < s_lastPause ? pause * 2 : s_lastPause;
+        }
+    }
+
+    /// <summary>Sends a file.</summary>
+    /// <param name="sha256">Its hash.</param>
+    /// <param name="content">Its content.</param>
+    /// <param name="cancellationToken">Ends it.</param>
+    /// <exception cref="MelodyDeviceException">The machine does not take it.</exception>
+    /// <exception cref="HttpRequestException">The connection has failed.</exception>
+    internal async Task SendFileAsync(string sha256, ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
+    {
+        using var body = new ReadOnlyMemoryContent(content);
+        body.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        using HttpResponseMessage response = await _http.PutAsync($"files/{sha256}", body, cancellationToken).ConfigureAwait(false);
+        if (response.IsSuccessStatusCode) return;
+        string text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        throw new MelodyDeviceException($"{_device.Name} does not take a file of {content.Length} bytes: {text}", $"'melody log melody.devlink --device {_device.Name}' tells more.");
+    }
+
+    /// <summary>Finds the innermost reason, in one line.</summary>
+    internal static string Describe(Exception exception)
+    {
+        if (exception is OperationCanceledException) return "it did not answer in time";
+        while (exception.InnerException is { } inner) exception = inner;
+        return exception.Message.Split('\n')[0].Trim().TrimEnd('.');
+    }
+
+    private static JsonRpcException? FindRefusal(Exception? exception)
+    {
+        for (; exception is not null; exception = exception.InnerException)
+        {
+            if (exception is JsonRpcException refusal) return refusal;
+        }
+        return null;
+    }
+
+    private SocketsHttpHandler CreateHandler(Attempt attempt) => new()
+    {
+        ConnectCallback = async (_, cancellationToken) => await ConnectAsync(attempt, cancellationToken).ConfigureAwait(false),
+        UseProxy = false,
+        UseCookies = false,
+        AllowAutoRedirect = false,
+        ActivityHeadersPropagator = null,
+        MaxConnectionsPerServer = 4,
+        MaxResponseHeadersLength = 16,
+    };
+
+    private async Task<Stream> ConnectAsync(Attempt attempt, CancellationToken cancellationToken)
+    {
+        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        SslStream? stream = null;
+        bool isOther = false;
+        try
+        {
+            await socket.ConnectAsync(_device.Address, _device.Port, cancellationToken).ConfigureAwait(false);
+            stream = new SslStream(new NetworkStream(socket, ownsSocket: true));
+            await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = _device.Name,
+                EnabledSslProtocols = SslProtocols.Tls13,
+                ClientCertificateContext = SslStreamCertificateContext.Create(_key.Certificate, additionalCertificates: null, offline: true),
+                AllowTlsResume = false,
+                AllowRenegotiation = false,
+                CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                // Only the key counts. But .NET builds the chain before it asks, and would download what a stranger names.
+                CertificateChainPolicy = new X509ChainPolicy
+                {
+                    DisableCertificateDownloads = true,
+                    RevocationMode = X509RevocationMode.NoCheck,
+                    TrustMode = X509ChainTrustMode.CustomRootTrust,
+                    VerificationFlags = X509VerificationFlags.AllFlags,
+                },
+                RemoteCertificateValidationCallback = (_, certificate, _, _) => !(isOther = !PublicKeyHash.Matches(certificate, _device.MachineKey)),
+            }, cancellationToken).ConfigureAwait(false);
+            attempt.IsConnected = true;
+            return stream;
+        }
+        catch (Exception exception)
+        {
+            if (stream is not null) await stream.DisposeAsync().ConfigureAwait(false);
+            socket.Dispose();
+            if (isOther) throw new JsonRpcException(JsonRpcErrorCodes.Denied, $"The computer at {_device.Address}:{_device.Port} is not {_device.Name}: it has another key. Nothing was sent to it.", exception);
+            throw;
+        }
+    }
+}

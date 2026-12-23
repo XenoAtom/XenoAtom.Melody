@@ -1,0 +1,64 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Net;
+using System.Security.Cryptography;
+using XenoAtom.Linux;
+using XenoAtom.Linux.IO;
+using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Services.Devlink;
+
+namespace XenoAtom.Melody.DevlinkService;
+
+/// <summary>What the service finds on its machine.</summary>
+/// <param name="Pairing">The keys. There is no server without them.</param>
+/// <param name="EndPoint">Where the server listens, or <see langword="null"/> for <see cref="DevlinkServer.Port"/> of all addresses.</param>
+/// <param name="FrameworkFolder">The shared framework of Melody with which this process runs.</param>
+internal sealed record DevlinkSettings(PairingFile Pairing, IPEndPoint? EndPoint, string FrameworkFolder)
+{
+    /// <summary>Reads the settings of the machine. A test has a pairing and an address of its own, because a PC has no such descriptor. The check of the keys is the same.</summary>
+    internal static Func<ServiceContext, DevlinkSettings> Read { get; set; } = ReadMachine;
+
+    /// <summary>Gets what is told that the server listens.</summary>
+    internal Action<DevlinkServer>? OnListening { get; init; }
+
+    /// <summary>Computes the hash of each assembly of the framework.</summary>
+    internal DeviceAssembly[] ReadAssemblies() =>
+    [
+        .. Directory.EnumerateFiles(FrameworkFolder, "*.dll").Order(StringComparer.Ordinal).Select(static path =>
+        {
+            using FileStream file = File.OpenRead(path);
+            return new DeviceAssembly(Path.GetFileName(path), Convert.ToHexStringLower(SHA256.HashData(file)));
+        }),
+    ];
+
+    private static DevlinkSettings ReadMachine(ServiceContext context)
+    {
+        using OwnedFd descriptor = context.TakeDescriptor(PairingFile.DescriptorName) ?? throw new InvalidOperationException("System has passed no pairing file on, so nobody could be let in.");
+        byte[] content = new byte[PairingFile.MaxLength];
+        int length = 0;
+        using (FdLease lease = descriptor.Borrow())
+        {
+            while (length < content.Length && LinuxIO.Read(lease.Fd, content.AsSpan(length)).ThrowIfError("read the pairing file") is > 0 and int read) length += read;
+        }
+        if (length == content.Length) throw new InvalidDataException($"{PairingFile.FileName} is larger than {PairingFile.MaxLength} bytes.");
+        try
+        {
+            return new DevlinkSettings(PairingFile.Parse(content.AsSpan(0, length)), null, FindFramework());
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(content);
+        }
+    }
+
+    /// <summary>Finds the framework among the assemblies that this process can load. A deployed generation has it in another folder than the image.</summary>
+    private static string FindFramework()
+    {
+        const string name = $"/{MelodySharedFrameworkInfo.DefaultFrameworkName}/";
+        string? assembly = Array.Find(((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? string.Empty).Split(Path.PathSeparator), static path => path.Contains(name, StringComparison.Ordinal));
+        return Path.GetDirectoryName(assembly) ?? throw new InvalidOperationException($"This process does not run with the framework {MelodySharedFrameworkInfo.DefaultFrameworkName}.");
+    }
+}

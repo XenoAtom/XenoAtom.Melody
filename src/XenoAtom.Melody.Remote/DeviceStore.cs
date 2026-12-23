@@ -1,0 +1,164 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using XenoAtom.Melody.Services.Devlink;
+
+namespace XenoAtom.Melody.Remote;
+
+/// <summary>A machine that is paired with this PC, and where it can be reached.</summary>
+public sealed record KnownDevice
+{
+    /// <summary>The port of a real machine. A virtual one has a free port of the PC.</summary>
+    public const int DefaultPort = 7700;
+
+    /// <summary>Gets the name, such as <c>melody-vm</c>.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>Gets the address or the name of the host.</summary>
+    public required string Address { get; init; }
+
+    /// <summary>Gets the port.</summary>
+    public int Port { get; init; } = DefaultPort;
+
+    /// <summary>Gets the <see cref="PublicKeyHash"/> of the machine. Another computer at this address is refused.</summary>
+    public required string MachineKey { get; init; }
+
+    /// <summary>Gets what QEMU has started, or <see langword="null"/> for a real machine.</summary>
+    public VirtualMachine? Vm { get; init; }
+
+    /// <summary>Gets whether it can be asked for: a virtual machine runs. For a real one only a connection can tell.</summary>
+    [JsonIgnore]
+    public bool IsPossible => Vm is null || Vm.IsRunning;
+}
+
+/// <summary>A virtual machine that was started on this PC.</summary>
+public sealed record VirtualMachine
+{
+    /// <summary>Gets the process of QEMU.</summary>
+    public required int ProcessId { get; init; }
+
+    /// <summary>Gets when it was started. Another process can have the same number later.</summary>
+    public required DateTimeOffset Started { get; init; }
+
+    /// <summary>Gets the address of the control port of QEMU, such as <c>127.0.0.1:4444</c>, or <see langword="null"/> when it has none.</summary>
+    public string? Qmp { get; init; }
+
+    /// <summary>Gets the folder with its disk and its files.</summary>
+    public required string Folder { get; init; }
+
+    /// <summary>Gets the file to which it writes its console, or <see langword="null"/> when it writes none.</summary>
+    public string? Console { get; init; }
+
+    /// <summary>Gets whether the process still runs.</summary>
+    [JsonIgnore]
+    public bool IsRunning
+    {
+        get
+        {
+            try
+            {
+                using Process process = Process.GetProcessById(ProcessId);
+                // The clock of a process has other digits than the file.
+                return !process.HasExited && (process.StartTime.ToUniversalTime() - Started.UtcDateTime).Duration() < TimeSpan.FromSeconds(1);
+            }
+            catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                return false; // It does not exist, or belongs to somebody else.
+            }
+        }
+    }
+
+    /// <summary>Describes a process that was just started.</summary>
+    /// <param name="process">The process of QEMU.</param>
+    /// <param name="folder">Its folder.</param>
+    /// <returns>The virtual machine.</returns>
+    public static VirtualMachine Create(Process process, string folder)
+    {
+        ArgumentNullException.ThrowIfNull(process);
+        return new VirtualMachine { ProcessId = process.Id, Started = process.StartTime.ToUniversalTime(), Folder = Path.GetFullPath(folder) };
+    }
+}
+
+/// <summary>The machines that this PC knows: one file for each in the folder <c>devices</c>.</summary>
+/// <param name="folder">The folder of the user, or <see langword="null"/> for <see cref="MelodyHome.Folder"/>.</param>
+public sealed class DeviceStore(string? folder = null)
+{
+    private readonly string _folder = Path.Combine(folder ?? MelodyHome.Folder, "devices");
+
+    /// <summary>Gives all machines, by their name. A file that cannot be read is left out.</summary>
+    /// <returns>The machines.</returns>
+    public IReadOnlyList<KnownDevice> List() =>
+        !Directory.Exists(_folder) ? [] : [.. Directory.EnumerateFiles(_folder, "*.json").Select(static path => Read(path)).OfType<KnownDevice>().OrderBy(static device => device.Name, StringComparer.Ordinal)];
+
+    /// <summary>Finds a machine.</summary>
+    /// <param name="name">Its name.</param>
+    /// <returns>The machine, or <see langword="null"/>.</returns>
+    public KnownDevice? Find(string name) => PairingFile.IsValidName(name) ? Read(GetPath(name)) : null;
+
+    /// <summary>Finds the machine that somebody means.</summary>
+    /// <param name="name">Its name, or <see langword="null"/> when there is only one that can be meant: the one that runs.</param>
+    /// <returns>The machine.</returns>
+    /// <exception cref="MelodyDeviceException">There is none, or more than one.</exception>
+    public KnownDevice Choose(string? name)
+    {
+        IReadOnlyList<KnownDevice> all = List();
+        if (name is not null)
+        {
+            return all.FirstOrDefault(device => device.Name == name) ?? throw new MelodyDeviceException(
+                $"This PC does not know the machine '{name}'. {(all.Count == 0 ? "It knows none." : $"It knows: {string.Join(", ", all.Select(static device => device.Name))}.")}", "'melody devices' lists the machines. 'melody vm start' starts a virtual one.");
+        }
+
+        KnownDevice[] possible = [.. all.Where(static device => device.IsPossible)];
+        return possible.Length switch
+        {
+            1 => possible[0],
+            0 => throw new MelodyDeviceException("No machine runs.", "Start a virtual one with 'melody vm start'."),
+            _ => throw new MelodyDeviceException($"There is more than one machine: {string.Join(", ", possible.Select(static device => device.Name))}.", $"Name the one that you mean, for example with '--device {possible[0].Name}'."),
+        };
+    }
+
+    /// <summary>Adds a machine, or replaces the one with its name.</summary>
+    /// <param name="device">The machine.</param>
+    /// <exception cref="ArgumentException">Its name or its key is not possible.</exception>
+    public void Save(KnownDevice device)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        if (!PairingFile.IsValidName(device.Name)) throw new ArgumentException($"'{device.Name}' is not the name of a machine.", nameof(device));
+        if (!PublicKeyHash.IsValid(device.MachineKey)) throw new ArgumentException("The key of the machine is not a SHA-256.", nameof(device));
+        MelodyHome.WritePrivateFile(GetPath(device.Name), JsonSerializer.SerializeToUtf8Bytes(device, DeviceStoreJson.Default.KnownDevice), overwrite: true);
+    }
+
+    /// <summary>Forgets a machine.</summary>
+    /// <param name="name">Its name.</param>
+    /// <returns>Whether it was known.</returns>
+    public bool Remove(string name)
+    {
+        if (Find(name) is null) return false;
+        File.Delete(GetPath(name));
+        return true;
+    }
+
+    private static KnownDevice? Read(string path)
+    {
+        try
+        {
+            KnownDevice? device = JsonSerializer.Deserialize(File.ReadAllBytes(path), DeviceStoreJson.Default.KnownDevice);
+            return device is not null && device.Name == Path.GetFileNameWithoutExtension(path) && PublicKeyHash.IsValid(device.MachineKey) ? device : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private string GetPath(string name) => Path.Combine(_folder, $"{name}.json");
+}
+
+/// <summary>The types of a file in <c>devices</c>.</summary>
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+[JsonSerializable(typeof(KnownDevice))]
+internal sealed partial class DeviceStoreJson : JsonSerializerContext;

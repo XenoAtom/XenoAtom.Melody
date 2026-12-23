@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The PC and the door of the machine together: real keys, TLS and HTTP on this computer. Only System is missing. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UsesContracts>true</UsesContracts>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="MSTest" />
+    <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
+    <Using Include="XenoAtom.JsonRpc;XenoAtom.Melody.Services" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XenoAtom.Melody.DevlinkService\XenoAtom.Melody.DevlinkService.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Remote\XenoAtom.Melody.Remote.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Services.Testing\XenoAtom.Melody.Services.Testing.csproj" />
+  </ItemGroup>
+
+</Project>

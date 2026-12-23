@@ -72,6 +72,8 @@ public sealed class GuestSourcePackOptions
     {
         "XenoAtom.Melody.Builder",
         "XenoAtom.Melody.Builder.Tests",
+        "XenoAtom.Melody.Remote",
+        "XenoAtom.Melody.Remote.Tests",
         "XenoAtom.Qmp.McpServer",
     };
 }

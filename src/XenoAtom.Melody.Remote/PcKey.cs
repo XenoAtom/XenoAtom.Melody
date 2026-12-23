@@ -1,0 +1,62 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using XenoAtom.Melody.Services.Devlink;
+
+namespace XenoAtom.Melody.Remote;
+
+/// <summary>The key of this PC. A machine that is paired with it lets this PC in, and nobody else.</summary>
+public sealed class PcKey : IDisposable
+{
+    /// <summary>The name of its file.</summary>
+    public const string FileName = "pc-key.pfx";
+
+    private PcKey(X509Certificate2 certificate)
+    {
+        Certificate = certificate;
+        Hash = PublicKeyHash.Compute(certificate);
+    }
+
+    /// <summary>Gets the certificate that this PC shows, with its private key.</summary>
+    public X509Certificate2 Certificate { get; }
+
+    /// <summary>Gets the <see cref="PublicKeyHash"/>, by which a machine knows this PC.</summary>
+    public string Hash { get; }
+
+    /// <summary>Reads the key of the user, and creates it at the first use.</summary>
+    /// <param name="folder">Where it is, or <see langword="null"/> for <see cref="MelodyHome.Folder"/>.</param>
+    /// <returns>The key.</returns>
+    /// <exception cref="MelodyDeviceException">The file is there and cannot be used.</exception>
+    public static PcKey LoadOrCreate(string? folder = null)
+    {
+        string path = Path.Combine(folder ?? MelodyHome.Folder, FileName);
+        try
+        {
+            if (!File.Exists(path))
+            {
+                using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                using X509Certificate2 certificate = PairingFile.CreateCertificate(Environment.MachineName, key);
+                try
+                {
+                    MelodyHome.WritePrivateFile(path, certificate.Export(X509ContentType.Pkcs12), overwrite: false);
+                }
+                catch (IOException) when (File.Exists(path))
+                {
+                    // Another program has created it at the same moment.
+                }
+            }
+            return new PcKey(X509CertificateLoader.LoadPkcs12FromFile(path, password: null));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            throw new MelodyDeviceException($"The key of this PC cannot be used: {path}. {exception.Message}",
+                "Repair the access to the file. If it is damaged, delete it: Melody creates another one, and each machine has to be paired again. A virtual machine is, when it starts the next time.", exception);
+        }
+    }
+
+    /// <summary>Forgets the key. The file stays.</summary>
+    public void Dispose() => Certificate.Dispose();
+}

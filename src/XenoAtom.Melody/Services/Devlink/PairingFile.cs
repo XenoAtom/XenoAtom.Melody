@@ -107,7 +107,7 @@ public sealed record PairingFile
     /// <summary>Creates a certificate that says nothing but a key.</summary>
     /// <param name="name">A name for people who look at it.</param>
     /// <param name="key">The key, with its private part.</param>
-    /// <returns>A certificate with its private key.</returns>
+    /// <returns>A certificate with its private key, which can be exported.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="key"/> is <see langword="null"/>.</exception>
     public static X509Certificate2 CreateCertificate(string name, ECDsa key)
     {
@@ -115,7 +115,12 @@ public sealed record PairingFile
         var subject = new X500DistinguishedNameBuilder();
         subject.AddCommonName(name);
         // The dates mean nothing. They are far apart so that no other tool complains.
-        return new CertificateRequest(subject.Build(), key, HashAlgorithmName.SHA256).CreateSelfSigned(new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero), new(2100, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        X509Certificate2 certificate = new CertificateRequest(subject.Build(), key, HashAlgorithmName.SHA256)
+            .CreateSelfSigned(new(2000, 1, 1, 0, 0, 0, TimeSpan.Zero), new(2100, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        if (!OperatingSystem.IsWindows()) return certificate;
+
+        // TLS on Windows does not work with a key that exists only in memory.
+        using (certificate) return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pkcs12), password: null, X509KeyStorageFlags.Exportable);
     }
 
     /// <summary>Does not print the key.</summary>

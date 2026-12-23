@@ -17,7 +17,7 @@ public interface IDevlink
     [Idempotent]
     Task<DeviceInfo> GetDeviceAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>Tells which files still have to be sent. The machine keeps the other ones for a day at least.</summary>
+    /// <summary>Tells which files still have to be sent. The machine keeps the other ones for at least ten minutes from now on, and as long as it has space for them.</summary>
     /// <param name="hashes">The SHA-256 of each file, as 64 hexadecimal digits in lower case.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>Those that the machine does not have.</returns>

@@ -73,8 +73,8 @@ One port, 7700, HTTP/1.1 over TLS. `WebApplication.CreateEmptyBuilder` with `Use
 
 | Address | What it does |
 | :--- | :--- |
-| `/rpc/<contract>?version=1` (WebSocket) | Opens the contract through System like any service, and copies messages in both directions. **It does not read them.** One text message is one packet. `MelodyClient.OpenTransport(contract, version)` is new for this: it gives the packets of a connection, and only a service with `Contracts = ["*"]` may use it. |
-| `PUT /files/<sha256>` | Stores a file in its state directory, after checking the hash. 1 GiB at most. Files that nobody used for a day are deleted when 4 GiB are full. |
+| `/rpc/<contract>?version=1` (WebSocket) | Opens the contract through System like any service, and copies messages in both directions. **It does not read them.** One text message is one packet. `MelodyClient.OpenTransportAsync(contract, version)` is new for this: it gives the packets of a connection. System decides what it can open, as for each service. |
+| `PUT /files/<sha256>` | Stores a file in its state directory, after checking the hash. 1 GiB at most. All files together have 4 GiB, or half of what the disk has for them. When that is full, those that nobody used for the longest time are deleted, but none that was used in the last 10 minutes. |
 
 **A descriptor cannot leave the machine.** A call with one fails on the PC before it is sent, because a WebSocket carries none. When an answer has one, `melody.devlink` closes it and passes on the JSON, so only this call fails: the PC reports an answer that it cannot read. The socket has to accept descriptors for this (`maxAttachments: 253`). With 0, the kernel refuses the answer, and the service ends the whole connection.
 
