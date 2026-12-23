@@ -28,6 +28,7 @@ public sealed partial class PackageTests : VmTest
         string newer = CreateProbe(Newer), later = CreateProbe(Later);
         using VmDisk disk = await VmDisk.CreatePreparedAsync();
         await using var vm = await MelodyVm.StartAsync(new() { Disk = disk });
+        await vm.Console.WaitForAsync("Confirmed active generation");
         IProbe probe = vm.Device.Open<IProbe>();
         Assert.AreEqual(First, (await probe.GetVersionAsync()).Text);
         ModuleFramework framework = await TestPackages.GetFrameworkAsync(vm.Device);
@@ -49,7 +50,9 @@ public sealed partial class PackageTests : VmTest
         AssertSameProcesses(others, await GetOtherProcessesAsync(vm));
         Assert.AreEqual("1.1.0", (await vm.Device.ListPackagesAsync()).Single().Version);
 
+        // Before the next call, the machine has started again completely: the connection from before can look alive for a moment.
         await vm.ResetAsync();
+        await vm.Console.WaitForAsync("Confirmed active generation");
         await WaitForVersionAsync(probe, Newer);
 
         Assert.AreEqual(DeploymentResult.Done, (await vm.Device.RemovePackageAsync(Probe)).Result);
@@ -99,7 +102,8 @@ public sealed partial class PackageTests : VmTest
                 package ??= TestPackages.Create(newer, "1.1.0", await TestPackages.GetFrameworkAsync(vm.Device));
                 PackageCandidate candidate = await CheckAsync(vm, package);
                 installation = vm.Device.InstallPackageAsync(candidate.Sha256, Accept(candidate), cancellationToken: cut.Token);
-                await vm.Console.WaitForAsync($"stops after the step '{step}'");
+                // A service writes to the log, and not to the console.
+                await RetryAsync($"the stop after the step '{step}'", async _ => ((await vm.LogsAsync(warningsOnly: true)).Contains($"stops after the step '{step}'", StringComparison.Ordinal), true));
                 if (step == "applied") Assert.AreEqual(Newer, (await vm.Device.Open<IProbe>().GetVersionAsync()).Text, "System runs the new set, which is not named yet.");
                 cut.Cancel();
             }
@@ -170,9 +174,11 @@ public sealed partial class PackageTests : VmTest
         string? problem = packages.Single(static package => package.Id == "test.granted").Problem;
         TestContext.WriteLine(problem);
         Assert.Contains("sample.clock", problem ?? string.Empty);
-        ServiceExplanation why = await vm.Device.Open<IServices>().ExplainAsync("test.granted");
-        TestContext.WriteLine($"{why.Status.State}: {why.Reason}");
-        Assert.Contains("sample.clock", why.Reason ?? string.Empty);
+        // It is not part of the services, and the error tells why.
+        JsonRpcException why = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => vm.Device.Open<IServices>().ExplainAsync("test.granted"));
+        TestContext.WriteLine(why.Message);
+        Assert.AreEqual(JsonRpcErrorCodes.NotFound, why.Code);
+        Assert.Contains("sample.clock", why.Message);
     }
 
     [TestMethod]
