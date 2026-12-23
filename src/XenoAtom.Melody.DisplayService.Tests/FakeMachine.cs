@@ -187,9 +187,13 @@ internal sealed class FakeInput : IInput
 
     public Task PressKeysAsync(string keys, CancellationToken cancellationToken) => throw new NotSupportedException();
 
+    public Task SetKeysAsync(string keys, bool isDown, CancellationToken cancellationToken) => throw new NotSupportedException();
+
     public Task MovePointerAsync(double x, double y, CancellationToken cancellationToken) => throw new NotSupportedException();
 
     public Task ClickAsync(PointerButton button, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task SetButtonAsync(PointerButton button, bool isDown, CancellationToken cancellationToken) => throw new NotSupportedException();
 
     public Task ScrollAsync(double x, double y, CancellationToken cancellationToken) => throw new NotSupportedException();
 }

@@ -85,15 +85,17 @@ internal sealed class InputService : IInput, IServiceStart
 
     public Task PressKeysAsync(string keys, CancellationToken cancellationToken)
     {
-        if (keys.Length > MaxKeysLength) throw Refuse($"The keys have {keys.Length} characters. At most {MaxKeysLength} are possible.");
-        string[] names = keys.Split('+', StringSplitOptions.TrimEntries);
-        int[] codes = new int[names.Length];
-        for (int i = 0; i < names.Length; i++)
-        {
-            if (!KeyMap.TryFindKey(names[i], out codes[i])) throw Refuse($"Key {i + 1} of {names.Length} is not known. The names are those of {nameof(KeyNames)}, with a plus between them.");
-        }
-
+        int[] codes = ParseKeys(keys);
         return SendAsync(() => Press(codes), cancellationToken);
+    }
+
+    public Task SetKeysAsync(string keys, bool isDown, CancellationToken cancellationToken)
+    {
+        int[] codes = ParseKeys(keys);
+        return SendAsync(() =>
+        {
+            foreach (int code in codes) _keyboard.Change(Keyboard.CallsDevice, code, isDown ? 1 : 0);
+        }, cancellationToken);
     }
 
     public Task MovePointerAsync(double x, double y, CancellationToken cancellationToken)
@@ -109,17 +111,43 @@ internal sealed class InputService : IInput, IServiceStart
             _events.Send(new InputEvent(Keyboard.CallsDevice, Button: new ButtonEvent(button, IsDown: false)));
         }, cancellationToken);
 
+    public Task SetButtonAsync(PointerButton button, bool isDown, CancellationToken cancellationToken) =>
+        SendAsync(() => _events.Send(new InputEvent(Keyboard.CallsDevice, Button: new ButtonEvent(button, isDown))), cancellationToken);
+
     public Task ScrollAsync(double x, double y, CancellationToken cancellationToken)
     {
         if (x is not (>= -MaxScroll and <= MaxScroll) || y is not (>= -MaxScroll and <= MaxScroll)) throw Refuse($"A wheel turns by at most {MaxScroll} steps.");
         return SendAsync(() => _events.Send(new InputEvent(Keyboard.CallsDevice, Scroll: new ScrollEvent(x, y))), cancellationToken);
     }
 
-    /// <summary>Presses keys and releases them. There is no <c>await</c> in it, so nothing can end a call while one of its keys is down.</summary>
+    private static int[] ParseKeys(string keys)
+    {
+        if (keys.Length > MaxKeysLength) throw Refuse($"The keys have {keys.Length} characters. At most {MaxKeysLength} are possible.");
+        string[] names = keys.Split('+', StringSplitOptions.TrimEntries);
+        int[] codes = new int[names.Length];
+        for (int i = 0; i < names.Length; i++)
+        {
+            if (!KeyMap.TryFindKey(names[i], out codes[i])) throw Refuse($"Key {i + 1} of {names.Length} is not known. The names are those of {nameof(KeyNames)}, with a plus between them.");
+        }
+
+        return codes;
+    }
+
+    /// <summary>
+    /// Presses keys and releases them, the last one first. There is no <c>await</c> in it, so nothing can end a call while one of its keys is down. A key that <see cref="SetKeysAsync"/> holds
+    /// stays down.
+    /// </summary>
     private void Press(ReadOnlySpan<int> codes)
     {
-        foreach (int code in codes) _keyboard.Change(Keyboard.CallsDevice, code, 1);
-        _keyboard.ReleaseAll(Keyboard.CallsDevice);
+        Span<int> pressed = stackalloc int[codes.Length];
+        int count = 0;
+        foreach (int code in codes)
+        {
+            if (_keyboard.IsDown(Keyboard.CallsDevice, code)) continue;
+            _keyboard.Change(Keyboard.CallsDevice, code, 1);
+            pressed[count++] = code;
+        }
+        while (count > 0) _keyboard.Change(Keyboard.CallsDevice, pressed[--count], 0);
     }
 
     private Task SendAsync(Action send, CancellationToken cancellationToken) =>

@@ -39,6 +39,17 @@ public interface IInput
     [RequiresPermission("inject", PermissionLevel.Development)]
     Task PressKeysAsync(string keys, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Presses keys and leaves them down, or releases them. They change what the other calls type and click, and nobody releases them for a caller that has gone. The call fails with
+    /// <see cref="JsonRpcErrorCodes.InvalidParams"/> when a key is not known.
+    /// </summary>
+    /// <param name="keys">The keys, as for <see cref="PressKeysAsync"/>.</param>
+    /// <param name="isDown">Whether they go down.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>A task that ends when the events are sent.</returns>
+    [RequiresPermission("inject", PermissionLevel.Development)]
+    Task SetKeysAsync(string keys, bool isDown, CancellationToken cancellationToken = default);
+
     /// <summary>Moves the pointer.</summary>
     /// <param name="x">The position from the left side of the screen, which is 0, to the right one, which is 1.</param>
     /// <param name="y">The position from the top of the screen, which is 0, to the bottom, which is 1.</param>
@@ -53,6 +64,14 @@ public interface IInput
     /// <returns>A task that ends when the events are sent.</returns>
     [RequiresPermission("inject", PermissionLevel.Development)]
     Task ClickAsync(PointerButton button, CancellationToken cancellationToken = default);
+
+    /// <summary>Presses a button of the pointer and leaves it down, for example to drag something, or releases it. Nobody releases it for a caller that has gone.</summary>
+    /// <param name="button">The button.</param>
+    /// <param name="isDown">Whether it goes down.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>A task that ends when the event is sent.</returns>
+    [RequiresPermission("inject", PermissionLevel.Development)]
+    Task SetButtonAsync(PointerButton button, bool isDown, CancellationToken cancellationToken = default);
 
     /// <summary>Turns the wheels.</summary>
     /// <param name="x">How many steps to the right.</param>

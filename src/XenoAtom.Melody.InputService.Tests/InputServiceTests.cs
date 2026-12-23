@@ -344,6 +344,26 @@ public sealed class InputServiceTests
         }, (await reader.NextAsync(6)).Select(static e => e.Key).ToArray());
     }
 
+    /// <summary>What the PC holds changes its other calls, and only its own release ends it.</summary>
+    [TestMethod]
+    public async Task SetKeys_HoldsThem_UntilTheyAreReleased()
+    {
+        await using TestMachine machine = await _fake.StartAsync();
+        IInput input = machine.Open<IInput>();
+        await using EventReader reader = await EventReader.OpenAsync(input);
+        await input.SetKeysAsync("Shift+Ctrl", isDown: true);
+        await input.PressKeysAsync("Ctrl+T");
+        await input.SetKeysAsync("Ctrl", isDown: false);
+        await input.TypeTextAsync("a");
+        await input.SetKeysAsync("Shift", isDown: false);
+        await input.SetKeysAsync("Shift", isDown: false); // It is up already.
+        await input.TypeTextAsync("a");
+        CollectionAssert.AreEqual(
+            new (string, bool, string?)[] { ("LeftShift", true, null), ("LeftCtrl", true, null), ("T", true, null), ("T", false, null), ("LeftCtrl", false, null), ("A", true, "A"), ("A", false, null), ("LeftShift", false, null), ("A", true, "a"), ("A", false, null) },
+            (await reader.NextAsync(10)).Select(static e => (e.Key!.Key, e.Key.IsDown, e.Key.Text)).ToArray());
+        await Assert.ThrowsExactlyAsync<JsonRpcException>(() => input.SetKeysAsync("Secret", isDown: true));
+    }
+
     [TestMethod]
     public async Task Pointer_IsMovedClickedAndScrolledByThePC()
     {
