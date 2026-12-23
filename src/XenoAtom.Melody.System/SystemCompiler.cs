@@ -65,12 +65,13 @@ internal sealed class SystemCompiler
     internal async Task ChangeSourcesAsync(Func<string, Task> write, CancellationToken cancellationToken)
     {
         // A build takes longer than a caller waits.
-        if (!_turn.Wait(0, CancellationToken.None)) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The machine compiles its sources, or somebody else changes them. Try again when that has ended.");
+        if (!_turn.Wait(0, cancellationToken)) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The machine compiles its sources, or somebody else changes them. Try again when that has ended.");
         try
         {
-            SourceTreeTransaction transaction = await Task.Run(() => new SourceTreeTransaction(_sources), CancellationToken.None);
+            SourceTreeTransaction transaction = await Task.Run(() => new SourceTreeTransaction(_sources, cancellationToken), cancellationToken);
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 await write(transaction.Folder);
                 cancellationToken.ThrowIfCancellationRequested();
                 await Task.Run(transaction.Commit, CancellationToken.None);
