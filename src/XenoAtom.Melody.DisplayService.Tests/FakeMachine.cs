@@ -112,6 +112,9 @@ internal sealed class FakeCard(ScreenInfo? screen) : DisplayCard
     /// <summary>Gets or sets whether the card does not take the next pointer, although it has one.</summary>
     internal bool RefusesPointer { get; set; }
 
+    /// <summary>Gets or sets whether the next pointer is for a screen that is replaced meanwhile.</summary>
+    internal bool LosesScreen { get; set; }
+
     internal bool IsDisposed { get; private set; }
 
     /// <summary>Gets each pointer that the card has got: for itself, or for a picture with <see cref="HasNoPointer"/>. It is <see langword="null"/> when the pointer was hidden.</summary>
@@ -173,6 +176,7 @@ internal sealed class FakeCard(ScreenInfo? screen) : DisplayCard
         _isSettingPointer = true;
         await Task.Yield();
         _isSettingPointer = false;
+        if (LosesScreen) return LosesScreen = false;
         if (RefusesPointer) HasNoPointer = true;
         else Pointers.Enqueue(pointer);
         return !RefusesPointer;

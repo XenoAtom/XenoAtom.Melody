@@ -305,6 +305,23 @@ public sealed class CursorTests
     }
 
     [TestMethod]
+    public async Task ScreenThatIsReplacedMeanwhile_SaysNothingAboutTheNextOne()
+    {
+        await using TestDisplay display = await StartAsync();
+        await using TestSurface app = await display.ShowSurfaceAsync(1);
+        await app.AttachAsync(memory: ImageMemory.DmaBuf);
+        await display.AdvanceAsync(PointerPresenter.GetPause(TestDisplay.Screen)); // After the picture of the arrow.
+        display.Card!.LosesScreen = true;
+        await display.Input.SendAsync(new InputEvent(1, Moved: new PointerMovement(1, 0)));
+        await TestDisplay.WaitUntilAsync(() => !display.Card.LosesScreen);
+        display.Card.Monitor = new ScreenInfo("Virtual-2", 640, 480, 60);
+        display.Devices.Change();
+        await display.WaitForPointerAsync((321, 240), CursorShape.Arrow);
+        await app.AttachAsync(1); // The surface goes on.
+        Assert.IsFalse(display.Log.Any(static line => line.Contains("does not take the picture of the pointer")));
+    }
+
+    [TestMethod]
     public async Task Capture_HasTheCursorOfTheScreen()
     {
         await using TestDisplay display = await StartAsync();

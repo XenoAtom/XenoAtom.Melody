@@ -524,16 +524,18 @@ public sealed class DisplayServiceTests
     }
 
     [TestMethod]
-    public async Task ImageThatHasNoWayAnymore_EndsItsSurface()
+    [DataRow(false, JsonRpcErrorCodes.InvalidParams, DisplayName = "Because of the image")]
+    [DataRow(true, JsonRpcErrorCodes.Unavailable, DisplayName = "Because the card does not draw the pointer anymore")]
+    public async Task ImageThatHasNoWayAnymore_EndsItsSurface(bool hasNoPointer, int code)
     {
         await using TestDisplay display = await TestDisplay.StartAsync();
         await display.Card!.NextAsync();
         await using TestSurface good = await display.ShowSurfaceAsync(1), bad = await display.ShowSurfaceAsync(2);
         await display.Card.NextAsync();
         await display.Card.NextAsync();
-        display.Card.WhyNoWay = "The card has refused the image.";
+        (display.Card.WhyNoWay, display.Card.HasNoPointer) = ("The card has refused the image.", hasNoPointer);
         JsonRpcException reason = await bad.PresentWrongAsync(2);
-        Assert.AreEqual((JsonRpcErrorCodes.InvalidParams, "The card has refused the image."), (reason.Code, reason.Message));
+        Assert.AreEqual((code, "The card has refused the image."), (reason.Code, reason.Message));
     }
 
     [TestMethod]

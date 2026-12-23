@@ -41,7 +41,7 @@ internal sealed class PointerPresenter(ServiceContext context, Presenter present
                     if (hasNewPicture) await Task.Delay(GetPause(screen), context.Time, stopping);
                     continue;
                 }
-                if (card != presenter.Card) continue; // It is gone, which says nothing about the next one.
+                if (card != presenter.Card || !card.DrawsPointer) continue; // The card or its screen is gone, which says nothing about the next one.
                 OnRefused();
             }
             if (pointer != presenter.DrawnPointer) presenter.Refresh();

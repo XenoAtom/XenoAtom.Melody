@@ -57,7 +57,7 @@ System keeps a descriptor of the card, so the last picture stays on the screen. 
 The cursor stays at its place too. Each movement writes the position into a small memory file, which System also keeps, and which the next process maps. This process limits the position to its screen, and tells it to the app that gets the focus. The user sees this:
 
 1. **Until the next process has found the card,** the old picture stays with the old cursor.
-2. **Until the app in front is back,** at most 2 seconds, the old picture stays without a cursor.
+2. **Until the app in front is back,** at most 2 seconds, the old picture stays. A cursor of the card is hidden meanwhile. One that the CPU has drawn is a part of this picture, so it stays too.
 3. **With the first picture** the cursor is there again, at most two refreshes later. It is already the one of the app, because `AppSurface` sends it before the image. For an app that sends it later, it is the arrow until then, and also when no app comes back.
 
 A machine without a screen is not a fault: the service runs, `WatchScreensAsync` gives an empty list, and a surface gets its size when a monitor is plugged in.
