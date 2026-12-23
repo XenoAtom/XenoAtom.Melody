@@ -497,11 +497,12 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
 | 2 | Delete what an interrupted installation has left | Does not start |
 | 3 | Write the image, the kernel, the initramfs, `image.json`, the boot loader, `melody/default`, `melody/pairing.json` and `melody/machine.cfg` | Does not start |
 | 4 | Read all of it from the disk, and compare the SHA-256 | Does not start |
-| 5 | Write `boot.cfg` of copy A | Starts |
-| 6 | Add the entry `Melody` to the boot menu of the firmware, as its first one | Starts first |
+| 5 | Add the entry `Melody` to the boot menu of the firmware, as its first one | Does not start: the boot loader finds no copy, and the firmware goes on with the stick |
+| 6 | Write `boot.cfg` of copy A | Starts |
 
-- **Refused disks:** the one that Melody runs from, also under another name; one that shares a partition GUID with another disk; one without the four partitions of a system; one that has a `boot.cfg`, or a file on its first partition that is not from Melody.
-- **After an interruption** before step 5, the disk does not start, and the next installation begins again on it without erasing it a second time.
+- **Refused disks:** the one that Melody runs from, also under another name; one that shares a partition GUID with another disk; one without the four partitions of a system; one that has a `boot.cfg`, or anything on its first partition that an interrupted installation does not leave.
+- **The disk stays open** from the check to the end, and its table is compared once more after it was opened. So another disk that is plugged in meanwhile cannot get its name.
+- **After an interruption** before step 6, the disk does not start, and the next installation begins again on it without erasing it a second time.
 - **The running copy has to be the default one.** A copy on trial has not proved yet that it works.
 - **The entry of the firmware** (`EfiBootEntry`) names the partition by its GUID. It replaces the entry of an earlier installation on the same partition, and leaves all others as they are. A firmware that refuses it causes only a warning, because the boot loader is also where every firmware looks for one.
 - **The pairing** is on the first partition, because the new `/melody` is empty. The first start moves it there, as [that of a stick](#a-stick-for-a-real-machine).

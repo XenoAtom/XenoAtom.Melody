@@ -19,6 +19,7 @@ namespace XenoAtom.Melody.Storage;
 /// <remarks>
 /// Everything is written and read back before the settings of copy A, without which the boot loader finds no copy. So after an interruption at any moment, the disk does not start, and the next call
 /// begins again. The object keeps the EFI system partitions of both disks mounted until it is disposed.
+/// The new disk stays open from the check to the end. So its name cannot become the one of another disk meanwhile, also when it is pulled out.
 /// </remarks>
 public sealed class SystemInstaller : IDisposable
 {
@@ -29,13 +30,15 @@ public sealed class SystemInstaller : IDisposable
     private const string PrepareAdvice = "'melody setup' prepares a disk";
     private static readonly TimeSpan s_maxWait = TimeSpan.FromSeconds(10);
 
+    private readonly IDisposable _disk;
     private readonly EspVolume _esp;
     private readonly GptPartitionRecord _espPartition;
     private readonly string _osDevicePath;
     private readonly SystemDiskSource _source;
 
-    internal SystemInstaller(EspVolume esp, GptPartitionRecord espPartition, string osDevicePath, SystemDiskSource source)
+    internal SystemInstaller(IDisposable disk, EspVolume esp, GptPartitionRecord espPartition, string osDevicePath, SystemDiskSource source)
     {
+        _disk = disk;
         _esp = esp;
         _espPartition = espPartition;
         _osDevicePath = osDevicePath;
@@ -69,25 +72,41 @@ public sealed class SystemInstaller : IDisposable
         ArgumentNullException.ThrowIfNull(target);
         if (FindProblem(current, disks, target) is { } problem) throw new InvalidOperationException(problem);
         BlockDeviceInfo disk = disks.Single(disk => disk.DevicePath == target);
-        ReadPartitionsAgain(disk);
-        SystemDiskSource source = SystemDiskSource.OpenRunning(SystemCopies.FindDisk(disks, current.EspPartition)!, current.Letter);
+        FileStream opened = OpenChecked(disk);
+        SystemDiskSource? source = null;
+        EspVolume? esp = null;
         try
         {
-            EspVolume esp = EspVolume.Open(BlockDeviceDiscovery.GetPartitionDevicePath(target, 1), readOnly: false);
-            try
-            {
-                if (FindProblem(esp) is { } used) throw new InvalidOperationException($"{target} stays as it is: {used}");
-                return new SystemInstaller(esp, disk.Inspection.Partitions[0], disk.GetOsDevicePath(FirstCopy)!, source);
-            }
-            catch
-            {
-                esp.Dispose();
-                throw;
-            }
+            ReadPartitionsAgain(disk);
+            source = SystemDiskSource.OpenRunning(SystemCopies.FindDisk(disks, current.EspPartition)!, current.Letter);
+            esp = EspVolume.Open(BlockDeviceDiscovery.GetPartitionDevicePath(target, 1), readOnly: false);
+            if (FindProblem(esp) is { } used) throw new InvalidOperationException($"{target} stays as it is: {used}");
+            return new SystemInstaller(opened, esp, disk.Inspection.Partitions[0], disk.GetOsDevicePath(FirstCopy)!, source);
         }
         catch
         {
-            source.Dispose();
+            esp?.Dispose();
+            source?.Dispose();
+            opened.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Opens a disk, whose name keeps its meaning from then on, and checks that it is still the one with this table.</summary>
+    /// <exception cref="InvalidOperationException">It is another disk, or its table has changed.</exception>
+    /// <exception cref="IOException">The disk cannot be read.</exception>
+    internal static FileStream OpenChecked(BlockDeviceInfo disk)
+    {
+        var opened = new FileStream(disk.DevicePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        try
+        {
+            GptInspectionResult table = GptDiskFormatter.Inspect(opened, disk.SizeBytes);
+            if (table.BackupHeaderValid && table.DiskGuid == disk.Inspection.DiskGuid && table.Partitions.SequenceEqual(disk.Inspection.Partitions)) return opened;
+            throw new InvalidOperationException($"{disk.DevicePath} stays as it is: it is not the disk anymore that was checked.");
+        }
+        catch
+        {
+            opened.Dispose();
             throw;
         }
     }
@@ -125,25 +144,36 @@ public sealed class SystemInstaller : IDisposable
         {
             if (File.Exists(esp.GetPath(copy, SystemDiskLayout.BootConfigFileName))) return "a system of Melody is on it. Remove the stick to start it.";
         }
-        string? other = Directory.EnumerateFileSystemEntries(esp.GetPath("")).Select(static path => Path.GetFileName(path)).FirstOrDefault(static name => !name.Equals("EFI", StringComparison.OrdinalIgnoreCase) && !name.Equals("melody", StringComparison.OrdinalIgnoreCase));
+
+        // Only what an interrupted installation leaves, so not the boot loader of another system either.
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { SystemDiskLayout.DefaultFile, SystemDiskLayout.PairingFile, SystemDiskLayout.MachineConfigFile, SystemDiskLayout.GetCopyFolder('B') };
+        foreach (string name in (string[])[SystemDiskLayout.NewBootConfigFileName, SystemDiskLayout.ImageInfoFileName, SystemDiskLayout.KernelFileName, SystemDiskLayout.InitramfsFileName]) known.Add($"{SystemDiskLayout.GetCopyFolder(FirstCopy)}/{name}");
+        for (string? path = GetLoaderFile(); path is { Length: > 0 }; path = Path.GetDirectoryName(path)?.Replace('\\', '/')) known.Add(path);
+        known.UnionWith([.. known.Select(static name => Path.GetDirectoryName(name)!.Replace('\\', '/'))]);
+        string root = esp.GetPath("");
+        string? other = Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories).Select(path => Path.GetRelativePath(root, path).Replace('\\', '/')).FirstOrDefault(name => !known.Contains(name));
         return other is null ? null : $"its first partition has '{other}', which is not from Melody.";
     }
 
+    private static string GetLoaderFile() => EfiBootEntry.GetDefaultFile(RuntimeInformation.ProcessArchitecture).Trim('\\').Replace('\\', '/');
+
     /// <summary>
-    /// Writes the running copy of the system as copy A of the new disk, with the boot loader, the settings of the machine and its pairing, and reads all of it back.
+    /// Writes the running copy of the system as copy A of the new disk, with the boot loader, the settings of the machine and its pairing, and reads all of it back. It also adds the disk to the boot
+    /// menu of the firmware, before all others: many machines start the boot loader without it, but some do so only from a stick.
     /// </summary>
     /// <param name="pairing">The content of <c>pairing.json</c> of the machine. The new disk has the same pairing after its first start.</param>
     /// <param name="onStep">What to do after each step, or <see langword="null"/>.</param>
     /// <param name="cancellationToken">Stops between two parts of the content. The disk does not start then.</param>
+    /// <returns><see langword="null"/>, or a warning for a person when the firmware does not take the entry. The disk is complete nevertheless.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="pairing"/> is null.</exception>
     /// <exception cref="ArgumentException">The boot loader does not accept the kernel command line. Nothing has changed.</exception>
     /// <exception cref="InvalidDataException">The system does not fit on the disk, and nothing has changed. Or a content is damaged.</exception>
     /// <exception cref="IOException">The running system cannot be read, or the disk cannot be written.</exception>
     /// <exception cref="LinuxException">The disk cannot be written.</exception>
-    public async Task WriteAsync(byte[] pairing, Func<SystemCopyStep, Task>? onStep, CancellationToken cancellationToken = default)
+    public async Task<string?> WriteAsync(byte[] pairing, Func<SystemCopyStep, Task>? onStep, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(pairing);
-        string loader = EfiBootEntry.GetDefaultFile(RuntimeInformation.ProcessArchitecture).Trim('\\').Replace('\\', '/');
+        string loader = GetLoaderFile();
         var files = new List<(string Name, byte[] Content)>
         {
             (loader, _source.ReadFile(loader) ?? throw new InvalidDataException($"The disk that runs has no {loader}, so its boot loader cannot be installed.")),
@@ -181,9 +211,15 @@ public sealed class SystemInstaller : IDisposable
         foreach ((string name, byte[] content) in files) await writer.VerifyFileAsync(name, SystemImageFile.FromBytes(content)).ConfigureAwait(false);
         await StepAsync(SystemCopyStep.Verified).ConfigureAwait(false);
 
+        // Before the disk starts: without a copy, the boot loader gives back to the firmware, which goes on with the stick. In the other order, a power cut between both would leave a system that some
+        // machines never start, and that no installation touches any more.
+        string? warning = AddBootEntry();
+        AfterChange?.Invoke();
+
         // From here on, the disk starts.
         await writer.EnableAsync(Image.CommandLine).ConfigureAwait(false);
         await StepAsync(SystemCopyStep.Complete).ConfigureAwait(false);
+        return warning;
 
         Task StepAsync(SystemCopyStep step) => onStep?.Invoke(step) ?? Task.CompletedTask;
 
@@ -196,11 +232,7 @@ public sealed class SystemInstaller : IDisposable
         }
     }
 
-    /// <summary>
-    /// Adds the new disk to the boot menu of the firmware, before all others. Many machines start the boot loader without it, but some do so only from a stick.
-    /// </summary>
-    /// <returns><see langword="null"/>, or a warning for a person when the firmware does not take the entry. The disk is complete nevertheless.</returns>
-    public string? AddBootEntry()
+    private string? AddBootEntry()
     {
         var entry = new EfiBootEntry(BootEntryName, new EfiPartition((uint)_espPartition.PartitionNumber, _espPartition.FirstLba, _espPartition.LastLba - _espPartition.FirstLba + 1, _espPartition.UniqueGuid),
             EfiBootEntry.GetDefaultFile(RuntimeInformation.ProcessArchitecture));
@@ -213,6 +245,7 @@ public sealed class SystemInstaller : IDisposable
     {
         _esp.Dispose();
         _source.Dispose();
+        _disk.Dispose();
     }
 
     /// <summary>

@@ -57,13 +57,12 @@ public sealed class SystemInstallerTests
         var steps = new List<SystemCopyStep>();
         using (SystemInstaller installer = Open())
         {
-            await installer.WriteAsync(s_pairing, step =>
+            Assert.IsNull(await installer.WriteAsync(s_pairing, step =>
             {
                 Assert.AreEqual(step == SystemCopyStep.Complete, CanStart(), "The settings of the copy are last.");
                 steps.Add(step);
                 return Task.CompletedTask;
-            });
-            Assert.IsNull(installer.AddBootEntry());
+            }));
         }
 
         CollectionAssert.AreEqual(Enum.GetValues<SystemCopyStep>(), steps);
@@ -104,6 +103,7 @@ public sealed class SystemInstallerTests
             Assert.AreEqual(CanStart(), problem is not null, "A disk without a system can be used again, and one with a system never.");
             if (!CanStart()) continue;
             AssertComplete();
+            Assert.IsNotEmpty(_entries, "Some machines start a disk only when their firmware has its entry, and nobody can install this one again.");
             if (isComplete) break;
 
             // The power was cut after the last change.
@@ -174,8 +174,7 @@ public sealed class SystemInstallerTests
     public async Task A_firmware_that_refuses_the_entry_is_a_warning()
     {
         using SystemInstaller installer = Open(refuses: true);
-        await installer.WriteAsync(s_pairing, onStep: null);
-        Assert.Contains("The firmware has not taken the entry 'Melody'", installer.AddBootEntry()!);
+        Assert.Contains("The firmware has not taken the entry 'Melody'", (await installer.WriteAsync(s_pairing, onStep: null))!);
         AssertComplete();
     }
 
@@ -183,6 +182,9 @@ public sealed class SystemInstallerTests
     [DataRow("melody/a/boot.cfg", "a system of Melody is on it")]
     [DataRow("melody/b/boot.cfg", "a system of Melody is on it")]
     [DataRow("letter.txt", "'letter.txt', which is not from Melody")]
+    [DataRow("EFI/Microsoft/Boot/bootmgfw.efi", "'EFI/Microsoft', which is not from Melody")]
+    [DataRow("EFI/BOOT/grub.cfg", "'EFI/BOOT/grub.cfg', which is not from Melody")]
+    [DataRow("melody/b/vmlinuz", "'melody/b/vmlinuz', which is not from Melody")]
     public void A_disk_with_something_on_its_first_partition_is_refused(string file, string reason)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(_root, "disk", file))!);
@@ -226,10 +228,40 @@ public sealed class SystemInstallerTests
             new(Path.GetFileName(path), path, 8L << 30, false, false, "", "", new GptInspectionResult(DiskPartitionTableKind.Gpt, Guid.NewGuid(), partitions, true, true), []);
     }
 
+    /// <summary>A disk can be pulled out after it was checked, and another one gets its name.</summary>
+    [TestMethod]
+    public void A_disk_that_is_another_one_now_is_not_opened()
+    {
+        const int Size = 8 << 20;
+        string device = Path.Combine(_root, "sdb");
+        GptPartitionRecord[] partitions = [s_newEsp with { FirstLba = 2048, LastLba = 4095 }];
+        Guid disk = Guid.NewGuid();
+        Replace(disk, partitions);
+        BlockDeviceInfo found;
+        using (FileStream stream = File.OpenRead(device)) found = new BlockDeviceInfo("sdb", device, Size, false, false, "", "", GptDiskFormatter.Inspect(stream, Size), []);
+
+        SystemInstaller.OpenChecked(found).Dispose();
+        Replace(Guid.NewGuid(), partitions);
+        AssertRefused();
+        Replace(disk, [partitions[0] with { UniqueGuid = Guid.NewGuid() }]);
+        AssertRefused();
+        File.WriteAllBytes(device, new byte[Size / 2]);
+        AssertRefused();
+
+        void AssertRefused() => Assert.Contains("it is not the disk anymore that was checked", Assert.ThrowsExactly<InvalidOperationException>(() => SystemInstaller.OpenChecked(found)).Message);
+
+        void Replace(Guid id, GptPartitionRecord[] table)
+        {
+            using var stream = new FileStream(device, FileMode.Create, FileAccess.ReadWrite);
+            stream.SetLength(Size);
+            GptDiskFormatter.WriteTable(stream, Size, id, table, areNew: true);
+        }
+    }
+
     private SystemInstaller Open(Action? afterChange = null, bool refuses = false)
     {
         var source = new SystemDiskSource(new EspVolume(Path.Combine(_root, "stick")), copy => Path.Combine(_root, $"running-os-{char.ToLowerInvariant(copy)}"), extraArguments: null, 'B');
-        return new SystemInstaller(new EspVolume(Path.Combine(_root, "disk")), s_newEsp, Path.Combine(_root, "new-os-a"), source)
+        return new SystemInstaller(Stream.Null, new EspVolume(Path.Combine(_root, "disk")), s_newEsp, Path.Combine(_root, "new-os-a"), source)
         {
             AfterChange = afterChange,
             StoreEntry = entry =>

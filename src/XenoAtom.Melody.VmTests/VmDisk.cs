@@ -148,7 +148,7 @@ public sealed class VmDisk : IDisposable
     }
 
     /// <summary>
-    /// Creates a disk of a PC that <c>melody setup</c> can use: large enough, at NVMe, with data of a person at its beginning. <see cref="EditEspAsync"/> works when it has the system.
+    /// Creates a disk of a PC that <c>melody setup</c> can use: large enough, at NVMe, with the partitions of Windows, which the kernel knows. <see cref="EditEspAsync"/> works when it has the system.
     /// </summary>
     /// <returns>The disk. Its file contains only what was written.</returns>
     public static async Task<VmDisk> CreateForSetupAsync()
@@ -158,7 +158,7 @@ public sealed class VmDisk : IDisposable
         var data = disk.Path + ".data";
         try
         {
-            File.WriteAllBytes(data, RandomNumberGenerator.GetBytes(1 << 20));
+            WriteWindows(data);
             await RunQemuImgAsync(["convert", "-f", "raw", "-O", "qcow2", data, disk.Path], disk._folder.CancellationToken);
         }
         finally
@@ -167,6 +167,22 @@ public sealed class VmDisk : IDisposable
         }
         await RunQemuImgAsync(["resize", "-q", "-f", "qcow2", disk.Path, "8G"], disk._folder.CancellationToken);
         return disk;
+
+        static void WriteWindows(string path)
+        {
+            const int Size = 64 << 20, Sector = GptDiskFormatter.SectorSize;
+            byte[] content = new byte[Size];
+            using var stream = new MemoryStream(content);
+            GptPartitionRecord[] partitions =
+            [
+                new(1, GptDiskFormatter.EfiSystemPartitionTypeGuid, Guid.NewGuid(), 2048, 34815, 1UL << 63, "EFI system partition"),
+                new(2, new Guid("e3c9e316-0b5c-4db8-817d-f92df00215ae"), Guid.NewGuid(), 34816, 67583, 1UL << 63, "Microsoft reserved partition"),
+                new(3, new Guid("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"), Guid.NewGuid(), 67584, 129023, 0, "Basic data partition"),
+            ];
+            GptDiskFormatter.WriteTable(stream, Size, Guid.NewGuid(), partitions, areNew: false);
+            foreach (GptPartitionRecord partition in partitions) RandomNumberGenerator.Fill(content.AsSpan((int)partition.FirstLba * Sector, 1 << 20));
+            File.WriteAllBytes(path, content);
+        }
     }
 
     /// <summary>

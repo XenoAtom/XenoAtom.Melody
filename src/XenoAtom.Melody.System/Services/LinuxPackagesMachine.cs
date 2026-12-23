@@ -109,12 +109,11 @@ internal sealed class LinuxPackagesMachine : IPackagesMachine
         byte[] pairing = KernelRights.ReadPairing() ?? throw new InvalidOperationException("This machine is not paired, so nobody could reach the installed system. Start it from a stick that 'melody usb' has made.");
         using SystemInstaller installer = SystemInstaller.Open(current, BlockDeviceDiscovery.EnumerateDisks(), disk);
         var clock = Stopwatch.StartNew();
-        await installer.WriteAsync(pairing, async step =>
+        return await installer.WriteAsync(pairing, async step =>
         {
             Log.Info($"Installation on {disk}: {step}, after {clock.ElapsedMilliseconds} ms.");
             await onStep(step).ConfigureAwait(false);
         }, cancellationToken).ConfigureAwait(false);
-        return installer.AddBootEntry();
     }, CancellationToken.None);
 
     /// <inheritdoc />
