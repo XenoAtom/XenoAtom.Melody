@@ -200,6 +200,14 @@ public sealed partial class MelodyDevice : IAsyncDisposable
         if (_ownsKey) _key.Dispose();
     }
 
+    /// <summary>Gives up all connections, because the machine has forgotten them without a word. Otherwise the next call of each contract would fail.</summary>
+    private void RenewConnections()
+    {
+        RemoteContract[] contracts;
+        lock (_gate) contracts = [.. _contracts.Values];
+        foreach (RemoteContract contract in contracts) contract.Renew();
+    }
+
     private string? GetEndOfVm() => Device.IsPossible ? null : $"{Name} does not run: the process {Device.Vm!.ProcessId} of QEMU has ended.";
 
     private RemoteContract GetContract(string contract, int version)

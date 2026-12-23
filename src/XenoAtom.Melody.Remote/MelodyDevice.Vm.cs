@@ -134,10 +134,10 @@ public sealed partial class MelodyDevice
                 catch (Exception exception) when (exception is not QmpCommandException)
                 {
                     // Without an answer, QEMU can have done it too.
-                    _held.Clear();
+                    ForgetBeforeReset();
                     throw;
                 }
-                _held.Clear();
+                ForgetBeforeReset();
             }, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -145,6 +145,12 @@ public sealed partial class MelodyDevice
             _holding.Release();
         }
         return await WaitForStartAsync(before, cancellationToken).ConfigureAwait(false);
+
+        void ForgetBeforeReset()
+        {
+            _held.Clear();
+            RenewConnections();
+        }
     }
 
     /// <summary>Reads what a virtual machine has written to its console, also after it has ended.</summary>

@@ -20,7 +20,7 @@ public sealed class VmControlTests
 {
     private readonly ConcurrentQueue<string> _commands = new();
     private bool _writesPng = true;
-    private Action? _onPowerButton;
+    private Action? _onPowerButton, _onReset;
     private Task _untilResetAnswer = Task.CompletedTask;
 
     public required TestContext TestContext { get; init; }
@@ -408,6 +408,28 @@ public sealed class VmControlTests
         Assert.AreSequenceEqual(["system_reset", "system_powerdown", "quit"], _commands);
     }
 
+    /// <summary>A machine that is reset ends no connection. The PC would only find out with the next call of each contract, which fails then.</summary>
+    [TestMethod]
+    public async Task AReset_LeavesNoDeadConnection()
+    {
+        var log = new FakeLog();
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: [new FakeServices(log), log, new Echo()]);
+        await using var cable = new Cable(machine.Known.Port);
+        _onReset = () =>
+        {
+            log.Restart(keepsMessages: true);
+            cable.ResetMachine();
+        };
+        await using MockQmpServer qemu = CreateQemu(null);
+        await using MelodyDevice device = CreateVm(machine, qemu, Process.GetCurrentProcess(), port: cable.Port);
+        IEcho echo = device.Open<IEcho>();
+        Assert.AreEqual(3, await echo.CountAsync(3, TestContext.CancellationToken).CountAsync(TestContext.CancellationToken));
+
+        await device.ResetVmAsync(TestContext.CancellationToken);
+        Assert.AreEqual(3, await echo.CountAsync(3, TestContext.CancellationToken).CountAsync(TestContext.CancellationToken)); // It is not idempotent, so nobody repeats it on another connection.
+        Assert.AreSequenceEqual(["system_reset"], _commands);
+    }
+
     [TestMethod]
     public async Task AMachine_StartsAgain_WithWhatStartedIt()
     {
@@ -520,8 +542,9 @@ public sealed class VmControlTests
         Assert.Contains("not a virtual machine", error.Message);
     }
 
-    private static MelodyDevice CreateVm(PairedMachine machine, MockQmpServer qemu, Process process, double maxShutdown = 20) => new(machine.Known with
+    private static MelodyDevice CreateVm(PairedMachine machine, MockQmpServer qemu, Process process, double maxShutdown = 20, int? port = null) => new(machine.Known with
     {
+        Port = port ?? machine.Known.Port,
         Vm = VirtualMachine.Create(process, machine.Folder) with { Qmp = qemu.EndPoint.ToString(), Console = Path.Combine(machine.Folder, "console.log") },
     }, machine.Key) { MaxShutdown = TimeSpan.FromSeconds(maxShutdown) };
 
@@ -547,7 +570,11 @@ public sealed class VmControlTests
                 _commands.Enqueue(command);
                 if (command == "quit") process!.Kill();
                 if (command == "system_powerdown") _onPowerButton?.Invoke();
-                if (command == "system_reset") await _untilResetAnswer;
+                if (command == "system_reset")
+                {
+                    _onReset?.Invoke();
+                    await _untilResetAnswer;
+                }
                 break;
         }
         await connection.SendReturnAsync(id, "{}", token);

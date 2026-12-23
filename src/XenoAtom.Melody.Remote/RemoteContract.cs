@@ -26,6 +26,15 @@ internal sealed class RemoteContract(DeviceLink link, string contract, int versi
         }
     }
 
+    /// <summary>Gives up a connection whose other side is gone. The next call opens another one.</summary>
+    internal void Renew()
+    {
+        JsonRpcConnection? connection;
+        lock (_gate) (connection, _connection) = (_connection, null);
+        // The open calls can ask for the next connection at once. Nobody answers on this one, so nobody waits for its end.
+        _ = connection?.CloseAsync().AsTask();
+    }
+
     internal async ValueTask CloseAsync()
     {
         JsonRpcConnection? connection;
