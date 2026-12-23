@@ -100,6 +100,56 @@ public sealed class MessageCopierTests
     }
 
     [TestMethod]
+    [DataRow("melody.devlink stops")]
+    [DataRow("a message is too large")]
+    [DataRow("the PC has gone")]
+    public async Task APCThatDoesNotRead_DoesNotHoldBackTheEnd(string reason)
+    {
+        using var copy = new Copy();
+        for (int i = 0; i < 100; i++) copy.Service.Sent.Writer.TryWrite(new byte[10_000]);
+        await Task.Delay(100);
+        Assert.IsFalse(copy.Completion.IsCompleted);
+        Task sending = Task.CompletedTask;
+        if (reason == "melody.devlink stops") await copy.Stopping.CancelAsync();
+        else if (reason == "the PC has gone") await copy.Gone.CancelAsync();
+        else sending = copy.Pc.SendAsync(new byte[MessageCopier.MaxMessageBytes + 1], WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
+        await copy.Completion.WaitAsync(s_timeout);
+        Assert.IsTrue(copy.Service.IsDisposed);
+        await Task.WhenAny(sending, Task.Delay(100));
+    }
+
+    [TestMethod]
+    [DataRow("melody.devlink stops")]
+    [DataRow("the PC has gone")]
+    public async Task AServiceThatDoesNotRead_DoesNotHoldBackTheEnd(string reason)
+    {
+        using var copy = new Copy();
+        copy.Service.Reading = new TaskCompletionSource();
+        await copy.Pc.SendAsync("[1]"u8.ToArray(), WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
+        await Task.Delay(100);
+        await (reason == "the PC has gone" ? copy.Gone : copy.Stopping).CancelAsync();
+        await copy.Completion.WaitAsync(s_timeout);
+        Assert.IsTrue(copy.Service.IsDisposed);
+    }
+
+    [TestMethod]
+    public async Task WhatThePCHasSent_ReachesASlowService_AlsoWhenThePCHasGone()
+    {
+        using var copy = new Copy();
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        copy.Service.Reading = reading;
+        await copy.Pc.SendAsync("[1]"u8.ToArray(), WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
+        await copy.Pc.SendAsync("[2]"u8.ToArray(), WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
+        await copy.Pc.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
+        await copy.Gone.CancelAsync();
+        await Task.Delay(100);
+        reading.SetResult();
+        await copy.Completion.WaitAsync(s_timeout);
+        Assert.AreEqual("[1]", Encoding.UTF8.GetString(await copy.Service.ReadReceivedAsync()));
+        Assert.AreEqual("[2]", Encoding.UTF8.GetString(await copy.Service.ReadReceivedAsync()));
+    }
+
+    [TestMethod]
     public async Task ABrokenService_IsNoProperEnd()
     {
         using var copy = new Copy();
@@ -122,12 +172,14 @@ public sealed class MessageCopierTests
             var options = new PipeOptions(pauseWriterThreshold: 1000, resumeWriterThreshold: 500, useSynchronizationContext: false);
             Pipe toPc = new(options), toDevlink = new(options);
             Pc = WebSocket.CreateFromStream(new PipeStream(toPc.Reader, toDevlink.Writer), new WebSocketCreationOptions { IsServer = false });
-            Completion = MessageCopier.RunAsync(WebSocket.CreateFromStream(new PipeStream(toDevlink.Reader, toPc.Writer), new WebSocketCreationOptions { IsServer = true }), Service, Stopping.Token);
+            Completion = MessageCopier.RunAsync(WebSocket.CreateFromStream(new PipeStream(toDevlink.Reader, toPc.Writer), new WebSocketCreationOptions { IsServer = true }), Service, Gone.Token, Stopping.Token);
         }
 
         internal WebSocket Pc { get; }
 
         internal FakeService Service { get; } = new();
+
+        internal CancellationTokenSource Gone { get; } = new();
 
         internal CancellationTokenSource Stopping { get; } = new();
 
@@ -148,6 +200,7 @@ public sealed class MessageCopierTests
         public void Dispose()
         {
             Pc.Dispose();
+            Gone.Dispose();
             Stopping.Dispose();
         }
     }
@@ -163,18 +216,21 @@ public sealed class MessageCopierTests
 
         internal bool IsClosedForSend { get; set; }
 
+        /// <summary>Gets or sets when the service begins to read.</summary>
+        internal TaskCompletionSource? Reading { get; set; }
+
         internal bool IsDisposed { get; private set; }
 
         public int MaxAttachments => 0;
 
         internal async Task<byte[]> ReadReceivedAsync() => await _received.Reader.ReadAsync().AsTask().WaitAsync(s_timeout);
 
-        public ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken)
+        public async ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken)
         {
-            if (IsClosedForSend) return ValueTask.FromException(new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The service has closed."));
+            if (IsClosedForSend) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The service has closed.");
             Assert.AreNotEqual(0, message.Json.Length);
+            if (Reading is { } reading) await reading.Task.WaitAsync(cancellationToken);
             _received.Writer.TryWrite(message.Json.ToArray());
-            return ValueTask.CompletedTask;
         }
 
         public async ValueTask<JsonRpcMessage?> ReceiveAsync(int maxBytes, CancellationToken cancellationToken)

@@ -192,7 +192,7 @@ internal sealed class DevlinkServer
             await using (service.ConfigureAwait(false))
             {
                 using WebSocket webSocket = await context.WebSockets.AcceptWebSocketAsync(new WebSocketAcceptContext { KeepAliveInterval = s_keepAlive, KeepAliveTimeout = s_keepAliveTimeout }).ConfigureAwait(false);
-                await MessageCopier.RunAsync(webSocket, service, _stopping.Token).ConfigureAwait(false);
+                await MessageCopier.RunAsync(webSocket, service, context.RequestAborted, _stopping.Token).ConfigureAwait(false);
             }
         }
         finally

@@ -12,6 +12,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Microsoft.Extensions.Time.Testing;
 using XenoAtom.Linux;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.DevlinkService;
 using XenoAtom.Melody.Services.Devlink;
@@ -195,6 +196,34 @@ public sealed class MelodyDeviceTests
     }
 
     [TestMethod]
+    public async Task APCThatHasGone_KeepsNoConnection_AlsoWhenTheServiceDoesNotRead()
+    {
+        string folder = Directory.CreateTempSubdirectory("melody-server-").FullName;
+        using PcKey key = PcKey.LoadOrCreate(folder);
+        PairingFile pairing = PairingFile.Create("test-vm", key.Hash);
+        var service = new DeafService();
+        var server = new DevlinkServer(new DevlinkSettings(pairing, new IPEndPoint(IPAddress.Loopback, 0), folder), new FileStore(folder, TimeProvider.System),
+            (_, _, _) => Task.FromResult<IJsonRpcTransport>(service), LogManager.GetLogger("test"));
+        await server.StartAsync(CancellationToken.None);
+        try
+        {
+            var known = new KnownDevice { Name = pairing.Name, Address = "127.0.0.1", Port = server.EndPoint.Port, MachineKey = pairing.GetMachineKeyHash() };
+            using var link = new DeviceLink(known, key, static () => null);
+            IJsonRpcTransport pc = await link.OpenAsync("test.deaf", 1, CancellationToken.None);
+            for (int i = 0; i < 10; i++) await pc.SendAsync(new JsonRpcMessage("[]"u8.ToArray()), CancellationToken.None);
+            await service.HasMessage.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.AreEqual((0, 1), server.Gate.Counts);
+            await pc.DisposeAsync();
+            await WaitAsync(() => server.Gate.Counts == (0, 0));
+        }
+        finally
+        {
+            await server.StopAsync(CancellationToken.None);
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public async Task ADescriptor_DoesNotLeaveTheMachine_AndOnlyItsCallFails()
     {
         var service = new Echo();
@@ -275,6 +304,30 @@ public sealed class MelodyDeviceTests
             string answer = await new StreamReader(stream).ReadToEndAsync();
             Assert.StartsWith($"HTTP/1.1 {status} ", answer);
             Assert.Contains(text, answer);
+        }
+    }
+
+    /// <summary>Never takes a message, and says nothing.</summary>
+    private sealed class DeafService : IJsonRpcTransport
+    {
+        private readonly TaskCompletionSource<JsonRpcMessage?> _end = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal TaskCompletionSource HasMessage { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int MaxAttachments => 0;
+
+        public async ValueTask SendAsync(JsonRpcMessage message, CancellationToken cancellationToken)
+        {
+            HasMessage.TrySetResult();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+
+        public ValueTask<JsonRpcMessage?> ReceiveAsync(int maxBytes, CancellationToken cancellationToken) => new(_end.Task);
+
+        public ValueTask DisposeAsync()
+        {
+            _end.TrySetResult(null);
+            return ValueTask.CompletedTask;
         }
     }
 
