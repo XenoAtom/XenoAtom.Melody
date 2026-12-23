@@ -33,6 +33,8 @@
   <ItemGroup>
     <!-- The same source files as in System and the builder, which read what this task writes. -->
     <Compile Include="..\XenoAtom.Melody\Services\*.cs" LinkBase="Services" />
+    <!-- How a module runs with the framework of the machine. The builder and `melody run` do the same. -->
+    <Compile Include="..\XenoAtom.Melody\Services\Image\ModuleConfiguration.cs" Link="Services\ModuleConfiguration.cs" />
     <None Include="Sdk\*" Pack="true" PackagePath="Sdk\" />
     <InternalsVisibleTo Include="XenoAtom.Melody.Sdk.Tests" />
   </ItemGroup>

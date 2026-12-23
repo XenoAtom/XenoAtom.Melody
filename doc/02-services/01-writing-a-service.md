@@ -250,6 +250,31 @@ No package is published yet. `dotnet pack src -c Release -o <folder>` makes them
 
 `dotnet run --device melody-vm` builds the service and runs it on a machine, without a new image. [Developing From the PC](04-from-the-pc.md) shows the whole path.
 
+### 7. As a package
+
+`dotnet pack` makes one file of the service, a NuGet package that a machine can keep:
+
+```sh
+dotnet pack -c Release
+```
+
+```text
+Sample.Clock.1.2.0.nupkg
+├── Sample.Clock.nuspec                        The type MelodyService, and no dependencies
+└── melody/
+    ├── service.json                           As the build wrote it
+    ├── contracts/sample.clock.openrpc.json    The description of each contract that the service offers
+    └── app/                                   The program and its own libraries
+```
+
+- **The id of the package is the id of the service.** Leave `<PackageId>` out: `sample.clock` becomes `Sample.Clock`. When the name of the assembly is the id, as `XenoAtom.Clock` for `xenoatom.clock`, its spelling is used. Upper and lower case make no difference.
+- **`<Version>` is the version of both.** Write three numbers, such as `1.2.0` or `1.2.0-beta.1`, because NuGet changes `1.2` into `1.2.0`.
+- **One package is for all machines**, x64 and ARM64. So the project has no `<RuntimeIdentifier>`. A native library comes from its NuGet package, in `runtimes/<rid>/native`.
+- `app/` has what `dotnet publish` would write, without symbols and without the libraries that each machine has, such as `XenoAtom.Melody.Services`. The program runs with the ones of the machine, also after an update of its image. [`Framework.txt`](../../src/XenoAtom.Melody.Sdk/Sdk/Framework.txt) lists them.
+- The program needs no other package on the machine. Programs that call the service need its contracts, so pack `Clock.Contracts` too: it is a normal library.
+
+The projects in `samples/` have `<IsPackable>false</IsPackable>`. To try it with the clock, add `-p:IsPackable=true`.
+
 ## The Life of a Service
 
 | Moment | What happens |
@@ -523,5 +548,8 @@ Send something larger as a stream, or as a descriptor of a file or of shared mem
 | `MEL103` | A contract has no description, because its project does not use the SDK |
 | `MEL104` | One permission has two levels |
 | `MEL105` | The service calls a contract that is a part of its own project. Its other side needs it too, so it belongs to a project of its own. |
+| `MEL201` | `<PackageId>` is not the id of the service |
+| `MEL202` | The package and the service would have different versions, or NuGet would write the version in another way |
+| `MEL203` | The service cannot be packed. The message says why, for example because of a `<RuntimeIdentifier>`, or because it was not built before `dotnet pack --no-build`. |
 
 The codes `JRPC001` to `JRPC010` are mistakes in a contract, such as a type that cannot be sent.

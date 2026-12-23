@@ -14,6 +14,11 @@
     <RollForward Condition="'$(RollForward)' == ''">Major</RollForward>
   </PropertyGroup>
 
+  <!-- What the project says. NuGet replaces an empty PackageId by the name of the assembly, and a package needs the id of its service. -->
+  <PropertyGroup>
+    <MelodyPackageId>$(PackageId)</MelodyPackageId>
+  </PropertyGroup>
+
   <PropertyGroup Condition="'$(MelodySdkAssembly)' == '' and '$(MelodySourcePath)' == ''">
     <MelodySdkAssembly>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)..\tasks\netstandard2.0\XenoAtom.Melody.Sdk.dll'))</MelodySdkAssembly>
   </PropertyGroup>
@@ -42,6 +47,7 @@
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
 
   <Import Project="Run.targets" Condition="'$(IsMelodyService)' == 'true'" />
+  <Import Project="Pack.targets" Condition="'$(IsMelodyService)' == 'true'" />
 
   <ItemGroup Condition="'$(IsMelodyService)' == 'true'">
     <!-- The class of a service is internal. Its tests are in Clock.Service.Tests or Clock.Tests for Clock.Service. `dotnet run` evaluates an item also when its condition is false, so this has to work for each name. -->

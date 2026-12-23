@@ -37,7 +37,7 @@ internal sealed class ManifestReader : IDisposable
 
     private readonly record struct TypeInFile(AssemblyFile File, TypeDefinition Type, string FullName);
 
-    private sealed record Contract(string Name, ContractVersion Version, string Hash, string Assembly, string FullName, IReadOnlyDictionary<string, (string Name, PermissionLevel Level)> Permissions);
+    private sealed record Contract(string Name, ContractVersion Version, string Hash, string File, string Description, string Assembly, string FullName, IReadOnlyDictionary<string, (string Name, PermissionLevel Level)> Permissions);
 
     public void Dispose()
     {
@@ -85,6 +85,11 @@ internal sealed class ManifestReader : IDisposable
 
         int? GetLimit(string name) => limits.Length > 0 && limits[0].NamedArguments.Any(argument => argument.Name == name) ? limits[0].Get(name, 0) : null;
     }
+
+    /// <summary>Reads the description of each contract that the service offers.</summary>
+    /// <returns>The name of its file, such as <c>sample.clock.openrpc.json</c>, its content, and its hash as in the manifest.</returns>
+    /// <exception cref="ManifestException">The project has a mistake.</exception>
+    internal IEnumerable<(string File, string Content, string Hash)> ReadDescriptions() => FindProvided(FindService().Service).Select(static contract => (contract.File, contract.Description, contract.Hash));
 
     private static IEnumerable<CustomAttributeValue<string>> GetAttributes(TypeInFile type, string name) => type.File.GetAttributes(type.Type.GetCustomAttributes(), $"{Namespace}{name}Attribute");
 
@@ -213,9 +218,9 @@ internal sealed class ManifestReader : IDisposable
         string name = attributes[0].Get<string>(0);
         int major = attributes[0].Get<int>(1);
         string document = (major == 1 ? name : $"{name}.v{major}") + ".openrpc.json";
-        string? hash = type.File.GetAttributes(type.File.Reader.GetAssemblyDefinition().GetCustomAttributes(), "XenoAtom.JsonRpc.Generated.JsonRpcGeneratedFileAttribute")
-            .Where(value => value.Get<string>(0) == document).Select(static value => value.Get<string?>("Hash", null)).FirstOrDefault();
-        if (hash is null) throw new ManifestException("MEL103", $"The contract {name} in {type.File.Name} has no description. Its project needs the SDK XenoAtom.Melody.Sdk, which generates it.");
+        (string Content, string? Hash) description = type.File.GetAttributes(type.File.Reader.GetAssemblyDefinition().GetCustomAttributes(), "XenoAtom.JsonRpc.Generated.JsonRpcGeneratedFileAttribute")
+            .Where(value => value.Get<string>(0) == document).Select(static value => (value.Get<string>(1), value.Get<string?>("Hash", null))).FirstOrDefault();
+        if (description.Hash is null) throw new ManifestException("MEL103", $"The contract {name} in {type.File.Name} has no description. Its project needs the SDK XenoAtom.Melody.Sdk, which generates it.");
 
         var permissions = new Dictionary<string, (string, PermissionLevel)>(StringComparer.Ordinal);
         foreach (MethodDefinitionHandle methodHandle in type.Type.GetMethods())
@@ -224,7 +229,7 @@ internal sealed class ManifestReader : IDisposable
             foreach (CustomAttributeValue<string> permission in type.File.GetAttributes(method.GetCustomAttributes(), $"{Namespace}RequiresPermissionAttribute"))
                 permissions[type.File.Reader.GetString(method.Name)] = (permission.Get<string>(0), (PermissionLevel)permission.Get<int>(1));
         }
-        return new Contract(name, new ContractVersion(major, attributes[0].Get("Minor", 0)), hash, type.File.Name, type.FullName, permissions);
+        return new Contract(name, new ContractVersion(major, attributes[0].Get("Minor", 0)), description.Hash, document, description.Content, type.File.Name, type.FullName, permissions);
     }
 
     /// <summary>Finds a type, also in another assembly.</summary>

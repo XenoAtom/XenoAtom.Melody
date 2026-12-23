@@ -3,7 +3,6 @@
 // See license.txt file in the project root for full license information.
 
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -55,12 +54,7 @@ public sealed record ModuleReadOptions
 public static class ModuleFiles
 {
     /// <summary>The framework that a service can use besides, with Kestrel.</summary>
-    public const string AspNetCoreFramework = "Microsoft.AspNetCore.App";
-
-    // Higher than each version of a real build. .NET takes the copy with the higher version, and with equal ones that of the framework, without a word.
-    private const string ReplacingVersion = "65535.0.0.0";
-
-    private static readonly JsonSerializerOptions s_indented = new() { WriteIndented = true };
+    public const string AspNetCoreFramework = ModuleConfiguration.AspNetCoreFramework;
 
     /// <summary>Reads the files of a module and changes them.</summary>
     /// <param name="folder">The output of the build or of <c>dotnet publish</c>.</param>
@@ -95,10 +89,8 @@ public static class ModuleFiles
         var files = new List<ModuleFile>();
         foreach (string path in paths)
         {
-            // Melody starts "dotnet <entry>", so it does not need the native program of the build. An .xml beside an assembly is its documentation.
-            if (path == name || path.Equals($"{name}.exe", StringComparison.OrdinalIgnoreCase)) continue;
-            if (HasExtension(path, ".xml") && known.Contains($"{path[..^4]}.dll")) continue;
-            if (HasExtension(path, ".pdb") && !options.IncludesSymbols) continue;
+            if (ModuleConfiguration.IsOnlyForTheBuild(path, name, known)) continue;
+            if (ModuleConfiguration.HasExtension(path, ".pdb") && !options.IncludesSymbols) continue;
 
             var file = new ModuleFile(path, File.ReadAllBytes(Path.Combine(folder, path)), GetMode(Path.Combine(folder, path)));
             if (framework.Assemblies.TryGetValue(path, out string? expected))
@@ -119,9 +111,9 @@ public static class ModuleFiles
             files.Add(file);
         }
 
-        files.RemoveAll(file => HasExtension(file.Path, ".pdb") && provided.Contains($"{file.Path[..^4]}.dll"));
-        Change(runtimeConfig, content => RewriteRuntimeConfig(content, framework, options.RollForward));
-        Change(deps, content => RewriteDeps(content, provided, replaced));
+        files.RemoveAll(file => ModuleConfiguration.HasExtension(file.Path, ".pdb") && provided.Contains($"{file.Path[..^4]}.dll"));
+        Change(runtimeConfig, content => ModuleConfiguration.RewriteRuntimeConfig(content, framework.Name, framework.Version, options.RollForward, "LatestPatch"));
+        Change(deps, content => ModuleConfiguration.RewriteDeps(content, provided, replaced));
         return files;
 
         void Change(string path, Func<byte[], byte[]> change)
@@ -151,7 +143,7 @@ public static class ModuleFiles
         try
         {
             return JsonNode.Parse(File.ReadAllBytes(Path.Combine(folder, $"{Path.GetFileNameWithoutExtension(entry)}.runtimeconfig.json")))?["runtimeOptions"] is JsonObject options
-                && GetFrameworks(options).Any(static framework => (string?)framework?["name"] == AspNetCoreFramework);
+                && ModuleConfiguration.GetFrameworks(options).Any(static framework => (string?)framework?["name"] == AspNetCoreFramework);
         }
         catch (Exception exception) when (exception is IOException or JsonException or InvalidOperationException)
         {
@@ -159,96 +151,6 @@ public static class ModuleFiles
         }
     }
 
-    private static JsonNode?[] GetFrameworks(JsonObject options) => options["framework"] is { } single ? [single] : options["frameworks"] is JsonArray several ? [.. several] : [];
-
-    private static bool HasExtension(string path, string extension) => path.EndsWith(extension, StringComparison.OrdinalIgnoreCase);
-
     private static UnixFileMode GetMode(string path) =>
         !OperatingSystem.IsWindows() && (File.GetUnixFileMode(path) & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0 ? ModuleFile.Executable : ModuleFile.Readable;
-
-    /// <summary>Lets the module run with the framework of Melody instead of <c>Microsoft.NETCore.App</c>, and besides with <see cref="AspNetCoreFramework"/> when it names this one.</summary>
-    private static byte[] RewriteRuntimeConfig(byte[] content, ModuleFramework framework, string rollForward)
-    {
-        var root = JsonNode.Parse(content) as JsonObject;
-        if (root?["runtimeOptions"] is not JsonObject options) throw new InvalidDataException("The .runtimeconfig.json has no object 'runtimeOptions'.");
-        JsonNode?[] named = GetFrameworks(options);
-        if (named.Length == 0) throw new InvalidDataException("The .runtimeconfig.json names no framework. A self-contained program cannot run with the framework of Melody.");
-
-        var frameworks = new JsonArray(new JsonObject { ["name"] = framework.Name, ["version"] = framework.Version, ["rollForward"] = rollForward });
-        foreach (JsonNode? node in named)
-        {
-            string? name = (string?)node?["name"];
-            if (name == "Microsoft.NETCore.App" || name == framework.Name) continue;
-            if (name != AspNetCoreFramework) throw new InvalidDataException($"The .runtimeconfig.json names the framework '{name}'. A program for Melody can only use Microsoft.NETCore.App and {AspNetCoreFramework}.");
-            // Its patches come with the runtime of the machine, which is not the one of the build.
-            frameworks.Add((JsonNode)new JsonObject { ["name"] = name, ["version"] = (string?)node?["version"], ["rollForward"] = "LatestPatch" });
-        }
-
-        // As the SDK writes them: one is an object, and only several are a list.
-        options.Remove("framework");
-        options.Remove("frameworks");
-        options["tfm"] = "net11.0";
-        options["rollForward"] = rollForward;
-        if (frameworks.Count == 1) options["framework"] = frameworks[0]!.DeepClone();
-        else options["frameworks"] = frameworks;
-        return ToBytes(root);
-    }
-
-    /// <summary>Removes the assemblies that the framework provides, and lets .NET take those that replace one of the framework.</summary>
-    private static byte[] RewriteDeps(byte[] content, HashSet<string> provided, HashSet<string> replaced)
-    {
-        if (JsonNode.Parse(content) is not JsonObject root) throw new InvalidDataException("The .deps.json is not an object.");
-        var removed = new HashSet<string>(StringComparer.Ordinal);
-        var kept = new HashSet<string>(StringComparer.Ordinal);
-        var notNamed = new HashSet<string>(replaced, StringComparer.OrdinalIgnoreCase);
-        foreach (JsonObject libraries in (root["targets"] as JsonObject ?? []).Select(static target => target.Value).OfType<JsonObject>())
-        {
-            string[] gone = [.. libraries.Where(library => library.Value is JsonObject assets && RemoveProvided(assets)).Select(static library => library.Key)];
-            foreach (string library in gone) libraries.Remove(library);
-            removed.UnionWith(gone);
-            kept.UnionWith(libraries.Select(static library => library.Key));
-
-            // Nobody can depend on a library that is gone.
-            string[] names = [.. gone.Select(GetName).Except(libraries.Select(static library => GetName(library.Key)), StringComparer.OrdinalIgnoreCase)];
-            foreach (JsonObject assets in libraries.Select(static library => library.Value).OfType<JsonObject>())
-            {
-                if (assets["dependencies"] is not JsonObject dependencies) continue;
-                foreach (string dependency in dependencies.Select(static dependency => dependency.Key).Where(name => names.Contains(name, StringComparer.OrdinalIgnoreCase)).ToArray()) dependencies.Remove(dependency);
-                if (dependencies.Count == 0) assets.Remove("dependencies");
-            }
-        }
-        if (root["libraries"] is JsonObject descriptions)
-        {
-            foreach (string library in removed.Except(kept)) descriptions.Remove(library);
-        }
-        if (notNamed.Count > 0) throw new InvalidDataException($"The .deps.json does not name {string.Join(", ", notNamed.Order(StringComparer.Ordinal))}, so .NET would use the copy of the shared framework instead.");
-        return ToBytes(root);
-
-        // Tells whether nothing is left of the library.
-        bool RemoveProvided(JsonObject assets)
-        {
-            if (assets["runtime"] is not JsonObject { Count: > 0 } runtime) return false;
-            foreach ((string path, JsonNode? asset) in runtime.ToArray())
-            {
-                string file = Path.GetFileName((string?)(asset as JsonObject)?["localPath"] is { Length: > 0 } local ? local : path);
-                if (provided.Contains(file))
-                {
-                    runtime.Remove(path);
-                }
-                else if (replaced.Contains(file))
-                {
-                    if (asset is not JsonObject versions) runtime[path] = versions = [];
-                    versions["assemblyVersion"] = ReplacingVersion;
-                    versions["fileVersion"] = ReplacingVersion;
-                    notNamed.Remove(file);
-                }
-            }
-            if (runtime.Count == 0) assets.Remove("runtime");
-            return assets.All(static group => group.Key == "dependencies" || group.Value is null or JsonObject { Count: 0 });
-        }
-
-        static string GetName(string library) => library.Split('/')[0];
-    }
-
-    private static byte[] ToBytes(JsonObject root) => Encoding.UTF8.GetBytes(root.ToJsonString(s_indented));
 }
