@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using XenoAtom.JsonRpc;
 using XenoAtom.Logging;
+using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Probe;
 
@@ -190,6 +191,7 @@ public sealed partial class DisplayTests : VmTest
     [DataRow("VGA", DisplayName = "The CPU draws the cursor of an app")]
     public async Task An_app_chooses_the_cursor(string? vgaCard)
     {
+        if (vgaCard is not null && VmRun.Architecture != TargetArchitecture.X64) Assert.Inconclusive("Needs the card VGA of a PC. A machine for Arm has 'ramfb' instead, with which nobody has tried this test.");
         using var disk = await VmDisk.CreatePreparedAsync();
         await using MelodyVm vm = await StartAsync(new VmOptions { Disk = disk, VgaCard = vgaCard, HasVnc = true });
         IInput input = vm.Open<IInput>();
