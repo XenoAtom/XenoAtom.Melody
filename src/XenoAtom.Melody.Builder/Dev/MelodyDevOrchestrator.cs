@@ -27,6 +27,7 @@ using XenoAtom.Melody.Builder.Runtime;
 using XenoAtom.Melody.Builder.Substrate;
 using XenoAtom.Melody.Remote;
 using XenoAtom.Melody.Services;
+using XenoAtom.Melody.Services.Devlink;
 using XenoAtom.Melody.Storage;
 using XenoAtom.UnixTools;
 using XenoAtom.UnixTools.Erofs;
@@ -148,16 +149,14 @@ public sealed class MelodyDevOptions
     public bool StandardMode { get; set; }
 
     /// <summary>
-    /// Gets or sets whether to include <c>console=tty0</c> ahead of the serial console in the UEFI kernel command line
-    /// so bare-metal displays show boot progress alongside serial output.
+    /// Gets or sets whether the standalone UEFI disk is a stick for a real machine, see <see cref="UsbStick"/>. QEMU also connects it at USB.
     /// </summary>
-    public bool EnableFramebufferConsole { get; set; }
+    public bool IsStick { get; set; }
 
     /// <summary>
-    /// Gets or sets whether to attach a standalone UEFI disk in QEMU as an emulated xHCI USB 3.0 flash drive
-    /// (<c>qemu-xhci</c> + <c>usb-storage</c>) instead of <c>virtio-blk-pci</c>.
+    /// Gets or sets the pairing with a PC that a stick gets, or <see langword="null"/>.
     /// </summary>
-    public bool AttachDiskAsUsb { get; set; }
+    public PairingFile? Pairing { get; set; }
 
     /// <summary>
     /// Gets or sets an optional default filename for the emitted standalone UEFI GPT image inside <see cref="OutputDirectory"/>
@@ -547,7 +546,7 @@ public static class MelodyDevOrchestrator
             DisplayWidth = options.DisplayWidth,
             DisplayHeight = options.DisplayHeight,
             Network = options.Network,
-            DiskBus = options.AttachDiskAsUsb ? QemuDiskBus.Usb : QemuDiskBus.Virtio,
+            DiskBus = options.IsStick ? QemuDiskBus.Usb : QemuDiskBus.Virtio,
             QmpPort = options.QmpPort,
             SerialPort = options.SerialPort,
             UseQmpMonitorObject = QemuProfileBuilder.ProbeQmpMonitorObjectSupport(qemuPath),
@@ -984,6 +983,7 @@ public static class MelodyDevOrchestrator
             OsPartitionImagePath = image.OsImagePath,
             BlankDataPartitionSizeBytes = ShouldIncludeUefiDataPartition(options) ? (long)options.DiskSizeMiB << 20 : 0,
         };
+        if (options.IsStick) UsbStick.Configure(disk, options.Pairing);
         configure?.Invoke(disk);
 
         var result = DiskImageBuilder.BuildToFile(diskPath, disk, overwrite: false);
@@ -1023,11 +1023,9 @@ public static class MelodyDevOrchestrator
     internal static string BuildStandaloneUefiCommandLine(MelodyDevOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var consoleDev = options.TargetArchitecture == TargetArchitecture.Arm64 ? "ttyAMA0" : "ttyS0";
-        var consoleArg = options.EnableFramebufferConsole
-            ? $"console=tty0 console={consoleDev}"
-            : $"console={consoleDev}";
-        var cmdline = $"{consoleArg} rdinit=/init {KernelCommandLine.Shared}";
+        // The speed matters to a real serial port. The kernel ignores one that the settings of the machine name later.
+        var console = options.TargetArchitecture == TargetArchitecture.Arm64 ? "ttyAMA0,115200" : "ttyS0,115200";
+        var cmdline = $"console={console} rdinit=/init {KernelCommandLine.Shared}";
         if (!options.VerboseKernel)
         {
             cmdline += " loglevel=3";

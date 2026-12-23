@@ -66,6 +66,7 @@ internal sealed record Screenshot(
 [JsonSerializable(typeof(ServiceSetting[]))]
 [JsonSerializable(typeof(ServiceStatus[]))]
 [JsonSerializable(typeof(SettingChange))]
+[JsonSerializable(typeof(StickImage))]
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(SystemVersions))]
 [JsonSerializable(typeof(ToolError))]

@@ -117,10 +117,11 @@ public sealed record GptInspectionResult(
                 string.Equals(p.Name, SystemDiskLayout.DataPartitionName, StringComparison.Ordinal))
             : null;
 
+    // On a stick, it is an ordinary partition for Windows.
     private bool HasMelodyEsp =>
         Kind == DiskPartitionTableKind.Gpt && PrimaryHeaderValid &&
         Partitions.Count >= 2 && Partitions[0] is { PartitionNumber: 1, Name: SystemDiskLayout.EspPartitionName } esp &&
-        esp.TypeGuid == GptDiskFormatter.EfiSystemPartitionTypeGuid;
+        (esp.TypeGuid == GptDiskFormatter.EfiSystemPartitionTypeGuid || esp.TypeGuid == GptDiskFormatter.BasicDataTypeGuid);
 
     /// <summary>
     /// Whether Melody starts from this disk: it has the ESP, both copies of the system, and optionally <c>MelodyData</c>.
@@ -161,6 +162,12 @@ public static class GptDiskFormatter
 
     /// <summary>Standard GPT EFI System Partition type GUID (<c>C12A7328-F81F-11D2-BA4B-00A0C93EC93B</c>).</summary>
     public static readonly Guid EfiSystemPartitionTypeGuid = new("C12A7328-F81F-11D2-BA4B-00A0C93EC93B");
+
+    /// <summary>
+    /// GPT type GUID of the partitions that Windows shows to a person (<c>EBD0A0A2-B9E5-4433-87C0-68B6B72699C7</c>). The first partition of a stick has it, because Windows hides an EFI system
+    /// partition. The firmware starts a stick from each partition with FAT.
+    /// </summary>
+    public static readonly Guid BasicDataTypeGuid = new("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7");
 
     /// <summary>Standard GPT Linux Filesystem Data type GUID (<c>0FC63DAF-8483-4772-8E79-3D69D8477DE4</c>).</summary>
     public static readonly Guid LinuxFilesystemDataTypeGuid = new("0FC63DAF-8483-4772-8E79-3D69D8477DE4");

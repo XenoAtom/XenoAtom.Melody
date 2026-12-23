@@ -86,6 +86,14 @@ PID 1 only loads drivers of the initramfs, and mounts the system image as its ro
 
 **The updates for the processor come first in the initramfs**, and are not compressed: the kernel reads them before it can decompress anything. They are archives of their own (`InitramfsBuildOptions.ProcessorUpdates`). In a VM, the kernel does not load them.
 
+#### A Stick for a Real Machine
+
+`melody usb --name lab-pc` builds the development image for a real machine, as the file of a whole USB stick with both [copies of the system](#two-copies-of-the-system) and a data partition of 2 GiB. `melody-builder usb` does the same for the image of a release, which no PC can reach. The machine uses only the stick, and leaves its own disk as it is. Three things differ from the disk of a VM:
+
+- **The first partition has the type Basic Data** (`EBD0A0A2-B9E5-4433-87C0-68B6B72699C7`), because Windows does not show an EFI system partition. Firmware starts the loader from both. `HasMelodyEsp` accepts both types.
+- **`melody/machine.cfg` has `cmdline=console=tty0 melody.name=lab-pc`.** The image itself has `console=ttyS0,115200` (ARM64: `ttyAMA0`). The last console is the one of PID 1, so its progress and its console are on the screen, and the messages of the kernel are also on a serial port, if there is one.
+- **`melody/pairing.json` is the [pairing](04-capabilities-and-security.md#access-from-the-pc)** of the machine with the PC. System moves it to `/melody/pairing.json` before the services start (`PairingImport`), where only root can read it. It writes zeros over the file on the stick before it deletes it. A new file on the partition replaces the pairing, so whoever has the stick can also pair the machine again. When `/melody` is only in memory, the file stays on the stick for the next start.
+
 ### Devices Service
 
 The service `melody.devices` (`XenoAtom.Melody.DevicesService`) does the work of `DeviceManager` in a [sandbox](04-capabilities-and-security.md#kernel-rights), with the same classes, and offers the contract `IDevices`. It is in the target `headless`. The services that open a device, such as [`melody.display` and `melody.input`](../02-services/06-display-and-input.md), wait for its condition `devices.ready`.
@@ -382,7 +390,7 @@ A disk that a machine starts from has two copies of the system, A and B. An upda
 
 | # | Partition | Size | Content |
 | :---: | :--- | ---: | :--- |
-| 1 | `MelodyEFI`, FAT32 | 256 MiB | The boot loader, and for each copy its kernel, its initramfs and its settings |
+| 1 | `MelodyEFI`, FAT32 | 256 MiB | The boot loader, and for each copy its kernel, its initramfs and its settings. On a [stick](#a-stick-for-a-real-machine) it has another type |
 | 2 | `MelodyOS-A` | 1 GiB | The read-only image of copy A |
 | 3 | `MelodyOS-B` | 1 GiB | The read-only image of copy B. Empty on a new disk. |
 | 4 | `MelodyData`, ext4 | the rest | `/melody`. Both copies use it. |
@@ -393,6 +401,7 @@ The builder makes the first three larger when the image needs it. The disk of a 
 EFI/BOOT/BOOTX64.EFI          the boot loader. An update never touches it.
 melody/default                512 bytes. The first letter is A or B.
 melody/machine.cfg            optional, one line: cmdline=…   What belongs to this machine, not to an image.
+melody/pairing.json           only until the first start of a real machine
 melody/a/boot.cfg             kernel=, initrd=, cmdline=      Without this file the copy does not exist.
 melody/a/image.json           version, generation, architecture, kernel command line, length and SHA-256 of the image, the kernel and the initramfs
 melody/a/vmlinuz
@@ -410,7 +419,7 @@ The builder also writes `image.json` beside `melody-os.erofs`. It describes the 
   "version": "0.1.0-g1a2b3c4d",
   "generation": "os-68a00699",
   "architecture": "x64",
-  "commandLine": "console=ttyS0 rdinit=/init … melody.os=auto melody.install=auto",
+  "commandLine": "console=ttyS0,115200 rdinit=/init … melody.os=auto melody.install=auto",
   "os": { "length": 412876800, "sha256": "…" },
   "kernel": { "length": 13107200, "sha256": "…" },
   "initramfs": { "length": 8388608, "sha256": "…" }

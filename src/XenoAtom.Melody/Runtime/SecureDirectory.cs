@@ -128,13 +128,18 @@ internal sealed partial class SecureDirectory : IDisposable
     }
 
     /// <summary>Creates or replaces a file. After a power cut, it has the old or the new content.</summary>
-    internal void WriteAtomically(string name, ReadOnlySpan<byte> content)
+    /// <param name="name">The name of the file.</param>
+    /// <param name="content">The new content.</param>
+    /// <param name="isPrivate">Whether only the owner of the file can read it, from its first moment on. On Windows, the folder decides that.</param>
+    internal void WriteAtomically(string name, ReadOnlySpan<byte> content, bool isPrivate = false)
     {
         ValidateName(name);
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+        if (isPrivate && !OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         string temporary = Path.Combine(AccessPath, $".{name}.tmp.{Guid.NewGuid():N}");
         try
         {
-            using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var file = new FileStream(temporary, options))
             {
                 file.Write(content);
                 file.Flush(flushToDisk: true);

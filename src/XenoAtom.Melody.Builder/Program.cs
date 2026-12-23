@@ -27,6 +27,7 @@ using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Packaging;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Builder.Substrate;
+using XenoAtom.Melody.Services.Devlink;
 using XenoAtom.Melody.Storage;
 using XenoAtom.UnixTools;
 
@@ -159,6 +160,7 @@ public static class Program
         // usb options
         string? usbOutDir = null;
         string? usbDiskPath = null;
+        string? usbPairingPath = null;
         int? usbDiskSizeMiB = null;
         var usbStateless = false;
         var usbTestQemu = false;
@@ -300,19 +302,20 @@ public static class Program
                         cancellationToken).ConfigureAwait(false);
                 }
             },
-            new Command("usb", "Build a bare-metal flashable UEFI GPT USB image (drivers and firmware of real machines + standard mode + console=tty0) and optionally test-boot it via emulated xHCI USB in QEMU")
+            new Command("usb", "Build the image of a USB stick that starts a real machine, with the drivers and the firmware for it. It can also start in QEMU")
             {
                 new CommandUsage(),
                 _,
                 { "arch=", "Target Alpine architecture: x86_64 or aarch64 {ARCH}", (string? v) => SetArchitecture(v) },
                 { "out=", "Output directory for built USB artifacts (defaults to out/usb-<arch>) {DIR}", v => usbOutDir = v },
-                { "disk=", "Output path for the raw flashable USB .img (defaults to <out>/melody-usb-<arch>.img) {PATH}", v => usbDiskPath = v },
-                { "disk-size=", "Size in MiB for the persistent MelodyData partition formatted on first boot (min 128, default 512) {MIB}", (int v) => usbDiskSizeMiB = v },
+                { "disk=", "Output path for the raw flashable USB .img (defaults to <out>/melody-usb-<arch>.img, or <out>/melody-<name>.img with --pairing) {PATH}", v => usbDiskPath = v },
+                { "pairing=", "Build a development image for the machine of this pairing file, which its PC can reach. 'melody usb' creates the pairing and uses this option. The .img contains the private key of the machine {PATH}", v => usbPairingPath = v },
+                { "disk-size=", "Size in MiB for the persistent MelodyData partition formatted on first boot (min 128, default 512, or 2048 with --pairing) {MIB}", (int v) => usbDiskSizeMiB = v },
                 { "stateless", "Build a 2-partition read-only live USB image without a persistent MelodyData partition", v => usbStateless = v is not null },
                 { "no-hardware", "A smaller image without the drivers and the firmware of real machines, for a VM", v => usbIncludeHardware = v is null },
                 { "flavor=", "Kernel flavor (linux-lts or linux-virt) {FLAVOR}", v => kernelFlavor = v },
                 { "features=", "Comma-separated mkinitfs feature list overriding lockfile features {LIST}", v => featuresCsv = v },
-                { "image-project=", imageProjectHelp, v => imageProject = v },
+                { "image-project=", "Project with the services of the image, their targets and their grants (default src/XenoAtom.Melody.Image, or src/XenoAtom.Melody.Image.Development with --pairing) {PATH}", v => imageProject = v },
                 { "zig=", "Explicit path to zig executable {PATH}", v => zigPath = v },
                 { "verbose-kernel", "Emit full kernel dmesg boot output instead of loglevel=3", v => verboseKernel = v is not null },
                 { "test-qemu", "Test-boot the generated USB image in QEMU via emulated xHCI USB 3.0 + blank-NVRAM OVMF/AAVMF", v => usbTestQemu = v is not null },
@@ -336,6 +339,11 @@ public static class Program
                         throw new ArgumentException("--no-build requires --test-qemu on the usb command.");
                     if (usbNoBuild && usbDiskSizeMiB.HasValue)
                         throw new ArgumentException("--disk-size cannot resize an existing USB image with --no-build.");
+                    if (usbPairingPath is not null && usbTestQemu)
+                        throw new ArgumentException("--pairing cannot be combined with --test-qemu: the first start takes the pairing from the image, and the real machine would have none.");
+                    if (usbPairingPath is not null && usbStateless)
+                        throw new ArgumentException("--pairing cannot be combined with --stateless: the machine would forget its pairing at the end of its first start.");
+                    var pairing = usbPairingPath is null ? null : PairingFile.Parse(await File.ReadAllBytesAsync(usbPairingPath, cancellationToken).ConfigureAwait(false));
 
                     var repoRoot = Path.GetDirectoryName(Path.GetFullPath(lockPath)) ?? Directory.GetCurrentDirectory();
                     var resolvedOut = usbOutDir ?? Path.Combine(repoRoot, "out", $"usb-{arch}");
@@ -349,7 +357,7 @@ public static class Program
                         LockPath = lockPath,
                         CacheDirectory = cacheDir,
                         OutputDirectory = resolvedOut,
-                        OutputDiskFileName = $"melody-usb-{arch}.img",
+                        OutputDiskFileName = pairing is null ? $"melody-usb-{arch}.img" : $"melody-{pairing.Name}.img",
                         TargetArchitecture = targetArch,
                         KernelFlavor = kernelFlavor,
                         Features = features,
@@ -366,9 +374,9 @@ public static class Program
                         GpuMode = QemuGpuMode.Software,
                         IncludeHardware = usbIncludeHardware,
                         UseUefiDiskBoot = true,
-                        StandardMode = true,
-                        EnableFramebufferConsole = true,
-                        AttachDiskAsUsb = true,
+                        StandardMode = pairing is null,
+                        IsStick = true,
+                        Pairing = pairing,
                         FirmwareCodePath = devFirmwareCode,
                         FirmwareVarsPath = devFirmwareVars,
                         VerboseKernel = verboseKernel,
@@ -379,7 +387,8 @@ public static class Program
                         Persistent = !usbStateless,
                         IncludeUefiDataPartition = !usbStateless,
                         DiskImagePath = usbDiskPath,
-                        DiskSizeMiB = usbDiskSizeMiB ?? 512,
+                        // An update sends the files of an image, 700 MB, and melody.devlink takes files up to half of the free space.
+                        DiskSizeMiB = usbDiskSizeMiB ?? (pairing is null ? 512 : 2048),
                         ImageProjectPath = imageProject,
                     };
 
@@ -394,6 +403,12 @@ public static class Program
                     if (exitCode == 0 && !usbTestQemu)
                     {
                         var imgPath = MelodyDevOrchestrator.ResolveUefiDiskPath(usbOptions, forBuild: false);
+                        if (pairing is not null)
+                        {
+                            ctx.Out.WriteLine($"The image of the stick for {pairing.Name}, with its private key: {imgPath}");
+                            return 0;
+                        }
+
                         ctx.Out.WriteLine();
                         ctx.Out.WriteLine($"Flashable bare-metal UEFI USB image ready: {imgPath}");
                         ctx.Out.WriteLine("  - Windows: Rufus (DD Image mode) or BalenaEtcher -> select your USB drive.");

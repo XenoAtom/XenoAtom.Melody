@@ -48,6 +48,12 @@ internal static class MelodyTool
             Create("devices", "Show the machines that this PC knows, and what does not work on them", ListDevicesAsync, Options.Json, static (command, values) => command.Add("msbuild", "Write one line for each machine that answers, for the SDK", value => values["msbuild"] = value)),
             Create("status", "Show whether a machine answers, what does not work on it, and the two copies of its system", ShowStatusAsync, Options.Device | Options.Json),
             Create("hardware", "Show the cards of a machine and its devices at USB, their drivers, and what does not work", ShowHardwareAsync, Options.Device | Options.Json),
+            Create("usb", "Build the image of a stick that starts a real machine, and pair this machine with this PC. The current folder has to be in the sources of Melody", static (run, values) =>
+                UsbCommand.RunAsync(run, Environment.CurrentDirectory, values["name"], values["replace"] is not null), Options.Json, static (command, values) =>
+            {
+                command.Add("name=", "Give the machine this {NAME}: letters from a to z, digits and hyphens", value => values["name"] = value);
+                command.Add("replace", "Forget another machine with this name, and replace its image", value => values["replace"] = value);
+            }),
             CreateGroup("vm", "Start and stop a virtual machine of this PC",
                 Create("start", "Start it again, and wait until it answers", StartVmAsync, Options.Device | Options.Json),
                 Create("stop", "Stop its services, and switch it off", StopVmAsync, Options.Device | Options.Force),

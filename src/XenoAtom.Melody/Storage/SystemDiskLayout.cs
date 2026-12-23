@@ -24,6 +24,12 @@ public static class SystemDiskLayout
     /// <summary>The optional file on the ESP with the kernel parameters that belong to this machine, not to an image.</summary>
     public const string MachineConfigFile = "melody/machine.cfg";
 
+    /// <summary>
+    /// The pairing of the machine with a PC, for its first start: <c>melody usb</c> writes it to a stick, and <c>melody setup</c> to a disk. System moves it to <c>/melody</c>, because
+    /// everybody who has the disk can read this partition.
+    /// </summary>
+    public const string PairingFile = "melody/pairing.json";
+
     /// <summary>The settings of a copy for the boot loader. A copy without this file does not exist.</summary>
     public const string BootConfigFileName = "boot.cfg";
 

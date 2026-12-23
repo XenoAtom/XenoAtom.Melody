@@ -65,15 +65,17 @@ Useful flags:
 - `--headless` — run without a GUI window (also auto-enabled on Linux when `DISPLAY`/`WAYLAND_DISPLAY` are unset)
 - `--arch aarch64` — target ARM64 instead of `x86_64`
 
-For a build-only image, run `dev --uefi --persistent --no-run`, then `dev --uefi --no-build` to start it. To build a **bare-metal flashable USB image** (with `--hardware`, `melody.mode=standard`, `console=tty0` + serial, and persistent `MelodyData` formatted on first boot):
+For a build-only image, run `dev --uefi --persistent --no-run`, then `dev --uefi --no-build` to start it. To start a **real machine from a USB stick**, build the content of the stick:
 
 ```sh
+# A machine for development, which this PC can reach. It has the name lab-pc.
+melody usb --name lab-pc
+# Or the image of a release, which nobody can reach. The second command starts it in QEMU.
 dotnet run --project src/XenoAtom.Melody.Builder -- usb
-# Optionally test-boot the USB image in QEMU via emulated xHCI USB 3.0 + OVMF:
 dotnet run --project src/XenoAtom.Melody.Builder -- usb --no-build --test-qemu
 ```
 
-Flash `out/usb-x86_64/melody-usb-x86_64.img` directly onto a USB drive (Rufus DD-image mode / BalenaEtcher / `dd`), then boot via UEFI (with Secure Boot disabled). The [UEFI & USB workflow](doc/01-design/06-build-qemu-and-mcp.md#storage-and-uefi) covers firmware, architecture selection, oversized USB flashing, and disk reuse.
+Write the `.img` file that the command names directly to a USB drive (Rufus in its DD mode, BalenaEtcher or `dd`), then start the machine from it with UEFI, without Secure Boot. The disk of the machine stays as it is. The [UEFI & USB workflow](doc/01-design/06-build-qemu-and-mcp.md#storage-and-uefi) covers firmware, architecture selection, oversized USB flashing, and disk reuse.
 
 You can also set `XenoAtom.Melody.Builder` as your startup project and press **F5** in Visual Studio or Rider.
 

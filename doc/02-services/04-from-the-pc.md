@@ -223,6 +223,7 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image: [`
 | Command | Shows or does |
 | :--- | :--- |
 | `melody devices` | The machines that this PC knows, and what does not work on them |
+| `melody usb --name <name>` | Builds the image of a [stick that starts a real machine](../01-design/02-boot-and-self-hosting.md#a-stick-for-a-real-machine), and pairs the machine with this PC. It writes a file, never a stick |
 | `melody status` | The same for one machine, and the two copies of its system |
 | `melody hardware` | The cards and the USB devices, their drivers, and [why one does not work](../01-design/02-boot-and-self-hosting.md#devices-service) |
 | `melody services` | What all services do |

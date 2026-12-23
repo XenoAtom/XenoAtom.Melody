@@ -4,6 +4,7 @@
 
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Services.Devlink;
 
 namespace XenoAtom.Melody.Tool;
 
@@ -39,6 +40,35 @@ internal static class SystemBuild
         string output = Path.Combine(root, "out", hasHardware ? "update-hardware" : "update");
         await RunBuilderAsync(root, ["dev", "--no-run", "--out", output, .. (string[])(hasHardware ? ["--hardware"] : [])], tell, "The image was not built. The machine runs as before.", "Correct the errors, and update it again.", cancellationToken);
         return output;
+    }
+
+    /// <summary>Builds the image of a stick with the builder command <c>usb</c>, with the pairing in it.</summary>
+    /// <param name="folder">A folder in the sources.</param>
+    /// <param name="pairing">The pairing of the machine with this PC.</param>
+    /// <param name="replaces">Whether an image for the same name can be there. It stays until the new one is complete.</param>
+    /// <param name="tell">Gets each line that the build writes, except its errors, which are in the exception.</param>
+    /// <param name="cancellationToken">Ends the build.</param>
+    /// <returns>The file to write to the stick.</returns>
+    /// <exception cref="MelodyDeviceException">There are no sources, the file is there already, or the build has failed.</exception>
+    public static async Task<string> BuildStickAsync(string folder, PairingFile pairing, bool replaces, Action<string> tell, CancellationToken cancellationToken)
+    {
+        string root = FindRoot(folder, "usb");
+        string output = Path.Combine(root, "out", "usb-x64"), file = Path.Combine(output, $"melody-{pairing.Name}.img");
+        if (!replaces && File.Exists(file)) throw new MelodyDeviceException($"The file '{file}' exists already.", "Delete it, or add '--replace'.");
+        string pairingFile = Path.Combine(MelodyHome.Folder, $"usb-{Guid.NewGuid():N}.json"), newFile = $"{file}.new";
+        MelodyHome.WritePrivateFile(pairingFile, pairing.ToJson());
+        try
+        {
+            File.Delete(newFile); // Of a build that somebody has ended.
+            await RunBuilderAsync(root, ["usb", "--pairing", pairingFile, "--out", output, "--disk", newFile], tell, "The image was not built, and this PC does not know the machine.", "Correct the errors, and try it again.", cancellationToken);
+            File.Move(newFile, file, replaces);
+            return file;
+        }
+        finally
+        {
+            File.Delete(pairingFile);
+            File.Delete(newFile);
+        }
     }
 
     // The builder has a folder of its own here: the one that runs the machine locks its files on Windows.
