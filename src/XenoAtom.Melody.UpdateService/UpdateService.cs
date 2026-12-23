@@ -17,7 +17,7 @@ using XenoAtom.Melody.Storage;
 namespace XenoAtom.Melody.UpdateService;
 
 /// <summary>
-/// Installs, updates and removes packages, and writes a new image into the other copy of the system. It checks what comes from the PC before System sees anything of it, and runs without root. A
+/// Installs, updates and removes packages, writes a new image into the other copy of the system, and has System install the running one on another disk. It checks what comes from the PC before System sees anything of it, and runs without root. A
 /// package that takes its reader over could install packages in the name of an owner that the image trusts, but System still limits their rights to the level of that owner, and checks the
 /// signature of an image itself.
 /// </summary>
@@ -44,7 +44,7 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
     /// <summary>The most bytes that the extracted package and the rest of the disk may leave free.</summary>
     internal const long SpareSpace = 64L << 20;
 
-    private const int MaxAccepted = 100, MaxAcceptedLength = 256, MaxImageJsonLength = 16 * 1024;
+    private const int MaxAccepted = 100, MaxAcceptedLength = 256, MaxImageJsonLength = 16 * 1024, MaxPathLength = 128;
     private const string AspNetCorePath = "/usr/dotnet/shared/Microsoft.AspNetCore.App";
 
     private readonly Dictionary<int, Watched<UpdateState>> _operations = [];
@@ -189,6 +189,13 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         });
     }
 
+    public async Task<int> InstallToDiskAsync(string disk, CancellationToken cancellationToken)
+    {
+        if (disk is not { Length: > 0 and <= MaxPathLength }) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "'disk' has to be the path of a disk, such as /dev/nvme0n1. IStorage.ListDisksAsync gives it.");
+        await _restored.Task.WaitAsync(cancellationToken);
+        return await StartAsync("prepares the installation on a disk", () => Task.FromResult(new OperationStart($"install the system on {PackageText.Show(disk)}", (operation, stopping) => InstallToDiskAsync(operation, disk, stopping))));
+    }
+
     public async Task RollBackImageAsync(CancellationToken cancellationToken)
     {
         await _restored.Task.WaitAsync(cancellationToken);
@@ -268,14 +275,26 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         using OwnedFd os = await link.OpenFileAsync(image.Os.Sha256, stopping);
         using OwnedFd kernel = await link.OpenFileAsync(image.Kernel.Sha256, stopping);
         using OwnedFd initramfs = await link.OpenFileAsync(image.Initramfs.Sha256, stopping);
-        await foreach (CopyProgress progress in packages.WriteOtherCopyAsync(files.ImageJson, files.Signature, os, kernel, initramfs, stopping))
-        {
-            if (progress.Step != UpdateSteps.Done) operation.Value = operation.Value with { Step = progress.Step, Percent = progress.Percent };
-        }
+        await foreach (CopyProgress progress in packages.WriteOtherCopyAsync(files.ImageJson, files.Signature, os, kernel, initramfs, stopping)) Show(operation, progress);
 
         // The machine restarts now. The new copy stays when the PC confirms that it reaches it.
         await packages.TryOtherCopyAsync(waitForPc: true, stopping);
         operation.Value = operation.Value with { Result = DeploymentResult.Done, Step = UpdateSteps.Restarting, Percent = 100, NeedsConfirmation = true };
+    }
+
+    /// <summary>Lets System write the copy that runs on another disk. System checks the disk itself.</summary>
+    private async Task InstallToDiskAsync(Watched<UpdateState> operation, string disk, CancellationToken stopping)
+    {
+        await foreach (CopyProgress progress in packages.InstallToDiskAsync(disk, stopping)) Show(operation, progress);
+        Finish(operation);
+    }
+
+    private static void Show(Watched<UpdateState> operation, CopyProgress progress)
+    {
+        // The operation itself says when it is done.
+        operation.Value = progress.Step == UpdateSteps.Done
+            ? operation.Value with { Warning = progress.Warning }
+            : operation.Value with { Step = progress.Step, Percent = progress.Percent };
     }
 
     private async Task InstallAsync(Watched<UpdateState> operation, string sha256, string[] accepted, CancellationToken stopping)

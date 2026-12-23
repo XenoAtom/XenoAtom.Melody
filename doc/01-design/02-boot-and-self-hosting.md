@@ -477,7 +477,7 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
 
 ### Installing on Another Disk
 
-`SystemInstaller` writes the copy that runs, for example from a USB stick, as copy A of another disk. It neither partitions nor formats: [`melody.storage` has prepared the disk](#preparing-a-disk) before, and only a person at a terminal can order that.
+`SystemInstaller` writes the copy that runs, for example from a USB stick, as copy A of another disk. It neither partitions nor formats: [`melody.storage` has prepared the disk](#preparing-a-disk) before, and only a person at a terminal can order that. `IUpdate.InstallToDiskAsync` starts it as an operation of `melody.update`, and `IPackages.InstallToDiskAsync` is the side of System, which checks everything itself.
 
 | | Step | The new disk |
 | :---: | :--- | :--- |

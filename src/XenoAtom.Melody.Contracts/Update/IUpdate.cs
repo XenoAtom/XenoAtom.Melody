@@ -100,6 +100,17 @@ public interface IUpdate
     Task ConfirmAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Installs the system that runs, for example from a USB stick, on another disk, with the pairing of this machine, and adds the disk to the boot menu of the firmware. The next start without the stick
+    /// is from this disk. It erases nothing: the operation fails, and changes nothing, when <see cref="IStorage.PrepareDiskAsync"/> has not prepared the disk with <see cref="PrepareOptions.WithSystem"/>,
+    /// when a system is on it, or when Melody runs from it. After a failure in the middle, the disk does not start, and the next call begins again.
+    /// </summary>
+    /// <param name="disk">The path of the disk, from <see cref="DiskInfo.Path"/>.</param>
+    /// <param name="cancellationToken">Has no effect after the operation has begun.</param>
+    /// <returns>The number of the operation, for <see cref="WatchAsync"/>. <see cref="UpdateState.Warning"/> tells when the firmware has refused the entry.</returns>
+    [RequiresPermission("install", PermissionLevel.Restricted)]
+    Task<int> InstallToDiskAsync(string disk, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Gives the state of an operation now, then each time it changes, and ends with the operation. It can be called again after a lost connection, also when the operation has already ended. The stream
     /// fails with <see cref="JsonRpcErrorCodes.NotFound"/> when the service does not know the operation, for example after a restart: <see cref="ListPackagesAsync"/> and <see cref="GetSystemAsync"/>
     /// tell then what runs.
@@ -188,7 +199,12 @@ public sealed record SystemVersionTrial(string Copy, string? Generation, DateTim
 /// <param name="Percent">How much of this step is done, from 0 to 100.</param>
 /// <param name="NeedsConfirmation">Whether it waits for <see cref="IUpdate.ConfirmAsync"/> now.</param>
 /// <param name="Error">Why it was undone and what to do, or <see langword="null"/>.</param>
-public sealed record UpdateState(int Id, string Title, DeploymentResult Result, string Step, int Percent, bool NeedsConfirmation, string? Error);
+public sealed record UpdateState(int Id, string Title, DeploymentResult Result, string Step, int Percent, bool NeedsConfirmation, string? Error)
+{
+    /// <summary>Gets what a person should know although the operation is done, or <see langword="null"/>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Warning { get; init; }
+}
 
 /// <summary>The values of <see cref="UpdateState.Step"/>.</summary>
 public static class UpdateSteps
@@ -202,10 +218,10 @@ public static class UpdateSteps
     /// <summary>System stops and starts the services that are different.</summary>
     public const string Applying = "applying";
 
-    /// <summary>System writes the other copy of the system.</summary>
+    /// <summary>System writes a copy of the system.</summary>
     public const string Writing = "writing";
 
-    /// <summary>System reads the other copy back from the disk.</summary>
+    /// <summary>System reads this copy back from the disk.</summary>
     public const string Verifying = "verifying";
 
     /// <summary>The machine restarts.</summary>

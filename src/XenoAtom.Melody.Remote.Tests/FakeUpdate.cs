@@ -97,6 +97,8 @@ internal sealed class FakeUpdate : IUpdate
         return Start(InstallImage);
     }
 
+    public Task<int> InstallToDiskAsync(string disk, CancellationToken cancellationToken) => Start($"install the system on {disk}");
+
     public async Task RollBackImageAsync(CancellationToken cancellationToken)
     {
         await Start("roll back");

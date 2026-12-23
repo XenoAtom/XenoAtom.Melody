@@ -260,6 +260,59 @@ public sealed class PackagesServiceTests
     }
 
     [TestMethod]
+    public async Task Installation_IsACopyLikeTheOther_WithTheWarningOfTheFirmware()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        PackagesService service = Create(machine);
+
+        var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _machine.OnInstall = async (_, onStep) =>
+        {
+            await onStep(SystemCopyStep.Checked);
+            writing.SetResult();
+            await release.Task;
+            await FakePackagesMachine.WriteAllAsync(onStep, SystemCopyStep.Removed);
+            return "The firmware has not taken the entry.";
+        };
+        Task<CopyProgress[]> first = InstallAsync();
+        await writing.Task.WaitAsync(DeploymentMachine.Timeout);
+
+        // Neither another installation, nor an update, nor a restart meanwhile.
+        const string Busy = "The system is installed on /dev/nvme0n1. Wait until it has ended, and try again.";
+        await AssertFailsAsync(PackagesErrorCodes.Busy, Busy, () => InstallAsync("/dev/sdb"));
+        await AssertFailsAsync(PackagesErrorCodes.Busy, Busy, () => WriteAsync(machine, service, s_image, null, new Files()));
+        await AssertFailsAsync(PackagesErrorCodes.Busy, Busy, () => RunAsync(machine, () => service.TryOtherCopyAsync(false)));
+        release.SetResult();
+        CollectionAssert.AreEqual(new CopyProgress[]
+        {
+            new(UpdateSteps.Checking, 0), new(UpdateSteps.Writing, 0), new(UpdateSteps.Verifying, 0), new(UpdateSteps.Verifying, 100),
+            new(UpdateSteps.Done, 100) { Warning = "The firmware has not taken the entry." },
+        }, await first.WaitAsync(DeploymentMachine.Timeout));
+        CollectionAssert.AreEqual(new[] { "/dev/nvme0n1" }, _machine.Installed);
+
+        _machine.OnInstall = static (_, _) => throw new InvalidOperationException("/dev/nvme0n1 stays as it is: Melody runs from it.");
+        await AssertFailsAsync(JsonRpcErrorCodes.WrongState, "/dev/nvme0n1 stays as it is: Melody runs from it.", () => InstallAsync());
+        _machine.OnInstall = static (_, _) => throw new InvalidDataException("The disk is too small.");
+        await AssertFailsAsync(JsonRpcErrorCodes.WrongState, "The system cannot be installed on /dev/nvme0n1: The disk is too small.", () => InstallAsync());
+        _machine.OnInstall = static async (_, onStep) =>
+        {
+            await onStep(SystemCopyStep.Removed);
+            throw new InvalidDataException("The kernel is damaged.");
+        };
+        await AssertFailsAsync(PackagesErrorCodes.CopyFailed, "The system was not installed completely on /dev/nvme0n1, so the disk does not start: The kernel is damaged. Try again.", () => InstallAsync());
+        foreach (string? disk in (string?[])[null, "", "/dev/sda\n", new string('x', 1000)])
+            await AssertFailsAsync(JsonRpcErrorCodes.InvalidParams, "'disk' has to be the path of a disk, such as /dev/nvme0n1.", () => InstallAsync(disk!));
+
+        Task<CopyProgress[]> InstallAsync(string disk = "/dev/nvme0n1") => RunAsync(machine, async () =>
+        {
+            var progress = new List<CopyProgress>();
+            await foreach (CopyProgress item in service.InstallToDiskAsync(disk)) progress.Add(item);
+            return progress.ToArray();
+        });
+    }
+
+    [TestMethod]
     public async Task Copy_ClosesTheFilesOfACallWithoutImage_AndEndsWithACallThatStops()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
@@ -490,6 +543,21 @@ public sealed class PackagesServiceTests
                 await Task.Run(() => OnWrite(image, onStep, cancellationToken), CancellationToken.None);
                 Written = image;
             }
+        }
+
+        internal Func<string, Func<SystemCopyStep, Task>, Task<string?>> OnInstall { get; set; } = static async (_, onStep) =>
+        {
+            await WriteAllAsync(onStep, SystemCopyStep.Checked);
+            return null;
+        };
+
+        internal List<string> Installed { get; } = [];
+
+        public async Task<string?> InstallToDiskAsync(string disk, Func<SystemCopyStep, Task> onStep, CancellationToken cancellationToken)
+        {
+            string? warning = await Task.Run(() => OnInstall(disk, onStep), CancellationToken.None);
+            Installed.Add(disk);
+            return warning;
         }
 
         public async Task StartOtherOnceAsync(bool waitForPc)
