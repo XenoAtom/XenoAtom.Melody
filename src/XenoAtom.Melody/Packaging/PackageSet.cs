@@ -76,6 +76,7 @@ public sealed record PackageSet(int Format, int Number, int Previous, DateTimeOf
         if (Number < 0 || Previous < 0 || (Previous >= Number && Number > 0)) return $"The set {Number} cannot come after the set {Previous}.";
         if (!IsText(Reason)) return "It has no reason that can be shown.";
         if (Packages is null) return "It has no list of packages.";
+        if (Number == 0 && (Previous != 0 || Packages.Length != 0)) return "The set 0 has no packages, and comes after no other set.";
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var users = new HashSet<int>();
         foreach (PackageEntry? package in Packages)

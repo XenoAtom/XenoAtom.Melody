@@ -63,6 +63,8 @@ public sealed class PackageSetTests
     [DataRow("""{ "format": 1, "number": 1, "previous": 1, "time": "2027-01-14T09:12:00Z", "reason": "", "packages": [] }""")]
     [DataRow("""{ "format": 1, "number": -1, "previous": 0, "time": "2027-01-14T09:12:00Z", "reason": "", "packages": [] }""")]
     [DataRow("""{ "format": 1, "number": 1, "previous": 0, "time": "2027-01-14T09:12:00Z", "reason": "", "packages": [], "other": 1 }""")]
+    [DataRow("""{ "format": 1, "number": 0, "previous": 9, "time": "2027-01-14T09:12:00Z", "reason": "", "packages": [] }""")]
+    [DataRow("""{ "format": 1, "number": 0, "previous": 0, "time": "2027-01-14T09:12:00Z", "reason": "", "packages": [{ "id": "sample.clock", "version": "1.2.0", "sha256": "6666666666666666666666666666666666666666666666666666666666666666", "user": 1000001, "source": "pc", "accepted": [] }] }""")]
     public void DamagedSet_IsRefused(string json) => Assert.ThrowsExactly<InvalidDataException>(() => PackageSet.Parse(Encoding.UTF8.GetBytes(json)));
 
     [TestMethod]
