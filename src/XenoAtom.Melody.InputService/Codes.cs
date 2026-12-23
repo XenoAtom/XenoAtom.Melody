@@ -9,8 +9,8 @@ internal static class Codes
 {
     internal const int SynReport = 0, SynDropped = 3;
 
-    internal const int KeyEnter = 28, KeyLeftCtrl = 29, KeyA = 30, KeyLeftShift = 42, KeyRightShift = 54, KeyLeftAlt = 56, KeyCapsLock = 58, KeyNumLock = 69;
-    internal const int KeyRightCtrl = 97, KeyRightAlt = 100, KeyPower = 116, KeyLeftMeta = 125, KeyRightMeta = 126;
+    internal const int KeyEnter = 28, KeyLeftCtrl = 29, KeyA = 30, KeyLeftShift = 42, KeyRightShift = 54, KeyLeftAlt = 56, KeyCapsLock = 58, KeyNumLock = 69, KeyKeypadDecimal = 83;
+    internal const int KeyRightCtrl = 97, KeyRightAlt = 100, KeyDelete = 111, KeyPower = 116, KeyLeftMeta = 125, KeyRightMeta = 126;
 
     internal const int ButtonLeft = 0x110, ButtonRight = 0x111, ButtonMiddle = 0x112, ButtonSide = 0x113, ButtonExtra = 0x114, ButtonForward = 0x115, ButtonBack = 0x116;
     internal const int ToolPen = 0x140, ToolFinger = 0x145, Touch = 0x14a, Stylus = 0x14b, Stylus2 = 0x14c;

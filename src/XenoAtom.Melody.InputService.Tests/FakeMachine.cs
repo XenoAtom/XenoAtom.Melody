@@ -94,10 +94,13 @@ internal sealed class FakeDevices : IDevices
 /// <summary>What the service needs of System.</summary>
 internal sealed class FakeServices : IServices
 {
-    private int _powerOffs;
+    private int _powerOffs, _restarts;
 
     /// <summary>Gets how often the machine was asked to switch off.</summary>
     internal int PowerOffs => Volatile.Read(ref _powerOffs);
+
+    /// <summary>Gets how often the machine was asked to restart.</summary>
+    internal int Restarts => Volatile.Read(ref _restarts);
 
     /// <summary>Gets or sets what the call does.</summary>
     internal Func<Task> OnPowerOff { get; set; } = static () => Task.CompletedTask;
@@ -108,7 +111,11 @@ internal sealed class FakeServices : IServices
         return OnPowerOff();
     }
 
-    public Task RebootAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task RebootAsync(CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _restarts);
+        return Task.CompletedTask;
+    }
 
     public Task<ServiceStatus[]> ListAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
 

@@ -16,6 +16,8 @@ internal sealed class Keyboard(EventStream events)
     /// <summary>The number of the device whose keys the calls for the PC press.</summary>
     internal const int CallsDevice = 0;
 
+    private const KeyModifiers RestartModifiers = KeyModifiers.Ctrl | KeyModifiers.Alt;
+
     /// <summary>In the order in which they went down.</summary>
     private readonly List<(int Device, int Code)> _down = [];
 
@@ -27,6 +29,9 @@ internal sealed class Keyboard(EventStream events)
 
     /// <summary>Gets what is told when a power button goes down.</summary>
     internal required Action OnPowerButton { get; init; }
+
+    /// <summary>Gets what is told when Ctrl+Alt+Del is pressed. The kernel does not see it, because the service takes the keyboards for itself.</summary>
+    internal required Action OnRestartKeys { get; init; }
 
     internal bool IsDown(int device, int code) => _down.Contains((device, code));
 
@@ -49,6 +54,7 @@ internal sealed class Keyboard(EventStream events)
                 _down.Add((device, code));
                 ChangeLock(code);
                 if (code == Codes.KeyPower) OnPowerButton();
+                if (code is Codes.KeyDelete or Codes.KeyKeypadDecimal && (GetModifiers(device, code) & RestartModifiers) == RestartModifiers) OnRestartKeys();
                 break;
             case 2 when wasDown:
                 break;

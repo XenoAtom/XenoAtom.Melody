@@ -97,7 +97,7 @@ The service `melody.input` (`XenoAtom.Melody.InputService`) reads all keyboards 
 - **Readers:** Each one gets all events in the same order. Movements that wait become one. When more than 1,000 events wait, the stream of this reader ends with `Exhausted`, and it can begin again. A new reader is not told which keys are down, so a key that somebody holds does not act twice. The modifiers of the next event are still right.
 - **Keyboards:** They work together, so shift on one of them changes what another one types. The locks and their lights are the same on all. The text is that of a US keyboard.
 - **Calls for the PC:** `TypeTextAsync` and the others are a keyboard and a pointer of their own, device 0. What somebody holds on a real keyboard does not change their text. Each call releases its keys before it ends.
-- **Power button:** A press asks System to switch the machine off, also when nobody reads the events. If that fails, the log has the error, and the next press tries again.
+- **Power button and Ctrl+Alt+Del:** The first one asks System to switch the machine off, and the other one to restart it, also when nobody reads the events. If that fails, the log has the error, and the next press tries again. PID 1 gets Ctrl+Alt+Del from the kernel only while the service does not have the keyboard.
 - **What is typed is a secret:** No key, text or name of a key is in the log, at no level.
 
 ## Optional Offline Self-Hosting Contract (`melody.mode=selfhost`)

@@ -219,6 +219,24 @@ public sealed class InputServiceTests
     }
 
     [TestMethod]
+    public async Task CtrlAltDel_RestartsTheMachineOnce()
+    {
+        FakeInputFile keyboard = FakeInputFile.Keyboard();
+        _fake.Plug("input/event0", keyboard);
+        await using TestMachine machine = await _fake.StartAsync();
+        IInput input = machine.Open<IInput>();
+        await WaitForDevicesAsync(input, 1);
+        keyboard.Key(Codes.KeyLeftCtrl, 1);
+        keyboard.Key(Codes.KeyLeftAlt, 1);
+        keyboard.Press(Codes.KeyDelete);
+        await WaitUntilAsync(() => _fake.Services.Restarts == 1);
+
+        // A PC has the same keys, and the machine ends already.
+        await input.PressKeysAsync("Ctrl+Alt+Delete");
+        Assert.AreEqual((1, 0), (_fake.Services.Restarts, _fake.Services.PowerOffs));
+    }
+
+    [TestMethod]
     public async Task TypeText_TypesEachCharacter_WhateverSomebodyHolds()
     {
         const string Text = "Hello, World!\n\tC:\\temp \"~`{}[]<>?/|_-+=";

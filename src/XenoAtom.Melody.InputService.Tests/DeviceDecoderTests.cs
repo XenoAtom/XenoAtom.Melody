@@ -20,12 +20,13 @@ public sealed class DeviceDecoderTests
     private readonly EventQueue _reader;
     private readonly Keyboard _keyboard;
     private int _powerPresses;
+    private int _restartPresses;
     private int _lockChanges;
     private int _lastDevice;
 
     public DeviceDecoderTests()
     {
-        _keyboard = new Keyboard(_events) { OnLocksChanged = () => _lockChanges++, OnPowerButton = () => _powerPresses++ };
+        _keyboard = new Keyboard(_events) { OnLocksChanged = () => _lockChanges++, OnPowerButton = () => _powerPresses++, OnRestartKeys = () => _restartPresses++ };
         _reader = _events.AddReader();
     }
 
@@ -224,6 +225,21 @@ public sealed class DeviceDecoderTests
         Assert.AreEqual(1, _powerPresses);
         Send(decoder, (Key, Codes.KeyPower, 1));
         Assert.AreEqual(2, _powerPresses);
+    }
+
+    [TestMethod]
+    [DataRow(Codes.KeyLeftCtrl, Codes.KeyLeftAlt, Codes.KeyDelete, 1)]
+    [DataRow(Codes.KeyRightAlt, Codes.KeyRightCtrl, Codes.KeyKeypadDecimal, 1)]
+    [DataRow(Codes.KeyLeftCtrl, Codes.KeyRightCtrl, Codes.KeyDelete, 0)]
+    [DataRow(Codes.KeyLeftAlt, Codes.KeyDelete, Codes.KeyLeftCtrl, 0)]
+    public void CtrlAltDel_RestartsWhenDelGoesDownLast(int first, int second, int last, int expected)
+    {
+        DeviceDecoder decoder = Open(FakeInputFile.Keyboard());
+        Send(decoder, (Key, first, 1), (Key, second, 1));
+        Assert.AreEqual(0, _restartPresses);
+        Send(decoder, (Key, last, 1), (Key, last, 2), (Key, last, 0));
+        Assert.AreEqual(expected, _restartPresses);
+        Assert.AreEqual(0, _powerPresses);
     }
 
     [TestMethod]

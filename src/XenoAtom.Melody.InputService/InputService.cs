@@ -8,7 +8,7 @@ using XenoAtom.Melody.Contracts;
 namespace XenoAtom.Melody.InputService;
 
 /// <summary>
-/// Reads all keyboards and pointers of the machine, and gives their events to the display. It also switches the machine off when somebody presses the power button.
+/// Reads all keyboards and pointers of the machine, and gives their events to the display. The power button switches the machine off, and Ctrl+Alt+Del restarts it.
 /// </summary>
 /// <remarks>
 /// <para><b>What is typed is a secret.</b> No key, no text and no name of a key is in the log or in the message of an exception. The only exception to this is the answer to a caller of
@@ -40,14 +40,14 @@ internal sealed class InputService : IInput, IServiceStart
     /// <summary>One call for the PC at a time, so that two texts are not mixed.</summary>
     private readonly SemaphoreSlim _calls = new(1);
 
-    private bool _isPoweringOff;
+    private bool _isMachineEnding;
 
     public InputService(ServiceContext context, IDevices devices, IServices services)
     {
         _context = context;
         _deviceList = devices;
         _services = services;
-        _keyboard = new Keyboard(_events) { OnLocksChanged = () => _devices!.ShowLocks(), OnPowerButton = OnPowerButton };
+        _keyboard = new Keyboard(_events) { OnLocksChanged = () => _devices!.ShowLocks(), OnPowerButton = () => EndMachine("switch off", _services!.PowerOffAsync), OnRestartKeys = () => EndMachine("restart", _services!.RebootAsync) };
         _devices = new InputDevices(context, _keyboard, _events);
     }
 
@@ -142,26 +142,24 @@ internal sealed class InputService : IInput, IServiceStart
         }
     }
 
-    private void OnPowerButton()
+    private void EndMachine(string how, Func<CancellationToken, Task> ask)
     {
-        if (_isPoweringOff) return;
-        _isPoweringOff = true;
-        _context.RunInBackground(PowerOffAsync);
-    }
-
-    private async Task PowerOffAsync(CancellationToken stopping)
-    {
-        try
+        if (_isMachineEnding) return;
+        _isMachineEnding = true;
+        _context.RunInBackground(async stopping =>
         {
-            _context.Log.Info("The machine is asked to switch off.");
-            await _services.PowerOffAsync(stopping);
-        }
-        catch (JsonRpcException exception)
-        {
-            // The next press tries it again.
-            _isPoweringOff = false;
-            if (!stopping.IsCancellationRequested) _context.Log.Error($"The machine cannot be switched off: {exception.Message}");
-        }
+            try
+            {
+                _context.Log.Info($"Somebody asks the machine to {how}.");
+                await ask(stopping);
+            }
+            catch (JsonRpcException exception)
+            {
+                // The next press tries it again.
+                _isMachineEnding = false;
+                if (!stopping.IsCancellationRequested) _context.Log.Error($"The machine does not {how}: {exception.Message}");
+            }
+        });
     }
 
     private static JsonRpcException Refuse(string message) => new(JsonRpcErrorCodes.InvalidParams, message);
