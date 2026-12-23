@@ -42,6 +42,9 @@ public sealed class BootRecord
     /// <summary>Gets or sets the number of failures in a row of <see cref="ConfirmedGenerationId"/>.</summary>
     public int ConfirmedFailures { get; set; }
 
+    /// <summary>Gets or sets how many boots in a row have ended before the system worked, with the one that runs now. See <see cref="GenerationStore.BeginBoot"/>.</summary>
+    public int UnfinishedBoots { get; set; }
+
     /// <summary>Gets or sets the most recent diagnostic failure reason, if any.</summary>
     public string? LastFailureReason { get; set; }
 
@@ -407,6 +410,11 @@ public sealed class GenerationStore
                 record.ConfirmedFailures = 0;
             }
 
+            if (record.UnfinishedBoots < 0)
+            {
+                record.UnfinishedBoots = 0;
+            }
+
             return record;
         }
         catch (Exception ex) when (ex is JsonException or IOException or InvalidDataException or UnauthorizedAccessException or LinuxException)
@@ -446,6 +454,7 @@ public sealed class GenerationStore
         record.PendingGenerationId = isConfirmed ? null : generationId;
         record.PendingAttempts = 0;
         if (isConfirmed) record.ConfirmedFailures = 0;
+        record.UnfinishedBoots = 0;
         record.LastFailureReason = null;
         SaveBootRecordAtomic(record);
         return true;
@@ -558,6 +567,7 @@ public sealed class GenerationStore
     {
         ValidateGenerationId(generationId);
         BootRecord record = LoadBootRecord(out _);
+        record.UnfinishedBoots = 0;
         if (record.RejectedGenerationId == generationId) record.RejectedGenerationId = null;
 
         if (string.Equals(record.PendingGenerationId, generationId, StringComparison.Ordinal))
@@ -629,11 +639,35 @@ public sealed class GenerationStore
     public bool ForgetFailures()
     {
         BootRecord record = LoadBootRecord(out _);
-        if (record is { ConfirmedFailures: 0, PendingAttempts: 0 }) return false;
+        if (record is { ConfirmedFailures: 0, PendingAttempts: 0, UnfinishedBoots: 0 }) return false;
         record.ConfirmedFailures = 0;
         record.PendingAttempts = 0;
+        record.UnfinishedBoots = 0;
         SaveBootRecordAtomic(record);
         return true;
+    }
+
+    /// <summary>
+    /// Counts a boot that does not work yet. When it ends without a trace, as after a hang of the kernel, only this number tells it to the next one.
+    /// </summary>
+    /// <returns>How many boots in a row have ended before the system worked.</returns>
+    public int BeginBoot()
+    {
+        BootRecord record = LoadBootRecord(out _);
+        int before = record.UnfinishedBoots;
+        record.UnfinishedBoots = (int)Math.Min(int.MaxValue, (long)before + 1);
+        SaveBootRecordAtomic(record);
+        return before;
+    }
+
+    /// <summary>Stops counting this boot, although the system does not work: somebody can use the machine, or ends it. Those before it still count.</summary>
+    /// <param name="before">What <see cref="BeginBoot"/> has returned.</param>
+    public void EndBoot(int before)
+    {
+        BootRecord record = LoadBootRecord(out _);
+        if (record.UnfinishedBoots <= before) return;
+        record.UnfinishedBoots = before;
+        SaveBootRecordAtomic(record);
     }
 
     /// <summary>
@@ -643,6 +677,7 @@ public sealed class GenerationStore
     public bool TryForceRollback(IReadOnlyList<string>? requiredRelativeFiles = null)
     {
         BootRecord record = LoadBootRecord(out _);
+        record.UnfinishedBoots = 0;
         if (!string.IsNullOrEmpty(record.PendingGenerationId))
         {
             record.RejectedGenerationId = record.PendingGenerationId;

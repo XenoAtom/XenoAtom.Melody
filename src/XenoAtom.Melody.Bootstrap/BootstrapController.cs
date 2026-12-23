@@ -75,8 +75,8 @@ public sealed class BootstrapController
     // How often a wait of PID 1 tells the watchdog that it goes on.
     private static readonly TimeSpan WaitInterval = TimeSpan.FromSeconds(1);
 
-    // Boots in a row that ended with a kernel panic before the rescue mode replaces another attempt. After one more, it is the console.
-    private const int MaxPanics = 3;
+    // Boots in a row that ended with a kernel panic or without a trace before the rescue mode replaces another attempt. After one more, it is the console.
+    private const int MaxFailedBoots = 3;
 
     // Failures in a row of the System of the image, in the setup and the rescue mode, before the console replaces another attempt.
     private const int MaxImageFailures = 3;
@@ -98,7 +98,11 @@ public sealed class BootstrapController
     private DeviceManagerReport? _deviceManagerReport;
     private bool _rootEntered;
     private StorageUse _storage;
-    private bool _panicsReported;
+    // The earlier boots do not count any more in this one.
+    private bool _failedBootsForgotten;
+    // Those that ended before the system worked, as the boot record knows them. While this boot counts too, the record has one more.
+    private int _unfinishedBoots;
+    private bool _isCounted;
     private bool _imageConfirmed;
     // The setup and the rescue mode go on, also with another System, until this one or somebody at the console asks for the normal system.
     private BootTarget _target = BootTarget.Normal;
@@ -185,7 +189,11 @@ public sealed class BootstrapController
         {
             ReapOrphans();
             _platform.SyncFilesystems();
-            if (_shutdownRequested != 0) _platform.ExecuteReboot(_requestedShutdownCommand);
+            if (_shutdownRequested != 0)
+            {
+                EndBoot();
+                _platform.ExecuteReboot(_requestedShutdownCommand);
+            }
         }
     }
 
@@ -213,16 +221,18 @@ public sealed class BootstrapController
         if (!InitializeKernel()) return OpenConsole("The first file systems are not available.");
 
         // Before the devices: a driver may be what brings the kernel down, and the rescue mode needs them too.
-        if (HasPanicked(MaxPanics + 1)) return OpenConsole($"{DescribePanics()} They count until a system works. 'retry' tries one, with all drivers.");
+        if (HasFailed(MaxFailedBoots + 1)) return OpenConsoleAfterFailures();
         if (!EnterRoot()) return OpenConsole("The system root is not available, so PID 1 stays in the initramfs.");
         if (!_target.IsNormal) return LaunchImage();
 
         StorageResult storage = MountStorage();
+        if (storage.State == StorageState.Mounted) BeginBoot();
+        if (HasFailed(MaxFailedBoots + 1)) return OpenConsoleAfterFailures();
         RecoveryRequest asked = _asked;
         _asked = RecoveryRequest.None;
         if (asked == RecoveryRequest.Console) return new BootStep(null, AskedReason);
         if (asked == RecoveryRequest.Rescue) _target = BootTarget.Rescue(AskedReason);
-        else if (HasPanicked(MaxPanics)) _target = BootTarget.Rescue(DescribePanics());
+        else if (HasFailed(MaxFailedBoots)) _target = BootTarget.Rescue(DescribeFailedBoots());
         else if (storage.State != StorageState.Mounted)
         {
             _target = storage.State == StorageState.Failed ? BootTarget.Rescue(storage.Reason!)
@@ -250,6 +260,8 @@ public sealed class BootstrapController
     }
 
     private BootStep? OpenConsole(string reason) => LeaveTrial(reason) ? null : new BootStep(null, reason);
+
+    private BootStep? OpenConsoleAfterFailures() => OpenConsole($"{DescribeFailedBoots()} They count until a system works. 'retry' tries one, with all drivers.");
 
     // Setup and rescue always use the generation inside the read-only image. Nothing on the machine can change it.
     private BootStep? LaunchImage()
@@ -354,9 +366,42 @@ public sealed class BootstrapController
 
     // A machine that restarts by itself after each failure would never show what is wrong. A trial restarts only once, and it can be
     // the way out: the failures before it are those of the other copy.
-    private bool HasPanicked(int boots) => !_panicsReported && !_onTrial && _platform.PreviousPanics >= boots;
+    private bool HasFailed(int boots) => !_failedBootsForgotten && !_onTrial && Math.Max(_platform.PreviousPanics, _unfinishedBoots) >= boots;
 
-    private string DescribePanics() => $"The last {_platform.PreviousPanics} boots ended with a kernel panic.";
+    private string DescribeFailedBoots() => _platform.PreviousPanics >= _unfinishedBoots
+        ? $"The last {_platform.PreviousPanics} boots ended with a kernel panic."
+        : $"The last {_unfinishedBoots} boots ended before the system worked: the kernel or PID 1 did not go on, or the power was cut.";
+
+    // The next boot has to know when this one ends by a hang, or by a panic that the firmware cannot store.
+    private void BeginBoot()
+    {
+        if (_isCounted) return;
+        try
+        {
+            _unfinishedBoots = _generationStore.BeginBoot();
+            _isCounted = true;
+        }
+        catch (Exception ex)
+        {
+            // It can start, and that matters more.
+            BootstrapLog.Error(ex, "This boot is not counted. If the kernel hangs in each one, the machine restarts for ever.");
+        }
+    }
+
+    // Somebody can use the machine now, or ends it, so it can be switched off at any time.
+    private void EndBoot()
+    {
+        if (!_isCounted) return;
+        _isCounted = false;
+        try
+        {
+            _generationStore.EndBoot(_unfinishedBoots);
+        }
+        catch (Exception ex)
+        {
+            BootstrapLog.Error(ex, "This boot counts as one that has failed.");
+        }
+    }
 
     private bool InitializeKernel()
     {
@@ -449,6 +494,7 @@ public sealed class BootstrapController
     {
         _platform.DetachStorage();
         _storage = StorageUse.None;
+        _isCounted = false;
     }
 
     private async Task SuperviseAsync(SystemLaunch launch, CancellationToken cancellationToken)
@@ -566,13 +612,16 @@ public sealed class BootstrapController
             if (!isNormal)
             {
                 // That it can help says nothing about the normal system.
+                EndBoot();
                 SupervisorLog.Info(BootEvents.SystemReady, $"The {launch.Target.Name} mode works.");
                 return;
             }
 
             _generationStore.ConfirmActiveGeneration(generationId);
             // The earlier panics no longer count, although the crash service has not erased their logs yet.
-            _panicsReported = true;
+            _failedBootsForgotten = true;
+            _unfinishedBoots = 0;
+            _isCounted = false;
             ConfirmImage();
             SupervisorLog.Info(BootEvents.SystemReady, $"Confirmed active generation '{generationId}' durably.");
         }
@@ -653,7 +702,8 @@ public sealed class BootstrapController
     {
         _target = BootTarget.Normal;
         _imageFailures = 0;
-        _panicsReported = true;
+        _failedBootsForgotten = true;
+        EndBoot();
         if (_storage == StorageUse.Disk) return;
 
         // The next step looks at the disk again.
@@ -742,7 +792,11 @@ public sealed class BootstrapController
         var console = new RescueConsole(_consoleInput, _consoleOutput, BuildStatusReport, RollBack, _platform.DescribeLog)
         {
             // Somebody may switch the machine off here.
-            BeforeInput = _platform.CopyKernelLog,
+            BeforeInput = () =>
+            {
+                EndBoot();
+                _platform.CopyKernelLog();
+            },
             // A keyboard can be plugged in now. After panics, the drivers may be what brings the kernel down.
             WaitForInput = read => WaitAsync(read, whileWaiting: _deviceManagerReport is null ? null : () => _platform.PollHotplugEvents()),
         };
@@ -764,8 +818,8 @@ public sealed class BootstrapController
 
     private async Task LoadConsoleDriversAsync()
     {
-        // The console of the last boot had them, and it ended with a panic too.
-        if (HasPanicked(MaxPanics + 2))
+        // The console of the last boot had them, and that boot has failed too.
+        if (HasFailed(MaxFailedBoots + 2))
         {
             ConsoleLog.Warn("One of the drivers for the console may be what brings the kernel down, so none is loaded: only a serial port or a built-in keyboard works.");
             return;

@@ -90,6 +90,82 @@ public sealed partial class BootstrapControllerTests
         Assert.AreEqual(expected == "console" && panics < 5, hasConsoleDrivers, "One for the console too, when that one has ended with a panic.");
     }
 
+    // A kernel or a PID 1 that hangs leaves no trace, like a panic that the firmware cannot store.
+    [TestMethod]
+    [DataRow(2, 0, "", "normal", null, false)]
+    [DataRow(3, 0, "", "rescue", "The last 3 boots ended before the system worked: the kernel or PID 1 did not go on, or the power was cut.", false)]
+    [DataRow(3, 3, "", "rescue", "The last 3 boots ended with a kernel panic.", false)]
+    [DataRow(1, 3, "", "rescue", "The last 3 boots ended with a kernel panic.", false)]
+    [DataRow(4, 1, "", "console", "The last 4 boots ended before the system worked", true)]
+    [DataRow(4, 0, "melody.recovery=1", "console", "The last 4 boots ended before the system worked", true)]
+    [DataRow(5, 0, "", "console", "The last 5 boots ended before the system worked", false)]
+    public async Task Boots_that_ended_without_a_trace_count(int unfinished, int panics, string commandLine, string expected, string? reason, bool hasConsoleDrivers)
+    {
+        using var logs = new TestLog();
+        await using var boot = new CopyBoot($"melody.copy=A {commandLine}");
+        bool hasLoaded = false;
+        int during = -1;
+        for (int i = 0; i < unfinished; i++) boot.Store.BeginBoot();
+        boot.Platform.PreviousPanics = panics;
+        boot.Platform.OnLoadConsoleDrivers = () =>
+        {
+            hasLoaded = true;
+            during = GetUnfinishedBoots(boot);
+        };
+        boot.Platform.OnLaunchSystem = (id, _) =>
+        {
+            during = GetUnfinishedBoots(boot);
+            return new FakeSystemHandle(99, id, becomesReady: true, onAfterReady: () => boot.Controller.RequestShutdown());
+        };
+        int inConsole = -1;
+        boot.Platform.OnCopyKernelLog = () => { if (boot.Platform.Targets.Count == 0) inConsole = GetUnfinishedBoots(boot); };
+
+        string console = await boot.RunAsync("poweroff\n");
+
+        Assert.AreEqual(expected, boot.Platform.Targets is [var target] ? target.Name ?? "normal" : "console");
+        if (expected == "rescue") Assert.AreEqual(reason, boot.Platform.Targets[0].Reason);
+        if (expected == "console") Assert.Contains($"Reason: {reason}", console);
+        Assert.AreEqual(hasConsoleDrivers, hasLoaded);
+        if (expected != "console" || hasConsoleDrivers) Assert.AreEqual(unfinished + 1, during, "What can hang counts this boot.");
+        if (expected == "console") Assert.AreEqual(unfinished, inConsole, "Somebody may switch the machine off here.");
+        Assert.AreEqual(0, GetUnfinishedBoots(boot), "Somebody has seen it, or the system works.");
+    }
+
+    [TestMethod]
+    [DataRow("works", 1, new[] { 2, 0 }, 0)]
+    [DataRow("ends first", 1, new[] { 2, 2, 0 }, 0)] // One boot counts once.
+    [DataRow("is not ready", 1, new[] { 2 }, 1)]
+    [DataRow("is the rescue mode", 3, new[] { 4, 3 }, 0)] // Somebody ends it.
+    public async Task Boot_counts_until_the_machine_can_be_used(string system, int before, int[] expected, int after)
+    {
+        using var logs = new TestLog();
+        await using var boot = new CopyBoot("melody.copy=A");
+        for (int i = 0; i < before; i++) boot.Store.BeginBoot();
+        var counts = new List<int>();
+        boot.Platform.OnLaunchSystem = (id, _) =>
+        {
+            counts.Add(GetUnfinishedBoots(boot));
+            if (system == "ends first" && counts.Count == 1) return new FakeSystemHandle(99, id, becomesReady: false);
+            if (system == "is not ready")
+            {
+                boot.Controller.RequestShutdown();
+                return new FakeSystemHandle(99, id, becomesReady: true, readinessGate: Task.Delay(Timeout.Infinite));
+            }
+            return new FakeSystemHandle(99, id, becomesReady: true, onAfterReady: () =>
+            {
+                counts.Add(GetUnfinishedBoots(boot));
+                boot.Controller.RequestShutdown();
+            });
+        };
+
+        await boot.RunAsync("");
+
+        CollectionAssert.AreEqual(expected, counts);
+        Assert.AreEqual(after, GetUnfinishedBoots(boot));
+    }
+
+    private static int GetUnfinishedBoots(CopyBoot boot) => boot.Store.LoadBootRecord(out _).UnfinishedBoots;
+
     [TestMethod]
     [DataRow("hangs", "The operation has timed out.")]
     [DataRow("fails", "The reason.")]

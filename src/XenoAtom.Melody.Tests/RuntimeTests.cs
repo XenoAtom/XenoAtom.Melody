@@ -72,6 +72,48 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
+    [DataRow("nothing", 3)]
+    [DataRow("somebody uses the machine", 2)]
+    [DataRow("the system works", 0)]
+    [DataRow("somebody has seen it", 0)]
+    [DataRow("a generation is chosen", 0)]
+    [DataRow("a rollback", 0)]
+    public void BootsThatDoNotWork_AreCounted(string then, int expected)
+    {
+        string root = Directory.CreateTempSubdirectory("melody-boots-").FullName;
+        try
+        {
+            CreateGeneration(root, "os-1");
+            CreateGeneration(Path.Combine(root, "bin"), "added");
+            for (int before = 0; before < 2; before++) Assert.AreEqual(before, Start().BeginBoot());
+            GenerationStore store = Start();
+            if (then == "a rollback") Assert.IsTrue(store.TryStartNext("added", RequiredFiles));
+            int unfinished = store.BeginBoot();
+            switch (then)
+            {
+                case "somebody uses the machine": store.EndBoot(unfinished); break;
+                case "the system works": store.ConfirmActiveGeneration("os-1"); break;
+                case "somebody has seen it":
+                    Assert.IsTrue(store.ForgetFailures());
+                    store.EndBoot(unfinished); // The later one does not bring them back.
+                    break;
+                case "a generation is chosen": Assert.IsTrue(store.TryStartNext("added", RequiredFiles)); break;
+                case "a rollback": Assert.IsTrue(store.TryForceRollback(RequiredFiles)); break;
+            }
+
+            Assert.AreEqual(expected, Start().BeginBoot());
+
+            GenerationStore Start()
+            {
+                var store = new GenerationStore(Path.Combine(root, "bin"));
+                store.UseImage(root);
+                return store;
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
     public void OnlyFailuresInARowGiveAGenerationUp()
     {
         string root = Directory.CreateTempSubdirectory("melody-failures-").FullName;

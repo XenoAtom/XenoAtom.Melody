@@ -117,6 +117,26 @@ public sealed partial class RescueTests : VmTest
         Assert.DoesNotContain("Starting the rescue mode", again.Console.Text);
     }
 
+    // The firmware of this machine keeps nothing, so only the disk knows how the boots before have ended.
+    [TestMethod]
+    [DataRow("melody.test_crash=hang melody.watchdog_sec=5", "Stopping PID 1 as melody.test_crash=hang asks.")]
+    [DataRow("melody.test_crash=managed panic=1", "Kernel panic - not syncing: Attempted to kill init!")]
+    public async Task A_machine_that_never_starts_does_not_restart_for_ever(string arguments, string end)
+    {
+        using var disk = await VmDisk.CreatePreparedAsync();
+        await using var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = arguments.Split(' '), ExpectPanic = true, IsLongTest = true });
+        for (var boot = 1; boot <= 4; boot++)
+        {
+            if (boot == 4) await vm.Console.WaitForAsync("Starting the rescue mode: The last 3 boots ended before the system worked");
+            await vm.Console.WaitForAsync(end);
+        }
+
+        await vm.Console.WaitForAsync("Opening the console of PID 1: The last 4 boots ended before the system worked");
+        await vm.Console.WaitForAsync(VmConsole.Prompt);
+        await vm.Console.LeaveAsync("poweroff");
+        await vm.WaitForPowerOffAsync(TimeSpan.FromSeconds(20));
+    }
+
     [TestMethod]
     [DataRow("melody.os=/dev/none", 0, "The system root is not available")]
     [DataRow("melody.test_crash=kernel-start panic=1", 4, "The last 4 boots ended with a kernel panic.")]
