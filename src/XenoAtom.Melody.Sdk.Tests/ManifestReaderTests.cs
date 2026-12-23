@@ -227,6 +227,108 @@ public sealed class ManifestReaderTests
         """.ReplaceLineEndings("\n"), Read("""[MelodyService("sample.small")] class Small;""").ToJson());
 
     [TestMethod]
+    public void App_HasItsAttributesOnTheAssembly()
+    {
+        ServiceManifest manifest = Read("""
+            [assembly: MelodyApp("sample.app")]
+            [assembly: UseDevice("gpu", ReadWrite = true)]
+            [assembly: UseKernelRight(KernelRight.ReadKernelLog)]
+            [assembly: UseProgram("mke2fs")]
+            [assembly: UseNetwork]
+            [assembly: UseStateDirectory]
+            [assembly: WaitFor("network.online")]
+            [assembly: ServiceLimits(MemoryMiB = 128)]
+
+            static class Program
+            {
+                static async Task Main()
+                {
+                    await using MelodyClient melody = await MelodyClient.ConnectAsync();
+                    await melody.Open<INetwork>().ConnectAsync();
+                    INames? names = melody.OpenIfAvailable<INames>();
+                    if (names is not null) await names.GetAsync();
+                }
+            }
+            """);
+
+        Assert.AreEqual("""
+            {
+              "format": 1,
+              "kind": "app",
+              "id": "sample.app",
+              "version": "1.2.3",
+              "entry": "Service.dll",
+              "start": "boot",
+              "use": {
+                "contracts": [
+                  {
+                    "contract": "sample.names",
+                    "version": "1.0",
+                    "optional": true
+                  },
+                  {
+                    "contract": "sample.network",
+                    "version": "1.0",
+                    "permissions": [
+                      "connect"
+                    ]
+                  }
+                ],
+                "devices": [
+                  {
+                    "class": "gpu",
+                    "readWrite": true
+                  }
+                ],
+                "kernel": [
+                  "read-kernel-log"
+                ],
+                "programs": [
+                  "mke2fs"
+                ],
+                "network": {},
+                "state": true
+              },
+              "waitFor": [
+                "network.online"
+              ],
+              "limits": {
+                "memoryMiB": 128
+              }
+            }
+
+            """.ReplaceLineEndings("\n"), manifest.ToJson());
+    }
+
+    [TestMethod]
+    [DataRow("melody.Open<INames>();", "sample.names")]
+    [DataRow("melody.OpenIfAvailable<INames>();", "sample.names?")]
+    [DataRow("melody.OpenIfAvailable<INames>(); melody.Open<INames>();", "sample.names")]
+    [DataRow("melody.Open<INames>(); melody.OpenIfAvailable<INames>();", "sample.names")]
+    [DataRow("melody.Open<IClock2>(); melody.Open<IClock>(); melody.Open<IClock>();", "sample.clock sample.clock.2", DisplayName = "Two versions")]
+    [DataRow("Func<INames> open = melody.Open<INames>; open();", "sample.names", DisplayName = "As a delegate")]
+    [DataRow("new Other().Open<INames>(); Other.Get<INames>();", "", DisplayName = "Methods of others")]
+    [DataRow("Library.OpenNetwork(melody);", "sample.network", DisplayName = "In a library")]
+    public void App_UsesTheContractsThatItOpens(string code, string contracts)
+    {
+        string library = Compile("Library", """
+            public static class Library
+            {
+                public static T Open<T>(MelodyClient melody) where T : class => melody.Open<T>();
+                public static INetwork OpenNetwork(MelodyClient melody) => melody.Open<INetwork>();
+            }
+            """, _contracts);
+        string native = Path.Combine(_folder, "native.dll");
+        File.WriteAllText(native, "This is not an assembly.");
+        ServiceManifest manifest = Read($$"""
+            [assembly: MelodyApp("a.b")]
+            class Other { public T? Open<T>() where T : class => null; public static T? Get<T>() where T : class => null; }
+            static class Program { static void Run(MelodyClient melody) { {{code}} } }
+            """, code.StartsWith("Library", StringComparison.Ordinal) ? [library, native] : []);
+        Assert.AreEqual(contracts, string.Join(" ", manifest.Use.Contracts.Select(static contract => $"{contract.Contract}{(contract.Version.Major == 1 ? "" : $".{contract.Version.Major}")}{(contract.IsOptional ? "?" : "")}")));
+    }
+
+    [TestMethod]
     [DataRow("INames? names", true, DisplayName = "Alone")]
     [DataRow("INames names", false)]
     [DataRow("INames? names, INetwork? network", true)]
@@ -329,13 +431,14 @@ public sealed class ManifestReaderTests
     }
 
     [TestMethod]
-    [DataRow("MEL101", "class S;", "The project has the output type MelodyService, and no class with a [MelodyService].")]
-    [DataRow("MEL001", "[MelodyService(\"a.b\")] class S; [MelodyService(\"a.c\")] class T;", "The project has more than one class with a [MelodyService].")]
+    [DataRow("MEL101", "class S;", "The project has no class with a [MelodyService], and no [assembly: MelodyApp(\"…\")].")]
+    [DataRow("MEL001", "[MelodyService(\"a.b\")] class S; [MelodyService(\"a.c\")] class T;", "The project has more than one [MelodyService] or [assembly: MelodyApp].")]
+    [DataRow("MEL001", "[assembly: MelodyApp(\"a.b\")] [MelodyService(\"a.c\")] class T;", "The project has more than one [MelodyService] or [assembly: MelodyApp].")]
     [DataRow("MEL103", "[MelodyService(\"a.b\")] class S(ISilent silent) { public object M() => silent; }", "The contract sample.silent in Contracts has no description.")]
     [DataRow("MEL103", "[MelodyService(\"a.b\")] class S : Outer.IInner { public Task GetAsync() => null!; }", "The contract sample.inner in Contracts has no description.")]
     [DataRow("MEL104", "[MelodyService(\"a.b\")] class S : ILevels { public Task SetAsync() => null!; public Task ResetAsync() => null!; }", "The contract sample.levels has the permission 'set' with the levels Restricted and Normal.")]
     [DataRow("MEL105", "[assembly: JsonRpcGeneratedFile(\"sample.mine.openrpc.json\", \"{}\", Hash = \"sha256:x\")] [MelodyContract(\"sample.mine\", 1)] interface IMine { Task GetAsync(); } [MelodyService(\"a.b\")] class S(IMine mine) { public object M() => mine; }",
-        "The service uses the contract sample.mine, which is a part of its own project.")]
+        "The program uses the contract sample.mine, which is a part of its own project.")]
     public void Mistake_IsAnError(string code, string source, string message)
     {
         ManifestException exception = Assert.ThrowsExactly<ManifestException>(() => Read(source));

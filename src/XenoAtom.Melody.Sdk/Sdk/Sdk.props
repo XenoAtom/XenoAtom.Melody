@@ -1,11 +1,11 @@
 <Project>
   <!--
-    The SDK for a service of Melody and for its contracts:
+    The SDK for a service of Melody, for an app and for contracts:
 
       <Project Sdk="XenoAtom.Melody.Sdk">
         <PropertyGroup>
           <TargetFramework>net11.0</TargetFramework>
-          <OutputType>MelodyService</OutputType>      Not in a project with contracts
+          <OutputType>MelodyService</OutputType>      Or MelodyApp. Not in a project with contracts
         </PropertyGroup>
       </Project>
 

@@ -9,28 +9,29 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 
 namespace XenoAtom.Melody.Services.Build;
 
-/// <summary>Makes a <see cref="ServiceManifest"/> from the compiled assembly of a service.</summary>
+/// <summary>Makes a <see cref="ServiceManifest"/> from the compiled assembly of a service or of an app.</summary>
 /// <remarks>The analyzers have already checked the class, its constructor and the names.</remarks>
 internal sealed class ManifestReader : IDisposable
 {
     private const string Namespace = "XenoAtom.Melody.Services.";
 
-    private readonly AssemblyFile _service;
+    private readonly AssemblyFile _program;
     private readonly ImmutableArray<string> _libraries;
     private readonly Dictionary<string, string> _paths = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, AssemblyFile?> _files = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Opens the assembly.</summary>
-    /// <param name="assembly">The assembly of the service.</param>
+    /// <param name="assembly">The assembly of the service or of the app.</param>
     /// <param name="references">The assemblies that the compiler got. The contracts are in them.</param>
-    /// <param name="libraries">The assemblies that the service brings along. They can call contracts for it.</param>
+    /// <param name="libraries">The assemblies that the program brings along. They can call contracts for it.</param>
     internal ManifestReader(string assembly, IEnumerable<string> references, IEnumerable<string> libraries)
     {
-        _service = new AssemblyFile(assembly);
-        _files.Add(_service.Name, _service);
+        _program = new AssemblyFile(assembly);
+        _files.Add(_program.Name, _program);
         _libraries = [.. libraries.Where(static path => path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))];
         foreach (string path in references) _paths[Path.GetFileNameWithoutExtension(path)] = path;
     }
@@ -41,6 +42,8 @@ internal sealed class ManifestReader : IDisposable
     private readonly record struct ContractMethod(string? Assembly, string Type, string Name);
 
     private sealed record Contract(string Name, ContractVersion Version, string Hash, string Assembly, string FullName, IReadOnlyDictionary<ContractMethod, (string Name, PermissionLevel Level)> Permissions);
+
+    private sealed record UsedContract(Contract Contract, bool IsOptional);
 
     public void Dispose()
     {
@@ -53,41 +56,66 @@ internal sealed class ManifestReader : IDisposable
     /// <exception cref="ManifestException">The project has a mistake.</exception>
     internal ServiceManifest Read(string version, string entry)
     {
-        (TypeInFile service, CustomAttributeValue<string> attribute) = FindService();
-        ILookup<string, CustomAttributeValue<string>> attributes = new[] { "WaitFor", "SetsCondition", "UseDevice", "UseKernelRight", "UseProgram", "UseNetwork", "UseStateDirectory", "ServiceLimits" }
-            .SelectMany(name => GetAttributes(service, name).Select(value => (Name: name, Value: value))).ToLookup(static item => item.Name, static item => item.Value);
-        CustomAttributeValue<string>[] limits = [.. attributes["ServiceLimits"]];
-        return new ServiceManifest
+        (TypeInFile Type, CustomAttributeValue<string> Attribute)[] services = FindServices();
+        CustomAttributeHandleCollection ofAssembly = _program.Reader.GetAssemblyDefinition().GetCustomAttributes();
+        CustomAttributeValue<string>[] apps = [.. GetAttributes(_program, ofAssembly, "MelodyApp")];
+        switch (services.Length + apps.Length)
         {
-            Id = attribute.Get<string>(0),
+            case 0:
+                throw new ManifestException("MEL101", "The project has no class with a [MelodyService], and no [assembly: MelodyApp(\"…\")].");
+            case > 1:
+                throw new ManifestException("MEL001", "The project has more than one [MelodyService] or [assembly: MelodyApp]. A process runs one service or is one app, so each one needs a project of its own.");
+        }
+
+        if (services.Length == 0)
+        {
+            // Nobody calls an app, so only its target can start it, or a person.
+            return Create(ServiceKind.App, apps[0].Get<string>(0), ServiceStart.Boot, ofAssembly, [], FindOpened());
+        }
+        (TypeInFile service, CustomAttributeValue<string> attribute) = services[0];
+        return Create(ServiceKind.Service, attribute.Get<string>(0), (ServiceStart)attribute.Get("Start", 0), service.Type.GetCustomAttributes(), FindProvided(service), FindInjected(service));
+
+        ServiceManifest Create(ServiceKind kind, string id, ServiceStart start, CustomAttributeHandleCollection attributes, Contract[] provided, List<UsedContract> used) => new()
+        {
+            Kind = kind,
+            Id = id,
             Version = version,
             Entry = entry,
-            Start = (ServiceStart)attribute.Get("Start", 0),
-            Provides = [.. FindProvided(service).Select(static contract => new ProvidedContract
+            Start = start,
+            Provides = [.. provided.Select(static contract => new ProvidedContract
             {
                 Contract = contract.Name,
                 Version = contract.Version,
                 Hash = contract.Hash,
                 Permissions = GetLevels(contract),
             })],
-            Use = new ServiceRequests
-            {
-                Contracts = FindUsed(service),
-                Devices = [.. attributes["UseDevice"].Select(static device => new DeviceRequest { Class = device.Get<string>(0), ReadWrite = device.Get("ReadWrite", false) })],
-                Kernel = [.. attributes["UseKernelRight"].Select(static right => (KernelRight)right.Get<int>(0)).Distinct()],
-                Programs = [.. attributes["UseProgram"].Select(static program => program.Get<string>(0)).Distinct()],
-                Network = attributes["UseNetwork"].Select(static network => new NetworkRequest { Listen = network.GetArray<int>("Listen") }).FirstOrDefault(),
-                State = attributes["UseStateDirectory"].Any(),
-            },
-            WaitFor = [.. attributes["WaitFor"].Select(static condition => condition.Get<string>(0)).Distinct()],
-            Sets = [.. attributes["SetsCondition"].Select(static condition => condition.Get<string>(0)).Distinct()],
-            Limits = new ResourceLimits { MemoryMiB = GetLimit("MemoryMiB"), Processes = GetLimit("Processes"), CpuPercent = GetLimit("CpuPercent"), OpenFiles = GetLimit("OpenFiles") },
+            Use = CreateRequests(attributes, used),
+            WaitFor = [.. GetAttributes(_program, attributes, "WaitFor").Select(static condition => condition.Get<string>(0)).Distinct()],
+            Sets = [.. GetAttributes(_program, attributes, "SetsCondition").Select(static condition => condition.Get<string>(0)).Distinct()],
+            Limits = GetAttributes(_program, attributes, "ServiceLimits").Select(CreateLimits).FirstOrDefault() ?? new(),
         };
-
-        int? GetLimit(string name) => limits.Length > 0 && limits[0].NamedArguments.Any(argument => argument.Name == name) ? limits[0].Get(name, 0) : null;
     }
 
-    private static IEnumerable<CustomAttributeValue<string>> GetAttributes(TypeInFile type, string name) => type.File.GetAttributes(type.Type.GetCustomAttributes(), $"{Namespace}{name}Attribute");
+    private ServiceRequests CreateRequests(CustomAttributeHandleCollection attributes, List<UsedContract> used) => new()
+    {
+        Contracts = CreateRequests(used),
+        Devices = [.. GetAttributes(_program, attributes, "UseDevice").Select(static device => new DeviceRequest { Class = device.Get<string>(0), ReadWrite = device.Get("ReadWrite", false) })],
+        Kernel = [.. GetAttributes(_program, attributes, "UseKernelRight").Select(static right => (KernelRight)right.Get<int>(0)).Distinct()],
+        Programs = [.. GetAttributes(_program, attributes, "UseProgram").Select(static program => program.Get<string>(0)).Distinct()],
+        Network = GetAttributes(_program, attributes, "UseNetwork").Select(static network => new NetworkRequest { Listen = network.GetArray<int>("Listen") }).FirstOrDefault(),
+        State = GetAttributes(_program, attributes, "UseStateDirectory").Any(),
+    };
+
+    private static ResourceLimits CreateLimits(CustomAttributeValue<string> attribute)
+    {
+        return new ResourceLimits { MemoryMiB = Get("MemoryMiB"), Processes = Get("Processes"), CpuPercent = Get("CpuPercent"), OpenFiles = Get("OpenFiles") };
+
+        int? Get(string name) => attribute.NamedArguments.Any(argument => argument.Name == name) ? attribute.Get(name, 0) : null;
+    }
+
+    private static IEnumerable<CustomAttributeValue<string>> GetAttributes(AssemblyFile file, CustomAttributeHandleCollection attributes, string name) => file.GetAttributes(attributes, $"{Namespace}{name}Attribute");
+
+    private static IEnumerable<CustomAttributeValue<string>> GetAttributes(TypeInFile type, string name) => GetAttributes(type.File, type.Type.GetCustomAttributes(), name);
 
     private static SortedDictionary<string, PermissionLevel> GetLevels(Contract contract)
     {
@@ -101,22 +129,14 @@ internal sealed class ManifestReader : IDisposable
         return levels;
     }
 
-    private (TypeInFile Service, CustomAttributeValue<string> Attribute) FindService()
-    {
-        (TypeInFile, CustomAttributeValue<string>)[] services =
-        [
-            .. from handle in _service.Reader.TypeDefinitions
-               let type = new TypeInFile(_service, _service.Reader.GetTypeDefinition(handle), _service.GetFullName(handle))
-               from attribute in GetAttributes(type, "MelodyService")
-               select (type, attribute),
-        ];
-        return services.Length switch
-        {
-            1 => services[0],
-            0 => throw new ManifestException("MEL101", "The project has the output type MelodyService, and no class with a [MelodyService]."),
-            _ => throw new ManifestException("MEL001", "The project has more than one class with a [MelodyService]. A process runs one service, so each one needs a project of its own."),
-        };
-    }
+    /// <summary>Finds the classes with a <c>[MelodyService]</c>.</summary>
+    private (TypeInFile Type, CustomAttributeValue<string> Attribute)[] FindServices() =>
+    [
+        .. from handle in _program.Reader.TypeDefinitions
+           let type = new TypeInFile(_program, _program.Reader.GetTypeDefinition(handle), _program.GetFullName(handle))
+           from attribute in GetAttributes(type, "MelodyService")
+           select (type, attribute),
+    ];
 
     /// <summary>Finds the contracts among the interfaces of the class and its base classes.</summary>
     private Contract[] FindProvided(TypeInFile service)
@@ -133,8 +153,8 @@ internal sealed class ManifestReader : IDisposable
         return [.. contracts.Values.OrderBy(static contract => contract.Name, StringComparer.Ordinal).ThenBy(static contract => contract.Version.Major)];
     }
 
-    /// <summary>Finds the contracts among the parameters of the constructor, and the permissions for what the code calls.</summary>
-    private ContractRequest[] FindUsed(TypeInFile service)
+    /// <summary>Finds the contracts among the parameters of the constructor of a service.</summary>
+    private List<UsedContract> FindInjected(TypeInFile service)
     {
         MetadataReader reader = service.File.Reader;
         MethodDefinition constructor = service.Type.GetMethods().Select(reader.GetMethodDefinition)
@@ -142,18 +162,50 @@ internal sealed class ManifestReader : IDisposable
         ImmutableArray<EntityHandle> types = constructor.DecodeSignature(SignatureTypes.Instance, null).ParameterTypes;
         ILookup<int, Parameter> parameters = constructor.GetParameters().Select(reader.GetParameter).ToLookup(static parameter => parameter.SequenceNumber);
 
-        var used = new List<(Contract Contract, bool IsOptional)>();
+        var used = new List<UsedContract>();
         for (int i = 0; i < types.Length; i++)
         {
-            if (GetContract(service.File, types[i]) is not { } contract) continue;
-            if (contract.Assembly == _service.Name)
-                throw new ManifestException("MEL105", $"The service uses the contract {contract.Name}, which is a part of its own project. The service that offers it needs it too, so it belongs to a project of its own.");
-            bool isOptional = IsNullable(service, constructor, parameters[i + 1]);
-            int index = used.FindIndex(item => item.Contract.FullName == contract.FullName);
-            if (index < 0) used.Add((contract, isOptional));
-            else if (!isOptional) used[index] = (contract, false);
+            if (GetContract(service.File, types[i]) is { } contract) Add(used, contract, IsNullable(service, constructor, parameters[i + 1]));
         }
+        return used;
+    }
 
+    /// <summary>Finds the contracts that an app opens, also in the libraries that it brings along. An assembly has a list of all generic methods that it calls, with their types.</summary>
+    private List<UsedContract> FindOpened()
+    {
+        var used = new List<UsedContract>();
+        AddOpened(_program);
+        ReadLibraries(AddOpened);
+        return used;
+
+        void AddOpened(AssemblyFile file)
+        {
+            for (int row = 1; row <= file.Reader.GetTableRowCount(TableIndex.MethodSpec); row++)
+            {
+                MethodSpecification call = file.Reader.GetMethodSpecification(MetadataTokens.MethodSpecificationHandle(row));
+                if (call.Method.Kind != HandleKind.MemberReference) continue;
+                MemberReference method = file.Reader.GetMemberReference((MemberReferenceHandle)call.Method);
+                if (method.Parent.Kind != HandleKind.TypeReference || file.GetReference((TypeReferenceHandle)method.Parent).FullName != $"{Namespace}MelodyClient") continue;
+                bool isOptional = file.Reader.StringComparer.Equals(method.Name, "OpenIfAvailable");
+                if (!isOptional && !file.Reader.StringComparer.Equals(method.Name, "Open")) continue;
+
+                // A generic method of a library passes its own type on. Then this has no handle, and the caller of the library has to open the contract.
+                if (GetContract(file, call.DecodeSignature(SignatureTypes.Instance, null)[0]) is { } contract) Add(used, contract, isOptional);
+            }
+        }
+    }
+
+    private void Add(List<UsedContract> used, Contract contract, bool isOptional)
+    {
+        if (contract.Assembly == _program.Name)
+            throw new ManifestException("MEL105", $"The program uses the contract {contract.Name}, which is a part of its own project. The service that offers it needs it too, so it belongs to a project of its own.");
+        int index = used.FindIndex(item => item.Contract.FullName == contract.FullName);
+        if (index < 0) used.Add(new UsedContract(contract, isOptional));
+        else if (!isOptional) used[index] = new UsedContract(contract, false);
+    }
+
+    private ContractRequest[] CreateRequests(List<UsedContract> used)
+    {
         Dictionary<string, HashSet<string>> permissions = FindPermissions([.. used.Select(static item => item.Contract)]);
         return
         [
@@ -167,29 +219,17 @@ internal sealed class ManifestReader : IDisposable
         ];
     }
 
-    /// <summary>Finds the methods of contracts that the service and the libraries that it brings along call. An assembly has a list of all methods of others that it uses.</summary>
+    /// <summary>Finds the methods of contracts that the program and the libraries that it brings along call. An assembly has a list of all methods of others that it uses.</summary>
     private Dictionary<string, HashSet<string>> FindPermissions(Contract[] contracts)
     {
         Dictionary<string, HashSet<string>> permissions = contracts.ToDictionary(static contract => contract.FullName, static _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
         if (contracts.All(static contract => contract.Permissions.Count == 0)) return permissions;
 
-        Add(_service);
-        foreach (string library in _libraries)
-        {
-            AssemblyFile file;
-            try
-            {
-                file = new AssemblyFile(library);
-            }
-            catch (Exception exception) when (exception is BadImageFormatException or InvalidOperationException)
-            {
-                continue; // A native library.
-            }
-            using (file) Add(file);
-        }
+        AddCalled(_program);
+        ReadLibraries(AddCalled);
         return permissions;
 
-        void Add(AssemblyFile file)
+        void AddCalled(AssemblyFile file)
         {
             foreach (MemberReferenceHandle handle in file.Reader.MemberReferences)
             {
@@ -202,6 +242,24 @@ internal sealed class ManifestReader : IDisposable
                     if (contract.Permissions.TryGetValue(method, out (string Name, PermissionLevel) permission)) permissions[contract.FullName].Add(permission.Name);
                 }
             }
+        }
+    }
+
+    /// <summary>Reads each library that the program brings along.</summary>
+    private void ReadLibraries(Action<AssemblyFile> read)
+    {
+        foreach (string library in _libraries)
+        {
+            AssemblyFile file;
+            try
+            {
+                file = new AssemblyFile(library);
+            }
+            catch (Exception exception) when (exception is BadImageFormatException or InvalidOperationException)
+            {
+                continue; // A native library.
+            }
+            using (file) read(file);
         }
     }
 

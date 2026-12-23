@@ -6,7 +6,7 @@ using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Builder.Image;
 
-/// <summary>The services of an image: the two files that System reads, and the published programs.</summary>
+/// <summary>The services and the apps of an image: the two files that System reads, and the published programs.</summary>
 /// <param name="Plan">The content of <c>boot-plan.json</c>.</param>
 /// <param name="Policy">The content of <c>policy.json</c>.</param>
 /// <param name="Directories">The folder with the published files of each service, by its id.</param>
@@ -37,7 +37,7 @@ internal sealed record ImageServices(BootPlan Plan, ServicePolicy Policy, IReadO
     private static ServiceEntry ReadEntry(string directory)
     {
         string path = Path.Combine(directory, ServiceManifest.FileName);
-        if (!File.Exists(path)) throw new InvalidDataException($"'{directory}' has no {ServiceManifest.FileName}. A service needs the SDK XenoAtom.Melody.Sdk and <OutputType>MelodyService</OutputType>.");
+        if (!File.Exists(path)) throw new InvalidDataException($"'{directory}' has no {ServiceManifest.FileName}. Its project needs the SDK XenoAtom.Melody.Sdk and <OutputType>MelodyService</OutputType>, or MelodyApp for an app.");
         try
         {
             ServiceManifest manifest = ServiceManifest.Parse(File.ReadAllBytes(path));

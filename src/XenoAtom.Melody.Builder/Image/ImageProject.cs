@@ -10,13 +10,14 @@ namespace XenoAtom.Melody.Builder.Image;
 /// <summary>A project that says what an image contains, such as <c>XenoAtom.Melody.Image</c>.</summary>
 /// <param name="Path">The path of the project.</param>
 /// <param name="AssemblyPath">The assembly with its targets and grants. It exists after the build.</param>
-/// <param name="Services">The paths of the projects in its items <c>MelodyService</c>.</param>
+/// <param name="Services">The paths of the projects in its items <c>MelodyService</c> and <c>MelodyApp</c>. Their <c>service.json</c> tells what they are.</param>
 internal sealed record ImageProject(string Path, string AssemblyPath, string[] Services)
 {
     /// <summary>The property that an image project sets to <c>true</c>.</summary>
     internal const string MarkerProperty = "IsMelodyImage";
 
     private const string ServiceItem = "MelodyService";
+    private const string AppItem = "MelodyApp";
 
     // Two references can spell the same path in a different way on Windows.
     private static readonly StringComparer s_pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -24,7 +25,7 @@ internal sealed record ImageProject(string Path, string AssemblyPath, string[] S
     /// <summary>Gets the image that a build uses when nobody chooses another one.</summary>
     internal static string GetDefaultPath(string repoRoot) => System.IO.Path.Combine(repoRoot, "src", "XenoAtom.Melody.Image", "XenoAtom.Melody.Image.csproj");
 
-    /// <summary>Gets the services of several images, each one once.</summary>
+    /// <summary>Gets the services and the apps of several images, each one once.</summary>
     internal static string[] GetServices(IEnumerable<ImageProject> images) => [.. images.SelectMany(static image => image.Services).Distinct(s_pathComparer)];
 
     /// <summary>Reads an image project and those that it extends. Nothing is built.</summary>
@@ -77,7 +78,7 @@ internal sealed record ImageProject(string Path, string AssemblyPath, string[] S
     private static async Task<Evaluation> EvaluateAsync(string project, string? artifactsDirectory, CancellationToken cancellationToken)
     {
         string json = await NativeAotCrossBuilder.RunDotNetAsync(
-            ["msbuild", project, "-nologo", $"-getItem:{ServiceItem}", "-getItem:ProjectReference", $"-getProperty:{MarkerProperty}", "-getProperty:TargetPath", .. NativeAotCrossBuilder.GetReleaseProperties(artifactsDirectory)],
+            ["msbuild", project, "-nologo", $"-getItem:{ServiceItem}", $"-getItem:{AppItem}", "-getItem:ProjectReference", $"-getProperty:{MarkerProperty}", "-getProperty:TargetPath", .. NativeAotCrossBuilder.GetReleaseProperties(artifactsDirectory)],
             System.IO.Path.GetDirectoryName(project)!,
             cancellationToken).ConfigureAwait(false);
         try
@@ -85,7 +86,8 @@ internal sealed record ImageProject(string Path, string AssemblyPath, string[] S
             using JsonDocument document = JsonDocument.Parse(json);
             JsonElement properties = document.RootElement.GetProperty("Properties"), items = document.RootElement.GetProperty("Items");
             bool isImage = string.Equals(properties.GetProperty(MarkerProperty).GetString(), "true", StringComparison.OrdinalIgnoreCase);
-            return new Evaluation(new ImageProject(project, properties.GetProperty("TargetPath").GetString()!, GetPaths(items.GetProperty(ServiceItem))), GetPaths(items.GetProperty("ProjectReference")), isImage);
+            string[] services = [.. GetPaths(items.GetProperty(ServiceItem)), .. GetPaths(items.GetProperty(AppItem))];
+            return new Evaluation(new ImageProject(project, properties.GetProperty("TargetPath").GetString()!, services), GetPaths(items.GetProperty("ProjectReference")), isImage);
         }
         catch (Exception exception) when (exception is JsonException or KeyNotFoundException)
         {

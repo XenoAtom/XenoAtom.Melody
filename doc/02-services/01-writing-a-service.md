@@ -454,12 +454,14 @@ An app is a program that offers nothing to others, such as one with a window. It
 
 await using MelodyClient melody = await MelodyClient.ConnectAsync();
 IClock clock = melody.Open<IClock>();
-await foreach (ClockState state in clock.WatchStateAsync(melody.Stopping)) Console.WriteLine(state.Now);
+await foreach (ClockState state in clock.WatchStateAsync(melody.Stopping)) Console.WriteLine(state);
 ```
 
+- The project has the output type `MelodyApp`. The build writes its `service.json` too, with `"kind": "app"`. It finds the contracts in the calls of `Open` and `OpenIfAvailable`, also in the libraries that the app brings along.
 - `ConnectAsync` comes first. System has started the process, and the app is ready with this call. A thread of its own then answers System, so the code of the app can do with its threads what it wants.
 - All [attributes](#what-a-service-asks-for) for a class can be on the assembly, except `[SetsCondition]`.
-- `melody.Stopping` is cancelled when System wants the app to end. It then has 5 seconds.
+- `melody.Stopping` is cancelled when System wants the app to end. It then has 5 seconds. The `OperationCanceledException` of this token needs no `catch`: it ends the app normally.
+- An app may end when it has nothing more to do, with the exit code 0. What happens after a crash is in [The Life of a Process](02-service-manager.md#the-life-of-a-process).
 - `melody.StateDirectory` is the private directory.
 
 Put the code of the app into a method that gets the `MelodyClient`, so a test can call it:
@@ -518,7 +520,7 @@ Send something larger as a stream, or as a descriptor of a file or of shared mem
 
 | Code | What is wrong |
 | :--- | :--- |
-| `MEL001` | Two services in one project. A process runs one service. |
+| `MEL001` | Two services in one project, or a service and an app. A process runs one of them. |
 | `MEL002` | A constructor parameter that a service cannot get |
 | `MEL003` | Warning: a call blocks the thread of the service, such as `.Result`, `.Wait()` or `Thread.Sleep` |
 | `MEL004` | `MelodyClient.Open` for a contract that is not in the constructor |
@@ -526,10 +528,10 @@ Send something larger as a stream, or as a descriptor of a file or of shared mem
 | `MEL006` | The name of a service, a contract or a condition is not valid |
 | `MEL007` | The class cannot be a service. The message says why. |
 | `MEL008` | A helper in the project of a contract calls a method of it that needs a permission. The build of a service does not see this call, so the helper belongs to a project of its own. |
-| `MEL101` | The project has the output type `MelodyService`, and no class with `[MelodyService]` |
+| `MEL101` | The project has the output type `MelodyService` or `MelodyApp`, and neither a class with `[MelodyService]` nor an `[assembly: MelodyApp]` |
 | `MEL102` | An attribute has an impossible value, such as the port 70000 |
 | `MEL103` | A contract has no description, because its project does not use the SDK |
 | `MEL104` | One permission has two levels |
-| `MEL105` | The service calls a contract that is a part of its own project. Its other side needs it too, so it belongs to a project of its own. |
+| `MEL105` | The service or the app calls a contract that is a part of its own project. Its other side needs it too, so it belongs to a project of its own. |
 
 The codes `JRPC001` to `JRPC011` are mistakes in a contract, such as a type that cannot be sent.
