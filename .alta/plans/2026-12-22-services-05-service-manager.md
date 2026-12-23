@@ -1,6 +1,6 @@
 ---
 title: "Services 5: System starts, watches and restarts services"
-status: draft
+status: in-progress
 created: 2026-12-22
 summary: System reads one file, starts each service in its own sandbox, connects it with the others, and starts it again after a crash. The log service becomes the first real one, on CoreCLR. The power button works.
 ---
@@ -43,33 +43,33 @@ The new project `src/XenoAtom.Melody.Image` has no code, only attributes and the
 
 ```csharp
 [assembly: Target("headless", "melody.log")]
-[assembly: Target("desktop", Includes = ["headless"])]
+[assembly: Target("desktop", Includes = ["headless"], IsDefault = true)]
 
 [assembly: Grant("melody.log", Uid = 901, KernelRights = [KernelRight.ReadKernelLog], MemoryMiB = 96)]
 ```
 
 | Attribute | Properties | Meaning |
 | :--- | :--- | :--- |
-| `[Target(name, services…)]` | `Includes`, `Required` | A named list of services. When a `Required` one fails, the generation is bad. |
-| `[Grant(id)]` | `Uid`, `Devices`, `KernelRights`, `Contracts`, `ListenPorts`, `CreateScopes`, `MemoryMiB`, `Processes`, `CpuPercent`, `OpenFiles` | The most this service can get. `Contracts` contains `"melody.time"` or `"melody.time:set"`. |
+| `[Target(name, services…)]` | `Includes`, `Required`, `IsDefault` | A named list of services. Those with `Start = Boot` and the `Required` ones start with it, the others when somebody calls them. When a `Required` one fails, the generation is bad. |
+| `[Grant(id)]` | `Uid`, `Devices`, `KernelRights`, `Contracts`, `Network`, `ListenPorts`, `CreateScopes`, `MemoryMiB`, `Processes`, `CpuPercent`, `OpenFiles` | The most this service can get. `Contracts` contains `"melody.time"` or `"melody.time:set"`, `Devices` contains `"input"` or `"input:write"`. `Network` is the network without a port. |
 
-A service *requests* (its own attributes, plan 4), the image *grants*. A service gets what is in both. The attributes are in `XenoAtom.Melody/Services/`, because the builder reads them from the compiled assembly with the reader of plan 4.
+A service *requests* (its own attributes, plan 4), the image *grants*. A service gets what is in both: `ServiceRights.Compute` is the only place that decides it, for the builder and for System. Two things need no grant, because they are harmless: a permission with the level `Normal`, and a state directory. The attributes are in `XenoAtom.Melody/Services/Image/`, which the task of the SDK does not compile. The builder reads them from the compiled assembly with the reader of plan 4 (`AssemblyFile`).
 
-An image project can reference another one and adds to it. The image of the boot tests does this (`XenoAtom.Melody.TestImage`), and so can a product that is built on Melody. `dev --image-project <path>` chooses it.
+An image project can reference another one and adds to it: to its targets, its grants and its services. The last `IsDefault` counts. The image of the boot tests does this (`XenoAtom.Melody.TestImage`), and so can a product that is built on Melody. `dev --image-project <path>` chooses it.
 
 ### The builder computes the plan, and refuses mistakes
 
-`BootPlanBuilder` (`XenoAtom.Melody/Services/`) is one function without files or processes: image declaration + all `service.json` → `BootPlan` + `ServicePolicy`, or a list of errors. The builder calls it now. System calls it in plans 8 and 10, when a service changes on a running machine.
+`BootPlanBuilder` (`XenoAtom.Melody/Services/Image/`) is one function without files or processes: image declaration + all `service.json` → `BootPlan` + `ServicePolicy`, or a list of errors. The builder calls it now. System calls it in plans 8 and 10, when a service changes on a running machine.
 
 | Error | Example |
 | :--- | :--- |
 | `PLAN001` | `melody.time` uses `melody.network`, and no service provides it (not for optional ones) |
-| `PLAN002` | Two services provide the same contract |
+| `PLAN002` | Two services provide the same contract, or set the same condition |
 | `PLAN003` | `a` waits for a condition of `b`, and `b` for one of `a` |
-| `PLAN004` | A service requests a device, right, port, contract or permission that is not granted |
-| `PLAN005` | A client needs version 1.3 of a contract, the provider has 1.1 |
+| `PLAN004` | A service requests a device, right, port, contract or permission, or the network, that is not granted |
+| `PLAN005` | A client needs version 1.3 of a contract, the provider has 1.1. Also for an optional contract, because System compares only the major version when it connects both. |
 | `PLAN006` | A condition that nobody sets |
-| `PLAN007` | A target or a grant names an unknown service, or two grants have the same `Uid` |
+| `PLAN007` | A target or a grant names an unknown service, a service has no grant, two grants have the same `Uid`, or it is not from 900 to 999 |
 
 Both files are part of the generation, and so are the services. One rollback therefore brings back System, its services and their rights together:
 
@@ -91,11 +91,14 @@ Both files are part of the generation, and so are the services. One rollback the
   "targets": { "headless": { "services": ["melody.log"], "required": [] },
                "desktop":  { "services": ["melody.log"], "required": [] } },
   "services": [
-    { "id": "melody.log", "path": "services/melody.log", "start": "boot",
-      "provides": [{ "contract": "melody.log", "version": "1.0" }], "uses": [], "waitFor": [], "sets": [] }
+    { "path": "services/melody.log",
+      "service": { "format": 1, "id": "melody.log", "version": "1.0.0", "entry": "XenoAtom.Melody.LogService.dll", "start": "boot",
+                   "provides": [{ "contract": "melody.log", "version": "1.0", "hash": "…" }], "use": { "kernel": ["read-kernel-log"] } } }
   ]
 }
 ```
+
+`service` is the content of `service.json`, so System reads two files and not one for each service. What is empty is left out.
 
 ```json
 {
@@ -196,7 +199,7 @@ public interface IServices
 
 public sealed record ServiceStatus(string Id, string Version, ServiceState State, DateTimeOffset Since, int? ProcessId, int Restarts);
 
-public sealed record ServiceExplanation(ServiceStatus Status, StartReason? Reason, string? RequestedBy,
+public sealed record ServiceExplanation(ServiceStatus Status, string? Reason, string? RequestedBy,   // "boot", "demand", "hand"
     string[] WaitsFor, int WaitingConnections, string? LastFailure, DateTimeOffset? NextAttempt);
 ```
 
@@ -256,6 +259,9 @@ A service sees nothing else that is new: its own folder and `/usr/dotnet` read-o
 [MelodyContract("melody.log", 1, Json = typeof(LogJson), MaxAttachments = 1)]
 public interface ILog
 {
+    [RequiresPermission("read", PermissionLevel.Sensitive)]
+    IAsyncEnumerable<LogBoot> ListBootsAsync(CancellationToken cancellationToken = default);
+
     /// <summary>The messages that match, oldest first.</summary>
     [RequiresPermission("read", PermissionLevel.Sensitive)]
     IAsyncEnumerable<LogEntry> QueryAsync(LogQuery query, CancellationToken cancellationToken = default);
@@ -310,7 +316,7 @@ ServiceStatus log = (await services.ListAsync()).Single(s => s.Id == "melody.log
 
 ## Steps
 
-- [ ] 1. **Declarations and plan.** `GrantAttribute`, `TargetAttribute`, `ImageDeclaration` and its reader, `BootPlan`, `ServicePolicy`, `BootPlanBuilder` in `XenoAtom.Melody/Services/`. The projects `XenoAtom.Melody.Contracts` (`Services/IServices.cs`, `Logs/ILog.cs`) and `XenoAtom.Melody.Image`. `PolicyCatalog` stays for the demo app until plan 11.
+- [x] 1. **Declarations and plan.** `GrantAttribute`, `TargetAttribute`, `ImageDeclaration`, `BootPlan`, `ServicePolicy`, `ServiceRights`, `BootPlanBuilder` in `XenoAtom.Melody/Services/Image/`, and `ImageDeclarationReader` in the builder. The projects `XenoAtom.Melody.Contracts` (`Services/IServices.cs`, `Logs/ILog.cs`) and `XenoAtom.Melody.Image`. `PolicyCatalog` stays for the demo app until plan 11.
 - [ ] 2. **Builder.** It lists the services with `dotnet msbuild -getItem:MelodyService`, builds and packs them, writes the two files, and accepts `--image-project`. The tests with `melody-os.erofs` see the new files.
 - [ ] 3. **Sandbox.** The five changes above, `KernelRights.cs` and `DeviceClasses.cs` in `XenoAtom.Melody/Runtime/`. `SpawnOptions.SupplementaryGroups`.
 - [ ] 4. **`ServiceManager`** with a `FakeLauncher` and a clock that the test moves. Also the order for switching off.

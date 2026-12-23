@@ -244,11 +244,11 @@ while (!melody.Stopping.IsCancellationRequested)
 [assembly: Target("rescue", "melody.input")]
 [assembly: Target("desktop", "melody.display", "melody.dashboard", Required = ["melody.display", "melody.input"])]
 
-[assembly: Grant("melody.display", Uid = 909, Devices = ["display"], Contracts = ["melody.input:read", "melody.devices"], MemoryMiB = 512)]
+[assembly: Grant("melody.display", Uid = 909, Devices = ["display:write"], Contracts = ["melody.input:read", "melody.devices"], MemoryMiB = 512)]
 [assembly: Grant("melody.input", Uid = 910, Devices = ["input"], Contracts = ["melody.services:power", "melody.devices"], MemoryMiB = 64)]
 [assembly: Grant("melody.dashboard", Uid = 911, MemoryMiB = 128,
     Contracts = ["melody.display", "melody.services:control", "melody.log:read", "melody.network", "melody.time"])]
-[assembly: Grant("melody.demo", Uid = 912, Devices = ["gpu"], Contracts = ["melody.display"], MemoryMiB = 512)]
+[assembly: Grant("melody.demo", Uid = 912, Devices = ["gpu:write"], Contracts = ["melody.display"], MemoryMiB = 512)]
 ```
 
 - Both services wait for `devices.ready`, so the display starts with the real driver and not with the one of the firmware.
