@@ -85,7 +85,7 @@ public enum CrashFile
 /// <param name="Component">Who crashed: the id of a service, <c>melody.system</c>, <c>kernel</c>, or <c>unknown</c>.</param>
 /// <param name="ProcessId">The process, or 0 for the kernel.</param>
 /// <param name="Signal">What ended the process, such as <c>SIGSEGV</c>, or <c>panic</c> for the kernel. Later versions can have more.</param>
-/// <param name="Exception">The type and the message of the .NET exception, or <see langword="null"/>. A long one is cut here, but not in the report.</param>
+/// <param name="Exception">The type of the .NET exception, or <see langword="null"/>. .NET does not write its message. A long one is cut here, but not in the report.</param>
 /// <param name="Method">The C# method that crashed, or <see langword="null"/>. It is cut in the same way.</param>
 public sealed record CrashInfo(string Id, DateTimeOffset Time, Guid Boot, string Component, int ProcessId, string Signal, string? Exception, string? Method);
 
