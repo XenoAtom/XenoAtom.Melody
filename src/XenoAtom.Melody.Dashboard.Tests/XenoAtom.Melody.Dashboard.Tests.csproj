@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UsesContracts>true</UsesContracts>
+    <IsPackable>false</IsPackable>
+    <!-- The tests run in parallel, and some of them block a thread of the pool. -->
+    <ThreadPoolMinThreads>128</ThreadPoolMinThreads>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="MSTest" />
+    <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
+    <Using Include="XenoAtom.JsonRpc;XenoAtom.Linux;XenoAtom.Melody.Contracts;XenoAtom.Melody.Services;XenoAtom.Melody.Surfaces.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XenoAtom.Melody.Dashboard\XenoAtom.Melody.Dashboard.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Services.Testing\XenoAtom.Melody.Services.Testing.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
+    <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\XenoAtom.Melody.Services.Tests\LinuxOnly.cs" Link="LinuxOnly.cs" />
+    <Compile Include="..\XenoAtom.Melody.Services.Tests\SandboxMachine.cs" Link="SandboxMachine.cs" />
+    <Compile Include="..\XenoAtom.Melody.Services.Tests\TestSystem.cs" Link="TestSystem.cs" />
+    <Compile Include="..\XenoAtom.Melody.Surfaces.Tests\FakeDisplay.cs" Link="FakeDisplay.cs" />
+  </ItemGroup>
+
+  <!-- The sandbox tests start the app with what it really asks for. -->
+  <Target Name="CopyServiceManifest" AfterTargets="CopyFilesToOutputDirectory">
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\XenoAtom.Melody.Dashboard\bin\$(Configuration)\$(TargetFramework)\service.json" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

@@ -491,6 +491,42 @@ await using MelodyClient melody = await machine.ConnectAppAsync();
 await HelloApp.RunAsync(melody);
 ```
 
+### Apps on the screen
+
+An app that shows something references `XenoAtom.Melody.Surfaces`. This is a complete one, which draws with the CPU:
+
+```csharp
+await using MelodyClient melody = await MelodyClient.ConnectAsync();
+await using AppSurface surface = await AppSurface.CreateAsync(melody, new SurfaceOptions("Blue"));
+using var swapchain = new PixelSwapchain(surface);
+
+bool isOpen = true;
+while (isOpen)
+{
+    if (await swapchain.BeginAsync() is { } frame)  // Waits for the screen, or for an event.
+    {
+        frame.Pixels.Fill(0x336699);                // 0xRRGGBB
+        swapchain.Present();
+    }
+    while (surface.TryReadEvent(out SurfaceEvent? e)) isOpen &= e is not { CloseRequested: true };
+}
+```
+
+With the GPU, a `MelodySwapchain` takes the place of the `PixelSwapchain`. It is a `Swapchain` of `XenoAtom.Graphics`, and the app needs `[assembly: UseDevice("gpu", ReadWrite = true)]`:
+
+```csharp
+using GraphicsDevice device = AppGraphics.CreateDevice(surface);
+using var swapchain = new MelodySwapchain(device, surface);
+```
+
+`Acquire` returns `SwapchainStatus.Timeout` where `BeginAsync` gives no frame: there is an event to read. The app draws nothing in this turn and goes on with its loop, as [`Cube.Draw`](../../src/XenoAtom.Melody.CubeApp/Cube.cs) does. Without a GPU, the same code draws with the CPU, straight into the memory that the display reads.
+
+- **The size** is the one of the screen, and it can change. The next frame has the new size, so ask the frame or the swapchain for it each time. An app that draws only after a change also draws after a `Resized`.
+- **The speed** is the one of the screen. An app behind another one waits in `BeginAsync` or `Acquire`, and uses no CPU time.
+- **Events:** each `SurfaceEvent` has one member that is set, such as `Key`, `Pointer` or `HasFocus`. `TryReadEvent` is for one loop that draws and reads. An app that draws only after a change reads with `ReadEventsAsync` in one task and draws in another, as [`DashboardApp`](../../src/XenoAtom.Melody.Dashboard/DashboardApp.cs) does.
+- **When the display starts again,** the surface connects by itself and shows the last image. The keys that were down go up, and the app sees at most a `Resized`.
+- **At the end,** `CloseRequested` asks the app to end. `Escape` is a normal key.
+
 ## Testing
 
 | `TestMachine` | What it does |
