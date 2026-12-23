@@ -115,6 +115,10 @@ public sealed partial class RescueTests : VmTest
             await vm.Console.WaitForAsync(VmConsole.Prompt);
             Assert.MatchesRegex(@"Confirmed generation: \S+ \(failures=3\)", await vm.Console.RunAsync("status"));
             Assert.Contains("has failed 3 times in a row in the rescue mode", await vm.Console.RunAsync("log"));
+
+            // Sent at once, like a pasted line, and much longer than the 16 bytes that the serial port keeps. The answer has what PID 1 has read, and a message of the log can only split the echo.
+            var line = string.Concat(Enumerable.Range(0, 250).Select(static number => $"{number:d4}"));
+            Assert.Contains($"There is no command '{line}'.", await vm.Console.RunAsync(line));
             await vm.Console.LeaveAsync("poweroff");
             await vm.WaitForPowerOffAsync(TimeSpan.FromSeconds(20));
         }
