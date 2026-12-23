@@ -161,7 +161,7 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         });
     }
 
-    public Task<SystemVersions> GetSystemAsync(CancellationToken cancellationToken) => packages.GetCopiesAsync(cancellationToken);
+    public Task<SystemVersions> GetSystemAsync(CancellationToken cancellationToken) => AskSystemAsync(() => packages.GetCopiesAsync(cancellationToken));
 
     public async Task<int> InstallImageAsync(ImageFiles image, CancellationToken cancellationToken)
     {
@@ -172,7 +172,7 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         {
             // The signature first: nothing of the image is read before.
             byte[] json = Encoding.UTF8.GetBytes(image.ImageJson);
-            PackagesInfo info = await packages.GetInfoAsync(cancellationToken);
+            PackagesInfo info = await AskSystemAsync(() => packages.GetInfoAsync(cancellationToken));
             if (!ImageSignature.Verify(json, image.Signature, info.Trust.ImageKeys, out string? problem) && (image.Signature is not null || !info.IsDevelopment || IsStrict))
                 throw new JsonRpcException(UpdateErrorCodes.Refused, $"This machine does not accept the image: {problem}");
             SystemImageInfo parsed;
@@ -195,7 +195,11 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         Enter("restarts with the other copy of the system");
         try
         {
-            await packages.TryOtherCopyAsync(waitForPc: true, cancellationToken);
+            await AskSystemAsync(async () =>
+            {
+                await packages.TryOtherCopyAsync(waitForPc: true, cancellationToken);
+                return true;
+            });
         }
         finally
         {
@@ -203,7 +207,11 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
         }
     }
 
-    public Task ConfirmAsync(CancellationToken cancellationToken) => packages.ConfirmAsync(cancellationToken);
+    public Task ConfirmAsync(CancellationToken cancellationToken) => AskSystemAsync(async () =>
+    {
+        await packages.ConfirmAsync(cancellationToken);
+        return true;
+    });
 
     public async IAsyncEnumerable<UpdateState> WatchAsync(int operation, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -538,7 +546,7 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
             Reason = installed is null ? $"install {entry.Id} {entry.Version}" : $"update {entry.Id} {installed.Version} to {entry.Version}",
             Packages = [.. current.Packages.Where(package => package.Id != entry.Id).Append(entry with { Accepted = all }).OrderBy(static package => package.Id, StringComparer.Ordinal)],
         };
-        PackageSetCheck check = await packages.CheckAsync(set, entry.Id, cancellationToken);
+        PackageSetCheck check = await AskSystemAsync(() => packages.CheckAsync(set, entry.Id, cancellationToken));
         PackageRight[] rights = [.. check.Rights.Where(static right => right.Level != PermissionLevel.Normal).Select(static right => new PackageRight(right.Name, right.Level, right.Description))];
         // The names of the rights as the package asks for them: a wider name that a person typed would let a later version ask for more without a question.
         PackageEntry checkedEntry = entry with { Accepted = [.. rights.Where(right => !RightLevels.NeedsAcceptance(right, all)).Select(static right => right.Name).Order(StringComparer.Ordinal)] };
@@ -631,8 +639,31 @@ internal sealed class UpdateService(ServiceContext context, IPackages packages, 
 
     private async Task<PackagesInfo> GetStoredInfoAsync(CancellationToken cancellationToken)
     {
-        PackagesInfo info = await packages.GetInfoAsync(cancellationToken);
+        PackagesInfo info = await AskSystemAsync(() => packages.GetInfoAsync(cancellationToken));
         return info.IsStored ? info : throw new JsonRpcException(UpdateErrorCodes.NoDisk, "The machine runs without its disk, so nobody knows which packages are installed. Repair or prepare the disk in the rescue mode.");
+    }
+
+    /// <summary>
+    /// Asks System for a caller that waits for the answer. An error of System becomes one of this service, with the same message, which System writes for a person: an exception that a client has
+    /// received becomes <see cref="JsonRpcErrorCodes.InternalError"/> when it escapes.
+    /// </summary>
+    private static async Task<T> AskSystemAsync<T>(Func<Task<T>> call)
+    {
+        try
+        {
+            return await call();
+        }
+        catch (JsonRpcException exception)
+        {
+            throw new JsonRpcException(exception.Code switch
+            {
+                PackagesErrorCodes.Busy => UpdateErrorCodes.Busy,
+                PackagesErrorCodes.Refused => UpdateErrorCodes.Refused,
+                < 0 => exception.Code,
+                // Another code of System means something else here, such as NoDisk.
+                _ => JsonRpcErrorCodes.WrongState,
+            }, exception.Message, exception);
+        }
     }
 
     private static void CheckHash(string sha256)

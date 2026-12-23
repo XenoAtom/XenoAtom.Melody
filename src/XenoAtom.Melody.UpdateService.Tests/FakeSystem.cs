@@ -45,6 +45,9 @@ internal sealed class FakePackages : IPackages
 
     public int Confirmations;
 
+    /// <summary>Gets or sets the error of the calls that answer at once: the check of a set, the copies, a trial and a confirmation. <see langword="null"/> for none.</summary>
+    public JsonRpcException? Error { get; set; }
+
     public static DeploymentState State(PackageSet set, DeploymentResult result, string? error) =>
         new(set.Number, DeploymentKind.Service, $"set {set.Number}", result, result == DeploymentResult.Running ? "starting" : "done", false, error, null, [], null, null);
 
@@ -54,6 +57,7 @@ internal sealed class FakePackages : IPackages
     {
         // As System: it believes nothing of a set that it can check itself.
         if (set.FindProblem() is { } problem) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"The set is not valid: {problem}");
+        if (Error is { } error) throw error;
         Checked.Enqueue(set);
         string[] accepted = package is null ? [] : set.Find(package)?.Accepted ?? [];
         RequestedRight[] rights = package is null ? [] : [.. Rights.Select(right => right with { NeedsAcceptance = RightLevels.NeedsAcceptance(new PackageRight(right.Name, right.Level, right.Description), accepted) })];
@@ -78,7 +82,8 @@ internal sealed class FakePackages : IPackages
         return Task.CompletedTask;
     }
 
-    public Task<SystemVersions> GetCopiesAsync(CancellationToken cancellationToken) => Task.FromResult(new SystemVersions("A", "A", [new SystemVersion("A", true, "1.0.0", "g1"), new SystemVersion("B", false, null, null)], null));
+    public Task<SystemVersions> GetCopiesAsync(CancellationToken cancellationToken) =>
+        Error is { } error ? Task.FromException<SystemVersions>(error) : Task.FromResult(new SystemVersions("A", "A", [new SystemVersion("A", true, "1.0.0", "g1"), new SystemVersion("B", false, null, null)], null));
 
     public async IAsyncEnumerable<CopyProgress> WriteOtherCopyAsync(string imageJson, string? signature, OwnedFd os, OwnedFd kernel, OwnedFd initramfs, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -91,12 +96,14 @@ internal sealed class FakePackages : IPackages
 
     public Task TryOtherCopyAsync(bool waitForPc, CancellationToken cancellationToken)
     {
+        if (Error is { } error) throw error;
         Trials.Enqueue(waitForPc);
         return Task.CompletedTask;
     }
 
     public Task ConfirmAsync(CancellationToken cancellationToken)
     {
+        if (Error is { } error) throw error;
         Interlocked.Increment(ref Confirmations);
         return Task.CompletedTask;
     }

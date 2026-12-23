@@ -560,6 +560,26 @@ public sealed class UpdateServiceTests
         Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await Assert.ThrowsAsync<JsonRpcException>(async () => { await foreach (UpdateState _ in update.WatchAsync(-1)) { } })).Code);
     }
 
+    [TestMethod]
+    [DataRow(JsonRpcErrorCodes.WrongState, JsonRpcErrorCodes.WrongState)]
+    [DataRow(PackagesErrorCodes.Busy, UpdateErrorCodes.Busy)]
+    [DataRow(PackagesErrorCodes.Refused, UpdateErrorCodes.Refused)]
+    [DataRow(PackagesErrorCodes.CopyFailed, JsonRpcErrorCodes.WrongState, DisplayName = "Not NoDisk, which has the same number")]
+    public async Task ErrorOfSystem_ReachesTheCaller_WithItsMessage(int code, int expected)
+    {
+        const string Message = "The boot loader did not start this system, so there are no two copies of it on the disk.";
+        string sha256 = _devlink.Add(new TestPackage().Build());
+        await using TestMachine machine = await StartAsync();
+        IUpdate update = machine.Open<IUpdate>();
+        _packages.Error = new JsonRpcException(code, Message);
+
+        foreach (Func<Task> call in new Func<Task>[] { () => update.GetSystemAsync(), () => update.RollBackImageAsync(), () => update.ConfirmAsync(), () => update.CheckPackageAsync(sha256) })
+        {
+            JsonRpcException error = await Assert.ThrowsAsync<JsonRpcException>(call);
+            Assert.AreEqual((expected, Message), (error.Code, error.Message));
+        }
+    }
+
     private (string Json, string Sha256) AddImage()
     {
         string os = _devlink.Add("the OS"u8.ToArray()), kernel = _devlink.Add("the kernel"u8.ToArray()), initramfs = _devlink.Add("the initramfs"u8.ToArray());
