@@ -34,12 +34,18 @@ public sealed class DisplayServiceTests
         Assert.AreEqual((2u, 1), await card.NextAsync());
         Assert.AreEqual(new SurfaceEvent(HasFocus: false), await one.NextAsync());
         SurfaceInfo[] surfaces = await display.OpenForCapture().ListSurfacesAsync();
-        CollectionAssert.AreEqual(new[] { new SurfaceInfo(2, "app.2", "Title 2", 640, 480, HasFocus: true), new SurfaceInfo(1, "app.1", "Title 1", 640, 480, HasFocus: false) }, surfaces);
+        const string way = "Copied. It is a test.";
+        CollectionAssert.AreEqual(new[] { new SurfaceInfo(2, "app.2", "Title 2", 640, 480, true, 1, TimeSpan.FromSeconds(1), way), new SurfaceInfo(1, "app.1", "Title 1", 640, 480, false, 1, TimeSpan.FromSeconds(1), way) }, surfaces);
 
         // When it ends, the one behind it is there again, without a new image.
         await two.DisposeAsync();
         Assert.AreEqual((1u, 2), await card.NextAsync());
         Assert.AreEqual(new SurfaceEvent(HasFocus: true), await one.NextAsync());
+        Assert.AreEqual(1, Assert.ContainsSingle(await display.OpenForCapture().ListSurfacesAsync()).ShownImages, "It is the same image.");
+        await one.Surface.PresentAsync(1, null);
+        Assert.AreEqual(1, (await one.NextAsync()).Shown!.Image);
+        Assert.AreEqual(2, Assert.ContainsSingle(await display.OpenForCapture().ListSurfacesAsync()).ShownImages);
+        Assert.AreEqual((1u, 1), await card.NextAsync());
         await one.DisposeAsync();
         Assert.AreEqual((0u, 0), await card.NextAsync());
         Assert.IsEmpty(await display.OpenForCapture().ListSurfacesAsync());

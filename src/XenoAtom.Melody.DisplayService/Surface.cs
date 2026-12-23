@@ -4,6 +4,7 @@
 
 using XenoAtom.Linux;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Graphics.Screens;
 using XenoAtom.Melody.Graphics.Surfaces;
 
 namespace XenoAtom.Melody.DisplayService;
@@ -28,6 +29,15 @@ internal sealed class Surface(DisplayService display, int id, ServiceCaller owne
     internal SurfaceImages Images => images;
 
     internal bool HasEnded => _hasEnded;
+
+    /// <summary>Gets how many images the screen has shown.</summary>
+    internal long ShownImages { get; private set; }
+
+    /// <summary>Gets when the screen began to show the last one.</summary>
+    internal TimeSpan? LastShown { get; private set; }
+
+    /// <summary>Gets how the last picture came to the screen.</summary>
+    internal FramePlan? Way { get; set; }
 
     /// <summary>Gets whether an image is on its way that the screen has not shown yet.</summary>
     internal bool HasNewImage => images.Next is not null;
@@ -121,6 +131,14 @@ internal sealed class Surface(DisplayService display, int id, ServiceCaller owne
     {
         BeginCall();
         return _events.ReadAsync(cancellationToken);
+    }
+
+    /// <summary>Tells the app that the screen shows an image for the first time.</summary>
+    internal void OnShown(ShownImage shown)
+    {
+        ShownImages++;
+        LastShown = shown.Time;
+        Notify(new SurfaceEvent(Shown: shown));
     }
 
     /// <summary>Tells the app what has happened.</summary>

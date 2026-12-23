@@ -104,7 +104,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         .. from surface in _stack.Surfaces
            let image = surface.Images.Newest
            where image is not null
-           select new SurfaceInfo(surface.Id, surface.App, surface.Title, image.Width, image.Height, _router.HasFocus(surface)),
+           select new SurfaceInfo(surface.Id, surface.App, surface.Title, image.Width, image.Height, _router.HasFocus(surface), surface.ShownImages, surface.LastShown, surface.Way?.ToString()),
     ]);
 
     public async Task<CapturedImage> CaptureAsync(int? surface, CancellationToken cancellationToken)

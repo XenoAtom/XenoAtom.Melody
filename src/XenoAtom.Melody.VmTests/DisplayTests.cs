@@ -81,7 +81,12 @@ public sealed partial class DisplayTests : VmTest
         Assert.AreEqual((surface.Width, surface.Height), (ofSurface.Width, ofSurface.Height));
         Assert.IsNull(await granted.CaptureAsync(surface.Id + 1000));
         Assert.IsGreaterThan(10, (await vm.ScreenshotAsync()).ColorCount);
+        surface = await WaitForFrontAsync(vm, Demo);
         await Task.Delay(TimeSpan.FromSeconds(3), TestContext.CancellationToken); // For the figures.
+        SurfaceInfo later = await WaitForFrontAsync(vm, Demo);
+        double perSecond = (later.ShownImages - surface.ShownImages) / (later.LastShown - surface.LastShown)!.Value.TotalSeconds;
+        TestContext.WriteLine($"The display says {perSecond:0.0} images in a second. {later.Way}");
+        Assert.IsTrue(perSecond is > 1 and < 80, "The screen has 75 Hz.");
         TestContext.WriteLine((await ReadUsageAsync(vm, Demo))[Demo].Text);
 
         // It ends itself, so nobody wants it back.

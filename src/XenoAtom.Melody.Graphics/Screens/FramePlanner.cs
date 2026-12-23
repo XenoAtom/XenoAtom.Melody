@@ -25,7 +25,12 @@ public enum FrameWay
 /// <summary>What <see cref="FramePlanner"/> has chosen.</summary>
 /// <param name="Way">The way.</param>
 /// <param name="Reason">Why it is not a better one, for the log and for the app.</param>
-public readonly record struct FramePlan(FrameWay Way, string Reason);
+public readonly record struct FramePlan(FrameWay Way, string Reason)
+{
+    /// <summary>Gets both, for people.</summary>
+    /// <returns>Such as <c>Copied. The image is in shared memory.</c></returns>
+    public override string ToString() => $"{Way}. {Reason}";
+}
 
 /// <summary>What <see cref="FramePlanner"/> has to know of a screen.</summary>
 /// <param name="Width">The width in pixels.</param>

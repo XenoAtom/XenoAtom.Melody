@@ -106,16 +106,18 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
         {
             FramePlan plan = await card.ShowAsync(image, card.DrawsPointer ? GetPointer() : null);
             if (plan.Way == FrameWay.None) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, plan.Reason);
-            if (plan != _plan) context.Log.Info($"The way to the screen: {plan.Way}. {plan.Reason}");
+            if (plan != _plan) context.Log.Info($"The way to the screen: {plan.ToString()}");
             _plan = plan;
             TimeSpan time = await card.WaitUntilShownAsync(stopping);
             _error = null;
             (Shown, image) = (image, Shown);
             _lastChange = context.Time.GetTimestamp();
             OnShown(front);
-            if (front is null || front.Images.IsCurrentKnown) return true;
+            if (front is null) return true;
+            front.Way = plan;
+            if (front.Images.IsCurrentKnown) return true;
             front.Images.IsCurrentKnown = true;
-            front.Notify(new SurfaceEvent(Shown: new ShownImage(Shown!.Number, time, GetRefreshTime(screen))));
+            front.OnShown(new ShownImage(Shown!.Number, time, GetRefreshTime(screen)));
         }
         catch (JsonRpcException exception)
         {

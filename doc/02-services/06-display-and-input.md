@@ -12,13 +12,15 @@ The service `melody.display` (`XenoAtom.Melody.DisplayService`) shows the surfac
 - **The images of a surface are shown in their order, each for one refresh at least**, and only while it is in front. An app that draws all the time gets the speed of the screen. One that is behind another one soon has no free image, and waits.
 - **Nothing happens when nothing changes.** The display has no timer and no loop that draws. Only when the card has failed, it tries the same picture again after a pause.
 
-For each image it takes the first way that is possible, and the log says why when the way changes:
+For each image it takes the first way that is possible:
 
 | Way | When | Cost |
 | :--- | :--- | :--- |
 | Direct | The image is in the memory of a GPU (dma-buf), covers the screen, and the card says that it can show it | None: the screen reads the memory of the app |
 | Drawn | The GPU of the display can read the image | One draw by the GPU |
 | Copied | The image is in shared memory | One copy by the CPU |
+
+The log says why when the way changes. `ListSurfacesAsync` tells the way and its reason for each surface, and how many images the screen has shown until when: two calls tell how fast an app draws.
 
 The setting `way=copy` of `melody.display` allows only the last one, for a machine whose graphics driver has a fault. Then the display does not load a driver at all. It also copies when the card has no pointer of its own.
 

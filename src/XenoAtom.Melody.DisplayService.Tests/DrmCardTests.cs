@@ -45,6 +45,8 @@ public sealed class DrmCardTests
         // Pictures of all of them, whatever is in front.
         SurfaceInfo[] surfaces = await display.All.ListSurfacesAsync();
         CollectionAssert.AreEqual(new[] { "app.3", "app.2", "app.1" }, surfaces.Select(static surface => surface.App).ToArray());
+        CollectionAssert.AreEqual(new[] { "Copied", "Drawn", "Direct" }, surfaces.Select(static surface => surface.Way!.Split('.')[0]).ToArray());
+        Assert.IsTrue(surfaces[0].LastShown > surfaces[1].LastShown && surfaces[1].LastShown > surfaces[2].LastShown);
         AssertPicture(3, Read(await display.All.CaptureAsync(null)), width);
         AssertPicture(3, Read(await display.All.CaptureAsync(surfaces[0].Id)), width);
         AssertPicture(2, Read(await display.All.CaptureAsync(surfaces[1].Id)), 320);
