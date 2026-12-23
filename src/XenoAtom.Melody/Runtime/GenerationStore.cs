@@ -430,7 +430,7 @@ public sealed class GenerationStore
 
     /// <summary>
     /// Makes a generation the next one, because somebody asks for it. It gets all <see cref="MaxAttempts"/> again, and when it fails, the
-    /// confirmed one follows.
+    /// confirmed one follows. A new one that asks for itself before it has worked gets no more of them, because it could do so for ever.
     /// </summary>
     /// <param name="generationId">The generation.</param>
     /// <param name="requiredRelativeFiles">Optional list of required files inside the generation directory.</param>
@@ -440,8 +440,8 @@ public sealed class GenerationStore
         if (!IsGenerationDirectoryValid(generationId, requiredRelativeFiles)) return false;
         BootRecord record = LoadBootRecord(out _);
         bool isConfirmed = record.ConfirmedGenerationId == generationId;
+        if (record.PendingGenerationId != generationId || _askedFor != generationId) record.PendingAttempts = 0;
         record.PendingGenerationId = isConfirmed ? null : generationId;
-        record.PendingAttempts = 0;
         if (isConfirmed) record.ConfirmedFailures = 0;
         record.UnfinishedBoots = 0;
         record.LastFailureReason = null;
