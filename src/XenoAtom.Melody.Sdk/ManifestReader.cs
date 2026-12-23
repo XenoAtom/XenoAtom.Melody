@@ -225,12 +225,16 @@ internal sealed class ManifestReader : IDisposable
     }
 
     /// <summary>Finds a type, also in another assembly.</summary>
-    /// <returns><see langword="null"/> for a generic type, or when the assembly is not there.</returns>
+    /// <returns>The definition, also for a constructed generic base type, or <see langword="null"/> when the assembly is not there.</returns>
     private TypeInFile? Resolve(AssemblyFile file, EntityHandle handle)
     {
         if (handle.IsNil) return null;
         switch (handle.Kind)
         {
+            case HandleKind.TypeSpecification:
+                // Contracts cannot be generic, but a service can inherit them through a generic base class.
+                EntityHandle definitionHandle = file.Reader.GetTypeSpecification((TypeSpecificationHandle)handle).DecodeSignature(ParameterTypes.Instance, null);
+                return Resolve(file, definitionHandle);
             case HandleKind.TypeDefinition:
                 var definition = (TypeDefinitionHandle)handle;
                 return new TypeInFile(file, file.Reader.GetTypeDefinition(definition), file.GetFullName(definition));
@@ -293,7 +297,7 @@ internal sealed class ManifestReader : IDisposable
 
         public EntityHandle GetFunctionPointerType(MethodSignature<EntityHandle> signature) => default;
 
-        public EntityHandle GetGenericInstantiation(EntityHandle genericType, ImmutableArray<EntityHandle> typeArguments) => default;
+        public EntityHandle GetGenericInstantiation(EntityHandle genericType, ImmutableArray<EntityHandle> typeArguments) => genericType;
 
         public EntityHandle GetGenericMethodParameter(object? genericContext, int index) => default;
 
@@ -307,6 +311,7 @@ internal sealed class ManifestReader : IDisposable
 
         public EntityHandle GetSZArrayType(EntityHandle elementType) => default;
 
-        public EntityHandle GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind) => default;
+        public EntityHandle GetTypeFromSpecification(MetadataReader reader, object? genericContext, TypeSpecificationHandle handle, byte rawTypeKind) =>
+            reader.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
     }
 }
