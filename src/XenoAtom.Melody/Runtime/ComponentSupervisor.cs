@@ -35,7 +35,7 @@ public static class EnvironmentAllowlist
             "DOTNET_SKIP_FIRST_TIME_EXPERIENCE" or "DOTNET_NOLOGO" or "DOTNET_EnableWriteXorExecute" or
             "DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER" or "MSBUILDDISABLENODEREUSE" or
             "DOTNET_EnableCrashReportOnly" or "DOTNET_CrashReportRootPath" or "DOTNET_CrashReportTimeoutSeconds" or
-            "MELODY_GENERATION" or "MELODY_COMPONENT" or SystemLink.EnvironmentVariable or LogServiceWriter.SocketEnvironmentVariable or "MELODY_DEV_CHANNEL" or "MELODY_BOOT_MODE" or
+            "MELODY_GENERATION" or "MELODY_COMPONENT" or SystemLink.EnvironmentVariable or LogServiceWriter.SocketEnvironmentVariable or
             BootTarget.TargetVariable or BootTarget.DiskVariable or BootTarget.ReasonVariable or
             "MELODY_BOOT_ID"); // A component sees no /proc/sys, where the id of the boot is.
     }

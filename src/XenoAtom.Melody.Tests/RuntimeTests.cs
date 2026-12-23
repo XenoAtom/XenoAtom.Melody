@@ -465,43 +465,6 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
-    public void MelodyAppManifest_RoundTripAndRejectsTraversal()
-    {
-        var manifest = new MelodyAppManifest
-        {
-            Id = "melody.demo",
-            Version = "0.1.0",
-            EntryAssembly = "XenoAtom.Melody.DemoApp.dll",
-            Description = "Confined demo app",
-        };
-
-        string json = manifest.ToJson();
-        MelodyAppManifest parsed = MelodyAppManifest.Parse(json);
-        Assert.AreEqual("melody.demo", parsed.Id);
-        Assert.AreEqual("XenoAtom.Melody.DemoApp.dll", parsed.EntryAssembly);
-        Assert.AreEqual(MelodySharedFrameworkInfo.DefaultFrameworkName, parsed.FrameworkName);
-        Assert.AreEqual(MelodySharedFrameworkInfo.DefaultFrameworkVersion, parsed.FrameworkVersion);
-
-        string tempDir = Directory.CreateTempSubdirectory("melody-app-manifest-").FullName;
-        try
-        {
-            File.WriteAllText(Path.Combine(tempDir, MelodySharedFrameworkInfo.ManifestFileName), json);
-            Assert.IsTrue(MelodyAppManifest.TryLoadFromDirectory(tempDir, out MelodyAppManifest? loaded));
-            Assert.IsNotNull(loaded);
-            Assert.AreEqual(Path.Combine(tempDir, "XenoAtom.Melody.DemoApp.dll"), loaded.ResolveEntryAssemblyPath(tempDir));
-        }
-        finally
-        {
-            Directory.Delete(tempDir, recursive: true);
-        }
-
-        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(
-            """{"schemaVersion":1,"id":"melody.bad","version":"1.0.0","entryAssembly":"../escape.dll"}"""));
-        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(
-            """{"schemaVersion":1,"id":"../bad","version":"1.0.0","entryAssembly":"App.dll"}"""));
-    }
-
-    [TestMethod]
     public void GenerationStore_Lifecycle_ColdWarmRebuildRollbackAndCorruption()
     {
         string tempRoot = Directory.CreateTempSubdirectory("melody-genstore-test-").FullName;
@@ -1113,19 +1076,6 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
-    public void MelodyAppManifest_RejectsEmptyNullMalformedAndTraversal()
-    {
-        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(null));
-        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(""));
-        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse("   "));
-        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse("{bad"));
-        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(
-            """{"schemaVersion":1,"id":"ok","version":"0.1.0","entryAssembly":"../evil.dll","frameworkName":"XenoAtom.Melody.App","frameworkVersion":"0.1.0"}"""));
-        Assert.ThrowsExactly<InvalidDataException>(() => MelodyAppManifest.Parse(
-            """{"schemaVersion":1,"id":"ok","version":"0.1.0","entryAssembly":"App.dll","frameworkName":"../evil","frameworkVersion":"0.1.0"}"""));
-    }
-
-    [TestMethod]
     public void MelodyGenerationManifest_VerifiesIntegrityAndDetectsTampering()
     {
         string root = Directory.CreateTempSubdirectory("melody-gen-manifest-").FullName;
@@ -1158,7 +1108,7 @@ public sealed class RuntimeTests
                 },
             };
 
-            string json = System.Text.Json.JsonSerializer.Serialize(manifest, MelodyAppManifestJsonContext.Default.MelodyGenerationManifest);
+            string json = System.Text.Json.JsonSerializer.Serialize(manifest, MelodyGenerationManifestJsonContext.Default.MelodyGenerationManifest);
             var parsed = MelodyGenerationManifest.Parse(json);
             parsed.VerifyIntegrity(genDir, fwRoot);
 

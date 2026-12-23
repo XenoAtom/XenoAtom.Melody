@@ -357,7 +357,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     private void FinishStorageMount(string device, MountStepResult mount)
     {
         if (!mount.Succeeded) throw new LinuxException(mount.Error, $"mount {device} on {mount.TargetPath}");
-        AddImageContent();
+        PrepareMelodyDirectory();
     }
 
     /// <inheritdoc />
@@ -369,21 +369,14 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         _kernelLogCopy?.StartAgain();
     }
 
-    // Nothing of the image is copied to /melody: its generation starts from the image, and its apps are only visible in /melody/apps.
-    // So a copy of the system never finds there what another one left.
-    private void AddImageContent()
+    // Nothing of the image is copied to /melody: its generation starts from the image. So a copy of the system never finds there what another one left.
+    private void PrepareMelodyDirectory()
     {
         try
         {
-            foreach (string directory in (ReadOnlySpan<string>)["apps", "bin", "config", "shared", "state"]) Directory.CreateDirectory("/melody/" + directory);
+            foreach (string directory in (ReadOnlySpan<string>)["bin", "config", "shared", "state"]) Directory.CreateDirectory("/melody/" + directory);
 
             _generationStore.UseImage(ImageMelodyDirectory + "/bin");
-            string apps = ImageMelodyDirectory + "/apps";
-            foreach (string app in Directory.Exists(apps) ? Directory.GetDirectories(apps) : [])
-            {
-                BindImageDirectory(app, Path.Combine(MelodySharedFrameworkInfo.DefaultAppsDirectory, Path.GetFileName(app)));
-            }
-
             // Last, because this one is outside of /melody.
             _frameworks.Show();
         }
@@ -695,13 +688,6 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             ["TMPDIR"] = "/tmp",
             ["DOTNET_EnableWriteXorExecute"] = "1",
             [SystemLink.EnvironmentVariable] = SystemLink.ChildFd.ToString(CultureInfo.InvariantCulture),
-            ["MELODY_DEV_CHANNEL"] = config.DevChannelEnabled ? "1" : "0",
-            ["MELODY_BOOT_MODE"] = config.Mode switch
-            {
-                MelodyBootMode.Dev => "dev",
-                MelodyBootMode.SelfHost => "selfhost",
-                _ => "standard",
-            },
         };
 
         launch.Target.AddTo(env);

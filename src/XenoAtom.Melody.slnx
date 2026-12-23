@@ -76,7 +76,6 @@
   <Project Path="XenoAtom.Melody.Graphics.Tests/XenoAtom.Melody.Graphics.Tests.csproj" />
   <Project Path="XenoAtom.Melody.System/XenoAtom.Melody.System.csproj" />
   <Project Path="XenoAtom.Melody.System.Tests/XenoAtom.Melody.System.Tests.csproj" />
-  <Project Path="XenoAtom.Melody.DemoApp/XenoAtom.Melody.DemoApp.csproj" />
   <Project Path="XenoAtom.Qmp/XenoAtom.Qmp.csproj" />
   <Project Path="XenoAtom.Qmp.Tests/XenoAtom.Qmp.Tests.csproj" />
   <Project Path="XenoAtom.Qmp.McpServer/XenoAtom.Qmp.McpServer.csproj" />

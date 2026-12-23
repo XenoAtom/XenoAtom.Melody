@@ -11,11 +11,10 @@ namespace XenoAtom.Melody.Builder.Native;
 
 /// <summary>The published programs of an image that run on the .NET of the machine.</summary>
 /// <param name="SystemDirectory">The folder of <c>XenoAtom.Melody.System</c>.</param>
-/// <param name="DemoAppDirectory">The folder of <c>XenoAtom.Melody.DemoApp</c>.</param>
 /// <param name="ServiceDirectories">The folder of each service, in the order of the image.</param>
-internal sealed record Stage2Output(string SystemDirectory, string DemoAppDirectory, string[] ServiceDirectories);
+internal sealed record Stage2Output(string SystemDirectory, string[] ServiceDirectories);
 
-/// <summary>Builds the projects of an image, and publishes System, the demo app and the services.</summary>
+/// <summary>Builds the projects of an image, and publishes System and the services and apps.</summary>
 /// <remarks>
 /// Nearly all of them use the same libraries. Several <c>dotnet publish</c> at the same time would write the same files in <c>obj/</c>, so there is one MSBuild for all:
 /// it builds each library once, and everything else in parallel. It also makes sure that a service has exactly the libraries of System, which the packer checks.
@@ -39,12 +38,11 @@ internal static class Stage2Publisher
         if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
 
         string[] services = ImageProject.GetServices(images);
-        var output = new Stage2Output(Path.Combine(root, "system"), Path.Combine(root, "demoapp"),
+        var output = new Stage2Output(Path.Combine(root, "system"),
             [.. services.Select((service, i) => Path.Combine(root, "services", $"{i:D2}-{Path.GetFileNameWithoutExtension(service)}"))]);
         (string Project, string Directory)[] programs =
         [
             (Path.Combine(Path.GetFullPath(repoRoot), "src", "XenoAtom.Melody.System", "XenoAtom.Melody.System.csproj"), output.SystemDirectory),
-            (Path.Combine(Path.GetFullPath(repoRoot), "src", "XenoAtom.Melody.DemoApp", "XenoAtom.Melody.DemoApp.csproj"), output.DemoAppDirectory),
             .. services.Zip(output.ServiceDirectories),
         ];
         foreach ((string project, string directory) in programs)
@@ -57,7 +55,7 @@ internal static class Stage2Publisher
         string publishProject = Path.Combine(root, ProjectFileName);
         CreateProject([.. images.Select(static image => image.Path)], programs, rid).Save(publishProject);
 
-        logger.Info($"Publishing System, the demo app and {services.Length} service(s) ({rid})...");
+        logger.Info($"Publishing System and {services.Length} service(s) and app(s) ({rid})...");
         List<string> args = ["msbuild", publishProject, "-nologo", "-m", "-verbosity:quiet", .. NativeAotCrossBuilder.GetReleaseProperties(artifactsDirectory)];
         if (!offline) args.Add("-restore");
         await NativeAotCrossBuilder.RunDotNetAsync(args, root, cancellationToken).ConfigureAwait(false);

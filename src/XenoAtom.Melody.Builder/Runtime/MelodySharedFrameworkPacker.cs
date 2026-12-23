@@ -35,20 +35,7 @@ public sealed record MelodySharedFrameworkPackageResult(
     IReadOnlyDictionary<string, string> AssemblyHashes);
 
 /// <summary>
-/// Metadata describing a Melody distributed application manifest (<c>melody-app.json</c>) packed into <c>/melody/apps/&lt;id&gt;/</c>.
-/// </summary>
-/// <param name="Id">Stable application identifier (for example <c>melody.demo</c>).</param>
-/// <param name="Version">Application semantic version.</param>
-/// <param name="EntryAssembly">Entry managed assembly filename (for example <c>XenoAtom.Melody.DemoApp.dll</c>).</param>
-/// <param name="Description">Optional short description.</param>
-public sealed record MelodyAppPackageSpec(
-    string Id,
-    string Version,
-    string EntryAssembly,
-    string? Description = null);
-
-/// <summary>
-/// Result of packing a framework-dependent OS host or distributed user application referencing <c>XenoAtom.Melody.App</c>.
+/// What was packed into a folder of the image.
 /// </summary>
 /// <param name="GuestDirectory">Target directory inside the guest filesystem.</param>
 /// <param name="PackedFiles">Sorted guest file paths written to <paramref name="GuestDirectory"/>.</param>
@@ -70,8 +57,8 @@ internal sealed record PackedFile(string Path, byte[] Content, UnixFileMode Mode
 
 /// <summary>
 /// Builds and packs the layered Melody OS .NET shared framework (<c>/usr/dotnet/shared/XenoAtom.Melody.App/&lt;version&gt;/</c>)
-/// parented to <c>Microsoft.NETCore.App</c>, and packages framework-dependent OS hosts (<c>/melody/bin/gen-&lt;id&gt;/</c>)
-/// and distributed user apps (<c>/melody/apps/&lt;id&gt;/</c>) that reuse the shared runtime without duplicating OS assemblies.
+/// parented to <c>Microsoft.NETCore.App</c>, and packs a generation
+/// (<c>/melody/bin/gen-&lt;id&gt;/</c>) with System and its services, which use this framework without copies of its assemblies.
 /// </summary>
 public static class MelodySharedFrameworkPacker
 {
@@ -81,11 +68,10 @@ public static class MelodySharedFrameworkPacker
     /// <summary>Default base semantic version for Melody OS V1.</summary>
     public const string DefaultFrameworkVersion = "0.1.0";
 
-    /// <summary>Canonical guest directory for installed Melody applications.</summary>
-    public const string DefaultAppsDirectory = "/melody/apps";
-
     /// <summary>Canonical filename for a generation integrity manifest inside <c>/melody/bin/gen-&lt;id&gt;/</c>.</summary>
     public const string GenerationManifestFileName = "generation-manifest.json";
+
+    private const string SystemAssembly = "XenoAtom.Melody.System.dll";
 
     private static readonly UnixFileMode Mode0644 =
         UnixFileMode.UserRead | UnixFileMode.UserWrite |
@@ -129,7 +115,7 @@ public static class MelodySharedFrameworkPacker
 
     /// <summary>
     /// Collects the shared Melody OS managed assemblies from <paramref name="systemPublishDirectory"/>
-    /// (every top-level <c>.dll</c> except <paramref name="excludedEntryAssemblies"/>), derives an immutable
+    /// (every top-level <c>.dll</c> except the one of System), derives an immutable
     /// content-addressed semantic version (<c>&lt;base&gt;-g&lt;hash8&gt;</c> by default so persistent upgrades never
     /// overwrite rolled-back frameworks), generates <c>XenoAtom.Melody.App.runtimeconfig.json</c> and
     /// <c>XenoAtom.Melody.App.deps.json</c>, and packs them into <c>/usr/dotnet/shared/XenoAtom.Melody.App/&lt;version&gt;/</c>.
@@ -137,7 +123,6 @@ public static class MelodySharedFrameworkPacker
     /// <param name="initramfs">Target initramfs builder containing <c>/usr/dotnet/shared/Microsoft.NETCore.App/</c>.</param>
     /// <param name="systemPublishDirectory">Framework-dependent publish directory for <c>XenoAtom.Melody.System</c>.</param>
     /// <param name="targetRid">Target runtime identifier (for example <c>linux-musl-x64</c>).</param>
-    /// <param name="excludedEntryAssemblies">Optional entry assembly filenames excluded from the shared framework.</param>
     /// <param name="frameworkName">Shared framework name (defaults to <see cref="DefaultFrameworkName"/>).</param>
     /// <param name="frameworkVersion">Base semantic version (defaults to <see cref="DefaultFrameworkVersion"/>).</param>
     /// <param name="useContentAddressedVersion">When <see langword="true"/> (default), appends a deterministic <c>-g&lt;hash8&gt;</c> suffix derived from the shared assembly digests and parent runtime version.</param>
@@ -150,7 +135,6 @@ public static class MelodySharedFrameworkPacker
         InitramfsBuilder initramfs,
         string systemPublishDirectory,
         string targetRid,
-        IReadOnlySet<string>? excludedEntryAssemblies = null,
         string frameworkName = DefaultFrameworkName,
         string frameworkVersion = DefaultFrameworkVersion,
         bool useContentAddressedVersion = true)
@@ -167,17 +151,11 @@ public static class MelodySharedFrameworkPacker
         }
 
         string parentRuntimeVersion = DetectInstalledNetCoreAppVersion(initramfs.FileSystem);
-        var excluded = excludedEntryAssemblies ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "XenoAtom.Melody.System.dll",
-            "XenoAtom.Melody.DemoApp.dll",
-        };
-
         var versionMetadata = ReadAssemblyVersionsFromDepsFiles(systemPublishDirectory);
 
         var sharedDllPaths = Directory.EnumerateFiles(systemPublishDirectory, "*.dll", SearchOption.TopDirectoryOnly)
             .Select(static p => (FullPath: p, FileName: Path.GetFileName(p)))
-            .Where(x => !excluded.Contains(x.FileName))
+            .Where(static x => !x.FileName.Equals(SystemAssembly, StringComparison.OrdinalIgnoreCase))
             .OrderBy(static x => x.FileName, StringComparer.Ordinal)
             .ToList();
 
@@ -229,52 +207,21 @@ public static class MelodySharedFrameworkPacker
     }
 
     /// <summary>
-    /// Packs a framework-dependent OS host or distributed user application from <paramref name="publishDirectory"/>
-    /// into <paramref name="guestDirectory"/>, verifying content-hash compatibility before stripping assemblies
-    /// already provided by <paramref name="sharedFramework"/>, strictly rewriting <c>.runtimeconfig.json</c> and
-    /// <c>.deps.json</c>, and optionally emitting <c>melody-app.json</c>.
+    /// Reads a published program as the image gets it: without the assemblies of the shared framework, whose content has to be the same, without symbols, and
+    /// with a <c>.runtimeconfig.json</c> and a <c>.deps.json</c> for exactly this framework.
     /// </summary>
-    /// <param name="initramfs">Target initramfs builder.</param>
-    /// <param name="publishDirectory">Framework-dependent publish output directory.</param>
-    /// <param name="guestDirectory">Target guest directory (for example <c>/melody/bin/gen-dev-1a2b3c4d</c> or <c>/melody/apps/melody.demo</c>).</param>
-    /// <param name="entryAssemblyFileName">Entry managed assembly filename (must end with <c>.dll</c>).</param>
-    /// <param name="sharedFramework">Previously packed shared framework metadata.</param>
-    /// <param name="appManifest">Optional distributed application manifest spec (<c>melody-app.json</c>).</param>
-    /// <param name="rollForward">RuntimeConfig <c>rollForward</c> policy (<c>"Disable"</c> for pinned OS generations, <c>"LatestPatch"</c> for user apps).</param>
-    /// <returns>Metadata and SHA-256 digests of the packed module files.</returns>
-    /// <exception cref="ArgumentNullException">Thrown when required object parameters are null.</exception>
-    /// <exception cref="ArgumentException">Thrown when string parameters are invalid or inconsistent.</exception>
-    /// <exception cref="DirectoryNotFoundException">Thrown when <paramref name="publishDirectory"/> does not exist.</exception>
-    /// <exception cref="InvalidDataException">Thrown when required entry files are missing/empty, a shared assembly has a conflicting hash, or config/deps JSON is invalid or unsupported.</exception>
-    public static MelodyModulePackageResult PackFrameworkDependentModule(
-        InitramfsBuilder initramfs,
-        string publishDirectory,
-        string guestDirectory,
-        string entryAssemblyFileName,
-        MelodySharedFrameworkPackageResult sharedFramework,
-        MelodyAppPackageSpec? appManifest = null,
-        string rollForward = "LatestPatch")
-    {
-        ArgumentNullException.ThrowIfNull(initramfs);
-        ArgumentException.ThrowIfNullOrWhiteSpace(guestDirectory);
-
-        // Everything is read before the first file is written, so failures never leave partial files in initramfs.
-        return WriteFiles(initramfs, guestDirectory, ReadFrameworkDependentModule(publishDirectory, entryAssemblyFileName, sharedFramework, appManifest, rollForward));
-    }
-
-    /// <summary>Reads a published module and changes it as <see cref="PackFrameworkDependentModule"/> does, without writing it.</summary>
-    private static List<PackedFile> ReadFrameworkDependentModule(
-        string publishDirectory,
-        string entryAssemblyFileName,
-        MelodySharedFrameworkPackageResult sharedFramework,
-        MelodyAppPackageSpec? appManifest,
-        string rollForward)
+    /// <param name="publishDirectory">The folder of the published program.</param>
+    /// <param name="entryAssemblyFileName">The file name of its entry assembly.</param>
+    /// <param name="sharedFramework">The shared framework of the image.</param>
+    /// <returns>The files, with paths below the folder of the program.</returns>
+    /// <exception cref="ArgumentException">The entry assembly is not the name of a <c>.dll</c>.</exception>
+    /// <exception cref="DirectoryNotFoundException">The folder does not exist.</exception>
+    /// <exception cref="InvalidDataException">A required file is missing or empty, an assembly of the shared framework has another content, or a configuration is not supported.</exception>
+    internal static List<PackedFile> ReadProgram(string publishDirectory, string entryAssemblyFileName, MelodySharedFrameworkPackageResult sharedFramework)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(publishDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(entryAssemblyFileName);
         ArgumentNullException.ThrowIfNull(sharedFramework);
-        ArgumentException.ThrowIfNullOrWhiteSpace(rollForward);
-
         if (!Directory.Exists(publishDirectory))
         {
             throw new DirectoryNotFoundException($"Module publish directory not found: '{publishDirectory}'.");
@@ -291,13 +238,6 @@ public static class MelodySharedFrameworkPacker
         {
             throw new InvalidDataException(
                 $"Entry assembly '{entryAssemblyFileName}' collides with a shared framework assembly in '{sharedFramework.FrameworkName} {sharedFramework.FrameworkVersion}'.");
-        }
-
-        if (appManifest is not null &&
-            !string.Equals(appManifest.EntryAssembly, entryAssemblyFileName, StringComparison.Ordinal))
-        {
-            throw new InvalidDataException(
-                $"App manifest entryAssembly '{appManifest.EntryAssembly}' does not match '{entryAssemblyFileName}'.");
         }
 
         string entryBaseName = entryAssemblyFileName[..^4];
@@ -379,8 +319,7 @@ public static class MelodySharedFrameworkPacker
                 content = RewriteModuleRuntimeConfig(
                     File.ReadAllBytes(fullPath),
                     sharedFramework.FrameworkName,
-                    sharedFramework.FrameworkVersion,
-                    rollForward);
+                    sharedFramework.FrameworkVersion);
             }
             else if (string.Equals(relPath, depsJsonName, StringComparison.OrdinalIgnoreCase))
             {
@@ -402,11 +341,6 @@ public static class MelodySharedFrameworkPacker
             }
 
             files.Add(new PackedFile(relPath, content, mode));
-        }
-
-        if (appManifest is not null)
-        {
-            files.Add(new PackedFile("melody-app.json", BuildAppManifestJson(appManifest, sharedFramework.FrameworkName, sharedFramework.FrameworkVersion), Mode0644));
         }
 
         return files;
@@ -447,20 +381,18 @@ public static class MelodySharedFrameworkPacker
         ImageServices services,
         MelodySharedFrameworkPackageResult sharedFramework)
     {
-        // A generation always runs with the framework that it was built with, and so do its services.
-        const string entryAssembly = "XenoAtom.Melody.System.dll", rollForward = "Disable";
-        List<PackedFile> files = ReadFrameworkDependentModule(systemPublishDirectory, entryAssembly, sharedFramework, appManifest: null, rollForward);
+        List<PackedFile> files = ReadProgram(systemPublishDirectory, SystemAssembly, sharedFramework);
         files.Add(new PackedFile(BootPlan.FileName, Encoding.UTF8.GetBytes(services.Plan.ToJson()), Mode0644));
         files.Add(new PackedFile(ServicePolicy.FileName, Encoding.UTF8.GetBytes(services.Policy.ToJson()), Mode0644));
         foreach (ServiceEntry service in services.Plan.Services)
         {
-            files.AddRange(ReadFrameworkDependentModule(services.Directories[service.Id], service.Manifest.Entry, sharedFramework, appManifest: null, rollForward)
+            files.AddRange(ReadProgram(services.Directories[service.Id], service.Manifest.Entry, sharedFramework)
                 .Select(file => new PackedFile($"{service.Path}/{file.Path}", file.Content, file.Mode)));
         }
 
         string generationId = ComputeGenerationId(generationPrefix, files.ToDictionary(static file => file.Path, static file => file.Sha256, StringComparer.Ordinal), sharedFramework);
         MelodyModulePackageResult pack = WriteFiles(initramfs, $"/melody/bin/gen-{generationId}", files);
-        WriteGenerationManifest(initramfs, generationId, entryAssembly, pack, sharedFramework);
+        WriteGenerationManifest(initramfs, generationId, SystemAssembly, pack, sharedFramework);
         return (generationId, pack);
     }
 
@@ -680,8 +612,7 @@ public static class MelodySharedFrameworkPacker
     internal static byte[] RewriteModuleRuntimeConfig(
         byte[] originalJsonBytes,
         string frameworkName,
-        string frameworkVersion,
-        string rollForward = "LatestPatch")
+        string frameworkVersion)
     {
         JsonObject root;
         try
@@ -737,7 +668,8 @@ public static class MelodySharedFrameworkPacker
 
         runtimeOptions.Remove("frameworks");
         runtimeOptions["tfm"] = "net11.0";
-        runtimeOptions["rollForward"] = rollForward;
+        // A generation always runs with the framework that it was built with, and so do its services.
+        runtimeOptions["rollForward"] = "Disable";
         runtimeOptions["framework"] = new JsonObject
         {
             ["name"] = frameworkName,
@@ -930,31 +862,6 @@ public static class MelodySharedFrameworkPacker
         int patch = parts.Length > 2 && int.TryParse(parts[2], out int pa) ? pa : -1;
         int isRelease = string.IsNullOrEmpty(prerelease) ? 1 : 0;
         return (major, minor, patch, isRelease, prerelease, version);
-    }
-
-    private static byte[] BuildAppManifestJson(
-        MelodyAppPackageSpec spec,
-        string frameworkName,
-        string frameworkVersion)
-    {
-        using var ms = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
-        {
-            writer.WriteStartObject();
-            writer.WriteNumber("schemaVersion", 1);
-            writer.WriteString("id", spec.Id);
-            writer.WriteString("version", spec.Version);
-            writer.WriteString("entryAssembly", spec.EntryAssembly);
-            writer.WriteString("frameworkName", frameworkName);
-            writer.WriteString("frameworkVersion", frameworkVersion);
-            if (!string.IsNullOrWhiteSpace(spec.Description))
-            {
-                writer.WriteString("description", spec.Description);
-            }
-            writer.WriteEndObject();
-        }
-
-        return ms.ToArray();
     }
 
     private static Dictionary<string, (string AssemblyVersion, string FileVersion)> ReadAssemblyVersionsFromDepsFiles(string publishDirectory)
