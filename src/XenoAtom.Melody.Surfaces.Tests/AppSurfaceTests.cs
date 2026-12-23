@@ -327,35 +327,55 @@ public sealed class AppSurfaceTests
         surface.Send(new SurfaceEvent(Scroll: new ScrollEvent(0, 1)));
         await screen.Display.WaitForAsync(() => surface.Cursors.Count == 1);
 
-        // The display does not read, and each place in the connection is taken as soon as it gets free.
+        Task? end = null;
+        bool hasRead = false;
+        await FillConnectionAsync(screen, () =>
+        {
+            end = screen.Surface.DisposeAsync().AsTask();
+            hasRead = reading.Wait(TimeSpan.FromSeconds(10));
+        });
+        Assert.IsTrue(hasRead, "SetCursor does not return.");
+        await end!.WaitAsync(TestScreen.Timeout);
+
+        void SetCursor(uint color) => screen.Surface.SetCursor(Enumerable.Repeat(color, 64 * 64).ToArray(), 64, 64, 0, 0);
+    }
+
+    [TestMethod]
+    public async Task Cursor_ThatAFullConnectionRefuses_IsSentAgain()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        FakeSurface surface = screen.Display.Surface!;
+        const uint color = 0xFF123456;
+        await FillConnectionAsync(screen, () => screen.Surface.SetCursor(Enumerable.Repeat(color, 64 * 64).ToArray(), 64, 64, 0, 0));
+        await screen.Display.WaitForAsync(() => surface.Cursors.Any(static cursor => cursor is CursorImage image && BitConverter.ToUInt32(image.Pixels.Span) == color), "the cursor of the app");
+        Assert.AreSame(surface, screen.Display.Surface);
+    }
+
+    /// <summary>Does something while the connection of the surface is full, because the display does not read. An <see cref="AppSurface"/> alone cannot fill it: only one cursor is on its way.</summary>
+    private static async Task FillConnectionAsync(TestScreen screen, Action action)
+    {
         ISurface connection = GetConnection(screen.Surface)!;
         var large = new CursorImage(64, 64, 0, 0, new byte[64 * 64 * 4]);
         using var isFull = new ManualResetEventSlim();
-        bool isEnough = false;
-        Task filling = Task.Run(() =>
-        {
-            while (!Volatile.Read(ref isEnough))
-            {
-                if (connection.SetCursorImageAsync(large).Exception is not null) isFull.Set();
-            }
-        });
-        Task end;
-        bool wasFull, hasRead;
+        bool isEnough = false, wasFull;
+        Task filling;
         lock (screen.Display.Gate)
         {
+            // It goes on meanwhile, so each place that gets free is taken at once.
+            filling = Task.Run(() =>
+            {
+                while (!Volatile.Read(ref isEnough))
+                {
+                    if (connection.SetCursorImageAsync(large).Exception is not null) isFull.Set();
+                }
+            });
             wasFull = isFull.Wait(TestScreen.Timeout);
-            end = screen.Surface.DisposeAsync().AsTask();
-            hasRead = reading.Wait(TimeSpan.FromSeconds(10));
+            action();
             Volatile.Write(ref isEnough, true);
         }
         await filling;
         Assert.IsTrue(wasFull, "The connection was not full.");
-        Assert.IsTrue(hasRead, "SetCursor does not return.");
-        await end.WaitAsync(TestScreen.Timeout);
 
-        void SetCursor(uint color) => screen.Surface.SetCursor(Enumerable.Repeat(color, 64 * 64).ToArray(), 64, 64, 0, 0);
-
-        // An AppSurface alone cannot fill its connection: only one cursor is on its way.
         [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_surface")]
         static extern ref ISurface? GetConnection(AppSurface surface);
     }
