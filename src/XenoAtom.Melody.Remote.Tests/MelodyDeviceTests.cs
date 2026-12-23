@@ -299,6 +299,15 @@ public sealed class MelodyDeviceTests
         }
     }
 
+    /// <summary>The process of the test has no framework of Melody, so it looks for the one of .NET.</summary>
+    [TestMethod]
+    public void AFramework_IsFound()
+    {
+        Assert.AreEqual(Path.GetDirectoryName(typeof(object).Assembly.Location), DevlinkSettings.FindFramework("Microsoft.NETCore.App"));
+        InvalidOperationException error = Assert.ThrowsExactly<InvalidOperationException>(() => DevlinkSettings.FindFramework("NETCore.App"));
+        Assert.Contains("NETCore.App", error.Message);
+    }
+
     [TestMethod]
     public async Task Files_AreSentOnce_AndOnlyWithTheRightContent()
     {
