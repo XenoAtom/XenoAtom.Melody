@@ -446,7 +446,7 @@ public sealed class VmControlTests
         }
         finally
         {
-            Directory.Delete(folder, recursive: true);
+            await DeleteFolderAsync(folder);
         }
     }
 
@@ -478,7 +478,7 @@ public sealed class VmControlTests
         }
         finally
         {
-            Directory.Delete(folder, recursive: true);
+            await DeleteFolderAsync(folder);
         }
     }
 
@@ -562,6 +562,22 @@ public sealed class VmControlTests
 
     /// <summary>Gets a program that runs for a minute when nobody ends it.</summary>
     private static (string Program, string[] Arguments) GetLongProgram() => OperatingSystem.IsWindows() ? (Path.Combine(Environment.SystemDirectory, "PING.EXE"), ["-n", "60", "127.0.0.1"]) : ("/bin/sleep", ["60"]);
+
+    /// <summary>Deletes the folder in which a process has run. Windows can tell the end of a process a moment before the folder is free.</summary>
+    private static async Task DeleteFolderAsync(string folder)
+    {
+        for (long start = TimeProvider.System.GetTimestamp(); ; await Task.Delay(5))
+        {
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+                return;
+            }
+            catch (IOException) when (TimeProvider.System.GetElapsedTime(start) < TimeSpan.FromSeconds(5))
+            {
+            }
+        }
+    }
 
     /// <summary>Starts a process that waits for its input until the test ends it.</summary>
     private static Process StartProcess() => Process.Start(new ProcessStartInfo(OperatingSystem.IsWindows() ? "findstr" : "cat")
