@@ -408,15 +408,26 @@ public sealed class CrashReporter : IDisposable
     /// </summary>
     internal static string? ParseComponent(string cgroup)
     {
-        // "0::/melody/<component>-<8 hexadecimal digits>[/<nested>]"
-        const string Prefix = "0::/melody/";
+        // "0::/melody/system/<service>", "0::/melody-last/<service>-<number>" or "0::/melody/<component>-<8 hexadecimal digits>", each with "[/<nested>]"
+        const string Prefix = "0::/melody/", ServicePrefix = Prefix + "system/", LastPrefix = "0::/melody-last/";
         foreach (string line in cgroup.Split('\n'))
         {
-            if (!line.StartsWith(Prefix, StringComparison.Ordinal)) continue;
-            string name = line[Prefix.Length..].Split('/')[0];
-            int suffix = name.LastIndexOf('-');
-            if (suffix <= 0 || name.Length - suffix != 9 || name.AsSpan(suffix + 1).ContainsAnyExcept("0123456789abcdefABCDEF")) return null;
-            string component = name[..suffix];
+            string component;
+            if (line.StartsWith(ServicePrefix, StringComparison.Ordinal))
+            {
+                component = line[ServicePrefix.Length..].Split('/')[0];
+            }
+            else
+            {
+                bool isLast = line.StartsWith(LastPrefix, StringComparison.Ordinal);
+                if (!isLast && !line.StartsWith(Prefix, StringComparison.Ordinal)) continue;
+                string name = line[(isLast ? LastPrefix : Prefix).Length..].Split('/')[0];
+                int suffix = name.LastIndexOf('-');
+                int digits = name.Length - suffix - 1;
+                if (suffix <= 0 || (isLast ? digits == 0 : digits != 8) || name.AsSpan(suffix + 1).ContainsAnyExcept("0123456789abcdefABCDEF")) return null;
+                component = name[..suffix];
+            }
+
             return ComponentManifest.IsValidLogicalName(component) ? component : null;
         }
 
