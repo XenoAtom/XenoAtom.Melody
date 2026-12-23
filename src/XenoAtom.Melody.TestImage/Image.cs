@@ -1,0 +1,10 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.Melody.Services;
+
+[assembly: Target("headless", "sample.clock", "sample.network")]
+
+[assembly: Grant("sample.clock", Uid = 990, Contracts = ["sample.network"], MemoryMiB = 64)]
+[assembly: Grant("sample.network", Uid = 991, MemoryMiB = 64)]

@@ -1,0 +1,16 @@
+<Project>
+  <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.props" />
+
+  <!-- The network that the clock of samples/Clock needs. Only the image of the boot tests has it. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>MelodyService</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../samples/Clock/Clock.Contracts/Clock.Contracts.csproj" />
+  </ItemGroup>
+
+  <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.targets" />
+</Project>

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The image of the boot tests: the one of Melody, with more services. Their grants are in Image.cs. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsMelodyImage>true</IsMelodyImage>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <MelodyService Include="..\..\samples\Clock\Clock.Service\Clock.Service.csproj" />
+    <MelodyService Include="..\XenoAtom.Melody.SampleNetworkService\XenoAtom.Melody.SampleNetworkService.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\XenoAtom.Melody.Image\XenoAtom.Melody.Image.csproj" />
+  </ItemGroup>
+</Project>
