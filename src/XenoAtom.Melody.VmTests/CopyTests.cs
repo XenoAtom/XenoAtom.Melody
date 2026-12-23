@@ -203,7 +203,7 @@ public sealed class CopyTests : VmTest
         using var disk = await VmDisk.FromImageAsync();
         await using (var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, KernelArguments = ["melody.test_crash=kernel"], ExpectPanic = true }))
         {
-            await vm.Console.WaitForAsync("Crashing the kernel as melody.test_crash=kernel asks.");
+            // The kernel says this after it has stored its log. The crash can cut what System wrote before it.
             await vm.Console.WaitForAsync("Rebooting in 10 seconds");
         }
 

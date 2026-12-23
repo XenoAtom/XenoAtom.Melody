@@ -322,18 +322,58 @@ public static unsafe class UnixSocket
     /// <summary>
     /// Copies the next packet without removing it, and never waits. See <see cref="SetPeekOffset"/> for which one is the next. Descriptors in the packet are left out.
     /// </summary>
+    /// <remarks>Like <see cref="ReceivePacket"/>, it reports the end only after the last packet.</remarks>
     /// <param name="socketFd">The <c>SOCK_SEQPACKET</c> socket.</param>
     /// <param name="buffer">Gets the start of the packet.</param>
     /// <returns>
     /// The length of the packet, or 0 at the end of the connection. When it is longer than <paramref name="buffer"/>, the next peek begins in the middle of this packet, unless
     /// <see cref="SetPeekOffset"/> moves the place behind it. The error is <see cref="LinuxError.TryAgain"/> when no packet waits.
     /// </returns>
-    public static LinuxResult<int> PeekPacket(BorrowedFd socketFd, Span<byte> buffer) => ReceivePacket(socketFd, buffer, MsgFlags.Peek);
+    public static LinuxResult<int> PeekPacket(BorrowedFd socketFd, Span<byte> buffer)
+    {
+        LinuxResult<int> result = RecvFrom(socketFd, buffer, MsgFlags.Peek);
+        return result.IsError || result.Value > 0 || !HasPeerClosed(socketFd) ? result : RecvFrom(socketFd, buffer, MsgFlags.Peek);
+    }
+
+    /// <summary>Receives the next packet with its descriptors, and never waits. It reports the end only after the last packet, which <see cref="RecvMsg"/> alone does not.</summary>
+    /// <remarks>
+    /// The kernel can report the end too early, and gives the packets that wait to the next calls:
+    /// <list type="bullet">
+    /// <item><description>When the other side has closed before it has read everything, one call fails with <see cref="LinuxError.ConnectionReset"/>.</description></item>
+    /// <item><description>
+    /// A call looks first whether a packet waits, and then whether the other side has closed. When the other side sends its last packet and closes in between, the call reports the end.
+    /// </description></item>
+    /// </list>
+    /// </remarks>
+    /// <param name="socketFd">The <c>SOCK_SEQPACKET</c> socket.</param>
+    /// <param name="buffer">Gets the packet.</param>
+    /// <param name="maxFds">How many descriptors a packet can have.</param>
+    /// <returns>
+    /// The packet. A length of 0 is an empty packet or the end of the connection. The error is <see cref="LinuxError.TryAgain"/> when no packet waits, and the one of <see cref="RecvMsg"/> for a
+    /// packet that is too large or has too many descriptors.
+    /// </returns>
+    public static LinuxResult<UnixRecvResult> ReceivePacket(BorrowedFd socketFd, Span<byte> buffer, int maxFds = 0)
+    {
+        LinuxResult<UnixRecvResult> result = Receive(socketFd, buffer, maxFds);
+        if (result.IsError || result.Value.BytesReceived > 0 || !HasPeerClosed(socketFd)) return result;
+
+        // Nothing new can come any more, so this call sees all packets.
+        result.Value.Dispose();
+        return Receive(socketFd, buffer, maxFds);
+
+        static LinuxResult<UnixRecvResult> Receive(BorrowedFd socketFd, Span<byte> buffer, int maxFds)
+        {
+            LinuxResult<UnixRecvResult> result;
+            do result = RecvMsg(socketFd, buffer, maxFds, MsgFlags.DontWait);
+            while (IsReportedOnce(result.Error));
+            return result;
+        }
+    }
 
     /// <summary>Removes the first packet that waits, with its descriptors, and never waits.</summary>
     /// <param name="socketFd">The <c>SOCK_SEQPACKET</c> socket.</param>
     /// <returns>The length of the packet, or 0 at the end of the connection. The error is <see cref="LinuxError.TryAgain"/> when no packet waits.</returns>
-    public static LinuxResult<int> RemovePacket(BorrowedFd socketFd) => ReceivePacket(socketFd, default, MsgFlags.None);
+    public static LinuxResult<int> RemovePacket(BorrowedFd socketFd) => RecvFrom(socketFd, default, MsgFlags.None);
 
     /// <summary>Gets the length of all packets that wait, also of those that <see cref="PeekPacket"/> has already copied, with <c>SIOCINQ</c>. It changes nothing for other readers.</summary>
     /// <param name="socketFd">The <c>SOCK_SEQPACKET</c> socket.</param>
@@ -345,16 +385,31 @@ public static unsafe class UnixSocket
         return LinuxError.TryGetError(raw, out var err) ? err : LinuxResult<int>.Success(count);
     }
 
-    private static LinuxResult<int> ReceivePacket(BorrowedFd socketFd, Span<byte> buffer, MsgFlags flags)
+    /// <summary>Gets whether the other side has closed the connection, so that it sends nothing more. What it has sent before can still wait.</summary>
+    /// <param name="socketFd">The connected socket.</param>
+    /// <returns><see langword="true"/> if it has closed.</returns>
+    public static bool HasPeerClosed(BorrowedFd socketFd)
+    {
+        Span<PollFd> state = [new PollFd(socketFd, PollEvents.ReadHangUp)];
+        return Poll.Wait(state, TimeSpan.Zero).IsSuccess && (state[0].ReturnedEvents & (PollEvents.ReadHangUp | PollEvents.HangUp)) != 0;
+    }
+
+    private static LinuxResult<int> RecvFrom(BorrowedFd socketFd, Span<byte> buffer, MsgFlags flags)
     {
         byte nothing = 0;
         fixed (byte* start = buffer)
         {
+            nint raw;
+            LinuxError err;
             // With MSG_TRUNC, the kernel tells the whole length.
-            nint raw = LinuxSyscall.Syscall6(LinuxSyscallId.RecvFrom, socketFd.RawFd, (nint)(start is null ? &nothing : start), buffer.Length, (nint)(uint)(flags | MsgFlags.DontWait | MsgFlags.Trunc), 0, 0);
-            return LinuxError.TryGetError(raw, out var err) ? err : LinuxResult<int>.Success((int)raw);
+            do raw = LinuxSyscall.Syscall6(LinuxSyscallId.RecvFrom, socketFd.RawFd, (nint)(start is null ? &nothing : start), buffer.Length, (nint)(uint)(flags | MsgFlags.DontWait | MsgFlags.Trunc), 0, 0);
+            while (LinuxError.TryGetError(raw, out err) && IsReportedOnce(err));
+            return err == LinuxError.None ? LinuxResult<int>.Success((int)raw) : err;
         }
     }
+
+    /// <summary>Gets whether an error says nothing about the packets that wait. The next call gives them.</summary>
+    private static bool IsReportedOnce(LinuxError error) => error == LinuxError.Interrupted || error == LinuxError.ConnectionReset;
 
     /// <summary>Binds a UNIX domain socket to a filesystem path or abstract name (when starting with a NUL byte).</summary>
     public static LinuxResult Bind(BorrowedFd socketFd, ReadOnlySpan<byte> address)

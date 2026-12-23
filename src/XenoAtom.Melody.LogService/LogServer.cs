@@ -37,7 +37,6 @@ internal sealed class LogServer : IDisposable
     private const int MaxBytesPerTurn = 128 * 1024;
     private const int CommitDelayMs = 1000;
     private const int EndTimeoutMs = 1000;
-    private const PollEvents ReadHangUp = (PollEvents)0x2000; // POLLRDHUP
 
     private readonly LogStore _store;
     private readonly OwnLogWriter _own;
@@ -225,8 +224,6 @@ internal sealed class LogServer : IDisposable
             if (result.IsError)
             {
                 if (result.Error == LinuxError.TryAgain) return false;
-                // A peer that ends with unread packets of its own resets the connection. The error comes once, before the packets.
-                if (result.Error == LinuxError.Interrupted || result.Error == LinuxError.ConnectionReset) continue;
                 AddNote(source.Stored, $"The messages of the source cannot be read: {result.Error}");
                 Close(source);
                 return false;
@@ -429,11 +426,7 @@ internal sealed class LogServer : IDisposable
             while (HasPeeked)
             {
                 LinuxResult<int> result = UnixSocket.RemovePacket(Fd);
-                if (result.IsError)
-                {
-                    if (result.Error == LinuxError.Interrupted) continue;
-                    break;
-                }
+                if (result.IsError) break;
 
                 // The process before may also have peeked at empty packets. The kernel does not show those again, but they are still there.
                 if (result.Value > 0) Peeked--;
@@ -446,8 +439,7 @@ internal sealed class LogServer : IDisposable
         /// <summary>The kernel gives a length of 0 for an empty packet and for the end.</summary>
         internal bool IsAtEnd()
         {
-            Span<PollFd> state = [new PollFd(Fd, ReadHangUp)];
-            if (Poll.Wait(state, TimeSpan.Zero).IsError || (state[0].ReturnedEvents & (ReadHangUp | PollEvents.HangUp)) == 0) return false;
+            if (!UnixSocket.HasPeerClosed(Fd)) return false;
             LinuxResult<int> waiting = UnixSocket.GetWaitingBytes(Fd);
             return waiting.IsError || waiting.Value <= PeekedBytes;
         }

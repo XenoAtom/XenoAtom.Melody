@@ -117,6 +117,33 @@ public sealed class RealNetworkTests
     });
 
     [TestMethod]
+    public void The_first_question_is_not_lost() => NetworkNamespace.Run(() =>
+    {
+        var server = new DhcpServer();
+        using var router = new RealRouter(server);
+        NetworkNamespace.Ip("link set eth0 up");
+        using var kernel = new NetworkKernel(loop: null!);
+        using IDhcpSocket socket = kernel.OpenDhcpSocket("eth0");
+        byte[] question = new DhcpMessage { Type = DhcpMessageType.Discover, IsBroadcast = true, HardwareAddress = Card }.ToBytes();
+        byte[] answer = new byte[1500];
+
+        // This thread looks at the card while the router plugs the cable in.
+        for (int i = 0; i < 100; i++)
+        {
+            router.Do(static () => RealRouter.SetCable(false));
+            var plugging = new Thread(() => router.Do(static () => RealRouter.SetCable(true)));
+            plugging.Start();
+            while (!kernel.Read().ThrowIfError().Links.Single(ManagedCard.IsManaged).Flags.HasFlag(InterfaceFlags.LowerUp))
+            {
+            }
+
+            socket.Send(question, IPv4.Broadcast);
+            plugging.Join();
+            Assert.IsTrue(socket.ReceiveAsync(answer, TestContext.CancellationToken).AsTask().Wait(s_timeout), $"Question {i} was lost.");
+        }
+    });
+
+    [TestMethod]
     public void A_packet_that_is_not_from_a_server_is_given_to_the_caller_as_empty() => NetworkNamespace.Run(() =>
     {
         using var router = new RealRouter(new DhcpServer());

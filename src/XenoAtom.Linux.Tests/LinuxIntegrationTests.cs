@@ -281,6 +281,58 @@ public sealed class LinuxIntegrationTests
         Assert.AreEqual(0, UnixSocket.GetWaitingBytes(receiver).ThrowIfError());
     }
 
+    /// <summary>The other side sends its last packet and closes while this one asks for it. In some of these rounds, the kernel reports the end before the packet.</summary>
+    [TestMethod]
+    [DataRow(false, DisplayName = "Receive")]
+    [DataRow(true, DisplayName = "Peek")]
+    public void Linux_UnixSocket_ReportsTheEndAfterTheLastPacket(bool isPeek)
+    {
+        RequireLinux();
+        if (Environment.ProcessorCount == 1) Assert.Inconclusive("Needs two processors.");
+        OwnedFd? other = null;
+        int asked = 0, closed = 0;
+        var sender = new Thread(() =>
+        {
+            for (int round = 1; ; round++)
+            {
+                int now;
+                while ((now = Volatile.Read(ref asked)) == round - 1) Thread.SpinWait(1);
+                if (now < 0) return;
+                for (int i = 0; i < round % 97; i++) Thread.SpinWait(1);
+                using (FdLease lease = other!.Borrow()) _ = UnixSocket.SendMsg(lease.Fd, "reason"u8);
+                other.Dispose();
+                Volatile.Write(ref closed, round);
+            }
+        }) { IsBackground = true };
+        sender.Start();
+
+        int rounds = 0, lost = 0;
+        Span<byte> buffer = stackalloc byte[16];
+        for (long start = Stopwatch.GetTimestamp(); Stopwatch.GetElapsedTime(start) < TimeSpan.FromMilliseconds(500);)
+        {
+            (OwnedFd one, other) = UnixSocket.SocketPair().ThrowIfError();
+            using (one)
+            using (FdLease lease = one.Borrow())
+            {
+                Volatile.Write(ref asked, ++rounds);
+                LinuxResult<int> result;
+                do result = isPeek ? UnixSocket.PeekPacket(lease.Fd, buffer) : Receive(lease.Fd, buffer);
+                while (result.Error == LinuxError.TryAgain);
+                if (result.ThrowIfError() == 0) lost++;
+                while (Volatile.Read(ref closed) != rounds) Thread.SpinWait(1);
+            }
+        }
+        Volatile.Write(ref asked, -1);
+        sender.Join();
+        Assert.AreEqual(0, lost, $"{lost} of {rounds} packets are lost.");
+
+        static LinuxResult<int> Receive(BorrowedFd socket, Span<byte> buffer)
+        {
+            LinuxResult<UnixRecvResult> result = UnixSocket.ReceivePacket(socket, buffer);
+            return result.IsError ? result.Error : LinuxResult<int>.Success(result.Value.BytesReceived);
+        }
+    }
+
     [TestMethod]
     public void Linux_RecvMsg_TruncationAndCapacityRejectionCloseEveryReceivedFd()
     {

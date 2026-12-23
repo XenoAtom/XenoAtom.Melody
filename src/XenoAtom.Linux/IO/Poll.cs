@@ -22,6 +22,8 @@ public enum PollEvents : short
     HangUp = 0x0010,
     /// <summary>The descriptor is not open, always reported (<c>POLLNVAL</c>).</summary>
     Invalid = 0x0020,
+    /// <summary>The other side of a connection has closed it, or sends nothing more (<c>POLLRDHUP</c>).</summary>
+    ReadHangUp = 0x2000,
 }
 
 /// <summary>
