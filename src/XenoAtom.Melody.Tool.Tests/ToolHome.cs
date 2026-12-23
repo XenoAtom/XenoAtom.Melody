@@ -35,10 +35,10 @@ internal sealed class ToolHome : IAsyncDisposable
     }
 
     /// <summary>Runs a command as the user does.</summary>
-    internal static async Task<(int ExitCode, string Output, string Error)> RunAsync(string[] arguments, string input = "", CancellationToken cancellationToken = default)
+    internal static async Task<(int ExitCode, string Output, string Error)> RunAsync(string[] arguments, string input = "", bool isTerminal = false, CancellationToken cancellationToken = default)
     {
         using StringWriter output = new() { NewLine = "\n" }, error = new() { NewLine = "\n" };
-        int exitCode = await MelodyTool.RunAsync(arguments, output, error, cancellationToken, new StringReader(input));
+        int exitCode = await MelodyTool.RunAsync(arguments, output, error, cancellationToken, new StringReader(input), isTerminal);
         string text = output.ToString().ReplaceLineEndings("\n").TrimEnd(), errorText = error.ToString().ReplaceLineEndings("\n").TrimEnd();
         Console.WriteLine($"> melody {string.Join(' ', arguments)}\n{text}\n{errorText}\n[{exitCode}]\n");
         return (exitCode, text, errorText);

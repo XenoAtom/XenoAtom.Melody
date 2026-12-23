@@ -226,6 +226,7 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image.
 | `melody logs` | The messages of everything. `-f` goes on, `-n 500` gives more, `--level warning` leaves out the rest, and `--boot -1` shows the start before this one |
 | `melody crashes`, `melody crashes <crash>` | All crashes, or the report of one with its C# stacks |
 | `melody boot` | When each service was asked for, started and ready |
+| `melody diagnostics <service>` | Opens the service for `dotnet-trace` and other [profilers](07-hot-reload-and-debugger.md#profilers) on the PC, until Ctrl+C |
 | `melody contracts`, `melody contracts <contract>` | All contracts, or the methods of one |
 | `melody call <contract>/<method>` | Calls any method. Of a stream, it shows the first 10 values |
 | `melody power off\|reboot` | Stops all services first |

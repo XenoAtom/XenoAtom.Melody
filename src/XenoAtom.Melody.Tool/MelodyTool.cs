@@ -21,11 +21,17 @@ internal static class MelodyTool
     private static readonly TimeSpan s_timeForStatus = TimeSpan.FromSeconds(3);
 
     /// <summary>Runs a command.</summary>
+    /// <param name="arguments">The command with its options.</param>
+    /// <param name="output">Gets the result.</param>
+    /// <param name="error">Gets what a person has to know besides it, and the errors.</param>
+    /// <param name="cancellationToken">Ends the command, as Ctrl+C does.</param>
+    /// <param name="input">The standard input, or <see langword="null"/> for the one of the process.</param>
+    /// <param name="isTerminal">Whether a person can answer a question there, or <see langword="null"/> to find it out.</param>
     /// <returns>0 when it has worked, otherwise 1.</returns>
-    public static async Task<int> RunAsync(string[] arguments, TextWriter output, TextWriter error, CancellationToken cancellationToken, TextReader? input = null) =>
-        await CreateApp(output, error, input ?? Console.In, cancellationToken).RunAsync(arguments, new CommandRunConfig { Out = output, Error = error, ShowLicenseOnRun = false });
+    public static async Task<int> RunAsync(string[] arguments, TextWriter output, TextWriter error, CancellationToken cancellationToken, TextReader? input = null, bool? isTerminal = null) =>
+        await CreateApp(output, error, input ?? Console.In, isTerminal ?? (input is null && !Console.IsInputRedirected), cancellationToken).RunAsync(arguments, new CommandRunConfig { Out = output, Error = error, ShowLicenseOnRun = false });
 
-    private static CommandApp CreateApp(TextWriter output, TextWriter error, TextReader input, CancellationToken cancellationToken)
+    private static CommandApp CreateApp(TextWriter output, TextWriter error, TextReader input, bool isTerminal, CancellationToken cancellationToken)
     {
         return new CommandApp("melody", "Work with a machine that runs Melody.")
         {
@@ -51,6 +57,12 @@ internal static class MelodyTool
             Create("undeploy", "Bring the installed version of a service back", UndeployAsync, Options.All, AddService),
             Create("run", "Deploy a service and show its messages. Ctrl+C brings the installed version back", RunServiceAsync, Options.All, static (command, values) =>
                 command.Add("<assembly>", "The assembly of the service, such as bin/Debug/net11.0/Clock.Service.dll", value => values["assembly"] = value)),
+            Create("diagnostics", "Open the diagnostic port of a service on this PC until Ctrl+C, for dotnet-trace, dotnet-counters and other tools of .NET", (run, values) =>
+                DiagnosticsCommand.RunAsync(run, values.Get("service"), values["restart"] is not null, isTerminal ? input : null), Options.All, static (command, values) =>
+            {
+                command.Add("restart", "Start a service of the image again without a question. It has no diagnostics before that", value => values["restart"] = value);
+                AddService(command, values);
+            }),
             Create("logs", "Show the latest messages of all services, of System and of the kernel", ShowLogAsync, Options.Device | Options.Json, AddLog),
             Create("crashes", "Show the crashes of all services, of System and of the kernel, or the report of one", ShowCrashesAsync, Options.Device | Options.Json, static (command, values) =>
                 command.Add("<crash>?", "The crash, from the list", value => values["crash"] = value)),
@@ -121,13 +133,13 @@ internal static class MelodyTool
             command.Add(async (_, _) =>
             {
                 await using var toolRun = new ToolRun(output, error, toolOptions, cancellationToken);
-                return await RunAsync(toolRun, values, run, error);
+                return await RunAsync(toolRun, values, run);
             });
             return command;
         }
     }
 
-    private static async Task<int> RunAsync(ToolRun run, Values values, Func<ToolRun, Values, Task<int>> command, TextWriter error)
+    private static async Task<int> RunAsync(ToolRun run, Values values, Func<ToolRun, Values, Task<int>> command)
     {
         try
         {
@@ -139,7 +151,7 @@ internal static class MelodyTool
         }
         catch (Exception exception) when (ToolError.Create(exception, run.Device) is { } failure)
         {
-            error.WriteLine(run.Options.IsJson ? JsonSerializer.Serialize(failure, ToolJson.Lines.ToolError) : ToolText.Clean($"{failure.Error}\n{failure.NextStep}"));
+            run.WriteError(failure);
             return 1;
         }
     }
