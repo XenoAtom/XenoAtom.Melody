@@ -102,6 +102,37 @@ public sealed class DeploymentManagerTests
     }
 
     [TestMethod]
+    [DataRow(true, DisplayName = "In the order of a machine")]
+    [DataRow(false, DisplayName = "The end of the connection is not seen")]
+    public async Task AppThatEndsByItself_Works(bool isSeen)
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        int number = await machine.DeployAsync(Viewer, "watching");
+        if (isSeen) await machine.Harness.ProcessAsync(Viewer, static process => process.Disconnect(null));
+        await machine.Harness.ProcessAsync(Viewer, static process => process.EndWithoutDisconnect(exitCode: 0));
+        DeploymentState state = await machine.GetResultAsync(number); // Without the rest of the 3 seconds.
+        Assert.AreEqual((DeploymentResult.Done, null), (state.Result, state.Error));
+        Assert.AreEqual((ServiceState.Stopped, "2.0.0"), await GetVersionAsync(machine, Viewer));
+        Assert.AreEqual(1, machine.Harness.Launcher.Count(Viewer));
+
+        // The installed one comes back, and does not open its window.
+        await machine.GetResultAsync(await machine.Developer.RemoveAsync(Viewer));
+        Assert.AreEqual((ServiceState.Stopped, "1.0.0"), await GetVersionAsync(machine, Viewer));
+        Assert.AreEqual(1, machine.Harness.Launcher.Count(Viewer));
+    }
+
+    [TestMethod]
+    public async Task AppThatCrashes_IsUndone()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        int number = await machine.DeployAsync(Viewer, "watching");
+        await machine.Harness.ProcessAsync(Viewer, static process => process.End(signal: 11));
+        await machine.AssertUndoneAsync(number, "It was ready, and then failed: The process was ended by the signal 11 (SIGSEGV).");
+        Assert.AreEqual((ServiceState.Stopped, "1.0.0"), await GetVersionAsync(machine, Viewer));
+        Assert.AreEqual(1, machine.Harness.Launcher.Count(Viewer));
+    }
+
+    [TestMethod]
     public async Task UnknownService_GetsItsGrant_AndCanBeRemoved()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);

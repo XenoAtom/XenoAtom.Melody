@@ -416,7 +416,10 @@ internal sealed partial class ServiceManager
     }
 
     /// <summary>Gets whether a program starts again after a failure. An app that a person has started does so only when the person wants it.</summary>
-    private bool ComesBack(Service service) => service.Entry.Manifest.Kind == ServiceKind.Service || (_target is not null && Plan.Targets[_target].Services.Contains(service.Id));
+    private bool ComesBack(Service service) => service.Entry.Manifest.Kind == ServiceKind.Service || IsInTarget(service.Id);
+
+    /// <summary>Gets whether a service belongs to the target that was started.</summary>
+    internal bool IsInTarget(string service) => _target is not null && Plan.Targets[_target].Services.Contains(service);
 
     /// <summary>After a failure: starts the service again after a delay, or gives up. A service that works between its failures is not given up, unless they come fast.</summary>
     private void Retry(Service service)

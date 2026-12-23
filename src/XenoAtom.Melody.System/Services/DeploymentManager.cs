@@ -298,8 +298,8 @@ internal sealed partial class DeploymentManager : IDeploy
         /// <summary>The PC has reached the machine since the new version is ready.</summary>
         internal readonly TaskCompletionSource Confirmed = new();
 
-        /// <summary>The new version was ready, and has failed once.</summary>
-        internal readonly TaskCompletionSource<string> Failed = new();
+        /// <summary>The new version was ready, and has failed once: why, or <see langword="null"/> for an app that has ended by itself.</summary>
+        internal readonly TaskCompletionSource<string?> Down = new();
 
         /// <summary>The new version was ready, and is not started again.</summary>
         internal readonly TaskCompletionSource<string> Ended = new();

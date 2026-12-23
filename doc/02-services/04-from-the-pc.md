@@ -183,6 +183,7 @@ System runs the new version from memory, in place of the installed one. In the e
 | What happens | Result |
 | :--- | :--- |
 | The new version is ready within 10 s, and works for 3 s more | Done |
+| It is an app that ends by itself with the exit code 0 | Done. Nothing starts it again |
 | It does not start, or fails within the 3 s | Undone. The result has the reason, the last messages and the crash report |
 | It is `melody.network` or `melody.devlink`, which the PC needs to reach the machine | The PC has to confirm over a new connection within 30 s, which `melody` does by itself. Otherwise, it is undone |
 | The PC sleeps, or somebody pulls the cable | The deployment goes on without the PC, by the same rules |
