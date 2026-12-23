@@ -87,7 +87,7 @@ internal sealed unsafe class VirtualScreen : IDisposable
     /// <returns>The pixels, without what is in their unused byte.</returns>
     internal uint[] Read() => Read(Card, Width, Height);
 
-    /// <summary>Reads what is on the screen of a card, which can belong to somebody else.</summary>
+    /// <summary>Reads what is on the screen of a card. Its owner can have the same open file, and must not look for monitors meanwhile: it would find another one, which is where this method copies the screen to.</summary>
     internal static uint[] Read(ScreenCard screen, int width, int height)
     {
         using CardBuffer buffer = screen.CreateBuffer(width, height);
@@ -114,6 +114,7 @@ internal sealed unsafe class VirtualScreen : IDisposable
         for (int y = 0; y < height; y++) MemoryMarshal.Cast<byte, uint>(buffer.Pixels.Slice(y * buffer.Stride, width * 4)).CopyTo(pixels.AsSpan(y * width));
         for (int i = 0; i < pixels.Length; i++) pixels[i] &= 0xFFFFFF;
         Commit(0, 0, 0);
+        Assert.AreEqual(0, libdrm.drmSetClientCap(card, WritebackCapability, 0));
         return pixels;
 
         void Commit(uint crtc, uint framebuffer, ulong fence)

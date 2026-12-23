@@ -2,7 +2,6 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using System.Diagnostics;
 using XenoAtom.Linux.Devices;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
@@ -111,7 +110,7 @@ public sealed class InputSandboxTests
 
         // The kernel keeps few events for a service that does not read.
         SandboxMachine.Shell($"kill -STOP {service.Supervised.Pid}");
-        await WaitUntilAsync(() => ReadStat(service)[0] == "T");
+        await WaitUntilAsync(() => service.ReadStat()[0] == "T");
         for (int i = 0; i < Taps; i++) Tap(keyboard, KeyB);
         keyboard.Change(Codes.KeyA, isDown: false);
         SandboxMachine.Shell($"kill -CONT {service.Supervised.Pid}");
@@ -212,7 +211,6 @@ public sealed class InputSandboxTests
     [TestMethod]
     public async Task Service_NeedsNoProcessorTime_WhileNothingHappens()
     {
-        var window = TimeSpan.FromSeconds(4);
         using var machine = new SandboxMachine();
         using UinputDevice keyboard = CreateKeyboard();
         Announce("melody keyboard");
@@ -223,18 +221,7 @@ public sealed class InputSandboxTests
         Tap(keyboard, Codes.KeyA);
         await reader.NextAsync(2);
 
-        // The runtime still compiles and cleans up after the start, so the first windows can have some of it.
-        long start = Stopwatch.GetTimestamp();
-        while (true)
-        {
-            (long ticks, long switches) = ReadUse(service);
-            await Task.Delay(window, TestContext.CancellationToken);
-            (long ticksAfter, long switchesAfter) = ReadUse(service);
-            TestContext.WriteLine($"{ticksAfter - ticks} ticks of 10 ms and {switchesAfter - switches} waits in {window.TotalSeconds} s, {ticksAfter} ticks since the start of the process.");
-            if (ticksAfter == ticks) break;
-            Assert.IsLessThan(TimeSpan.FromSeconds(40), Stopwatch.GetElapsedTime(start), "The service is never idle.");
-        }
-
+        await service.WaitUntilIdleAsync(TimeSpan.FromSeconds(4), TestContext.WriteLine);
         Tap(keyboard, Codes.KeyA);
         await reader.NextAsync(2);
     }
@@ -302,22 +289,5 @@ public sealed class InputSandboxTests
         using FdLease lease = device.Borrow();
         Evdev.GetLedState(lease.Fd, lights).ThrowIfError("EVIOCGLED");
         return Codes.Has(lights, light);
-    }
-
-    /// <summary>Reads the fields of <c>/proc/pid/stat</c> after the name of the process. The first one is its state.</summary>
-    private static string[] ReadStat(SandboxedService service)
-    {
-        string stat = File.ReadAllText($"/proc/{service.Supervised.Pid}/stat");
-        return stat[(stat.LastIndexOf(')') + 2)..].Split(' ');
-    }
-
-    /// <summary>Reads how much processor time the process has used, and how often one of its threads has waited.</summary>
-    private static (long Ticks, long Waits) ReadUse(SandboxedService service)
-    {
-        const string Waits = "voluntary_ctxt_switches:";
-        string[] stat = ReadStat(service);
-        long waits = Directory.GetDirectories($"/proc/{service.Supervised.Pid}/task")
-            .Sum(static thread => long.Parse(File.ReadLines($"{thread}/status").Single(static line => line.StartsWith(Waits, StringComparison.Ordinal)).AsSpan(Waits.Length)));
-        return (long.Parse(stat[11]) + long.Parse(stat[12]), waits);
     }
 }

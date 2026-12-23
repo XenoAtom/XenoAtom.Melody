@@ -131,7 +131,38 @@ internal sealed class SandboxedService : TestSystem
 
     internal Task<ProcessExitStatus> WaitForExitAsync() => _ended.WaitAsync(s_timeout);
 
-    /// <summary>Gets the messages that the service has written since the last call, for a test that fails.</summary>
+    /// <summary>Waits until the process uses no processor time for a while. The runtime still compiles and cleans up after the start, so the first windows can have some of it.</summary>
+    /// <param name="window">How long the process has to be idle.</param>
+    /// <param name="write">Gets a line for each window.</param>
+    internal async Task WaitUntilIdleAsync(TimeSpan window, Action<string> write)
+    {
+        const int MaxWindows = 10;
+        for (int i = 0; i < MaxWindows; i++)
+        {
+            (long ticks, long waits) = ReadUse();
+            await Task.Delay(window);
+            (long ticksAfter, long waitsAfter) = ReadUse();
+            write($"{ticksAfter - ticks} ticks of 10 ms and {waitsAfter - waits} waits in {window.TotalSeconds} s, {ticksAfter} ticks since the start of the process.");
+            if (ticksAfter == ticks) return;
+        }
+        Assert.Fail("The process is never idle.");
+    }
+
+    /// <summary>Waits until the service writes a message. It is the sign for something that no caller sees.</summary>
+    internal async Task WaitForMessageAsync(string part)
+    {
+        var limit = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            string messages = ReadMessages();
+            Console.Write(messages);
+            if (messages.Contains(part, StringComparison.Ordinal)) return;
+            Assert.IsLessThan(s_timeout, limit.Elapsed, $"The service does not write '{part}'.");
+            await Task.Delay(10);
+        }
+    }
+
+    /// <summary>Gets the messages that the service has written since the last call. Those that a test has not read are in its output.</summary>
     internal string ReadMessages()
     {
         var text = new StringBuilder();
@@ -146,10 +177,28 @@ internal sealed class SandboxedService : TestSystem
         return text.ToString();
     }
 
+    /// <summary>Reads the fields of <c>/proc/pid/stat</c> after the name of the process. The first one is its state.</summary>
+    internal string[] ReadStat()
+    {
+        string stat = File.ReadAllText($"/proc/{Supervised.Pid}/stat");
+        return stat[(stat.LastIndexOf(')') + 2)..].Split(' ');
+    }
+
+    /// <summary>Reads how much processor time the process has used, and how often one of its threads has waited.</summary>
+    private (long Ticks, long Waits) ReadUse()
+    {
+        const string Waits = "voluntary_ctxt_switches:";
+        string[] stat = ReadStat();
+        long waits = Directory.GetDirectories($"/proc/{Supervised.Pid}/task")
+            .Sum(static thread => long.Parse(File.ReadLines($"{thread}/status").Single(static line => line.StartsWith(Waits, StringComparison.Ordinal)).AsSpan(Waits.Length)));
+        return (long.Parse(stat[11]) + long.Parse(stat[12]), waits);
+    }
+
     public override async ValueTask DisposeAsync()
     {
         Supervised.KillGroup();
         await _ended;
+        Console.Write(ReadMessages());
         await base.DisposeAsync();
         Supervised.Dispose();
         _log.Dispose();

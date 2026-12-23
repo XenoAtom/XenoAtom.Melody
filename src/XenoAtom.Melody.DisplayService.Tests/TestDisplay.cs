@@ -23,6 +23,9 @@ internal sealed class TestDisplay : IAsyncDisposable
     /// <summary>Gets or sets whether the service got the card that the process before has kept.</summary>
     internal bool HasKept { get; set; }
 
+    /// <summary>Gets or sets the last file that the service has written for its next process.</summary>
+    internal WrittenFile? LastFile { get; set; }
+
     /// <summary>Gets or sets what says when an image is finished.</summary>
     internal Func<AppImage, Task> WaitUntilFinished { get; set; } = static _ => Task.CompletedTask;
 
@@ -60,6 +63,17 @@ internal sealed class TestDisplay : IAsyncDisposable
         TestSurface surface = await CreateSurfaceAsync(user);
         await surface.ShowAsync();
         return surface;
+    }
+
+    /// <summary>Ends the service without a warning, and starts the next one with another card.</summary>
+    /// <param name="users">The apps that the next process has to know, the one in front first.</param>
+    internal async Task CrashAsync(params uint[] users)
+    {
+        // The service closes the file when System has it.
+        string order = string.Join('\n', users.Select(static user => $"app.{user}"));
+        await WaitUntilAsync(() => LastFile is { } last && last.Text == order && last.File.IsClosed);
+        Card = new FakeCard(Screen);
+        await Machine.RestartAsync();
     }
 
     /// <summary>Moves the clock, as soon as the service waits for a time of this length.</summary>

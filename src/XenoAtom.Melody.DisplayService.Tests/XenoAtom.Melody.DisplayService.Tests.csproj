@@ -28,7 +28,6 @@
     <Compile Include="..\XenoAtom.Melody.TimeService.Tests\ServiceClock.cs" Link="ServiceClock.cs" />
     <Compile Include="..\XenoAtom.Melody.Graphics.Tests\VirtualGpu.cs" Link="VirtualGpu.cs" />
     <Compile Include="..\XenoAtom.Melody.Graphics.Tests\VirtualScreen.cs" Link="VirtualScreen.cs" />
-    <Compile Include="..\XenoAtom.Melody.Services.Tests\LoadedModules.cs" Link="LoadedModules.cs" />
     <Compile Include="..\XenoAtom.Melody.Services.Tests\SandboxMachine.cs" Link="SandboxMachine.cs" />
     <Compile Include="..\XenoAtom.Melody.Services.Tests\TestSystem.cs" Link="TestSystem.cs" />
   </ItemGroup>

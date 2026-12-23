@@ -34,9 +34,12 @@ internal sealed class TestSurface : IAsyncDisposable
     /// <param name="machine">The machine.</param>
     /// <param name="user">The user of the app. Its id is <c>app.</c> with this number.</param>
     /// <param name="isReading">Whether the app reads its events.</param>
-    internal static async Task<TestSurface> CreateAsync(TestMachine machine, uint user, bool isReading = true)
+    internal static Task<TestSurface> CreateAsync(TestMachine machine, uint user, bool isReading = true) => CreateAsync(Open(machine, user), user, isReading);
+
+    /// <summary>Creates a surface of an app that has already opened the display.</summary>
+    internal static async Task<TestSurface> CreateAsync(IDisplay display, uint user, bool isReading = true)
     {
-        ISurface surface = await Open(machine, user).CreateSurfaceAsync(new SurfaceOptions($"Title {user}"));
+        ISurface surface = await display.CreateSurfaceAsync(new SurfaceOptions($"Title {user}"));
         var app = new TestSurface(surface, user);
         if (isReading) app._ended = app.ReadAsync();
         return app;

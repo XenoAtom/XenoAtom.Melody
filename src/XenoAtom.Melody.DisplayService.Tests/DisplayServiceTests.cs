@@ -285,8 +285,7 @@ public sealed class DisplayServiceTests
         await using TestDisplay display = await TestDisplay.StartAsync();
         TestSurface one = await display.ShowSurfaceAsync(1), two = await display.ShowSurfaceAsync(2);
         Assert.IsFalse(display.HasKept);
-        display.Card = new FakeCard(TestDisplay.Screen);
-        await display.Machine.RestartAsync();
+        await display.CrashAsync(2, 1);
         await TestDisplay.WaitUntilAsync(() => display.HasKept);
         Assert.AreEqual(JsonRpcErrorCodes.Unavailable, (await one.WaitForEndAsync()).Code);
         await two.WaitForEndAsync();
@@ -297,7 +296,7 @@ public sealed class DisplayServiceTests
         await one.Surface.PresentAsync(1, null);
         await display.Input.SendAsync(Key("A", KeyA, isDown: true, text: "a"));
         await display.OpenForCapture().ListSurfacesAsync();
-        Assert.IsFalse(display.Card.HasNext, "The old picture has to stay.");
+        Assert.IsFalse(display.Card!.HasNext, "The old picture has to stay.");
         two = await display.ShowSurfaceAsync(2);
         Assert.AreEqual((2u, 1), await display.Card.NextAsync());
         await two.SettleAsync(display.Input);
@@ -309,13 +308,12 @@ public sealed class DisplayServiceTests
     {
         await using TestDisplay display = await TestDisplay.StartAsync();
         TestSurface one = await display.ShowSurfaceAsync(1), two = await display.ShowSurfaceAsync(2);
-        display.Card = new FakeCard(TestDisplay.Screen);
-        await display.Machine.RestartAsync();
+        await display.CrashAsync(2, 1);
         one = await display.CreateSurfaceAsync(1);
         await one.AttachAsync();
         await one.Surface.PresentAsync(1, null);
         await display.AdvanceAsync(DisplayService.ReturnTime);
-        Assert.AreEqual((1u, 1), await display.Card.NextAsync());
+        Assert.AreEqual((1u, 1), await display.Card!.NextAsync());
     }
 
     [TestMethod]

@@ -37,14 +37,25 @@ internal sealed class FakeMachine(ServiceContext context, TestDisplay test) : Di
 
     internal override OwnedFd CreateFile(string text)
     {
-        if (LinuxRuntimeInfo.IsSupportedLinuxTarget) return _kernel.CreateFile(text);
-        OwnedFd file = CreateDescriptor();
-        s_files[file.DangerousGetRawFd()] = text;
+        OwnedFd file;
+        if (LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        {
+            file = _kernel.CreateFile(text);
+        }
+        else
+        {
+            file = CreateDescriptor();
+            s_files[file.DangerousGetRawFd()] = text;
+        }
+        test.LastFile = new WrittenFile(text, file);
         return file;
     }
 
     internal override string ReadFile(OwnedFd file) => LinuxRuntimeInfo.IsSupportedLinuxTarget ? _kernel.ReadFile(file) : s_files[file.DangerousGetRawFd()];
 }
+
+/// <summary>A file that the service has written for its next process.</summary>
+internal sealed record WrittenFile(string Text, OwnedFd File);
 
 /// <summary>A card that shows nothing, but remembers what it would show.</summary>
 internal sealed class FakeCard(ScreenInfo? screen) : DisplayCard
