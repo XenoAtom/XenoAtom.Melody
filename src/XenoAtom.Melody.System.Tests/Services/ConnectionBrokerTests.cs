@@ -493,6 +493,9 @@ public sealed class ConnectionBrokerTests
         {
             await cancellation.CancelAsync();
             await Assert.ThrowsAsync<OperationCanceledException>(() => start.WaitAsync(ManagerHarness.Timeout / 2));
+
+            // The client gives up at once. System has read of it only when it answers the next call.
+            await power.ListAsync().WaitAsync(ManagerHarness.Timeout / 2);
         }
 
         disk.Set();
