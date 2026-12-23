@@ -190,7 +190,7 @@ melody.time does not run.
   Crash report: melody crashes 2026-12-22-7
 ```
 
-`--json` prints the data instead of the text. For `contracts` and `call`, the builder puts each `<contract>.openrpc.json` beside `service.json`, and `IServices` gets `ListContractsAsync` and `DescribeContractAsync`.
+`--json` prints the data instead of the text. For `contracts` and `call`, `IServices` gets `ListContractsAsync`: each contract, its version, and the service that offers it. The description comes from this service itself, because the library answers `rpc.discover` on every connection.
 
 ### One MCP server
 
