@@ -246,6 +246,7 @@ The steps 1 to 4 have two parts, because PID 1 does the work until System starts
 | `A_crash_shows_both_stacks` | `test.probe` crashes once with an exception: the C# stacks and the dump are one report. Once in native code: the report has the dump. |
 | `A_broken_system_ends_in_rescue_mode` | `system-start-normal`: `ILog` answers, `ICrash` shows the three crashes that happened before its service ran, the machine has its address, and `StartGenerationAsync` tries the normal target again. A start without the switch is normal. |
 | `A_broken_rescue_ends_in_the_console` | `system-start` for all: the prompt `melody-rescue> `, then `status`, `log` and `poweroff` |
+| `The_console_works_on_a_PC_with_a_USB_keyboard` | UEFI, a VGA card and `console=tty0`: the console is on the screen and takes the keys of a USB keyboard that is plugged in later. Once without a system image, and once after four kernel panics, the last one in the rescue mode |
 | `A_new_device_gets_its_rights` | A USB mouse is added over QMP (`device_add`): `IDevices` reports it, and its file has the group `input` and mode 0660 |
 | `Crash_and_device_services_can_restart` | Both are killed. A crash and a new device right after that are not lost. |
 

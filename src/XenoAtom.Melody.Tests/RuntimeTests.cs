@@ -1006,6 +1006,7 @@ public sealed class RuntimeTests
     [DataRow("melody.test_crash=hang", "hang", null, RecoveryRequest.None)]
     [DataRow("melody.test_crash=hang,dev-1a2b3c4d", null, null, RecoveryRequest.None)]
     [DataRow("melody.test_crash=kernel,dev-1a2b3c4d", "kernel", "dev-1a2b3c4d", RecoveryRequest.None)]
+    [DataRow("melody.test_crash=kernel-start", "kernel-start", null, RecoveryRequest.None)]
     [DataRow("melody.test_crash=system-start", "system-start", null, RecoveryRequest.None)]
     [DataRow("melody.test_crash=system-start,dev-1a2b3c4d", "system-start", "dev-1a2b3c4d", RecoveryRequest.None)]
     [DataRow("melody.test_crash=system-ready,", "system-ready", null, RecoveryRequest.None)]

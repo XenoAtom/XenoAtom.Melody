@@ -117,6 +117,34 @@ public sealed partial class RescueTests : VmTest
         Assert.DoesNotContain("Starting the rescue mode", again.Console.Text);
     }
 
+    [TestMethod]
+    [DataRow("melody.os=/dev/none", 0, "The system root is not available")]
+    [DataRow("melody.test_crash=kernel-start panic=1", 4, "The last 4 boots ended with a kernel panic.")]
+    public async Task The_console_works_on_a_PC_with_a_USB_keyboard(string argument, int panics, string reason)
+    {
+        using var disk = await VmDisk.FromImageAsync();
+        string[] arguments = ["console=ttyS0", "console=tty0", "loglevel=7", argument]; // The last console is that of PID 1. The kernel writes its log to both.
+        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, HasVgaCard = true, HasUsb = true, KernelArguments = arguments, ExpectPanic = panics > 0, IsLongTest = panics > 0 });
+        for (var panic = 1; panic <= panics; panic++)
+        {
+            if (panic == 4) await vm.Console.WaitForAsync("Starting the rescue mode: The last 3 boots ended with a kernel panic.");
+            await vm.Console.WaitForAsync("Kernel panic - not syncing: sysrq triggered crash");
+        }
+
+        await vm.Console.WaitForAsync($"Opening the console of PID 1: {reason}");
+        await vm.AddUsbDeviceAsync("usb-kbd");
+        await vm.Console.WaitForAsync("USB HID v1.11 Keyboard [QEMU QEMU USB Keyboard]"); // Its driver has it, so no key is lost.
+
+        VmScreenshot before = await vm.ScreenshotAsync();
+        Assert.IsGreaterThan(1, before.ColorCount, "The screen shows nothing.");
+        await vm.TypeAsync("help");
+        await Task.Delay(500, TestContext.CancellationToken);
+        VmScreenshot after = await vm.ScreenshotAsync();
+        Assert.IsFalse(File.ReadAllBytes(before.Path).SequenceEqual(File.ReadAllBytes(after.Path)), "The screen does not show the answer.");
+        await vm.TypeAsync("poweroff");
+        await vm.WaitForPowerOffAsync(TimeSpan.FromSeconds(20));
+    }
+
     private static async Task WaitForRescueModeAsync(MelodyVm vm)
     {
         for (var attempt = 1; attempt <= 3; attempt++) await vm.Console.WaitForAsync("exited before readiness");

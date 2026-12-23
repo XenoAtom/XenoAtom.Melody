@@ -68,15 +68,17 @@ public sealed partial class BootstrapControllerTests
     [DataRow(3, "melody.recovery=1", "rescue", "Asked on the kernel command line.")]
     [DataRow(4, "", "console", "The last 4 boots ended with a kernel panic.")]
     [DataRow(4, "melody.recovery=1", "console", "The last 4 boots ended with a kernel panic.")]
+    [DataRow(5, "", "console", "The last 5 boots ended with a kernel panic.")]
     [DataRow(0, "melody.recovery=console", "console", "Asked on the kernel command line.")]
     [DataRow(3, "melody.recovery=console", "console", "Asked on the kernel command line.")]
     public async Task The_start_of_the_machine_chooses_a_mode(int panics, string commandLine, string expected, string? reason)
     {
         using var logs = new TestLog();
         await using var boot = new CopyBoot($"melody.copy=A {commandLine}");
-        bool hasDevices = false;
+        bool hasDevices = false, hasConsoleDrivers = false;
         boot.Platform.PreviousPanics = panics;
         boot.Platform.OnColdplug = () => hasDevices = true;
+        boot.Platform.OnLoadConsoleDrivers = () => hasConsoleDrivers = true;
         boot.Platform.OnLaunchSystem = (id, _) => new FakeSystemHandle(99, id, becomesReady: true, onAfterReady: () => boot.Controller.RequestShutdown());
 
         string console = await boot.RunAsync("poweroff\n");
@@ -85,6 +87,30 @@ public sealed partial class BootstrapControllerTests
         if (expected == "rescue") Assert.AreEqual(reason, boot.Platform.Targets[0].Reason);
         if (expected == "console") Assert.Contains($"Reason: {reason}", console);
         Assert.AreEqual(panics < 4, hasDevices, "A driver may be what brings the kernel down.");
+        Assert.AreEqual(expected == "console" && panics < 5, hasConsoleDrivers, "One for the console too, when that one has ended with a panic.");
+    }
+
+    [TestMethod]
+    [DataRow("hangs", "The operation has timed out.")]
+    [DataRow("fails", "The reason.")]
+    public async Task A_driver_that_does_not_work_does_not_keep_the_console_closed(string problem, string reason)
+    {
+        using var logs = new TestLog();
+        await using var boot = new CopyBoot("melody.copy=A melody.recovery=console");
+        using var end = new ManualResetEventSlim();
+        boot.Options.ConsoleDriverTimeout = TimeSpan.FromMilliseconds(100);
+        boot.Platform.OnLoadConsoleDrivers = () =>
+        {
+            if (problem == "fails") throw new IOException("The reason.");
+            end.Wait(TimeSpan.FromSeconds(30));
+        };
+
+        string console = await boot.RunAsync("poweroff\n");
+        end.Set();
+
+        Assert.Contains("CONSOLE OF PID 1", console);
+        Assert.AreEqual(RebootCommand.PowerOff, boot.Platform.ExecutedReboot);
+        Assert.ContainsSingle(entry => entry.Message == $"The drivers for the console are not loaded: {reason}", logs.Entries);
     }
 
     [TestMethod]

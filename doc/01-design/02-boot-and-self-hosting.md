@@ -58,10 +58,11 @@ The kernel modules of an image are chosen by declarative `mkinitfs`-style hardwa
 | Features | Where |
 | :--- | :--- |
 | `base`, `watchdog`, `virtio`, `nvme`, `ata`, `scsi`, `usb`, `erofs`, `ext4`, `vfat` | Initramfs and system image: what finds and mounts the system image |
+| `console` (USB keyboards, and the screen that the firmware has set up) | Initramfs and system image: for the [console of PID 1](#setup-and-rescue-mode) when there is no system image |
 | `virtio-devices` (GPU, input, network, memory balloon, `virtiofs`), `hid` (also the driver of the power button), `drm`, `network` | Only the system image |
 | `drm-hw`, `btrfs`, `xfs` | Optional, only the system image |
 
-PID 1 only loads drivers of the initramfs, and mounts the system image as its root. All others are loaded by the [devices service](#devices-service). So the [console of PID 1](#setup-and-rescue-mode) has the serial port, but no driver for a USB keyboard.
+PID 1 only loads drivers of the initramfs, and mounts the system image as its root. All others are loaded by the [devices service](#devices-service).
 
 - **Compressed modules preserved verbatim:** `KernelModulePlanner.BuildPackageSet` resolves feature globs plus transitive `modules.dep` hard dependencies and `modules.softdep` (`pre:`/`post:` via `modules.alias`) soft dependencies, packs the kernel's original compressed `.ko.gz`/`.ko.zst`/`.ko.xz` (or `.ko`) payloads without build-time decompression, and emits filtered `modules.dep`, `modules.alias`, `modules.softdep`, `modules.builtin`, and `modules.order` under `/lib/modules/<release>/`.
 - **Kernel compression contract:** `ModuleLoader` first passes the compressed file to `finit_module(2)` with `MODULE_INIT_COMPRESSED_FILE`, which needs `CONFIG_MODULE_DECOMPRESS=y`. The pinned Alpine `linux-lts` kernels set `CONFIG_MODULE_COMPRESS_GZIP=y` without it and return `EOPNOTSUPP`/`EINVAL`. `ModuleLoader` then logs a one-time warning and streams `.ko.gz` or `.ko.zst` (using `.NET 11` `GZipStream`/`ZstandardStream` + `ArrayPool<byte>.Shared`) into a sealed read-only `memfd` before calling `finit_module(2)`. Release pairing, vermagic, and module signatures are always preserved (never force-loaded).
@@ -148,7 +149,7 @@ flowchart TB
 - **Setup mode:** The disk of `melody.install` has no file system of Melody. `/melody` is in memory. Stage 2 asks `melody.storage` to [prepare the disk](#preparing-a-disk), and PID 1 then mounts it and starts the normal system. When the disk has to stay as it is, or the preparation has not gone on for 10 minutes, Stage 2 writes the reason on the console and waits for somebody. PID 1 lets it prepare the disk once: when the disk still has no file system of Melody after that, the rescue mode starts.
 - **Rescue mode:** Every generation has failed, the disk cannot be used, the last [3 boots ended with a kernel panic](#failures-of-pid-1), or somebody asks for it with `melody.recovery=1`. Stage 2 writes the reason on the console. The services run, so a PC can still read the log and the crashes. When the disk cannot be mounted, `/melody` is in memory.
 - **Back to the normal system:** `StartGenerationAsync` starts it at once. After a restart (also with Ctrl+Alt+Del) or the power button, the next start is a normal one with all attempts. Only [kernel panics](#failures-of-pid-1) still count when `/melody` is in memory, because their records would be lost. `retry` in the console of PID 1 then starts the normal system.
-- **Console of PID 1:** Stage 2 has failed 3 times in a row in one of these modes, the read-only root is not available, the last 4 boots ended with a kernel panic, or somebody asks for it with `melody.recovery=console`. It needs no other process, and nothing on the disk can change it:
+- **Console of PID 1:** Stage 2 has failed 3 times in a row in one of these modes, the read-only root is not available, the last 4 boots ended with a kernel panic, or somebody asks for it with `melody.recovery=console`. It needs no other process, and nothing on the disk can change it. It uses `/dev/console`, which is the last `console=` of the kernel command line. For `console=tty0`, PID 1 first loads the drivers for a USB keyboard and for the screen of the UEFI firmware (built into the kernel for x64). One that hangs delays the console by 5 seconds at most. The commands:
 
 | Command | What it does |
 | :--- | :--- |
@@ -247,7 +248,8 @@ When PID 1 ends, the kernel panics, saves the end of its log and restarts after 
 | :--- | :--- |
 | 1 or 2 | Boots normally |
 | 3 | Starts the [rescue mode](#setup-and-rescue-mode), without spending an attempt of a generation |
-| 4 or more | Opens its console before it loads any driver, because a driver may be the reason |
+| 4 | Opens its console with only the drivers for a USB keyboard and the screen, because another driver may be the reason |
+| 5 or more | Opens its console without any driver, because one of these may be the reason too. A serial port and a built-in keyboard work |
 
 They count until a system works. An orderly end of the rescue mode also erases them, if `/melody` is on a disk: somebody has seen what is wrong. `retry` in the console continues the boot with all drivers. A copy of the system on trial ignores the count, because the panics before it are those of the other copy.
 
@@ -271,6 +273,7 @@ They count until a system works. An orderly end of the rescue mode also erases t
 | `melody.test_crash=managed` or `native` | Crash PID 1 on purpose instead of starting Stage 2, to test all this |
 | `melody.test_crash=hang` | Stop PID 1 for ever instead of starting Stage 2, to test the watchdog |
 | `melody.test_crash=kernel` | Make the kernel panic one second after Stage 2 is ready, once per boot |
+| `melody.test_crash=kernel-start` | Make the kernel panic before Stage 2 is ready, in each mode, to test what [several panics in a row](#failures-of-pid-1) lead to |
 | `melody.test_crash=system-start` | Crash Stage 2 on purpose before it is ready, each time, to test the [console of PID 1](#setup-and-rescue-mode) |
 | `melody.test_crash=system-start-normal` | The same, but the setup and the rescue mode work |
 | `melody.test_crash=system-hang` | Stage 2 never gets ready, to test that PID 1 stops it after `melody.grace_sec` |
@@ -281,9 +284,9 @@ They count until a system works. An orderly end of the rescue mode also erases t
 | `melody.test_crash=services` | Kill the [log](#log-service), [crash](#crash-reports) and [devices](#devices-service) services one second after Stage 2 is ready, once per boot, to test that nothing is lost until they run again |
 | `melody.test_crash=service-signals` | Let a boot test choose which service dies or hangs, and when: the service `test.granted` of the test image creates a file such as `melody.time.kill` or `melody.network.stop` in its state directory, and Stage 2 sends `SIGKILL` or `SIGSTOP` to that service |
 
-With `,<generation>` after `system-start`, `system-start-normal`, `system-ready`, `system-ready-always`, `system-freeze`, `services` or `kernel`, only the Stage 2 of that generation follows it. `melody-builder dev --append` sets these switches, and the [boot tests](06-build-qemu-and-mcp.md#boot-tests) use them.
+With `,<generation>` after `system-start`, `system-start-normal`, `system-ready`, `system-ready-always`, `system-freeze`, `services`, `kernel` or `kernel-start`, only the Stage 2 of that generation follows it. `melody-builder dev --append` sets these switches, and the [boot tests](06-build-qemu-and-mcp.md#boot-tests) use them.
 
-In these switches, Stage 2 is ready when it has told PID 1 so. The setup mode only follows `system-start` and `system-hang`, because it ends by itself.
+In these switches, Stage 2 is ready when it has told PID 1 so. The setup mode only follows `system-start`, `system-hang` and `kernel-start`, because it ends by itself.
 
 Without UEFI, such as with the direct boot of QEMU, only the console shows the panic.
 

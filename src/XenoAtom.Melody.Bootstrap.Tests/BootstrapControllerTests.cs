@@ -734,6 +734,7 @@ public sealed partial class BootstrapControllerTests
 
         public Func<IReadOnlyList<MountStepResult>>? OnEarlyMounts { get; set; }
         public Action? OnColdplug { get; set; }
+        public Action? OnLoadConsoleDrivers { get; set; }
 
         public EarlySystemInitReport InitializeEarlySystem(BootConfig config) => new()
         {
@@ -760,6 +761,8 @@ public sealed partial class BootstrapControllerTests
             OnColdplug?.Invoke();
             return new(ColdplugWaves: 1, ModaliasScanned: 0, ModulesLoaded: 0, ModulesFailed: 0, NodesConfigured: 0, SymlinksEnsured: 0, UeventSubscribed: true, Warnings: []);
         }
+
+        public void LoadConsoleDrivers() => OnLoadConsoleDrivers?.Invoke();
 
         public int PollHotplugEvents()
         {

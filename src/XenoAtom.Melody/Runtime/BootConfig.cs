@@ -199,7 +199,7 @@ public sealed class BootConfig
     /// <c>native</c>, PID 1 crashes instead of starting Stage 2. With <c>hang</c>, it stops there. With <c>system-start</c>, Stage 2
     /// crashes before it is ready, each time, and with <c>system-start-normal</c> only without <c>setup</c> and <c>rescue</c>. With <c>system-hang</c>, it never gets ready. With <c>system-ready</c>, it crashes one
     /// second after it is ready, once per boot. With <c>system-freeze</c>, it then hangs instead, with <c>services</c> it kills the
-    /// log, crash and devices services, and with <c>kernel</c> it brings the kernel down. With <c>service-signals</c>, a test says itself
+    /// log, crash and devices services, and with <c>kernel</c> it brings the kernel down, with <c>kernel-start</c> before it is ready. With <c>service-signals</c>, a test says itself
     /// which service dies or hangs. With <c>update-1</c> to <c>update-6</c>, it stops for ever after this step of an update.
     /// </summary>
     public string? TestCrash { get; }
@@ -444,7 +444,7 @@ public sealed class BootConfig
                 case "melody.test_crash":
                     int separator = value.IndexOf(',');
                     string crash = separator < 0 ? value : value[..separator];
-                    if (value is "managed" or "native" or "hang" || crash is "system-start" or "system-start-normal" or "system-hang" or "system-ready" or "system-ready-always" or "system-freeze" or "services" or "service-signals" or "kernel" ||
+                    if (value is "managed" or "native" or "hang" || crash is "system-start" or "system-start-normal" or "system-hang" or "system-ready" or "system-ready-always" or "system-freeze" or "services" or "service-signals" or "kernel" or "kernel-start" ||
                         crash is ['u', 'p', 'd', 'a', 't', 'e', '-', >= '1' and <= '6'])
                     {
                         testCrash = crash;

@@ -23,6 +23,9 @@ public sealed class BootstrapControllerOptions
     /// <summary>Gets or sets the required relative files validated inside every generation directory.</summary>
     public IReadOnlyList<string> RequiredSystemFiles { get; set; } = GenerationStore.SystemFiles;
 
+    /// <summary>Gets or sets how long the console waits for the drivers of a USB keyboard and of the screen.</summary>
+    internal TimeSpan ConsoleDriverTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
     /// <summary>Gets or sets the polling interval while supervising a running Stage 2 process and reaping orphans.</summary>
     public TimeSpan SupervisionPollInterval { get; set; } = TimeSpan.FromMilliseconds(50);
 
@@ -706,6 +709,7 @@ public sealed class BootstrapController
     private async Task<bool> OpenConsoleAsync(string reason, CancellationToken cancellationToken)
     {
         ConsoleLog.Warn(BootEvents.ConsoleOpened, $"Opening the console of PID 1: {reason}");
+        await LoadConsoleDriversAsync().ConfigureAwait(false);
         var console = new RescueConsole(_consoleInput, _consoleOutput, BuildStatusReport, RollBack, _platform.DescribeLog)
         {
             // Somebody may switch the machine off here.
@@ -727,6 +731,26 @@ public sealed class BootstrapController
         _hasPrepared = false;
         ReturnToNormal();
         return true;
+    }
+
+    private async Task LoadConsoleDriversAsync()
+    {
+        // The console of the last boot had them, and it ended with a panic too.
+        if (HasPanicked(MaxPanics + 2))
+        {
+            ConsoleLog.Warn("One of the drivers for the console may be what brings the kernel down, so none is loaded: only a serial port or a built-in keyboard works.");
+            return;
+        }
+
+        try
+        {
+            // One that hangs costs the keyboard or the screen, not the console.
+            await WaitAsync(Task.Run(_platform.LoadConsoleDrivers).WaitAsync(_options.ConsoleDriverTimeout)).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            ConsoleLog.Warn($"The drivers for the console are not loaded: {ex.Message}");
+        }
     }
 
     // Every wait of PID 1 for something that can take long. It feeds the watchdog and copies the kernel log on this same control flow,

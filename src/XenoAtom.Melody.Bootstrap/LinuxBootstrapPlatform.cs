@@ -37,6 +37,9 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     private static readonly Logger BootstrapLog = LogManager.GetLogger("bootstrap");
     private static readonly Logger CrashLog = LogManager.GetLogger("crash");
     private static readonly Logger SupervisorLog = LogManager.GetLogger("supervisor");
+    // The last one is built into the kernel for x64. On ARM64 it is a module that no device names, so no coldplug loads it.
+    private static readonly string[] s_consoleDrivers = ["xhci_pci", "ehci_pci", "ohci_pci", "uhci_hcd", "usbhid", "hid_generic", "simpledrm"];
+
     private readonly ModuleLoader _moduleLoader = new();
     private readonly EarlySystemInit _earlySystem = new();
     private readonly MachineWatchdog _watchdog = new();
@@ -250,6 +253,20 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         DeviceManagerReport report = ListenForDevices(moduleListPath);
         if (LinuxRuntimeInfo.IsSupportedLinuxTarget) _watchdog.Start(_watchdogTimeout);
         return report;
+    }
+
+    /// <inheritdoc />
+    public void LoadConsoleDrivers()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return;
+        using var devices = new DeviceManager(_moduleLoader);
+        ModuleLoadReport report = devices.LoadDrivers(s_consoleDrivers);
+        foreach (ModuleLoadItemResult item in report.Items)
+        {
+            if (!item.Loaded) BootstrapLog.Warn($"The driver '{Path.GetFileName(item.ModulePath)}' for the console cannot be loaded: {item.Error}.");
+        }
+
+        BootstrapLog.Info($"Loaded {report.Items.Count(static item => item is { Loaded: true, AlreadyLoaded: false })} driver(s) for a USB keyboard and the screen of the firmware.");
     }
 
     /// <inheritdoc />

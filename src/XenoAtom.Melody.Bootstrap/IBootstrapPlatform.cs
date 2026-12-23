@@ -113,6 +113,14 @@ public interface IBootstrapPlatform
     DeviceManagerReport InitializeDeviceManager(string moduleListPath);
 
     /// <summary>
+    /// Loads the drivers that somebody needs to use the <see cref="RescueConsole"/> on a PC: for a USB keyboard, and for the screen that the
+    /// firmware has set up. A driver that cannot be loaded is a warning in the log.
+    /// </summary>
+    void LoadConsoleDrivers()
+    {
+    }
+
+    /// <summary>
     /// Handles the events of new devices: loads the drivers that the initramfs has for them, and sets their rights and links in <c>/dev</c>.
     /// Only while System does not run, because its devices service does the same. The first call after System reads all devices again.
     /// </summary>

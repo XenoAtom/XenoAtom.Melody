@@ -199,6 +199,12 @@ public sealed class QemuProfileOptions
     public bool HasUsbController { get; set; }
 
     /// <summary>
+    /// Gets or sets whether the graphics card is a VGA card instead of <c>virtio-gpu</c>. The firmware sets up a screen on it that the kernel can use without a driver for the card, as on
+    /// a real PC. It has no Venus, and the size of the screen is that of the firmware.
+    /// </summary>
+    public bool HasVgaCard { get; set; }
+
+    /// <summary>
     /// Gets or sets whether to disable the unused ICH9 AHCI SATA controller on x64 <c>q35</c> (<c>sata=off</c>),
     /// avoiding ~350 ms of empty 6-port SATA link-down probing during Stage 1 coldplug.
     /// </summary>
@@ -581,7 +587,11 @@ public static class QemuProfileBuilder
 
         // Core Melody V1 virtio devices: GPU (2D software or GL+Venus hardware), keyboard, tablet, RNG
         args.Add("-device");
-        if (resolvedGpuMode == QemuGpuMode.Venus)
+        if (options.HasVgaCard)
+        {
+            args.Add("VGA");
+        }
+        else if (resolvedGpuMode == QemuGpuMode.Venus)
         {
             var gpuDevice = $"virtio-gpu-gl-pci,blob=on,venus=on,hostmem={options.VenusHostMemMiB}M";
             if (options.DisplayWidth is int vWidth && options.DisplayHeight is int vHeight && vWidth > 0 && vHeight > 0)
