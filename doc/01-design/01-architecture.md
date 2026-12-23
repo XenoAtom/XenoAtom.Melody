@@ -74,6 +74,7 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Melody.TimeService` / `.Tests` | The service `melody.time`, which [sets the clock from the network](../02-services/03-network-and-time.md#the-time) with SNTP |
 | `XenoAtom.Melody.StorageService` / `.Tests` | The service `melody.storage`: knows the disks, and [prepares one for Melody](02-boot-and-self-hosting.md#preparing-a-disk). Not in the image yet |
 | `XenoAtom.Melody.DevicesService` / `.Tests` | [Devices service](02-boot-and-self-hosting.md#devices-service): loads the drivers of the devices and sets who can open them, with the classes of `XenoAtom.Melody/Devices`. Not in the image yet |
+| `XenoAtom.Melody.InputService` / `.Tests` | [Input service](02-boot-and-self-hosting.md#input-service): reads all keyboards and pointers for the display, and handles the power button. Not in the image yet |
 | `XenoAtom.Melody.Graphics` / `.Tests` | Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain`, `GbmVulkanSwapchain`, `VulkanQualification`), interactive V1 diagnostic UI, and V1b client surface protocol |
 | `XenoAtom.Melody.System` / `.Tests` | Stage 2 CoreCLR OS Core: [service manager](../02-services/02-service-manager.md) and broker, display/input host, offline `.NET 11` SDK self-test, confined app launcher, and virtio-serial guest dev channel |
 | `XenoAtom.Melody.DemoApp` | Capability-confined V1b sample application: verifies the sealed `memfd` surface handoff and the sandbox denial, then shows a live 3D scene rendered with `XenoAtom.Graphics` |
