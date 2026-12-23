@@ -1,0 +1,77 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+namespace XenoAtom.Melody.System.Tests;
+
+/// <summary>A clock that only the test moves, from one timer to the next. So each timer sees exactly its own time, also one that was created by the timer before.</summary>
+internal sealed class ManualTime : TimeProvider
+{
+    private static readonly DateTimeOffset s_start = new(2026, 12, 23, 0, 0, 0, TimeSpan.Zero);
+
+    private readonly Lock _gate = new();
+    private readonly List<Timer> _timers = [];
+
+    // As a machine that was switched on 2 seconds before.
+    private long _now = TimeSpan.FromSeconds(2).Ticks;
+
+    /// <summary>Gets or sets how wrong the wall clock is.</summary>
+    internal TimeSpan ClockError { get; set; }
+
+    internal TimeSpan SinceBoot => new(GetTimestamp());
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public override long GetTimestamp()
+    {
+        lock (_gate) return _now;
+    }
+
+    public override DateTimeOffset GetUtcNow() => s_start.AddTicks(GetTimestamp()) + ClockError;
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        Assert.AreEqual(Timeout.InfiniteTimeSpan, period);
+        var timer = new Timer(this, () => callback(state));
+        lock (_gate)
+        {
+            timer.Due = _now + dueTime.Ticks;
+            _timers.Add(timer);
+        }
+        return timer;
+    }
+
+    /// <summary>Moves to the next timer and fires it, or to the end when no timer comes before.</summary>
+    /// <returns><see langword="false"/> at the end.</returns>
+    internal bool MoveToNext(TimeSpan end)
+    {
+        Timer? next;
+        lock (_gate)
+        {
+            next = _timers.Where(timer => timer.Due <= end.Ticks).MinBy(static timer => timer.Due);
+            _now = next is null ? end.Ticks : Math.Max(_now, next.Due);
+            if (next is not null) _timers.Remove(next);
+        }
+        next?.Callback();
+        return next is not null;
+    }
+
+    private sealed class Timer(ManualTime time, Action callback) : ITimer
+    {
+        internal readonly Action Callback = callback;
+        internal long Due;
+
+        public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+
+        public void Dispose()
+        {
+            lock (time._gate) time._timers.Remove(this);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+}

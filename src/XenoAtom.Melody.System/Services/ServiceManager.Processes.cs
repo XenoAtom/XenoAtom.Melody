@@ -1,0 +1,467 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.JsonRpc;
+using XenoAtom.Logging;
+using XenoAtom.Melody.Contracts;
+
+namespace XenoAtom.Melody.SystemHost;
+
+// One process of a service, from its start until the kernel has removed it.
+internal sealed partial class ServiceManager
+{
+    /// <summary>The reason of a service whose process does not die.</summary>
+    internal const string HangsInKernelReason = "Hangs in the kernel";
+
+    private const string StoppedReason = "It was stopped.";
+
+    private const int MaxFailures = 5;
+    private const int CallbacksOfAnAnswer = 8;
+
+    private static readonly TimeSpan s_failureWindow = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan s_minDelay = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan s_maxDelay = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan s_startTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan s_pingInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan s_pingTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>The time for a crash report after <see cref="IServiceProcess.Abort"/>.</summary>
+    private static readonly TimeSpan s_abortTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>The time for a process to end by itself after its service has failed: it closes its connections and writes the rest of its log, which takes at most 2 seconds.</summary>
+    private static readonly TimeSpan s_endTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>After this time the token of a stop is cancelled, and the service can still save something until <see cref="s_stopRest"/> is over too.</summary>
+    private static readonly TimeSpan s_stopTimeout = TimeSpan.FromMilliseconds(4500);
+    private static readonly TimeSpan s_stopRest = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>The time for the kernel to remove a process after <see cref="IServiceProcess.Kill"/>.</summary>
+    private static readonly TimeSpan s_killTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>A process, and what has happened to it.</summary>
+    private sealed class Instance(Service service, IServiceProcess process)
+    {
+        internal readonly Service Service = service;
+        internal readonly IServiceProcess Process = process;
+        internal readonly int ProcessId = process.ProcessId;
+        internal readonly CancellationTokenSource StopTimeOver = new();
+
+        /// <summary>The call of <c>StartAsync</c>.</summary>
+        internal Task? Started;
+
+        /// <summary>The end of the connection, kept because the process object can be disposed when it is needed.</summary>
+        internal Task<string?>? Disconnected;
+
+        /// <summary>Why it has failed, as soon as this is known.</summary>
+        internal string? Failure;
+
+        /// <summary>Its end is wanted, so it is not a failure.</summary>
+        internal bool IsStopWanted;
+
+        /// <summary>Whether <see cref="Down"/> was raised for the end of this process.</summary>
+        internal bool IsDownRaised;
+
+        internal bool IsKilled;
+        internal long PingSent;
+
+        /// <summary>Whether this is still the process of the service. An answer that comes later changes nothing.</summary>
+        internal bool IsCurrent => Service.Instance == this;
+    }
+
+    private void Launch(Service service)
+    {
+        service.Attempts++;
+        if (service.HasFailed)
+        {
+            service.HasFailed = false;
+            service.Restarts++;
+        }
+
+        long started = GetMicroseconds();
+        Instance instance;
+        try
+        {
+            instance = new Instance(service, _launcher.Launch(service.Entry, service.Attempts));
+        }
+        catch (Exception exception)
+        {
+            AddFailure(service, exception.Message);
+            Retry(service);
+            RaiseDown(service, service.Refusal ?? exception.Message);
+            return;
+        }
+
+        service.Instance = instance;
+        service.Trace = service.Trace! with { Started = service.Trace.Started ?? started };
+        SetState(service, ServiceState.Starting);
+        service.Timer = new LoopTimer(this, s_startTimeout, () => OnHang(instance, $"It was not ready after {s_startTimeout.TotalSeconds:0} seconds."));
+
+        // Each of them can already be over, so nothing may follow here.
+        _ = StartProcessAsync(instance);
+        _ = WatchConnectionAsync(instance);
+        _ = WatchEndAsync(instance);
+    }
+
+    private async Task StartProcessAsync(Instance instance)
+    {
+        Exception? failure = null;
+        try
+        {
+            await (instance.Started = instance.Process.Control.StartAsync(instance.Process.StartInfo, CancellationToken.None));
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
+        }
+
+        using Scope scope = Enter();
+        if (!instance.IsCurrent || instance.IsStopWanted || instance.Failure is not null) return;
+        if (IsUnavailable(failure))
+        {
+            OnConnectionEnded(instance, null);
+        }
+        else if (IsDeadline(failure))
+        {
+            OnHang(instance, "It did not answer to its start in time.");
+        }
+        else if (failure is not null)
+        {
+            OnFailed(instance, failure.Message);
+        }
+        else if (instance.Service.State == ServiceState.Starting)
+        {
+            OnReady(instance);
+        }
+    }
+
+    private void OnReady(Instance instance)
+    {
+        Service service = instance.Service;
+        SetState(service, ServiceState.Ready);
+        service.Trace = service.Trace! with { Ready = service.Trace.Ready ?? GetMicroseconds() };
+        service.WhenReady?.SetResult();
+        service.WhenReady = null;
+        _notices.Enqueue(new Notice(service, instance.Process, null));
+        service.Timer = new LoopTimer(this, s_pingInterval, () => SendPing(instance));
+        Log.Info($"{service.Id} is ready (pid {instance.ProcessId}).");
+    }
+
+    private void SendPing(Instance instance)
+    {
+        instance.PingSent = _time.GetTimestamp();
+        instance.Service.Timer = new LoopTimer(this, s_pingTimeout, () => OnHang(instance, $"It has not answered for {s_pingTimeout.TotalSeconds:0} seconds."));
+        _ = PingAsync(instance);
+    }
+
+    private async Task PingAsync(Instance instance)
+    {
+        Exception? failure = null;
+        try
+        {
+            await instance.Process.Control.PingAsync(CancellationToken.None);
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
+        }
+
+        using Scope scope = Enter();
+        Service service = instance.Service;
+        if (!instance.IsCurrent || service.State != ServiceState.Ready) return;
+        if (IsDeadline(failure))
+        {
+            // The connection has the same limit as the timer, and can be faster.
+            OnHang(instance, $"It has not answered for {s_pingTimeout.TotalSeconds:0} seconds.");
+        }
+        else if (failure is null)
+        {
+            TimeSpan rest = s_pingInterval - _time.GetElapsedTime(instance.PingSent);
+            service.Timer?.Cancel();
+            service.Timer = new LoopTimer(this, rest > TimeSpan.Zero ? rest : TimeSpan.Zero, () => SendPing(instance));
+        }
+
+        // Another error is not an answer: the timer goes on, unless the end of the connection comes before.
+    }
+
+    private async Task WatchConnectionAsync(Instance instance)
+    {
+        string? reason;
+        try
+        {
+            reason = await (instance.Disconnected = instance.Process.Disconnected);
+        }
+        catch (Exception exception)
+        {
+            reason = exception.Message;
+        }
+
+        using Scope scope = Enter();
+        if (instance.IsCurrent) OnConnectionEnded(instance, reason);
+    }
+
+    private async Task WatchEndAsync(Instance instance)
+    {
+        ServiceExit exit = default;
+        try
+        {
+            exit = await instance.Process.Ended;
+        }
+        catch (Exception exception)
+        {
+            // It never fails. If it does, the process cannot be seen anymore, and OnEnded kills what is left of it.
+            Log.Error(exception, $"The end of {instance.Service.Id} (pid {instance.ProcessId}) cannot be seen.");
+        }
+
+        // The service may have told why it cannot start. After the loop was busy, this answer can need some more callbacks than the end.
+        for (int i = 0; i < CallbacksOfAnAnswer && instance.Started is { IsCompleted: false }; i++) await Task.Yield();
+
+        using Scope scope = Enter();
+        OnEnded(instance, exit);
+    }
+
+    /// <summary>The process can no longer be asked for anything. Often it just ends, and its exit status will tell more than the connection.</summary>
+    private void OnConnectionEnded(Instance instance, string? reason)
+    {
+        // When the process has ended too, OnEnded comes next and knows more.
+        if (instance.IsStopWanted || instance.Failure is not null || instance.Process.Ended.IsCompleted) return;
+        reason ??= GetStartFailure(instance);
+        if (reason is not null)
+        {
+            OnFailed(instance, reason);
+            return;
+        }
+
+        Service service = instance.Service;
+        if (service.State == ServiceState.Stopping) return;
+        bool wasReady = service.State == ServiceState.Ready;
+        WaitForEnd(instance);
+
+        // Whoever calls a service that was ready from now on waits for the next process. Whoever waits for this start gets a better reason soon.
+        if (wasReady) RaiseDown(instance, "It has closed its connection to System.");
+    }
+
+    /// <summary>The service has failed, and its process ends by itself.</summary>
+    private void OnFailed(Instance instance, string reason)
+    {
+        SetFailure(instance, reason);
+        if (instance.Service.State != ServiceState.Stopping) WaitForEnd(instance);
+        if (!instance.IsDownRaised) RaiseDown(instance, reason);
+    }
+
+    private void WaitForEnd(Instance instance)
+    {
+        SetState(instance.Service, ServiceState.Stopping);
+        instance.Service.Timer = new LoopTimer(this, s_endTimeout, () =>
+        {
+            if (instance.Failure is null && !instance.IsStopWanted) OnFailed(instance, "It has closed its connection to System, and its process did not end.");
+            Kill(instance);
+        });
+    }
+
+    private void OnHang(Instance instance, string reason)
+    {
+        SetFailure(instance, reason);
+        SetState(instance.Service, ServiceState.Stopping);
+        instance.Service.Timer = new LoopTimer(this, s_abortTimeout, () => Kill(instance));
+        RaiseDown(instance, reason);
+        Try(instance, static process => process.Abort());
+    }
+
+    /// <summary>Asks a process that starts or is ready to end.</summary>
+    private void BeginStop(Service service, string reason, bool isRestart = false)
+    {
+        Instance instance = service.Instance!;
+        bool wasReady = service.State == ServiceState.Ready;
+        instance.IsStopWanted = true;
+        SetState(service, ServiceState.Stopping);
+        service.Timer = new LoopTimer(this, s_stopTimeout, () =>
+        {
+            service.Timer = new LoopTimer(this, s_stopRest, () => Kill(instance));
+            Try(instance, _ => instance.StopTimeOver.Cancel());
+        });
+
+        if (!isRestart)
+        {
+            RaiseDown(instance, reason);
+        }
+        else if (wasReady)
+        {
+            // Who waits for a condition of this service can go on waiting, because it comes back at once.
+            instance.IsDownRaised = true;
+            _notices.Enqueue(new Notice(service, null, reason));
+        }
+        _ = StopProcessAsync(instance);
+    }
+
+    private async Task StopProcessAsync(Instance instance)
+    {
+        try
+        {
+            await instance.Process.Control.StopAsync(instance.StopTimeOver.Token);
+        }
+        catch (Exception exception)
+        {
+            // Only the end of the process counts, and its time is limited.
+            if (!IsUnavailable(exception)) Log.Warn($"{instance.Service.Id} failed while it stopped: {exception.Message}");
+        }
+    }
+
+    private void Kill(Instance instance)
+    {
+        if (instance.IsKilled) return;
+        instance.IsKilled = true;
+        Log.Warn($"{instance.Service.Id} (pid {instance.ProcessId}) did not end by itself, and is killed.");
+        instance.Service.Timer?.Cancel();
+        instance.Service.Timer = new LoopTimer(this, s_killTimeout, () => OnNeverEnds(instance));
+        Try(instance, static process => process.Kill());
+        ContinueStopAll();
+    }
+
+    /// <summary>The process ignores SIGKILL, so it hangs in a driver. A second one would get the same device.</summary>
+    private void OnNeverEnds(Instance instance)
+    {
+        Service service = instance.Service;
+        Log.Error($"{service.Id} (pid {instance.ProcessId}) does not die: it hangs in the kernel.");
+        SetState(service, ServiceState.Failed);
+        service.LastFailure = service.Refusal = HangsInKernelReason;
+        service.HasFailed = true;
+        service.Pending = null;
+        if (service.WhenStopped is { } whenStopped)
+        {
+            service.WhenStopped = null;
+            Fail(whenStopped, CreateNotStopped(HangsInKernelReason));
+        }
+
+        // Again: somebody can have asked for the service since the failure.
+        RaiseDown(instance, HangsInKernelReason);
+        ContinueStopAll();
+    }
+
+    private void OnEnded(Instance instance, ServiceExit exit)
+    {
+        Service service = instance.Service;
+
+        // What the main process has started must not outlive it, and must not meet the next one.
+        Try(instance, static process => process.Kill());
+        Try(instance, static process => process.Dispose());
+        service.Instance = null;
+        _hasChanged = true;
+        foreach (string condition in service.Entry.Manifest.Sets)
+        {
+            if (_setters[condition] == service) _conditions.Remove(condition);
+        }
+        service.WhenStopped?.SetResult();
+        service.WhenStopped = null;
+
+        // It has only ended now, long after the manager gave up. The reason stays, and only a person starts the service again.
+        if (service.State == ServiceState.Failed)
+        {
+            ContinueStopAll();
+            return;
+        }
+
+        if (!instance.IsStopWanted && instance.Failure is null)
+        {
+            // The connection can have told more a moment before, and nobody has read it yet.
+            string reason = GetStartFailure(instance) ?? (instance.Disconnected is { IsCompletedSuccessfully: true } disconnected ? disconnected.Result : null)
+                ?? $"The process {exit}{(exit is { ExitCode: 0 } ? ", and nobody has asked it to" : string.Empty)}.";
+            SetFailure(instance, reason);
+        }
+
+        if (_stopping is not null)
+        {
+            SetState(service, ServiceState.Stopped);
+            if (!instance.IsDownRaised && instance.Failure is { } failure) RaiseDown(instance, failure);
+            ContinueStopAll();
+        }
+        else if (service.Pending is { } pending)
+        {
+            service.Pending = null;
+            BeginStart(service, pending.Reason, pending.By);
+            GoOnWaiting(service);
+        }
+        else if (instance.IsStopWanted)
+        {
+            SetState(service, ServiceState.Stopped);
+        }
+        else
+        {
+            Retry(service);
+            if (service.State == ServiceState.Failed || !instance.IsDownRaised) RaiseDown(instance, service.Refusal ?? instance.Failure!);
+        }
+    }
+
+    /// <summary>After a failure: starts the service again after a delay, or gives up.</summary>
+    private void Retry(Service service)
+    {
+        if (service.Failures.Count >= MaxFailures)
+        {
+            SetState(service, ServiceState.Failed);
+            service.Refusal = $"It has failed {MaxFailures} times in {s_failureWindow.TotalSeconds:0} seconds, the last time with: {service.LastFailure}";
+            Log.Error($"{service.Id} is not started again. {service.Refusal}");
+            return;
+        }
+
+        // At random, so that services that failed together do not come back together.
+        SetState(service, ServiceState.Backoff);
+        service.CurrentDelay = service.NextDelay * (0.8 + 0.4 * _random.NextDouble());
+        service.NextDelay = service.NextDelay * 2 < s_maxDelay ? service.NextDelay * 2 : s_maxDelay;
+        service.Timer = new LoopTimer(this, service.CurrentDelay, () =>
+        {
+            EnterWaiting(service);
+            GoOnWaiting(service);
+        });
+    }
+
+    /// <summary>Checks the conditions of a service that has just begun to wait again. Those who already wait for it must not do so when it cannot start.</summary>
+    private void GoOnWaiting(Service service)
+    {
+        RequestSetters(service, []);
+        if (FindObstacle(service, []) is { } obstacle) RaiseDown(service, obstacle);
+    }
+
+    private void SetFailure(Instance instance, string reason)
+    {
+        instance.Failure = reason;
+        AddFailure(instance.Service, reason);
+    }
+
+    private void AddFailure(Service service, string reason)
+    {
+        Log.Warn($"{service.Id} has failed: {reason}");
+        service.LastFailure = reason;
+        service.HasFailed = true;
+        service.Failures.RemoveAll(failure => _time.GetElapsedTime(failure) >= s_failureWindow);
+        if (service.Failures.Count == 0) service.NextDelay = s_minDelay;
+        service.Failures.Add(_time.GetTimestamp());
+    }
+
+    private void RaiseDown(Instance instance, string reason)
+    {
+        instance.IsDownRaised = true;
+        RaiseDown(instance.Service, reason);
+    }
+
+    /// <summary>Gets what the service itself has said about its failed start, also when nobody has read the answer yet.</summary>
+    private static string? GetStartFailure(Instance instance) =>
+        instance.Started is { IsFaulted: true } started && started.Exception.InnerException is { } exception && !IsUnavailable(exception) && !IsDeadline(exception) ? exception.Message : null;
+
+    /// <summary>The connection has ended, which <see cref="IServiceProcess.Disconnected"/> or <see cref="IServiceProcess.Ended"/> explains better.</summary>
+    private static bool IsUnavailable(Exception? exception) => exception is JsonRpcException { Code: JsonRpcErrorCodes.Unavailable };
+
+    private static bool IsDeadline(Exception? exception) => exception is JsonRpcException { Code: JsonRpcErrorCodes.DeadlineExceeded };
+
+    /// <summary>Calls the process object. Its failure must not stop what the manager does with the service.</summary>
+    private static void Try(Instance instance, Action<IServiceProcess> action)
+    {
+        try
+        {
+            action(instance.Process);
+        }
+        catch (Exception exception)
+        {
+            Log.Error(exception, $"The process of {instance.Service.Id} (pid {instance.ProcessId}) cannot be controlled.");
+        }
+    }
+}
