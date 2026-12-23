@@ -102,6 +102,17 @@ internal sealed class MelodyPackages
     public static async Task<string> RunDotnetAsync(string folder, string[] arguments, CancellationToken cancellationToken)
     {
         using Process process = CreateDotnet(folder, arguments);
+        return await RunAsync(process, expectedExitCode: 0, cancellationToken);
+    }
+
+    /// <summary>Runs a process of <see cref="CreateDotnet"/>.</summary>
+    /// <param name="process">The process, which nobody has started yet.</param>
+    /// <param name="expectedExitCode">The exit code that it must have.</param>
+    /// <param name="cancellationToken">Ends the process.</param>
+    /// <returns>What it has written.</returns>
+    public static async Task<string> RunAsync(Process process, int expectedExitCode, CancellationToken cancellationToken)
+    {
+        string command = $"dotnet {string.Join(' ', process.StartInfo.ArgumentList)}";
         var output = new StringBuilder();
         process.OutputDataReceived += Add;
         process.ErrorDataReceived += Add;
@@ -116,11 +127,11 @@ internal sealed class MelodyPackages
         catch (OperationCanceledException)
         {
             process.Kill(entireProcessTree: true);
-            lock (output) Assert.Fail($"dotnet {string.Join(' ', arguments)} did not end:\n{output}");
+            lock (output) Assert.Fail($"{command} did not end:\n{output}");
         }
         lock (output)
         {
-            Assert.AreEqual(0, process.ExitCode, $"dotnet {string.Join(' ', arguments)}\n{output}");
+            Assert.AreEqual(expectedExitCode, process.ExitCode, $"{command}\n{output}");
             return output.ToString();
         }
 

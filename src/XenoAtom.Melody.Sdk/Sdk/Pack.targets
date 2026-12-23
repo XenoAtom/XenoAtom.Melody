@@ -1,0 +1,64 @@
+<Project>
+  <!--
+    `dotnet pack` for a service. The package is for a machine and not for a project, so it has no lib/ and no dependencies:
+
+      melody/service.json       What the service offers and asks for, as the build wrote it
+      melody/contracts/         The description of each contract that the service offers
+      melody/app/               The program, without the assemblies of Framework.txt, which each machine has
+
+    See doc/02-services/01-writing-a-service.md. Only a service imports this file.
+  -->
+  <PropertyGroup>
+    <PackageType>MelodyService</PackageType>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
+    <IncludeSource>false</IncludeSource>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <!-- NuGet leaves out files that begin with a dot, and the program can need one. -->
+    <NoDefaultExcludes>true</NoDefaultExcludes>
+    <!-- NU5100: no project references the assemblies. -->
+    <NoWarn>$(NoWarn);NU5100</NoWarn>
+    <!-- The first one gives the files, and the second one the id. For NuGet, these are two moments. -->
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);PrepareServicePackage</TargetsForTfmSpecificContentInPackage>
+    <GenerateNuspecDependsOn>$(GenerateNuspecDependsOn);PrepareServicePackage</GenerateNuspecDependsOn>
+  </PropertyGroup>
+
+  <!-- They are in melody/app already. A file with Pack="true", such as the readme, goes to its own place, and the machine does not read it. -->
+  <ItemDefinitionGroup>
+    <Content>
+      <Pack>false</Pack>
+    </Content>
+  </ItemDefinitionGroup>
+
+  <UsingTask TaskName="XenoAtom.Melody.Services.Build.PrepareServicePackage" AssemblyFile="$(MelodySdkAssembly)" TaskFactory="TaskHostFactory" />
+
+  <Target Name="CheckServicePackage">
+    <Error Condition="'$(TargetFrameworks)' != ''" Code="MEL203" Text="A package has the program of one target framework. Write &lt;TargetFramework&gt; in the project instead of &lt;TargetFrameworks&gt;." />
+    <Error Condition="'$(RuntimeIdentifier)' != ''" Code="MEL203" Text="A package runs on each architecture, and this build is only for $(RuntimeIdentifier). Remove &lt;RuntimeIdentifier&gt; from the project, or the option --runtime from the command." />
+    <PropertyGroup>
+      <_MelodyPackageFolder>$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'melody'))</_MelodyPackageFolder>
+      <!-- .NET writes it only when the program does not get all packages of the project, and then into the output of `dotnet publish`. -->
+      <PublishDepsFilePath>$(IntermediateOutputPath)publish\$(ProjectDepsFileName)</PublishDepsFilePath>
+    </PropertyGroup>
+    <MakeDir Directories="$(IntermediateOutputPath)publish" />
+  </Target>
+
+  <!--
+    The program is what `dotnet publish` would write. Unlike the folder of the build, this list has no file that an earlier build left there.
+    A pack without a build has to find the references first, with the same targets as a publish without a build.
+  -->
+  <PropertyGroup>
+    <_MelodyPackageDependsOn>CheckServicePackage</_MelodyPackageDependsOn>
+    <_MelodyPackageDependsOn Condition="'$(NoBuild)' == 'true'">$(_MelodyPackageDependsOn);$(_BeforePublishNoBuildTargets)</_MelodyPackageDependsOn>
+    <_MelodyPackageDependsOn>$(_MelodyPackageDependsOn);ComputeResolvedFilesToPublishList;GeneratePublishDependencyFile</_MelodyPackageDependsOn>
+  </PropertyGroup>
+
+  <!-- A tool such as MinVer sets the version in a target. -->
+  <Target Name="PrepareServicePackage" DependsOnTargets="$(_MelodyPackageDependsOn);$(GetPackageVersionDependsOn)">
+    <PrepareServicePackage Files="@(ResolvedFileToPublish)" Manifest="$(IntermediateOutputPath)service.json" FrameworkList="$(MSBuildThisFileDirectory)Framework.txt"
+                           PackageId="$(MelodyPackageId)" AssemblyName="$(AssemblyName)" PackageVersion="$(PackageVersion)" Project="$(MSBuildProjectFullPath)" OutputFolder="$(_MelodyPackageFolder)">
+      <Output TaskParameter="PackageId" PropertyName="PackageId" />
+      <Output TaskParameter="PackageFiles" ItemName="TfmSpecificPackageFile" />
+    </PrepareServicePackage>
+  </Target>
+</Project>
