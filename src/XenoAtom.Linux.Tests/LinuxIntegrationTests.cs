@@ -297,7 +297,7 @@ public sealed class LinuxIntegrationTests
             UnixSocket.SendMsg(aLease.Fd, "test"u8, [memoryLease.Fd, memoryLease.Fd]).ThrowIfError();
             var received = UnixSocket.RecvMsg(bLease.Fd, new byte[payloadSize], capacity);
             Assert.IsTrue(received.IsError);
-            Assert.AreEqual(before, Directory.GetFileSystemEntries("/proc/self/fd").Length);
+            Assert.IsTrue(SpinWait.SpinUntil(() => Directory.GetFileSystemEntries("/proc/self/fd").Length == before, TimeSpan.FromSeconds(30)), "The thread pool closes them.");
         }
 
         UnixSocket.SendMsg(aLease.Fd, "test"u8, [memoryLease.Fd]).ThrowIfError();

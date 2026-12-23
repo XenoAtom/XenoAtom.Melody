@@ -2,11 +2,14 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
+using SocketType = System.Net.Sockets.SocketType;
 
 namespace XenoAtom.Melody.Services.Tests;
 
@@ -93,11 +96,70 @@ public sealed class PacketTransportTests
         for (int i = 0; i < 16; i++)
         {
             using var descriptor = (OwnedFd)received[i];
-            Assert.IsTrue(descriptor.ClosesInBackground, "Nobody knows how long the last close of a descriptor of somebody else takes.");
             StringAssert.Contains(File.ResolveLinkTarget($"/proc/self/fd/{descriptor.DangerousGetRawFd()}", false)!.Name, $"file{i}");
         }
         await one.DisposeAsync();
         await two.DisposeAsync();
+    }
+
+    /// <summary>The sender chooses the descriptor, and its last close can wait. Everything else on the loop must not wait with it.</summary>
+    [TestMethod]
+    [DataRow(2, DisplayName = "Message")]
+    [DataRow(0, DisplayName = "Empty packet, the end of the connection")]
+    [DataRow(MaxBytes + 1, DisplayName = "Packet that is too large")]
+    public async Task Descriptor_WhoseCloseWaits_DoesNotStopTheLoop(int length)
+    {
+        (OwnedFd first, OwnedFd second) = UnixSocket.SocketPair().ThrowIfError();
+        var transport = new PacketTransport(_loop, second, maxAttachments: 16);
+        using Socket peer = CreateSlowSocket(out OwnedFd slow);
+        Send();
+        long started = Environment.TickCount64;
+        await _loop.InvokeAsync(async () =>
+        {
+            try
+            {
+                if (await transport.ReceiveAsync(MaxBytes, default) is { } message) message.Attachments[0].Dispose();
+            }
+            catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.Exhausted)
+            {
+            }
+        }).WaitAsync(s_timeout);
+        Assert.IsLessThan(LingerSeconds * 1000 / 2, Environment.TickCount64 - started);
+        await transport.DisposeAsync();
+
+        // Then only the packet has the descriptor.
+        void Send()
+        {
+            using (first)
+            using (slow)
+            using (FdLease socket = first.Borrow())
+            using (FdLease descriptor = slow.Borrow())
+            {
+                UnixSocket.SendMsg(socket.Fd, new byte[length], [descriptor.Fd]).ThrowIfError();
+            }
+        }
+    }
+
+    private const int LingerSeconds = 10;
+
+    /// <summary>Creates a TCP socket whose last close waits, because it still has to send something that the other side does not read.</summary>
+    private static Socket CreateSlowSocket(out OwnedFd slow)
+    {
+        using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        listener.Listen();
+        var sender = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { LingerState = new LingerOption(true, LingerSeconds) };
+        sender.Connect(listener.LocalEndPoint!);
+        Socket peer = listener.Accept();
+        sender.Blocking = false;
+        while (sender.Send(new byte[64 * 1024], SocketFlags.None, out SocketError error) > 0 && error == SocketError.Success)
+        {
+        }
+
+        // .NET would end the connection before it closes the socket.
+        slow = new OwnedFd((int)sender.Handle);
+        sender.SafeHandle.SetHandleAsInvalid();
+        return peer;
     }
 
     [TestMethod]

@@ -508,6 +508,9 @@ public static unsafe class UnixSocket
     /// Always enforces <c>MSG_CMSG_CLOEXEC</c>, rejects <c>MSG_TRUNC</c> / <c>MSG_CTRUNC</c> and malformed control data,
     /// and automatically closes all received FDs on every error or rejection path.
     /// </summary>
+    /// <remarks>
+    /// The sender chooses the descriptors, and the last close of some files waits. So the thread pool closes all of them, also the rejected ones: see <see cref="OwnedFd.ClosesInBackground"/>.
+    /// </remarks>
     public static LinuxResult<UnixRecvResult> RecvMsg(
         BorrowedFd socketFd,
         Span<byte> payloadBuffer,
@@ -571,13 +574,13 @@ public static unsafe class UnixSocket
         if ((hdr.Flags & (MsgFlags.Trunc | MsgFlags.ControlTrunc)) != 0 ||
             raw > payloadBuffer.Length || hdr.ControlLen > (nuint)cmsgBuf.Length)
         {
-            CloseRawFds(rawFds.Slice(0, fdCount));
+            CloseInBackground(rawFds.Slice(0, fdCount));
             return LinuxError.MessageTooLong;
         }
 
         if (!validControl || overflowed || fdCount > maxFds)
         {
-            CloseRawFds(rawFds.Slice(0, fdCount));
+            CloseInBackground(rawFds.Slice(0, fdCount));
             return LinuxError.BadMessage;
         }
 
@@ -599,7 +602,7 @@ public static unsafe class UnixSocket
                     return LinuxError.BadMessage;
                 }
 
-                owned[i] = new OwnedFd(rawFds[i]);
+                owned[i] = new OwnedFd(rawFds[i]) { ClosesInBackground = true };
                 constructed++;
             }
             return LinuxResult<UnixRecvResult>.Success(new UnixRecvResult((int)raw, owned, hdr.Flags));
@@ -762,19 +765,11 @@ public static unsafe class UnixSocket
         return true;
     }
 
-    private static void CloseRawFds(ReadOnlySpan<int> fds)
+    private static void CloseInBackground(ReadOnlySpan<int> fds)
     {
-        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
-        {
-            return;
-        }
-
         for (int i = 0; i < fds.Length; i++)
         {
-            if (fds[i] >= 0)
-            {
-                _ = LinuxSyscall.CloseRaw(fds[i]);
-            }
+            if (fds[i] >= 0) new OwnedFd(fds[i]) { ClosesInBackground = true }.Dispose();
         }
     }
 
@@ -785,6 +780,6 @@ public static unsafe class UnixSocket
             owned[i].Dispose();
         }
 
-        CloseRawFds(rawFds.Slice(fromIndex));
+        CloseInBackground(rawFds.Slice(fromIndex));
     }
 }
