@@ -84,6 +84,12 @@ internal sealed class PairedMachine : IAsyncDisposable
     /// <summary>Gets the machine as the paired PC sees it.</summary>
     internal MelodyDevice Device { get; private set; } = null!;
 
+    /// <summary>Leaves a test out that checks how <see cref="MelodyDevice"/> notices that the machine refuses its key. TLS 1.2 tells it at another time, and so in another way.</summary>
+    internal static void RequireTls13()
+    {
+        if (Protocol != SslProtocols.Tls13) Assert.Inconclusive("Needs a server for TLS 1.3, which .NET does not have on macOS. DevlinkTests checks the same with a VM.");
+    }
+
     internal static Task<PairedMachine> StartAsync(TimeProvider? time = null, params object[] provide) => StartAsync("test-vm", isPaired: true, time, provide);
 
     /// <summary>Starts the service on a machine with another name than <c>test-vm</c>.</summary>

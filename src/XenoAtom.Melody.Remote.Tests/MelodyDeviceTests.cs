@@ -92,8 +92,7 @@ public sealed class MelodyDeviceTests
     [TestMethod]
     public async Task OnlyThePairedPC_GetsIn()
     {
-        // TLS 1.2 tells a client about its certificate at another time, and so in another way.
-        if (PairedMachine.Protocol != SslProtocols.Tls13) Assert.Inconclusive("Needs a server for TLS 1.3, which .NET does not have on macOS. DevlinkTests checks the same with a VM.");
+        PairedMachine.RequireTls13();
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: new Echo());
         using PcKey stranger = PcKey.LoadOrCreate(Path.Combine(machine.Folder, "stranger"));
         await using (var device = new MelodyDevice(machine.Known, stranger))
@@ -431,7 +430,8 @@ public sealed class MelodyDeviceTests
         return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pkcs12), null);
     }
 
-    private static async Task AssertClosedAsync(Task<SslStream> connecting)
+    /// <summary>Checks that the machine does not let somebody in. TLS 1.3 tells it to a client only after the handshake, and TLS 1.2 in it.</summary>
+    internal static async Task AssertClosedAsync(Task<SslStream> connecting)
     {
         try
         {

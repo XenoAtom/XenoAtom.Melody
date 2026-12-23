@@ -172,7 +172,7 @@ public sealed class TunnelTests
     [TestMethod]
     public async Task OnlyThePairedPC_GetsATunnel()
     {
-        if (PairedMachine.Protocol != SslProtocols.Tls13) Assert.Inconclusive("Needs a server for TLS 1.3, which .NET does not have on macOS: TLS 1.2 refuses a client in another way.");
+        PairedMachine.RequireTls13();
         (PairedMachine machine, FakeDeploy deploy, Socket service) = await StartAsync();
         await using PairedMachine disposesMachine = machine;
         using Socket disposesService = service;

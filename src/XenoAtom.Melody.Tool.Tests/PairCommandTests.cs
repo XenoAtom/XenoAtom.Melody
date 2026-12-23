@@ -4,6 +4,7 @@
 
 using System.Text.Json;
 using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Remote.Tests;
 
 namespace XenoAtom.Melody.Tool.Tests;
 
@@ -16,6 +17,7 @@ public sealed class PairCommandTests
     [Timeout(120_000, CooperativeCancellation = true)]
     public async Task ASecondPc_TypesWhatTheFirstOneShows()
     {
+        PairedMachine.RequireTls13();
         await using ToolHome home = await ToolHome.StartAsync();
         string first = home.Machine.Folder, second = Path.Combine(first, "laptop");
 

@@ -301,6 +301,7 @@ public sealed class DeviceFinderTests
                 await using var stream = new SslStream(client.GetStream());
                 await stream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                 {
+                    EnabledSslProtocols = PairedMachine.Protocol,
                     ServerCertificateContext = SslStreamCertificateContext.Create(_certificate, null, offline: true),
                     ClientCertificateRequired = true,
                     RemoteCertificateValidationCallback = static (_, _, _, _) => true,

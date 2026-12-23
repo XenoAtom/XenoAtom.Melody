@@ -61,12 +61,7 @@ public sealed class SessionListTests
         await using IAsyncEnumerator<DevlinkSession[]> sessions = machine.Machine.Open<IDevlink>().WatchSessionsAsync().GetAsyncEnumerator();
         Assert.IsEmpty(await NextAsync(sessions));
         using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        using (X509Certificate2 stranger = PairingFile.CreateCertificate("STRANGER", key))
-        {
-            // With TLS 1.3, the client learns only from its first read that the machine does not want it.
-            await using SslStream stream = await machine.ConnectAsync(stranger);
-            await Assert.ThrowsAsync<IOException>(async () => await stream.ReadExactlyAsync(new byte[1]).AsTask().WaitAsync(s_timeout));
-        }
+        using (X509Certificate2 stranger = PairingFile.CreateCertificate("STRANGER", key)) await MelodyDeviceTests.AssertClosedAsync(machine.ConnectAsync(stranger));
 
         await using SslStream paired = await ConnectAsync(machine);
         Assert.AreEqual(Environment.MachineName, (await NextAsync(sessions)).Single().Pc);
@@ -75,6 +70,7 @@ public sealed class SessionListTests
     [TestMethod]
     public async Task APcThatIsAdded_GetsIn_UntilItIsRemoved()
     {
+        PairedMachine.RequireTls13();
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: new Echo());
         using PcKey laptop = PcKey.LoadOrCreate(Path.Combine(machine.Folder, "laptop"));
         await using var refused = new MelodyDevice(machine.Known, laptop);
