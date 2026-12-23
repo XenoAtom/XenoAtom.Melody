@@ -231,10 +231,10 @@ A new image whose network does not work is therefore abandoned like one that cra
 - [x] 2. **Packages.** `dotnet pack` in `XenoAtom.Melody.Sdk`. `PackageReader` and `NuGetSignature` in `XenoAtom.Melody.UpdateService`, the only process that reads a package (`PackageSet` and `PackageLayout` are in `XenoAtom.Melody/Packaging/`). The reader takes the names in the zip file as written, as `dotnet pack` does not escape them, and refuses `..`, absolute paths, links, two entries with one name, more than 10,000 entries, more than 1 GiB extracted, and an id that differs between `.nuspec` and `service.json`.
 - [x] 3. **System.** The plan from image and set, packages that replace or are left out, `ApplyAsync` on top of `DeploymentManager`, user ids, `WriteOtherCopyAsync`, `TryOtherCopyAsync`, `ready` after the PC.
 - [x] 4. **`XenoAtom.Melody.UpdateService`.** Check, extract, sets, and deleting versions that no set names.
-- [ ] 5. **Images.** `commandLine` in `image.json`, a source for `WriteOtherAsync` made of three descriptors, `sign` in the builder, `InstallImageAsync`, `ConfirmAsync`, `RollBackImageAsync`.
+- [x] 5. **Images.** `commandLine` in `image.json`, a source for `WriteOtherAsync` made of three descriptors, `sign` in the builder, `InstallImageAsync`, `ConfirmAsync`, `RollBackImageAsync`.
 - [x] 6. **Tools:** the commands and the MCP tools.
 - [x] 7. **Two major versions** in `BootPlanBuilder`, in the broker, and in the sample. A grant covers all major versions of a contract; in each one, a service gets only what it asks for there, at the level of that version.
-- [ ] 8. **Documents.** New: `doc/02-services/05-packages-and-updates.md` (package, trust, rights, sets, update of an image, the rule for data). Changed: the guide of plan 4 (packing), `02-boot-and-self-hosting.md`, `04-capabilities-and-security.md`, `readme.md`.
+- [x] 8. **Documents.** New: `doc/02-services/05-packages-and-updates.md` (package, trust, rights, sets, update of an image, the rule for data). Changed: the guide of plan 4 (packing), `02-boot-and-self-hosting.md`, `04-capabilities-and-security.md`, `readme.md`.
 
 ## How it is verified
 
@@ -257,7 +257,7 @@ A helper of the tests writes the same kind of signature with its own certificate
 
 - [ ] All tests pass, and the whole run is not longer than 8 minutes on a PC with 32 logical processors.
 - [ ] Updating the image takes less than 60 s in QEMU, from the command to the confirmation. The time of each part is printed.
-- [ ] By hand: `dotnet pack` of `samples/Clock`, `melody install`, `melody undo`.
+- [x] By hand: `dotnet pack` of `samples/Clock`, `melody install`, `melody undo`. On a development VM, `sample.network` was packed and installed first: the Clock uses it, and the development image does not have it. Each `install` took under 4 s, each `undo` under 0.5 s, and the services of the image kept their processes.
 
 ## Parts for sub-sessions
 
