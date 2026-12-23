@@ -143,9 +143,15 @@ public interface IBootstrapPlatform
     /// <returns>The number of reaped children.</returns>
     int ReapOrphanedChildren();
 
-    /// <summary>Flushes dirty buffers on mounted filesystems prior to reboot/poweroff.</summary>
+    /// <summary>
+    /// Tells the hardware watchdog that PID 1 works. Every loop of PID 1 calls it at least once per second, and nothing else does: a
+    /// timer would go on when the loop hangs. Without a watchdog it does nothing.
+    /// </summary>
+    void FeedWatchdog();
+
+    /// <summary>Flushes dirty buffers on mounted filesystems prior to reboot/poweroff. The watchdog waits longer from then on.</summary>
     void SyncFilesystems();
 
-    /// <summary>Invokes Linux <c>reboot(2)</c> with the requested shutdown command.</summary>
+    /// <summary>Invokes Linux <c>reboot(2)</c> with the requested shutdown command. The watchdog covers a restart that hangs, but not a machine that is off.</summary>
     void ExecuteReboot(RebootCommand command);
 }

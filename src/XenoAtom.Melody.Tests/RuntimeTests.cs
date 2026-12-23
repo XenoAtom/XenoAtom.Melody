@@ -897,6 +897,9 @@ public sealed class RuntimeTests
     [DataRow("melody.recovery=0", null, null, false)]
     [DataRow("melody.test_crash=native", "native", null, false)]
     [DataRow("melody.test_crash=native,dev-1a2b3c4d", null, null, false)]
+    [DataRow("melody.test_crash=hang", "hang", null, false)]
+    [DataRow("melody.test_crash=hang,dev-1a2b3c4d", null, null, false)]
+    [DataRow("melody.test_crash=kernel,dev-1a2b3c4d", "kernel", "dev-1a2b3c4d", false)]
     [DataRow("melody.test_crash=system-start", "system-start", null, false)]
     [DataRow("melody.test_crash=system-start,dev-1a2b3c4d", "system-start", "dev-1a2b3c4d", false)]
     [DataRow("melody.test_crash=system-ready,", "system-ready", null, false)]
@@ -911,6 +914,16 @@ public sealed class RuntimeTests
         Assert.AreEqual(generation, config.TestCrashGeneration);
         Assert.AreEqual(recovery, config.StartInRecovery);
     }
+
+    [TestMethod]
+    [DataRow("quiet", 20)]
+    [DataRow("melody.watchdog_sec=0", 0)]
+    [DataRow("melody.watchdog_sec=-1", 0)]
+    [DataRow("melody.watchdog_sec=5", 5)]
+    [DataRow("melody.watchdog_sec=100000", BootConfig.MaxWatchdogSeconds)]
+    [DataRow("melody.watchdog_sec=soon", 20)]
+    public void BootConfig_ReadsTheTimeOfTheWatchdog(string commandLine, int seconds) =>
+        Assert.AreEqual(TimeSpan.FromSeconds(seconds), BootConfig.Parse(commandLine).WatchdogTimeout);
 
     [TestMethod]
     [DataRow("A", 'A', BootCopyReason.Default)]

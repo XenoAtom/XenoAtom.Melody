@@ -1030,6 +1030,12 @@ public sealed partial class BootstrapControllerTests
             return n;
         }
 
+        private int _watchdogFeeds;
+
+        public int WatchdogFeeds => Volatile.Read(ref _watchdogFeeds);
+
+        public void FeedWatchdog() => Interlocked.Increment(ref _watchdogFeeds);
+
         public void SyncFilesystems() => SyncedFilesystems = true;
 
         public void ExecuteReboot(RebootCommand command) => ExecutedReboot = command;

@@ -10,7 +10,8 @@ namespace XenoAtom.Melody.SystemHost;
 /// <summary>
 /// Crashes Stage 2 on purpose when <c>melody.test_crash=system-start</c> or <c>system-ready</c> asks, to check that PID 1 reports
 /// the crash and starts Stage 2 again or goes back to the previous generation. With <c>system-hang</c> it waits instead, to check that
-/// PID 1 stops a Stage 2 that does not get ready. With <c>log-service</c> it kills the log service, to check that Stage 2 starts it again.
+/// PID 1 stops a Stage 2 that does not get ready. With <c>log-service</c> it kills the log service, to check that Stage 2 starts it again,
+/// and with <c>kernel</c> it brings the kernel down, to check that the next boot has the reason.
 /// </summary>
 internal static class SystemTestCrash
 {
@@ -38,13 +39,12 @@ internal static class SystemTestCrash
     }
 
     /// <summary>
-    /// Crashes the process if <c>system-ready</c> asks, or the log service if <c>log-service</c> asks, one second after Stage 2 is
-    /// ready and once per boot.
+    /// Crashes the process if <c>system-ready</c> asks, the log service if <c>log-service</c> asks, or the kernel if <c>kernel</c>
+    /// asks, one second after Stage 2 is ready and once per boot.
     /// </summary>
     public static async Task CrashWhenReadyAsync(BootConfig config, string generationId, Func<bool> isReady, Action killLogService, CancellationToken cancellationToken)
     {
-        bool isLogService = IsAsked(config, "log-service", generationId);
-        if (!isLogService && !IsAsked(config, "system-ready", generationId)) return;
+        if (!IsAsked(config, "log-service", generationId) && !IsAsked(config, "kernel", generationId) && !IsAsked(config, "system-ready", generationId)) return;
         try
         {
             if (!TryClaim(MarkerPath)) return;
@@ -61,9 +61,20 @@ internal static class SystemTestCrash
             return;
         }
 
-        if (!isLogService) Crash("system-ready");
-        Log.Warn("Killing the log service as melody.test_crash=log-service asks.");
-        killLogService();
+        switch (config.TestCrash)
+        {
+            case "log-service":
+                Log.Warn("Killing the log service as melody.test_crash=log-service asks.");
+                killLogService();
+                break;
+            case "kernel":
+                Log.Warn("Crashing the kernel as melody.test_crash=kernel asks.");
+                File.WriteAllText("/proc/sysrq-trigger", "c");
+                break;
+            default:
+                Crash("system-ready");
+                break;
+        }
     }
 
     internal static bool IsAsked(BootConfig config, string crash, string generationId) =>

@@ -1,0 +1,90 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Tests;
+
+namespace XenoAtom.Melody.Bootstrap.Tests;
+
+/// <summary>
+/// The hardware watchdog resets the machine when PID 1 hangs, and only then.
+/// </summary>
+public sealed partial class BootstrapControllerTests
+{
+    [TestMethod]
+    public async Task Every_wait_of_PID_1_feeds_the_watchdog()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-watchdog-").FullName;
+        try
+        {
+            var store = new GenerationStore(root, maxAttempts: 1);
+            var platform = new FakeBootstrapPlatform(store) { SourceIdentity = "gen-1" };
+            var waits = new List<string>();
+            platform.CustomBuildHandler = async (id, _) =>
+            {
+                await WaitForFeedsAsync("build");
+                InstallFakeGeneration(store, id);
+                store.RecordPendingGeneration(id);
+                return new BuildWorkerResult(true, id, store.GetGenerationDirectory(id), 20, "build ok");
+            };
+            platform.OnInstall = () =>
+            {
+                WaitForFeedsAsync("installation").Wait();
+                InstallFakeGeneration(store, "installed");
+                store.ConfirmActiveGeneration("installed");
+            };
+            BootstrapController? controller = null;
+            platform.OnLaunchSystem = (id, _) => platform.LaunchedGenerations.Count == 1
+                ? new FakeSystemHandle(100, id, becomesReady: false, readinessGate: WaitForFeedsAsync("readiness"))
+                : new FakeSystemHandle(101, id, becomesReady: true, onAfterReady: ShutDownAfterFeeds);
+            string[] commands = ["install /dev/vdz", "YES"];
+            int command = 0;
+            controller = new BootstrapController(BootConfig.Parse("melody.mode=selfhost"), store, platform, new CallbackReader(() =>
+            {
+                WaitForFeedsAsync("command").Wait();
+                return command < commands.Length ? commands[command++] : null;
+            }), new StringWriter(), new BootstrapControllerOptions { KernelLogCopyInterval = TimeSpan.FromMilliseconds(5) });
+
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(30));
+
+            Assert.AreEqual("build, readiness, command, command, installation, supervision", string.Join(", ", waits));
+
+            async void ShutDownAfterFeeds()
+            {
+                await WaitForFeedsAsync("supervision");
+                controller!.RequestShutdown();
+            }
+
+            // More than the single feeds before and after a wait.
+            async Task WaitForFeedsAsync(string what)
+            {
+                waits.Add(what);
+                int start = platform.WatchdogFeeds;
+                while (platform.WatchdogFeeds < start + 3) await Task.Delay(1);
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    public async Task A_loop_that_hangs_does_not_feed_the_watchdog()
+    {
+        using var logs = new TestLog();
+        await using var boot = new CopyBoot("melody.copy=B,trial");
+        int fed = -1;
+        boot.Platform.OnLaunchSystem = (id, _) =>
+        {
+            int start = boot.Platform.WatchdogFeeds;
+            Thread.Sleep(200);
+            fed = boot.Platform.WatchdogFeeds - start;
+            return new FakeSystemHandle(99, id, becomesReady: false);
+        };
+
+        await boot.RunAsync("");
+
+        Assert.AreEqual(0, fed);
+        Assert.Contains("failed its trial", SystemLog.FormatRecent(100));
+    }
+}

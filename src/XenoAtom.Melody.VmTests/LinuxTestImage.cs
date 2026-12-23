@@ -31,7 +31,7 @@ internal static class LinuxTestImage
     public const string EndMarker = "melody-tests: done";
 
     // The drivers that the tests need, by their names in InitramfsFeatureCatalog.
-    private static readonly string[] ModuleFeatures = ["base"];
+    private static readonly string[] ModuleFeatures = ["base", "watchdog"];
 
     private const string MetadataPrefix = "LinuxTestProject:";
     private const string DotNetFolder = "/usr/dotnet";
@@ -46,6 +46,8 @@ internal static class LinuxTestImage
         mount -t tmpfs tmpfs /run; mount -t tmpfs tmpfs /tmp
         mount -t cgroup2 cgroup2 /sys/fs/cgroup; mount -t tracefs tracefs /sys/kernel/tracing
         modprobe efivarfs; mount -t efivarfs efivarfs /sys/firmware/efi/efivars
+        modprobe lpc_ich; modprobe iTCO_wdt
+        dmesg -n 1 # Only a panic. Other messages would split the lines of the results.
         echo "+cpu +memory +pids +io" > /sys/fs/cgroup/cgroup.subtree_control
         ip link set lo up
         export DOTNET_ROOT=/usr/dotnet HOME=/root DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1

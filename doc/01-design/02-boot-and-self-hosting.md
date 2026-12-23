@@ -47,7 +47,7 @@ V1 uses a pinned distro kernel/module/firmware set. **No kernel/module compilati
 
 ### Prebuilt Module Loading & Plug-and-Play Device Management
 
-Initramfs images are assembled from declarative `mkinitfs`-style hardware and filesystem feature profiles (`base`, `virtio`, `nvme`, `ata`, `scsi`, `usb`, `hid`, `drm`, `network`, `ext4`, `vfat`, plus optional `drm-hw`, `btrfs`, `xfs`) defined in `InitramfsFeatureCatalog` and configured in `substrate.lock.json`.
+Initramfs images are assembled from declarative `mkinitfs`-style hardware and filesystem feature profiles (`base`, `watchdog`, `virtio`, `nvme`, `ata`, `scsi`, `usb`, `hid`, `drm`, `network`, `ext4`, `vfat`, plus optional `drm-hw`, `btrfs`, `xfs`) defined in `InitramfsFeatureCatalog` and configured in `substrate.lock.json`.
 
 - **Compressed modules preserved verbatim:** `KernelModulePlanner.BuildPackageSet` resolves feature globs plus transitive `modules.dep` hard dependencies and `modules.softdep` (`pre:`/`post:` via `modules.alias`) soft dependencies, packs the kernel's original compressed `.ko.gz`/`.ko.zst`/`.ko.xz` (or `.ko`) payloads without build-time decompression, and emits filtered `modules.dep`, `modules.alias`, `modules.softdep`, `modules.builtin`, and `modules.order` under `/lib/modules/<release>/`.
 - **Kernel compression contract:** `ModuleLoader` first passes the compressed file to `finit_module(2)` with `MODULE_INIT_COMPRESSED_FILE`, which needs `CONFIG_MODULE_DECOMPRESS=y`. The pinned Alpine `linux-lts` kernels set `CONFIG_MODULE_COMPRESS_GZIP=y` without it and return `EOPNOTSUPP`/`EINVAL`. `ModuleLoader` then logs a one-time warning and streams `.ko.gz` or `.ko.zst` (using `.NET 11` `GZipStream`/`ZstandardStream` + `ArrayPool<byte>.Shared`) into a sealed read-only `memfd` before calling `finit_module(2)`. Release pairing, vermagic, and module signatures are always preserved (never force-loaded).
@@ -162,15 +162,40 @@ Until Stage 2 is ready, PID 1 counts panics, not individual records or oopses. P
 | `efi_pstore.pstore_disable=1` | Never write to the firmware variables, for a machine whose firmware does not support it. A failure then leaves no record, and the machine keeps restarting |
 | `melody.max_attempts=N` | How often this boot starts a generation that fails, 1 to 10 (3 by default). The failures are counted across boots, the limit is not stored |
 | `melody.recovery=1` | Open the recovery console after mounting `/melody`, before starting a generation. It opens at most once per boot, and `retry` continues |
+| `melody.watchdog_sec=N` | How long PID 1 may stay silent before the [watchdog](#hangs) resets the machine, up to 600 seconds (20 by default). `0` leaves the watchdog off |
 | `melody.test_crash=managed` or `native` | Crash PID 1 on purpose instead of starting Stage 2, to test all this |
+| `melody.test_crash=hang` | Stop PID 1 for ever instead of starting Stage 2, to test the watchdog |
+| `melody.test_crash=kernel` | Make the kernel panic one second after Stage 2 is ready, once per boot |
 | `melody.test_crash=system-start` | Crash Stage 2 on purpose before it is ready, each time, to test the [recovery](#generations-and-recovery) |
 | `melody.test_crash=system-hang` | Stage 2 never gets ready, to test that PID 1 stops it after `melody.grace_sec` |
 | `melody.test_crash=system-ready` | Crash Stage 2 on purpose one second after it is ready, once per boot, to test its restart and the [crash reports](#crash-reports) |
 | `melody.test_crash=log-service` | Kill the [log service](#log-service) one second after Stage 2 is ready, once per boot, to test its restart |
 
-With `,<generation>` after `system-start`, `system-ready` or `log-service`, only the Stage 2 of that generation follows it. `melody-builder dev --append` sets these switches, and the [boot tests](06-build-qemu-and-mcp.md#boot-tests) use them.
+With `,<generation>` after `system-start`, `system-ready`, `log-service` or `kernel`, only the Stage 2 of that generation follows it. `melody-builder dev --append` sets these switches, and the [boot tests](06-build-qemu-and-mcp.md#boot-tests) use them.
 
 Without UEFI, such as with the direct boot of QEMU, only the console shows the panic.
+
+### Hangs
+
+A kernel or a PID 1 that hangs leaves no panic. The hardware watchdog then resets the machine, which also ends a [trial](#a-copy-on-trial).
+
+```mermaid
+flowchart LR
+    H["Hardware watchdog"] -->|"watches"| K["Kernel and PID 1"] -->|"watches"| S["Stage 2"]
+```
+
+- **Start:** PID 1 opens `/dev/watchdog0` after the first coldplug, which loads its driver, and sets the time of `melody.watchdog_sec`. A hang before that is not covered: the timer of the firmware [ends with the start of the kernel](#which-copy-starts).
+- **Feeding:** Only the loops of PID 1 feed the watchdog, never a timer, which would go on when a loop hangs. Each wait of PID 1 does it, and work that takes long runs beside such a wait. The hardware gets it four times per period.
+- **Shutdown:** Writing everything to a slow disk is no hang, so PID 1 then allows 2 minutes. It stops the watchdog before power off, but not before a restart.
+- **Report:** A reset leaves no record in the firmware. The log has what PID 1 [copied](#log-service) before, and the next boot logs an error when the hardware knows that the watchdog ended the one before.
+
+| Driver | Machine | Resets |
+| :--- | :--- | :--- |
+| `iTCO_wdt`, with `lpc_ich` or `i2c-i801`, which create its device | Intel, and QEMU with `q35` | After the second period: 40 seconds by default |
+| `sp5100_tco` | AMD | After one period |
+| `wdat_wdt` | Any that describes its watchdog in ACPI | After one period |
+
+They are the feature `watchdog` of the initramfs. Without a watchdog, PID 1 logs one warning, and somebody has to switch a machine that hangs off and on.
 
 ## Crash Reports
 

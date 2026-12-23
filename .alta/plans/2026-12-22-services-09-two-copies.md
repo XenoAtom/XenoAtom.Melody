@@ -125,9 +125,9 @@ flowchart LR
     H["Hardware watchdog"] -->|"watches"| K["Kernel and PID 1"] -->|"watches"| S["System"] -->|"watches (plan 5)"| V["Services"]
 ```
 
-A hang of the kernel or of PID 1 is the case that nothing covers today. PID 1 opens `/dev/watchdog0` as soon as the driver exists, sets 20 s, and feeds it every 5 s **from its main loop**, not from a timer: a timer would go on when the loop hangs.
+A hang of the kernel or of PID 1 is the case that nothing covers today. PID 1 opens `/dev/watchdog0` after the first coldplug, sets 20 s, and feeds it every 5 s **from its loops**, not from a timer: a timer would go on when a loop hangs.
 
-- Before power off it writes `V`, which stops the timer. Before a restart it does not, so that a hang there is covered too.
+- At the last sync the time becomes 2 minutes, because a slow disk is no hang. Before power off PID 1 writes `V`, which stops the timer. Before a restart it does not, so that a hang there is covered too.
 - `melody.watchdog_sec` changes the time, and `0` switches it off. Without a driver there is one warning in the log.
 
 | Driver | Machine | |
@@ -200,7 +200,7 @@ public static LinuxResult Delete(string name, Guid vendor);
 - [x] 3. **The harness.** `VmFirmware`, overlays, kept variables, a second disk. First test: `Starts_from_its_own_disk`.
 - [x] 4. **A generation belongs to its image.** `GenerationStore` gets the id and the folder of the image. Delete what the table names. The test `Goes_back_when_a_new_generation_fails` of plan 1 becomes `A_failing_System_ends_in_recovery`: the console shows the reason.
 - [x] 5. **PID 1 chooses, tries and confirms.** `BootConfig.Copy`, `ResolveOsImageDevice`, `LeaveTrial`, `ConfirmCurrent`, `trial.json`, `rollback`. `EfiVariables` with a test on Melody's kernel.
-- [ ] 6. **The watchdog.** `XenoAtom.Linux/Devices/Watchdog.cs`, the modules, the loop of PID 1. New values of `melody.test_crash`: `hang` (the loop of PID 1 stops) and `kernel` (a kernel panic after System is ready).
+- [x] 6. **The watchdog.** `XenoAtom.Linux/Devices/Watchdog.cs`, the modules, the loop of PID 1. New values of `melody.test_crash`: `hang` (the loop of PID 1 stops) and `kernel` (a kernel panic after System is ready).
 - [ ] 7. **Writing a copy.** `SystemCopies.WriteOtherAsync`, the source "another disk", the operation `update`. Then the other boot tests.
 - [ ] 8. **Documents.** `02-boot-and-self-hosting.md`: disk, loader, trial, watchdog, kernel parameters. `01-architecture.md`: the sentence on generations. `06-build-qemu-and-mcp.md`: UEFI in the boot tests. `07-open-questions.md`: what is answered.
 

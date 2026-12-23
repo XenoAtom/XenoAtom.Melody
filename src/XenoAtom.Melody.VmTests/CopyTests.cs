@@ -43,6 +43,24 @@ public sealed class CopyTests : VmTest
         Assert.Contains("Copy B of the system failed its trial: The system root is unavailable", await vm.LogsAsync(-1));
     }
 
+    [TestMethod]
+    public async Task A_kernel_panic_leaves_its_log()
+    {
+        using var disk = await VmDisk.FromImageAsync();
+        await using (var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, KernelArguments = ["melody.test_crash=kernel"], ExpectPanic = true }))
+        {
+            await vm.Console.WaitForAsync("Crashing the kernel as melody.test_crash=kernel asks.");
+            await vm.Console.WaitForAsync("Rebooting in 10 seconds");
+        }
+
+        // It shows the panic of the boot before.
+        await using var again = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, KernelArguments = ["melody.recovery=1"], ExpectPanic = true });
+        await again.Console.WaitForAsync("melody-recovery> ");
+        var crashes = await again.Console.RunAsync("crashes");
+        Assert.Contains("Kernel panic - not syncing: sysrq triggered crash", crashes);
+        Assert.Contains("Crashing the kernel as melody.test_crash=kernel asks.", crashes);
+    }
+
     private static string GetPath(char copy, string file) => $"{SystemDiskLayout.GetCopyFolder(copy)}/{file}".TrimEnd('/').Replace('/', '\\');
 
     private static string ReadArguments(FatFileSystem esp, char copy)

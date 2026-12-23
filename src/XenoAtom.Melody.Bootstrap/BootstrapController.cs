@@ -52,6 +52,9 @@ public sealed class BootstrapController
     /// <summary>Exit code returned by Stage 2 (<c>XenoAtom.Melody.System</c>) to request an in-place live rebuild without crash rollback.</summary>
     public const int RebuildRequestedExitCode = 75;
 
+    // How often a wait of PID 1 tells the watchdog that it goes on.
+    private static readonly TimeSpan WaitInterval = TimeSpan.FromSeconds(1);
+
     // Boots in a row that ended with a kernel panic before the recovery console replaces another attempt.
     private const int MaxFailedBoots = 2;
 
@@ -164,6 +167,7 @@ public sealed class BootstrapController
         bool recoveryAsked = _config.StartInRecovery;
         while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
         {
+            _platform.FeedWatchdog();
             if (!storageOk)
             {
                 storageOk = MountSystem();
@@ -417,7 +421,7 @@ public sealed class BootstrapController
         }
 
         BuildLog.Info($"Building managed OS generation '{sourceIdentity}' via isolated worker...");
-        BuildWorkerResult result = await WaitWithLogCopiesAsync(_platform.RunBuildAsync(sourceIdentity, cancellationToken)).ConfigureAwait(false);
+        BuildWorkerResult result = await WaitAsync(_platform.RunBuildAsync(sourceIdentity, cancellationToken)).ConfigureAwait(false);
         ReapOrphans();
 
         if (!result.Succeeded)
@@ -440,7 +444,7 @@ public sealed class BootstrapController
             Volatile.Write(ref _activeGenerationId, generationId);
             SupervisorLog.Info(BootEvents.SystemStarted, $"Spawned Stage 2 generation '{generationId}' (pid={process.Pid}); awaiting readiness within {_config.GraceSeconds}s.");
 
-            bool ready = await WaitWithLogCopiesAsync(process.WaitForReadinessAsync(_config.GracePeriod, cancellationToken)).ConfigureAwait(false);
+            bool ready = await WaitAsync(process.WaitForReadinessAsync(_config.GracePeriod, cancellationToken)).ConfigureAwait(false);
             ReapOrphans();
 
             if (!ready || process.TryPollExit(out _))
@@ -463,6 +467,7 @@ public sealed class BootstrapController
             // Monitor liveness, reap orphaned children, and pump plug-and-play hotplug uevents until exit or shutdown.
             while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
             {
+                _platform.FeedWatchdog();
                 ReapOrphans();
                 PollHotplug();
 
@@ -512,6 +517,7 @@ public sealed class BootstrapController
             var handle = process;
             process = null; // Stop exactly once, including before a rebuild starts a worker.
             Volatile.Write(ref _activeGenerationId, null);
+            _platform.FeedWatchdog();
             try
             {
                 using (handle) handle.StopAndCleanup();
@@ -567,7 +573,7 @@ public sealed class BootstrapController
                     return (false, "Source directory is missing or empty.");
                 }
 
-                BuildWorkerResult res = await WaitWithLogCopiesAsync(_platform.RunBuildAsync(id, ct)).ConfigureAwait(false);
+                BuildWorkerResult res = await WaitAsync(_platform.RunBuildAsync(id, ct)).ConfigureAwait(false);
                 if (!res.Succeeded)
                 {
                     return (false, $"Rebuild failed ({res.DurationMs}ms): {SummarizeDiagnostics(res.Diagnostics)}");
@@ -578,22 +584,34 @@ public sealed class BootstrapController
             },
             RollBack,
             _platform.DescribeBlockDevices,
-            _platform.InstallToDiskAsync,
+            // No copy of the log: /melody changes meanwhile.
+            (disk, allowOverwrite, ct) => WaitAsync(Task.Run(() => _platform.InstallToDiskAsync(disk, allowOverwrite, ct), ct), copyLog: false),
             _platform.DescribeCrashes,
             _platform.DescribeLog)
         {
             // The user may switch the machine off here.
             BeforeInput = _platform.CopyKernelLog,
-            WaitForInput = WaitWithLogCopiesAsync,
+            WaitForInput = read => WaitAsync(read),
         };
 
         return await console.RunAsync(reason, cancellationToken).ConfigureAwait(false);
     }
 
-    // Copy on this same control flow, never concurrently with an installation or a shutdown.
-    private async Task<T> WaitWithLogCopiesAsync<T>(Task<T> operation)
+    // Every wait of PID 1 for something that can take long. It feeds the watchdog and copies the kernel log on this same control flow,
+    // so the copies never run concurrently with an installation or a shutdown.
+    private async Task<T> WaitAsync<T>(Task<T> operation, bool copyLog = true)
     {
-        while (await Task.WhenAny(operation, Task.Delay(_options.KernelLogCopyInterval)).ConfigureAwait(false) != operation) _platform.CopyKernelLog();
+        TimeSpan copyInterval = _options.KernelLogCopyInterval;
+        TimeSpan interval = copyInterval < WaitInterval ? copyInterval : WaitInterval;
+        long lastCopy = Environment.TickCount64;
+        while (await Task.WhenAny(operation, Task.Delay(interval)).ConfigureAwait(false) != operation)
+        {
+            _platform.FeedWatchdog();
+            if (!copyLog || Environment.TickCount64 - lastCopy < copyInterval.TotalMilliseconds) continue;
+            _platform.CopyKernelLog();
+            lastCopy = Environment.TickCount64;
+        }
+
         return await operation.ConfigureAwait(false);
     }
 

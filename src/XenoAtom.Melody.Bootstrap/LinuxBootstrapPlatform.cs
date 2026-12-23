@@ -41,6 +41,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     private CrashReporter? _crashReporter;
     private readonly KernelCrashLog _kernelCrashes = new();
     private readonly EarlySystemInit _earlySystem = new();
+    private readonly MachineWatchdog _watchdog = new();
+    private TimeSpan _watchdogTimeout;
     private string? _kernelRelease;
     private KernelLogCopy? _kernelLogCopy;
     private string? _kernelLogCopyError;
@@ -74,6 +76,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         ArgumentNullException.ThrowIfNull(config);
         EarlySystemInitReport report = _earlySystem.Initialize(bringUpLoopback: true);
         _kernelRelease = report.KernelFeatures.KernelRelease;
+        _watchdogTimeout = config.WatchdogTimeout;
         if (_crashReporter is null && report.Mounts.All(static mount => mount.Succeeded))
         {
             StartCrashReporter(config);
@@ -279,8 +282,12 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     }
 
     /// <inheritdoc />
-    public DeviceManagerReport InitializeDeviceManager(string moduleListPath) =>
-        _deviceManager.InitializeAndColdplug(modulesRootDirectory: null, bootModulesListPath: moduleListPath);
+    public DeviceManagerReport InitializeDeviceManager(string moduleListPath)
+    {
+        DeviceManagerReport report = _deviceManager.InitializeAndColdplug(modulesRootDirectory: null, bootModulesListPath: moduleListPath);
+        if (LinuxRuntimeInfo.IsSupportedLinuxTarget) _watchdog.Start(_watchdogTimeout);
+        return report;
+    }
 
     /// <inheritdoc />
     public int PollHotplugEvents() => _deviceManager.PollHotplugEvents();
@@ -440,6 +447,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             long deadline = Environment.TickCount64 + 10_000;
             while (Environment.TickCount64 < deadline)
             {
+                FeedWatchdog();
                 _ = _deviceManager.PollHotplugEvents();
                 var disks = BlockDeviceDiscovery.EnumerateDisks();
                 string? match = SelectOsImageDevice(disks, copy);
@@ -606,8 +614,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             }
 
             InstallerLog.Info($"Checking MelodyData partition '{dataPart}' before first-boot formatting...");
-            MelodyInstallResult result = CreateInstaller().FormatExistingDataPartitionAsync(
-                targetDisk, dataPart, mountPoint: "/melody").GetAwaiter().GetResult();
+            MelodyInstallResult result = WaitForInstaller(() => CreateInstaller().FormatExistingDataPartitionAsync(targetDisk, dataPart, mountPoint: "/melody"));
             if (result.Succeeded) AddImageContent();
             else InstallerLog.Error(result.Message);
             return result.Succeeded;
@@ -626,13 +633,21 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         }
 
         InstallerLog.Info($"Running Melody Installer on '{targetDisk}' (blank={inspection.Kind == DiskPartitionTableKind.Blank}, force={force})...");
-        var (ok, message) = InstallToDiskAsync(targetDisk, force, CancellationToken.None).GetAwaiter().GetResult();
+        var (ok, message) = WaitForInstaller(() => InstallToDiskAsync(targetDisk, force, CancellationToken.None));
         if (!ok)
         {
             InstallerLog.Error(message);
         }
 
         return ok;
+    }
+
+    // The installer reads a whole partition to prove that it is blank, which takes longer than the watchdog waits.
+    private T WaitForInstaller<T>(Func<Task<T>> install)
+    {
+        Task<T> task = Task.Run(install);
+        while (Task.WaitAny([task], TimeSpan.FromSeconds(1)) < 0) FeedWatchdog();
+        return task.GetAwaiter().GetResult();
     }
 
     private bool WaitForBlockDeviceNode(string devicePath, int timeoutMs)
@@ -645,6 +660,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         long deadline = Environment.TickCount64 + timeoutMs;
         while (!File.Exists(devicePath) && Environment.TickCount64 < deadline)
         {
+            FeedWatchdog();
             _ = _deviceManager.PollHotplugEvents();
             Thread.Sleep(25);
         }
@@ -657,6 +673,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         long deadline = Environment.TickCount64 + 3000;
         do
         {
+            FeedWatchdog();
             _ = _deviceManager.PollHotplugEvents();
             var disk = SelectInstallDisk(BlockDeviceDiscovery.EnumerateDisks(), requested, _osImageDevice);
             if (disk is not null && File.Exists(disk.DevicePath)) return disk;
@@ -848,7 +865,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
         Directory.CreateDirectory("/run/melody-system");
 
-        if (config.TestCrash is "managed" or "native") CrashForTest(config.TestCrash);
+        if (config.TestCrash is "managed" or "native" or "hang") CrashForTest(config.TestCrash);
 
         // Leave PID 1's recovery streams alone. Map a devtmpfs console directly to the child,
         // even if open returned 0, 1 or 2. ComponentSupervisor supplies /dev/null without a console.
@@ -872,10 +889,11 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         return new SupervisedSystemProcessHandle(_supervisor.Launch(spec), _cgroupManager);
     }
 
-    // Ends PID 1 like a defect would, to check on a machine that the reason survives the restart.
+    // Ends or stops PID 1 like a defect would, to check on a machine what follows.
     private static unsafe void CrashForTest(string kind)
     {
-        BootstrapLog.Warn($"Crashing PID 1 as melody.test_crash={kind} asks.");
+        BootstrapLog.Warn($"{(kind == "hang" ? "Stopping" : "Crashing")} PID 1 as melody.test_crash={kind} asks.");
+        if (kind == "hang") Thread.Sleep(Timeout.Infinite);
         if (kind == "native") *(int*)0x123456789 = 1;
         // The controller catches the exceptions of this thread.
         var thread = new Thread(static () => throw new InvalidOperationException("Test crash of PID 1."));
@@ -927,6 +945,9 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     }
 
     /// <inheritdoc />
+    public void FeedWatchdog() => _watchdog.Feed();
+
+    /// <inheritdoc />
     public void SyncFilesystems()
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
@@ -934,6 +955,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             return;
         }
 
+        _watchdog.ExpectShutdown();
         SyncPath("/melody");
         SyncPath("/");
     }
@@ -949,6 +971,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         // The last messages of this boot. PID 1 tries again every second when the kernel refuses.
         if (!_rebootFailed) CopyKernelLog();
         SyncFilesystems();
+        if (command is RebootCommand.PowerOff or RebootCommand.Halt) _watchdog.Stop();
         LinuxResult result = LinuxProcess.Reboot(command);
         if (result.IsError && !_rebootFailed)
         {

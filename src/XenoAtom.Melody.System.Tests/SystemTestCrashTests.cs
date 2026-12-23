@@ -24,6 +24,7 @@ public sealed class SystemTestCrashTests
 
     [TestMethod]
     [DataRow("melody.test_crash=log-service,dev-2")]
+    [DataRow("melody.test_crash=kernel,dev-2")]
     [DataRow("melody.test_crash=system-start")]
     [DataRow("quiet")]
     public async Task TheLogServiceIsOnlyKilledWhenAsked(string commandLine)
