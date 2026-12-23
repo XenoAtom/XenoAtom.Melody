@@ -52,8 +52,8 @@ public sealed class RightLevelsTests
             Assert.AreEqual($"{name}:{int.MaxValue}: Restricted", Show(Manifest() with { Limits = create(int.MaxValue) }));
         }
 
-        // What else is in a service.json gives no right.
-        Assert.AreSequenceEqual(new[] { "Entry", "Format", "Id", "Limits", "Provides", "Sets", "Settings", "Start", "Use", "Version", "WaitFor" }, GetNames(typeof(ServiceManifest)), "Can a service get more than others with the new member? Then it needs a level.");
+        // What else is in a service.json gives no right. An app offers less than a service, and is not started again after a crash.
+        Assert.AreSequenceEqual(new[] { "Entry", "Format", "Id", "Kind", "Limits", "Provides", "Sets", "Settings", "Start", "Use", "Version", "WaitFor" }, GetNames(typeof(ServiceManifest)), "Can a service get more than others with the new member? Then it needs a level.");
 
         static IEnumerable<string> GetNames(Type type) => type.GetProperties(BindingFlags.Public | BindingFlags.Instance).Select(static property => property.Name).Order(StringComparer.Ordinal);
     }
