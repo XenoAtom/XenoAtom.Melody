@@ -22,13 +22,13 @@ public sealed class BootPlanBuilderTests
         Assert.IsEmpty(result.Errors);
         string json = name == BootPlan.FileName ? result.Plan!.ToJson() : result.Policy!.ToJson();
 
-        string expected = Path.Combine(GetFolder(), $"twelve.{name}");
-        if (Environment.GetEnvironmentVariable("MELODY_UPDATE_EXPECTED") == "1") File.WriteAllText(expected, json);
-        Assert.AreEqual(File.ReadAllText(expected).ReplaceLineEndings("\n"), json, $"When the change is right, write {expected} again with MELODY_UPDATE_EXPECTED=1.");
+        string file = $"twelve.{name}";
+        if (Environment.GetEnvironmentVariable("MELODY_UPDATE_EXPECTED") == "1") File.WriteAllText(Path.Combine(GetFolder(), file), json);
+        else Assert.AreEqual(ReadExpected(file), json, $"When the change is right, write {file} again with MELODY_UPDATE_EXPECTED=1.");
 
         // System reads what the builder has written.
-        byte[] file = Encoding.UTF8.GetBytes(json);
-        Assert.AreEqual(json, name == BootPlan.FileName ? BootPlan.Parse(file).ToJson() : ServicePolicy.Parse(file).ToJson());
+        byte[] utf8 = Encoding.UTF8.GetBytes(json);
+        Assert.AreEqual(json, name == BootPlan.FileName ? BootPlan.Parse(utf8).ToJson() : ServicePolicy.Parse(utf8).ToJson());
     }
 
     [TestMethod]
@@ -278,6 +278,13 @@ public sealed class BootPlanBuilderTests
         new() { Contract = contract, Version = Version(version), Hash = "sha256:00", Permissions = new(permissions.ToDictionary(static item => item.Name, static item => item.Level), StringComparer.Ordinal) };
 
     private static ContractRequest Uses(string contract, string version = "1.0", string[]? permissions = null) => new() { Contract = contract, Version = Version(version), Permissions = permissions ?? [] };
+
+    /// <summary>Reads a file from the assembly, because the tests also run on Melody, where the source does not exist.</summary>
+    private static string ReadExpected(string file)
+    {
+        using var reader = new StreamReader(typeof(BootPlanBuilderTests).Assembly.GetManifestResourceStream(file)!);
+        return reader.ReadToEnd().ReplaceLineEndings("\n");
+    }
 
     private static string GetFolder([CallerFilePath] string path = "") => Path.GetDirectoryName(path)!;
 
