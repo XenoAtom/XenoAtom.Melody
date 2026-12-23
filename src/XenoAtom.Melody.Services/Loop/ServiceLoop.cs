@@ -306,7 +306,7 @@ public sealed partial class ServiceLoop : SynchronizationContext
             _posted.Clear();
             while (_waitingShares.TryDequeue(out LoopShare? share))
             {
-                while (share.HasWaiting) ReadNext(share);
+                while (share.HasWaiting) RunNext(share);
             }
             _ended.SetResult();
         }
@@ -354,16 +354,16 @@ public sealed partial class ServiceLoop : SynchronizationContext
         for (int count = _waitingShares.Count; count > 0 && !_isStopping; count--)
         {
             LoopShare share = _waitingShares.Peek();
-            while (share.HasWaiting && share.HasRest() && !_isStopping) ReadNext(share);
+            while (share.HasWaiting && share.HasRest() && !_isStopping) RunNext(share);
 
             _waitingShares.Dequeue();
             if (share.HasWaiting) _waitingShares.Enqueue(share);
             else share.IsListed = false;
-            if ((IsBehind && share.HasRead) || _sliceStart - start >= LoopShare.MaxTime) return;
+            if ((IsBehind && share.HasPacket) || _sliceStart - start >= LoopShare.MaxTime) return;
         }
     }
 
-    private void ReadNext(LoopShare share) => Run(static state => ((LoopShare)state!).ReadNext(), share);
+    private void RunNext(LoopShare share) => Run(static state => ((LoopShare)state!).RunNext(), share);
 
     private void Run(SendOrPostCallback callback, object? state)
     {

@@ -195,7 +195,7 @@ public sealed class LoopShareTests
             // The first look of a turn comes in any case, and the next one only when time is left.
             Assert.IsTrue(share.HasWaiting);
             Assert.IsTrue(share.HasRest(LoopShare.MaxTime));
-            share.ReadNext();
+            share.RunNext();
             Assert.IsFalse(share.HasWaiting);
             Assert.IsFalse(receiving.IsCompleted);
             Assert.IsFalse(share.HasRest(LoopShare.MaxTime));
@@ -374,6 +374,68 @@ public sealed class LoopShareTests
         }
     }
 
+    /// <summary>A client can let answers wait on very many connections, and then read them all at once or close the connections. An answer that fails costs even more than one that is sent.</summary>
+    [TestMethod]
+    [DataRow(true, DisplayName = "The client reads")]
+    [DataRow(false, DisplayName = "The client ends")]
+    public async Task AnswersThatHaveWaitedForTheSocket_UseOneShareOfATurn(bool isRead)
+    {
+        const int Connections = 300;
+        var sending = new List<Task>();
+        await _loop.InvokeAsync(async () =>
+        {
+            var share = new LoopShare(_loop);
+            for (int i = 0; i < Connections; i++) sending.Add(FillAsync(CreateConnection(share).Transport));
+            if (isRead) _peers.ForEach(static peer => ReadAll(peer));
+            else ClosePeers();
+
+            int count = 0, most = 0;
+            while (count < Connections)
+            {
+                for (long turn = _loop.Turn; _loop.Turn == turn;) await Task.Yield();
+                int ended = sending.Count(static task => task.IsCompleted);
+                most = Math.Max(most, ended - count);
+                count = ended;
+            }
+            Assert.IsInRange(1, 64, most);
+        }).WaitAsync(s_timeout);
+        foreach (Task task in sending)
+        {
+            if (isRead) await task;
+            else await AssertNotSentAsync(task);
+        }
+    }
+
+    [TestMethod]
+    public async Task AnswersThatWaitForTheSocket_KeepTheirOrderAndNoneIsLost()
+    {
+        const int Connections = 20, Answers = 2000;
+        var share = new LoopShare(_loop);
+        var tasks = new List<Task>();
+        _loop.Send(_ =>
+        {
+            for (int i = 0; i < Connections; i++) tasks.Add(SendAllAsync(CreateConnection(share).Transport));
+        }, null);
+
+        // The sockets are full again and again while the client reads.
+        var read = new List<int>[Connections];
+        await Task.Run(() =>
+        {
+            for (int i = 0; i < Connections; i++) read[i] = [];
+            while (read.Any(static numbers => numbers.Count < Answers))
+            {
+                for (int i = 0; i < Connections; i++) read[i].AddRange(ReadAll(_peers[i]));
+            }
+        }).WaitAsync(s_timeout);
+        await Task.WhenAll(tasks).WaitAsync(s_timeout);
+        foreach (List<int> numbers in read) CollectionAssert.AreEqual(Enumerable.Range(0, Answers).ToArray(), numbers);
+
+        static async Task SendAllAsync(PacketTransport transport)
+        {
+            for (int number = 0; number < Answers; number++) await transport.SendAsync(new JsonRpcMessage(BitConverter.GetBytes(number)), default).ConfigureAwait(false);
+        }
+    }
+
     [TestMethod]
     public async Task LoopWithAUsedShare_SleepsWhenEverythingIsRead()
     {
@@ -439,6 +501,99 @@ public sealed class LoopShareTests
             await closing.WaitAsync(s_timeout);
             await _loop.Ended.WaitAsync(s_timeout);
             _loop = ServiceLoop.Start("shares");
+        }
+    }
+
+    [TestMethod]
+    [DataRow(true, DisplayName = "On the loop")]
+    [DataRow(false, DisplayName = "On another thread")]
+    public async Task Dispose_WhileAnAnswerWaitsForItsTurn_EndsTheSend(bool isOnLoop)
+    {
+        await _loop.InvokeAsync(async () =>
+        {
+            (PacketTransport transport, Task sending) = await LetAnAnswerWaitForItsTurnAsync();
+            Task closed = Task.CompletedTask;
+            if (isOnLoop) closed = transport.DisposeAsync().AsTask();
+            else Task.Run(() => { closed = transport.DisposeAsync().AsTask(); }).Wait(); // Before the loop can send it.
+            Assert.AreEqual(isOnLoop, sending.IsCompleted);
+            await AssertNotSentAsync(sending);
+            await closed;
+        }).WaitAsync(s_timeout);
+    }
+
+    [TestMethod]
+    public async Task EndOfTheLoop_WhileAnAnswerWaitsForItsTurn_EndsTheSend()
+    {
+        for (int i = 0; i < 50; i++)
+        {
+            Task sending = null!, closing = null!;
+            await _loop.InvokeAsync(async () =>
+            {
+                (PacketTransport transport, sending) = await LetAnAnswerWaitForItsTurnAsync();
+                _loop.Abort();
+
+                // At the same time as the loop ends.
+                closing = Task.Run(() => transport.DisposeAsync().AsTask());
+            }).WaitAsync(s_timeout);
+
+            // It can still have left before the socket was closed.
+            await Task.WhenAny(sending).WaitAsync(s_timeout);
+            if (sending.IsFaulted) await AssertNotSentAsync(sending);
+            await closing.WaitAsync(s_timeout);
+            await _loop.Ended.WaitAsync(s_timeout);
+            _loop = ServiceLoop.Start("shares");
+        }
+    }
+
+    /// <summary>Lets an answer wait for a full socket, and then for its turn, because another connection of the client has used the share. On the loop.</summary>
+    private async Task<(PacketTransport Transport, Task Sending)> LetAnAnswerWaitForItsTurnAsync()
+    {
+        var share = new LoopShare(_loop);
+        (OwnedFd peer, PacketTransport transport) = CreateConnection(share);
+        (OwnedFd busyPeer, PacketTransport busy) = CreateConnection(share);
+        Task sending = FillAsync(transport);
+        Send(busyPeer, 0);
+        Assert.IsNotNull(await busy.ReceiveAsync(1000, default));
+        Thread.Sleep(3);
+
+        // The kernel reports the socket in this turn, and the next one begins with the code after the loop.
+        ReadAll(peer);
+        for (long turn = _loop.Turn; _loop.Turn == turn;) await Task.Yield();
+        Assert.IsTrue(share.HasWaiting);
+        Assert.IsFalse(sending.IsCompleted);
+        return (transport, sending);
+    }
+
+    private static async Task AssertNotSentAsync(Task sending)
+    {
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => sending.WaitAsync(s_timeout));
+        Assert.AreEqual(JsonRpcErrorCodes.Unavailable, exception.Code);
+        Assert.IsFalse(exception.MayHaveRun);
+    }
+
+    /// <summary>Sends until the socket is full. The task ends when the first answer that had to wait is sent.</summary>
+    private static Task FillAsync(PacketTransport transport)
+    {
+        while (true)
+        {
+            ValueTask sending = transport.SendAsync(new JsonRpcMessage(new byte[1000]), default);
+            if (!sending.IsCompleted) return sending.AsTask();
+            sending.GetAwaiter().GetResult();
+        }
+    }
+
+    /// <summary>Reads all numbers that a socket has at the moment.</summary>
+    private static List<int> ReadAll(OwnedFd peer)
+    {
+        var numbers = new List<int>();
+        byte[] buffer = new byte[1000];
+        using FdLease socket = peer.Borrow();
+        while (true)
+        {
+            LinuxResult<UnixRecvResult> result = UnixSocket.ReceivePacket(socket.Fd, buffer, 0);
+            if (result.IsError && result.Error == LinuxError.TryAgain) return numbers;
+            result.ThrowIfError("receive");
+            numbers.Add(BitConverter.ToInt32(buffer));
         }
     }
 
