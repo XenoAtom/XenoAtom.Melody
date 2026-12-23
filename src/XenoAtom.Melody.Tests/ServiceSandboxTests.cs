@@ -708,6 +708,37 @@ public sealed class ServiceSandboxTests
     }
 
     [TestMethod]
+    public void ProviderThatIsKilled_EndsItsConnections()
+    {
+        using Service service = Start(new());
+        (OwnedFd client, OwnedFd provider) = UnixSocket.SocketPair().ThrowIfError();
+        (OwnedFd waitingClient, OwnedFd waitingProvider) = UnixSocket.SocketPair().ThrowIfError();
+        using (client)
+        using (waitingClient)
+        {
+            // The provider has the first connection. The second one is still in its socket when it ends.
+            using (provider) Assert.AreEqual("", service.Ask("list /tmp", provider));
+            Assert.AreEqual("0", service.Ask("hang"));
+            using (waitingProvider) service.Send("list /tmp", waitingProvider);
+            service.ControlOfService.Dispose(); // System has no copy either.
+            Assert.IsFalse(HasEnded(client, TimeSpan.Zero));
+            Assert.IsFalse(HasEnded(waitingClient, TimeSpan.Zero));
+
+            service.Process.KillGroup();
+
+            Assert.IsTrue(HasEnded(client, s_timeout));
+            Assert.IsTrue(HasEnded(waitingClient, s_timeout));
+        }
+
+        static bool HasEnded(OwnedFd socket, TimeSpan timeout)
+        {
+            using FdLease lease = socket.Borrow();
+            Span<PollFd> descriptors = [new PollFd(lease.Fd, PollEvents.None)];
+            return Poll.Wait(descriptors, timeout).ThrowIfError() == 1 && (descriptors[0].ReturnedEvents & PollEvents.HangUp) != 0;
+        }
+    }
+
+    [TestMethod]
     public void Abort_EndsAProcessThatHangs()
     {
         using Service service = Start(new());
@@ -846,11 +877,17 @@ public sealed class ServiceSandboxTests
 
         internal OwnedFd LogOfService { get; } = logOfService;
 
-        internal string Ask(string request, OwnedFd? descriptor = null)
+        internal void Send(string request, OwnedFd? descriptor = null)
         {
             using FdLease lease = control.Borrow();
             using FdPin? pin = descriptor?.Pin();
             UnixSocket.SendMsg(lease.Fd, Encoding.UTF8.GetBytes(request), pin is null ? [] : [pin.Fd]).ThrowIfError(request);
+        }
+
+        internal string Ask(string request, OwnedFd? descriptor = null)
+        {
+            Send(request, descriptor);
+            using FdLease lease = control.Borrow();
             if (Poll.Wait([new PollFd(lease.Fd, PollEvents.In)], s_timeout).ThrowIfError(request) == 0)
                 Assert.Fail($"No answer to '{request}'. {(Process.TryPollExit(out ProcessExitStatus status) ? $"The process ended: exit code {status.ExitCode}, signal {status.Signal}." : "The process runs.")}");
             using UnixRecvResult answer = UnixSocket.RecvMsg(lease.Fd, _buffer, maxFds: 0, MsgFlags.None).ThrowIfError(request);
