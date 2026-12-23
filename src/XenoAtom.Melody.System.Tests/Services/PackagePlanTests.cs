@@ -198,7 +198,8 @@ public sealed class PackagePlanTests
             string folder = Path.Combine(root, PackageLayout.GetFolder(entry));
             Directory.CreateDirectory(Path.Combine(folder, PackageLayout.AppFolder));
             File.WriteAllText(Path.Combine(folder, ServiceManifest.FileName), Manifest("sample.zone", "1.0.0", ""));
-            Assert.Throws<IOException>(() => PackagePlan.ReadFiles(root, entry), "The program is missing.");
+            Exception missing = Assert.Throws<Exception>(() => PackagePlan.ReadFiles(root, entry), "The program is missing.");
+            Assert.IsTrue(missing is IOException or LinuxException, missing.ToString());
 
             File.WriteAllText(Path.Combine(folder, PackageLayout.AppFolder, "Test.dll"), "code");
             PackageFiles files = PackagePlan.ReadFiles(root, entry);
@@ -216,7 +217,7 @@ public sealed class PackagePlanTests
                 File.WriteAllText(Path.Combine(root, "secret.json"), Manifest("sample.zone", "1.0.0", ""));
                 File.Delete(Path.Combine(folder, ServiceManifest.FileName));
                 File.CreateSymbolicLink(Path.Combine(folder, ServiceManifest.FileName), Path.Combine(root, "secret.json"));
-                Assert.ThrowsExactly<UnauthorizedAccessException>(() => PackagePlan.ReadFiles(root, entry));
+                Assert.AreEqual(LinuxError.TooManySymbolicLinks, Assert.ThrowsExactly<LinuxException>(() => PackagePlan.ReadFiles(root, entry)).Error);
             }
         }
         finally
@@ -260,7 +261,7 @@ public sealed class PackagePlanTests
                 // melody.update owns the folder, and could point System to a file of another service.
                 File.Delete(Path.Combine(root, PackageLayout.GetSetPath(2)));
                 File.CreateSymbolicLink(Path.Combine(root, PackageLayout.GetSetPath(2)), Path.Combine(root, PackageLayout.GetSetPath(3)));
-                Assert.ThrowsExactly<UnauthorizedAccessException>(() => PackagePlan.ReadCurrentSet(root));
+                Assert.AreEqual(LinuxError.TooManySymbolicLinks, Assert.ThrowsExactly<LinuxException>(() => PackagePlan.ReadCurrentSet(root)).Error);
             }
         }
         finally
