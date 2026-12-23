@@ -864,4 +864,13 @@ public sealed class ServiceManagerTests
             await ready.Task.WaitAsync(ManagerHarness.Timeout);
         }
     }
+
+    [TestMethod]
+    [DataRow(3, null, false, "has ended with the exit code 3")]
+    [DataRow(null, 9, false, "was ended by the signal 9 (SIGKILL)")]
+    [DataRow(null, 64, false, "was ended by the signal 64")]
+    [DataRow(null, 9, true, "was killed by the kernel, because the service has reached its memory limit")]
+    [DataRow(null, null, false, "has ended")]
+    public void Exit_IsPartOfASentence(int? exitCode, int? signal, bool hasUsedAllMemory, string text)
+        => Assert.AreEqual(text, new ServiceExit(exitCode, signal, hasUsedAllMemory).ToString());
 }

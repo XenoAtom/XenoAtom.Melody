@@ -52,10 +52,11 @@ internal interface IServiceProcess : IDisposable
 /// <summary>How a process has ended.</summary>
 /// <param name="ExitCode">What <c>Main</c> has returned, or <see langword="null"/> when a signal has ended it.</param>
 /// <param name="Signal">The number of the signal, or <see langword="null"/>.</param>
-internal readonly record struct ServiceExit(int? ExitCode, int? Signal)
+/// <param name="HasUsedAllMemory">Whether the kernel has sent the signal because the service has reached its memory limit.</param>
+internal readonly record struct ServiceExit(int? ExitCode, int? Signal, bool HasUsedAllMemory = false)
 {
     /// <summary>Gets a part of a sentence, such as <c>was ended by the signal 6 (SIGABRT)</c>.</summary>
-    public override string ToString() => Signal is { } signal ? $"was ended by the signal {signal}{GetName(signal)}" : ExitCode is { } code ? $"has ended with the exit code {code}" : "has ended";
+    public override string ToString() => HasUsedAllMemory ? "was killed by the kernel, because the service has reached its memory limit" : Signal is { } signal ? $"was ended by the signal {signal}{GetName(signal)}" : ExitCode is { } code ? $"has ended with the exit code {code}" : "has ended";
 
     private static string GetName(int signal) => signal switch
     {

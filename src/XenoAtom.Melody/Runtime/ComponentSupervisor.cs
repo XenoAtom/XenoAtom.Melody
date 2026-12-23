@@ -797,6 +797,24 @@ public sealed class SupervisedProcess : IDisposable
         using (lease) return PidFd.SendSignal(lease.Fd, SigAbrt).IsSuccess;
     }
 
+    /// <summary>
+    /// Kills all processes of the group at once, also those that the component has started, and removes the group when nothing is left in it. This does not wait. Otherwise the next
+    /// start with the same group removes it.
+    /// </summary>
+    /// <exception cref="IOException">The group cannot be used.</exception>
+    /// <exception cref="UnauthorizedAccessException">The group cannot be changed.</exception>
+    internal void KillGroup()
+    {
+        try
+        {
+            if (CgroupPath is not null) _cgroupManager?.KillAndRemoveCgroup(CgroupPath, TimeSpan.Zero);
+        }
+        catch (TimeoutException)
+        {
+            // They are killed, and the kernel needs a moment to remove them.
+        }
+    }
+
     internal static bool HasCompleteReadinessToken(string text, string generationId)
     {
         string expected = FormatReadinessToken(generationId);
