@@ -10,7 +10,6 @@ namespace XenoAtom.Melody.StorageService.Tests;
 
 /// <summary>The service with its loop and its clients.</summary>
 [TestClass]
-[DoNotParallelize] // CreateMachine belongs to the process.
 public sealed class StorageServiceTests
 {
     private const string Permission = "melody.storage/prepare";
@@ -18,12 +17,6 @@ public sealed class StorageServiceTests
     private readonly FakeMachine _machine = new();
     private readonly FakeDevices _devices = new();
     private readonly ConcurrentQueue<string> _output = [];
-
-    [TestInitialize]
-    public void Initialize() => StorageService.CreateMachine = () => _machine;
-
-    [TestCleanup]
-    public void Cleanup() => StorageService.CreateMachine = static () => new LinuxDiskMachine();
 
     [TestMethod]
     public async Task Disks_AreThoseThatCanHaveData()
@@ -257,7 +250,7 @@ public sealed class StorageServiceTests
     private async Task<TestMachine> StartAsync(DeviceEntry[]? entries = null, TimeProvider? time = null)
     {
         _devices.Entries = entries ?? _machine.Entries;
-        return await TestMachine.StartAsync<StorageService>(new TestMachineOptions { Provide = [_devices], Time = time, Output = _output.Enqueue });
+        return await TestMachine.StartAsync(new TestMachineOptions { Provide = [_devices], Time = time, Output = _output.Enqueue }, context => new StorageService(context, context.Time, context.Melody.Open<IDevices>()) { Machine = _machine });
     }
 
     private void AssertOutput(string text) => Assert.IsTrue(SpinWait.SpinUntil(() => _output.Any(line => line.Contains(text, StringComparison.Ordinal)), TimeSpan.FromSeconds(10)), string.Join('\n', _output));

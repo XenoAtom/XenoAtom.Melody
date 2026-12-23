@@ -40,7 +40,6 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
     // After an error that can pass, such as too many open files.
     private static readonly TimeSpan s_acceptPause = TimeSpan.FromMilliseconds(500);
 
-    private readonly CrashMachine _machine = GetMachine();
     private readonly CrashStore _store = new(context.StateDirectory);
     private readonly CrashRateLimit _limit = new();
     private readonly HashSet<Task> _receiving = [];
@@ -49,17 +48,17 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
     private Task _loaded = Task.CompletedTask;
     private int _readers;
 
-    /// <summary>What the machine tells the service. A test replaces it.</summary>
-    internal static Func<CrashMachine> GetMachine { get; set; } = CrashMachine.Get;
+    /// <summary>Gets what the machine tells the service. A test replaces it.</summary>
+    internal CrashMachine Machine { get => field ??= CrashMachine.Get(); init; }
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
         // First the crashes that wait. They do not need the disk to be received.
-        var receiver = new CrashReceiver(_machine, _store, _limit, context.Time);
+        var receiver = new CrashReceiver(Machine, _store, _limit, context.Time);
         if (context.TakeDescriptor("coredump-socket") is { } listener) context.RunInBackground(stopping => AcceptAsync(listener, receiver, stopping));
         else context.Log.Warn("System gave no coredump socket, so the service does not receive crashes.");
 
-        var kernel = _kernel = new KernelCrashes(_machine.PstoreDirectory, _store);
+        var kernel = _kernel = new KernelCrashes(Machine.PstoreDirectory, _store);
         _loaded = Task.Run(() =>
         {
             TrySynchronize();
@@ -252,7 +251,7 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
     /// <summary>Reads the file of a crashed process and stores what it tells. Not on the loop.</summary>
     private void AddFile(CrashFile kind, string component, int processId, OwnedFd file)
     {
-        (Stream content, DateTimeOffset time) = _machine.OpenFile(file);
+        (Stream content, DateTimeOffset time) = Machine.OpenFile(file);
         using (content)
         {
             (time, TimeSpan? uptime, Guid boot) = Locate(time);
@@ -279,7 +278,7 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
         var report = new CrashReport
         {
             Component = component,
-            GenerationId = uptime is null ? null : _machine.GenerationId,
+            GenerationId = uptime is null ? null : Machine.GenerationId,
             Pid = processId,
             Signal = signal,
             Time = time,
@@ -303,7 +302,7 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
     {
         DateTimeOffset now = context.Time.GetUtcNow(), start = now - TimeSpan.FromMilliseconds(Environment.TickCount64);
         if (time > now) time = now;
-        return time >= start ? (time, time - start, _machine.BootId) : (time, null, Guid.Empty);
+        return time >= start ? (time, time - start, Machine.BootId) : (time, null, Guid.Empty);
     }
 
     private CrashReport ReadDump(Stream content, string component, int processId, DateTimeOffset time, TimeSpan? uptime)
@@ -314,7 +313,7 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
         return new CrashReport
         {
             Component = component,
-            GenerationId = uptime is null ? null : _machine.GenerationId,
+            GenerationId = uptime is null ? null : Machine.GenerationId,
             Pid = processId,
             Uid = notes.Core?.Uid,
             Signal = notes.Core?.Signal?.SignalNumber ?? 0,

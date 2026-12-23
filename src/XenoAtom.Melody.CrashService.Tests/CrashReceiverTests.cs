@@ -38,13 +38,11 @@ public sealed class CrashReceiverTests
     public void Initialize()
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Needs Linux.");
-        CrashService.GetMachine = () => Machine;
     }
 
     [TestCleanup]
     public void Cleanup()
     {
-        CrashService.GetMachine = CrashMachine.Get;
         (CrashReceiver.ReadTimeout, CrashReceiver.ReleaseTimeout) = _timeouts;
         Directory.Delete(_root, recursive: true);
     }
@@ -197,7 +195,7 @@ public sealed class CrashReceiverTests
         CrashReceiver.ReadTimeout = TimeSpan.FromSeconds(4);
         string path = Path.Combine(_root, "test.sock");
         for (int i = 1; i <= 4; i++) _peers.Enqueue(CreatePeer(i, "sample.slow"));
-        await using TestMachine machine = await TestMachine.StartAsync<CrashService>(new TestMachineOptions { Descriptors = new Dictionary<string, OwnedFd> { ["coredump-socket"] = Listen(path) } });
+        await using TestMachine machine = await StartAsync(new TestMachineOptions { Descriptors = new Dictionary<string, OwnedFd> { ["coredump-socket"] = Listen(path) } });
         ICrash crash = machine.Open<ICrash>();
         long start = Stopwatch.GetTimestamp();
         FakeKernel[] slow = [.. Enumerable.Range(0, 4).Select(_ => new FakeKernel(CoreDumpBuilder.BuildCore(x64: true)[..700], keepOpen: true, listener: path))];
@@ -235,7 +233,7 @@ public sealed class CrashReceiverTests
         CrashReceiver.ReadTimeout = TimeSpan.FromSeconds(1);
         string path = Path.Combine(_root, "test.sock"), state = Path.Combine(_root, "state");
         _peers.Enqueue(CreatePeer(1));
-        await using TestMachine machine = await TestMachine.StartAsync<CrashService>(new TestMachineOptions { StateDirectory = state, Descriptors = new Dictionary<string, OwnedFd> { ["coredump-socket"] = Listen(path) } });
+        await using TestMachine machine = await StartAsync(new TestMachineOptions { StateDirectory = state, Descriptors = new Dictionary<string, OwnedFd> { ["coredump-socket"] = Listen(path) } });
         using var kernel = new FakeKernel(CoreDumpBuilder.BuildCore(x64: true)[..700], keepOpen: true, listener: path);
         while (!_peers.IsEmpty) await Task.Delay(5);
         await machine.StopAsync();
@@ -243,6 +241,8 @@ public sealed class CrashReceiverTests
         kernel.WaitForEnd();
         Assert.IsTrue(kernel.IsReleased);
     }
+
+    private Task<TestMachine> StartAsync(TestMachineOptions options) => TestMachine.StartAsync(options, context => new CrashService(context) { Machine = Machine });
 
     [TestMethod]
     public void AGroup_IsFoundByItsNumber()

@@ -20,7 +20,6 @@ internal sealed class StorageService(ServiceContext context, TimeProvider time, 
 {
     private static readonly TimeSpan s_retryDelay = TimeSpan.FromSeconds(1);
 
-    private readonly IDiskMachine _machine = CreateMachine();
     private readonly Watched<DiskInfo[]?> _infos = new(null);
     private readonly SemaphoreSlim _reading = new(1);
     private readonly HashSet<string> _withHiddenData = [];
@@ -29,8 +28,8 @@ internal sealed class StorageService(ServiceContext context, TimeProvider time, 
     private string[] _failures = [];
     private bool _isPreparing;
 
-    /// <summary>Creates what the service needs from the kernel. A test replaces it.</summary>
-    internal static Func<IDiskMachine> CreateMachine { get; set; } = static () => new LinuxDiskMachine();
+    /// <summary>Gets what the service needs from the kernel. A test replaces it.</summary>
+    internal IDiskMachine Machine { get; init; } = new LinuxDiskMachine();
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -84,7 +83,7 @@ internal sealed class StorageService(ServiceContext context, TimeProvider time, 
         try
         {
             DiskList disks = _disks;
-            await Task.Run(() => new DiskPreparer(_machine).PrepareAsync(disks, disk, eraseExisting, item => progress.TryWrite(item), cancellationToken), CancellationToken.None);
+            await Task.Run(() => new DiskPreparer(Machine).PrepareAsync(disks, disk, eraseExisting, item => progress.TryWrite(item), cancellationToken), CancellationToken.None);
             _withHiddenData.Remove(disk.Path);
             await ReadDisksAsync();
             context.Log.Info($"{disk.Path} is ready");
@@ -141,7 +140,7 @@ internal sealed class StorageService(ServiceContext context, TimeProvider time, 
         {
             DeviceEntry[] entries = _devices;
             var failures = new List<string>();
-            _disks = await Task.Run(() => DiskList.Read(entries, _machine, failures.Add));
+            _disks = await Task.Run(() => DiskList.Read(entries, Machine, failures.Add));
             foreach (string failure in failures.Except(_failures)) context.Log.Warn(failure); // Once, and not again with each other device that comes or goes.
             _failures = [.. failures];
 

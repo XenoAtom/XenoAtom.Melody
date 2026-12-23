@@ -21,19 +21,6 @@ internal sealed class FakeDevices : IDisposable
         Directory.CreateDirectory(Modules);
         File.WriteAllText(Path.Combine(Modules, "modules.dep"), "kernel/disk.ko:\nkernel/mouse.ko:\nkernel/hanging.ko:\nkernel/unsigned.ko:\n");
         File.WriteAllText(Path.Combine(Modules, "modules.alias"), "alias test:disk* disk\nalias test:mouse* mouse\nalias test:hanging* hanging\nalias test:unsigned* unsigned\n");
-        DevicesService.GetMachine = _ => new DeviceMachine
-        {
-            SysfsRoot = Sys, DevRoot = Dev, ModulesFolder = Modules, LoadModule = path => Load(path), DriverLimit = DriverLimit,
-            Files = new DeviceNodePolicyApplier((path, mode, uid, gid) =>
-            {
-                // As in the sandbox.
-                if (Path.GetFileName(path) == "null") return LinuxError.ReadOnlyFileSystem;
-                Files[Path.GetRelativePath(Dev, path).Replace('\\', '/')] = $"{Convert.ToString(mode, 8)} {uid}:{gid}";
-                return LinuxResult.Success;
-            }),
-            Events = new UeventMonitor(Kernel.Receive, Kernel.Time),
-            WaitForEventsAsync = Kernel.WaitAsync,
-        };
     }
 
     internal FakeUeventKernel Kernel { get; private set; } = new();
@@ -49,8 +36,11 @@ internal sealed class FakeDevices : IDisposable
 
     internal TimeSpan DriverLimit { get; set; } = TimeSpan.FromSeconds(20);
 
+    /// <summary>Gets what the services have logged.</summary>
+    internal ConcurrentQueue<string> Log { get; } = [];
+
     internal Task<TestMachine> StartAsync(TimeProvider? time = null) =>
-        TestMachine.StartAsync<DevicesService>(new TestMachineOptions { Time = time });
+        TestMachine.StartAsync(new TestMachineOptions { Time = time, Output = Log.Enqueue }, context => new DevicesService(context) { Machine = CreateMachine() });
 
     /// <summary>Adds a device without an event, as one that was there before.</summary>
     /// <param name="path">Its path below <c>/devices</c>.</param>
@@ -86,6 +76,20 @@ internal sealed class FakeDevices : IDisposable
 
     private string Modules => Path.Combine(_root, "modules");
 
+    private DeviceMachine CreateMachine() => new()
+    {
+        SysfsRoot = Sys, DevRoot = Dev, ModulesFolder = Modules, LoadModule = Load, DriverLimit = DriverLimit,
+        Files = new DeviceNodePolicyApplier((path, mode, uid, gid) =>
+        {
+            // As in the sandbox.
+            if (Path.GetFileName(path) == "null") return LinuxError.ReadOnlyFileSystem;
+            Files[Path.GetRelativePath(Dev, path).Replace('\\', '/')] = $"{Convert.ToString(mode, 8)} {uid}:{gid}";
+            return LinuxResult.Success;
+        }),
+        Events = new UeventMonitor(Kernel.Receive, Kernel.Time),
+        WaitForEventsAsync = Kernel.WaitAsync,
+    };
+
     private LinuxResult Load(string path)
     {
         string name = Path.GetFileNameWithoutExtension(path);
@@ -93,9 +97,5 @@ internal sealed class FakeDevices : IDisposable
         return Drivers.TryGetValue(name, out Func<LinuxResult>? load) ? load() : LinuxResult.Success;
     }
 
-    public void Dispose()
-    {
-        DevicesService.GetMachine = DeviceMachine.Get;
-        Directory.Delete(_root, recursive: true);
-    }
+    public void Dispose() => Directory.Delete(_root, recursive: true);
 }

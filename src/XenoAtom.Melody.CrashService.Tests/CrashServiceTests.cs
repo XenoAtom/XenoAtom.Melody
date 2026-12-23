@@ -31,29 +31,10 @@ public sealed class CrashServiceTests
     {
         Directory.CreateDirectory(State);
         Directory.CreateDirectory(Pstore);
-        CrashService.GetMachine = () =>
-        {
-            var machine = new CrashMachine(s_boot, "gen-1") { PstoreDirectory = Pstore };
-            if (LinuxRuntimeInfo.IsSupportedLinuxTarget) return machine;
-
-            // No kernel copies the descriptor, so its number stays the same on its way to the service.
-            return machine with
-            {
-                OpenFile = file =>
-                {
-                    string path = _files[file.DangerousGetRawFd()];
-                    return (File.OpenRead(path), File.GetLastWriteTimeUtc(path));
-                },
-            };
-        };
     }
 
     [TestCleanup]
-    public void Cleanup()
-    {
-        CrashService.GetMachine = CrashMachine.Get;
-        Directory.Delete(_root, recursive: true);
-    }
+    public void Cleanup() => Directory.Delete(_root, recursive: true);
 
     [TestMethod]
     [DataRow(true)]
@@ -311,7 +292,24 @@ public sealed class CrashServiceTests
         Assert.IsEmpty(Directory.GetFiles(Pstore));
     }
 
-    private Task<TestMachine> StartAsync(TimeProvider? time = null) => TestMachine.StartAsync<CrashService>(new TestMachineOptions { StateDirectory = State, Time = time });
+    private Task<TestMachine> StartAsync(TimeProvider? time = null) =>
+        TestMachine.StartAsync(new TestMachineOptions { StateDirectory = State, Time = time }, context => new CrashService(context) { Machine = CreateMachine() });
+
+    private CrashMachine CreateMachine()
+    {
+        var machine = new CrashMachine(s_boot, "gen-1") { PstoreDirectory = Pstore };
+        if (LinuxRuntimeInfo.IsSupportedLinuxTarget) return machine;
+
+        // No kernel copies the descriptor, so its number stays the same on its way to the service.
+        return machine with
+        {
+            OpenFile = file =>
+            {
+                string path = _files[file.DangerousGetRawFd()];
+                return (File.OpenRead(path), File.GetLastWriteTimeUtc(path));
+            },
+        };
+    }
 
     private async Task AddAsync(ICrash crash, CrashFile kind, int processId, byte[] content, string component = "sample.demo", DateTimeOffset? time = null)
     {
