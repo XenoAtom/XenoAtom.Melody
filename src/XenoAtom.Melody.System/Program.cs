@@ -6,14 +6,13 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
-using XenoAtom.Melody.Graphics;
 using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>
 /// Stage 2 CoreCLR entry point for <c>XenoAtom.Melody.System</c>.
-/// It runs the services of the machine, and beside them <see cref="MelodySystemHost"/>, or <see cref="MaintenanceHost"/> in the setup and the rescue mode. PID 1 ends it over the <see cref="SystemLink"/>, or with <c>SIGTERM</c>.
+/// It runs the services of the machine, and beside them <see cref="MaintenanceHost"/> in the setup and the rescue mode. PID 1 ends it over the <see cref="SystemLink"/>, or with <c>SIGTERM</c>.
 /// </summary>
 public static class Program
 {
@@ -48,7 +47,7 @@ public static class Program
     private static async Task<SystemEnd> RunAsync()
     {
         BootConfig bootConfig = BootConfig.LoadFromProcCmdline();
-        string generationId = MelodySystemHost.ReadGenerationIdFromEnvironment();
+        string generationId = Environment.GetEnvironmentVariable("MELODY_GENERATION") is { } id && !string.IsNullOrWhiteSpace(id) ? id.Trim() : "gen-dev";
         BootTarget target = BootTarget.Read(Environment.GetEnvironmentVariable);
         SystemTestCrash.CrashAtStart(bootConfig, generationId, target.IsNormal);
         SystemLink? link = SystemLink.TryOpenInherited();
@@ -58,37 +57,20 @@ public static class Program
 
         // The host uses the services only while it runs.
         SystemServices services = null!;
-        ISystemHost host = target.IsNormal
-            ? new MelodySystemHost(new MelodySystemHostOptions
-            {
-                RunStartupVerification = true,
-                ShowDemoApp = true,
-                LogLandlockDenials = true,
-                RebuildExecutor = compiler is null ? null : compiler.CompileAsync,
-                OnReady = () => services.SetHostReady(),
-            })
-            : new MaintenanceHost(target, Console.Out, (disk, cancellationToken) => services.CreateSetup(bootConfig).RunAsync(disk, cancellationToken), PowerButton.WaitAsync);
+        using SystemLifetime host = target.IsNormal
+            ? new SystemLifetime()
+            : new MaintenanceHost(target, Console.Out, (disk, cancellationToken) => services.CreateSetup(bootConfig).RunAsync(disk, cancellationToken));
         using PosixSignalRegistration? sigTerm = TryRegisterSignal(PosixSignal.SIGTERM, () => host.RequestShutdown());
         using PosixSignalRegistration? sigInt = TryRegisterSignal(PosixSignal.SIGINT, () => host.RequestShutdown());
 
-        // First, so that the log has what happens to the display and the devices.
         services = await SystemServices.StartAsync(bootConfig, generationId, target, compiler, link, host.RequestShutdown).ConfigureAwait(false);
         SystemEnd end = SystemEnd.Failure;
         try
         {
             // The setup mode ends by itself, so nobody could say whether it crashes before that.
             if (target.Disk is null) _ = SystemTestCrash.CrashWhenReadyAsync(bootConfig, generationId, () => services.IsConfirmed, services.KillServices, services.Freeze, host.ShutdownToken);
-            _ = SystemTestCrash.SendSignalsAsync(bootConfig, generationId, SystemTestCrash.SignalDirectory, services.SendSignal, host.ShutdownToken);
-            await SystemTestCrash.HangAtStartAsync(bootConfig, generationId, host.ShutdownToken).ConfigureAwait(false);
-
-            // Vulkan needs about a second to load, and the devices as long to get their drivers. Both have to end: a Vulkan driver that looks for its devices can keep the display from the host.
-            Task preload = target.IsNormal ? Task.Run(DisplaySwapchainFactory.Preload) : Task.CompletedTask;
-            await services.WaitForDevicesAsync(host.ShutdownToken).ConfigureAwait(false);
-            await preload.WaitAsync(host.ShutdownToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-
-            // Nothing else has to work there, and the preparation of a large disk can take longer than PID 1 waits.
-            if (!target.IsNormal) services.SetHostReady();
-            if (compiler is not null && host is MelodySystemHost normalHost) _ = compiler.CompileChangesAsync(() => services.IsConfirmed, normalHost.RequestRestart, host.ShutdownToken);
+            _ = SystemTestCrash.SendSignalsAsync(bootConfig, generationId, SystemTestCrash.SignalDirectory, services.SendSignal, services.LogUsage, host.ShutdownToken);
+            if (compiler is not null) _ = compiler.CompileChangesAsync(() => services.IsConfirmed, generation => host.RequestShutdown(SystemEnd.Restart, generation), host.ShutdownToken);
             end = await RunHostAsync(host).ConfigureAwait(false);
         }
         finally
@@ -100,7 +82,7 @@ public static class Program
         SystemMessage? message = end switch
         {
             // Without a generation, PID 1 chooses one as at the start of the machine.
-            SystemEnd.Restart => new(SystemMessageKind.Restart, host.NextGeneration ?? services.NextGeneration ?? (target.IsNormal ? generationId : null)),
+            SystemEnd.Restart => new(SystemMessageKind.Restart, host.NextGeneration ?? (target.IsNormal ? generationId : null)),
             SystemEnd.Reboot => new(SystemMessageKind.Reboot),
             SystemEnd.PowerOff => new(SystemMessageKind.PowerOff),
             _ => null,
@@ -109,13 +91,13 @@ public static class Program
         return end;
     }
 
-    // An app or a driver that does not end must not keep the machine from being switched off.
-    private static async Task<SystemEnd> RunHostAsync(ISystemHost host)
+    // What does not end must not keep the machine from being switched off.
+    private static async Task<SystemEnd> RunHostAsync(SystemLifetime host)
     {
         Task<SystemEnd> run = host.RunAsync();
         Task tooLate = WaitAsync();
         if (await Task.WhenAny(run, tooLate).ConfigureAwait(false) == run) return await run.ConfigureAwait(false);
-        Log.Error($"{(host is MelodySystemHost ? "The display and the apps do" : "The preparation of the disk does")} not end within {s_hostTimeout.TotalSeconds:0} s.");
+        Log.Error($"This work does not end within {s_hostTimeout.TotalSeconds:0} s: {host.Work}.");
         return host.End;
 
         async Task WaitAsync()

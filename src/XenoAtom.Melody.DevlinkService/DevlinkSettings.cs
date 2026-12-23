@@ -37,7 +37,7 @@ internal sealed record DevlinkSettings(PairingFile? Pairing, IPEndPoint? EndPoin
     private static DevlinkSettings ReadMachine(ServiceContext context)
     {
         using OwnedFd? descriptor = context.TakeDescriptor(PairingFile.DescriptorName);
-        return new DevlinkSettings(descriptor is null ? null : ReadPairing(descriptor), null, FindFramework());
+        return new DevlinkSettings(descriptor is null ? null : ReadPairing(descriptor), null, FindFramework(MelodySharedFrameworkInfo.DefaultFrameworkName));
     }
 
     private static PairingFile ReadPairing(OwnedFd descriptor)
@@ -59,11 +59,11 @@ internal sealed record DevlinkSettings(PairingFile? Pairing, IPEndPoint? EndPoin
         }
     }
 
-    /// <summary>Finds the framework among the assemblies that this process can load. A deployed generation has it in another folder than the image.</summary>
-    private static string FindFramework()
+    /// <summary>Finds a framework of this process. A deployed generation has the one of Melody in another folder than the image.</summary>
+    /// <remarks>.NET lists the file with the dependencies of each framework. The assemblies tell less: a deployed version of this service can bring all of them itself.</remarks>
+    internal static string FindFramework(string name)
     {
-        const string name = $"/{MelodySharedFrameworkInfo.DefaultFrameworkName}/";
-        string? assembly = Array.Find(((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? string.Empty).Split(Path.PathSeparator), static path => path.Contains(name, StringComparison.Ordinal));
-        return Path.GetDirectoryName(assembly) ?? throw new InvalidOperationException($"This process does not run with the framework {MelodySharedFrameworkInfo.DefaultFrameworkName}.");
+        string? dependencies = Array.Find(((string?)AppContext.GetData("APP_CONTEXT_DEPS_FILES") ?? string.Empty).Split(';'), path => Path.GetFileName(path) == $"{name}.deps.json");
+        return Path.GetDirectoryName(dependencies) ?? throw new InvalidOperationException($"This process does not run with the framework {name}.");
     }
 }

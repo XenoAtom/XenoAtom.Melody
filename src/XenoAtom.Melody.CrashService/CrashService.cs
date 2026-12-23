@@ -151,7 +151,7 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
     /// <param name="cancellationToken">Cancels the call, as long as nothing was stored.</param>
     private async Task AddAsync(string component, int processId, Action add, CancellationToken cancellationToken)
     {
-        if (!ComponentManifest.IsValidLogicalName(component)) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "The component has no valid name.");
+        if (!CapabilityGrant.IsValidComponentId(component)) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "The component has no valid name.");
         if (processId <= 0) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "The id of the process has to be positive.");
 
         // The disk can have the other part of the crash.

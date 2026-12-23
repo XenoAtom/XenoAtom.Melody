@@ -142,8 +142,7 @@ public sealed partial class ComponentSupervisor
         const string Program = DotnetRoot + "/dotnet";
         return new ComponentLaunchSpec
         {
-            Grant = new CapabilityGrant(spec.Id, string.Empty, spec.Entry, IsolationProfile.App, NetworkIsolationMode.None, quota, requireLandlock: true,
-                new Dictionary<string, ResolvedDirectoryGrant>(), new Dictionary<string, ResolvedDeviceGrant>(), new HashSet<string>()),
+            Grant = new CapabilityGrant(spec.Id, string.Empty, IsolationProfile.App, quota, requireLandlock: true),
             ExecutablePath = Program,
             Arguments = [Program, $"{folder}/{spec.Entry}"],
             Environment = environment,
@@ -192,7 +191,8 @@ public sealed partial class ComponentSupervisor
                 isManager ? readWrite : LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir));
         }
 
-        foreach (KernelRightDirectory shown in rights.Kernel.Distinct().SelectMany(static right => KernelRights.Get(right).Directories))
+        IEnumerable<KernelRightDirectory> descriptions = devices.SelectMany(static device => device.Descriptions.Concat(device.FindDescriptions())).Distinct().Select(static path => new KernelRightDirectory(path));
+        foreach (KernelRightDirectory shown in rights.Kernel.Distinct().SelectMany(static right => KernelRights.Get(right).Directories).Concat(descriptions))
         {
             LinuxResult<OwnedFd> opened = OpenWithoutLinks(shown.Path, OpenFlags.ReadOnly | OpenFlags.Directory);
             if (opened.IsError && opened.Error == LinuxError.NoSuchFileOrDirectory) continue;

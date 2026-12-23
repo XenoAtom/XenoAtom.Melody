@@ -1,6 +1,6 @@
 ---
 title: "Services 11: display and input leave System"
-status: draft
+status: in-progress
 created: 2026-12-22
 summary: The screen, the keyboard and the pointer become services. The dashboard and the demo become normal apps that show images of their GPU without a copy. System draws nothing, and a crash of the display is only a short pause.
 ---
@@ -25,7 +25,7 @@ flowchart LR
     IN -->|"power button"| SYS["System"]
 ```
 
-There is no window manager yet. A surface fills the screen, the last one created is in front, and `Alt+Tab` brings the next one to the front.
+There is no window manager yet. A surface fills the screen, the last one created is in front, `Alt+Tab` brings the next one to the front, and `Alt+F4` asks the one in front to end.
 
 ## What changes
 
@@ -38,6 +38,10 @@ public interface IDisplay
     [Idempotent] IAsyncEnumerable<ScreenInfo[]> WatchScreensAsync(CancellationToken cancellationToken = default);
     [Idempotent] Task<ImageFormats> GetFormatsAsync(CancellationToken cancellationToken = default);
     Task<ISurface> CreateSurfaceAsync(SurfaceOptions options, CancellationToken cancellationToken = default);
+
+    /// <summary>The surfaces of all apps, the one in front first. Their numbers are for <see cref="CaptureAsync"/>.</summary>
+    [RequiresPermission("capture", PermissionLevel.Sensitive), Idempotent]
+    Task<SurfaceInfo[]> ListSurfacesAsync(CancellationToken cancellationToken = default);
 
     /// <summary>One surface, or everything that is on the screen.</summary>
     [RequiresPermission("capture", PermissionLevel.Sensitive), Idempotent]
@@ -53,7 +57,8 @@ public interface IDisplay
 public interface ISurface : IAsyncDisposable
 {
     /// <summary>Once, and again after <see cref="SurfaceEvent.Resized"/>.</summary>
-    Task AttachImagesAsync(SurfaceImage[] images, CancellationToken cancellationToken = default);
+    /// <returns>The number of the first image. No image gets the number of an earlier one, so a late event is not taken for a new image.</returns>
+    Task<int> AttachImagesAsync(SurfaceImage[] images, CancellationToken cancellationToken = default);
 
     /// <summary>Each frame. The fence says when the GPU has finished the image. Null: it is finished.</summary>
     [OneWay] Task PresentAsync(int image, OwnedFd? rendered, CancellationToken cancellationToken = default);
@@ -63,6 +68,8 @@ public interface ISurface : IAsyncDisposable
 
 public sealed record ScreenInfo(string Name, int Width, int Height, double RefreshRate);
 public sealed record SurfaceOptions(string Title);
+public sealed record SurfaceInfo(int Id, string App, string Title, int Width, int Height, bool HasFocus,
+    long ShownImages = 0, TimeSpan? LastShown = null, string? Way = null);   // For what the old command "inspect" said: how fast an app draws, and why it is slow. "Copied. The image is in shared memory."
 public sealed record ImageFormats(string? RenderNode, FormatModifiers[] DmaBuf, uint[] SharedMemory);   // RenderNode: "226:128"
 public sealed record FormatModifiers(uint Format, ulong[] Direct, ulong[] Composed);
 public sealed record SurfaceImage(ImageMemory Memory, int Width, int Height, uint Format, ulong Modifier, ImagePlane[] Planes);
@@ -79,7 +86,7 @@ public sealed record SurfaceEvent(SurfaceSize? Resized = null, ShownImage? Shown
 public sealed record SurfaceSize(int Width, int Height);
 public sealed record ShownImage(int Image, TimeSpan Time, TimeSpan RefreshTime);
 
-// These four are in InputEvent too, beside the number of the device
+// These four are in InputEvent too, beside the number of the device. It also has PointerMovement? Moved: only the display knows where a mouse has moved the pointer to.
 public sealed record KeyEvent(string Key, int Code, bool IsDown, bool IsRepeat, KeyModifiers Modifiers, string? Text);
 public sealed record PointerEvent(double X, double Y);
 public sealed record ButtonEvent(PointerButton Button, bool IsDown);
@@ -131,7 +138,7 @@ public sealed class JsonRpcOptions                                              
 5. The service ends a surface in one of its methods, with `JsonRpcConnection.Current!.CloseAsync(reason)`. The app then gets this reason.
 6. Only `Task<T>` and `ValueTask<T>` can return an object. Everything else is the error `JRPC011`. Over a transport without `CreateObjectPair`, such as the WebSocket of the PC, the call fails with `-32601`.
 
-In Melody, `ServicePlatform.CreatePair` makes the pair and `ServicePlatform.CreateTransport` opens it. `TestMachine` uses the memory transport, which has both functions too. The analyzers `MEL001` to `MEL008` check an interface with `[MelodyObject]` like a contract.
+In Melody, `ServicePlatform.CreateObjectPair` makes the pair and `ServicePlatform.OpenObject` opens it. `TestMachine` uses the same two functions, whose descriptors are only numbers there, so a crash in a test ends the objects too. The analyzers `MEL001` to `MEL008` check an interface with `[MelodyObject]` like a contract, and the SDK finds the permissions of its methods.
 
 ### The way of a frame
 
@@ -151,7 +158,8 @@ sequenceDiagram
     D-->>A: shown(1), imageFree(0)
 ```
 
-- **The display waits for the fence itself**, with `context.Loop.Watch`, before it takes the image. Until then the old image stays. If it gave an unfinished fence to the kernel, an app that hangs would stop the screen for everybody.
+- **The display waits for the fence itself**, with `context.Loop.Watch`, before it takes the image. It also waits for the fences that the kernel keeps for the buffer, because an app does not have to mention them. Until then the old image stays. If it gave an unfinished fence to the kernel, an app that hangs would stop the screen for everybody.
+- **The images of a surface are shown in their order, each for one refresh at least**, and only while it is in front. So an app that draws all the time gets the speed of the screen, and one that is behind another one soon has no free image and waits.
 - **An image is free when nobody reads it any more:** after the next image is on the screen, and after the GPU of the display has finished with it.
 - An app that does not read its events loses no important one. Pointer movements are merged. After 1,000 events that wait, its surface is closed with `Exhausted`.
 - **Nothing happens when nothing changes.** There is no loop that draws 30 times per second any more.
@@ -175,11 +183,11 @@ For each frame, `FramePlanner` chooses the first way that is possible. It is a f
 
 | Class, in `XenoAtom.Melody.Graphics` | Does |
 | :--- | :--- |
-| `SurfaceStack` | Order, focus, `Alt+Tab`. A surface counts only after its first image, so there is no black moment. |
-| `SurfaceTable` | The images of each client, with the checks and quotas of `ClientSurfaceValidator` and `CompositorSurfaceTable` |
+| `SurfaceStack` | Order, focus, `Alt+Tab`. A surface counts only after its first image, so there is no black moment. After a crash of the display, each app gets its place again, and until the one in front is back, nobody gets the keys. |
+| `SurfaceTable`, `SurfaceImages` | The images of each app and the order in which they are shown, with checks and limits. They replace `ClientSurfaceValidator` and `CompositorSurfaceTable`. |
 | `ScreenCard` | The open card. Imports a dma-buf (`DrmIoctl.ImportPrimeFd`) and makes a framebuffer of it, with modifiers. **The kernel gives the same handle for the same buffer twice**, so it counts the users of each handle. |
-| `DirectImages`, `GpuComposer`, `CpuComposer` | The three ways |
-| `KmsOutput` | As today. The pointer becomes the cursor of the graphics chip (`drmModeSetCursor`, `drmModeMoveCursor`), so moving the mouse costs no frame. |
+| `ScreenCard.TryAddFramebuffer`, `GpuComposer`, `CpuComposer` | The three ways. The CPU reads a memory file with `pread` and never maps it: a page that does not exist would be created and counted for the display. |
+| `CardScreen` | A monitor with its mode and its plane, in place of `KmsOutput`. Every commit brings a fence that is signaled already, because the kernel then ignores the fences that an app can put on its buffer at any time. The pointer becomes the cursor of the graphics chip (`drmModeSetCursor`, `drmModeMoveCursor`), so moving the mouse costs no frame. |
 
 `GpuComposer` uses **`XenoAtom.Graphics`** instead of Vulkan code of its own. It imports the image of an app with `ImportTexture` (`FromDmaBuf`, or `FromLinearDmaBuf` when the device has no modifiers, like llvmpipe). It draws into a buffer of the screen: an exportable texture with a modifier of the plane, or on a device that cannot export, a dumb buffer of the card that is exported with `ExportPrimeFd` and imported as a linear texture. It is loaded at its first use only.
 
@@ -215,7 +223,7 @@ while (!melody.Stopping.IsCancellationRequested)
 
 | | Service | App |
 | :--- | :--- | :--- |
-| Declared by | `[MelodyService]` on a class | `[assembly: MelodyApp("id")]`, and the other attributes on the assembly |
+| Declared by | `[MelodyService]` on a class | `[assembly: MelodyApp("id")]`, and the other attributes on the assembly, except `SetsCondition` |
 | Contracts that it uses | Its constructor | Each `Open<T>()` in its code. The task of the SDK reads them from the assembly (`MethodSpec`). |
 | Project | `<OutputType>MelodyService</OutputType>` | `<OutputType>MelodyApp</OutputType>` |
 | `service.json` | `"provides": […]` | `"kind": "app"`, provides nothing |
@@ -223,14 +231,14 @@ while (!melody.Stopping.IsCancellationRequested)
 | Ends by itself | A failure | Normal with exit code 0: `Stopped` |
 | Crashes | Starts again | Starts again only if it is part of the target. Otherwise `Stopped`, with the reason. |
 
-`ConnectAsync()` takes descriptor 3, answers System from a thread of its own, and cancels `melody.Stopping` when System wants the app to end. In a test, `TestMachine.ConnectApp()` returns the same client.
+`ConnectAsync()` takes descriptor 3, answers System from a thread of its own, and cancels `melody.Stopping` when System wants the app to end. The exception of this token may leave `Main`. In a test, `TestMachine.ConnectAppAsync()` returns the same client, also on a machine without a service: `TestMachine.StartAsync(provide: …)`.
 
 **`XenoAtom.Melody.Surfaces`** is the library that apps use:
 
 | Class | For |
 | :--- | :--- |
 | `AppSurface` | The surface, its size and its events. When the display has restarted, it creates the surface again and attaches the same images. The app only sees `Resized`. |
-| `PixelSwapchain` | Apps that draw with the CPU. Three images in sealed memory files: `BeginAsync()` gives the pixels of a free one, `PresentAsync()` shows it. |
+| `PixelSwapchain` | Apps that draw with the CPU. Three images in sealed memory files: `BeginAsync()` gives the pixels of a free one, `Present()` shows it. |
 | `MelodySwapchain` | Apps that draw with the GPU. A `Swapchain` of `XenoAtom.Graphics`, written like the sample "Share the images with a compositor" of its documentation. |
 
 `MelodySwapchain` chooses the memory: a dma-buf with a modifier from `Direct`, then one from `Composed`, else shared memory. For a software GPU it creates a `VkImage` on a memory file (`VK_EXT_external_memory_host`) and gives it to `WrapTexture`. So the "GPU" draws straight into the shared memory (tried: 1024 × 768, with seals). `AppGraphics.CreateDevice` chooses the adapter of `ImageFormats.RenderNode` and turns on the extensions.
@@ -283,7 +291,8 @@ while (!melody.Stopping.IsCancellationRequested)
 | `DemoAppLauncher`, `DemoAppIpcCodec`, `DemoAppProtocol`, `DemoAppClient` | 1,843 | `ServiceManager`, `ISurface` |
 | `ReadinessSignaler` and the pipe on descriptor 3 | 240 | The control connection |
 | `DefaultPolicyFactory`, `PolicyCatalog`, `CapabilityBroker`, `ComponentManifest`, `MelodyAppManifest`, the folder `/melody/apps` | | `policy.json`, `service.json` |
-| The Vulkan code of `XenoAtom.Melody.Graphics` | 3,773 | `XenoAtom.Graphics` |
+| The Vulkan code of `XenoAtom.Melody.Graphics`, and with it GBM and the OpenGL drivers in the image | 3,773 | `XenoAtom.Graphics` |
+| `XenoAtom.Melody/Input` | 1,047 | `melody.input` |
 
 - `XenoAtom.Melody.Graphics` leaves the shared framework. Only the display service brings it.
 - The checks that the demo app makes of its own sandbox are covered by `A_service_gets_only_what_was_granted` (plan 5).
@@ -292,26 +301,27 @@ while (!melody.Stopping.IsCancellationRequested)
 
 ### From the PC
 
-- `melody.devlink` gets the address `GET /screen.png?surface=<n>&quiet=<ms>`. It calls `WaitUntilQuietAsync` and `CaptureAsync`, and writes the PNG. The writer comes from `PpmToPngConverter` of `XenoAtom.Qmp`.
+- `melody.devlink` gets the address `GET /screen.png?surface=<n>&quiet=<ms>`. It calls `WaitUntilQuietAsync` and `CaptureAsync`, and writes the PNG, one picture at a time. The writer comes from `PpmToPngConverter` of `XenoAtom.Qmp`. A screen that is not quiet after 10 s is taken anyway, with the header `Melody-Quiet: false`.
 - New commands: `melody screenshot [file]`, `melody type <text>`, `melody press <keys>`, `melody click <x> <y>`.
-- The MCP tools `screen_capture`, `screen_key`, `screen_type` and `screen_pointer` use the machine itself. They take QMP only when the machine does not answer, for example during a boot or after a kernel panic, and say so in the answer. On a real machine there is no QMP.
+- The MCP tools `screen_capture`, `screen_key`, `screen_type` and `screen_pointer` use the machine itself. They take QMP only when the machine does not answer, for example during a boot or after a kernel panic, and say so in the answer (`whyQemu`). On a real machine there is no QMP.
+- An agent can hold a key or a button (`down`, `up`, `drag`), so `IInput` gets `SetKeysAsync` and `SetButtonAsync`.
 
 ## Steps
 
-- [ ] 1. **Objects.** `XenoAtom.JsonRpc` 1.1.0 is on NuGet. Here: `MelodyObjectAttribute`, both functions in `ServicePlatform` and in `TestMachine`, the analyzers.
-- [ ] 2. **Contracts and apps.** `Display/IDisplay.cs` and `Input/IInput.cs` in `XenoAtom.Melody.Contracts`. `MelodyAppAttribute`, the other attributes also on an assembly, `MelodyClient.ConnectAsync`, `TestMachine.ConnectApp`. In the SDK and the builder: `MelodyApp`, `"kind": "app"`, contracts from `MethodSpec`. In `ServiceManager`: how an app ends.
-- [ ] 3. **Order and choice:** `SurfaceStack`, `SurfaceTable`, `FramePlanner`, without Linux calls.
-- [ ] 4. **The three ways:** `ScreenCard`, `DirectImages`, `CpuComposer`, `GpuComposer`, the cursor. The Linux tests get `vgem`, `vkms` and the graphics libraries of the image. Delete the old Vulkan code.
-- [ ] 5. **`melody.display`** with `KeepAsync`, `CaptureAsync` and `WaitUntilQuietAsync`.
-- [ ] 6. **`melody.input`** with hot-plug, the power button and the calls for the PC.
-- [ ] 7. **`XenoAtom.Melody.Surfaces`**, then `melody.dashboard` and `melody.demo`.
-- [ ] 8. **System without a screen.** Change the targets, delete everything in the table above, and `test.probe` gets `ShowAsync(color)`, `HideAsync()` and `GetEventsAsync()`.
-- [ ] 9. **From the PC** (after plan 8): the address, the commands, the MCP tools.
-- [ ] 10. **Documents.** New: `doc/02-services/06-display-and-input.md`, with "how to write an app". Rewritten: `doc/01-design/05-graphics-and-runtime.md`. Changed: `01-architecture.md` (processes, projects), `04-capabilities-and-security.md` (who gets input, capture), `06-build-qemu-and-mcp.md`, `07-open-questions.md`, `readme.md` with a new picture.
+- [x] 1. **Objects.** `XenoAtom.JsonRpc` 1.1.0. Here: `MelodyObjectAttribute`, both functions in `ServicePlatform` and in `TestMachine`, the analyzers, the permissions in the SDK.
+- [x] 2. **Contracts and apps.** `Display/IDisplay.cs` and `Input/IInput.cs` in `XenoAtom.Melody.Contracts`. `MelodyAppAttribute`, the other attributes also on an assembly, `MelodyClient.ConnectAsync`, `TestMachine.ConnectAppAsync`. In the SDK and the builder: `MelodyApp`, `"kind": "app"`, contracts from `MethodSpec`. In `ServiceManager`: how an app ends.
+- [x] 3. **Order and choice:** `SurfaceStack`, `SurfaceTable`, `FramePlanner`, without Linux calls.
+- [x] 4. **The three ways:** `ScreenCard`, `CardScreen`, `CpuComposer`, `GpuComposer`, the cursor. The Linux tests get `vgem`, `vkms` and the graphics libraries of the image. The old Vulkan code goes in step 8, because System draws with it until then.
+- [x] 5. **`melody.display`** with `KeepAsync`, `CaptureAsync` and `WaitUntilQuietAsync`.
+- [x] 6. **`melody.input`** with hot-plug, the power button and the calls for the PC.
+- [x] 7. **`XenoAtom.Melody.Surfaces`**, then `melody.dashboard` (`XenoAtom.Melody.Dashboard`) and `melody.demo` (`XenoAtom.Melody.DemoApp`). `PixelSwapchain.Present()` does not wait, so it is no `PresentAsync()`.
+- [x] 8. **System without a screen.** Change the targets, delete everything in the table above, and `test.probe` gets `ShowAsync(color)`, `HideAsync()` and `GetEventsAsync()`.
+- [x] 9. **From the PC** (after plan 8): the address, the commands, the MCP tools.
+- [x] 10. **Documents.** New: `doc/02-services/06-display-and-input.md`, with "how to write an app". Rewritten: `doc/01-design/05-graphics-and-runtime.md`. Changed: `01-architecture.md` (processes, projects), `04-capabilities-and-security.md` (who gets input, capture), `06-build-qemu-and-mcp.md`, `07-open-questions.md`, `readme.md` with a new picture.
 
 ## How it is verified
 
-**On Windows:** every row of the three ways with its reason, the order and the focus, the checks of images (size, stride, format, quota) with the existing tests of `ClientSurfaceValidator`. `AppSurface` and `PixelSwapchain` against a display that a test plays: a slow one, one that restarts, one that refuses. The drawing of the dashboard and of the cube, as today.
+**On Windows:** every row of the three ways with its reason, the order and the focus, the checks of images (size, stride, format, quota) with the cases that the tests of `ClientSurfaceValidator` had. `AppSurface` and `PixelSwapchain` against a display that a test plays: a slow one, one that restarts, one that refuses. The drawing of the dashboard and of the cube, as today.
 
 **On Melody's kernel**, with `vgem` and `vkms`, reading the screen back through its writeback connector:
 
@@ -327,17 +337,16 @@ while (!melody.Stopping.IsCancellationRequested)
 | Test | What it must see |
 | :--- | :--- |
 | `The_dashboard_is_an_app` | `melody.display`, `melody.input` and `melody.dashboard` are `Ready`. The screenshot of QMP equals the one of `CaptureAsync`. |
-| `The_demo_draws_with_Vulkan` | Two captures differ. Prints the frames per second and the time from `PresentAsync` to `Shown`. |
+| `An_app_draws_with_Vulkan_and_is_not_started_again` | Two captures differ. Prints the frames per second and the time from `PresentAsync` to `Shown`. Exit code 0 → `Stopped`. A crash of the demo → `Stopped` with the signal. A crash of the dashboard → it is back. |
 | `Only_the_surface_in_front_gets_the_keys` | Keys from QMP and from `TypeTextAsync`, with `Alt+Tab` between them |
 | `A_crash_of_the_display_is_only_a_pause` | The display is killed four times in a row, so that its next start waits 800 ms. In this time QMP still shows the old picture. Then the demo goes on, with the same process id. |
-| `An_app_that_ends_is_not_started_again` | Exit code 0 → `Stopped`. A crash of the demo → `Stopped` with the signal. A crash of the dashboard → it is back. |
 | `A_machine_without_a_screen_is_fine` | `VmOptions` without a graphics card: the boot is confirmed |
 | `The_PC_sees_and_types` (step 9) | `melody screenshot`, `melody type`, and the same over MCP |
 
-- [ ] All tests pass, with those of the earlier plans. `The_power_button_ends_everything` now goes through `melody.input`, also in `headless`.
-- [ ] `melody.display` uses less than 1 % of one CPU while nothing changes on the screen.
-- [ ] System no longer loads Vulkan or `libdrm`. Its memory before and after, and that of the new processes, are in the document.
-- [ ] `src/XenoAtom.Melody.System` references neither `XenoAtom.Melody.Graphics` nor any `XenoAtom.Interop` package of graphics.
+- [x] All tests pass, with those of the earlier plans. `The_power_button_ends_everything` now goes through `melody.input`, also in `headless`.
+- [x] `melody.display` uses less than 1 % of one CPU while nothing changes on the screen.
+- [x] System no longer loads Vulkan or `libdrm`. Its memory before and after, and that of the new processes, are in the document.
+- [x] `src/XenoAtom.Melody.System` references neither `XenoAtom.Melody.Graphics` nor any `XenoAtom.Interop` package of graphics.
 
 ## Parts for sub-sessions
 

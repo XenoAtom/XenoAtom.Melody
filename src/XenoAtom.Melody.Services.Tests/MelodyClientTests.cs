@@ -6,6 +6,7 @@ using Microsoft.Extensions.Time.Testing;
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
 using XenoAtom.Logging;
+using XenoAtom.Melody.Services.Control;
 using XenoAtom.Melody.Services.Generated;
 
 namespace XenoAtom.Melody.Services.Tests;
@@ -21,7 +22,7 @@ public sealed class MelodyClientTests
         ServiceLoop loop = ServiceLoop.Start("client");
         var platform = new StuckPlatform();
         var host = new ServiceHost(MelodyServiceInfo<CounterService>.Info, loop, new StuckTransport(), platform);
-        var client = new MelodyClient(host, ["test.store", "test.names.v2"]);
+        var client = new MelodyClient(host, new StartInfo("test.counter", "1.0.0", IsDevelopment: false, StateDirectory: null, ["test.store", "test.names.v2"], []));
         Task[] calls = [client.Open<IStore>().ReadAsync(), client.Open<INames>().GetAsync()];
         Assert.HasCount(2, platform.Transports);
 

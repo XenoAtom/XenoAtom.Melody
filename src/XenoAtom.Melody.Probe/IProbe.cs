@@ -3,10 +3,11 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text.Json.Serialization;
+using XenoAtom.Melody.Contracts;
 
 namespace XenoAtom.Melody.Probe;
 
-/// <summary>Does what a bad service does, for the tests of the limits. The image grants nothing to it.</summary>
+/// <summary>Does what a bad service does, for the tests of the limits. The image grants nothing to it, except that it can show something.</summary>
 [MelodyContract("test.probe", 1, Json = typeof(ProbeJson))]
 public interface IProbe
 {
@@ -37,6 +38,18 @@ public interface IProbe
     /// <param name="count">How many messages.</param>
     /// <param name="cancellationToken">Ends the call.</param>
     Task LogAsync(string text, int first, int count, CancellationToken cancellationToken = default);
+
+    /// <summary>Shows a surface with one color, which comes to the front.</summary>
+    /// <param name="color">The color, as <c>0xRRGGBB</c>.</param>
+    /// <param name="cancellationToken">Ends the call.</param>
+    /// <returns>A task that ends when the image is on its way to the display.</returns>
+    Task ShowAsync(int color, CancellationToken cancellationToken = default);
+
+    /// <summary>Ends the surface.</summary>
+    Task HideAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Gets what the surface got since the last call.</summary>
+    Task<SurfaceEvent[]> GetEventsAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>What the kernel says about a process.</summary>
@@ -56,4 +69,6 @@ public sealed record ProbeVersion(string Text, Guid SharedModule);
 [JsonSerializable(typeof(ProbeProcess))]
 [JsonSerializable(typeof(ProbeVersion))]
 [JsonSerializable(typeof(string[]))]
+[JsonSerializable(typeof(SurfaceEvent[]))]
+[JsonSerializable(typeof(ProbePicture))]
 public sealed partial class ProbeJson : JsonSerializerContext;

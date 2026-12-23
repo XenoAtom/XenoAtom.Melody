@@ -299,6 +299,15 @@ public sealed class MelodyDeviceTests
         }
     }
 
+    /// <summary>The process of the test has no framework of Melody, so it looks for the one of .NET.</summary>
+    [TestMethod]
+    public void AFramework_IsFound()
+    {
+        Assert.AreEqual(Path.GetDirectoryName(typeof(object).Assembly.Location), DevlinkSettings.FindFramework("Microsoft.NETCore.App"));
+        InvalidOperationException error = Assert.ThrowsExactly<InvalidOperationException>(() => DevlinkSettings.FindFramework("NETCore.App"));
+        Assert.Contains("NETCore.App", error.Message);
+    }
+
     [TestMethod]
     public async Task Files_AreSentOnce_AndOnlyWithTheRightContent()
     {
@@ -334,6 +343,11 @@ public sealed class MelodyDeviceTests
             ("PUT /files/..%2f..%2fetc%2fpasswd", "400", "64 hexadecimal digits"),
             ($"PUT /files/{hash.ToUpperInvariant()}", "400", "64 hexadecimal digits"),
             ($"PUT /files/{hash}", "411", "Content-Length"),
+            ("POST /screen.png", "405", "with GET"),
+            ("GET /screen.png?surface=-1", "400", "a number of a surface"),
+            ("GET /screen.png?quiet=10001", "400", "10000 at most"),
+            ("GET /screen.png?quiet=1&quiet=2", "400", "10000 at most"),
+            ("GET /screen.png", "404", "melody.display"),
         })
         {
             await using SslStream stream = await machine.ConnectAsync(machine.Key.Certificate);

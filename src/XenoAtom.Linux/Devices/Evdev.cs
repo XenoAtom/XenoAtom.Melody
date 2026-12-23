@@ -108,6 +108,18 @@ public static unsafe class Evdev
     /// <summary>Computes <c>EVIOCGUNIQ(len)</c>.</summary>
     public static uint EviocGUniq(int bufferLength) => LinuxIoctl.IoR(EvdevMagic, 0x08, checked((uint)bufferLength));
 
+    /// <summary>Computes <c>EVIOCGPROP(len)</c> for querying what kind of pointer the device is (<c>INPUT_PROP_*</c>).</summary>
+    /// <exception cref="OverflowException">The buffer length is negative.</exception>
+    public static uint EviocGProp(int bufferLength) => LinuxIoctl.IoR(EvdevMagic, 0x09, checked((uint)bufferLength));
+
+    /// <summary>Computes <c>EVIOCGKEY(len)</c> for querying the keys and buttons that are down.</summary>
+    /// <exception cref="OverflowException">The buffer length is negative.</exception>
+    public static uint EviocGKey(int bufferLength) => LinuxIoctl.IoR(EvdevMagic, 0x18, checked((uint)bufferLength));
+
+    /// <summary>Computes <c>EVIOCGLED(len)</c> for querying the lights that are on.</summary>
+    /// <exception cref="OverflowException">The buffer length is negative.</exception>
+    public static uint EviocGLed(int bufferLength) => LinuxIoctl.IoR(EvdevMagic, 0x19, checked((uint)bufferLength));
+
     /// <summary>Computes <c>EVIOCGBIT(ev, len)</c> for querying supported event bitmasks.</summary>
     /// <exception cref="ArgumentOutOfRangeException">The event type exceeds EV_MAX or the buffer exceeds the ioctl size field.</exception>
     /// <exception cref="OverflowException">The buffer length is negative.</exception>
@@ -141,32 +153,25 @@ public static unsafe class Evdev
 
     /// <summary>Queries the device name into <paramref name="buffer"/> (<c>EVIOCGNAME</c>).</summary>
     /// <returns>Number of bytes written by the kernel (including trailing NUL), or an error.</returns>
-    public static LinuxResult<int> GetName(BorrowedFd fd, Span<byte> buffer)
-    {
-        if (buffer.IsEmpty)
-        {
-            return LinuxError.InvalidArgument;
-        }
-
-        fixed (byte* p = buffer)
-        {
-            return LinuxIoctl.Invoke(fd, EviocGName(buffer.Length), (nint)p);
-        }
-    }
+    public static LinuxResult<int> GetName(BorrowedFd fd, Span<byte> buffer) => Fill(fd, EviocGName(buffer.Length), buffer);
 
     /// <summary>Queries supported event capability bitmask into <paramref name="buffer"/> (<c>EVIOCGBIT</c>).</summary>
-    public static LinuxResult<int> GetEventBits(BorrowedFd fd, EvdevEventType eventType, Span<byte> buffer)
-    {
-        if (buffer.IsEmpty)
-        {
-            return LinuxError.InvalidArgument;
-        }
+    public static LinuxResult<int> GetEventBits(BorrowedFd fd, EvdevEventType eventType, Span<byte> buffer) => Fill(fd, EviocGBit(eventType, buffer.Length), buffer);
 
-        fixed (byte* p = buffer)
-        {
-            return LinuxIoctl.Invoke(fd, EviocGBit(eventType, buffer.Length), (nint)p);
-        }
-    }
+    /// <summary>Queries what kind of pointer the device is, as a bitmask of <c>INPUT_PROP_*</c>, into <paramref name="buffer"/> (<c>EVIOCGPROP</c>).</summary>
+    /// <returns>Number of bytes written by the kernel, or an error.</returns>
+    public static LinuxResult<int> GetProperties(BorrowedFd fd, Span<byte> buffer) => Fill(fd, EviocGProp(buffer.Length), buffer);
+
+    /// <summary>
+    /// Queries the keys and buttons that are down, as a bitmask of their codes, into <paramref name="buffer"/> (<c>EVIOCGKEY</c>).
+    /// The kernel then drops the key events that wait in <paramref name="fd"/>, because the answer already contains them.
+    /// </summary>
+    /// <returns>Number of bytes written by the kernel, or an error.</returns>
+    public static LinuxResult<int> GetKeyState(BorrowedFd fd, Span<byte> buffer) => Fill(fd, EviocGKey(buffer.Length), buffer);
+
+    /// <summary>Queries the lights that are on, as a bitmask of <c>LED_*</c>, into <paramref name="buffer"/> (<c>EVIOCGLED</c>).</summary>
+    /// <returns>Number of bytes written by the kernel, or an error.</returns>
+    public static LinuxResult<int> GetLedState(BorrowedFd fd, Span<byte> buffer) => Fill(fd, EviocGLed(buffer.Length), buffer);
 
     /// <summary>Queries absolute axis parameters for <paramref name="axis"/> (<c>EVIOCGABS</c>).</summary>
     public static LinuxResult<EvdevAbsInfo> GetAbsInfo(BorrowedFd fd, byte axis)
@@ -180,5 +185,11 @@ public static unsafe class Evdev
     {
         var r = LinuxIoctl.Invoke(fd, EviocGrab, grab ? 1 : 0);
         return r.IsError ? r.Error : LinuxResult.Success;
+    }
+
+    private static LinuxResult<int> Fill(BorrowedFd fd, uint request, Span<byte> buffer)
+    {
+        if (buffer.IsEmpty) return LinuxError.InvalidArgument;
+        fixed (byte* p = buffer) return LinuxIoctl.Invoke(fd, request, (nint)p);
     }
 }

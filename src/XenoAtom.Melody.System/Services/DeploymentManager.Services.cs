@@ -70,16 +70,16 @@ internal sealed partial class DeploymentManager
     /// <returns>Why it does not, or <see langword="null"/>.</returns>
     private async Task<string?> StartAsync(Deployment deployment)
     {
-        if (_manager.Plan.Find(deployment.Target) is null)
+        if (_manager.Plan.Find(deployment.Target) is not { } service || (IsApp(service.Id) && !IsDeployed(service.Id) && !_manager.IsInTarget(service.Id)))
         {
-            // It was removed, and the machine is ready without it.
+            // It was removed, and the machine is ready without it. An installed app starts for somebody who wants to use it, and not because another version of it was tried.
             deployment.ReadyAt = Uptime;
         }
         else
         {
             if (await StartOnceAsync(deployment) is { } reason) return reason;
             SetStep(deployment, WatchingStep);
-            if (await WaitAsync(deployment.Failed.Task, deployment.ReadyAt!.Value + WatchTime - Uptime)) return $"It was ready, and then failed: {await deployment.Failed.Task}";
+            if (await WaitAsync(deployment.Down.Task, deployment.ReadyAt!.Value + WatchTime - Uptime) && await deployment.Down.Task is { } failure) return $"It was ready, and then failed: {failure}";
         }
         if (!s_doors.Contains(deployment.Target)) return null;
 
@@ -133,6 +133,8 @@ internal sealed partial class DeploymentManager
 
     private bool IsDeployed(string service) => _manager.Plan.Find(service) is { } entry && !ReferenceEquals(entry, _installed.Plan.Find(service));
 
+    private bool IsApp(string service) => _manager.Plan.Find(service)?.Manifest.Kind == ServiceKind.App;
+
     private string[] GetUsedFolders() => Array.ConvertAll(_manager.Plan.Services, static service => service.Path);
 
     private ServiceState GetState(string service) => _manager.Plan.Find(service) is null ? ServiceState.Stopped : _manager.Explain(service, 0).Status.State;
@@ -145,21 +147,31 @@ internal sealed partial class DeploymentManager
 
     private void OnDown(string service, string reason)
     {
-        if (GetRunning(service) is { IsReady: true } deployment) deployment.Failed.TrySetResult(reason);
+        if (GetRunning(service) is { IsReady: true } deployment && !IsApp(service)) deployment.Down.TrySetResult(reason);
     }
 
     private void OnChanged()
     {
-        if (_running is { IsReady: true } deployment && GetRunning(deployment.Target) is not null && GetState(deployment.Target) == ServiceState.Failed)
+        if (_running is { IsReady: true } deployment && GetRunning(deployment.Target) is not null)
         {
-            deployment.Ended.TrySetResult(_manager.Explain(deployment.Target, 0).LastFailure ?? "It is not started again.");
+            ServiceExplanation now = _manager.Explain(deployment.Target, 0);
 
-            // It is undone now. At once, before anybody ends System because of the failed service.
-            _ = StopAsync(deployment.Target);
+            // An app may end when it has nothing more to do. It closes its connection first, and only the end of its process tells whether it has failed.
+            if (IsApp(deployment.Target) && now.Status.State is not (ServiceState.Ready or ServiceState.Stopping)) deployment.Down.TrySetResult(now.LastFailure);
+            if (now.Status.State == ServiceState.Failed)
+            {
+                deployment.Ended.TrySetResult(now.LastFailure ?? "It is not started again.");
+
+                // It is undone now. At once, before anybody ends System because of the failed service.
+                _ = StopAsync(deployment.Target);
+            }
         }
         CheckTrial();
         CheckDoors();
     }
+
+    /// <summary>Gets whether a deployment changes a service, or has to wait before it does. It can be stopped for a moment then.</summary>
+    internal bool IsReplacing(string service) => (_running is { Kind: DeploymentKind.Service } deployment && deployment.Target == service) || _doorsToRestore.Contains(service);
 
     /// <summary>Gets the deployment whose new version is the service now.</summary>
     private Deployment? GetRunning(string service) => _running is { Kind: DeploymentKind.Service, Since: not null, IsGoingBack: false } deployment && deployment.Target == service ? deployment : null;

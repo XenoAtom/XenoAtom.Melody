@@ -5,6 +5,7 @@
 using System.Text;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Probe;
 
 namespace XenoAtom.Melody.VmTests;
 
@@ -72,6 +73,30 @@ public abstract class VmTest
         await foreach (LogEntry entry in log.QueryAsync(query, cancellationToken)) entries.Add(entry);
         return (true, entries);
     });
+
+    /// <summary>
+    /// Waits until the screen shows an app, which gets the keys then.
+    /// </summary>
+    protected Task<SurfaceInfo> WaitForFrontAsync(MelodyVm vm, string app) => RetryAsync($"{app} in front", async cancellationToken =>
+    {
+        SurfaceInfo[] surfaces = await vm.Open<IDisplay>().ListSurfacesAsync(cancellationToken);
+        return (surfaces.Length > 0 && surfaces[0].App == app && surfaces[0].HasFocus, surfaces.FirstOrDefault()!);
+    });
+
+    /// <summary>
+    /// Gets the state of a service.
+    /// </summary>
+    protected static async Task<ServiceStatus> GetStatusAsync(IServices services, string service, CancellationToken cancellationToken = default) =>
+        (await services.ListAsync(cancellationToken)).Single(status => status.Id == service);
+
+    /// <summary>
+    /// Has System send a signal to a service, or log what the service has used. The machine needs <c>melody.test_crash=service-signals</c>.
+    /// </summary>
+    /// <param name="vm">The machine, with the test image.</param>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="signal"><c>kill</c>, <c>stop</c> or <c>usage</c>.</param>
+    protected static async Task SendSignalAsync(MelodyVm vm, string service, string signal) =>
+        Assert.AreEqual("allowed", await vm.Open<IGrantedProbe>().TryAsync("create", $"{{state}}/{service}.{signal}"));
 
     /// <summary>
     /// Asks services until they give the answer that the test waits for. A service that crashes during the answer is unavailable, and the next call starts it.

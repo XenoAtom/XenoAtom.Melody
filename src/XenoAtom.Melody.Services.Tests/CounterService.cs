@@ -215,7 +215,8 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
     /// <summary>Creates a file. On Windows, it is only the number of a descriptor.</summary>
     internal static OwnedFd CreateFile(string name, int number) => OperatingSystem.IsLinux() ? Files.Create(name) : OwnedFd.CreateForTesting(number, static _ => 0);
 
-    private static string GetName(OwnedFd file) => OperatingSystem.IsLinux() ? Files.GetName(file) : $"{file.DangerousGetRawFd()}";
+    /// <summary>Gets the name of a file, or the number of its descriptor on Windows.</summary>
+    internal static string GetName(OwnedFd file) => OperatingSystem.IsLinux() ? Files.GetName(file) : $"{file.DangerousGetRawFd()}";
 
     private static async void FailLater()
     {

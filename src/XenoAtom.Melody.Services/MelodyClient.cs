@@ -5,24 +5,92 @@
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
 using XenoAtom.Linux.Net;
+using XenoAtom.Logging;
+using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Services.Control;
+using XenoAtom.Melody.Services.Hosting;
 
 namespace XenoAtom.Melody.Services;
 
 /// <summary>
-/// Opens the contracts of other services. A service gets its contracts as parameters of its constructor, so it needs this class only for <see cref="BeginGroup"/>.
+/// Opens the contracts of other services. An app gets it from <see cref="ConnectAsync"/>. A service gets its contracts as parameters of its constructor, so it needs this class only for
+/// <see cref="BeginGroup"/>.
 /// </summary>
-public sealed class MelodyClient
+/// <example>
+/// The program of an app:
+/// <code>
+/// [assembly: MelodyApp("sample.hello")]
+///
+/// await using MelodyClient melody = await MelodyClient.ConnectAsync();
+/// IClock clock = melody.Open&lt;IClock&gt;();
+/// Console.WriteLine(await clock.GetStateAsync());
+/// </code>
+/// </example>
+public sealed class MelodyClient : IAsyncDisposable
 {
-    private readonly ServiceHost _host;
+    /// <summary>The time for an app to end by itself after System is gone.</summary>
+    private static readonly TimeSpan s_endTimeout = TimeSpan.FromSeconds(2);
+
+    private static int s_isConnected;
+
+    private readonly ProcessHost _host;
+    private readonly StartInfo _info;
     private readonly HashSet<string> _contracts;
     private readonly Lock _gate = new();
     private readonly Dictionary<JsonRpcContractInfo, ContractConnection> _connections = [];
     private bool _isClosed;
 
-    internal MelodyClient(ServiceHost host, string[] contracts)
+    internal MelodyClient(ProcessHost host, StartInfo info)
     {
         _host = host;
-        _contracts = [.. contracts];
+        _info = info;
+        _contracts = [.. info.Contracts];
+    }
+
+    /// <summary>
+    /// Gets a token that is cancelled when System wants the program to end. An app then has 5 seconds before its process is killed. The <see cref="OperationCanceledException"/> of the token can
+    /// leave <c>Main</c>: this is a normal end.
+    /// </summary>
+    public CancellationToken Stopping => _host.Stopping;
+
+    /// <summary>Gets the path of the private directory of the service or of the app. The directory exists, and its files stay over restarts and updates.</summary>
+    /// <exception cref="InvalidOperationException">It has no <see cref="UseStateDirectoryAttribute"/>.</exception>
+    public string StateDirectory => _info.StateDirectory ?? throw new InvalidOperationException($"'{_info.Id}' has no state directory. Add the attribute [UseStateDirectory].");
+
+    /// <summary>
+    /// Connects an app with System, which has started its process. The app is ready with this call, so it comes first in <c>Main</c>. A thread of its own then answers System, and what the app writes to
+    /// the <see cref="Console"/> goes to the log.
+    /// </summary>
+    /// <returns>The client. Dispose it at the end of the program.</returns>
+    /// <exception cref="InvalidOperationException">The program was not started by System, or is already connected.</exception>
+    /// <remarks>The process of a service calls <see cref="MelodyHost.RunAsync"/> instead. In a test, the test machine gives such a client.</remarks>
+    public static async Task<MelodyClient> ConnectAsync()
+    {
+        if (Interlocked.Exchange(ref s_isConnected, 1) != 0) throw new InvalidOperationException("The app is already connected. It has one MelodyClient.");
+        OwnedFd socket = MelodyHost.TakeControlSocket()
+            ?? throw new InvalidOperationException("This program is an app of Melody. It does not run on its own: System starts it on a machine. To try it here, run its tests with 'dotnet test'.");
+
+        SystemLog.Start(Console.Out, service: LogServiceWriter.FromEnvironment());
+        Logger console = LogManager.GetLogger("console");
+        Console.SetOut(new LineWriter(line => console.Info(line)));
+        Console.SetError(new LineWriter(line => console.Warn(line)));
+        AppDomain.CurrentDomain.ProcessExit += static (_, _) =>
+        {
+            Console.Out.Flush();
+            Console.Error.Flush();
+            SystemLog.Stop(TimeSpan.FromSeconds(1));
+        };
+        ServiceLoop loop = ServiceLoop.Start("melody");
+        var platform = new MachinePlatform();
+        var host = new AppHost(loop, platform.CreateTransport(loop, socket, UnixSocket.MaxRightsFds), platform);
+        MelodyClient client = await host.ConnectAsync().ConfigureAwait(false);
+        _ = ExitWithSystemAsync(host.Ended);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            // Most apps just wait with the token of Stopping until their end. That is no crash.
+            if (e.ExceptionObject is OperationCanceledException && host.IsStopWanted) Environment.Exit(0);
+        };
+        return client;
     }
 
     /// <summary>
@@ -30,11 +98,11 @@ public sealed class MelodyClient
     /// </summary>
     /// <typeparam name="T">The interface with the <see cref="MelodyContractAttribute"/>.</typeparam>
     /// <returns>The client. Any thread can use it, and it needs no <c>Dispose</c>.</returns>
-    /// <exception cref="InvalidOperationException">The service may not call the contract, because it is not in its constructor, or the machine does not have it.</exception>
+    /// <exception cref="InvalidOperationException">The machine does not have the contract, or a service opens one that is not in its constructor.</exception>
     public T Open<T>() where T : class
     {
         JsonRpcContractInfo<T> contract = JsonRpcContract<T>.Info;
-        if (!_contracts.Contains(GetWireName(contract))) throw new InvalidOperationException(_host.Platform.DescribeMissing(_host.Service.Id, typeof(T), contract));
+        if (!_contracts.Contains(GetWireName(contract))) throw new InvalidOperationException(_host.DescribeMissing(typeof(T), contract));
         return contract.CreateClient(GetConnection(contract));
     }
 
@@ -75,6 +143,18 @@ public sealed class MelodyClient
     /// </summary>
     /// <returns>The group, for a <c>using</c>. No <c>await</c> can be inside.</returns>
     public JsonRpcGroup BeginGroup() => JsonRpcGroup.Begin();
+
+    /// <summary>Closes the connections of an app. Its process has to end then. In a service it does nothing, because the connections end with the service.</summary>
+    /// <returns>A task that ends when the connections are closed.</returns>
+    public ValueTask DisposeAsync() => _host.DisposeClientAsync();
+
+    /// <summary>Ends an app that goes on without System: nobody would stop it anymore.</summary>
+    private static async Task ExitWithSystemAsync(Task<Exception?> ended)
+    {
+        if (await ended.ConfigureAwait(false) is null) return;
+        await Task.Delay(s_endTimeout).ConfigureAwait(false);
+        Environment.Exit(1);
+    }
 
     /// <summary>Gets the name of a contract as in the names of its methods, which contain the major version when it is not 1.</summary>
     internal static string GetWireName(string contract, int version) => version == 1 ? contract : $"{contract}.v{version}";

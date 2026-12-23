@@ -4,6 +4,7 @@
 
 using System.ComponentModel;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
@@ -36,8 +37,12 @@ internal sealed record McpAnswer(string Note, JsonElement Data);
 /// <summary>What failed, and what to do next.</summary>
 internal sealed record McpError(string Note, string Error, string NextStep);
 
-/// <summary>The size of a picture, in whose pixels the pointer is placed.</summary>
-internal sealed record McpScreen(int Width, int Height);
+/// <summary>The size of a picture, in whose pixels the pointer is placed, and how it was taken.</summary>
+internal sealed record McpScreen(
+    int Width,
+    int Height,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? IsQuiet,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WhyQemu);
 
 /// <summary>The tools of the MCP server. Each one calls <see cref="MelodyDevice"/>, as the command of the same purpose does, and gives the same data as its option <c>--json</c>.</summary>
 internal sealed class MelodyMcpTools(McpMachines machines)
@@ -232,29 +237,32 @@ internal sealed class MelodyMcpTools(McpMachines machines)
         RunAsync(device, machine => machine.Open<IServices>().GetBootTraceAsync(cancellationToken), ToolJson.Lines.BootTrace);
 
     [McpServerTool(Name = "screen_capture", ReadOnly = true)]
-    [Description("Takes a picture of the screen of a virtual machine.")]
-    public Task<CallToolResult> CaptureScreenAsync([Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) => RunAsync(device, async machine =>
+    [Description("Takes a picture of the screen, or of the surface of one app. When a virtual machine does not answer, QEMU takes the picture, and 'whyQemu' has the reason.")]
+    public Task<CallToolResult> CaptureScreenAsync(
+        [Description("The 'id' of a surface, also when it is behind another one: contract_call of melody.display/listSurfaces lists them. Leave it out for the screen.")] int? surface = null,
+        [Description("Waits until the screen has not changed for this many milliseconds, for example after screen_type. After 10 seconds it takes the picture anyway, and 'isQuiet' is false.")] int quiet = 0,
+        [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) => RunAsync(device, async machine =>
     {
-        ScreenCapture capture = await machine.CaptureScreenAsync(cancellationToken);
-        CallToolResult result = Give(machine.Name, new McpScreen(capture.Width, capture.Height), ToolJson.Lines.McpScreen);
+        ScreenCapture capture = await machine.CaptureScreenAsync(surface, TimeSpan.FromMilliseconds(Math.Clamp(quiet, 0, 10_000)), cancellationToken);
+        CallToolResult result = Give(machine.Name, new McpScreen(capture.Width, capture.Height, capture.IsQuiet, capture.WhyQemu), ToolJson.Lines.McpScreen);
         result.Content.Add(ImageContentBlock.FromBytes(capture.Png, "image/png"));
         return result;
     });
 
     [McpServerTool(Name = "screen_key", Destructive = true)]
-    [Description("Presses keys of the keyboard of a virtual machine together, and releases them.")]
+    [Description("Presses keys together, and releases them. The app in front gets them.")]
     public Task<CallToolResult> SendKeysAsync(
-        [Description("The keys in the order in which they are pressed, such as [\"ctrl\", \"alt\", \"delete\"], [\"enter\"] or [\"f4\"].")] string[] keys,
+        [Description("The keys in the order in which they are pressed, such as [\"Ctrl\", \"Shift\", \"T\"], [\"Enter\"] or [\"F4\"]. Ctrl+Alt+Delete starts the machine again.")] string[] keys,
         [Description("'tap' presses and releases them. 'down' and 'up' do only one of both.")] KeyAction action = KeyAction.Tap,
         [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) => UseScreenAsync(device, machine => machine.SendKeysAsync(keys, action, cancellationToken));
 
     [McpServerTool(Name = "screen_type", Destructive = true)]
-    [Description("Types a text on the keyboard of a virtual machine, with the keys of a US keyboard.")]
+    [Description("Types a text with the keys of a US keyboard. The app in front gets it.")]
     public Task<CallToolResult> TypeAsync([Description("The text: ASCII, 4096 characters at most.")] string text, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
         UseScreenAsync(device, machine => machine.TypeAsync(text, cancellationToken));
 
     [McpServerTool(Name = "screen_pointer", Destructive = true)]
-    [Description("Uses the pointer of a virtual machine. The places are pixels of the last picture of screen_capture.")]
+    [Description("Uses the pointer. The places are pixels of the last picture of the screen from screen_capture.")]
     public Task<CallToolResult> SendPointerAsync(
         [Description("What it does after it has moved to x and y.")] PointerAction action,
         [Description("The distance from the left.")] int x,
@@ -266,11 +274,8 @@ internal sealed class MelodyMcpTools(McpMachines machines)
         [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
         UseScreenAsync(device, machine => machine.SendPointerAsync(new PointerInput(action, x, y) { Button = button, ToX = toX, ToY = toY, Steps = steps }, cancellationToken));
 
-    private Task<CallToolResult> UseScreenAsync(string? device, Func<MelodyDevice, Task> use) => RunAsync(device, async machine =>
-    {
-        await use(machine);
-        return Tell($"{machine.Name} has got it. screen_capture shows what it does.");
-    });
+    private Task<CallToolResult> UseScreenAsync(string? device, Func<MelodyDevice, Task<string?>> use) => RunAsync(device, async machine =>
+        Tell($"{machine.Name} has got it{(await use(machine) is { } whyQemu ? $", from QEMU in place of Melody ({ToolText.Clean(whyQemu).TrimEnd('.')})" : "")}. screen_capture shows what it does."));
 
     private Task<CallToolResult> RunAsync<T>(string? device, Func<MelodyDevice, Task<T>> run, JsonTypeInfo<T> type) => RunAsync(device, async machine => Give(machine.Name, await run(machine), type));
 

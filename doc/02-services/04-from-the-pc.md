@@ -132,7 +132,7 @@ sample.hello/greet(name: string) -> string
 
 The dash reads the parameters from the standard input. They can also be on the command line, but each shell has its own rules for quotes.
 
-Ctrl+C ends `dotnet run` and removes the service from the machine. Without `--device`, `dotnet run` takes the machine that runs, and asks when there are several.
+Ctrl+C ends `dotnet run` and removes the service from the machine. An [app](01-writing-a-service.md#apps) runs in the same way, and `dotnet run` also ends when the app does. Without `--device`, `dotnet run` takes the machine that runs, and asks when there are several.
 
 ### 5. Change it
 
@@ -183,6 +183,7 @@ System runs the new version from memory, in place of the installed one. In the e
 | What happens | Result |
 | :--- | :--- |
 | The new version is ready within 10 s, and works for 3 s more | Done |
+| It is an app that ends by itself with the exit code 0 | Done. Nothing starts it again |
 | It does not start, or fails within the 3 s | Undone. The result has the reason, the last messages and the crash report |
 | It is `melody.network` or `melody.devlink`, which the PC needs to reach the machine | The PC has to confirm over a new connection within 30 s, which `melody` does by itself. Otherwise, it is undone |
 | The PC sleeps, or somebody pulls the cable | The deployment goes on without the PC, by the same rules |
@@ -191,6 +192,7 @@ System runs the new version from memory, in place of the installed one. In the e
 
 - **Only what has changed is sent.** The machine keeps the files that it has got, and knows each one by its hash.
 - **After the build, it takes about a second.** In a VM on a PC with 32 logical processors, a changed service answered 0.5 to 1.0 s after the call of deploy, and all 8 services of a [new System](#a-new-system) were ready after 1.5 s. While the PC ran other tests as well, it was up to 2.0 s and 2.8 s.
+- **What the old version has [kept](01-writing-a-service.md#file-descriptors)**, the new one gets, and the old one too when it comes back. So the picture stays on the screen while `melody.display` is replaced.
 - **A service that the image does not know** gets what its class asks for. `melody deploy` prints the line that gives it a place in the image, as [above](#5-change-it). [Grants](02-service-manager.md#grants) explains it.
 - **In the rescue mode**, nothing can be deployed. `melody logs` and `melody crashes` work there.
 
@@ -227,10 +229,14 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image.
 | `melody boot` | When each service was asked for, started and ready |
 | `melody contracts`, `melody contracts <contract>` | All contracts, or the methods of one |
 | `melody call <contract>/<method>` | Calls any method. Of a stream, it shows the first 10 values |
+| `melody screenshot [<file>]` | Writes a picture of the screen as a PNG file. `--surface <number>` takes the surface of one app, also behind another one, and `--quiet 200` waits until nothing has changed for 200 ms |
+| `melody type <text>`, `melody press <keys>` | Types a text, or presses keys together, such as `Ctrl+Shift+T`. The app in front gets them |
+| `melody click <x> <y>` | Clicks on a pixel of the screen. `--button right` and `--double` exist too |
 | `melody power off\|reboot` | Stops all services first |
 | `melody vm start\|stop\|reset\|console` | A virtual machine of this PC. `stop` cuts the power only when the machine does not end within 20 seconds. `console` also works when the machine does not answer |
 
 - `--json` gives the data instead of a text.
+- The screen, the keyboard and the pointer work on each machine that has `melody.display` and `melody.input`. While a virtual machine does not answer, for example during a boot or after a kernel panic, QEMU does it instead, and the command says so.
 - A command that changes something claims the machine for 10 minutes. Meanwhile, the commands of somebody else fail and name the owner. `melody release` ends your claim early, and `--force` takes the machine over from somebody else.
 - `melody <command> --help` has all options.
 
@@ -246,7 +252,7 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image.
 }
 ```
 
-It also has the screen, the keyboard and the pointer of a virtual machine. [QMP and MCP](../01-design/06-build-qemu-and-mcp.md#qmp-and-mcp) lists the tools.
+[QMP and MCP](../01-design/06-build-qemu-and-mcp.md#qmp-and-mcp) lists the tools.
 
 ## From a Test or a Program
 

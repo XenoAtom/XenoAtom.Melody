@@ -7,13 +7,14 @@
     <IsAotCompatible>true</IsAotCompatible>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- As in a service. Otherwise .NET compiles what is often used one more time, which took 0.4 s of a processor in the first minute. -->
+    <TieredPGO>false</TieredPGO>
   </PropertyGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="XenoAtom.Melody.System.Tests" />
     <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
-    <ProjectReference Include="..\XenoAtom.Melody.Graphics\XenoAtom.Melody.Graphics.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Services\XenoAtom.Melody.Services.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody.Contracts\XenoAtom.Melody.Contracts.csproj" />
   </ItemGroup>

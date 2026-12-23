@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Security;
@@ -11,6 +12,7 @@ using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Services.Devlink;
+using XenoAtom.Qmp;
 
 namespace XenoAtom.Melody.Remote;
 
@@ -126,6 +128,38 @@ internal sealed class DeviceLink : IDisposable
         if (response.IsSuccessStatusCode) return;
         string text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         throw new MelodyDeviceException($"{_device.Name} does not take a file of {content.Length} bytes: {text}", $"'melody services log melody.devlink --device {_device.Name}' tells more.");
+    }
+
+    /// <summary>Gets a picture of the screen.</summary>
+    /// <param name="surface">The number of a surface, or <see langword="null"/> for the screen.</param>
+    /// <param name="quiet">How long the screen must not have changed before.</param>
+    /// <param name="maxTime">How long it can take.</param>
+    /// <param name="cancellationToken">Ends it.</param>
+    /// <exception cref="MelodyDeviceException">The machine has no picture, or does not answer.</exception>
+    internal async Task<ScreenCapture> GetPictureAsync(int? surface, TimeSpan quiet, TimeSpan maxTime, CancellationToken cancellationToken)
+    {
+        using var time = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        time.CancelAfter(maxTime);
+        var parameters = new List<string>();
+        if (surface is { } number) parameters.Add(string.Create(CultureInfo.InvariantCulture, $"surface={number}"));
+        if (quiet > TimeSpan.Zero) parameters.Add(string.Create(CultureInfo.InvariantCulture, $"quiet={Math.Ceiling(quiet.TotalMilliseconds)}"));
+        try
+        {
+            using HttpResponseMessage response = await _http.GetAsync($"screen.png?{string.Join('&', parameters)}", time.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new MelodyDeviceException($"{_device.Name} gives no picture: {await response.Content.ReadAsStringAsync(time.Token).ConfigureAwait(false)}",
+                    "'melody call melody.display/listSurfaces' lists the surfaces, and 'melody services why melody.display' tells why the display does not run.");
+            }
+            byte[] png = await response.Content.ReadAsByteArrayAsync(time.Token).ConfigureAwait(false);
+            if (!PpmToPngConverter.TryReadPngDimensions(png, out int width, out int height)) throw new InvalidDataException("the picture is not a PNG file");
+            bool? isQuiet = response.Headers.TryGetValues("Melody-Quiet", out IEnumerable<string>? values) ? values.Single() == "true" : null;
+            return new ScreenCapture(width, height, png) { IsQuiet = isQuiet };
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested && exception is HttpRequestException or IOException or InvalidDataException or OperationCanceledException)
+        {
+            throw new MelodyDeviceException($"{_device.Name} gives no picture: {FindRefusal(exception)?.Message ?? $"{Describe(exception)}."}", $"'melody services log melody.devlink --device {_device.Name}' tells more.", exception);
+        }
     }
 
     /// <summary>Finds the innermost reason, in one line.</summary>

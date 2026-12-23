@@ -11,7 +11,7 @@ using XenoAtom.Melody.Services.Control;
 namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>
-/// The descriptors that a service keeps over a crash, with <see cref="IMelodySystem.KeepAsync"/>. Its next process gets them again. After a stop, or when it is not started again, they are closed.
+/// The descriptors that a service keeps over a crash, with <see cref="IMelodySystem.KeepAsync"/>. Its next process gets them again, also when it is another version. After a stop, or when it is not started again, they are closed.
 /// </summary>
 /// <remarks>Everything runs on the loop of the manager.</remarks>
 internal sealed class KeptDescriptors : IDisposable
@@ -49,14 +49,27 @@ internal sealed class KeptDescriptors : IDisposable
     /// <summary>Gets what a service keeps. The descriptors still belong to this object.</summary>
     internal NamedDescriptor[] Get(string service) => _services.TryGetValue(service, out SortedList<string, OwnedFd>? kept) ? [.. kept.Select(static item => new NamedDescriptor(item.Key, item.Value))] : [];
 
-    /// <summary>Closes what the services keep that do not run and will not start by themselves.</summary>
-    /// <param name="services">The state of all services.</param>
-    internal void CloseUnused(ServiceStatus[] services)
+    /// <summary>Closes from now on what no process will get any more.</summary>
+    /// <param name="manager">The services.</param>
+    /// <param name="deployments">What replaces them, or <see langword="null"/>. It has to follow the manager already.</param>
+    internal void Follow(ServiceManager manager, DeploymentManager? deployments)
     {
-        if (_services.Count == 0) return;
-        foreach (ServiceStatus service in services)
+        manager.Changed += Update;
+        if (deployments is not null) deployments.Ended += Update;
+
+        void Update() => CloseUnused(manager.List(), service => deployments?.IsReplacing(service) == true);
+    }
+
+    /// <summary>Closes what the services keep that are gone, or that do not run and will not start by themselves.</summary>
+    /// <param name="services">The state of all services.</param>
+    /// <param name="isReplaced">Tells whether another version of a service comes, or the one from before.</param>
+    internal void CloseUnused(ServiceStatus[] services, Func<string, bool> isReplaced)
+    {
+        foreach ((string id, SortedList<string, OwnedFd> kept) in _services)
         {
-            if (service.State is ServiceState.Stopped or ServiceState.Failed && _services.Remove(service.Id, out SortedList<string, OwnedFd>? kept)) Close(kept);
+            if (Array.Exists(services, service => service.Id == id && service.State is not (ServiceState.Stopped or ServiceState.Failed)) || isReplaced(id)) continue;
+            _services.Remove(id);
+            Close(kept);
         }
     }
 

@@ -7,7 +7,6 @@ using XenoAtom.Linux;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
-using XenoAtom.Melody.Input;
 
 namespace XenoAtom.Melody.Tests;
 
@@ -246,31 +245,6 @@ public sealed class HotplugLossTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
-    public void Input_ADeviceKeepsItsReaderWhenItTookANameDuringTheScan(bool lostRemove)
-    {
-        using var sysfs = new FakeSysfs();
-        var kernel = new FakeUeventKernel();
-        using var monitor = new UeventMonitor(kernel.Receive, kernel.Time) { SubsystemFilter = "input" };
-        var opened = new List<string>();
-        using var input = new InputManager(path => { opened.Add(path); return new EvdevReader(path); });
-        var events = new List<MelodyInputEvent>();
-        monitor.DeviceChanged += change => input.HandleUeventChange(change, events);
-        monitor.EventsLost += _ => monitor.EnumerateSysfsColdplug(["input"], sysfs.Sys);
-        sysfs.AddDevice("input", "old", "input/event1", 13, 65);
-        monitor.EnumerateSysfsColdplug(["input"], sysfs.Sys);
-
-        int processed = ReplaceInputDevice(sysfs, kernel, monitor.PollPendingEvents, lostRemove);
-
-        Assert.AreEqual("/class/input/new", monitor.GetDevices().Single().DevPath);
-        Assert.AreEqual(lostRemove ? 1 : 2, processed, "The unrelated mem message must be filtered out.");
-        CollectionAssert.AreEqual(new[] { "/dev/input/event1", "/dev/input/event1" }, opened);
-        Assert.AreEqual(1, input.DeviceCount);
-        Assert.AreEqual(MelodyInputEventKind.DeviceDisconnected, events.Single().Kind);
-    }
-
-    [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
     public void DeviceManager_ReappliesPolicyToAReusedInputName(bool lostRemove)
     {
         using var sysfs = new FakeSysfs();
@@ -297,16 +271,15 @@ public sealed class HotplugLossTests
         }
     }
 
-    private static int ReplaceInputDevice(FakeSysfs sysfs, FakeUeventKernel kernel, Func<int> poll, bool lostRemove)
+    private static void ReplaceInputDevice(FakeSysfs sysfs, FakeUeventKernel kernel, Func<int> poll, bool lostRemove)
     {
         sysfs.AddDevice("input", "new", "input/event1", 13, 65);
         kernel.Fail(LinuxError.NoBufferSpace);
         kernel.Send("add", "/devices/other", null, subsystem: "mem");
-        int processed = 0;
         if (!lostRemove)
         {
             // The scan sees both devices before their remove and add are read.
-            processed = poll();
+            poll();
             kernel.Send("remove", "/class/input/old", "input/event1", 13, 65);
         }
 
@@ -314,7 +287,7 @@ public sealed class HotplugLossTests
         // device's add can arrive before EAGAIN, so the scan removes the old device but already knows the new one.
         sysfs.RemoveDevice("input", "old");
         kernel.Send("add", "/class/input/new", "input/event1", 13, 65);
-        return processed + poll();
+        poll();
     }
 
     [TestMethod]

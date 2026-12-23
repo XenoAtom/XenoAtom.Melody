@@ -23,8 +23,10 @@
 
   <ItemGroup>
     <Compile Include="..\XenoAtom.Melody.Tests\FakeUeventKernel.cs" Link="FakeUeventKernel.cs" />
+    <Compile Include="..\XenoAtom.Melody.Services.Tests\LoadedModules.cs" Link="LoadedModules.cs" />
     <Compile Include="..\XenoAtom.Melody.Services.Tests\SandboxMachine.cs" Link="SandboxMachine.cs" />
     <Compile Include="..\XenoAtom.Melody.Services.Tests\TestSystem.cs" Link="TestSystem.cs" />
+    <Compile Include="..\XenoAtom.Melody.Services.Tests\UinputDevice.cs" Link="UinputDevice.cs" />
   </ItemGroup>
 
   <!-- The sandbox tests start the service with what it really asks for. -->

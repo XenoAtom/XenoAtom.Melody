@@ -285,8 +285,6 @@ public sealed class IsolatedBuildWorker
         }
 
         var sw = Stopwatch.StartNew();
-        var log = new StringBuilder(1024);
-
         string sourceRoot = Path.GetFullPath(_options.SourceDirectory);
         string projectPath = Path.GetFullPath(Path.Combine(sourceRoot, _options.ProjectRelativePath));
         string canonicalSource = Path.TrimEndingDirectorySeparator(sourceRoot) + Path.DirectorySeparatorChar;
@@ -295,104 +293,99 @@ public sealed class IsolatedBuildWorker
         string nugetConfigPath = string.IsNullOrWhiteSpace(_options.NuGetConfigPath)
             ? Path.Combine(sourceRoot, "NuGet.Config")
             : Path.GetFullPath(_options.NuGetConfigPath);
+        string[] inputs = nugetConfigPath.StartsWith(canonicalSource, comparison)
+            ? [sourceRoot, _options.PackagesFeedDirectory]
+            : [sourceRoot, _options.PackagesFeedDirectory, nugetConfigPath];
 
+        string? installedDir = null;
+        (bool succeeded, string diagnostics) = await RunStepsAsync(async (workDir, runAsync) =>
+        {
+            string stagingDir = Directory.CreateDirectory(Path.Combine(workDir, "output")).FullName;
+            string[] artifacts = ["--artifacts-path", Path.Combine(workDir, "artifacts")];
+            await runAsync("Restore", [.. BuildRestoreArguments(projectPath, nugetConfigPath), .. artifacts], sourceRoot, inputs).ConfigureAwait(false);
+            await runAsync("Build", [.. BuildCompileArguments(projectPath, stagingDir), .. artifacts], sourceRoot, inputs).ConfigureAwait(false);
+            if (ComputeGenerationId() != generationId) throw new InvalidDataException("The sources have changed while they were compiled.");
+
+            // Validates staged outputs, fsyncs, and installs into supervisor-owned gen-<id>.
+            installedDir = _generationStore.StageAndInstallGeneration(generationId, stagingDir, _options.RequiredOutputFiles);
+        }, cancellationToken).ConfigureAwait(false);
+        return new BuildWorkerResult(succeeded, generationId, installedDir, sw.ElapsedMilliseconds, diagnostics);
+    }
+
+    /// <summary>
+    /// Compiles a small program with the SDK and runs it, both as a build runs. It needs no sources and no packages, and nothing of it stays.
+    /// </summary>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Whether it worked, and the bounded output of the steps.</returns>
+    /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
+    internal Task<(bool Succeeded, string Diagnostics)> TestSdkAsync(CancellationToken cancellationToken) => RunStepsAsync(async (workDir, runAsync) =>
+    {
+        _ = GetInstalledSdks(_options.DotnetRoot);
+        string projectDir = Directory.CreateDirectory(Path.Combine(workDir, "project")).FullName;
+        string outputDir = Directory.CreateDirectory(Path.Combine(workDir, "output")).FullName;
+        string projectPath = Path.Combine(projectDir, "SdkTest.csproj"), nugetConfigPath = Path.Combine(projectDir, "NuGet.Config");
+        File.WriteAllText(projectPath, """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <OutputType>Exe</OutputType>
+                <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
+                <UseAppHost>false</UseAppHost>
+                <DisableTransitiveFrameworkReferenceDownloads>true</DisableTransitiveFrameworkReferenceDownloads>
+              </PropertyGroup>
+            </Project>
+            """);
+        File.WriteAllText(nugetConfigPath, "<configuration><packageSources><clear /></packageSources></configuration>");
+        File.WriteAllText(Path.Combine(projectDir, "Program.cs"), "System.Console.WriteLine($\"A new program runs with .NET {System.Environment.Version}.\");");
+
+        string[] common = ["--disable-build-servers", "-m:1", "-p:NuGetAudit=false", "--artifacts-path", Path.Combine(workDir, "artifacts")];
+        await runAsync("Restore", ["restore", projectPath, "--configfile", nugetConfigPath, .. common], projectDir, []).ConfigureAwait(false);
+        await runAsync("Build", ["build", projectPath, "--no-restore", "-c", "Release", "-o", outputDir, "-p:UseSharedCompilation=false", .. common], projectDir, []).ConfigureAwait(false);
+        await runAsync("Run", [Path.Combine(outputDir, "SdkTest.dll")], projectDir, []).ConfigureAwait(false);
+    }, cancellationToken);
+
+    /// <summary>Runs a step with its name, its arguments for <c>dotnet</c>, its working directory and what it can read. It throws when the step fails.</summary>
+    private delegate Task RunStep(string name, IReadOnlyList<string> arguments, string workingDirectory, IReadOnlyList<string> inputs);
+
+    /// <summary>Runs steps that can only write into a folder of their own, which is removed after them.</summary>
+    private async Task<(bool Succeeded, string Diagnostics)> RunStepsAsync(Func<string, RunStep, Task> run, CancellationToken cancellationToken)
+    {
+        var log = new StringBuilder(1024);
         string workRoot = Path.GetFullPath(_options.WorkRootDirectory);
         string workDir = Path.Combine(workRoot, WorkDirectoryPrefix + Guid.NewGuid().ToString("N"));
-        string stagingDir = Path.Combine(workDir, "output");
-
         try
         {
             // What a build has left that did not end by itself, because the power or System was gone.
             foreach (string left in Directory.Exists(workRoot) ? Directory.GetDirectories(workRoot, WorkDirectoryPrefix + "*") : []) Directory.Delete(left, recursive: true);
 
             IReadOnlyDictionary<string, string> env = BuildWorkerEnvironment(workDir);
-            Directory.CreateDirectory(env["HOME"]);
-            Directory.CreateDirectory(env["DOTNET_CLI_HOME"]);
-            Directory.CreateDirectory(env["TMPDIR"]);
-            Directory.CreateDirectory(env["NUGET_PACKAGES"]);
-            Directory.CreateDirectory(env["NUGET_SCRATCH"]);
-            Directory.CreateDirectory(stagingDir);
-
-            string[] inputs = nugetConfigPath.StartsWith(canonicalSource, comparison)
-                ? [sourceRoot, _options.PackagesFeedDirectory]
-                : [sourceRoot, _options.PackagesFeedDirectory, nugetConfigPath];
-
-            // Step 1: Offline locked restore
-            var restoreInvocation = new BuildProcessInvocation(
-                _options.DotnetExecutable,
-                [.. BuildRestoreArguments(projectPath, nugetConfigPath), "--artifacts-path", Path.Combine(workDir, "artifacts")],
-                env,
-                sourceRoot,
-                _options.WorkerUid,
-                _options.WorkerGid,
-                _options.Quota,
-                _options.StepTimeout,
-                _options.MaxDiagnosticBytes)
+            foreach (string name in (string[])["HOME", "DOTNET_CLI_HOME", "TMPDIR", "NUGET_PACKAGES", "NUGET_SCRATCH"]) Directory.CreateDirectory(env[name]);
+            await run(workDir, async (name, arguments, workingDirectory, inputs) =>
             {
-                DotnetRoot = _options.DotnetRoot,
-                ReadOnlyPaths = inputs,
-                WritablePaths = [workDir],
-            };
+                BuildProcessResult result = await _runner.RunAsync(new BuildProcessInvocation(
+                    _options.DotnetExecutable,
+                    arguments,
+                    env,
+                    workingDirectory,
+                    _options.WorkerUid,
+                    _options.WorkerGid,
+                    _options.Quota,
+                    _options.StepTimeout,
+                    _options.MaxDiagnosticBytes)
+                {
+                    DotnetRoot = _options.DotnetRoot,
+                    ReadOnlyPaths = inputs,
+                    WritablePaths = [workDir],
+                }, cancellationToken).ConfigureAwait(false);
 
-            BuildProcessResult restoreResult = await _runner.RunAsync(restoreInvocation, cancellationToken).ConfigureAwait(false);
-            AppendBounded(log, "=== restore ===\n", restoreResult.Output, _options.MaxDiagnosticBytes);
-
-            if (restoreResult.TimedOut || restoreResult.ExitCode != 0)
-            {
-                string reason = restoreResult.TimedOut
-                    ? "Restore step timed out."
-                    : $"Restore step failed with exit code {restoreResult.ExitCode}.";
-                AppendBounded(log, "\n", reason, _options.MaxDiagnosticBytes);
-                return new BuildWorkerResult(false, generationId, null, sw.ElapsedMilliseconds, log.ToString());
-            }
-
-            // Step 2: Offline no-restore build into stagingDir
-            var buildInvocation = new BuildProcessInvocation(
-                _options.DotnetExecutable,
-                [.. BuildCompileArguments(projectPath, stagingDir), "--artifacts-path", Path.Combine(workDir, "artifacts")],
-                env,
-                sourceRoot,
-                _options.WorkerUid,
-                _options.WorkerGid,
-                _options.Quota,
-                _options.StepTimeout,
-                _options.MaxDiagnosticBytes)
-            {
-                DotnetRoot = _options.DotnetRoot,
-                ReadOnlyPaths = inputs,
-                WritablePaths = [workDir],
-            };
-
-            BuildProcessResult buildResult = await _runner.RunAsync(buildInvocation, cancellationToken).ConfigureAwait(false);
-            AppendBounded(log, "\n=== build ===\n", buildResult.Output, _options.MaxDiagnosticBytes);
-
-            if (buildResult.TimedOut || buildResult.ExitCode != 0)
-            {
-                string reason = buildResult.TimedOut
-                    ? "Build step timed out."
-                    : $"Build step failed with exit code {buildResult.ExitCode}.";
-                AppendBounded(log, "\n", reason, _options.MaxDiagnosticBytes);
-                return new BuildWorkerResult(false, generationId, null, sw.ElapsedMilliseconds, log.ToString());
-            }
-
-            if (ComputeGenerationId() != generationId)
-            {
-                AppendBounded(log, "\n", "The sources have changed while they were compiled.", _options.MaxDiagnosticBytes);
-                return new BuildWorkerResult(false, generationId, null, sw.ElapsedMilliseconds, log.ToString());
-            }
-
-            // Step 3: Validate staged outputs, fsync, and install into supervisor-owned gen-<id>.
-            string installedDir = _generationStore.StageAndInstallGeneration(
-                generationId,
-                stagingDir,
-                _options.RequiredOutputFiles);
-
-            return new BuildWorkerResult(true, generationId, installedDir, sw.ElapsedMilliseconds, log.ToString());
+                log.Append($"=== {name} ===\n").Append(result.Output.AsSpan(0, Math.Min(result.Output.Length, _options.MaxDiagnosticBytes))).Append('\n');
+                if (result.TimedOut) throw new TimeoutException($"{name} step timed out.");
+                if (result.ExitCode != 0) throw new InvalidDataException($"{name} step failed with exit code {result.ExitCode}.");
+            }).ConfigureAwait(false);
+            return (true, log.ToString());
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            AppendBounded(log, "\n=== error ===\n", ex.Message, _options.MaxDiagnosticBytes);
-            return new BuildWorkerResult(false, generationId, null, sw.ElapsedMilliseconds, log.ToString());
+            return (false, log.Append(ex.Message).ToString());
         }
         finally
         {
@@ -402,33 +395,6 @@ public sealed class IsolatedBuildWorker
             }
             catch
             {
-            }
-        }
-    }
-
-    private static void AppendBounded(StringBuilder sb, string header, string content, int maxChars)
-    {
-        if (sb.Length >= maxChars)
-        {
-            return;
-        }
-
-        int remaining = maxChars - sb.Length;
-        if (header.Length <= remaining)
-        {
-            sb.Append(header);
-            remaining -= header.Length;
-        }
-
-        if (!string.IsNullOrEmpty(content) && remaining > 0)
-        {
-            if (content.Length <= remaining)
-            {
-                sb.Append(content);
-            }
-            else
-            {
-                sb.Append(content.AsSpan(0, remaining));
             }
         }
     }
@@ -627,17 +593,10 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
 
     internal static ComponentLaunchSpec CreateConfinementSpec(BuildProcessInvocation invocation)
     {
-        var directories = new Dictionary<string, ResolvedDirectoryGrant>(StringComparer.Ordinal);
-        for (int i = 0; i < invocation.WritablePaths.Count; i++)
-        {
-            string name = "output-" + i;
-            directories.Add(name, new ResolvedDirectoryGrant(name, invocation.WritablePaths[i], DirectoryRights.ReadWrite, true, true));
-        }
         return new ComponentLaunchSpec
         {
-            Grant = new CapabilityGrant("build-worker", "build", "Build.dll", IsolationProfile.BuildWorker,
-                NetworkIsolationMode.None, invocation.Quota, true, directories,
-                new Dictionary<string, ResolvedDeviceGrant>(), new HashSet<string>()),
+            Grant = new CapabilityGrant("build-worker", "build", IsolationProfile.BuildWorker, invocation.Quota, requireLandlock: true,
+                [.. invocation.WritablePaths.Select(static path => new DirectoryGrant(path, DirectoryRights.ReadWrite))]),
             ExecutablePath = invocation.ExecutablePath,
             Arguments = [invocation.ExecutablePath, .. invocation.Arguments],
             Environment = invocation.Environment,

@@ -19,4 +19,16 @@ public interface IGrantedProbe
     /// <param name="cancellationToken">Ends the call.</param>
     /// <returns>The ids of the services.</returns>
     Task<string[]> ListServicesAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Takes a picture with <c>melody.display</c>. A PC cannot do that itself, because the picture is a descriptor.</summary>
+    /// <param name="surface">The number of the surface, or <see langword="null"/> for the screen.</param>
+    /// <param name="cancellationToken">Ends the call.</param>
+    /// <returns>The picture, or <see langword="null"/> if there is no such surface, or no screen.</returns>
+    Task<ProbePicture?> CaptureAsync(int? surface, CancellationToken cancellationToken = default);
 }
+
+/// <summary>What a picture shows, small enough for a message.</summary>
+/// <param name="Width">The width in pixels.</param>
+/// <param name="Height">The height in pixels.</param>
+/// <param name="Hash">The SHA-256 of the red, green and blue bytes of all pixels.</param>
+public sealed record ProbePicture(int Width, int Height, string Hash);

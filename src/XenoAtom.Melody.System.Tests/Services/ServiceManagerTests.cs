@@ -278,6 +278,91 @@ public sealed class ServiceManagerTests
     }
 
     [TestMethod]
+    [DataRow(true, DisplayName = "In the order of a machine")]
+    [DataRow(false, DisplayName = "The end of the connection is not seen")]
+    public async Task App_MayEndByItself(bool isSeen)
+    {
+        await using var harness = new ManagerHarness(App("app"));
+        await harness.RunAsync(static manager => manager.StartTarget("test"));
+        Assert.AreEqual(ServiceState.Ready, await harness.GetStateAsync("app"));
+        if (isSeen) await harness.ProcessAsync("app", static process => process.Disconnect(null));
+        await harness.ProcessAsync("app", static process => process.EndWithoutDisconnect(exitCode: 0));
+        Assert.AreEqual(ServiceState.Stopped, await harness.GetStateAsync("app"));
+        Assert.IsNull((await harness.ExplainAsync("app")).LastFailure);
+        Assert.AreEqual("down app: It has ended by itself.", harness.Events[^1]);
+
+        // It stays so, until somebody wants it again. This is no restart after a failure.
+        await harness.AdvanceAsync(100);
+        Assert.AreEqual(1, harness.Launcher.Count("app"));
+        await await harness.RunAsync(static manager => manager.StartAsync("app", "developer"));
+        Assert.AreEqual((ServiceState.Ready, 0), ((await harness.GetStatusAsync("app")).State, (await harness.GetStatusAsync("app")).Restarts));
+    }
+
+    [TestMethod]
+    public async Task App_ThatEndsBeforeItIsReady_EndsTheStart()
+    {
+        await using var harness = new ManagerHarness(App("app"));
+        harness.Launcher.Prepare = static process => process.OnStart = FakeProcess.Never;
+        Task first = await harness.RunAsync(static manager => manager.StartAsync("app", "first"));
+        await harness.ProcessAsync("app", static process => process.End(exitCode: 0));
+        Assert.AreEqual("It has ended by itself.", await GetFailureAsync(first));
+        Assert.AreEqual(ServiceState.Stopped, await harness.GetStateAsync("app"));
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task AppThatFails_StartsAgainOnlyInItsTarget(bool isInTarget)
+    {
+        var plan = new BootPlan
+        {
+            DefaultTarget = "test",
+            Targets = new() { ["test"] = new PlannedTarget { Services = isInTarget ? ["app"] : [] }, ["other"] = new PlannedTarget { Services = ["app"] } },
+            Services = [App("app")],
+        };
+        await using var harness = new ManagerHarness(plan, new FixedRandom(0.5));
+        await harness.RunAsync(static manager => manager.StartTarget("test"));
+        await await harness.RunAsync(static manager => manager.StartAsync("app", "developer"));
+        await harness.ProcessAsync("app", static process => process.End(signal: 11));
+        Assert.AreEqual(isInTarget ? ServiceState.Backoff : ServiceState.Stopped, await harness.GetStateAsync("app"));
+        Assert.AreEqual("The process was ended by the signal 11 (SIGSEGV).", (await harness.ExplainAsync("app")).LastFailure);
+        await harness.AdvanceAsync(1);
+        Assert.AreEqual(isInTarget ? 2 : 1, harness.Launcher.Count("app"));
+
+        // The same for one that cannot even be created.
+        harness.Launcher.Prepare = static _ => throw new IOException("no memory");
+        await harness.RunAsync(static manager => { _ = manager.StopAsync("app"); });
+        Task started = await harness.RunAsync(static manager => manager.StartAsync("app", "developer"));
+        Assert.AreEqual("no memory", await GetFailureAsync(started));
+        Assert.AreEqual(isInTarget ? ServiceState.Backoff : ServiceState.Stopped, await harness.GetStateAsync("app"));
+    }
+
+    [TestMethod]
+    public async Task AppThatEnds_WhileSomebodyStartsIt_StartsAgain()
+    {
+        await using var harness = new ManagerHarness(App("app"));
+        await harness.RunAsync(static manager => manager.StartTarget("test"));
+        await harness.ProcessAsync("app", static process => process.Disconnect(null));
+        Assert.AreEqual(ServiceState.Stopping, await harness.GetStateAsync("app"));
+        Task second = await harness.RunAsync(static manager => manager.StartAsync("app", "developer"));
+        await harness.ProcessAsync("app", static process => process.EndWithoutDisconnect(exitCode: 0));
+        await second.WaitAsync(ManagerHarness.Timeout);
+        Assert.AreEqual(2, harness.Launcher.Count("app"));
+    }
+
+    [TestMethod]
+    public async Task AppThatDoesNotEnd_AfterItHasClosedItsConnection_IsAFailure()
+    {
+        await using var harness = new ManagerHarness(App("app"));
+        await harness.RunAsync(static manager => manager.StartTarget("test"));
+        await harness.ProcessAsync("app", static process => process.Disconnect(null));
+        await harness.AdvanceAsync(3);
+        CollectionAssert.AreEqual(new[] { "launch app", "kill app" }, harness.Launcher.Journal);
+        Assert.AreEqual("It has closed its connection to System, and its process did not end.", (await harness.ExplainAsync("app")).LastFailure);
+        Assert.AreEqual(ServiceState.Backoff, await harness.GetStateAsync("app"));
+    }
+
+    [TestMethod]
     public async Task Launch_ThatThrows_IsAFailure()
     {
         await using var harness = new ManagerHarness(Service("a"));
