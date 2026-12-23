@@ -539,6 +539,19 @@ public sealed class ServiceSandboxTests
     }
 
     [TestMethod]
+    public void ServiceStarts_WhenSystemHasMoreOpenFilesThanTheServiceMayHave()
+    {
+        const int Limit = 100;
+        OwnedFd[] open = [.. Enumerable.Range(0, 4 * Limit).Select(static _ => MemFd.Create("open"u8).ThrowIfError())];
+        try
+        {
+            using Service service = Start(new(), limits: new() { MemoryMiB = 128, OpenFiles = Limit });
+            StringAssert.Matches(service.Ask("read /proc/self/limits"), new($@"Max open files +{Limit} +{Limit} "));
+        }
+        finally { foreach (OwnedFd file in open) file.Dispose(); }
+    }
+
+    [TestMethod]
     public void NextStart_RemovesTheGroupOfThePreviousInstance()
     {
         using Service previous = Start(new());
