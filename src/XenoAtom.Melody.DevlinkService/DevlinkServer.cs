@@ -10,12 +10,15 @@ using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
+using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using XenoAtom.Melody.Services.Devlink;
 
@@ -36,6 +39,9 @@ internal sealed class DevlinkServer
 
     private const int MaxContractLength = 200;
 
+    /// <summary>How much of a connection waits in memory. Without a limit of its own it would be 1 MiB, also for somebody who has not shown a key.</summary>
+    private const int MaxReadBuffer = 128 * 1024;
+
     private static readonly TimeSpan s_handshakeTimeout = TimeSpan.FromSeconds(5);
 
     // Finds a PC that sleeps or has lost its cable. The PC does the same with the machine.
@@ -48,6 +54,7 @@ internal sealed class DevlinkServer
     private readonly RefusalLog _refusals;
     private readonly CancellationTokenSource _stopping = new();
     private readonly X509Certificate2 _certificate;
+    private readonly SslStreamCertificateContext _certificateContext;
     private readonly WebApplication _app;
     private int _openContracts;
 
@@ -64,10 +71,12 @@ internal sealed class DevlinkServer
         _log = log;
         _refusals = new RefusalLog(log);
         _certificate = settings.Pairing.CreateCertificate();
+        _certificateContext = SslStreamCertificateContext.Create(_certificate, additionalCertificates: null, offline: true); // Once, and not for each stranger.
 
         // Without the configuration of the environment, which could open another door.
         WebApplicationBuilder builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
         builder.WebHost.UseKestrelCore().ConfigureKestrel(Configure);
+        builder.Services.Configure<SocketTransportOptions>(static options => options.MaxReadBufferSize = MaxReadBuffer);
         _app = builder.Build();
         _app.UseWebSockets();
         _app.Run(HandleAsync);
@@ -99,6 +108,8 @@ internal sealed class DevlinkServer
     private void Configure(KestrelServerOptions options)
     {
         options.AddServerHeader = false;
+        // The gate counts a connection that has lost its place no longer, but its socket needs a moment to close. A WebSocket does not count here.
+        options.Limits.MaxConcurrentConnections = ConnectionGate.MaxProven + ConnectionGate.MaxUnproven;
         options.Limits.MaxRequestBodySize = FileStore.MaxFileLength;
         options.Limits.MaxRequestLineSize = 2 * 1024;
         options.Limits.MaxRequestHeadersTotalSize = 16 * 1024;
@@ -117,7 +128,7 @@ internal sealed class DevlinkServer
 
     private SslServerAuthenticationOptions CreateTlsOptions(BaseConnectionContext connection) => new()
     {
-        ServerCertificate = _certificate,
+        ServerCertificateContext = _certificateContext,
         EnabledSslProtocols = SslProtocols.Tls13,
         ClientCertificateRequired = true,
         // A connection that resumes an earlier one would not show its certificate.
@@ -146,6 +157,12 @@ internal sealed class DevlinkServer
     {
         try
         {
+            if (ConnectionGate.IsOverLimit(context.Features.GetRequiredFeature<IConnectionItemsFeature>().Items))
+            {
+                context.Response.Headers.Connection = "close";
+                await AnswerAsync(context, StatusCodes.Status503ServiceUnavailable, $"This PC has {ConnectionGate.MaxProven} open connections, and more are not possible. Close some of the tools that use this machine.").ConfigureAwait(false);
+                return;
+            }
             await (context.Request.Path.Value!.Split('/') switch
             {
                 ["", "rpc", { Length: > 0 and <= MaxContractLength } contract] => OpenContractAsync(context, contract),
@@ -168,15 +185,15 @@ internal sealed class DevlinkServer
 
     private async Task OpenContractAsync(HttpContext context, string contract)
     {
-        if (!context.WebSockets.IsWebSocketRequest)
-        {
-            await AnswerAsync(context, StatusCodes.Status400BadRequest, "A contract is opened with a WebSocket.").ConfigureAwait(false);
-            return;
-        }
         int version = 1;
         if (context.Request.Query.TryGetValue("version", out var text) && (!int.TryParse(text, out version) || version < 1))
         {
             await AnswerAsync(context, StatusCodes.Status400BadRequest, "The version of a contract is a number from 1 on.").ConfigureAwait(false);
+            return;
+        }
+        if (!context.WebSockets.IsWebSocketRequest)
+        {
+            await AnswerAsync(context, StatusCodes.Status400BadRequest, "A contract is opened with a WebSocket.").ConfigureAwait(false);
             return;
         }
 

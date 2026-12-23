@@ -168,6 +168,28 @@ public sealed class MelodyDeviceTests
     }
 
     [TestMethod]
+    public async Task TooManyConnectionsWithTheKey_AreAnErrorThatTellsIt()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: new Echo());
+        var streams = new List<SslStream>();
+        try
+        {
+            for (int i = 0; i < ConnectionGate.MaxProven; i++) streams.Add(await machine.ConnectAsync(machine.Key.Certificate));
+            await WaitAsync(() => machine.Server.Gate.Counts == (0, ConnectionGate.MaxProven));
+            JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Device.Open<IEcho>().EchoAsync("one more"));
+            Assert.AreEqual(JsonRpcErrorCodes.Exhausted, exception.Code);
+            Assert.StartsWith("test-vm has too many open connections.", exception.Message);
+            await WaitAsync(() => machine.Server.Gate.Counts == (0, ConnectionGate.MaxProven));
+        }
+        finally
+        {
+            foreach (SslStream stream in streams) await stream.DisposeAsync();
+        }
+        await WaitAsync(() => machine.Server.Gate.Counts == (0, 0));
+        Assert.AreEqual("again", await machine.Device.Open<IEcho>().EchoAsync("again"));
+    }
+
+    [TestMethod]
     public async Task TheReason_WhyAServiceEndsTheConnection_ReachesThePC()
     {
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: new Echo());

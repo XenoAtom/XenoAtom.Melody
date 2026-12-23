@@ -98,7 +98,7 @@ internal sealed class DeviceLink : IDisposable
                 webSocket.Dispose();
                 if (FindRefusal(exception) is { } refusal) throw refusal;
                 if (webSocket.HttpStatusCode == HttpStatusCode.ServiceUnavailable)
-                    throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"{_device.Name} has too many open contracts. Close some of the programs that use it.");
+                    throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"{_device.Name} has too many open connections. Close some of the programs that use it.");
                 if (webSocket.HttpStatusCode is not 0) throw new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, $"{_device.Name} does not accept a WebSocket for {contract} {version}: HTTP status {(int)webSocket.HttpStatusCode}.");
 
                 _lastFailure = Describe(exception);
