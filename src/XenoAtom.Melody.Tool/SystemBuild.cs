@@ -14,7 +14,7 @@ internal static class SystemBuild
 
     /// <summary>Builds System and the services of the image with the builder command <c>generation</c>.</summary>
     /// <param name="folder">A folder in the sources.</param>
-    /// <param name="tell">Gets each line that the build writes.</param>
+    /// <param name="tell">Gets each line that the build writes, except its errors, which are in the exception.</param>
     /// <param name="cancellationToken">Ends the build.</param>
     /// <returns>The folder to deploy.</returns>
     /// <exception cref="MelodyDeviceException">There are no sources, or the build has failed.</exception>
@@ -69,10 +69,10 @@ internal static class SystemBuild
             {
                 last.Enqueue(line.Data);
                 if (last.Count > MaxLines) last.Dequeue();
-                // The compiler writes each error twice.
                 string text = line.Data.Trim();
-                if (text.Contains(": error ", StringComparison.Ordinal) && errors.Count < MaxLines && !errors.Contains(text)) errors.Add(text);
-                tell(line.Data);
+                if (!text.Contains(": error ", StringComparison.Ordinal)) tell(line.Data);
+                // The compiler writes each error twice.
+                else if (errors.Count < MaxLines && !errors.Contains(text)) errors.Add(text);
             }
         }
     }

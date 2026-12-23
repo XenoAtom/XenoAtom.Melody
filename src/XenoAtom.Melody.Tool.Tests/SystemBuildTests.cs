@@ -68,7 +68,9 @@ public sealed class SystemBuildTests
     public async Task ErrorOfTheBuild_IsTold()
     {
         File.WriteAllText(Path.Combine(Builder, "Program.cs"), "#warning Not this one\nint number = \"text\";\nreturn number + missing;\n");
-        MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => SystemBuild.RunAsync(_root, static _ => { }, TestContext.CancellationToken));
+        var told = new List<string>();
+        MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => SystemBuild.RunAsync(_root, line => { lock (told) told.Add(line); }, TestContext.CancellationToken));
+        Assert.IsFalse(told.Any(static line => line.Contains("error CS")), "The person at the PC would read each error twice.");
         string[] lines = exception.Message.Split('\n');
         Assert.HasCount(3, lines, exception.Message);
         Assert.AreEqual("System was not built. The machine runs as before.", lines[0]);
