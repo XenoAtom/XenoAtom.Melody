@@ -176,6 +176,22 @@ The key of the PC and the machines that it knows are in `%LOCALAPPDATA%\XenoAtom
 
 In QEMU, port 7700 of the machine is a port of `127.0.0.1` on the PC, so nobody else in its network can try it.
 
+## Installed Packages
+
+A [package](../02-services/05-packages-and-updates.md) brings a service that the image does not contain. It runs in the same sandbox as a service of the image, with the rights that its own `service.json` asks for and nothing that the service of the image had.
+
+| Layer | Rule |
+| :--- | :--- |
+| Source | The signature of nuget.org names the owners of the package. The image trusts an owner with a level (`[TrustedOwner]`); a development image also takes unsigned packages from the paired PC, unless `melody.update:strict` is 1 |
+| Rights | `RightLevels` gives each right a level, and is the only place that does. A right above `Normal` needs the word of a person, and one above the level of the owner is refused. A new version that asks for more asks again |
+| Reader | `melody.update` reads what comes from outside, without root, and checks the signature before anything else of the file |
+| System | It believes no result of `melody.update` that it can check itself: it reads each `service.json` without following a link, computes the rights again, checks the source against the image, the signature of an image, and refuses `pc` in a release image |
+| User | Each package has a user of its own, 1,000,000 + its number. One that takes the place of a service of the image keeps that user, and so its data |
+| Start | No package runs in `setup` or `rescue`, nor replaces `melody.update`, `melody.network`, `melody.devlink` or a service that the target requires |
+
+> [!WARNING]
+> A package that takes `melody.update` over can install other packages in the name of an owner that the image trusts, up to the level of this owner. It cannot give them more, and cannot write an image that the image keys have not signed.
+
 ## IPC: Safe Baseline, Then Shared Memory
 
 Start with bounded `SOCK_SEQPACKET` requests and `SCM_RIGHTS`. Small copied control messages are simpler than a shared-memory protocol and avoid per-byte stream framing. Add shared rings for measured high-volume traffic, not every service call.

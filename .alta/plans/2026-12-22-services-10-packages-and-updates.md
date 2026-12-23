@@ -232,7 +232,7 @@ A new image whose network does not work is therefore abandoned like one that cra
 - [x] 4. **`XenoAtom.Melody.UpdateService`.** Check, extract, sets, and deleting versions that no set names.
 - [ ] 5. **Images.** `commandLine` in `image.json`, a source for `WriteOtherAsync` made of three descriptors, `sign` in the builder, `InstallImageAsync`, `ConfirmAsync`, `RollBackImageAsync`.
 - [x] 6. **Tools:** the commands and the MCP tools.
-- [ ] 7. **Two major versions** in `BootPlanBuilder`, in the broker, and in the sample.
+- [x] 7. **Two major versions** in `BootPlanBuilder`, in the broker, and in the sample. A grant covers all major versions of a contract; in each one, a service gets only what it asks for there, at the level of that version.
 - [ ] 8. **Documents.** New: `doc/02-services/05-packages-and-updates.md` (package, trust, rights, sets, update of an image, the rule for data). Changed: the guide of plan 4 (packing), `02-boot-and-self-hosting.md`, `04-capabilities-and-security.md`, `readme.md`.
 
 ## How it is verified
@@ -241,18 +241,18 @@ A new image whose network does not work is therefore abandoned like one that cra
 
 A helper of the tests writes the same kind of signature with its own certificate. Only `XenoAtom.Melody.TestImage` knows this certificate.
 
-**In QEMU** (with UEFI, and 1 GiB of data):
+**In QEMU** (with UEFI, and 1.5 GiB of data: `melody.devlink` keeps sent files in at most half of the free space, and an image has some 475 MB):
 
 | Test | What it must see |
 | :--- | :--- |
-| `A_package_is_installed_updated_and_removed` | `sample.clock` 1.0, then 1.1, `undo`, `remove`. The other services keep their process ids. The state is still there. After a reset the right version runs. |
+| `A_package_is_installed_updated_and_removed` | `test.probe` 1.1 takes the place of the probe of the image with its user (992), then 1.2, `undo`, `remove`. The other services keep their process ids. The state is still there. After a reset the right version runs. |
 | `A_package_that_fails_is_undone` | The old version answers, and the reason contains the exception |
-| `A_power_cut_during_an_installation` | Cut after extracting, after `apply`, and before `current`: the old set or the new one, never a mix |
-| `Rights_must_be_accepted` | Port 7000 without `accepted` is refused, with the list of rights. A kernel right is refused for an owner without `Restricted`. |
-| `Packages_survive_a_new_image` | After an update of the image the package runs. One that needs a missing contract is left out, and `ExplainAsync` says it. |
+| `A_power_cut_during_an_installation` | `melody.update:test-stop` holds the change after `extracted`, `stored`, `applied` (System runs the new set) and `named`, and the power goes there: the old set or the new one, never a mix |
+| `Rights_must_be_accepted` | Port 7000 without `accepted` is refused, with the list of rights. Accepted, the service can bind it. |
+| `Packages_survive_a_new_image` | After an update to an image without the services of the tests, the probe package runs. `test.granted`, which needs `sample.clock`, is left out, and `ExplainAsync` says it. |
 | `An_image_is_updated_over_the_network` | `melody update` returns after the confirmation. `melody status` shows B as default. |
-| `An_image_without_network_is_abandoned` | The new image has no `melody.network`, and `melody.grace_sec=20`. The old copy is back, and `melody status` shows the failed trial. |
-| `A_release_image_refuses_strangers` | With `strict=1`: an unsigned package, one of another owner, and an unsigned image |
+| `An_image_without_network_is_abandoned` | The new image has no `melody.network` (the target `offline` of the test image), and `melody.grace_sec=20`. The old copy is back, and `melody status` shows the failed trial. |
+| `A_release_image_refuses_strangers` | With `strict=1`: an unsigned package, one of another owner, a kernel right for an owner without `Restricted`, and an unsigned image. Without `strict`, a development image takes a package beyond the level of its owner as one from the PC. |
 
 - [ ] All tests pass, and the whole run is not longer than 8 minutes on a PC with 32 logical processors.
 - [ ] Updating the image takes less than 60 s in QEMU, from the command to the confirmation. The time of each part is printed.
