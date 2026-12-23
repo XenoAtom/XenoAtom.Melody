@@ -969,6 +969,9 @@ public sealed partial class BootstrapControllerTests
         public Func<bool>? OnEnterSystemRoot { get; set; }
         public Func<bool>? OnMountPersistentStorage { get; set; }
         public Action? OnCopyKernelLog { get; set; }
+        public Action? OnShowAddedFrameworks { get; set; }
+
+        public void ShowAddedFrameworks() => OnShowAddedFrameworks?.Invoke();
 
         public void CopyKernelLog() => OnCopyKernelLog?.Invoke();
 
@@ -1190,27 +1193,6 @@ public sealed partial class BootstrapControllerTests
     }
 
     [TestMethod]
-    public void Only_frameworks_that_the_image_does_not_have_are_added()
-    {
-        string root = Directory.CreateTempSubdirectory("melody-frameworks-").FullName;
-        try
-        {
-            string added = Path.Combine(root, "added"), image = Path.Combine(root, "image");
-            Assert.IsEmpty(LinuxBootstrapPlatform.FindAddedFrameworks(added, image));
-            foreach (string path in new[] { "added/0.1.0-g1", "added/0.1.0-g2", "added/0.1.0-g3.tmp.1234", "image/0.1.0-g1" })
-            {
-                Directory.CreateDirectory(Path.Combine(root, path));
-            }
-
-            CollectionAssert.AreEqual(new[] { Path.Combine(added, "0.1.0-g2") }, LinuxBootstrapPlatform.FindAddedFrameworks(added, image));
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
-    }
-
-    [TestMethod]
     public async Task Stage2AsksForARestart_InPrebuiltMode_DoesNotTriggerSourceBuild()
     {
         string tempBin = Directory.CreateTempSubdirectory("melody-boot-no-rebuild-").FullName;
@@ -1334,6 +1316,12 @@ public sealed partial class BootstrapControllerTests
         public SystemMessageKind? StopReason { get; private set; }
 
         public void Say(SystemMessage message) => _messages.Enqueue(message);
+
+        public FakeSystemHandle With(SystemMessage message)
+        {
+            Say(message);
+            return this;
+        }
 
         public bool TryReceive(out SystemMessage message)
         {

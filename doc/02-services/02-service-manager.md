@@ -174,6 +174,7 @@ The contract `IServices` (`melody.services`, in `XenoAtom.Melody.Contracts`) ans
 | `GetBootTraceAsync` | When each service was asked for, started and ready |
 | `StartAsync`, `StopAsync`, `RestartAsync` | Need the permission `melody.services/control`. A start by hand forgets the earlier failures |
 | `PowerOffAsync`, `RebootAsync` | Need the permission `melody.services/power` |
+| `StartGenerationAsync` | Starts another [generation](../01-design/02-boot-and-self-hosting.md#generations-and-recovery) of the image, or the last one that worked, without a restart of the machine. Needs `melody.services/power` |
 
 The log has each start and each failure, with the reason:
 

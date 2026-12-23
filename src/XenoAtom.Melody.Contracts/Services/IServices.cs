@@ -73,6 +73,16 @@ public interface IServices
     /// <returns>A task that ends when the machine has begun to stop.</returns>
     [RequiresPermission("power", PermissionLevel.Restricted)]
     Task RebootAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Stops all services and starts a generation of this image, without a restart of the machine. Its earlier failures do not count any more. When it does not work, the last one
+    /// that worked starts again. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when the machine does not have the generation.
+    /// </summary>
+    /// <param name="generation">The id of the generation, or <see langword="null"/> for the last one that worked.</param>
+    /// <param name="cancellationToken">Has no effect after the services have begun to stop.</param>
+    /// <returns>A task that ends when the services have begun to stop.</returns>
+    [RequiresPermission("power", PermissionLevel.Restricted)]
+    Task StartGenerationAsync(string? generation, CancellationToken cancellationToken = default);
 }
 
 /// <summary>The codes of <see cref="JsonRpcException.Code"/> that <see cref="IServices"/> has besides those of <see cref="JsonRpcErrorCodes"/>.</summary>
