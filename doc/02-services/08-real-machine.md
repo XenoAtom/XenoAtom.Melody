@@ -30,6 +30,7 @@ It takes some minutes, and at the end it shows the file, such as `out/usb-x64/me
 
 - **Windows:** Start [Rufus](https://rufus.ie), choose the stick under *Device*, choose the file with *SELECT*, and press *START*. When it asks for the mode, take *DD image*. Windows may then offer to format a disk: say no.
 - **Linux:** `lsblk` shows the name of the stick, such as `/dev/sdX`. Then `sudo dd if=out/usb-x64/melody-lab-pc.img of=/dev/sdX bs=4M conv=fsync`. **Look twice at the name:** `dd` does not ask.
+- **macOS:** `diskutil list external` shows the name of the stick, such as `/dev/diskN`. `diskutil unmountDisk /dev/diskN` frees it, and then `sudo dd if=out/usb-x64/melody-lab-pc.img of=/dev/rdiskN bs=4m` writes it. **Look twice at the name** here too. macOS may then say that it cannot read the disk: choose *Eject*.
 
 Delete the file afterwards. It has the key of the machine, so only your own account can read it. When Rufus cannot open it, Rufus runs with another account.
 
@@ -158,4 +159,4 @@ There is none yet. Each machine that has run Melody gets a line here.
 | Machine | Processor | Graphics | Network | Starts from | What does not work | Version |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 
-**ARM64** is not tested on hardware at all, and not even its console on a screen: `melody usb` builds only for x64.
+**ARM64** was never tried on hardware, and `melody usb` builds only for x64. The virtual machine of a Mac with Apple Silicon is ARM64.

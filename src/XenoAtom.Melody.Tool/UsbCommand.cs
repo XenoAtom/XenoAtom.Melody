@@ -40,7 +40,7 @@ internal static class UsbCommand
         run.Write(new StickImage(name, file, new FileInfo(file).Length), ToolJson.Indented.StickImage, static stick => string.Create(CultureInfo.InvariantCulture, $"""
             {stick.File}    {stick.Size / 1e9:0.0} GB
               It has the key of {stick.Device}. Delete the file when the stick is written.
-              Windows: Rufus, and "DD image" when it asks.   Linux: dd if=<file> of=/dev/sdX bs=4M conv=fsync
+              Windows: Rufus, and "DD image" when it asks.   Linux: dd if=<file> of=/dev/sdX bs=4M conv=fsync   macOS: dd if=<file> of=/dev/rdiskN bs=4m
               Start the machine from the stick, with UEFI and without Secure Boot. 'melody devices' shows it when it runs.
             """));
         return 0;
