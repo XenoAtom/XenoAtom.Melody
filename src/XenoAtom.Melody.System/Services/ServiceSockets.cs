@@ -56,9 +56,10 @@ internal sealed class LinuxSockets : ServiceSockets
 
     internal override bool IsConnection(OwnedFd end)
     {
-        // The type alone is not enough: another family can also have it.
+        // The type alone is not enough: another family can also have it. And a socket that listens has no other end, so nobody could ever end it.
         using FdLease socket = end.Borrow();
-        return UnixSocket.GetSocketType(socket.Fd) is { IsSuccess: true, Value: SocketType.SeqPacket } && UnixSocket.GetSocketDomain(socket.Fd) is { IsSuccess: true, Value: SocketDomain.Unix };
+        return UnixSocket.GetSocketType(socket.Fd) is { IsSuccess: true, Value: SocketType.SeqPacket } && UnixSocket.GetSocketDomain(socket.Fd) is { IsSuccess: true, Value: SocketDomain.Unix }
+            && UnixSocket.HasPeer(socket.Fd) is { IsSuccess: true, Value: true };
     }
 
     internal override IDisposable Watch(ServiceLoop loop, OwnedFd end, Action onEnded) => new EndWatch(loop.Watch(end), onEnded);
@@ -137,8 +138,8 @@ internal sealed class LinuxSockets : ServiceSockets
         {
             try
             {
-                // Not for data: the other service reads it. The kernel reports the end of a connection in any case.
-                await _watch.WaitAsync(EpollEvents.RdHup);
+                // Not for data: the other service reads it. And not for a side that only stops to send (RdHup): the connection still exists, with all that waits in it.
+                await _watch.WaitAsync(EpollEvents.Hup);
             }
             catch (ObjectDisposedException)
             {

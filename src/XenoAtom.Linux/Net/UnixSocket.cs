@@ -419,6 +419,21 @@ public static unsafe class UnixSocket
         return LinuxError.TryGetError(raw, out var err) ? err : LinuxResult<SocketDomain>.Success((SocketDomain)domain);
     }
 
+    /// <summary>Queries whether a socket is or was connected to another one, via <c>getpeername(2)</c>.</summary>
+    /// <param name="socketFd">The descriptor. It can be of any kind.</param>
+    /// <returns>
+    /// <see langword="false"/> for a socket that listens or was never connected. It stays <see langword="true"/> when the other side has closed. The error is <see cref="LinuxError.NotASocket"/> if the descriptor is something else.
+    /// </returns>
+    public static LinuxResult<bool> HasPeer(BorrowedFd socketFd)
+    {
+        // The address does not matter. With a length of 0, the kernel writes nothing.
+        byte address = 0;
+        int length = 0;
+        nint raw = LinuxSyscall.Syscall3(LinuxSyscallId.GetPeerName, socketFd.RawFd, (nint)(&address), (nint)(&length));
+        if (!LinuxError.TryGetError(raw, out var err)) return LinuxResult<bool>.Success(true);
+        return err == LinuxError.NotConnected ? LinuxResult<bool>.Success(false) : err;
+    }
+
     /// <summary>
     /// Queries peer process credentials via <c>getsockopt(SOL_SOCKET, SO_PEERCRED)</c>.
     /// Note: on a <c>socketpair</c>, <c>SO_PEERCRED</c> reflects the creator, not a later inheriting child.
