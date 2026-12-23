@@ -142,6 +142,20 @@ A service has no capability and no directory of the kernel, unless the policy of
 - **A service that does not read** cannot block System: its queue is limited, and the connection ends when it is full.
 - **A service that asks for too much** reaches a [limit](../02-services/02-service-manager.md#connections) for itself, and not for the others. A new process does not get around it: when a process has ended, System ends its connections, also those whose end it has hidden in a descriptor that System keeps.
 
+### Screen and Keys
+
+An app gets the contract `melody.display` and nothing else of the [display and the input](../02-services/06-display-and-input.md): no card, no keyboard. Some permissions reach further:
+
+| Permission | What it allows | Who has it in the image of Melody |
+| :--- | :--- | :--- |
+| `melody.display/capture` | The names, titles and pictures of all surfaces | Nobody |
+| `melody.input/read` | Each key and each movement, whichever app is in front | `melody.display` |
+| `melody.input/inject` | Pressing keys and moving the pointer, as a person does | Nobody |
+
+- **Only the app in front gets keys.** When another one comes to the front, the one before gets nothing more, not even the end of a key that is down: it is told that it has lost the keys. The new one gets nothing of a key that was pressed earlier.
+- **`Alt+Tab` changes who is in front, and so does a new surface.** An app can therefore show itself at any time and get what is typed from then on, but not without being seen. A desktop [has to decide](07-open-questions.md#q7-graphics-scope-and-host-acceleration) who may do that.
+- **A PC with the development channel** has all permissions, the three above included.
+
 ## IPC: Safe Baseline, Then Shared Memory
 
 Start with bounded `SOCK_SEQPACKET` requests and `SCM_RIGHTS`. Small copied control messages are simpler than a shared-memory protocol and avoid per-byte stream framing. Add shared rings for measured high-volume traffic, not every service call.

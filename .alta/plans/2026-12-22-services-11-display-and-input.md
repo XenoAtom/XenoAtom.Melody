@@ -315,7 +315,7 @@ while (!melody.Stopping.IsCancellationRequested)
 - [x] 7. **`XenoAtom.Melody.Surfaces`**, then `melody.dashboard` (`XenoAtom.Melody.Dashboard`) and `melody.demo` (`XenoAtom.Melody.DemoApp`). `PixelSwapchain.Present()` does not wait, so it is no `PresentAsync()`.
 - [x] 8. **System without a screen.** Change the targets, delete everything in the table above, and `test.probe` gets `ShowAsync(color)`, `HideAsync()` and `GetEventsAsync()`.
 - [ ] 9. **From the PC** (after plan 8): the address, the commands, the MCP tools.
-- [ ] 10. **Documents.** New: `doc/02-services/06-display-and-input.md`, with "how to write an app". Rewritten: `doc/01-design/05-graphics-and-runtime.md`. Changed: `01-architecture.md` (processes, projects), `04-capabilities-and-security.md` (who gets input, capture), `06-build-qemu-and-mcp.md`, `07-open-questions.md`, `readme.md` with a new picture.
+- [x] 10. **Documents.** New: `doc/02-services/06-display-and-input.md`, with "how to write an app". Rewritten: `doc/01-design/05-graphics-and-runtime.md`. Changed: `01-architecture.md` (processes, projects), `04-capabilities-and-security.md` (who gets input, capture), `06-build-qemu-and-mcp.md`, `07-open-questions.md`, `readme.md` with a new picture.
 
 ## How it is verified
 
@@ -342,8 +342,8 @@ while (!melody.Stopping.IsCancellationRequested)
 | `The_PC_sees_and_types` (step 9) | `melody screenshot`, `melody type`, and the same over MCP |
 
 - [ ] All tests pass, with those of the earlier plans. `The_power_button_ends_everything` now goes through `melody.input`, also in `headless`.
-- [ ] `melody.display` uses less than 1 % of one CPU while nothing changes on the screen.
-- [ ] System no longer loads Vulkan or `libdrm`. Its memory before and after, and that of the new processes, are in the document.
+- [x] `melody.display` uses less than 1 % of one CPU while nothing changes on the screen.
+- [x] System no longer loads Vulkan or `libdrm`. Its memory before and after, and that of the new processes, are in the document.
 - [x] `src/XenoAtom.Melody.System` references neither `XenoAtom.Melody.Graphics` nor any `XenoAtom.Interop` package of graphics.
 
 ## Parts for sub-sessions

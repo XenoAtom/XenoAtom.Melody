@@ -49,3 +49,22 @@ The service `melody.input` (`XenoAtom.Melody.InputService`) reads all keyboards 
 - **Calls for the PC:** `TypeTextAsync` and the others are a keyboard and a pointer of their own, device 0. What somebody holds on a real keyboard does not change their text. Each call releases its keys before it ends.
 - **Power button and Ctrl+Alt+Del:** The first one asks System to switch the machine off, and the other one to restart it, also when nobody reads the events. If that fails, the log has the error, and the next press tries again. PID 1 gets Ctrl+Alt+Del from the kernel only while the service does not have the keyboard.
 - **What is typed is a secret:** No key, text or name of a key is in the log, at no level.
+
+## What They Cost
+
+Measured in QEMU with 1280 x 720 pixels at 75 Hz, where the display copies each image. "Before" is System when it still drew the dashboard and the demo itself.
+
+| Process | Private memory | Processor while nothing changes |
+| :--- | ---: | ---: |
+| `melody.system`, before | 60 to 69 MiB | It drew all the time |
+| `melody.system` | 23 to 25 MiB | 1.9 to 3.1 % |
+| `melody.display` | 12 MiB | 0.2 to 0.4 % |
+| `melody.input` | 9 MiB | 0 to 0.1 % |
+| `melody.dashboard` | 22 to 26 MiB | 0.9 to 1.4 % |
+| `melody.demo`, while it draws a cube with llvmpipe | 93 to 123 MiB | - |
+
+- **Speed:** The demo shows 74 images in a second, each one 20 to 22 ms after it has presented it. A refresh takes 13.3 ms.
+- **Start:** The first picture of an app comes 0.2 s after the display has found the card.
+- **Crash:** The next process of the display shows the picture of the app 50 to 75 ms after it has found the card. The old one stays until then.
+
+The boot tests `DisplayTests` write these figures to their output.

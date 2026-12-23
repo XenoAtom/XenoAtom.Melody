@@ -69,6 +69,10 @@ Tracks V1 architecture decisions, what has been **resolved and implemented**, an
 - **Implementation:**
   - **[Ways to the screen](05-graphics-and-runtime.md#from-an-app-to-the-screen):** `melody.display` decides for each image: the screen reads the memory of the app, the GPU of the display draws it, or the CPU copies it. The last way works everywhere.
   - **Drivers & firmware (`substrate.lock.json` + `InitramfsFeatureCatalog`):** The image has only the Vulkan drivers of Mesa, not those for OpenGL and GBM: `mesa-vulkan-virtio` (Mesa Venus), `mesa-vulkan-intel` (ANV), `mesa-vulkan-ati` (RADV), `mesa-vulkan-nouveau` (NVK), `mesa-vulkan-swrast` (Lavapipe), and on `aarch64` `mesa-vulkan-{panfrost,freedreno,broadcom}`. Passing `--hw-gpu` on `melody-builder dev` / `build` enables the expanded `drm-hw` kernel module feature (`i915`, `xe`, `amdgpu`, `nouveau`, and ARM64 SoC DRM drivers) and extracts the pinned `optionalPackages["gpu-firmware"]` blobs (`linux-firmware-{i915,xe,amdgpu,nvidia}`) into `/lib/firmware/`.
+  - **Open:**
+    - A real graphics card and Venus have not been tried, so nobody has seen the direct way work with the memory of a real GPU.
+    - Each app can bring a new surface to the front at any time, and [gets the keys](04-capabilities-and-security.md#screen-and-keys) from then on. A desktop with windows has to decide who may do that.
+    - An app that keeps the GPU busy with a long shader also delays the display when it draws with the same GPU. Its queue has no higher priority yet.
   - **QEMU GPU profiles (`QemuProfileBuilder`):** `--gpu sw|venus|auto` configures `virtio-gpu-pci` (portable baseline) or Linux `virtio-gpu-gl-pci,blob=on,venus=on,hostmem=256M` with `memory-backend-memfd` shared RAM and GL display (`egl-headless,gl=on` / `gtk,gl=on`), guarded by `ProbeVenusHostSupport` (reporting clearly when non-Linux hosts lack POSIX `virglrenderer` render-server support).
 
 ## Q8. Project Boundaries

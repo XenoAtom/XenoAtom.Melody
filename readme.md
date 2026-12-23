@@ -4,6 +4,12 @@
 
 **Melody** (`XenoAtom.Melody`) is an experimental modern operating system built with C# and .NET 11 on top of a prebuilt Linux 7.3 kernel (Alpine `linux-lts`).
 
+![The dashboard of Melody, with its services and their last messages](https://raw.githubusercontent.com/XenoAtom/XenoAtom.Melody/main/img/dashboard.png)
+
+The dashboard and the cube of `melody.demo` are two apps, each in a sandbox. The CPU has drawn the first picture and Vulkan the second one.
+
+![The cube of the demo app](https://raw.githubusercontent.com/XenoAtom/XenoAtom.Melody/main/img/demo.png)
+
 ## ✨ Architecture & Projects
 
 - **`src/native/melody_boot/`** — Freestanding UEFI chainloader (~24 KiB `BOOTX64.EFI` / `BOOTAA64.EFI` compiled via pinned Zig `0.14.0`, PE-audited via `LibObjectFile.PE`) handing `initramfs.cpio.zst` to Linux's `CONFIG_EFI_STUB` via `EFI_LOAD_FILE2_PROTOCOL`. It chooses between [two copies of the system](doc/01-design/02-boot-and-self-hosting.md#two-copies-of-the-system) and tries a new one only once.
