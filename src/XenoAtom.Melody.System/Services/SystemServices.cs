@@ -38,12 +38,15 @@ internal sealed class SystemServices
     private readonly SystemLink? _link;
     private readonly ServiceSettings _settings;
     private readonly Action<SystemEnd> _end;
+    private readonly GenerationStore _generations;
     private RpcPort? _port;
+    private volatile string? _nextGeneration;
 
-    private SystemServices(LaunchSettings settings, TimeSpan confirmAfter, SystemLink? link, Action<SystemEnd> end)
+    private SystemServices(LaunchSettings settings, GenerationStore generations, TimeSpan confirmAfter, SystemLink? link, Action<SystemEnd> end)
     {
         _link = link;
         _settings = settings.ServiceSettings;
+        _generations = generations;
         // Whoever ends System may wait for a lock, and the loop goes on meanwhile.
         _end = reason => Task.Run(() => end(reason));
         ServiceSockets sockets = new LinuxSockets();
@@ -70,7 +73,8 @@ internal sealed class SystemServices
         string folder = AppContext.BaseDirectory;
         var plan = new BootPlan { DefaultTarget = "none", Targets = new(StringComparer.Ordinal) { ["none"] = new() }, Services = [] };
         var policy = new ServicePolicy { Rules = [] };
-        if (FindServices(folder, SystemUpdate.OpenGenerations()) is { } found)
+        GenerationStore generations = SystemUpdate.OpenGenerations();
+        if (FindServices(folder, generations) is { } found)
         {
             folder = found;
             plan = BootPlan.Parse(await File.ReadAllBytesAsync(Path.Combine(folder, BootPlan.FileName)).ConfigureAwait(false));
@@ -86,7 +90,7 @@ internal sealed class SystemServices
         foreach (string parameter in config.IgnoredParameters) Log.Warn($"The kernel parameter '{parameter}' has no effect, because it is not valid.");
         ServiceSettings settings = ServiceSettings.Load(plan, config.Settings, ServiceSettings.FilePath);
 
-        var services = new SystemServices(new LaunchSettings(plan, policy, settings, folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), config.ConfirmPeriod, link, end);
+        var services = new SystemServices(new LaunchSettings(plan, policy, settings, folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), generations, config.ConfirmPeriod, link, end);
         await services._manager.Loop.InvokeAsync(() =>
         {
             services.Start(GetTarget(config, plan));
@@ -117,6 +121,9 @@ internal sealed class SystemServices
     /// <summary>Gets whether PID 1 knows that the generation works.</summary>
     internal bool IsConfirmed => _reporter.IsReadySent;
 
+    /// <summary>Gets the generation that starts after <see cref="SystemEnd.Restart"/>, or <see langword="null"/> when nobody has asked for one.</summary>
+    internal string? NextGeneration => _nextGeneration;
+
     /// <summary>What System does besides the services works. PID 1 confirms the generation a while later, when nothing has failed until then.</summary>
     internal void SetHostReady() => _manager.Loop.Post(static state => ((SystemReporter)state!).SetHostReady(), _reporter);
 
@@ -139,10 +146,12 @@ internal sealed class SystemServices
     /// <summary>On the loop.</summary>
     private void Start(string target)
     {
-        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, (isRestart, by) =>
+        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, _generations, (message, by) =>
         {
-            Log.Info($"{by} {(isRestart ? "restarts the machine" : "switches the machine off")}.");
-            _end(isRestart ? SystemEnd.Reboot : SystemEnd.PowerOff);
+            Log.Info($"{by} has asked for: {message.ToString()}.");
+            // Only the first end counts, so this is the generation of that one.
+            if (message.Kind == SystemMessageKind.Restart) _nextGeneration ??= message.Generation;
+            _end(message.Kind switch { SystemMessageKind.Restart => SystemEnd.Restart, SystemMessageKind.Reboot => SystemEnd.Reboot, _ => SystemEnd.PowerOff });
         }));
         _manager.Changed += () => _kept.CloseUnused(_manager.List());
         _manager.StartTarget(target);

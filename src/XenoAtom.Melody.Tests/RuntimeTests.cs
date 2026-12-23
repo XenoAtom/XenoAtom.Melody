@@ -109,6 +109,44 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
+    public void AGenerationThatSomebodyAsksForStartsNextWithAllItsAttempts()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-start-next-").FullName;
+        try
+        {
+            CreateGeneration(root, "os-1");
+            var store = new GenerationStore(Path.Combine(root, "bin"), maxAttempts: 2);
+            store.UseImage(root);
+            CreateGeneration(store.RootDirectory, "added");
+            store.RecordLaunchFailure("os-1", "ended");
+
+            Assert.IsFalse(store.TryStartNext("missing", RequiredFiles));
+            Assert.IsFalse(store.TryStartNext("../os-1", RequiredFiles));
+            Assert.AreEqual("ended", store.LoadBootRecord(out _).LastFailureReason, "Nothing is written.");
+
+            // When it fails, the one that worked before follows, with the failures that it already had.
+            for (int round = 0; round < 2; round++)
+            {
+                Assert.IsTrue(store.TryStartNext("added", RequiredFiles));
+                for (int attempt = 0; attempt < 2; attempt++) Assert.AreEqual("added", store.SelectGenerationToLaunch(RequiredFiles).GenerationId);
+                Assert.AreEqual("os-1", store.SelectGenerationToLaunch(RequiredFiles).GenerationId);
+            }
+
+            Assert.AreEqual(1, store.LoadBootRecord(out _).ConfirmedFailures);
+            store.RecordLaunchFailure("os-1", "ended again");
+            Assert.IsTrue(store.SelectGenerationToLaunch(RequiredFiles).EnterRecovery);
+
+            // The one that worked can replace one that waits.
+            store.RecordPendingGeneration("added");
+            Assert.IsTrue(store.TryStartNext("os-1", RequiredFiles));
+            BootRecord record = store.LoadBootRecord(out _);
+            Assert.AreEqual(("os-1", null, 0, null), (record.ConfirmedGenerationId, record.PendingGenerationId, record.ConfirmedFailures, record.LastFailureReason));
+            Assert.AreEqual("os-1", store.SelectGenerationToLaunch(RequiredFiles).GenerationId);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
     public void InstallingAnAlreadyInstalledDirectoryDoesNotDeleteIt()
     {
         string root = Directory.CreateTempSubdirectory("melody-same-stage-").FullName;

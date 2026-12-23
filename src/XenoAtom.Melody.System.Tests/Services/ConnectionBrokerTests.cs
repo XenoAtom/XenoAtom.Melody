@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.SystemHost;
 
@@ -392,7 +393,7 @@ public sealed class ConnectionBrokerTests
         Assert.AreEqual(Log, (await services.ListAsync()).Single().Id);
 
         // Everybody can look, but not change anything.
-        foreach (Func<Task> call in new Func<Task>[] { () => services.StartAsync(Log), () => services.StopAsync(Log), () => services.RestartAsync(Log), () => services.PowerOffAsync(), () => services.RebootAsync() })
+        foreach (Func<Task> call in new Func<Task>[] { () => services.StartAsync(Log), () => services.StopAsync(Log), () => services.RestartAsync(Log), () => services.PowerOffAsync(), () => services.RebootAsync(), () => services.StartGenerationAsync(null) })
         {
             JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(call);
             Assert.AreEqual(JsonRpcErrorCodes.Denied, exception.Code);
@@ -418,7 +419,20 @@ public sealed class ConnectionBrokerTests
         IServices power = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, ["power"])));
         await power.RebootAsync();
         await power.PowerOffAsync();
-        CollectionAssert.AreEqual(new[] { "restart by a.client", "off by a.client" }, machine.Ended);
+        CollectionAssert.AreEqual(new[] { "reboot by a.client", "poweroff by a.client" }, machine.Ended);
+
+        // PID 1 decides at the end whether a generation is complete.
+        machine.Ended.Clear();
+        foreach (string? missing in new[] { null, "added", "", "../added" })
+        {
+            Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => power.StartGenerationAsync(missing))).Code);
+        }
+        Directory.CreateDirectory(machine.Generations.GetGenerationDirectory("added"));
+        await power.StartGenerationAsync("added");
+        Directory.CreateDirectory(machine.Generations.GetGenerationDirectory("works"));
+        machine.Generations.ConfirmActiveGeneration("works");
+        await power.StartGenerationAsync(null);
+        CollectionAssert.AreEqual(new[] { "restart added by a.client", "restart works by a.client" }, machine.Ended);
     }
 
     [TestMethod]
@@ -500,6 +514,7 @@ public sealed class ConnectionBrokerTests
             // First, because it ends the test where there are no sockets, and a loop that nobody stops would keep the process alive.
             Sockets = TestSockets.Create(isReal);
             _folder = Directory.CreateTempSubdirectory("melody-broker-").FullName;
+            Generations = new GenerationStore(_folder);
             _clients = ServiceLoop.Start("clients");
             ServiceEntry log = ManagerHarness.Service(Log);
             log = log with
@@ -517,10 +532,7 @@ public sealed class ConnectionBrokerTests
             Harness.Launcher.Created = process => process.OnAccept = Accept;
             Harness.Manager.Loop.InvokeAsync(() =>
             {
-                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, settings, (isRestart, by) =>
-                {
-                    Ended.Add($"{(isRestart ? "restart" : "off")} by {by}");
-                }));
+                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, settings, Generations, (message, by) => Ended.Add($"{message.ToString()} by {by}")));
                 return Task.CompletedTask;
             }).GetAwaiter().GetResult();
         }
@@ -538,6 +550,8 @@ public sealed class ConnectionBrokerTests
         internal Task BeforeAnswer { get; set; } = Task.CompletedTask;
 
         internal List<string> Ended { get; } = [];
+
+        internal GenerationStore Generations { get; }
 
         internal JsonRpcConnection Connect(BrokerClient client, string contract, int version)
         {

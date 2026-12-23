@@ -13,7 +13,7 @@ public enum SystemEnd
     /// <summary>Something that Stage 2 needs does not work. PID 1 decides which generation comes next.</summary>
     Failure,
 
-    /// <summary>PID 1 starts Stage 2 again. Where the machine compiles itself, PID 1 first builds the new sources.</summary>
+    /// <summary>PID 1 starts Stage 2 again, with this generation or with another one. Where the machine compiles itself, PID 1 first builds the new sources.</summary>
     Restart,
 
     /// <summary>The machine restarts.</summary>

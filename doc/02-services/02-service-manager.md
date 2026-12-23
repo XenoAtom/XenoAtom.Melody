@@ -193,6 +193,7 @@ The contract `IServices` (`melody.services`, in `XenoAtom.Melody.Contracts`) ans
 | `ListSettingsAsync` | The [settings](#settings) of a service, their values, and where each value comes from |
 | `ChangeSettingAsync` | Needs the permission `melody.services/control` |
 | `PowerOffAsync`, `RebootAsync` | Need the permission `melody.services/power` |
+| `StartGenerationAsync` | Starts another [generation](../01-design/02-boot-and-self-hosting.md#generations-and-recovery) of the image, or the last one that worked, without a restart of the machine. Needs `melody.services/power` |
 
 The log has each start and each failure, with the reason:
 

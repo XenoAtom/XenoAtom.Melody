@@ -43,6 +43,9 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     private readonly EarlySystemInit _earlySystem = new();
     private readonly MachineWatchdog _watchdog = new();
     private readonly WorkProgress _installerProgress = new();
+    private readonly AddedFrameworks _frameworks = new(Path.Combine(MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, MelodySharedFrameworkInfo.DefaultFrameworkName),
+        RootFileSystem.ImagePath + Path.Combine(MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, MelodySharedFrameworkInfo.DefaultFrameworkName),
+        Path.Combine(MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, MelodySharedFrameworkInfo.DefaultFrameworkName));
     private TimeSpan _watchdogTimeout;
     private string? _kernelRelease;
     private KernelLogCopy? _kernelLogCopy;
@@ -420,7 +423,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             }
 
             // Last, because this one is outside of /melody.
-            ShowAddedFrameworks();
+            _frameworks.Show();
         }
         catch
         {
@@ -430,8 +433,14 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         }
     }
 
+    /// <inheritdoc />
+    public void ShowAddedFrameworks()
+    {
+        if (LinuxRuntimeInfo.IsSupportedLinuxTarget) _frameworks.Show();
+    }
+
     // A mount and not a link: the image view is hidden from the components.
-    private static void BindImageDirectory(string source, string target)
+    internal static void BindImageDirectory(string source, string target)
     {
         MountStepResult mount = EarlySystemInit.BindMount(source, target, readOnly: true, recursive: false);
         if (!mount.Succeeded) throw new LinuxException(mount.Error, $"mount {source} on {target}");
@@ -737,44 +746,6 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         MountStepResult mount = EarlySystemInit.MountBlockDevice(devicePath, "/melody", fsType: "ext4");
         return FinishStorageMount(mount);
     }
-
-    // A generation that was added to this image can have a framework of its own in /melody/shared. The folder of the runtime is
-    // read-only, so a small overlay shows it beside those of the image.
-    private static void ShowAddedFrameworks()
-    {
-        const string name = MelodySharedFrameworkInfo.DefaultFrameworkName;
-        string runtime = Path.Combine(MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, name);
-        string image = RootFileSystem.ImagePath + runtime;
-        string[] added = FindAddedFrameworks(Path.Combine(MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, name), image);
-        if (added.Length == 0) return;
-
-        var flags = MountAttrFlags.NoDev | MountAttrFlags.NoSuid | MountAttrFlags.NoExec;
-        MountStepResult overlay = EarlySystemInit.MountVirtualFs(runtime, "tmpfs", flags, sizeOption: "size=1m");
-        if (!overlay.Succeeded)
-        {
-            throw new LinuxException(overlay.Error, $"mount the added frameworks on {runtime}");
-        }
-
-        try
-        {
-            foreach (string version in Directory.GetDirectories(image)) BindImageDirectory(version, Path.Combine(runtime, Path.GetFileName(version)));
-            foreach (string version in added) Directory.CreateSymbolicLink(Path.Combine(runtime, Path.GetFileName(version)), version);
-
-            var attr = new MountAttr { AttrSet = MountAttrFlags.ReadOnly };
-            LinuxFs.MountSetAttr(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(runtime), 0, in attr).ThrowIfError("seal the added frameworks");
-        }
-        catch
-        {
-            LinuxFs.Umount2(Encoding.UTF8.GetBytes(runtime), UmountFlags.Detach).ThrowIfError("detach the added frameworks");
-            throw;
-        }
-    }
-
-    // A version of the image always wins over the same one in /melody/shared.
-    internal static string[] FindAddedFrameworks(string added, string image) =>
-        !Directory.Exists(added) ? [] : [.. Directory.EnumerateDirectories(added).Where(version =>
-            !Path.GetFileName(version).Contains(".tmp.", StringComparison.Ordinal) &&
-            !Directory.Exists(Path.Combine(image, Path.GetFileName(version))))];
 
     /// <inheritdoc />
     public string? ComputeSourceIdentity(BootConfig config)
