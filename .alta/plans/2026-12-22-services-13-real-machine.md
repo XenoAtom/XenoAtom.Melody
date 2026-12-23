@@ -130,8 +130,8 @@ sequenceDiagram
 
 ### Who is connected
 
-- `IDevlink.WatchSessionsAsync` gives the connected PCs with their name from the pairing, address and start. The dashboard shows `● controlled by <name>` in a corner as long as there is one.
-- **A second PC** is added by the first one, without a code to compare: `melody pair show` prints the public key of the second PC, and `melody pair add <key> --name laptop --device lab-pc` on the first one sends it. The answer is the line to type on the second PC. `melody pair list` and `melody pair remove` complete it. The machine keeps the list in `/melody/pairing.json`.
+- `IDevlink.WatchSessionsAsync` gives the connected PCs with their name, address and start. The name of a PC that was added is the one that it got then, and the first PC has the one in its certificate. The dashboard shows `● controlled by <name>` in a corner as long as there is one.
+- **A second PC** is added by the first one, without a code to compare: `melody pair show` prints the public key of the second PC, and `melody pair add <key> --name laptop --device lab-pc` on the first one sends it. The answer is the line to type on the second PC (`melody pair join <key of the machine> --name lab-pc`). `melody pair list` and `melody pair remove` complete it. `/melody/pairing.json` stays as it is, with the first PC, so the older copy of the system can still read it. The PCs that were added are in `pcs.json` in the state directory of `melody.devlink`.
 
 ## What the person prepares
 
@@ -154,7 +154,7 @@ A graphics card of Intel or AMD tests the most: images in the layout of the GPU,
 - [x] 3. **The stick:** `melody usb`, the pairing on the first partition, `machine.cfg`, `report.txt`.
 - [ ] 4. **Finding,** with `XenoAtom.Mdns`: the answer of `melody.devlink`, `DeviceFinder`, `melody devices`.
 - [ ] 5. **Installing:** `EfiBootEntry`, `SystemCopies.For`, the two methods, `melody setup`, the refusal in `contract_call`.
-- [ ] 6. **Who is connected**, and the second PC.
+- [x] 6. **Who is connected**, and the second PC.
 - [ ] 7. **Documents.** New: `doc/02-services/08-real-machine.md`: what to prepare, the first start with a picture of each screen, what to do when something fails, and a table of tested machines, still empty. Changed: `06-build-qemu-and-mcp.md` (the stick), `02-boot-and-self-hosting.md` (initramfs), `04-capabilities-and-security.md` (what is visible in the network), `readme.md`.
 
 **Stop here.** Report what was tested, and ask the person for the machine.

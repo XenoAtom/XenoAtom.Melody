@@ -28,6 +28,8 @@ public sealed class DashboardViewTests
             ("messages fault", s_state with { MessagesFault = "No log" }),
             ("address", s_state with { Address = "10.0.2.15" }),
             ("time", s_state with { Time = "05:17" }),
+            ("PC", s_state with { Controllers = "DESK" }),
+            ("two PCs", s_state with { Controllers = "DESK, laptop" }),
             ("pointer", s_state with { IsButtonHovered = true }),
             ("starting", s_state with { IsDemoStarting = true }),
             ("demo fault", s_state with { DemoFault = "It has no driver." }),
@@ -58,6 +60,7 @@ public sealed class DashboardViewTests
             Services = [.. Enumerable.Range(0, 100).Select(static i => Samples.Service($"service.{i}"))],
             Messages = [.. Enumerable.Range(0, 200).Select(static i => Samples.Message($"{i} {new string('x', 500)}"))],
             Address = new string('9', 1000),
+            Controllers = new string('c', 1000),
             DemoFault = new string('?', 1000),
         };
         uint[] picture = Samples.Draw(state, width, height);

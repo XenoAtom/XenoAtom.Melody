@@ -27,6 +27,7 @@ internal sealed class DashboardApp
     private readonly ILog _log;
     private readonly INetwork _network;
     private readonly ITime _time;
+    private readonly IDevlink? _devlink;
     private readonly TimeProvider _clock;
     private readonly CancellationToken _ended;
 
@@ -42,6 +43,7 @@ internal sealed class DashboardApp
         _log = melody.Open<ILog>();
         _network = melody.Open<INetwork>();
         _time = melody.Open<ITime>();
+        _devlink = melody.OpenIfAvailable<IDevlink>(); // Only a development image has it.
         _clock = clock;
         _ended = ended;
     }
@@ -56,7 +58,7 @@ internal sealed class DashboardApp
         using var swapchain = new PixelSwapchain(surface);
         using var ended = CancellationTokenSource.CreateLinkedTokenSource(melody.Stopping);
         var app = new DashboardApp(melody, surface, clock ?? TimeProvider.System, ended.Token);
-        Task[] parts = [app.ReadEventsAsync(), app.FollowServicesAsync(), app.FollowMessagesAsync(), app.FollowNetworkAsync(), app.FollowTimeAsync(), app.DrawAsync(swapchain)];
+        Task[] parts = [app.ReadEventsAsync(), app.FollowServicesAsync(), app.FollowMessagesAsync(), app.FollowNetworkAsync(), app.FollowTimeAsync(), app.DrawAsync(swapchain), .. app._devlink is { } devlink ? [app.FollowPcsAsync(devlink)] : (Task[])[]];
 
         // The events end when the user closes the dashboard. Everything else ends only with a failure.
         Task first = await Task.WhenAny(parts);
@@ -141,6 +143,22 @@ internal sealed class DashboardApp
     {
         string? address = network.Cards.OrderBy(static card => card.Gateway is null).SelectMany(static card => card.Addresses).OrderBy(static address => address.Contains(':')).FirstOrDefault();
         return address?.Split('/')[0] ?? "No network";
+    }
+
+    private async Task FollowPcsAsync(IDevlink devlink)
+    {
+        while (true)
+        {
+            try
+            {
+                await foreach (DevlinkSession[] sessions in devlink.WatchSessionsAsync(_ended)) Update(state => state with { Controllers = string.Join(", ", sessions.Select(static session => session.Pc)) });
+            }
+            catch (JsonRpcException)
+            {
+                Update(static state => state with { Controllers = "" });
+            }
+            await Task.Delay(s_retryDelay, _ended);
+        }
     }
 
     private async Task FollowTimeAsync()

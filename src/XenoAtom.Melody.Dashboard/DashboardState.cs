@@ -24,6 +24,9 @@ internal sealed record DashboardState
     /// <summary>Gets the address of the machine in the network.</summary>
     internal string Address { get; init; } = "";
 
+    /// <summary>Gets the names of the PCs that are connected with the machine now, with a comma between them.</summary>
+    internal string Controllers { get; init; } = "";
+
     /// <summary>Gets the time of the machine, to the minute.</summary>
     internal string Time { get; init; } = "";
 
