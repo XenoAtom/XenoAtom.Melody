@@ -54,15 +54,17 @@ internal sealed class LeaseFile(string path)
         int index = _leases.FindIndex(other => other.Card == saved.Card);
         if (index >= 0 && _leases[index].HasContentOf(saved)) return null;
 
-        // The last one first.
-        if (index >= 0) _leases.RemoveAt(index);
-        _leases.Insert(0, saved);
-        if (_leases.Count > MaxCards) _leases.RemoveRange(MaxCards, _leases.Count - MaxCards);
+        // The last one first. Only remember a successful write, so a failed one is tried again.
+        List<SavedLease> leases = [.. _leases];
+        if (index >= 0) leases.RemoveAt(index);
+        leases.Insert(0, saved);
+        if (leases.Count > MaxCards) leases.RemoveRange(MaxCards, leases.Count - MaxCards);
         try
         {
             string temporary = _path + ".new";
-            File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(new SavedLeases(1, _leases), LeaseFileJson.Default.SavedLeases));
+            File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(new SavedLeases(1, leases), LeaseFileJson.Default.SavedLeases));
             File.Move(temporary, _path, overwrite: true);
+            _leases = leases;
             return null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

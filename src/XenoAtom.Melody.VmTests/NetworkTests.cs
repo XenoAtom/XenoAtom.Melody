@@ -180,9 +180,13 @@ public sealed class NetworkTests : VmTest
         AssertIsNow(state);
         ServiceTrace trace = (await vm.Open<IServices>().GetBootTraceAsync()).Services.Single(static service => service.Service == "melody.time");
         LogEntry message = (await ReadAsync(vm.Open<ILog>(), new LogQuery(Component: "melody.time"))).First(static entry => entry.Text.Contains("the time of 10.0.2.2:", StringComparison.Ordinal));
-        TimeSpan duration = message.Uptime - TimeSpan.FromMicroseconds(trace.Started!.Value);
-        TestContext.WriteLine($"{message.Text} It was {duration.TotalMilliseconds:0} ms after the start of the process.");
-        Assert.IsLessThan(TimeSpan.FromSeconds(2) * VmRun.Current.TimeoutFactor, duration);
+        LogEntry addressMessage = (await ReadAsync(vm.Open<ILog>(), new LogQuery(Component: "melody.network"))).First(static entry => entry.Text.Contains(Address, StringComparison.Ordinal));
+        TimeSpan started = TimeSpan.FromMicroseconds(trace.Started!.Value), ready = TimeSpan.FromMicroseconds(trace.Ready!.Value);
+        // The service can ask when it is ready and the machine has an address. As above, the start of .NET has a limit of its own.
+        TimeSpan canAsk = ready > addressMessage.Uptime ? ready : addressMessage.Uptime;
+        TestContext.WriteLine($"{message.Text} It was {(message.Uptime - canAsk).TotalMilliseconds:0} ms after the service could ask, and {(message.Uptime - started).TotalMilliseconds:0} ms after the start of its process.");
+        Assert.IsLessThan(TimeSpan.FromSeconds(2) * VmRun.Current.TimeoutFactor, message.Uptime - canAsk);
+        Assert.IsLessThan(TimeSpan.FromSeconds(5) * VmRun.Current.TimeoutFactor, message.Uptime - started);
 
         var clock = Stopwatch.StartNew();
         await RetryAsync("the hardware clock", async _ =>

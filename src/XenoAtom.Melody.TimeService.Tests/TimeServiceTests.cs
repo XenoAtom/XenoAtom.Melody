@@ -294,6 +294,23 @@ public sealed class TimeServiceTests
     }
 
     [TestMethod]
+    [DataRow(50, false)]
+    [DataRow(70, true)]
+    public async Task ServerThatLies_IsNotBelievedWhileTheOtherOneIsLeftAlone(int minutes, bool isBelieved)
+    {
+        FakeServer server = _platform.AddServer(A, s_start.AddYears(1));
+        FakeServer other = _platform.AddServer(B, s_start.AddYears(1).AddHours(8));
+        await StartAsync();
+        await SynchronizeAsync(A, B);
+
+        // It does not want to be asked, so its silence says nothing. After an hour it is asked again.
+        server.Reply = static answer => [(answer with { Stratum = 0, Reference = "RATE" }).ToPacket()];
+        await AdvanceUntilAsync(() => !other.Questions.IsEmpty, TimeSpan.FromMinutes(2));
+        await AdvanceAsync(TimeSpan.FromMinutes(minutes), TimeSpan.FromSeconds(1));
+        AssertClock(isBelieved ? other : server);
+    }
+
+    [TestMethod]
     public async Task ServersThatDoNotAgree_ChangeNothingAndAreOneWarning()
     {
         FakeServer[] servers = [_platform.AddServer(A, s_start.AddYears(1)), _platform.AddServer(B, s_start.AddYears(1))];
@@ -307,7 +324,7 @@ public sealed class TimeServiceTests
         await AdvanceAsync(TimeSpan.FromMinutes(20), TimeSpan.FromSeconds(1));
         Assert.IsEmpty(_platform.Changes);
         Assert.IsTrue((await _time.GetStateAsync()).IsSynchronized);
-        string warning = _output.Single(static line => line.StartsWith("[WARN]", StringComparison.Ordinal));
+        string warning = GetWarnings().Single();
         Assert.Contains($"{B} says", warning);
         Assert.Contains($"{A} said", warning);
     }
@@ -569,6 +586,21 @@ public sealed class TimeServiceTests
     }
 
     [TestMethod]
+    public async Task SetTime_EndsTheQuestionsUnderWay()
+    {
+        FakeServer server = _platform.AddServer(A, s_start);
+        await StartAsync();
+        await ChangeNetworkAsync(true, A);
+        await WaitUntilAsync(() => server.Questions.Count == 1);
+
+        // The second question of the same round would need a clock that moves.
+        await _time.SetTimeAsync(s_start.AddDays(3));
+        await WaitUntilAsync(() => server.Questions.Count == 2);
+        await AdvanceUntilAsync(() => _machine.GetCondition(Condition));
+        AssertClock(server);
+    }
+
+    [TestMethod]
     [DataRow("2026-11-30T23:59:59", "before the build of this Melody")]
     [DataRow("9999-01-01", "cannot have the time")]
     public async Task SetTime_RefusesAnImpossibleTime(string time, string message)
@@ -707,6 +739,9 @@ public sealed class TimeServiceTests
         _network.IsBroken = true;
         _platform.AddServer(A, s_start);
         await StartAsync();
+
+        // The call must not run into its deadline instead.
+        await WaitUntilAsync(() => _output.Any(static line => line.Contains("The state of the network is not known")));
         await AdvanceAsync(TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(1));
         Assert.AreEqual(1, _output.Count(static line => line.Contains("The state of the network is not known")));
         _network.IsBroken = false;
@@ -798,9 +833,9 @@ public sealed class TimeServiceTests
     }
 
     /// <summary>
-    /// Lets the service do what it can do without more time. Each call is a turn of its loop, and of the one of the machine. But .NET also sends it over the thread pool, for example after a cancelled delay, and nobody
-    /// can say how many turns that takes on a busy PC. With a network, the service always comes to wait for two points in time: its next step, and the next time that it writes to the disk. While it asks a server, it
-    /// waits for a packet too.
+    /// Lets the service do what it can do without more time. No number of calls shows that it has done it: .NET sends it over the thread pool, for example after a cancelled delay, and on a busy PC its loop can answer
+    /// all calls before it comes to a timer. But with a network, the service always comes to wait for two points in time: its next step, and the next time that it writes to the disk. While it asks a server, it waits
+    /// for a packet too.
     /// </summary>
     private async Task SettleAsync()
     {
@@ -834,7 +869,10 @@ public sealed class TimeServiceTests
 
     private void AssertClock(FakeServer server) => Assert.IsTrue(IsRight(server), $"The clock is {_clock.GetUtcNow():O}, and the server says {server.Now:O}.");
 
-    private void AssertNoWarning() => Assert.DoesNotContain("[WARN]", string.Join("\n", _output));
+    private void AssertNoWarning() => Assert.IsEmpty(GetWarnings());
+
+    // On a busy PC, the loop can also warn that one of its turns took long.
+    private string[] GetWarnings() => [.. _output.Where(static line => line.StartsWith("[WARN]", StringComparison.Ordinal) && !line.Contains("blocked the service"))];
 
     private void AssertLogged(params string[] parts) => Assert.IsTrue(_output.Any(line => parts.All(line.Contains)), string.Join(" … ", parts));
 

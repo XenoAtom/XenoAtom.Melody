@@ -55,9 +55,16 @@ internal sealed class FakeStore : IStore
 
     internal bool NeverAnswers { get; set; }
 
+    /// <summary>Tells the test that a call has come that never gets an answer.</summary>
+    internal SemaphoreSlim Hanging { get; } = new(0);
+
     public async Task<int> ReadAsync(CancellationToken cancellationToken)
     {
-        if (NeverAnswers) await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        if (NeverAnswers)
+        {
+            Hanging.Release();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        }
         return Value;
     }
 
