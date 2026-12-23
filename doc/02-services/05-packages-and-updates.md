@@ -159,7 +159,7 @@ A package asks for its rights in `service.json`, as every service does. Each rig
 | Say that a package comes from an owner that the image trusts, and that its rights were accepted | Give a package more than the highest level that the image trusts an owner with, nor anything from the PC in a release image: System computes the rights itself |
 | Delete the data of a package | Delete the data of a service of the image, or replace a service that the image needs |
 
-An image that trusts no owner on nuget.org therefore lets nothing run that it does not contain, whatever happens to `melody.update`.
+A release image that trusts no owner on nuget.org therefore lets nothing run that it does not contain, whatever happens to `melody.update`. A development image also takes packages from the paired PC, unless `melody.update:strict` is 1.
 
 ## The Installed Packages
 
@@ -205,7 +205,7 @@ System reads `current` and its set when it starts, and plans the image with the 
 - **No package can replace** `melody.update`, `melody.network` or `melody.devlink`: without them, nobody could take the package back, or the PC could not reach the machine. Nor a service that the target requires, or that such a service needs (a contract that is not optional, a condition of `waitFor`), because System ends when that one fails. A new image brings another version of these.
 - **Packages run only in the normal system** (`headless`, `desktop`), with `melody.update` in the image, and with `/melody` on the disk. `setup` and `rescue` run only the image, and `melody packages` says so instead of showing an empty list.
 - **A change applies like a deployment** (see [What a Deployment Does](04-from-the-pc.md#what-a-deployment-does)): System stops and starts only the services that differ, each started one has to be ready within 10 seconds and keep working for 3, and otherwise the whole old set returns. Only one change runs at a time, so a set waits for a deployment, and the other way round.
-- **A service deployed from the PC** keeps running until `melody undeploy` or the next start of System, and then the installed one runs. A set that changes it is refused until then, with the command that brings the installed version back.
+- **A service deployed from the PC** keeps running until `melody undeploy` or the next start of System, and then the installed one runs. Until then, a set is refused when it changes this service or does not fit it: when a package offers a contract that the deployed service offers too, or when the set takes away a contract that the deployed service uses. The error lists the mistakes, and the command that brings the installed version back. Nothing stops before this check.
 
 ## Data
 

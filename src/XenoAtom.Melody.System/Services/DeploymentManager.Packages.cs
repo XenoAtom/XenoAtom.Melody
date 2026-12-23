@@ -21,13 +21,13 @@ internal sealed partial class DeploymentManager
 
     /// <summary>
     /// Replaces the installed packages. Only the services that differ stop and start. When one of them is not ready in time, or fails soon after, the set from before runs again. A service deployed from
-    /// the PC stays, unless the set changes it: then nothing changes. On the loop.
+    /// the PC stays, unless the set changes it or does not fit it: then nothing changes. On the loop.
     /// </summary>
     /// <param name="next">The plan of the new set.</param>
     /// <param name="owner">Who asks for it.</param>
     /// <returns>The state of the change, which goes on without the caller.</returns>
     /// <exception cref="JsonRpcException">Packages do not run in this mode (<see cref="JsonRpcErrorCodes.WrongState"/>), something else changes the services
-    /// (<see cref="PackagesErrorCodes.Busy"/>), or the set changes a deployed service (<see cref="PackagesErrorCodes.Refused"/>).</exception>
+    /// (<see cref="PackagesErrorCodes.Busy"/>), or the set changes a deployed service or does not fit it (<see cref="PackagesErrorCodes.Refused"/>).</exception>
     internal Watched<DeploymentState> Apply(PackagePlan next, string owner)
     {
         if (Refusal is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, Refusal);
@@ -40,12 +40,23 @@ internal sealed partial class DeploymentManager
         DeploymentPlan before = Current;
         DeploymentPlan installed = Reuse(_installed, next.Installed, out string[] changed);
         DeploymentPlan plan = installed;
+        var kept = new List<string>();
         foreach (ServiceEntry service in before.Plan.Services)
         {
             if (!IsDeployed(service.Id)) continue;
             if (changed.Contains(service.Id))
                 throw new JsonRpcException(PackagesErrorCodes.Refused, $"A version of {service.Id} is deployed from the PC, and the set {next.Set.Number} changes this service. Bring the installed version back with 'melody undeploy {service.Id}' first.");
             plan = plan.Keep(before, service.Id);
+            kept.Add(service.Id);
+        }
+
+        // The set was checked without the deployed services: one of them can offer a contract of a package, or use one that the set takes away.
+        if (kept.Count > 0 && plan.FindErrors() is { Length: > 0 } errors)
+        {
+            string[] blamed = [.. errors.SelectMany(static error => error.Services).Where(kept.Contains).Distinct()];
+            if (blamed.Length == 0) blamed = [.. kept];
+            throw new JsonRpcException(PackagesErrorCodes.Refused, $"The set {next.Set.Number} does not fit the services deployed from the PC: {string.Join(' ', errors.Select(static error => error.ToString()))} " +
+                $"Bring the installed versions back with {string.Join(" and ", blamed.Select(static id => $"'melody undeploy {id}'"))} first.");
         }
 
         string[] started = [.. changed.Where(id => plan.Plan.Find(id) is not null)];

@@ -120,6 +120,34 @@ public sealed class PackageApplyTests
     }
 
     [TestMethod]
+    public async Task Set_ThatDoesNotFitTheDeployedServices_IsRefusedBeforeAnythingStops()
+    {
+        const string Extra = "sample.extra", User = "sample.user";
+        await using DeploymentMachine machine = await StartAsync(_folders);
+
+        // A service that only the PC has offers a contract, and a package of the set offers it too.
+        await machine.DeployAsync(Extra);
+        (ServiceEntry service, string[] accepted) = Package("sample.other");
+        service = service with { Manifest = service.Manifest with { Provides = [new ProvidedContract { Contract = Extra, Version = new(1, 0), Hash = string.Empty }] } };
+        int number = machine.Deployments.Packages.Set.Number;
+        JsonRpcException refused = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => ApplyAsync(machine, Plan(machine, 2, (service, accepted))));
+        Assert.AreEqual(PackagesErrorCodes.Refused, refused.Code);
+        StringAssert.StartsWith(refused.Message, $"The set 2 does not fit the services deployed from the PC: {PlanError.TwoProviders}: ");
+        StringAssert.EndsWith(refused.Message, $"Bring the installed versions back with 'melody undeploy {Extra}' first.");
+        Assert.AreEqual(number, machine.Deployments.Packages.Set.Number);
+
+        // A deployed service uses a contract of a package, which the next set takes away.
+        await ApplyAndWaitAsync(machine, Plan(machine, 2, Package(Zone)));
+        await machine.DeployAsync(User, change: static manifest => manifest with { Use = manifest.Use with { Contracts = [new ContractRequest { Contract = Zone, Version = new(1, 0) }] } });
+        refused = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => ApplyAsync(machine, Plan(machine, 3)));
+        Assert.AreEqual(PackagesErrorCodes.Refused, refused.Code);
+        StringAssert.StartsWith(refused.Message, $"The set 3 does not fit the services deployed from the PC: {PlanError.NoProvider}: ");
+        StringAssert.EndsWith(refused.Message, $"Bring the installed versions back with 'melody undeploy {User}' first.");
+        Assert.AreEqual(2, machine.Deployments.Packages.Set.Number);
+        Assert.AreEqual((ServiceState.Ready, 1), (await machine.Harness.GetStateAsync(Zone), machine.Harness.Launcher.Count(Zone)), "Nothing has stopped.");
+    }
+
+    [TestMethod]
     public void Reuse_KeepsWhatIsUnchanged()
     {
         BootPlanResult result = BootPlanBuilder.Build(new ImageDeclaration
