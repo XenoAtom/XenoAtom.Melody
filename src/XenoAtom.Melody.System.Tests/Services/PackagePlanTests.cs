@@ -152,6 +152,16 @@ public sealed class PackagePlanTests
         Assert.AreEqual(expected, Create(CreateImage(), Add(id, version: version, accepted: [$"replace:{id}"])).LeftOut.Single().Reason);
 
     [TestMethod]
+    [DataRow(""" "use": { "contracts": [{ "contract": "sample.time", "version": "1.0" }] }""")]
+    [DataRow(""" "waitFor": ["time.ready"] """)]
+    public void ServiceThatARequiredServiceNeeds_KeepsItsPlace(string logNeeds)
+    {
+        PackageEntry time = Add("sample.time", """ "provides": [{ "contract": "sample.time", "version": "1.0", "hash": "" }], "sets": ["time.ready"]""", version: "2.0.0", accepted: ["replace:sample.time"]);
+        Assert.AreEqual("PLAN012: No package can replace sample.time, because sample.log needs it, which the target base requires, and System ends when that fails. A new image brings another version of it.",
+            Create(CreateImage(logNeeds: logNeeds), time).LeftOut.Single().Reason);
+    }
+
+    [TestMethod]
     public void ReplacementThatBreaksTheImage_IsLeftOut()
     {
         // sample.clock of the image needs the contract of sample.time, which the new version no longer offers.
@@ -233,7 +243,7 @@ public sealed class PackagePlanTests
         return $$"""{ "format": 1, "id": "{{id}}", "version": "{{version}}", "entry": "Test.dll", {{start}} {{content}} }""".Replace(", }", " }").Replace(",  }", " }");
     }
 
-    private static DeploymentPlan CreateImage(bool isDevelopment = false, PermissionLevel trust = PermissionLevel.Restricted)
+    private static DeploymentPlan CreateImage(bool isDevelopment = false, PermissionLevel trust = PermissionLevel.Restricted, string? logNeeds = null)
     {
         var image = new ImageDeclaration
         {
@@ -241,7 +251,7 @@ public sealed class PackagePlanTests
             Targets = [new ImageTarget("base", ["sample.log", "melody.network", "melody.update"]) { Required = ["sample.log"] }, new ImageTarget("full", ["sample.clock", "sample.time"]) { Includes = ["base"], IsDefault = true }],
             Grants =
             [
-                new ServiceRule { Id = "sample.log", Uid = 901 },
+                new ServiceRule { Id = "sample.log", Uid = 901, Contracts = logNeeds is null ? [] : ["sample.time"] },
                 new ServiceRule { Id = "melody.network", Uid = 905 },
                 new ServiceRule { Id = "melody.update", Uid = 908 },
                 new ServiceRule { Id = "sample.clock", Uid = 910, Contracts = ["sample.log", "sample.time"] },
@@ -252,11 +262,11 @@ public sealed class PackagePlanTests
         };
         BootPlanResult result = BootPlanBuilder.Build(image,
         [
-            Entry("sample.log", """ "provides": [{ "contract": "sample.log", "version": "1.0", "hash": "", "permissions": { "read": "sensitive", "tail": "normal" } }]"""),
+            Entry("sample.log", """ "provides": [{ "contract": "sample.log", "version": "1.0", "hash": "", "permissions": { "read": "sensitive", "tail": "normal" } }]""" + (logNeeds is null ? "" : $", {logNeeds}")),
             Entry("melody.network"),
             Entry("melody.update"),
             Entry("sample.clock", """ "use": { "contracts": [{ "contract": "sample.log", "version": "1.0" }, { "contract": "sample.time", "version": "1.0" }] }, "settings": [{ "name": "zone", "description": "x" }]"""),
-            Entry("sample.time", """ "provides": [{ "contract": "sample.time", "version": "1.0", "hash": "" }]"""),
+            Entry("sample.time", """ "provides": [{ "contract": "sample.time", "version": "1.0", "hash": "" }], "sets": ["time.ready"]"""),
         ]);
         Assert.IsEmpty(result.Errors);
         return new DeploymentPlan(result.Plan!, result.Policy!, null);

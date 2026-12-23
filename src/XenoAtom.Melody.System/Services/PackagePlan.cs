@@ -175,6 +175,8 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
                 return Error(PlanError.WrongPackage, $"No package can replace {entry.Id}: without it, nobody could take the package back, or the PC could not reach the machine. A new image brings another version of it.");
             if (image.Plan.Targets.FirstOrDefault(target => target.Value.Required.Contains(entry.Id)) is { Value: not null } required)
                 return Error(PlanError.WrongPackage, $"No package can replace {entry.Id}, because the target {required.Key} requires it, and System ends when it fails. A new image brings another version of it.");
+            if (FindRequiredUser(image.Plan, entry.Id) is { } user)
+                return Error(PlanError.WrongPackage, $"No package can replace {entry.Id}, because {user.Service} needs it, which the target {user.Target} requires, and System ends when that fails. A new image brings another version of it.");
             if (PackageVersion.Parse(files.Manifest.Version) is not { } version || PackageVersion.Parse(replaced.Manifest.Version) is not { } imageVersion || version.CompareTo(imageVersion) <= 0)
                 return Error(PlanError.WrongPackage, $"The image has {entry.Id} {replaced.Manifest.Version}, which is not older than the package {entry.Version}, so the one of the image runs. Install a newer version, or remove the package.");
 
@@ -215,6 +217,32 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
         });
         ServicePolicy policy = image.Policy with { Rules = [.. image.Policy.Rules.Where(rule => !candidates.Exists(candidate => candidate.Entry.Id == rule.Id)).Concat(rules).OrderBy(static rule => rule.Id, StringComparer.Ordinal)] };
         return new DeploymentPlan(plan, policy, null);
+    }
+
+    /// <summary>Finds a required service that needs another one, through the conditions that it waits for or the contracts that it cannot do without, also through others.</summary>
+    /// <returns>The target and the required service, or <see langword="null"/>.</returns>
+    private static (string Target, string Service)? FindRequiredUser(BootPlan plan, string id)
+    {
+        foreach ((string target, PlannedTarget planned) in plan.Targets)
+        {
+            foreach (string required in planned.Required)
+            {
+                var seen = new HashSet<string>(StringComparer.Ordinal) { required };
+                var next = new Queue<string>([required]);
+                while (next.TryDequeue(out string? service))
+                {
+                    if (plan.Find(service) is not { } entry) continue;
+                    IEnumerable<string?> needed = entry.Manifest.WaitFor.Select(condition => Array.Find(plan.Services, setter => setter.Manifest.Sets.Contains(condition))?.Id)
+                        .Concat(entry.Manifest.Use.Contracts.Where(static request => !request.IsOptional).Select(request => plan.FindProvider(request.Contract, request.Version.Major, out _)));
+                    foreach (string? other in needed)
+                    {
+                        if (other == id) return (target, required);
+                        if (other is not null && seen.Add(other)) next.Enqueue(other);
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     private static string Describe(string source) => source == PackageSource.Pc ? "the paired PC" : source;
