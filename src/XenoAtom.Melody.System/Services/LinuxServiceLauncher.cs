@@ -23,6 +23,8 @@ internal sealed record LaunchSettings(string Folder, string GenerationId, string
 /// <summary>Starts each process of a service in a sandbox of its own, with exactly the rights that the image grants.</summary>
 internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSockets sockets) : IServiceLauncher
 {
+    private static readonly TimeSpan s_pollInterval = TimeSpan.FromMilliseconds(100);
+
     private readonly ComponentSupervisor _supervisor = new();
     private ServiceManager _manager = null!;
     private ConnectionBroker _broker = null!;
@@ -83,8 +85,10 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
             {
                 Settings = _serviceSettings.Get(service.Id),
                 ImageTime = _manager.Plan.ImageTime,
+                WaitForDebugger = development is { WaitForDebugger: true },
             };
-            return new ServiceProcess(_manager.Loop, process, control, info, opened, log, _crashes);
+            var access = process.SandboxAccess is { } sandbox ? new LinuxDevelopmentAccess(_supervisor, _manager.Loop, sandbox, process.Pid) : null;
+            return new ServiceProcess(_manager.Loop, process, control, info, opened, log, _crashes, access);
         }
         catch
         {
@@ -101,11 +105,32 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
         }
     }
 
+    /// <summary>Waits until the kernel has removed a process. On the loop.</summary>
+    /// <param name="loop">The loop.</param>
+    /// <param name="process">The process.</param>
+    /// <returns>How it has ended.</returns>
+    internal static async Task<ProcessExitStatus> WaitForEndAsync(ServiceLoop loop, SupervisedProcess process)
+    {
+        while (true)
+        {
+            try
+            {
+                using (LoopWatch watch = loop.Watch(process.PidFdHandle!))
+                {
+                    if (!process.TryPollExit(out _)) await watch.WaitAsync(EpollEvents.In);
+                }
+                if (process.TryPollExit(out ProcessExitStatus status)) return status;
+            }
+            catch (LinuxException)
+            {
+                // The kernel watches no more descriptors. Nobody else would see the end, so ask again.
+            }
+            await Task.Delay(s_pollInterval, loop.Time);
+        }
+    }
+
     private sealed class ServiceProcess : IServiceProcess
     {
-        private static readonly TimeSpan s_pollInterval = TimeSpan.FromMilliseconds(100);
-
-        private readonly ServiceLoop _loop;
         private readonly SupervisedProcess _process;
         private readonly ServiceControl _control;
         private readonly NamedDescriptor[] _opened;
@@ -113,17 +138,16 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
         private readonly ServiceCrashes _crashes;
         private readonly LinuxDevelopmentAccess? _development;
 
-        internal ServiceProcess(ServiceLoop loop, SupervisedProcess process, ServiceControl control, StartInfo startInfo, NamedDescriptor[] opened, ServiceLogs.ProcessLog? log, ServiceCrashes crashes)
+        internal ServiceProcess(ServiceLoop loop, SupervisedProcess process, ServiceControl control, StartInfo startInfo, NamedDescriptor[] opened, ServiceLogs.ProcessLog? log, ServiceCrashes crashes, LinuxDevelopmentAccess? development)
         {
-            _loop = loop;
             _process = process;
             _control = control;
             _opened = opened;
             _log = log;
             _crashes = crashes;
             StartInfo = startInfo;
-            if (process.SandboxAccess is { } access) _development = new LinuxDevelopmentAccess(loop, access, process.Pid);
-            Ended = WaitForEndAsync();
+            _development = development;
+            Ended = WaitForEndAsync(loop);
         }
 
         public int ProcessId => _process.Pid;
@@ -151,29 +175,12 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
             _process.Dispose();
         }
 
-        private async Task<ServiceExit> WaitForEndAsync()
+        private async Task<ServiceExit> WaitForEndAsync(ServiceLoop loop)
         {
-            while (true)
-            {
-                try
-                {
-                    using (LoopWatch watch = _loop.Watch(_process.PidFdHandle!))
-                    {
-                        if (!_process.TryPollExit(out _)) await watch.WaitAsync(EpollEvents.In);
-                    }
-                    if (_process.TryPollExit(out ProcessExitStatus status))
-                    {
-                        var exit = status.Signal == 0 ? new ServiceExit(status.ExitCode, null) : new ServiceExit(null, status.Signal, status.Signal == 9 && _process.HasUsedAllMemory());
-                        _crashes.Add(StartInfo.Id, ProcessId, exit, _process.TakeReportFolder());
-                        return exit;
-                    }
-                }
-                catch (LinuxException)
-                {
-                    // The kernel watches no more descriptors. Nobody else would see the end, so ask again.
-                }
-                await Task.Delay(s_pollInterval, _loop.Time);
-            }
+            ProcessExitStatus status = await LinuxServiceLauncher.WaitForEndAsync(loop, _process);
+            var exit = status.Signal == 0 ? new ServiceExit(status.ExitCode, null) : new ServiceExit(null, status.Signal, status.Signal == 9 && _process.HasUsedAllMemory());
+            _crashes.Add(StartInfo.Id, ProcessId, exit, _process.TakeReportFolder());
+            return exit;
         }
     }
 }

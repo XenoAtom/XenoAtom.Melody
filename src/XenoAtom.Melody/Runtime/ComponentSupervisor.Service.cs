@@ -90,6 +90,7 @@ public sealed partial class ComponentSupervisor
             if (spec.Development is not null) access = OpenDevelopment(spec, mounts, out network);
             ushort hotReloadPort = access?.HotReloadPort ?? 0;
             files = ComponentFileView.Create(component, cgroup.Fd, mounts, rights.Network, hotReloadPort);
+            if (access is not null) access.Debugged = new DebuggedProcess(spec.Id, rights.UserId, files.TakeTree());
             nullDevice = OpenNullDevice();
             if (spec.WritesErrorsToKernelLog) KernelLog.OpenWriter().TryGetValue(out kernelLog);
 

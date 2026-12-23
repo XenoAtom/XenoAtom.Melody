@@ -21,10 +21,17 @@ internal static class DeploymentCheck
     /// <summary>The most that one change of the sources on the machine can have.</summary>
     internal const long MaxSourcesSize = 16 * MiB;
 
+    /// <summary>The size of the folder in memory with the files of all debuggers that run.</summary>
+    internal const long DebuggersSize = 512 * MiB;
+
+    /// <summary>The most that the files of one debugger can have. That of Microsoft has about 150 MiB.</summary>
+    internal const long MaxDebuggerSize = DebuggersSize / 2;
+
     /// <summary>The longest <c>service.json</c>.</summary>
     internal const int MaxManifestLength = 32 * 1024;
 
     private const long MiB = 1024 * 1024;
+    private const int MaxArguments = 64, MaxArgumentLength = 4096;
     private const int MaxPathLength = 512, MaxNameLength = 200, MaxOwnerLength = 200;
 
     // What a file takes in memory at least.
@@ -73,6 +80,25 @@ internal static class DeploymentCheck
     internal static string? FindSourceProblem(DeployedFile[]? files) => files is not { Length: > 0 }
         ? "There are no files to write."
         : FindFileProblem(files, MaxSourcesSize, $"One call can write {MaxSourcesSize / MiB} MiB. Write the rest with another one.") ?? FindFolderProblem(files);
+
+    /// <summary>Finds the first mistake in a request for a debugger.</summary>
+    /// <param name="start">The request. Everything in it can have any value, also <see langword="null"/>.</param>
+    /// <returns>What is wrong and what helps, or <see langword="null"/>.</returns>
+    internal static string? FindDebuggerProblem(DebuggerStart start)
+    {
+        if (!FileHash.IsValid(start.Files)) return "The list of the files of the debugger needs its SHA-256 as 64 hexadecimal digits in lower case.";
+        if (FindPathProblem(start.Program ?? string.Empty) is { } problem) return $"The path '{Show(start.Program)}' of the debugger is not possible: {problem}";
+        return start.Arguments is { Length: <= MaxArguments } arguments && Array.TrueForAll(arguments, static argument => argument is { Length: <= MaxArgumentLength } && !argument.Contains('\0'))
+            ? null : $"A debugger can have {MaxArguments} arguments, each one with {MaxArgumentLength} characters and without a NUL.";
+    }
+
+    /// <summary>Finds the first mistake in the files of a debugger.</summary>
+    /// <param name="program">The path of its program.</param>
+    /// <param name="files">The files. Everything in them can have any value, also <see langword="null"/>.</param>
+    /// <returns>What is wrong and what helps, or <see langword="null"/>.</returns>
+    internal static string? FindDebuggerFileProblem(string program, DeployedFile[] files) =>
+        FindFileProblem(files, MaxDebuggerSize, $"A debugger can have {MaxDebuggerSize / MiB} MiB.") ?? FindFolderProblem(files)
+        ?? (Array.Exists(files, file => file.Path == program) ? null : $"The program '{Show(program)}' is not among the files of the debugger.");
 
     private static string? FindFileProblem(DeployedFile[] files, long limit, string tooLarge)
     {

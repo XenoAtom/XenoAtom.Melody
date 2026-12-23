@@ -66,20 +66,49 @@ internal sealed class ServiceDevelopment
     /// <param name="cancellationToken">Stops to wait. The service still starts again.</param>
     /// <returns>A task that ends as the one of <see cref="ServiceManager.RestartAsync"/>.</returns>
     /// <exception cref="JsonRpcException">There is no such service (<see cref="JsonRpcErrorCodes.NotFound"/>), or it does not start (<see cref="DeployErrorCodes.StartFailed"/>).</exception>
-    internal Task RestartAsync(string service, string by, CancellationToken cancellationToken)
-    {
-        var launch = new DevelopmentLaunch();
-        Prepare(service, launch);
+    internal Task RestartAsync(string service, string by, CancellationToken cancellationToken) =>
 
         // The caller can lose its connection by this, when it asks for the service that carries it.
-        return RestartOnceAsync(service, by, launch).WaitAsync(cancellationToken);
+        RestartOnceAsync(service, by, new DevelopmentLaunch()).WaitAsync(cancellationToken);
+
+    /// <summary>Starts a service again whose process waits for a debugger.</summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="by">Who asks for it.</param>
+    /// <param name="cancellationToken">Stops to wait. The service still starts again.</param>
+    /// <returns>The new process, which has <see cref="IServiceProcess.Development"/>. The service is not ready.</returns>
+    /// <exception cref="JsonRpcException">As for <see cref="RestartAsync"/>, or the process has ended at once (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
+    internal async Task<IServiceProcess> RestartForDebuggerAsync(string service, string by, CancellationToken cancellationToken)
+    {
+        await RestartOnceAsync(service, by, new DevelopmentLaunch(WaitForDebugger: true)).WaitAsync(cancellationToken);
+        return _processes.GetValueOrDefault(service) ?? throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{service} has started, and has ended again at once.");
+    }
+
+    /// <summary>Starts a service for a debugger. It waits only for the process, because nobody knows when the person lets it go on.</summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="start">Starts the service, and ends when it is ready.</param>
+    /// <returns>A task that ends when the service has another process for development than before. It fails when the start fails before that.</returns>
+    internal async Task StartProcessAsync(string service, Func<Task> start)
+    {
+        IServiceProcess? before = _processes.GetValueOrDefault(service);
+        Task started = start();
+        while (_processes.GetValueOrDefault(service) is not { } process || process == before)
+        {
+            if (started.IsCompleted)
+            {
+                await started;
+                return;
+            }
+            await Task.WhenAny(started, _launched.Task);
+        }
     }
 
     private async Task RestartOnceAsync(string service, string by, DevelopmentLaunch launch)
     {
+        Prepare(service, launch);
         try
         {
-            await _manager.RestartAsync(service, by).WaitAsync(RestartTimeout, _time);
+            Func<Task> restart = () => _manager.RestartAsync(service, by);
+            await (launch.WaitForDebugger ? StartProcessAsync(service, restart) : restart()).WaitAsync(RestartTimeout, _time);
         }
         catch (JsonRpcException exception) when (exception.Code == ServicesErrorCodes.StartFailed)
         {
@@ -138,17 +167,24 @@ internal sealed class ServiceDevelopment
     /// connection now (<see cref="JsonRpcErrorCodes.WrongState"/>).</exception>
     internal OwnedFd ConnectDiagnostics(string service)
     {
-        if (_processes.GetValueOrDefault(service)?.Development is { } access)
+        try
         {
-            try
-            {
-                return access.ConnectDiagnostics();
-            }
-            catch (Exception exception) when (exception is LinuxException or ObjectDisposedException)
-            {
-                throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{service} does not take a connection for its diagnostics now. It has just started or has just ended, or many tools use them. Try again.", exception);
-            }
+            return GetProcess(service).Development!.ConnectDiagnostics();
         }
+        catch (Exception exception) when (exception is LinuxException or ObjectDisposedException)
+        {
+            throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{service} does not take a connection for its diagnostics now. It has just started or has just ended, or many tools use them. Try again.", exception);
+        }
+    }
+
+    /// <summary>Gets the process of a service that was started for development.</summary>
+    /// <param name="service">The id of the service.</param>
+    /// <returns>The process, which has <see cref="IServiceProcess.Development"/>.</returns>
+    /// <exception cref="JsonRpcException">The service does not exist (<see cref="JsonRpcErrorCodes.NotFound"/>), does not run (<see cref="JsonRpcErrorCodes.WrongState"/>), or runs without diagnostics
+    /// (<see cref="DeployErrorCodes.NoDiagnostics"/>).</exception>
+    internal IServiceProcess GetProcess(string service)
+    {
+        if (_processes.GetValueOrDefault(service) is { } process) return process;
         ServiceStatus status = _manager.Explain(service, 0).Status;
         throw status.ProcessId is null
             ? new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{service} does not run, so nothing can connect to it. 'melody services why {service}' tells why.")

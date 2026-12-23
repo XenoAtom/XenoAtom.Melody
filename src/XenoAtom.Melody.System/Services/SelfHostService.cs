@@ -43,7 +43,7 @@ internal sealed class SelfHostService(SystemCompiler compiler, OpenDeployedFile 
             await compiler.ChangeSourcesAsync(async folder =>
             {
                 if (await Task.Run(() => FindConflict(folder, files), cancellationToken) is { } conflict) throw new InvalidDataException(conflict);
-                await DeploymentStorage.AddAsync(folder, files, open, cancellationToken);
+                await DeploymentStorage.AddAsync(folder, files, open, cancellationToken: cancellationToken);
             }, cancellationToken);
         }
         catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException or LinuxException)

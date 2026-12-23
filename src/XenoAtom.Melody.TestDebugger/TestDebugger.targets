@@ -1,0 +1,12 @@
+<Project>
+  <!-- The test debugger for a test project, in the folder "debugger" of its output. -->
+  <ItemGroup>
+    <ProjectReference Include="$(MSBuildThisFileDirectory)XenoAtom.Melody.TestDebugger.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
+  </ItemGroup>
+  <Target Name="CopyTestDebugger" AfterTargets="CopyFilesToOutputDirectory">
+    <ItemGroup>
+      <TestDebuggerFile Include="$(MSBuildThisFileDirectory)bin/$(Configuration)/$(TargetFramework)/*" Exclude="$(MSBuildThisFileDirectory)bin/**/*.pdb" />
+    </ItemGroup>
+    <Copy SourceFiles="@(TestDebuggerFile)" DestinationFolder="$(OutDir)debugger" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

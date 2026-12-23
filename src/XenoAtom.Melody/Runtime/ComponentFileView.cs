@@ -40,10 +40,13 @@ internal sealed class ComponentFileView : IDisposable
     private const string CgroupPath = "/sys/fs/cgroup";
     private const LandlockAccessFs ReadAccess = LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir | LandlockAccessFs.Execute;
 
-    private ComponentFileView(OwnedFd mountNamespace, OwnedFd landlockRuleset)
+    private OwnedFd? _tree;
+
+    private ComponentFileView(OwnedFd mountNamespace, OwnedFd landlockRuleset, OwnedFd tree)
     {
         MountNamespace = mountNamespace;
         LandlockRuleset = landlockRuleset;
+        _tree = tree;
     }
 
     /// <summary>Gets the mount namespace that the component joins.</summary>
@@ -51,6 +54,13 @@ internal sealed class ComponentFileView : IDisposable
 
     /// <summary>Gets the ruleset that the component enforces on itself.</summary>
     public OwnedFd LandlockRuleset { get; }
+
+    /// <summary>
+    /// Gives the mounts from which the namespace was copied to the caller, for <see cref="CreateNamespace(BorrowedFd, IReadOnlyList{ViewMount})"/>. They are there once, and mounted nowhere. While they
+    /// are open, they keep the file systems of the component.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Somebody has them already.</exception>
+    internal OwnedFd TakeTree() => Interlocked.Exchange(ref _tree, null) ?? throw new InvalidOperationException("The mounts of the view were taken already.");
 
     /// <summary>Builds the view of <paramref name="spec"/>.</summary>
     /// <param name="spec">The launch specification. Missing runtime paths are skipped; granted directories must exist.</param>
@@ -70,6 +80,7 @@ internal sealed class ComponentFileView : IDisposable
         var entries = new SortedDictionary<string, Entry>(StringComparer.Ordinal);
         var links = new Dictionary<string, string>(StringComparer.Ordinal);
         OwnedFd? ruleset = null;
+        OwnedFd? tree = null;
         try
         {
             // Open a granted directory just once and never through a link. A second name for the same path
@@ -93,7 +104,7 @@ internal sealed class ComponentFileView : IDisposable
 
             foreach (ViewMount mount in mounts ?? [])
             {
-                entries.Add(mount.Path, new Entry(mount.Tree, mount.IsFile ? FileKind.File : mount.HasDevices ? FileKind.DeviceDirectory : FileKind.Directory, mount.Access));
+                entries.Add(mount.Path, new Entry(mount));
             }
 
             foreach (string path in spec.ReadOnlyRuntimePaths)
@@ -102,12 +113,14 @@ internal sealed class ComponentFileView : IDisposable
             }
 
             ruleset = CreateRuleset(network, hotReloadPort);
-            OwnedFd mountNamespace = CreateNamespace(entries, links, ruleset);
-            return new ComponentFileView(mountNamespace, ruleset);
+            tree = CreateTree(entries, links, ruleset);
+            using FdLease treeLease = tree.Borrow();
+            return new ComponentFileView(CopyToNamespace(treeLease.Fd), ruleset, tree);
         }
         catch
         {
             ruleset?.Dispose();
+            tree?.Dispose();
             throw;
         }
         finally
@@ -121,6 +134,30 @@ internal sealed class ComponentFileView : IDisposable
     {
         MountNamespace.Dispose();
         LandlockRuleset.Dispose();
+        Interlocked.Exchange(ref _tree, null)?.Dispose();
+    }
+
+    /// <summary>
+    /// Creates another namespace with the same file systems as a component, and some more. The component does not see those, except their empty folders. No Landlock ruleset belongs to it.
+    /// </summary>
+    /// <param name="tree">The mounts of the component, from <see cref="TakeTree"/>.</param>
+    /// <param name="added">What is only in the new namespace. No path is in the view already, or beneath a mount of it. The caller closes the descriptors.</param>
+    /// <returns>The namespace.</returns>
+    /// <exception cref="LinuxException">The kernel refused a mount.</exception>
+    /// <exception cref="PlatformNotSupportedException">The kernel cannot create a mount namespace from a tree (Linux 7.0).</exception>
+    internal static OwnedFd CreateNamespace(BorrowedFd tree, IReadOnlyList<ViewMount> added)
+    {
+        using OwnedFd root = CloneTree(tree, "the view", recursive: true);
+        using FdLease rootLease = root.Borrow();
+        var open = new MountAttr { AttrClr = MountAttrFlags.ReadOnly };
+        LinuxFs.MountSetAttr(rootLease.Fd, [], (uint)OpenTreeFlags.EmptyPath, in open).ThrowIfError("open the root of the view");
+        foreach (ViewMount mount in added)
+        {
+            using OwnedFd target = OpenOrCreate(rootLease.Fd, mount.Path, directory: !mount.IsFile);
+            Attach(new Entry(mount), mount.Path, target);
+        }
+        Seal(rootLease.Fd);
+        return CopyToNamespace(rootLease.Fd);
     }
 
     private static void AddRuntimePath(
@@ -231,30 +268,38 @@ internal sealed class ComponentFileView : IDisposable
         }
     }
 
-    private static OwnedFd CreateNamespace(
-        SortedDictionary<string, Entry> entries, Dictionary<string, string> links, OwnedFd ruleset)
+    /// <summary>Mounts everything in a root that is mounted nowhere itself, and adds the rules for it.</summary>
+    private static OwnedFd CreateTree(SortedDictionary<string, Entry> entries, Dictionary<string, string> links, OwnedFd ruleset)
     {
-        using OwnedFd root = CreateRoot();
-        using FdLease rootLease = root.Borrow();
+        OwnedFd root = CreateRoot();
+        try
+        {
+            using FdLease lease = root.Borrow();
+            Fill(lease.Fd, entries, links, ruleset);
+            return root;
+        }
+        catch
+        {
+            root.Dispose();
+            throw;
+        }
+    }
+
+    private static void Fill(BorrowedFd root, SortedDictionary<string, Entry> entries, Dictionary<string, string> links, OwnedFd ruleset)
+    {
         using FdLease rulesetLease = ruleset.Borrow();
 
         foreach ((string path, Entry entry) in entries)
         {
-            using FdLease tree = entry.Tree.Borrow();
-            var attr = new MountAttr { AttrSet = entry.MountAttributes, Propagation = MountPropagation.Private };
-            LinuxFs.MountSetAttr(tree.Fd, [], (uint)(OpenTreeFlags.EmptyPath | OpenTreeFlags.Recursive), in attr)
-                .ThrowIfError($"restrict the mount of '{path}'");
-            Landlock.AddPathBeneathRule(rulesetLease.Fd, tree.Fd, entry.Access).ThrowIfError($"landlock_add_rule '{path}'");
+            using (FdLease tree = entry.Tree.Borrow()) Landlock.AddPathBeneathRule(rulesetLease.Fd, tree.Fd, entry.Access).ThrowIfError($"landlock_add_rule '{path}'");
 
             // Only the tmpfs is ours to populate. A missing target below a mount is an error, even if
             // that mount is writable (e.g. a NoCrossMount grant with a covered directory on the host).
             bool directory = entry.Kind is FileKind.Directory or FileKind.DeviceDirectory;
             using OwnedFd target = HasMountedParent(path)
-                ? OpenNested(rootLease.Fd, path, directory ? OpenFlags.Directory : default)
-                : OpenOrCreate(rootLease.Fd, path, directory);
-            using FdLease targetLease = target.Borrow();
-            LinuxFs.MoveMount(tree.Fd, [], targetLease.Fd, [], MoveMountFlags.FromEmptyPath | MoveMountFlags.ToEmptyPath)
-                .ThrowIfError($"mount '{path}' in the view");
+                ? OpenNested(root, path, directory ? OpenFlags.Directory : default)
+                : OpenOrCreate(root, path, directory);
+            Attach(entry, path, target);
         }
 
         foreach ((string path, string target) in links)
@@ -262,27 +307,20 @@ internal sealed class ComponentFileView : IDisposable
             if (HasMountedParent(path))
             {
                 // A link in a mounted directory must already be there and point to the path we granted.
-                using var link = OpenNested(rootLease.Fd, path, OpenFlags.NoFollow);
+                using var link = OpenNested(root, path, OpenFlags.NoFollow);
                 using var lease = link.Borrow();
                 if (ReadLink(lease.Fd, path) != target)
                     throw new IOException($"The runtime link '{path}' changed while preparing the component.");
                 continue;
             }
             int separator = path.LastIndexOf('/');
-            using OwnedFd parent = OpenOrCreate(rootLease.Fd, path[..separator], directory: true);
+            using OwnedFd parent = OpenOrCreate(root, path[..separator], directory: true);
             using FdLease parentLease = parent.Borrow();
             LinuxFs.SymlinkAt(Encoding.UTF8.GetBytes(target), parentLease.Fd, Encoding.UTF8.GetBytes(path[(separator + 1)..]))
                 .ThrowIfError($"link '{path}' in the view");
         }
 
-        var seal = new MountAttr { AttrSet = MountAttrFlags.ReadOnly, Propagation = MountPropagation.Private };
-        LinuxFs.MountSetAttr(rootLease.Fd, [], (uint)OpenTreeFlags.EmptyPath, in seal).ThrowIfError("seal the root of the view");
-
-        LinuxResult<OwnedFd> mountNamespace = LinuxFs.OpenTree(rootLease.Fd, [],
-            OpenTreeFlags.EmptyPath | OpenTreeFlags.Recursive | OpenTreeFlags.CloExec | OpenTreeFlags.Namespace);
-        if (mountNamespace.Error == LinuxError.InvalidArgument)
-            throw new PlatformNotSupportedException("Confined components require OPEN_TREE_NAMESPACE (Linux 7.0 or later).");
-        return mountNamespace.ThrowIfError("create the mount namespace of the view");
+        Seal(root);
 
         bool HasMountedParent(string path)
         {
@@ -290,6 +328,29 @@ internal sealed class ComponentFileView : IDisposable
                 if (entries.ContainsKey(path[..i])) return true;
             return false;
         }
+    }
+
+    /// <summary>Restricts the mount of an entry, and mounts it at a place in the view.</summary>
+    private static void Attach(Entry entry, string path, OwnedFd target)
+    {
+        using FdLease tree = entry.Tree.Borrow();
+        var attr = new MountAttr { AttrSet = entry.MountAttributes, Propagation = MountPropagation.Private };
+        LinuxFs.MountSetAttr(tree.Fd, [], (uint)(OpenTreeFlags.EmptyPath | OpenTreeFlags.Recursive), in attr).ThrowIfError($"restrict the mount of '{path}'");
+        using FdLease targetLease = target.Borrow();
+        LinuxFs.MoveMount(tree.Fd, [], targetLease.Fd, [], MoveMountFlags.FromEmptyPath | MoveMountFlags.ToEmptyPath).ThrowIfError($"mount '{path}' in the view");
+    }
+
+    private static void Seal(BorrowedFd root)
+    {
+        var seal = new MountAttr { AttrSet = MountAttrFlags.ReadOnly, Propagation = MountPropagation.Private };
+        LinuxFs.MountSetAttr(root, [], (uint)OpenTreeFlags.EmptyPath, in seal).ThrowIfError("seal the root of the view");
+    }
+
+    private static OwnedFd CopyToNamespace(BorrowedFd root)
+    {
+        LinuxResult<OwnedFd> mountNamespace = LinuxFs.OpenTree(root, [], OpenTreeFlags.EmptyPath | OpenTreeFlags.Recursive | OpenTreeFlags.CloExec | OpenTreeFlags.Namespace);
+        if (mountNamespace.Error == LinuxError.InvalidArgument) throw new PlatformNotSupportedException("Confined components require OPEN_TREE_NAMESPACE (Linux 7.0 or later).");
+        return mountNamespace.ThrowIfError("create the mount namespace of the view");
     }
 
     // Only holds mountpoints and links, and is read-only once it does.
@@ -394,6 +455,10 @@ internal sealed class ComponentFileView : IDisposable
 
     private sealed class Entry(OwnedFd tree, FileKind kind, LandlockAccessFs access)
     {
+        public Entry(ViewMount mount) : this(mount.Tree, mount.IsFile ? FileKind.File : mount.HasDevices ? FileKind.DeviceDirectory : FileKind.Directory, mount.Access)
+        {
+        }
+
         public OwnedFd Tree { get; } = tree;
 
         public FileKind Kind { get; } = kind;

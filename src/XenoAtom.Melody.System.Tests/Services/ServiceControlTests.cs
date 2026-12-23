@@ -382,6 +382,8 @@ public sealed class ServiceControlTests
 
         public Task AcceptAsync(string contract, int version, ServiceCaller caller, OwnedFd connection, CancellationToken cancellationToken) => throw new NotSupportedException();
 
+        public Task<bool> IsDebuggerAttachedAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
         public Task PingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
         public Task SetLogLevelAsync(string logger, string level, CancellationToken cancellationToken) => throw new NotSupportedException();

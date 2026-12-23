@@ -38,6 +38,9 @@ internal sealed class SandboxAccess : IDisposable
         HotReloadPort = LoopbackSocket.GetPort(lease.Fd).ThrowIfError("read the port for Hot Reload");
     }
 
+    /// <summary>Gets or sets what a debugger needs, or <see langword="null"/> before the start of the service. It belongs to this object.</summary>
+    internal DebuggedProcess? Debugged { get; set; }
+
     /// <summary>Gets the socket that listens for the agent of Hot Reload, to wait for a connection, or <see langword="null"/>. It belongs to this object.</summary>
     internal OwnedFd? HotReload { get; }
 
@@ -107,6 +110,7 @@ internal sealed class SandboxAccess : IDisposable
     {
         _diagnostics.Dispose();
         HotReload?.Dispose();
+        Debugged?.Dispose();
     }
 
     private static string GetPath(int descriptor) => string.Create(CultureInfo.InvariantCulture, $"/proc/self/fd/{descriptor}");

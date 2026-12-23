@@ -70,6 +70,14 @@ internal sealed partial class ServiceManager
         internal bool IsKilled;
         internal long PingSent;
 
+        /// <summary>Changes when the answer to an earlier ping does not count anymore.</summary>
+        internal int Pings;
+
+        internal bool HasDebugger;
+
+        /// <summary>When the last debugger has gone.</summary>
+        internal long? DebuggerLeft;
+
         /// <summary>Whether this is still the process of the service. An answer that comes later changes nothing.</summary>
         internal bool IsCurrent => Service.Instance == this;
     }
@@ -100,7 +108,7 @@ internal sealed partial class ServiceManager
         service.Instance = instance;
         service.Trace = service.Trace! with { Started = service.Trace.Started ?? started };
         SetState(service, ServiceState.Starting);
-        service.Timer = new LoopTimer(this, s_startTimeout, () => OnHang(instance, $"It was not ready after {s_startTimeout.TotalSeconds:0} seconds."));
+        BeginLimit(instance);
 
         _notices.Enqueue(new Notice(service, instance.Process, null));
 
@@ -150,7 +158,7 @@ internal sealed partial class ServiceManager
         service.WhenReady?.SetResult();
         service.WhenReady = null;
         _notices.Enqueue(new Notice(service, instance.Process, null, IsReady: true));
-        service.Timer = new LoopTimer(this, s_pingInterval, () => SendPing(instance));
+        BeginLimit(instance);
         Log.Info($"{service.Id} is ready (pid {instance.ProcessId}).");
     }
 
@@ -164,6 +172,7 @@ internal sealed partial class ServiceManager
     private async Task PingAsync(Instance instance)
     {
         Exception? failure = null;
+        int pings = instance.Pings;
         try
         {
             await instance.Process.Control.PingAsync(CancellationToken.None);
@@ -175,7 +184,7 @@ internal sealed partial class ServiceManager
 
         using Scope scope = Enter();
         Service service = instance.Service;
-        if (!instance.IsCurrent || service.State != ServiceState.Ready) return;
+        if (!instance.IsCurrent || service.State != ServiceState.Ready || instance.Pings != pings) return;
         if (IsDeadline(failure))
         {
             // The connection has the same limit as the timer, and can be faster.
@@ -374,9 +383,9 @@ internal sealed partial class ServiceManager
         if (!instance.IsStopWanted && instance.Failure is null)
         {
             // The connection can have told more a moment before, and nobody has read it yet.
-            string reason = GetStartFailure(instance) ?? GetDisconnectReason(instance)
-                ?? $"The process {exit}{(exit is { ExitCode: 0 } ? ", and nobody has asked it to" : string.Empty)}.";
-            SetFailure(instance, reason);
+            string? reason = GetStartFailure(instance) ?? GetDisconnectReason(instance);
+            if (reason is null && IsEndedByDebugger(instance, exit)) StartAfterDebugger(instance);
+            else SetFailure(instance, reason ?? $"The process {exit}{(exit is { ExitCode: 0 } ? ", and nobody has asked it to" : string.Empty)}.");
         }
 
         if (_stopping is not null)
@@ -465,7 +474,7 @@ internal sealed partial class ServiceManager
     private static string? GetDisconnectReason(Instance instance) => instance.Disconnected is { IsCompletedSuccessfully: true, Result: { } reason } ? Clean(reason) : null;
 
     /// <summary>The text is from the service: it can be long, and control a terminal.</summary>
-    private static string Clean(string text)
+    internal static string Clean(string text)
     {
         ReadOnlySpan<char> bounded = text.AsSpan(0, Math.Min(text.Length, MaxReasonLength));
         string cleaned = string.Create(bounded.Length, bounded, static (span, value) =>

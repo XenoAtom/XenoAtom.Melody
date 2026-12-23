@@ -135,6 +135,8 @@ internal sealed class ServiceHost : IMelodyProcess
 
     public Task PingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
+    public Task<bool> IsDebuggerAttachedAsync(CancellationToken cancellationToken) => Task.FromResult(Platform.IsDebuggerAttached);
+
     public Task SetLogLevelAsync(string logger, string level, CancellationToken cancellationToken)
     {
         if (!Enum.TryParse(level, ignoreCase: true, out LogLevel value) || !Enum.IsDefined(value)) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"'{level}' is not a level of the log.");
@@ -211,6 +213,7 @@ internal sealed class ServiceHost : IMelodyProcess
             if (info.Id != Service.Id) throw new InvalidOperationException($"This program is the service '{Service.Id}', and not '{info.Id}'.");
             _isDevelopment = info.IsDevelopment;
             if (_isDevelopment) LoopMethods.Follow();
+            if (info.WaitForDebugger) await DebuggerWait.RunAsync(Service.Id, Platform, Time, Stopping);
             _client = new MelodyClient(this, info.Contracts);
             _instance = Platform.CreateService(Service, new ServiceContext(this, info));
             if (_instance is IServiceStart service)

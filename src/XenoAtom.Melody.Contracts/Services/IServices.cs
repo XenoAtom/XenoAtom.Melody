@@ -151,7 +151,11 @@ public enum ServiceState
 /// <param name="Since">When this state began.</param>
 /// <param name="ProcessId">Its process, or <see langword="null"/> when there is none.</param>
 /// <param name="Restarts">How often it was started again after a failure, since the machine started or the service got another version.</param>
-public sealed record ServiceStatus(string Id, string Version, ServiceState State, DateTimeOffset Since, int? ProcessId, int Restarts);
+public sealed record ServiceStatus(string Id, string Version, ServiceState State, DateTimeOffset Since, int? ProcessId, int Restarts)
+{
+    /// <summary>Gets whether a debugger is connected with the process. It can stand still then, so a call can end with its deadline.</summary>
+    public bool HasDebugger { get; init; }
+}
 
 /// <summary>Why a service runs or does not run.</summary>
 /// <param name="Status">Its state.</param>

@@ -41,6 +41,9 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
     /// <summary>The beginning of the name of a folder that is not complete.</summary>
     internal const string StagingPrefix = ".deploy-";
 
+    /// <summary>The mode of a file that everybody can execute.</summary>
+    internal const UnixFileMode ProgramMode = FolderMode;
+
     /// <summary>What a new generation leaves free on the disk: the log, the boot record and the states of the services need it.</summary>
     internal const long MinFreeSpace = 32 * MiB;
 
@@ -314,24 +317,33 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
         await WriteAsync(folder, files, open);
     }
 
-    private static async Task WriteAsync(string folder, DeployedFile[] files, OpenDeployedFile open)
+    /// <summary>Copies files into a new folder. What is there already is deleted.</summary>
+    /// <param name="folder">The folder.</param>
+    /// <param name="files">The files, whose paths are checked.</param>
+    /// <param name="open">Opens the files.</param>
+    /// <param name="mode">Who can do what with the files.</param>
+    /// <param name="cancellationToken">Stops opening and copying files. Deployments use no token because they outlive their caller.</param>
+    /// <exception cref="InvalidDataException">A copy is not what the caller says.</exception>
+    /// <exception cref="IOException">A file cannot be written.</exception>
+    internal static async Task WriteAsync(string folder, DeployedFile[] files, OpenDeployedFile open, UnixFileMode mode = FileMode, CancellationToken cancellationToken = default)
     {
         await Task.Run(() =>
         {
             if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
             CreateFolder(folder);
         });
-        await AddAsync(folder, files, open);
+        await AddAsync(folder, files, open, mode, cancellationToken);
     }
 
     /// <summary>Copies files into a folder. One that is already there is replaced.</summary>
     /// <param name="folder">The folder. It has no links.</param>
     /// <param name="files">The files, whose paths are checked.</param>
     /// <param name="open">Opens the files.</param>
+    /// <param name="mode">Who can do what with the files.</param>
     /// <param name="cancellationToken">Stops opening and copying files. Deployments use no token because they outlive their caller.</param>
     /// <exception cref="InvalidDataException">A copy is not what the caller says.</exception>
     /// <exception cref="IOException">A file cannot be written.</exception>
-    internal static async Task AddAsync(string folder, DeployedFile[] files, OpenDeployedFile open, CancellationToken cancellationToken = default)
+    internal static async Task AddAsync(string folder, DeployedFile[] files, OpenDeployedFile open, UnixFileMode mode = FileMode, CancellationToken cancellationToken = default)
     {
         await Task.Run(() =>
         {
@@ -352,13 +364,13 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
             await Task.Run(() =>
             {
                 // Always run the disposal, even when cancellation arrives before this work starts.
-                using (source) Copy(source, Path.Combine(folder, file.Path), file, cancellationToken);
+                using (source) Copy(source, Path.Combine(folder, file.Path), file, mode, cancellationToken);
             });
         }
     }
 
     /// <summary>Copies a file. The hash is that of the bytes that are written, because somebody else can still change the source.</summary>
-    private static void Copy(Stream source, string path, DeployedFile file, CancellationToken cancellationToken)
+    private static void Copy(Stream source, string path, DeployedFile file, UnixFileMode mode, CancellationToken cancellationToken)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         using (var target = new FileStream(path, System.IO.FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 0))
@@ -381,7 +393,7 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
         }
         string actual = Convert.ToHexStringLower(hash.GetHashAndReset());
         if (actual != file.Sha256) throw new InvalidDataException($"The file '{file.Path}' has the SHA-256 {actual}, and the request says {file.Sha256}. Send it to the machine again.");
-        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, FileMode);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, mode);
     }
 
     private static void CreateFolder(string root, string path)

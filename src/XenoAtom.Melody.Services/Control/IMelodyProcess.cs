@@ -15,7 +15,8 @@ public interface IMelodyProcess
     /// <param name="info">What the service gets.</param>
     /// <param name="cancellationToken">Cancels the start.</param>
     /// <returns>A task that ends when the service is ready.</returns>
-    [Deadline(30)]
+    /// <remarks>System has the time limit, because a service that a person debugs has none.</remarks>
+    [Deadline(24 * 60 * 60)]
     Task StartAsync(StartInfo info, CancellationToken cancellationToken);
 
     /// <summary>Gives the service the connection of a client, whose first calls can already be in it. Only after the start.</summary>
@@ -33,6 +34,12 @@ public interface IMelodyProcess
     /// <returns>A task that ends with the answer.</returns>
     [Deadline(15)]
     Task PingAsync(CancellationToken cancellationToken);
+
+    /// <summary>Tells whether a debugger is attached. System asks it after a debugger has ended, because .NET does not notice that: a process whose debugger has not let go of it soon stands still.</summary>
+    /// <param name="cancellationToken">Stops to wait.</param>
+    /// <returns>Whether .NET still thinks that a debugger is attached.</returns>
+    [Deadline(15)]
+    Task<bool> IsDebuggerAttachedAsync(CancellationToken cancellationToken);
 
     /// <summary>Changes which messages the service logs.</summary>
     /// <param name="logger">The name of a logger, or an empty text for all of them.</param>

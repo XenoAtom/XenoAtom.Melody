@@ -80,6 +80,9 @@ internal sealed partial class DeploymentManager
         else
         {
             if (await StartOnceAsync(deployment) is { } reason) return reason;
+
+            // The rest is in the hands of the person with the debugger, who sees each failure.
+            if (deployment.Launch is { WaitForDebugger: true }) return null;
             SetStep(deployment, WatchingStep);
             await WaitAsync(Task.WhenAny(deployment.Failed.Task, deployment.Replaced.Task), deployment.ReadyAt!.Value + WatchTime - Uptime);
             if (deployment.Failed.Task.IsCompleted) return $"It was ready, and then failed: {await deployment.Failed.Task}";
@@ -96,13 +99,14 @@ internal sealed partial class DeploymentManager
 
     private TimeSpan GetConfirmTime(Deployment deployment) => deployment.ReadyAt!.Value + ConfirmTimeout - Uptime;
 
-    /// <summary>Starts the service of the plan that runs now, and waits until it is ready.</summary>
+    /// <summary>Starts the service of the plan that runs now, and waits until it is ready, or until the new version waits for its debugger.</summary>
     /// <returns>Why it is not ready in time, or <see langword="null"/>.</returns>
     private async Task<string?> StartOnceAsync(Deployment deployment)
     {
         try
         {
-            await _manager.StartAsync(deployment.Target, $"deployment {deployment.Number}").WaitAsync(StartTimeout, _time);
+            Func<Task> start = () => _manager.StartAsync(deployment.Target, $"deployment {deployment.Number}");
+            await (deployment is { Launch.WaitForDebugger: true, IsGoingBack: false } ? _development.StartProcessAsync(deployment.Target, start) : start()).WaitAsync(StartTimeout, _time);
             return null;
         }
         catch (TimeoutException)

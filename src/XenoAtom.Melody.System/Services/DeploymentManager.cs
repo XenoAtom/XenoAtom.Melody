@@ -41,7 +41,7 @@ internal sealed partial class DeploymentManager : IDeploy
     private static readonly TimeSpan s_questionTimeout = TimeSpan.FromSeconds(3);
 
     /// <summary>Without one of these services, no PC reaches the machine.</summary>
-    private static readonly string[] s_doors = ["melody.network", "melody.devlink"];
+    private static readonly string[] s_doors = ["melody.network", TunnelService];
 
     private static readonly Logger Log = LogManager.GetLogger("deploy");
 
@@ -75,6 +75,7 @@ internal sealed partial class DeploymentManager : IDeploy
         _time = time == TimeProvider.System ? manager.Loop.Time : time;
         _installed = Current;
         _development = new ServiceDevelopment(manager, IsDeployed, _time);
+        _debuggers = new ServiceDebuggers(manager, _development, new DebuggerFiles($"{recordFolder}/{DebuggerFiles.FolderName}", machine.OpenFileAsync), _time);
         _record = DeploymentRecord.Read(recordFolder, Uptime);
         manager.Ready += OnReady;
         manager.Down += OnDown;

@@ -22,6 +22,9 @@ public sealed record StartInfo(string Id, string Version, bool IsDevelopment, st
 
     /// <summary>Gets the time of the source of the image, or 1970.</summary>
     public DateTimeOffset ImageTime { get; init => field = value > DateTimeOffset.UnixEpoch ? value : DateTimeOffset.UnixEpoch; } = DateTimeOffset.UnixEpoch;
+
+    /// <summary>Gets whether the process waits for a debugger before it creates the service.</summary>
+    public bool WaitForDebugger { get; init; }
 }
 
 /// <summary>A descriptor with a name.</summary>

@@ -12,11 +12,13 @@ namespace XenoAtom.Melody.SystemHost;
 // What a developer needs who changes a service again and again, or looks into it.
 internal sealed partial class DeploymentManager
 {
+    private const string TunnelService = "melody.devlink";
     private const int MaxRemovalSeconds = 60 * 60;
 
     private static readonly TimeSpan s_busyDelay = TimeSpan.FromSeconds(1);
 
     private readonly ServiceDevelopment _development;
+    private readonly ServiceDebuggers _debuggers;
 
     /// <summary>The services whose installed version comes back by itself, and what stops that.</summary>
     private readonly Dictionary<string, CancellationTokenSource> _removals = new(StringComparer.Ordinal);
@@ -50,8 +52,22 @@ internal sealed partial class DeploymentManager
         {
             TunnelKind.HotReload => await _development.AcceptHotReloadAsync(request.Service, cancellationToken),
             TunnelKind.Diagnostics => _development.ConnectDiagnostics(request.Service),
+            TunnelKind.Debugger => await OpenDebuggerAsync(request, cancellationToken),
             _ => throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"This version of Melody has no tunnel of the kind '{(int)request.Kind}'."),
         };
+    }
+
+    private Task<OwnedFd> OpenDebuggerAsync(TunnelRequest request, CancellationToken cancellationToken)
+    {
+        if (request.Debugger is not { } start) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "A tunnel to a debugger needs the debugger.");
+        if (request.Service == TunnelService) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{TunnelService} carries the connection of the debugger. When it stands still, so does the debugger.");
+        if (start.FromStart)
+        {
+            if (Refusal is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, Refusal);
+            if (s_doors.Contains(request.Service)) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{request.Service} carries the connection of the PC, so it cannot wait for a debugger. Let the debugger look into the process that runs.");
+            ThrowIfBusy();
+        }
+        return _debuggers.OpenAsync(request.Service, start, ServiceCaller.Current.Component, cancellationToken);
     }
 
     /// <summary>

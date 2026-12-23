@@ -1229,6 +1229,8 @@ public sealed partial class ServiceSandboxTests
             UnixSocket.SendMsg(lease.Fd, Encoding.UTF8.GetBytes(request), pin is null ? [] : [pin.Fd]).ThrowIfError(request);
         }
 
+        internal FdLease ControlLease() => control.Borrow();
+
         internal string Ask(string request, OwnedFd? descriptor = null)
         {
             Send(request, descriptor);

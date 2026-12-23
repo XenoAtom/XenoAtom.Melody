@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics;
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
 using XenoAtom.Linux.Net;
@@ -30,6 +31,9 @@ internal abstract class ServicePlatform
     /// <param name="maxAttachments">How many descriptors one message can carry.</param>
     /// <returns>This side, and the other one, which can travel with a message.</returns>
     internal abstract (IJsonRpcTransport Own, OwnedFd Other) CreatePair(ServiceLoop loop, int maxAttachments);
+
+    /// <summary>Gets whether a debugger is attached to this process.</summary>
+    internal virtual bool IsDebuggerAttached => Debugger.IsAttached;
 
     /// <summary>Tells the developer what has happened in a service.</summary>
     internal abstract void Report(string service, LogLevel level, string message, Exception? exception = null);

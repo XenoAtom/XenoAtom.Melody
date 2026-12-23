@@ -852,6 +852,16 @@ public sealed class SupervisedProcess : IDisposable
         if (CgroupPath is not null) _cgroupManager?.KillCgroup(CgroupPath, TimeSpan.Zero);
     }
 
+    /// <summary>Kills all processes of the group and removes it. This waits until they are gone.</summary>
+    /// <param name="timeout">How long to wait.</param>
+    /// <exception cref="TimeoutException">Processes are left after this time.</exception>
+    /// <exception cref="IOException">The group cannot be used.</exception>
+    /// <exception cref="UnauthorizedAccessException">The group cannot be changed.</exception>
+    internal void KillAndRemoveGroup(TimeSpan timeout)
+    {
+        if (CgroupPath is not null) _cgroupManager?.KillAndRemoveCgroup(CgroupPath, timeout);
+    }
+
     /// <summary>
     /// Requests a graceful stop, escalates to <c>SIGKILL</c> and waits up to three more seconds for reaping.
     /// Always attempts to kill and remove the component cgroup, including descendants.

@@ -4,6 +4,7 @@
 
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
+using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Services.Control;
 using XenoAtom.Melody.SystemHost;
@@ -80,6 +81,9 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
 
     internal Func<Task> OnPing { get; set; } = static () => Task.CompletedTask;
 
+    /// <summary>Gets or sets the answer to the question whether a debugger is attached.</summary>
+    internal Func<Task<bool>> OnAskForDebugger { get; set; } = static () => Task.FromResult(false);
+
     /// <summary>Gets or sets the answer to the stop. The default is an answer and the end of the process.</summary>
     internal Func<FakeProcess, CancellationToken, Task> OnStop { get; set; } = static (process, _) =>
     {
@@ -104,7 +108,7 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
 
     public int ProcessId => processId;
 
-    public StartInfo StartInfo { get; } = new(id, "1.0.0", false, null, [], []);
+    public StartInfo StartInfo => field ??= new(id, "1.0.0", false, null, [], []) { WaitForDebugger = Settings is { WaitForDebugger: true } };
 
     public IMelodyProcess Control => this;
 
@@ -179,6 +183,12 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
         return OnPing();
     }
 
+    public Task<bool> IsDebuggerAttachedAsync(CancellationToken cancellationToken)
+    {
+        Verify();
+        return OnAskForDebugger();
+    }
+
     public Task StopAsync(CancellationToken cancellationToken)
     {
         Verify();
@@ -239,4 +249,58 @@ internal sealed class FakeDevelopmentAccess(bool hasHotReload) : IDevelopmentAcc
     }
 
     public OwnedFd ConnectDiagnostics() => OnConnectDiagnostics();
+
+    /// <summary>Gets the debuggers that were started, the oldest first.</summary>
+    internal List<FakeDebuggerProcess> Debuggers { get; } = [];
+
+    /// <summary>Gets or sets what changes a debugger before it starts. It can also throw.</summary>
+    internal Action<FakeDebuggerProcess>? PrepareDebugger { get; set; }
+
+    public IDebuggerProcess StartDebugger(DebuggerLaunch launch)
+    {
+        var debugger = new FakeDebuggerProcess(launch);
+        PrepareDebugger?.Invoke(debugger);
+        Debuggers.Add(debugger);
+        return debugger;
+    }
+}
+
+/// <summary>A debugger that exists only in the test. Its members are used on the loop.</summary>
+internal sealed class FakeDebuggerProcess(DebuggerLaunch launch) : IDebuggerProcess
+{
+    private readonly TaskCompletionSource _disconnected = new();
+    private readonly TaskCompletionSource<string> _ended = new();
+
+    internal DebuggerLaunch Launch => launch;
+
+    /// <summary>Gets the files that were in its folder at the start.</summary>
+    internal string[] Files { get; } = [.. Directory.GetFiles(launch.Folder, "*", SearchOption.AllDirectories).Select(path => Path.GetRelativePath(launch.Folder, path).Replace('\\', '/')).Order(StringComparer.Ordinal)];
+
+    internal bool IsKillIgnored { get; set; }
+
+    internal int KillCount { get; private set; }
+
+    internal bool IsDisposed { get; private set; }
+
+    public int ProcessId => 5000;
+
+    public Task Disconnected => _disconnected.Task;
+
+    public Task<string> Ended => _ended.Task;
+
+    /// <summary>The editor goes.</summary>
+    internal void Disconnect() => _disconnected.TrySetResult();
+
+    /// <summary>The debugger ends by itself.</summary>
+    internal void End(string errors = "") => _ended.TrySetResult(errors);
+
+    public OwnedFd TakeConnection() => FakeDevelopmentAccess.CreateDescriptor(50);
+
+    public void Kill()
+    {
+        KillCount++;
+        if (!IsKillIgnored) End();
+    }
+
+    public void Dispose() => IsDisposed = true;
 }

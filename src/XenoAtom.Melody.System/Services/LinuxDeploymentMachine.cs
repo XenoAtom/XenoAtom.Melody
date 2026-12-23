@@ -26,13 +26,20 @@ internal sealed class LinuxDeploymentMachine(SystemClient client, Func<string, s
     private static readonly Logger Log = LogManager.GetLogger("deploy");
 
     /// <summary>
-    /// Mounts <see cref="DeploymentStorage.ServicesFolder"/>. The rest of <c>/run</c> has <c>noexec</c>, with which .NET cannot load an assembly. An earlier System of this boot can have mounted it already.
+    /// Mounts the folders for services and for debuggers from the PC. The rest of <c>/run</c> has <c>noexec</c>, with which .NET cannot load an assembly. An earlier System of this boot can have mounted
+    /// them already.
     /// </summary>
-    internal static void MountServicesFolder()
+    internal static void MountFolders()
     {
-        if (File.ReadLines("/proc/self/mountinfo").Any(static line => line.Split(' ')[4] == DeploymentStorage.ServicesFolder)) return;
-        MountStepResult mount = EarlySystemInit.MountVirtualFs(DeploymentStorage.ServicesFolder, "tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev, $"size={DeploymentCheck.ServicesSize}");
-        if (!mount.Succeeded) Log.Error($"No service can be deployed: {DeploymentStorage.ServicesFolder} cannot be mounted ({mount.Error}).");
+        Mount(DeploymentStorage.ServicesFolder, DeploymentCheck.ServicesSize, "No service can be deployed");
+        Mount($"{DeploymentRecord.Folder}/{DebuggerFiles.FolderName}", DeploymentCheck.DebuggersSize, "No debugger can start");
+    }
+
+    private static void Mount(string folder, long size, string effect)
+    {
+        if (File.ReadLines("/proc/self/mountinfo").Any(line => line.Split(' ')[4] == folder)) return;
+        MountStepResult mount = EarlySystemInit.MountVirtualFs(folder, "tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev, $"size={size}");
+        if (!mount.Succeeded) Log.Error($"{effect}: {folder} cannot be mounted ({mount.Error}).");
     }
 
     public Task<Stream> OpenFileAsync(string sha256, CancellationToken cancellationToken) => AskAsync<IDevlink, Stream>(async devlink =>

@@ -10,10 +10,11 @@ using XenoAtom.Melody.Services;
 namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>The way into the sandbox of a real process.</summary>
+/// <param name="supervisor">Starts the debuggers.</param>
 /// <param name="loop">The loop of the manager.</param>
 /// <param name="access">The descriptors. They belong to the process.</param>
 /// <param name="processId">The process.</param>
-internal sealed class LinuxDevelopmentAccess(ServiceLoop loop, SandboxAccess access, int processId) : IDevelopmentAccess, IDisposable
+internal sealed class LinuxDevelopmentAccess(ComponentSupervisor supervisor, ServiceLoop loop, SandboxAccess access, int processId) : IDevelopmentAccess, IDisposable
 {
     private readonly CancellationTokenSource _ended = new();
     private Task _accepting = Task.CompletedTask;
@@ -28,6 +29,8 @@ internal sealed class LinuxDevelopmentAccess(ServiceLoop loop, SandboxAccess acc
     }
 
     public OwnedFd ConnectDiagnostics() => access.ConnectDiagnostics(processId);
+
+    public IDebuggerProcess StartDebugger(DebuggerLaunch launch) => new LinuxDebuggerProcess(loop, supervisor.StartDebugger(access, launch));
 
     /// <summary>Ends what waits. On the loop, before the end of the descriptors.</summary>
     public void Dispose() => _ended.Cancel();

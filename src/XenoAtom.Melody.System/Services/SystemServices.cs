@@ -122,7 +122,7 @@ internal sealed class SystemServices
 
         string bootId = (await File.ReadAllTextAsync("/proc/sys/kernel/random/boot_id").ConfigureAwait(false)).Trim();
         PrepareKernel(config);
-        if (plan.IsDevelopment) LinuxDeploymentMachine.MountServicesFolder();
+        if (plan.IsDevelopment) LinuxDeploymentMachine.MountFolders();
         foreach (string parameter in config.IgnoredParameters) Log.Warn($"The kernel parameter '{parameter}' has no effect, because it is not valid.");
 
         var services = new SystemServices(plan, policy, new LaunchSettings(folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), generations, config, target, compiler, link, end);

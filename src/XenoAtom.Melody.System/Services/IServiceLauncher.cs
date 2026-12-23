@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using XenoAtom.Linux;
+using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Services.Control;
 
@@ -70,6 +71,36 @@ internal interface IDevelopmentAccess
     /// <exception cref="LinuxException">The process has no such socket yet, has ended, or takes no connection.</exception>
     /// <exception cref="ObjectDisposedException">The process has ended.</exception>
     OwnedFd ConnectDiagnostics();
+
+    /// <summary>Starts a debugger beside the process.</summary>
+    /// <param name="launch">The debugger.</param>
+    /// <returns>The debugger. The caller disposes it.</returns>
+    /// <exception cref="LinuxException">The kernel refused a step, or the program is not one that this machine can start.</exception>
+    /// <exception cref="IOException">The group of the debugger cannot be set up.</exception>
+    /// <exception cref="UnauthorizedAccessException">The group of the debugger cannot be changed.</exception>
+    /// <exception cref="TimeoutException">An earlier debugger of this service cannot be ended.</exception>
+    /// <exception cref="ObjectDisposedException">The process has ended.</exception>
+    IDebuggerProcess StartDebugger(DebuggerLaunch launch);
+}
+
+/// <summary>A debugger beside a service. Everything is on the loop of the manager.</summary>
+internal interface IDebuggerProcess : IDisposable
+{
+    /// <summary>Gets the id of the process.</summary>
+    int ProcessId { get; }
+
+    /// <summary>Gets a task that ends when the other side has closed the connection, also when the debugger does not read. It never fails.</summary>
+    Task Disconnected { get; }
+
+    /// <summary>Gets a task that ends when the debugger has ended, and nothing is left of what it has started, with the beginning of its standard error output. It never fails.</summary>
+    Task<string> Ended { get; }
+
+    /// <summary>Gives the standard input and output of the debugger to the caller.</summary>
+    /// <exception cref="InvalidOperationException">Somebody has it already.</exception>
+    OwnedFd TakeConnection();
+
+    /// <summary>Kills the debugger and all that it has started. It returns at once.</summary>
+    void Kill();
 }
 
 /// <summary>How a process has ended.</summary>

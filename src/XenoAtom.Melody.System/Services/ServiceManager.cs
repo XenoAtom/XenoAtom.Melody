@@ -472,7 +472,7 @@ internal sealed partial class ServiceManager : IAsyncDisposable
 
     private Service Find(string id) => _byId.GetValueOrDefault(id) ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The image has no service '{id}'.");
 
-    private ServiceStatus GetStatus(Service service) => new(service.Id, service.Entry.Manifest.Version, service.State, GetTime(service.StateSince), service.Instance?.ProcessId, service.Restarts);
+    private ServiceStatus GetStatus(Service service) => new(service.Id, service.Entry.Manifest.Version, service.State, GetTime(service.StateSince), service.Instance?.ProcessId, service.Restarts) { HasDebugger = service.Instance is { HasDebugger: true } };
 
     /// <summary>Converts a timestamp when somebody asks, and not before: the clock of the machine can be wrong until the network has corrected it.</summary>
     private DateTimeOffset GetTime(long timestamp) => _time.GetUtcNow() - _time.GetElapsedTime(timestamp);
