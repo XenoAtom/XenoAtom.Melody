@@ -107,6 +107,30 @@ internal sealed class FakeServices(FakeLog log) : IServices
     }
 }
 
+/// <summary>Two crashes. The machine forgets the one of the kernel as soon as somebody reads it.</summary>
+internal sealed class FakeCrashes : ICrash
+{
+    internal static readonly CrashInfo Bad = new("2026-12-23-2", FakeServices.Since, Guid.Empty, "test.bad", 42, "SIGABRT", "System.InvalidOperationException", "Test.Bad.StartAsync()"), Kernel = new("2026-12-22-1", FakeServices.Since.AddDays(-1), Guid.Empty, "kernel", 0, "panic", null, null);
+
+    public Task<CrashInfo[]> ListAsync(CancellationToken cancellationToken) => Task.FromResult<CrashInfo[]>([Bad, Kernel]);
+
+    public async IAsyncEnumerable<string> ReadReportAsync(string id, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        if (id != Bad.Id) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "There is no such crash report.");
+        yield return "test.bad has crashed:\n  at Test.Ba";
+        await Task.Yield();
+        yield return "d.StartAsync()\u001b[2J\n";
+    }
+
+    public IAsyncEnumerable<CrashInfo[]> WatchAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task AddFileAsync(CrashFile kind, string component, int processId, OwnedFd file, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task AddExitAsync(string component, int processId, int signal, DateTimeOffset time, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task BootConfirmedAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+}
+
 /// <summary>A log in memory. As the real one, it gives the stored messages in the order of their time, and their ids in the order in which it has stored them.</summary>
 internal sealed class FakeLog : ILog
 {

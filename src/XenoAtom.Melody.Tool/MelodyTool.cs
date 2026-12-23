@@ -52,6 +52,8 @@ internal static class MelodyTool
             Create("run", "Deploy a service and show its messages. Ctrl+C brings the installed version back", RunServiceAsync, Options.All, static (command, values) =>
                 command.Add("<assembly>", "The assembly of the service, such as bin/Debug/net11.0/Clock.Service.dll", value => values["assembly"] = value)),
             Create("logs", "Show the latest messages of all services, of System and of the kernel", ShowLogAsync, Options.Device | Options.Json, AddLog),
+            Create("crashes", "Show the crashes of all services, of System and of the kernel, or the report of one", ShowCrashesAsync, Options.Device | Options.Json, static (command, values) =>
+                command.Add("<crash>?", "The crash, from the list", value => values["crash"] = value)),
             Create("boot", "Show how the services have started: when, why, and how long it took", ShowBootAsync, Options.Device | Options.Json),
             Create("contracts", "Show the contracts of the machine, or the methods of one", ShowContractsAsync, Options.Device | Options.Json, static (command, values) =>
                 command.Add("<contract>?", "The contract, such as melody.services", value => values["contract"] = value)),
@@ -300,6 +302,14 @@ internal static class MelodyTool
             return 0;
         }
         await foreach (LogEntry entry in device.FollowLogAsync(query, run.CancellationToken)) run.Write(entry, ToolJson.Lines.LogEntry, ToolText.Format);
+        return 0;
+    }
+
+    private static async Task<int> ShowCrashesAsync(ToolRun run, Values values)
+    {
+        MelodyDevice device = await run.ConnectAsync();
+        if (values["crash"] is { } crash) run.Write(await device.ReadCrashReportAsync(crash, run.CancellationToken), ToolJson.Indented.CrashReport, ToolText.Format);
+        else run.Write(await device.Open<ICrash>().ListAsync(run.CancellationToken), ToolJson.Indented.CrashInfoArray, ToolText.Format);
         return 0;
     }
 

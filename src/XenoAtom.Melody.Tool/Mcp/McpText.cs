@@ -30,6 +30,8 @@ internal static partial class McpText
         ("deploy", "service_deploy", "folder", null),
         ("undeploy", "service_undeploy", "service", null),
         ("logs", "service_log", null, null),
+        ("crashes", "crash_get", "crash", null),
+        ("crashes", "crash_list", null, null),
         ("boot", "boot_trace", null, null),
         ("contracts", "contract_describe", "contract", null),
         ("contracts", "contract_list", null, null),

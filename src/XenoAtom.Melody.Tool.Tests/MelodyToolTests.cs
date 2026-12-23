@@ -45,6 +45,7 @@ public sealed partial class MelodyToolTests
         Assert.AreEqual(0, exitCode);
         Assert.StartsWith("test.bad does not run. It has failed too often, and starts again only by hand.\n  test.client has called it.\n  It waits for: the network.", output);
         Assert.Contains("The last failure: It has ended with the signal 6.", output);
+        Assert.MatchesRegex(@"Its latest crash was at \S.*, SIGABRT System\.InvalidOperationException: 'melody crashes 2026-12-23-2' shows the report\.", output);
         Assert.Contains("It breaks.\n    Second line", output); // Nothing that clears the terminal.
         Assert.Contains("melody services start test.bad", output);
 
@@ -219,6 +220,26 @@ public sealed partial class MelodyToolTests
     }
 
     [TestMethod]
+    public async Task Crashes_AreListed_AndTheirReportIsRead()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        (int exitCode, string output, _) = await ToolHome.RunAsync(["crashes"]);
+        Assert.AreEqual(0, exitCode);
+        Assert.MatchesRegex(@"2026-12-23-2 +\S.* +test\.bad +SIGABRT System\.InvalidOperationException +Test\.Bad\.StartAsync\(\)\s*\n2026-12-22-1 +2026-12-2\d \S+ +kernel +panic", output);
+
+        (exitCode, output, _) = await ToolHome.RunAsync(["crashes", "2026-12-23-2"]);
+        Assert.AreEqual(0, exitCode);
+        Assert.AreEqual("test.bad has crashed:\n  at Test.Bad.StartAsync()", output); // Nothing that clears the terminal.
+
+        foreach (string crash in (string[])["2026-12-22-1", "no-crash"]) // Removed meanwhile, and never there.
+        {
+            (exitCode, _, string error) = await ToolHome.RunAsync(["crashes", crash]);
+            Assert.AreEqual(1, exitCode);
+            Assert.AreEqual($"test-vm has no report of a crash '{crash}'. It only keeps the latest ones.\n'melody crashes --device test-vm' lists them.", error);
+        }
+    }
+
+    [TestMethod]
     public async Task ABoot_IsATable()
     {
         await using ToolHome home = await ToolHome.StartAsync();
@@ -246,7 +267,7 @@ public sealed partial class MelodyToolTests
         Assert.IsGreaterThan(10, commands.Length);
         foreach (string command in commands)
         {
-            if (command == "crashes") continue; // It comes with the service melody.crash.
+
             (int exitCode, string output, _) = await ToolHome.RunAsync([.. command.Split(' '), "--help"]);
             Assert.AreEqual(0, exitCode, command);
             Assert.StartsWith($"Usage: melody {command} ", output);

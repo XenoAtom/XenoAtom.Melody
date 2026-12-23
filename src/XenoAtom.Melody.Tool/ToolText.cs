@@ -83,6 +83,7 @@ internal static partial class ToolText
         if (why.WaitingConnections > 0) text.AppendLine($"  Clients that wait for it: {why.WaitingConnections}.");
         if (status.Restarts > 0) text.AppendLine($"  Starts after a failure since the machine started: {status.Restarts}.");
         if (why.LastFailure is not null) text.AppendLine($"  The last failure: {why.LastFailure}");
+        if (report.Crash is { } crash) text.AppendLine($"  Its latest crash was at {FormatTime(crash.Time)}, {FormatReason(crash)}: 'melody crashes {crash.Id}' shows the report.");
         if (why.NextAttempt is { } next) text.AppendLine($"  The next start is at {FormatTime(next)}.");
         if (status.State is ServiceState.Backoff or ServiceState.Failed && report.Messages.Length > 0) text.AppendLine().AppendLine("Its last messages:").AppendLine(Format(report.Messages));
         if (status.State == ServiceState.Failed) text.AppendLine().AppendLine($"Start it again with 'melody services start {status.Id}'.");
@@ -133,6 +134,12 @@ internal static partial class ToolText
         if (state.Result == DeploymentResult.Undone) text += $"\n'melody services why {state.Target}' tells what runs now. Correct the service, build it and deploy it again.";
         return Clean(text);
     }
+
+    public static string Format(CrashInfo[] crashes) => crashes.Length == 0
+        ? "The machine knows no crash."
+        : Clean($"{FormatTable(["CRASH", "TIME", "WHO", "REASON", "METHOD"], crashes.Select(static crash => new[] { crash.Id, FormatTime(crash.Time), crash.Component, FormatReason(crash), crash.Method ?? "" }))}\n'melody crashes <crash>' shows the report of one.");
+
+    public static string Format(CrashReport report) => Clean(report.Text);
 
     public static string Format(BootTrace trace) => Clean($"The target \"{trace.Target}\", in seconds since the start of the kernel:\n" + FormatTable(["SERVICE", "NEEDED", "STARTED", "READY", "TOOK", "BECAUSE OF"],
         trace.Services.Select(static service => new[] { service.Service, FormatSeconds(service.Requested), FormatSeconds(service.Started), FormatSeconds(service.Ready), FormatSeconds(service.Ready - service.Started), $"{service.Reason}: {service.RequestedBy}" })));
@@ -209,6 +216,8 @@ internal static partial class ToolText
     }
 
     /// <summary>Gives a time of the machine in the time zone of this PC.</summary>
+    private static string FormatReason(CrashInfo crash) => crash.Exception is null ? crash.Signal : $"{crash.Signal} {crash.Exception}";
+
     private static string FormatTime(DateTimeOffset time, string format = "HH:mm:ss") =>
         time.ToLocalTime().ToString(time.ToLocalTime().Date == DateTime.Today ? format : $"yyyy-MM-dd {format}", CultureInfo.InvariantCulture);
 

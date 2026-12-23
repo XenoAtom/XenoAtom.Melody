@@ -118,7 +118,7 @@ internal sealed class MelodyMcpTools(McpMachines machines)
         RunAsync(device, machine => machine.Open<IServices>().ListAsync(cancellationToken), ToolJson.Lines.ServiceStatusArray);
 
     [McpServerTool(Name = "service_why", ReadOnly = true)]
-    [Description("Tells why a service runs or does not run: who has asked for it, what it waits for, why it has failed, when it starts again, and its last messages. Begin here when a service does not work.")]
+    [Description("Tells why a service runs or does not run: who has asked for it, what it waits for, why it has failed, when it starts again, its last messages and its latest crash. Begin here when a service does not work.")]
     public Task<CallToolResult> ExplainServiceAsync([Description(ServiceHelp)] string service, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
         RunAsync(device, machine => machine.ExplainServiceAsync(service, cancellationToken), ToolJson.Lines.ServiceReport);
 
@@ -215,6 +215,16 @@ internal sealed class MelodyMcpTools(McpMachines machines)
             if (parameters is { ValueKind: JsonValueKind.String } text) parameters = ToolJson.ParseParameters(text.GetString());
             return machine.CallAsync(method, parameters, Math.Clamp(count, 1, 1000), TimeSpan.FromSeconds(Math.Clamp(seconds, 1, 300)), cancellationToken);
         }, ToolJson.Lines.ContractAnswer);
+
+    [McpServerTool(Name = "crash_list", ReadOnly = true)]
+    [Description("Shows the latest crashes of all services, of System and of the kernel, also those of earlier boots, the latest one first: who crashed, when, the signal, the .NET exception and the method.")]
+    public Task<CallToolResult> ListCrashesAsync([Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+        RunAsync(device, machine => machine.Open<ICrash>().ListAsync(cancellationToken), ToolJson.Lines.CrashInfoArray);
+
+    [McpServerTool(Name = "crash_get", ReadOnly = true)]
+    [Description("Shows the report of a crash: the C# stacks of all threads, the signal, the registers and the modules, as far as they are known.")]
+    public Task<CallToolResult> GetCrashAsync([Description("The 'id' of the crash, from crash_list.")] string crash, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+        RunAsync(device, machine => machine.ReadCrashReportAsync(crash, cancellationToken), ToolJson.Lines.CrashReport);
 
     [McpServerTool(Name = "boot_trace", ReadOnly = true)]
     [Description("Shows how the services have started: when, why, and how long it took, in microseconds since the start of the kernel.")]

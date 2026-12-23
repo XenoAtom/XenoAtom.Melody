@@ -15,6 +15,13 @@ contract_describe (reads)
 contract_list (reads)
   Shows the contracts of a machine. A contract is an interface that a service offers.
   - device?: string. The name of the machine. Leave it out when only one runs.
+crash_get (reads)
+  Shows the report of a crash: the C# stacks of all threads, the signal, the registers and the modules, as far as they are known.
+  - crash: string. The 'id' of the crash, from crash_list.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+crash_list (reads)
+  Shows the latest crashes of all services, of System and of the kernel, also those of earlier boots, the latest one first: who crashed, when, the signal, the .NET exception and the method.
+  - device?: string. The name of the machine. Leave it out when only one runs.
 device_claim (changes)
   Tells the other tools and agents that you change something on the machine, for the next 10 minutes. Each tool that changes something does it by itself, so this is only for a longer pause between two of them.
   - force?: boolean = False. Takes the machine over from somebody else. Only do it when nobody works with it any more, or when the user tells you to.
@@ -92,6 +99,6 @@ service_undeploy (changes)
   - service: string. The id of the service, such as melody.log.
   - device?: string. The name of the machine. Leave it out when only one runs.
 service_why (reads)
-  Tells why a service runs or does not run: who has asked for it, what it waits for, why it has failed, when it starts again, and its last messages. Begin here when a service does not work.
+  Tells why a service runs or does not run: who has asked for it, what it waits for, why it has failed, when it starts again, its last messages and its latest crash. Begin here when a service does not work.
   - service: string. The id of the service, such as melody.log.
   - device?: string. The name of the machine. Leave it out when only one runs.

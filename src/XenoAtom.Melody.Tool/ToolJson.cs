@@ -36,6 +36,8 @@ internal sealed record ToolError(string Error, string NextStep)
 [JsonSerializable(typeof(ContractAnswer))]
 [JsonSerializable(typeof(ContractDescription))]
 [JsonSerializable(typeof(ContractInfo[]))]
+[JsonSerializable(typeof(CrashInfo[]))]
+[JsonSerializable(typeof(CrashReport))]
 [JsonSerializable(typeof(DeploymentState))]
 [JsonSerializable(typeof(DeviceStatus))]
 [JsonSerializable(typeof(DeviceStatus[]))]

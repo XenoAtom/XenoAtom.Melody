@@ -27,7 +27,8 @@ public sealed record SettingChange(ServiceSetting Setting, ServiceChange Service
 /// <summary>Why a service runs or does not run, with what it has said.</summary>
 /// <param name="Explanation">What System knows about it.</param>
 /// <param name="Messages">Its last messages, 20 at most.</param>
-public sealed record ServiceReport(ServiceExplanation Explanation, LogEntry[] Messages);
+/// <param name="Crash">Its latest crash that has a report, or <see langword="null"/>. It is not always the reason of the last failure, and can be from an earlier boot.</param>
+public sealed record ServiceReport(ServiceExplanation Explanation, LogEntry[] Messages, CrashInfo? Crash);
 
 public sealed partial class MelodyDevice
 {
@@ -39,13 +40,15 @@ public sealed partial class MelodyDevice
     /// <summary>Tells why a service runs or does not run.</summary>
     /// <param name="service">The id of the service.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>What System knows about it, and its last messages.</returns>
+    /// <returns>What System knows about it, its last messages and its latest crash.</returns>
     /// <exception cref="JsonRpcException">There is no such service, or the machine does not answer.</exception>
     public async Task<ServiceReport> ExplainServiceAsync(string service, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(service);
         ServiceExplanation explanation = await Open<IServices>().ExplainAsync(service, cancellationToken).ConfigureAwait(false);
-        return new ServiceReport(explanation, await TryReadLogAsync(new LogQuery(Component: service, Count: 20), cancellationToken).ConfigureAwait(false));
+        Task<LogEntry[]> messages = TryReadLogAsync(new LogQuery(Component: service, Count: 20), cancellationToken);
+        Task<CrashInfo?> crash = TryFindCrashAsync(service, cancellationToken);
+        return new ServiceReport(explanation, await messages.ConfigureAwait(false), await crash.ConfigureAwait(false));
     }
 
     /// <summary>Starts a service, and waits until it is ready.</summary>

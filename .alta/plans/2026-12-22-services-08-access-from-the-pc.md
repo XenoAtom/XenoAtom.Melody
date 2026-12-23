@@ -62,7 +62,7 @@ This was tried with Kestrel on musl and a client on Windows: the paired PC gets 
 -fw_cfg name=opt/org.xenoatom.melody/pairing,file=<folder of the VM>/pairing.json
 ```
 
-In the VM it is `/sys/firmware/qemu_fw_cfg/by_name/opt/org.xenoatom.melody/pairing/raw`. Only root can read it (tried). The driver `qemu_fw_cfg` is loaded by `melody.devices` when the device exists. System reads the file, or `/melody/pairing.json` on a real machine, and passes it as the descriptor `pairing` (`KernelRight.ReadPairing`). Without it, `melody.devlink` is `Failed` with this reason.
+In the VM it is `/sys/firmware/qemu_fw_cfg/by_name/opt/org.xenoatom.melody/pairing/raw`. Only root can read it (tried). PID 1 loads the driver `qemu_fw_cfg` when the device exists. System reads the file, or `/melody/pairing.json` on a real machine, and passes it as the descriptor `pairing` (`KernelRight.ReadPairing`). Without it, `melody.devlink` is `Failed` with this reason.
 
 **What somebody without the key can cost the machine is limited:** 64 connections, 16 of them from one address, 5 s and 128 KiB each. A new connection always gets a place, and takes it from the address with the most connections. An address that has shown the key loses none to the others, so nobody else can keep the paired PC out. Handshakes have no limit of their own, because it would also slow down the PC: whoever makes as many as possible uses the one processor of the grant. The PC then needs about 0.2 s for a new connection (tried with 340 handshakes per second).
 
@@ -238,12 +238,12 @@ The test without a network card (plan 7) and those that look at the time before 
 ## Steps
 
 - [x] 1. **Common types.** `DevelopmentImageAttribute`, `PLAN009`, `KernelRight.ReadPairing`, the contracts `IDevlink`, `IDeploy` and `ISelfHost`, `XenoAtom.Melody.Image.Development`, `ModuleFiles`.
-- [ ] 2. **Keys and pairing.** `PairingFile` in `XenoAtom.Melody/Services/Devlink/`, `DeviceStore` and `PcKey` in `XenoAtom.Melody.Remote`, `-fw_cfg` in `QemuProfileBuilder`, the descriptor `pairing` in System (open). On Windows load the key from its PFX file: a key that exists only in memory does not work for a TLS client.
-- [ ] 3. **`XenoAtom.Melody.DevlinkService`**, and Kestrel in the image (open).
+- [x] 2. **Keys and pairing.** `PairingFile` in `XenoAtom.Melody/Services/Devlink/`, `DeviceStore` and `PcKey` in `XenoAtom.Melody.Remote`, `-fw_cfg` in `QemuProfileBuilder`, the descriptor `pairing` in System. On Windows load the key from its PFX file: a key that exists only in memory does not work for a TLS client.
+- [x] 3. **`XenoAtom.Melody.DevlinkService`**, and Kestrel in the image. It also runs in the targets `setup` and `rescue`, where nothing can be deployed.
 - [ ] 4. **`XenoAtom.Melody.Remote`:** `MelodyDevice`, upload, `DeployAsync` with new connection and confirmation. Its provider returns a `JsonRpcConnection` that opens the WebSocket itself (`XenoAtom.JsonRpc` 0.4.0). The function that opens it tries again until it works, first after 50 ms and later once a second, so a call waits for a machine that still boots until its own deadline. Only a refusal, such as another key, ends it at once: with an error that has a code. Then `vm.Open<T>()` uses it (open).
-- [ ] 5. **Deployment in System:** `DeploymentManager` with the steps above, first without Linux calls and with a fake clock, then the folder in memory, and generations. The builder command `generation`. Open: `SystemServices` creates it, and PID 1 shows new frameworks.
-- [ ] 6. **`XenoAtom.Melody.Tool`:** the commands. Each prints from a data type, so that `--json` and MCP give the same. Open: `crashes` and `services settings`, which need plans 6 and 7, and `dev` has to register its VM.
-- [ ] 7. **`melody mcp`.** Delete `XenoAtom.Qmp.McpServer` (open, with `crash_list` and `crash_get`).
+- [x] 5. **Deployment in System:** `DeploymentManager` with the steps above, first without Linux calls and with a fake clock, then the folder in memory, and generations. The builder command `generation`.
+- [x] 6. **`XenoAtom.Melody.Tool`:** the commands. Each prints from a data type, so that `--json` and MCP give the same. `dev` registers its VM.
+- [ ] 7. **`melody mcp`.** Delete `XenoAtom.Qmp.McpServer` (open).
 - [ ] 8. **SDK:** the two targets, the packages with their committed list (`Packages.txt`), a service outside of the repository that needs only the packages. Open: the same service in a VM with `dotnet run`.
 - [ ] 9. **Delete** both serial ports, and add `melody.selfhost`.
 - [ ] 10. **Documents.** New: `doc/02-services/04-from-the-pc.md` with one path from an empty folder to a running service. Changed: the guide of plan 4, `06-build-qemu-and-mcp.md` (tools), `04-capabilities-and-security.md` (this access), `01-architecture.md`, `readme.md`.

@@ -126,6 +126,8 @@ public sealed partial class MelodyMcpTests
             ("service_log", new() { ["service"] = "test.good" }, ["services", "log", "test.good"]),
             ("contract_list", [], ["contracts"]),
             ("contract_describe", new() { ["contract"] = "melody.services" }, ["contracts", "melody.services"]),
+            ("crash_list", [], ["crashes"]),
+            ("crash_get", new() { ["crash"] = "2026-12-23-2" }, ["crashes", "2026-12-23-2"]),
             ("boot_trace", [], ["boot"]),
         ])
         {
@@ -191,7 +193,7 @@ public sealed partial class MelodyMcpTests
     {
         await using Agent agent = await Agent.StartAsync();
         HashSet<string> tools = [.. (await agent.Client.ListToolsAsync(cancellationToken: TestContext.CancellationToken)).Select(static tool => tool.Name)];
-        string[] commands = [.. MelodyToolTests.GetNamedCommands(["XenoAtom.Melody.Remote"], WholeCommand()).Where(static command => !command.StartsWith("'melody crashes", StringComparison.Ordinal))];
+        string[] commands = MelodyToolTests.GetNamedCommands(["XenoAtom.Melody.Remote"], WholeCommand());
         Assert.IsGreaterThan(10, commands.Length);
         foreach (string command in commands)
         {
