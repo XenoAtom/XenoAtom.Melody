@@ -48,6 +48,7 @@ namespace XenoAtom.Melody.Tests
                 }
 
                 UnixSocket.SendMsg(control, Encoding.UTF8.GetBytes(answer)).ThrowIfError("answer");
+                if (words[0] == "throw") throw new InvalidOperationException(string.Join(' ', words[1..]));
                 if (words[0] == "hang")
                 {
                     while (true)
@@ -57,9 +58,16 @@ namespace XenoAtom.Melody.Tests
             }
         }
 
+        private static string Print(string text)
+        {
+            Console.Error.WriteLine(text);
+            return "0";
+        }
+
         private static string Do(string command, string[] args) => command switch
         {
-            "hang" => "0",
+            "hang" or "throw" => "0",
+            "print" => Print(string.Join(' ', args)),
             "read" => File.ReadAllText(args[0]),
             "list" => string.Join(' ', Directory.GetFileSystemEntries(args[0]).Select(Path.GetFileName).Order(StringComparer.Ordinal)),
             "links" => string.Join('\n', Directory.GetFileSystemEntries(args[0]).Select(static path => $"{Path.GetFileName(path)} {new FileInfo(path).LinkTarget}")),

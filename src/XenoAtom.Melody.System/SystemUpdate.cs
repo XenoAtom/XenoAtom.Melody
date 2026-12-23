@@ -22,6 +22,15 @@ internal static class SystemUpdate
 
     private static readonly Logger Log = LogManager.GetLogger("update");
 
+    /// <summary>Gets the generations of the machine, with the one of the image.</summary>
+    /// <exception cref="InvalidDataException">The image has several generations, or one with an invalid id.</exception>
+    internal static GenerationStore OpenGenerations()
+    {
+        var generations = new GenerationStore(GenerationsFolder);
+        generations.UseImage(RootFileSystem.ImagePath + GenerationsFolder);
+        return generations;
+    }
+
     /// <summary>
     /// Writes and orders the other copy.
     /// </summary>
@@ -41,8 +50,7 @@ internal static class SystemUpdate
             if (disk is null) return new GuestUpdateResult(false, $"There is no disk {diskPath}.");
             if (disk == SystemCopies.FindDisk(disks, current.EspPartition)) return new GuestUpdateResult(false, $"This system was started from {diskPath}. An update needs another disk.");
 
-            var generations = new GenerationStore(GenerationsFolder);
-            generations.UseImage(RootFileSystem.ImagePath + GenerationsFolder);
+            GenerationStore generations = OpenGenerations();
             using SystemDiskSource source = SystemDiskSource.Open(disk, extraArguments);
             using SystemCopies copies = SystemCopies.Open(current, disks, generations);
             char other = copies.Other.Letter;

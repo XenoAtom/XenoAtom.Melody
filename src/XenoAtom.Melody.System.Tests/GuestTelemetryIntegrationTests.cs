@@ -154,7 +154,7 @@ public sealed class GuestTelemetryIntegrationTests
                 EnableLinuxInputDevices = false,
                 ExitOnRebuildRequest = true,
                 FrameInterval = TimeSpan.FromMilliseconds(10),
-                LogQuery = static (boot, warningsOnly, count) => $"boot={boot} warnings={warningsOnly} count={count}",
+                LogQuery = static (boot, warningsOnly, count, _) => Task.FromResult($"boot={boot} warnings={warningsOnly} count={count}"),
             });
 
             using var runCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));

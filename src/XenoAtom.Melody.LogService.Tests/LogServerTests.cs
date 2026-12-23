@@ -8,9 +8,6 @@ using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Diagnostics;
-using LogQuery = XenoAtom.Melody.Contracts.LogQuery;
-using LogSource = XenoAtom.Melody.Contracts.LogSource;
-using Protocol = XenoAtom.Melody.Diagnostics;
 
 namespace XenoAtom.Melody.LogService.Tests;
 
@@ -417,24 +414,5 @@ public sealed class LogServerTests
         Assert.IsTrue(limit.TryTake(1000 + RateLimit.WindowMs, out int suppressed));
         Assert.AreEqual(5, suppressed);
         Assert.AreEqual(0, limit.Reset());
-    }
-
-    [TestMethod]
-    public void ThePacketsSurviveARoundTrip()
-    {
-        var source = new Protocol.LogSource("melody.system", "gen-1", "XenoAtom.Melody.System", 42);
-        Assert.IsTrue(LogServiceProtocol.TryDecodeSource(LogServiceProtocol.EncodeSource(source), out Protocol.LogSource decodedSource));
-        Assert.AreEqual(source, decodedSource);
-
-        var query = new Protocol.LogQuery(7, -1, true, 100);
-        Assert.IsTrue(LogServiceProtocol.TryDecodeQuery(LogServiceProtocol.EncodeQuery(query), out Protocol.LogQuery decodedQuery));
-        Assert.AreEqual(query, decodedQuery);
-
-        byte[] answer = LogServiceProtocol.EncodeAnswer(7, "réponse");
-        Assert.IsTrue(LogServiceProtocol.TryDecodeAnswer(answer, 7, out string text));
-        Assert.AreEqual("réponse", text);
-        Assert.IsFalse(LogServiceProtocol.TryDecodeAnswer(answer, 8, out _));
-        Assert.IsFalse(LogServiceProtocol.TryDecodeSource(answer, out _));
-        Assert.IsFalse(LogServiceProtocol.TryDecodeQuery([], out _));
     }
 }

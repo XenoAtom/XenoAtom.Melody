@@ -17,6 +17,9 @@ namespace XenoAtom.Melody.SystemHost;
 /// </summary>
 public static class Program
 {
+    // PID 1 gives System 5 seconds to end.
+    private static readonly TimeSpan s_stopTimeout = TimeSpan.FromSeconds(4);
+
     private static readonly Logger Log = LogManager.GetLogger("system");
 
     /// <summary>
@@ -37,16 +40,17 @@ public static class Program
             ExitOnRebuildRequest = true,
         };
 
+        SystemServices? services = null;
+        bool isBootOver = false;
         try
         {
             BootConfig bootConfig = BootConfig.LoadFromProcCmdline();
-            SystemTestCrash.CrashAtStart(bootConfig, ReadinessSignaler.ReadGenerationIdFromEnvironment());
+            string generationId = ReadinessSignaler.ReadGenerationIdFromEnvironment();
+            SystemTestCrash.CrashAtStart(bootConfig, generationId);
             // First, so that the log has what happens to the display and the devices.
-            using var logService = new LogServiceHost();
-            logService.Start();
-            options.LogQuery = logService.Query;
-            options.UpdateExecutor = (disk, extraArguments, cancellationToken) =>
-                SystemUpdate.RunAsync(bootConfig, ReadinessSignaler.ReadGenerationIdFromEnvironment(), disk, extraArguments, cancellationToken);
+            services = await SystemServices.StartAsync(bootConfig, generationId).ConfigureAwait(false);
+            options.LogQuery = services.ReadLogAsync;
+            options.UpdateExecutor = (disk, extraArguments, cancellationToken) => SystemUpdate.RunAsync(bootConfig, generationId, disk, extraArguments, cancellationToken);
             await using var host = new MelodySystemHost(options);
             using var cts = new CancellationTokenSource();
             using PosixSignalRegistration? sigTerm = TryRegisterSignal(PosixSignal.SIGTERM, () =>
@@ -60,19 +64,22 @@ public static class Program
                 cts.Cancel();
             });
 
-            _ = SystemTestCrash.CrashWhenReadyAsync(bootConfig, host.GenerationId, () => host.IsReadySignaled, logService.Kill, cts.Token);
+            _ = SystemTestCrash.CrashWhenReadyAsync(bootConfig, host.GenerationId, () => host.IsReadySignaled, services.KillLogService, cts.Token);
             await SystemTestCrash.HangAtStartAsync(bootConfig, host.GenerationId, cts.Token).ConfigureAwait(false);
             int exitCode = await host.RunAsync(cts.Token).ConfigureAwait(false);
-            // PID 1 asked, so the machine stops. System also ends by itself, for a rebuild: then the boot goes on, and the service ends
-            // when it sees the end of this process. PID 1 also stops a System that did not get ready, and the boot then goes on too.
-            bool machineStops = cts.IsCancellationRequested || exitCode == (int)SystemExitCode.MachineRestartRequested;
-            if (machineStops && host.IsReadySignaled) logService.Stop();
+            // PID 1 asked, so the machine stops. System also ends by itself, for a rebuild. PID 1 also stops a System that did not get
+            // ready. After both, the boot goes on.
+            isBootOver = host.IsReadySignaled && (cts.IsCancellationRequested || exitCode == (int)SystemExitCode.MachineRestartRequested);
             return exitCode;
         }
         catch (Exception ex)
         {
             Log.Fatal(ex, "Stage 2 cannot continue.");
             return (int)SystemExitCode.FatalError;
+        }
+        finally
+        {
+            if (services is not null) await services.StopAsync(isBootOver, s_stopTimeout).ConfigureAwait(false);
         }
     }
 

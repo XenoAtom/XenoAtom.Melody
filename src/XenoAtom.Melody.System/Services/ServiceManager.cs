@@ -283,7 +283,7 @@ internal sealed partial class ServiceManager : IAsyncDisposable
             await Loop.InvokeAsync(() =>
             {
                 using Scope scope = Enter();
-                BeginStopAll([]);
+                BeginStopAll([], keepsLog: false);
                 FinishStopAll();
                 return Task.CompletedTask;
             }).ConfigureAwait(false);

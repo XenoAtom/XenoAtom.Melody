@@ -9,6 +9,7 @@ using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.Process;
 using XenoAtom.Linux.Security;
 using XenoAtom.Melody.Capabilities;
+using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Services;
 
@@ -25,6 +26,7 @@ public sealed partial class ComponentSupervisor
 
     private const string DotnetRoot = "/usr/dotnet";
     private const string TemporaryDirectory = "/tmp";
+    private const string ServicesDirectory = "/melody/services";
 
     // The caller must not wait for long. What the kernel cannot end in this time hangs in a driver, and the start fails.
     private static readonly TimeSpan s_previousInstanceTimeout = TimeSpan.FromMilliseconds(500);
@@ -36,9 +38,10 @@ public sealed partial class ComponentSupervisor
     internal string StateRoot { get; init; } = "/melody/state";
 
     /// <summary>
-    /// Starts the process of a service with exactly its rights. It has an unprivileged user of its own, and sees only its folder, .NET, a
-    /// private <c>/tmp</c>, and its state directory, its devices and its programs if it has them. Its descriptors are <c>/dev/null</c> as 0 to 2,
-    /// <see cref="ServiceControlFd"/> and <see cref="ServiceLogFd"/>. This returns when the program was started, not when the service is ready.
+    /// Starts the process of a service with exactly its rights. It has an unprivileged user of its own, and sees only its folder as
+    /// <c>/melody/services/&lt;id&gt;</c>, .NET, a private <c>/tmp</c>, and its state directory, its devices and its programs if it has them. Its descriptors are <c>/dev/null</c> as 0 to 2,
+    /// <see cref="ServiceControlFd"/> and <see cref="ServiceLogFd"/>. The service without a <see cref="ServiceLaunchSpec.Log"/> writes its
+    /// errors to the kernel log instead of <c>/dev/null</c>. This returns when the program was started, not when the service is ready.
     /// </summary>
     /// <param name="spec">The service.</param>
     /// <returns>The process. It has no readiness pipe: the service answers on its control connection.</returns>
@@ -54,6 +57,8 @@ public sealed partial class ComponentSupervisor
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) throw new PlatformNotSupportedException("Starting a service requires a supported 64-bit Linux host.");
         // The id is also the name of the state directory.
         if (!ServiceName.IsValid(spec.Id)) throw new ArgumentException($"'{spec.Id}' is not the id of a service.", nameof(spec));
+        // The two views of the image are the same inode, and a Landlock rule for it would open everything beneath the other one too.
+        if (!spec.Folder.StartsWith('/') || Path.GetFullPath(spec.Folder) != spec.Folder || ComponentFileView.IsBeneath(RootFileSystem.ImagePath, spec.Folder.TrimEnd('/'))) throw new ArgumentException($"'{spec.Folder}' is not the folder of a service.", nameof(spec));
         if (Path.GetFileName(spec.Entry) != spec.Entry || !spec.Entry.EndsWith(".dll", StringComparison.Ordinal)) throw new ArgumentException($"'{spec.Entry}' is not the file name of an assembly.", nameof(spec));
         ThrowIfLandlockUnsupported(spec.Id);
 
@@ -64,6 +69,7 @@ public sealed partial class ComponentSupervisor
         string cgroupPath = groups.GetCgroupPath(spec.Group);
         OwnedFd? cgroupFd = null;
         OwnedFd? nullDevice = null;
+        OwnedFd? kernelLog = null;
         ComponentFileView? files = null;
         var mounts = new List<ViewMount>();
         SpawnResult? child = null;
@@ -76,13 +82,16 @@ public sealed partial class ComponentSupervisor
             AddServiceMounts(spec, devices, mounts);
             files = ComponentFileView.Create(component, cgroup.Fd, mounts, rights.Network);
             nullDevice = OpenNullDevice();
+            // Otherwise nobody would learn why the service that stores the messages of all others does not work.
+            if (spec.Log is null) KernelLog.OpenWriter().TryGetValue(out kernelLog);
 
             using FdPin ruleset = files.LandlockRuleset.Pin();
             using FdPin mountNamespace = files.MountNamespace.Pin();
             using FdPin nothing = nullDevice.Pin();
             using FdPin control = spec.Control.Pin();
             using FdPin? log = spec.Log?.Pin();
-            var descriptors = new List<FdMapping> { new(nothing.Fd, 0), new(nothing.Fd, 1), new(nothing.Fd, 2), new(control.Fd, ServiceControlFd) };
+            using FdPin? errors = kernelLog?.Pin();
+            var descriptors = new List<FdMapping> { new(nothing.Fd, 0), new(nothing.Fd, 1), new((errors ?? nothing).Fd, 2), new(control.Fd, ServiceControlFd) };
             if (log is not null) descriptors.Add(new(log.Fd, ServiceLogFd));
 
             SpawnOptions options = BuildSpawnOptionsCore(component, LinuxRuntimeInfo.CurrentArchitecture, cgroup.Fd, ruleset.Fd, mountNamespace.Fd, component.Environment, descriptors);
@@ -105,6 +114,7 @@ public sealed partial class ComponentSupervisor
             foreach (ViewMount mount in mounts) mount.Tree.Dispose();
             files?.Dispose();
             nullDevice?.Dispose();
+            kernelLog?.Dispose();
             cgroupFd?.Dispose();
         }
     }
@@ -124,19 +134,18 @@ public sealed partial class ComponentSupervisor
         environment.Remove(LogServiceWriter.SocketEnvironmentVariable);
         if (spec.Log is not null) environment[LogServiceWriter.SocketEnvironmentVariable] = ServiceLogFd.ToString(CultureInfo.InvariantCulture);
 
-        // A directory grant, unlike a runtime path, must exist and is never opened through a link.
-        var folder = new ResolvedDirectoryGrant("service", spec.Folder, DirectoryRights.Read | DirectoryRights.List | DirectoryRights.Execute, NoSymlinks: true, NoCrossMount: true);
+        string folder = $"{ServicesDirectory}/{spec.Id}";
         const string Program = DotnetRoot + "/dotnet";
         return new ComponentLaunchSpec
         {
             Grant = new CapabilityGrant(spec.Id, string.Empty, spec.Entry, IsolationProfile.App, NetworkIsolationMode.None, quota, requireLandlock: true,
-                new Dictionary<string, ResolvedDirectoryGrant> { [folder.Name] = folder }, new Dictionary<string, ResolvedDeviceGrant>(), new HashSet<string>()),
+                new Dictionary<string, ResolvedDirectoryGrant>(), new Dictionary<string, ResolvedDeviceGrant>(), new HashSet<string>()),
             ExecutablePath = Program,
-            Arguments = [Program, $"{spec.Folder.TrimEnd('/')}/{spec.Entry}"],
+            Arguments = [Program, $"{folder}/{spec.Entry}"],
             Environment = environment,
             Uid = spec.Rights.UserId,
             Gid = spec.Rights.UserId,
-            WorkingDirectory = spec.Folder,
+            WorkingDirectory = folder,
             OutlivesParent = spec.OutlivesParent,
         };
     }
@@ -145,6 +154,14 @@ public sealed partial class ComponentSupervisor
     {
         ServiceRights rights = spec.Rights;
         LandlockAccessFs readWrite = MapDirectoryRightsToLandlock(DirectoryRights.ReadWrite);
+
+        // The folder has the same path in every generation. In the image it is beneath the second view of the root, which no component may name.
+        using (OwnedFd folder = OpenWithoutLinks(spec.Folder, OpenFlags.Path | OpenFlags.Directory).ThrowIfError($"open '{spec.Folder}'"))
+        using (FdLease lease = folder.Borrow())
+        {
+            mounts.Add(new ViewMount($"{ServicesDirectory}/{spec.Id}", ComponentFileView.CloneTree(lease.Fd, spec.Folder, recursive: false),
+                MapDirectoryRightsToLandlock(DirectoryRights.Read | DirectoryRights.List | DirectoryRights.Execute)));
+        }
 
         // Its pages count as memory of the service. With half of the limit, a full /tmp is an error for the service and not its end.
         long size = rights.Limits.MemoryMiB!.Value * 1024L * 1024L / 2;

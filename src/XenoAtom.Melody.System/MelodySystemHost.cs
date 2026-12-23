@@ -84,7 +84,7 @@ public sealed class MelodySystemHostOptions
     /// Gets or sets how <c>guest_logs</c> gets the messages of a boot: the boot (0 for this one, -1 for the one before), whether to leave
     /// out the messages below a warning, and the maximum number of messages.
     /// </summary>
-    public Func<int, bool, int, string>? LogQuery { get; set; }
+    public Func<int, bool, int, CancellationToken, Task<string>>? LogQuery { get; set; }
 
     /// <summary>Gets or sets an optional custom <c>guest_rebuild</c> executor callback.</summary>
     public Func<string?, bool, CancellationToken, Task<GuestRebuildResult>>? RebuildExecutor { get; set; }
@@ -188,7 +188,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
                 VirtioPortPath = _options.DevChannelDevicePath,
                 InspectHandler = HandleGuestInspectAsync,
                 LogsHandler = _options.LogQuery is { } query
-                    ? (boot, warningsOnly, count, _) => Task.FromResult(new GuestLogsResult(query(boot, warningsOnly, count)))
+                    ? async (boot, warningsOnly, count, cancellationToken) => new GuestLogsResult(await query(boot, warningsOnly, count, cancellationToken).ConfigureAwait(false))
                     : null,
                 RebuildHandler = HandleGuestRebuildAsync,
                 UpdateHandler = _options.UpdateExecutor is null ? null : HandleGuestUpdateAsync,
