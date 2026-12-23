@@ -8,13 +8,13 @@ using Microsoft.AspNetCore.Connections;
 namespace XenoAtom.Melody.DevlinkService;
 
 /// <summary>
-/// Limits what somebody without the key can cost: the number of connections that have not shown it yet. They cannot keep the paired PC out either, because a new connection always gets a place.
+/// Limits what somebody without the key can cost: the number of connections that have not shown it yet. They cannot keep a paired PC out either, because a new connection always gets a place.
 /// When there is none, another connection without the key loses its own: one of the same address if this one has too many, otherwise one of the address with the most connections. An address that has
 /// shown the key before loses none to the others.
 /// </summary>
 /// <remarks>
-/// The addresses with the key are only remembered as long as the service runs. Before the first connection of the paired PC, somebody with more than <see cref="MaxUnproven"/> addresses who opens
-/// thousands of connections per second can delay it, until one of its attempts is fast enough. A whole IPv6 network does not count as one address, because the paired PC can be in the same one.
+/// The addresses with the key are only remembered as long as the service runs. Before the first connection of a paired PC, somebody with more than <see cref="MaxUnproven"/> addresses who opens
+/// thousands of connections per second can delay it, until one of its attempts is fast enough. A whole IPv6 network does not count as one address, because a paired PC can be in the same one.
 /// </remarks>
 internal sealed class ConnectionGate
 {
@@ -24,7 +24,7 @@ internal sealed class ConnectionGate
     /// <summary>How many of them can come from one address.</summary>
     internal const int MaxUnprovenOfAddress = 16;
 
-    /// <summary>How many connections the paired PC can have. Each one needs up to two open files, and the service can have 512.</summary>
+    /// <summary>How many connections the paired PCs can have together. Each one needs up to two open files, and the service can have 512.</summary>
     internal const int MaxProven = 128;
 
     private const int MaxTrusted = 8;
@@ -62,7 +62,7 @@ internal sealed class ConnectionGate
         }
     }
 
-    /// <summary>Tells whether a connection of the paired PC is one too many. It gets an answer that says so, because without an answer the PC would believe that its key is wrong.</summary>
+    /// <summary>Tells whether a connection of a paired PC is one too many. It gets an answer that says so, because without an answer the PC would believe that its key is wrong.</summary>
     /// <param name="items">The <see cref="ConnectionContext.Items"/> of the connection.</param>
     internal static bool IsOverLimit(IDictionary<object, object?> items) => ((Entry)items[s_key]!).IsOverLimit;
 
@@ -86,7 +86,7 @@ internal sealed class ConnectionGate
         }
     };
 
-    /// <summary>Goes after TLS, which only the paired PC passes.</summary>
+    /// <summary>Goes after TLS, which only a paired PC passes.</summary>
     internal ConnectionDelegate Pass(ConnectionDelegate next) => connection =>
     {
         var entry = (Entry)connection.Items[s_key]!;

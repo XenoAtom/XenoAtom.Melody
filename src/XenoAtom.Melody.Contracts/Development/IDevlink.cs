@@ -7,7 +7,7 @@ using XenoAtom.Linux;
 
 namespace XenoAtom.Melody.Contracts;
 
-/// <summary>The door of the machine for the PC that is paired with it. Only a development image has it. <c>PUT /files/&lt;sha256&gt;</c> at the same address stores a file.</summary>
+/// <summary>The door of the machine for the PCs that are paired with it. Only a development image has it. <c>PUT /files/&lt;sha256&gt;</c> at the same address stores a file.</summary>
 [MelodyContract("melody.devlink", 1, Json = typeof(DevlinkJson), MaxAttachments = 1)]
 public interface IDevlink
 {
@@ -55,6 +55,28 @@ public interface IDevlink
     /// <returns>All PCs each time, the one that came first at the start.</returns>
     [Idempotent]
     IAsyncEnumerable<DevlinkSession[]> WatchSessionsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Gives the PCs that the machine lets in.</summary>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The PCs. The first one has paired the machine, and the other ones were added.</returns>
+    [Idempotent]
+    Task<PairedPc[]> ListPcsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Lets another PC in, which then has full control of the machine too. It is no error when it was already added with this name.</summary>
+    /// <param name="name">Its name: letters from a to z, digits and hyphens. No other PC has it.</param>
+    /// <param name="key">The SHA-256 of its public key, as 64 hexadecimal digits in lower case.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>A task that ends when the PC can connect.</returns>
+    [RequiresPermission("pair", PermissionLevel.Restricted)]
+    [Idempotent]
+    Task AddPcAsync(string name, string key, CancellationToken cancellationToken = default);
+
+    /// <summary>Lets a PC that was added no longer in, and closes its connections. The one that has paired the machine cannot be removed: only a new pairing replaces it.</summary>
+    /// <param name="name">Its name.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>A task that ends when the PC has no connection any more.</returns>
+    [RequiresPermission("pair", PermissionLevel.Restricted)]
+    Task RemovePcAsync(string name, CancellationToken cancellationToken = default);
 }
 
 /// <summary>A machine.</summary>
@@ -84,10 +106,16 @@ public sealed record DeviceClaim(bool IsGranted, string Owner, TimeSpan Left);
 /// <param name="Since">Since when, by the clock of the machine.</param>
 public sealed record DevlinkSession(string Pc, string Address, DateTimeOffset Since);
 
+/// <summary>A PC that a machine lets in.</summary>
+/// <param name="Name">The name that it got when it was added, or <see langword="null"/> for the PC that has paired the machine.</param>
+/// <param name="Key">The SHA-256 of its public key, as 64 hexadecimal digits in lower case.</param>
+public sealed record PairedPc(string? Name, string Key);
+
 /// <summary>The types of <see cref="IDevlink"/>.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(DeviceInfo))]
 [JsonSerializable(typeof(DeviceClaim))]
 [JsonSerializable(typeof(DevlinkSession[]))]
+[JsonSerializable(typeof(PairedPc[]))]
 [JsonSerializable(typeof(string[]))]
 public sealed partial class DevlinkJson : JsonSerializerContext;

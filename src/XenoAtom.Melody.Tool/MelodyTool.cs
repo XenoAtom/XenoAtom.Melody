@@ -54,6 +54,24 @@ internal static class MelodyTool
                 command.Add("name=", "Give the machine this {NAME}: letters from a to z, digits and hyphens", value => values["name"] = value);
                 command.Add("replace", "Forget another machine with this name, and replace its image", value => values["replace"] = value);
             }),
+            CreateGroup("pair", "Let other PCs use a machine too. Each of them then has full control of it",
+                Create("show", "Show the key of this PC, for a PC that the machine lets in already", static (run, _) => PairCommand.ShowAsync(run), Options.Json),
+                Create("add", "Let another PC in, and show what to type there", static (run, values) => PairCommand.AddAsync(run, values.Get("key"), values["name"]), Options.All, static (command, values) =>
+                {
+                    command.Add("name=", "Give the PC this {NAME}: letters from a to z, digits and hyphens", value => values["name"] = value);
+                    command.Add("<key>", "The key of the other PC. 'melody pair show' shows it there", value => values["key"] = value);
+                }),
+                Create("join", "Get to know a machine that lets this PC in. 'melody pair add' shows the whole command", static (run, values) =>
+                    PairCommand.JoinAsync(run, values.Get("key"), values["name"], values["address"], values["replace"] is not null), Options.Json, static (command, values) =>
+                {
+                    command.Add("name=", "The {NAME} of the machine on this PC", value => values["name"] = value);
+                    command.Add("address=", "The {ADDRESS} of the machine, with or without a port. Without it, this PC asks the network", value => values["address"] = value);
+                    command.Add("replace", "Forget another machine with this name", value => values["replace"] = value);
+                    command.Add("<key>", "The key of the machine", value => values["key"] = value);
+                }),
+                Create("list", "Show the PCs that a machine lets in", static (run, _) => PairCommand.ListAsync(run), Options.Device | Options.Json),
+                Create("remove", "Let a PC no longer in, and close its connections", static (run, values) => PairCommand.RemoveAsync(run, values.Get("name")), Options.All, static (command, values) =>
+                    command.Add("<name>", "The name of the PC, from the list", value => values["name"] = value))),
             CreateGroup("vm", "Start and stop a virtual machine of this PC",
                 Create("start", "Start it again, and wait until it answers", StartVmAsync, Options.Device | Options.Json),
                 Create("stop", "Stop its services, and switch it off", StopVmAsync, Options.Device | Options.Force),

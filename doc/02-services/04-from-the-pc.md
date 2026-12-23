@@ -3,7 +3,7 @@
 You write a service on your PC, and it runs on a machine with Melody seconds after its build: without a new image and without a restart. The command `melody` does it, and it also shows what happens on the machine.
 
 > [!WARNING]
-> This access is full control of the machine. Only a development image has it, and only for the one PC that the machine is paired with. See [Who Gets In](#who-gets-in).
+> This access is full control of the machine. Only a development image has it, and only for the PCs that the machine is paired with. See [Who Gets In](#who-gets-in).
 
 ## In Ten Minutes
 
@@ -224,6 +224,7 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image: [`
 | :--- | :--- |
 | `melody devices` | The machines that this PC knows, and what does not work on them |
 | `melody usb --name <name>` | Builds the image of a [stick that starts a real machine](../01-design/02-boot-and-self-hosting.md#a-stick-for-a-real-machine), and pairs the machine with this PC. It writes a file, never a stick |
+| `melody pair show\|add\|join\|list\|remove` | [More PCs](#a-second-pc) that a machine lets in |
 | `melody status` | The same for one machine, and the two copies of its system |
 | `melody hardware` | The cards and the USB devices, their drivers, and [why one does not work](../01-design/02-boot-and-self-hosting.md#devices-service) |
 | `melody services` | What all services do |
@@ -287,13 +288,33 @@ await foreach (ServiceStatus[] services in device.Open<IServices>().WatchAsync()
 
 ## Who Gets In
 
-The PC and the machine have a key each, and each one knows the public key of the other. Nobody else gets as far as sending a request.
+Each PC and each machine have a key, and a machine knows the public keys of its PCs, as they know the one of the machine. Nobody else gets as far as sending a request. The dashboard shows `controlled by <PC>` while one is connected.
 
 - **A virtual machine** of `dev` is paired when it starts. Its port is only open on the PC itself.
 - **The key of the PC** is in `%LOCALAPPDATA%\XenoAtom.Melody`, or in `~/.local/share/XenoAtom.Melody` on Linux, beside the list of the machines. `MELODY_HOME` names another folder. Whoever has this key has your machines, so do not copy it.
 - **An image for a release** has no such access. The template `XenoAtom.Melody.Image` leaves it out, and the build of an image that grants it without `[DevelopmentImage]` fails.
 
 [Access From the PC](../01-design/04-capabilities-and-security.md#access-from-the-pc) has the rules in detail.
+
+### A Second PC
+
+A PC that the machine lets in already adds another one. Nobody has to compare a code, because the first PC sends the key of the second one over its own connection.
+
+1. On the second PC, `melody pair show` shows its key. The key is public, so send it to yourself in any way in which nobody can replace it.
+2. On the first PC, add it:
+
+   ```sh
+   melody pair add 1111…1111 --name laptop --device lab-pc
+   ```
+
+   It answers with the command for the second PC.
+3. On the second PC, type this command. It has the key of the machine:
+
+   ```sh
+   melody pair join aaaa…aaaa --name lab-pc
+   ```
+
+Both PCs can now do the same, also add and remove others. `melody pair list` shows them, and `melody pair remove laptop` closes the connections of the second PC and does not let it in any more. The PC that has paired the machine cannot be removed.
 
 ## When It Does Not Work
 
@@ -303,7 +324,7 @@ Each error says what to do next. These are the usual ones:
 | :--- | :--- |
 | `This PC knows no machine.` | Start one with `dev`, as [above](#1-start-a-machine) |
 | `melody-vm does not answer at 127.0.0.1:…` | It takes some seconds after its start. After that, `melody vm console` shows how far it got |
-| `… does not let this PC in. It is paired with another key …` | The PC has got a new key since the machine started, for example because its folder was deleted. End `dev` and start it again |
+| `… does not let this PC in. It is paired with another key …` | The PC has got a new key since the machine started, for example because its folder was deleted. End `dev` and start it again. Or another PC [has removed it](#a-second-pc) |
 | `No service of this machine offers this contract in this version.` | `melody contracts` lists what it offers. `melody services why <service>` tells why the service does not run |
 | `melody-vm is used by …, who has claimed it for 7 more minutes.` | Wait, or ask them for `melody release`. Add `--force` when nobody works with it any more |
 | `… has failed`, and it starts again and again | `melody services why <service>`, then `melody crashes` |

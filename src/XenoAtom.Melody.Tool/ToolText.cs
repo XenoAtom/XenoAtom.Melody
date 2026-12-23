@@ -67,6 +67,16 @@ internal static partial class ToolText
     public static string Format(ImageUpdate update) => $"{Format(update.System)}\n\n{FormatTable(["PART", "SECONDS"],
         ((string, TimeSpan)[])[($"send {update.SentFiles} of 3 files", update.Send), ("check and write", update.Write), ("verify", update.Verify), ("restart until it answers", update.Restart), ("confirm", update.Confirm), ("trial until it is the default", update.Trial), ("total", update.Total)])}";
 
+    /// <summary>Lists the PCs that a machine lets in.</summary>
+    /// <param name="pcs">The PCs.</param>
+    /// <param name="ownKey">The key of this PC.</param>
+    public static string Format(PairedPc[] pcs, string ownKey) => Clean(FormatTable(["PC", "KEY", ""], pcs.Select(pc => new[]
+    {
+        pc.Name ?? "-",
+        pc.Key.Length > 12 ? $"{pc.Key[..12]}\u2026" : pc.Key,
+        string.Join(", ", (string[])[.. pc.Name is null ? ["has paired the machine"] : (string[])[], .. pc.Key == ownKey ? ["this PC"] : (string[])[]]),
+    })));
+
     public static string Format(HardwareDevice[] devices) => devices.Length == 0 ? "The machine has no cards and nothing at USB." : Clean(HardwareDevice.Format(devices));
 
     public static string Format(MachineStart start) => Clean(string.Join('\n', [start.Status.IsOnline ? $"{start.Status.Name} runs, with Melody {start.Status.Version}." : $"{start.Status.Name}: {start.Status.Status}.", .. GetProblems(start.Status), Format(start.Messages)]));

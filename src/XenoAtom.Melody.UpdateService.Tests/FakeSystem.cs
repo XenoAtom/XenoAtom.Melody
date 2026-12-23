@@ -148,6 +148,12 @@ internal sealed class FakeDevlink(string folder) : IDevlink
 
     public Task<DeviceInfo> GetDeviceAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
 
+    public Task<PairedPc[]> ListPcsAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task AddPcAsync(string name, string key, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task RemovePcAsync(string name, CancellationToken cancellationToken) => throw new NotSupportedException();
+
     public IAsyncEnumerable<DevlinkSession[]> WatchSessionsAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
 
     public Task<string[]> GetMissingFilesAsync(string[] hashes, CancellationToken cancellationToken) => throw new NotSupportedException();

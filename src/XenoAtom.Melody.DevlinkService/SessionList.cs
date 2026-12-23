@@ -29,7 +29,7 @@ internal sealed class SessionList(TimeProvider time)
     {
         internal string Key => key;
         internal DevlinkSession Session => session;
-        internal int ConnectionCount { get; set; }
+        internal List<ConnectionContext> Connections { get; } = [];
 
         /// <summary>Ends the session, when no connection has come before it.</summary>
         internal ITimer? End { get; set; }
@@ -39,46 +39,60 @@ internal sealed class SessionList(TimeProvider time)
     internal IAsyncEnumerable<DevlinkSession[]> WatchAsync(CancellationToken cancellationToken) => _sessions.WatchAsync(cancellationToken);
 
     /// <summary>Goes after the check of the key.</summary>
-    internal ConnectionDelegate Track(ConnectionDelegate next) => async connection =>
+    /// <param name="pcs">The PCs that the machine lets in.</param>
+    /// <param name="next">What does the work of the connection.</param>
+    internal ConnectionDelegate Track(PairedPcs pcs, ConnectionDelegate next) => async connection =>
     {
         X509Certificate2 certificate = connection.Features.GetRequiredFeature<ITlsConnectionFeature>().ClientCertificate!;
-        Pc pc = Add(PublicKeyHash.Compute(certificate), GetName(certificate), connection.RemoteEndPoint);
+        string key = PublicKeyHash.Compute(certificate);
+        Pc pc = Add(key, pcs.Find(key)?.Name ?? GetName(certificate), connection);
         try
         {
-            await next(connection).ConfigureAwait(false);
+            // The PC can have been removed since its key was checked. Whoever does it afterwards finds this connection in the list.
+            if (pcs.Find(key) is not null) await next(connection).ConfigureAwait(false);
         }
         finally
         {
-            Remove(pc);
+            Remove(pc, connection);
         }
     };
 
-    private Pc Add(string key, string name, EndPoint? endPoint)
+    /// <summary>Ends all connections of a PC that is no longer in <see cref="PairedPcs"/>.</summary>
+    /// <param name="key">The <see cref="PublicKeyHash"/> of the PC.</param>
+    internal void Abort(string key)
+    {
+        ConnectionContext[] connections;
+        lock (_gate) connections = _pcs.Find(pc => pc.Key == key)?.Connections.ToArray() ?? [];
+        foreach (ConnectionContext connection in connections) connection.Abort(new ConnectionAbortedException("The PC was removed."));
+    }
+
+    private Pc Add(string key, string name, ConnectionContext connection)
     {
         lock (_gate)
         {
             Pc? pc = _pcs.Find(pc => pc.Key == key);
             if (pc is null)
             {
-                IPAddress? address = (endPoint as IPEndPoint)?.Address;
+                IPAddress? address = (connection.RemoteEndPoint as IPEndPoint)?.Address;
                 if (address is { IsIPv4MappedToIPv6: true }) address = address.MapToIPv4();
                 pc = new Pc(key, new DevlinkSession(name, address?.ToString() ?? "", time.GetUtcNow()));
                 _pcs.Add(pc);
                 Publish();
             }
 
-            pc.ConnectionCount++;
+            pc.Connections.Add(connection);
             pc.End?.Dispose();
             pc.End = null;
             return pc;
         }
     }
 
-    private void Remove(Pc pc)
+    private void Remove(Pc pc, ConnectionContext connection)
     {
         lock (_gate)
         {
-            if (--pc.ConnectionCount > 0) return;
+            pc.Connections.Remove(connection);
+            if (pc.Connections.Count > 0) return;
             ITimer? end = null;
             // It can fire before the next line has given it its name, but not before this lock is free.
             end = time.CreateTimer(_ =>
@@ -98,7 +112,7 @@ internal sealed class SessionList(TimeProvider time)
 
     private void Publish() => _sessions.Value = [.. _pcs.Select(static pc => pc.Session)];
 
-    /// <summary>Gets the name in the certificate of a PC. The dashboard shows it, so nothing in it can control a terminal.</summary>
+    /// <summary>Gets the name in the certificate of the PC that has paired the machine. The dashboard shows it, so nothing in it can control a terminal.</summary>
     private static string GetName(X509Certificate2 certificate)
     {
         string name = string.Concat(certificate.GetNameInfo(X509NameType.SimpleName, forIssuer: false).Where(static c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.' or ' ').Take(MaxNameLength)).Trim();

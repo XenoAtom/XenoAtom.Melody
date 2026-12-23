@@ -6,6 +6,7 @@ using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Time.Testing;
+using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.DevlinkService;
 using XenoAtom.Melody.Services.Devlink;
@@ -71,10 +72,51 @@ public sealed class SessionListTests
         Assert.AreEqual(Environment.MachineName, (await NextAsync(sessions)).Single().Pc);
     }
 
-    /// <summary>Connects as the paired PC. The answer proves that the machine has counted the connection.</summary>
-    private static async Task<SslStream> ConnectAsync(PairedMachine machine)
+    [TestMethod]
+    public async Task APcThatIsAdded_GetsIn_UntilItIsRemoved()
     {
-        SslStream stream = await machine.ConnectAsync(machine.Key.Certificate);
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: new Echo());
+        using PcKey laptop = PcKey.LoadOrCreate(Path.Combine(machine.Folder, "laptop"));
+        await using var refused = new MelodyDevice(machine.Known, laptop);
+        Assert.AreEqual(JsonRpcErrorCodes.Denied, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => refused.Open<IEcho>().EchoAsync("let me in"))).Code);
+
+        await machine.Device.AddPcAsync("laptop", laptop.Hash);
+        await using var device = new MelodyDevice(machine.Known, laptop);
+        Assert.AreEqual("hello", await device.Open<IEcho>().EchoAsync("hello"));
+        PairedPc[] pcs = [new(null, machine.Key.Hash), new("laptop", laptop.Hash)];
+        Assert.AreSequenceEqual(pcs, await device.Open<IDevlink>().ListPcsAsync());
+
+        // Its name is the one that it was given, and not the one in its certificate.
+        await using IAsyncEnumerator<DevlinkSession[]> sessions = machine.Machine.Open<IDevlink>().WatchSessionsAsync().GetAsyncEnumerator();
+        CollectionAssert.AreEquivalent((string[])[Environment.MachineName, "laptop"], (await NextAsync(sessions)).Select(static session => session.Pc).ToArray());
+
+        // The next process of the service knows it too.
+        await machine.RestartAsync();
+        Assert.AreEqual("hello again", await device.Open<IEcho>().EchoAsync("hello again"));
+
+        // It cannot lock itself out by mistake. Another PC can, and that ends its connections at once.
+        Assert.Contains("is this PC", (await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => device.RemovePcAsync("laptop"))).Message);
+        await using SslStream open = await ConnectAsync(machine, laptop);
+        await machine.Device.RemovePcAsync("laptop");
+        await Assert.ThrowsAsync<IOException>(() => ReadToEndAsync(open).WaitAsync(s_timeout));
+        Assert.AreEqual(JsonRpcErrorCodes.Denied, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => device.Open<IEcho>().EchoAsync("and now?"))).Code);
+        Assert.AreSequenceEqual([pcs[0]], await machine.Device.Open<IDevlink>().ListPcsAsync());
+        Assert.AreEqual("still here", await machine.Device.Open<IEcho>().EchoAsync("still here"));
+    }
+
+    private static async Task ReadToEndAsync(SslStream stream)
+    {
+        var buffer = new byte[1024];
+        while (await stream.ReadAsync(buffer) > 0)
+        {
+        }
+        throw new IOException("The machine has closed the connection.");
+    }
+
+    /// <summary>Connects as a paired PC, by default as the first one. The answer proves that the machine has counted the connection.</summary>
+    private static async Task<SslStream> ConnectAsync(PairedMachine machine, PcKey? key = null)
+    {
+        SslStream stream = await machine.ConnectAsync((key ?? machine.Key).Certificate);
         await stream.WriteAsync("GET /nothing HTTP/1.1\r\nHost: machine\r\n\r\n"u8.ToArray());
         await stream.ReadExactlyAsync(new byte[1]).AsTask().WaitAsync(s_timeout);
         return stream;

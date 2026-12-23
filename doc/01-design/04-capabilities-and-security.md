@@ -168,20 +168,21 @@ An app gets the contract `melody.display` and nothing else of the [display and t
 
 - **Only the app that the screen shows gets keys.** When the screen shows another one, the one before gets nothing more, not even the end of a key that is down: it is told that it has lost the keys. The new one gets nothing of a key that was pressed earlier.
 - **`Alt+Tab` changes who is in front, and so does a new surface.** An app can therefore show itself at any time and get what is typed from then on, but not without being seen. A desktop [has to decide](07-open-questions.md#q7-graphics-scope-and-host-acceleration) who may do that.
-- **The PC that a development image [lets in](#access-from-the-pc)** has all permissions, the three above included.
+- **Each PC that a development image [lets in](#access-from-the-pc)** has all permissions, the three above included.
 
 ## Access From the PC
 
-A development image lets one PC in over the network, with the service `melody.devlink` on port 7700. [Developing From the PC](../02-services/04-from-the-pc.md) shows how to use it.
+A development image lets the PCs in that are paired with it, over the network, with the service `melody.devlink` on port 7700. [Developing From the PC](../02-services/04-from-the-pc.md) shows how to use it.
 
 > [!WARNING]
-> This access is full control of the machine. The PC can call every contract with every permission, and replace each service and System itself.
+> This access is full control of the machine. Each PC can call every contract with every permission, and replace each service and System itself.
 
 | Layer | Rule |
 | :--- | :--- |
 | Image | Only an image with `[DevelopmentImage]` may grant `KernelRight.ReadPairing` and `Contracts = ["*"]`, else its build fails with `PLAN009`. The image of a release has neither `melody.devlink` nor `melody.deploy`, nor ASP.NET Core |
 | Keys | The PC and the machine have a key each, and each side knows the SHA-256 of the public key of the other. Both are compared during the TLS 1.3 handshake, before the first byte of a request. No certificate authority, name or date counts, so it also works while the clock is wrong |
-| Pairing | `pairing.json` has the key of the machine and the hash of the one PC. A VM gets it from QEMU over `fw_cfg`. A real machine has it as `/melody/pairing.json`, and takes it at its first start from the [stick that `melody usb` has made](02-boot-and-self-hosting.md#a-stick-for-a-real-machine). The `.img` file of the stick has the key too, so delete it when the stick is written. Only root can read it on the machine: System passes it to `melody.devlink` as an open file. Without it, the service runs and says so, but listens nowhere |
+| Pairing | `pairing.json` has the key of the machine and the hash of the first PC. A VM gets it from QEMU over `fw_cfg`. A real machine has it as `/melody/pairing.json`, and takes it at its first start from the [stick that `melody usb` has made](02-boot-and-self-hosting.md#a-stick-for-a-real-machine). The `.img` file of the stick has the key too, so delete it when the stick is written. Only root can read it on the machine: System passes it to `melody.devlink` as an open file. Without it, the service runs and says so, but listens nowhere |
+| More PCs | A PC that gets in can add others with `melody pair add`, by the hash of their key, and remove them. There are at most 16. `melody.devlink` keeps them in `pcs.json` in its state directory, together with the hash of the key of the machine: after a new pairing, none of them gets in. A PC that is removed loses its connections at once. The first one can only be replaced, by a new pairing |
 | Strangers | At most 64 connections without a proven key, 16 of them from one address, for 5 s and with 128 KiB each. A new one takes the place of one from the address with the most, but not of one from an address that has shown the key |
 | Sandbox | `melody.devlink` is a service like the others: it has a user, a memory limit and a view of the files of its own, and it opens each contract through System |
 | Messages | It passes the messages on and does not read them. The service that gets a message checks it. A file descriptor never leaves the machine: for a picture of the screen, `melody.devlink` calls the display itself, reads the shared memory and sends a PNG file |

@@ -39,6 +39,7 @@ internal sealed record Screenshot(
 
 /// <summary>The results of the commands and of the MCP tools. Both write the same data.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
+[JsonSerializable(typeof(AddedPc))]
 [JsonSerializable(typeof(BootTrace))]
 [JsonSerializable(typeof(ConsoleText))]
 [JsonSerializable(typeof(ContractAnswer))]
@@ -59,6 +60,8 @@ internal sealed record Screenshot(
 [JsonSerializable(typeof(McpError))]
 [JsonSerializable(typeof(McpScreen))]
 [JsonSerializable(typeof(OpenPort))]
+[JsonSerializable(typeof(PairedPc[]))]
+[JsonSerializable(typeof(PcIdentity))]
 [JsonSerializable(typeof(RecordedTrace))]
 [JsonSerializable(typeof(Screenshot))]
 [JsonSerializable(typeof(ServiceChange))]

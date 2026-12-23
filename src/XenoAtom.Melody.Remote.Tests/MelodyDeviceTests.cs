@@ -126,7 +126,7 @@ public sealed class MelodyDeviceTests
 
         // Many attempts, one message.
         Assert.HasCount(1, PairedMachine.GetLog("[WARN]"), string.Join('\n', PairedMachine.GetLog(string.Empty)));
-        Assert.HasCount(1, PairedMachine.GetLog("Refused a connection: 127.0.0.1 has another key than the paired PC."));
+        Assert.HasCount(1, PairedMachine.GetLog("Refused a connection: 127.0.0.1 has another key than the PCs that are paired."));
         Assert.AreEqual("still here", await machine.Device.Open<IEcho>().EchoAsync("still here"));
     }
 
@@ -235,7 +235,7 @@ public sealed class MelodyDeviceTests
         using PcKey key = PcKey.LoadOrCreate(folder);
         PairingFile pairing = PairingFile.Create("test-vm", key.Hash);
         var service = new DeafService();
-        var server = new DevlinkServer(new DevlinkSettings(pairing, new IPEndPoint(IPAddress.Loopback, 0), folder), new FileStore(folder, TimeProvider.System), new SessionList(TimeProvider.System),
+        var server = new DevlinkServer(new DevlinkSettings(pairing, new IPEndPoint(IPAddress.Loopback, 0), folder), new FileStore(folder, TimeProvider.System), new PairedPcs(folder, pairing, LogManager.GetLogger("test")), new SessionList(TimeProvider.System),
             (_, _, _) => Task.FromResult<IJsonRpcTransport>(service), new TunnelServer(static (_, _) => throw new NotSupportedException()), LogManager.GetLogger("test"));
         await server.StartAsync(CancellationToken.None);
         try

@@ -17,7 +17,7 @@ using XenoAtom.UnixTools;
 namespace XenoAtom.Melody.VmTests;
 
 /// <summary>
-/// The way of the paired PC into a machine.
+/// The way of the paired PCs into a machine.
 /// </summary>
 [TestClass]
 public sealed class DevlinkTests : VmTest
@@ -50,6 +50,44 @@ public sealed class DevlinkTests : VmTest
         List<LogEntry> warnings = await ReadAsync(vm.Device.Open<ILog>(), new LogQuery(Level: XenoAtom.Logging.LogLevel.Warn, Component: "melody.devlink"));
         foreach (LogEntry warning in warnings) TestContext.WriteLine($"{warning.Time:HH:mm:ss} {warning.Text}");
         Assert.IsNotEmpty(warnings);
+    }
+
+    [TestMethod]
+    public async Task A_second_PC()
+    {
+        await using var vm = await MelodyVm.StartAsync(new());
+        using PcKey laptop = PcKey.LoadOrCreate(Path.Combine(VmTestFolder.Current.Path, "laptop"));
+        await using var second = new MelodyDevice(vm.Device.Device, laptop);
+        await AssertDeniedAsync();
+        await vm.Device.AddPcAsync("laptop", laptop.Hash, TestContext.CancellationToken);
+        int? process = await GetProcessAsync();
+
+        // The next process of the service has read what this one wrote in its sandbox.
+        try
+        {
+            await second.Open<IServices>().RestartAsync("melody.devlink", TestContext.CancellationToken);
+        }
+        catch (JsonRpcException exception) when (exception.MayHaveRun)
+        {
+            // The answer would come through the service that ends.
+        }
+        while (await GetProcessAsync() is var next && (next is null || next == process)) await Task.Delay(50, TestContext.CancellationToken);
+
+        await using (IAsyncEnumerator<DevlinkSession[]> sessions = vm.Open<IDevlink>().WatchSessionsAsync(TestContext.CancellationToken).GetAsyncEnumerator())
+        {
+            do Assert.IsTrue(await sessions.MoveNextAsync());
+            while (sessions.Current.Length < 2);
+            CollectionAssert.AreEquivalent((string[])[Environment.MachineName, "laptop"], sessions.Current.Select(static session => session.Pc).ToArray());
+        }
+
+        await vm.Device.RemovePcAsync("laptop", TestContext.CancellationToken);
+        await AssertDeniedAsync();
+        Assert.IsTrue((await vm.Device.GetStatusAsync(TestContext.CancellationToken)).IsOnline);
+
+        async Task<int?> GetProcessAsync() => (await second.Open<IServices>().ListAsync(TestContext.CancellationToken)).Single(static service => service.Id == "melody.devlink").ProcessId;
+
+        async Task AssertDeniedAsync() =>
+            Assert.AreEqual(JsonRpcErrorCodes.Denied, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => second.Open<IServices>().ListAsync(TestContext.CancellationToken))).Code);
     }
 
     [TestMethod]

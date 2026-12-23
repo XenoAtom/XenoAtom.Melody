@@ -96,7 +96,7 @@ public sealed class MachineReportTests
     }
 
     /// <summary>The real manager and broker, with a <c>melody.devlink</c> of the test, and no other service that the report asks.</summary>
-    private sealed class Machine() : ServiceMachine<IDevlink>(isReal: false, hasService: true, new() { ["files"] = PermissionLevel.Restricted }), IDevlink
+    private sealed class Machine() : ServiceMachine<IDevlink>(isReal: false, hasService: true, new() { ["files"] = PermissionLevel.Restricted, ["pair"] = PermissionLevel.Restricted }), IDevlink
     {
         internal static readonly TimeSpan Delay = TimeSpan.FromSeconds(60);
 
@@ -141,6 +141,12 @@ public sealed class MachineReportTests
         }
 
         public Task<DeviceInfo> GetDeviceAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<PairedPc[]> ListPcsAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task AddPcAsync(string name, string key, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task RemovePcAsync(string name, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task<string[]> GetMissingFilesAsync(string[] hashes, CancellationToken cancellationToken) => throw new NotSupportedException();
 
