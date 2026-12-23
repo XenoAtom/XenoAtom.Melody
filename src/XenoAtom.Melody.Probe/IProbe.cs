@@ -14,6 +14,10 @@ public interface IProbe
     [Idempotent]
     Task<ProbeProcess> GetProcessAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>Tells which build of the service answers.</summary>
+    [Idempotent]
+    Task<ProbeVersion> GetVersionAsync(CancellationToken cancellationToken = default);
+
     /// <summary>Tries something that needs a grant. See <see cref="ProbeActions"/>.</summary>
     /// <param name="action">What to try, such as <c>read</c>.</param>
     /// <param name="argument">With what, such as a path.</param>
@@ -42,8 +46,14 @@ public interface IProbe
 /// <param name="Environment">The names of the environment variables.</param>
 public sealed record ProbeProcess(int ProcessId, string Status, string[] Descriptors, string[] Environment);
 
+/// <summary>A build of the service.</summary>
+/// <param name="Text">A text in the assembly of the service.</param>
+/// <param name="SharedModule">The id of the build of <c>XenoAtom.Melody.Services.dll</c> that .NET has loaded. The shared framework has this assembly too.</param>
+public sealed record ProbeVersion(string Text, Guid SharedModule);
+
 /// <summary>The JSON of <see cref="IProbe"/> and of the probe with grants.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
 [JsonSerializable(typeof(ProbeProcess))]
+[JsonSerializable(typeof(ProbeVersion))]
 [JsonSerializable(typeof(string[]))]
 public sealed partial class ProbeJson : JsonSerializerContext;
