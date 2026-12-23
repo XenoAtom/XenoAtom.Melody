@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Buffers.Binary;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
 using System.Text;
@@ -33,7 +34,7 @@ public sealed class NuGetSignatureTests
     public void PackageSignedByNuGet_HasItsOwners()
     {
         // The project uses this package, so the restore has put it into the cache. nuget.org has signed it as the repository.
-        NuGetSignatureCheck check = Check(File.ReadAllBytes(RealPackages.Find("xenoatom.jsonrpc", "1.1.0")), NuGetSignature.Certificates);
+        NuGetSignatureCheck check = Check(File.ReadAllBytes(RealPackages.Find("XenoAtom.JsonRpc")), NuGetSignature.Certificates);
 
         Assert.IsNull(check.Problem);
         CollectionAssert.AreEqual(new[] { "XenoAtom" }, check.Signer!.Owners);
@@ -44,7 +45,7 @@ public sealed class NuGetSignatureTests
     public void PackageSignedByItsAuthorAndCountersignedByNuGet_IsNotBelieved()
     {
         // The countersignature of nuget.org signs only the bytes of the author's signature, whose certificate the machine cannot check.
-        NuGetSignatureCheck check = Check(File.ReadAllBytes(RealPackages.Find("mstest", "4.5.3")), NuGetSignature.Certificates);
+        NuGetSignatureCheck check = Check(File.ReadAllBytes(RealPackages.Find("MSTest")), NuGetSignature.Certificates);
 
         Assert.IsNull(check.Signer);
         Assert.Contains("only countersigned", check.Problem ?? string.Empty);
@@ -53,7 +54,7 @@ public sealed class NuGetSignatureTests
     [TestMethod]
     public void ChangedContent_IsRefused()
     {
-        byte[] file = File.ReadAllBytes(RealPackages.Find("xenoatom.jsonrpc", "1.1.0"));
+        byte[] file = File.ReadAllBytes(RealPackages.Find("XenoAtom.JsonRpc"));
         ArchiveEntry entry = Open(file).Entries.First(static entry => entry.Name.EndsWith(".dll", StringComparison.Ordinal));
         file[entry.DataOffset + entry.CompressedLength / 2] ^= 1;
 
@@ -64,7 +65,7 @@ public sealed class NuGetSignatureTests
     public void ChangedName_IsRefused()
     {
         // The name changes in its local header and in the central directory, so that the zip file stays one.
-        byte[] file = File.ReadAllBytes(RealPackages.Find("xenoatom.jsonrpc", "1.1.0"));
+        byte[] file = File.ReadAllBytes(RealPackages.Find("XenoAtom.JsonRpc"));
         byte[] name = Encoding.ASCII.GetBytes(Open(file).Entries.First(static entry => entry.Name.EndsWith(".dll", StringComparison.Ordinal)).Name);
         int found = 0;
         for (int index = file.AsSpan().IndexOf(name); index >= 0; index = IndexOf(file, name, index + 1))
@@ -80,7 +81,7 @@ public sealed class NuGetSignatureTests
     [TestMethod]
     public void ChangedSignature_IsRefused()
     {
-        byte[] file = File.ReadAllBytes(RealPackages.Find("xenoatom.jsonrpc", "1.1.0"));
+        byte[] file = File.ReadAllBytes(RealPackages.Find("XenoAtom.JsonRpc"));
         PackageArchive archive = Open(file);
         ArchiveEntry entry = archive.Entries[^1];
         var cms = new SignedCms();
@@ -96,7 +97,7 @@ public sealed class NuGetSignatureTests
     public void AnyChangedByteOfTheSignature_ChangesNothingThatIsBelieved()
     {
         // Only what nuget.org has signed counts. A byte elsewhere, as in the time stamp, which Melody does not read, may change.
-        byte[] file = File.ReadAllBytes(RealPackages.Find("xenoatom.jsonrpc", "1.1.0"));
+        byte[] file = File.ReadAllBytes(RealPackages.Find("XenoAtom.JsonRpc"));
         PackageArchive archive = Open(file);
         ArchiveEntry signature = archive.Entries[^1];
         int believed = 0;
@@ -246,8 +247,11 @@ public sealed class NuGetSignatureTests
 /// <summary>Finds the packages that the restore of the tests has put into the cache of NuGet.</summary>
 internal static class RealPackages
 {
-    public static string Find(string id, string version)
+    /// <summary>Finds a package in the version that the build of this project uses. The project file names the packages.</summary>
+    public static string Find(string id)
     {
+        string version = typeof(RealPackages).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(attribute => attribute.Key == $"{id}.Version").Value!;
+        id = id.ToLowerInvariant();
         string root = Environment.GetEnvironmentVariable("NUGET_PACKAGES") is { Length: > 0 } packages ? packages : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
         string path = Path.Combine(root, id, version, $"{id}.{version}.nupkg");
         return File.Exists(path) ? path : throw new AssertFailedException($"'{path}' is missing. The restore of this project puts it into the cache of NuGet.");
