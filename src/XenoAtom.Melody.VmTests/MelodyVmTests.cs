@@ -27,12 +27,12 @@ public sealed class MelodyVmTests : VmTest
             FindPorts = count =>
             {
                 var ports = MelodyVm.FindFreePorts(count);
-                if (++attempts <= count) ports[attempts - 1] = ((IPEndPoint)other.LocalEndpoint).Port;
+                if (++attempts <= 4) ports[^attempts] = ((IPEndPoint)other.LocalEndpoint).Port;
                 return ports;
             },
         });
 
-        Assert.AreEqual(5, attempts, "Each of the four ports was taken once.");
+        Assert.AreEqual(5, attempts, "Each of the last four ports was taken once.");
         await vm.Console.WaitForAsync("Melody OS Stage 1 PID 1 starting");
     }
 

@@ -64,7 +64,7 @@ public sealed record VmOptions
     public VmNetwork Network { get; init; } = VmNetwork.PcOnly;
 
     /// <summary>
-    /// Gets the TCP ports of the machine that the test connects to. <see cref="MelodyVm.GetPort"/> says where each one is on this PC.
+    /// Gets the TCP ports of the machine that the test connects to, besides the one of <see cref="MelodyVm.Device"/>. <see cref="MelodyVm.GetPort"/> says where each one is on this PC.
     /// </summary>
     public IReadOnlyList<int> ForwardedPorts { get; init; } = [];
 

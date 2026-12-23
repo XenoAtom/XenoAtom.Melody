@@ -10,6 +10,8 @@ using System.Text.Json;
 using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Qemu;
+using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Services.Devlink;
 using XenoAtom.Qmp;
 using XenoAtom.Qmp.McpServer;
 
@@ -36,6 +38,7 @@ public sealed class MelodyVm : IAsyncDisposable
 {
     private const int MaxStartAttempts = 5;
     private const int ControlPortCount = 4;
+    private const string Name = "test-vm";
 
     // Before the arguments of the test, so that it can have another value.
     private const string ConfirmSoon = "melody.confirm_sec=1";
@@ -52,11 +55,12 @@ public sealed class MelodyVm : IAsyncDisposable
     private readonly QmpClient _qmp;
     private readonly int _timeoutFactor;
     private readonly VmRpc _rpc;
+    private readonly MelodyDevice? _device;
     private readonly ForwardedPort[] _forwardedPorts;
     private int _screenshotCount;
     private int _disposed;
 
-    private MelodyVm(VmTestFolder testFolder, string folder, QemuRunner runner, QmpClient qmp, StringBuilder errors, VmOptions options, ForwardedPort[] forwardedPorts)
+    private MelodyVm(VmTestFolder testFolder, string folder, QemuRunner runner, QmpClient qmp, StringBuilder errors, VmOptions options, ForwardedPort[] forwardedPorts, PairingFile pairing)
     {
         _testFolder = testFolder;
         _runner = runner;
@@ -64,16 +68,27 @@ public sealed class MelodyVm : IAsyncDisposable
         _forwardedPorts = forwardedPorts;
         _timeoutFactor = VmRun.Current.TimeoutFactor * (runner.Plan.ResolvedAccelerator == "tcg" ? 6 : 1);
         Folder = folder;
+        Func<string?> whyEnded = () => runner.IsRunning ? null : $"QEMU has ended. {ReadErrors(errors)}".TrimEnd();
         Console = new VmConsole(runner.Plan.SerialLogPath, new VmConsole.Settings
         {
-            WhyEnded = () => runner.IsRunning ? null : $"QEMU has ended. {ReadErrors(errors)}".TrimEnd(),
+            WhyEnded = whyEnded,
             ConnectInputAsync = token => ConnectAsync(runner.Plan.SerialEndpoint, token),
             ExpectPanic = options.ExpectPanic,
             TimeoutFactor = _timeoutFactor,
             CancellationToken = testFolder.CancellationToken,
         });
         _rpc = new VmRpc(token => ConnectAsync(runner.Plan.RpcEndpoint!, token), Console.ThrowIfEnded, CallTimeout * _timeoutFactor);
+        if (options.Network == VmNetwork.None) return;
+        var known = new KnownDevice { Name = pairing.Name, Address = "127.0.0.1", Port = GetPort(KnownDevice.DefaultPort), MachineKey = pairing.GetMachineKeyHash() };
+        new DeviceStore(testFolder.Home).Save(known);
+        _device = new MelodyDevice(known, testFolder.Key, new MelodyDeviceOptions { Deadline = CallTimeout * _timeoutFactor, GetEnd = whyEnded });
     }
+
+    /// <summary>
+    /// Gets the machine as the tools on this PC see it. It is paired with the test, and can be used at once: the first call waits until <c>melody.devlink</c> runs.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The machine has no network.</exception>
+    public MelodyDevice Device => _device ?? throw new InvalidOperationException($"This PC does not reach a machine with {nameof(VmNetwork)}.{nameof(VmNetwork.None)}.");
 
     /// <summary>
     /// Gets the serial console.
@@ -291,6 +306,7 @@ public sealed class MelodyVm : IAsyncDisposable
             try
             {
                 await TryKeepLastScreenAsync();
+                if (_device is not null) await _device.DisposeAsync();
                 await _rpc.DisposeAsync();
                 await _qmp.DisposeAsync();
                 await Console.DisposeAsync();
@@ -321,8 +337,11 @@ public sealed class MelodyVm : IAsyncDisposable
                     ?? throw new InvalidOperationException("QEMU has no UEFI firmware here.")
                 : null;
             var folder = testFolder.NewVmFolder();
-            var ports = options.FindPorts(ControlPortCount + options.ForwardedPorts.Count);
-            ForwardedPort[] forwardedPorts = [.. options.ForwardedPorts.Select((port, index) => new ForwardedPort(ports[ControlPortCount + index], port))];
+            int[] vmPorts = options.Network == VmNetwork.None ? [.. options.ForwardedPorts] : [.. options.ForwardedPorts.Union([KnownDevice.DefaultPort])];
+            var ports = options.FindPorts(ControlPortCount + vmPorts.Length);
+            ForwardedPort[] forwardedPorts = [.. vmPorts.Select((port, index) => new ForwardedPort(ports[ControlPortCount + index], port))];
+            var pairingPath = Path.Combine(testFolder.Home, "pairing.json");
+            var pairing = VmPairing.Prepare(pairingPath, Name, testFolder.Key);
             var devOptions = VmRun.Current.CreateOptions(Path.GetDirectoryName(image.Files.KernelPath)!);
             devOptions.VmStateDirectory = folder;
             devOptions.DiskImagePath = options.Disk?.Path;
@@ -337,6 +356,7 @@ public sealed class MelodyVm : IAsyncDisposable
             var files = isUefi ? image.Files with { UefiDiskPath = options.Disk!.Path } : image.Files;
             var launch = await MelodyDevOrchestrator.PrepareLaunchAsync(devOptions, files, TextWriter.Null, reason, VmRun.Log, testFolder.CancellationToken, profile =>
             {
+                profile.PairingFilePath = pairingPath;
                 profile.ForwardedPorts = forwardedPorts;
                 profile.StartTime = options.StartTime;
                 if (options.Disk is { } disk) profile.DiskImageFormat = disk.Format;
@@ -352,7 +372,7 @@ public sealed class MelodyVm : IAsyncDisposable
             try
             {
                 runner.Start(onStandardError: line => { lock (errors) errors.AppendLine(line); });
-                if (await TryConnectQmpAsync(runner, testFolder.CancellationToken) is { } qmp) return new MelodyVm(testFolder, folder, runner, qmp, errors, options, forwardedPorts);
+                if (await TryConnectQmpAsync(runner, testFolder.CancellationToken) is { } qmp) return new MelodyVm(testFolder, folder, runner, qmp, errors, options, forwardedPorts, pairing);
 
                 var exitCode = await runner.WaitForExitAsync(testFolder.CancellationToken);
                 var message = ReadErrors(errors);
