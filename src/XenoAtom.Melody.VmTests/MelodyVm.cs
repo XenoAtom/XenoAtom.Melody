@@ -210,12 +210,12 @@ public sealed class MelodyVm : IAsyncDisposable
     }
 
     /// <summary>
-    /// Presses the power button. System stops everything and switches the machine off.
+    /// Presses the power button. System stops everything and switches the machine off. Nobody notices the button before <c>melody.input</c> runs, so this waits for it. Without a network of QEMU, this PC cannot
+    /// know that, and the test presses it again until the machine ends.
     /// </summary>
     public async Task PressPowerButtonAsync()
     {
-        // Nobody notices the button before that.
-        await WaitForInputDeviceAsync("buttons");
+        if (_device is not null) await WaitForInputDeviceAsync("buttons");
         using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
         await _qmp.SystemPowerdownAsync(timeout.Token);
     }

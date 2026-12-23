@@ -183,6 +183,7 @@ A development image lets the PCs in that are paired with it, over the network, w
 | Keys | The PC and the machine have a key each, and each side knows the SHA-256 of the public key of the other. Both are compared during the TLS 1.3 handshake, before the first byte of a request. No certificate authority, name or date counts, so it also works while the clock is wrong |
 | Pairing | `pairing.json` has the key of the machine and the hash of the first PC. A VM gets it from QEMU over `fw_cfg`. A real machine has it as `/melody/pairing.json`, and takes it at its first start from the [stick that `melody usb` has made](02-boot-and-self-hosting.md#a-stick-for-a-real-machine). The `.img` file of the stick has the key too: it is created with access for its user only, on Windows as on Unix, even in a shared output folder. Delete it when the stick is written. Only root can read it on the machine: System passes it to `melody.devlink` as an open file. Without it, the service runs and says so, but listens nowhere |
 | More PCs | A PC that gets in can add others with `melody pair add`, by the hash of their key, and remove them. There are at most 16. `melody.devlink` keeps them in `pcs.json` in its state directory, together with the hash of the key of the machine: after a new pairing, none of them gets in. A PC that is removed loses its connections at once. The first one can only be replaced, by a new pairing |
+| Finding | Everybody in the network can read the name of the machine, its addresses, the hash of its public key and the version of Melody: `melody.devlink` answers questions for them on UDP port 5353, with multicast DNS. Names and addresses from the network prove nothing. The PC uses them only to try a connection, in which the key counts, and shows them without control characters |
 | Strangers | At most 64 connections without a proven key, 16 of them from one address, for 5 s and with 128 KiB each. A new one takes the place of one from the address with the most, but not of one from an address that has shown the key |
 | Sandbox | `melody.devlink` is a service like the others: it has a user, a memory limit and a view of the files of its own, and it opens each contract through System |
 | Messages | It passes the messages on and does not read them. The service that gets a message checks it. A file descriptor never leaves the machine: for a picture of the screen, `melody.devlink` calls the display itself, reads the shared memory and sends a PNG file |
@@ -191,7 +192,7 @@ A development image lets the PCs in that are paired with it, over the network, w
 
 The key of the PC and the machines that it knows are in `%LOCALAPPDATA%\XenoAtom.Melody` (`~/.local/share/XenoAtom.Melody` on Linux), or in the folder that `MELODY_HOME` names. Only the user can read them, but each program of this user can. Whoever has the key has the machine.
 
-In QEMU, port 7700 of the machine is a port of `127.0.0.1` on the PC, so nobody else in its network can try it.
+In QEMU, port 7700 of the machine is a port of `127.0.0.1` on the PC, so nobody else in its network can try it or read the name of the machine.
 
 ### Only a Person Erases a Disk
 
