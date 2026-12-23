@@ -222,6 +222,35 @@ public sealed class ConnectionBrokerTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
+    public async Task EndThatIsStillSent_StaysOpen(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+
+        // The provider reads nothing at the moment, so the message with the descriptor waits. If the descriptor were closed now, the message could not leave, and the provider would lose
+        // its connection to System because of a client.
+        var isSent = new TaskCompletionSource();
+        OwnedFd? end = null;
+        machine.Harness.Launcher.Prepare = process => process.OnAccept = (_, _, _, connection) =>
+        {
+            end = connection;
+            return isSent.Task;
+        };
+        BrokerClient client = CreateClient(new ContractRight(Log, 1, []));
+        JsonRpcConnection connection = machine.Connect(client, Log, 1);
+        await machine.UntilAsync(() => end is not null);
+        await connection.CloseAsync();
+        await machine.UntilAsync(() => machine.Broker.GetPairs().Length == 0);
+        Assert.IsFalse(end!.IsClosed);
+        Assert.AreEqual(1, client.ConnectionCount, "It is still an open file of System because of this client.");
+
+        isSent.SetResult();
+        await machine.UntilAsync(() => end.IsClosed);
+        Assert.AreEqual(0, client.ConnectionCount);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task ClientThatEnds_IsForgotten(bool isReal)
     {
         await using var machine = new Machine(isReal);

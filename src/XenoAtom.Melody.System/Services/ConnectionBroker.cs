@@ -79,6 +79,9 @@ internal sealed class ConnectionBroker : IDisposable
         internal IServiceProcess? Process { get; set; }
 
         internal bool IsWaiting => Process is null;
+
+        /// <summary>Gets or sets whether the message with <see cref="End"/> has not left yet. Until then, the end stays open and counts for the client.</summary>
+        internal bool IsPassing { get; set; }
     }
 
     /// <summary>Offers a contract of System itself, which is in <see cref="SystemContracts"/>.</summary>
@@ -184,11 +187,7 @@ internal sealed class ConnectionBroker : IDisposable
     private void OnDown(string provider, string reason)
     {
         if (!_connections.TryGetValue(provider, out List<Connection>? connections)) return;
-        foreach (Connection connection in connections.Where(static connection => connection.IsWaiting).ToArray())
-        {
-            Remove(connections, connection);
-            Refuse(connection.Client, connection.End, JsonRpcErrorCodes.Unavailable, reason);
-        }
+        foreach (Connection connection in connections.Where(static connection => connection.IsWaiting).ToArray()) Refuse(connections, connection, reason);
         foreach (IServiceProcess process in connections.Select(static connection => connection.Process!).Distinct().ToArray()) _ = ShutdownAsync(connections, process);
     }
 
@@ -222,6 +221,8 @@ internal sealed class ConnectionBroker : IDisposable
 
     private async Task PassAsync(List<Connection> connections, Connection connection, IMelodyProcess process)
     {
+        bool isAccepted = true;
+        connection.IsPassing = true;
         try
         {
             await process.AcceptAsync(connection.Contract, connection.Major, connection.Caller, connection.End, CancellationToken.None);
@@ -229,24 +230,40 @@ internal sealed class ConnectionBroker : IDisposable
         catch (Exception)
         {
             // The process has just ended, or it reads nothing and too much waits for it. The manager finds out about both, but the client should not wait for that.
-            if (!connections.Contains(connection)) return;
-            Remove(connections, connection);
-            Refuse(connection.Client, connection.End, JsonRpcErrorCodes.Unavailable, "The service does not take new connections.");
+            isAccepted = false;
         }
+
+        connection.IsPassing = false;
+        if (!connections.Contains(connection)) Close(connection);
+        else if (!isAccepted) Refuse(connections, connection, "The service does not take new connections.");
     }
 
     /// <summary>The connection has ended.</summary>
     private static void Forget(List<Connection> connections, Connection connection)
     {
         Remove(connections, connection);
-        connection.End.Dispose();
+
+        // A message cannot leave without its descriptor, and the provider would lose its connection to System. PassAsync closes it then.
+        if (!connection.IsPassing) Close(connection);
     }
 
     private static void Remove(List<Connection> connections, Connection connection)
     {
-        if (!connections.Remove(connection)) return;
-        connection.Client.ConnectionCount--;
+        connections.Remove(connection);
         connection.Watch!.Dispose();
+    }
+
+    private static void Close(Connection connection)
+    {
+        connection.End.Dispose();
+        connection.Client.ConnectionCount--;
+    }
+
+    private void Refuse(List<Connection> connections, Connection connection, string reason)
+    {
+        Remove(connections, connection);
+        connection.Client.ConnectionCount--;
+        Refuse(connection.Client, connection.End, JsonRpcErrorCodes.Unavailable, reason);
     }
 
     /// <summary>System is the provider.</summary>
