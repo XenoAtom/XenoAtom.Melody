@@ -111,23 +111,27 @@ public interface IInput
 
 ### A surface has a connection of its own
 
-`CreateSurfaceAsync` returns an object. This is new in `XenoAtom.JsonRpc`, as version 1.1.0:
+`CreateSurfaceAsync` returns an object. This is what version 1.1.0 of `XenoAtom.JsonRpc` adds:
 
 ```csharp
-public class JsonRpcObjectAttribute : Attribute;                              // [MelodyObject] derives from it
+public class JsonRpcObjectAttribute : Attribute;                                   // [MelodyObject] derives from it
 
-public sealed class JsonRpcOptions                                            // Two new members
+public sealed class JsonRpcOptions                                                 // Three new members
 {
-    public Func<(IJsonRpcTransport Own, object ForPeer)>? CreateObjectPair;   // Melody: a socket pair, ForPeer is an OwnedFd
-    public Func<object, IJsonRpcTransport>? OpenObject;
+    public Func<(IJsonRpcTransport Own, IDisposable ForPeer)>? CreateObjectPair;   // Melody: a socket pair, ForPeer is an OwnedFd
+    public Func<IDisposable, IJsonRpcTransport>? OpenObject;                       // On any thread, and it must not wait
+    public int MaxObjects;                                                         // 64 at the same time. One more is Exhausted.
 }
 ```
 
-1. The provider returns an instance of the interface. The generated code creates a pair, serves the instance on its own end, and sends the other end as an attachment. In Melody, where it is a descriptor, the answer is `{"result":{"$fd":0}}`.
-2. The client gets a generated client on that end. Its `DisposeAsync` closes the connection.
-3. **When the connection ends, for whatever reason, `DisposeAsync` of the instance is called, once.** So the images of an app that crashes are freed.
+1. The provider returns an instance of the interface. The generated code creates a pair, serves the instance on its own end, and sends the other end as an attachment. The answer is `{"result":{"$object":0}}`, with the index of the attachment, so the contract needs a `MaxAttachments` of at least 1.
+2. The client gets a generated client on that end. Its `DisposeAsync` closes the connection. It never moves to another connection.
+3. **When the connection ends, for whatever reason, `DisposeAsync` of the instance is called, once**, after its open calls have ended. So the images of an app that crashes are freed. It also ends with the connection that created it.
 4. The object has the caller, the limits and the loop of the connection that created it.
-5. Only `Task<T>` can return an object. Everything else is the error `JRPC011`. Over a transport without `CreateObjectPair`, such as the WebSocket of the PC, the call fails with `-32601`.
+5. The service ends a surface in one of its methods, with `JsonRpcConnection.Current!.CloseAsync(reason)`. The app then gets this reason.
+6. Only `Task<T>` and `ValueTask<T>` can return an object. Everything else is the error `JRPC011`. Over a transport without `CreateObjectPair`, such as the WebSocket of the PC, the call fails with `-32601`.
+
+In Melody, `ServicePlatform.CreatePair` makes the pair and `ServicePlatform.CreateTransport` opens it. `TestMachine` uses the memory transport, which has both functions too. The analyzers `MEL001` to `MEL008` check an interface with `[MelodyObject]` like a contract.
 
 ### The way of a frame
 
@@ -241,6 +245,7 @@ while (!melody.Stopping.IsCancellationRequested)
 `InputManager`, `EvdevReader` and `UsKeyMap` move from `XenoAtom.Melody/Input` to `XenoAtom.Melody.InputService`.
 
 - `IDevices.WatchAsync("input")` of plan 6 says when a keyboard is plugged in. The loop reads each device when it has events, instead of 30 times per second.
+- **The service takes each keyboard for itself** (`Evdev.Grab`, which needs `input:write`). Otherwise the text console of the kernel gets each key too. On a PC whose console is the screen, the rescue console would later read what somebody has typed in an app, and take it for commands.
 - Text and keys from the PC enter the same stream as those of a real keyboard. From there on, nothing knows the difference.
 - When `melody.input` starts again, `melody.display` releases all keys that are down, and reads the events again.
 - `KEY_POWER` calls `IServices.PowerOffAsync`. This is why the service also runs in the targets `headless` and `rescue`.
@@ -260,7 +265,7 @@ while (!melody.Stopping.IsCancellationRequested)
 [assembly: Target("desktop", "melody.display", "melody.dashboard", Required = ["melody.display", "melody.input"])]
 
 [assembly: Grant("melody.display", Uid = 909, Devices = ["display:write"], Contracts = ["melody.input/read", "melody.devices"], MemoryMiB = 512)]
-[assembly: Grant("melody.input", Uid = 910, Devices = ["input"], Contracts = ["melody.services/power", "melody.devices"], MemoryMiB = 64)]
+[assembly: Grant("melody.input", Uid = 910, Devices = ["input:write"], Contracts = ["melody.services/power", "melody.devices"], MemoryMiB = 64)]
 [assembly: Grant("melody.dashboard", Uid = 911, MemoryMiB = 128,
     Contracts = ["melody.display", "melody.services/control", "melody.log/read", "melody.network", "melody.time"])]
 [assembly: Grant("melody.demo", Uid = 912, Devices = ["gpu:write"], Contracts = ["melody.display"], MemoryMiB = 512)]
@@ -293,8 +298,8 @@ while (!melody.Stopping.IsCancellationRequested)
 
 ## Steps
 
-- [ ] 1. **Objects in `XenoAtom.JsonRpc`**, in its own repository: attribute, options, generator, `JRPC011`, description of the methods of an object in the OpenRPC file. Tests with memory transports: an object is disposed after `DisposeAsync`, after a lost connection, and when the call was cancelled before the answer arrived. Release 1.1.0.
-- [ ] 2. **Contracts and apps.** `Display/IDisplay.cs` and `Input/IInput.cs` in `XenoAtom.Melody.Contracts`. `MelodyObjectAttribute`, `MelodyAppAttribute`, the other attributes also on an assembly, `MelodyClient.ConnectAsync`, `TestMachine.ConnectApp`. In the SDK and the builder: `MelodyApp`, `"kind": "app"`, contracts from `MethodSpec`. In `ServiceManager`: how an app ends.
+- [ ] 1. **Objects.** `XenoAtom.JsonRpc` 1.1.0 is on NuGet. Here: `MelodyObjectAttribute`, both functions in `ServicePlatform` and in `TestMachine`, the analyzers.
+- [ ] 2. **Contracts and apps.** `Display/IDisplay.cs` and `Input/IInput.cs` in `XenoAtom.Melody.Contracts`. `MelodyAppAttribute`, the other attributes also on an assembly, `MelodyClient.ConnectAsync`, `TestMachine.ConnectApp`. In the SDK and the builder: `MelodyApp`, `"kind": "app"`, contracts from `MethodSpec`. In `ServiceManager`: how an app ends.
 - [ ] 3. **Order and choice:** `SurfaceStack`, `SurfaceTable`, `FramePlanner`, without Linux calls.
 - [ ] 4. **The three ways:** `ScreenCard`, `DirectImages`, `CpuComposer`, `GpuComposer`, the cursor. The Linux tests get `vgem`, `vkms` and the graphics libraries of the image. Delete the old Vulkan code.
 - [ ] 5. **`melody.display`** with `KeepAsync`, `CaptureAsync` and `WaitUntilQuietAsync`.

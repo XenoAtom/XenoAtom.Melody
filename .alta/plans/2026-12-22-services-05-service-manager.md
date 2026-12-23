@@ -1,6 +1,6 @@
 ---
 title: "Services 5: System starts, watches and restarts services"
-status: in-progress
+status: done
 created: 2026-12-22
 summary: System reads one file, starts each service in its own sandbox, connects it with the others, and starts it again after a crash. The log service becomes the first real one, on CoreCLR. The power button works.
 ---
