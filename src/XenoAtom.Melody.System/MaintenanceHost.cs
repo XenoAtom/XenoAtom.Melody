@@ -127,7 +127,8 @@ internal sealed class MaintenanceHost : ISystemHost, IDisposable
             Ctrl+Alt+Del      Restarts the machine and tries the normal system again
             Power button      Switches the machine off
             The services run, so a PC that is connected can read the log and the crashes.
-            With melody.recovery=console on the kernel command line, the next start opens the console of PID 1, which can go back to an earlier system.
+            If this mode comes back at each start, add melody.recovery=console to the kernel command line. It opens the console of PID 1:
+            'retry' starts the normal system, and 'rollback' goes back to an earlier one.
             {Line}
             """).ConfigureAwait(false);
         await _console.FlushAsync().ConfigureAwait(false);

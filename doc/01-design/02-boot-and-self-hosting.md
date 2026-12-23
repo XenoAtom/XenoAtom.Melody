@@ -139,7 +139,7 @@ flowchart TB
 - **Both modes are [targets](../02-services/02-service-manager.md#targets) of the image,** `setup` and `rescue`, with only the services for the log, the crashes, the devices, the disks and the network. They have neither display nor apps. They always run the generation inside the read-only image, which nothing on the machine can change. PID 1 says so with `MELODY_TARGET`, which wins over `melody.target`, and gives the disk in `MELODY_SETUP_DISK` or the reason in `MELODY_RESCUE_REASON`.
 - **Setup mode:** The disk of `melody.install` has no file system of Melody. `/melody` is in memory. Stage 2 asks `melody.storage` to [prepare the disk](#preparing-a-disk), and PID 1 then mounts it and starts the normal system. When the disk has to stay as it is, or the preparation has not gone on for 10 minutes, Stage 2 writes the reason on the console and waits for somebody. PID 1 lets it prepare the disk once: when the disk still has no file system of Melody after that, the rescue mode starts.
 - **Rescue mode:** Every generation has failed, the disk cannot be used, the last [3 boots ended with a kernel panic](#failures-of-pid-1), or somebody asks for it with `melody.recovery=1`. Stage 2 writes the reason on the console. The services run, so a PC can still read the log and the crashes. When the disk cannot be mounted, `/melody` is in memory.
-- **Back to the normal system:** `StartGenerationAsync`, a restart (also with Ctrl+Alt+Del) and the power button end both modes. The next start is a normal one, with all attempts.
+- **Back to the normal system:** `StartGenerationAsync` starts it at once. After a restart (also with Ctrl+Alt+Del) or the power button, the next start is a normal one with all attempts. Only [kernel panics](#failures-of-pid-1) still count when `/melody` is in memory, because their records would be lost. `retry` in the console of PID 1 then starts the normal system.
 - **Console of PID 1:** Stage 2 has failed 3 times in a row in one of these modes, the read-only root is not available, the last 4 boots ended with a kernel panic, or somebody asks for it with `melody.recovery=console`. It needs no other process, and nothing on the disk can change it:
 
 | Command | What it does |
@@ -148,7 +148,7 @@ flowchart TB
 | `log`, `log warnings` | Shows the [latest messages](#log-service) of this boot |
 | `rollback` | Starts the previous generation, or [the other copy](#a-copy-on-trial) of the system |
 | `retry` | Tries the normal system again |
-| `reboot`, `poweroff` | Ends the machine. The next start is a normal one |
+| `reboot`, `poweroff` | Ends the machine. The failures of the generations do not count any more, but kernel panics do |
 
 ## Link Between PID 1 and Stage 2
 

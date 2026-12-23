@@ -39,7 +39,7 @@ public sealed class MaintenanceHostTests
     {
         using MaintenanceHost host = Create(BootTarget.Rescue("Generation 'os-1' ended."), static _ => throw new InvalidOperationException("There is no disk to prepare."));
         Task<SystemEnd> run = host.RunAsync();
-        Assert.IsTrue(SpinWait.SpinUntil(() => _console.ToString().Contains("melody.recovery=console", StringComparison.Ordinal), Timeout));
+        Assert.IsTrue(SpinWait.SpinUntil(() => _console.ToString().Contains("'retry' starts the normal system", StringComparison.Ordinal), Timeout));
         string text = _console.ToString();
         Assert.Contains("RESCUE MODE", text);
         Assert.Contains("The normal system does not run: Generation 'os-1' ended.", text);

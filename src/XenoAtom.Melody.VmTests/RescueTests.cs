@@ -55,14 +55,15 @@ public sealed partial class RescueTests : VmTest
     public async Task A_broken_system_ends_in_rescue_mode()
     {
         using var disk = VmDisk.CreateBlank();
+        CrashInfo[] first;
         await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=system-start-normal"], IsLongTest = true }))
         {
             await WaitForRescueModeAsync(vm);
 
             // System crashed before any service ran, so only files kept these crashes.
             ICrash crashes = vm.Open<ICrash>();
-            CrashInfo[] all = await WaitForCrashesAsync(crashes, static all => all.Length == 3 && all.All(static crash => crash.Method is not null));
-            foreach (CrashInfo crash in all)
+            first = await WaitForCrashesAsync(crashes, static all => all.Length == 3 && all.All(static crash => crash.Method is not null));
+            foreach (CrashInfo crash in first)
             {
                 Assert.AreEqual(("melody.system", "SIGABRT"), (crash.Component, crash.Signal));
                 Assert.Contains("SystemTestCrash", crash.Method!);
@@ -89,7 +90,10 @@ public sealed partial class RescueTests : VmTest
         await using var again = await MelodyVm.StartAsync(new() { Disk = disk, IsLongTest = true });
         await again.Console.WaitForAsync("Confirmed active generation");
         Assert.DoesNotContain("Starting the rescue mode", again.Console.Text);
-        Assert.HasCount(6, await again.Open<ICrash>().ListAsync());
+
+        // The service keeps five reports of a component, and the three crashes after the first ones are all there.
+        CrashInfo[] kept = await WaitForCrashesAsync(again.Open<ICrash>(), static crashes => crashes.Length == 5);
+        Assert.AreEqual(3, kept.Count(crash => !Array.Exists(first, other => other.Id == crash.Id)));
     }
 
     [TestMethod]
