@@ -236,7 +236,8 @@ public sealed class PacketTransport : IJsonRpcTransport
                 if (result.Error == LinuxError.ConnectionReset || result.Error == LinuxError.Interrupted) continue;
                 if (result.Error == LinuxError.MessageTooLong)
                 {
-                    throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"A message is larger than {maxBytes} bytes, or has more than {MaxAttachments} descriptors.");
+                    // The kernel reports all of these in the same way.
+                    throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"A message is larger than {maxBytes} bytes, has more than {MaxAttachments} descriptors, or this process has too many open files.");
                 }
                 throw new LinuxException(result.Error, "recvmsg");
             }
