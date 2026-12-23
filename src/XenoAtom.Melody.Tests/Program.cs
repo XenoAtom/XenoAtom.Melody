@@ -73,6 +73,7 @@ namespace XenoAtom.Melody.Tests
             "connect-unix" => Connect(1, int.Parse(args[0]), UnixAddress(args[1])),
             "send-unix" => SendTo(UnixAddress(args[0])),
             "set-time" => SetTime(),
+            "abort-connections" => AbortConnections(int.Parse(args[0])),
             "received-read" => WithReceived(static fd => { byte* buffer = stackalloc byte[8192]; return LinuxSyscall.Syscall3(LinuxSyscallId.Read, fd, (nint)buffer, 8192); }),
             "received-write" => WithReceived(static fd => { byte text = (byte)'x'; return LinuxSyscall.Syscall3(LinuxSyscallId.Write, fd, (nint)(&text), 1); }),
             "received-reopen" => Open($"/proc/self/fd/{s_received!.DangerousGetRawFd()}", int.Parse(args[0])),
@@ -188,6 +189,22 @@ namespace XenoAtom.Melody.Tests
             fixed (byte* data = address) result = LinuxSyscall.Syscall6(LinuxSyscallId.SendTo, fd, (nint)(&text), 1, 0, (nint)data, address.Length);
             LinuxSyscall.Syscall1(LinuxSyscallId.Close, fd);
             return Error(result);
+        }
+
+        // How many descriptors are left after connections that the program ended with a reset, as a server does.
+        private static string AbortConnections(int port)
+        {
+            int before = CountSockets();
+            for (int i = 0; i < 5; i++)
+            {
+                var socket = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+                socket.Connect(System.Net.IPAddress.Loopback, port);
+                socket.Close(0);
+            }
+
+            return (CountSockets() - before).ToString();
+
+            static int CountSockets() => Directory.GetFileSystemEntries("/proc/self/fd").Count(static path => new FileInfo(path).LinkTarget?.StartsWith("socket:", StringComparison.Ordinal) == true);
         }
 
         // Sets the time to what it is.

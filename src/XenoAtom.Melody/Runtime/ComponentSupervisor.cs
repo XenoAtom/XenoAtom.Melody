@@ -198,11 +198,12 @@ public static class SeccompProfiles
         LinuxSyscallId[] allowed = [.. rights.Kernel.SelectMany(static right => KernelRights.Get(right).Syscalls)];
 
         const ushort Load = 0x20, JumpIfEqual = 0x15, And = 0x54, Return = 0x06;
-        const uint Family = 16, Type = 24, Protocol = 32; // The low words of the arguments. The kernel only uses these too.
+        const uint Family = 16, Type = 24, Protocol = 32, Level = 24, Option = 32; // The low words of the arguments. The kernel only uses these too.
         uint denial = Seccomp.ReturnErrno(LinuxError.OperationNotPermitted);
         const uint Allow = (uint)SeccompReturn.Allow;
         uint socket = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.Socket, architecture);
         uint socketPair = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.SocketPair, architecture);
+        uint setSocketOption = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.SetSockOpt, architecture);
 
         // Unix sockets reach nobody: the view has no socket files of others, and Landlock restricts the abstract names.
         ReadOnlySpan<SockFilter> onlyUnix =
@@ -238,6 +239,25 @@ public static class SeccompProfiles
             SockFilter.Stmt(Return, denial),
         ];
 
+        // The last close of a socket waits until the peer has all data, for as long as SO_LINGER says, also when the socket does not block.
+        // A service can make this the close of System: it sends the socket over its control connection and closes its own. TCP_ULP turns
+        // TCP into a protocol that waits by itself, such as SMC.
+        // The error is the one for an option that does not exist: .NET sets a linger of 0 before it resets a connection, and after EPERM it
+        // would never close the descriptor.
+        uint noOption = Seccomp.ReturnErrno(LinuxError.ProtocolNotAvailable);
+        ReadOnlySpan<SockFilter> options =
+        [
+            SockFilter.Stmt(Load, Level),
+            SockFilter.Jump(JumpIfEqual, 1 /* SOL_SOCKET */, 0, 2),
+            SockFilter.Stmt(Load, Option),
+            SockFilter.Jump(JumpIfEqual, 13 /* SO_LINGER */, 4, 3),
+            SockFilter.Jump(JumpIfEqual, 6 /* SOL_TCP */, 0, 2),
+            SockFilter.Stmt(Load, Option),
+            SockFilter.Jump(JumpIfEqual, 31 /* TCP_ULP */, 1, 0),
+            SockFilter.Stmt(Return, Allow),
+            SockFilter.Stmt(Return, noOption),
+        ];
+
         ReadOnlySpan<SockFilter> sockets = rights.Network is null ? onlyUnix : network;
         return Build(architecture, allowed, denied,
         [
@@ -245,6 +265,8 @@ public static class SeccompProfiles
             .. sockets,
             SockFilter.Jump(JumpIfEqual, socketPair, 0, (byte)onlyUnix.Length),
             .. onlyUnix,
+            SockFilter.Jump(JumpIfEqual, setSocketOption, 0, (byte)options.Length),
+            .. options,
         ]);
     }
 

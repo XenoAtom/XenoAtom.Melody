@@ -49,6 +49,7 @@ public sealed class SeccompProfileTests
 
     private static readonly uint Denied = Seccomp.ReturnErrno(LinuxError.OperationNotPermitted);
     private static readonly uint NotImplemented = Seccomp.ReturnErrno(LinuxError.FunctionNotImplemented);
+    private static readonly uint NoOption = Seccomp.ReturnErrno(LinuxError.ProtocolNotAvailable);
 
     [TestMethod]
     public void EverySyscallOfThePinnedTablesIsClassified()
@@ -176,6 +177,26 @@ public sealed class SeccompProfileTests
             }
 
             foreach (SeccompFilter filter in new[] { alone, network }) Assert.AreEqual(family == 1 ? (uint)SeccompReturn.Allow : Denied, Evaluate(filter, architecture, socketPair, family, 1));
+        }
+    }
+
+    [TestMethod]
+    [DataRow(LinuxArchitecture.X64)]
+    [DataRow(LinuxArchitecture.Arm64)]
+    public void ServiceProfile_RefusesTheOptionsThatLetACloseWait(LinuxArchitecture architecture)
+    {
+        uint setOption = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.SetSockOpt, architecture);
+        foreach (int[]? listen in new int[]?[] { null, [], [80] })
+        {
+            SeccompFilter filter = SeccompProfiles.BuildServiceProfile(architecture, new SandboxRights([], listen).Compute());
+            for (uint level = 0; level < 300; level++)
+            {
+                for (uint option = 0; option < 100; option++)
+                {
+                    uint expected = (level, option) is (1, 13 /* SO_LINGER */) or (6, 31 /* TCP_ULP */) ? NoOption : (uint)SeccompReturn.Allow;
+                    Assert.AreEqual(expected, Evaluate(filter, architecture, setOption, 7, level, option), $"{level} {option}");
+                }
+            }
         }
     }
 

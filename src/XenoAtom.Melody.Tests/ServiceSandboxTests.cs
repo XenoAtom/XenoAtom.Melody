@@ -25,7 +25,7 @@ namespace XenoAtom.Melody.Tests;
 [DoNotParallelize] // The tests share the devices, the ports and a setting of the kernel.
 public sealed class ServiceSandboxTests
 {
-    private const string Allowed = "0", NotPermitted = "1" /* EPERM */, NotFound = "2" /* ENOENT */, BadDescriptor = "9" /* EBADF */, Denied = "13" /* EACCES */, NoTerminal = "25" /* ENOTTY */, ReadOnlyFiles = "30" /* EROFS */;
+    private const string Allowed = "0", NotPermitted = "1" /* EPERM */, NotFound = "2" /* ENOENT */, BadDescriptor = "9" /* EBADF */, Denied = "13" /* EACCES */, NoTerminal = "25" /* ENOTTY */, ReadOnlyFiles = "30" /* EROFS */, NoOption = "92" /* ENOPROTOOPT */;
     private const int WriteOnly = 1, CreateFile = 0x40 | WriteOnly; // O_CREAT
     private const int Unix = 1, Inet = 2, Inet6 = 10, Netlink = 16, Stream = 1, Datagram = 2, Raw = 3;
     private const string Id = "test.probe", Group = "system/" + Id;
@@ -204,6 +204,37 @@ public sealed class ServiceSandboxTests
 
         AssertRefusedForAll(service, listens: true);
         TestContext.WriteLine($"listen without bind, with granted ports: {service.Ask($"listen {Inet} {Stream} -1")}");
+    }
+
+    [TestMethod]
+    public void OptionThatLetsACloseWait_IsRefused()
+    {
+        foreach (NetworkRequest? network in new[] { null, new NetworkRequest(), new NetworkRequest { Listen = [80] } })
+        {
+            using Service service = Start(new() { Network = network });
+            // Descriptor -1: the kernel answers EBADF to what passes the filter. It ignores the upper half of an int, and so must the filter.
+            const long Rubbish = 0x7EADBEEF_00000000;
+            foreach (long upper in new[] { 0, Rubbish })
+            {
+                Assert.AreEqual(NoOption, service.Ask($"call {LinuxSyscallId.SetSockOpt} -1 {upper | 1} {upper | 13} 0 0"), "SO_LINGER");
+                Assert.AreEqual(NoOption, service.Ask($"call {LinuxSyscallId.SetSockOpt} -1 {upper | 6} {upper | 31} 0 0"), "TCP_ULP");
+                Assert.AreEqual(BadDescriptor, service.Ask($"call {LinuxSyscallId.SetSockOpt} -1 {upper | 1} {upper | 9} 0 0"), "SO_KEEPALIVE");
+                Assert.AreEqual(BadDescriptor, service.Ask($"call {LinuxSyscallId.SetSockOpt} -1 {upper | 6} {upper | 13} 0 0"), "TCP_CONGESTION");
+            }
+
+            // The other way to set an option.
+            foreach (LinuxSyscallId ring in new[] { LinuxSyscallId.IoUringSetup, LinuxSyscallId.IoUringEnter, LinuxSyscallId.IoUringRegister }) Assert.AreEqual(NotPermitted, service.Ask($"call {ring} 0 0 0 0"));
+        }
+    }
+
+    [TestMethod]
+    public void ConnectionThatIsAborted_LeavesNoDescriptor()
+    {
+        // .NET sets a linger of 0 before such a close. For an answer that it does not know, it does not close the descriptor.
+        using Service service = Start(new() { Network = new() });
+        using var listener = new Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        Assert.AreEqual("0", service.Ask($"abort-connections {((IPEndPoint)listener.LocalEndpoint).Port}"));
     }
 
     // What no service can do, whatever its rights to the network are.
