@@ -36,7 +36,7 @@ public sealed class DotNetSelfTestOptions
     /// <summary>Gets or sets the maximum captured diagnostic output characters.</summary>
     public int MaxOutputChars { get; set; } = 32 * 1024;
 
-    /// <summary>Gets or sets the dedicated, non-root self-test UID .</summary>
+    /// <summary>Gets or sets the dedicated, non-root self-test UID.</summary>
     public uint WorkerUid { get; set; } = 65533;
 
     /// <summary>Gets or sets the dedicated, non-root self-test GID.</summary>
