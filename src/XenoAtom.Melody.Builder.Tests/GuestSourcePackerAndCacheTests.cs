@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using System.Threading.Tasks;
 using XenoAtom.Melody.Builder.Cache;
 using XenoAtom.Melody.Builder.Disk;
+using XenoAtom.Melody.Builder.Kernel;
 using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Packaging;
 using XenoAtom.Melody.Builder.Substrate;
@@ -158,6 +159,8 @@ public sealed class GuestSourcePackerAndCacheTests
         var manifest = SubstrateLockManager.Load(repoLockPath);
         var result = SubstrateLockManager.Verify(manifest);
         Assert.IsTrue(result.IsValid, string.Join(Environment.NewLine, result.Errors));
+        foreach (var flavor in manifest.Alpine.Architectures.Values.SelectMany(static architecture => architecture.KernelFlavors.Values))
+            CollectionAssert.AreEqual(InitramfsFeatureCatalog.DefaultFeatures.ToArray(), flavor.Features.ToArray(), flavor.PackageName);
 
         // Corrupt a hash to all-zeros -> verify must fail
         var originalHash = manifest.ZigToolchain["win-x64"].Sha256;

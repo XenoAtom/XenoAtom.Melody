@@ -64,7 +64,7 @@ flowchart LR
 - **Lifetime:** Only the processes of the component keep the namespace. The supervisor closes its descriptor after the start, and the kernel closes it when the supervisor crashes. Nothing has to be unmounted, however the component ends.
 - **Options:** Every mount is `nosuid`, read-only unless the grant can write, `nodev` except for individual devices, and `noexec` unless the grant can execute. These restrictions apply recursively and never clear stricter source flags.
 - **Overlaps:** Rights at the same normalized path add up. Runtime paths and grants include submounts unless a grant at that path sets `NoCrossMount`: then the view shows the underlying directory instead. Explicit child mounts go on top, at existing mountpoints only. Landlock adds rights from ancestors across mounts; a child rule cannot subtract them.
-- **Refused grants:** Neither `/` nor any path at, above or below `/mnt/os` is allowed: both image views share inodes. Only runtime paths may name a final link such as `/lib`; its target goes through the same checks. Only the exact runtime entries below can request procfs and the cgroup tree, never host directories inside or above them.
+- **Refused grants:** Neither `/` nor any path at, above or below `/mnt/os` is allowed: both image views share inodes. Only runtime paths may name a final link such as `/lib`; its target goes through the same checks. Only the exact runtime entries below can request procfs and the cgroup tree, never host directories inside or above them. A [kernel right](#kernel-rights) of a service is the exception: System adds its directories itself, and they replace the private ones at the same path.
 - **`/proc`:** An instance with `subset=pid` has no global files, such as `/proc/sys`, `/proc/cmdline` and `/proc/kallsyms`. With `hidepid=ptraceable` it lists only the processes that the component could trace, which its Landlock domain limits to its own. This needs no PID namespace. .NET takes its limits from the cgroup and from system calls.
 - **`/sys/fs/cgroup`:** Only the component's cgroup, mounted from the same directory FD used for `CLONE_INTO_CGROUP`. .NET finds its memory and CPU limits there.
 - **`/`:** It has no Landlock rule, because a rule covers everything beneath its directory and would extend every grant. A component can resolve paths through it but not list it.
@@ -108,19 +108,13 @@ A [service](../02-services/02-service-manager.md) starts through the same launch
 | Descriptors | `/dev/null` as 0 to 2, the connection to System as 3, the socket for its log as 4. Only `melody.log` has the kernel log as 2 | What a kernel right opens, over the connection |
 | Limits | Memory, processes, processor time, open files (cgroup and `RLIMIT_NOFILE`) | |
 
-| Kernel right | Gives |
-| :--- | :--- |
-| `ReadKernelLog` | A descriptor of `/dev/kmsg` for reading, and `/melody/early-log`, read-only |
-| `SetTime` | `CAP_SYS_TIME`, and the system calls `clock_settime` and `settimeofday` |
-| `ManageNetwork` | `CAP_NET_ADMIN`, and `/run/melody/network` to write, if the service also has the network |
-
 | Device class | Directory | Groups |
 | :--- | :--- | :--- |
 | `input` | `/dev/input` | `input` |
+| `disks` | `/dev`, where devices of other groups are visible, but cannot be opened | `disk` |
 | `gpu` | `/dev/dri`, only the render nodes | `render` |
 | `display` | `/dev/dri` | `video`, `render` |
 
-- **Capabilities without root:** The launcher keeps the capabilities of the rights in the ambient set and drops all others from every set, the bounding set included. `no_new_privs` keeps a program from getting more. A new right is one row in `KernelRights`.
 - **State:** `/melody/state/<id>` belongs to the user of the service and has the mode `0700`. System refuses to start a service whose directory belongs to somebody else. So **the user id of a service must not change** between two versions of an image. The directory has no limit of its size yet.
 - **`gpu` and `display`** are always to write. Their drivers do not ask how a node was opened, so a service that may only read could also draw. An image that wants to grant only the reading is not built (`PLAN007`). With `gpu` alone, the names of the other nodes are visible, but it cannot open them.
 - **`input` for reading** does not change a device. The drivers would also allow it: a service could keep all input to itself (`EVIOCGRAB`), or make another key the power button (`EVIOCSKEYCODE`). So the seccomp filter refuses these `ioctl` calls.
@@ -133,6 +127,25 @@ A [service](../02-services/02-service-manager.md) starts through the same launch
 - **Abort:** `SIGABRT` makes .NET write a [crash report](02-boot-and-self-hosting.md#crash-reports). Its handler can wait for a thread that hangs, so System sends the signal again after 500 ms, and the second one ends the process.
 
 `ServiceSandboxTests` starts a program in this sandbox on the kernel of Melody and checks each refusal, and that the same operation works with the grant. A start takes about 5 ms until the program runs.
+
+### Kernel Rights
+
+A service has no capability and no directory of the kernel, unless the policy of the image grants a `KernelRight` to it. Each right is one row in `KernelRights.cs`:
+
+| `KernelRight` | Capability | System calls allowed again | What System adds |
+| :--- | :--- | :--- | :--- |
+| `ReadKernelLog` | | | Descriptor `kernel-log` of `/dev/kmsg` for reading, `/melody/early-log` to read |
+| `SetTime` | `CAP_SYS_TIME` | `clock_settime`, `settimeofday` | |
+| `ManageNetwork` | `CAP_NET_ADMIN` | | `/run/melody/network` to write, if the service also has the network |
+| `ReceiveCrashDumps` | | | Descriptor `coredump-socket`, `/sys/fs/cgroup` of the whole machine to read |
+| `ReadKernelCrashes` | | | `/sys/fs/pstore`, whose group becomes the one of the service, with the mode 0770: it can delete the records |
+| `LoadModules` | `CAP_SYS_MODULE` | `init_module`, `finit_module`, `delete_module` | |
+| `ManageDevices` | `CAP_CHOWN`, `CAP_FOWNER`, `CAP_DAC_OVERRIDE` | | Descriptor `uevents`, `/sys` to read, `/dev` to change owners, modes, folders and links |
+
+- **Capabilities without root:** The launcher keeps the capabilities of the rights in the ambient set and drops all others from every set, the bounding set included. `no_new_privs` keeps a program from getting more.
+- **`LoadModules` is safe only with a check of the signature:** who may load any module controls the kernel. So every start of Melody has [`module.sig_enforce=1`](02-boot-and-self-hosting.md#failures-of-pid-1), and the kernel takes only modules that its own package has signed. Nobody can switch it off while the machine runs.
+- **`ManageDevices` opens no device:** its `/dev` is mounted `nodev`, and its `/sys` is read-only, whatever the capabilities allow. A service cannot have it together with a class of devices in `/dev` itself.
+- **A program of the image** (`[UseProgram]`) appears as `/sbin/<name>`. It runs in the sandbox of the service, and inherits none of its connections.
 
 ### Between Two Services
 

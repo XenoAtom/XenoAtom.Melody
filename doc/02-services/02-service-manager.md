@@ -46,8 +46,9 @@ A service gets what it [asks for](01-writing-a-service.md#what-a-service-asks-fo
 | :--- | :--- |
 | `Uid` | The user and the group of the service, from 900 to 999, for this service only. It [must not change](../01-design/04-capabilities-and-security.md#sandbox-of-a-service) between two versions of an image |
 | `Contracts` | `melody.time` is the contract with everything that is harmless, and `melody.time/set` also has the permission `set` |
-| `Devices` | `input` can be read, `input:write` also written. The other classes are only complete: `gpu:write` and `display:write` |
+| `Devices` | `input` and `disks` can be read, `input:write` and `disks:write` also written. The other classes are only complete: `gpu:write` and `display:write` |
 | `KernelRights` | Privileges of the kernel, such as `KernelRight.SetTime` |
+| `Programs` | Programs of the image that the service can start, such as `mke2fs` |
 | `Network`, `ListenPorts` | The network, and the ports to listen on |
 | `MemoryMiB`, `Processes`, `CpuPercent`, `OpenFiles` | 96 MiB, 32 processes and threads, 100 percent of one processor, and 512 files, connections included, when the image does not say more |
 

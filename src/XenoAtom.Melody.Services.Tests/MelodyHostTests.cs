@@ -14,8 +14,6 @@ namespace XenoAtom.Melody.Services.Tests;
 [DoNotParallelize] // The time of the start is measured.
 public sealed class MelodyHostTests
 {
-    private const int CloseOnExec = 0x80000; // O_CLOEXEC
-
     private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(30);
 
     public required TestContext TestContext { get; init; }
@@ -38,10 +36,6 @@ public sealed class MelodyHostTests
             Assert.IsTrue(await states.MoveNextAsync().AsTask().WaitAsync(s_timeout));
             Assert.IsTrue(states.Current.IsSynchronized);
         }
-
-        // A program that the service starts does not get the connection to System.
-        string flags = File.ReadLines($"/proc/{process.Id}/fdinfo/{MelodyHost.ControlFd}").First(static line => line.StartsWith("flags:", StringComparison.Ordinal))["flags:".Length..].Trim();
-        Assert.AreNotEqual(0, Convert.ToInt32(flags, 8) & CloseOnExec);
 
         await process.Process.StopAsync(default).WaitAsync(s_timeout);
         Assert.AreEqual(0, await process.WaitForExitAsync());
@@ -75,6 +69,16 @@ public sealed class MelodyHostTests
             times.Sort();
             return $"{times[times.Count / 2]:0.0} ms ({times[0]:0.0} to {times[^1]:0.0} ms)";
         }
+    }
+
+    [TestMethod]
+    public async Task ProgramOfAService_HasNoneOfItsConnections()
+    {
+        LinuxOnly.Require();
+        await using ServiceProcess process = await StartCounterAsync();
+        string descriptors = await process.Connect<ICounter>("test.counter", maxAttachments: 1).DoAsync("program").WaitAsync(s_timeout);
+        StringAssert.Contains(descriptors, " 1 -> pipe:");
+        Assert.IsFalse(descriptors.Contains("socket:", StringComparison.Ordinal) || descriptors.Contains("anon_inode:", StringComparison.Ordinal), descriptors);
     }
 
     [TestMethod]

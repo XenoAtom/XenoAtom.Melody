@@ -395,7 +395,7 @@ public sealed class StandaloneUefiBootTests
             OutputDiskFileName = "melody-usb-x86_64.img",
         };
         var x64Cmd = MelodyDevOrchestrator.BuildStandaloneUefiCommandLine(x64Usb);
-        Assert.AreEqual("console=tty0 console=ttyS0 rdinit=/init panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M loglevel=3 melody.mode=standard melody.os=auto melody.install=auto", x64Cmd);
+        Assert.AreEqual("console=tty0 console=ttyS0 rdinit=/init panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M module.sig_enforce=1 loglevel=3 melody.mode=standard melody.os=auto melody.install=auto", x64Cmd);
 
         var arm64StatelessUsb = new MelodyDevOptions
         {
@@ -409,7 +409,7 @@ public sealed class StandaloneUefiBootTests
             DiskImagePath = Path.Combine(Path.GetTempPath(), "custom-stateless.img"),
         };
         var arm64Cmd = MelodyDevOrchestrator.BuildStandaloneUefiCommandLine(arm64StatelessUsb);
-        Assert.AreEqual("console=tty0 console=ttyAMA0 rdinit=/init panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M loglevel=3 melody.mode=standard melody.os=auto", arm64Cmd);
+        Assert.AreEqual("console=tty0 console=ttyAMA0 rdinit=/init panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M module.sig_enforce=1 loglevel=3 melody.mode=standard melody.os=auto", arm64Cmd);
         Assert.IsFalse(MelodyDevOrchestrator.ShouldIncludeUefiDataPartition(arm64StatelessUsb));
 
         Assert.AreEqual(0, await Program.Main(["usb", "--help"]));

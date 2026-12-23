@@ -31,10 +31,10 @@ internal static class LinuxTestImage
     public const string EndMarker = "melody-tests: done";
 
     // The drivers that the tests need, by their names in InitramfsFeatureCatalog.
-    private static readonly string[] ModuleFeatures = ["base", "watchdog", "hid"];
+    private static readonly string[] ModuleFeatures = ["base", "watchdog", "hid", "scsi", "ext4", "vfat"];
 
-    // veth is a pair of network cards: what one sends, the other receives. Melody does not need it.
-    private static readonly string[] Modules = ["veth"];
+    // No image of Melody has these. With them, a test makes its own disks, input devices and pairs of network cards.
+    private static readonly string[] TestModules = ["scsi_debug", "uinput", "veth"];
 
     private const string MetadataPrefix = "LinuxTestProject:";
     private const string DotNetFolder = "/usr/dotnet";
@@ -51,6 +51,7 @@ internal static class LinuxTestImage
         modprobe efivarfs; mount -t efivarfs efivarfs /sys/firmware/efi/efivars
         modprobe lpc_ich; modprobe iTCO_wdt; modprobe veth
         echo "melody-tests: stop_on_reboot=$(cat /sys/module/watchdog/parameters/stop_on_reboot)"
+        echo "melody-tests: sig_enforce=$(cat /sys/module/module/parameters/sig_enforce)"
         dmesg -n 1 # Only a panic. Other messages would split the lines of the results.
         echo "+cpu +memory +pids +io" > /sys/fs/cgroup/cgroup.subtree_control
         ip link set lo up
@@ -63,7 +64,8 @@ internal static class LinuxTestImage
           echo "melody-tests: $name exit=$?"
         done
         echo "melody-tests: done"
-        poweroff -f
+        # The host ends the machine when it has read the line above. The kernel would write "Power down" into results that the serial port has not sent yet.
+        while :; do sleep 60; done
 
         """;
 
@@ -114,7 +116,7 @@ internal static class LinuxTestImage
         await using (var stream = File.OpenRead(await cache.EnsureArtifactAsync(kernel.Url, kernel.Sha256, null, cancellationToken)))
             ApkExtractor.ExtractToFileSystem(stream, kernelFileSystem, new ApkExtractionOptions { AllowAbsoluteSymlinks = true });
         var release = ((UnixDirectory)kernelFileSystem.GetEntry("/lib/modules")).Entries.OfType<UnixDirectory>().Single().Name;
-        builder.AddKernelModulePackage(KernelModulePlanner.BuildPackageSet(kernelFileSystem, release, ModuleFeatures, Modules), writeBootModulesList: false);
+        builder.AddKernelModulePackage(KernelModulePlanner.BuildPackageSet(kernelFileSystem, release, ModuleFeatures, TestModules), writeBootModulesList: false);
 
         // The package creates the commands in a script. This file has their paths, without the first slash.
         foreach (var command in Encoding.UTF8.GetString(ReadFile(builder.FileSystem, "/etc/busybox-paths.d/busybox")).Split('\n', StringSplitOptions.RemoveEmptyEntries))

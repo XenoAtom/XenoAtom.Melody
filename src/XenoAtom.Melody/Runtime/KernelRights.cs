@@ -5,12 +5,13 @@
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.Security;
+using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Runtime;
 
-/// <summary>What one <see cref="KernelRight"/> gives to a service: capabilities, system calls, a directory, or a descriptor that System opens for it.</summary>
+/// <summary>What one <see cref="KernelRight"/> gives to a service: capabilities, system calls, directories, or a descriptor that System opens for it.</summary>
 /// <param name="Right">The right.</param>
 internal sealed record KernelRightEntry(KernelRight Right)
 {
@@ -20,14 +21,29 @@ internal sealed record KernelRightEntry(KernelRight Right)
     /// <summary>Gets the system calls that <see cref="SeccompProfiles"/> denies to everyone else.</summary>
     internal LinuxSyscallId[] Syscalls { get; init; } = [];
 
-    /// <summary>Gets a directory whose files the service can read, or <see langword="null"/> without one. The service starts without it when it does not exist.</summary>
-    internal string? Directory { get; init; }
+    /// <summary>Gets the directories that the service sees besides its own. The service starts without one that does not exist.</summary>
+    internal KernelRightDirectory[] Directories { get; init; } = [];
 
     /// <summary>Gets the name under which the service finds the descriptor, or <see langword="null"/> without one.</summary>
     internal string? DescriptorName { get; init; }
 
     /// <summary>Opens the descriptor. It must not allow more than the right does: the service can do with it what it wants.</summary>
     internal Func<OwnedFd>? OpenDescriptor { get; init; }
+}
+
+/// <summary>A directory of the machine that a <see cref="KernelRight"/> shows to a service, without what is mounted in it. No device in it can be opened, whatever the capabilities of the service are.</summary>
+/// <param name="Path">The directory. No part of the path can be a link.</param>
+/// <param name="Access">What the service can do there, as far as the modes of the files allow it.</param>
+internal sealed record KernelRightDirectory(string Path, LandlockAccessFs Access = KernelRightDirectory.Read)
+{
+    /// <summary>The access to a directory whose files can only be read.</summary>
+    internal const LandlockAccessFs Read = LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir;
+
+    /// <summary>
+    /// Gets whether the group of the service gets the directory, with the mode 0770. It needs this to delete files that belong to root. The directory is the root of a file system, and the service
+    /// starts without it when that is not mounted.
+    /// </summary>
+    internal bool IsForGroup { get; init; }
 }
 
 /// <summary>The table of the kernel rights. A new right is a new row, and nothing else in the sandbox changes.</summary>
@@ -38,7 +54,7 @@ internal static class KernelRights
     [
         new(KernelRight.ReadKernelLog)
         {
-            Directory = KernelLogCopyHeader.DirectoryPath, // The kernel log of earlier boots, from PID 1.
+            Directories = [new(KernelLogCopyHeader.DirectoryPath)], // The kernel log of earlier boots, from PID 1.
             DescriptorName = "kernel-log",
             OpenDescriptor = static () => LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/dev/kmsg"u8,
                 OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.NonBlocking | OpenFlags.CloExec)).ThrowIfError("open /dev/kmsg"),
@@ -49,6 +65,35 @@ internal static class KernelRights
             Syscalls = [LinuxSyscallId.ClockSetTime, LinuxSyscallId.SetTimeOfDay],
         },
         new(KernelRight.ManageNetwork) { Capabilities = [LinuxCapability.NetAdmin] },
+        new(KernelRight.ReceiveCrashDumps)
+        {
+            // The kernel says in which group a process has crashed, by the inode number of its folder.
+            Directories = [new("/sys/fs/cgroup")],
+            DescriptorName = "coredump-socket",
+            OpenDescriptor = CoreDumpSocket.Open,
+        },
+        new(KernelRight.ReadKernelCrashes)
+        {
+            Directories = [new("/sys/fs/pstore", KernelRightDirectory.Read | LandlockAccessFs.RemoveFile) { IsForGroup = true }],
+        },
+        new(KernelRight.LoadModules)
+        {
+            // The modules are in /lib, which every service can read.
+            Capabilities = [LinuxCapability.SysModule],
+            Syscalls = [LinuxSyscallId.InitModule, LinuxSyscallId.FinitModule, LinuxSyscallId.DeleteModule],
+        },
+        new(KernelRight.ManageDevices)
+        {
+            // Only the kernel creates devices. The service creates links to them, and folders for the links.
+            Capabilities = [LinuxCapability.Chown, LinuxCapability.FOwner, LinuxCapability.DacOverride],
+            Directories =
+            [
+                new("/sys"),
+                new("/dev", LandlockAccessFs.ReadDir | LandlockAccessFs.MakeDir | LandlockAccessFs.MakeSym | LandlockAccessFs.RemoveDir | LandlockAccessFs.RemoveFile),
+            ],
+            DescriptorName = "uevents",
+            OpenDescriptor = static () => UeventMonitor.OpenSocket().ThrowIfError("open the socket of the device events"),
+        },
     ];
 
     /// <summary>Gets the row of a right.</summary>

@@ -12,14 +12,17 @@ using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Runtime;
 
-/// <summary>A directory of the view that was opened and checked before.</summary>
-/// <param name="Path">Its path in the view.</param>
+/// <summary>A directory or a file of the view that was opened and checked before.</summary>
+/// <param name="Path">Its path in the view. System decides it, so it can also take the place of a private file system, or contain one.</param>
 /// <param name="Tree">The detached mount.</param>
 /// <param name="Access">What Landlock allows beneath it. The options of the mount follow from it.</param>
 internal sealed record ViewMount(string Path, OwnedFd Tree, LandlockAccessFs Access)
 {
     /// <summary>Gets whether its device files can be opened.</summary>
     internal bool HasDevices { get; init; }
+
+    /// <summary>Gets whether it is a file.</summary>
+    internal bool IsFile { get; init; }
 }
 
 /// <summary>
@@ -89,7 +92,7 @@ internal sealed class ComponentFileView : IDisposable
 
             foreach (ViewMount mount in mounts ?? [])
             {
-                entries.Add(Normalize(mount.Path), new Entry(mount.Tree, mount.HasDevices ? FileKind.DeviceDirectory : FileKind.Directory, mount.Access));
+                entries.Add(mount.Path, new Entry(mount.Tree, mount.IsFile ? FileKind.File : mount.HasDevices ? FileKind.DeviceDirectory : FileKind.Directory, mount.Access));
             }
 
             foreach (string path in spec.ReadOnlyRuntimePaths)

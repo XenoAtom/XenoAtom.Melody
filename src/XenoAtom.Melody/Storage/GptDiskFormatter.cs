@@ -15,7 +15,7 @@ public enum DiskPartitionTableKind
     /// <summary>Leading sectors are all zero (uninitialized blank disk).</summary>
     Blank = 0,
 
-    /// <summary>Valid GUID Partition Table (GPT) header detected at LBA 1.</summary>
+    /// <summary>GUID Partition Table (GPT) detected: a header at LBA 1 or at the end of the disk, or a protective MBR. It can be damaged.</summary>
     Gpt = 1,
 
     /// <summary>Legacy MBR boot signature (<c>0x55AA</c>) detected without a GPT header.</summary>
@@ -396,7 +396,9 @@ public static class GptDiskFormatter
         // Check MBR boot signature (0x55 0xAA) at byte 510..511
         if (read >= SectorSize && leadSpan[510] == 0x55 && leadSpan[511] == 0xAA)
         {
-            return new GptInspectionResult(DiskPartitionTableKind.Mbr, null, [], false, false);
+            // A protective MBR says that a GPT was here. Both of its headers are damaged, or the copy is not at the end of the disk.
+            bool isProtective = leadSpan[446 + 4] == 0xEE || leadSpan[462 + 4] == 0xEE || leadSpan[478 + 4] == 0xEE || leadSpan[494 + 4] == 0xEE;
+            return new GptInspectionResult(isProtective ? DiskPartitionTableKind.Gpt : DiskPartitionTableKind.Mbr, null, [], false, false);
         }
 
         // Check if leading sectors are completely blank (all zeros)

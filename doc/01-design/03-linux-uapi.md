@@ -71,6 +71,7 @@ PID 1 writes `@@/run/melody-crash/coredump.sock` to `/proc/sys/kernel/core_patte
 - **`RLIMIT_CORE` has no effect** in this mode, so Melody does not set it. PID 1 bounds the dump.
 - **Lifetime:** `PidFd.WaitForExit` returns once the dump ends or PID 1 closes the connection. `SIGKILL` and `cgroup.kill` interrupt a dump. `SIGTERM` does not, so a stop first waits its whole grace period.
 - **Losses:** The listener requests a backlog of 16. The kernel connects without blocking; if the queue is full or nothing listens, the process ends without a dump.
+- **`COREDUMP_WAIT`:** The [crash service](02-boot-and-self-hosting.md#crash-service) will receive the dumps in place of PID 1. It also asks for this mode: the process then stays until the service has closed the connection. A parent that crashes keeps its children until then, so the service can receive the crash of System, which has started it.
 - **PID 1 is not dumpable** (`PR_SET_DUMPABLE`): it would wait for itself instead of ending with a kernel panic. `execve` resets this for its children.
 
 ## Runtime Coexistence
