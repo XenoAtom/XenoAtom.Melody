@@ -241,7 +241,10 @@ internal sealed partial class DeploymentManager : IDeploy
         if (task.IsCompleted) return true;
         using var cancellation = new CancellationTokenSource();
         await Task.WhenAny(task, Task.Delay(time > TimeSpan.Zero ? time : TimeSpan.Zero, _time, cancellation.Token));
-        await cancellation.CancelAsync();
+        cancellation.Cancel();
+
+        // The task can have ended in a handler of an event of the manager, and this code goes on inside of it. Whoever changes the services now is ahead of the rest of that handler, and of the others.
+        await Task.Yield();
         return task.IsCompleted;
     }
 

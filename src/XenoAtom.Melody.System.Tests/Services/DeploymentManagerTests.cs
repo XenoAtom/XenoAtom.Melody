@@ -309,9 +309,11 @@ public sealed class DeploymentManagerTests
     }
 
     [TestMethod]
-    public async Task DoorThatFailsForGood_IsUndoneBeforeTheTimeIsOver()
+    public Task DoorThatFailsForGood_IsUndoneBeforeTheTimeIsOver() => Parallel.ForAsync(0, 400, async (_, _) =>
     {
-        await using DeploymentMachine machine = await StartAsync(_folders);
+        // Many times, because the deployment must not go on before all have heard of the failure, and only the thread pool could let it.
+        using var folders = new DeploymentFolders();
+        await using DeploymentMachine machine = await StartAsync(folders);
         int number = await machine.DeployAsync(Network, "watching");
         await machine.Harness.AdvanceAsync(4);
         await machine.UntilAsync(number, "waiting for the PC");
@@ -320,10 +322,10 @@ public sealed class DeploymentManagerTests
         machine.Harness.Manager.Changed += () => hasFailed |= machine.Harness.Manager.GetTargetStatus().FailedService is not null;
         await machine.Harness.ProcessAsync(Network, static process => process.End(signal: 6));
         await machine.Harness.AdvanceAsync(5);
-        await machine.AssertUndoneAsync(number, "It was ready, and then failed: no cable");
+        Assert.AreEqual("It was ready, and then failed: no cable", (await machine.AssertUndoneAsync(number, string.Empty)).Error);
         Assert.AreEqual((ServiceState.Ready, "1.0.0"), await GetVersionAsync(machine, Network));
         Assert.IsFalse(hasFailed, "System would have ended because of it.");
-    }
+    });
 
     [TestMethod]
     [DataRow(Network)]
