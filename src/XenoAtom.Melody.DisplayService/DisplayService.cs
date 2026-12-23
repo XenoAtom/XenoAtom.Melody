@@ -175,6 +175,8 @@ internal sealed class DisplayService : IDisplay, IServiceStart
             }
             finally
             {
+                // A test of the card runs on the loop, so everybody else gets a turn before the next one.
+                await Task.Run(static () => { }, CancellationToken.None);
                 _preparation.Release();
             }
             if (card != _presenter.Card) throw CreateCardChanged();

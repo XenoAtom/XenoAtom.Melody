@@ -591,6 +591,27 @@ public sealed class DisplayServiceTests
     }
 
     [TestMethod]
+    public async Task SurfaceWithTooManyCalls_Ends()
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        await using TestSurface app = await display.CreateSurfaceAsync(1), bad = await display.CreateSurfaceAsync(2);
+        await app.AttachAsync();
+        await bad.AttachAsync();
+
+        // The image loses its place each time, but the call of before still has its fence.
+        var ends = new TaskCompletionSource();
+        display.WaitUntilFinished = (_, _) => ends.Task;
+        for (int i = 0; i < 16; i++)
+        {
+            await app.Surface.PresentAsync(1, null);
+            await bad.Surface.PresentAsync(1, null);
+        }
+        Assert.AreEqual(JsonRpcErrorCodes.Exhausted, (await bad.PresentWrongAsync(1)).Code);
+        ends.SetResult();
+        await app.WaitForAsync(static item => item.Shown?.Image == 1);
+    }
+
+    [TestMethod]
     public async Task ServiceWithoutDescriptors_GoesOn()
     {
         await using TestDisplay display = await TestDisplay.StartAsync();
