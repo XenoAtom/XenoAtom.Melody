@@ -13,9 +13,11 @@ using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Disk;
+using XenoAtom.Melody.Builder.Image;
 using XenoAtom.Melody.Builder.Initramfs;
 using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Qemu;
+using XenoAtom.Melody.Services;
 using XenoAtom.UnixTools;
 using XenoAtom.UnixTools.Cpio;
 using XenoAtom.UnixTools.Erofs;
@@ -263,13 +265,10 @@ public sealed class DevWorkflowTests
             StringAssert.Contains(System.Text.Encoding.UTF8.GetString((byte[])((UnixFile)fwRc).Content.Data!), "11.0.1");
             StringAssert.Contains(System.Text.Encoding.UTF8.GetString((byte[])((UnixFile)fwDeps).Content.Data!), "1.2.3.0");
 
-            string genId = XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.ComputeGenerationId("dev", sysDir, fw);
+            var services = ImageServices.Create(new ImageDeclaration { Targets = [new ImageTarget("desktop", []) { IsDefault = true }] }, []);
+            var (genId, sysPack) = XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.PackGeneration(initramfs, "dev", sysDir, services, fw);
             StringAssert.StartsWith(genId, "dev-");
-
-            var sysPack = XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.PackFrameworkDependentModule(
-                initramfs, sysDir, $"/melody/bin/gen-{genId}", "XenoAtom.Melody.System.dll", fw, rollForward: "Disable");
-            string genManifestPath = XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.WriteGenerationManifest(
-                initramfs, genId, "XenoAtom.Melody.System.dll", sysPack, fw);
+            string genManifestPath = $"/melody/bin/gen-{genId}/generation-manifest.json";
             Assert.IsTrue(initramfs.FileSystem.TryGetEntry(genManifestPath, out var genManifestFile));
             string genManifestJson = System.Text.Encoding.UTF8.GetString((byte[])((UnixFile)genManifestFile).Content.Data!);
             StringAssert.Contains(genManifestJson, fw.FrameworkVersion);
@@ -284,6 +283,8 @@ public sealed class DevWorkflowTests
                     $"/melody/bin/gen-{genId}/XenoAtom.Melody.System.deps.json",
                     $"/melody/bin/gen-{genId}/XenoAtom.Melody.System.dll",
                     $"/melody/bin/gen-{genId}/XenoAtom.Melody.System.runtimeconfig.json",
+                    $"/melody/bin/gen-{genId}/boot-plan.json",
+                    $"/melody/bin/gen-{genId}/policy.json",
                 },
                 sysPack.PackedFiles.ToArray());
 
