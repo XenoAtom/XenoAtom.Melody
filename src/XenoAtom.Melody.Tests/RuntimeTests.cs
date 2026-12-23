@@ -958,6 +958,7 @@ public sealed class RuntimeTests
     [DataRow("quiet", 20)]
     [DataRow("melody.watchdog_sec=0", 0)]
     [DataRow("melody.watchdog_sec=-1", 0)]
+    [DataRow("melody.watchdog_sec=1", BootConfig.MinWatchdogSeconds)]
     [DataRow("melody.watchdog_sec=5", 5)]
     [DataRow("melody.watchdog_sec=100000", BootConfig.MaxWatchdogSeconds)]
     [DataRow("melody.watchdog_sec=soon", 20)]

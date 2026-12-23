@@ -42,6 +42,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     private readonly KernelCrashLog _kernelCrashes = new();
     private readonly EarlySystemInit _earlySystem = new();
     private readonly MachineWatchdog _watchdog = new();
+    private readonly WorkProgress _installerProgress = new();
     private TimeSpan _watchdogTimeout;
     private string? _kernelRelease;
     private KernelLogCopy? _kernelLogCopy;
@@ -580,7 +581,10 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         new LinuxInstallerCommandRunner(),
         new LinuxInstallerStoragePlatform(
             fs => _ = _deviceManager.EnsureFileSystemModuleLoaded(fs),
-            () => _deviceManager.PollHotplugEvents()));
+            () => _deviceManager.PollHotplugEvents()))
+    {
+        OnProgress = _installerProgress.Report,
+    };
 
     // What the image has below the filesystem mounted on /melody: its generation and its apps.
     private const string ImageMelodyDirectory = RootFileSystem.ImagePath + "/melody";
@@ -643,11 +647,12 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         return ok;
     }
 
-    // The installer reads a whole partition to prove that it is blank, which takes longer than the watchdog waits.
+    // The installer reads a whole partition to prove that it is blank, which takes longer than the watchdog waits. It reports each part.
+    // After that, it only creates file systems, which takes seconds.
     private T WaitForInstaller<T>(Func<Task<T>> install)
     {
         Task<T> task = Task.Run(install);
-        while (Task.WaitAny([task], TimeSpan.FromSeconds(1)) < 0) FeedWatchdog();
+        _installerProgress.Wait(task, limit: TimeSpan.FromMinutes(10), interval: TimeSpan.FromSeconds(1), FeedWatchdog);
         return task.GetAwaiter().GetResult();
     }
 

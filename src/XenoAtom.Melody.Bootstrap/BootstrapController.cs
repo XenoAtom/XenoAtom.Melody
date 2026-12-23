@@ -397,7 +397,7 @@ public sealed class BootstrapController
         string? sourceIdentity;
         try
         {
-            sourceIdentity = _platform.ComputeSourceIdentity(_config);
+            sourceIdentity = await ComputeSourceIdentityAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -613,7 +613,7 @@ public sealed class BootstrapController
             BuildStatusReport,
             async ct =>
             {
-                string? id = _platform.ComputeSourceIdentity(_config);
+                string? id = await ComputeSourceIdentityAsync().ConfigureAwait(false);
                 if (string.IsNullOrEmpty(id))
                 {
                     return (false, "Source directory is missing or empty.");
@@ -642,6 +642,9 @@ public sealed class BootstrapController
 
         return await console.RunAsync(reason, cancellationToken).ConfigureAwait(false);
     }
+
+    // It reads all sources.
+    private Task<string?> ComputeSourceIdentityAsync() => WaitAsync(Task.Run(() => _platform.ComputeSourceIdentity(_config)));
 
     // Every wait of PID 1 for something that can take long. It feeds the watchdog and copies the kernel log on this same control flow,
     // so the copies never run concurrently with an installation or a shutdown.

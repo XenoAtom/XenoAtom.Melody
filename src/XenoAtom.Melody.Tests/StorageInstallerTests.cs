@@ -402,9 +402,11 @@ public sealed class StorageInstallerTests
 
             // A valid prefix is not enough for a destructive operation: require the declared size.
             File.WriteAllBytes(part4Path, new byte[16384]);
-            Assert.IsFalse((await installer.FormatExistingDataPartitionAsync(
+            int reads = 0;
+            Assert.IsFalse((await new MelodyInstaller(runner, platform) { OnProgress = () => reads++ }.FormatExistingDataPartitionAsync(
                 diskPath, part4Path, mountDir, mke2fsPath: fakeMke2fs)).Succeeded);
             Assert.AreEqual(1, runner.Invocations.Count);
+            Assert.IsGreaterThan(0, reads, "The check of a large partition takes long, and must not look like a hang.");
 
             // Write ext4 superblock magic (0xEF53 at offset 1024 + 0x38 = 1080) and confirm safety gate refuses overwrite
             byte[] ext4Buf = new byte[4096];

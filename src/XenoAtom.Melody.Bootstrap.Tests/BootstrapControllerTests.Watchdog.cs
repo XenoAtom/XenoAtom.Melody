@@ -23,9 +23,11 @@ public sealed partial class BootstrapControllerTests
             var store = new GenerationStore(root, maxAttempts: 1);
             var platform = new FakeBootstrapPlatform(store) { SourceIdentity = "gen-1" };
             var waits = new List<string>();
+            platform.OnComputeSourceIdentity = () => WaitForFeedsAsync("sources").Wait();
             platform.CustomBuildHandler = async (id, _) =>
             {
                 await WaitForFeedsAsync("build");
+                if (platform.LaunchedGenerations.Count > 0) return new BuildWorkerResult(false, id, "", 20, "build failed");
                 InstallFakeGeneration(store, id);
                 store.RecordPendingGeneration(id);
                 return new BuildWorkerResult(true, id, store.GetGenerationDirectory(id), 20, "build ok");
@@ -40,7 +42,7 @@ public sealed partial class BootstrapControllerTests
             platform.OnLaunchSystem = (id, _) => platform.LaunchedGenerations.Count == 1
                 ? new FakeSystemHandle(100, id, becomesReady: false, readinessGate: WaitForFeedsAsync("readiness"))
                 : new FakeSystemHandle(101, id, becomesReady: true, onAfterReady: ShutDownAfterFeeds, onStop: () => WaitForFeedsAsync("stop").Wait());
-            string[] commands = ["install /dev/vdz", "YES"];
+            string[] commands = ["rebuild", "install /dev/vdz", "YES"];
             int command = 0;
             controller = new BootstrapController(BootConfig.Parse("melody.mode=selfhost"), store, platform, new CallbackReader(() =>
             {
@@ -50,7 +52,7 @@ public sealed partial class BootstrapControllerTests
 
             await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(30));
 
-            Assert.AreEqual("build, readiness, command, command, installation, supervision, stop", string.Join(", ", waits));
+            Assert.AreEqual("sources, build, readiness, command, sources, build, command, command, installation, supervision, stop", string.Join(", ", waits));
 
             async void ShutDownAfterFeeds()
             {
@@ -67,6 +69,32 @@ public sealed partial class BootstrapControllerTests
             }
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    public async Task An_installation_that_hangs_is_not_fed_for_ever()
+    {
+        var installation = new TaskCompletionSource();
+        var progress = new WorkProgress();
+        int feeds = 0;
+        Task wait = Task.Run(() => progress.Wait(installation.Task, TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(5), () => Interlocked.Increment(ref feeds)));
+
+        // It takes longer than the limit, and goes on.
+        for (long end = Environment.TickCount64 + 1000; Environment.TickCount64 < end; await Task.Delay(20)) progress.Report();
+        for (int working = Volatile.Read(ref feeds); Volatile.Read(ref feeds) == working && !wait.IsCompleted; await Task.Delay(5)) progress.Report();
+
+        // It hangs.
+        int last;
+        do
+        {
+            last = Volatile.Read(ref feeds);
+            await Task.Delay(1000);
+        }
+        while (Volatile.Read(ref feeds) != last);
+        Assert.IsFalse(wait.IsCompleted);
+
+        installation.SetResult();
+        await wait.WaitAsync(TimeSpan.FromSeconds(30));
     }
 
     [TestMethod]

@@ -41,6 +41,9 @@ public sealed class BootConfig
     /// <summary>Default time in seconds that the hardware watchdog waits for a sign of PID 1.</summary>
     public const int DefaultWatchdogSeconds = 20;
 
+    /// <summary>Minimum time in seconds that the hardware watchdog waits for a sign of PID 1, which can take more than one second.</summary>
+    public const int MinWatchdogSeconds = 5;
+
     /// <summary>Maximum time in seconds that the hardware watchdog waits for a sign of PID 1.</summary>
     public const int MaxWatchdogSeconds = 600;
 
@@ -85,7 +88,7 @@ public sealed class BootConfig
         TestCrashGeneration = string.IsNullOrWhiteSpace(testCrashGeneration) ? null : testCrashGeneration;
         StartInRecovery = startInRecovery;
         Copy = copy;
-        WatchdogTimeout = TimeSpan.FromSeconds(Math.Clamp(watchdogSeconds, 0, MaxWatchdogSeconds));
+        WatchdogTimeout = TimeSpan.FromSeconds(watchdogSeconds <= 0 ? 0 : Math.Clamp(watchdogSeconds, MinWatchdogSeconds, MaxWatchdogSeconds));
         _rawParameters = rawParameters is null
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : new Dictionary<string, string>(rawParameters, StringComparer.Ordinal);

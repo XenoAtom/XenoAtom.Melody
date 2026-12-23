@@ -906,6 +906,8 @@ public sealed partial class BootstrapControllerTests
         }
 
         public string? SourceIdentity { get; set; }
+
+        public Action? OnComputeSourceIdentity { get; set; }
         public bool FailBuild { get; set; }
         public bool MountSucceeded { get; set; } = true;
         public int PendingOrphansToReap { get; set; }
@@ -997,7 +999,11 @@ public sealed partial class BootstrapControllerTests
 
         public bool MountPersistentStorage(BootConfig config) => OnMountPersistentStorage?.Invoke() ?? MountSucceeded;
 
-        public string? ComputeSourceIdentity(BootConfig config) => SourceIdentity;
+        public string? ComputeSourceIdentity(BootConfig config)
+        {
+            OnComputeSourceIdentity?.Invoke();
+            return SourceIdentity;
+        }
 
         public Task<BuildWorkerResult> RunBuildAsync(string generationId, CancellationToken cancellationToken)
         {

@@ -110,6 +110,9 @@ public sealed class MelodyInstaller
     private readonly IInstallerStoragePlatform _platform;
     private static readonly Logger Log = LogManager.GetLogger("installer");
 
+    /// <summary>Gets what to call after each part of a check that can take minutes.</summary>
+    internal Action? OnProgress { get; init; }
+
     /// <summary>
     /// Initializes a new <see cref="MelodyInstaller"/>.
     /// </summary>
@@ -181,7 +184,7 @@ public sealed class MelodyInstaller
         }
 
         if (!options.AllowOverwriteExisting && (inspection.Kind != DiskPartitionTableKind.Blank ||
-            !IsPartitionBlank(diskPath, diskSize, cancellationToken)))
+            !IsPartitionBlank(diskPath, diskSize, OnProgress, cancellationToken)))
         {
             return new MelodyInstallResult(
                 false,
@@ -237,7 +240,7 @@ public sealed class MelodyInstaller
 
         string? mke2fs = ResolveTool(mke2fsPath, DefaultMke2fsCandidates);
         if (mke2fs is null) return Refuse("Required ext4 formatter 'mke2fs' was not found in /sbin or /usr/sbin.");
-        if (!allowOverwrite && !IsPartitionBlank(dataPartitionPath, (long)data.SizeBytes, cancellationToken))
+        if (!allowOverwrite && !IsPartitionBlank(dataPartitionPath, (long)data.SizeBytes, OnProgress, cancellationToken))
         {
             return Refuse($"Refusing to format non-blank partition '{dataPartitionPath}' or incomplete device read.");
         }
@@ -343,9 +346,9 @@ public sealed class MelodyInstaller
     }
 
     /// <summary>Checks an entire partition for zeroes. Unreadable or truncated devices are never considered blank.</summary>
-    public static bool IsPartitionBlank(string devicePath) => IsPartitionBlank(devicePath, null, CancellationToken.None);
+    public static bool IsPartitionBlank(string devicePath) => IsPartitionBlank(devicePath, null, null, CancellationToken.None);
 
-    private static bool IsPartitionBlank(string devicePath, long? expectedBytes, CancellationToken cancellationToken)
+    private static bool IsPartitionBlank(string devicePath, long? expectedBytes, Action? onProgress, CancellationToken cancellationToken)
     {
         // Superblocks and user data can start far beyond the first 8 KiB. Only scan on first install,
         // never on the warm ext4 mount path. Linux block devices report st_size == 0.
@@ -358,6 +361,7 @@ public sealed class MelodyInstaller
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 int read = stream.Read(buffer);
+                onProgress?.Invoke();
                 if (read == 0) return total >= 8192 && (expectedBytes is null || total == expectedBytes);
                 if (buffer.AsSpan(0, read).ContainsAnyExcept((byte)0)) return false;
                 total += read;
