@@ -158,6 +158,14 @@ internal sealed partial class SecureDirectory : IDisposable
         LinuxFs.Fsync(lease.Fd).ThrowIfError("fsync directory");
     }
 
+    /// <summary>Waits until the disk has everything that was written to the file system of this folder.</summary>
+    internal void FlushFileSystem()
+    {
+        if (_fd is null) return;
+        using var lease = _fd.Borrow();
+        LinuxFs.SyncFs(lease.Fd).ThrowIfError("write the file system to the disk");
+    }
+
     internal static FileStream OpenReadPath(string path)
     {
         string full = Path.GetFullPath(path);

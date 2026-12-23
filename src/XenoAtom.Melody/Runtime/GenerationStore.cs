@@ -860,29 +860,31 @@ public sealed class GenerationStore
     }
 
     /// <summary>Waits until the disk has everything in a folder, also the content of the files.</summary>
+    /// <exception cref="UnauthorizedAccessException">The folder contains a link.</exception>
+    /// <exception cref="LinuxException">The disk did not take it.</exception>
     internal static void FlushDirectoryTree(string directory)
     {
         using var root = new SecureDirectory(directory);
-        ValidateTree(root, flush: true);
+        ValidateTree(root);
+
+        // Once for everything. A disk needs some milliseconds each time, and the sources of the system have more than 600 files.
+        root.FlushFileSystem();
     }
 
-    private static void ValidateTree(SecureDirectory directory, bool flush = false)
+    private static void ValidateTree(SecureDirectory directory)
     {
         foreach (var (name, isDirectory) in directory.Entries())
         {
             if (isDirectory)
             {
                 using var child = directory.OpenDirectory(name);
-                ValidateTree(child, flush);
+                ValidateTree(child);
             }
             else
             {
                 using var file = directory.OpenRead(name);
-                if (flush && OperatingSystem.IsLinux())
-                    LinuxFs.Fsync(BorrowedFd.FromRaw((int)file.SafeFileHandle.DangerousGetHandle())).ThrowIfError("fsync generation file");
             }
         }
-        if (flush) directory.Flush();
     }
 
     /// <summary>Lists the files that <see cref="ComputeSourceIdentity"/> reads: all, except what a build writes and what belongs to other tools.</summary>
