@@ -931,7 +931,7 @@ public static class MelodyDevOrchestrator
             osFile,
             SystemImageFile.FromBytes(kernelImage),
             SystemImageFile.FromBytes(initramfsBytes));
-        WriteFileAtomic(Path.Combine(outDir, SystemDiskLayout.ImageInfoFileName), imageInfo.ToJson());
+        ImageSigner.WriteUnsigned(outDir, imageInfo);
 
         string? uefiLoaderPath = null;
         if (standaloneDiskPath is not null)
@@ -1264,7 +1264,7 @@ public static class MelodyDevOrchestrator
         return ms.ToArray();
     }
 
-    private static void WriteFileAtomic(string path, byte[] bytes)
+    internal static void WriteFileAtomic(string path, byte[] bytes)
     {
         var tempPath = path + ".tmp." + Guid.NewGuid().ToString("N");
         try

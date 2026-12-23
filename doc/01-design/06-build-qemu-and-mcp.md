@@ -13,6 +13,7 @@ Run ordinary solution commands from `src` (or pass `src/XenoAtom.Melody.slnx`) s
 | `dotnet run --project src/XenoAtom.Melody.Builder -- dev` | End-to-end single command on Windows, Linux, and macOS: fetches pinned Alpine `v3.25` substrate, `.NET 11` runtime, and Zig `0.14.0`, cross-builds Stage 1 NativeAOT `/init` + `libxenoatom_linux.so` + Stage 2, emits a production split image (`out/dev-<arch>/{vmlinuz,initramfs.cpio.zst,melody-os.erofs}` — ~8 MiB zstd boot initramfs + demand-paged read-only EROFS OS image), ensures QEMU (`winget`/`apt-get`/`apk`/`dnf`/`pacman`/`brew`), probes `/dev/kvm`/WHPX/HVF with TCG fallback (`+rdrand`, `sata=off`, `loglevel=3`, `--verbose-kernel` opt-in), and boots windowed (or auto-headless on Linux without `DISPLAY`/`WAYLAND_DISPLAY`) with live serial streaming. Pass `--persistent` (or `--disk <path> --disk-size <MiB>`) to attach a persistent `virtio-blk` disk that the [setup mode](02-boot-and-self-hosting.md#setup-and-rescue-mode) prepares at the first start (`melody.install=auto`). `--append "<arguments>"` adds to the end of the kernel command line. `--network none\|pc\|full` chooses [what the VM reaches](#network-of-a-vm), and `--name` its name for the [command `melody`](#the-vm-of-dev-and-the-command-melody). Also wired as default F5 profile in `Properties/launchSettings.json` |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- generation` | Build only System and the services of an image, for a machine that already runs: `bin/gen-<id>/` and `shared/XenoAtom.Melody.App/<version>/` in `out/generation-<arch>/` or `--out`, about 5 MiB, in place of the generation of the last run. It uses the code of `dev`, so sources without a change have the id of the generation in the image |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- usb` | Build a flashable UEFI image for bare metal, with GPU drivers and firmware; `--test-qemu` boots it in QEMU. See [Storage and UEFI](#storage-and-uefi) |
+| `dotnet run --project src/XenoAtom.Melody.Builder -- sign <folder> --key <file>` | Sign the image in the output folder of `dev` or `usb`. See [Signing an Image](#signing-an-image) |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- build` | Fetch/verify pinned packages, assemble compressed module tree + Alpine rootfs + shim + supplied `/init`, audit ELF64 closure, emit `vmlinuz` + `initramfs.cpio.gz` (and optional UEFI GPT/FAT32 disk); pass `--with-managed-os` to also pack the prebuilt `.NET 11` runtime, content-addressed `XenoAtom.Melody.App`, Stage 2 host generation + `generation-manifest.json`, and `/melody/apps/melody.demo/` |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- run` | Launch an explicit kernel/initrd or UEFI disk using a typed cross-platform QEMU profile |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- lock --update` / `verify-lock` / `fetch` | Refresh or validate `substrate.lock.json` (root-seeded transitive closure) and populate `.melody-cache/` |
@@ -80,6 +81,34 @@ melody-builder dev --arch aarch64 --uefi --disk ./arm64.img --no-build
 - **Firmware:** Auto-discovery looks for matching raw split OVMF/AAVMF files beside QEMU and in system firmware directories. To override, use `--firmware-code <path> --firmware-vars <clean-template>`; known code names can infer a sibling template. ARM64 `virt` needs **two 64 MiB** pflash files and uses `ttyAMA0` (x64: `ttyS0`). Under the VM lock the runner refreshes `vm/uefi-vars.fd` from the template, then boots `virtio-blk` with `bootindex=1` and no `-kernel`, `-initrd` or `-append`. Use a clean template without custom boot entries. This unsigned loader does not implement Secure Boot.
 - **Flashable bare-metal USB image (`melody-builder usb`):** Emits a ready-to-flash UEFI GPT raw image (`out/usb-<arch>/melody-usb-<arch>.img`) preconfigured for real hardware: bare-metal GPU kernel modules (`drm-hw`: `i915`, `xe`, `amdgpu`, `nouveau`, ARM64 SoC GPUs) + pinned `/lib/firmware` microcode + Vulkan ICDs, `melody.mode=standard` (no dev channel), `console=tty0` ahead of serial (`ttyS0`/`ttyAMA0`), and a default 512 MiB blank `MelodyData` partition (omit with `--stateless`, customize with `--disk-size <MiB>`). Write the `.img` directly to a USB drive (`dd`, Rufus DD-image mode, or BalenaEtcher) and boot via UEFI (disable Secure Boot). `GptDiskFormatter.Inspect` validates both primary and image-end backup GPT copies even when flashed onto a larger physical USB stick (`Primary.AlternateLBA < lastLba`), while still rejecting truncated images; Stage 1 waits up to 10 s for slower USB `xhci -> usb-storage -> sd_mod` enumeration and binds `melody.install=auto` strictly to the USB drive's own `MelodyData` partition without touching internal host disks. Pass `--test-qemu` (or `--no-build --test-qemu`) to verify booting off emulated xHCI USB 3.0 (`qemu-xhci` + `usb-storage`) under blank-NVRAM OVMF/AAVMF.
 - **CLI scope:** `--uefi` belongs to `dev`, and `usb` provides the flashable bare-metal UEFI USB preset. The lower-level `build` command accepts `--efi-loader`; there is no `image` command. `run --disk … --firmware-code … --firmware-vars …` expects a **private writable copy**, not the system template. See [Q12](07-open-questions.md#q12-standalone-uefi-boot) for the loader contract.
+
+## Signing an Image
+
+A machine takes a new image over the network when a key has signed it that the running image trusts. A development image also takes one without a signature from its PC.
+
+```sh
+# Once: create the key, and show its public part.
+melody-builder sign --key ~/melody-image.pem --new-key
+# After each build: write image.sig beside image.json.
+melody-builder sign out/usb-x86_64 --key ~/melody-image.pem
+```
+
+Both commands show the line for the [project of the image](../02-services/02-service-manager.md#the-services-of-an-image). A machine only trusts the key when the image that it runs already has this line:
+
+```csharp
+[assembly: ImageKey("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE…")]
+```
+
+- **The key** is a private key for ECDSA with the curve P-256, as PEM (PKCS #8) without a password. Whoever has it can replace the system of each machine that trusts it, so keep it outside of the repository. On Linux and macOS, only you can read a new key. On Windows, the folder decides who can.
+- **A lost key** cannot be replaced over the network when the image trusts no other one. An image can trust several keys: add the new one with an update that the old one has signed.
+- **What is signed** are the exact bytes of [`image.json`](02-boot-and-self-hosting.md#the-signature-of-an-image). The command shows its kernel command line: look at it, because arguments of `--append` are part of it. The next build deletes `image.sig`.
+- **OpenSSL does the same,** for example where a build server keeps the key:
+
+```sh
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out melody-image.pem
+openssl dgst -sha256 -sign melody-image.pem image.json | openssl base64 -A > image.sig
+openssl pkey -in melody-image.pem -pubout -outform DER | openssl base64 -A   # The public key for ImageKey
+```
 
 ## QEMU Profiles
 

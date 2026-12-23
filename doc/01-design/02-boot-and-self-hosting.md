@@ -404,7 +404,7 @@ The builder also writes `image.json` beside `melody-os.erofs`. It describes the 
 
 ### The Signature of an Image
 
-`image.sig` beside `image.json` is the signature over its exact bytes: ECDSA with the curve P-256 and SHA-256, in the format of OpenSSL (DER), as one line of Base64. Because `image.json` has the command line and the hashes of the three files, it covers the whole image.
+`image.sig` beside `image.json` is the signature over its exact bytes: ECDSA with the curve P-256 and SHA-256, in the format of OpenSSL (DER), as one line of Base64. Because `image.json` has the command line and the hashes of the three files, it covers the whole image. [`melody-builder sign`](06-build-qemu-and-mcp.md#signing-an-image) writes it.
 
 - **`ImageSignature.Verify` checks it** with the keys that the running image trusts, those of `[assembly: ImageKey("…")]` in its project. It never throws for a wrong signature or a wrong key, but says why the image is refused and what to do.
 - **The check comes first.** Until then, nobody reads `image.json`, because its content can come from anybody. After it, the hashes decide whether the three files are right.
