@@ -114,6 +114,31 @@ public class ServiceCrashesTests
     }
 
     [TestMethod]
+    public async Task ServiceThatHangsAtItsStart_LetsTheProcessesGo()
+    {
+        await using var machine = new Machine();
+        await machine.StartServiceAsync();
+        machine.Harness.Launcher.Prepare = static process => process.OnStart = FakeProcess.Never;
+        await machine.CrashServiceAsync();
+        machine.Files.Journal.Clear();
+        await machine.Harness.AdvanceAsync(ServiceCrashes.ReceiverDelay - TimeSpan.FromSeconds(1));
+        Assert.AreEqual(ServiceState.Starting, await machine.Harness.GetStateAsync(ServiceCrashes.CrashService));
+        Assert.IsEmpty(machine.Files.Journal, "It may still get ready.");
+
+        // It never fails often enough to be given up, so they would wait for ever.
+        await machine.Harness.AdvanceAsync(1);
+        CollectionAssert.AreEqual(new[] { "release" }, machine.Files.Journal);
+
+        // Nothing comes later: since the end of the last process that was ready, the kernel writes files.
+        await machine.Harness.AdvanceAsync(100);
+        Assert.IsGreaterThan(2, machine.Harness.Launcher.Count(ServiceCrashes.CrashService));
+        CollectionAssert.AreEqual(new[] { "release" }, machine.Files.Journal);
+        machine.Harness.Launcher.Prepare = null;
+        await machine.Harness.AdvanceAsync(50);
+        CollectionAssert.AreEqual(new[] { "release", "socket" }, machine.Files.Journal);
+    }
+
+    [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
     public async Task KernelThatRefuses_IsNoReasonToStop(bool alsoFiles)

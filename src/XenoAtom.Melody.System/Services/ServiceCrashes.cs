@@ -29,6 +29,9 @@ internal sealed class ServiceCrashes : IDisposable
     /// <summary>The time until System tries again.</summary>
     internal static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(10);
 
+    /// <summary>How long a crashed process waits for the next process of the crash service. One that takes longer hangs.</summary>
+    internal static readonly TimeSpan ReceiverDelay = TimeSpan.FromSeconds(15);
+
     /// <summary>A process that crashed just before the kernel got its new setting reaches the socket within this time.</summary>
     internal static readonly TimeSpan LastConnectionDelay = TimeSpan.FromSeconds(1);
 
@@ -140,7 +143,8 @@ internal sealed class ServiceCrashes : IDisposable
 
     private void OnDown(string service, string reason)
     {
-        if (service != CrashService) return;
+        // One that was never ready has changed nothing.
+        if (service != CrashService || _process is null) return;
         SetProcess(null);
         try
         {
@@ -151,6 +155,7 @@ internal sealed class ServiceCrashes : IDisposable
         {
             Log.Error(exception, "A process that crashes now may hang, because the crash service does not run.");
         }
+        if (_isSocketUsed) _ = ReleaseLateAsync();
     }
 
     private void OnChanged()
@@ -163,6 +168,14 @@ internal sealed class ServiceCrashes : IDisposable
 
     private bool IsComing() => Array.Find(_manager.List(), static status => status.Id == CrashService)!.State is not (ServiceState.Failed or ServiceState.Stopped);
 
+    // A service that hangs at each start is coming for ever.
+    private async Task ReleaseLateAsync()
+    {
+        CancellationToken processChanged = _processChanged.Token;
+        await Task.Delay(ReceiverDelay, _time, processChanged).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+        if (!processChanged.IsCancellationRequested) ReleaseWaiting();
+    }
+
     private async Task ReleaseWaitingAsync()
     {
         ReleaseWaiting();
@@ -174,11 +187,11 @@ internal sealed class ServiceCrashes : IDisposable
     {
         try
         {
-            if (_files.ReleaseWaiting() is > 0 and var count) Log.Warn($"{count} crashes get no dump, because the crash service has ended.");
+            if (_files.ReleaseWaiting() is > 0 and var count) Log.Warn($"{count} crashes get no dump, because the crash service does not run.");
         }
         catch (LinuxException exception)
         {
-            Log.Error(exception, "Crashed processes may hang, because the crash service has ended.");
+            Log.Error(exception, "Crashed processes may hang, because the crash service does not run.");
         }
     }
 
