@@ -76,7 +76,8 @@ public sealed class ServiceManagerChangingTests
         await ChangeAsync(harness, Service("a"));
         harness.Launcher.Prepare = null;
         Assert.IsNull(await harness.ConnectAsync("a"));
-        Assert.AreEqual((ServiceState.Ready, null), (await harness.GetStateAsync("a"), (await harness.ExplainAsync("a")).LastFailure));
+        ServiceExplanation why = await harness.ExplainAsync("a");
+        Assert.AreEqual((ServiceState.Ready, null, 0), (why.Status.State, why.LastFailure, why.Status.Restarts));
     }
 
     [TestMethod]

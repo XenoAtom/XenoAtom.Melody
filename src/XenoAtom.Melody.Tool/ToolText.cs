@@ -81,7 +81,7 @@ internal static partial class ToolText
         }
         if (why.WaitsFor.Length > 0) text.AppendLine($"  It waits for: {string.Join(", ", why.WaitsFor)}.");
         if (why.WaitingConnections > 0) text.AppendLine($"  Clients that wait for it: {why.WaitingConnections}.");
-        if (status.Restarts > 0) text.AppendLine($"  Starts after a failure since the machine started: {status.Restarts}.");
+        if (status.Restarts > 0) text.AppendLine($"  Starts of this version after a failure: {status.Restarts}.");
         if (why.LastFailure is not null) text.AppendLine($"  The last failure: {why.LastFailure}");
         if (report.Crash is { } crash) text.AppendLine($"  Its latest crash was at {FormatTime(crash.Time)}, {FormatReason(crash)}: 'melody crashes {crash.Id}' shows the report.");
         if (why.NextAttempt is { } next) text.AppendLine($"  The next start is at {FormatTime(next)}.");

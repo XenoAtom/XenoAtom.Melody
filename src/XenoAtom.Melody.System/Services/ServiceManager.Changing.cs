@@ -90,6 +90,7 @@ internal sealed partial class ServiceManager
         service.Entry = entry;
         service.Failures.Clear();
         service.HasFailed = false;
+        service.Restarts = 0;
         service.LastFailure = null;
         SetState(service, ServiceState.Stopped);
         return service;
