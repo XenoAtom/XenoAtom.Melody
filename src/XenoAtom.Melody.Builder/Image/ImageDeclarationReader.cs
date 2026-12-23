@@ -23,6 +23,7 @@ internal static class ImageDeclarationReader
         CustomAttributeHandleCollection attributes = file.Reader.GetAssemblyDefinition().GetCustomAttributes();
         return new ImageDeclaration
         {
+            IsDevelopment = file.GetAttributes(attributes, $"{Namespace}{nameof(DevelopmentImageAttribute)}").Any(),
             Targets =
             [
                 .. file.GetAttributes(attributes, $"{Namespace}{nameof(TargetAttribute)}").Select(static target => new ImageTarget(target.Get<string>(0), target.GetArray<string>(1))

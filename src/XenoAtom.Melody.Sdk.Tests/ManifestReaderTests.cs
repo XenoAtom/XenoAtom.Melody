@@ -100,6 +100,7 @@ public sealed class ManifestReaderTests
             [UseKernelRight(KernelRight.ReadKernelLog)]
             [UseNetwork(Listen = new[] { 80, 443 })]
             [UseStateDirectory]
+            [UseAllContracts]
             [WaitFor("network.online")]
             [SetsCondition("time.synchronized")]
             [SetsCondition("time.zone-known")]
@@ -154,6 +155,7 @@ public sealed class ManifestReaderTests
                     ]
                   }
                 ],
+                "allContracts": true,
                 "devices": [
                   {
                     "class": "input",

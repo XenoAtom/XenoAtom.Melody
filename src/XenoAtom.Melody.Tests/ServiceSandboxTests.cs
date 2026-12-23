@@ -317,7 +317,9 @@ public sealed class ServiceSandboxTests
     {
         CollectionAssert.AreEqual(Enum.GetValues<KernelRight>(), KernelRights.All.Select(static row => row.Right).ToArray());
         Assert.ThrowsExactly<ArgumentException>(() => KernelRights.Get((KernelRight)1000));
-        foreach (KernelRight right in Enum.GetValues<KernelRight>())
+        // The kernel that runs these tests has no pairing file.
+        StringAssert.Contains(Assert.ThrowsExactly<InvalidOperationException>(() => KernelRights.OpenDescriptors([KernelRight.ReadKernelLog, KernelRight.ReadPairing])).Message, "not paired");
+        foreach (KernelRight right in Enum.GetValues<KernelRight>().Except([KernelRight.ReadPairing]))
         {
             (string Name, OwnedFd Descriptor)[] opened = KernelRights.OpenDescriptors([right]);
             foreach ((_, OwnedFd descriptor) in opened) descriptor.Dispose();

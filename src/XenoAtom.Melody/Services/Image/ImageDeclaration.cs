@@ -13,13 +13,16 @@ public sealed record ImageDeclaration
     /// <summary>Gets what each service can get at most.</summary>
     public ServiceRule[] Grants { get; init; } = [];
 
+    /// <summary>Gets whether the image has a <see cref="DevelopmentImageAttribute"/>.</summary>
+    public bool IsDevelopment { get; init; }
+
     /// <summary>Adds the declaration of an image that extends this one.</summary>
     /// <param name="extension">The declaration to add.</param>
     /// <returns>Both together.</returns>
     public ImageDeclaration Add(ImageDeclaration extension)
     {
         ArgumentNullException.ThrowIfNull(extension);
-        return new ImageDeclaration { Targets = [.. Targets, .. extension.Targets], Grants = [.. Grants, .. extension.Grants] };
+        return new ImageDeclaration { Targets = [.. Targets, .. extension.Targets], Grants = [.. Grants, .. extension.Grants], IsDevelopment = IsDevelopment || extension.IsDevelopment };
     }
 }
 

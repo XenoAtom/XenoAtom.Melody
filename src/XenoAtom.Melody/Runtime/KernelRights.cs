@@ -2,11 +2,13 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.Security;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Services;
+using XenoAtom.Melody.Services.Devlink;
 
 namespace XenoAtom.Melody.Runtime;
 
@@ -48,12 +50,31 @@ internal static class KernelRights
             Capabilities = [LinuxCapability.SysTime],
             Syscalls = [LinuxSyscallId.ClockSetTime, LinuxSyscallId.SetTimeOfDay],
         },
+        new(KernelRight.ReadPairing)
+        {
+            DescriptorName = PairingFile.DescriptorName,
+            OpenDescriptor = OpenPairing,
+        },
     ];
 
     /// <summary>Gets the row of a right.</summary>
     /// <exception cref="ArgumentException">The right has no row.</exception>
     internal static KernelRightEntry Get(KernelRight right) =>
         Array.Find(All, entry => entry.Right == right) ?? throw new ArgumentException($"The kernel right '{right}' is unknown.", nameof(right));
+
+    /// <summary>Opens the pairing file of the machine. Only root can read it, so the service gets a descriptor.</summary>
+    /// <exception cref="InvalidOperationException">There is none.</exception>
+    private static OwnedFd OpenPairing()
+    {
+        foreach (string path in new[] { PairingFile.FirmwarePath, PairingFile.InstalledPath })
+        {
+            LinuxResult<OwnedFd> opened = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.CloExec));
+            if (opened.IsError && opened.Error == LinuxError.NoSuchFileOrDirectory) continue;
+            return opened.ThrowIfError($"open {path}");
+        }
+
+        throw new InvalidOperationException($"This machine is not paired with a PC, so nobody can reach it. A virtual machine gets the pairing from QEMU, with -fw_cfg name={PairingFile.FirmwareName}, and a real machine has {PairingFile.InstalledPath}.");
+    }
 
     /// <summary>Gets the capabilities of all <paramref name="rights"/>, as a mask.</summary>
     internal static ulong GetCapabilities(KernelRight[] rights)
@@ -73,6 +94,7 @@ internal static class KernelRights
     /// </summary>
     /// <returns>The names and the descriptors, which belong to the caller.</returns>
     /// <exception cref="LinuxException">One of them cannot be opened. The others are closed.</exception>
+    /// <exception cref="InvalidOperationException">The machine does not have what one of them opens. The others are closed.</exception>
     internal static (string Name, OwnedFd Descriptor)[] OpenDescriptors(KernelRight[] rights)
     {
         var opened = new List<(string Name, OwnedFd Descriptor)>();

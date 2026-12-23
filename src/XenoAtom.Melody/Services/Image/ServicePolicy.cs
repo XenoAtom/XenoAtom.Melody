@@ -71,7 +71,7 @@ public sealed record ServiceRule
     /// <summary>Gets the privileges of the kernel.</summary>
     public KernelRight[] KernelRights { get; init => field = value ?? []; } = [];
 
-    /// <summary>Gets the contracts, such as <c>melody.time</c> or <c>melody.time/set</c>.</summary>
+    /// <summary>Gets the contracts, such as <c>melody.time</c> or <c>melody.time/set</c>, or <see cref="AllContracts"/>.</summary>
     public string[] Contracts { get; init => field = value ?? []; } = [];
 
     /// <summary>Gets whether the service can use the network of the machine.</summary>
@@ -99,6 +99,7 @@ public sealed record ServiceRule
         if (Signer != ImageSigner) return $"{Id} has the unknown signer '{Signer}'.";
         foreach (string contract in Contracts)
         {
+            if (contract == AllContracts) continue;
             (string name, string? permission) = Split(contract, PermissionSeparator);
             if (!ServiceName.IsValid(name) || (permission is not null && !ServiceName.IsWord(permission))) return $"{Id} has the contract '{contract}'. It has to be a text such as 'melody.time' or 'melody.time/set'.";
         }
@@ -114,6 +115,9 @@ public sealed record ServiceRule
         }
         return Limits.FindProblem();
     }
+
+    /// <summary>In <see cref="Contracts"/>: every contract with every permission. It has no effect outside of a development image.</summary>
+    internal const string AllContracts = "*";
 
     /// <summary>Between a contract and a permission, as everywhere, and between a class of devices and the access.</summary>
     internal const char PermissionSeparator = '/', AccessSeparator = ':';

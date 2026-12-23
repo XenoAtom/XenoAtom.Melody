@@ -46,12 +46,23 @@ public sealed record ServiceRights
         if (rule.Id != service.Id) throw new ArgumentException($"The rule for {rule.Id} cannot be used for {service.Id}.", nameof(rule));
 
         var contracts = new List<ContractRight>();
-        foreach (ContractRequest request in service.Use.Contracts)
+        bool isAllGranted = plan.IsDevelopment && rule.Contracts.Contains(ServiceRule.AllContracts);
+        if (isAllGranted && service.Use.AllContracts)
+        {
+            contracts.AddRange(plan.GetContracts().Select(static offer => new ContractRight(offer.Contract.Contract, offer.Contract.Version.Major, [.. offer.Contract.Permissions.Keys])));
+        }
+        else foreach (ContractRequest request in service.Use.Contracts)
         {
             string?[] granted = [.. rule.Contracts.Select(static grant => ServiceRule.Split(grant, ServiceRule.PermissionSeparator)).Where(grant => grant.Name == request.Contract).Select(static grant => grant.Right)];
-            if (granted.Length == 0 || plan.FindProvider(request.Contract, request.Version.Major, out ProvidedContract? provided) is null) continue;
-            contracts.Add(new ContractRight(request.Contract, request.Version.Major,
-                [.. request.Permissions.Where(permission => granted.Contains(permission) || (provided!.Permissions.TryGetValue(permission, out PermissionLevel level) && level == PermissionLevel.Normal))]));
+            if ((granted.Length == 0 && !isAllGranted) || plan.FindProvider(request.Contract, request.Version.Major, out ProvidedContract? provided) is null) continue;
+            contracts.Add(new ContractRight(request.Contract, request.Version.Major, [.. request.Permissions.Where(IsGiven)]));
+
+            bool IsGiven(string permission)
+            {
+                bool isKnown = provided!.Permissions.TryGetValue(permission, out PermissionLevel level);
+                if (isKnown && level == PermissionLevel.Development && !plan.IsDevelopment) return false;
+                return isAllGranted || granted.Contains(permission) || (isKnown && level == PermissionLevel.Normal);
+            }
         }
 
         var devices = new List<DeviceRequest>();

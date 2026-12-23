@@ -12,4 +12,7 @@ public enum KernelRight
 
     /// <summary>Set the clock of the machine.</summary>
     SetTime = 1,
+
+    /// <summary>Read the keys of the machine and of the PC that is paired with it.</summary>
+    ReadPairing = 7,
 }

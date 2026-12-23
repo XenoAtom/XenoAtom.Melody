@@ -160,6 +160,9 @@ public sealed record ServiceRequests
     /// <summary>Gets the contracts of other services.</summary>
     public ContractRequest[] Contracts { get; init => field = value ?? []; } = [];
 
+    /// <summary>Gets whether the service asks for all contracts of the machine with all their permissions.</summary>
+    public bool AllContracts { get; init; }
+
     /// <summary>Gets the devices.</summary>
     public DeviceRequest[] Devices { get; init => field = value ?? []; } = [];
 
@@ -172,7 +175,7 @@ public sealed record ServiceRequests
     /// <summary>Gets whether the service needs a directory that stays over restarts and updates.</summary>
     public bool State { get; init; }
 
-    internal bool IsEmpty => Contracts.Length == 0 && Devices.Length == 0 && Kernel.Length == 0 && Network is null && !State;
+    internal bool IsEmpty => Contracts.Length == 0 && !AllContracts && Devices.Length == 0 && Kernel.Length == 0 && Network is null && !State;
 }
 
 /// <summary>A contract that a service calls.</summary>
