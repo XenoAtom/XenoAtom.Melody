@@ -6,7 +6,7 @@ namespace XenoAtom.Melody.Services;
 
 /// <summary>Asks for a class of devices, for example <c>input</c>. The service sees no other device.</summary>
 /// <param name="deviceClass">The class of the devices.</param>
-[AttributeUsage(AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Assembly, AllowMultiple = true, Inherited = false)]
 public sealed class UseDeviceAttribute(string deviceClass) : Attribute
 {
     /// <summary>Gets the class of the devices.</summary>

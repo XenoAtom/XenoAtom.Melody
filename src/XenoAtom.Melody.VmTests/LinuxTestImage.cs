@@ -33,8 +33,8 @@ internal static class LinuxTestImage
     // The drivers that the tests need, by their names in InitramfsFeatureCatalog.
     private static readonly string[] ModuleFeatures = ["base", "watchdog", "hid", "scsi", "ext4", "vfat"];
 
-    // No image of Melody has these. With them, a test makes its own disks, input devices and pairs of network cards.
-    private static readonly string[] TestModules = ["scsi_debug", "uinput", "veth"];
+    // No image of Melody has these. With them, a test makes its own disks, input devices, pairs of network cards, buffers of a GPU with fences, and screens.
+    private static readonly string[] TestModules = ["scsi_debug", "uinput", "veth", "vgem", "vkms"];
 
     private const string MetadataPrefix = "LinuxTestProject:";
     private const string DotNetFolder = "/usr/dotnet";
@@ -70,13 +70,14 @@ internal static class LinuxTestImage
         """;
 
     /// <summary>
-    /// Gets the names of the test projects in the image.
+    /// Gets the names of the test projects in the image: all of them, or those that <c>MELODY_LINUX_TESTS</c> names.
     /// </summary>
     public static IReadOnlyList<string> Projects { get; } =
     [
         .. typeof(LinuxTestImage).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
             .Where(static metadata => metadata.Key.StartsWith(MetadataPrefix, StringComparison.Ordinal))
             .Select(static metadata => metadata.Key[MetadataPrefix.Length..])
+            .Where(static project => Environment.GetEnvironmentVariable("MELODY_LINUX_TESTS") is not { Length: > 0 } names || names.Split(',').Contains(project, StringComparer.Ordinal))
             .Order(StringComparer.Ordinal),
     ];
 
@@ -140,7 +141,7 @@ internal static class LinuxTestImage
 
     // The drivers of real GPUs find no device here.
     private static bool IsNeeded(string package)
-        => package is not ("mesa-vulkan-ati" or "mesa-vulkan-intel" or "mesa-vulkan-nouveau" or "mesa-vulkan-virtio" or "mesa-dri-gallium");
+        => package is not ("mesa-vulkan-ati" or "mesa-vulkan-intel" or "mesa-vulkan-nouveau" or "mesa-vulkan-virtio");
 
     private static void AddSdk(UnixInMemoryFileSystem fileSystem, string tarballPath)
     {

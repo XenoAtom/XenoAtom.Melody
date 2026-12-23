@@ -93,7 +93,7 @@ public sealed class ServicePackageTests
         JsonNode options = JsonNode.Parse(files["melody/app/Test.Package.runtimeconfig.json"])!["runtimeOptions"]!;
         Assert.IsNull(options["framework"]);
         Assert.AreSequenceEqual(new[] { Framework, "Microsoft.AspNetCore.App" }, options["frameworks"]!.AsArray().Select(static framework => (string?)framework!["name"]));
-        Assert.IsFalse((bool)options["configProperties"]!["System.GC.Concurrent"]!, "The settings of the program stay.");
+        Assert.IsFalse((bool)options["configProperties"]!["System.Runtime.TieredPGO"]!, "The settings of the program stay.");
     }
 
     [TestMethod]

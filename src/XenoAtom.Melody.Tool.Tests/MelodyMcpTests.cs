@@ -232,15 +232,38 @@ public sealed partial class MelodyMcpTests
         Assert.StartsWith("The parameters are not JSON", error.GetProperty("error").GetString());
         error = await agent.CallAsync("service_list", new() { ["device"] = "other" }, isError: true);
         Assert.AreEqual("""device_list lists the machines. device_power {"action":"start"} starts a virtual one.""", error.GetProperty("nextStep").GetString());
-        foreach (string tool in (string[])["screen_capture", "device_console"])
-        {
-            error = await agent.CallAsync(tool, isError: true);
-            Assert.Contains("not a virtual machine", error.GetProperty("error").GetString()!);
-        }
+        error = await agent.CallAsync("device_console", isError: true);
+        Assert.Contains("not a virtual machine", error.GetProperty("error").GetString()!);
+        error = await agent.CallAsync("screen_capture", new() { ["surface"] = 8 }, isError: true);
+        Assert.Contains("There is no surface 8.", error.GetProperty("error").GetString()!);
+        Assert.StartsWith("""contract_call {"method":"melody.display/listSurfaces"} lists the surfaces""", error.GetProperty("nextStep").GetString());
+        error = await agent.CallAsync("screen_key", new() { ["keys"] = new[] { "Hyper" } }, isError: true);
+        Assert.AreEqual("There is no key 'Hyper'.", error.GetProperty("error").GetString());
         // A temporary folder can be inside the checkout. The filesystem root is outside the sources without creating anything there.
         error = await agent.CallAsync("service_deploy", new() { ["folder"] = Path.GetPathRoot(home.Machine.Folder), ["system"] = true }, isError: true);
         Assert.Contains("is not in the sources of Melody", error.GetProperty("error").GetString()!);
         Assert.IsEmpty(home.Deploy.Requests);
+    }
+
+    /// <summary>What an agent does with a machine that is not a virtual one.</summary>
+    [TestMethod]
+    public async Task AnAgent_UsesTheKeyboardAndSeesTheScreen()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        await using Agent agent = await Agent.StartAsync();
+        Assert.AreEqual("test-vm has got it. screen_capture shows what it does.", await agent.CallForTextAsync("screen_type", new() { ["text"] = "hello" }));
+        await agent.CallForTextAsync("screen_key", new() { ["keys"] = new[] { "ctrl", "c" } });
+        await agent.CallForTextAsync("screen_key", new() { ["keys"] = new[] { "shift" }, ["action"] = "down" });
+        CollectionAssert.AreEqual(new[] { "type hello", "press LeftCtrl+C", "keys LeftShift True" }, home.Input.Calls.ToArray());
+
+        if (!OperatingSystem.IsLinux()) return; // The picture is a file of the kernel.
+        home.Input.Calls.Clear();
+        CallToolResult picture = await agent.Client.CallToolAsync("screen_capture", new Dictionary<string, object?> { ["quiet"] = 100 });
+        Assert.Contains("""{"width":3,"height":2,"isQuiet":true}""", ((TextContentBlock)picture.Content[0]).Text);
+        Assert.AreEqual("image/png", ((ImageContentBlock)picture.Content[1]).MimeType);
+        await agent.CallForTextAsync("screen_pointer", new() { ["action"] = "click", ["x"] = 2, ["y"] = 1, ["button"] = "right" });
+        CollectionAssert.AreEqual(new[] { "move 0.833 0.75", "click Right" }, home.Input.Calls.ToArray());
+        CollectionAssert.AreEqual(new[] { "quiet 100 10000", "capture " }, home.Display.Calls.ToArray());
     }
 
     /// <summary>An error that names a command, or a tool which does not exist, does not help an agent.</summary>

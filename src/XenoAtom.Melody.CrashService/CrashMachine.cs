@@ -109,7 +109,7 @@ internal sealed record CrashMachine(Guid BootId, string? GenerationId)
             component = name[..suffix];
         }
 
-        return ComponentManifest.IsValidLogicalName(component) ? component : null;
+        return CapabilityGrant.IsValidComponentId(component) ? component : null;
     }
 
     private static string? FindGroup(string root, ulong id)

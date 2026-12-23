@@ -12,7 +12,8 @@ internal sealed class ToolHome : IAsyncDisposable
 {
     private readonly string? _previous = Environment.GetEnvironmentVariable(MelodyHome.Variable);
 
-    private ToolHome(PairedMachine machine, FakeLog log, FakeServices services, FakeDeploy deploy, FakeUpdate update) => (Machine, Log, Services, Deploy, Update) = (machine, log, services, deploy, update);
+    private ToolHome(PairedMachine machine, FakeLog log, FakeServices services, FakeDeploy deploy, FakeUpdate update, FakeDisplay display, FakeInput input) =>
+        (Machine, Log, Services, Deploy, Update, Display, Input) = (machine, log, services, deploy, update, display, input);
 
     internal PairedMachine Machine { get; }
 
@@ -24,15 +25,21 @@ internal sealed class ToolHome : IAsyncDisposable
 
     internal FakeUpdate Update { get; }
 
+    internal FakeDisplay Display { get; }
+
+    internal FakeInput Input { get; }
+
     internal static async Task<ToolHome> StartAsync()
     {
         var log = new FakeLog();
         var services = new FakeServices(log) { Contracts = [new(FakeServices.UpdateContract, "1.0", FakeServices.UpdateContract, ["install"])] };
         var deploy = new FakeDeploy();
         var update = new FakeUpdate();
-        PairedMachine machine = await PairedMachine.StartAsync(provide: [log, services, deploy, update, new FakeCrashes()]);
+        var display = new FakeDisplay();
+        var input = new FakeInput();
+        PairedMachine machine = await PairedMachine.StartAsync(provide: [log, services, deploy, update, display, input, new FakeCrashes()]);
         update.Restart = machine.RestartAsync;
-        var home = new ToolHome(machine, log, services, deploy, update);
+        var home = new ToolHome(machine, log, services, deploy, update, display, input);
         Environment.SetEnvironmentVariable(MelodyHome.Variable, machine.Folder);
         new DeviceStore().Save(machine.Known);
         return home;

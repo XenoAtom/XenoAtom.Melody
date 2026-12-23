@@ -58,13 +58,13 @@ internal sealed class FakeDeploy : IDeploy
     }
 
     /// <summary>Creates what the build of a service writes.</summary>
-    internal static string CreateService(PairedMachine machine)
+    internal static string CreateService(PairedMachine machine, string kind = "service")
     {
         string folder = Directory.CreateDirectory(Path.Combine(machine.Folder, "service")).FullName;
         File.WriteAllText(Path.Combine(folder, "Sample.dll"), "an assembly");
         File.WriteAllText(Path.Combine(folder, "Sample.runtimeconfig.json"), """{ "runtimeOptions": { "framework": { "name": "Microsoft.NETCore.App", "version": "11.0.0" } } }""");
         File.WriteAllText(Path.Combine(folder, "Sample.deps.json"), """{ "targets": { ".NETCoreApp,Version=v11.0": { "Sample/1.0.0": { "runtime": { "Sample.dll": {} } } } }, "libraries": { "Sample/1.0.0": {} } }""");
-        File.WriteAllText(Path.Combine(folder, "service.json"), """{ "format": 1, "id": "test.sample", "version": "1.0.0", "entry": "Sample.dll", "start": "boot" }""");
+        File.WriteAllText(Path.Combine(folder, "service.json"), $$"""{ "format": 1, "kind": "{{kind}}", "id": "test.sample", "version": "1.0.0", "entry": "Sample.dll", "start": "{{(kind == "app" ? "demand" : "boot")}}" }""");
         return folder;
     }
 }

@@ -30,6 +30,13 @@ public interface ISelfHost
     [RequiresPermission("change", PermissionLevel.Development)]
     [Deadline(900)]
     Task<RebuildResult> RebuildAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Compiles a small program with the SDK of the machine, and runs it. It needs no source and changes nothing, so it tells whether <see cref="RebuildAsync"/> fails because of the SDK. It waits until a build has ended.</summary>
+    /// <param name="cancellationToken">Cancels the test.</param>
+    /// <returns>What happened.</returns>
+    [RequiresPermission("change", PermissionLevel.Development)]
+    [Deadline(900)]
+    Task<SdkTestResult> TestSdkAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>What a build on the machine did.</summary>
@@ -39,9 +46,16 @@ public interface ISelfHost
 /// <param name="Output">The end of the output of the build: at most 16 KiB, and less when they do not fit into one message.</param>
 public sealed record RebuildResult(bool Succeeded, string? Generation, TimeSpan Duration, string Output);
 
+/// <summary>What <see cref="ISelfHost.TestSdkAsync"/> has found.</summary>
+/// <param name="Succeeded">Whether the program was compiled and has run.</param>
+/// <param name="Duration">How long it took.</param>
+/// <param name="Output">The end of what the SDK and the program have written, as in <see cref="RebuildResult.Output"/>.</param>
+public sealed record SdkTestResult(bool Succeeded, TimeSpan Duration, string Output);
+
 /// <summary>The types of <see cref="ISelfHost"/>.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(DeployedFile))]
 [JsonSerializable(typeof(DeployedFile[]))]
 [JsonSerializable(typeof(RebuildResult))]
+[JsonSerializable(typeof(SdkTestResult))]
 public sealed partial class SelfHostJson : JsonSerializerContext;

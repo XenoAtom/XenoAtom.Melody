@@ -760,12 +760,24 @@ public sealed class ServiceSandboxTests
     {
         MakeDevice("/dev/dri/card7", 27);
         MakeDevice("/dev/dri/renderD135", 98);
+        Shell("modprobe vgem");
         try
         {
+            string gpu = Shell("readlink -f /sys/class/drm/renderD*/device");
+            string[] forAll = ["/usr/share/vulkan/icd.d", "/sys/dev/char", $"{gpu}/uevent"], forDisplay = ["/sys/class/drm", "/sys/devices/virtual"];
             using (Service service = Start(new() { Devices = [new() { Class = "gpu", ReadWrite = true }] }))
             {
                 Assert.AreEqual(Allowed, service.Ask("open /dev/dri/renderD135 2"));
                 Assert.AreEqual(Denied, service.Ask("open /dev/dri/card7 0"));
+                foreach (string path in forAll) Assert.AreEqual(Allowed, service.Ask($"open {path} 0"), path);
+                foreach (string path in forDisplay) Assert.AreEqual(NotFound, service.Ask($"open {path} 0"), path);
+                Assert.AreNotEqual(Allowed, service.Ask($"open {gpu}/uevent {WriteOnly}"));
+            }
+
+            using (Service service = Start(new() { Devices = [new() { Class = "display", ReadWrite = true }] }))
+            {
+                foreach (string path in forAll.Concat(forDisplay)) Assert.AreEqual(Allowed, service.Ask($"open {path} 0"), path);
+                Assert.AreNotEqual(Allowed, service.Ask($"open {gpu}/uevent {WriteOnly}"));
             }
 
             using (Service service = Start(new() { Devices = [new() { Class = "gpu", ReadWrite = true }, new() { Class = "display", ReadWrite = true }] }))
@@ -777,7 +789,7 @@ public sealed class ServiceSandboxTests
             Assert.ThrowsExactly<ArgumentException>(() => Start(new() { Devices = [new() { Class = "gpu" }] }));
             Assert.ThrowsExactly<ArgumentException>(() => Start(new() { Devices = [new() { Class = "gpu", ReadWrite = true }, new() { Class = "display" }] }));
         }
-        finally { Shell("rm -f /dev/dri/card7 /dev/dri/renderD135"); }
+        finally { Shell("rm -f /dev/dri/card7 /dev/dri/renderD135 && rmmod vgem"); }
     }
 
     [TestMethod]

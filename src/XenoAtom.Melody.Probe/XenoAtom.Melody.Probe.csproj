@@ -8,5 +8,9 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="../XenoAtom.Melody.Contracts/XenoAtom.Melody.Contracts.csproj" />
+  </ItemGroup>
+
   <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.targets" />
 </Project>

@@ -193,14 +193,12 @@ public sealed class DevWorkflowTests
     }
 
     [TestMethod]
-    public void MelodySharedFrameworkPacker_PacksLayeredSharedFrameworkAndTrimsSystemAndDemoApp()
+    public void MelodySharedFrameworkPacker_PacksLayeredSharedFrameworkAndTrimsSystem()
     {
         AuditRegressionTests.WithDirectory(root =>
         {
             var sysDir = Path.Combine(root, "system");
-            var appDir = Path.Combine(root, "demoapp");
             Directory.CreateDirectory(sysDir);
-            Directory.CreateDirectory(appDir);
 
             // Synthetic System publish directory
             File.WriteAllBytes(Path.Combine(sysDir, "XenoAtom.Melody.System.dll"), [1, 2, 3]);
@@ -226,37 +224,6 @@ public sealed class DevWorkflowTests
                     "XenoAtom.Melody.System/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
                     "XenoAtom.Linux/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
                     "XenoAtom.Melody/1.0.0": { "type": "project", "serviceable": false, "sha512": "" }
-                  }
-                }
-                """);
-
-            // Synthetic DemoApp publish directory (with an app-private third-party library + non-doc XML config that must be retained!)
-            File.WriteAllBytes(Path.Combine(appDir, "XenoAtom.Melody.DemoApp.dll"), [10, 11]);
-            File.WriteAllBytes(Path.Combine(appDir, "XenoAtom.Melody.DemoApp"), [0x7F, (byte)'E', (byte)'L', (byte)'F']);
-            File.WriteAllBytes(Path.Combine(appDir, "XenoAtom.Linux.dll"), [4, 5]);
-            File.WriteAllBytes(Path.Combine(appDir, "XenoAtom.Melody.dll"), [6, 7]);
-            File.WriteAllBytes(Path.Combine(appDir, "MyAppPrivateLib.dll"), [42]);
-            File.WriteAllBytes(Path.Combine(appDir, "MyAppPrivateLib.xml"), [99]); // paired XML doc -> stripped
-            File.WriteAllText(Path.Combine(appDir, "settings.xml"), "<settings/>"); // app data XML -> preserved!
-            File.WriteAllText(Path.Combine(appDir, "XenoAtom.Melody.DemoApp.runtimeconfig.json"),
-                """{"runtimeOptions":{"tfm":"net11.0","framework":{"name":"Microsoft.NETCore.App","version":"11.0.0"}}}""");
-            File.WriteAllText(Path.Combine(appDir, "XenoAtom.Melody.DemoApp.deps.json"),
-                """
-                {
-                  "runtimeTarget": { "name": ".NETCoreApp,Version=v11.0/linux-musl-x64", "signature": "" },
-                  "targets": {
-                    ".NETCoreApp,Version=v11.0/linux-musl-x64": {
-                      "XenoAtom.Melody.DemoApp/1.0.0": { "dependencies": { "XenoAtom.Melody": "1.0.0", "MyAppPrivateLib": "2.0.0" }, "runtime": { "XenoAtom.Melody.DemoApp.dll": {} } },
-                      "XenoAtom.Linux/1.0.0": { "runtime": { "XenoAtom.Linux.dll": {} } },
-                      "XenoAtom.Melody/1.0.0": { "runtime": { "XenoAtom.Melody.dll": {} } },
-                      "MyAppPrivateLib/2.0.0": { "runtime": { "lib/net11.0/MyAppPrivateLib.dll": { "localPath": "MyAppPrivateLib.dll" } } }
-                    }
-                  },
-                  "libraries": {
-                    "XenoAtom.Melody.DemoApp/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
-                    "XenoAtom.Linux/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
-                    "XenoAtom.Melody/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
-                    "MyAppPrivateLib/2.0.0": { "type": "package", "serviceable": true, "sha512": "" }
                   }
                 }
                 """);
@@ -296,36 +263,6 @@ public sealed class DevWorkflowTests
                     $"/melody/bin/gen-{genId}/policy.json",
                 },
                 sysPack.PackedFiles.ToArray());
-
-            var appPack = XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.PackFrameworkDependentModule(
-                initramfs,
-                appDir,
-                "/melody/apps/melody.demo",
-                "XenoAtom.Melody.DemoApp.dll",
-                fw,
-                new XenoAtom.Melody.Builder.Runtime.MelodyAppPackageSpec("melody.demo", "0.1.0", "XenoAtom.Melody.DemoApp.dll", "Demo"),
-                rollForward: "LatestPatch");
-
-            CollectionAssert.AreEquivalent(
-                new[]
-                {
-                    "/melody/apps/melody.demo/MyAppPrivateLib.dll",
-                    "/melody/apps/melody.demo/XenoAtom.Melody.DemoApp.deps.json",
-                    "/melody/apps/melody.demo/XenoAtom.Melody.DemoApp.dll",
-                    "/melody/apps/melody.demo/XenoAtom.Melody.DemoApp.runtimeconfig.json",
-                    "/melody/apps/melody.demo/melody-app.json",
-                    "/melody/apps/melody.demo/settings.xml",
-                },
-                appPack.PackedFiles.ToArray());
-
-            // Verify DemoApp runtimeconfig targets XenoAtom.Melody.App and deps retains MyAppPrivateLib while dropping shared OS DLLs.
-            var appRcText = System.Text.Encoding.UTF8.GetString((byte[])((UnixFile)initramfs.FileSystem.GetEntry("/melody/apps/melody.demo/XenoAtom.Melody.DemoApp.runtimeconfig.json")).Content.Data!);
-            StringAssert.Contains(appRcText, "\"XenoAtom.Melody.App\"");
-            StringAssert.Contains(appRcText, "\"rollForward\": \"LatestPatch\"");
-            var appDepsText = System.Text.Encoding.UTF8.GetString((byte[])((UnixFile)initramfs.FileSystem.GetEntry("/melody/apps/melody.demo/XenoAtom.Melody.DemoApp.deps.json")).Content.Data!);
-            StringAssert.Contains(appDepsText, "MyAppPrivateLib.dll");
-            Assert.IsFalse(appDepsText.Contains("XenoAtom.Melody.dll", StringComparison.Ordinal));
-            Assert.IsFalse(appDepsText.Contains("XenoAtom.Linux.dll", StringComparison.Ordinal));
         });
     }
 
@@ -354,31 +291,19 @@ public sealed class DevWorkflowTests
 
             var fw = XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.PackSharedFramework(initramfs, sysDir, "linux-musl-x64");
 
-            // M2: Conflicting SHA-256 on same-named shared DLL must throw InvalidDataException and not mutate initramfs!
+            // M2: Conflicting SHA-256 on same-named shared DLL must throw InvalidDataException!
             File.WriteAllBytes(Path.Combine(appDir, "MyApp.dll"), [1, 2]);
             File.WriteAllBytes(Path.Combine(appDir, "XenoAtom.Melody.dll"), [99, 99, 99]); // differs from [10,20,30]!
             File.WriteAllText(Path.Combine(appDir, "MyApp.runtimeconfig.json"),
                 """{"runtimeOptions":{"tfm":"net11.0","framework":{"name":"Microsoft.NETCore.App","version":"11.0.0"}}}""");
             File.WriteAllText(Path.Combine(appDir, "MyApp.deps.json"), """{"targets":{},"libraries":{}}""");
 
-            Assert.ThrowsExactly<InvalidDataException>(() =>
-                XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.PackFrameworkDependentModule(
-                    initramfs, appDir, "/melody/apps/conflict", "MyApp.dll", fw));
-            Assert.IsFalse(initramfs.FileSystem.TryGetEntry("/melody/apps/conflict/MyApp.dll", out _));
+            Assert.ThrowsExactly<InvalidDataException>(() => Runtime.MelodySharedFrameworkPacker.ReadProgram(appDir, "MyApp.dll", fw));
 
-            // M3: Entry colliding with shared framework, manifest EntryAssembly mismatch, or missing .deps.json must throw!
-            Assert.ThrowsExactly<InvalidDataException>(() =>
-                XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.PackFrameworkDependentModule(
-                    initramfs, appDir, "/melody/apps/collide", "XenoAtom.Melody.dll", fw));
-            Assert.ThrowsExactly<InvalidDataException>(() =>
-                XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.PackFrameworkDependentModule(
-                    initramfs, appDir, "/melody/apps/mismatch", "MyApp.dll", fw,
-                    new XenoAtom.Melody.Builder.Runtime.MelodyAppPackageSpec("mismatch", "1.0.0", "Other.dll")));
-
+            // M3: Entry colliding with shared framework or missing .deps.json must throw!
+            Assert.ThrowsExactly<InvalidDataException>(() => Runtime.MelodySharedFrameworkPacker.ReadProgram(appDir, "XenoAtom.Melody.dll", fw));
             File.Delete(Path.Combine(appDir, "MyApp.deps.json"));
-            Assert.ThrowsExactly<InvalidDataException>(() =>
-                XenoAtom.Melody.Builder.Runtime.MelodySharedFrameworkPacker.PackFrameworkDependentModule(
-                    initramfs, appDir, "/melody/apps/incomplete", "MyApp.dll", fw));
+            Assert.ThrowsExactly<InvalidDataException>(() => Runtime.MelodySharedFrameworkPacker.ReadProgram(appDir, "MyApp.dll", fw));
         });
     }
 
@@ -520,21 +445,16 @@ public sealed class DevWorkflowTests
             new() { Name = "musl" },
             new() { Name = "mesa-vulkan-swrast" },
             new() { Name = "mesa-vulkan-virtio" },
-            new() { Name = "mesa-dri-gallium" },
             new() { Name = "mesa-vulkan-intel" },
             new() { Name = "mesa-vulkan-ati" },
             new() { Name = "mesa-vulkan-nouveau" },
         };
 
-        var swNames = MelodyDevOrchestrator.FilterPackagesForImageProfile(packages, includeHardwareGpuSupport: false, QemuGpuMode.Software)
+        var vmNames = MelodyDevOrchestrator.FilterPackagesForImageProfile(packages, includeHardwareGpuSupport: false)
             .Select(static p => p.Name).ToArray();
-        CollectionAssert.AreEquivalent(new[] { "musl", "mesa-vulkan-swrast", "mesa-vulkan-virtio" }, swNames);
+        CollectionAssert.AreEquivalent(new[] { "musl", "mesa-vulkan-swrast", "mesa-vulkan-virtio" }, vmNames);
 
-        var venusNames = MelodyDevOrchestrator.FilterPackagesForImageProfile(packages, includeHardwareGpuSupport: false, QemuGpuMode.Venus)
-            .Select(static p => p.Name).ToArray();
-        CollectionAssert.AreEquivalent(new[] { "musl", "mesa-vulkan-swrast", "mesa-vulkan-virtio", "mesa-dri-gallium" }, venusNames);
-
-        var hwNames = MelodyDevOrchestrator.FilterPackagesForImageProfile(packages, includeHardwareGpuSupport: true, QemuGpuMode.Software)
+        var hwNames = MelodyDevOrchestrator.FilterPackagesForImageProfile(packages, includeHardwareGpuSupport: true)
             .Select(static p => p.Name).ToArray();
         Assert.AreEqual(packages.Count, hwNames.Length);
 

@@ -14,89 +14,43 @@ namespace XenoAtom.Melody.Services;
 /// The life of one service, from the start that System asks for to its end. <see cref="MelodyHost"/> and the tests use the same class.
 /// </summary>
 /// <remarks>Everything runs on the loop, except what is marked.</remarks>
-internal sealed class ServiceHost : IMelodyProcess
+internal sealed class ServiceHost : ProcessHost
 {
     /// <summary>How long a stop waits for calls and for work in the background after their tokens are cancelled.</summary>
     private static readonly TimeSpan s_stopTimeout = TimeSpan.FromSeconds(2);
 
-    private readonly JsonRpcConnection _control;
-    private readonly CancellationTokenSource _stopping = new();
-    private readonly TaskCompletionSource<Exception?> _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Dictionary<JsonRpcConnection, Task> _clients = [];
-    private MelodyClient? _client;
     private object? _instance;
     private Task? _started;
     private Task? _stopped;
-    private bool _isDevelopment;
     private bool _isReady;
-    private bool _isEnding;
 
     // Any thread can use these, under the lock.
     private readonly Lock _gate = new();
     private readonly HashSet<Task> _background = [];
-    private readonly Dictionary<string, OwnedFd> _descriptors = [];
 
-    /// <summary>Creates the host. It does nothing before <see cref="Start"/>.</summary>
+    /// <summary>Creates the host. It does nothing before <see cref="ProcessHost.Start"/>.</summary>
     /// <param name="service">The generated code of the service.</param>
-    /// <param name="loop">The loop for the service. The caller ends it after <see cref="Ended"/>.</param>
+    /// <param name="loop">The loop for the service. The caller ends it after <see cref="ProcessHost.Ended"/>.</param>
     /// <param name="control">The connection to System.</param>
     /// <param name="platform">The machine, or a test.</param>
-    internal ServiceHost(MelodyServiceInfo service, ServiceLoop loop, IJsonRpcTransport control, ServicePlatform platform)
-    {
-        Service = service;
-        Loop = loop;
-        Platform = platform;
-        Time = platform.GetTime(loop);
-        Stopping = _stopping.Token;
-        loop.OnFailure = exception => Fail("An exception that nobody has caught ends the service.", exception);
-        _control = new JsonRpcConnection(control, new JsonRpcOptions { Context = loop, IsTracingEnabled = false, OnFailure = OnCallFailed });
-        _control.Serve<IMelodyProcess>(this);
-        System = _control.GetClient<IMelodySystem>();
-    }
+    internal ServiceHost(MelodyServiceInfo service, ServiceLoop loop, IJsonRpcTransport control, ServicePlatform platform) : base(loop, control, platform) => Service = service;
 
     internal MelodyServiceInfo Service { get; }
 
-    internal ServiceLoop Loop { get; }
+    internal override string Id => Service.Id;
 
-    internal ServicePlatform Platform { get; }
+    private protected override bool HasStopped => _stopped is { IsCompletedSuccessfully: true };
 
-    internal TimeProvider Time { get; }
-
-    internal IMelodySystem System { get; }
-
-    internal CancellationToken Stopping { get; }
-
-    /// <summary>Gets the access to other services. It exists since the start.</summary>
-    internal MelodyClient Client => _client ?? throw new InvalidOperationException("The service has not started.");
-
-    /// <summary>Gets a task that ends when all connections are closed. Its result is <see langword="null"/> after a stop, or why the service has failed.</summary>
-    internal Task<Exception?> Ended => _ended.Task;
-
-    /// <summary>Begins to listen to System. From any thread.</summary>
-    internal void Start()
+    public override Task StartAsync(StartInfo info, CancellationToken cancellationToken)
     {
-        _control.Closed.UnsafeRegister(static state =>
-        {
-            var host = (ServiceHost)state!;
-            host.Loop.Post(static state => ((ServiceHost)state!).OnControlClosed(), host);
-        }, this);
-        _control.Start();
-    }
-
-    public Task StartAsync(StartInfo info, CancellationToken cancellationToken)
-    {
-        if (_started is not null || _isEnding || _stopped is not null)
-        {
-            foreach (NamedDescriptor descriptor in info.Descriptors) descriptor.Descriptor.Dispose();
-            throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "A process starts its service only once.");
-        }
-
+        if (_started is not null || IsEnding || _stopped is not null) throw RefuseStart(info);
         _started = StartServiceAsync(info, cancellationToken);
         _ = EndAfterFailedStartAsync(_started);
         return _started;
     }
 
-    public async Task AcceptAsync(string contract, int version, ServiceCaller caller, OwnedFd connection, CancellationToken cancellationToken)
+    public override async Task AcceptAsync(string contract, int version, ServiceCaller caller, OwnedFd connection, CancellationToken cancellationToken)
     {
         IJsonRpcTransport transport = Platform.CreateTransport(Loop, connection, GetMaxAttachments(contract, version));
         var client = new JsonRpcConnection(transport, new JsonRpcOptions
@@ -104,15 +58,16 @@ internal sealed class ServiceHost : IMelodyProcess
             Context = Loop,
             State = caller,
             Authorize = static authorization => ((ServiceCaller)authorization.Connection.State!).HasPermission(authorization.Permission),
-            IsTracingEnabled = _isDevelopment,
+            IsTracingEnabled = IsDevelopment,
 
             // One client can have 128 connections and read none of them. The answers that wait must fit into the memory of the service.
             MaxQueuedBytes = 256 * 1024,
             TimeProvider = Time,
             OnFailure = OnCallFailed,
+            CreateObjectPair = () => Platform.CreateObjectPair(Loop),
         });
 
-        if (!_isReady || _stopped is not null || _isEnding)
+        if (!_isReady || _stopped is not null || IsEnding)
         {
             // Without a reason, the calls of the client go to the next process.
             await client.CloseAsync();
@@ -128,21 +83,12 @@ internal sealed class ServiceHost : IMelodyProcess
             // Its first call can already be there. It is not a part of this one, so it gets a turn of its own, unless the service stops before.
             Loop.Post(_ =>
             {
-                if (_stopped is null && !_isEnding) client.Start();
+                if (_stopped is null && !IsEnding) client.Start();
             }, null);
         }
     }
 
-    public Task PingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-
-    public Task SetLogLevelAsync(string logger, string level, CancellationToken cancellationToken)
-    {
-        if (!Enum.TryParse(level, ignoreCase: true, out LogLevel value) || !Enum.IsDefined(value)) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"'{level}' is not a level of the log.");
-        Platform.SetLogLevel(logger, value);
-        return Task.CompletedTask;
-    }
-
-    public Task StopAsync(CancellationToken cancellationToken)
+    public override Task StopAsync(CancellationToken cancellationToken)
     {
         if (_stopped is null)
         {
@@ -152,17 +98,10 @@ internal sealed class ServiceHost : IMelodyProcess
         return _stopped;
     }
 
-    /// <summary>For <see cref="MelodyClient"/>, from any thread.</summary>
-    internal Task OpenAsync(JsonRpcContractInfo contract, OwnedFd other) => System.OpenAsync(contract.Name, contract.Version, other, CancellationToken.None);
+    internal override string DescribeMissing(Type type, JsonRpcContractInfo contract) => Platform.DescribeMissing(Id, isApp: false, type, contract);
 
-    /// <summary>For <see cref="MelodyClient"/>, from any thread.</summary>
-    internal JsonRpcOptions CreateClientOptions() => new() { IsTracingEnabled = _isDevelopment, TimeProvider = Time, OnFailure = OnCallFailed };
-
-    /// <summary>From any thread.</summary>
-    internal OwnedFd? TakeDescriptor(string name)
-    {
-        lock (_gate) return _descriptors.Remove(name, out OwnedFd? descriptor) ? descriptor : null;
-    }
+    /// <summary>The connections of a service end with the service.</summary>
+    internal override ValueTask DisposeClientAsync() => ValueTask.CompletedTask;
 
     /// <summary>From any thread.</summary>
     internal void RunInBackground(Func<CancellationToken, Task> work)
@@ -190,28 +129,18 @@ internal sealed class ServiceHost : IMelodyProcess
         }
         catch (Exception exception)
         {
-            if (Stopping.IsCancellationRequested) Platform.Report(Service.Id, LogLevel.Warn, "Work in the background failed while the service stopped.", exception);
+            if (Stopping.IsCancellationRequested) Platform.Report(Id, LogLevel.Warn, "Work in the background failed while the service stopped.", exception);
             else Fail("Work in the background failed.", exception);
         }
     }
 
     private async Task StartServiceAsync(StartInfo info, CancellationToken cancellationToken)
     {
-        lock (_gate)
-        {
-            foreach (NamedDescriptor descriptor in info.Descriptors)
-            {
-                if (_descriptors.Remove(descriptor.Name, out OwnedFd? previous)) previous.Dispose();
-                _descriptors.Add(descriptor.Name, descriptor.Descriptor);
-            }
-        }
-
+        Take(info);
         try
         {
             if (info.Id != Service.Id) throw new InvalidOperationException($"This program is the service '{Service.Id}', and not '{info.Id}'.");
-            _isDevelopment = info.IsDevelopment;
-            if (_isDevelopment) LoopMethods.Follow();
-            _client = new MelodyClient(this, info.Contracts);
+            if (IsDevelopment) LoopMethods.Follow();
             _instance = Platform.CreateService(Service, new ServiceContext(this, info));
             if (_instance is IServiceStart service)
             {
@@ -226,7 +155,7 @@ internal sealed class ServiceHost : IMelodyProcess
         }
         catch (Exception exception)
         {
-            Platform.Report(Service.Id, LogLevel.Fatal, "The service cannot start.", exception);
+            Platform.Report(Id, LogLevel.Fatal, "The service cannot start.", exception);
             throw new JsonRpcException(ServiceErrorCodes.StartFailed, exception.Message, exception);
         }
 
@@ -265,7 +194,7 @@ internal sealed class ServiceHost : IMelodyProcess
         }
         catch (Exception exception)
         {
-            Platform.Report(Service.Id, LogLevel.Error, "The service failed while it stopped.", exception);
+            Platform.Report(Id, LogLevel.Error, "The service failed while it stopped.", exception);
             throw new JsonRpcException(ServiceErrorCodes.Failed, exception.Message, exception);
         }
     }
@@ -281,7 +210,7 @@ internal sealed class ServiceHost : IMelodyProcess
         using var isOver = new CancellationTokenSource();
         if (await Task.WhenAny(all, Task.Delay(s_stopTimeout, Loop.Time, isOver.Token)) != all)
         {
-            Platform.Report(Service.Id, LogLevel.Warn, $"Something still runs {s_stopTimeout.TotalSeconds:0} seconds after its {nameof(CancellationToken)} was cancelled. The service stops without waiting for it.");
+            Platform.Report(Id, LogLevel.Warn, $"Something still runs {s_stopTimeout.TotalSeconds:0} seconds after its {nameof(CancellationToken)} was cancelled. The service stops without waiting for it.");
         }
         await isOver.CancelAsync();
     }
@@ -301,13 +230,6 @@ internal sealed class ServiceHost : IMelodyProcess
         await EndAsync(failure, null);
     }
 
-    /// <summary>Waits until the answer of a method that has just ended is on its way. The connection writes it on the loop, at the latest with the next callback.</summary>
-    private static async Task WaitForAnswerAsync()
-    {
-        await Task.Yield();
-        await Task.Yield();
-    }
-
     private async Task ForgetAfterEndAsync(JsonRpcConnection client)
     {
         try
@@ -321,52 +243,7 @@ internal sealed class ServiceHost : IMelodyProcess
         _clients.Remove(client);
     }
 
-    private void OnControlClosed()
-    {
-        // After a stop, System can be faster than this side.
-        bool isExpected = _stopped is { IsCompletedSuccessfully: true };
-        _ = EndAsync(isExpected ? null : new InvalidOperationException("The connection to System has ended."), null);
-    }
-
-    /// <summary>Ends the service because of an exception. From any thread.</summary>
-    private void Fail(string message, Exception exception)
-    {
-        Platform.Report(Service.Id, LogLevel.Fatal, message, exception);
-        Loop.Post(_ => _ = EndAsync(exception, new JsonRpcException(ServiceErrorCodes.Failed, exception.Message)), null);
-    }
-
-    /// <summary>Closes everything at once. The first reason counts.</summary>
-    private async Task EndAsync(Exception? failure, JsonRpcException? reason)
-    {
-        if (_isEnding) return;
-        _isEnding = true;
-        CancelStopping();
-
-        // All at the same time: a side that does not read holds its connection for up to one second.
-        List<Task> closed = [_control.CloseAsync(reason).AsTask()];
-        foreach (JsonRpcConnection client in _clients.Keys.ToArray()) closed.Add(client.CloseAsync().AsTask());
-        if (_client is not null) closed.Add(_client.CloseAsync());
-        await Task.WhenAll(closed);
-
-        lock (_gate)
-        {
-            foreach (OwnedFd descriptor in _descriptors.Values) descriptor.Dispose();
-            _descriptors.Clear();
-        }
-        _ended.TrySetResult(failure);
-    }
-
-    private void CancelStopping()
-    {
-        try
-        {
-            _stopping.Cancel();
-        }
-        catch (AggregateException exception)
-        {
-            Platform.Report(Service.Id, LogLevel.Error, "Code that waits for the stop of the service failed.", exception);
-        }
-    }
+    private protected override IEnumerable<Task> CloseClients() => _clients.Keys.ToArray().Select(static client => client.CloseAsync().AsTask());
 
     private int GetMaxAttachments(string contract, int version)
     {
@@ -377,9 +254,6 @@ internal sealed class ServiceHost : IMelodyProcess
         return 0;
     }
 
-    private void OnCallFailed(JsonRpcFailure failure) =>
-        Platform.Report(Service.Id, LogLevel.Error, $"{failure.Method?.Name ?? "A connection"} failed with an unexpected exception, reference {failure.Reference}.", failure.Exception);
-
     private void OnBlocked(TimeSpan time, string? method) =>
-        Platform.Report(Service.Id, LogLevel.Warn, $"{method ?? "Something"} blocked the service for {time.TotalMilliseconds:0} ms. Nothing else ran meanwhile. Give long work to Task.Run.");
+        Platform.Report(Id, LogLevel.Warn, $"{method ?? "Something"} blocked the service for {time.TotalMilliseconds:0} ms. Nothing else ran meanwhile. Give long work to Task.Run.");
 }

@@ -84,7 +84,7 @@ internal sealed class DeploymentFolders : IDisposable
             manifest.Files[BootPlan.FileName] = others[0].Sha256;
         }
         change?.Invoke(manifest);
-        DeployedFile description = Store(MelodySharedFrameworkInfo.GenerationManifestFileName, JsonSerializer.Serialize(manifest, MelodyAppManifestJsonContext.Default.MelodyGenerationManifest));
+        DeployedFile description = Store(MelodySharedFrameworkInfo.GenerationManifestFileName, JsonSerializer.Serialize(manifest, MelodyGenerationManifestJsonContext.Default.MelodyGenerationManifest));
         return new DeploymentRequest(DeploymentKind.Generation, id,
         [
             .. others.Concat([system, service, description]).Select(file => file with { Path = $"bin/gen-{id}/{file.Path}" }),

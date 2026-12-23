@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
-    What the image of Melody contains: its services here, and its targets and grants in Image.cs. The builder reads both and packs the services.
+    What the image of Melody contains: its services and apps here, and its targets and grants in Image.cs. The builder reads both and packs the services.
     A product extends this image with a project of its own, which has IsMelodyImage too and references this one, and gives its path to the option image-project of the builder.
   -->
   <PropertyGroup>
@@ -17,6 +17,10 @@
     <MelodyService Include="..\XenoAtom.Melody.NetworkService\XenoAtom.Melody.NetworkService.csproj" />
     <MelodyService Include="..\XenoAtom.Melody.TimeService\XenoAtom.Melody.TimeService.csproj" />
     <MelodyService Include="..\XenoAtom.Melody.UpdateService\XenoAtom.Melody.UpdateService.csproj" />
+    <MelodyService Include="..\XenoAtom.Melody.DisplayService\XenoAtom.Melody.DisplayService.csproj" />
+    <MelodyService Include="..\XenoAtom.Melody.InputService\XenoAtom.Melody.InputService.csproj" />
+    <MelodyApp Include="..\XenoAtom.Melody.Dashboard\XenoAtom.Melody.Dashboard.csproj" />
+    <MelodyApp Include="..\XenoAtom.Melody.DemoApp\XenoAtom.Melody.DemoApp.csproj" />
   </ItemGroup>
 
   <ItemGroup>

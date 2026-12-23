@@ -118,7 +118,6 @@ public sealed class InitramfsBuilder
         "/usr/lib",
         "/mnt/os",
         "/melody",
-        "/melody/apps",
     ];
 
     // The image is read-only, and melody.network learns the name servers from the network.

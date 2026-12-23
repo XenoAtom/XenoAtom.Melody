@@ -6,6 +6,7 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -14,6 +15,7 @@ using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
+using XenoAtom.Melody.Contracts;
 using SocketType = System.Net.Sockets.SocketType;
 
 namespace XenoAtom.Melody.Probe;
@@ -70,6 +72,7 @@ public static partial class ProbeActions
                 case "open": return await OpenAsync(context.Loop, argument, call: null, cancellationToken);
                 // Without the type of the contract: with it, the SDK would write into service.json that the probe asks for the permission.
                 case "stop-service": return await OpenAsync(context.Loop, "melody.services 1", connection => new JsonRpcDynamicClient(connection).CallAsync(new JsonRpcDynamicMethod("melody.services/stop"), JsonElement.Parse(new JsonObject { ["service"] = argument }.ToJsonString()), cancellationToken), cancellationToken);
+                case "capture": return await OpenAsync(context.Loop, "melody.display 1", connection => new JsonRpcDynamicClient(connection).CallAsync(new JsonRpcDynamicMethod("melody.display/capture"), JsonElement.Parse("{}"), cancellationToken), cancellationToken);
                 default: throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"The probe does not know '{action}'.");
             }
             return "allowed";
@@ -78,6 +81,21 @@ public static partial class ProbeActions
         {
             return $"refused: {(exception is SocketException socket ? $"{socket.SocketErrorCode}: " : "")}{exception.Message}";
         }
+    }
+
+    /// <summary>Reads a picture from its file.</summary>
+    public static ProbePicture Describe(CapturedImage image)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var line = new byte[image.Stride];
+        var colors = new byte[image.Width * 3];
+        for (int y = 0; y < image.Height; y++)
+        {
+            using (FdPin file = image.Pixels.Pin()) LinuxIO.PRead(file.Fd, line, (long)y * image.Stride).ThrowIfError("read the picture");
+            for (int x = 0; x < image.Width; x++) (colors[x * 3], colors[x * 3 + 1], colors[x * 3 + 2]) = (line[x * 4 + 2], line[x * 4 + 1], line[x * 4]); // Blue is the first byte
+            hash.AppendData(colors);
+        }
+        return new ProbePicture(image.Width, image.Height, Convert.ToHexString(hash.GetHashAndReset()));
     }
 
     /// <summary>Sends a message to System over descriptor 3, beside the library.</summary>

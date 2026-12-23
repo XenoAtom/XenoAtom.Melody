@@ -1,0 +1,360 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.Linux;
+using XenoAtom.Logging;
+using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Graphics.Surfaces;
+
+namespace XenoAtom.Melody.DisplayService;
+
+/// <summary>
+/// Shows the surfaces of the apps. One surface fills the screen and has the focus. It gets the keys and the pointer as soon as the screen shows it, and no other app sees them.
+/// </summary>
+/// <remarks>
+/// <para>Everything that comes from an app can be wrong on purpose. <see cref="SurfaceTable"/> checks and counts it, and what an app does wrong only ends its own surface.</para>
+/// <para>After a crash, the picture stays on the screen, because System has a copy of the card. The next process takes it, and the apps create their surfaces again.</para>
+/// </remarks>
+[MelodyService("melody.display", Start = ServiceStart.Boot)]
+[WaitFor("devices.ready")]
+[UseDevice("display", ReadWrite = true)]
+[UseSetting(WaySetting, "'copy': the CPU copies each image, and the display uses no GPU. Without it, the display chooses the fastest way.")]
+internal sealed class DisplayService : IDisplay, IServiceStart
+{
+    internal const string WaySetting = "way";
+
+    /// <summary>How long the app that was in front has to come back after a crash of the display. The others wait behind it.</summary>
+    internal static readonly TimeSpan ReturnTime = TimeSpan.FromSeconds(2);
+
+    private const int MaxTitleLength = 200;
+    private const string CardName = "card";
+    private const string OrderName = "order";
+
+    private readonly ServiceContext _context;
+    private readonly IInput _input;
+    private readonly IDevices _devices;
+    private readonly DisplayMachine _machine;
+    private readonly SurfaceTable _table;
+    private readonly SurfaceStack<Surface> _stack;
+    private readonly InputRouter _router;
+    private readonly Presenter _presenter;
+    private readonly List<Surface> _surfaces = [];
+    private readonly Watched<ScreenInfo[]> _screens = new([]);
+    private readonly Watched<string> _order;
+    private readonly TaskCompletionSource _hasLooked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly SemaphoreSlim _capture = new(1), _preparation = new(1);
+    private DisplayCard? _card;
+    private string? _state;
+    private int _lastId;
+
+    public DisplayService(ServiceContext context, IInput input, IDevices devices) : this(context, input, devices, new DrmMachine(context))
+    {
+    }
+
+    private DisplayService(ServiceContext context, IInput input, IDevices devices, DisplayMachine machine)
+    {
+        (_context, _input, _devices, _machine) = (context, input, devices, machine);
+        _table = new SurfaceTable(new SurfaceLimits(), _machine.Inspect);
+        using (OwnedFd? order = context.TakeDescriptor(OrderName)) _order = new Watched<string>(order is null ? "" : _machine.ReadFile(order));
+        _stack = new SurfaceStack<Surface>(_order.Value.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+        _router = new InputRouter { OnNextSurface = ShowNextSurface, OnPointerMoved = OnPointerMoved };
+        _presenter = new Presenter(context, _stack) { GetPointer = () => _router.Pointer, OnCardChanged = OnCardChanged, OnShown = OnShown };
+    }
+
+    internal Logger Log => _context.Log;
+
+    /// <summary>Creates the service with other cards, for a test.</summary>
+    internal static DisplayService Create(ServiceContext context, IInput input, IDevices devices, DisplayMachine machine) => new(context, input, devices, machine);
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        _context.RunInBackground(_presenter.RunAsync);
+        _context.RunInBackground(WatchCardsAsync);
+        _context.RunInBackground(ReadInputAsync);
+        _context.RunInBackground(KeepOrderAsync);
+        if (_stack.IsWaiting) _context.RunInBackground(StopWaitingAsync);
+        return Task.CompletedTask;
+    }
+
+    public IAsyncEnumerable<ScreenInfo[]> WatchScreensAsync(CancellationToken cancellationToken) => _screens.WatchAsync(cancellationToken);
+
+    public async Task<ImageFormats> GetFormatsAsync(CancellationToken cancellationToken)
+    {
+        await _hasLooked.Task.WaitAsync(cancellationToken);
+        return _presenter.Card is { } card ? await AskAsync(card.GetFormatsAsync()).WaitAsync(cancellationToken) : new ImageFormats(null, [], [.. SurfaceTable.Formats.ToArray().Select(static format => (uint)format)]);
+    }
+
+    public Task<ISurface> CreateSurfaceAsync(SurfaceOptions options, CancellationToken cancellationToken)
+    {
+        // A member that a client leaves out is null, whatever its type says.
+        string title = options.Title ?? "";
+        if (title.Length > MaxTitleLength) title = title[..MaxTitleLength];
+        ServiceCaller owner = ServiceCaller.Current;
+        var surface = new Surface(this, ++_lastId, owner, title, _table.AddSurface(owner.User));
+        surface.Images.OnFree = image => surface.Notify(new SurfaceEvent(FreeImage: image.Number));
+        if (_presenter.Card?.Screen is { } screen) surface.Notify(new SurfaceEvent(Resized: new SurfaceSize(screen.Width, screen.Height)));
+        surface.Notify(new SurfaceEvent(HasFocus: false));
+        _surfaces.Add(surface);
+        return Task.FromResult<ISurface>(surface);
+    }
+
+    public Task<SurfaceInfo[]> ListSurfacesAsync(CancellationToken cancellationToken) => Task.FromResult<SurfaceInfo[]>(
+    [
+        .. from surface in _stack.Surfaces
+           let image = surface.Images.Newest
+           where image is not null
+           select new SurfaceInfo(surface.Id, surface.App, surface.Title, image.Width, image.Height, _router.HasFocus(surface), surface.ShownImages, surface.LastShown, surface.Way?.ToString()),
+    ]);
+
+    public async Task<CapturedImage> CaptureAsync(int? surface, CancellationToken cancellationToken)
+    {
+        await _hasLooked.Task.WaitAsync(cancellationToken);
+        await _capture.WaitAsync(cancellationToken); // One picture of a large screen has 32 MiB.
+        try
+        {
+            DisplayCard card = _presenter.Card ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "The machine has no screen.");
+            if (surface is { } id)
+            {
+                AppImage image = _stack.Surfaces.FirstOrDefault(item => item.Id == id)?.Images.Newest ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"There is no surface {id} with an image.");
+                return await CopyAsync(card, image, image.Width, image.Height, pointer: null);
+            }
+            ScreenInfo screen = card.Screen ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "The machine has no screen.");
+            return await CopyAsync(card, _presenter.Shown, screen.Width, screen.Height, _router.Pointer);
+        }
+        finally
+        {
+            _capture.Release();
+        }
+
+        static async Task<CapturedImage> CopyAsync(DisplayCard card, AppImage? image, int width, int height, (int X, int Y)? pointer)
+        {
+            image?.Use();
+            try
+            {
+                return await AskAsync(card.CaptureAsync(image, width, height, pointer));
+            }
+            finally
+            {
+                image?.EndUse();
+            }
+        }
+    }
+
+    public async Task<bool> WaitUntilQuietAsync(TimeSpan quiet, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        if (quiet < TimeSpan.Zero || timeout < TimeSpan.Zero) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "A time cannot be negative.");
+        long start = _context.Time.GetTimestamp();
+        while (true)
+        {
+            TimeSpan missing = quiet - _presenter.QuietTime;
+            if (missing <= TimeSpan.Zero) return true;
+            TimeSpan left = timeout - _context.Time.GetElapsedTime(start);
+            if (left <= TimeSpan.Zero) return false;
+
+            // A timer has whole milliseconds.
+            await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(Math.Min(missing.TotalMilliseconds, left.TotalMilliseconds))), _context.Time, cancellationToken);
+        }
+    }
+
+    /// <summary>For <see cref="Surface"/>: makes the images of one call known to the card, which has to be the same one for all of them.</summary>
+    /// <exception cref="JsonRpcException">The display cannot show one of them.</exception>
+    internal async Task PrepareAsync(AppImage[] images, CancellationToken cancellationToken)
+    {
+        if (Array.TrueForAll(images, static image => image.Memory == ImageMemory.SharedMemory)) return;
+        await _hasLooked.Task.WaitAsync(cancellationToken);
+        DisplayCard card = _presenter.Card ?? throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "The machine has no screen, so the display only takes shared memory.");
+        foreach (AppImage image in images)
+        {
+            if (image.Memory == ImageMemory.SharedMemory) continue;
+            string? reason;
+            await _preparation.WaitAsync(cancellationToken); // The next picture waits for one image at most, however many the apps bring.
+            try
+            {
+                reason = await AskAsync(card.PrepareAsync(image));
+            }
+            finally
+            {
+                // A test of the card runs on the loop, so everybody else gets a turn before the next one.
+                await Task.Run(static () => { }, CancellationToken.None);
+                _preparation.Release();
+            }
+            if (card != _presenter.Card) throw CreateCardChanged();
+            if (reason is not null) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, reason);
+        }
+    }
+
+    /// <summary>For <see cref="Surface"/>: waits until an image is finished.</summary>
+    internal ValueTask WaitUntilFinishedAsync(AppImage image, OwnedFd? rendered, CancellationToken cancellationToken) => _machine.WaitUntilFinishedAsync(image, rendered, cancellationToken);
+
+    /// <summary>
+    /// For <see cref="Surface"/>: it has other images, or one of them is finished. A surface is only in the order while it has something to show. Otherwise an app could take back its first image before
+    /// the screen shows it, and be in front of all others with nothing.
+    /// </summary>
+    internal void OnImagesChanged(Surface surface)
+    {
+        bool hasPicture = surface.HasNewImage || surface.Images.Current is not null;
+        if (hasPicture != _stack.Surfaces.Contains(surface))
+        {
+            if (hasPicture) _stack.Add(surface, surface.App);
+            else _stack.Remove(surface);
+            OnOrderChanged();
+        }
+        else if (surface == _stack.Front)
+        {
+            _presenter.OnImage();
+        }
+    }
+
+    /// <summary>For <see cref="Surface"/>: it has ended.</summary>
+    internal void Remove(Surface surface)
+    {
+        _surfaces.Remove(surface);
+        _router.Remove(surface);
+        if (_stack.Remove(surface)) OnOrderChanged();
+    }
+
+    private void ShowNextSurface()
+    {
+        _stack.BringNextToFront();
+        OnOrderChanged();
+    }
+
+    private void OnOrderChanged()
+    {
+        _presenter.Refresh();
+        _order.Value = string.Join('\n', _stack.Apps);
+    }
+
+    /// <summary>From the presenter: the keys go to what somebody sees in front of the screen. A surface that the card cannot show does not get them.</summary>
+    private void OnShown(Surface? surface) => _router.Focus(surface is { HasEnded: false } ? surface : null);
+
+    private void OnPointerMoved()
+    {
+        if (_presenter.Card is not { } card) return;
+        if (card.DrawsPointer) _presenter.Refresh();
+        else if (_router.Pointer is { } pointer) card.MovePointer(pointer.X, pointer.Y);
+    }
+
+    /// <summary>From the presenter, between two pictures.</summary>
+    private void OnCardChanged()
+    {
+        DisplayCard? card = _presenter.Card;
+        if (card != _card)
+        {
+            // Only the card of before knows their images. The apps create their surfaces again, like after a crash.
+            foreach (Surface surface in _surfaces.ToArray())
+            {
+                if (surface.Images.HasGpuMemory) surface.End(CreateCardChanged());
+            }
+            _card = card;
+        }
+
+        string state = card is null ? "There is no card that can show something." : $"The card {card} has {(card.Screen is { } monitor ? $"the screen {monitor.Name} with {monitor.Width} x {monitor.Height} pixels at {monitor.RefreshRate:0.##} Hz" : "no monitor")}.";
+        if (state != _state) Log.Info(state);
+        _state = state;
+
+        ScreenInfo? before = _screens.Value.FirstOrDefault(), screen = card?.Screen;
+        if (screen != before) _screens.Value = screen is null ? [] : [screen];
+        if (screen is null) return;
+        if ((screen.Width, screen.Height) != (before?.Width, before?.Height))
+        {
+            foreach (Surface surface in _surfaces.ToArray()) surface.Notify(new SurfaceEvent(Resized: new SurfaceSize(screen.Width, screen.Height)));
+        }
+        _router.Resize(screen.Width, screen.Height);
+        OnPointerMoved();
+    }
+
+    private async Task WatchCardsAsync(CancellationToken stopping)
+    {
+        OwnedFd? kept = _context.TakeDescriptor(CardName);
+        DisplayCard? card = null;
+        await FollowAsync("devices", token => _devices.WatchAsync("drm", token), LookAsync, stopping);
+
+        async Task LookAsync(DeviceEntry[] devices)
+        {
+            DisplayCard? found = await _machine.FindCardAsync(card, kept);
+            kept = null;
+
+            // Before the first picture, because nothing else keeps it on the screen after a crash.
+            if (found is not null && found != card) await _context.KeepAsync(CardName, found.Descriptor, stopping);
+            card = found;
+            await _presenter.UseAsync(card).WaitAsync(stopping);
+            _hasLooked.TrySetResult();
+        }
+    }
+
+    private Task ReadInputAsync(CancellationToken stopping)
+    {
+        return FollowAsync("keyboards and mice", _input.ReadEventsAsync, Handle, stopping, _router.ReleaseAll); // The next process of their service does not know which keys were down.
+
+        Task Handle(InputEvent happened)
+        {
+            _router.Handle(happened);
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>Reads what another service tells. When that service ends, it is asked again after a pause, and the picture stays meanwhile.</summary>
+    private async Task FollowAsync<T>(string what, Func<CancellationToken, IAsyncEnumerable<T>> read, Func<T, Task> handle, CancellationToken stopping, Action? onEnd = null)
+    {
+        TimeSpan pause = TimeSpan.FromMilliseconds(100);
+        while (true)
+        {
+            try
+            {
+                await foreach (T value in read(stopping))
+                {
+                    await handle(value);
+                    pause = TimeSpan.FromMilliseconds(100);
+                }
+            }
+            catch (JsonRpcException exception)
+            {
+                Log.Warn($"The {what} do not answer: {exception.Message}");
+            }
+
+            onEnd?.Invoke();
+            await Task.Delay(pause, _context.Time, stopping);
+            if (pause < TimeSpan.FromSeconds(10)) pause *= 2;
+        }
+    }
+
+    private async Task KeepOrderAsync(CancellationToken stopping)
+    {
+        await foreach (string order in _order.WatchAsync(stopping))
+        {
+            try
+            {
+                using OwnedFd file = _machine.CreateFile(order);
+                await _context.KeepAsync(OrderName, file, stopping);
+            }
+            catch (LinuxException exception)
+            {
+                Log.Warn($"The order of the apps is not kept for the next start: {exception.Message}");
+            }
+        }
+    }
+
+    private async Task StopWaitingAsync(CancellationToken stopping)
+    {
+        await Task.Delay(ReturnTime, _context.Time, stopping);
+        _stack.StopWaiting();
+        OnOrderChanged();
+    }
+
+    /// <summary>A card can be closed while it still answers.</summary>
+    private static async Task<T> AskAsync<T>(Task<T> answer)
+    {
+        try
+        {
+            return await answer;
+        }
+        catch (ObjectDisposedException)
+        {
+            throw CreateCardChanged();
+        }
+    }
+
+    private static JsonRpcException CreateCardChanged() => new(JsonRpcErrorCodes.Unavailable, "The display has changed to another card. Create the surface again.");
+}

@@ -224,7 +224,7 @@ internal static class ImageFile
 
 /// <summary>The types of <c>boot-plan.json</c> and <c>policy.json</c>. A member that is not known is an error, as in <c>service.json</c>.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-    Converters = [typeof(KebabCaseEnumConverter<ServiceStart>), typeof(KebabCaseEnumConverter<KernelRight>), typeof(KebabCaseEnumConverter<PermissionLevel>)])]
+    Converters = [typeof(KebabCaseEnumConverter<ServiceKind>), typeof(KebabCaseEnumConverter<ServiceStart>), typeof(KebabCaseEnumConverter<KernelRight>), typeof(KebabCaseEnumConverter<PermissionLevel>)])]
 [JsonSerializable(typeof(BootPlan))]
 [JsonSerializable(typeof(ServicePolicy))]
 [JsonSerializable(typeof(ManifestFormat))]

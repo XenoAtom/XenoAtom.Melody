@@ -23,6 +23,9 @@ internal sealed class FakeServices(FakeLog log) : IServices
     /// <summary>Gets the contracts besides the one of System.</summary>
     internal ContractInfo[] Contracts { get; init; } = [];
 
+    /// <summary>Gets or sets the state of <c>test.sample</c>, which exists only while it is deployed, and why it has failed.</summary>
+    internal (ServiceState State, string? Failure)? Sample { get; set; }
+
     internal Action? OnPowerOff { get; init; }
 
     /// <summary>Gets or sets what ends the connection while System stops, before its answer has left. Without it, System answers first.</summary>
@@ -35,6 +38,7 @@ internal sealed class FakeServices(FakeLog log) : IServices
 
     public async Task<ServiceExplanation> ExplainAsync(string service, CancellationToken cancellationToken)
     {
+        if (service == "test.sample" && Sample is { } sample) return new ServiceExplanation(new(service, "1.0.0", sample.State, Since, null, 0), "hand", "test.client", [], 0, sample.Failure, null);
         ServiceStatus status = (await ListAsync(cancellationToken)).FirstOrDefault(status => status.Id == service) ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The image has no service '{service}'.");
         return new ServiceExplanation(status, "demand", "test.client", ["the network"], 2, status.State == ServiceState.Failed ? "It has ended with the signal 6." : null, null);
     }
@@ -43,7 +47,8 @@ internal sealed class FakeServices(FakeLog log) : IServices
     {
         for (int i = 0; ; i++)
         {
-            yield return [new ServiceStatus("test.good", "1.2.3", ServiceState.Ready, Since, i, 0)];
+            ServiceStatus good = new("test.good", "1.2.3", ServiceState.Ready, Since, i, 0);
+            yield return Sample is { } sample ? [good, new ServiceStatus("test.sample", "1.0.0", sample.State, Since, null, 0)] : [good];
             await Task.Delay(1, cancellationToken);
         }
     }

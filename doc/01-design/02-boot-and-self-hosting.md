@@ -7,7 +7,7 @@ By default, Melody ships **prebuilt, verified managed OS assemblies** (`/melody/
 | Stage | Role |
 | :--- | :--- |
 | **PID 1: `Melody.Bootstrap` (`/init`)** | NativeAOT; loads approved prebuilt modules, switches to the read-only root, mounts storage, activates the confirmed generation or [the setup or rescue mode](#setup-and-rescue-mode), reaps orphaned children, handles shutdown |
-| **Stage 2: `Melody.System`** | CoreCLR child referencing `XenoAtom.Melody.App`; broker, service supervision, device/display/input host, confined app launcher (`/melody/apps/<id>/`), development UI, and the opt-in build on the machine. Its PID is not necessarily 2 |
+| **Stage 2: `Melody.System`** | CoreCLR child referencing `XenoAtom.Melody.App`: starts, connects and watches the [services and apps](../02-services/02-service-manager.md), each a confined process, and decides when the machine works and when it ends. It also does the opt-in build on the machine. It draws nothing and reads no device. Its PID is not necessarily 2 |
 
 PID 1's exit panics Linux, which [keeps the kernel log](#failures-of-pid-1) and restarts. NativeAOT may create threads before `Main`; use the same native spawn boundary as CoreCLR.
 
@@ -16,7 +16,7 @@ sequenceDiagram
     participant K as Prebuilt Linux kernel
     participant P as NativeAOT PID 1
     participant S as Melody.System
-    participant A as Confined App (/melody/apps/id)
+    participant A as Services and apps
     K->>P: Execute /init from initramfs
     P->>P: Mount kernel FS, PnP coldplug modules, probe features
     P->>P: Switch to the read-only image or seal the all-in-one initramfs
@@ -28,10 +28,10 @@ sequenceDiagram
     end
     P->>S: Launch confirmed prebuilt generation (via XenoAtom.Melody.App)
     alt Ready before the grace deadline
+        S->>A: Start each one in its sandbox
         S-->>P: alive, every 5 seconds
         S-->>P: ready, when all required services have worked for 30 seconds
         P->>P: Confirm boot record durably
-        S->>A: Spawn confined app reusing /usr/dotnet/shared/XenoAtom.Melody.App
     else Exit, timeout, or repeated failure
         P->>P: Stop generation cgroup, roll back to known-good or start the rescue mode
     end
@@ -67,14 +67,14 @@ PID 1 only loads drivers of the initramfs, and mounts the system image as its ro
 - **Compressed modules preserved verbatim:** `KernelModulePlanner.BuildPackageSet` resolves feature globs plus transitive `modules.dep` hard dependencies and `modules.softdep` (`pre:`/`post:` via `modules.alias`) soft dependencies, packs the kernel's original compressed `.ko.gz`/`.ko.zst`/`.ko.xz` (or `.ko`) payloads without build-time decompression, and emits filtered `modules.dep`, `modules.alias`, `modules.softdep`, `modules.builtin`, and `modules.order` under `/lib/modules/<release>/`.
 - **Kernel compression contract:** `ModuleLoader` first passes the compressed file to `finit_module(2)` with `MODULE_INIT_COMPRESSED_FILE`, which needs `CONFIG_MODULE_DECOMPRESS=y`. The pinned Alpine `linux-lts` kernels set `CONFIG_MODULE_COMPRESS_GZIP=y` without it and return `EOPNOTSUPP`/`EINVAL`. `ModuleLoader` then logs a one-time warning and streams `.ko.gz` or `.ko.zst` (using `.NET 11` `GZipStream`/`ZstandardStream` + `ArrayPool<byte>.Shared`) into a sealed read-only `memfd` before calling `finit_module(2)`. Release pairing, vermagic, and module signatures are always preserved (never force-loaded).
 - **Plug-and-play coldplug & runtime hotplug (`DeviceManager`):** PID 1, and later the devices service, subscribes to `NETLINK_KOBJECT_UEVENT` before performing a fast flat `/sys/bus/*/devices/*` and `/sys/class/*/*` coldplug pass, autoloading drivers via prefix-indexed `MODALIAS` matching (`KernelModuleDatabase`) across multi-wave bus convergence (e.g., `virtio_pci` / `xhci_pci` → child `virtio_*` / `usb` / `hid` drivers) and on-demand filesystem probing (`fs-<fstype>` + `softdep` such as `ext4` → `crc32c`). So newly plugged PCIe/USB/HID/network/storage devices load their drivers at runtime without `/sbin/modprobe`, `mdev`, or `udev`. PID 1 closes its socket before it starts Stage 2. When it waits for a disk or a key after that, it opens a new one and reads `/sys` again.
-- **Lost hotplug events:** PID 1, the devices service and Stage 2 each request 8 MiB with `SO_RCVBUFFORCE` (the kernel doubles it to 16 MiB; without `CAP_NET_ADMIN` the default stays). An overrun (`ENOBUFS`), truncated datagram or unparseable kernel message marks a loss and reading continues. Other receive errors stop the drain and also count as a loss. A poll of PID 1 makes at most 32,768 receive attempts, enough for a full queue. Stage 2 polls in the loop that draws the frames, so it also stops after 4 ms and leaves the rest for the next frame.
+- **Lost hotplug events:** PID 1 and the devices service each request 8 MiB with `SO_RCVBUFFORCE` (the kernel doubles it to 16 MiB; without `CAP_NET_ADMIN` the default stays). An overrun (`ENOBUFS`), truncated datagram or unparseable kernel message marks a loss and reading continues. Other receive errors stop the drain and also count as a loss. A poll makes at most 32,768 receive attempts, enough for a full queue.
   - Netlink can silently drop broadcasts until the queue empties. Only `EAGAIN` confirms it is empty. Each monitor coalesces losses, refreshes from sysfs after the drain at most once per second, and logs one warning per refresh. If a poll stops early, the refresh waits for the polls that empty the queue. When a flood does not let them within a second, it is done anyway and a final one stays pending.
-  - PID 1 and the devices service load drivers, update the inventory and reapply rights and symlinks. Stage 2 tracks only input devices and reattaches readers when a replacement reuses a removed device’s node name.
+  - A refresh loads drivers, updates the inventory and reapplies rights and symlinks.
 - **Least-privilege `/dev` rights & symlinks (`DeviceNodeRules` / `DeviceNodePolicyApplier`):** Initramfs ships baseline `/etc/passwd`, `/etc/group` (`tty:5`, `disk:6`, `kmem:9`, `audio:18`, `video:27`, `input:97`, `render:98`, `kvm:99`, `plugdev:100`), and early `/dev` nodes. After `devtmpfs` mounts, `EarlySystemInit` and `DeviceManager` maintain `/dev/{fd,stdin,stdout,stderr}`, `/dev/virtio-ports/<name>`, `/dev/{char,block}/<M>:<m>`, sticky `1777` on `/tmp` and `/dev/shm`, and symlink-safe (`fchownat`/`fchmodat2` with `AT_SYMLINK_NOFOLLOW`) least-privilege node modes (`0666` for stateless pseudo-devices, `0660` for `video`/`render`/`input`/`audio`/`disk`/`plugdev`/`kvm`, fail-closed `0600 root:root` for `virtio-ports` and unrecognized nodes).
 
 ### Devices Service
 
-The service `melody.devices` (`XenoAtom.Melody.DevicesService`) does the work of `DeviceManager` in a [sandbox](04-capabilities-and-security.md#kernel-rights), with the same classes, and offers the contract `IDevices`. It is in the target `headless`. Stage 2 opens the display and the input devices after `devices.ready`. It waits for 10 seconds at most, and goes on at once when the service cannot start. While it waits, it already loads Vulkan, which takes about as long and needs no device.
+The service `melody.devices` (`XenoAtom.Melody.DevicesService`) does the work of `DeviceManager` in a [sandbox](04-capabilities-and-security.md#kernel-rights), with the same classes, and offers the contract `IDevices`. It is in the target `headless`. The services that open a device, such as [`melody.display` and `melody.input`](../02-services/06-display-and-input.md), wait for its condition `devices.ready`.
 
 | Step | What it does |
 | :--- | :--- |
@@ -93,7 +93,8 @@ The service `melody.devices` (`XenoAtom.Melody.DevicesService`) does the work of
 Boot-time OS compilation is **not required** for standard Melody OS images (`melody.mode=standard` / `dev`). When a developer opts into on-device self-hosting (`melody.mode=selfhost`) by shipping the optional `.NET 11 SDK`, `/melody/src`, and `/melody/packages`, Stage 2 (`SystemCompiler`) compiles these sources while it works:
 
 - **At its start,** it compares the sources with its own generation. When they differ, it compiles them in the background and starts the result as soon as its own generation is confirmed, so that there is always one to come back to.
-- **On request,** `RebuildAsync` of the contract `ISelfHost` and the button REBUILD of the dashboard do the same at once. Only one build runs at a time. The answer has the last 16 KiB of what the build has written, or less when they do not fit into one message.
+- **On request,** `RebuildAsync` of the contract `ISelfHost` does the same at once. Only one build runs at a time. The answer has the last 16 KiB of what the build has written, or less when they do not fit into one message.
+- **`TestSdkAsync`** of the same contract compiles a small program with the SDK and runs it, in the sandbox of a build. It needs neither sources nor packages, so it tells whether a build fails because of the SDK.
 - **Its sources come from the paired PC:** System offers `ISelfHost` only in a development image. `WriteFilesAsync` takes what the PC has sent, and writes all files or none: into a copy of `/melody/src`, which then takes the place of the folder. A machine without the folder gets it. While a build runs, nothing is written. `MelodyDevice.SendSourcesAsync` of `XenoAtom.Melody.Remote` compares a folder of the PC with the machine and sends what is new or different, but nothing that a build has written, such as `bin` and `obj`. A file that the PC has deleted stays on the machine.
 - **No loop:** The [record](#generations-and-recovery) keeps the generation that the machine has left last, because it failed or because somebody went back. It only starts again when somebody asks for it.
 - **The sources decide:** A generation that `StartGenerationAsync` starts runs until its Stage 2 has compiled the sources.
@@ -122,13 +123,13 @@ Pin the image SDK despite repository `latestMinor` roll-forward. `InvariantGloba
 - **A deployed generation comes from the PC:** System writes it below `/melody/bin` and `/melody/shared`, first as `.deploy-*`, which PID 1 never starts, and renames it when it is complete and its manifest is right. The empty file `.deployed` in its folder says so. System refuses a generation whose image is not [for development](../02-services/04-from-the-pc.md#who-gets-in), because no PC could reach the machine after it. Before the next one is written, System deletes the folders that have this file, except those that run or that a boot record can start. 32 MiB of the disk stay free, and when the copy fails, nothing of it stays. The state of the deployment is in `/run/melody/deployment.json`, because the System that starts it is not the one that ends it.
 - **An unconfirmed deployed generation ends with the boot:** Only the PC can confirm it, and `/run/melody/deployment.json` is in memory. So after a power cut or a restart by the watchdog, PID 1 does not start it again, but the confirmed one. This also holds for the first 30 seconds after the PC has confirmed it, because PID 1 stores it only when Stage 2 [says that it is ready](#link-between-pid-1-and-stage-2). A new System that finds no such file, or one about another deployment, goes back as well. For the same reason, `StartGenerationAsync` refuses a deployed generation that no PC has confirmed. When the generation from before does not start any more either, the new one stays, and its deployment counts as undone.
 - **Durability:** Stage on the destination filesystem, validate, flush files/directories, then rename into `gen-<id>`. The record of the image tracks pending/confirmed/previous/rejected/attempts; two symlinks are not a transaction.
-- **Activation:** Launch the resolved immutable generation, not mutable `current`. PID 1 confirms it when Stage 2 [says that it is ready](#link-between-pid-1-and-stage-2): the display and the required services have then worked for 30 seconds.
+- **Activation:** Launch the resolved immutable generation, not mutable `current`. PID 1 confirms it when Stage 2 [says that it is ready](#link-between-pid-1-and-stage-2): the required services have then worked for 30 seconds.
 - **Rollback:** Retain the confirmed generation, bound retries and handle later crashes. A generation that fails `melody.max_attempts` times in a row (3 by default, for this boot) gives way to the previous one of the same image, and at last to the one inside the image. When that one fails too, PID 1 starts the [rescue mode](#setup-and-rescue-mode) with the reason. A copy of the system [on trial](#a-copy-on-trial) gets one attempt instead. Before a restart, PID 1 [kills and removes the cgroups](03-linux-uapi.md#process-lifetime) of Stage 2 and of its components, which releases their devices. Test power loss during activation.
 - **Failures in a row:** Stage 2 fails when it is not ready in time, hangs, or ends without being asked to. The next failure continues the row, also after a restart. The row ends when Stage 2 has run for 10 minutes, when it runs while the machine is asked to stop, or when somebody asks for this generation with `StartGenerationAsync` of the contract `IServices`. It also ends when somebody leaves the rescue mode or the [console of PID 1](#setup-and-rescue-mode), because they have seen what is wrong. To be ready is not enough: a Stage 2 that ends one minute after each start would start for ever.
 - **Limits:** Code/config rollback does not undo user state; avoid incompatible migrations.
 - **PID 1 duties:** Watch Stage 2 through its pidfd and its [link](#link-between-pid-1-and-stage-2), reap orphans, [log](#logs), count [boots that failed](#failures-of-pid-1), sync on shutdown, and use runtime-compatible signal handling. The kernel reaps the processes that Melody starts, so `waitid(P_ALL)` only returns orphans.
 - **Size of PID 1:** `init` has 6,009,104 bytes on x64, from 2,856 lines of C# in `XenoAtom.Melody.Bootstrap`. It had 6,428,080 bytes and 2,524 lines when it still received crashes, prepared disks, loaded all drivers and compiled Stage 2. Code that came after that is for the [link](#link-between-pid-1-and-stage-2), the [trial of an update](#a-copy-on-trial), the [watchdog](#hangs), the [two modes](#setup-and-rescue-mode) and the [count of failed boots](#failures-of-pid-1).
-- **Prebuilt default & production split rootfs:** Standard and dev images split early boot from the OS payload: a tiny **~8 MiB** `zstd`-compressed boot initramfs (`initramfs.cpio.zst`, produced with `.NET 11` `ZstandardStream`, unpacking in ~200 ms) starts NativeAOT PID 1 `/init` in under 1 s, and switches to the pure-C#-built read-only **EROFS** OS image (`melody-os.erofs`, `melody.os=auto`) as its root, so `.NET 11`, `XenoAtom.Melody.App`, and Mesa/LLVM demand-page directly from block storage instead of copying hundreds of megabytes into tmpfs RAM. Prebuilt generations boot to `DemoApp PASS` in ~3.5 s on QEMU WHPX without compiling on boot. Opt-in cold/warm offline self-hosting (`melody.mode=selfhost`, `IsolatedBuildWorker` with `-m:1`, `NUGET_CERT_REVOCATION_MODE=offline`) also remains verified when sources and SDK are explicitly installed.
+- **Prebuilt default & production split rootfs:** Standard and dev images split early boot from the OS payload: a tiny **~8 MiB** `zstd`-compressed boot initramfs (`initramfs.cpio.zst`, produced with `.NET 11` `ZstandardStream`, unpacking in ~200 ms) starts NativeAOT PID 1 `/init` in under 1 s, and switches to the pure-C#-built read-only **EROFS** OS image (`melody-os.erofs`, `melody.os=auto`) as its root, so `.NET 11`, `XenoAtom.Melody.App`, and Mesa/LLVM demand-page directly from block storage instead of copying hundreds of megabytes into tmpfs RAM. A prebuilt generation starts without compiling anything. Opt-in cold/warm offline self-hosting (`melody.mode=selfhost`, `IsolatedBuildWorker` with `-m:1`, `NUGET_CERT_REVOCATION_MODE=offline`) also remains verified when sources and SDK are explicitly installed.
 
 Build diagnostics are serial-first; a framebuffer banner cannot require Vulkan to report a broken build.
 
@@ -151,7 +152,7 @@ flowchart TB
     S -->|"has failed 3 times in a row"| X
 ```
 
-- **Both modes are [targets](../02-services/02-service-manager.md#targets) of the image,** `setup` and `rescue`, with only the services for the log, the crashes, the devices, the disks and the network. They have neither display nor apps. They always run the generation inside the read-only image, which nothing on the machine can change. PID 1 says so with `MELODY_TARGET`, which wins over `melody.target`, and gives the disk in `MELODY_SETUP_DISK` or the reason in `MELODY_RESCUE_REASON`.
+- **Both modes are [targets](../02-services/02-service-manager.md#targets) of the image,** `setup` and `rescue`, with only the services for the log, the crashes, the devices, the disks, the network and the input, which reads the power button. They have neither display nor apps. They always run the generation inside the read-only image, which nothing on the machine can change. PID 1 says so with `MELODY_TARGET`, which wins over `melody.target`, and gives the disk in `MELODY_SETUP_DISK` or the reason in `MELODY_RESCUE_REASON`.
 - **Setup mode:** The disk of `melody.install` has no file system of Melody. `/melody` is in memory. Stage 2 asks `melody.storage` to [prepare the disk](#preparing-a-disk), and PID 1 then mounts it and starts the normal system. When the disk has to stay as it is, or the preparation has not gone on for 10 minutes, Stage 2 writes the reason on the console and waits for somebody. PID 1 lets it prepare the disk once: when the disk still has no file system of Melody after that, the rescue mode starts.
 - **Rescue mode:** Every generation has failed, the disk cannot be used, the last [3 boots failed](#failures-of-pid-1), or somebody asks for it with `melody.recovery=1`. Stage 2 writes the reason on the console. The services run, so a PC can still read the log and the crashes: in a development image, `melody.devlink` runs in both modes too. Nothing can be deployed there, because the generation inside the read-only image always runs. When the disk cannot be mounted, `/melody` is in memory.
 - **Back to the normal system:** `StartGenerationAsync` starts it at once. After a restart (also with Ctrl+Alt+Del) or the power button, the next start is a normal one with all attempts. Only [kernel panics](#failures-of-pid-1) still count when `/melody` is in memory, because their records would be lost. `retry` in the console of PID 1 then starts the normal system.
@@ -178,12 +179,12 @@ Stage 2 decides when it works and when the machine ends. PID 1 only watches it. 
 | `reboot`, `poweroff` | Stage 2 | It has ended everything, and PID 1 restarts the machine or switches it off |
 | `reboot`, `poweroff`, `stop` | PID 1 | Stage 2 has to end, because the machine or only Stage 2 ends |
 
-- **Ready:** The display, the input and all required services have worked for `melody.confirm_sec` without a break. A service that needs a new start in this time starts the count again. An orderly end confirms at once when everything works at that moment, whoever asks for it, so that a short session is no failure. PID 1 reads this message also when it has asked for the end itself. In the setup and rescue mode, Stage 2 has neither display nor input, and PID 1 confirms no generation.
+- **Ready:** All [required services](../02-services/02-service-manager.md#targets) have worked for `melody.confirm_sec` without a break. In the target `desktop`, these are the display and the input. A service that needs a new start in this time starts the count again. An orderly end confirms at once when everything works at that moment, whoever asks for it, so that a short session is no failure. PID 1 reads this message also when it has asked for the end itself. In the setup and rescue mode, PID 1 confirms no generation.
 - **A required service that has failed for good** ends Stage 2 with an error, and the rules for its [failures](#generations-and-recovery) decide what starts next.
 - **Hangs:** After the first `alive`, PID 1 waits at most 30 seconds for the next message. Then it aborts Stage 2, which leaves a [crash report](#crash-reports) with what each thread did, and starts it again. It only counts the time in which it ran itself, so that a virtual machine that was paused does not lose its Stage 2.
-- **End:** After its message, PID 1 gives Stage 2 15 seconds: 4 for the display and the input, 10 for the services. Then it kills what still runs.
+- **End:** After its message, PID 1 gives Stage 2 15 seconds: 10 of them for the services. Then it kills what still runs.
 - **Another generation:** `StartGenerationAsync` of `IServices` and a [build on the machine](#optional-offline-self-hosting-contract-melodymodeselfhost) lead to `restart`. PID 1 first shows the shared frameworks that were added to `/melody/shared` meanwhile, because the generation can need one of them. Then it gives the generation all its attempts. A new one that asks for itself before it was ready gets no more of them, because it could do so for ever. When it finds the generation missing or incomplete, it logs a warning and starts the same one again.
-- **Power button:** Stage 2 reads it as a key, ends everything and sends `poweroff`.
+- **Power button and Ctrl+Alt+Del:** [`melody.input`](../02-services/06-display-and-input.md#the-input) reads both and asks Stage 2 to end everything, which then sends `poweroff` or `reboot`. While this service does not have the keyboard, the kernel tells PID 1 about Ctrl+Alt+Del.
 
 ## Logs
 
@@ -215,7 +216,7 @@ flowchart LR
     E -.->|"read at the next boot"| L
 ```
 
-- **Start:** Stage 2 starts it with the other services, before the display and the devices. If it ends, Stage 2 starts it again as any other service. Stage 2 never waits for it to start, and goes on without it.
+- **Start:** Stage 2 starts it with the other services. If it ends, Stage 2 starts it again as any other service. Stage 2 never waits for it to start, and goes on without it.
 - **Sources:** Each process of a service gets a `SOCK_SEQPACKET` pair of its own. Stage 2 creates the pair and tells the log service which process has it, so a source cannot claim to be another one. Stage 2 also keeps the receiving end until the process has ended and the log service has stored everything: messages wait there before the log service starts and while it restarts.
 - **No loss after a crash:** The service only peeks at the packets of a source, commits their messages, and then removes them from the socket. If it ends in between, the next process finds them again, and at most stores a few hundred messages twice. Its clients wait after each start until Stage 2 has given it all sources again, so that no query misses what still waits in a socket. It commits after 256 waiting messages of a source or 128 KiB, so that the socket does not fill up.
 - **Never blocks:** A source does not wait for the service. When its socket is full, the next packet that fits reports how many messages were lost. A source may store 10,000 messages in 30 seconds. The service reports losses and skipped messages at the end of the window, when the source closes or at shutdown.
@@ -289,7 +290,7 @@ They count until a system works. An orderly end of the rescue mode also erases t
 | `melody.test_crash=system-ready-always` | The same after each start, also in the rescue mode |
 | `melody.test_crash=update-N` | Stop an [update](#writing-the-other-copy) for ever after its step N, or after the order with `update-6`, to cut the power there |
 | `melody.test_crash=services` | Kill the [log](#log-service), [crash](#crash-reports) and [devices](#devices-service) services one second after Stage 2 is ready, once per boot, to test that nothing is lost until they run again |
-| `melody.test_crash=service-signals` | Let a boot test choose which service dies or hangs, and when: the service `test.granted` of the test image creates a file such as `melody.time.kill` or `melody.network.stop` in its state directory, and Stage 2 sends `SIGKILL` or `SIGSTOP` to that service |
+| `melody.test_crash=service-signals` | Let a boot test choose which service dies or hangs, and when: the service `test.granted` of the test image creates a file such as `melody.time.kill` or `melody.network.stop` in its state directory, and Stage 2 sends `SIGKILL` or `SIGSTOP` to that service. For `melody.time.usage`, it logs how much processor time and memory the service has used, and for `melody.system.usage` its own |
 
 With `,<generation>` after `system-start`, `system-start-normal`, `system-ready`, `system-ready-always`, `system-freeze`, `services`, `kernel` or `kernel-start`, only the Stage 2 of that generation follows it. `melody-builder dev --append` sets these switches, and the [boot tests](06-build-qemu-and-mcp.md#boot-tests) use them.
 
@@ -491,15 +492,12 @@ flowchart TD
     Root --> Tmpfs["/run, /tmp, /dev/shm (tmpfs RW)"]
     Root --> Melody["/melody (ext4 RW on MelodyData, or tmpfs RW when stateless)"]
 
-    MntOs -. "apps of the image, mounted read-only" .-> Apps
     Usr --> UsrLib["/usr/lib (Mesa/LLVM, ICU, OpenSSL, libdrm, vulkan)"]
     Usr --> UsrShare["/usr/share (icu, vulkan/icd.d, zoneinfo, hwdata)"]
     Usr --> Dotnet["/usr/dotnet (dotnet, host/fxr, Microsoft.NETCore.App, XenoAtom.Melody.App)"]
 
     Melody --> Bin["/melody/bin (boot-record.*.json, gen-*/ added on this machine)"]
-    Melody --> Apps["/melody/apps/id/ (Entry.dll, .runtimeconfig, .deps, melody-app.json)"]
     Melody --> Shared["/melody/shared/XenoAtom.Melody.App/ver/ (frameworks of added generations)"]
-    Melody --> Config["/melody/config (install-manifest.json, policies)"]
     Melody --> State["/melody/state (per-app private RW data)"]
 ```
 
@@ -511,7 +509,7 @@ Stage 1 reads the command line from procfs, completes the early mounts and subsc
 2. Check the image directories relative to its root with `openat2`, refusing symlinks and mount crossings. Clone a **nonrecursive** view of the image onto its own `/mnt/os`, then **recursively** clone `/proc`, `/sys`, `/dev`, `/run` and `/tmp` into it with `open_tree` and `move_mount`. This includes devpts, shared memory and cgroup v2.
 3. From the image, call `pivot_root(".", ".")` then `umount2(".", MNT_DETACH)`. Linux 7.3 mounts the initramfs over the immutable `nullfs`, so the old root can be detached.[^nullfs] Firmware lookups follow PID 1's new root.
 4. Unlink the old files through the retained initramfs directory descriptor, never following links or crossing mounts (including bind mounts). PID 1 stays alive with its original console descriptors and mapped `/init`, musl and native shim. Detachment alone would not reclaim the other files. The reported saving (about 9 MiB) estimates the change in system-wide `Shmem`. Cleanup errors are warnings, not a reason to pivot again.
-5. Mount `/melody`, create its directories and mount the apps of the image in it, then prepare the generation. For each Stage 2 launch, map a fresh devtmpfs `/dev/console` onto its three standard streams, or use `/dev/null` if opening the console failed. This never replaces the streams of PID 1's own console.
+5. Mount `/melody` and create its directories, then prepare the generation. For each Stage 2 launch, map a fresh devtmpfs `/dev/console` onto its three standard streams, or use `/dev/null` if opening the console failed. This never replaces the streams of PID 1's own console.
 
 A failed switch detaches the image and its clones, leaving the early mounts in the writable initramfs. PID 1 then opens [its console](#setup-and-rescue-mode), and `retry` resumes at the failed step, without repeating completed mounts. After a storage failure, the rescue mode starts on the read-only root, with a tmpfs on `/melody`. Before PID 1 mounts the disk again, it detaches that one.
 
@@ -531,29 +529,29 @@ With no separate OS image, a complete initramfs (`melody-builder build --with-ma
 | `/dev/shm` | RAM | `tmpfs` | `size=128m,nodev,nosuid,noexec` (`1777`) | POSIX shared memory |
 | `/run` | RAM | `tmpfs` | `size=64m,nodev,nosuid,noexec` | Volatile Stage 1/2 runtime state (`/run/melody-system`), the coredump socket and the .NET crash report of Stage 2 (`/run/melody-crash`, `0700`) |
 | `/tmp` | RAM | `tmpfs` | `size=256m,nodev,nosuid,noexec` (`1777`) | Volatile temporary files |
-| `/mnt/os` | same as `/` | `erofs` | `ro,nosuid,nodev` | The image without the filesystems that cover it: its generation (`/mnt/os/melody/bin`), its apps (`/mnt/os/melody/apps`) and its shared framework. It is the same inode as `/`: the supervisor refuses to grant either one to a component |
+| `/mnt/os` | same as `/` | `erofs` | `ro,nosuid,nodev` | The image without the filesystems that cover it: its generation (`/mnt/os/melody/bin`) with the services and apps, and its shared framework. It is the same inode as `/`: the supervisor refuses to grant either one to a component |
 | `/usr/dotnet/shared/XenoAtom.Melody.App` *(only with an added generation)* | RAM mountpoints and symlinks | `tmpfs` | `ro,size=1m,nodev,nosuid,noexec` after populating | Mounted only when `/melody/shared/` has framework versions that the image does not have; bind mounts `/mnt/os/.../<version of the image>` and links `/melody/shared/.../<added version>`, both visible to confined components, so that an added generation finds its exact framework |
-| `/melody/apps/<id>` *(apps of the image)* | `/mnt/os/melody/apps/<id>` | `erofs` | `ro,nosuid,nodev` | An app of the image, always in the version that its framework belongs to |
-| `/melody` | `MelodyData` (direct: partition 2, UEFI: partition 4) or RAM (stateless) | `ext4` (persistent) / `tmpfs` (stateless) | `nosuid,nodev` | Supervisor-owned `bin/` (`boot-record.<generation of the image>.json`, `trial.json`, and `gen-<id>/` with `XenoAtom.Melody.System.*` + `generation-manifest.json` for added generations), `apps/<id>/` (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, `melody-app.json`), `shared/XenoAtom.Melody.App/<ver>/`, `config/` (`install-manifest.json`, policies), `crash-early/` (`0700`, dumps of System that the [crash service](#crash-reports) has not received yet), `early-log/` (`0750`, [copies of the kernel log](#log-service) that PID 1 writes and the log service reads), and `state/` with a directory for each service (`0700`, owned by its user), such as the one of the [log service](#log-service) *(optional `src/`, `obj/`, `packages/` only when `melody.mode=selfhost` is used; GPT Partition 1 is the FAT32 `MelodyEFI` ESP. It is mounted only while it is used, and no directory shows it)* |
+| `/melody` | `MelodyData` (direct: partition 2, UEFI: partition 4) or RAM (stateless) | `ext4` (persistent) / `tmpfs` (stateless) | `nosuid,nodev` | Supervisor-owned `bin/` (`boot-record.<generation of the image>.json`, `trial.json`, and `gen-<id>/` with `XenoAtom.Melody.System.*` + `generation-manifest.json` for added generations), `shared/XenoAtom.Melody.App/<ver>/`, `config/` (`install-manifest.json`, policies), `crash-early/` (`0700`, dumps of System that the [crash service](#crash-reports) has not received yet), `early-log/` (`0750`, [copies of the kernel log](#log-service) that PID 1 writes and the log service reads), and `state/` with a directory for each service (`0700`, owned by its user), such as the one of the [log service](#log-service) *(optional `src/`, `obj/`, `packages/` only when `melody.mode=selfhost` is used; GPT Partition 1 is the FAT32 `MelodyEFI` ESP. It is mounted only while it is used, and no directory shows it)* |
 
-### Confined App Filesystem View
+### What a Service Sees
 
-A confined component starts in a mount namespace of its own, which contains only what it was granted. The supervisor builds it from the launch specification, and [the same list gives the Landlock rules](04-capabilities-and-security.md#component-file-view). The demo app (`melody.demo`, UID/GID `65534`) sees:
+A service or an app starts in a mount namespace of its own, which contains only what it was granted. System builds it from the policy of the image, and [the same list gives the Landlock rules](04-capabilities-and-security.md#component-file-view). For example, the demo (`melody.demo`, user 912) draws with the GPU and sees:
 
 | Path | Content | Mount |
 | :--- | :--- | :--- |
 | `/` | Only the directories that lead to the paths below | `tmpfs`, `ro,nosuid,nodev,noexec` |
-| `/usr/dotnet`, `/usr/lib`, `/lib`, `/usr/share/icu`, `/usr/share/vulkan`, `/etc`, `/melody/shared` when present, `/melody/apps/melody.demo` | The runtime, its libraries and data, and the app | `ro,nosuid,nodev` |
+| `/melody/services/melody.demo` | Its folder, with the same path in every generation | `ro,nosuid,nodev` |
+| `/usr/dotnet`, `/usr/lib`, `/lib`, `/usr/share/icu`, `/etc` | .NET with its libraries and data | `ro,nosuid,nodev` |
 | `/sys/devices/system/cpu` | Topology of the CPUs | `ro,nosuid,nodev,noexec` |
 | `/sys/fs/cgroup` | The cgroup of the app, with its limits | `ro,nosuid,nodev,noexec` |
 | `/proc` | An instance of its own: its processes, without the global files | `ro,nosuid,nodev,noexec` |
 | `/dev/null`, `/dev/zero`, `/dev/urandom` | The devices; only `/dev/null` can be written | `ro,nosuid,noexec` |
-| `/melody/state/melody.demo` | Its private data, and its working directory | `rw,nosuid,nodev,noexec` |
-| `/run/melody-demo-probe-*.sock` | One socket for the Landlock check; the listener closes before the live session | `ro,nosuid,nodev,noexec` |
+| `/tmp` | Files in memory, only for this process | `rw,nosuid,nodev,noexec` |
+| `/dev/dri`, `/usr/share/vulkan`, `/sys/dev/char`, the directory of each GPU in `/sys/devices` | Because of the grant `gpu:write` | `/dev/dri`: `rw,nosuid,noexec`, the others `ro,nosuid,nodev,noexec` |
 
-The app finds no other path (`ENOENT`), such as the directories of other apps, the rest of `/run`, the [crash reports](#crash-reports) and their socket, `/sbin`, `/mnt/os` and all other devices. The kernel still [reports a crash of the app](03-linux-uapi.md#core-dumps), because it does not look for the socket in the namespace of the app. [04](04-capabilities-and-security.md#component-file-view) lists what the app checks at startup, and which layer refuses it.
+It finds no other path (`ENOENT`), such as the state of other services, `/run`, the [crash reports](#crash-reports), `/sbin`, `/mnt/os` and all other devices. The kernel still [reports a crash of the app](03-linux-uapi.md#core-dumps), because it does not look for the socket in the namespace of the app.
 
-The build worker sees its configured SDK and runtime dependencies, not the demo, Vulkan manifests or probe socket. Its sources, package feed and NuGet configuration are read-only; only its work and staging directories are writable. Stage 2 keeps the system view. In a stateless boot the data is on a tmpfs and **not persistent**.
+The build worker sees its configured SDK and runtime dependencies. Its sources, package feed and NuGet configuration are read-only; only its work and staging directories are writable. Stage 2 keeps the system view. In a stateless boot the data is on a tmpfs and **not persistent**.
 
 Durable V1 needs ownership, symlinks, case sensitivity, atomic rename and `fsync`. FAT32 is an ESP/archive carrier, not the build filesystem. PID 1 mounts the data partition, creates its directories, and never writes a file system. A file system that cannot be mounted leads to the [rescue mode](#setup-and-rescue-mode), never to a new one.
 

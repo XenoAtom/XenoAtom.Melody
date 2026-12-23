@@ -96,6 +96,7 @@ public sealed class SelfHostServiceTests : IBuildProcessRunner
     {
         await using DeploymentMachine machine = await StartAsync();
         ISelfHost developer = Open(machine);
+        Assert.IsTrue((await developer.TestSdkAsync(TestContext.CancellationToken)).Succeeded);
         RebuildResult without = await developer.RebuildAsync(TestContext.CancellationToken);
         Assert.IsFalse(without.Succeeded);
         Assert.AreEqual("The machine has no sources.", without.Output);

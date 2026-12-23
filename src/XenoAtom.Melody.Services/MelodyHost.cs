@@ -72,7 +72,7 @@ public static class MelodyHost
     }
 
     /// <summary>Gets the descriptor of System, or <see langword="null"/> if somebody else has started the program.</summary>
-    private static OwnedFd? TakeControlSocket()
+    internal static OwnedFd? TakeControlSocket()
     {
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return null;
         BorrowedFd descriptor = BorrowedFd.FromRaw(ControlFd);

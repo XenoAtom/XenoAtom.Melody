@@ -22,11 +22,6 @@ internal sealed class SystemServices
     /// <summary>The parameter of the kernel that replaces the default target.</summary>
     private const string TargetParameter = "melody.target";
 
-    private const string DevicesReady = "devices.ready";
-
-    // The first pass of the devices service ends after 8 seconds at the latest.
-    private static readonly TimeSpan s_devicesLimit = TimeSpan.FromSeconds(10);
-
     // Where the services keep their data.
     private const string StateRoot = "/melody/state";
 
@@ -48,19 +43,19 @@ internal sealed class SystemServices
     private readonly SelfHostService? _selfHost;
     private readonly SystemLink? _link;
     private readonly ServiceSettings _settings;
-    private readonly Action<SystemEnd> _end;
+    private readonly Action<SystemEnd, string?> _end;
     private readonly GenerationStore _generations;
     private readonly BootTarget _target;
-    private volatile string? _nextGeneration;
+    private LandlockDenialWatch? _denials;
 
     /// <summary>Reads the settings of the services too. The plan belongs to the manager from then on.</summary>
-    private SystemServices(BootPlan plan, ServicePolicy policy, LaunchSettings settings, GenerationStore generations, BootConfig config, BootTarget target, SystemCompiler? compiler, SystemLink? link, Action<SystemEnd> end)
+    private SystemServices(BootPlan plan, ServicePolicy policy, LaunchSettings settings, GenerationStore generations, BootConfig config, BootTarget target, SystemCompiler? compiler, SystemLink? link, Action<SystemEnd, string?> end)
     {
         _link = link;
         _generations = generations;
         _target = target;
         // Whoever ends System may wait for a lock, and the loop goes on meanwhile.
-        _end = reason => Task.Run(() => end(reason));
+        _end = (reason, nextGeneration) => Task.Run(() => end(reason, nextGeneration));
         ServiceSockets sockets = new LinuxSockets();
         TimeProvider time = TimeProvider.System;
         var launcher = new LinuxServiceLauncher(settings, sockets);
@@ -83,7 +78,9 @@ internal sealed class SystemServices
         if (plan.IsDevelopment && compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));
         _packages = new PackagesService(_deployments, image, new LinuxPackagesMachine(config, settings.GenerationId, generations, StateRoot, isStored, () => End(new SystemMessage(SystemMessageKind.Reboot), PackageLayout.UpdateService)),
             DescribePackagesRefusal(target, plan), IsStrict);
-        _reporter = new SystemReporter(_manager, Send, settings.GenerationId, config.ConfirmPeriod, Task.WhenAll(_deployments.CanBeReady, _packages.CanBeReady), _end, time);
+
+        TimeSpan confirmAfter = SystemTestCrash.NeverGetsReady(config, settings.GenerationId) ? Timeout.InfiniteTimeSpan : config.ConfirmPeriod;
+        _reporter = new SystemReporter(_manager, Send, settings.GenerationId, confirmAfter, Task.WhenAll(_deployments.CanBeReady, _packages.CanBeReady), reason => _end(reason, null), time);
 
         bool IsStrict() => plan.Find(PackageLayout.UpdateService) is not null && _settings.Get(PackageLayout.UpdateService).GetValueOrDefault(PackageLayout.StrictSetting) == "1";
     }
@@ -141,11 +138,11 @@ internal sealed class SystemServices
     /// <param name="target">What PID 1 asks for.</param>
     /// <param name="compiler">Compiles System on the machine, or <see langword="null"/>.</param>
     /// <param name="link">The link to PID 1, or <see langword="null"/> without PID 1.</param>
-    /// <param name="end">Ends System, when PID 1, a service or a caller asks for it, or when the target cannot work. It is called from any thread, also more than once.</param>
+    /// <param name="end">Ends System, when PID 1, a service or a caller asks for it, or when the target cannot work. The second value is the generation that starts after <see cref="SystemEnd.Restart"/>. It is called from any thread, also more than once.</param>
     /// <returns>The services. They start in the background.</returns>
     /// <exception cref="IOException">A file of the generation cannot be read.</exception>
     /// <exception cref="InvalidDataException">A file of the generation is not valid.</exception>
-    internal static async Task<SystemServices> StartAsync(BootConfig config, string generationId, BootTarget target, SystemCompiler? compiler, SystemLink? link, Action<SystemEnd> end)
+    internal static async Task<SystemServices> StartAsync(BootConfig config, string generationId, BootTarget target, SystemCompiler? compiler, SystemLink? link, Action<SystemEnd, string?> end)
     {
         string folder = AppContext.BaseDirectory;
         var plan = new BootPlan { DefaultTarget = "none", Targets = new(StringComparer.Ordinal) { ["none"] = new() }, Services = [] };
@@ -199,34 +196,6 @@ internal sealed class SystemServices
     /// <summary>Gets whether PID 1 knows that the generation works.</summary>
     internal bool IsConfirmed => _reporter.IsReadySent;
 
-    /// <summary>Gets the generation that starts after <see cref="SystemEnd.Restart"/>, or <see langword="null"/> when nobody has asked for one.</summary>
-    internal string? NextGeneration => _nextGeneration;
-
-    /// <summary>Waits until the devices have their drivers and rights, for 10 seconds at most. The display and the input need them.</summary>
-    internal async Task WaitForDevicesAsync(CancellationToken cancellationToken)
-    {
-        for (long start = Environment.TickCount64; !cancellationToken.IsCancellationRequested;)
-        {
-            (bool isReady, string? obstacle) = default((bool, string?));
-            await _manager.Loop.InvokeAsync(() =>
-            {
-                (isReady, obstacle) = _manager.GetCondition(DevicesReady);
-                return Task.CompletedTask;
-            }).ConfigureAwait(false);
-            if (isReady) return;
-            if (Environment.TickCount64 - start >= s_devicesLimit.TotalMilliseconds) obstacle ??= $"They are not ready after {s_devicesLimit.TotalSeconds:0} s.";
-            if (obstacle is not null)
-            {
-                Log.Warn($"The display and the input do not wait for the devices any more, and may not find theirs. {obstacle}");
-                return;
-            }
-            await Task.Delay(20, cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        }
-    }
-
-    /// <summary>What System does besides the services works. PID 1 confirms the generation a while later, when nothing has failed until then.</summary>
-    internal void SetHostReady() => _manager.Loop.Post(static state => ((SystemReporter)state!).SetHostReady(), _reporter);
-
     /// <summary>Kills the services that System itself needs, to test that nothing is lost until they run again.</summary>
     internal void KillServices() => _manager.Loop.Post(static state =>
     {
@@ -238,8 +207,7 @@ internal sealed class SystemServices
     /// <param name="signal">The number of the signal.</param>
     internal void SendSignal(string service, int signal) => _manager.Loop.Post(_ =>
     {
-        int? processId = Array.Find(_manager.List(), status => status.Id == service)?.ProcessId;
-        LinuxError error = processId is { } id ? Send(id, signal) : LinuxError.NoSuchProcess;
+        LinuxError error = FindProcess(service) is { } id ? Send(id, signal) : LinuxError.NoSuchProcess;
         if (error != LinuxError.None) Log.Warn($"The signal {signal} does not reach {service}: {error}.");
 
         static LinuxError Send(int processId, int signal)
@@ -251,6 +219,23 @@ internal sealed class SystemServices
             return PidFd.SendSignal(lease.Fd, signal).Error;
         }
     }, null);
+
+    /// <summary>Logs what the process of a service has used, for a test that measures it.</summary>
+    /// <param name="service">The id of the service, or <c>melody.system</c> for this process.</param>
+    internal void LogUsage(string service) => _manager.Loop.Post(_ =>
+    {
+        int? processId = service == "melody.system" ? Environment.ProcessId : FindProcess(service);
+        try
+        {
+            Log.Info(processId is { } id ? $"{service} has used: {ProcessUsage.Read(id).ToString()}." : $"{service} does not run, so it uses nothing.");
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            Log.Warn($"What {service} has used is not known: {exception.Message}");
+        }
+    }, null);
+
+    private int? FindProcess(string service) => Array.Find(_manager.List(), status => status.Id == service)?.ProcessId;
 
     /// <summary>Blocks the loop for ever, to test that PID 1 notices it.</summary>
     internal void Freeze() => _manager.Loop.Post(static _ => Thread.Sleep(Timeout.Infinite), null);
@@ -266,6 +251,7 @@ internal sealed class SystemServices
         // Somebody has seen that the machine does not start, so its next start is a new attempt. Without the disk, the panics would be lost.
         if (!_target.IsNormal && end is SystemEnd.Reboot or SystemEnd.PowerOff && !IsInMemory()) _crashes.ConfirmBoot();
         await _manager.StopAllAsync(_broker.GetPairs(), keepsLog: end is not (SystemEnd.Reboot or SystemEnd.PowerOff), CancellationToken.None);
+        _denials?.Dispose();
     });
 
     // Whether what the services store is lost with the end of the machine.
@@ -296,7 +282,8 @@ internal sealed class SystemServices
             Log.Info("This is a development image: the paired PC can replace System and each service.");
         }
         if (_selfHost is not null) _broker.Provide<ISelfHost>(_selfHost);
-        _manager.Changed += () => _kept.CloseUnused(_manager.List());
+        _kept.Follow(_manager, _deployments);
+        _denials = LandlockDenialWatch.Start(_manager.Loop);
         if (target is not null) _manager.StartTarget(target);
         _deployments.Start();
         _reporter.Start();
@@ -309,9 +296,7 @@ internal sealed class SystemServices
     private void End(SystemMessage message, string by)
     {
         Log.Info($"{by} has asked for: {message.ToString()}.");
-        // Only the first end counts, so this is the generation of that one.
-        if (message.Kind == SystemMessageKind.Restart) _nextGeneration ??= message.Generation;
-        _end(message.Kind switch { SystemMessageKind.Restart => SystemEnd.Restart, SystemMessageKind.Reboot => SystemEnd.Reboot, _ => SystemEnd.PowerOff });
+        _end(message.Kind switch { SystemMessageKind.Restart => SystemEnd.Restart, SystemMessageKind.Reboot => SystemEnd.Reboot, _ => SystemEnd.PowerOff }, message.Generation);
     }
 
     /// <summary>Reads what PID 1 asks for. On the loop.</summary>
@@ -326,7 +311,7 @@ internal sealed class SystemServices
                 {
                     if (message.Kind is not (SystemMessageKind.Stop or SystemMessageKind.Reboot or SystemMessageKind.PowerOff)) continue;
                     Log.Info($"PID 1 ends this process: {message.ToString()}.");
-                    _end(message.Kind switch { SystemMessageKind.Reboot => SystemEnd.Reboot, SystemMessageKind.PowerOff => SystemEnd.PowerOff, _ => SystemEnd.Stop });
+                    _end(message.Kind switch { SystemMessageKind.Reboot => SystemEnd.Reboot, SystemMessageKind.PowerOff => SystemEnd.PowerOff, _ => SystemEnd.Stop }, null);
                 }
 
                 if ((events & (EpollEvents.RdHup | EpollEvents.Hup)) != 0) return;

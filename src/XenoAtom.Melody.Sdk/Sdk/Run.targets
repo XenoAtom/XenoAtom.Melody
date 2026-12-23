@@ -1,8 +1,8 @@
 <Project>
   <!--
-    `dotnet run` for a service. It asks the first target for the machines, builds the service, and starts what the second one gives: `melody run`, which deploys the service and shows its messages.
+    `dotnet run` for a service or an app. It asks the first target for the machines, builds the project, and starts what the second one gives: `melody run`, which deploys the service and shows its messages.
 
-    Only a service imports this file. `dotnet run` and `dotnet test` ask for a device as soon as the first target exists, so the tests of a service must not have it.
+    Only a service or an app imports this file. `dotnet run` and `dotnet test` ask for a device as soon as the first target exists, so the tests of a service must not have it.
   -->
   <PropertyGroup>
     <!-- The command of the .NET tool XenoAtom.Melody.Tool, or the path of a melody.dll. Inside of the repository of Melody it is the one that was built there. -->

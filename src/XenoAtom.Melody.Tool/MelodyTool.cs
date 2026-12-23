@@ -3,12 +3,14 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using ModelContextProtocol.Server;
 using XenoAtom.CommandLine;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Tool.Mcp;
 
 namespace XenoAtom.Melody.Tool;
@@ -56,7 +58,7 @@ internal static class MelodyTool
                 command.Add("<folder>?", "The output of the build of a service, such as bin/Debug/net11.0, or of the builder command 'generation'", value => values["folder"] = value);
             }),
             Create("undeploy", "Bring the installed version of a service back", UndeployAsync, Options.All, AddService),
-            Create("run", "Deploy a service and show its messages. Ctrl+C brings the installed version back", RunServiceAsync, Options.All, static (command, values) =>
+            Create("run", "Deploy a service or an app and show its messages. Ctrl+C, or the end of the app, brings the installed version back", RunServiceAsync, Options.All, static (command, values) =>
                 command.Add("<assembly>", "The assembly of the service, such as bin/Debug/net11.0/Clock.Service.dll", value => values["assembly"] = value)),
             Create("packages", "Show the installed packages", ListPackagesAsync, Options.Device | Options.Json),
             Create("install", "Install a service for good, or another version of it", InstallAsync, Options.All, static (command, values) =>
@@ -85,6 +87,23 @@ internal static class MelodyTool
                 command.Add("time=", "Read a stream for at most {SECONDS}. The default is 10", value => values["time"] = value);
                 command.Add("<method>", "The contract and the method, such as melody.services/explain", value => values["method"] = value);
                 command.Add("<parameters>?", "A JSON object with the parameters, or - to read it from the standard input", value => values["parameters"] = value);
+            }),
+            Create("screenshot", "Take a picture of the screen, as a PNG file", TakeScreenshotAsync, Options.Device | Options.Json, static (command, values) =>
+            {
+                command.Add("surface=", "Take the one of the surface {NUMBER}, also when it is behind another one. 'melody call melody.display/listSurfaces' lists them", value => values["surface"] = value);
+                command.Add("quiet=", "Wait until the screen has not changed for {MILLISECONDS}, for 10 seconds at most", value => values["quiet"] = value);
+                command.Add("<file>?", "The file. Without it, its name has the machine and the time", value => values["file"] = value);
+            }),
+            Create("type", "Type a text, with the keys of a US keyboard. The app in front gets it", TypeAsync, Options.Device | Options.Force, static (command, values) =>
+                command.Add("<text>", "The text, or - to read it from the standard input. The end of a line is the key Enter", value => values["text"] = value)),
+            Create("press", "Press keys together, and release them", PressKeysAsync, Options.Device | Options.Force, static (command, values) =>
+                command.Add("<keys>", "The keys with a plus between them, such as Ctrl+Shift+T, Alt+Tab or Enter", value => values["keys"] = value)),
+            Create("click", "Move the pointer, and click", ClickAsync, Options.Device | Options.Force, static (command, values) =>
+            {
+                command.Add("button=", "Click with this {BUTTON}: left, right, middle, back or forward. The default is left", value => values["button"] = value);
+                command.Add("double", "Click twice", value => values["double"] = value);
+                command.Add("<x>", "The distance from the left, in pixels of the screen", value => values["x"] = value);
+                command.Add("<y>", "The distance from the top", value => values["y"] = value);
             }),
             Create("release", "Let others change something on the machine. A command that changes something keeps it for you for 10 minutes", ReleaseAsync, Options.Device),
             Create("mcp", "Serve all this to an agent, over MCP on the standard input and output", static async (run, _) =>
@@ -282,12 +301,20 @@ internal static class MelodyTool
     {
         MelodyDevice device = await run.ConnectAsync();
         LogPosition last = await device.GetLogPositionAsync(run.CancellationToken);
+        string folder = Path.GetDirectoryName(Path.GetFullPath(values.Get("assembly")))!;
         // Not even Ctrl+C ends this: the deployment would go on in the machine, and nobody would remove the service.
-        DeploymentState state = await DeployAsync(run, device, Path.GetDirectoryName(Path.GetFullPath(values.Get("assembly")))!, CancellationToken.None);
+        DeploymentState state = await DeployAsync(run, device, folder, CancellationToken.None);
         if (state.Result != DeploymentResult.Done) return WriteDeployment(run, state);
+        bool isApp = ServiceManifest.Parse(await File.ReadAllBytesAsync(Path.Combine(folder, ServiceManifest.FileName))).Kind == ServiceKind.App;
+        string? failure = null;
         try
         {
-            await foreach (LogEntry entry in device.FollowServiceAsync(state.Target, last, run.CancellationToken)) run.Write(entry, ToolJson.Lines.LogEntry, ToolText.Format);
+            await foreach (LogEntry entry in isApp ? device.FollowAppAsync(state.Target, last, run.CancellationToken) : device.FollowServiceAsync(state.Target, last, run.CancellationToken))
+            {
+                run.Write(entry, ToolJson.Lines.LogEntry, ToolText.Format);
+            }
+            failure = (await device.Open<IServices>().ExplainAsync(state.Target, run.CancellationToken)).LastFailure;
+            run.Tell(failure is null ? $"{state.Target} has ended." : $"{state.Target} has failed: {ToolText.Clean(failure)}");
         }
         catch (Exception exception) when (run.CancellationToken.IsCancellationRequested && exception is OperationCanceledException or JsonRpcException { Code: JsonRpcErrorCodes.Cancelled })
         {
@@ -297,7 +324,7 @@ internal static class MelodyTool
         await device.ReleaseAsync();
         if (state.Result != DeploymentResult.Done) return WriteDeployment(run, state);
         run.Tell($"The installed version of {state.Target} is back.");
-        return 0;
+        return failure is null ? 0 : 1;
     }
 
     private static async Task<DeploymentState> DeployAsync(ToolRun run, MelodyDevice device, string folder, CancellationToken cancellationToken)
@@ -448,6 +475,48 @@ internal static class MelodyTool
         return 0;
     }
 
+    private static async Task<int> TakeScreenshotAsync(ToolRun run, Values values)
+    {
+        int? surface = values["surface"] is null ? null : values.GetInt32("surface", 0, 0, int.MaxValue);
+        TimeSpan quiet = TimeSpan.FromMilliseconds(values.GetInt32("quiet", 0, 0, 10_000));
+        MelodyDevice device = run.Choose();
+        ScreenCapture capture = await device.CaptureScreenAsync(surface, quiet, run.CancellationToken);
+        string path = Path.GetFullPath(values["file"] ?? string.Create(CultureInfo.InvariantCulture, $"{device.Name}-{DateTime.Now:yyyyMMdd-HHmmss}.png"));
+        await File.WriteAllBytesAsync(path, capture.Png, run.CancellationToken);
+        TellWhyQemu(run, capture.WhyQemu);
+        if (capture.IsQuiet == false) run.Tell("The screen did not come to rest.");
+        run.Write(new Screenshot(path, capture.Width, capture.Height, capture.IsQuiet, capture.WhyQemu), ToolJson.Indented.Screenshot, static shot => $"{shot.File} has {shot.Width} x {shot.Height} pixels.");
+        return 0;
+    }
+
+    private static async Task<int> TypeAsync(ToolRun run, Values values)
+    {
+        string text = values.Get("text") == "-" ? await values.ReadInputAsync(MaxInputLength, run.CancellationToken) : values.Get("text");
+        TellWhyQemu(run, await run.Choose().TypeAsync(text, run.CancellationToken));
+        return 0;
+    }
+
+    private static async Task<int> PressKeysAsync(ToolRun run, Values values)
+    {
+        TellWhyQemu(run, await run.Choose().SendKeysAsync([values.Get("keys")], cancellationToken: run.CancellationToken));
+        return 0;
+    }
+
+    private static async Task<int> ClickAsync(ToolRun run, Values values)
+    {
+        PointerButton button = default;
+        if (values["button"] is { } name && !(Enum.TryParse(name, ignoreCase: true, out button) && Enum.IsDefined(button) && !char.IsAsciiDigit(name[0])))
+            throw new MelodyDeviceException($"There is no button '{name}'.", $"Use one of these: {string.Join(", ", Enum.GetNames<PointerButton>()).ToLowerInvariant()}.");
+        var input = new PointerInput(values["double"] is null ? PointerAction.Click : PointerAction.DoubleClick, values.GetInt32("x", 0, 0, int.MaxValue), values.GetInt32("y", 0, 0, int.MaxValue)) { Button = button };
+        TellWhyQemu(run, await run.Choose().SendPointerAsync(input, run.CancellationToken));
+        return 0;
+    }
+
+    private static void TellWhyQemu(ToolRun run, string? reason)
+    {
+        if (reason is not null) run.Tell($"QEMU has done it in place of Melody: {ToolText.Clean(reason)}");
+    }
+
     private static async Task<int> ReleaseAsync(ToolRun run, Values values)
     {
         MelodyDevice device = await run.ConnectAsync();
@@ -521,7 +590,7 @@ internal static class MelodyTool
 
         public int GetInt32(string name, int defaultValue, int minimum, int maximum) =>
             this[name] is not { } text ? defaultValue : int.TryParse(text, out int value) && value >= minimum && value <= maximum ? value
-                : throw new MelodyDeviceException($"'{text}' is not possible for --{name}.", $"Give a number from {minimum} to {maximum}.");
+                : throw new MelodyDeviceException($"'{text}' is not possible for '{name}'.", $"Give a number from {minimum} to {maximum}.");
 
         public async Task<string> ReadInputAsync(int maxLength, CancellationToken cancellationToken)
         {

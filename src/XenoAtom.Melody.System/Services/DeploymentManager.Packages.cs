@@ -122,9 +122,8 @@ internal sealed partial class DeploymentManager
         if (deployment.Services.Length == 0) return null;
 
         SetStep(deployment, WatchingStep);
-        if (!await WaitAsync(deployment.Failed.Task, (deployment.ReadyAt ?? Uptime) + WatchTime - Uptime)) return null;
-        string failure = await deployment.Failed.Task;
-        return $"{deployment.Component}: It was ready, and then failed: {failure}";
+        if (!await WaitAsync(deployment.Down.Task, (deployment.ReadyAt ?? Uptime) + WatchTime - Uptime)) return null;
+        return await deployment.Down.Task is { } failure ? $"{deployment.Component}: It was ready, and then failed: {failure}" : null;
     }
 
     private async Task<string?> StopAllAsync(string[] services)

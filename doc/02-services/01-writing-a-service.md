@@ -304,6 +304,7 @@ _hashes.Add(name, hash);   // On the thread of the service again
 - Calls overlap at an `await`. So check a field again after an `await`, when another call can have changed it. Two calls can also write the same file at the same time with `WriteAllTextAsync`, but not with `WriteAllText`.
 - Do not write `ConfigureAwait(false)` in the class of a service: the code after it is on another thread.
 - Something that blocks the service for 100 ms or more is a warning in the log. In a development image and in a test, it has the name of the method.
+- The garbage collector does most of a full collection while the service runs. A service that keeps very little in memory and hardly allocates can do without the thread for it, with `<ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>` in its project. A full collection then stops the service until it ends, which takes longer the more it keeps: 4 ms with 16 MiB and 19 ms with 48 MiB on a fast PC.
 - Use the parameter `TimeProvider`, or `context.Time`, for everything that waits: `Task.Delay(delay, time, cancellationToken)`. A test can then move the time.
 
 ## What a Service Asks For
@@ -437,7 +438,38 @@ An open file, a socket or shared memory travels as an `OwnedFd` (`XenoAtom.Linux
 - **As a parameter**, the descriptor still belongs to the caller. The method gets a copy, and disposes it.
 - **As a result**, it goes to the caller for good, who disposes it. The service must not use it any more.
 
-`context.KeepAsync(name, descriptor)` gives System a copy to hold. The next process of the service finds it with `context.TakeDescriptor(name)`, also after a crash. Shared memory that System holds still counts for the memory limit of the service. A connection to another service cannot be kept: it ends with the process.
+`context.KeepAsync(name, descriptor)` gives System a copy to hold. The next process of the service finds it with `context.TakeDescriptor(name)`, also after a crash, and also when it is [another version](04-from-the-pc.md#what-a-deployment-does). When the service is stopped, System closes it. Shared memory that System holds still counts for the memory limit of the service. A connection to another service cannot be kept: it ends with the process.
+
+### Objects
+
+A method can return something that stays in the service and that the client goes on using, such as an open book. It is an interface with `[MelodyObject]`, and the contract needs a `MaxAttachments` of at least 1:
+
+```csharp
+[MelodyContract("sample.library", 1, MaxAttachments = 1)]
+public interface ILibrary
+{
+    Task<IBook> OpenAsync(string title, CancellationToken cancellationToken = default);
+}
+
+[MelodyObject]
+public interface IBook : IAsyncDisposable
+{
+    Task<string> ReadPageAsync(int number, CancellationToken cancellationToken = default);
+}
+```
+
+The service returns a new instance of a class that implements `IBook`. The client disposes what it gets:
+
+```csharp
+await using IBook book = await library.OpenAsync("Momo");
+string page = await book.ReadPageAsync(5);
+```
+
+- **Each object has a connection of its own.** When it ends, for whatever reason, `DisposeAsync` of the instance is called once, on the thread of the service. So nothing stays behind when a client crashes.
+- **It ends with the process of the service.** Its calls then fail with `Unavailable`, and never go to the new process. Ask the contract, whose client goes on working, for a new object.
+- The methods can have the same attributes as those of a contract. `[RequiresPermission("write", …)]` in `IBook` is the permission `sample.library/write`.
+- To end an object from the service, call `JsonRpcConnection.Current!.CloseAsync(reason)` in one of its methods. The client gets the reason.
+- A client can open several connections to a service. When an object costs much, count those of each `ServiceCaller.Current.User`, and refuse one more with `Exhausted`.
 
 ## Errors
 
@@ -531,6 +563,71 @@ internal sealed class ClockService(ServiceContext context, TimeProvider time, IS
 - **A permission has no version.** `sample.clock/set` is the name in both, and a [grant](02-service-manager.md#grants) for it is for both. So a permission that allows more than before needs a new name.
 - Within one version, a client needs at least the `Minor` that it was built with. The [build of the image](02-service-manager.md#errors-of-the-image) and the installation of a package check it, and no call does.
 
+## Apps
+
+An app is a program that offers nothing to others, such as one with a window. It has a normal `Main`, and an attribute of the assembly instead of a class:
+
+```csharp
+[assembly: MelodyApp("sample.hello")]
+[assembly: UseStateDirectory]
+
+await using MelodyClient melody = await MelodyClient.ConnectAsync();
+IClock clock = melody.Open<IClock>();
+await foreach (ClockState state in clock.WatchStateAsync(melody.Stopping)) Console.WriteLine(state);
+```
+
+- The project has the output type `MelodyApp`. The build writes its `service.json` too, with `"kind": "app"`. It finds the contracts in the calls of `Open` and `OpenIfAvailable`, also in the libraries that the app brings along.
+- `ConnectAsync` comes first. System has started the process, and the app is ready with this call. A thread of its own then answers System, so the code of the app can do with its threads what it wants.
+- Each line of `Console.WriteLine` is a message in the log, and each one of `Console.Error` a warning. `LogManager.GetLogger` works as in a service.
+- All [attributes](#what-a-service-asks-for) for a class can be on the assembly, except `[SetsCondition]`.
+- `melody.Stopping` is cancelled when System wants the app to end. It then has 5 seconds. The `OperationCanceledException` of this token needs no `catch`: it ends the app normally.
+- An app may end when it has nothing more to do, with the exit code 0. What happens after a crash is in [The Life of a Process](02-service-manager.md#the-life-of-a-process).
+- `melody.StateDirectory` is the private directory.
+
+Put the code of the app into a method that gets the `MelodyClient`, so a test can call it:
+
+```csharp
+await using TestMachine machine = await TestMachine.StartAsync(new FakeClock());
+await using MelodyClient melody = await machine.ConnectAppAsync();
+await HelloApp.RunAsync(melody);
+```
+
+### Apps on the screen
+
+An app that shows something references `XenoAtom.Melody.Surfaces`. This is a complete one, which draws with the CPU:
+
+```csharp
+await using MelodyClient melody = await MelodyClient.ConnectAsync();
+await using AppSurface surface = await AppSurface.CreateAsync(melody, new SurfaceOptions("Blue"));
+using var swapchain = new PixelSwapchain(surface);
+
+bool isOpen = true;
+while (isOpen)
+{
+    if (await swapchain.BeginAsync() is { } frame)  // Waits for the screen, or for an event.
+    {
+        frame.Pixels.Fill(0x336699);                // 0xRRGGBB
+        swapchain.Present();
+    }
+    while (surface.TryReadEvent(out SurfaceEvent? e)) isOpen &= e is not { CloseRequested: true };
+}
+```
+
+With the GPU, a `MelodySwapchain` takes the place of the `PixelSwapchain`. It is a `Swapchain` of `XenoAtom.Graphics`, and the app needs `[assembly: UseDevice("gpu", ReadWrite = true)]`:
+
+```csharp
+using GraphicsDevice device = AppGraphics.CreateDevice(surface);
+using var swapchain = new MelodySwapchain(device, surface);
+```
+
+`Acquire` returns `SwapchainStatus.Timeout` where `BeginAsync` gives no frame: there is an event to read. The app draws nothing in this turn and goes on with its loop, as [`Cube.Draw`](../../src/XenoAtom.Melody.DemoApp/Cube.cs) does. Without a GPU, the same code draws with the CPU, straight into the memory that the display reads.
+
+- **The size** is the one of the screen, and it can change. The next frame has the new size, so ask the frame or the swapchain for it each time. An app that draws only after a change also draws after a `Resized`.
+- **The speed** is the one of the screen. An app behind another one waits in `BeginAsync` or `Acquire`, and uses no CPU time.
+- **Events:** each `SurfaceEvent` has one member that is set, such as `Key`, `Pointer` or `HasFocus`. `TryReadEvent` is for one loop that draws and reads. An app that draws only after a change reads with `ReadEventsAsync` in one task and draws in another, as [`DashboardApp`](../../src/XenoAtom.Melody.Dashboard/DashboardApp.cs) does.
+- **When the display starts again,** the surface connects by itself and shows the last image. The keys that were down go up, and the app sees at most a `Resized`.
+- **At the end,** `CloseRequested` asks the app to end. `Escape` is a normal key.
+
 ## Testing
 
 | `TestMachine` | What it does |
@@ -538,13 +635,15 @@ internal sealed class ClockService(ServiceContext context, TimeProvider time, IS
 | `StartAsync<T>(provide: …)` | Starts the service, with objects that implement the contracts of its constructor. Without such contracts, it is `StartAsync<T>()`. |
 | `StartAsync<T>(TestMachineOptions)` | Also with another clock (`Time`), `Settings`, `StateDirectory`, `Descriptors`, `Version`, `ImageTime`, `IsDevelopment` and `Output` |
 | `StartAsync(options, context => …)` | The test creates the service itself, see below |
-| `Open<T>()` | A client with all permissions of the contract |
+| `Open<T>()` | A client with all permissions of the contract and of its objects |
 | `Open<T>(permissions: ["sample.clock/set"])` | A client with only these. An empty list tests the refusal. |
 | `Open<T>(new ServiceCaller(…))` | A client that the service sees as this caller |
 | `WaitForConditionAsync`, `GetCondition` | The conditions that the service sets; they become false when it stops, fails or restarts |
 | `RestartAsync` | Ends the service as a crash does, in the middle of its work, and starts it again. Its state directory and the descriptors that it kept are still there. |
 | `WaitForFailureAsync` | Waits until the service fails, and returns the exception |
 | `StopAsync` | Stops the service as a machine does |
+| `ConnectAppAsync()` | The `MelodyClient` of an [app](#apps), which uses the service and the objects of `provide`. `StopAsync` cancels its token `Stopping` too. |
+| `StartAsync(provide: …)` | A machine without a service, for the test of an app |
 
 - The log of the service is in the output of the test.
 - Without `StateDirectory` in the options, each machine has an empty directory of its own, and deletes it at its end.
@@ -569,7 +668,7 @@ internal sealed class ClockService(ServiceContext context, TimeProvider time, IS
 | Limit | Value |
 | :--- | ---: |
 | One message: the parameters of a call, an answer, or one value of a stream | 64 KiB |
-| Open calls, and open streams, of one client | 256, 64 |
+| Open calls, open streams and objects of one connection | 256, 64, 64 |
 | Calls in one group | 64 |
 | Descriptors in one message | 253 |
 
@@ -579,7 +678,7 @@ Send something larger as a stream, or as a descriptor of a file or of shared mem
 
 | Code | What is wrong |
 | :--- | :--- |
-| `MEL001` | Two services in one project. A process runs one service. |
+| `MEL001` | Two services in one project, or a service and an app. A process runs one of them. |
 | `MEL002` | A constructor parameter that a service cannot get |
 | `MEL003` | Warning: a call blocks the thread of the service, such as `.Result`, `.Wait()` or `Thread.Sleep` |
 | `MEL004` | `MelodyClient.Open` for a contract that is not in the constructor |
@@ -587,13 +686,13 @@ Send something larger as a stream, or as a descriptor of a file or of shared mem
 | `MEL006` | The name of a service, a contract or a condition is not valid |
 | `MEL007` | The class cannot be a service. The message says why. |
 | `MEL008` | A helper in the project of a contract calls a method of it that needs a permission. The build of a service does not see this call, so the helper belongs to a project of its own. |
-| `MEL101` | The project has the output type `MelodyService`, and no class with `[MelodyService]` |
+| `MEL101` | The project has the output type `MelodyService` or `MelodyApp`, and neither a class with `[MelodyService]` nor an `[assembly: MelodyApp]` |
 | `MEL102` | An attribute has an impossible value, such as the port 70000 |
 | `MEL103` | A contract has no description, because its project does not use the SDK |
 | `MEL104` | One permission has two levels |
-| `MEL105` | The service calls a contract that is a part of its own project. Its other side needs it too, so it belongs to a project of its own. |
+| `MEL105` | The service or the app calls a contract that is a part of its own project. Its other side needs it too, so it belongs to a project of its own. |
 | `MEL201` | `<PackageId>` is not the id of the service |
 | `MEL202` | The package and the service would have different versions, or NuGet would write the version in another way |
 | `MEL203` | The service cannot be packed. The message says why, for example because of a `<RuntimeIdentifier>`, or because it was not built before `dotnet pack --no-build`. |
 
-The codes `JRPC001` to `JRPC010` are mistakes in a contract, such as a type that cannot be sent.
+The codes `JRPC001` to `JRPC011` are mistakes in a contract, such as a type that cannot be sent.

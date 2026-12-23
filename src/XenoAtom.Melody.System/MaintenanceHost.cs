@@ -8,10 +8,10 @@ using XenoAtom.Melody.Runtime;
 namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>
-/// What Stage 2 does in the setup and in the rescue mode, in the place of the display and the apps. It prepares the disk and goes on with the normal system. When that is not possible, and in the
+/// What Stage 2 does in the setup and in the rescue mode, in the place of the normal work. It prepares the disk and goes on with the normal system. When that is not possible, and in the
 /// rescue mode, it tells somebody at the machine why, and what can be done, and then waits.
 /// </summary>
-internal sealed class MaintenanceHost : ISystemHost, IDisposable
+internal sealed class MaintenanceHost : SystemLifetime
 {
     private const string Line = "================================================================================";
 
@@ -20,99 +20,33 @@ internal sealed class MaintenanceHost : ISystemHost, IDisposable
     private readonly BootTarget _target;
     private readonly TextWriter _console;
     private readonly Func<string, CancellationToken, Task<string?>> _prepareDisk;
-    private readonly Func<CancellationToken, Task<bool>> _waitForPowerButton;
-    private readonly CancellationTokenSource _shutdown = new();
-    private readonly Lock _lock = new();
-    private SystemEnd? _end;
 
     /// <summary>Creates the host.</summary>
     /// <param name="target">What PID 1 asks for.</param>
     /// <param name="console">The console of the machine.</param>
     /// <param name="prepareDisk">Prepares a disk. It returns <see langword="null"/>, or why the disk is not ready.</param>
-    /// <param name="waitForPowerButton">Waits until somebody presses the power button. It returns <see langword="false"/> after a cancellation.</param>
-    internal MaintenanceHost(BootTarget target, TextWriter console, Func<string, CancellationToken, Task<string?>> prepareDisk, Func<CancellationToken, Task<bool>> waitForPowerButton)
+    internal MaintenanceHost(BootTarget target, TextWriter console, Func<string, CancellationToken, Task<string?>> prepareDisk)
     {
         _target = target;
         _console = console;
         _prepareDisk = prepareDisk;
-        _waitForPowerButton = waitForPowerButton;
-        ShutdownToken = _shutdown.Token;
     }
 
     /// <inheritdoc />
-    public SystemEnd End
-    {
-        get
-        {
-            lock (_lock) return _end ?? SystemEnd.Stop;
-        }
-    }
+    internal override string Work => "the preparation of the disk";
 
     /// <inheritdoc />
-    public CancellationToken ShutdownToken { get; }
-
-    /// <inheritdoc />
-    public void RequestShutdown(SystemEnd end = SystemEnd.Stop)
+    private protected override async Task WorkAsync(CancellationToken cancellationToken)
     {
-        lock (_lock)
+        string? problem = _target.Disk is { } disk ? await _prepareDisk(disk, cancellationToken).ConfigureAwait(false) : _target.Reason;
+        if (problem is null)
         {
-            if (_end is not null) return;
-            _end = end;
+            RequestShutdown(SystemEnd.Restart);
         }
-
-        Log.Info($"Stage 2 ends: {end}.");
-        _shutdown.Cancel();
-    }
-
-    /// <inheritdoc />
-    public async Task<SystemEnd> RunAsync(CancellationToken cancellationToken = default)
-    {
-        using CancellationTokenRegistration registration = cancellationToken.Register(() => RequestShutdown());
-        Task button = WatchPowerButtonAsync();
-        try
+        else if (!cancellationToken.IsCancellationRequested)
         {
-            string? problem = _target.Disk is { } disk ? await _prepareDisk(disk, ShutdownToken).ConfigureAwait(false) : _target.Reason;
-            if (problem is null)
-            {
-                RequestShutdown(SystemEnd.Restart);
-            }
-            else if (!ShutdownToken.IsCancellationRequested)
-            {
-                Log.Error($"The {_target.Name} mode waits for somebody: {problem}");
-                await ShowAsync(problem).ConfigureAwait(false);
-                await Task.Delay(Timeout.Infinite, ShutdownToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            }
-        }
-        catch (OperationCanceledException) when (ShutdownToken.IsCancellationRequested)
-        {
-        }
-        catch
-        {
-            RequestShutdown(SystemEnd.Failure);
-            throw;
-        }
-        finally
-        {
-            await button.ConfigureAwait(false);
-        }
-        return End;
-    }
-
-    /// <summary>Disposes the token. The host must have ended.</summary>
-    public void Dispose() => _shutdown.Dispose();
-
-    private async Task WatchPowerButtonAsync()
-    {
-        try
-        {
-            if (!await _waitForPowerButton(ShutdownToken).ConfigureAwait(false)) return;
-            Log.Info("The power button was pressed.");
-            RequestShutdown(SystemEnd.PowerOff);
-        }
-        catch (Exception exception)
-        {
-            // Everything else still works.
-            Log.Error(exception, "The power button has no effect.");
+            Log.Error($"The {_target.Name} mode waits for somebody: {problem}");
+            await ShowAsync(problem).ConfigureAwait(false);
         }
     }
 

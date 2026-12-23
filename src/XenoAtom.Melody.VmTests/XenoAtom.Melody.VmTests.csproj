@@ -42,6 +42,7 @@
     <DeployedServiceProject Include="..\XenoAtom.Melody.GrantedProbeService\XenoAtom.Melody.GrantedProbeService.csproj" />
     <DeployedServiceProject Include="..\XenoAtom.Melody.NetworkService\XenoAtom.Melody.NetworkService.csproj" />
     <DeployedServiceProject Include="..\XenoAtom.Melody.DevlinkService\XenoAtom.Melody.DevlinkService.csproj" />
+    <DeployedServiceProject Include="..\XenoAtom.Melody.DisplayService\XenoAtom.Melody.DisplayService.csproj" />
     <ProjectReference Include="@(DeployedServiceProject)" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
   </ItemGroup>
 
@@ -57,6 +58,11 @@
     <LinuxTestProject Include="..\XenoAtom.Melody.TimeService.Tests\XenoAtom.Melody.TimeService.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.StorageService.Tests\XenoAtom.Melody.StorageService.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.DevicesService.Tests\XenoAtom.Melody.DevicesService.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.DisplayService.Tests\XenoAtom.Melody.DisplayService.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.InputService.Tests\XenoAtom.Melody.InputService.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.Surfaces.Tests\XenoAtom.Melody.Surfaces.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.DemoApp.Tests\XenoAtom.Melody.DemoApp.Tests.csproj" />
+    <LinuxTestProject Include="..\XenoAtom.Melody.Dashboard.Tests\XenoAtom.Melody.Dashboard.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.System.Tests\XenoAtom.Melody.System.Tests.csproj" />
     <LinuxTestProject Include="..\XenoAtom.Melody.Graphics.Tests\XenoAtom.Melody.Graphics.Tests.csproj" />
     <ProjectReference Include="@(LinuxTestProject)" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />

@@ -94,9 +94,23 @@ public sealed class ServiceManifestTests
 
         """;
 
+    /// <summary>An app has the same file, with one line more.</summary>
+    private const string App = """
+        {
+          "format": 1,
+          "kind": "app",
+          "id": "sample.hello",
+          "version": "1.0.0",
+          "entry": "Hello.dll",
+          "start": "boot"
+        }
+
+        """;
+
     [TestMethod]
     [DataRow(Small)]
     [DataRow(Large)]
+    [DataRow(App)]
     public void File_IsWrittenAsItWasRead(string json)
     {
         json = json.ReplaceLineEndings("\n");
@@ -117,6 +131,8 @@ public sealed class ServiceManifestTests
         Assert.AreEqual(64, manifest.Limits.MemoryMiB);
         Assert.IsNull(Parse(Small).Use.Network);
         Assert.IsEmpty(Parse(Small).Provides);
+        Assert.AreEqual(ServiceKind.Service, manifest.Kind);
+        Assert.AreEqual(ServiceKind.App, Parse(App).Kind);
     }
 
     [TestMethod]
@@ -131,6 +147,8 @@ public sealed class ServiceManifestTests
     [DataRow("\"format\": 1", "\"format\": 2, \"kind\": \"app\"", "service.json has the format 2. This version of Melody reads the format 1.")]
     [DataRow("\"format\": 1,", "", "service.json has the format 0.")]
     [DataRow("\"kernel\":", "\"colors\": [\"red\"], \"kernel\":", "colors")]
+    [DataRow("\"format\": 1,", "\"format\": 1, \"kind\": \"app\",", "An app offers no contract and sets no condition.")]
+    [DataRow("\"format\": 1,", "\"format\": 1, \"kind\": \"game\",", "$.kind")]
     [DataRow("\"id\": \"sample.clock\",", "", "id")]
     [DataRow("\"id\": \"sample.clock\"", "\"id\": \"../clock\"", "'../clock' is not a valid name. It needs at least two words separated by dots")]
     [DataRow("\"network.online\"", "\"online\"", "'online' is not a valid name.")]

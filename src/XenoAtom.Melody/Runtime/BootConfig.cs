@@ -242,19 +242,6 @@ public sealed class BootConfig
         !name.Equals("localhost", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Creates a copy with another mode. The rest stays as it is.
-    /// </summary>
-    /// <param name="mode">The boot mode. It decides about <see cref="Prebuilt"/> unless the command line does.</param>
-    /// <returns>The copy.</returns>
-    public BootConfig With(MelodyBootMode mode)
-    {
-        var copy = (BootConfig)MemberwiseClone();
-        copy.Mode = mode;
-        if (!_rawParameters.ContainsKey("melody.prebuilt")) copy.Prebuilt = mode != MelodyBootMode.SelfHost;
-        return copy;
-    }
-
-    /// <summary>
     /// Reads and parses <c>/proc/cmdline</c>, returning default <see cref="BootConfig"/> if unavailable.
     /// </summary>
     /// <param name="procCmdlinePath">Path to kernel command-line file (defaults to <c>/proc/cmdline</c>).</param>

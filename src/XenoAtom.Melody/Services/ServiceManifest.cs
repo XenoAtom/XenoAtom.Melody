@@ -14,7 +14,7 @@ using System.Text.Json.Serialization.Metadata;
 namespace XenoAtom.Melody.Services;
 
 /// <summary>
-/// What a service offers and what it asks for: the content of <c>service.json</c>. The build of a service writes it from the attributes, the constructor and the calls of the service.
+/// What a service or an app offers and what it asks for: the content of <c>service.json</c>. The build writes it from the attributes, the constructor and the calls.
 /// </summary>
 /// <remarks>It only asks. What the service really gets is decided by the image. A list that is not in the file is empty.</remarks>
 public sealed record ServiceManifest
@@ -31,6 +31,9 @@ public sealed record ServiceManifest
 
     /// <summary>Gets the format of the file.</summary>
     public int Format { get; init; } = KnownFormat;
+
+    /// <summary>Gets whether this is a service or an app. A file without it is of a service.</summary>
+    public ServiceKind Kind { get; init; }
 
     /// <summary>Gets the id of the service, such as <c>sample.clock</c>.</summary>
     public required string Id { get; init; }
@@ -109,6 +112,7 @@ public sealed record ServiceManifest
         }
         if (!IsVersion(Version)) return $"'{Version}' is not a version such as '1.2.0'.";
         if (Entry is null || !Entry.EndsWith(".dll", StringComparison.Ordinal) || Entry[0] is '.' or '-' || Entry.Any(static c => c is '/' or '\\' || char.IsControl(c))) return $"'{Entry}' is not the name of an assembly beside this file.";
+        if (Kind == ServiceKind.App && (Provides.Length > 0 || Sets.Length > 0)) return "An app offers no contract and sets no condition.";
         if (Provides.GroupBy(static contract => (contract.Contract, contract.Version.Major)).FirstOrDefault(static contracts => contracts.Count() > 1) is { } provided) return $"The service offers {provided.Key.Contract} {provided.Key.Major} twice.";
         if (Use.Contracts.GroupBy(static contract => (contract.Contract, contract.Version.Major)).FirstOrDefault(static contracts => contracts.Count() > 1) is { } used) return $"The service uses {used.Key.Contract} {used.Key.Major} twice.";
         if (Provides.SelectMany(static contract => contract.Permissions.Keys).Concat(Use.Contracts.SelectMany(static contract => contract.Permissions)).Concat(Use.Devices.Select(static device => device.Class)).FirstOrDefault(static name => !ServiceName.IsWord(name)) is { } word)
@@ -141,7 +145,7 @@ public sealed record ServiceManifest
 
             property.ShouldSerialize = static (_, value) => value switch
             {
-                null or false => false,
+                null or false or ServiceKind.Service => false,
                 ICollection collection => collection.Count > 0,
                 ICanBeEmpty part => !part.IsEmpty,
                 ResourceLimits limits => limits != new ResourceLimits(),
@@ -298,7 +302,7 @@ internal sealed class KebabCaseEnumConverter<T>() : JsonStringEnumConverter<T>(J
 
 /// <summary>The types of <c>service.json</c>. A member that is not known is an error: a service must not start without something that it asks for.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-    Converters = [typeof(KebabCaseEnumConverter<ServiceStart>), typeof(KebabCaseEnumConverter<KernelRight>), typeof(KebabCaseEnumConverter<PermissionLevel>)])]
+    Converters = [typeof(KebabCaseEnumConverter<ServiceKind>), typeof(KebabCaseEnumConverter<ServiceStart>), typeof(KebabCaseEnumConverter<KernelRight>), typeof(KebabCaseEnumConverter<PermissionLevel>)])]
 [JsonSerializable(typeof(ServiceManifest))]
 [JsonSerializable(typeof(ManifestFormat))]
 internal sealed partial class ServiceManifestJson : JsonSerializerContext;

@@ -12,6 +12,15 @@ namespace XenoAtom.Melody.System.Tests;
 [TestClass]
 public sealed class SystemContractsTests
 {
+    /// <summary>All libraries of System are in the shared framework too, so each service would load them.</summary>
+    [TestMethod]
+    public void System_HasNoLibraryForGraphics()
+    {
+        string libraries = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "XenoAtom.Melody.System.Tests.deps.json"));
+        Assert.Contains("\"XenoAtom.Melody.System/", libraries);
+        foreach (string library in (string[])["XenoAtom.Melody.Graphics", "XenoAtom.Graphics", "XenoAtom.Interop"]) Assert.DoesNotContain(library, libraries);
+    }
+
     /// <summary>The build of the image has no <c>service.json</c> of System. It trusts this list.</summary>
     [TestMethod]
     public void Lists_AreWhatTheContractsSay()
@@ -55,7 +64,7 @@ public sealed class SystemContractsTests
                 .Where(static method => method.IsDefined(typeof(IdempotentAttribute)) && method.ReturnType.IsGenericType && method.ReturnType.GetGenericTypeDefinition() == typeof(IAsyncEnumerable<>))
                 .Select(static method => $"{method.DeclaringType!.Name}.{method.Name}").Order(StringComparer.Ordinal),
         ];
-        Assert.AreSequenceEqual(["ICrash.WatchAsync", "IDeploy.WatchAsync", "IDevices.WatchAsync", "INetwork.WatchStateAsync", "IServices.WatchAsync", "IStorage.WatchDisksAsync", "ITime.WatchStateAsync", "IUpdate.WatchAsync"], repeated);
+        Assert.AreSequenceEqual(["ICrash.WatchAsync", "IDeploy.WatchAsync", "IDevices.WatchAsync", "IDisplay.WatchScreensAsync", "INetwork.WatchStateAsync", "IServices.WatchAsync", "IStorage.WatchDisksAsync", "ITime.WatchStateAsync", "IUpdate.WatchAsync"], repeated);
     }
 
     private static void AssertList(ProvidedContract[] list, params Type[] contracts)

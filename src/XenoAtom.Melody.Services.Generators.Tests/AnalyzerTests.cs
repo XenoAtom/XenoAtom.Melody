@@ -50,6 +50,7 @@ public sealed class AnalyzerTests
     [DataRow("IServiceProvider services", "System.IServiceProvider")]
     [DataRow("Func<Contracts.INetwork> network", "System.Func<Contracts.INetwork>")]
     [DataRow("in ServiceContext context", "XenoAtom.Melody.Services.ServiceContext")]
+    [DataRow("Contracts.IConnection connection", "Contracts.IConnection", DisplayName = "An object, which only a method can return")]
     public async Task MEL002_WrongParameter(string parameter, string type)
     {
         (string id, string code, string message) = Assert.ContainsSingle(await Compiler.AnalyzeAsync($$"""[MelodyService("a.b")] class S { public S({{parameter}}) { } }"""));
@@ -90,7 +91,9 @@ public sealed class AnalyzerTests
     [DataRow("OpenIfAvailable")]
     public async Task MEL004_ContractNotInTheConstructor(string method)
     {
-        (string id, string code, string message) = Assert.ContainsSingle(await Compiler.AnalyzeAsync(InService($"context.Melody.{method}<IClock2>();")));
+        string source = InService($"context.Melody.{method}<IClock2>();");
+        Assert.IsEmpty(await Compiler.AnalyzeAsync(source, isService: false));
+        (string id, string code, string message) = Assert.ContainsSingle(await Compiler.AnalyzeAsync(source));
         Assert.AreEqual("MEL004", id);
         Assert.AreEqual($"context.Melody.{method}<IClock2>()", code);
         Assert.AreEqual("The service may not open 'IClock2', because it is not a parameter of its constructor. Add the parameter and use it instead of this call.", message);
@@ -135,11 +138,12 @@ public sealed class AnalyzerTests
 
     [TestMethod]
     [DataRow("time.SetAsync(default)", "time.SetAsync(default)")]
+    [DataRow("timer.StopAsync(default)", "timer.StopAsync(default)", "stop", "ITimer.StopAsync", DisplayName = "Of an object")]
     [DataRow("Task.Run(() => time.SetAsync(default))", "time.SetAsync(default)", DisplayName = "In a lambda")]
     [DataRow("((Func<CancellationToken, Task>)time.SetAsync)(default)", "time.SetAsync", DisplayName = "As a delegate")]
     [DataRow("time.GetAsync(default)", null, DisplayName = "Without a permission")]
     [DataRow("Task.FromResult(nameof(time.SetAsync))", null, DisplayName = "Only the name")]
-    public async Task MEL008_CallInTheProjectOfTheContract(string call, string? marked)
+    public async Task MEL008_CallInTheProjectOfTheContract(string call, string? marked, string permission = "set", string method = "ITime.SetAsync")
     {
         string source = $$"""
             [MelodyContract("sample.time", 1)] public interface ITime
@@ -147,7 +151,8 @@ public sealed class AnalyzerTests
                 Task GetAsync(CancellationToken cancellationToken);
                 [RequiresPermission("set", PermissionLevel.Restricted)] Task SetAsync(CancellationToken cancellationToken);
             }
-            public static class TimeExtensions { public static Task SetNowAsync(this ITime time) => {{call}}; }
+            [MelodyObject] public interface ITimer : IAsyncDisposable { [RequiresPermission("stop", PermissionLevel.Restricted)] Task StopAsync(CancellationToken cancellationToken); }
+            public static class TimeExtensions { public static Task SetNowAsync(this ITime time, ITimer timer) => {{call}}; }
             """;
         (string Id, string Code, string Message)[] mistakes = await Compiler.AnalyzeAsync(source, isService: false);
         if (marked is null)
@@ -155,7 +160,7 @@ public sealed class AnalyzerTests
             Assert.IsEmpty(mistakes);
             return;
         }
-        Assert.AreEqual(("MEL008", marked, "A service that uses this code would not ask for the permission 'set' of 'ITime.SetAsync', because its build does not see calls in the project of the contract. Move the code to a project of its own."),
+        Assert.AreEqual(("MEL008", marked, $"A service that uses this code would not ask for the permission '{permission}' of '{method}', because its build does not see calls in the project of the contract. Move the code to a project of its own."),
             Assert.ContainsSingle(mistakes));
 
         // A program with its own contract, such as a project of tests, is not a library of a service.

@@ -29,6 +29,14 @@ internal sealed record ToolError(string Error, string NextStep)
     };
 }
 
+/// <summary>A picture of the screen that is in a file now.</summary>
+internal sealed record Screenshot(
+    string File,
+    int Width,
+    int Height,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? IsQuiet,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WhyQemu);
+
 /// <summary>The results of the commands and of the MCP tools. Both write the same data.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
 [JsonSerializable(typeof(BootTrace))]
@@ -49,6 +57,7 @@ internal sealed record ToolError(string Error, string NextStep)
 [JsonSerializable(typeof(McpAnswer))]
 [JsonSerializable(typeof(McpError))]
 [JsonSerializable(typeof(McpScreen))]
+[JsonSerializable(typeof(Screenshot))]
 [JsonSerializable(typeof(ServiceChange))]
 [JsonSerializable(typeof(ServiceReport))]
 [JsonSerializable(typeof(ServiceSetting[]))]

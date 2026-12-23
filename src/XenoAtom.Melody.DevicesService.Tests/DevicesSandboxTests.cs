@@ -3,10 +3,6 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
-using System.Text;
-using XenoAtom.Linux.Devices;
-using XenoAtom.Linux.FileSystem;
-using XenoAtom.Linux.IO;
 using XenoAtom.Melody.Services.Tests;
 
 namespace XenoAtom.Melody.DevicesService.Tests;
@@ -23,20 +19,12 @@ public sealed class DevicesSandboxTests
 
     private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(20);
 
-    private string[] _modules = [];
+    private readonly LoadedModules _modules = new();
 
     public required TestContext TestContext { get; init; }
 
-    [TestInitialize]
-    public void RememberModules() => _modules = ReadModules();
-
-    /// <summary>Unloads the drivers that the service loaded. Other tests of this machine begin without them.</summary>
     [TestCleanup]
-    public void UnloadModules()
-    {
-        // The newest one is first, so what uses a module goes before it.
-        foreach (string module in ReadModules().Except(_modules)) SandboxMachine.Shell($"rmmod {module}");
-    }
+    public void UnloadModules() => _modules.Dispose();
 
     [TestMethod]
     public async Task Drivers_AreLoadedOnlyWithTheirSignature()
@@ -76,7 +64,7 @@ public sealed class DevicesSandboxTests
         await using IAsyncEnumerator<DeviceEntry[]> states = client.WatchAsync("input").GetAsyncEnumerator();
         Assert.IsTrue(await states.MoveNextAsync().AsTask().WaitAsync(s_timeout));
 
-        using (OwnedFd mouse = CreateInput("melody test one"))
+        using (UinputDevice keyboard = CreateInput("melody test one"))
         {
             DeviceEntry entry = await WaitForAsync(states, "melody test one");
             string file = $"/dev/{entry.File}";
@@ -97,7 +85,7 @@ public sealed class DevicesSandboxTests
     public async Task NextInstance_FindsWhatHappenedWithoutTheService()
     {
         using var machine = new SandboxMachine();
-        OwnedFd one = CreateInput("melody test old"), two = CreateInput("melody test old");
+        UinputDevice one = CreateInput("melody test old"), two = CreateInput("melody test old");
         string[] numbers;
         await using (SandboxedService service = await StartAsync(machine))
         {
@@ -111,7 +99,7 @@ public sealed class DevicesSandboxTests
         // Only the kernel is there now, so the new file belongs to root alone.
         one.Dispose();
         two.Dispose();
-        using OwnedFd mouse = CreateInput("melody test new");
+        using UinputDevice keyboard = CreateInput("melody test new");
         await using (SandboxedService service = await StartAsync(machine))
         {
             DeviceEntry[] devices = await ReadAsync(await OpenAsync(service), "input");
@@ -125,8 +113,6 @@ public sealed class DevicesSandboxTests
             Assert.Contains(own, numbers);
         }
     }
-
-    private static string[] ReadModules() => OperatingSystem.IsLinux() ? [.. File.ReadLines("/proc/modules").Select(static line => line.Split(' ')[0])] : [];
 
     /// <summary>Starts the service with what its <c>service.json</c> asks for, and waits for its condition.</summary>
     private async Task<SandboxedService> StartAsync(SandboxMachine machine)
@@ -168,24 +154,6 @@ public sealed class DevicesSandboxTests
         }
     }
 
-    /// <summary>Makes a keyboard with one key. It is gone when the descriptor is closed.</summary>
-    private static OwnedFd CreateInput(string name)
-    {
-        SandboxMachine.Shell("modprobe uinput");
-        OpenHow how = OpenHow.Create(OpenFlags.WriteOnly | OpenFlags.CloExec);
-        OwnedFd device = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/dev/uinput"u8, in how).ThrowIfError("open uinput");
-        using FdLease lease = device.Borrow();
-        LinuxIoctl.Invoke(lease.Fd, LinuxIoctl.IoW((byte)'U', 100, sizeof(int)), 1).ThrowIfError("UI_SET_EVBIT"); // EV_KEY
-        LinuxIoctl.Invoke(lease.Fd, LinuxIoctl.IoW((byte)'U', 101, sizeof(int)), 30).ThrowIfError("UI_SET_KEYBIT"); // KEY_A
-
-        // struct uinput_user_dev: the name, the bus, the vendor, the product, the version, and what this device does not have.
-        byte[] description = new byte[80 + (4 * sizeof(ushort)) + sizeof(int) + (4 * 64 * sizeof(int))];
-        Encoding.UTF8.GetBytes(name, description);
-        BitConverter.TryWriteBytes(description.AsSpan(80), (ushort)6); // BUS_VIRTUAL
-        BitConverter.TryWriteBytes(description.AsSpan(82), (ushort)0x1234);
-        BitConverter.TryWriteBytes(description.AsSpan(84), (ushort)0x5678);
-        Assert.AreEqual(description.Length, LinuxIO.Write(lease.Fd, description).ThrowIfError("write uinput"));
-        LinuxIoctl.Invoke(lease.Fd, LinuxIoctl.Io((byte)'U', 1)).ThrowIfError("UI_DEV_CREATE");
-        return device;
-    }
+    /// <summary>Makes a keyboard with one key. It is gone when it is disposed.</summary>
+    private static UinputDevice CreateInput(string name) => new(name, [30]);
 }

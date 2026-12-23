@@ -2,21 +2,21 @@
 
 Melody uses **capability-oriented policy over Linux**, not a claim that Linux becomes a pure object-capability kernel. Bootstrap, the initial System host, native drivers and the runtime are trusted. Services, apps and source-build workers are confined even if they invoke raw native/BCL APIs.
 
-## Broker Authority and Routing
+## Authority and Routing
 
-- **Policy grants; manifests request.** A component cannot authorize itself by naming a device, filesystem path, or another component ID. Supervisor-owned policy resolves named resources against an immutable generation.
-- **Bind endpoints to launches.** The broker creates the startup channel and records the instance, rights, generation and supervised process. Client-supplied IDs, PID integers, and FD numbers are not authentication.
+- **The image grants; services request.** The `service.json` of a service says what it needs, and the `policy.json` of the [image](../02-services/02-service-manager.md) what it gets. A service cannot authorize itself by naming a device, a path or another service.
+- **Bind endpoints to launches.** System creates the connection of a process before it starts it, and records the service, its rights and the process. IDs, PIDs and FD numbers that a client sends are not authentication.
 - **Credentials have scope.** `SO_PEERCRED` on a socketpair reflects its creators, not whichever child later inherits it. Where sender identity matters, validate kernel-supplied per-message credentials against the launch record and namespace/UID policy. A transferable endpoint is otherwise a bearer capability.[^unix]
-- **Route only authorized operations.** Services receive a pre-authorized endpoint or broker-validated request; never resolve a client's arbitrary path using the broker's unrestricted credentials.
+- **Route only authorized operations.** A service receives a connection that [System has checked](#between-two-services). Never resolve a path that a client sends with the credentials of System.
 - **Attenuate explicitly.** Derived rights are an intersection of the caller's grant and policy. Reduced directory access uses a confined subtree/open operation; “read-only” metadata on a writable FD has no kernel effect.
-- **Revocation is limited.** Brokered handles have generation/lease state checked on every operation. Closing a broker copy does not revoke a recipient's duplicated FD, mapping, or queued I/O. Strong revocation needs mediation or terminating the component; some device access cannot be reclaimed in place.
+- **Revocation is limited.** Closing a descriptor does not revoke the copy, the mapping or the queued I/O of somebody who has received it. Only a service in between, or the end of the process, takes a right away; some device access cannot be reclaimed in place.
 
 ## Resource Contracts
 
 | Resource | Kernel Mechanism | Actual Boundary |
 | :--- | :--- | :--- |
-| Directory | Directory FD, broker `openat2` with beneath/no-magic-link policy, optional no-symlink/no-cross-mount policy | Resolution flags protect that operation only. Raw directory FDs need process-wide mount/DAC/Landlock restrictions too |
-| Process | pidfd | Stable process reference, not unlimited authority: signaling/access still have permission checks; waiting is normally for children. The pidfd of a process that Melody started also [keeps it alive](03-linux-uapi.md#process-lifetime), so it never leaves the supervisor. Offer brokered monitor/signal methods rather than `pidfd_getfd` to apps |
+| Directory | Mount in the [view of the process](#component-file-view), and a Landlock rule on it. System itself opens paths with `openat2`, beneath a folder and without links | Resolution flags protect one operation only. Raw directory FDs need process-wide mount/DAC/Landlock restrictions too |
+| Process | pidfd | Stable process reference, not unlimited authority: signaling/access still have permission checks; waiting is normally for children. The pidfd of a process that Melody started also [keeps it alive](03-linux-uapi.md#process-lifetime), so it never leaves the supervisor. Offer methods of a service rather than `pidfd_getfd` to apps |
 | Memory | Size-sealed memfd or immutable sealed blob | Size seals prevent truncation, not modification or all mapping faults. Validate size/type/seals before mapping |
 | GPU surface | dma-buf plus explicit fence and metadata | Buffer access, not trusted contents or revocation; validate dimensions, format, planes, offsets, strides and lifetime |
 | Device | Pre-opened DRM/input FD | Device ioctls expose substantial authority. Primary DRM/input stay privileged; render-node access is an explicit trusted graphics profile |
@@ -69,54 +69,41 @@ flowchart LR
 - **`/sys/fs/cgroup`:** Only the component's cgroup, mounted from the same directory FD used for `CLONE_INTO_CGROUP`. .NET finds its memory and CPU limits there.
 - **`/`:** It has no Landlock rule, because a rule covers everything beneath its directory and would extend every grant. A component can resolve paths through it but not list it.
 
-The demo app checks each layer at startup by an error that only this layer gives. The launcher first opens each hidden path on the system, so neither a missing path nor a dangling link can pass for a hidden one:
+Each layer has an error of its own, so a test can see which one has refused an operation (`ComponentFileViewTests`, `ComponentLandlockTests`, `ServiceSandboxTests`, and `A_service_gets_only_what_was_granted` in the real system):
 
 | Operation | Expected | Layer |
 | :--- | :--- | :--- |
-| Open `/melody/bin`, `/sbin`, `/mnt/os`, `/mnt/os/melody/bin`, `/dev/shm`, `/proc/sys` or `/proc/1` | `ENOENT` | Mount namespace |
-| Create a file in the directory of the app | `EROFS` | Read-only mount |
-| Create and delete a file in its data | allowed | Grant |
+| Open `/melody/bin`, `/sbin`, `/mnt/os`, `/dev/shm`, `/proc/sys` or `/proc/1` | `ENOENT` | Mount namespace |
+| Create a file in the folder of the service | `EROFS` | Read-only mount |
+| Create and delete a file in its state | allowed | Grant |
 | Open `/`, connect to a visible UNIX socket that every user may use, connect over UDP | `EACCES` | Landlock |
 | Call `open_tree_attr` | `EPERM` | seccomp |
 
-Example **request**, resolved by trusted policy (not a grant):
-
-```json
-{
-  "id": "melody.demo",
-  "entry": "XenoAtom.Melody.DemoApp.dll",
-  "use": {
-    "directories": [{ "name": "app-data", "rights": ["read", "write"] }],
-    "services": ["melody.graphics"]
-  },
-  "isolation": { "profile": "app", "network": "none", "memoryMiB": 256 }
-}
-```
-
 ## Sandbox of a Service
 
-A [service](../02-services/02-service-manager.md) starts through the same launcher as an app, with `ComponentSupervisor.StartService`. It gets what it asks for and what the [image grants](../02-services/02-service-manager.md#grants), and no more:
+A [service or an app](../02-services/02-service-manager.md) starts with `ComponentSupervisor.StartService`. It gets what it asks for and what the [image grants](../02-services/02-service-manager.md#grants), and no more:
 
 | Layer | Every service | Only with a grant |
 | :--- | :--- | :--- |
 | User | A user and a group of its own, never root | |
 | Capabilities | None | Those of a kernel right, such as `CAP_SYS_TIME` |
-| Files | Its folder and .NET (both read-only), a private `/tmp` that can take half of its memory limit, and `/melody/state/<id>` if it asks for it | The directory of a device class. With the network, `/run/melody/network`, read-only |
+| Files | Its folder and .NET (both read-only), a private `/tmp` that can take half of its memory limit, and `/melody/state/<id>` if it asks for it | The directory of a device class, and what it reads about the devices. With the network, `/run/melody/network`, read-only |
 | Devices | `/dev/null`, `/dev/zero`, `/dev/urandom` | The group of the device class, which decides what it can open |
 | Network | A network namespace without interfaces | The network of the machine, and the ports to listen on (Landlock) |
 | Sockets | Unix only, without `listen` | TCP, UDP, and netlink for reading the routes |
 | Descriptors | `/dev/null` as 0 to 2, the connection to System as 3, the socket for its log as 4. Only `melody.log` has the kernel log as 2 | What a kernel right opens, over the connection |
 | Limits | Memory, processes, processor time, open files (cgroup and `RLIMIT_NOFILE`) | |
 
-| Device class | Directory | Groups |
-| :--- | :--- | :--- |
-| `input` | `/dev/input` | `input` |
-| `disks` | `/dev`, where devices of other groups are visible, but cannot be opened | `disk` |
-| `gpu` | `/dev/dri`, only the render nodes | `render` |
-| `display` | `/dev/dri` | `video`, `render` |
+| Device class | Directory | Groups | Read-only |
+| :--- | :--- | :--- | :--- |
+| `input` | `/dev/input` | `input` | |
+| `disks` | `/dev`, where devices of other groups are visible, but cannot be opened | `disk` | |
+| `gpu` | `/dev/dri`, only the render nodes | `render` | The list of the Vulkan drivers (`/usr/share/vulkan`), `/sys/dev/char`, and the directory of each GPU in `/sys/devices` |
+| `display` | `/dev/dri` | `video`, `render` | `/usr/share/vulkan`, `/sys/class/drm`, `/sys/dev/char`, `/sys/devices` |
 
 - **State:** `/melody/state/<id>` belongs to the user of the service and has the mode `0700`. The data belongs to the id of the service: when the user of an id changes, with a package or a new image, System gives the directory and its content to the new user before the start, without following a link or crossing a mount (see [Data](../02-services/05-packages-and-updates.md#data)). Any other directory of another owner is refused. The directory has no limit of its size yet.
 - **`gpu` and `display`** are always to write. Their drivers do not ask how a node was opened, so a service that may only read could also draw. An image that wants to grant only the reading is not built (`PLAN007`). With `gpu` alone, the names of the other nodes are visible, but it cannot open them.
+- **What a driver reads about its GPU** is in `/sys`. Each app can have `gpu`, so it does not see the rest there, such as network addresses and serial numbers. A GPU that is plugged in later is only there after the next start of the app. The display sees all devices, because its card can appear at any time.
 - **`input` for reading** does not change a device. The drivers would also allow it: a service could keep all input to itself (`EVIOCGRAB`), or make another key the power button (`EVIOCSKEYCODE`). So the seccomp filter refuses these `ioctl` calls.
 - **Devices that come later** appear in a service that already runs. `/dev/input` and `/dev/dri` contain a file `.keep`: the kernel would otherwise remove the directory with its last device, and the service would look into the removed one for ever.
 - **Ports:** Landlock checks the ports in `bind` and `connect`. A service that calls `listen` without `bind` gets a random port that Landlock does not see. Without a granted port, `listen` is refused, and a service does not get one this way. **A service with at least one granted port can open more, random ones.** This is accepted: it could already offer the same on its own port, and nobody is told the random one. Do not rely on Landlock as a firewall.
@@ -155,6 +142,20 @@ A service has no capability and no directory of the kernel, unless the policy of
 - **A service that does not read** cannot block System: its queue is limited, and the connection ends when it is full.
 - **A service that asks for too much** reaches a [limit](../02-services/02-service-manager.md#connections) for itself, and not for the others. A new process does not get around it: when a process has ended, System ends its connections, also those whose end it has hidden in a descriptor that System keeps.
 
+### Screen and Keys
+
+An app gets the contract `melody.display` and nothing else of the [display and the input](../02-services/06-display-and-input.md): no card, no keyboard. Some permissions reach further:
+
+| Permission | What it allows | Who has it in the image of Melody |
+| :--- | :--- | :--- |
+| `melody.display/capture` | The names, titles and pictures of all surfaces | Nobody |
+| `melody.input/read` | Each key and each movement, whichever app is in front | `melody.display` |
+| `melody.input/inject` | Pressing keys and moving the pointer, as a person does | Nobody |
+
+- **Only the app that the screen shows gets keys.** When the screen shows another one, the one before gets nothing more, not even the end of a key that is down: it is told that it has lost the keys. The new one gets nothing of a key that was pressed earlier.
+- **`Alt+Tab` changes who is in front, and so does a new surface.** An app can therefore show itself at any time and get what is typed from then on, but not without being seen. A desktop [has to decide](07-open-questions.md#q7-graphics-scope-and-host-acceleration) who may do that.
+- **The PC that a development image [lets in](#access-from-the-pc)** has all permissions, the three above included.
+
 ## Access From the PC
 
 A development image lets one PC in over the network, with the service `melody.devlink` on port 7700. [Developing From the PC](../02-services/04-from-the-pc.md) shows how to use it.
@@ -169,7 +170,7 @@ A development image lets one PC in over the network, with the service `melody.de
 | Pairing | `pairing.json` has the key of the machine and the hash of the one PC. A VM gets it from QEMU over `fw_cfg`, a real machine has it as `/melody/pairing.json`. Only root can read it: System passes it to `melody.devlink` as an open file. Without it, the service runs and says so, but listens nowhere |
 | Strangers | At most 64 connections without a proven key, 16 of them from one address, for 5 s and with 128 KiB each. A new one takes the place of one from the address with the most, but not of one from an address that has shown the key |
 | Sandbox | `melody.devlink` is a service like the others: it has a user, a memory limit and a view of the files of its own, and it opens each contract through System |
-| Messages | It passes the messages on and does not read them. The service that gets a message checks it. A file descriptor never leaves the machine |
+| Messages | It passes the messages on and does not read them. The service that gets a message checks it. A file descriptor never leaves the machine: for a picture of the screen, `melody.devlink` calls the display itself, reads the shared memory and sends a PNG file |
 | Files | A file that the PC sends is stored under its SHA-256, after it was checked. System copies it before it uses it, and checks the copy again |
 
 The key of the PC and the machines that it knows are in `%LOCALAPPDATA%\XenoAtom.Melody` (`~/.local/share/XenoAtom.Melody` on Linux), or in the folder that `MELODY_HOME` names. Only the user can read them, but each program of this user can. Whoever has the key has the machine.
@@ -226,7 +227,7 @@ flowchart LR
 
 ## Security Acceptance
 
-Authorization and confinement are implemented in `XenoAtom.Melody` (`CapabilityBroker`, `PolicyCatalog`, `SeqPacketChannel`, `SharedRingChannel`) and `XenoAtom.Melody.System` (`DefaultPolicyFactory`, `DemoAppLauncher`), and exercised by unit/Linux integration tests plus live QEMU verification of the confined `XenoAtom.Melody.DemoApp` (sealed `memfd` surface handoff, live frames rendered with software Vulkan without any device access, and a [check of each layer of the sandbox](#component-file-view) on Linux `7.3.10-0-lts` with Landlock ABI v11 and seccomp).
+`BootPlanBuilder` checks when the image is built that no service gets more than the image grants, `ConnectionBroker` checks each connection, and `ComponentSupervisor` confines each process. The tests of each layer run on the kernel of the image, and the [boot tests](06-build-qemu-and-mcp.md#boot-tests) check a service that was granted something beside one that was not.
 
 Test authorization independently of wrapper usage: filesystem/device/network denial, credential/endpoint routing, attenuation, revocation semantics, FD leaks, quota exhaustion, malformed/truncated IPC, ring wraparound, peer death and unavailable kernel features. Run the same suite with the pinned runtime and every supported substrate.
 

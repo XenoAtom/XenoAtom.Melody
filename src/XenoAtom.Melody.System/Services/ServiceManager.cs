@@ -133,11 +133,6 @@ internal sealed partial class ServiceManager : IAsyncDisposable
         }
     }
 
-    /// <summary>Gets whether a condition of the machine is true. On the loop.</summary>
-    /// <param name="name">The condition.</param>
-    /// <returns>Its value, and with <see langword="false"/> why it will stay so, or <see langword="null"/> when it can still change.</returns>
-    internal (bool IsTrue, string? Obstacle) GetCondition(string name) => (IsTrue(name), FindObstacle(name, []));
-
     /// <summary>
     /// Starts a service by hand, and waits until it is ready. A service that has failed too often or waits for its next start starts at once, and its earlier failures are forgotten. Nothing
     /// happens when the service runs. On the loop.

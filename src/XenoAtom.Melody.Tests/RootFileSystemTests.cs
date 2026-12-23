@@ -45,7 +45,7 @@ public sealed class RootFileSystemTests
         CollectionAssert.AreEquivalent(new[] { "/melody/src", "/melody/packages" }.Concat(runtime).ToArray(),
             worker.ReadOnlyRuntimePaths.ToArray());
         CollectionAssert.AreEquivalent(new[] { "/melody/obj/work", "/melody/bin/.stage" },
-            worker.Grant.Directories.Values.Select(d => d.HostPath).ToArray());
+            worker.Grant.Directories.Select(d => d.HostPath).ToArray());
     }
 
     private static ComponentLaunchSpec BuildWorkerSpec() =>

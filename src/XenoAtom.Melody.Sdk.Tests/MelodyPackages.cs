@@ -42,12 +42,10 @@ internal sealed class MelodyPackages
               </packageSourceMapping>
             </configuration>
             """, cancellationToken);
-        await RunDotnetAsync(folder, ["pack", solution, "--configuration", configuration, "--no-build", "--output", Path.Combine(folder, "feed"), "-nologo", "-nodeReuse:false"], cancellationToken);
-        var result = new MelodyPackages(folder);
-        // NuGet would take it instead of the new one, without a word.
-        string other = Path.Combine(user, "xenoatom.melody.sdk", result.Version);
-        Assert.IsFalse(Directory.Exists(other), $"'{other}' is a package of another build with the same version. Delete this version of XenoAtom.Linux, XenoAtom.Qmp and XenoAtom.Melody* in '{user}'.");
-        return result;
+        // A version of its own: two branches can have the same one, and the folder of the user the packages of the other branch.
+        string version = $"-property:MinVerVersionOverride=0.0.0-test.{Guid.NewGuid():N}";
+        await RunDotnetAsync(folder, ["pack", solution, "--configuration", configuration, "--no-build", "--output", Path.Combine(folder, "feed"), version, "-nologo", "-nodeReuse:false"], cancellationToken);
+        return new MelodyPackages(folder);
     }
 
     /// <summary>Writes a service that no image knows: <c>sample.hello</c>. It asks <c>melody.network</c> whether the machine has a network.</summary>
@@ -94,6 +92,47 @@ internal sealed class MelodyPackages
                 public async Task<string> GreetAsync(string name, CancellationToken cancellationToken) =>
                     $"Hello {name}, the machine is {((await network.GetStateAsync(cancellationToken)).IsOnline ? "online" : "offline")}.";
             }
+            """);
+        return project;
+    }
+
+    /// <summary>Writes an app that no image knows: <c>sample.blue</c>. It fills the screen until somebody presses Escape.</summary>
+    /// <returns>The path of the project.</returns>
+    public async Task<string> CreateAppAsync()
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(Folder, "Blue")).FullName, project = Path.Combine(folder, "Blue.csproj");
+        await File.WriteAllTextAsync(project, $"""
+            <Project Sdk="XenoAtom.Melody.Sdk/{Version}">
+              <PropertyGroup>
+                <TargetFramework>net11.0</TargetFramework>
+                <OutputType>MelodyApp</OutputType>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="XenoAtom.Melody.Surfaces" Version="$(MelodyPackageVersion)" />
+              </ItemGroup>
+            </Project>
+            """);
+        await File.WriteAllTextAsync(Path.Combine(folder, "Program.cs"), """
+            using XenoAtom.Melody.Contracts;
+            using XenoAtom.Melody.Surfaces;
+
+            [assembly: MelodyApp("sample.blue")]
+
+            await using MelodyClient melody = await MelodyClient.ConnectAsync();
+            await using AppSurface surface = await AppSurface.CreateAsync(melody, new SurfaceOptions("Blue"));
+            using var swapchain = new PixelSwapchain(surface);
+
+            bool isOpen = true;
+            while (isOpen)
+            {
+                if (await swapchain.BeginAsync() is { } frame)
+                {
+                    frame.Pixels.Fill(0x336699);
+                    swapchain.Present();
+                }
+                while (surface.TryReadEvent(out SurfaceEvent? e)) isOpen &= e is not ({ CloseRequested: true } or { Key: { IsDown: true, Key: KeyNames.Escape } });
+            }
+            Console.WriteLine("No more blue.");
             """);
         return project;
     }
@@ -151,6 +190,7 @@ internal sealed class MelodyPackages
     public static Process CreateDotnet(string folder, string[] arguments)
     {
         var start = new ProcessStartInfo("dotnet", arguments) { WorkingDirectory = folder, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        start.Environment.Remove("NUGET_PACKAGES"); // It would win against nuget.config, and the packages of the test would stay in the folder of the user.
         start.Environment.Remove("MSBUILDENSURESTDOUTFORTASKPROCESSES"); // `dotnet test` sets it, and then a node of MSBuild keeps the pipes open.
         start.Environment.Remove("NUGET_PACKAGES"); // It would replace the folder "packages" of the nuget.config, and the packages of the tests would stay in the folder of the user.
         start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0"; // It would be a child of the command, and end with it, in the middle of the builds of others: they fail then without a word.

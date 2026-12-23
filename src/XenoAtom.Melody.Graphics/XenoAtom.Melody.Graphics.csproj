@@ -3,31 +3,27 @@
     <OutputType>Library</OutputType>
     <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
-    <IsPackable>true</IsPackable>
+    <!-- Only the display uses it. An app uses XenoAtom.Melody.Surfaces. -->
+    <IsPackable>false</IsPackable>
     <IsAotCompatible>true</IsAotCompatible>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-  </PropertyGroup>
-
-  <PropertyGroup>
-    <Description>DRM/KMS atomic display engine, Vulkan Lavapipe and GBM/Venus swapchains, diagnostic renderer, and client surface protocol for XenoAtom.Melody</Description>
+    <UsesContracts>true</UsesContracts>
+    <ShaderCompilerOption_target_env>vulkan1.3</ShaderCompilerOption_target_env>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="MinVer">
-      <PrivateAssets>all</PrivateAssets>
-      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-    </PackageReference>
-    <PackageReference Include="XenoAtom.Allocators" />
-    <PackageReference Include="XenoAtom.Collections" />
-    <PackageReference Include="XenoAtom.Interop" />
+    <PackageReference Include="XenoAtom.Graphics" />
     <PackageReference Include="XenoAtom.Interop.libdrm" />
-    <PackageReference Include="XenoAtom.Interop.libgbm" />
-    <PackageReference Include="XenoAtom.Interop.vulkan" />
+    <!-- Only for the build: compiles Shaders\* into the generated class CompiledShaders -->
+    <PackageReference Include="XenoAtom.ShaderCompiler.Build" PrivateAssets="all" />
   </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="XenoAtom.Melody.Graphics.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.DisplayService" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.DisplayService.Tests" />
     <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Contracts\XenoAtom.Melody.Contracts.csproj" />
   </ItemGroup>
 </Project>

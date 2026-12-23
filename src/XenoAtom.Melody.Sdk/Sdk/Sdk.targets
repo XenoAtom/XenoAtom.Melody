@@ -1,10 +1,13 @@
 <Project>
-  <!-- Before the targets of .NET, which do not know this output type. A service can change each setting. -->
-  <PropertyGroup Condition="'$(OutputType)' == 'MelodyService'">
-    <IsMelodyService>true</IsMelodyService>
+  <!-- Before the targets of .NET, which do not know these output types. A project can change each setting. -->
+  <PropertyGroup Condition="'$(OutputType)' == 'MelodyService' or '$(OutputType)' == 'MelodyApp'">
+    <IsMelodyService Condition="'$(OutputType)' == 'MelodyService'">true</IsMelodyService>
+    <HasServiceManifest>true</HasServiceManifest>
     <OutputType>Exe</OutputType>
-    <!-- Many services share one machine, and each one has little to do: less memory and a faster start count more than the highest throughput. -->
-    <ConcurrentGarbageCollection Condition="'$(ConcurrentGarbageCollection)' == ''">false</ConcurrentGarbageCollection>
+    <!--
+      Many services share one machine, and each one has little to do: less memory and a faster start count more than the highest throughput.
+      The concurrent garbage collector stays on, because a full collection without it stops the service for many milliseconds.
+    -->
     <TieredPGO Condition="'$(TieredPGO)' == ''">false</TieredPGO>
     <EventSourceSupport Condition="'$(EventSourceSupport)' == ''">false</EventSourceSupport>
     <InvariantGlobalization Condition="'$(InvariantGlobalization)' == ''">true</InvariantGlobalization>
@@ -31,7 +34,7 @@
   <ItemGroup Condition="'$(MelodySourcePath)' != ''">
     <ProjectReference Include="$(MelodySourcePath)XenoAtom.Melody.Services\XenoAtom.Melody.Services.csproj" />
     <ProjectReference Include="$(MelodySourcePath)XenoAtom.Melody.Services.Generators\XenoAtom.Melody.Services.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
-    <ProjectReference Include="$(MelodySourcePath)XenoAtom.Melody.Sdk\XenoAtom.Melody.Sdk.csproj" ReferenceOutputAssembly="false" Condition="'$(IsMelodyService)' == 'true'" />
+    <ProjectReference Include="$(MelodySourcePath)XenoAtom.Melody.Sdk\XenoAtom.Melody.Sdk.csproj" ReferenceOutputAssembly="false" Condition="'$(HasServiceManifest)' == 'true'" />
   </ItemGroup>
   <!-- Both have a generator, which a project only gets from a package that it names itself. "Implicitly defined" is also right for a project that keeps its versions in Directory.Packages.props. -->
   <ItemGroup Condition="'$(MelodySourcePath)' == ''">
@@ -46,11 +49,11 @@
 
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
 
-  <Import Project="Run.targets" Condition="'$(IsMelodyService)' == 'true'" />
-  <Import Project="Pack.targets" Condition="'$(IsMelodyService)' == 'true'" />
+  <Import Project="Run.targets" Condition="'$(HasServiceManifest)' == 'true'" />
+  <Import Project="Pack.targets" Condition="'$(HasServiceManifest)' == 'true'" />
 
-  <ItemGroup Condition="'$(IsMelodyService)' == 'true'">
-    <!-- The class of a service is internal. Its tests are in Clock.Service.Tests or Clock.Tests for Clock.Service. `dotnet run` evaluates an item also when its condition is false, so this has to work for each name. -->
+  <ItemGroup Condition="'$(HasServiceManifest)' == 'true'">
+    <!-- The classes of a service or of an app are internal. The tests are in Clock.Service.Tests or Clock.Tests for Clock.Service. `dotnet run` evaluates an item also when its condition is false, so this has to work for each name. -->
     <InternalsVisibleTo Include="$(AssemblyName).Tests" />
     <InternalsVisibleTo Include="$([System.Text.RegularExpressions.Regex]::Replace('$(AssemblyName)', '\.Service$', '')).Tests" Condition="$(AssemblyName.EndsWith('.Service'))" />
   </ItemGroup>
@@ -60,7 +63,7 @@
 
   <!-- Values and removed items have no timestamp. Record them even when the assembly did not need recompiling. -->
   <Target Name="PrepareServiceManifestInputs"
-          Condition="'$(IsMelodyService)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'">
+          Condition="'$(HasServiceManifest)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'">
     <MakeDir Directories="$(IntermediateOutputPath)" />
     <WriteLinesToFile File="$(IntermediateOutputPath)service.json.inputs"
                       Lines="$(Version);@(IntermediateAssembly);@(ReferencePath);@(ReferenceCopyLocalPaths);$(MelodySdkAssembly)"
@@ -70,29 +73,29 @@
     </ItemGroup>
   </Target>
 
-  <!-- Writes what the service offers and asks for, from its attributes, its constructor and its calls. -->
+  <!-- Writes what the program offers and asks for, from its attributes, its constructor and its calls. -->
   <Target Name="WriteServiceManifest"
           AfterTargets="CoreCompile"
           DependsOnTargets="PrepareServiceManifestInputs"
-          Condition="'$(IsMelodyService)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'"
+          Condition="'$(HasServiceManifest)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'"
           Inputs="@(IntermediateAssembly);@(ReferencePath);@(ReferenceCopyLocalPaths);$(MelodySdkAssembly);$(MSBuildAllProjects);$(IntermediateOutputPath)service.json.inputs"
           Outputs="$(IntermediateOutputPath)service.json">
     <WriteServiceManifest Assembly="@(IntermediateAssembly->'%(FullPath)')" References="@(ReferencePath)" Libraries="@(ReferenceCopyLocalPaths)" Version="$(Version)" Project="$(MSBuildProjectFullPath)" OutputFile="$(IntermediateOutputPath)service.json" />
   </Target>
 
   <!-- Also when the target above had nothing to do. `dotnet clean` deletes what is in FileWrites. -->
-  <Target Name="CollectServiceManifest" AfterTargets="WriteServiceManifest" Condition="'$(IsMelodyService)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+  <Target Name="CollectServiceManifest" AfterTargets="WriteServiceManifest" Condition="'$(HasServiceManifest)' == 'true' and '$(DesignTimeBuild)' != 'true'">
     <ItemGroup>
       <FileWrites Include="$(IntermediateOutputPath)service.json;$(OutDir)service.json" />
     </ItemGroup>
   </Target>
 
-  <!-- Not an item to copy, because the projects that reference the service would get it too, such as its tests. -->
-  <Target Name="CopyServiceManifest" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(IsMelodyService)' == 'true'">
+  <!-- Not an item to copy, because the projects that reference this one would get it too, such as its tests. -->
+  <Target Name="CopyServiceManifest" AfterTargets="CopyFilesToOutputDirectory" Condition="'$(HasServiceManifest)' == 'true'">
     <Copy SourceFiles="$(IntermediateOutputPath)service.json" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>
 
-  <Target Name="PublishServiceManifest" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(IsMelodyService)' == 'true'">
+  <Target Name="PublishServiceManifest" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(HasServiceManifest)' == 'true'">
     <ItemGroup>
       <ResolvedFileToPublish Include="$(IntermediateOutputPath)service.json" RelativePath="service.json" CopyToPublishDirectory="PreserveNewest" />
     </ItemGroup>
