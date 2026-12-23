@@ -105,7 +105,7 @@ public sealed class TestMachineTests
         StringAssert.Contains((await Assert.ThrowsExactlyAsync<ArgumentException>(() => TestMachine.StartAsync<CounterService>(new FakeStore(), new FakeStore()))).Message, "Two objects implement IStore.");
         StringAssert.Contains((await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => TestMachine.StartAsync<FakeStore>())).Message, "has no generated code. It needs a [MelodyService]");
         await using TestMachine machine = await StartAsync();
-        StringAssert.Contains(Assert.ThrowsExactly<ArgumentException>(() => machine.Open<IStore>()).Message, "The service 'test.counter' does not offer IStore. It offers: test.counter.");
+        StringAssert.Contains(Assert.ThrowsExactly<ArgumentException>(() => machine.Open<IStore>()).Message, "The service 'test.counter' does not offer IStore, which is test.store 1. It offers: test.counter 1.");
         StringAssert.Contains(Assert.ThrowsExactly<ArgumentException>(() => machine.GetCondition("counter.empty")).Message, "It sets: counter.full.");
         JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Open<ICounter>().DoAsync("condition"));
         Assert.AreEqual(JsonRpcErrorCodes.InternalError, exception.Code);
