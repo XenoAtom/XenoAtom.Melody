@@ -119,7 +119,7 @@ QEMU is the DHCP server, the router and the name server of a small network of it
 | `full` | `Full` | What the PC reaches | `dev` and `usb --test-qemu` |
 
 - **The PC is `10.0.2.2`** for a VM with `full`. This is also the way to a program that listens only on `127.0.0.1` of the PC, so use `pc` or `none` for a VM that you do not trust.
-- **Forwarded ports** (`QemuProfileOptions.ForwardedPorts`) are open on `127.0.0.1` of the PC, never on another address. QEMU accepts each connection, also when nothing in the VM listens.
+- **Forwarded ports** (`QemuProfileOptions.ForwardedPorts`) are open on `127.0.0.1` of the PC, never on another address. QEMU accepts each connection, also when nothing in the VM listens. On Windows, it serves 64 of them at the same time, and all others wait.
 
 ### The VM of `dev` and the command `melody`
 

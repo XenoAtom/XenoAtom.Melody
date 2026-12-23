@@ -53,6 +53,60 @@ public sealed class DevlinkTests : VmTest
     }
 
     [TestMethod]
+    public async Task Strangers_do_not_disturb_the_PC()
+    {
+        // On Windows, QEMU serves 64 connections to a VM at the same time, and lets all others wait. These are 48.
+        const int OpenContracts = 32, Strangers = 16;
+        await using var vm = await MelodyVm.StartAsync(new());
+        ServiceStatus before = await GetDevlinkAsync();
+        using PcKey stranger = PcKey.LoadOrCreate(Path.Combine(VmTestFolder.Current.Path, "stranger"));
+
+        // They all come at once, more than the 16 of one address that melody.devlink lets wait for their key. So some are refused, and try again.
+        MelodyDevice[] devices = [.. Enumerable.Range(0, OpenContracts).Select(_ => new MelodyDevice(vm.Device.Device, VmTestFolder.Current.Key))];
+        try
+        {
+            IServices[] services = [.. devices.Select(static device => device.Open<IServices>())];
+            await Task.WhenAll(services.Select(static service => service.ListAsync()));
+
+            using var end = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
+            int strangers = 0;
+            Task[] flood = [.. Enumerable.Range(0, Strangers).Select(index => Task.Run(async () =>
+            {
+                while (!end.IsCancellationRequested)
+                {
+                    await DisturbAsync(vm, index % 3, stranger, end.Token);
+                    Interlocked.Increment(ref strangers);
+                }
+            }))];
+
+            var clock = Stopwatch.StartNew();
+            var slowest = TimeSpan.Zero;
+            int calls = 0;
+            while (clock.Elapsed < TimeSpan.FromSeconds(8))
+            {
+                long start = Stopwatch.GetTimestamp();
+                await services[calls++ % OpenContracts].ListAsync();
+                slowest = TimeSpan.FromTicks(Math.Max(slowest.Ticks, Stopwatch.GetElapsedTime(start).Ticks));
+            }
+            await end.CancelAsync();
+            await Task.WhenAll(flood);
+            TestContext.WriteLine($"{strangers} strangers in {clock.Elapsed.TotalSeconds:0.0} s. Meanwhile, {calls} calls of the PC, the slowest in {slowest.TotalMilliseconds:0} ms.");
+            Assert.IsGreaterThan(100, strangers);
+        }
+        finally
+        {
+            foreach (MelodyDevice device in devices) await device.DisposeAsync();
+        }
+
+        // It is the same process, which the kernel has not ended, and it lets the PC in again.
+        await using var again = new MelodyDevice(vm.Device.Device, VmTestFolder.Current.Key);
+        Assert.IsTrue((await again.GetStatusAsync(TestContext.CancellationToken)).IsOnline);
+        Assert.AreEqual(before, await GetDevlinkAsync());
+
+        async Task<ServiceStatus> GetDevlinkAsync() => (await vm.Device.Open<IServices>().ListAsync()).Single(static service => service.Id == "melody.devlink");
+    }
+
+    [TestMethod]
     public async Task A_release_image_has_no_door()
     {
         VmImage image = await VmImage.Release;
@@ -72,6 +126,46 @@ public sealed class DevlinkTests : VmTest
         await AssertRefusedAsync(vm, SslProtocols.Tls13, VmTestFolder.Current.Key);
         await AssertRefusedAsync(vm, null, null);
         Assert.DoesNotContain("development image", vm.Console.Text);
+    }
+
+    /// <summary>Uses a connection as somebody who wants to keep the machine busy.</summary>
+    /// <param name="vm">The machine.</param>
+    /// <param name="way">0 to say nothing, 1 to send a lot that is no TLS, and 2 to show another key.</param>
+    /// <param name="stranger">The other key.</param>
+    /// <param name="cancellationToken">Ends it.</param>
+    private static async Task DisturbAsync(MelodyVm vm, int way, PcKey stranger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, vm.GetPort(KnownDevice.DefaultPort), cancellationToken);
+            NetworkStream stream = client.GetStream();
+            byte[] buffer = new byte[64 * 1024];
+            if (way == 0)
+            {
+                await stream.CopyToAsync(Stream.Null, cancellationToken);
+            }
+            else if (way == 1)
+            {
+                buffer.AsSpan().Fill(0x16);
+                while (true) await stream.WriteAsync(buffer, cancellationToken);
+            }
+            else
+            {
+                await using var tls = new SslStream(stream);
+                await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                {
+                    TargetHost = "somebody",
+                    ClientCertificateContext = SslStreamCertificateContext.Create(stranger.Certificate, null, offline: true),
+                    RemoteCertificateValidationCallback = static (_, _, _, _) => true,
+                }, cancellationToken);
+                await tls.CopyToAsync(Stream.Null, cancellationToken);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or SocketException or AuthenticationException or OperationCanceledException)
+        {
+            // The machine has closed the connection, or the test ends.
+        }
     }
 
     /// <summary>Sends a request as somebody without the key, and gets no answer.</summary>
