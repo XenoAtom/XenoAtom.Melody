@@ -9,6 +9,7 @@ using XenoAtom.CommandLine;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Tool.Mcp;
 
 namespace XenoAtom.Melody.Tool;
@@ -49,7 +50,7 @@ internal static class MelodyTool
                 command.Add("<folder>?", "The output of the build of a service, such as bin/Debug/net11.0, or of the builder command 'generation'", value => values["folder"] = value);
             }),
             Create("undeploy", "Bring the installed version of a service back", UndeployAsync, Options.All, AddService),
-            Create("run", "Deploy a service and show its messages. Ctrl+C brings the installed version back", RunServiceAsync, Options.All, static (command, values) =>
+            Create("run", "Deploy a service or an app and show its messages. Ctrl+C, or the end of the app, brings the installed version back", RunServiceAsync, Options.All, static (command, values) =>
                 command.Add("<assembly>", "The assembly of the service, such as bin/Debug/net11.0/Clock.Service.dll", value => values["assembly"] = value)),
             Create("logs", "Show the latest messages of all services, of System and of the kernel", ShowLogAsync, Options.Device | Options.Json, AddLog),
             Create("crashes", "Show the crashes of all services, of System and of the kernel, or the report of one", ShowCrashesAsync, Options.Device | Options.Json, static (command, values) =>
@@ -253,12 +254,20 @@ internal static class MelodyTool
     {
         MelodyDevice device = await run.ConnectAsync();
         LogPosition last = await device.GetLogPositionAsync(run.CancellationToken);
+        string folder = Path.GetDirectoryName(Path.GetFullPath(values.Get("assembly")))!;
         // Not even Ctrl+C ends this: the deployment would go on in the machine, and nobody would remove the service.
-        DeploymentState state = await DeployAsync(run, device, Path.GetDirectoryName(Path.GetFullPath(values.Get("assembly")))!, CancellationToken.None);
+        DeploymentState state = await DeployAsync(run, device, folder, CancellationToken.None);
         if (state.Result != DeploymentResult.Done) return WriteDeployment(run, state);
+        bool isApp = ServiceManifest.Parse(await File.ReadAllBytesAsync(Path.Combine(folder, ServiceManifest.FileName))).Kind == ServiceKind.App;
+        string? failure = null;
         try
         {
-            await foreach (LogEntry entry in device.FollowServiceAsync(state.Target, last, run.CancellationToken)) run.Write(entry, ToolJson.Lines.LogEntry, ToolText.Format);
+            await foreach (LogEntry entry in isApp ? device.FollowAppAsync(state.Target, last, run.CancellationToken) : device.FollowServiceAsync(state.Target, last, run.CancellationToken))
+            {
+                run.Write(entry, ToolJson.Lines.LogEntry, ToolText.Format);
+            }
+            failure = (await device.Open<IServices>().ExplainAsync(state.Target, run.CancellationToken)).LastFailure;
+            run.Tell(failure is null ? $"{state.Target} has ended." : $"{state.Target} has failed: {ToolText.Clean(failure)}");
         }
         catch (Exception exception) when (run.CancellationToken.IsCancellationRequested && exception is OperationCanceledException or JsonRpcException { Code: JsonRpcErrorCodes.Cancelled })
         {
@@ -268,7 +277,7 @@ internal static class MelodyTool
         await device.ReleaseAsync();
         if (state.Result != DeploymentResult.Done) return WriteDeployment(run, state);
         run.Tell($"The installed version of {state.Target} is back.");
-        return 0;
+        return failure is null ? 0 : 1;
     }
 
     private static async Task<DeploymentState> DeployAsync(ToolRun run, MelodyDevice device, string folder, CancellationToken cancellationToken)

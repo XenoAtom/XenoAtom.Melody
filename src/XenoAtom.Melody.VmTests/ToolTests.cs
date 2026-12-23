@@ -35,24 +35,10 @@ public sealed class ToolTests : VmTest
             string configuration = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).Parent!.Name;
             Task<MelodyPackages> packing = MelodyPackages.PackAsync(folder, Path.Combine(VmRun.Current.RepositoryRoot, "src", "XenoAtom.Melody.slnx"), configuration, TestContext.CancellationToken);
             await using var vm = await MelodyVm.StartAsync(new());
-            string project = await (await packing).CreateServiceAsync();
-            string projectFolder = Path.GetDirectoryName(project)!;
-            await MelodyPackages.RunDotnetAsync(projectFolder, ["build"], TestContext.CancellationToken);
-
-            var lines = new ConcurrentQueue<string>();
-            using Process process = MelodyPackages.CreateDotnet(projectFolder, ["run", "--no-build"]);
-            process.StartInfo.Environment[MelodyHome.Variable] = VmTestFolder.Current.Home;
-            process.StartInfo.Environment["MelodyTool"] = GetTool();
-            TerminalKey.Prepare(process.StartInfo);
-            process.OutputDataReceived += OnLine;
-            process.ErrorDataReceived += OnLine;
-            process.Start();
-            try
+            MelodyPackages packages = await packing;
+            await RunAsync(await packages.CreateServiceAsync(), async (process, lines) =>
             {
-                process.StandardInput.Close();
-                process.BeginOutputReadLine();
-                process.BeginErrorReadLine();
-                await WaitForLineAsync("sample.hello  Hello from outside of the repository.");
+                await WaitForLineAsync(process, lines, "sample.hello  Hello from outside of the repository.");
 
                 // No image knows this service or its contract. It got the network because it has asked for it.
                 ContractAnswer answer = await vm.Device.CallAsync("sample.hello/greet", JsonElement.Parse("""{ "name": "PC" }"""), 1, TimeSpan.FromSeconds(10), TestContext.CancellationToken);
@@ -63,19 +49,52 @@ public sealed class ToolTests : VmTest
                 Assert.AreEqual(0, process.ExitCode);
                 Assert.AreEqual("The installed version of sample.hello is back.", lines.Last());
                 Assert.DoesNotContain("sample.hello", (await vm.Device.Open<IServices>().ListAsync(TestContext.CancellationToken)).Select(static service => service.Id));
-            }
-            finally
+            });
+
+            // An app, which ends by itself, and `dotnet run` with it.
+            await RunAsync(await packages.CreateAppAsync(), async (process, lines) =>
             {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
-                TestContext.WriteLine(string.Join('\n', lines));
+                await RetryAsync("a blue screen", async _ => ((await vm.ScreenshotAsync()).ColorCount == 1 && (await vm.Open<IDisplay>().ListSurfacesAsync()) is [{ App: "sample.blue", HasFocus: true }, ..], 0));
+                await vm.PressKeysAsync("esc");
+                await process.WaitForExitAsync(TestContext.CancellationToken);
+                Assert.AreEqual(0, process.ExitCode);
+                string[] last = [.. lines.TakeLast(2)];
+                Assert.AreSequenceEqual(["sample.blue has ended.", "The installed version of sample.blue is back."], last);
+                Assert.ContainsSingle(static line => line.EndsWith("sample.blue  No more blue.", StringComparison.Ordinal), lines);
+            });
+
+            async Task RunAsync(string project, Func<Process, ConcurrentQueue<string>, Task> check)
+            {
+                string projectFolder = Path.GetDirectoryName(project)!;
+                await MelodyPackages.RunDotnetAsync(projectFolder, ["build"], TestContext.CancellationToken);
+                var lines = new ConcurrentQueue<string>();
+                using Process process = MelodyPackages.CreateDotnet(projectFolder, ["run", "--no-build"]);
+                process.StartInfo.Environment[MelodyHome.Variable] = VmTestFolder.Current.Home;
+                process.StartInfo.Environment["MelodyTool"] = GetTool();
+                TerminalKey.Prepare(process.StartInfo);
+                process.OutputDataReceived += OnLine;
+                process.ErrorDataReceived += OnLine;
+                process.Start();
+                try
+                {
+                    process.StandardInput.Close();
+                    process.BeginOutputReadLine();
+                    process.BeginErrorReadLine();
+                    await check(process, lines);
+                }
+                finally
+                {
+                    if (!process.HasExited) process.Kill(entireProcessTree: true);
+                    TestContext.WriteLine(string.Join('\n', lines));
+                }
+
+                void OnLine(object sender, DataReceivedEventArgs line)
+                {
+                    if (line.Data is not null) lines.Enqueue(line.Data);
+                }
             }
 
-            void OnLine(object sender, DataReceivedEventArgs line)
-            {
-                if (line.Data is not null) lines.Enqueue(line.Data);
-            }
-
-            async Task WaitForLineAsync(string end)
+            async Task WaitForLineAsync(Process process, ConcurrentQueue<string> lines, string end)
             {
                 while (!lines.Any(line => line.EndsWith(end, StringComparison.Ordinal)))
                 {

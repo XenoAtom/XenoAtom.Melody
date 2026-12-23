@@ -69,5 +69,18 @@ public sealed class PackageTests
         Assert.IsTrue(File.Exists(Path.Combine(output, "XenoAtom.Melody.Contracts.dll")));
     }
 
+    [TestMethod]
+    [Timeout(180_000, CooperativeCancellation = true)]
+    public async Task App_OutsideOfTheRepository_NeedsOnlyThePackages()
+    {
+        string project = await s_packages.CreateAppAsync();
+        string output = Path.Combine(Path.GetDirectoryName(project)!, "out");
+        await MelodyPackages.RunDotnetAsync(Path.GetDirectoryName(project)!, ["build", project, "--output", output, "-nologo", "-nodeReuse:false", "-warnaserror"], TestContext.CancellationToken);
+
+        ServiceManifest manifest = ServiceManifest.Parse(File.ReadAllBytes(Path.Combine(output, ServiceManifest.FileName)));
+        Assert.AreEqual(("sample.blue", ServiceKind.App), (manifest.Id, manifest.Kind));
+        Assert.Contains("melody.display", manifest.Use.Contracts.Select(static contract => contract.Contract));
+    }
+
     private static string GetMetadata(string name) => typeof(PackageTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(attribute => attribute.Key == name).Value!;
 }

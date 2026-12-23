@@ -84,8 +84,10 @@ public sealed class DotnetRunTests
 
     /// <summary><c>dotnet run</c> also evaluates the items of a project whose condition is false, which a build does not.</summary>
     [TestMethod]
+    [DataRow("MelodyService")]
+    [DataRow("MelodyApp")]
     [Timeout(120_000, CooperativeCancellation = true)]
-    public async Task AProjectWithAShortName_FindsTheMachines()
+    public async Task AProjectWithAShortName_FindsTheMachines(string type)
     {
         await using ToolHome home = await ToolHome.StartAsync();
         string folder = Directory.CreateTempSubdirectory("melody-short-").FullName;
@@ -97,7 +99,7 @@ public sealed class DotnetRunTests
                   <Import Project="{sdk}/Sdk.props" />
                   <PropertyGroup>
                     <TargetFramework>net11.0</TargetFramework>
-                    <OutputType>MelodyService</OutputType>
+                    <OutputType>{type}</OutputType>
                   </PropertyGroup>
                   <Import Project="{sdk}/Sdk.targets" />
                 </Project>

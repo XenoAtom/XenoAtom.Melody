@@ -76,6 +76,25 @@ public sealed partial class MelodyDevice
     /// <exception cref="MelodyDeviceException">Somebody else has claimed the machine.</exception>
     public Task<ServiceChange> RestartServiceAsync(string service, CancellationToken cancellationToken = default) => ChangeAsync(service, Open<IServices>().RestartAsync, cancellationToken);
 
+    /// <summary>Waits until a service has stopped or does not exist any more, also when the connection breaks meanwhile.</summary>
+    private async Task WaitUntilStoppedAsync(string service, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            try
+            {
+                await foreach (ServiceStatus[] services in Open<IServices>().WatchAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    if (Array.Find(services, status => status.Id == service) is null or { State: ServiceState.Stopped }) return;
+                }
+            }
+            catch (JsonRpcException exception) when (IsLost(exception))
+            {
+            }
+            await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>Changes the value of this machine for a setting of a service. A service that runs with another value starts again, and this waits until it is ready.</summary>
     /// <param name="service">The id of the service.</param>
     /// <param name="setting">The name of the setting.</param>

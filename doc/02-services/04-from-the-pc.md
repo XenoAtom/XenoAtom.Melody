@@ -132,7 +132,7 @@ sample.hello/greet(name: string) -> string
 
 The dash reads the parameters from the standard input. They can also be on the command line, but each shell has its own rules for quotes.
 
-Ctrl+C ends `dotnet run` and removes the service from the machine. Without `--device`, `dotnet run` takes the machine that runs, and asks when there are several.
+Ctrl+C ends `dotnet run` and removes the service from the machine. An [app](01-writing-a-service.md#apps) runs in the same way, and `dotnet run` also ends when the app does. Without `--device`, `dotnet run` takes the machine that runs, and asks when there are several.
 
 ### 5. Change it
 

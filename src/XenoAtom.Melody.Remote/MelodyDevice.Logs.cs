@@ -18,6 +18,9 @@ public sealed partial class MelodyDevice
     /// <summary>The largest <see cref="LogQuery.Count"/>.</summary>
     private const int MaxLogCount = 1000;
 
+    /// <summary>How long the log can need to store what a process has written before its end.</summary>
+    private static readonly TimeSpan s_lastMessages = TimeSpan.FromMilliseconds(500);
+
     /// <summary>Reads the latest messages of the log that match.</summary>
     /// <param name="query">Which messages.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
@@ -51,6 +54,53 @@ public sealed partial class MelodyDevice
         await foreach ((DateTimeOffset boot, LogEntry entry) in FollowBootsAsync(new LogQuery(Count: MaxLogCount), cancellationToken).ConfigureAwait(false))
         {
             if ((boot != after.Boot || entry.Id > after.Id) && IsAbout(entry, service)) yield return entry;
+        }
+    }
+
+    /// <summary>Gives what an app writes and what System writes about it, as <see cref="FollowServiceAsync"/> does, until the app has ended.</summary>
+    /// <param name="app">The id of the app.</param>
+    /// <param name="after">Only messages that were stored after this place.</param>
+    /// <param name="cancellationToken">Ends the stream.</param>
+    /// <returns>The messages. After them, <see cref="IServices.ExplainAsync"/> tells whether the app has failed.</returns>
+    /// <exception cref="JsonRpcException">The machine does not come back.</exception>
+    public async IAsyncEnumerable<LogEntry> FollowAppAsync(string app, LogPosition after, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task end = StopAfterTheEndAsync();
+        try
+        {
+            await using IAsyncEnumerator<LogEntry> entries = FollowServiceAsync(app, after, stopping.Token).GetAsyncEnumerator(CancellationToken.None);
+            while (true)
+            {
+                try
+                {
+                    if (!await entries.MoveNextAsync().ConfigureAwait(false)) break;
+                }
+                catch (Exception exception) when (stopping.IsCancellationRequested && !cancellationToken.IsCancellationRequested && exception is OperationCanceledException or JsonRpcException { Code: JsonRpcErrorCodes.Cancelled })
+                {
+                    break;
+                }
+                yield return entries.Current;
+            }
+            await end.ConfigureAwait(false);
+        }
+        finally
+        {
+            await stopping.CancelAsync().ConfigureAwait(false);
+            await end.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+
+        async Task StopAfterTheEndAsync()
+        {
+            try
+            {
+                await WaitUntilStoppedAsync(app, stopping.Token).ConfigureAwait(false);
+                await Task.Delay(s_lastMessages, stopping.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                await stopping.CancelAsync().ConfigureAwait(false);
+            }
         }
     }
 

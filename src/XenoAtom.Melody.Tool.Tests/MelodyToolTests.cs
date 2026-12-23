@@ -239,6 +239,29 @@ public sealed partial class MelodyToolTests
         Assert.IsNull((await home.Machine.Device.Open<IDevlink>().GetDeviceAsync()).Claim, "Nothing of the run is left on the machine, so others can use it.");
     }
 
+    [TestMethod]
+    [DataRow(null, DisplayName = "It has done its work")]
+    [DataRow("The process was ended by the signal 11 (SIGSEGV).", DisplayName = "It crashes")]
+    public async Task ARunOfAnApp_EndsWithTheApp(string? failure)
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        string folder = FakeDeploy.CreateService(home.Machine, "app");
+        home.Services.Sample = (ServiceState.Ready, null);
+        Task<(int ExitCode, string Output, string Error)> run = ToolHome.RunAsync(["run", Path.Combine(folder, "Sample.dll")], cancellationToken: TestContext.CancellationToken);
+        while (home.Deploy.Requests.Count == 0) await Task.Delay(20, TestContext.CancellationToken);
+        home.Log.Add("test.sample", "Hello");
+        await Task.WhenAny(run, Task.Delay(500, TestContext.CancellationToken));
+        Assert.IsFalse(run.IsCompleted, "The app still runs.");
+
+        home.Services.Sample = (ServiceState.Stopped, failure);
+        home.Log.Add("test.sample", "Goodbye"); // The log can store a message after the end of its process.
+        (int exitCode, string output, string error) = await run;
+        Assert.AreEqual(failure is null ? 0 : 1, exitCode);
+        Assert.MatchesRegex(@"^\S+ \S+ +test\.sample  Hello\n\S+ \S+ +test\.sample  Goodbye$", output);
+        Assert.EndsWith($"test.sample has {(failure is null ? "ended." : $"failed: {failure}")}\nThe installed version of test.sample is back.", error);
+        Assert.AreEqual("test.sample", home.Deploy.Removed.Single());
+    }
+
     /// <summary>The deployment goes on in the machine, whatever the command does. System watches a new version for some seconds, and somebody who is quick has seen enough before their end.</summary>
     [TestMethod]
     public async Task ARunThatEndsDuringTheDeployment_LeavesTheInstalledVersion()
