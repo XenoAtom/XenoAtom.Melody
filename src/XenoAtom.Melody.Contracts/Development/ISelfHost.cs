@@ -21,6 +21,7 @@ public interface ISelfHost
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>A task that ends when all files are written.</returns>
     [RequiresPermission("change", PermissionLevel.Development)]
+    [Deadline(120)]
     Task WriteFilesAsync(DeployedFile[] files, CancellationToken cancellationToken = default);
 
     /// <summary>Compiles the system. When that works, the machine continues with the new generation.</summary>

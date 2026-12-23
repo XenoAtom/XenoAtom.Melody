@@ -37,6 +37,22 @@ public sealed class SourcesTests
         Assert.HasCount(2, _selfHost.Calls, "A folder without changes needs no call.");
     }
 
+    /// <summary>The machine does not list such files either, so they would go to it with each call. And a build of the PC would get in the way of the one there.</summary>
+    [TestMethod]
+    public async Task WhatABuildHasWritten_StaysOnThePc()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: _selfHost);
+        string folder = Directory.CreateDirectory(Path.Combine(machine.Folder, "src")).FullName;
+        foreach (string path in (string[])["System/Program.cs", "System/bin/Release/System.dll", "System/obj/project.assets.json", ".vs/state", "System/binary/kept.cs", "obj.txt"])
+        {
+            string file = Path.Combine(folder, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, path);
+        }
+        Assert.AreEqual(3, await machine.Device.SendSourcesAsync(folder));
+        Assert.AreSequenceEqual(["System/Program.cs", "System/binary/kept.cs", "obj.txt"], _selfHost.Files.Keys);
+    }
+
     [TestMethod]
     public async Task ManyOrLargeSources_AreSentInSeveralMessages()
     {

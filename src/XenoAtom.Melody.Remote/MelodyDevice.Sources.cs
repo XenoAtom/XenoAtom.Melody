@@ -2,9 +2,11 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.IO.Enumeration;
 using System.Text.Json;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.Remote;
 
@@ -17,8 +19,8 @@ public sealed partial class MelodyDevice
     private const int MaxFileEntryLength = 128;
 
     /// <summary>
-    /// Sends the sources of the system to a machine with <c>melody.mode=selfhost</c>, which <see cref="ISelfHost.RebuildAsync"/> compiles. Only what is new or different is sent. What the folder does
-    /// not have stays on the machine.
+    /// Sends the sources of the system to a machine with <c>melody.mode=selfhost</c>, which <see cref="ISelfHost.RebuildAsync"/> compiles. Only what is new or different is sent, and
+    /// nothing that a build has written, such as <c>bin</c> and <c>obj</c>. What the folder does not have stays on the machine.
     /// </summary>
     /// <param name="folder">The folder with the sources.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
@@ -28,7 +30,7 @@ public sealed partial class MelodyDevice
     public async Task<int> SendSourcesAsync(string folder, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(folder);
-        string[] paths = ReadSources(folder, () => Directory.GetFiles(folder, "*", SearchOption.AllDirectories));
+        string[] paths = ReadSources(folder, () => ListSources(folder));
         await ClaimAsync(cancellationToken).ConfigureAwait(false);
         ISelfHost selfHost = Open<ISelfHost>();
         var known = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -58,6 +60,15 @@ public sealed partial class MelodyDevice
         if (group.Count > 0) await WriteSourcesAsync(selfHost, group, cancellationToken).ConfigureAwait(false);
         return count;
     }
+
+    private static string[] ListSources(string folder) =>
+    [
+        .. new FileSystemEnumerable<string>(folder, static (ref FileSystemEntry entry) => entry.ToFullPath(), new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = false })
+        {
+            ShouldIncludePredicate = static (ref FileSystemEntry entry) => !entry.IsDirectory,
+            ShouldRecursePredicate = static (ref FileSystemEntry entry) => !GenerationStore.ExcludedSourceDirs.Contains(entry.FileName.ToString()),
+        },
+    ];
 
     private static T ReadSources<T>(string folder, Func<T> read)
     {

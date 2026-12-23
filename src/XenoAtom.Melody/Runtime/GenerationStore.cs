@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Buffers;
+using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -113,15 +114,8 @@ public sealed class GenerationStore
     /// <summary>The empty file with which System marks a folder that a PC has deployed: a generation, or its shared framework.</summary>
     internal const string DeployedFileName = ".deployed";
 
-    private static readonly HashSet<string> ExcludedSourceDirs = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "bin",
-        "obj",
-        ".git",
-        ".vs",
-        ".idea",
-        "TestResults",
-    };
+    /// <summary>The folders below the sources that do not belong to them: what a build writes, and what belongs to other tools. The PC leaves out the same ones when it sends sources.</summary>
+    internal static readonly FrozenSet<string> ExcludedSourceDirs = FrozenSet.Create(StringComparer.OrdinalIgnoreCase, "bin", "obj", "TestResults", ".git", ".vs", ".idea", ".alta", ".melody-cache");
 
     private readonly string _rootDirectory;
     private string? _imageGenerationDirectory;
