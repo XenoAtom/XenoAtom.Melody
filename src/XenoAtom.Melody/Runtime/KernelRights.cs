@@ -31,7 +31,7 @@ internal sealed record KernelRightEntry(KernelRight Right)
     internal Func<OwnedFd>? OpenDescriptor { get; init; }
 }
 
-/// <summary>A directory of the machine that a <see cref="KernelRight"/> shows to a service, without what is mounted in it. No device in it can be opened, whatever the capabilities of the service are.</summary>
+/// <summary>A directory of the machine that a <see cref="KernelRight"/> or a <see cref="DeviceClass"/> shows to a service, without what is mounted in it. No device in it can be opened, whatever the capabilities of the service are.</summary>
 /// <param name="Path">The directory. No part of the path can be a link.</param>
 /// <param name="Access">What the service can do there, as far as the modes of the files allow it.</param>
 internal sealed record KernelRightDirectory(string Path, LandlockAccessFs Access = KernelRightDirectory.Read)

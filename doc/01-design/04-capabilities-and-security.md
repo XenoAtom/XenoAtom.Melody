@@ -101,22 +101,23 @@ A [service](../02-services/02-service-manager.md) starts through the same launch
 | :--- | :--- | :--- |
 | User | A user and a group of its own, never root | |
 | Capabilities | None | Those of a kernel right, such as `CAP_SYS_TIME` |
-| Files | Its folder and .NET (both read-only), a private `/tmp` that can take half of its memory limit, and `/melody/state/<id>` if it asks for it | The directory of a device class. With the network, `/run/melody/network`, read-only |
+| Files | Its folder and .NET (both read-only), a private `/tmp` that can take half of its memory limit, and `/melody/state/<id>` if it asks for it | The directory of a device class, and what it reads about the devices. With the network, `/run/melody/network`, read-only |
 | Devices | `/dev/null`, `/dev/zero`, `/dev/urandom` | The group of the device class, which decides what it can open |
 | Network | A network namespace without interfaces | The network of the machine, and the ports to listen on (Landlock) |
 | Sockets | Unix only, without `listen` | TCP, UDP, and netlink for reading the routes |
 | Descriptors | `/dev/null` as 0 to 2, the connection to System as 3, the socket for its log as 4. Only `melody.log` has the kernel log as 2 | What a kernel right opens, over the connection |
 | Limits | Memory, processes, processor time, open files (cgroup and `RLIMIT_NOFILE`) | |
 
-| Device class | Directory | Groups |
-| :--- | :--- | :--- |
-| `input` | `/dev/input` | `input` |
-| `disks` | `/dev`, where devices of other groups are visible, but cannot be opened | `disk` |
-| `gpu` | `/dev/dri`, only the render nodes | `render` |
-| `display` | `/dev/dri` | `video`, `render` |
+| Device class | Directory | Groups | Read-only |
+| :--- | :--- | :--- | :--- |
+| `input` | `/dev/input` | `input` | |
+| `disks` | `/dev`, where devices of other groups are visible, but cannot be opened | `disk` | |
+| `gpu` | `/dev/dri`, only the render nodes | `render` | The list of the Vulkan drivers (`/usr/share/vulkan`), `/sys/dev/char`, and the directory of each GPU in `/sys/devices` |
+| `display` | `/dev/dri` | `video`, `render` | `/usr/share/vulkan`, `/sys/class/drm`, `/sys/dev/char`, `/sys/devices` |
 
 - **State:** `/melody/state/<id>` belongs to the user of the service and has the mode `0700`. System refuses to start a service whose directory belongs to somebody else. So **the user id of a service must not change** between two versions of an image. The directory has no limit of its size yet.
 - **`gpu` and `display`** are always to write. Their drivers do not ask how a node was opened, so a service that may only read could also draw. An image that wants to grant only the reading is not built (`PLAN007`). With `gpu` alone, the names of the other nodes are visible, but it cannot open them.
+- **What a driver reads about its GPU** is in `/sys`. Each app can have `gpu`, so it does not see the rest there, such as network addresses and serial numbers. A GPU that is plugged in later is only there after the next start of the app. The display sees all devices, because its card can appear at any time.
 - **`input` for reading** does not change a device. The drivers would also allow it: a service could keep all input to itself (`EVIOCGRAB`), or make another key the power button (`EVIOCSKEYCODE`). So the seccomp filter refuses these `ioctl` calls.
 - **Devices that come later** appear in a service that already runs. `/dev/input` and `/dev/dri` contain a file `.keep`: the kernel would otherwise remove the directory with its last device, and the service would look into the removed one for ever.
 - **Ports:** Landlock checks the ports in `bind` and `connect`. A service that calls `listen` without `bind` gets a random port that Landlock does not see. Without a granted port, `listen` is refused, and a service does not get one this way. **A service with at least one granted port can open more, random ones.** This is accepted: it could already offer the same on its own port, and nobody is told the random one. Do not rely on Landlock as a firewall.

@@ -12,30 +12,10 @@ namespace XenoAtom.Melody.CubeApp.Tests;
 [DoNotParallelize] // Each one draws with all CPUs.
 public sealed class CubeSandboxTests
 {
-    private const string Drivers = "/etc/vulkan/icd.d";
     private const int Width = 320, Height = 200;
     private const uint Background = 0x080D17; // What the cube clears with.
 
-    // Only the VM of the tests has it. The files of another machine must not change.
-    private static bool IsTestMachine => Environment.GetEnvironmentVariable("MELODY_TEST_CGROUP_ROOT") is not null;
-
     private readonly FakeDisplay _display = new() { IsAutomatic = true };
-
-    /// <summary>
-    /// The loader of Vulkan finds its drivers in <c>/usr/share/vulkan</c>, which the sandbox does not show. It also looks in <c>/etc</c>, which the sandbox shows. This method can go when System
-    /// shows the first one to the class <c>gpu</c>.
-    /// </summary>
-    [ClassInitialize]
-    public static void ShowTheDrivers(TestContext context)
-    {
-        if (IsTestMachine) SandboxMachine.Shell($"mkdir -p {Drivers} && cp /usr/share/vulkan/icd.d/*.json {Drivers}");
-    }
-
-    [ClassCleanup]
-    public static void HideTheDrivers()
-    {
-        if (IsTestMachine) SandboxMachine.Shell($"rm -r {Drivers}");
-    }
 
     [TestMethod]
     public async Task Cube_TurnsInTheMiddle_AndFollowsTheSize()
