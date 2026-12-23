@@ -33,8 +33,8 @@ internal static class LinuxTestImage
     // The drivers that the tests need, by their names in InitramfsFeatureCatalog.
     private static readonly string[] ModuleFeatures = ["base", "watchdog", "hid", "scsi", "ext4", "vfat"];
 
-    // No image of Melody has these. With them, a test makes its own disks and input devices.
-    private static readonly string[] TestModules = ["scsi_debug", "uinput"];
+    // No image of Melody loads these. With them, a test makes its own disks, input devices, buffers of a GPU with fences, and screens.
+    private static readonly string[] TestModules = ["scsi_debug", "uinput", "vgem", "vkms"];
 
     private const string MetadataPrefix = "LinuxTestProject:";
     private const string DotNetFolder = "/usr/dotnet";
