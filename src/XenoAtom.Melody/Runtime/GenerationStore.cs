@@ -701,11 +701,11 @@ public sealed class GenerationStore
 
     /// <summary>Gets the generation that PID 1 starts when a deployed one, which runs on trial, does not work.</summary>
     /// <param name="running">The generation that runs.</param>
-    /// <returns>The confirmed generation, or <see langword="null"/> when <paramref name="running"/> is confirmed itself, or was not deployed.</returns>
+    /// <returns>The confirmed generation, or <see langword="null"/> when <paramref name="running"/> is confirmed itself, was so before that one, or was not deployed.</returns>
     internal string? FindGenerationBeforeTrial(string running)
     {
-        string? confirmed = LoadBootRecord(out _).ConfirmedGenerationId;
-        return confirmed != running && IsDeployed(running) ? confirmed : null;
+        BootRecord record = LoadBootRecord(out _);
+        return record.ConfirmedGenerationId != running && record.PreviousGenerationId != running && IsDeployed(running) ? record.ConfirmedGenerationId : null;
     }
 
     private bool IsDeployed(string generationId) => File.Exists(Path.Combine(GetGenerationDirectory(generationId), DeployedFileName));

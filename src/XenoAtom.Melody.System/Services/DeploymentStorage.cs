@@ -57,6 +57,10 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
     /// <param name="running">The generation that runs.</param>
     internal string? FindGenerationBeforeTrial(string running) => generations.FindGenerationBeforeTrial(running);
 
+    /// <summary>Gets whether PID 1 starts a generation at the next start of the machine.</summary>
+    /// <param name="id">The id of the generation.</param>
+    internal bool IsConfirmed(string id) => generations.LoadBootRecord(out _).ConfirmedGenerationId == id;
+
     /// <summary>Gets the folder of a deployed service.</summary>
     /// <param name="service">The id of the service.</param>
     /// <param name="deployment">The number of the deployment.</param>

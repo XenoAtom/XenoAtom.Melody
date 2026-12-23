@@ -89,12 +89,14 @@ internal sealed class ServicesService : IServices
     /// <param name="generations">The generations of the machine.</param>
     /// <param name="generation">The generation, or <see langword="null"/> for the one that has worked last.</param>
     /// <returns>The generation. PID 1 checks its files, when everything has ended.</returns>
-    /// <exception cref="JsonRpcException">The machine does not have it.</exception>
+    /// <exception cref="JsonRpcException">The machine does not have it, or it was deployed and is not confirmed.</exception>
     internal static string FindGeneration(GenerationStore generations, string? generation)
     {
         generation ??= generations.LoadBootRecord(out _).ConfirmedGenerationId ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "No generation of this image has worked yet.");
         if (!GenerationStore.IsValidGenerationId(generation) || !Directory.Exists(generations.GetGenerationDirectory(generation)))
             throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The machine has no generation '{generation}'.");
+        if (generations.FindGenerationBeforeTrial(generation) is not null)
+            throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The generation '{generation}' was deployed and is not confirmed, so the PC might not reach the machine any more. Deploy it again with 'melody deploy --system'.");
         return generation;
     }
 }

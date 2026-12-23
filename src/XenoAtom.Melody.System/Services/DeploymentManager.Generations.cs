@@ -33,17 +33,25 @@ internal sealed partial class DeploymentManager
     /// <summary>Goes on with the deployment that has started this System, or that this System has started before it ended. On the loop, after the target was started.</summary>
     internal void Start()
     {
-        if (_record.Generation is not { } generation)
+        RecordedGeneration? generation = _record.Generation;
+        if (generation?.Id != _generation && generation?.Previous != _generation && _storage.FindGenerationBeforeTrial(_generation) is { } previous)
         {
-            // Without the record, no PC can confirm this generation. So it must not stay.
-            if (_record.IsUnreadable && _storage.FindGenerationBeforeTrial(_generation) is { } previous) _ = StartPreviousAsync(previous, "it is on trial, and does not know for which deployment");
-            else _canBeReady.SetResult();
+            // Without a record about it, no PC can confirm this generation. So it must not stay.
+            _ = StartPreviousAsync(previous, "it is on trial, and does not know for which deployment");
+            return;
+        }
+        if (generation is null)
+        {
+            _canBeReady.SetResult();
             return;
         }
 
         var deployment = new Deployment(generation.Number, DeploymentKind.Generation, generation.Id, generation.Owner) { Since = generation.Since };
         Add(deployment);
-        if (generation.Id != _generation || generation.Stage is GenerationStage.Done or GenerationStage.Undone) _canBeReady.SetResult();
+
+        // Also when PID 1 runs the new generation: the one before does not start any more, so to ask for it again would never end. And the rescue mode always runs the generation of the image.
+        bool hasFailed = generation.Id != _generation || Refusal is not null || (generation.Stage == GenerationStage.GoingBack && _storage.IsConfirmed(_generation));
+        if (hasFailed || generation.Stage is GenerationStage.Done or GenerationStage.Undone) _canBeReady.SetResult();
         if (generation.Stage is GenerationStage.Done or GenerationStage.Undone)
         {
             deployment.IsGoingBack = generation.Stage == GenerationStage.Undone;
@@ -52,7 +60,7 @@ internal sealed partial class DeploymentManager
         }
 
         _running = deployment;
-        if (generation.Id != _generation)
+        if (hasFailed)
         {
             string error = generation.Error ?? $"The generation '{generation.Id}' has crashed, or was not ready in time.";
             if (_generation != generation.Previous) error += $"\nPID 1 has started '{_generation}', and not '{generation.Previous}' from before.";
