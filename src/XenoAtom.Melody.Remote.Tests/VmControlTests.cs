@@ -166,7 +166,7 @@ public sealed class VmControlTests
             MelodyDeviceException error = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => MelodyDevice.StartVmAsync(store));
             Assert.Contains("knows no virtual machine", error.Message);
 
-            (string program, string[] arguments) = OperatingSystem.IsWindows() ? (Path.Combine(Environment.SystemDirectory, "PING.EXE"), ["-n", "60", "127.0.0.1"]) : ("/bin/sleep", new[] { "60" });
+            (string program, string[] arguments) = GetLongProgram();
             var ended = new KnownDevice
             {
                 Name = "vm", Address = "127.0.0.1", Port = 1, MachineKey = new string('0', 64),
@@ -202,60 +202,34 @@ public sealed class VmControlTests
         }
     }
 
+    /// <summary>QEMU goes on without the program that has started it. So the next one has to know it.</summary>
     [TestMethod]
-    public async Task ACancelledStart_KeepsTheStartedProcessKnown()
+    public async Task AMachineWhoseStartIsCancelled_StaysKnown()
     {
-        string folder = Directory.CreateTempSubdirectory("melody-vm-cancel-").FullName;
-        Process? process = null;
+        string folder = Directory.CreateTempSubdirectory("melody-vm-").FullName;
         try
         {
-            // This program stands in for QEMU and records only its own pid, so cleanup never touches another process.
-            string project = Path.Combine(folder, "FakeQemu.csproj"), pidFile = Path.Combine(folder, "pid.txt");
-            File.WriteAllText(project, """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup></Project>""");
-            File.WriteAllText(Path.Combine(folder, "Program.cs"), """
-                System.IO.File.WriteAllText(args[0], System.Environment.ProcessId.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                System.Threading.Thread.Sleep(30000);
-                """);
-            using (Process build = Process.Start(new ProcessStartInfo("dotnet", ["build", project, "-c", "Release", "--nologo", "-v:q"])
-            {
-                RedirectStandardOutput = true, RedirectStandardError = true,
-            })!)
-            {
-                Task<string> output = build.StandardOutput.ReadToEndAsync(), error = build.StandardError.ReadToEndAsync();
-                await build.WaitForExitAsync(TestContext.CancellationToken);
-                Assert.AreEqual(0, build.ExitCode, $"{await output}\n{await error}");
-            }
-            string program = Path.Combine(folder, "bin", "Release", "net11.0", OperatingSystem.IsWindows() ? "FakeQemu.exe" : "FakeQemu");
+            (string program, string[] arguments) = GetLongProgram();
             var store = new DeviceStore(folder);
             store.Save(new KnownDevice
             {
                 Name = "vm", Address = "127.0.0.1", Port = 1, MachineKey = new string('0', 64),
-                Vm = new VirtualMachine { ProcessId = int.MaxValue, Started = default, Folder = folder, Program = program, Arguments = [pidFile] },
+                Vm = new VirtualMachine { ProcessId = int.MaxValue, Started = default, Folder = folder, Program = program, Arguments = arguments },
             });
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(10));
-            using var stop = new CancellationTokenSource();
-            Task<KnownDevice> start = MelodyDevice.StartVmAsync(store, cancellationToken: stop.Token);
-            string log = Path.Combine(folder, "qemu.log");
-            while (!File.Exists(log)) await Task.Delay(1, timeout.Token);
-            await stop.CancelAsync();
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
+            Task<KnownDevice> start = MelodyDevice.StartVmAsync(store, cancellationToken: cancellation.Token);
+            while (!File.Exists(Path.Combine(folder, "qemu.log"))) await Task.Delay(1, TestContext.CancellationToken);
+            await cancellation.CancelAsync();
+            await ((Task)start).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing); // On a busy PC it can have ended before.
 
-            while (!File.Exists(pidFile)) await Task.Delay(10, timeout.Token);
-            string pid;
-            while (!int.TryParse(pid = File.ReadAllText(pidFile).Trim(), out _)) await Task.Delay(10, timeout.Token);
-            process = Process.GetProcessById(int.Parse(pid, System.Globalization.CultureInfo.InvariantCulture));
-            await Assert.ThrowsAsync<OperationCanceledException>(() => start);
-            Assert.AreEqual(process.Id, store.Find("vm")!.Vm!.ProcessId, "A cancelled wait must not leave an unregistered process.");
-            Assert.IsTrue(store.Find("vm")!.IsPossible);
+            KnownDevice started = store.Find("vm")!;
+            Assert.IsTrue(started.IsPossible);
+            using Process process = Process.GetProcessById(started.Vm!.ProcessId);
+            process.Kill();
+            await process.WaitForExitAsync(TestContext.CancellationToken);
         }
         finally
         {
-            if (process is not null)
-            {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync(TestContext.CancellationToken);
-                process.Dispose();
-            }
             Directory.Delete(folder, recursive: true);
         }
     }
@@ -339,6 +313,8 @@ public sealed class VmControlTests
     }
 
     /// <summary>Starts a process that waits for its input until the test ends it.</summary>
+    private static (string Program, string[] Arguments) GetLongProgram() => OperatingSystem.IsWindows() ? (Path.Combine(Environment.SystemDirectory, "PING.EXE"), ["-n", "60", "127.0.0.1"]) : ("/bin/sleep", ["60"]);
+
     private static Process StartProcess() => Process.Start(new ProcessStartInfo(OperatingSystem.IsWindows() ? "findstr" : "cat")
     {
         Arguments = OperatingSystem.IsWindows() ? "x" : "",

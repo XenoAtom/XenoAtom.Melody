@@ -391,8 +391,9 @@ public sealed class DeploymentManagerTests
         machine.Harness.Launcher.Prepare = null;
         await machine.Harness.AdvanceAsync(5);
         await machine.AssertUndoneAsync(other, "It was not ready");
+        await machine.AssertUndoneAsync(door, "no port");
         await machine.AssertUndoneAsync(door, "The installed version runs again");
-        Assert.IsFalse(hasFailed, "System would have ended before the required service could be restored.");
+        Assert.IsFalse(hasFailed, "System would have ended before the installed version is back.");
     }
 
     [TestMethod]

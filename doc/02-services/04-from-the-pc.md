@@ -174,11 +174,11 @@ The deployment of sample.hello failed. There is no greeting.
        at HelloService.StartAsync(CancellationToken cancellationToken) in C:\hello\Hello\Program.cs:line 19
 ```
 
-In this case, the version from before answers again. `melody services why sample.hello` shows what runs now.
+The version from before answers again. `melody services why sample.hello` shows what runs now.
 
 ## What a Deployment Does
 
-System runs the new version from memory, in place of the installed one. It reports `Done` when the new version works. Otherwise it attempts to restore the previous version and reports `Undone` with the reason. `Undone` alone does not prove that recovery worked: the error also says when the new process could not stop or the previous version could not start. Check the current state before trying another deployment; a process that cannot stop may require a machine restart.
+System runs the new version from memory, in place of the installed one. In the end, the new version works (`Done`), or the one from before is back (`Undone`, with the reason). In two cases the one from before is not back: it does not start any more either, or the process of the new one cannot be ended. The reason says so, and a restart of the machine brings the installed version back.
 
 | What happens | Result |
 | :--- | :--- |
@@ -290,4 +290,4 @@ Each error says what to do next. These are the usual ones:
 | `No service of this machine offers this contract in this version.` | `melody contracts` lists what it offers. `melody services why <service>` tells why the service does not run |
 | `melody-vm is used by …, who has claimed it for 7 more minutes.` | Wait, or ask them for `melody release`. Add `--force` when nobody works with it any more |
 | `… has failed`, and it starts again and again | `melody services why <service>`, then `melody crashes` |
-| The installed version is back, although the deployment was done | The machine may have started again; `melody logs --boot -1` has its previous messages. A deployed `melody.network` or `melody.devlink` that later fails permanently also brings the installed version back, after any deployment already running has ended, without ending System |
+| The installed version is back, although the deployment was done | The machine has started again: `melody logs --boot -1` has the messages of the time before. Or a deployed `melody.network` or `melody.devlink` has failed later. The installed one then returns by itself, because no PC could reach the machine |
