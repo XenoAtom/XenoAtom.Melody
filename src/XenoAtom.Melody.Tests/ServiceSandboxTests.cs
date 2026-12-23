@@ -145,6 +145,7 @@ public sealed class ServiceSandboxTests
         using (Service service = Start(new() { Kernel = [KernelRight.LoadModules] })) AssertStatus(service, "0000000000010000", "");
         using (Service service = Start(new() { Kernel = [KernelRight.ManageDevices] })) AssertStatus(service, "000000000000000b", ""); // CAP_CHOWN, CAP_DAC_OVERRIDE, CAP_FOWNER
         using (Service service = Start(new() { Devices = [new() { Class = "disks", ReadWrite = true }] })) AssertStatus(service, "0000000000000000", "6");
+        using (Service service = Start(new() { Kernel = [KernelRight.ManageNetwork], Network = new() })) AssertStatus(service, "0000000000001000", ""); // Only CAP_NET_ADMIN
 
         static void AssertStatus(Service service, string capabilities, string groups)
         {
@@ -627,6 +628,45 @@ public sealed class ServiceSandboxTests
             // A link in its place is not followed.
             Shell($"rm -rf {Directory} && ln -s /etc {Directory}");
             Assert.ThrowsExactly<LinuxException>(() => Start(use));
+        }
+        finally { Shell($"rm -rf {Directory}"); }
+    }
+
+    [TestMethod]
+    public void NameServers_AreWrittenByOneServiceAndSeenByThoseWithANetwork()
+    {
+        const string Directory = ServiceNetwork.DirectoryPath, File = $"{Directory}/resolv.conf";
+        const uint Manager = 905;
+        ServiceRequests manages = new() { Kernel = [KernelRight.ManageNetwork], Network = new() };
+        Shell($"rm -rf {Directory}");
+        try
+        {
+            // A service that starts before the one that writes the file.
+            using Service reader = Start(new() { Network = new() }, group: Group + "-reader");
+            Assert.AreEqual("", reader.Ask($"list {Directory}"));
+            Assert.AreEqual(NotFound, reader.Ask($"open {File} 0"));
+
+            using (Service manager = Start(manages, userId: Manager))
+            {
+                Assert.AreEqual(Allowed, manager.Ask($"open {File} {CreateFile}"));
+                Assert.AreEqual($"{Manager} 755", Shell($"stat -c '%u %a' {Directory}").Trim());
+            }
+            Shell($"echo -n 'nameserver 10.0.2.3' > {File}.new && chmod 644 {File}.new && mv {File}.new {File}");
+
+            Assert.AreEqual("nameserver 10.0.2.3", reader.Ask($"read {File}"), "The new file is there without a restart.");
+            foreach (string path in new[] { $"{File} {WriteOnly}", $"{Directory}/new {CreateFile}" }) Assert.IsTrue(reader.Ask($"open {path}") is Denied or ReadOnlyFiles, path);
+            StringAssert.Matches(reader.Ask("read /proc/self/mountinfo"), new($" {Directory} ro,nosuid,nodev,noexec"));
+
+            // The next process of the same service, and the owner stays when another service starts.
+            using (Service next = Start(new() { Network = new() }, group: Group + "-next")) Assert.AreEqual("nameserver 10.0.2.3", next.Ask($"read {File}"));
+            using (Service manager = Start(manages, userId: Manager)) Assert.AreEqual(Allowed, manager.Ask($"open {Directory}/other {CreateFile}"));
+            Assert.ThrowsExactly<UnauthorizedAccessException>(() => Start(manages, userId: Manager + 1), "Two services cannot manage the network.");
+
+            using (Service service = Start(new() { State = true })) Assert.AreEqual(NotFound, service.Ask($"open {Directory} 0"));
+
+            // A link in its place is not followed.
+            Shell($"rm -rf {Directory} && ln -s /etc {Directory}");
+            Assert.ThrowsExactly<LinuxException>(() => Start(manages, userId: Manager));
         }
         finally { Shell($"rm -rf {Directory}"); }
     }

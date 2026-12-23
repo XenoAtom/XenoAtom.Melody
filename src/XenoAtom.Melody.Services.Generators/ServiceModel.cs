@@ -14,6 +14,7 @@ namespace XenoAtom.Melody.Services.Generators;
 /// <param name="Provides">The contracts that the class implements.</param>
 /// <param name="Sets">The conditions.</param>
 /// <param name="HasStateDirectory">Whether it has a <c>[UseStateDirectory]</c>.</param>
+/// <param name="Settings">What can be set from outside.</param>
 internal sealed record ServiceModel(
     string TypeName,
     string InfoName,
@@ -21,7 +22,8 @@ internal sealed record ServiceModel(
     ValueList<ParameterModel> Parameters,
     ValueList<ContractModel> Provides,
     ValueList<string> Sets,
-    bool HasStateDirectory);
+    bool HasStateDirectory,
+    ValueList<SettingModel> Settings);
 
 /// <summary>A parameter of the constructor.</summary>
 /// <param name="Kind">What it gets.</param>
@@ -42,6 +44,11 @@ internal enum ParameterKind
 /// <param name="Name">The name of the contract.</param>
 /// <param name="Version">Its major version.</param>
 internal readonly record struct ContractModel(string TypeName, string Name, int Version);
+
+/// <summary>A <c>[UseSetting]</c>.</summary>
+/// <param name="Name">The name.</param>
+/// <param name="Default">The default value, or <see langword="null"/>.</param>
+internal readonly record struct SettingModel(string Name, string? Default);
 
 /// <summary>A list that compares by its items.</summary>
 internal readonly struct ValueList<T>(ImmutableArray<T> items) : IEquatable<ValueList<T>> where T : IEquatable<T>

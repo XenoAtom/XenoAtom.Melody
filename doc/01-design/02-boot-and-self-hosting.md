@@ -215,6 +215,8 @@ Until Stage 2 is ready, PID 1 counts panics, not individual records or oopses. P
 | `melody.grace_sec=N` | How long Stage 2 may take until it is [ready](#link-between-pid-1-and-stage-2) (90 seconds by default) |
 | `melody.confirm_sec=N` | How long everything has to work before Stage 2 is ready (30 seconds by default). It is at most half of `melody.grace_sec` |
 | `melody.target=<name>` | The [target](../02-services/02-service-manager.md#targets) whose services start, instead of the default one of the image |
+| `melody.name=<name>` | The name of the machine, which its DHCP server shows: up to 63 letters, digits and hyphens (`melody` by default). System gives it to the kernel before the first service starts |
+| `melody.set=<service>:<name>=<value>` | The value of a [setting](../02-services/02-service-manager.md#settings) of a service, once for each setting |
 | `melody.max_attempts=N` | How often this boot starts a generation that fails, 1 to 10 (3 by default). The [failures in a row](#generations-and-recovery) are counted across boots, the limit is not stored |
 | `melody.recovery=1` | Open the recovery console after mounting `/melody`, before starting a generation. It opens at most once per boot, and `retry` continues |
 | `melody.watchdog_sec=N` | How long PID 1 may stay silent before the [watchdog](#hangs) resets the machine, 5 to 600 seconds (20 by default). `0` leaves the watchdog off |

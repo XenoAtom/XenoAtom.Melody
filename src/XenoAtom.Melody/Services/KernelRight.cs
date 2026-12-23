@@ -14,6 +14,9 @@ public enum KernelRight
     /// <summary>Set the clock of the machine.</summary>
     SetTime = 1,
 
+    /// <summary>Change the network cards, their addresses and the routes.</summary>
+    ManageNetwork = 2,
+
     /// <summary>
     /// Receive the memory of each process that crashes, over the socket <c>coredump-socket</c>. It contains the secrets of that process. The service also sees the control groups of all services, whose
     /// names tell which one has crashed.

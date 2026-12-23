@@ -75,6 +75,10 @@ public sealed record BootPlan
         {
             if (service.Manifest.FindProblem() is { } problem) return problem;
             if (!ServiceEntry.IsValidPath(service.Path)) return $"'{service.Path}' is not the path of a folder.";
+            foreach ((string name, string value) in service.Settings)
+            {
+                if (service.FindSettingProblem(name, value) is { } wrong) return wrong;
+            }
         }
         if (Services.GroupBy(static service => service.Id).FirstOrDefault(static services => services.Count() > 1) is { } twice) return $"The service {twice.Key} is there twice.";
         if (DefaultTarget is null || !Targets.ContainsKey(DefaultTarget)) return $"The target '{DefaultTarget}' does not exist.";
@@ -108,9 +112,20 @@ public sealed record ServiceEntry
     [JsonPropertyName("service")]
     public required ServiceManifest Manifest { get; init; }
 
+    /// <summary>Gets the values of the image for settings of the service, by their name.</summary>
+    public SortedDictionary<string, string> Settings { get; init => field = value ?? new(StringComparer.Ordinal); } = new(StringComparer.Ordinal);
+
     /// <summary>Gets the id of the service.</summary>
     [JsonIgnore]
     public string Id => Manifest.Id;
+
+    /// <summary>Finds out why a setting of the service cannot have a value.</summary>
+    internal string? FindSettingProblem(string name, string? value)
+    {
+        if (!Array.Exists(Manifest.Settings, setting => setting.Name == name))
+            return $"{Id} has no setting '{name}'. {(Manifest.Settings.Length == 0 ? "It has none at all." : $"It has: {string.Join(", ", Manifest.Settings.Select(static setting => setting.Name))}.")}";
+        return (value is null ? "is null" : SettingDefinition.FindValueProblem(value)) is { } problem ? $"The value for the setting '{name}' of {Id} {problem}." : null;
+    }
 
     internal static bool IsValidPath(string path) =>
         path.Length > 0 && !path.Contains('\\') && !path.Any(char.IsControl) && path.Split('/').Skip(path[0] == '/' ? 1 : 0).All(static name => name is not ("" or "." or ".."));

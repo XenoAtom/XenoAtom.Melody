@@ -16,6 +16,8 @@ public enum InterfaceFlags : uint
     Loopback = 1u << 3,
     /// <summary>Interface resources allocated and running (<c>IFF_RUNNING</c>).</summary>
     Running = 1u << 6,
+    /// <summary>The cable is plugged in (<c>IFF_LOWER_UP</c>).</summary>
+    LowerUp = 1u << 16,
 }
 
 /// <summary>

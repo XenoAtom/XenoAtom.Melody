@@ -54,6 +54,22 @@ A service gets what it [asks for](01-writing-a-service.md#what-a-service-asks-fo
 
 What these rights are in the kernel is in [Sandbox of a Service](../01-design/04-capabilities-and-security.md#sandbox-of-a-service).
 
+### Settings
+
+A service [declares its settings](01-writing-a-service.md#settings). The last one of these values wins:
+
+| Source | Where |
+| :--- | :--- |
+| `default` | `Default` of `[UseSetting]`, in the service |
+| `image` | `[assembly: Setting("melody.time", "servers", "time.example.com")]`, in the project of the image |
+| `machine` | `/melody/state/settings.json`, which only System writes, when somebody calls `ChangeSettingAsync` |
+| `command-line` | `melody.set=melody.time:servers=10.0.2.2:1123`, one kernel parameter for each setting. It is for tests, and for a machine that nobody can reach. A value with spaces is in quotes: `melody.set="sample.clock:text=good morning"` |
+
+- `ChangeSettingAsync` of `IServices` saves the value and starts the service again, if it runs and gets another value. The call fails with the reason when the service does not start with it. The value stays saved, and the next call can correct it.
+- A wrong name on the command line has no effect, and is a warning in the log.
+- A file that System cannot read is an error in the log, and the services start without it. The next change moves it to `settings.json.bad`.
+- A value stays in the file when the image does not have the setting, because the [other copy of the system](../01-design/02-boot-and-self-hosting.md#two-copies-of-the-system) can have it.
+
 ### Errors of the Image
 
 `BootPlanBuilder` checks the image and its services together. It reports all errors at once:
@@ -67,12 +83,13 @@ What these rights are in the kernel is in [Sandbox of a Service](../01-design/04
 | `PLAN005` | A service needs a newer version of a contract than the one in the image |
 | `PLAN006` | A service waits for a condition that nobody sets |
 | `PLAN007` | A target or a grant is wrong: a service that does not exist, a user that two services have, or `gpu` or `display` only to read |
+| `PLAN008` | The image sets something that the service does not have, or to a value that no setting can have |
 
 The result is a part of the generation, `/melody/bin/gen-<id>/`, and goes into its id:
 
 | File | Contains |
 | :--- | :--- |
-| `boot-plan.json` | The targets, and the `service.json` of each service. System reads no other file to start them |
+| `boot-plan.json` | The targets, and the `service.json` of each service with its settings of the image. System reads no other file to start them |
 | `policy.json` | What each service can get at most |
 | `services/<id>/` | The files of the service. It sees them as `/melody/services/<id>`, whatever the generation |
 
@@ -173,6 +190,8 @@ The contract `IServices` (`melody.services`, in `XenoAtom.Melody.Contracts`) ans
 | `ExplainAsync` | Why it was started and by whom, what it waits for, how many clients wait for it, its last failure, and when it starts again |
 | `GetBootTraceAsync` | When each service was asked for, started and ready |
 | `StartAsync`, `StopAsync`, `RestartAsync` | Need the permission `melody.services/control`. A start by hand forgets the earlier failures |
+| `ListSettingsAsync` | The [settings](#settings) of a service, their values, and where each value comes from |
+| `ChangeSettingAsync` | Needs the permission `melody.services/control` |
 | `PowerOffAsync`, `RebootAsync` | Need the permission `melody.services/power` |
 
 The log has each start and each failure, with the reason:

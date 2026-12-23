@@ -29,6 +29,9 @@ public abstract class MelodyServiceInfo
     /// <summary>Gets whether the service has a <see cref="UseStateDirectoryAttribute"/>.</summary>
     public virtual bool HasStateDirectory => false;
 
+    /// <summary>Gets what can be set from outside.</summary>
+    public virtual IReadOnlyList<UsedSetting> Settings => [];
+
     internal abstract object CreateService(ServiceContext context);
 
     internal abstract bool ServeService(JsonRpcConnection connection, object service, string contract, int version);
@@ -81,3 +84,8 @@ public abstract class MelodyServiceInfo<T> : MelodyServiceInfo where T : class
 /// <param name="Contract">The contract.</param>
 /// <param name="IsOptional">Whether the parameter can be <see langword="null"/>, when the machine does not have the contract.</param>
 public readonly record struct UsedContract(JsonRpcContractInfo Contract, bool IsOptional);
+
+/// <summary>For generated code: a <see cref="UseSettingAttribute"/> of a service.</summary>
+/// <param name="Name">The name.</param>
+/// <param name="Default">The value when nobody sets one, or <see langword="null"/>.</param>
+public readonly record struct UsedSetting(string Name, string? Default);

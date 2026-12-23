@@ -33,8 +33,8 @@ internal static class LinuxTestImage
     // The drivers that the tests need, by their names in InitramfsFeatureCatalog.
     private static readonly string[] ModuleFeatures = ["base", "watchdog", "hid", "scsi", "ext4", "vfat"];
 
-    // No image of Melody has these. With them, a test makes its own disks and input devices.
-    private static readonly string[] TestModules = ["scsi_debug", "uinput"];
+    // No image of Melody has these. With them, a test makes its own disks, input devices and pairs of network cards.
+    private static readonly string[] TestModules = ["scsi_debug", "uinput", "veth"];
 
     private const string MetadataPrefix = "LinuxTestProject:";
     private const string DotNetFolder = "/usr/dotnet";
@@ -49,7 +49,7 @@ internal static class LinuxTestImage
         mount -t tmpfs tmpfs /run; mount -t tmpfs tmpfs /tmp
         mount -t cgroup2 cgroup2 /sys/fs/cgroup; mount -t tracefs tracefs /sys/kernel/tracing
         modprobe efivarfs; mount -t efivarfs efivarfs /sys/firmware/efi/efivars
-        modprobe lpc_ich; modprobe iTCO_wdt
+        modprobe lpc_ich; modprobe iTCO_wdt; modprobe veth
         echo "melody-tests: stop_on_reboot=$(cat /sys/module/watchdog/parameters/stop_on_reboot)"
         echo "melody-tests: sig_enforce=$(cat /sys/module/module/parameters/sig_enforce)"
         dmesg -n 1 # Only a panic. Other messages would split the lines of the results.

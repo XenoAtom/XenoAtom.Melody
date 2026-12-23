@@ -283,6 +283,16 @@ public static unsafe class LinuxProcess
             DecodeField(span.Slice(325, 65))));
     }
 
+    /// <summary>Changes the host name of the UTS namespace of the caller via <c>sethostname(2)</c>, which needs <c>CAP_SYS_ADMIN</c>.</summary>
+    /// <param name="name">The name in UTF-8, without a zero at the end. Linux accepts at most 64 bytes.</param>
+    public static LinuxResult SetHostName(ReadOnlySpan<byte> name)
+    {
+        fixed (byte* pointer = name)
+        {
+            return LinuxResult.FromRaw(LinuxSyscall.Syscall2(LinuxSyscallId.SetHostName, (nint)pointer, name.Length));
+        }
+    }
+
     /// <summary>Retrieves global system memory, uptime, and load statistics via <c>sysinfo(2)</c>.</summary>
     public static LinuxResult<LinuxSysInfo> SysInfo()
     {

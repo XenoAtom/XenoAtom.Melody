@@ -10,7 +10,7 @@ Run ordinary solution commands from `src` (or pass `src/XenoAtom.Melody.slnx`) s
 | :--- | :--- |
 | `dotnet build -c Release -warnaserror` | Managed projects (plus incremental Linux `libxenoatom_linux.so` shim build on Linux hosts); no hidden OS-image/QEMU download or NativeAOT publish |
 | `dotnet test -c Release --no-build` | Cross-host tests and, with QEMU, the [boot tests](#boot-tests), whose first run downloads the pinned artifacts like `dev`; skips Linux-only or missing-ICD/QEMU tests cleanly on hosts that lack them; full Linux suite runs in `ubuntu-latest` CI |
-| `dotnet run --project src/XenoAtom.Melody.Builder -- dev` | End-to-end single command on Windows, Linux, and macOS: fetches pinned Alpine `v3.25` substrate, `.NET 11` runtime, and Zig `0.14.0`, cross-builds Stage 1 NativeAOT `/init` + `libxenoatom_linux.so` + Stage 2, emits a production split image (`out/dev-<arch>/{vmlinuz,initramfs.cpio.zst,melody-os.erofs}` — ~8 MiB zstd boot initramfs + demand-paged read-only EROFS OS image), ensures QEMU (`winget`/`apt-get`/`apk`/`dnf`/`pacman`/`brew`), probes `/dev/kvm`/WHPX/HVF with TCG fallback (`+rdrand`, `sata=off`, `loglevel=3`, `--verbose-kernel` opt-in), and boots windowed (or auto-headless on Linux without `DISPLAY`/`WAYLAND_DISPLAY`) with live serial streaming. Pass `--persistent` (or `--disk <path> --disk-size <MiB>`) to attach a persistent `virtio-blk` disk formatted on first boot by the in-guest Melody Installer (`melody.install=auto`). `--append "<arguments>"` adds to the end of the kernel command line. Also wired as default F5 profile in `Properties/launchSettings.json` |
+| `dotnet run --project src/XenoAtom.Melody.Builder -- dev` | End-to-end single command on Windows, Linux, and macOS: fetches pinned Alpine `v3.25` substrate, `.NET 11` runtime, and Zig `0.14.0`, cross-builds Stage 1 NativeAOT `/init` + `libxenoatom_linux.so` + Stage 2, emits a production split image (`out/dev-<arch>/{vmlinuz,initramfs.cpio.zst,melody-os.erofs}` — ~8 MiB zstd boot initramfs + demand-paged read-only EROFS OS image), ensures QEMU (`winget`/`apt-get`/`apk`/`dnf`/`pacman`/`brew`), probes `/dev/kvm`/WHPX/HVF with TCG fallback (`+rdrand`, `sata=off`, `loglevel=3`, `--verbose-kernel` opt-in), and boots windowed (or auto-headless on Linux without `DISPLAY`/`WAYLAND_DISPLAY`) with live serial streaming. Pass `--persistent` (or `--disk <path> --disk-size <MiB>`) to attach a persistent `virtio-blk` disk formatted on first boot by the in-guest Melody Installer (`melody.install=auto`). `--append "<arguments>"` adds to the end of the kernel command line. `--network none\|pc\|full` chooses [what the VM reaches](#network-of-a-vm). Also wired as default F5 profile in `Properties/launchSettings.json` |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- usb` | Build a flashable UEFI image for bare metal, with GPU drivers and firmware; `--test-qemu` boots it in QEMU. See [Storage and UEFI](#storage-and-uefi) |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- build` | Fetch/verify pinned packages, assemble compressed module tree + Alpine rootfs + shim + supplied `/init`, audit ELF64 closure, emit `vmlinuz` + `initramfs.cpio.gz` (and optional UEFI GPT/FAT32 disk); pass `--with-managed-os` to also pack the prebuilt `.NET 11` runtime, content-addressed `XenoAtom.Melody.App`, Stage 2 host generation + `generation-manifest.json`, and `/melody/apps/melody.demo/` |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- run` | Launch an explicit kernel/initrd or UEFI disk using a typed cross-platform QEMU profile |
@@ -101,11 +101,24 @@ The builder generates a typed argument vector, not one “universal” command:
 | Boot | Correct kernel format, initramfs compression, `rdinit=/init`, [`panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M module.sig_enforce=1`](02-boot-and-self-hosting.md#failures-of-pid-1); `ttyS0` on the x64 profile versus the actual arm64 UART (commonly `ttyAMA0`) |
 | Devices | virtio block, one selected GPU, keyboard/tablet, virtio-serial, virtio-rng; verify guest modules before launch |
 | State | Read-only substrate where applicable; private writable data/firmware state per VM; no shared writable image between runs |
-| Network | `-nic none` for the offline acceptance profile |
+| Network | [One `virtio-net` card](#network-of-a-vm), or `-nic none` |
 | Control | Private QMP endpoint (`-object monitor-qmp` when probed via `qemu -object help` on QEMU 11.2+, falling back to `-mon chardev=qmp0,mode=control` on QEMU 8–10), serial transport and guest channel; unique addresses, bounded logs, teardown on failure |
 | Display | Tested windowed/headless backend; software scanout screenshot test first |
 
 Use virtio-serial for portable sync; 9p/virtiofs are optional. Require TCG correctness; measure fast-cycle timing.
+
+### Network of a VM
+
+QEMU is the DHCP server, the router and the name server of a small network of its own (`-netdev user`). It needs no rights on the PC, and nobody else in the network of the PC sees the VM.
+
+| `dev --network` | `VmNetwork` | What the VM reaches | Default of |
+| :--- | :--- | :--- | :--- |
+| `none` | `None` | Nothing: it has no network card | `run` |
+| `pc` | `PcOnly` | Nothing outside, but it gets an address, and the PC reaches its forwarded ports | The [boot tests](#boot-tests) |
+| `full` | `Full` | What the PC reaches | `dev` and `usb --test-qemu` |
+
+- **The PC is `10.0.2.2`** for a VM with `full`. This is also the way to a program that listens only on `127.0.0.1` of the PC, so use `pc` or `none` for a VM that you do not trust.
+- **Forwarded ports** (`QemuProfileOptions.ForwardedPorts`) are open on `127.0.0.1` of the PC, never on another address. QEMU accepts each connection, also when nothing in the VM listens.
 
 ### Tool Acquisition and Control Security
 
@@ -160,9 +173,10 @@ string status = await again.Console.RunAsync("status");
 - **Long tests:** A test that takes about a minute or more sets `IsLongTest`. Its VMs get a free place first, so that the run does not end with this test alone.
 - **Failures:** A test that fails leaves `serial.log` and `screenshot.png` of each VM in `out/vm-tests/tests/<class>.<test>/` until the next run, and attaches them to its result.
 - **Faults:** The [kernel parameters for tests](02-boot-and-self-hosting.md#failures-of-pid-1) crash Stage 2 or open the recovery console. `VmImage.BuildAsync("label")` builds the image of Melody, without the services for tests, as another generation.
+- **Network:** `Network` is `VmNetwork.PcOnly` by default, so no test depends on the internet. With `ForwardedPorts = [7700]`, `vm.GetPort(7700)` is the port on the PC that leads to port 7700 of the machine. `vm.SetCableAsync(false)` pulls the cable.
 - **Isolation:** Each VM has its own ports, disk and folder. A checkout runs the boot tests once at a time: a second run waits. The image is built in `out/vm-tests/artifacts` and not in `obj/` of the projects, which `dotnet test` uses at the same time.
 - **Interrupted runs:** `QemuRunner` writes the process id and start time of QEMU to `qemu.pid`. The next run ends the QEMU processes that are still there, and no others.
-- **Linux tests:** `LinuxTestImage` packs the kernel of the image, BusyBox, a reduced .NET SDK and the output of the test projects into one initramfs, which runs them as PID 1. BusyBox is in the `linux-tests` package group of `substrate.lock.json`, which no image of Melody contains. The projects are the `LinuxTestProject` items of `XenoAtom.Melody.VmTests.csproj`. A test that needs a disk makes one with the driver `scsi_debug`, also one with bad sectors. A test that is inconclusive there for an unexpected reason is a failure.
+- **Linux tests:** `LinuxTestImage` packs the kernel of the image, BusyBox, a reduced .NET SDK and the output of the test projects into one initramfs, which runs them as PID 1. BusyBox is in the `linux-tests` package group of `substrate.lock.json`, which no image of Melody contains. The projects are the `LinuxTestProject` items of `XenoAtom.Melody.VmTests.csproj`. A test that needs a disk makes one with the driver `scsi_debug`, also one with bad sectors, and one that needs network cards makes a pair with `veth` in a network namespace of its own. A test that is inconclusive there for an unexpected reason is a failure.
 
 ## QMP and MCP
 

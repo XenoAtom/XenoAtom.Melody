@@ -206,6 +206,23 @@ internal sealed partial class ServiceManager : IAsyncDisposable
     }
 
     /// <summary>
+    /// Starts a service again after something has changed that a process only gets at its start, and waits until it is ready. A service that has failed starts too, because this can have been the
+    /// reason. One that nobody needs does not start, and one that waits for a condition gets the change anyway. On the loop.
+    /// </summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="by">Who has changed it.</param>
+    /// <param name="cancellationToken">Stops to wait. The service still starts again.</param>
+    /// <returns>A task that ends as the one of <see cref="RestartAsync"/>, or at once.</returns>
+    /// <exception cref="JsonRpcException">The image has no such service (<see cref="JsonRpcErrorCodes.NotFound"/>).</exception>
+    internal Task RenewAsync(string service, string by, CancellationToken cancellationToken = default)
+    {
+        using Scope scope = Enter();
+        Service found = Find(service);
+        bool isStopped = found.State is ServiceState.Stopped or ServiceState.Waiting || (found.State == ServiceState.Stopping && found.Instance!.IsStopWanted && found.Pending is null);
+        return isStopped ? Task.CompletedTask : RestartAsync(service, by, cancellationToken);
+    }
+
+    /// <summary>
     /// Gets the process of a service that is ready, to give it a connection. A client whose service has none calls <see cref="Request(string, string, string)"/> and waits for
     /// <see cref="Ready"/> or <see cref="Down"/>, unless this gives a reason. On the loop.
     /// </summary>
