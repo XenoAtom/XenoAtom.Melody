@@ -246,7 +246,9 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
         }
         Report("leases", leaseProblem);
 
-        DhcpLease[] leases = [.. _cards.Select(static card => card.Dhcp?.Lease).OfType<DhcpLease>()];
+        // Nobody reaches the servers of a cable that is not there, and another card may have better ones.
+        IEnumerable<ManagedCard> cards = _cards.Any(static card => card.IsConnected) ? _cards.Where(static card => card.IsConnected) : _cards;
+        DhcpLease[] leases = [.. cards.Select(static card => card.Dhcp?.Lease).OfType<DhcpLease>()];
         string[] dnsServers = _settings.DnsServers.Length > 0 ? _settings.DnsServers : GetServers(static lease => lease.DnsServers, DhcpLease.MaxDnsServers);
         WriteResolver(dnsServers);
 
