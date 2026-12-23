@@ -12,6 +12,7 @@ using DiscUtils.Fat;
 using DiscUtils.Partitions;
 using DiscUtils.Streams;
 using XenoAtom.Melody.Builder.Kernel;
+using XenoAtom.Melody.Remote;
 using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody.Builder.Disk;
@@ -75,7 +76,7 @@ public sealed class DiskImageBuildOptions
     public bool IsStick { get; set; }
 
     /// <summary>
-    /// Gets or sets whether only the user can read the file of the disk, because it has a private key. On Windows, the folder decides.
+    /// Gets or sets whether only the user can read the file of the disk, because it has a private key, independently of the rights of its folder.
     /// </summary>
     public bool IsPrivate { get; set; }
 
@@ -237,9 +238,9 @@ public static class DiskImageBuilder
         try
         {
             DiskImageBuildResult result;
-            var file = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, Share = FileShare.None };
-            if (options.IsPrivate && !OperatingSystem.IsWindows()) file.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            using (var rawStream = new FileStream(tempPath, file))
+            using (FileStream rawStream = options.IsPrivate
+                ? MelodyHome.CreatePrivateFile(tempPath)
+                : new FileStream(tempPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
             {
                 result = BuildToStream(rawStream, options);
                 rawStream.Flush(flushToDisk: true);

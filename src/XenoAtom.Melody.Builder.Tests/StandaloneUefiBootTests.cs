@@ -7,6 +7,8 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection.PortableExecutable;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading.Tasks;
 using DiscUtils.Fat;
@@ -452,6 +454,44 @@ public sealed class StandaloneUefiBootTests
             var content = new byte[file.Length];
             file.ReadExactly(content);
             Assert.AreEqual(pairing.GetMachineKeyHash(), PairingFile.Parse(content).GetMachineKeyHash());
+        }
+    }
+
+    [TestMethod]
+    public void PrivateStickImage_DoesNotInheritReadAccessFromItsFolder()
+    {
+        var folder = Directory.CreateTempSubdirectory("melody-private-stick-");
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                DirectorySecurity security = folder.GetAccessControl();
+                security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+                    FileSystemRights.ReadAndExecute, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                folder.SetAccessControl(security);
+            }
+
+            var options = DiskImageBuilderTests.CreateStandaloneOptions(new byte[4096]);
+            options.IsPrivate = true;
+            string path = Path.Combine(folder.FullName, "stick.img");
+            DiskImageBuilder.BuildToFile(path, options);
+
+            if (OperatingSystem.IsWindows())
+            {
+                using WindowsIdentity user = WindowsIdentity.GetCurrent();
+                FileSecurity security = new FileInfo(path).GetAccessControl();
+                Assert.IsTrue(security.AreAccessRulesProtected, "The image contains a machine key and must not inherit the folder's readers.");
+                FileSystemAccessRule[] rules = [.. security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()];
+                Assert.AreEqual(user.User, rules.Single().IdentityReference);
+            }
+            else
+            {
+                Assert.AreEqual(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+            }
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
         }
     }
 

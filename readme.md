@@ -75,7 +75,7 @@ dotnet run --project src/XenoAtom.Melody.Builder -- usb
 dotnet run --project src/XenoAtom.Melody.Builder -- usb --no-build --test-qemu
 ```
 
-Write the `.img` file that the command names directly to a USB drive (Rufus in its DD mode, BalenaEtcher or `dd`), then start the machine from it with UEFI, without Secure Boot. The disk of the machine stays as it is. The [UEFI & USB workflow](doc/01-design/06-build-qemu-and-mcp.md#storage-and-uefi) covers firmware, architecture selection, oversized USB flashing, and disk reuse.
+Write the `.img` file that the command names directly to a USB drive (Rufus in its DD mode, BalenaEtcher or `dd`), then start the machine from it with UEFI, without Secure Boot. The development image contains the machine's private key: only its user can read the generated file, on Windows as on Unix; delete it after writing the stick. The disk of the machine stays as it is. The [UEFI & USB workflow](doc/01-design/06-build-qemu-and-mcp.md#storage-and-uefi) covers firmware, architecture selection, oversized USB flashing, and disk reuse.
 
 You can also set `XenoAtom.Melody.Builder` as your startup project and press **F5** in Visual Studio or Rider.
 
