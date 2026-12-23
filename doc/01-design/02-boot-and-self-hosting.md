@@ -271,14 +271,17 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
 | | Step | The other copy |
 | :---: | :--- | :--- |
 | 1 | Check the architecture, the command line and the sizes | As before |
-| 2 | Delete `boot.cfg`, then all its other files | Does not exist |
+| 2 | Write zeros over `boot.cfg`, then delete it and all its other files | Does not exist |
 | 3 | Write the image to its partition, then the kernel, the initramfs and `image.json` | Does not exist |
 | 4 | Read all of it from the disk, not from the memory of the kernel, and compare the SHA-256 | Does not exist |
 | 5 | Write `boot.cfg.new`, and rename it to `boot.cfg` | Can start |
 
 - **Only the default copy can write the other one.** While the default does not start, the other copy is the one that the machine needs. The kernel also refuses to open the partition of the running image for writing, because it is mounted.
 - **A new start for the image:** Step 2 also deletes the [boot records](#generations-and-recovery) of the other images. An image that failed before and is written again gets all its attempts.
-- **What an interruption leaves on the EFI system partition** can be files whose space is marked as free, because FAT writes both separately. So no file is written over, and the partition is mounted with `errors=continue`: otherwise Linux makes it read-only at the first such file. The builder creates the folders of both copies, and an update never changes them. The opposite is rarer: space that is marked as used and belongs to no file. Nothing frees it, so after many such power cuts an update can report that the space is missing.
+- **Files whose space is marked as free** can be on the EFI system partition after an interruption, because FAT writes the name of a file and its space separately. All of them are deleted before the first new file gets space, and none is written over. A `boot.cfg` in this state would be dangerous: the copy would still start and become the default, and the next update would write over its settings. That is why step 2 makes it unusable before it deletes it.
+- **`errors=continue`** is an option of the mount: without it, Linux makes the partition read-only at the first such file. The builder creates the folders of both copies, and an update never changes them.
+- **Space that is marked as used and belongs to no file** is the opposite, and rarer. Nothing frees it, so after many such power cuts an update can report that the space is missing.
+- **What no order of writes covers:** Both copies share the allocation table of the EFI system partition. A disk that damages more than the sector it writes, when it loses its power, can damage the copy that runs. Flash without protection against power loss can do this, and disks that emulate sectors of 512 bytes on larger ones.
 - **The source** is an `ISystemImageSource`. The only one is `SystemDiskSource`: the default copy of another disk with Melody, which is opened read-only.
 - **The order for the trial comes last.** When the firmware refuses it, the update ends with an error and the default stays.
 

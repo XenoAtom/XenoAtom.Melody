@@ -39,8 +39,11 @@ public static class SystemDiskLayout
     /// <summary>The initramfs of a copy. The kernel detects the compression, whatever the name says.</summary>
     public const string InitramfsFileName = "initramfs.cpio.zst";
 
-    /// <summary>The size of <see cref="DefaultFile"/>: one sector, which a power cut leaves old or new, but never half written.</summary>
-    public const int DefaultFileSize = 512;
+    /// <summary>The size of a sector of the ESP, which a power cut leaves old or new, but never half written.</summary>
+    internal const int SectorSize = 512;
+
+    /// <summary>The size of <see cref="DefaultFile"/>: one sector.</summary>
+    public const int DefaultFileSize = SectorSize;
 
     /// <summary>The name of the firmware variable that orders one start of a copy, see <see cref="CreateBootOnce"/>. The boot loader deletes it before that start.</summary>
     public const string BootOnceVariable = "MelodyBootOnce";

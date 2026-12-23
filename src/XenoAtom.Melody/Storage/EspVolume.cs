@@ -15,6 +15,9 @@ namespace XenoAtom.Melody.Storage;
 /// </summary>
 internal sealed class EspVolume : IDisposable
 {
+    // MAX_CONFIG_BYTES of melody_boot.c, which refuses a larger file.
+    private const int MaxConfigBytes = 16 * 1024;
+
     private readonly OwnedFd? _mount;
     private readonly OwnedFd? _root;
     private readonly string _path;
@@ -66,8 +69,7 @@ internal sealed class EspVolume : IDisposable
         try
         {
             using var file = File.OpenRead(GetPath(SystemDiskLayout.DefaultFile));
-            // The boot loader reads this file with MAX_CONFIG_BYTES, and falls back to A when it is larger.
-            if (file.Length > 16 * 1024) return 'A';
+            if (file.Length > MaxConfigBytes) return 'A';
             int first = file.ReadByte();
             return first is 'A' or 'B' ? (char)first : 'A';
         }
@@ -93,8 +95,38 @@ internal sealed class EspVolume : IDisposable
         Flush();
     }
 
-    /// <summary>Gets whether the boot loader finds a copy. Its other files can still be damaged.</summary>
-    public bool CanStart(char copy) => File.Exists(GetPath(copy, SystemDiskLayout.BootConfigFileName));
+    /// <summary>Gets whether a copy has settings that the boot loader can accept. Its other files can still be damaged.</summary>
+    public bool CanStart(char copy)
+    {
+        try
+        {
+            using var file = File.OpenRead(GetPath(copy, SystemDiskLayout.BootConfigFileName));
+            if (file.Length is 0 or > MaxConfigBytes) return false;
+            var content = new byte[file.Length];
+            file.ReadExactly(content);
+            return Array.TrueForAll(content, static value => value is (byte)'\t' or (byte)'\r' or (byte)'\n' or (>= (byte)' ' and <= (byte)'~'));
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Makes the settings of a copy unusable for the boot loader, in place: it writes zeros over their first sector, which a power cut
+    /// leaves old or new. <see cref="Delete"/> does not have this property, because FAT removes the name of a file and frees its space
+    /// separately. The settings could still work then, in space that the next file gets.
+    /// </summary>
+    public void DisableStart(char copy)
+    {
+        using (var file = new FileStream(GetPath(copy, SystemDiskLayout.BootConfigFileName), FileMode.Open, FileAccess.Write, FileShare.None, bufferSize: 0))
+        {
+            file.Write(new byte[Math.Min(file.Length, SystemDiskLayout.SectorSize)]);
+            file.Flush(flushToDisk: true);
+        }
+
+        Flush();
+    }
 
     /// <summary>Reads the description of a copy, or returns null when it is missing or damaged.</summary>
     public SystemImageInfo? ReadImageInfo(char copy)

@@ -160,13 +160,13 @@ public sealed class SystemCopies
     public Task WriteOtherAsync(ISystemImageSource source, Func<SystemCopyStep, Task>? onStep, CancellationToken cancellationToken);
 }
 
-public sealed record SystemCopy(char Letter, string OsDevicePath, bool CanStart, SystemImageInfo? Image);   // CanStart: boot.cfg exists. Image: its image.json
+public sealed record SystemCopy(char Letter, string OsDevicePath, bool CanStart, SystemImageInfo? Image);   // CanStart: boot.cfg is there and readable. Image: its image.json
 ```
 
 `WriteOtherAsync` has five steps, each one finished on the disk (`fsync`, `syncfs`) before the next:
 
 1. Check that the image fits and has the right architecture. Nothing is changed yet.
-2. Delete `boot.cfg`. From now on this copy cannot start. Then delete its other files, because a power cut can leave files on FAT that nobody can write to, and the boot records of all images but the running one, so that an image that failed before gets a real trial when it is written again.
+2. Write zeros over the first sector of `boot.cfg`. From now on this copy cannot start. A deletion alone is not enough: after a power cut, FAT can still have the file, in space that the next update gives to another one. Then delete it and the other files of the copy, because a power cut can leave files on FAT that nobody can write to, and the boot records of all images but the running one, so that an image that failed before gets a real trial when it is written again.
 3. Write the image to the partition, then kernel, initramfs and `image.json`.
 4. Read all of it back from the disk, not from the cache (`BLKFLSBUF`, `POSIX_FADV_DONTNEED`), and compare the hashes.
 5. Write `boot.cfg.new` and rename it to `boot.cfg`.
@@ -263,6 +263,7 @@ Also on Windows: `SystemCopies` with a disk in a file, stopped after each write.
 - **A machine without a watchdog** needs somebody to press the button when the new copy hangs. Then A starts.
 - **Bad firmware.** When the variable cannot be written, the update ends with an error, and the default stays.
 - **Two disks with the same GUIDs** (a cloned disk): PID 1 takes the first one and logs an error, and an update refuses, because it could write to the wrong one.
+- **A disk that damages more than the sector it writes** when it loses its power can damage the running copy too, because both copies share the allocation table of the ESP. No order of the writes helps there.
 
 ## Out of scope
 

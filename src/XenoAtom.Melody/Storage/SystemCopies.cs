@@ -195,6 +195,12 @@ public sealed class SystemCopies : IDisposable
         // The settings first: without them, the boot loader does not look at the rest. Then all the others, because a power cut can have
         // damaged what the partition says of their content, and nothing can be written to such a file.
         Other = Other with { CanStart = false, Image = null };
+        if (_esp.CanStart(copy))
+        {
+            _esp.DisableStart(copy);
+            AfterChange?.Invoke();
+        }
+
         foreach (string name in (string[])[SystemDiskLayout.BootConfigFileName, SystemDiskLayout.NewBootConfigFileName, SystemDiskLayout.ImageInfoFileName, SystemDiskLayout.KernelFileName, SystemDiskLayout.InitramfsFileName])
         {
             _esp.Delete(copy, name);

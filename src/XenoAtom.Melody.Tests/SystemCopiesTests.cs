@@ -100,6 +100,19 @@ public sealed class SystemCopiesTests
     }
 
     [TestMethod]
+    [DataRow("", false)]
+    [DataRow("\0\0\0\0", false)]
+    [DataRow("kernel=/k\r\n# A comment\r\n\tinitrd = /i\r\ncmdline = quiet", true)]
+    public void A_copy_without_readable_settings_does_not_exist(string settings, bool canStart)
+    {
+        WriteCopy('B', "os-2");
+        File.WriteAllText(GetPath('B', SystemDiskLayout.BootConfigFileName), settings);
+        using SystemCopies copies = Open('A');
+        Assert.AreEqual(canStart, copies.Other.CanStart);
+        if (!canStart) Assert.ThrowsExactly<InvalidOperationException>(copies.StartOtherOnce);
+    }
+
+    [TestMethod]
     public void The_order_is_stored_after_its_trial()
     {
         WriteCopy('B', "os-2");
@@ -189,7 +202,20 @@ public sealed class SystemCopiesTests
             // Either the version before is complete, or the disk has what the last power cut has left.
             if (!afterAnother) WriteCopy('B', "os-0");
             int change = 0;
-            using (SystemCopies copies = Open('A', afterChange: () => { if (change++ == stop) throw new PowerCutException(); }))
+            string settings = GetPath('B', SystemDiskLayout.BootConfigFileName);
+            byte[]? before = File.Exists(settings) ? File.ReadAllBytes(settings) : null;
+            using (SystemCopies copies = Open('A', afterChange: () =>
+            {
+                if (change++ == stop)
+                {
+                    // FAT removes the name of a file and frees its space separately. So the settings can still be there, in space that the
+                    // next update gives to another file. A copy that starts with them could lose them.
+                    if (before is not null && !File.Exists(settings)) File.WriteAllBytes(settings, before);
+                    throw new PowerCutException();
+                }
+
+                before = File.Exists(settings) ? File.ReadAllBytes(settings) : null;
+            }))
             {
                 try
                 {
@@ -355,13 +381,16 @@ public sealed class SystemCopiesTests
         File.WriteAllBytes(GetPath(copy, SystemDiskLayout.BootConfigFileName), SystemDiskLayout.CreateBootConfig(copy, image.CommandLine));
     }
 
-    // The rules of melody_boot.c: the ordered copy, the default one, then the other one. It takes the first one whose files are there.
+    // The rules of melody_boot.c: the ordered copy, the default one, then the other one. It takes the first one that has valid settings
+    // and all its files.
     private char StartLikeTheBootLoader(char? order = null)
     {
         char first = File.ReadAllText(Path.Combine(_root, "esp", SystemDiskLayout.DefaultFile))[0];
         foreach (char copy in new[] { order ?? first, first, SystemDiskLayout.GetOtherCopy(first) })
         {
-            if (new[] { SystemDiskLayout.BootConfigFileName, SystemDiskLayout.KernelFileName, SystemDiskLayout.InitramfsFileName }.All(name => File.Exists(GetPath(copy, name)))) return copy;
+            string settings = GetPath(copy, SystemDiskLayout.BootConfigFileName);
+            if (File.Exists(settings) && File.ReadAllText(settings).StartsWith("kernel=", StringComparison.Ordinal) &&
+                new[] { SystemDiskLayout.KernelFileName, SystemDiskLayout.InitramfsFileName }.All(name => File.Exists(GetPath(copy, name)))) return copy;
         }
 
         throw new AssertFailedException("The machine does not start.");
