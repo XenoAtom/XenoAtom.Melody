@@ -121,8 +121,8 @@ public sealed class PackagePlanTests
         PackagePlan plan = Create(CreateImage(), first, second, optional);
 
         CollectionAssert.AreEqual(new[] { "sample.first", "sample.second" }, plan.LeftOut.Select(static package => package.Id).ToArray());
-        Assert.AreEqual("PLAN001: sample.first uses sample.gone 1.0, and no service offers it.", plan.LeftOut[0].Reason);
-        Assert.AreEqual("PLAN001: sample.second uses sample.first 1.0, and no service offers it.", plan.LeftOut[1].Reason);
+        Assert.AreEqual("PLAN001: sample.first uses sample.gone 1.0, and no service offers it. Install a package that offers it first, or a version of sample.first that does not need it.", plan.LeftOut[0].Reason);
+        Assert.AreEqual("PLAN001: sample.second uses sample.first 1.0, and no service offers it. Install a package that offers it first, or a version of sample.second that does not need it.", plan.LeftOut[1].Reason);
         Assert.IsNotNull(plan.Installed.Plan.Find("sample.third"), "An optional contract is not needed.");
         Assert.IsEmpty(plan.Installed.Policy.Find("sample.third")!.Contracts, "Nothing is granted of a contract that nobody offers.");
         Assert.IsNull(plan.Installed.FindProblem());

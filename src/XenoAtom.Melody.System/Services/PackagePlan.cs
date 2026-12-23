@@ -84,7 +84,8 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
                 PlanError[] mistakes = plan.FindErrors();
                 foreach (PlanError mistake in mistakes)
                 {
-                    foreach (string service in mistake.Services.Where(service => candidates.Exists(candidate => candidate.Entry.Id == service))) Add(service, mistake.ToString());
+                    foreach (string service in mistake.Services.Where(service => candidates.Exists(candidate => candidate.Entry.Id == service)))
+                        Add(service, mistake.Code == PlanError.NoProvider ? $"{mistake} Install a package that offers it first, or a version of {service} that does not need it." : mistake.ToString());
                 }
 
                 // The image fits together by itself, so a package that replaces one of its services has broken it.
