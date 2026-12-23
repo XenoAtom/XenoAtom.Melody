@@ -163,7 +163,8 @@
       "uid": 908,
       "signer": "image",
       "contracts": [
-        "melody.network"
+        "melody.network",
+        "melody.packages/apply"
       ],
       "limits": {
         "memoryMiB": 256,

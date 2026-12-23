@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Packaging;
@@ -109,6 +110,35 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
         }
     }
 
+    /// <summary>Reads the set that runs from the state directory of <c>melody.update</c>, without following a link, and believes no length.</summary>
+    /// <param name="root">The state directory of <c>melody.update</c>.</param>
+    /// <returns>The set, or <see cref="PackageSet.Empty"/> when nothing was installed.</returns>
+    /// <exception cref="InvalidDataException">A file is damaged.</exception>
+    /// <exception cref="IOException">A file cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">A part of a path is a link.</exception>
+    /// <exception cref="LinuxException">A part of a path is a link, or cannot be opened.</exception>
+    internal static PackageSet ReadCurrentSet(string root)
+    {
+        string current = Path.Combine(root, PackageLayout.CurrentFile);
+        if (!File.Exists(current)) return PackageSet.Empty;
+        string text = Encoding.UTF8.GetString(Read(current, 32));
+        if (PackageLayout.ParseCurrent(text) is not { } number || number < 0) throw new InvalidDataException($"'{current}' does not have the number of a set.");
+        if (number == 0) return PackageSet.Empty;
+        string path = Path.Combine(root, PackageLayout.GetSetPath(number));
+        PackageSet set = PackageSet.Parse(Read(path, PackageSet.MaxLength));
+        return set.Number == number ? set : throw new InvalidDataException($"'{path}' has the set {set.Number}.");
+    }
+
+    // At most a length, and nothing that a link points to.
+    private static byte[] Read(string path, int maxLength)
+    {
+        using FileStream file = SecureDirectory.OpenReadPath(path);
+        var content = new byte[maxLength + 1];
+        int length = file.ReadAtLeast(content, content.Length, throwOnEndOfStream: false);
+        if (length > maxLength) throw new InvalidDataException($"'{path}' has more than {maxLength} bytes.");
+        return content[..length];
+    }
+
     /// <summary>Reads the files of a package below the state directory of <c>melody.update</c>, without following a link: that service could have put one there, to a file of another one.</summary>
     /// <param name="root">The state directory of <c>melody.update</c>.</param>
     /// <param name="entry">The package.</param>
@@ -120,16 +150,7 @@ internal sealed record PackagePlan(DeploymentPlan Installed, PackageSet Set, Lef
     internal static PackageFiles ReadFiles(string root, PackageEntry entry)
     {
         string folder = Path.GetFullPath(Path.Combine(root, PackageLayout.GetFolder(entry)));
-        byte[] content;
-        using (FileStream file = SecureDirectory.OpenReadPath(Path.Combine(folder, ServiceManifest.FileName)))
-        {
-            content = new byte[DeploymentCheck.MaxManifestLength + 1];
-            int length = file.ReadAtLeast(content, content.Length, throwOnEndOfStream: false);
-            if (length > DeploymentCheck.MaxManifestLength) throw new InvalidDataException($"Its {ServiceManifest.FileName} has more than {DeploymentCheck.MaxManifestLength} bytes.");
-            Array.Resize(ref content, length);
-        }
-
-        ServiceManifest manifest = ServiceManifest.Parse(content);
+        ServiceManifest manifest = ServiceManifest.Parse(Read(Path.Combine(folder, ServiceManifest.FileName), DeploymentCheck.MaxManifestLength));
         if (manifest.Id != entry.Id || manifest.Version != entry.Version)
             throw new InvalidDataException($"Its {ServiceManifest.FileName} is the one of {manifest.Id} {manifest.Version}.");
         string app = Path.Combine(folder, PackageLayout.AppFolder);

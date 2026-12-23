@@ -437,6 +437,9 @@ public sealed class ConnectionBrokerTests
         Assert.AreEqual("a.client", explanation.RequestedBy);
         Assert.AreEqual(Log, (await control.GetBootTraceAsync()).Services.Single().Service);
         Assert.AreEqual(JsonRpcErrorCodes.NotFound, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => control.ExplainAsync("melody.nothing"))).Code);
+        machine.LeftOut["sample.zone"] = "PLAN010: It needs replace:sample.clock, which nobody has accepted.";
+        JsonRpcException leftOut = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => control.ExplainAsync("sample.zone"));
+        Assert.AreEqual((JsonRpcErrorCodes.NotFound, "The installed package sample.zone does not run: PLAN010: It needs replace:sample.clock, which nobody has accepted."), (leftOut.Code, leftOut.Message));
         await control.StopAsync(Log);
 
         IServices power = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, ["power"])));
@@ -613,7 +616,10 @@ public sealed class ConnectionBrokerTests
             Harness.Launcher.Created = process => process.OnAccept = Accept;
             Harness.Manager.Loop.InvokeAsync(() =>
             {
-                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, settings, id => { BeforeSearch(); return ServicesService.FindGeneration(Generations, id); }, isNormal, (message, by) => Ended.Add($"{message.ToString()} by {by}")));
+                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, settings, id => { BeforeSearch(); return ServicesService.FindGeneration(Generations, id); }, isNormal, (message, by) => Ended.Add($"{message.ToString()} by {by}"))
+                {
+                    FindLeftOut = id => LeftOut.GetValueOrDefault(id),
+                });
                 return Task.CompletedTask;
             }).GetAwaiter().GetResult();
         }
@@ -631,6 +637,9 @@ public sealed class ConnectionBrokerTests
         internal Task BeforeAnswer { get; set; } = Task.CompletedTask;
 
         internal List<string> Ended { get; } = [];
+
+        /// <summary>Gets the installed packages that do not run, with the reason.</summary>
+        internal Dictionary<string, string> LeftOut { get; } = [];
 
         internal GenerationStore Generations { get; }
 

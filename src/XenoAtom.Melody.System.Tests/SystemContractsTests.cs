@@ -16,7 +16,7 @@ public sealed class SystemContractsTests
     [TestMethod]
     public void Lists_AreWhatTheContractsSay()
     {
-        AssertList(SystemContracts.All, typeof(IServices));
+        AssertList(SystemContracts.All, typeof(IServices), typeof(IPackages));
         AssertList(SystemContracts.Development, typeof(IDeploy), typeof(ISelfHost));
     }
 

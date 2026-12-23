@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text;
+using XenoAtom.Linux;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Packaging;
 using XenoAtom.Melody.Services;
@@ -216,6 +217,50 @@ public sealed class PackagePlanTests
                 File.Delete(Path.Combine(folder, ServiceManifest.FileName));
                 File.CreateSymbolicLink(Path.Combine(folder, ServiceManifest.FileName), Path.Combine(root, "secret.json"));
                 Assert.ThrowsExactly<UnauthorizedAccessException>(() => PackagePlan.ReadFiles(root, entry));
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void ReadCurrentSet_BelievesOnlyWhatItCanCheck()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-packages-").FullName;
+        try
+        {
+            Assert.AreSame(PackageSet.Empty, PackagePlan.ReadCurrentSet(root), "Nothing was ever installed.");
+            string current = Path.Combine(root, PackageLayout.CurrentFile);
+            File.WriteAllText(current, "0\n");
+            Assert.AreSame(PackageSet.Empty, PackagePlan.ReadCurrentSet(root));
+
+            PackageSet set = Set(new PackageEntry("sample.zone", "1.0.0", new string('b', 64), PackageEntry.FirstUser, Owner, []));
+            Directory.CreateDirectory(Path.Combine(root, PackageLayout.SetsFolder));
+            File.WriteAllBytes(Path.Combine(root, PackageLayout.GetSetPath(2)), set.ToJson());
+            File.WriteAllText(current, "2\n");
+            Assert.AreEqual("sample.zone", PackagePlan.ReadCurrentSet(root).Packages.Single().Id);
+
+            File.WriteAllText(current, "3\n");
+            Exception missing = Assert.Throws<Exception>(() => PackagePlan.ReadCurrentSet(root));
+            Assert.IsTrue(missing is IOException or LinuxException, missing.ToString());
+            File.Copy(Path.Combine(root, PackageLayout.GetSetPath(2)), Path.Combine(root, PackageLayout.GetSetPath(3)));
+            StringAssert.EndsWith(Assert.ThrowsExactly<InvalidDataException>(() => PackagePlan.ReadCurrentSet(root)).Message, "has the set 2.");
+            File.WriteAllText(current, "-1");
+            Assert.ThrowsExactly<InvalidDataException>(() => PackagePlan.ReadCurrentSet(root));
+            File.WriteAllText(current, new string('1', 40));
+            Assert.ThrowsExactly<InvalidDataException>(() => PackagePlan.ReadCurrentSet(root));
+            File.WriteAllText(current, "2");
+            File.WriteAllBytes(Path.Combine(root, PackageLayout.GetSetPath(2)), [.. set.ToJson(), .. new byte[PackageSet.MaxLength]]);
+            StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => PackagePlan.ReadCurrentSet(root)).Message, $"has more than {PackageSet.MaxLength} bytes");
+
+            if (OperatingSystem.IsLinux())
+            {
+                // melody.update owns the folder, and could point System to a file of another service.
+                File.Delete(Path.Combine(root, PackageLayout.GetSetPath(2)));
+                File.CreateSymbolicLink(Path.Combine(root, PackageLayout.GetSetPath(2)), Path.Combine(root, PackageLayout.GetSetPath(3)));
+                Assert.ThrowsExactly<UnauthorizedAccessException>(() => PackagePlan.ReadCurrentSet(root));
             }
         }
         finally

@@ -461,7 +461,7 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
 ```mermaid
 flowchart TB
     O["Copy A writes <code>trial.json</code>, then<br/>orders copy B from the firmware"] --> T["Copy B runs, on trial"]
-    T -->|"System says that it is ready"| D["B is the default,<br/><code>trial.json</code> is deleted"]
+    T -->|"System says that it is ready,<br/>after the PC when it waits for it"| D["B is the default,<br/><code>trial.json</code> is deleted"]
     T -->|"System fails, or the root or<br/>the disk is unavailable"| L["PID 1 logs the reason<br/>and restarts"]
     T -->|"Panic, reset or power cut"| A["Copy A runs. It finds <code>trial.json</code><br/>and logs that the trial has failed"]
     L --> A
@@ -470,9 +470,10 @@ flowchart TB
 - **One attempt:** On trial, PID 1 neither tries a generation again nor starts the [setup or rescue mode](#setup-and-rescue-mode), and the failure does not count for the generation. It does so only when `melody.recovery` asks for it.
 - **The reason is in the log of the other copy:** Both copies have the same `/melody`. Before the restart, PID 1 [copies the kernel log](#log-service) to it, and mounts it for that when the trial fails earlier. After a panic, the [record of the firmware](#failures-of-pid-1) has the reason.
 - **Confirmation:** When System is ready, PID 1 confirms the generation, then the copy: it writes `melody/default`, and deletes `trial.json` last. A power cut between these steps leaves one of two copies that both work. It then deletes the boot records of images that no copy contains any more.
+- **The PC confirms too:** On a trial that `melody update` has ordered (`waitForPc` in `trial.json`), System is ready only after the PC has said that it reaches the copy. So an image whose network does not work goes back like one that crashes.
 - **Only a trial restarts by itself.** When the default copy fails, or the one that runs because the default is damaged (`only`), PID 1 starts the rescue mode: the boot loader would choose the same copy again.
 - **`rollback`** in the [console of PID 1](#setup-and-rescue-mode) goes back to the previous generation of this image. When there is none, it orders the other copy once and restarts. Before trial confirmation, a reset alone returns to the default; after confirmation, rollback uses the default now on disk, not the reason recorded at boot. This also works in a machine whose drivers bring the kernel down, because PID 1 mounts the variables of the firmware before it loads them.
-- `/melody/bin/trial.json` has the letter of the copy, its generation, the time of the order, and `failed` as soon as another copy has started after it.
+- `/melody/bin/trial.json` has the letter of the copy, its generation, the time of the order, `waitForPc`, and `failed` as soon as another copy has started after it.
 
 ## Filesystem and Persistence
 

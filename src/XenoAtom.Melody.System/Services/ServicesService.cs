@@ -41,7 +41,14 @@ internal sealed class ServicesService : IServices
 
     public Task<ServiceStatus[]> ListAsync(CancellationToken cancellationToken) => Task.FromResult(_manager.List());
 
-    public Task<ServiceExplanation> ExplainAsync(string service, CancellationToken cancellationToken) => Task.FromResult(_manager.Explain(service, _broker.GetWaitingCount(service)));
+    /// <summary>Gets why an installed package does not run, or <see langword="null"/>. On the loop.</summary>
+    internal Func<string, string?> FindLeftOut { get; init; } = static _ => null;
+
+    public Task<ServiceExplanation> ExplainAsync(string service, CancellationToken cancellationToken)
+    {
+        if (_manager.Plan.Find(service) is null && FindLeftOut(service) is { } reason) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The installed package {service} does not run: {reason}");
+        return Task.FromResult(_manager.Explain(service, _broker.GetWaitingCount(service)));
+    }
 
     public IAsyncEnumerable<ServiceStatus[]> WatchAsync(CancellationToken cancellationToken) => _services.WatchAsync(cancellationToken);
 

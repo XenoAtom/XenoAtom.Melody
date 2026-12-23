@@ -32,7 +32,7 @@ namespace XenoAtom.Melody.UpdateService;
 internal sealed class UpdateService(ServiceContext context, IPackages packages, IDevlink? devlink) : IUpdate, IServiceStart
 {
     /// <summary>The setting that refuses the PC as a source.</summary>
-    internal const string StrictSetting = "strict";
+    internal const string StrictSetting = PackageLayout.StrictSetting;
 
     /// <summary>How many ended operations are kept for <see cref="WatchAsync"/>.</summary>
     internal const int KeptOperations = 16;

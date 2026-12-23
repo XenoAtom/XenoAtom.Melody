@@ -188,6 +188,25 @@ An installation writes in this order, and each file is replaced as a whole:
 
 A step that fails deletes its files at once, so that a full disk does not stay full. After a power cut, the machine has the old set or the new one. **At its start, `melody.update` applies `current` again**, and when it runs, deletes what no kept set needs: older sets, their packages, and what an interrupted installation left behind. Otherwise System may still run a set that was not stored, and only the temporary files go. `undo` makes the previous set the current one again. The number of the set that it leaves is never given again.
 
+## What System Does With a Set
+
+System reads `current` and its set when it starts, and plans the image with the packages as the build plans an image: it reads each `service.json` itself, without following a link, and computes the rights of each package with `RightLevels`. A package that does not fit is left out with its reason, and the others run:
+
+| Error | The package is left out because |
+| :--- | :--- |
+| `PLAN010` | It asks for a right that nobody has accepted |
+| `PLAN011` | Its source is not trusted, or not with the level of one of its rights |
+| `PLAN012` | Its files cannot be used, it asks for `melody.packages`, or it would take a place that no package may take |
+| `PLAN001` to `PLAN009` | The plan would have this error with it, as an image would |
+
+`melody packages` shows the reason, and `melody services why <id>` too.
+
+- **A package runs beside the services of the image.** It takes the place of one of them only when its version is higher and `replace:<id>` was accepted. It then keeps the user and the settings of the service of the image, and so its data. When the image brings a version that is not older, the one of the image runs again.
+- **No package can replace** `melody.update`, `melody.network` or `melody.devlink`: without them, nobody could take the package back, or the PC could not reach the machine. Nor a service that the target requires, or that such a service needs (a contract that is not optional, a condition of `waitFor`), because System ends when that one fails. A new image brings another version of these.
+- **Packages run only in the normal system** (`headless`, `desktop`), with `melody.update` in the image, and with `/melody` on the disk. `setup` and `rescue` run only the image, and `melody packages` says so instead of showing an empty list.
+- **A change applies like a deployment** (see [What a Deployment Does](04-from-the-pc.md#what-a-deployment-does)): System stops and starts only the services that differ, each started one has to be ready within 10 seconds and keep working for 3, and otherwise the whole old set returns. Only one change runs at a time, so a set waits for a deployment, and the other way round.
+- **A service deployed from the PC** keeps running until `melody undeploy` or the next start of System, and then the installed one runs. A set that changes it is refused until then, with the command that brings the installed version back.
+
 ## Data
 
 - **Data is not rolled back.** `undo` and an older version find the files that the newer one wrote, so a new version keeps them readable for the version before.

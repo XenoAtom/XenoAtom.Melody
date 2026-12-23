@@ -106,16 +106,20 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
         return connection;
     }
 
-    /// <summary>Opens a contract of System for the developer.</summary>
-    internal JsonRpcConnection Open(string contract)
+    /// <summary>Opens a contract of System for the developer, or for a service that may call every contract.</summary>
+    internal JsonRpcConnection Open(string contract, string? client = null)
     {
         (IJsonRpcTransport own, OwnedFd end) = _sockets.CreatePair(_clients);
         var connection = new JsonRpcConnection(own);
         _connections.Add(connection);
         connection.Start();
-        Harness.Manager.Loop.Post(_ => _broker.Open(s_developer, contract, 1, end), null);
+        BrokerClient caller = client is null ? s_developer : new BrokerClient(client, 908, null);
+        Harness.Manager.Loop.Post(_ => _broker.Open(caller, contract, 1, end), null);
         return connection;
     }
+
+    /// <summary>Offers another contract of System.</summary>
+    internal Task ProvideAsync<T>(T service) where T : class => Harness.RunAsync(_ => _broker.Provide(service));
 
     /// <summary>Describes a version of a service of the image, or of another one, and stores its files.</summary>
     internal DeploymentRequest CreateRequest(string id, Func<ServiceManifest, ServiceManifest>? change = null)

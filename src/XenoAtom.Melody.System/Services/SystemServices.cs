@@ -9,6 +9,7 @@ using XenoAtom.Linux.Process;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Devices;
+using XenoAtom.Melody.Packaging;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 
@@ -26,6 +27,9 @@ internal sealed class SystemServices
     // The first pass of the devices service ends after 8 seconds at the latest.
     private static readonly TimeSpan s_devicesLimit = TimeSpan.FromSeconds(10);
 
+    // Where the services keep their data.
+    private const string StateRoot = "/melody/state";
+
     // Each connection of a service is one of them.
     private const int MaxOpenFiles = 65536;
 
@@ -38,8 +42,9 @@ internal sealed class SystemServices
     private readonly SystemClient _system;
     private readonly KeptDescriptors _kept = new();
     private readonly SystemReporter _reporter;
-    // Only in a development image: the paired PC can change what runs.
-    private readonly DeploymentManager? _deployments;
+    // Changes what runs: the installed packages, and in a development image the paired PC.
+    private readonly DeploymentManager _deployments;
+    private readonly PackagesService _packages;
     private readonly SelfHostService? _selfHost;
     private readonly SystemLink? _link;
     private readonly ServiceSettings _settings;
@@ -59,23 +64,29 @@ internal sealed class SystemServices
         ServiceSockets sockets = new LinuxSockets();
         TimeProvider time = TimeProvider.System;
         var launcher = new LinuxServiceLauncher(settings, sockets);
-        _manager = new ServiceManager(plan, policy, launcher, time, Random.Shared);
+        ServiceManager? manager = null;
+        _settings = ServiceSettings.Load(() => manager?.Plan ?? plan, config.Settings, ServiceSettings.FilePath);
+        var image = new DeploymentPlan(plan, policy, null);
+        bool isStored = !IsInMemory();
+        PackagePlan packages = ReadPackages(image, target, isStored, IsStrict);
+        _manager = manager = new ServiceManager(packages.Installed.Plan, packages.Installed.Policy, launcher, time, Random.Shared);
         _broker = new ConnectionBroker(_manager, sockets, time);
         _logs = new ServiceLogs(plan, _manager, _broker, sockets, time);
         _system = new SystemClient(_manager, _broker, sockets, time);
         _crashes = new ServiceCrashes(plan, _manager, _system, new LinuxCrashFiles(), time);
-        _settings = ServiceSettings.Load(() => _manager.Plan, config.Settings, ServiceSettings.FilePath);
         launcher.Attach(_manager, _broker, _logs, _crashes, _kept, _settings);
-        if (plan.IsDevelopment)
-        {
-            // Before the reporter: what it hears about a failure, the deployment has written down for the next System.
-            var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, RootFileSystem.ImagePath + MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
-            var machine = new LinuxDeploymentMachine(_system, (disk, extraArguments, cancellationToken) => SystemUpdate.RunAsync(config, settings.GenerationId, disk, extraArguments, cancellationToken),
-                message => End(message, SystemContracts.Provider));
-            _deployments = new DeploymentManager(_manager, storage, machine, settings.GenerationId, DeploymentRecord.Folder, time) { Refusal = DescribeRefusal(target) };
-            if (compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));
-        }
-        _reporter = new SystemReporter(_manager, Send, settings.GenerationId, config.ConfirmPeriod, _deployments?.CanBeReady ?? Task.CompletedTask, _end, time);
+
+        // Before the reporter: what it hears about a failure, the deployment has written down for the next System.
+        var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, RootFileSystem.ImagePath + MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
+        var machine = new LinuxDeploymentMachine(_system, (disk, extraArguments, cancellationToken) => SystemUpdate.RunAsync(config, settings.GenerationId, disk, extraArguments, cancellationToken),
+            message => End(message, SystemContracts.Provider));
+        _deployments = new DeploymentManager(_manager, storage, machine, settings.GenerationId, DeploymentRecord.Folder, time, packages) { Refusal = DescribeRefusal(target) };
+        if (plan.IsDevelopment && compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));
+        _packages = new PackagesService(_deployments, image, new LinuxPackagesMachine(config, settings.GenerationId, generations, StateRoot, isStored, () => End(new SystemMessage(SystemMessageKind.Reboot), PackageLayout.UpdateService)),
+            DescribePackagesRefusal(target, plan), IsStrict);
+        _reporter = new SystemReporter(_manager, Send, settings.GenerationId, config.ConfirmPeriod, Task.WhenAll(_deployments.CanBeReady, _packages.CanBeReady), _end, time);
+
+        bool IsStrict() => plan.Find(PackageLayout.UpdateService) is not null && _settings.Get(PackageLayout.UpdateService).GetValueOrDefault(PackageLayout.StrictSetting) == "1";
     }
 
     /// <summary>Tells why nothing can be deployed, or <see langword="null"/> in the normal system.</summary>
@@ -84,6 +95,38 @@ internal sealed class SystemServices
         ? null
         : $"Nothing can be deployed in the {target.Name} mode, because the System and the services of the read-only image run there. "
             + (target.Disk is { } disk ? $"The normal system starts when the disk '{disk}' is prepared." : $"The normal system does not run: {target.Reason} Restart the machine to try it again.");
+
+    /// <summary>Tells why no package runs, or <see langword="null"/> in the normal system.</summary>
+    /// <param name="target">What PID 1 asks for.</param>
+    /// <param name="plan">The plan of the image.</param>
+    internal static string? DescribePackagesRefusal(BootTarget target, BootPlan plan) =>
+        plan.Find(PackageLayout.UpdateService) is null ? $"The image has no {PackageLayout.UpdateService}, so no package runs: nobody could take one back."
+        : target.IsNormal ? null
+        : $"No package runs in the {target.Name} mode, because only the services of the read-only image run there. Start the machine normally to change the packages.";
+
+    /// <summary>
+    /// Puts the installed packages beside the services of the image, as far as they fit. A set that cannot be read leaves only the image: the machine has to start. Packages only run in the normal
+    /// system, from the disk.
+    /// </summary>
+    private static PackagePlan ReadPackages(DeploymentPlan image, BootTarget target, bool isStored, Func<bool> isStrict)
+    {
+        if (!isStored || DescribePackagesRefusal(target, image.Plan) is not null) return PackagePlan.FromImage(image);
+        string folder = $"{StateRoot}/{PackageLayout.UpdateService}";
+        try
+        {
+            PackageSet set = PackagePlan.ReadCurrentSet(folder);
+            if (set.Number == 0) return PackagePlan.FromImage(image);
+            PackagePlan packages = PackagePlan.Create(image, set, entry => PackagePlan.ReadFiles(folder, entry), isStrict(), assumeAccepted: null);
+            Log.Info($"The set {set.Number} of installed packages runs with {set.Packages.Length - packages.LeftOut.Length} of its {set.Packages.Length} packages.");
+            foreach (LeftOutPackage package in packages.LeftOut) Log.Warn($"The package {package.Id} does not run: {package.Reason}");
+            return packages;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or LinuxException)
+        {
+            Log.Error(exception, "The installed packages cannot be read, so only the services of the image run. melody.update tries again.");
+            return PackagePlan.FromImage(image);
+        }
+    }
 
     /// <summary>Sends a message to PID 1. On the loop.</summary>
     private bool Send(SystemMessage message)
@@ -243,8 +286,12 @@ internal sealed class SystemServices
     /// <summary>On the loop.</summary>
     private void Start(string? target)
     {
-        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, id => ServicesService.FindGeneration(_generations, id), _target.IsNormal, End));
-        if (_deployments is not null)
+        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, id => ServicesService.FindGeneration(_generations, id), _target.IsNormal, End)
+        {
+            FindLeftOut = id => Array.Find(_deployments.Packages.LeftOut, package => package.Id == id)?.Reason,
+        });
+        _broker.Provide<IPackages>(_packages);
+        if (_manager.Plan.IsDevelopment)
         {
             _broker.Provide<IDeploy>(_deployments);
             Log.Info("This is a development image: the paired PC can replace System and each service.");
@@ -252,7 +299,7 @@ internal sealed class SystemServices
         if (_selfHost is not null) _broker.Provide<ISelfHost>(_selfHost);
         _manager.Changed += () => _kept.CloseUnused(_manager.List());
         if (target is not null) _manager.StartTarget(target);
-        _deployments?.Start();
+        _deployments.Start();
         _reporter.Start();
         if (_link is not null) _ = ReceiveAsync(_link);
     }

@@ -145,13 +145,13 @@ public sealed class BootPlanBuilderTests
 
         BootPlanResult result = BuildForDevelopment(grants, [link, clock]);
         Assert.IsEmpty(result.Errors);
-        CollectionAssert.AreEqual(new[] { "melody.services 1: control power", "melody.deploy 1: deploy", "melody.selfhost 1: change", "a.clock 2: ask debug set" }, Describe(GetRights(result, "a.link")));
+        CollectionAssert.AreEqual(new[] { "melody.services 1: control power", "melody.packages 1: apply", "melody.deploy 1: deploy", "melody.selfhost 1: change", "a.clock 2: ask debug set" }, Describe(GetRights(result, "a.link")));
 
         // The files say it to System, which computes the rights again. Without the word in the plan, the same policy gives nothing.
         BootPlan plan = BootPlan.Parse(Encoding.UTF8.GetBytes(result.Plan!.ToJson()));
         ServiceRule rule = ServicePolicy.Parse(Encoding.UTF8.GetBytes(result.Policy!.ToJson())).Find("a.link")!;
         ServiceRights rights = ServiceRights.Compute(plan, plan.Find("a.link")!.Manifest, rule), none = ServiceRights.Compute(plan with { IsDevelopment = false }, plan.Find("a.link")!.Manifest, rule);
-        Assert.HasCount(4, rights.Contracts);
+        Assert.HasCount(5, rights.Contracts);
         Assert.IsTrue(rights.AllContracts);
         Assert.IsEmpty(none.Contracts);
         Assert.IsFalse(none.AllContracts);
@@ -467,7 +467,7 @@ public sealed class BootPlanBuilderTests
             Boot("melody.display", new() { Contracts = [Uses("melody.input", permissions: ["read"])], Devices = [new() { Class = "display", ReadWrite = true }] }, [Provides("melody.display")], waitFor: ["devices.ready"]),
             Boot("melody.dashboard", new() { Contracts = [Uses("melody.display"), Uses("melody.log", "1.1", ["read"]), Uses("melody.services", permissions: ["control"])] }, []),
             Demand("melody.demo", new() { Contracts = [Uses("melody.display")], Devices = [new() { Class = "gpu", ReadWrite = true }] }, []),
-            Demand("melody.update", new() { Contracts = [Uses("melody.network"), Uses("melody.packages") with { IsOptional = true }], State = true }, [Provides("melody.update", permissions: ("install", PermissionLevel.Restricted))], waitFor: ["clock.synchronized", "network.online"]),
+            Demand("melody.update", new() { Contracts = [Uses("melody.network"), Uses("melody.packages", permissions: ["apply"])], State = true }, [Provides("melody.update", permissions: ("install", PermissionLevel.Restricted))], waitFor: ["clock.synchronized", "network.online"]),
             Boot("sample.clock", new() { Contracts = [Uses("melody.time", permissions: ["set"])] }, [Provides("sample.clock", "2.3")]) with { Path = "/melody/packages/sample.clock" },
         ];
         services[^2] = services[^2] with { Manifest = services[^2].Manifest with { Limits = new() { MemoryMiB = 200 } } };
@@ -489,7 +489,7 @@ public sealed class BootPlanBuilderTests
                 Grant("melody.storage", 904) with { Limits = new() { MemoryMiB = 64, OpenFiles = 64 } },
                 Grant("melody.network", 905, ["melody.devices"]) with { ListenPorts = [68, 546] },
                 Grant("melody.time", 906, ["melody.network"]) with { KernelRights = [KernelRight.SetTime], Network = true },
-                Grant("melody.update", 908, ["melody.network"]) with { Limits = new() { MemoryMiB = 256 } },
+                Grant("melody.update", 908, ["melody.network", "melody.packages/apply"]) with { Limits = new() { MemoryMiB = 256 } },
                 Grant("melody.display", 909, ["melody.input/read"]) with { Devices = ["display:write"], CreateScopes = ["app"], Limits = new() { MemoryMiB = 512, Processes = 64, CpuPercent = 200 } },
                 Grant("melody.input", 910, ["melody.devices", "melody.services/power"]) with { Devices = ["input"] },
                 Grant("melody.dashboard", 911, ["melody.display", "melody.log/read", "melody.services/control"]),

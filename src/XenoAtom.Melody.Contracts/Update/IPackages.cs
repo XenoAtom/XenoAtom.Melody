@@ -88,7 +88,7 @@ public interface IPackages
     [RequiresPermission("apply", PermissionLevel.Restricted)]
     Task TryOtherCopyAsync(bool waitForPc, CancellationToken cancellationToken = default);
 
-    /// <summary>Tells System that the PC reaches the machine: for a copy on trial, and for a set that waits for it. It does nothing when neither waits.</summary>
+    /// <summary>Tells System that the PC reaches the copy on trial, which waits for it before it counts as working. It does nothing when no copy waits.</summary>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>A task that ends when System knows it.</returns>
     [RequiresPermission("apply", PermissionLevel.Restricted)]
