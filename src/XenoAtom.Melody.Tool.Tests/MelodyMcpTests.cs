@@ -78,6 +78,57 @@ public sealed partial class MelodyMcpTests
         Assert.AreEqual("It has ended.", data.GetProperty("error").GetString());
     }
 
+    /// <summary>The agent cannot accept a right by accident: a person has to see the list first.</summary>
+    [TestMethod]
+    public async Task APackage_IsOnlyInstalled_WithTheRightsThatAPersonHasSeen()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        await using Agent agent = await Agent.StartAsync();
+        string file = Path.Combine(home.Machine.Folder, "a.nupkg");
+        await File.WriteAllTextAsync(file, "a package", TestContext.CancellationToken);
+        home.Update.Check = home.Update.Check with { Rights = [FakeUpdate.Network, FakeUpdate.Listen, FakeUpdate.Memory] };
+        JsonElement error = await agent.CallAsync("package_install", new() { ["package"] = file, ["accept"] = (string[])["memory:512"] }, isError: true);
+        Assert.Contains("listen:7000 (Sensitive): Other machines can connect to the port 7000.", error.GetProperty("error").GetString()!);
+        Assert.DoesNotContain("memory:512 (", error.GetProperty("error").GetString()!);
+        Assert.StartsWith("Show these rights to the person", error.GetProperty("nextStep").GetString());
+        Assert.EndsWith("""package_install again with the same package and "accept": ["memory:512","listen:7000"].""", error.GetProperty("nextStep").GetString());
+        Assert.IsEmpty(home.Update.Calls);
+
+        JsonElement data = await agent.CallAsync("package_install", new() { ["package"] = file, ["accept"] = (string[])["memory:512", "listen:7000"] });
+        Assert.AreEqual("Done", data.GetProperty("result").GetString());
+        await agent.CallAsync("package_remove", new() { ["package"] = "sample.clock" });
+        await agent.CallAsync("package_undo");
+        Assert.EndsWith("[memory:512 listen:7000]", home.Update.Calls[0]);
+        Assert.AreSequenceEqual(["remove sample.clock", "undo"], home.Update.Calls[1..]);
+
+        home.Update.Watch = static (operation, _) => new[] { FakeUpdate.Create(operation, DeploymentResult.Undone, UpdateSteps.Done) with { Error = "Others need it." } }.ToAsyncEnumerable();
+        data = await agent.CallAsync("package_remove", new() { ["package"] = "sample.clock" }, isError: true);
+        Assert.AreEqual("Others need it.", data.GetProperty("error").GetString());
+        home.Update.Check = home.Update.Check with { Rights = [], Errors = ["PLAN001 Nobody offers sample.gone."] };
+        error = await agent.CallAsync("package_install", new() { ["package"] = file }, isError: true);
+        Assert.Contains("PLAN001", error.GetProperty("error").GetString()!);
+    }
+
+    [TestMethod]
+    [Timeout(20_000)]
+    public async Task AnImage_IsInstalled_AndRolledBack()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        await using Agent agent = await Agent.StartAsync();
+        string folder = FakeUpdate.CreateImage(home.Machine.Folder);
+        JsonElement error = await agent.CallAsync("image_deploy", new() { ["folder"] = folder }, isError: true);
+        Assert.Contains("not started from a disk with two copies", error.GetProperty("error").GetString()!);
+        home.Update.System = FakeUpdate.FirstImage;
+        JsonElement data = await agent.CallAsync("image_deploy", new() { ["folder"] = folder });
+        Assert.AreEqual("B", data.GetProperty("system").GetProperty("running").GetString());
+        await home.Update.Restarted;
+        data = await agent.CallAsync("image_rollback");
+        Assert.AreEqual("A", data.GetProperty("running").GetString());
+        await home.Update.Restarted;
+        data = await agent.CallAsync("device_status");
+        Assert.AreEqual("A", data.GetProperty("system").GetProperty("running").GetString());
+    }
+
     [TestMethod]
     public async Task AChange_ComesWithTheMessagesThatItCaused()
     {
@@ -118,6 +169,7 @@ public sealed partial class MelodyMcpTests
         foreach ((string tool, Dictionary<string, object?> parameters, string[] command) in ((string, Dictionary<string, object?>, string[])[])
         [
             ("device_list", [], ["devices"]),
+            ("device_status", [], ["status"]),
             ("service_list", [], ["services"]),
             ("service_why", new() { ["service"] = "test.good" }, ["services", "why", "test.good"]),
             ("service_settings", new() { ["service"] = "test.good" }, ["services", "settings", "test.good"]),
@@ -129,6 +181,7 @@ public sealed partial class MelodyMcpTests
             ("crash_list", [], ["crashes"]),
             ("crash_get", new() { ["crash"] = "2026-12-23-2" }, ["crashes", "2026-12-23-2"]),
             ("boot_trace", [], ["boot"]),
+            ("package_list", [], ["packages"]),
         ])
         {
             JsonElement data = await agent.CallAsync(tool, parameters);

@@ -30,6 +30,9 @@ public sealed record SystemImageInfo(
     SystemImageFile Kernel,
     SystemImageFile Initramfs)
 {
+    /// <summary>The name of the read-only image in the output folder of the image builder. On a disk, it is a partition.</summary>
+    public const string OsFileName = "melody-os.erofs";
+
     /// <summary>The only version of the description.</summary>
     public const int CurrentFormat = 1;
 

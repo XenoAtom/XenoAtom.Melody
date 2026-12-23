@@ -12,11 +12,16 @@ namespace XenoAtom.Melody.Remote.Tests;
 /// <summary>System with two services, <c>test.good</c> and <c>test.bad</c>, which does not start.</summary>
 internal sealed class FakeServices(FakeLog log) : IServices
 {
+    internal const string UpdateContract = "melody.update";
+
     internal static readonly DateTimeOffset Since = new(2026, 12, 23, 10, 0, 0, TimeSpan.Zero);
 
     private string? _text;
 
     internal List<string> Calls { get; } = [];
+
+    /// <summary>Gets the contracts besides the one of System.</summary>
+    internal ContractInfo[] Contracts { get; init; } = [];
 
     internal Action? OnPowerOff { get; init; }
 
@@ -45,7 +50,7 @@ internal sealed class FakeServices(FakeLog log) : IServices
 
     public Task<BootTrace> GetBootTraceAsync(CancellationToken cancellationToken) => Task.FromResult(new BootTrace("normal", [new("test.good", "boot", "normal", 100_000, 150_000, 400_000)]));
 
-    public Task<ContractInfo[]> ListContractsAsync(CancellationToken cancellationToken) => Task.FromResult<ContractInfo[]>([new("melody.services", "1.0", "melody.system", ["control", "power"])]);
+    public Task<ContractInfo[]> ListContractsAsync(CancellationToken cancellationToken) => Task.FromResult<ContractInfo[]>([new("melody.services", "1.0", "melody.system", ["control", "power"]), .. Contracts]);
 
     public async Task StartAsync(string service, CancellationToken cancellationToken)
     {

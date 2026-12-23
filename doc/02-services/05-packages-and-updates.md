@@ -9,6 +9,67 @@ flowchart LR
     U -->|"set of packages"| S["<b>System</b><br/>computes the plan,<br/>starts and stops services"]
 ```
 
+## The Tools
+
+| Command | MCP tool | Does |
+| :--- | :--- | :--- |
+| `melody packages` | `package_list` | Shows the installed packages, and why one does not run |
+| `melody install <package> [--accept <right>]...` | `package_install` | Installs a package, or another version of it |
+| `melody remove <id> [--delete-state]` | `package_remove` | Removes a package. Its data stays, except with `--delete-state` |
+| `melody undo` | `package_undo` | Takes the last installation or removal back, and the next time the one before |
+| `melody update <folder>` | `image_deploy` | Replaces the whole system with [another image](#a-new-image), and restarts the machine |
+| `melody rollback` | `image_rollback` | Restarts the machine with the system from before the last update |
+| `melody status` | `device_status` | Shows whether the machine answers, what does not work, and the two copies of its system |
+
+```
+> melody install Sample.Clock@1.2.0
+  downloading Sample.Clock 1.2.0
+sample.clock 1.2.0, from nuget.org/XenoAtom, asks for these rights:
+RIGHT        LEVEL                 WHAT IT CAN DO
+network      Normal                Connects to other machines
+listen:7000  Sensitive  to accept  Other machines can connect to the port 7000
+Do you accept listen:7000, and install it? [y/N] y
+  checking
+  applying
+Done: install sample.clock 1.2.0.
+```
+
+**The PC gets the package**, never the machine, which knows neither a feed nor an account. `<package>` is one of these, and the first one that exists counts:
+
+| `<package>` | Where the file comes from |
+| :--- | :--- |
+| The folder of a project, or its project file | `dotnet pack` with the configuration `Release` |
+| A `.nupkg` file | |
+| `Sample.Clock@1.2.0` | The packages that NuGet has on the PC (`~/.nuget/packages`, or `NUGET_PACKAGES`). When it is not there, NuGet downloads it, with the sources of the `NuGet.Config` of the user |
+| `Sample.Clock` | The highest version that is on the PC. Nothing is downloaded |
+
+**A person accepts the rights.** `melody install` shows [what the package asks for](#what-a-package-may-do), and asks when somebody has to accept something. A script gets an error with the list and with the command that accepts it: `melody install Sample.Clock@1.2.0 --accept listen:7000`. An agent also gets the list as an error, which tells it to ask its person before it calls `package_install` with `accept`.
+
+**The tool follows the change until its end**, also when the connection breaks. When a package changes what connects both sides, the tool confirms over a new connection that the PC still reaches the machine.
+
+### A New Image
+
+`melody update <folder>` takes the output folder of the builder, such as `out/usb-x86_64`. The image needs a [signature](../01-design/06-build-qemu-and-mcp.md#signing-an-image), except on a development image.
+
+```mermaid
+sequenceDiagram
+    participant PC
+    participant A as Copy A, which runs
+    participant B as Copy B
+    PC->>A: The files that the machine does not have
+    A->>B: Checks the image, writes it, reads it back
+    A->>B: Restarts the machine with copy B, on trial
+    PC->>B: Reaches it over a new connection, and confirms it
+    Note over B: The default, when everything<br/>has also worked for 30 s
+```
+
+- **Before it sends anything**, the tool compares the three files with `image.json`. `image.json` and `image.sig` go to the machine byte for byte, because the signature covers them.
+- **When copy B does not work**, or the PC does not reach it, the machine goes back to copy A by itself. The tool then ends with an error that names the command for the messages of the failed start. It waits at most 3 minutes for the machine.
+- **When it has worked**, the tool shows both copies, and how long each part took: send, check and write, verify, restart until it answers, confirm, and all of it. Copy B becomes the default [a little later](../01-design/02-boot-and-self-hosting.md#a-copy-on-trial), which `melody status` shows. A reset before that starts copy A.
+- **`melody rollback`** does the same with the copy that is already there. It becomes the default in the same way. Packages and data are not in the copies, so they stay.
+
+`melody status` on a machine that was not started from a disk with two copies says so, and shows the rest.
+
 ## A Package
 
 `dotnet pack` of a service project writes a NuGet package of the type `MelodyService` (see [Writing a Service](01-writing-a-service.md)):

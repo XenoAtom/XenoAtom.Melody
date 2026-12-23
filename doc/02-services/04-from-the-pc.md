@@ -154,7 +154,7 @@ The image has no grant for it, so it runs only until the next start of the machi
   [assembly: Grant("sample.hello", Uid = 990)]
 ```
 
-Unlike `dotnet run`, `melody deploy` returns, and the new version stays until the machine starts again. `melody undeploy sample.hello` removes it at once.
+Unlike `dotnet run`, `melody deploy` returns, and the new version stays until the machine starts again. `melody undeploy sample.hello` removes it at once. To keep a service without a new image, [install it as a package](05-packages-and-updates.md#the-tools).
 
 ### 6. Break it
 
@@ -210,13 +210,14 @@ dev-1b2c55b8 is deployed.
 
 It builds a new [generation](../01-design/02-boot-and-self-hosting.md#generations-and-recovery) and sends what has changed. The machine does not start again: PID 1 ends the old System and starts the new one. The PC confirms it as soon as all services run. When the new System crashes, is not ready in time, or is not confirmed, the one from before comes back. On a machine with a persistent disk, a new System that has worked for 30 s after that also stays after a restart.
 
-A change of PID 1, of the kernel or of a package of Alpine needs a new image.
+A change of PID 1, of the kernel or of a package of Alpine needs a new image: [`melody update`](05-packages-and-updates.md#a-new-image) brings it onto the machine and restarts it.
 
 ## Look at the Machine
 
 | Command | Shows or does |
 | :--- | :--- |
 | `melody devices` | The machines that this PC knows, and what does not work on them |
+| `melody status` | The same for one machine, and the two copies of its system |
 | `melody services` | What all services do |
 | `melody services why <service>` | Why a service runs or does not run, with its last messages and its last crash |
 | `melody services log <service>` | The messages of one service |
@@ -227,6 +228,8 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image.
 | `melody boot` | When each service was asked for, started and ready |
 | `melody contracts`, `melody contracts <contract>` | All contracts, or the methods of one |
 | `melody call <contract>/<method>` | Calls any method. Of a stream, it shows the first 10 values |
+| `melody packages`, `melody install`, `melody remove`, `melody undo` | The services that are [installed as packages](05-packages-and-updates.md#the-tools) |
+| `melody update`, `melody rollback` | The [image of the machine](05-packages-and-updates.md#a-new-image), and the one from before |
 | `melody power off\|reboot` | Stops all services first |
 | `melody vm start\|stop\|reset\|console` | A virtual machine of this PC. `stop` cuts the power only when the machine does not end within 20 seconds. `console` also works when the machine does not answer |
 

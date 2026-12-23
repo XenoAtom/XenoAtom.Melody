@@ -19,7 +19,12 @@ internal sealed class ToolOptions
 }
 
 /// <summary>One run of a command.</summary>
-internal sealed class ToolRun(TextWriter output, TextWriter error, ToolOptions options, CancellationToken cancellationToken) : IAsyncDisposable
+/// <param name="output">Gets the result.</param>
+/// <param name="error">Gets the errors, and what a person reads meanwhile.</param>
+/// <param name="answers">Gives what a person answers, or <see langword="null"/> when nobody is there.</param>
+/// <param name="options">The options.</param>
+/// <param name="cancellationToken">Ends the command.</param>
+internal sealed class ToolRun(TextWriter output, TextWriter error, TextReader? answers, ToolOptions options, CancellationToken cancellationToken) : IAsyncDisposable
 {
     /// <summary>Gets the machine, after <see cref="ConnectAsync()"/>.</summary>
     public MelodyDevice? Device { get; private set; }
@@ -48,6 +53,20 @@ internal sealed class ToolRun(TextWriter output, TextWriter error, ToolOptions o
     public void Tell(string text)
     {
         if (!options.IsJson) error.WriteLine(text);
+    }
+
+    /// <summary>Gets whether a person can answer a question.</summary>
+    public bool CanAsk => answers is not null && !options.IsJson;
+
+    /// <summary>Asks a person, who has to say yes.</summary>
+    /// <param name="question">The question, without the possible answers.</param>
+    public async Task<bool> AskAsync(string question)
+    {
+        error.Write($"{question} [y/N] ");
+        error.Flush();
+        // A console does not end its wait for a line when the command ends.
+        string? answer = await Task.Run(answers!.ReadLine, cancellationToken).WaitAsync(cancellationToken);
+        return answer?.Trim().ToLowerInvariant() is "y" or "yes";
     }
 
     public ValueTask DisposeAsync() => Device?.DisposeAsync() ?? ValueTask.CompletedTask;
