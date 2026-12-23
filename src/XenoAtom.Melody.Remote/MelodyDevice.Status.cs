@@ -16,8 +16,8 @@ namespace XenoAtom.Melody.Remote;
 /// <param name="Version">The version of Melody.</param>
 /// <param name="Generation">The generation of System that runs.</param>
 /// <param name="ClaimedBy">Who works with it, or <see langword="null"/>.</param>
-/// <param name="Services">The services that failed or wait, or <see langword="null"/> when it cannot be reached.</param>
-public sealed record DeviceStatus(string Name, string Type, string Status, string Address, string? Problem, string? Version, string? Generation, string? ClaimedBy, ServiceStatus[]? Services)
+/// <param name="ServicesNotWorking">The services that failed or wait, or <see langword="null"/> when it cannot be reached.</param>
+public sealed record DeviceStatus(string Name, string Type, string Status, string Address, string? Problem, string? Version, string? Generation, string? ClaimedBy, ServiceStatus[]? ServicesNotWorking)
 {
     /// <summary>Gets whether it answers.</summary>
     [System.Text.Json.Serialization.JsonIgnore]

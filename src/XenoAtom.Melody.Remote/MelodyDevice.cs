@@ -177,6 +177,8 @@ public sealed partial class MelodyDevice : IAsyncDisposable
             JsonRpcErrorCodes.InternalError => new MelodyDeviceException(exception.Message, $"The log has the reason: 'melody logs --level error --device {Name}'{(exception.Reference is { } reference ? $", with the reference {reference}" : string.Empty)}.", exception),
             JsonRpcErrorCodes.NotFound or JsonRpcErrorCodes.MethodNotFound or JsonRpcErrorCodes.InvalidParams => new MelodyDeviceException(exception.Message,
                 $"'melody contracts --device {Name}' lists the contracts of the machine, 'melody contracts <contract>' the methods of one, and 'melody services' the services.", exception),
+            JsonRpcErrorCodes.Unavailable => new MelodyDeviceException(exception.InnerException is JsonRpcException { Message: { Length: > 0 } reason } ? $"{exception.Message} {reason}" : exception.Message,
+                $"'melody services why <service>' tells why a service does not run, and 'melody services --device {Name}' shows the state of all.", exception),
             JsonRpcErrorCodes.DeadlineExceeded => new MelodyDeviceException($"{exception.Message} The machine answers, so the service is busy.", $"'melody services --device {Name}' shows its state.", exception),
             _ => new MelodyDeviceException(exception.Message, $"'melody services --device {Name}' shows what runs, and 'melody logs --device {Name}' the last messages.", exception),
         };

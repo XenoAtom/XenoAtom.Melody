@@ -31,7 +31,7 @@ device_console (reads)
   - cursor?: integer. Where to begin. Leave it out for the end of the text, or give the 'cursor' of the last answer for what is new.
   - device?: string. The name of the machine. Leave it out when only one runs.
 device_list (reads)
-  Shows the machines that this PC knows: whether each one answers, its version, who has claimed it, and which services do not work.
+  Shows the machines that this PC knows: whether each one answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services.
 device_power (changes)
   Starts a machine, starts it again, or switches it off. It waits until the machine answers, and gives its status with the warnings and errors since the start.
   - action: start | reboot | off | reset. 'start' starts a virtual machine that is off. 'reboot' stops all services and starts it again. 'off' stops all services and switches it off. 'reset' starts a virtual machine again at once, for one that does not answer: what was not written to its disk is lost.
@@ -40,7 +40,7 @@ device_release (changes)
   Tells the other tools and agents that you are done with the machine. What you have deployed stays.
   - device?: string. The name of the machine. Leave it out when only one runs.
 device_status (reads)
-  Shows whether a machine answers, its version, who has claimed it, and which services do not work.
+  Shows whether a machine answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services.
   - device?: string. The name of the machine. Leave it out when only one runs.
 screen_capture (reads)
   Takes a picture of the screen of a virtual machine.
@@ -65,12 +65,12 @@ screen_type (changes)
   - text: string. The text: ASCII, 4096 characters at most.
   - device?: string. The name of the machine. Leave it out when only one runs.
 service_deploy (changes)
-  Runs the version of a service that was just built, in place of the one that runs, and waits until it is ready. A version that does not start is undone, and the answer has its error and its messages. It also deploys System itself. Build a service first with 'dotnet build'.
+  Runs the version of a service that was just built, in place of the one that runs, and waits until it is ready. A version that does not start is undone, and the answer has its error and its messages. The 'result' tells whether the version runs ('Done') or not ('Undone'). A 'missingGrant' is no error: the service runs until the next start of the machine, and the image needs this line to keep it. It also deploys System itself. Build a service first with 'dotnet build'.
   - folder: string. The output folder of the build of a service, such as C:/code/Clock/bin/Debug/net11.0. With 'system', any folder in the sources of Melody.
   - system?: boolean = False. Builds System with the services of the image from the sources, and deploys it. This takes several seconds.
   - device?: string. The name of the machine. Leave it out when only one runs.
 service_list (reads)
-  Shows all services of a machine: their version, state, process and number of restarts.
+  Shows all services of a machine: their version, state and process, and how often each one was started again after a failure of this version.
   - device?: string. The name of the machine. Leave it out when only one runs.
 service_log (reads)
   Shows the latest messages of one service, or of all services, of System and of the kernel, in the order of their time.
@@ -99,6 +99,6 @@ service_undeploy (changes)
   - service: string. The id of the service, such as melody.log.
   - device?: string. The name of the machine. Leave it out when only one runs.
 service_why (reads)
-  Tells why a service runs or does not run: who has asked for it, what it waits for, why it has failed, when it starts again, its last messages and its latest crash. Begin here when a service does not work.
+  Tells why a service runs or does not run: who has asked for it, what it waits for, why it has failed, when it starts again, its last messages and its latest crash. Begin here when a service does not work. In the state 'Failed' it has failed too often, and only service_restart or a new version starts it again. The 'reason' is 'boot' when the machine needs it, 'demand' when somebody called it, and 'hand' when somebody started or deployed it.
   - service: string. The id of the service, such as melody.log.
   - device?: string. The name of the machine. Leave it out when only one runs.

@@ -26,13 +26,13 @@ public sealed record SettingChange(ServiceSetting Setting, ServiceChange Service
 
 /// <summary>Why a service runs or does not run, with what it has said.</summary>
 /// <param name="Explanation">What System knows about it.</param>
-/// <param name="Messages">Its last messages, 20 at most.</param>
+/// <param name="Messages">Its last messages, 20 at most. One that has come several times is here once, where it came last.</param>
 /// <param name="Crash">Its latest crash that has a report, or <see langword="null"/>. It is not always the reason of the last failure, and can be from an earlier boot.</param>
 public sealed record ServiceReport(ServiceExplanation Explanation, LogEntry[] Messages, CrashInfo? Crash);
 
 public sealed partial class MelodyDevice
 {
-    private const int MaxChangeMessages = 100;
+    private const int MaxChangeMessages = 100, MaxReportMessages = 20;
 
     /// <summary>How long a machine that was off needs at most until its log answers.</summary>
     private static readonly TimeSpan s_maxStart = TimeSpan.FromSeconds(60);
@@ -46,9 +46,10 @@ public sealed partial class MelodyDevice
     {
         ArgumentException.ThrowIfNullOrEmpty(service);
         ServiceExplanation explanation = await Open<IServices>().ExplainAsync(service, cancellationToken).ConfigureAwait(false);
-        Task<LogEntry[]> messages = TryReadLogAsync(new LogQuery(Component: service, Count: 20), cancellationToken);
+        Task<LogEntry[]> messages = TryReadLogAsync(new LogQuery(Component: service, Count: 10 * MaxReportMessages), cancellationToken);
         Task<CrashInfo?> crash = TryFindCrashAsync(service, cancellationToken);
-        return new ServiceReport(explanation, await messages.ConfigureAwait(false), await crash.ConfigureAwait(false));
+        IEnumerable<LogEntry> latest = (await messages.ConfigureAwait(false)).AsEnumerable().Reverse().DistinctBy(static entry => (entry.Level, entry.Text, entry.Exception)).Take(MaxReportMessages);
+        return new ServiceReport(explanation, [.. latest.Reverse()], await crash.ConfigureAwait(false));
     }
 
     /// <summary>Starts a service, and waits until it is ready.</summary>

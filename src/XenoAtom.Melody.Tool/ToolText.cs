@@ -206,7 +206,7 @@ internal static partial class ToolText
     }
 
     private static IEnumerable<string> GetProblems(DeviceStatus device) =>
-        [.. device.Problem is { } problem ? [problem] : (string[])[], .. (device.Services ?? []).Select(service => $"{device.Name}: {service.Id} does not run ({service.State}). See 'melody services why {service.Id} --device {device.Name}'.")];
+        [.. device.Problem is { } problem ? [problem] : (string[])[], .. (device.ServicesNotWorking ?? []).Select(service => $"{device.Name}: {service.Id} does not run ({service.State}). See 'melody services why {service.Id} --device {device.Name}'.")];
 
     private static string FormatTable(string[] header, IEnumerable<string[]> rows)
     {

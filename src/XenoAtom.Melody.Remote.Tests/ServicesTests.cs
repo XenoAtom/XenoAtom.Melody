@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text.Json;
+using XenoAtom.JsonRpc;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 
@@ -100,7 +101,7 @@ public sealed class ServicesTests
         Assert.AreEqual(("test-vm", "Machine", "Online"), (status.Name, status.Type, status.Status));
         Assert.IsTrue(status.IsOnline);
         Assert.IsNull(status.Problem);
-        Assert.AreEqual("test.bad", status.Services!.Single().Id);
+        Assert.AreEqual("test.bad", status.ServicesNotWorking!.Single().Id);
 
         // All machines at once: one answers, one does not, and one is a virtual machine that has ended.
         var store = new DeviceStore(machine.Folder);
@@ -110,6 +111,40 @@ public sealed class ServicesTests
         DeviceStatus[] all = await MelodyDevice.ListAsync(store, machine.Key, TimeSpan.FromSeconds(3));
         Assert.AreSequenceEqual([("ended", "Offline"), ("far", "NotReachable"), ("test-vm", "Online")], all.Select(static status => (status.Name, status.Status)));
         Assert.Contains("far does not answer", all[1].Problem!);
+    }
+
+    /// <summary>A service that fails again and again says the same each time, and hides what else it has said.</summary>
+    [TestMethod]
+    public async Task AReport_HasEachMessageOnce_WhereItCameLast()
+    {
+        await using PairedMachine machine = await StartAsync();
+        _log.Add("test.bad", "The first one.");
+        for (int i = 0; i < 30; i++)
+        {
+            _log.Add("test.bad", "It breaks.", LogLevel.Error);
+            _log.Add("test.bad", $"Start {i}.");
+        }
+        LogEntry[] messages = (await machine.Device.ExplainServiceAsync("test.bad", TestContext.CancellationToken)).Messages;
+        Assert.AreSequenceEqual([.. Enumerable.Range(11, 18).Select(static i => $"Start {i}."), "It breaks.", "Start 29."], messages.Select(static entry => entry.Text));
+    }
+
+    /// <summary>The reason of System is what helps, not that there is no connection.</summary>
+    [TestMethod]
+    public async Task ACallOfAServiceThatDoesNotRun_TellsWhy()
+    {
+        (IJsonRpcTransport here, IJsonRpcTransport there) = JsonRpcMemoryTransport.CreatePair();
+        await using var system = new JsonRpcConnection(there);
+        system.Start();
+        ValueTask refused = system.CloseAsync(new JsonRpcException(JsonRpcErrorCodes.Unavailable, "It has failed 5 times in 60 seconds, the last time with: It breaks."));
+        await using var connection = new JsonRpcConnection(here);
+        connection.Start();
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => connection.GetClient<IServices>().ListAsync(TestContext.CancellationToken));
+        await refused; // It waits until the other side has read the reason.
+
+        await using PairedMachine machine = await StartAsync();
+        MelodyDeviceException explained = machine.Device.Explain(exception);
+        Assert.AreEqual("There is no connection for the call of melody.services/list. It has failed 5 times in 60 seconds, the last time with: It breaks.", explained.Message);
+        Assert.AreEqual("'melody services why <service>' tells why a service does not run, and 'melody services --device test-vm' shows the state of all.", explained.NextStep);
     }
 
     [TestMethod]

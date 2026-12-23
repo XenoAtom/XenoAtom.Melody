@@ -47,12 +47,12 @@ internal sealed class MelodyMcpTools(McpMachines machines)
     private static readonly TimeSpan s_timeForStatus = TimeSpan.FromSeconds(3);
 
     [McpServerTool(Name = "device_list", ReadOnly = true)]
-    [Description("Shows the machines that this PC knows: whether each one answers, its version, who has claimed it, and which services do not work.")]
+    [Description("Shows the machines that this PC knows: whether each one answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services.")]
     public Task<CallToolResult> ListDevicesAsync(CancellationToken cancellationToken = default) => AnswerAsync(async () =>
         Give("the machines", await MelodyDevice.ListAsync(machines.Store, machines.Key, s_timeForStatus, cancellationToken), ToolJson.Lines.DeviceStatusArray));
 
     [McpServerTool(Name = "device_status", ReadOnly = true)]
-    [Description("Shows whether a machine answers, its version, who has claimed it, and which services do not work.")]
+    [Description("Shows whether a machine answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services.")]
     public Task<CallToolResult> GetStatusAsync([Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
         RunAsync(device, machine => machine.GetStatusAsync(cancellationToken), ToolJson.Lines.DeviceStatus);
 
@@ -113,12 +113,12 @@ internal sealed class MelodyMcpTools(McpMachines machines)
         }, ToolJson.Lines.ConsoleText);
 
     [McpServerTool(Name = "service_list", ReadOnly = true)]
-    [Description("Shows all services of a machine: their version, state, process and number of restarts.")]
+    [Description("Shows all services of a machine: their version, state and process, and how often each one was started again after a failure of this version.")]
     public Task<CallToolResult> ListServicesAsync([Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
         RunAsync(device, machine => machine.Open<IServices>().ListAsync(cancellationToken), ToolJson.Lines.ServiceStatusArray);
 
     [McpServerTool(Name = "service_why", ReadOnly = true)]
-    [Description("Tells why a service runs or does not run: who has asked for it, what it waits for, why it has failed, when it starts again, its last messages and its latest crash. Begin here when a service does not work.")]
+    [Description("Tells why a service runs or does not run: who has asked for it, what it waits for, why it has failed, when it starts again, its last messages and its latest crash. Begin here when a service does not work. In the state 'Failed' it has failed too often, and only service_restart or a new version starts it again. The 'reason' is 'boot' when the machine needs it, 'demand' when somebody called it, and 'hand' when somebody started or deployed it.")]
     public Task<CallToolResult> ExplainServiceAsync([Description(ServiceHelp)] string service, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
         RunAsync(device, machine => machine.ExplainServiceAsync(service, cancellationToken), ToolJson.Lines.ServiceReport);
 
@@ -165,7 +165,7 @@ internal sealed class MelodyMcpTools(McpMachines machines)
         });
 
     [McpServerTool(Name = "service_deploy", Destructive = true)]
-    [Description("Runs the version of a service that was just built, in place of the one that runs, and waits until it is ready. A version that does not start is undone, and the answer has its error and its messages. It also deploys System itself. Build a service first with 'dotnet build'.")]
+    [Description("Runs the version of a service that was just built, in place of the one that runs, and waits until it is ready. A version that does not start is undone, and the answer has its error and its messages. The 'result' tells whether the version runs ('Done') or not ('Undone'). A 'missingGrant' is no error: the service runs until the next start of the machine, and the image needs this line to keep it. It also deploys System itself. Build a service first with 'dotnet build'.")]
     public Task<CallToolResult> DeployAsync(
         [Description("The output folder of the build of a service, such as C:/code/Clock/bin/Debug/net11.0. With 'system', any folder in the sources of Melody.")] string folder,
         IProgress<ProgressNotificationValue> progress,
