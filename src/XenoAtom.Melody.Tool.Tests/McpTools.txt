@@ -1,0 +1,104 @@
+boot_trace (reads)
+  Shows how the services have started: when, why, and how long it took, in microseconds since the start of the kernel.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+contract_call (changes)
+  Calls a method of any contract. contract_describe shows the parameters. It gives the answer, or the first values of a stream, with the messages that the service has written meanwhile.
+  - method: string. The contract and the method, such as melody.services/explain.
+  - parameters?: any. An object with the parameters by their name, such as {"service": "melody.log"}.
+  - count?: integer = 10. How many values of a stream at most.
+  - seconds?: integer = 10. How many seconds to read a stream at most.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+contract_describe (reads)
+  Shows the methods of a contract with their parameters and results, as JSON schemas.
+  - contract: string. The name of the contract, such as melody.services.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+contract_list (reads)
+  Shows the contracts of a machine. A contract is an interface that a service offers.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+crash_get (reads)
+  Shows the report of a crash: the C# stacks of all threads, the signal, the registers and the modules, as far as they are known.
+  - crash: string. The 'id' of the crash, from crash_list.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+crash_list (reads)
+  Shows the latest crashes of all services, of System and of the kernel, also those of earlier boots, the latest one first: who crashed, when, the signal, the .NET exception and the method.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+device_claim (changes)
+  Tells the other tools and agents that you change something on the machine, for the next 10 minutes. Each tool that changes something does it by itself, so this is only for a longer pause between two of them.
+  - force?: boolean = False. Takes the machine over from somebody else. Only do it when nobody works with it any more, or when the user tells you to.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+device_console (reads)
+  Shows what a virtual machine has written to its console: the messages of the kernel, and of Melody until its log runs. It also works when the machine does not answer.
+  - cursor?: integer. Where to begin. Leave it out for the end of the text, or give the 'cursor' of the last answer for what is new.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+device_list (reads)
+  Shows the machines that this PC knows: whether each one answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services.
+device_power (changes)
+  Starts a machine, starts it again, or switches it off. It waits until the machine answers, and gives its status with the warnings and errors since the start.
+  - action: start | reboot | off | reset. 'start' starts a virtual machine that is off. 'reboot' stops all services and starts it again. 'off' stops all services and switches it off. 'reset' starts a virtual machine again at once, for one that does not answer: what was not written to its disk is lost.
+  - device?: string. The name of the machine. Leave it out when only one runs, or with 'start' when there is only one.
+device_release (changes)
+  Tells the other tools and agents that you are done with the machine. What you have deployed stays.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+device_status (reads)
+  Shows whether a machine answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+screen_capture (reads)
+  Takes a picture of the screen of a virtual machine.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+screen_key (changes)
+  Presses keys of the keyboard of a virtual machine together, and releases them.
+  - keys: array. The keys in the order in which they are pressed, such as ["ctrl", "alt", "delete"], ["enter"] or ["f4"].
+  - action?: tap | down | up = tap. 'tap' presses and releases them. 'down' and 'up' do only one of both.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+screen_pointer (changes)
+  Uses the pointer of a virtual machine. The places are pixels of the last picture of screen_capture.
+  - action: move | click | doubleClick | down | up | drag | scroll. What it does after it has moved to x and y.
+  - x: integer. The distance from the left.
+  - y: integer. The distance from the top.
+  - button?: left | right | middle = left. The button for a click or a drag.
+  - toX?: integer = 0. Where 'drag' ends, from the left.
+  - toY?: integer = 0. Where 'drag' ends, from the top.
+  - steps?: integer = 0. How far 'scroll' turns the wheel: 1 to 50 for down, -1 to -50 for up.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+screen_type (changes)
+  Types a text on the keyboard of a virtual machine, with the keys of a US keyboard.
+  - text: string. The text: ASCII, 4096 characters at most.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+service_deploy (changes)
+  Runs the version of a service that was just built, in place of the one that runs, and waits until it is ready. The 'result' is 'Done' when it works, or 'Undone' when the deployment failed. Read 'error' and the messages on failure: restoring the previous version can fail too. A 'missingGrant' is no error: the service runs until the next start of the machine, and the image needs this line to keep it. It also deploys System itself. Build a service first with 'dotnet build'.
+  - folder: string. The output folder of the build of a service, such as C:/code/Clock/bin/Debug/net11.0. With 'system', any folder in the sources of Melody.
+  - system?: boolean = False. Builds System with the services of the image from the sources, and deploys it. This takes several seconds.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+service_list (reads)
+  Shows all services of a machine: their version, state and process, and how often each one was started again after a failure of this version.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+service_log (reads)
+  Shows the latest messages of one service, or of all services, of System and of the kernel, in the order of their time.
+  - service?: string. The id of the service, such as melody.log. Leave it out for all messages.
+  - count?: integer = 100. How many messages, 1000 at most.
+  - level?: string. Only messages with at least this level: trace, debug, info, warning, error or fatal.
+  - boot?: integer = 0. 0 for this boot, -1 for the one before, and so on.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+service_restart (changes)
+  Starts a service again, starts it, or stops it. It gives the state after it, with the messages that this has caused. A stopped service starts again when somebody calls it.
+  - service: string. The id of the service, such as melody.log.
+  - action?: restart | start | stop = restart. What to do.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+service_set (changes)
+  Changes a setting of a service on this machine, also for the next boots. A service that runs starts again with it. It gives the setting and the service after it, with the messages that this has caused.
+  - service: string. The id of the service, such as melody.log.
+  - setting: string. The name of the setting.
+  - value?: string. The value. Leave it out to go back to the one of the image or of the service.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+service_settings (reads)
+  Shows the settings of a service: their values, what they do, and where each value comes from. The later one of these wins: default, image, machine, command-line.
+  - service: string. The id of the service, such as melody.log.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+service_undeploy (changes)
+  Brings the installed version of a service back, in place of the one that was deployed.
+  - service: string. The id of the service, such as melody.log.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+service_why (reads)
+  Tells why a service runs or does not run: who has asked for it, what it waits for, why it has failed, when it starts again, its last messages and its latest crash. Begin here when a service does not work. In the state 'Failed' it has failed too often, and only service_restart or a new version starts it again. The 'reason' is 'boot' when the machine needs it, 'demand' when somebody called it, and 'hand' when somebody started or deployed it.
+  - service: string. The id of the service, such as melody.log.
+  - device?: string. The name of the machine. Leave it out when only one runs.

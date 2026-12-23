@@ -1,0 +1,80 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Text.Json.Serialization;
+using XenoAtom.Linux;
+
+namespace XenoAtom.Melody.Contracts;
+
+/// <summary>The door of the machine for the PC that is paired with it. Only a development image has it. <c>PUT /files/&lt;sha256&gt;</c> at the same address stores a file.</summary>
+[MelodyContract("melody.devlink", 1, Json = typeof(DevlinkJson), MaxAttachments = 1)]
+public interface IDevlink
+{
+    /// <summary>Tells which machine this is, and what a program finds on it.</summary>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The machine.</returns>
+    [Idempotent]
+    Task<DeviceInfo> GetDeviceAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Tells which files still have to be sent. The machine keeps the other ones for at least ten minutes from now on, and as long as it has space for them.</summary>
+    /// <param name="hashes">The SHA-256 of each file, as 64 hexadecimal digits in lower case.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>Those that the machine does not have.</returns>
+    [Idempotent]
+    Task<string[]> GetMissingFilesAsync(string[] hashes, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Opens a file that the PC has sent, only to read. Whoever uses it copies it first and then checks the hash of the copy, because the file still belongs to this service. The call fails with
+    /// <see cref="JsonRpcErrorCodes.NotFound"/> when the machine does not have the file.
+    /// </summary>
+    /// <param name="sha256">The SHA-256 of the file.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The file.</returns>
+    [RequiresPermission("files", PermissionLevel.Restricted)]
+    [Idempotent]
+    Task<OwnedFd> OpenFileAsync(string sha256, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Tells the other tools who works with this machine. It is a courtesy and protects nothing: a tool asks before it changes something. The owner of a claim makes it longer with another call.
+    /// </summary>
+    /// <param name="owner">A name for people, such as that of a program and its folder.</param>
+    /// <param name="minutes">For how long, from 1 to 60.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>Whether the machine is now claimed by <paramref name="owner"/>, or by whom else.</returns>
+    Task<DeviceClaim> ClaimAsync(string owner, int minutes, CancellationToken cancellationToken = default);
+
+    /// <summary>Ends a claim. It does nothing when somebody else has it.</summary>
+    /// <param name="owner">The name of the claim.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>A task that ends when the claim is gone.</returns>
+    Task ReleaseAsync(string owner, CancellationToken cancellationToken = default);
+}
+
+/// <summary>A machine.</summary>
+/// <param name="Name">Its name, as the PC gave it.</param>
+/// <param name="Version">The version of Melody.</param>
+/// <param name="Generation">The generation of System that runs.</param>
+/// <param name="Framework">The name of the shared framework, with which each program runs.</param>
+/// <param name="FrameworkVersion">Its version.</param>
+/// <param name="Assemblies">Its assemblies. A program brings only others, and those that differ.</param>
+/// <param name="Claim">Who works with the machine now, or <see langword="null"/>. <see cref="DeviceClaim.IsGranted"/> is always <see langword="true"/> here: this call does not know who asks.</param>
+public sealed record DeviceInfo(string Name, string Version, string Generation, string Framework, string FrameworkVersion, DeviceAssembly[] Assemblies, DeviceClaim? Claim);
+
+/// <summary>An assembly of the shared framework.</summary>
+/// <param name="File">The name of its file.</param>
+/// <param name="Sha256">The SHA-256 of the file, as 64 hexadecimal digits in lower case.</param>
+public sealed record DeviceAssembly(string File, string Sha256);
+
+/// <summary>Who works with a machine.</summary>
+/// <param name="IsGranted">Whether it is the one who asked.</param>
+/// <param name="Owner">The name of whoever works with it.</param>
+/// <param name="Left">How long the claim lasts, without another call.</param>
+public sealed record DeviceClaim(bool IsGranted, string Owner, TimeSpan Left);
+
+/// <summary>The types of <see cref="IDevlink"/>.</summary>
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(DeviceInfo))]
+[JsonSerializable(typeof(DeviceClaim))]
+[JsonSerializable(typeof(string[]))]
+public sealed partial class DevlinkJson : JsonSerializerContext;

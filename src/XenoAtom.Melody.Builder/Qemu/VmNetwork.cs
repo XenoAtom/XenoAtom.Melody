@@ -30,4 +30,10 @@ public enum VmNetwork
 /// </summary>
 /// <param name="PcPort">The port on <c>127.0.0.1</c> of this PC.</param>
 /// <param name="VmPort">The port of the machine.</param>
-public readonly record struct ForwardedPort(int PcPort, int VmPort);
+public readonly record struct ForwardedPort(int PcPort, int VmPort)
+{
+    /// <summary>
+    /// Gets the IPv4 address of the machine, or <see langword="null"/> for the one that QEMU gives it with DHCP.
+    /// </summary>
+    public string? VmAddress { get; init; }
+}

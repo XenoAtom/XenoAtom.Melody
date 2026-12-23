@@ -123,8 +123,7 @@ public sealed class TestMachine : IAsyncDisposable
     /// <typeparam name="T">The interface with the <see cref="MelodyContractAttribute"/>.</typeparam>
     /// <returns>The client.</returns>
     /// <exception cref="ArgumentException">The service does not offer the contract.</exception>
-    public T Open<T>() where T : class =>
-        Open<T>([.. JsonRpcContract<T>.Info.Methods.Select(static method => method.Permission).OfType<string>().Distinct()]);
+    public T Open<T>() where T : class => Open<T>(GetPermissions(JsonRpcContract<T>.Info));
 
     /// <summary>Gets a client that has only the given permissions.</summary>
     /// <typeparam name="T">The interface with the <see cref="MelodyContractAttribute"/>.</typeparam>
@@ -270,6 +269,8 @@ public sealed class TestMachine : IAsyncDisposable
 
     private static string Format(bool value) => value ? "true" : "false";
 
+    private static string[] GetPermissions(JsonRpcContractInfo contract) => [.. contract.Methods.Select(static method => method.Permission).OfType<string>().Distinct()];
+
     private TestProcess CreateProcess() => new(_service, new TestPlatform(_descriptors, _output, _options.Time, _create), _descriptors, _output, _loop, new MachineSystem(this), ResetConditions);
 
     private Task StartProcessAsync(TestProcess process)
@@ -340,6 +341,13 @@ public sealed class TestMachine : IAsyncDisposable
 
     private async Task ServeAsync(string contract, int version, OwnedFd connection)
     {
+        if (_service.Provides.FirstOrDefault(own => own.Name == contract && own.Version == version) is { } own)
+        {
+            // Its own contract, which only a service with all contracts can open.
+            await AcceptAsync(own, new ServiceCaller(_service.Id, 900, GetPermissions(own)), connection).ConfigureAwait(false);
+            return;
+        }
+
         var options = new JsonRpcOptions
         {
             Context = _loop,

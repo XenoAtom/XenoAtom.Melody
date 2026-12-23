@@ -36,6 +36,9 @@ public sealed record PlanError(string Code, string Message)
     /// <summary>The image sets something that the service does not have, or to a value that is not possible.</summary>
     public const string WrongSetting = "PLAN008";
 
+    /// <summary>Something that only a <see cref="DevelopmentImageAttribute">development image</see> can have.</summary>
+    public const string DevelopmentOnly = "PLAN009";
+
     /// <summary>Gets the code and the message.</summary>
     /// <returns>The text.</returns>
     public override string ToString() => $"{Code}: {Message}";
@@ -51,10 +54,7 @@ public sealed record BootPlanResult(BootPlan? Plan, ServicePolicy? Policy, PlanE
 public static class BootPlanBuilder
 {
     /// <summary>Those who write to the log or call services beside the services. A service with one of these names could pass for them.</summary>
-    private static readonly string[] s_reservedIds = [SystemContracts.Provider, KernelMessage.InitComponent, DeveloperId];
-
-    /// <summary>The caller that a developer is for a service.</summary>
-    internal const string DeveloperId = "melody.developer";
+    private static readonly string[] s_reservedIds = [SystemContracts.Provider, KernelMessage.InitComponent];
 
     /// <summary>Makes the plan.</summary>
     /// <param name="image">What the image declares.</param>
@@ -74,8 +74,8 @@ public static class BootPlanBuilder
         entries = AddSettings(image.Settings, entries, errors);
 
         (string defaultTarget, SortedDictionary<string, PlannedTarget> targets) = BuildTargets(image.Targets, entries, errors);
-        var plan = new BootPlan { DefaultTarget = defaultTarget, Targets = targets, Services = entries };
-        ServicePolicy policy = BuildPolicy(image.Grants, entries, errors);
+        var plan = new BootPlan { IsDevelopment = image.IsDevelopment, DefaultTarget = defaultTarget, Targets = targets, Services = entries };
+        ServicePolicy policy = BuildPolicy(image, entries, errors);
         CheckContracts(plan, errors);
         CheckConditions(entries, errors);
         foreach (ServiceEntry entry in entries)
@@ -145,10 +145,13 @@ public static class BootPlanBuilder
         }
     }
 
-    private static ServicePolicy BuildPolicy(ServiceRule[] grants, ServiceEntry[] services, List<PlanError> errors)
+    private static ServicePolicy BuildPolicy(ImageDeclaration image, ServiceEntry[] services, List<PlanError> errors)
     {
+        ServiceRule[] grants = image.Grants;
         foreach (ServiceRule grant in grants)
         {
+            if (!image.IsDevelopment && grant.Contracts.Contains(ServiceRule.AllContracts))
+                errors.Add(new(PlanError.DevelopmentOnly, $"The grant for {grant.Id} has Contracts = [\"{ServiceRule.AllContracts}\"], which is every contract with every permission. Only an image with [assembly: DevelopmentImage] can have it."));
             if (!Array.Exists(services, service => service.Id == grant.Id)) Add($"There is a grant for '{grant.Id}', which is not in the image.");
             else if (grant.FindProblem() is { } problem) Add($"The grant for {grant.Id} is not valid: {problem}");
             foreach (string device in grant.Devices.Select(static device => ServiceRule.Split(device, ServiceRule.AccessSeparator).Name).Distinct())
@@ -184,8 +187,8 @@ public static class BootPlanBuilder
 
     private static void CheckContracts(BootPlan plan, List<PlanError> errors)
     {
-        var offers = SystemContracts.All.Select(static contract => (Provider: SystemContracts.Provider, Contract: contract))
-            .Concat(plan.Services.SelectMany(static service => service.Manifest.Provides, static (service, contract) => (Provider: service.Id, Contract: contract))).ToArray();
+        // No service can take the name of a contract for developers, also where System does not offer it.
+        (string Provider, ProvidedContract Contract)[] offers = [.. (plan with { IsDevelopment = true }).GetContracts()];
         foreach (var same in offers.GroupBy(static offer => (offer.Contract.Contract, offer.Contract.Version.Major)).Where(static same => same.Count() > 1))
             errors.Add(new(PlanError.TwoProviders, $"{string.Join(" and ", same.Select(static offer => offer.Provider))} offer the same contract {same.Key.Contract} {same.Key.Major}."));
 
@@ -201,7 +204,7 @@ public static class BootPlanBuilder
                 }
                 else if (!request.IsOptional)
                 {
-                    string others = string.Join(" and ", offers.Where(offer => offer.Contract.Contract == request.Contract).Select(static offer => $"{offer.Provider} offers {offer.Contract.Version}"));
+                    string others = string.Join(" and ", plan.GetContracts().Where(offer => offer.Contract.Contract == request.Contract).Select(static offer => $"{offer.Provider} offers {offer.Contract.Version}"));
                     errors.Add(others.Length > 0
                         ? new(PlanError.WrongVersion, $"{client.Id} needs {request.Contract} {request.Version}, and {others}.")
                         : new(PlanError.NoProvider, $"{client.Id} uses {request.Contract} {request.Version}, and no service offers it."));
@@ -255,13 +258,20 @@ public static class BootPlanBuilder
     private static void CheckRights(BootPlan plan, ServiceManifest service, ServiceRule rule, List<PlanError> errors)
     {
         ServiceRights rights = ServiceRights.Compute(plan, service, rule);
+        if (service.Use.AllContracts && !rule.Contracts.Contains(ServiceRule.AllContracts)) Add("all contracts", $"Contracts = [\"{ServiceRule.AllContracts}\"]");
         foreach (ContractRequest request in service.Use.Contracts)
         {
             // An error of its own, or an optional contract that nobody offers.
-            if (plan.FindProvider(request.Contract, request.Version.Major, out _) is null) continue;
+            if (plan.FindProvider(request.Contract, request.Version.Major, out ProvidedContract? provided) is null) continue;
             ContractRight? right = Array.Find(rights.Contracts, right => right.Contract == request.Contract && right.Major == request.Version.Major);
             if (right is null) Add($"the contract {request.Contract}", $"Contracts = [\"{request.Contract}\"]");
-            foreach (string permission in request.Permissions.Except(right?.Permissions ?? request.Permissions)) Add($"the permission {permission} of {request.Contract}", $"Contracts = [\"{request.Contract}{ServiceRule.PermissionSeparator}{permission}\"]");
+            foreach (string permission in request.Permissions.Except(right?.Permissions ?? request.Permissions))
+            {
+                if (!plan.IsDevelopment && provided!.Permissions.GetValueOrDefault(permission) == PermissionLevel.Development)
+                    errors.Add(new(PlanError.DevelopmentOnly, $"{service.Id} asks for the permission {permission} of {request.Contract}, which is for developers. Only an image with [assembly: DevelopmentImage] can grant it."));
+                else
+                    Add($"the permission {permission} of {request.Contract}", $"Contracts = [\"{request.Contract}{ServiceRule.PermissionSeparator}{permission}\"]");
+            }
         }
         foreach (DeviceRequest request in service.Use.Devices)
         {

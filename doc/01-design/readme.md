@@ -1,6 +1,6 @@
 # Melody — V1 Architecture & Design
 
-**Melody** is an experimental C#/.NET 11 OS on a prebuilt Linux 7.3 kernel. `XenoAtom.Melody` is the project/library name. The V1 architecture documented here is implemented across the 19-project solution (`XenoAtom.Linux`, `XenoAtom.Linux.CodeGen`, `XenoAtom.Melody`, `XenoAtom.Melody.Bootstrap`, `XenoAtom.Melody.Graphics`, `XenoAtom.Melody.System`, `XenoAtom.Melody.DemoApp`, `XenoAtom.Melody.Builder`, `XenoAtom.Qmp`, `XenoAtom.Qmp.McpServer`, and their 9 test suites), passes CI on `ubuntu-latest`, and is verified live on Alpine Linux `v3.25` (`7.3.10-0-lts`, `Mesa 26.3.2`, `LLVM 23.1.6`, `Vulkan 1.4.360`) under QEMU 11.2.0 (`Lavapipe/DRM` 1280×720 scanout, plug-and-play coldplug + QMP hotplug, Melody Installer GPT + ext4, layered `XenoAtom.Melody.App` shared framework, and confined `DemoApp` execution). Remaining open gates and future enhancements are tracked in [07](07-open-questions.md).
+**Melody** is an experimental C#/.NET 11 OS on a prebuilt Linux 7.3 kernel. `XenoAtom.Melody` is the project/library name. The V1 architecture documented here is implemented in the projects of [`src`](../../src) (the [table of components](01-architecture.md) says what each one does), passes CI on `ubuntu-latest`, and is verified live on Alpine Linux `v3.25` (`7.3.10-0-lts`, `Mesa 26.3.2`, `LLVM 23.1.6`, `Vulkan 1.4.360`) under QEMU 11.2.0 (`Lavapipe/DRM` 1280×720 scanout, plug-and-play coldplug + QMP hotplug, Melody Installer GPT + ext4, layered `XenoAtom.Melody.App` shared framework, and confined `DemoApp` execution). Remaining open gates and future enhancements are tracked in [07](07-open-questions.md).
 
 ## Design Contract
 
@@ -19,13 +19,13 @@ flowchart TB
     BOOT["NativeAOT /init: boot, generation supervision, rescue console"]
     CORE["Melody.System: broker, services, display, input (/melody/bin/gen-id)"]
     APPS["Confined framework-dependent .NET apps (/melody/apps/id)"]
-    HOST["C# Builder + QMP/MCP on dev host"]
+    HOST["C# Builder and the command melody on the PC"]
     FEED --> BOOT
     RT --> CORE
     RT --> APPS
     BOOT --> CORE --> APPS
-    HOST -->|"QEMU / serial / dev channel"| BOOT
-    HOST <-->|"Screenshots, input, telemetry"| CORE
+    HOST -->|"QEMU, console"| BOOT
+    HOST <-->|"Contracts, deployments"| CORE
 ```
 
 ## V1 Scope

@@ -25,6 +25,8 @@ using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Builder.Runtime;
 using XenoAtom.Melody.Builder.Substrate;
+using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Storage;
 using XenoAtom.UnixTools;
 using XenoAtom.UnixTools.Erofs;
@@ -97,14 +99,13 @@ public sealed class MelodyDevOptions
     /// <summary>Gets or sets the loopback serial console port on Windows. Defaults to 4445.</summary>
     public int SerialPort { get; set; } = 4445;
 
-    /// <summary>Gets or sets the loopback Melody dev-channel port on Windows. Defaults to 4446.</summary>
-    public int DevChannelPort { get; set; } = 4446;
-
-    /// <summary>Gets or sets the loopback port on Windows for calls from tests to the services, or <see langword="null"/> for none.</summary>
-    public int? RpcPort { get; set; }
-
     /// <summary>Gets or sets what the VM reaches. Defaults to <see cref="VmNetwork.Full"/>.</summary>
     public VmNetwork Network { get; set; } = VmNetwork.Full;
+
+    /// <summary>
+    /// Gets or sets the name of the VM for the command <c>melody</c> and in its network. By default, it is <c>melody-vm</c>, or <c>melody-vm-2</c> and so on while another VM has this name.
+    /// </summary>
+    public string? MachineName { get; set; }
 
     /// <summary>
     /// Gets or sets an optional raw disk image path to attach via <c>virtio-blk-pci</c>.
@@ -139,7 +140,7 @@ public sealed class MelodyDevOptions
 
     /// <summary>
     /// Gets or sets whether to configure the built image for standard bare-metal mode (<c>melody.mode=standard</c>,
-    /// generation prefix <c>os</c>, dev channel disabled) instead of <c>melody.mode=dev</c>.
+    /// generation prefix <c>os</c>, no access from a PC) instead of <c>melody.mode=dev</c>.
     /// </summary>
     public bool StandardMode { get; set; }
 
@@ -193,7 +194,7 @@ public sealed class MelodyDevOptions
 
     /// <summary>
     /// Gets or sets the project that says which services the image contains and what they may do. It can extend another image, which it references.
-    /// Defaults to <c>src/XenoAtom.Melody.Image</c>.
+    /// Defaults to <c>src/XenoAtom.Melody.Image.Development</c>, or to <c>src/XenoAtom.Melody.Image</c> with <see cref="StandardMode"/>.
     /// </summary>
     public string? ImageProjectPath { get; set; }
 }
@@ -248,8 +249,11 @@ public static class MelodyDevOrchestrator
 {
     private const string DevGenerationPrefix = "dev";
 
+    /// <summary>How long a VM has to switch itself off. A service has 15 seconds for its end.</summary>
+    private static readonly TimeSpan MaxShutdown = TimeSpan.FromSeconds(20);
+
     // Only an image for a real machine is without them.
-    private const string DevArguments = "melody.mode=dev melody.dev_channel=1 melody.name=melody-vm";
+    private const string DevArguments = $"melody.mode=dev melody.name={DevMachine.DefaultName}";
 
     /// <summary>
     /// The Alpine packages of the small <c>initramfs.cpio.zst</c>: only what the NativeAOT <c>/init</c> needs until it has mounted the
@@ -289,7 +293,9 @@ public static class MelodyDevOrchestrator
     /// <param name="output">Standard output writer for status and live guest serial console output.</param>
     /// <param name="error">Standard error writer.</param>
     /// <param name="logger">Logger instance.</param>
-    /// <param name="cancellationToken">Cancellation token (for example Ctrl+C).</param>
+    /// <param name="cancellationToken">
+    /// Ends the build at once. When the VM runs already, it is switched off with its power button, so that its services end in order. The next Ctrl+C, or 20 seconds, cut its power.
+    /// </param>
     /// <returns>Process exit code (<c>0</c> on success).</returns>
     public static async Task<int> RunAsync(
         MelodyDevOptions options,
@@ -331,7 +337,12 @@ public static class MelodyDevOrchestrator
             return 0;
         }
 
-        var launch = await PrepareLaunchAsync(options, image, output, error, logger, cancellationToken).ConfigureAwait(false);
+        // Only a development image lets this PC in, and only over a network card.
+        using DevMachine? machine = options.StandardMode || options.Network == VmNetwork.None
+            ? null
+            : DevMachine.Pair(options.MachineName, ResolveVmStateDirectory(options, QemuProfileOptions.DetectCurrentHostPlatform()), new DeviceStore(), PcKey.LoadOrCreate());
+        if (machine is not null) options.MachineName = machine.Name;
+        var launch = await PrepareLaunchAsync(options, image, output, error, logger, cancellationToken, profile => machine?.Configure(profile)).ConfigureAwait(false);
         if (launch is null)
         {
             return 1;
@@ -342,40 +353,65 @@ public static class MelodyDevOrchestrator
         output.WriteLine($"  QEMU:        {plan.ExecutablePath}");
         output.WriteLine($"  QMP:         {plan.QmpEndpoint}");
         output.WriteLine($"  Serial:      {plan.SerialEndpoint} (log: {plan.SerialLogPath})");
-        if (plan.DevChannelEndpoint is not null)
-        {
-            output.WriteLine($"  Dev channel: {plan.DevChannelEndpoint}");
-        }
-        output.WriteLine("Press Ctrl+C or close the QEMU window to stop.");
+        output.WriteLine(machine is null
+            ? "  Machine:     the command melody does not reach it"
+            : $"  Machine:     {machine.Name}, for example: melody services --device {machine.Name}");
+        output.WriteLine("Press Ctrl+C to switch it off. To close the QEMU window cuts its power.");
         output.WriteLine(new string('-', 72));
 
         await using var runner = new QemuRunner(plan) { FirmwareTemplate = launch.Firmware };
         runner.Start(
             onStandardOutput: line => output.WriteLine($"[qemu] {line}"),
             onStandardError: line => error.WriteLine($"[qemu] {line}"));
+        VirtualMachine? vm = runner.ProcessId is { } processId ? DevMachine.Describe(plan, processId) : null;
+        if (vm is not null) machine?.Save(vm);
 
-        using var serialCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        // It also shows how the VM ends.
+        using var serialCts = new CancellationTokenSource();
         var serialTask = StreamSerialConsoleAsync(plan.SerialEndpoint, output, serialCts.Token);
+        var exitCode = await WaitForEndAsync(runner, vm, output, cancellationToken).ConfigureAwait(false);
+        serialCts.CancelAfter(TimeSpan.FromSeconds(1)); // Until then, it shows the last lines.
         try
         {
-            var exitCode = await runner.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-            serialCts.Cancel();
-            try
-            {
-                await serialTask.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-
-            return exitCode;
+            await serialTask.ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            serialCts.Cancel();
-            await runner.StopAsync().ConfigureAwait(false);
-            return 0;
         }
+
+        return exitCode;
+    }
+
+    private static async Task<int> WaitForEndAsync(QemuRunner runner, VirtualMachine? vm, TextWriter output, CancellationToken cancellationToken)
+    {
+        // This token would cut the power.
+        var ended = runner.WaitForExitAsync(CancellationToken.None);
+        try
+        {
+            return await ended.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            output.WriteLine("The VM switches itself off. Press Ctrl+C again to cut its power.");
+        }
+
+        using var again = new CancellationTokenSource();
+        ConsoleCancelEventHandler onKey = (_, key) => { key.Cancel = true; again.Cancel(); };
+        Console.CancelKeyPress += onKey;
+        try
+        {
+            if (vm is null || await vm.SwitchOffAsync(MaxShutdown, again.Token).ConfigureAwait(false)) return 0;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            Console.CancelKeyPress -= onKey;
+        }
+        output.WriteLine("The power of the VM is cut.");
+        await runner.StopAsync().ConfigureAwait(false);
+        return 0;
     }
 
     /// <summary>
@@ -508,12 +544,9 @@ public static class MelodyDevOrchestrator
             DisplayWidth = options.DisplayWidth,
             DisplayHeight = options.DisplayHeight,
             Network = options.Network,
-            EnableDevChannel = !options.StandardMode,
             AttachDiskAsUsb = options.AttachDiskAsUsb,
             QmpPort = options.QmpPort,
             SerialPort = options.SerialPort,
-            DevChannelPort = options.DevChannelPort,
-            RpcPort = options.RpcPort,
             UseQmpMonitorObject = QemuProfileBuilder.ProbeQmpMonitorObjectSupport(qemuPath),
         };
         QemuUefiFirmware? firmware = null;
@@ -577,6 +610,7 @@ public static class MelodyDevOrchestrator
             qemuOptions.OsImagePath = effectiveOsImage;
             qemuOptions.DiskImagePath = diskPath;
             qemuOptions.QuietKernel = !options.VerboseKernel;
+            if (options.MachineName is { } name && name != DevMachine.DefaultName) extraCmdline += $" melody.name={name}"; // The last one counts.
             qemuOptions.ExtraKernelCommandLine = AppendExtraKernelArguments(extraCmdline, options);
         }
 
@@ -682,7 +716,7 @@ public static class MelodyDevOrchestrator
         }
 
         // First, because a mistake in the path is found in a second.
-        var images = await ImageProject.ReadAsync(options.ImageProjectPath ?? ImageProject.GetDefaultPath(repoRoot), options.ArtifactsDirectory, cancellationToken).ConfigureAwait(false);
+        var images = await ImageProject.ReadAsync(options.ImageProjectPath ?? ImageProject.GetDefaultPath(repoRoot, isDevelopment: !options.StandardMode), options.ArtifactsDirectory, cancellationToken).ConfigureAwait(false);
 
         // 1. Cross-build NativeAOT Stage 1 (/init) and Stage 2 CoreCLR assemblies
         var bootstrapProject = Path.Combine(repoRoot, "src", "XenoAtom.Melody.Bootstrap", "XenoAtom.Melody.Bootstrap.csproj");
@@ -1045,7 +1079,7 @@ public static class MelodyDevOrchestrator
     /// <summary>
     /// Packs the prebuilt managed Melody OS layer into <paramref name="initramfs"/>:
     /// <list type="bullet">
-    /// <item><c>/usr/dotnet/</c> runtime subset (<c>dotnet</c>, <c>host/</c>, <c>shared/Microsoft.NETCore.App/</c>).</item>
+    /// <item><c>/usr/dotnet/</c> runtime subset (<c>dotnet</c>, <c>host/</c>, <c>shared/Microsoft.NETCore.App/</c>, and <c>shared/Microsoft.AspNetCore.App/</c> when a service needs it).</item>
     /// <item>Content-addressed layered shared framework <c>/usr/dotnet/shared/XenoAtom.Melody.App/&lt;ver&gt;/</c>.</item>
     /// <item>Content-addressed Stage 2 host <c>/melody/bin/gen-&lt;prefix&gt;-&lt;hash8&gt;/</c> with <c>rollForward: Disable</c>, its services, <c>boot-plan.json</c>, <c>policy.json</c> and <c>generation-manifest.json</c>. It is the only one in an image.</item>
     /// <item>Distributed framework-dependent <c>/melody/apps/melody.demo/</c> with <c>melody-app.json</c>.</item>
@@ -1083,7 +1117,8 @@ public static class MelodyDevOrchestrator
         ArgumentNullException.ThrowIfNull(logger);
 
         logger.Info($"Packing .NET {sdkVersion} runtime ({sdkRid}) into /usr/dotnet/...");
-        var runtimeFiles = PackDotNetRuntimeFromSdkTarball(sdkTarballPath, initramfs);
+        var needsAspNetCore = services.Plan.Services.Any(service => ModuleFiles.UsesAspNetCore(services.Directories[service.Id], service.Manifest.Entry));
+        var runtimeFiles = PackDotNetRuntimeFromSdkTarball(sdkTarballPath, initramfs, needsAspNetCore);
         logger.Info($"Packed {runtimeFiles} .NET runtime file(s) into /usr/dotnet/.");
 
         var sharedFramework = MelodySharedFrameworkPacker.PackSharedFramework(
@@ -1112,7 +1147,7 @@ public static class MelodyDevOrchestrator
         return (generationId, sharedFramework);
     }
 
-    internal static int PackDotNetRuntimeFromSdkTarball(string sdkTarballPath, InitramfsBuilder initramfs)
+    internal static int PackDotNetRuntimeFromSdkTarball(string sdkTarballPath, InitramfsBuilder initramfs, bool includeAspNetCore)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sdkTarballPath);
         ArgumentNullException.ThrowIfNull(initramfs);
@@ -1131,7 +1166,7 @@ public static class MelodyDevOrchestrator
             Overwrite = true,
             AllowAbsoluteSymlinks = false,
             MaxTotalBytes = long.MaxValue,
-            EntryFilter = static path =>
+            EntryFilter = path =>
             {
                 const string prefix = "/usr/dotnet/";
                 if (!path.StartsWith(prefix, StringComparison.Ordinal))
@@ -1139,7 +1174,7 @@ public static class MelodyDevOrchestrator
                     return false;
                 }
 
-                return ShouldIncludeDotNetRuntimeEntry(path[prefix.Length..]);
+                return ShouldIncludeDotNetRuntimeEntry(path[prefix.Length..], includeAspNetCore);
             },
         });
 
@@ -1177,7 +1212,7 @@ public static class MelodyDevOrchestrator
         return count;
     }
 
-    internal static bool ShouldIncludeDotNetRuntimeEntry(string relativePath)
+    private static bool ShouldIncludeDotNetRuntimeEntry(string relativePath, bool includeAspNetCore)
     {
         if (string.IsNullOrEmpty(relativePath))
         {
@@ -1188,8 +1223,11 @@ public static class MelodyDevOrchestrator
                string.Equals(relativePath, "host", StringComparison.Ordinal) ||
                relativePath.StartsWith("host/", StringComparison.Ordinal) ||
                string.Equals(relativePath, "shared", StringComparison.Ordinal) ||
-               string.Equals(relativePath, "shared/Microsoft.NETCore.App", StringComparison.Ordinal) ||
-               relativePath.StartsWith("shared/Microsoft.NETCore.App/", StringComparison.Ordinal);
+               IsFramework("Microsoft.NETCore.App") ||
+               (includeAspNetCore && IsFramework(ModuleFiles.AspNetCoreFramework));
+
+        bool IsFramework(string name) =>
+            relativePath.StartsWith($"shared/{name}", StringComparison.Ordinal) && (relativePath.Length == "shared/".Length + name.Length || relativePath["shared/".Length + name.Length] == '/');
     }
 
     private static byte[] ReadGuestFile(UnixInMemoryFileSystem fs, string path)

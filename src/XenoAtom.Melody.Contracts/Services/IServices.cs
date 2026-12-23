@@ -35,6 +35,12 @@ public interface IServices
     [Idempotent]
     Task<BootTrace> GetBootTraceAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>Gets the contracts of the machine. Each provider describes its own ones: every connection answers <c>rpc.discover</c>.</summary>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>The contracts, sorted by their name.</returns>
+    [Idempotent]
+    Task<ContractInfo[]> ListContractsAsync(CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Starts a service, also one that has failed too often, and waits until it is ready. It does nothing when the service runs. The call fails with
     /// <see cref="ServicesErrorCodes.StartFailed"/> and the reason when the service does not start.
@@ -96,7 +102,8 @@ public interface IServices
 
     /// <summary>
     /// Stops all services and starts a generation of this image, without a restart of the machine. Its earlier failures do not count any more. When it does not work, the last one
-    /// that worked starts again. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when the machine does not have the generation.
+    /// that worked starts again. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when the machine does not have the generation, and with
+    /// <see cref="JsonRpcErrorCodes.WrongState"/> when it was deployed and no PC has confirmed it.
     /// </summary>
     /// <param name="generation">The id of the generation, or <see langword="null"/> for the last one that worked. In the setup and the rescue mode, it is the one that the machine would start after a restart.</param>
     /// <param name="cancellationToken">Has no effect after the services have begun to stop.</param>
@@ -143,7 +150,7 @@ public enum ServiceState
 /// <param name="State">What it does now.</param>
 /// <param name="Since">When this state began.</param>
 /// <param name="ProcessId">Its process, or <see langword="null"/> when there is none.</param>
-/// <param name="Restarts">How often it was started again after a failure, since the machine started.</param>
+/// <param name="Restarts">How often it was started again after a failure, since the machine started or the service got another version.</param>
 public sealed record ServiceStatus(string Id, string Version, ServiceState State, DateTimeOffset Since, int? ProcessId, int Restarts);
 
 /// <summary>Why a service runs or does not run.</summary>
@@ -170,6 +177,13 @@ public sealed record BootTrace(string Target, ServiceTrace[] Services);
 /// <param name="Ready">When it was ready, or <see langword="null"/>.</param>
 public sealed record ServiceTrace(string Service, string Reason, string RequestedBy, long Requested, long? Started, long? Ready);
 
+/// <summary>A contract that a service of the machine offers.</summary>
+/// <param name="Name">The name, such as <c>melody.time</c>.</param>
+/// <param name="Version">The version, such as <c>1.2</c>.</param>
+/// <param name="Provider">The id of the service, or <c>melody.system</c>.</param>
+/// <param name="Permissions">The permissions that some of its methods need.</param>
+public sealed record ContractInfo(string Name, string Version, string Provider, string[] Permissions);
+
 /// <summary>A setting of a service.</summary>
 /// <param name="Name">The name.</param>
 /// <param name="Value">The value that counts, or <see langword="null"/> when nobody sets one. It is never a secret.</param>
@@ -183,5 +197,6 @@ public sealed record ServiceSetting(string Name, string? Value, string Source, s
 [JsonSerializable(typeof(ServiceStatus[]))]
 [JsonSerializable(typeof(ServiceExplanation))]
 [JsonSerializable(typeof(BootTrace))]
+[JsonSerializable(typeof(ContractInfo[]))]
 [JsonSerializable(typeof(ServiceSetting[]))]
 public sealed partial class ServicesJson : JsonSerializerContext;

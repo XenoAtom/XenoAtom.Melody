@@ -22,6 +22,10 @@ public sealed record BootPlan
     /// <summary>Gets the format of the file.</summary>
     public int Format { get; init; } = KnownFormat;
 
+    /// <summary>Gets whether this is a development image. Only then does System offer <see cref="SystemContracts.Development"/>.</summary>
+    [JsonPropertyName("development")]
+    public bool IsDevelopment { get; init; }
+
     /// <summary>Gets the time of the source of the image: of its last commit, or what the build says with <c>SOURCE_DATE_EPOCH</c>. No machine with this image is at an earlier time. It is 1970 when nobody knows it.</summary>
     public DateTimeOffset ImageTime { get; init => field = value > DateTimeOffset.UnixEpoch ? value : DateTimeOffset.UnixEpoch; } = DateTimeOffset.UnixEpoch;
 
@@ -61,14 +65,29 @@ public sealed record BootPlan
     /// <returns>The id of the service, <see cref="SystemContracts.Provider"/>, or <see langword="null"/> when nobody offers it.</returns>
     public string? FindProvider(string contract, int major, out ProvidedContract? provided)
     {
-        if ((provided = Array.Find(SystemContracts.All, IsMatch)) is not null) return SystemContracts.Provider;
+        foreach ((string provider, ProvidedContract offered) in GetContracts())
+        {
+            if (offered.Contract != contract || offered.Version.Major != major) continue;
+            provided = offered;
+            return provider;
+        }
+        provided = null;
+        return null;
+    }
+
+    /// <summary>Gets all contracts of the machine, those of System first.</summary>
+    /// <returns>Each contract with the id of the service that offers it, or <see cref="SystemContracts.Provider"/>.</returns>
+    public IEnumerable<(string Provider, ProvidedContract Contract)> GetContracts()
+    {
+        foreach (ProvidedContract contract in SystemContracts.All) yield return (SystemContracts.Provider, contract);
+        if (IsDevelopment)
+        {
+            foreach (ProvidedContract contract in SystemContracts.Development) yield return (SystemContracts.Provider, contract);
+        }
         foreach (ServiceEntry service in Services)
         {
-            if ((provided = Array.Find(service.Manifest.Provides, IsMatch)) is not null) return service.Id;
+            foreach (ProvidedContract contract in service.Manifest.Provides) yield return (service.Id, contract);
         }
-        return null;
-
-        bool IsMatch(ProvidedContract candidate) => candidate.Contract == contract && candidate.Version.Major == major;
     }
 
     private string? FindProblem()
@@ -140,7 +159,7 @@ public static class SystemContracts
     /// <summary>The id of System as the provider of contracts.</summary>
     public const string Provider = "melody.system";
 
-    /// <summary>Gets the contracts. They have no hash, because no <c>service.json</c> describes them.</summary>
+    /// <summary>Gets the contracts of each image. They have no hash, because no <c>service.json</c> describes them.</summary>
     public static ProvidedContract[] All { get; } =
     [
         new()
@@ -149,6 +168,25 @@ public static class SystemContracts
             Version = new(1, 0),
             Hash = string.Empty,
             Permissions = new(StringComparer.Ordinal) { ["control"] = PermissionLevel.Restricted, ["power"] = PermissionLevel.Restricted },
+        },
+    ];
+
+    /// <summary>Gets the contracts that only a development image has besides.</summary>
+    public static ProvidedContract[] Development { get; } =
+    [
+        new()
+        {
+            Contract = "melody.deploy",
+            Version = new(1, 0),
+            Hash = string.Empty,
+            Permissions = new(StringComparer.Ordinal) { ["deploy"] = PermissionLevel.Development },
+        },
+        new()
+        {
+            Contract = "melody.selfhost",
+            Version = new(1, 0),
+            Hash = string.Empty,
+            Permissions = new(StringComparer.Ordinal) { ["change"] = PermissionLevel.Development },
         },
     ];
 }

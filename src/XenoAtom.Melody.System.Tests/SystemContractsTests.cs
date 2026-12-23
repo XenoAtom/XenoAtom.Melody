@@ -14,14 +14,43 @@ public sealed class SystemContractsTests
 {
     /// <summary>The build of the image has no <c>service.json</c> of System. It trusts this list.</summary>
     [TestMethod]
-    public void List_IsWhatTheContractsSay()
+    public void Lists_AreWhatTheContractsSay()
     {
-        Type[] contracts = [typeof(IServices)];
-        Assert.HasCount(contracts.Length, SystemContracts.All);
+        AssertList(SystemContracts.All, typeof(IServices));
+        AssertList(SystemContracts.Development, typeof(IDeploy), typeof(ISelfHost));
+    }
+
+    /// <summary>Whoever deploys can replace System, so each method needs the permission.</summary>
+    [TestMethod]
+    [DataRow(typeof(IDeploy))]
+    [DataRow(typeof(ISelfHost))]
+    public void ContractForDevelopers_HasNoFreeMethod(Type type)
+    {
+        foreach (MethodInfo method in type.GetMethods()) Assert.AreEqual(PermissionLevel.Development, method.GetCustomAttribute<RequiresPermissionAttribute>()?.Level, method.Name);
+    }
+
+    /// <summary>
+    /// After a lost connection, the library calls an idempotent method again without telling the caller. So such a stream begins with the whole state. One that gives items would give the first ones twice.
+    /// </summary>
+    [TestMethod]
+    public void OnlyAStreamOfWholeStates_IsRepeated()
+    {
+        string[] repeated =
+        [
+            .. typeof(IServices).Assembly.GetTypes().Where(static type => type.IsDefined(typeof(MelodyContractAttribute))).SelectMany(static type => type.GetMethods())
+                .Where(static method => method.IsDefined(typeof(IdempotentAttribute)) && method.ReturnType.IsGenericType && method.ReturnType.GetGenericTypeDefinition() == typeof(IAsyncEnumerable<>))
+                .Select(static method => $"{method.DeclaringType!.Name}.{method.Name}").Order(StringComparer.Ordinal),
+        ];
+        Assert.AreSequenceEqual(["ICrash.WatchAsync", "IDeploy.WatchAsync", "IDevices.WatchAsync", "INetwork.WatchStateAsync", "IServices.WatchAsync", "IStorage.WatchDisksAsync", "ITime.WatchStateAsync"], repeated);
+    }
+
+    private static void AssertList(ProvidedContract[] list, params Type[] contracts)
+    {
+        Assert.HasCount(contracts.Length, list);
         foreach (Type type in contracts)
         {
             var contract = type.GetCustomAttribute<MelodyContractAttribute>()!;
-            ProvidedContract provided = SystemContracts.All.Single(item => item.Contract == contract.Name);
+            ProvidedContract provided = list.Single(item => item.Contract == contract.Name);
             Assert.AreEqual(new ContractVersion(contract.Version, contract.Minor), provided.Version);
             string[] permissions =
             [

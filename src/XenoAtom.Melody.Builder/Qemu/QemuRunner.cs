@@ -379,11 +379,6 @@ public sealed class QemuRunner : IAsyncDisposable, IDisposable
         if (_stateLock is null) return;
         TryDeleteSocketFile(_plan.QmpEndpoint);
         TryDeleteSocketFile(_plan.SerialEndpoint);
-        if (_plan.DevChannelEndpoint is not null)
-        {
-            TryDeleteSocketFile(_plan.DevChannelEndpoint);
-        }
-        if (_plan.RpcEndpoint is not null) TryDeleteSocketFile(_plan.RpcEndpoint);
     }
 
     private void TryDeleteSocketFile(string endpoint)

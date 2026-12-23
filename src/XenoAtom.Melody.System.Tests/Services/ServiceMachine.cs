@@ -31,7 +31,7 @@ internal abstract class ServiceMachine<T> : IAsyncDisposable where T : class
         ServiceEntry[] services = hasService ? [service, ManagerHarness.Service("test.app")] : [ManagerHarness.Service("test.app")];
         Plan = new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget() }, Services = services };
         Harness = new ManagerHarness(Plan, new FixedRandom(0.5));
-        Broker = new ConnectionBroker(Plan, Harness.Manager, Sockets, Harness.Time);
+        Broker = new ConnectionBroker(Harness.Manager, Sockets, Harness.Time);
         Harness.Launcher.Created = process => process.OnAccept = Accept;
     }
 

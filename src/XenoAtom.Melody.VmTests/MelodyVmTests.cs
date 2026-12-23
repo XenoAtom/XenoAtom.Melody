@@ -5,6 +5,9 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using XenoAtom.JsonRpc;
+using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Remote;
 
 namespace XenoAtom.Melody.VmTests;
 
@@ -21,18 +24,20 @@ public sealed class MelodyVmTests : VmTest
         using var other = new TcpListener(IPAddress.Loopback, 0);
         other.Start();
         var attempts = 0;
+        var portCount = 0;
 
         await using var vm = await MelodyVm.StartAsync(new()
         {
             FindPorts = count =>
             {
+                portCount = count;
                 var ports = MelodyVm.FindFreePorts(count);
-                if (++attempts <= count) ports[attempts - 1] = ((IPEndPoint)other.LocalEndpoint).Port;
+                if (++attempts <= count) ports[^attempts] = ((IPEndPoint)other.LocalEndpoint).Port;
                 return ports;
             },
         });
 
-        Assert.AreEqual(5, attempts, "Each of the four ports was taken once.");
+        Assert.AreEqual(portCount + 1, attempts, "Each port was taken once.");
         await vm.Console.WaitForAsync("Melody OS Stage 1 PID 1 starting");
     }
 
@@ -77,7 +82,6 @@ public sealed class MelodyVmTests : VmTest
     [TestMethod]
     public async Task Does_not_talk_to_another_program_after_the_end_of_QEMU()
     {
-        if (!OperatingSystem.IsWindows()) Assert.Inconclusive("QEMU has ports only on Windows, and sockets with a path elsewhere.");
         await using var vm = await MelodyVm.StartAsync(new());
         using (var qemu = Process.GetProcessById(vm.ProcessId!.Value))
         {
@@ -85,8 +89,8 @@ public sealed class MelodyVmTests : VmTest
             await qemu.WaitForExitAsync();
         }
 
-        // Windows gives the port back a moment later. When somebody else gets it first, the result must be the same.
-        using var other = new TcpListener(IPEndPoint.Parse(vm.DevChannelEndpoint));
+        // The operating system gives the port back a moment later. When somebody else gets it first, the result must be the same.
+        using var other = new TcpListener(IPAddress.Loopback, vm.GetPort(KnownDevice.DefaultPort));
         for (var attempt = 0; attempt < 50 && !other.Server.IsBound; attempt++)
         {
             try
@@ -99,7 +103,7 @@ public sealed class MelodyVmTests : VmTest
             }
         }
 
-        var failure = await Assert.ThrowsExactlyAsync<AssertFailedException>(vm.InspectAsync);
+        var failure = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => vm.Open<IServices>().ListAsync());
         Assert.Contains("QEMU has ended", failure.Message);
         Assert.Contains(vm.SerialLogPath, failure.Message);
     }

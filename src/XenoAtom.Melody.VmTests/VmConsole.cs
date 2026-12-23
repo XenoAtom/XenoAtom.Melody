@@ -133,8 +133,13 @@ public sealed class VmConsole : IAsyncDisposable
     /// </summary>
     internal void ThrowIfEnded()
     {
-        if (_settings.WhyEnded() is { } reason) throw Fail(reason);
+        if (DescribeEnd() is { } end) throw new AssertFailedException(end);
     }
+
+    /// <summary>
+    /// Returns why QEMU has ended, with the end of the console, or <see langword="null"/> while it runs.
+    /// </summary>
+    internal string? DescribeEnd() => _settings.WhyEnded() is { } reason ? Describe(reason) : null;
 
     /// <summary>
     /// Returns the end of the console for the message of a failure.
@@ -177,7 +182,9 @@ public sealed class VmConsole : IAsyncDisposable
         }
     }
 
-    private AssertFailedException Fail(string reason) => new($"{reason}{Environment.NewLine}{LastLines()}");
+    private AssertFailedException Fail(string reason) => new(Describe(reason));
+
+    private string Describe(string reason) => $"{reason}{Environment.NewLine}{LastLines()}";
 
     private async Task TypeAsync(string text, CancellationToken cancellationToken)
     {

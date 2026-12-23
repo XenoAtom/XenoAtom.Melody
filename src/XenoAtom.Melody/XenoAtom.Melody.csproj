@@ -12,19 +12,10 @@
 
   <PropertyGroup>
     <Description>An experimental modern operating system built with C# and .NET on top of Linux</Description>
-    <Copyright>Alexandre Mutel</Copyright>
-    <NeutralLanguage>en-US</NeutralLanguage>
-    <Authors>Alexandre Mutel</Authors>
     <PackageTags>melody;os;linux;capabilities;ipc</PackageTags>
     <PackageReadmeFile>readme.md</PackageReadmeFile>
     <PackageIcon>XenoAtom.Melody.png</PackageIcon>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <PackageProjectUrl>https://github.com/XenoAtom/XenoAtom.Melody</PackageProjectUrl>
-    <PackageLicenseExpression>BSD-2-Clause</PackageLicenseExpression>
-    <!--Add support for sourcelink-->
-    <PublishRepositoryUrl>true</PublishRepositoryUrl>
-    <IncludeSymbols>true</IncludeSymbols>
-    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
 
   <ItemGroup>
@@ -39,10 +30,12 @@
     <InternalsVisibleTo Include="XenoAtom.Melody.Bootstrap.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.CrashService" />
     <InternalsVisibleTo Include="XenoAtom.Melody.CrashService.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.DevlinkService" />
     <InternalsVisibleTo Include="XenoAtom.Melody.LogService" />
     <InternalsVisibleTo Include="XenoAtom.Melody.LogService.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.DevicesService" />
     <InternalsVisibleTo Include="XenoAtom.Melody.DevicesService.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.Remote" />
     <InternalsVisibleTo Include="XenoAtom.Melody.Services.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.StorageService" />
     <InternalsVisibleTo Include="XenoAtom.Melody.StorageService.Tests" />

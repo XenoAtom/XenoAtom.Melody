@@ -1,0 +1,294 @@
+# 04 — Developing From the PC
+
+You write a service on your PC, and it runs on a machine with Melody seconds after its build: without a new image and without a restart. The command `melody` does it, and it also shows what happens on the machine.
+
+> [!WARNING]
+> This access is full control of the machine. Only a development image has it, and only for the one PC that the machine is paired with. See [Who Gets In](#who-gets-in).
+
+## In Ten Minutes
+
+This path leads from an empty folder to a service that runs in a virtual machine. You need the .NET 11 SDK and the sources of Melody, because no package is published yet.
+
+### 1. Start a machine
+
+In the folder of Melody:
+
+```sh
+dotnet run --project src/XenoAtom.Melody.Builder -- dev
+```
+
+It builds an image, starts it in QEMU, and pairs the machine with your PC. When it shows the name of the machine, leave it running and use another terminal for the rest:
+
+```
+  Machine:     melody-vm, for example: melody services --device melody-vm
+```
+
+Ctrl+C switches the machine off in order, as its power button does. Press it twice to cut the power.
+
+### 2. Get the command
+
+Pack Melody into a folder, and install the command from there. This example has the folder of Melody and a new folder `hello` side by side:
+
+```sh
+dotnet pack Melody/src -c Release -o hello/feed
+cd hello
+```
+
+`hello/nuget.config` names the folder with the packages:
+
+```xml
+<configuration>
+  <packageSources>
+    <add key="melody" value="feed" />
+  </packageSources>
+</configuration>
+```
+
+```sh
+dotnet tool install XenoAtom.Melody.Tool --tool-path tools --prerelease
+```
+
+The command is `tools/melody`. Add the folder `tools` to your `PATH` to call it `melody`, as this guide does:
+
+```
+> melody devices
+MACHINE    TYPE  STATUS  ADDRESS          VERSION            USED BY
+melody-vm  VM    Online  127.0.0.1:60996  0.0.0-alpha.0.158
+```
+
+When exactly one machine runs, you never have to name it. Otherwise, add `--device <name>`.
+
+### 3. Write a service
+
+Two files in `hello/Hello`. The version of the SDK is the one in the names of the packages in `feed`, here `0.0.0-alpha.0.158`. `Hello.csproj`:
+
+```xml
+<Project Sdk="XenoAtom.Melody.Sdk/0.0.0-alpha.0.158">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>MelodyService</OutputType>
+  </PropertyGroup>
+</Project>
+```
+
+`Program.cs`, with the contract, the service and its start in one file:
+
+```csharp
+using System.Text.Json.Serialization;
+
+return await MelodyHost.RunAsync<HelloService>(args);
+
+[MelodyContract("sample.hello", 1, Json = typeof(HelloJson))]
+public interface IHello
+{
+    /// <summary>Greets somebody.</summary>
+    [Idempotent]
+    Task<string> GreetAsync(string name, CancellationToken cancellationToken = default);
+}
+
+[JsonSerializable(typeof(string))]
+public sealed partial class HelloJson : JsonSerializerContext;
+
+[MelodyService("sample.hello", Start = ServiceStart.Boot)]
+internal sealed class HelloService(ServiceContext context) : IHello
+{
+    public Task<string> GreetAsync(string name, CancellationToken cancellationToken)
+    {
+        context.Log.Info($"Greeting {name}.");
+        return Task.FromResult($"Hello {name}!");
+    }
+}
+```
+
+[Writing a Service in C#](01-writing-a-service.md) explains each part, and how a test runs the service on the PC.
+
+### 4. Run it
+
+In `hello/Hello`:
+
+```sh
+dotnet run --device melody-vm
+```
+
+It builds the service, deploys it, and shows its messages:
+
+```
+07:54:10.608 INFO  melody.system  Deployment 1 of sample.hello by ada on WORKSTATION begins.
+07:54:10.835 INFO  melody.system  sample.hello is ready (pid 742).
+```
+
+Call it from another terminal. No client is needed, because a service describes its own contracts:
+
+```
+> melody contracts sample.hello
+sample.hello 1.0
+
+sample.hello/greet(name: string) -> string
+  Greets somebody.
+
+> echo '{ "name": "PC" }' | melody call sample.hello/greet -
+"Hello PC!"
+```
+
+The dash reads the parameters from the standard input. They can also be on the command line, but each shell has its own rules for quotes.
+
+Ctrl+C ends `dotnet run` and removes the service from the machine. Without `--device`, `dotnet run` takes the machine that runs, and asks when there are several.
+
+### 5. Change it
+
+Let the service say `Good morning`, then:
+
+```sh
+dotnet build
+melody deploy bin/Debug/net11.0
+```
+
+```
+  checking
+  stopping
+  starting
+sample.hello was ready after 0.30 s.
+  watching
+sample.hello is deployed.
+The image has no grant for it, so it runs only until the next start of the machine. To keep it, add to the image:
+  [assembly: Grant("sample.hello", Uid = 990)]
+```
+
+Unlike `dotnet run`, `melody deploy` returns, and the new version stays until the machine starts again. `melody undeploy sample.hello` removes it at once.
+
+### 6. Break it
+
+This version cannot start:
+
+```csharp
+internal sealed class HelloService(ServiceContext context) : IHello, IServiceStart
+{
+    public Task StartAsync(CancellationToken cancellationToken) => throw new InvalidOperationException("There is no greeting.");
+```
+
+```
+> melody deploy bin/Debug/net11.0
+The deployment of sample.hello failed. There is no greeting.
+07:54:22.025 FATAL sample.hello  The service cannot start.
+    System.InvalidOperationException: There is no greeting.
+       at HelloService.StartAsync(CancellationToken cancellationToken) in C:\hello\Hello\Program.cs:line 19
+```
+
+The version from before answers again. `melody services why sample.hello` shows what runs now.
+
+## What a Deployment Does
+
+System runs the new version from memory, in place of the installed one. In the end, the new version works (`Done`), or the one from before is back (`Undone`, with the reason). In two cases the one from before is not back: it does not start any more either, or the process of the new one cannot be ended. The reason says so, and a restart of the machine brings the installed version back.
+
+| What happens | Result |
+| :--- | :--- |
+| The new version is ready within 10 s, and works for 3 s more | Done |
+| It does not start, or fails within the 3 s | Undone. The result has the reason, the last messages and the crash report |
+| It is `melody.network` or `melody.devlink`, which the PC needs to reach the machine | The PC has to confirm over a new connection within 30 s, which `melody` does by itself. Otherwise, it is undone |
+| The PC sleeps, or somebody pulls the cable | The deployment goes on without the PC, by the same rules |
+| Somebody else deploys at the same time | The second one fails at once and names the first one |
+| The machine starts again | The installed version runs. A deployed service is gone |
+
+- **Only what has changed is sent.** The machine keeps the files that it has got, and knows each one by its hash.
+- **After the build, it takes about a second.** In a VM on a PC with 32 logical processors, a changed service answered 0.5 to 1.0 s after the call of deploy, and all 8 services of a [new System](#a-new-system) were ready after 1.5 s. While the PC ran other tests as well, it was up to 2.0 s and 2.8 s.
+- **A service that the image does not know** gets what its class asks for. `melody deploy` prints the line that gives it a place in the image, as [above](#5-change-it). [Grants](02-service-manager.md#grants) explains it.
+- **In the rescue mode**, nothing can be deployed. `melody logs` and `melody crashes` work there.
+
+## A New System
+
+System itself, with all services of the image, is replaced in the same way. In the sources of Melody:
+
+```
+> melody deploy --system
+Generation 'dev-1b2c55b8' with the framework 0.1.0-g09b7442f (50 files, 12.6 MiB): C:\Melody\out\deploy
+  checking
+  starting
+dev-1b2c55b8 was ready after 1.41 s.
+  waiting for the PC
+dev-1b2c55b8 is deployed.
+```
+
+It builds a new [generation](../01-design/02-boot-and-self-hosting.md#generations-and-recovery) and sends what has changed. The machine does not start again: PID 1 ends the old System and starts the new one. The PC confirms it as soon as all services run. When the new System crashes, is not ready in time, or is not confirmed, the one from before comes back. On a machine with a persistent disk, a new System that has worked for 30 s after that also stays after a restart.
+
+A change of PID 1, of the kernel or of a package of Alpine needs a new image.
+
+## Look at the Machine
+
+| Command | Shows or does |
+| :--- | :--- |
+| `melody devices` | The machines that this PC knows, and what does not work on them |
+| `melody services` | What all services do |
+| `melody services why <service>` | Why a service runs or does not run, with its last messages and its last crash |
+| `melody services log <service>` | The messages of one service |
+| `melody services start\|stop\|restart <service>` | |
+| `melody services settings <service>`, `melody services set <service> <setting> <value>` | The [settings](02-service-manager.md#settings), and where each value comes from |
+| `melody logs` | The messages of everything. `-f` goes on, `-n 500` gives more, `--level warning` leaves out the rest, and `--boot -1` shows the start before this one |
+| `melody crashes`, `melody crashes <crash>` | All crashes, or the report of one with its C# stacks |
+| `melody boot` | When each service was asked for, started and ready |
+| `melody contracts`, `melody contracts <contract>` | All contracts, or the methods of one |
+| `melody call <contract>/<method>` | Calls any method. Of a stream, it shows the first 10 values |
+| `melody power off\|reboot` | Stops all services first |
+| `melody vm start\|stop\|reset\|console` | A virtual machine of this PC. `stop` cuts the power only when the machine does not end within 20 seconds. `console` also works when the machine does not answer |
+
+- `--json` gives the data instead of a text.
+- A command that changes something claims the machine for 10 minutes. Meanwhile, the commands of somebody else fail and name the owner. `melody release` ends your claim early, and `--force` takes the machine over from somebody else.
+- `melody <command> --help` has all options.
+
+## For an Agent
+
+`melody mcp` is an MCP server with the same actions. An agent gets it with this configuration:
+
+```json
+{
+  "mcpServers": {
+    "melody": { "command": "melody", "args": ["mcp"] }
+  }
+}
+```
+
+It also has the screen, the keyboard and the pointer of a virtual machine. [QMP and MCP](../01-design/06-build-qemu-and-mcp.md#qmp-and-mcp) lists the tools.
+
+## From a Test or a Program
+
+The package `XenoAtom.Melody.Remote` is what `melody` itself uses. `MelodyDevice` opens a contract on the machine like a service does, and has a method for each command:
+
+```csharp
+using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Remote;
+
+await using MelodyDevice device = await MelodyDevice.ConnectAsync();   // The machine that runs, or the one with this name
+
+DeploymentState result = await device.DeployAsync("bin/Debug/net11.0");
+if (result.Result != DeploymentResult.Done) throw new InvalidOperationException(result.Error);
+
+await foreach (ServiceStatus[] services in device.Open<IServices>().WatchAsync()) Console.WriteLine(services.Length);
+```
+
+- After a lost connection, the next call opens a new one.
+- A `MelodyDeviceException` has a `NextStep`: what the person at the PC can do.
+- For a contract without its C# interface, there are `DescribeAsync` and `CallAsync`.
+- The [boot tests](../01-design/06-build-qemu-and-mcp.md#boot-tests) of Melody use it as `vm.Device`.
+
+## Who Gets In
+
+The PC and the machine have a key each, and each one knows the public key of the other. Nobody else gets as far as sending a request.
+
+- **A virtual machine** of `dev` is paired when it starts. Its port is only open on the PC itself.
+- **The key of the PC** is in `%LOCALAPPDATA%\XenoAtom.Melody`, or in `~/.local/share/XenoAtom.Melody` on Linux, beside the list of the machines. `MELODY_HOME` names another folder. Whoever has this key has your machines, so do not copy it.
+- **An image for a release** has no such access. The template `XenoAtom.Melody.Image` leaves it out, and the build of an image that grants it without `[DevelopmentImage]` fails.
+
+[Access From the PC](../01-design/04-capabilities-and-security.md#access-from-the-pc) has the rules in detail.
+
+## When It Does Not Work
+
+Each error says what to do next. These are the usual ones:
+
+| Message | What to do |
+| :--- | :--- |
+| `This PC knows no machine.` | Start one with `dev`, as [above](#1-start-a-machine) |
+| `melody-vm does not answer at 127.0.0.1:…` | It takes some seconds after its start. After that, `melody vm console` shows how far it got |
+| `… does not let this PC in. It is paired with another key …` | The PC has got a new key since the machine started, for example because its folder was deleted. End `dev` and start it again |
+| `No service of this machine offers this contract in this version.` | `melody contracts` lists what it offers. `melody services why <service>` tells why the service does not run |
+| `melody-vm is used by …, who has claimed it for 7 more minutes.` | Wait, or ask them for `melody release`. Add `--force` when nobody works with it any more |
+| `… has failed`, and it starts again and again | `melody services why <service>`, then `melody crashes` |
+| The installed version is back, although the deployment was done | The machine has started again: `melody logs --boot -1` has the messages of the time before. Or a deployed `melody.network` or `melody.devlink` has failed later. The installed one then returns by itself, because no PC could reach the machine |

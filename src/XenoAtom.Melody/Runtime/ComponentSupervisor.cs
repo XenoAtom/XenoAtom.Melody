@@ -35,7 +35,7 @@ public static class EnvironmentAllowlist
             "DOTNET_SKIP_FIRST_TIME_EXPERIENCE" or "DOTNET_NOLOGO" or "DOTNET_EnableWriteXorExecute" or
             "DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER" or "MSBUILDDISABLENODEREUSE" or
             "DOTNET_EnableCrashReportOnly" or "DOTNET_CrashReportRootPath" or "DOTNET_CrashReportTimeoutSeconds" or
-            "MELODY_GENERATION" or "MELODY_COMPONENT" or SystemLink.EnvironmentVariable or LogServiceWriter.SocketEnvironmentVariable or "MELODY_DEV_CHANNEL" or "MELODY_BOOT_MODE" or
+            "MELODY_GENERATION" or "MELODY_COMPONENT" or SystemLink.EnvironmentVariable or LogServiceWriter.SocketEnvironmentVariable or "MELODY_BOOT_MODE" or
             BootTarget.TargetVariable or BootTarget.DiskVariable or BootTarget.ReasonVariable or
             "MELODY_BOOT_ID"); // A component sees no /proc/sys, where the id of the boot is.
     }
@@ -657,7 +657,7 @@ public sealed class ComponentLaunchSpec
     /// The last two paths are reserved: specify them here, not as directory grants. At the same path rights add up,
     /// but a grant with <see cref="ResolvedDirectoryGrant.NoCrossMount"/> excludes submounts.
     /// </summary>
-    public IReadOnlyList<string> ReadOnlyRuntimePaths { get; init; } = ["/usr/dotnet", .. RuntimeDependencies];
+    public IReadOnlyList<string> ReadOnlyRuntimePaths { get; init; } = ["/usr/dotnet", MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, .. RuntimeDependencies];
 
     internal static IReadOnlyList<string> RuntimeDependencies { get; } =
     [

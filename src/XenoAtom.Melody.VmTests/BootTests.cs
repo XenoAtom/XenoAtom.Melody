@@ -2,7 +2,11 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text;
 using System.Text.RegularExpressions;
+using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
@@ -30,15 +34,64 @@ public sealed partial class BootTests : VmTest
         var generation = (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value;
 
         if ((await VmImage.Default).GenerationId is { } built) Assert.AreEqual(built, generation);
-        var state = await vm.InspectAsync();
-        Assert.AreEqual(generation, state.Generation);
+        Assert.AreEqual(generation, (await vm.Open<IDevlink>().GetDeviceAsync()).Generation);
         var screenshot = await vm.ScreenshotAsync();
         Assert.IsGreaterThan(1, screenshot.ColorCount, "The screen shows nothing.");
         AssertNameAndSetting(await vm.LogsAsync());
+        await RetryAsync("the demo app", async _ =>
+        {
+            string[] lines = [.. (await vm.LogsAsync()).Split('\n').Where(static line => line.Contains("demo", StringComparison.OrdinalIgnoreCase))];
+            return (lines.Any(static line => line.Contains("DemoApp verification completed: PASS", StringComparison.Ordinal)), string.Join('\n', lines));
+        });
 
         await vm.ResetAsync();
         Assert.AreEqual(generation, (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value);
         Assert.HasCount(2, vm.Console.Text.Split("Starting the setup mode"), "The second boot does not need it.");
+    }
+
+    /// <summary>
+    /// Ctrl+C in <c>dev</c> is no power cut, not even while the machine still starts: its log would miss the last messages, and the start would count as a failed one.
+    /// Without a network, the machine is not paired with this PC. It works all the same.
+    /// </summary>
+    [TestMethod]
+    [DataRow("Spawned Stage 2")]
+    [DataRow("Confirmed active generation")]
+    public async Task The_end_of_dev_switches_the_machine_off(string pressAt)
+    {
+        VmImage image = await VmImage.Default;
+        await VmRun.Current.Slots.WaitAsync(isLongTest: false, TestContext.CancellationToken);
+        try
+        {
+            int[] ports = MelodyVm.FindFreePorts(2);
+            MelodyDevOptions options = VmRun.Current.CreateOptions(Path.GetDirectoryName(image.Files.KernelPath)!);
+            options.NoBuild = true;
+            options.Network = VmNetwork.None;
+            options.ExtraKernelArguments = "melody.confirm_sec=1";
+            options.VmStateDirectory = Path.Combine(VmTestFolder.Current.Path, "vm-dev");
+            (options.QmpPort, options.SerialPort) = (ports[0], ports[1]);
+
+            using var key = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
+            var lines = new ConcurrentQueue<string>();
+            long pressed = 0;
+            await using var output = new LineWriter(line =>
+            {
+                lines.Enqueue(line);
+                if (pressed != 0 || !line.Contains(pressAt, StringComparison.Ordinal)) return;
+                pressed = Stopwatch.GetTimestamp();
+                key.Cancel();
+            });
+            int exitCode = await MelodyDevOrchestrator.RunAsync(options, static (_, _, _, _, _, _, _) => throw new InvalidOperationException("It builds nothing."), output, output, VmRun.Log, key.Token);
+
+            TestContext.WriteLine($"The machine was off {Stopwatch.GetElapsedTime(pressed).TotalSeconds:0.0} s after the key.\n{string.Join('\n', lines)}");
+            Assert.AreEqual(0, exitCode);
+            string text = string.Join('\n', lines);
+            foreach (string expected in (string[])[pressAt, "The VM switches itself off.", "The power button was pressed.", "All services stop."]) Assert.Contains(expected, text);
+            Assert.DoesNotContain("The power of the VM is cut.", text);
+        }
+        finally
+        {
+            VmRun.Current.Slots.Release();
+        }
     }
 
     [TestMethod]
@@ -76,22 +129,29 @@ public sealed partial class BootTests : VmTest
         Assert.Contains("The machine has no sources, so this generation stays.", await vm.LogsAsync());
 
         // No image has the sources and an SDK. The tests of SystemCompiler replace both.
-        var result = await vm.RebuildAsync();
+        ISelfHost selfHost = vm.Open<ISelfHost>();
+        RebuildResult result = await selfHost.RebuildAsync();
+        Assert.AreEqual((false, null, "The machine has no sources."), (result.Succeeded, result.Generation, result.Output));
+
+        var folder = Directory.CreateDirectory(Path.Combine(vm.Folder, "sources", "XenoAtom.Melody.System")).Parent!.FullName;
+        await File.WriteAllTextAsync(Path.Combine(folder, "XenoAtom.Melody.System", "XenoAtom.Melody.System.csproj"), "<Project />");
+        Assert.AreEqual(1, await vm.Device.SendSourcesAsync(folder));
+        Assert.AreEqual(0, await vm.Device.SendSourcesAsync(folder), "The machine has them now.");
+        result = await selfHost.RebuildAsync();
         Assert.IsFalse(result.Succeeded);
-        Assert.AreEqual("The machine has no sources.", result.Output);
-        Assert.AreEqual(generation, (await vm.InspectAsync()).Generation);
-        Assert.Contains("The sources were not compiled: The machine has no sources.", await vm.LogsAsync(warningsOnly: true));
+        Assert.Contains("/usr/dotnet", result.Output);
+        Assert.AreEqual(generation, (await vm.Device.GetStatusAsync()).Generation);
+        Assert.Contains("The sources were not compiled: ", await vm.LogsAsync(warningsOnly: true));
     }
 
     [TestMethod]
     public async Task Melody_boots_without_a_network_card()
     {
         await using var vm = await MelodyVm.StartAsync(new() { Network = VmNetwork.None });
+        // Nobody reaches this machine, so the console has to tell it. The generation counts as working without a network.
+        await vm.Console.WaitForAsync("melody.network is ready");
         await vm.Console.WaitForAsync(ConfirmedGeneration());
         await Assert.ThrowsExactlyAsync<QmpCommandException>(() => vm.SetCableAsync(false));
-        NetworkState network = await RetryAsync("the state of the network", async cancellationToken => (true, await vm.Open<INetwork>().GetStateAsync(cancellationToken)));
-        Assert.IsFalse(network.IsOnline);
-        Assert.IsEmpty(network.Cards);
     }
 
     [TestMethod]
@@ -134,6 +194,14 @@ public sealed partial class BootTests : VmTest
 
         await using var again = await MelodyVm.StartAsync(new() { Disk = disk });
         CollectionAssert.AreEqual(new[] { crash }, await again.Open<ICrash>().ListAsync());
+    }
+
+    // Gives each line that a command shows.
+    private sealed class LineWriter(Action<string> onLine) : TextWriter
+    {
+        public override Encoding Encoding => Encoding.UTF8;
+
+        public override void WriteLine(string? line) => onLine(line ?? "");
     }
 
     // The kernel shows the text that PID 1 and System read from /proc/cmdline.

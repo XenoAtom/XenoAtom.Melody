@@ -1,0 +1,59 @@
+<Project>
+  <!--
+    `dotnet run` for a service. It asks the first target for the machines, builds the service, and starts what the second one gives: `melody run`, which deploys the service and shows its messages.
+
+    Only a service imports this file. `dotnet run` and `dotnet test` ask for a device as soon as the first target exists, so the tests of a service must not have it.
+  -->
+  <PropertyGroup>
+    <!-- The command of the .NET tool XenoAtom.Melody.Tool, or the path of a melody.dll. Inside of the repository of Melody it is the one that was built there. -->
+    <_MelodyToolOutput>$(MelodySourcePath)XenoAtom.Melody.Tool\bin\$(Configuration)\net11.0\melody.dll</_MelodyToolOutput>
+    <MelodyTool Condition="'$(MelodyTool)' == '' and '$(MelodySourcePath)' != ''">$([MSBuild]::NormalizePath('$(_MelodyToolOutput)'))</MelodyTool>
+    <MelodyTool Condition="'$(MelodyTool)' == ''">melody</MelodyTool>
+    <_MelodyToolIsAssembly Condition="$(MelodyTool.EndsWith('.dll'))">true</_MelodyToolIsAssembly>
+  </PropertyGroup>
+
+  <Target Name="FindMelodyTool">
+    <Error Condition="'$(_MelodyToolIsAssembly)' == 'true' and !Exists('$(MelodyTool)')"
+           Text="The command melody was not built: $(MelodyTool) does not exist. Build it with 'dotnet build $(MelodySourcePath)XenoAtom.Melody.Tool -c $(Configuration)'." />
+    <PropertyGroup>
+      <_MelodyToolCommand>&quot;$(MelodyTool)&quot;</_MelodyToolCommand>
+      <_MelodyToolCommand Condition="'$(_MelodyToolIsAssembly)' == 'true'">dotnet exec $(_MelodyToolCommand)</_MelodyToolCommand>
+    </PropertyGroup>
+  </Target>
+
+  <!-- Each line is one machine: its name, type, status and description. -->
+  <Target Name="ComputeAvailableDevices" DependsOnTargets="FindMelodyTool" Returns="@(Devices)">
+    <Exec Command="$(_MelodyToolCommand) devices --msbuild" ConsoleToMSBuild="true" EchoOff="true" StandardOutputImportance="low" StandardErrorImportance="low" IgnoreExitCode="true">
+      <Output TaskParameter="ConsoleOutput" ItemName="_MelodyOutput" />
+      <Output TaskParameter="ExitCode" PropertyName="_MelodyExitCode" />
+    </Exec>
+    <!-- What the shells of Windows and Linux give for a command that they do not find. -->
+    <Error Condition="'$(_MelodyExitCode)' == '9009' or '$(_MelodyExitCode)' == '127'" Text="The command '$(MelodyTool)' does not exist. Install it with 'dotnet tool install --global XenoAtom.Melody.Tool'." />
+    <Error Condition="'$(_MelodyExitCode)' != '0'" Text="The machines with Melody are not known. '$(MelodyTool) devices' says: @(_MelodyOutput, ' ')" />
+    <!-- MSBuild gives the lines of the error stream too, which are for a person. -->
+    <ItemGroup>
+      <_MelodyDevice Include="@(_MelodyOutput)" Condition="$([System.String]::Copy('%(_MelodyOutput.Identity)').Split('|').Length) == 4" />
+    </ItemGroup>
+    <Error Condition="'@(_MelodyDevice)' == ''" Text="This PC knows no machine with Melody. 'melody devices' tells how to get one." />
+    <ItemGroup>
+      <Devices Include="$([System.String]::Copy('%(_MelodyDevice.Identity)').Split('|')[0])">
+        <Type>$([System.String]::Copy('%(_MelodyDevice.Identity)').Split('|')[1])</Type>
+        <Status>$([System.String]::Copy('%(_MelodyDevice.Identity)').Split('|')[2])</Status>
+        <Description>$([System.String]::Copy('%(_MelodyDevice.Identity)').Split('|')[3])</Description>
+      </Devices>
+    </ItemGroup>
+  </Target>
+
+  <!-- In the place of the empty one of .NET. The argument is the assembly and not its folder, which would end with \ and so hide the quote after it. -->
+  <Target Name="ComputeRunArguments" DependsOnTargets="FindMelodyTool">
+    <PropertyGroup>
+      <RunCommand>$(MelodyTool)</RunCommand>
+      <RunArguments>run &quot;$(TargetPath)&quot;</RunArguments>
+      <RunArguments Condition="'$(Device)' != ''">$(RunArguments) --device &quot;$(Device)&quot;</RunArguments>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(_MelodyToolIsAssembly)' == 'true'">
+      <RunCommand>dotnet</RunCommand>
+      <RunArguments>exec &quot;$(MelodyTool)&quot; $(RunArguments)</RunArguments>
+    </PropertyGroup>
+  </Target>
+</Project>

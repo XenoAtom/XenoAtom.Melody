@@ -98,7 +98,7 @@ public static class InitramfsFeatureCatalog
                 ]),
             new(
                 "virtio",
-                "Virtio PCI/MMIO transport, block, SCSI, console, and RNG",
+                "Virtio PCI/MMIO transport, block, SCSI, console, and RNG, and the files that QEMU passes on, such as the pairing with a PC",
                 [
                     "kernel/drivers/virtio/virtio",
                     "kernel/drivers/virtio/virtio_ring*",
@@ -108,6 +108,7 @@ public static class InitramfsFeatureCatalog
                     "kernel/drivers/scsi/virtio_scsi*",
                     "kernel/drivers/char/virtio_console*",
                     "kernel/drivers/char/hw_random/virtio-rng*",
+                    "kernel/drivers/firmware/qemu_fw_cfg*",
                 ]),
             new(
                 "virtio-devices",

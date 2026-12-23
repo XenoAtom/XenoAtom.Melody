@@ -65,7 +65,7 @@ The project `Clock.Contracts.csproj`:
 </Project>
 ```
 
-The two imports are the SDK for services. It exists only inside of this repository for now, so put your three projects beside the clock, in `samples/<Name>/`: the paths in this guide are then the same. The namespaces `XenoAtom.Melody.Services`, `XenoAtom.JsonRpc` and `XenoAtom.Logging` need no `using` in a project with this SDK.
+The two imports are the SDK for services, inside of this repository. A project somewhere else takes it [from a package](#5-in-a-folder-of-your-own). To follow this guide, put your three projects beside the clock, in `samples/<Name>/`: the paths are then the same. The namespaces `XenoAtom.Melody.Services`, `XenoAtom.JsonRpc` and `XenoAtom.Logging` need no `using` in a project with this SDK.
 
 ### 2. The service
 
@@ -221,6 +221,35 @@ dotnet test samples/Clock/Clock.Tests
 - `version` is the `<Version>` of the project.
 - The permission `ask-time` is there because the code calls `AskTimeAsync`, which needs it. The build finds each such call, also in the libraries that the service brings along. So you neither forget a permission nor ask for too much.
 
+### 5. In a folder of your own
+
+Outside of this repository, the SDK is a package, and its name replaces the two imports. Its version is also in `$(MelodyPackageVersion)`, for the other packages of Melody:
+
+```xml
+<Project Sdk="XenoAtom.Melody.Sdk/1.0.0">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>MelodyService</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="XenoAtom.Melody.Contracts" Version="$(MelodyPackageVersion)" />
+  </ItemGroup>
+</Project>
+```
+
+| Package | Contains |
+| :--- | :--- |
+| `XenoAtom.Melody.Sdk` | The build of a service. It brings `XenoAtom.Melody.Services` and `XenoAtom.JsonRpc` along |
+| `XenoAtom.Melody.Contracts` | The contracts of the services of Melody, such as `INetwork` |
+| `XenoAtom.Melody.Services.Testing` | `TestMachine`, for the project with the tests |
+
+No package is published yet. `dotnet pack src -c Release -o <folder>` makes them, and the `nuget.config` of your project then names this folder as a source.
+
+### 6. On a machine
+
+`dotnet run --device melody-vm` builds the service and runs it on a machine, without a new image. [Developing From the PC](04-from-the-pc.md) shows the whole path.
+
 ## The Life of a Service
 
 | Moment | What happens |
@@ -275,6 +304,7 @@ The attributes of the class ask for the rest. A service gets nothing that it doe
 | `[UseProgram("mke2fs")]` | A program of the image, in `/sbin`. Start it with `System.Diagnostics.Process`: it has the rights of the service, but none of its connections. |
 | `[UseKernelRight(KernelRight.SetTime)]` | One privilege of the kernel |
 | `[UseSetting("servers", "…")]` | A value from outside: [settings](#settings) |
+| `[UseAllContracts]` | Every contract of the machine with every permission, for a service that passes the calls of others on. Only a development image can grant it. |
 | `[SetsCondition("clock.synchronized")]` | The service may set this condition with `context.SetConditionAsync` |
 | `[WaitFor("time.synchronized")]` | The service starts only when this condition is true. Rarely needed: a call to another service waits by itself. |
 | `[ServiceLimits(MemoryMiB = 64)]` | Also `Processes`, `CpuPercent` and `OpenFiles`. What is not set has the default of the image. |

@@ -9,9 +9,16 @@ namespace XenoAtom.Melody.SystemHost;
 /// <summary>Who opens connections: a process of a service, or System itself.</summary>
 /// <param name="id">The id of the service, for <see cref="ServiceCaller.Component"/>.</param>
 /// <param name="user">The id of its user.</param>
-/// <param name="contracts">The contracts that the image grants to it, or <see langword="null"/> for all of them with all their permissions. No service gets <see langword="null"/>.</param>
+/// <param name="contracts">The contracts that it can open, or <see langword="null"/> for all that the machine has then, with all their permissions.</param>
 internal sealed class BrokerClient(string id, uint user, ContractRight[]? contracts)
 {
+    /// <summary>Creates the client for a process of a service.</summary>
+    /// <param name="id">The id of the service.</param>
+    /// <param name="rights">What the image grants to it.</param>
+    internal BrokerClient(string id, ServiceRights rights) : this(id, rights.UserId, rights.AllContracts ? null : rights.Contracts)
+    {
+    }
+
     internal string Id => id;
 
     /// <summary>Gets whether it is System, which gives a provider what it needs before the other clients reach it. See <see cref="ConnectionBroker.HoldClients"/>.</summary>

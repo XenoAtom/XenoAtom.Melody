@@ -3,17 +3,17 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using XenoAtom.JsonRpc;
 using XenoAtom.Logging;
+using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Devices;
-using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>
-/// The operation <c>update</c> of the development channel: it writes the copy of the system that does not run, from another disk, and
-/// orders its trial. The restart follows when the answer was sent.
+/// Writes the copy of the system that does not run, from another disk, and orders its trial at the next start of the machine.
 /// </summary>
 internal static class SystemUpdate
 {
@@ -39,16 +39,17 @@ internal static class SystemUpdate
     /// <param name="diskPath">The disk with the new version, such as <c>/dev/vdb</c>.</param>
     /// <param name="extraArguments">Kernel parameters to add to those of the new version, or <see langword="null"/>.</param>
     /// <param name="cancellationToken">Ends the update. The machine then starts the copy that runs.</param>
-    /// <returns>What happened. A failure is also in the log.</returns>
-    public static async Task<GuestUpdateResult> RunAsync(BootConfig config, string generationId, string diskPath, string? extraArguments, CancellationToken cancellationToken)
+    /// <returns>What was written.</returns>
+    /// <exception cref="JsonRpcException">There is no update, for the reason in the message. A failure while it is written is also in the log.</exception>
+    public static async Task<DiskUpdate> RunAsync(BootConfig config, string generationId, string diskPath, string? extraArguments, CancellationToken cancellationToken)
     {
-        if (config.Copy is not { } current) return new GuestUpdateResult(false, "The boot loader did not start this system, so there is no other copy to write.");
+        if (config.Copy is not { } current) throw Refuse("The boot loader did not start this system, so there is no other copy to write.");
         try
         {
             IReadOnlyList<BlockDeviceInfo> disks = BlockDeviceDiscovery.EnumerateDisks();
             BlockDeviceInfo? disk = disks.FirstOrDefault(disk => disk.DevicePath == diskPath);
-            if (disk is null) return new GuestUpdateResult(false, $"There is no disk {diskPath}.");
-            if (disk == SystemCopies.FindDisk(disks, current.EspPartition)) return new GuestUpdateResult(false, $"This system was started from {diskPath}. An update needs another disk.");
+            if (disk is null) throw Refuse($"There is no disk {diskPath}.");
+            if (disk == SystemCopies.FindDisk(disks, current.EspPartition)) throw Refuse($"This system was started from {diskPath}. An update needs another disk.");
 
             GenerationStore generations = OpenGenerations();
             using SystemDiskSource source = SystemDiskSource.Open(disk, extraArguments);
@@ -60,7 +61,7 @@ internal static class SystemUpdate
             await copies.WriteOtherAsync(source, step => StepDoneAsync((int)step, step.ToString()), cancellationToken).ConfigureAwait(false);
             copies.StartOtherOnce();
             await StepDoneAsync(OrderStep, "Ordered").ConfigureAwait(false);
-            return new GuestUpdateResult(true, $"Copy {other} of the system has the generation '{source.Image.Generation}'. It starts next, on trial.");
+            return new DiskUpdate(other.ToString(), source.Image.Version, source.Image.Generation);
 
             async Task StepDoneAsync(int number, string name)
             {
@@ -68,10 +69,12 @@ internal static class SystemUpdate
                 await SystemTestCrash.StopUpdateAsync(config, generationId, number, cancellationToken).ConfigureAwait(false);
             }
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (exception is not (OperationCanceledException or JsonRpcException))
         {
             Log.Error(exception, "The update failed. This system stays the one that starts.");
-            return new GuestUpdateResult(false, exception.Message);
+            throw Refuse(exception.Message);
         }
     }
+
+    private static JsonRpcException Refuse(string reason) => new(JsonRpcErrorCodes.WrongState, reason);
 }

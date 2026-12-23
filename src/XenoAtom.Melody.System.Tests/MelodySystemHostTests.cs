@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text;
+using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Graphics;
 using XenoAtom.Melody.Graphics.Vulkan;
@@ -115,20 +116,6 @@ public sealed class MelodySystemHostTests
     }
 
     [TestMethod]
-    [DataRow("true")]
-    [DataRow("True")]
-    [DataRow("TRUE")]
-    [DataRow("yes")]
-    [DataRow(" 1")]
-    [DataRow("")]
-    public void DevChannelEnvironment_RequiresExactNumericOne(string value)
-    {
-        Assert.IsFalse(MelodySystemHost.ApplyBootEnvironment(new BootConfig(devChannelEnabled: true), value, null).DevChannelEnabled);
-        Assert.IsTrue(MelodySystemHost.ApplyBootEnvironment(new BootConfig(), "1", null).DevChannelEnabled);
-        Assert.IsTrue(MelodySystemHost.ApplyBootEnvironment(new BootConfig(devChannelEnabled: true), null, null).DevChannelEnabled);
-    }
-
-    [TestMethod]
     public void Ready_ComesAfterFirstFrameBrokerAndInput()
     {
         var swapchain = new TrackingSwapchain(LavapipeDrmSwapchain.CreateHeadlessSoftware(320, 200));
@@ -190,7 +177,7 @@ public sealed class MelodySystemHostTests
             using var host = new MelodySystemHost(new MelodySystemHostOptions
             {
                 PolicyFilePath = null,
-                BootConfig = new BootConfig(devChannelEnabled: false),
+                BootConfig = new BootConfig(),
                 SwapchainOverride = swapchain,
                 EnableLinuxInputDevices = false,
                 MaxFrames = 0,
@@ -230,7 +217,7 @@ public sealed class MelodySystemHostTests
         var host = new MelodySystemHost(new MelodySystemHostOptions
         {
             PolicyFilePath = null,
-            BootConfig = new BootConfig(devChannelEnabled: false),
+            BootConfig = new BootConfig(),
             SwapchainOverride = swapchain,
             EnableLinuxInputDevices = false,
             FrameInterval = TimeSpan.FromSeconds(30),
@@ -256,7 +243,7 @@ public sealed class MelodySystemHostTests
         using var host = new MelodySystemHost(new MelodySystemHostOptions
         {
             PolicyFilePath = null,
-            BootConfig = new BootConfig(devChannelEnabled: false),
+            BootConfig = new BootConfig(),
             SwapchainOverride = swapchain,
             OnReady = static () => throw new IOException("not ready"),
             EnableLinuxInputDevices = false,
@@ -280,7 +267,7 @@ public sealed class MelodySystemHostTests
         using var host = new MelodySystemHost(new MelodySystemHostOptions
         {
             GenerationId = generationId,
-            BootConfig = new BootConfig(mode: MelodyBootMode.Dev, devChannelEnabled: false),
+            BootConfig = new BootConfig(mode: MelodyBootMode.Dev),
             OnReady = () => ready++,
             PolicyFilePath = null,
             SwapchainOverride = swapchain,
@@ -316,11 +303,10 @@ public sealed class MelodySystemHostTests
         using var host = new MelodySystemHost(new MelodySystemHostOptions
         {
             GenerationId = "gen-interactive-1",
-            BootConfig = new BootConfig(mode: MelodyBootMode.Dev, devChannelEnabled: false),
+            BootConfig = new BootConfig(mode: MelodyBootMode.Dev),
             PolicyFilePath = null,
             SwapchainOverride = swapchain,
             EnableLinuxInputDevices = false,
-            ExitOnRebuildRequest = false,
         });
 
         host.Initialize();
@@ -390,13 +376,12 @@ public sealed class MelodySystemHostTests
             PolicyFilePath = null,
             SwapchainOverride = swapchain,
             EnableLinuxInputDevices = false,
-            ExitOnRebuildRequest = true,
-            RebuildExecutor = async (_, cancellationToken) =>
+            RebuildExecutor = async cancellationToken =>
             {
                 // The dashboard goes on meanwhile.
                 int frames = swapchain.PresentedFrames;
                 while (swapchain.PresentedFrames < frames + 3) await Task.Delay(1, cancellationToken);
-                return new GuestRebuildResult(succeeds, succeeds ? "gen-next" : "gen-rebuild-btn", 1, "output");
+                return new RebuildResult(succeeds, succeeds ? "gen-next" : null, TimeSpan.FromSeconds(1), "output");
             },
             FrameInterval = TimeSpan.FromMilliseconds(5),
         });
@@ -562,7 +547,7 @@ public sealed class MelodySystemHostTests
             using var host = new MelodySystemHost(new MelodySystemHostOptions
             {
                 GenerationId = "gen-selftest-click",
-                BootConfig = new BootConfig(mode: MelodyBootMode.Dev, devChannelEnabled: false),
+                BootConfig = new BootConfig(mode: MelodyBootMode.Dev),
                 PolicyFilePath = null,
                 SwapchainOverride = LavapipeDrmSwapchain.CreateHeadlessSoftware(width, height),
                 EnableLinuxInputDevices = false,
@@ -695,7 +680,7 @@ public sealed class MelodySystemHostTests
     }
 
     [TestMethod]
-    public async Task RebuildRequest_RejectedCleanlyInPrebuiltDevAndStandardModes()
+    public void RebuildRequest_RejectedCleanlyInPrebuiltDevAndStandardModes()
     {
         foreach (var mode in new[] { MelodyBootMode.Standard, MelodyBootMode.Dev })
         {
@@ -704,11 +689,10 @@ public sealed class MelodySystemHostTests
             using var host = new MelodySystemHost(new MelodySystemHostOptions
             {
                 GenerationId = "gen-no-rebuild-" + mode,
-                BootConfig = new BootConfig(mode: mode, devChannelEnabled: true),
+                BootConfig = new BootConfig(mode: mode),
                 PolicyFilePath = null,
                 SwapchainOverride = LavapipeDrmSwapchain.CreateHeadlessSoftware(width, height),
                 EnableLinuxInputDevices = false,
-                ExitOnRebuildRequest = true,
             });
 
             host.Initialize();
@@ -722,11 +706,6 @@ public sealed class MelodySystemHostTests
             host.EnqueueInputEvent(new MelodyInputEvent(MelodyInputEventKind.PointerButton, UsKeyMap.BtnLeft, KeyTransition.Release, KeyModifiers.None, null, rx, ry, 30));
             host.StepOnce();
             Assert.IsFalse(host.ShutdownToken.IsCancellationRequested, $"Mode {mode} must not end on REBUILD click.");
-
-            // Direct guest_rebuild RPC must also be rejected cleanly.
-            var rpcResult = await host.HandleGuestRebuildAsync(null, restartAfterBuild: true, CancellationToken.None);
-            Assert.IsFalse(rpcResult.Succeeded);
-            StringAssert.Contains(rpcResult.Output, "melody.mode=selfhost");
         }
     }
 
@@ -736,13 +715,11 @@ public sealed class MelodySystemHostTests
         BootConfig parsed = BootConfig.Parse("melody.name=kitchen melody.set=melody.time:servers=a melody.set=wrong melody.watchdog_sec=50 melody.test_crash=system-start,dev-1a2b3c4d " +
             "melody.recovery=1 efi_pstore.pstore_disable=1 melody.esp=01020304-0506-0708-090a-0b0c0d0e0f10 melody.copy=B,trial");
 
-        BootConfig applied = MelodySystemHost.ApplyBootEnvironment(parsed, envDevChannel: "1", envBootMode: "dev");
+        BootConfig applied = MelodySystemHost.ApplyBootEnvironment(parsed, envBootMode: "dev");
 
-        Assert.IsTrue(applied.DevChannelEnabled);
         Assert.AreEqual(MelodyBootMode.Dev, applied.Mode);
-        Assert.IsFalse(parsed.DevChannelEnabled);
         Assert.AreEqual(MelodyBootMode.Standard, parsed.Mode);
-        foreach (var property in typeof(BootConfig).GetProperties().Where(static property => property.Name is not (nameof(BootConfig.DevChannelEnabled) or nameof(BootConfig.Mode))))
+        foreach (var property in typeof(BootConfig).GetProperties().Where(static property => property.Name != nameof(BootConfig.Mode)))
         {
             Assert.AreEqual(property.GetValue(parsed), property.GetValue(applied), property.Name);
         }
@@ -754,13 +731,12 @@ public sealed class MelodySystemHostTests
         var baseCfg = BootConfig.Parse("melody.install=/dev/vda melody.install_force=1 melody.mode=standard");
         Assert.IsTrue(baseCfg.Prebuilt);
 
-        var applied = MelodySystemHost.ApplyBootEnvironment(baseCfg, envDevChannel: "1", envBootMode: "selfhost");
+        var applied = MelodySystemHost.ApplyBootEnvironment(baseCfg, envBootMode: "selfhost");
         Assert.AreEqual(MelodyBootMode.SelfHost, applied.Mode);
         Assert.IsFalse(applied.Prebuilt, "Switching to selfhost without explicit melody.prebuilt must derive Prebuilt=false.");
         Assert.IsTrue(applied.CanSelfHostRebuild);
         Assert.AreEqual("/dev/vda", applied.InstallTarget);
         Assert.IsTrue(applied.InstallForce);
-        Assert.IsTrue(applied.DevChannelEnabled);
     }
 
     private sealed class FakeSelfTestRunner(

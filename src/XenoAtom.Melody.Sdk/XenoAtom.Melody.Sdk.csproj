@@ -3,11 +3,20 @@
     <TargetFramework>netstandard2.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <RootNamespace>XenoAtom.Melody.Services.Build</RootNamespace>
-    <Description>MSBuild SDK for the services of Melody: Sdk/Sdk.props and Sdk/Sdk.targets, and the task that writes service.json</Description>
-    <Authors>Alexandre Mutel</Authors>
     <!-- The base class of the task would be ambiguous with System.Threading.Tasks.Task. -->
     <ImplicitUsings>disable</ImplicitUsings>
-    <IsPackable>false</IsPackable>
+    <IsPackable>true</IsPackable>
+    <!-- <Project Sdk="XenoAtom.Melody.Sdk/1.0.0"> finds it. It has no library for a program. -->
+    <PackageType>MSBuildSdk</PackageType>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <!-- NU5100: only MSBuild loads the assembly. -->
+    <NoWarn>$(NoWarn);NU5100</NoWarn>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <Description>MSBuild SDK for a service of Melody and for its contracts: it brings the library with its generator, writes what the service offers and asks for, and lets dotnet run deploy it</Description>
   </PropertyGroup>
 
   <ItemGroup>
@@ -15,12 +24,43 @@
     <PackageReference Include="Microsoft.Build.Utilities.Core" PrivateAssets="all" />
     <PackageReference Include="System.Reflection.Metadata" PrivateAssets="all" />
     <PackageReference Include="System.Text.Json" PrivateAssets="all" />
+    <PackageReference Include="MinVer">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
   </ItemGroup>
 
   <ItemGroup>
     <!-- The same source files as in System and the builder, which read what this task writes. -->
     <Compile Include="..\XenoAtom.Melody\Services\*.cs" LinkBase="Services" />
-    <None Include="Sdk\*" />
+    <None Include="Sdk\*" Pack="true" PackagePath="Sdk\" />
     <InternalsVisibleTo Include="XenoAtom.Melody.Sdk.Tests" />
   </ItemGroup>
+
+  <PropertyGroup>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);AddSdkFilesToPackage</TargetsForTfmSpecificContentInPackage>
+  </PropertyGroup>
+
+  <!-- The task, and the file from which Sdk.props knows that it is in a package: it has the versions of the packages that belong to this one. -->
+  <Target Name="AddSdkFilesToPackage" DependsOnTargets="MinVer">
+    <ItemGroup>
+      <_JsonRpcPackage Include="@(PackageVersion)" Condition="'%(Identity)' == 'XenoAtom.JsonRpc'" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_PackageProps>$(IntermediateOutputPath)Package.props</_PackageProps>
+      <_PackagePropsText>
+<![CDATA[<Project>
+  <PropertyGroup>
+    <MelodyPackageVersion>$(PackageVersion)</MelodyPackageVersion>
+    <MelodyJsonRpcVersion>@(_JsonRpcPackage->'%(Version)')</MelodyJsonRpcVersion>
+  </PropertyGroup>
+</Project>]]>
+      </_PackagePropsText>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_PackageProps)" Lines="$(_PackagePropsText.Trim())" Overwrite="true" />
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="$(_PackageProps)" PackagePath="Sdk" />
+      <TfmSpecificPackageFile Include="$(TargetPath)" PackagePath="tasks/netstandard2.0" />
+    </ItemGroup>
+  </Target>
 </Project>

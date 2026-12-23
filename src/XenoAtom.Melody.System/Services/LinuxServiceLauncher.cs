@@ -13,14 +13,12 @@ using XenoAtom.Melody.Services.Control;
 namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>What <see cref="LinuxServiceLauncher"/> knows about the machine.</summary>
-/// <param name="Plan">The services.</param>
-/// <param name="Policy">What the image grants to them.</param>
-/// <param name="ServiceSettings">The values of their settings.</param>
+
 /// <param name="Folder">The folder of the generation, to which the paths in the plan are relative.</param>
 /// <param name="GenerationId">The generation.</param>
 /// <param name="BootId">The number that the kernel gave to this boot.</param>
 /// <param name="IsDevelopment">Whether services should help to find mistakes.</param>
-internal sealed record LaunchSettings(BootPlan Plan, ServicePolicy Policy, ServiceSettings ServiceSettings, string Folder, string GenerationId, string BootId, bool IsDevelopment);
+internal sealed record LaunchSettings(string Folder, string GenerationId, string BootId, bool IsDevelopment);
 
 /// <summary>Starts each process of a service in a sandbox of its own, with exactly the rights that the image grants.</summary>
 internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSockets sockets) : IServiceLauncher
@@ -31,22 +29,24 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
     private ServiceLogs _logs = null!;
     private ServiceCrashes _crashes = null!;
     private KeptDescriptors _kept = null!;
+    private ServiceSettings _serviceSettings = null!;
 
     /// <summary>Tells the launcher to whom the processes talk. It must be called before the first start, and cannot be part of the constructor, because the manager needs the launcher.</summary>
-    internal void Attach(ServiceManager manager, ConnectionBroker broker, ServiceLogs logs, ServiceCrashes crashes, KeptDescriptors kept)
+    internal void Attach(ServiceManager manager, ConnectionBroker broker, ServiceLogs logs, ServiceCrashes crashes, KeptDescriptors kept, ServiceSettings serviceSettings)
     {
         _manager = manager;
         _broker = broker;
         _logs = logs;
         _crashes = crashes;
         _kept = kept;
+        _serviceSettings = serviceSettings;
     }
 
     /// <inheritdoc />
     public IServiceProcess Launch(ServiceEntry service, int attempt)
     {
-        ServiceRule rule = settings.Policy.Find(service.Id) ?? throw new InvalidOperationException($"The image has no grant for {service.Id}.");
-        ServiceRights rights = ServiceRights.Compute(settings.Plan, service.Manifest, rule);
+        ServiceRule rule = _manager.Policy.Find(service.Id) ?? throw new InvalidOperationException($"The image has no grant for {service.Id}.");
+        ServiceRights rights = ServiceRights.Compute(_manager.Plan, service.Manifest, rule);
         NamedDescriptor[] opened = [];
         ServiceLogs.ProcessLog? log = null;
         ServiceControl? control = null;
@@ -57,7 +57,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
             opened = [.. KernelRights.OpenDescriptors(rights.Kernel).Select(static item => new NamedDescriptor(item.Name, item.Descriptor))];
             log = _logs.Open(service);
             (IJsonRpcTransport own, controlEnd) = sockets.CreatePair(_manager.Loop, ServicePlatform.GetMaxAttachments(JsonRpcContract<IMelodySystem>.Info));
-            control = new ServiceControl(new BrokerClient(service.Id, rights.UserId, rights.Contracts), [.. opened.Select(static item => item.Name)], own, _manager, _broker, _kept);
+            control = new ServiceControl(new BrokerClient(service.Id, rights), [.. opened.Select(static item => item.Name)], own, _manager, _broker, _kept);
 
             // PID 1 waits for the log service, so that it stores the last messages of System. No other service may stay when System is gone. The number is always the same,
             // because then the start also removes what is left of the process before.
@@ -80,8 +80,8 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
             var info = new StartInfo(service.Id, service.Manifest.Version, settings.IsDevelopment, rights.State ? $"{_supervisor.StateRoot}/{service.Id}" : null,
                 [.. rights.Contracts.Select(static right => MelodyClient.GetWireName(right.Contract, right.Major))], [.. opened, .. _kept.Get(service.Id)])
             {
-                Settings = settings.ServiceSettings.Get(service.Id),
-                ImageTime = settings.Plan.ImageTime,
+                Settings = _serviceSettings.Get(service.Id),
+                ImageTime = _manager.Plan.ImageTime,
             };
             return new ServiceProcess(_manager.Loop, process, control, info, opened, log, _crashes);
         }

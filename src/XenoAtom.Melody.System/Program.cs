@@ -64,18 +64,15 @@ public static class Program
                 RunStartupVerification = true,
                 ShowDemoApp = true,
                 LogLandlockDenials = true,
-                ExitOnRebuildRequest = true,
                 RebuildExecutor = compiler is null ? null : compiler.CompileAsync,
                 OnReady = () => services.SetHostReady(),
-                LogQuery = (boot, warningsOnly, count, cancellationToken) => services.ReadLogAsync(boot, warningsOnly, count, cancellationToken),
-                UpdateExecutor = (disk, extraArguments, cancellationToken) => SystemUpdate.RunAsync(bootConfig, generationId, disk, extraArguments, cancellationToken),
             })
             : new MaintenanceHost(target, Console.Out, (disk, cancellationToken) => services.CreateSetup(bootConfig).RunAsync(disk, cancellationToken), PowerButton.WaitAsync);
         using PosixSignalRegistration? sigTerm = TryRegisterSignal(PosixSignal.SIGTERM, () => host.RequestShutdown());
         using PosixSignalRegistration? sigInt = TryRegisterSignal(PosixSignal.SIGINT, () => host.RequestShutdown());
 
         // First, so that the log has what happens to the display and the devices.
-        services = await SystemServices.StartAsync(bootConfig, generationId, target, link, host.RequestShutdown).ConfigureAwait(false);
+        services = await SystemServices.StartAsync(bootConfig, generationId, target, compiler, link, host.RequestShutdown).ConfigureAwait(false);
         SystemEnd end = SystemEnd.Failure;
         try
         {

@@ -10,7 +10,8 @@ Run ordinary solution commands from `src` (or pass `src/XenoAtom.Melody.slnx`) s
 | :--- | :--- |
 | `dotnet build -c Release -warnaserror` | Managed projects (plus incremental Linux `libxenoatom_linux.so` shim build on Linux hosts); no hidden OS-image/QEMU download or NativeAOT publish |
 | `dotnet test -c Release --no-build` | Cross-host tests and, with QEMU, the [boot tests](#boot-tests), whose first run downloads the pinned artifacts like `dev`; skips Linux-only or missing-ICD/QEMU tests cleanly on hosts that lack them; full Linux suite runs in `ubuntu-latest` CI |
-| `dotnet run --project src/XenoAtom.Melody.Builder -- dev` | End-to-end single command on Windows, Linux, and macOS: fetches pinned Alpine `v3.25` substrate, `.NET 11` runtime, and Zig `0.14.0`, cross-builds Stage 1 NativeAOT `/init` + `libxenoatom_linux.so` + Stage 2, emits a production split image (`out/dev-<arch>/{vmlinuz,initramfs.cpio.zst,melody-os.erofs}` — ~8 MiB zstd boot initramfs + demand-paged read-only EROFS OS image), ensures QEMU (`winget`/`apt-get`/`apk`/`dnf`/`pacman`/`brew`), probes `/dev/kvm`/WHPX/HVF with TCG fallback (`+rdrand`, `sata=off`, `loglevel=3`, `--verbose-kernel` opt-in), and boots windowed (or auto-headless on Linux without `DISPLAY`/`WAYLAND_DISPLAY`) with live serial streaming. Pass `--persistent` (or `--disk <path> --disk-size <MiB>`) to attach a persistent `virtio-blk` disk that the [setup mode](02-boot-and-self-hosting.md#setup-and-rescue-mode) prepares at the first start (`melody.install=auto`). `--append "<arguments>"` adds to the end of the kernel command line. `--network none\|pc\|full` chooses [what the VM reaches](#network-of-a-vm). Also wired as default F5 profile in `Properties/launchSettings.json` |
+| `dotnet run --project src/XenoAtom.Melody.Builder -- dev` | End-to-end single command on Windows, Linux, and macOS: fetches pinned Alpine `v3.25` substrate, `.NET 11` runtime, and Zig `0.14.0`, cross-builds Stage 1 NativeAOT `/init` + `libxenoatom_linux.so` + Stage 2, emits a production split image (`out/dev-<arch>/{vmlinuz,initramfs.cpio.zst,melody-os.erofs}` — ~8 MiB zstd boot initramfs + demand-paged read-only EROFS OS image), ensures QEMU (`winget`/`apt-get`/`apk`/`dnf`/`pacman`/`brew`), probes `/dev/kvm`/WHPX/HVF with TCG fallback (`+rdrand`, `sata=off`, `loglevel=3`, `--verbose-kernel` opt-in), and boots windowed (or auto-headless on Linux without `DISPLAY`/`WAYLAND_DISPLAY`) with live serial streaming. Pass `--persistent` (or `--disk <path> --disk-size <MiB>`) to attach a persistent `virtio-blk` disk that the [setup mode](02-boot-and-self-hosting.md#setup-and-rescue-mode) prepares at the first start (`melody.install=auto`). `--append "<arguments>"` adds to the end of the kernel command line. `--network none\|pc\|full` chooses [what the VM reaches](#network-of-a-vm), and `--name` its name for the [command `melody`](#the-vm-of-dev-and-the-command-melody). Also wired as default F5 profile in `Properties/launchSettings.json` |
+| `dotnet run --project src/XenoAtom.Melody.Builder -- generation` | Build only System and the services of an image, for a machine that already runs: `bin/gen-<id>/` and `shared/XenoAtom.Melody.App/<version>/` in `out/generation-<arch>/` or `--out`, about 5 MiB, in place of the generation of the last run. It uses the code of `dev`, so sources without a change have the id of the generation in the image |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- usb` | Build a flashable UEFI image for bare metal, with GPU drivers and firmware; `--test-qemu` boots it in QEMU. See [Storage and UEFI](#storage-and-uefi) |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- build` | Fetch/verify pinned packages, assemble compressed module tree + Alpine rootfs + shim + supplied `/init`, audit ELF64 closure, emit `vmlinuz` + `initramfs.cpio.gz` (and optional UEFI GPT/FAT32 disk); pass `--with-managed-os` to also pack the prebuilt `.NET 11` runtime, content-addressed `XenoAtom.Melody.App`, Stage 2 host generation + `generation-manifest.json`, and `/melody/apps/melody.demo/` |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- run` | Launch an explicit kernel/initrd or UEFI disk using a typed cross-platform QEMU profile |
@@ -18,7 +19,7 @@ Run ordinary solution commands from `src` (or pass `src/XenoAtom.Melody.slnx`) s
 
 Place global `--offline`, `--arch x86_64|aarch64`, `--lock` and `--cache` options before the command. `dev` also accepts `--arch` after the command name.
 
-`dev`, `usb` and `build --with-managed-os` build the services of `XenoAtom.Melody.Image`. `--image-project <project>` builds those of [another image](../02-services/02-service-manager.md#the-services-of-an-image). It cannot be used with `--no-build`, which starts what is there.
+`dev` and `generation` build the services of `XenoAtom.Melody.Image.Development`, which this PC can reach. `usb` and `build --with-managed-os` build those of `XenoAtom.Melody.Image`, which has no such door. `--image-project <project>` builds those of [another image](../02-services/02-service-manager.md#the-services-of-an-image). It cannot be used with `--no-build`, which starts what is there.
 
 ## Image Pipeline
 
@@ -77,7 +78,7 @@ melody-builder dev --arch aarch64 --uefi --disk ./arm64.img --no-build
 - **Disk ownership:** A UEFI build refuses to replace *any* existing image, including `out/dev-<arch>/melody-uefi.img`. Use a new path to rebuild. A custom `--disk` implies persistence on creation. The minimum `--disk-size` is 128 MiB for UEFI data (130 MiB for a direct-boot disk including the ESP and GPT margins). `--no-build` checks the existing GPT, target architecture and fallback loader; it cannot change the ESP command line (so it rejects `--append`), resize the disk or add a partition. `--persistent` then requires an existing `MelodyData`.
 - **First boot:** With `melody.install=auto`, PID 1 selects the disk of the copy that runs, not another one. The [setup mode](02-boot-and-self-hosting.md#setup-and-rescue-mode) verifies both GPT copies and reads the entire data partition before it formats a blank `MelodyData`. This one-time check scales with partition size. A later boot mounts ext4 directly. Also with `melody.install_force=1`, a recognized standalone disk is never partitioned.
 - **Firmware:** Auto-discovery looks for matching raw split OVMF/AAVMF files beside QEMU and in system firmware directories. To override, use `--firmware-code <path> --firmware-vars <clean-template>`; known code names can infer a sibling template. ARM64 `virt` needs **two 64 MiB** pflash files and uses `ttyAMA0` (x64: `ttyS0`). Under the VM lock the runner refreshes `vm/uefi-vars.fd` from the template, then boots `virtio-blk` with `bootindex=1` and no `-kernel`, `-initrd` or `-append`. Use a clean template without custom boot entries. This unsigned loader does not implement Secure Boot.
-- **Flashable bare-metal USB image (`melody-builder usb`):** Emits a ready-to-flash UEFI GPT raw image (`out/usb-<arch>/melody-usb-<arch>.img`) preconfigured for real hardware: bare-metal GPU kernel modules (`drm-hw`: `i915`, `xe`, `amdgpu`, `nouveau`, ARM64 SoC GPUs) + pinned `/lib/firmware` microcode + Vulkan ICDs, `melody.mode=standard` (no dev channel), `console=tty0` ahead of serial (`ttyS0`/`ttyAMA0`), and a default 512 MiB blank `MelodyData` partition (omit with `--stateless`, customize with `--disk-size <MiB>`). Write the `.img` directly to a USB drive (`dd`, Rufus DD-image mode, or BalenaEtcher) and boot via UEFI (disable Secure Boot). `GptDiskFormatter.Inspect` validates both primary and image-end backup GPT copies even when flashed onto a larger physical USB stick (`Primary.AlternateLBA < lastLba`), while still rejecting truncated images; Stage 1 waits up to 10 s for slower USB `xhci -> usb-storage -> sd_mod` enumeration and binds `melody.install=auto` strictly to the USB drive's own `MelodyData` partition without touching internal host disks. Pass `--test-qemu` (or `--no-build --test-qemu`) to verify booting off emulated xHCI USB 3.0 (`qemu-xhci` + `usb-storage`) under blank-NVRAM OVMF/AAVMF.
+- **Flashable bare-metal USB image (`melody-builder usb`):** Emits a ready-to-flash UEFI GPT raw image (`out/usb-<arch>/melody-usb-<arch>.img`) preconfigured for real hardware: bare-metal GPU kernel modules (`drm-hw`: `i915`, `xe`, `amdgpu`, `nouveau`, ARM64 SoC GPUs) + pinned `/lib/firmware` microcode + Vulkan ICDs, `melody.mode=standard` (no access from a PC), `console=tty0` ahead of serial (`ttyS0`/`ttyAMA0`), and a default 512 MiB blank `MelodyData` partition (omit with `--stateless`, customize with `--disk-size <MiB>`). Write the `.img` directly to a USB drive (`dd`, Rufus DD-image mode, or BalenaEtcher) and boot via UEFI (disable Secure Boot). `GptDiskFormatter.Inspect` validates both primary and image-end backup GPT copies even when flashed onto a larger physical USB stick (`Primary.AlternateLBA < lastLba`), while still rejecting truncated images; Stage 1 waits up to 10 s for slower USB `xhci -> usb-storage -> sd_mod` enumeration and binds `melody.install=auto` strictly to the USB drive's own `MelodyData` partition without touching internal host disks. Pass `--test-qemu` (or `--no-build --test-qemu`) to verify booting off emulated xHCI USB 3.0 (`qemu-xhci` + `usb-storage`) under blank-NVRAM OVMF/AAVMF.
 - **CLI scope:** `--uefi` belongs to `dev`, and `usb` provides the flashable bare-metal UEFI USB preset. The lower-level `build` command accepts `--efi-loader`; there is no `image` command. `run --disk … --firmware-code … --firmware-vars …` expects a **private writable copy**, not the system template. See [Q12](07-open-questions.md#q12-standalone-uefi-boot) for the loader contract.
 
 ## QEMU Profiles
@@ -99,13 +100,13 @@ The builder generates a typed argument vector, not one “universal” command:
 | :--- | :--- |
 | Machine/CPU | x64 `q35` versus arm64 `virt`; accelerator-compatible CPU with the features of x86-64-v3, for which the libraries of .NET 11 are compiled; TCG fallback |
 | Boot | Correct kernel format, initramfs compression, `rdinit=/init`, [`panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M module.sig_enforce=1`](02-boot-and-self-hosting.md#failures-of-pid-1); `ttyS0` on the x64 profile versus the actual arm64 UART (commonly `ttyAMA0`) |
-| Devices | virtio block, one selected GPU, keyboard/tablet, virtio-serial, virtio-rng; verify guest modules before launch |
+| Devices | virtio block, one selected GPU, keyboard/tablet, virtio-rng; verify guest modules before launch |
 | State | Read-only substrate where applicable; private writable data/firmware state per VM; no shared writable image between runs |
 | Network | [One `virtio-net` card](#network-of-a-vm), or `-nic none` |
-| Control | Private QMP endpoint (`-object monitor-qmp` when probed via `qemu -object help` on QEMU 11.2+, falling back to `-mon chardev=qmp0,mode=control` on QEMU 8–10), serial transport and guest channel; unique addresses, bounded logs, teardown on failure |
+| Control | Private QMP endpoint (`-object monitor-qmp` when probed via `qemu -object help` on QEMU 11.2+, falling back to `-mon chardev=qmp0,mode=control` on QEMU 8–10), and serial transport; unique addresses, bounded logs, teardown on failure |
 | Display | Tested windowed/headless backend; software scanout screenshot test first |
 
-Use virtio-serial for portable sync; 9p/virtiofs are optional. Require TCG correctness; measure fast-cycle timing.
+Require TCG correctness; measure fast-cycle timing.
 
 ### Network of a VM
 
@@ -118,7 +119,17 @@ QEMU is the DHCP server, the router and the name server of a small network of it
 | `full` | `Full` | What the PC reaches | `dev` and `usb --test-qemu` |
 
 - **The PC is `10.0.2.2`** for a VM with `full`. This is also the way to a program that listens only on `127.0.0.1` of the PC, so use `pc` or `none` for a VM that you do not trust.
-- **Forwarded ports** (`QemuProfileOptions.ForwardedPorts`) are open on `127.0.0.1` of the PC, never on another address. QEMU accepts each connection, also when nothing in the VM listens.
+- **Forwarded ports** (`QemuProfileOptions.ForwardedPorts`) are open on `127.0.0.1` of the PC, never on another address. QEMU accepts each connection, also when nothing in the VM listens. On Windows, it serves 64 of them at the same time, and all others wait.
+
+### The VM of `dev` and the command `melody`
+
+`dev` pairs its VM with this PC (`DevMachine`): the VM gets the public key of the PC and a key of its own over `fw_cfg`, a free port of `127.0.0.1` leads to its port 7700, and the VM is saved in the list of machines that `melody devices` shows. So `melody` reaches it as soon as `melody.devlink` answers, without any setup.
+
+- **Name:** `melody-vm`. While another running VM has it, the next one is `melody-vm-2`, and so on. `dev --name <name>` chooses another one, and fails when another machine uses it. The name belongs to `dev` from the moment it starts the VM, so two of them at the same time get two names. Two VMs cannot run in the same folder.
+- **The key** stays the same as long as the VM keeps its folder and its name.
+- **Its end:** Ctrl+C presses the power button of the VM and waits at most 20 seconds until all services have ended and the machine is off. A second Ctrl+C cuts the power at once, and so does closing the window of QEMU. With `--persistent`, a power cut before the system has worked for 30 seconds counts as a [failed boot](02-boot-and-self-hosting.md#failures-of-pid-1): after three in a row, the VM starts the rescue mode.
+- **After its end**, the VM stays in the list, and `melody vm start` starts it again as `dev` did.
+- **Not paired:** a VM with `--network none`, whose `melody.devlink` listens nowhere, and one in standard mode, whose image does not have this service.
 
 ### Tool Acquisition and Control Security
 
@@ -159,14 +170,14 @@ string status = await again.Console.RunAsync("status");
 ```
 
 - **Disks:** Melody prepares a disk of `CreateBlank` in its setup mode, which takes some seconds. `VmDisk.CreatePreparedAsync()` gives one on which Melody has run once. The first test that asks for it starts a VM for that.
-- **Services:** The tests start the image of `XenoAtom.Melody.TestImage`, which has services for tests besides those of Melody. `vm.Open<IServices>()` gives the client of a contract, as a service gets one, and it goes on when System starts again:
+- **Services:** The tests start the image of `XenoAtom.Melody.TestImage`, which has services for tests besides those of Melody. `vm.Open<IServices>()` gives the client of a contract, as a service gets one, and it goes on when `melody.devlink` or System starts again:
 
   ```csharp
   IServices services = vm.Open<IServices>();
   ServiceStatus log = (await services.ListAsync()).Single(static service => service.Id == "melody.log");
   ```
 
-  The calls go over the virtio-serial port `org.xenoatom.melody.rpc`. System opens each connection as the caller `melody.developer`, which has all permissions. The port exists only with `melody.dev_channel=1`.
+  It is short for `vm.Device.Open<IServices>()`: the calls go through [`melody.devlink`](04-capabilities-and-security.md#access-from-the-pc), like those of the command `melody`. So a machine without a network card, or whose network does not work, is only reachable over its console.
 - **Probes:** `test.probe` does on request what a bad service does: it opens a path, connects to an address, uses a capability, takes memory, hangs, crashes, or sends nonsense to System. `test.granted` is the same program with grants. So a test sees that something is refused, and that it is not only a mistake of the probe. `test.failing` never starts. It belongs to the target `broken`, for a version of the system that does not work.
 - **Times:** `MelodyVm.StartAsync` sets `melody.confirm_sec=1`, so that `Confirmed active generation` comes one second after everything works, and not after 30. `PressPowerButtonAsync()` presses the power button, and `WaitForPowerOffAsync(limit)` waits until the machine is off.
 - **UEFI:** The default is a direct start: QEMU starts the kernel itself. `VmDisk.FromImageAsync()` creates a disk with the boot loader and the image as copy A, and `Firmware = VmFirmware.Uefi` starts it like a real machine, about 2 seconds slower. The disk of an image is written once per run, and each `VmDisk` stores only its changes to it (qcow2). It also keeps the variables of the firmware until `ForgetFirmware()`. `EditEspAsync` changes files on its EFI system partition while no VM uses it, and `SecondDisk` attaches another disk. `MelodyVm.UpdateAsync()` [writes the other copy](02-boot-and-self-hosting.md#writing-the-other-copy) from that disk and restarts to try it. Its argument adds kernel parameters to the new copy, which makes a broken one out of a good image. `VmFirmware.DirectWithVariables` starts the kernel through the firmware, for a test that needs its variables and no disk.
@@ -174,6 +185,7 @@ string status = await again.Console.RunAsync("status");
 - **Long tests:** A test that takes about a minute or more sets `IsLongTest`. Its VMs get a free place first, so that the run does not end with this test alone.
 - **Failures:** A test that fails leaves `serial.log` and `screenshot.png` of each VM in `out/vm-tests/tests/<class>.<test>/` until the next run, and attaches them to its result.
 - **Faults:** The [kernel parameters for tests](02-boot-and-self-hosting.md#failures-of-pid-1) crash Stage 2, or open the [rescue mode or the console of PID 1](02-boot-and-self-hosting.md#setup-and-rescue-mode). `VmImage.BuildAsync("label")` builds the image of Melody, without the services for tests, as another generation.
+- **The paired PC:** Each machine is paired with the test that starts it. `vm.Device` is the [`MelodyDevice`](../02-services/04-from-the-pc.md#from-a-test-or-a-program) of the machine, with which `melody` and the MCP server work too, over the same connection with the same keys. The key of the PC and the known machines are in the folder of the test and not in the one of the user.
 - **Network:** `Network` is `VmNetwork.PcOnly` by default, so no test depends on the internet. With `ForwardedPorts = [7700]`, `vm.GetPort(7700)` is the port on the PC that leads to port 7700 of the machine. `vm.SetCableAsync(false)` pulls the cable. A test that needs a server on the PC uses `VmNetwork.Full` and reaches it as `10.0.2.2`.
 - **Clock:** `StartTime` is what the hardware clock of the machine shows at its start, and `vm.GetHardwareClockAsync()` reads it.
 - **Isolation:** Each VM has its own ports, disk and folder. A checkout runs the boot tests once at a time: a second run waits. The image is built in `out/vm-tests/artifacts` and not in `obj/` of the projects, which `dotnet test` uses at the same time.
@@ -184,21 +196,20 @@ string status = await again.Console.RunAsync("status");
 
 `XenoAtom.Qmp`: source-generated JSON, negotiation, command IDs, interleaved events, bounded framing, cancellation/timeouts, disconnect and schema discovery. Stream reads may split/combine messages.
 
-Use official `ModelContextProtocol`: **2.5.0**, published **2026-12-18**, verified **2026-12-20**.[^mcp] Recheck at implementation and pin, never float. Start with stdio/stderr-only logs; authenticated HTTP is optional.
+`melody mcp` is the MCP server for agents, over its standard input and output. It is a part of the command `melody`, so an agent does with the same code what a person does with a command. It uses the official package `ModelContextProtocol.Core`.[^mcp]
 
-| Tools | Behavior |
+| Tools | What they are for |
 | :--- | :--- |
-| `vm_start`, `vm_stop`, `vm_reset` | Typed VM profile/lifecycle; no arbitrary host command execution |
-| `vm_screenshot` | QMP `screendump` to a runner-owned file; PNG when supported, otherwise PPM conversion; return MCP image |
-| `vm_key`, `vm_type`, `vm_pointer` | Key/button state and display-aware coordinates; text typing is layout-dependent, not arbitrary Unicode injection |
-| `vm_console_read` | Bounded serial log with cursor/truncation reporting |
-| `guest_inspect` | Versioned telemetry, generation, service/graphics state and optional UI tree |
-| `guest_logs` | The latest messages of a boot from the [log service](02-boot-and-self-hosting.md#log-service): `boot` (0 for this one, -1 for the one before), `warningsOnly`, `count` (at most 1000) |
-| `guest_sync`, `guest_rebuild` | Dev-only bounded file transfer into a staging tree, hash/commit acknowledgement; `guest_rebuild` compiles the sources on the machine and [starts the result](02-boot-and-self-hosting.md#optional-offline-self-hosting-contract-melodymodeselfhost), which needs `melody.mode=selfhost` (with `melody.prebuilt=0`) |
+| `device_list`, `device_status`, `device_claim`, `device_release`, `device_power`, `device_console` | The machines that this PC knows, and who changes something on them. `device_console` also works when a VM does not answer |
+| `service_list`, `service_why`, `service_log`, `service_restart`, `service_settings`, `service_set`, `service_deploy`, `service_undeploy` | The services, and new versions of them and of System |
+| `contract_list`, `contract_describe`, `contract_call` | Any contract of a machine, so a new service needs no new tool |
+| `crash_list`, `crash_get`, `boot_trace` | Why something has failed, and when each service has started |
+| `screen_capture`, `screen_key`, `screen_type`, `screen_pointer` | The screen, the keyboard and the pointer of a VM, over QMP |
 
-Qualify `screendump` for each display/headless backend; success alone is not proof of scanout.[^qmp] Test changing pixels/input and distinguish guest readback from display capture.
-
-The dev channel is admin-equivalent: enable explicitly, bind to the VM session, reject path/link escapes and oversized transfers, snapshot updates atomically. Non-dev images expose neither source sync, nor unauthenticated rebuild, nor the operation `update` of the boot tests, which no MCP tool offers.
+- **What a tool offers:** [`McpTools.txt`](../../src/XenoAtom.Melody.Tool.Tests/McpTools.txt) has each tool with its description and parameters. A test compares it with the server, so that a change of them is seen.
+- **Answers:** A tool gives the same data as the command with `--json`. A tool that changes something also gives the messages that it has caused, and an error names the tool that helps. Each answer says that its texts come from the machine, so that an agent does not take a message of a service for an instruction.
+- **Text of `screen_type`:** The keys are those of a US keyboard. It is no way to enter any Unicode text.
+- **Pictures:** Qualify `screendump` for each display/headless backend; success alone is not proof of scanout.[^qmp] Test changing pixels/input and distinguish guest readback from display capture.
 
 ## Milestones and Acceptance Gates
 

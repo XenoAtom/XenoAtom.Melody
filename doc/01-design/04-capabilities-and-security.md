@@ -155,6 +155,27 @@ A service has no capability and no directory of the kernel, unless the policy of
 - **A service that does not read** cannot block System: its queue is limited, and the connection ends when it is full.
 - **A service that asks for too much** reaches a [limit](../02-services/02-service-manager.md#connections) for itself, and not for the others. A new process does not get around it: when a process has ended, System ends its connections, also those whose end it has hidden in a descriptor that System keeps.
 
+## Access From the PC
+
+A development image lets one PC in over the network, with the service `melody.devlink` on port 7700. [Developing From the PC](../02-services/04-from-the-pc.md) shows how to use it.
+
+> [!WARNING]
+> This access is full control of the machine. The PC can call every contract with every permission, and replace each service and System itself.
+
+| Layer | Rule |
+| :--- | :--- |
+| Image | Only an image with `[DevelopmentImage]` may grant `KernelRight.ReadPairing` and `Contracts = ["*"]`, else its build fails with `PLAN009`. The image of a release has neither `melody.devlink` nor `melody.deploy`, nor ASP.NET Core |
+| Keys | The PC and the machine have a key each, and each side knows the SHA-256 of the public key of the other. Both are compared during the TLS 1.3 handshake, before the first byte of a request. No certificate authority, name or date counts, so it also works while the clock is wrong |
+| Pairing | `pairing.json` has the key of the machine and the hash of the one PC. A VM gets it from QEMU over `fw_cfg`, a real machine has it as `/melody/pairing.json`. Only root can read it: System passes it to `melody.devlink` as an open file. Without it, the service runs and says so, but listens nowhere |
+| Strangers | At most 64 connections without a proven key, 16 of them from one address, for 5 s and with 128 KiB each. A new one takes the place of one from the address with the most, but not of one from an address that has shown the key |
+| Sandbox | `melody.devlink` is a service like the others: it has a user, a memory limit and a view of the files of its own, and it opens each contract through System |
+| Messages | It passes the messages on and does not read them. The service that gets a message checks it. A file descriptor never leaves the machine |
+| Files | A file that the PC sends is stored under its SHA-256, after it was checked. System copies it before it uses it, and checks the copy again |
+
+The key of the PC and the machines that it knows are in `%LOCALAPPDATA%\XenoAtom.Melody` (`~/.local/share/XenoAtom.Melody` on Linux), or in the folder that `MELODY_HOME` names. Only the user can read them, but each program of this user can. Whoever has the key has the machine.
+
+In QEMU, port 7700 of the machine is a port of `127.0.0.1` on the PC, so nobody else in its network can try it.
+
 ## IPC: Safe Baseline, Then Shared Memory
 
 Start with bounded `SOCK_SEQPACKET` requests and `SCM_RIGHTS`. Small copied control messages are simpler than a shared-memory protocol and avoid per-byte stream framing. Add shared rings for measured high-volume traffic, not every service call.
@@ -193,7 +214,7 @@ Authorization and confinement are implemented in `XenoAtom.Melody` (`CapabilityB
 
 Test authorization independently of wrapper usage: filesystem/device/network denial, credential/endpoint routing, attenuation, revocation semantics, FD leaks, quota exhaustion, malformed/truncated IPC, ring wraparound, peer death and unavailable kernel features. Run the same suite with the pinned runtime and every supported substrate.
 
-Package trust is not code confinement. MSBuild generators and local OS edits can intentionally change the trusted OS. Dev-channel access is admin-equivalent and must be disabled in non-dev images; see [06](06-build-qemu-and-mcp.md).
+Package trust is not code confinement. MSBuild generators and local OS edits can intentionally change the trusted OS. The [access from the PC](#access-from-the-pc) is full control of the machine, so only a development image has it.
 
 [^unix]: [Unix socket credentials and descriptor passing](https://man7.org/linux/man-pages/man7/unix.7.html).
 [^landlock]: [Linux Landlock rights and limitations](https://docs.kernel.org/7.3/userspace-api/landlock.html).

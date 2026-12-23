@@ -1,0 +1,144 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Diagnostics;
+using System.Text;
+
+namespace XenoAtom.Melody.Sdk.Tests;
+
+/// <summary>The packages of the solution in a folder, for projects outside of the repository. Nothing of it gets into the package folder of the user: the next build can have the same version.</summary>
+internal sealed class MelodyPackages
+{
+    private MelodyPackages(string folder) => Folder = folder;
+
+    /// <summary>Gets the folder. A project below it uses the packages.</summary>
+    public string Folder { get; }
+
+    /// <summary>Gets the files of the packages.</summary>
+    public string[] Files => Directory.GetFiles(Path.Combine(Folder, "feed"), "*.nupkg");
+
+    /// <summary>Gets the version of the SDK.</summary>
+    public string Version => Path.GetFileNameWithoutExtension(Files.Single(static file => Path.GetFileName(file).StartsWith("XenoAtom.Melody.Sdk.", StringComparison.Ordinal)))["XenoAtom.Melody.Sdk.".Length..];
+
+    /// <summary>Packs everything that a release publishes. The projects are built already.</summary>
+    /// <param name="folder">An empty folder outside of the repository.</param>
+    /// <param name="solution">The solution.</param>
+    /// <param name="configuration">The configuration that was built.</param>
+    /// <param name="cancellationToken">Ends the command.</param>
+    public static async Task<MelodyPackages> PackAsync(string folder, string solution, string configuration, CancellationToken cancellationToken)
+    {
+        string user = Environment.GetEnvironmentVariable("NUGET_PACKAGES") is { Length: > 0 } packages ? packages : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
+        // The packages of others come from the folder of the user, where the build of this repository has put them.
+        await File.WriteAllTextAsync(Path.Combine(folder, "nuget.config"), $"""
+            <configuration>
+              <config><add key="globalPackagesFolder" value="packages" /></config>
+              <fallbackPackageFolders><clear /><add key="user" value="{user}" /></fallbackPackageFolders>
+              <packageSources><clear /><add key="melody" value="feed" /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources>
+              <packageSourceMapping>
+                <clear />
+                <packageSource key="melody"><package pattern="XenoAtom.Melody" /><package pattern="XenoAtom.Melody.*" /><package pattern="XenoAtom.Linux" /><package pattern="XenoAtom.Qmp" /></packageSource>
+                <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+              </packageSourceMapping>
+            </configuration>
+            """, cancellationToken);
+        await RunDotnetAsync(folder, ["pack", solution, "--configuration", configuration, "--no-build", "--output", Path.Combine(folder, "feed"), "-nologo", "-nodeReuse:false"], cancellationToken);
+        return new MelodyPackages(folder);
+    }
+
+    /// <summary>Writes a service that no image knows: <c>sample.hello</c>. It asks <c>melody.network</c> whether the machine has a network.</summary>
+    /// <returns>The path of the project.</returns>
+    public async Task<string> CreateServiceAsync()
+    {
+        string folder = Directory.CreateDirectory(Path.Combine(Folder, "Hello")).FullName, project = Path.Combine(folder, "Hello.csproj");
+        await File.WriteAllTextAsync(project, $"""
+            <Project Sdk="XenoAtom.Melody.Sdk/{Version}">
+              <PropertyGroup>
+                <TargetFramework>net11.0</TargetFramework>
+                <OutputType>MelodyService</OutputType>
+              </PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="XenoAtom.Melody.Contracts" Version="$(MelodyPackageVersion)" />
+              </ItemGroup>
+            </Project>
+            """);
+        await File.WriteAllTextAsync(Path.Combine(folder, "Program.cs"), """
+            using System.Text.Json.Serialization;
+            using XenoAtom.Melody.Contracts;
+
+            return await MelodyHost.RunAsync<HelloService>(args);
+
+            [MelodyContract("sample.hello", 1, Json = typeof(HelloJson))]
+            public interface IHello
+            {
+                [Idempotent]
+                Task<string> GreetAsync(string name, CancellationToken cancellationToken = default);
+            }
+
+            [JsonSerializable(typeof(string))]
+            public sealed partial class HelloJson : JsonSerializerContext;
+
+            [MelodyService("sample.hello", Start = ServiceStart.Boot)]
+            internal sealed class HelloService(ServiceContext context, INetwork network) : IHello, IServiceStart
+            {
+                public Task StartAsync(CancellationToken cancellationToken)
+                {
+                    context.Log.Info("Hello from outside of the repository.");
+                    return Task.CompletedTask;
+                }
+
+                public async Task<string> GreetAsync(string name, CancellationToken cancellationToken) =>
+                    $"Hello {name}, the machine is {((await network.GetStateAsync(cancellationToken)).IsOnline ? "online" : "offline")}.";
+            }
+            """);
+        return project;
+    }
+
+    /// <summary>Runs a command of <c>dotnet</c>.</summary>
+    /// <param name="folder">The folder in which it runs.</param>
+    /// <param name="arguments">The arguments.</param>
+    /// <param name="cancellationToken">Ends the command.</param>
+    /// <returns>What it has written.</returns>
+    public static async Task<string> RunDotnetAsync(string folder, string[] arguments, CancellationToken cancellationToken)
+    {
+        using Process process = CreateDotnet(folder, arguments);
+        var output = new StringBuilder();
+        process.OutputDataReceived += Add;
+        process.ErrorDataReceived += Add;
+        process.Start();
+        process.StandardInput.Close();
+        process.BeginOutputReadLine();
+        process.BeginErrorReadLine();
+        try
+        {
+            await process.WaitForExitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            process.Kill(entireProcessTree: true);
+            lock (output) Assert.Fail($"dotnet {string.Join(' ', arguments)} did not end:\n{output}");
+        }
+        lock (output)
+        {
+            Assert.AreEqual(0, process.ExitCode, $"dotnet {string.Join(' ', arguments)}\n{output}");
+            return output.ToString();
+        }
+
+        void Add(object sender, DataReceivedEventArgs line)
+        {
+            lock (output) output.AppendLine(line.Data);
+        }
+    }
+
+    /// <summary>Creates a process that runs <c>dotnet</c>, which nobody has started yet.</summary>
+    /// <param name="folder">The folder in which it runs.</param>
+    /// <param name="arguments">The arguments.</param>
+    public static Process CreateDotnet(string folder, string[] arguments)
+    {
+        var start = new ProcessStartInfo("dotnet", arguments) { WorkingDirectory = folder, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        start.Environment.Remove("MSBUILDENSURESTDOUTFORTASKPROCESSES"); // `dotnet test` sets it, and then a node of MSBuild keeps the pipes open.
+        start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0"; // It would be a child of the command, and end with it, in the middle of the builds of others: they fail then without a word.
+        start.Environment["DOTNET_CLI_UI_LANGUAGE"] = "en";
+        return new Process { StartInfo = start };
+    }
+}

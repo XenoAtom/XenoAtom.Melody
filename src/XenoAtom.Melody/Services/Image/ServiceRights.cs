@@ -17,6 +17,9 @@ public sealed record ServiceRights
     /// <summary>Gets the contracts that the service can open. An optional one that nobody offers is not among them.</summary>
     public required ContractRight[] Contracts { get; init; }
 
+    /// <summary>Gets whether the service can open each contract of the machine with all its permissions, also one that comes later with another plan. <see cref="Contracts"/> has those of this plan.</summary>
+    public required bool AllContracts { get; init; }
+
     /// <summary>Gets the devices.</summary>
     public required DeviceRequest[] Devices { get; init; }
 
@@ -49,12 +52,23 @@ public sealed record ServiceRights
         if (rule.Id != service.Id) throw new ArgumentException($"The rule for {rule.Id} cannot be used for {service.Id}.", nameof(rule));
 
         var contracts = new List<ContractRight>();
-        foreach (ContractRequest request in service.Use.Contracts)
+        bool isAllGranted = plan.IsDevelopment && rule.Contracts.Contains(ServiceRule.AllContracts), hasAll = isAllGranted && service.Use.AllContracts;
+        if (hasAll)
+        {
+            contracts.AddRange(plan.GetContracts().Select(static offer => new ContractRight(offer.Contract.Contract, offer.Contract.Version.Major, [.. offer.Contract.Permissions.Keys])));
+        }
+        else foreach (ContractRequest request in service.Use.Contracts)
         {
             string?[] granted = [.. rule.Contracts.Select(static grant => ServiceRule.Split(grant, ServiceRule.PermissionSeparator)).Where(grant => grant.Name == request.Contract).Select(static grant => grant.Right)];
-            if (granted.Length == 0 || plan.FindProvider(request.Contract, request.Version.Major, out ProvidedContract? provided) is null) continue;
-            contracts.Add(new ContractRight(request.Contract, request.Version.Major,
-                [.. request.Permissions.Where(permission => granted.Contains(permission) || (provided!.Permissions.TryGetValue(permission, out PermissionLevel level) && level == PermissionLevel.Normal))]));
+            if ((granted.Length == 0 && !isAllGranted) || plan.FindProvider(request.Contract, request.Version.Major, out ProvidedContract? provided) is null) continue;
+            contracts.Add(new ContractRight(request.Contract, request.Version.Major, [.. request.Permissions.Where(IsGiven)]));
+
+            bool IsGiven(string permission)
+            {
+                bool isKnown = provided!.Permissions.TryGetValue(permission, out PermissionLevel level);
+                if (isKnown && level == PermissionLevel.Development && !plan.IsDevelopment) return false;
+                return isAllGranted || granted.Contains(permission) || (isKnown && level == PermissionLevel.Normal);
+            }
         }
 
         var devices = new List<DeviceRequest>();
@@ -68,6 +82,7 @@ public sealed record ServiceRights
         {
             UserId = (uint)rule.Uid,
             Contracts = [.. contracts],
+            AllContracts = hasAll,
             Devices = [.. devices],
             Kernel = [.. service.Use.Kernel.Intersect(rule.KernelRights)],
             Programs = [.. service.Use.Programs.Intersect(rule.Programs)],

@@ -14,6 +14,7 @@ public sealed class SystemReporterTests
 {
     private readonly List<string> _sent = [];
     private readonly List<SystemEnd> _ends = [];
+    private readonly TaskCompletionSource _canBeReady = new();
     private ManagerHarness _harness = null!;
     private SystemReporter _reporter = null!;
     private bool _isFull;
@@ -137,11 +138,40 @@ public sealed class SystemReporterTests
         Assert.Contains("45 ready os-1", Sent);
     }
 
+    [TestMethod]
+    [DataRow(50)]
+    [DataRow(10)]
+    public async Task GenerationOnTrial_IsReadyOnlyWhenItMayBe(int seconds)
+    {
+        await using ManagerHarness harness = await StartAsync(canBeReady: false);
+        await harness.RunAsync(_ => _reporter.SetHostReady());
+        await harness.AdvanceAsync(seconds);
+        Assert.DoesNotContain("ready", Sent);
+        await harness.RunAsync(_ => _canBeReady.SetResult());
+        await harness.AdvanceAsync(29);
+        Assert.Contains($"{Math.Max(seconds, 30)} ready os-1", Sent);
+    }
+
+    [TestMethod]
+    [DataRow(SystemEnd.Restart)]
+    [DataRow(SystemEnd.Reboot)]
+    [DataRow(SystemEnd.PowerOff)]
+    public async Task GenerationOnTrial_IsNotConfirmedByAnOrderlyEnd(SystemEnd end)
+    {
+        await using ManagerHarness harness = await StartAsync(canBeReady: false);
+        await harness.RunAsync(_ => _reporter.SetHostReady());
+        await harness.AdvanceAsync(40);
+        await harness.RunAsync(_ => _reporter.BeginEnd(end));
+        await harness.AdvanceAsync(40);
+        Assert.DoesNotContain("ready", Sent, "PID 1 would keep a generation that is being undone.");
+    }
+
     private string Sent => string.Join(", ", _sent);
 
     /// <summary>Starts a target with the required service <c>a</c>, and with <c>b</c>, which it can do without.</summary>
-    private async Task<ManagerHarness> StartAsync(double startSeconds = 0)
+    private async Task<ManagerHarness> StartAsync(double startSeconds = 0, bool canBeReady = true)
     {
+        if (canBeReady) _canBeReady.SetResult();
         ServiceEntry[] services = [ManagerHarness.Service("a", start: ServiceStart.Boot), ManagerHarness.Service("b", start: ServiceStart.Boot)];
         _harness = new ManagerHarness(new BootPlan
         {
@@ -160,7 +190,7 @@ public sealed class SystemReporterTests
             {
                 if (!_isFull) _sent.Add($"{(_harness.Time.SinceBoot - start).TotalSeconds:0} {message.ToString()}");
                 return !_isFull;
-            }, "os-1", TimeSpan.FromSeconds(30), _ends.Add, _harness.Time);
+            }, "os-1", TimeSpan.FromSeconds(30), _canBeReady.Task, _ends.Add, _harness.Time);
             manager.StartTarget("test");
             _reporter.Start();
         });

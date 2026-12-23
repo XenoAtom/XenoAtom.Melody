@@ -152,7 +152,7 @@ public sealed class ServiceSettingsTests
         Assert.IsTrue(await settings.ChangeAsync(Clock, "greeting", "x", "test", CancellationToken.None));
     }
 
-    private ServiceSettings Load(BootPlan plan, params BootSetting[] commandLine) => ServiceSettings.Load(plan, commandLine, FilePath);
+    private ServiceSettings Load(BootPlan plan, params BootSetting[] commandLine) => ServiceSettings.Load(() => plan, commandLine, FilePath);
 
     private static BootPlan CreatePlan(string? imageValue)
     {

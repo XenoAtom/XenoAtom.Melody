@@ -24,26 +24,27 @@ internal sealed class ServiceSettings
 
     private static readonly Logger Log = LogManager.GetLogger("services");
 
-    private readonly BootPlan _plan;
+    private readonly Func<BootPlan> _getPlan;
     private readonly string _path;
     private readonly Dictionary<(string Service, string Name), string> _commandLine = [];
     private readonly SemaphoreSlim _writing = new(1);
     private SettingsFile _machine = new();
     private bool _isFileBad;
 
-    private ServiceSettings(BootPlan plan, string path)
+    private ServiceSettings(Func<BootPlan> getPlan, string path)
     {
-        _plan = plan;
+        _getPlan = getPlan;
         _path = path;
     }
 
     /// <summary>Reads the values. What cannot be used is only a message in the log, because the machine has to start.</summary>
-    /// <param name="plan">The services of the image, with the values of the image.</param>
+    /// <param name="getPlan">Gets the services of the machine at this moment, with the values of the image. See <see cref="ServiceManager.Plan"/>.</param>
     /// <param name="commandLine">The values of the kernel command line.</param>
     /// <param name="path">The file with the values of this machine. It does not have to exist.</param>
-    internal static ServiceSettings Load(BootPlan plan, IEnumerable<BootSetting> commandLine, string path)
+    internal static ServiceSettings Load(Func<BootPlan> getPlan, IEnumerable<BootSetting> commandLine, string path)
     {
-        var settings = new ServiceSettings(plan, path);
+        var settings = new ServiceSettings(getPlan, path);
+        BootPlan plan = getPlan();
         foreach (BootSetting setting in commandLine)
         {
             string? problem = plan.Find(setting.Service) is { } service ? service.FindSettingProblem(setting.Name, setting.Value) : $"The image has no service '{setting.Service}'.";
@@ -140,7 +141,7 @@ internal sealed class ServiceSettings
         return service.Settings.TryGetValue(setting.Name, out value) ? (value, "image") : (setting.Default, "default");
     }
 
-    private ServiceEntry Find(string service) => _plan.Find(service) ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The image has no service '{service}'.");
+    private ServiceEntry Find(string service) => _getPlan().Find(service) ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The image has no service '{service}'.");
 
     private void Write(SettingsFile file)
     {

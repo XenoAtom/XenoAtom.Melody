@@ -3,7 +3,6 @@
     <TargetFramework>netstandard2.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Description>Source generator and analyzers for the services of Melody. XenoAtom.Melody.Sdk adds them to a service.</Description>
-    <Authors>Alexandre Mutel</Authors>
     <IsRoslynComponent>true</IsRoslynComponent>
     <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
     <IsPackable>false</IsPackable>

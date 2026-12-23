@@ -383,7 +383,7 @@ internal sealed partial class ServiceManager
             if (!instance.IsDownRaised && instance.Failure is { } lastFailure) RaiseDown(instance, lastFailure);
             ContinueStopAll();
         }
-        else if (service.Pending is { } pending)
+        else if (service.Pending is { } pending && !service.IsChanging)
         {
             // Those who waited for this process get its failure, and not the success of the next one.
             if (!instance.IsDownRaised && instance.Failure is { } failure) RaiseDown(instance, failure);

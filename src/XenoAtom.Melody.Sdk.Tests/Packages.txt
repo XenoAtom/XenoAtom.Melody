@@ -1,0 +1,10 @@
+XenoAtom.Linux
+XenoAtom.Melody
+XenoAtom.Melody.Contracts
+XenoAtom.Melody.Graphics
+XenoAtom.Melody.Remote
+XenoAtom.Melody.Sdk
+XenoAtom.Melody.Services
+XenoAtom.Melody.Services.Testing
+XenoAtom.Melody.Tool
+XenoAtom.Qmp
