@@ -138,8 +138,9 @@ public sealed class DeploymentReplacementTests
         Assert.AreEqual(DeploymentResult.Running, (await machine.GetStateAsync(other)).Result);
         Assert.HasCount(2, await machine.Developer.ListAsync());
 
+        // The removal tries again each second. It can begin in this one or in the next, and is watched for 3 s then.
         machine.Harness.Launcher.Prepare = null;
-        await machine.Harness.AdvanceAsync(10);
+        await machine.Harness.AdvanceAsync(7);
         await machine.AssertUndoneAsync(other, "was not ready");
         await machine.Harness.AdvanceAsync(1);
         await UntilBegunAsync(machine, other + 1);
