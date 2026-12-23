@@ -117,6 +117,7 @@ No other service can open this directory. System puts `app/` into the sandbox of
 - A package with the id of a built-in service replaces it when its version is higher and its owner is trusted with `Restricted`. When a later image has a higher version, the one of the image runs again.
 - Installed services with `Start = Boot` belong to the default target. **`rescue` and `setup` never contain a package.**
 - The user id is 1,000,000 + the number. The state directory stays when a package is updated or removed, except with `--delete-state`.
+- The data belongs to the id of the service, not to a user: when the user of an id changes (a package that replaced a service of the image, a new image with a service that was a package), System gives the state directory and its content to the new user before the start (`StateOwner`, called by `IServiceLauncher.PrepareAsync`).
 
 ### Install, update, undo
 

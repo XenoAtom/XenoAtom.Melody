@@ -115,7 +115,7 @@ A [service](../02-services/02-service-manager.md) starts through the same launch
 | `gpu` | `/dev/dri`, only the render nodes | `render` |
 | `display` | `/dev/dri` | `video`, `render` |
 
-- **State:** `/melody/state/<id>` belongs to the user of the service and has the mode `0700`. System refuses to start a service whose directory belongs to somebody else. So **the user id of a service must not change** between two versions of an image. The directory has no limit of its size yet.
+- **State:** `/melody/state/<id>` belongs to the user of the service and has the mode `0700`. The data belongs to the id of the service: when the user of an id changes, with a package or a new image, System gives the directory and its content to the new user before the start, without following a link or crossing a mount (see [Data](../02-services/05-packages-and-updates.md#data)). Any other directory of another owner is refused. The directory has no limit of its size yet.
 - **`gpu` and `display`** are always to write. Their drivers do not ask how a node was opened, so a service that may only read could also draw. An image that wants to grant only the reading is not built (`PLAN007`). With `gpu` alone, the names of the other nodes are visible, but it cannot open them.
 - **`input` for reading** does not change a device. The drivers would also allow it: a service could keep all input to itself (`EVIOCGRAB`), or make another key the power button (`EVIOCSKEYCODE`). So the seccomp filter refuses these `ioctl` calls.
 - **Devices that come later** appear in a service that already runs. `/dev/input` and `/dev/dri` contain a file `.keep`: the kernel would otherwise remove the directory with its last device, and the service would look into the removed one for ever.

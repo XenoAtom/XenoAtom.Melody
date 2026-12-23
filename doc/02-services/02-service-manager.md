@@ -111,7 +111,7 @@ The result is a part of the generation, `/melody/bin/gen-<id>/`, and goes into i
 stateDiagram-v2
     [*] --> Stopped
     Stopped --> Waiting: somebody needs it
-    Waiting --> Starting: its conditions are true
+    Waiting --> Starting: its conditions are true, and its data belongs to it
     Starting --> Ready: StartAsync has returned
     Starting --> Backoff: it fails
     Ready --> Backoff: it fails
@@ -140,6 +140,7 @@ A start costs little. Measured in a VM with two processors: System needs about 5
 
 - **The end of a process on its own is a failure**, also with the exit code 0.
 - **A process that the kernel cannot end**, for example one that waits for a broken disk, makes its service `Failed` with the reason `Hangs in the kernel`. A second process beside it would write the same files.
+- **A service waits until its data belongs to its user.** When the user of its id has changed, System first gives it its state directory (see [Data](05-packages-and-updates.md#data)). A failure there is a failure of the start.
 - **A condition that becomes false** does not stop a service. It only holds back the next start. The condition of a service is false as soon as this service ends.
 - **A service that waits for a condition waits as long as it takes**, for example without a network cable. Each call to it ends with its own deadline, and `ExplainAsync` names the condition.
 

@@ -157,7 +157,7 @@ public sealed partial class PackageTests : VmTest
         await vm.Console.WaitForAsync("Confirmed active generation");
         IProbe probe = vm.Device.Open<IProbe>();
         ModuleFramework framework = await TestPackages.GetFrameworkAsync(vm.Device);
-        await InstallAsync(vm, TestPackages.Create(newer, "1.1.0", framework));
+        await InstallAsync(vm, TestPackages.Create(newer, "1.1.0", framework, WithState));
 
         // The new image has neither the probes nor the clock that this one uses.
         await InstallAsync(vm, TestPackages.Create(granted, "1.1.0", framework, static manifest => manifest with
@@ -165,10 +165,20 @@ public sealed partial class PackageTests : VmTest
             Use = manifest.Use with { Contracts = [.. manifest.Use.Contracts, new ContractRequest { Contract = "sample.clock", Version = new ContractVersion(1, 0) }] },
         }));
         await WaitForVersionAsync(probe, Newer);
+        Assert.AreEqual(992, GetUser(await probe.GetProcessAsync()));
+        Assert.AreEqual("allowed", await probe.TryAsync("create", State));
 
         ImageUpdate result = await vm.UpdateAsync(update);
         TestContext.WriteLine($"The image was updated in {result.Total.TotalSeconds:0.0} s.");
         await WaitForVersionAsync(probe, Newer);
+
+        // Without the probe of the image, the package has a user of its own. Its data comes with it, or it would not even start.
+        int user = GetUser(await probe.GetProcessAsync());
+        Assert.IsGreaterThan(999_999, user);
+        Assert.AreEqual("allowed", await probe.TryAsync("read", State));
+        string moved = $"The data of {Probe} belonged to the user 992.";
+        await RetryAsync("the line of System about the data", _ => Task.FromResult((vm.Console.Text.Contains(moved, StringComparison.Ordinal), true)));
+        TestContext.WriteLine(vm.Console.Text.Split('\n').First(line => line.Contains(moved, StringComparison.Ordinal)));
         InstalledPackage[] packages = await vm.Device.ListPackagesAsync();
         Assert.IsNull(packages.Single(static package => package.Id == Probe).Problem);
         string? problem = packages.Single(static package => package.Id == "test.granted").Problem;

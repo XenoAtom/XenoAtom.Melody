@@ -383,7 +383,7 @@ internal sealed partial class ServiceManager : IAsyncDisposable
         using Scope scope = Enter();
         var service = (Service)state!;
         service.IsLaunchPosted = false;
-        if (service.State == ServiceState.Waiting && Array.TrueForAll(service.Entry.Manifest.WaitFor, IsTrue)) Launch(service);
+        if (service.State == ServiceState.Waiting && Array.TrueForAll(service.Entry.Manifest.WaitFor, IsTrue)) Prepare(service);
     }
 
     /// <summary>Asks for the services that set what a service waits for, and for those that these wait for.</summary>
@@ -558,6 +558,9 @@ internal sealed partial class ServiceManager : IAsyncDisposable
 
         /// <summary>Whether the loop still comes to the callback that starts the service.</summary>
         internal bool IsLaunchPosted;
+
+        /// <summary>What the launcher prepares for the next process, until it has ended. There is one at a time, also for another version of the service.</summary>
+        internal Task? Preparing;
 
         /// <summary>The start that follows the end of the process, or <see cref="ChangePlan"/>.</summary>
         internal (string Reason, string By)? Pending;
