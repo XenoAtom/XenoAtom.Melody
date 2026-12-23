@@ -414,7 +414,8 @@ public sealed class AppSurface : IAsyncDisposable
             Task message;
             lock (_gate)
             {
-                if (_surface != surface) return; // The next display gets the cursor from BeginAsync.
+                // The next display gets the cursor from BeginAsync. When the app stops, there is none, and the pause below does not wait anymore: this loop would never give back the lock of its caller.
+                if (_surface != surface || _stopping.IsCancellationRequested) return;
                 if (!_hasNewCursor)
                 {
                     _cursorReceiver = null;
