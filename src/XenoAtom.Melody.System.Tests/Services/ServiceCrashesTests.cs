@@ -125,12 +125,12 @@ public class ServiceCrashesTests
         Assert.AreEqual(ServiceState.Starting, await machine.Harness.GetStateAsync(ServiceCrashes.CrashService));
         Assert.IsEmpty(machine.Files.Journal, "It may still get ready.");
 
-        // It never fails often enough to be given up, so they would wait for ever.
+        // It is given up only after five such starts, and they cannot wait so long.
         await machine.Harness.AdvanceAsync(1);
         CollectionAssert.AreEqual(new[] { "release" }, machine.Files.Journal);
 
         // Nothing comes later: since the end of the last process that was ready, the kernel writes files.
-        await machine.Harness.AdvanceAsync(100);
+        await machine.Harness.AdvanceAsync(50);
         Assert.IsGreaterThan(2, machine.Harness.Launcher.Count(ServiceCrashes.CrashService));
         CollectionAssert.AreEqual(new[] { "release" }, machine.Files.Journal);
         machine.Harness.Launcher.Prepare = null;
