@@ -64,7 +64,8 @@ internal static class LinuxTestImage
           echo "melody-tests: $name exit=$?"
         done
         echo "melody-tests: done"
-        poweroff -f
+        # The host ends the machine when it has read the line above. The kernel would write "Power down" into results that the serial port has not sent yet.
+        while :; do sleep 60; done
 
         """;
 
