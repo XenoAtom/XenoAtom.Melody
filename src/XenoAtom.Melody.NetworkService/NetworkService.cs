@@ -8,6 +8,7 @@ using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.Net;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.NetworkService;
 
@@ -59,7 +60,7 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
     internal string RunDirectory { get; init; } = "/run/melody/network";
 
     /// <summary>Gets the name that DHCP servers show for this machine.</summary>
-    internal string? HostName { get; init; } = GetHostName(Environment.MachineName);
+    internal string? HostName { get; init; } = BootConfig.IsMachineName(Environment.MachineName) ? Environment.MachineName : null;
 
     // The time since the start of the service. The time of day may jump.
     private TimeSpan Now => time.GetElapsedTime(_origin);
@@ -82,10 +83,6 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
     public Task<NetworkState> GetStateAsync(CancellationToken cancellationToken) => Task.FromResult(_state.Value);
 
     public IAsyncEnumerable<NetworkState> WatchStateAsync(CancellationToken cancellationToken) => _state.WatchAsync(cancellationToken);
-
-    /// <summary>Gets the name of the machine if it can be a name in a network.</summary>
-    internal static string? GetHostName(string name) =>
-        name.Length is > 0 and <= 63 && name != "localhost" && name.All(static c => char.IsAsciiLetterOrDigit(c) || c == '-') && name[0] != '-' && name[^1] != '-' ? name : null;
 
     private async Task WatchKernelAsync(CancellationToken stopping)
     {

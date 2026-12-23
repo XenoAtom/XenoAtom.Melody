@@ -441,16 +441,6 @@ public sealed class NetworkServiceTests : IDisposable
         Assert.IsNull(state.Cards[0].Gateway);
     }
 
-    [TestMethod]
-    [DataRow("melody", "melody")]
-    [DataRow("melody-vm", "melody-vm")]
-    [DataRow("(none)", null)]
-    [DataRow("localhost", null)]
-    [DataRow("", null)]
-    [DataRow("-vm", null)]
-    [DataRow("a.b", null)]
-    public void Only_a_name_for_a_network_is_sent(string name, string? expected) => Assert.AreEqual(expected, NetworkService.GetHostName(name));
-
     public TestContext TestContext { get; set; } = null!;
 
     private Task<TestMachine> StartAsync(Dictionary<string, string>? settings = null, FakeKernel? kernel = null) => TestMachine.StartAsync(

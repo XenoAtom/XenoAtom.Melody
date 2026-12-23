@@ -979,6 +979,76 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
+    [DataRow("quiet", "melody")]
+    [DataRow("melody.name=kitchen", "kitchen")]
+    [DataRow("melody.name=melody-vm quiet melody.name=PC-2", "PC-2")]
+    [DataRow("melody.name=\"kitchen\"", "kitchen")]
+    [DataRow("melody.name=a23456789012345678901234567890123456789012345678901234567890123", "a23456789012345678901234567890123456789012345678901234567890123")]
+    public void BootConfig_ReadsTheNameOfTheMachine(string commandLine, string name)
+    {
+        BootConfig config = BootConfig.Parse(commandLine);
+        Assert.AreEqual(name, config.MachineName);
+        Assert.IsEmpty(config.IgnoredParameters);
+    }
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("-kitchen")]
+    [DataRow("kitchen-")]
+    [DataRow("my.kitchen")]
+    [DataRow("my_kitchen")]
+    [DataRow("k\u00fcche")]
+    [DataRow("localhost")]
+    [DataRow("(none)")]
+    [DataRow("a234567890123456789012345678901234567890123456789012345678901234")]
+    public void BootConfig_IgnoresANameThatNoNetworkAccepts(string name)
+    {
+        BootConfig config = BootConfig.Parse($"melody.name=melody-vm melody.name={name}");
+        Assert.AreEqual("melody-vm", config.MachineName);
+        CollectionAssert.AreEqual(new[] { $"melody.name={name}" }, config.IgnoredParameters.ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("melody.set=melody.time:servers=10.0.2.2:10123", "melody.time", "servers", "10.0.2.2:10123")]
+    [DataRow("melody.set=melody.time:servers=", "melody.time", "servers", "")]
+    [DataRow("melody.set=sample.clock:text=a=b", "sample.clock", "text", "a=b")]
+    [DataRow("melody.set=\"sample.clock:text=good morning\"", "sample.clock", "text", "good morning")]
+    [DataRow("melody.set=sample.clock:text=\"good  morning\"", "sample.clock", "text", "good  morning")]
+    public void BootConfig_ReadsASetting(string commandLine, string service, string name, string value)
+    {
+        BootConfig config = BootConfig.Parse($"quiet {commandLine} loglevel=3");
+        CollectionAssert.AreEqual(new[] { new BootSetting(service, name, value) }, config.Settings.ToArray());
+        Assert.IsEmpty(config.IgnoredParameters);
+        Assert.AreEqual("3", config.RawParameters["loglevel"]);
+    }
+
+    [TestMethod]
+    public void BootConfig_KeepsAllSettingsInTheirOrder()
+    {
+        BootConfig config = BootConfig.Parse("melody.set=melody.time:servers=a melody.set=melody.network:address=10.0.2.50/24 melody.set=melody.time:servers=b");
+        BootSetting[] expected = [new("melody.time", "servers", "a"), new("melody.network", "address", "10.0.2.50/24"), new("melody.time", "servers", "b")];
+        CollectionAssert.AreEqual(expected, config.Settings.ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("melody.set")]
+    [DataRow("melody.set=")]
+    [DataRow("melody.set=melody.time")]
+    [DataRow("melody.set=servers=a")]
+    [DataRow("melody.set=melody.time:servers")]
+    [DataRow("melody.set=time:servers=a")]
+    [DataRow("melody.set=../time:servers=a")]
+    [DataRow("melody.set=melody.time:=a")]
+    [DataRow("melody.set=melody.time:Servers=a")]
+    [DataRow("melody.set=melody.time:servers=\"a\tb\"")]
+    public void BootConfig_NamesASettingThatCannotBeOne(string parameter)
+    {
+        BootConfig config = BootConfig.Parse($"quiet {parameter} melody.set=melody.time:servers=b");
+        CollectionAssert.AreEqual(new[] { new BootSetting("melody.time", "servers", "b") }, config.Settings.ToArray());
+        CollectionAssert.AreEqual(new[] { parameter }, config.IgnoredParameters.ToArray());
+    }
+
+    [TestMethod]
     [DataRow("quiet")]
     [DataRow("melody.copy=A")]
     [DataRow("melody.esp=01020304-0506-0708-090a-0b0c0d0e0f10")]

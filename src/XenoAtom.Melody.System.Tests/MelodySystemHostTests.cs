@@ -701,6 +701,24 @@ public sealed class MelodySystemHostTests
     }
 
     [TestMethod]
+    public void ApplyBootEnvironment_KeepsEverythingElse()
+    {
+        BootConfig parsed = BootConfig.Parse("melody.name=kitchen melody.set=melody.time:servers=a melody.set=wrong melody.watchdog_sec=50 melody.test_crash=system-start,dev-1a2b3c4d " +
+            "melody.recovery=1 efi_pstore.pstore_disable=1 melody.esp=01020304-0506-0708-090a-0b0c0d0e0f10 melody.copy=B,trial");
+
+        BootConfig applied = MelodySystemHost.ApplyBootEnvironment(parsed, envDevChannel: "1", envBootMode: "dev");
+
+        Assert.IsTrue(applied.DevChannelEnabled);
+        Assert.AreEqual(MelodyBootMode.Dev, applied.Mode);
+        Assert.IsFalse(parsed.DevChannelEnabled);
+        Assert.AreEqual(MelodyBootMode.Standard, parsed.Mode);
+        foreach (var property in typeof(BootConfig).GetProperties().Where(static property => property.Name is not (nameof(BootConfig.DevChannelEnabled) or nameof(BootConfig.Mode))))
+        {
+            Assert.AreEqual(property.GetValue(parsed), property.GetValue(applied), property.Name);
+        }
+    }
+
+    [TestMethod]
     public void ApplyBootEnvironment_PreservesInstallFlagsAndDerivesPrebuiltFromMode()
     {
         var baseCfg = BootConfig.Parse("melody.install=/dev/vda melody.install_force=1 melody.mode=standard");
