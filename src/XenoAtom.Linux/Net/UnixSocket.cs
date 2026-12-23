@@ -11,6 +11,8 @@ public enum SocketDomain : int
 {
     /// <summary>UNIX domain local IPC sockets (<c>AF_UNIX</c> / <c>AF_LOCAL</c>).</summary>
     Unix = 1,
+    /// <summary>IPv4 (<c>AF_INET</c>).</summary>
+    InterNetwork = 2,
     /// <summary>Linux kernel Netlink sockets (<c>AF_NETLINK</c>).</summary>
     Netlink = 16,
 }

@@ -157,9 +157,9 @@ public sealed class RtNetlinkTests
     }
 
     [TestMethod]
-    public void Linux_RtNetlink_AddsListsAndRemovesAddressesAndRoutes() => NetworkNamespace.Run(static () =>
+    public void Linux_RtNetlink_AddsListsAndRemovesAddressesAndRoutes() => TestNetwork.Run(static () =>
     {
-        NetworkNamespace.Ip("link add v0 type veth");
+        TestNetwork.Ip("link add v0 type veth");
         using var connection = RtNetlinkConnection.Open().ThrowIfError();
         using var events = RtNetlinkEvents.Open(RtNetlinkGroups.Links | RtNetlinkGroups.IPv4Addresses).ThrowIfError();
 
@@ -219,9 +219,9 @@ public sealed class RtNetlinkTests
     });
 
     [TestMethod]
-    public void Linux_RtNetlink_ACardWithACableLosesNothing() => NetworkNamespace.Run(static () =>
+    public void Linux_RtNetlink_ACardWithACableLosesNothing() => TestNetwork.Run(static () =>
     {
-        NetworkNamespace.Ip("link add v0 type veth");
+        TestNetwork.Ip("link add v0 type veth");
         using var connection = RtNetlinkConnection.Open().ThrowIfError();
         var card = connection.GetLinks().ThrowIfError().Single(static link => link.Name == "v0").Index;
         connection.SetUp(card).ThrowIfError();
@@ -233,8 +233,8 @@ public sealed class RtNetlinkTests
         // The cable is there when both ends are on. This thread looks at one end while another one switches the other end on.
         for (var i = 0; i < 100; i++)
         {
-            NetworkNamespace.Ip("link set veth0 down");
-            var plugging = new Thread(static () => NetworkNamespace.Ip("link set veth0 up"));
+            TestNetwork.Ip("link set veth0 down");
+            var plugging = new Thread(static () => TestNetwork.Ip("link set veth0 up"));
             plugging.Start();
             while (!connection.GetLink(card).ThrowIfError().Flags.HasFlag(InterfaceFlags.LowerUp))
             {
@@ -256,9 +256,9 @@ public sealed class RtNetlinkTests
     });
 
     [TestMethod]
-    public void Linux_RtNetlink_TheKernelRemovesAnAddressWhoseTimeIsOver() => NetworkNamespace.Run(static () =>
+    public void Linux_RtNetlink_TheKernelRemovesAnAddressWhoseTimeIsOver() => TestNetwork.Run(static () =>
     {
-        NetworkNamespace.Ip("link add v0 type veth");
+        TestNetwork.Ip("link add v0 type veth");
         using var connection = RtNetlinkConnection.Open().ThrowIfError();
         using var events = RtNetlinkEvents.Open(RtNetlinkGroups.IPv4Addresses).ThrowIfError();
         var card = connection.GetLinks().ThrowIfError().Single(static link => link.Name == "v0");
@@ -271,9 +271,9 @@ public sealed class RtNetlinkTests
     });
 
     [TestMethod]
-    public void Linux_RtNetlink_ReadsAListOfSeveralDatagrams() => NetworkNamespace.Run(static () =>
+    public void Linux_RtNetlink_ReadsAListOfSeveralDatagrams() => TestNetwork.Run(static () =>
     {
-        NetworkNamespace.Ip("link add v0 type veth");
+        TestNetwork.Ip("link add v0 type veth");
         using var connection = RtNetlinkConnection.Open().ThrowIfError();
         using var events = RtNetlinkEvents.Open(RtNetlinkGroups.IPv4Addresses).ThrowIfError();
         var card = connection.GetLinks().ThrowIfError().Single(static link => link.Name == "v0");

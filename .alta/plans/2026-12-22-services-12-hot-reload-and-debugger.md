@@ -1,6 +1,6 @@
 ---
 title: "Services 12: Hot Reload and debugger"
-status: draft
+status: in-progress
 created: 2026-12-22
 summary: "A changed method runs on the machine in less than a second, in the same process. The profilers of .NET and the debugger of an editor work from the PC. The service keeps its sandbox all the time."
 ---

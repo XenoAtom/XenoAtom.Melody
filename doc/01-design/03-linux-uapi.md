@@ -92,7 +92,7 @@ While the [crash service](02-boot-and-self-hosting.md#crash-reports) is ready, S
 | `.IO`         | Ordinary I/O, `ppoll`, `epoll_pwait2`, `eventfd`, timers, `memfd`, seals, mappings, `io_uring` |
 | `.Process`    | Native spawn, pidfd signaling/polling, `PIDFD_GET_INFO`, `waitid`, coredump socket protocol, limits, child setup, shutdown |
 | `.Security`   | Landlock, seccomp, Linux credential/capability setup; distinct from Melody capabilities |
-| `.Net`        | Unix sockets/ancillary FDs, peer credentials and pidfd, rtnetlink (cards, addresses, routes and their events), uevents; bounded multipart parsing and resynchronization |
+| `.Net`        | Unix sockets/ancillary FDs, peer credentials and pidfd, rtnetlink (cards, addresses, routes and their events), network namespaces and TCP sockets on the loopback device, uevents; bounded multipart parsing and resynchronization |
 | `.Devices`    | Typed/versioned DRM, evdev, dma-buf/fence and module-loading ioctls; no generic unchecked struct casts |
 
 Use `openat2` resolution flags in the caller's policy; the Linux layer must not invent authority. Exclude legacy convenience APIs where a better interface exists, not necessary kernel functionality.
