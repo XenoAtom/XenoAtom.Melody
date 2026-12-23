@@ -6,6 +6,7 @@ using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
 using XenoAtom.Linux.Process;
 using XenoAtom.Linux.Security;
+using XenoAtom.Linux.Time;
 
 namespace XenoAtom.Linux.Tests;
 
@@ -238,6 +239,23 @@ public sealed class UapiLayoutTests
         Assert.AreEqual(0x00001261u, LinuxBlockDevice.BlkFlsBuf);
         Assert.AreEqual(0x00001268u, LinuxBlockDevice.BlkSszGet);
         Assert.AreEqual(0x80081272u, LinuxBlockDevice.BlkGetSize64);
+    }
+
+    [TestMethod]
+    public void Timex_MatchesTheKernel()
+    {
+        Assert.AreEqual(208, Unsafe.SizeOf<KernelTimex>());
+        Assert.AreEqual(0, OffsetOf<KernelTimex>(nameof(KernelTimex.Modes)));
+        Assert.AreEqual(8, OffsetOf<KernelTimex>(nameof(KernelTimex.Offset)));
+        Assert.AreEqual(16, OffsetOf<KernelTimex>(nameof(KernelTimex.Frequency)));
+        Assert.AreEqual(24, OffsetOf<KernelTimex>(nameof(KernelTimex.MaxError)));
+        Assert.AreEqual(32, OffsetOf<KernelTimex>(nameof(KernelTimex.EstimatedError)));
+        Assert.AreEqual(40, OffsetOf<KernelTimex>(nameof(KernelTimex.Status)));
+        Assert.AreEqual(48, OffsetOf<KernelTimex>(nameof(KernelTimex.Constant)));
+        Assert.AreEqual(56, OffsetOf<KernelTimex>(nameof(KernelTimex.Precision)));
+        Assert.AreEqual(64, OffsetOf<KernelTimex>(nameof(KernelTimex.Tolerance)));
+        Assert.AreEqual(72, OffsetOf<KernelTimex>(nameof(KernelTimex.Time)));
+        Assert.AreEqual(88, OffsetOf<KernelTimex>(nameof(KernelTimex.Tick)));
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -189,7 +189,8 @@
     { "name": "clock_settime", "csharpName": "ClockSetTime", "category": "process" },
     { "name": "iopl", "csharpName": "Iopl", "category": "devices", "architecture": "x86_64" },
     { "name": "ioperm", "csharpName": "IoPerm", "category": "devices", "architecture": "x86_64" },
-    { "name": "modify_ldt", "csharpName": "ModifyLdt", "category": "memory", "architecture": "x86_64" }
+    { "name": "modify_ldt", "csharpName": "ModifyLdt", "category": "memory", "architecture": "x86_64" },
+    { "name": "adjtimex", "csharpName": "AdjTimex", "category": "process" }
   ],
   "nativeShimSyscalls": [
     "read",
@@ -449,6 +450,13 @@
       "header": "uapi/linux/time_types.h",
       "x86_64": { "size": 32, "alignment": 8 },
       "aarch64": { "size": 32, "alignment": 8 }
+    },
+    {
+      "name": "struct __kernel_timex",
+      "csharpType": "XenoAtom.Linux.Time.KernelTimex",
+      "header": "uapi/linux/timex.h",
+      "x86_64": { "size": 208, "alignment": 8, "fieldOffsets": { "offset": 8, "maxerror": 24, "esterror": 32, "status": 40, "constant": 48, "time": 72, "tick": 88 } },
+      "aarch64": { "size": 208, "alignment": 8, "fieldOffsets": { "offset": 8, "maxerror": 24, "esterror": 32, "status": 40, "constant": 48, "time": 72, "tick": 88 } }
     },
     {
       "name": "struct signalfd_siginfo",

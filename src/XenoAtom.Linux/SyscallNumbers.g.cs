@@ -319,6 +319,8 @@ public enum LinuxSyscallId
     IoPerm,
     /// <summary><c>modify_ldt</c> (<c>x86_64</c> only)</summary>
     ModifyLdt,
+    /// <summary><c>adjtimex</c></summary>
+    AdjTimex,
 }
 
 /// <summary>
@@ -447,6 +449,8 @@ public static class SyscallNumbers
         public const int PivotRoot = 155;
         /// <summary><c>__NR_prctl</c></summary>
         public const int Prctl = 157;
+        /// <summary><c>__NR_adjtimex</c></summary>
+        public const int AdjTimex = 159;
         /// <summary><c>__NR_chroot</c></summary>
         public const int Chroot = 161;
         /// <summary><c>__NR_acct</c></summary>
@@ -780,6 +784,8 @@ public static class SyscallNumbers
         public const int Prctl = 167;
         /// <summary><c>__NR_settimeofday</c></summary>
         public const int SetTimeOfDay = 170;
+        /// <summary><c>__NR_adjtimex</c></summary>
+        public const int AdjTimex = 171;
         /// <summary><c>__NR_getpid</c></summary>
         public const int GetPid = 172;
         /// <summary><c>__NR_getppid</c></summary>
@@ -1121,6 +1127,7 @@ public static class SyscallNumbers
         LinuxSyscallId.Iopl => X64.Iopl,
         LinuxSyscallId.IoPerm => X64.IoPerm,
         LinuxSyscallId.ModifyLdt => X64.ModifyLdt,
+        LinuxSyscallId.AdjTimex => X64.AdjTimex,
         _ => throw new ArgumentOutOfRangeException(nameof(syscall), syscall, "Unknown Linux syscall identifier for this architecture."),
     };
 
@@ -1275,6 +1282,7 @@ public static class SyscallNumbers
         LinuxSyscallId.SetDomainName => Arm64.SetDomainName,
         LinuxSyscallId.SetTimeOfDay => Arm64.SetTimeOfDay,
         LinuxSyscallId.ClockSetTime => Arm64.ClockSetTime,
+        LinuxSyscallId.AdjTimex => Arm64.AdjTimex,
         _ => throw new ArgumentOutOfRangeException(nameof(syscall), syscall, "Unknown Linux syscall identifier for this architecture."),
     };
 }
