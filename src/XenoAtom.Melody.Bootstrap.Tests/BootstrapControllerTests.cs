@@ -38,8 +38,9 @@ public sealed class BootstrapControllerTests
         var standalone = new GptInspectionResult(DiskPartitionTableKind.Gpt, Guid.NewGuid(),
         [
             new(1, GptDiskFormatter.EfiSystemPartitionTypeGuid, Guid.NewGuid(), 2048, 9999, 0, "MelodyEFI"),
-            new(2, GptDiskFormatter.LinuxRootX64TypeGuid, Guid.NewGuid(), 10000, 19999, 0, "MelodyOS"),
-            new(3, GptDiskFormatter.LinuxFilesystemDataTypeGuid, Guid.NewGuid(), 20000, 99999, 0, "MelodyData"),
+            new(2, GptDiskFormatter.LinuxRootX64TypeGuid, Guid.NewGuid(), 10000, 19999, 0, "MelodyOS-A"),
+            new(3, GptDiskFormatter.LinuxRootX64TypeGuid, Guid.NewGuid(), 20000, 29999, 0, "MelodyOS-B"),
+            new(4, GptDiskFormatter.LinuxFilesystemDataTypeGuid, Guid.NewGuid(), 30000, 99999, 0, "MelodyData"),
         ], true, true);
         var boot = other with { Name = "vdb", DevicePath = "/dev/vdb", Inspection = standalone };
         Assert.AreEqual(boot, LinuxBootstrapPlatform.SelectInstallDisk([other, boot], "auto", "/dev/vdb2"));
@@ -51,7 +52,7 @@ public sealed class BootstrapControllerTests
         Assert.AreEqual(other, LinuxBootstrapPlatform.SelectInstallDisk(
             [boot with { Inspection = blank, IsReadOnly = true }, other], "auto", "/dev/vdb"));
         StringAssert.Contains(BlockDeviceDiscovery.FormatDiskTable([boot]), "MelodyOS");
-        StringAssert.Contains(BlockDeviceDiscovery.FormatDiskTable([boot]), "/dev/vdb3");
+        StringAssert.Contains(BlockDeviceDiscovery.FormatDiskTable([boot]), "/dev/vdb4");
     }
 
     [TestMethod]
@@ -63,7 +64,8 @@ public sealed class BootstrapControllerTests
             var inspection = new GptInspectionResult(DiskPartitionTableKind.Gpt, Guid.NewGuid(),
             [
                 new(1, GptDiskFormatter.EfiSystemPartitionTypeGuid, Guid.NewGuid(), 2048, 9999, 0, "MelodyEFI"),
-                new(2, GptDiskFormatter.LinuxRootArm64TypeGuid, Guid.NewGuid(), 10000, 19999, 0, "MelodyOS"),
+                new(2, GptDiskFormatter.LinuxRootArm64TypeGuid, Guid.NewGuid(), 10000, 19999, 0, "MelodyOS-A"),
+                new(3, GptDiskFormatter.LinuxRootArm64TypeGuid, Guid.NewGuid(), 20000, 29999, 0, "MelodyOS-B"),
             ], true, true);
             var disk = new BlockDeviceInfo("nvme0n1", Path.Combine(root, "nvme0n1"), 256L << 20, true, false, "", "", inspection, []);
             string part = disk.DevicePath + "p2";

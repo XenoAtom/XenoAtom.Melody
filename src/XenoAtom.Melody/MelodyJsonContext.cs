@@ -7,6 +7,7 @@ using System.Text.Json.Serialization;
 using XenoAtom.Melody.Capabilities;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody;
 
@@ -45,12 +46,13 @@ namespace XenoAtom.Melody;
 [JsonSerializable(typeof(GuestSyncFileAck))]
 [JsonSerializable(typeof(GuestRebuildRequestPayload))]
 [JsonSerializable(typeof(GuestRebuildResult))]
+[JsonSerializable(typeof(SystemImageInfo))]
 internal sealed partial class MelodyJsonContext : JsonSerializerContext
 {
 }
 
 /// <summary>
-/// Indented source-generated JSON serialization context for durable boot records and policy files.
+/// Indented source-generated JSON serialization context for durable boot records, policy files and the description of an image.
 /// </summary>
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
@@ -61,6 +63,7 @@ internal sealed partial class MelodyJsonContext : JsonSerializerContext
 [JsonSerializable(typeof(BootRecord))]
 [JsonSerializable(typeof(ComponentManifest))]
 [JsonSerializable(typeof(PolicyCatalogDocument))]
+[JsonSerializable(typeof(SystemImageInfo))]
 internal sealed partial class MelodyIndentedJsonContext : JsonSerializerContext
 {
 }

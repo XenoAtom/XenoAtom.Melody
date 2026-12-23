@@ -367,8 +367,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         string? candidate = null;
         foreach (var disk in disks)
         {
-            if (!disk.Inspection.HasStandaloneMelodyOsLayout || disk.Inspection.MelodyOsPartition is not { } os ||
-                (os.TypeGuid != rootType && os.TypeGuid != GptDiskFormatter.LinuxFilesystemDataTypeGuid)) continue;
+            if (!disk.Inspection.HasStandaloneMelodyOsLayout || disk.Inspection.GetOsPartition('A') is not { } os ||
+                os.TypeGuid != rootType) continue;
             if (candidate is not null) return null;
             candidate = BlockDeviceDiscovery.GetPartitionDevicePath(disk.DevicePath, os.PartitionNumber);
         }
@@ -578,7 +578,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             // The mounted OS is a partition, not a raw drive. If its parent vanished, is
             // read-only or failed GPT inspection, never fall back to another writable disk.
             return disks.FirstOrDefault(d => !d.IsReadOnly && d.Inspection.HasStandaloneMelodyOsLayout &&
-                d.Inspection.MelodyOsPartition is { } os &&
+                d.Inspection.GetOsPartition('A') is { } os &&
                 BlockDeviceDiscovery.GetPartitionDevicePath(d.DevicePath, os.PartitionNumber) == osDevice);
         }
 

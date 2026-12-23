@@ -394,7 +394,7 @@ public sealed class StorageInstallerTests
         try
         {
             string diskPath = Path.Combine(tempDir, "vda");
-            string part3Path = Path.Combine(tempDir, "vda3");
+            string part4Path = Path.Combine(tempDir, "vda4");
             string fakeMke2fs = Path.Combine(tempDir, "mke2fs");
             string stageDir = Path.Combine(tempDir, "stage");
             string mountDir = Path.Combine(tempDir, "mnt");
@@ -402,13 +402,8 @@ public sealed class StorageInstallerTests
             Directory.CreateDirectory(Path.Combine(stageDir, "bin", "gen-uefi"));
             File.WriteAllText(Path.Combine(stageDir, "bin", "gen-uefi", "boot-record.json"), "{}");
 
-            // Exercise the real host GPT writer against the Stage 1 reader, not just a file named vda3.
-            using var os = new MemoryStream(new byte[4096]);
-            var disk = DiskImageBuilder.BuildToFile(diskPath, new DiskImageBuildOptions
-            {
-                EfiLoaderBytes = [1], KernelBytes = [2], InitramfsBytes = [3],
-                OsPartitionImageStream = os, BlankDataPartitionSizeBytes = GptLayoutOptions.MinimumDataSizeBytes,
-            });
+            // Exercise the real host GPT writer against the Stage 1 reader, not just a file named vda4.
+            var disk = DiskImageBuilder.BuildToFile(diskPath, CreateStandaloneDiskOptions());
             GptInspectionResult inspection;
             using (var stream = File.OpenRead(diskPath))
             {
@@ -416,13 +411,13 @@ public sealed class StorageInstallerTests
             }
             Assert.IsTrue(inspection.HasStandaloneMelodyOsLayout);
             Assert.IsTrue(inspection.BackupHeaderValid);
-            Assert.AreEqual(3, inspection.MelodyDataPartition?.PartitionNumber);
-            using (var partition = File.Create(part3Path))
+            Assert.AreEqual(4, inspection.MelodyDataPartition?.PartitionNumber);
+            using (var partition = File.Create(part4Path))
             {
                 partition.SetLength(GptLayoutOptions.MinimumDataSizeBytes);
             }
-            Assert.IsTrue(MelodyInstaller.IsPartitionBlank(part3Path));
-            Assert.IsFalse(MelodyInstaller.HasExt4Superblock(part3Path));
+            Assert.IsTrue(MelodyInstaller.IsPartitionBlank(part4Path));
+            Assert.IsFalse(MelodyInstaller.HasExt4Superblock(part4Path));
 
             var runner = new FakeInstallerCommandRunner();
             var platform = new FakeInstallerStoragePlatform(disk.TotalSizeBytes);
@@ -433,7 +428,7 @@ public sealed class StorageInstallerTests
                 TargetDiskPath = diskPath, MountPoint = mountDir, StageSourceDirectory = stageDir,
                 AllowOverwriteExisting = true, Mke2fsPath = fakeMke2fs,
             });
-            Assert.IsFalse(forced.Succeeded, "Even a forced whole-disk recovery install must not destroy MelodyOS.");
+            Assert.IsFalse(forced.Succeeded, "Even a forced whole-disk recovery install must not destroy the copies of the system.");
 
             File.WriteAllBytes(diskPath + "2", new byte[16384]);
             var wrongPartition = await installer.FormatExistingDataPartitionAsync(
@@ -443,7 +438,7 @@ public sealed class StorageInstallerTests
 
             MelodyInstallResult ok = await installer.FormatExistingDataPartitionAsync(
                 diskPath,
-                part3Path,
+                part4Path,
                 mountDir,
                 stageDir,
                 allowOverwrite: false,
@@ -460,25 +455,25 @@ public sealed class StorageInstallerTests
             string manifest = File.ReadAllText(Path.Combine(mountDir, "config", "install-manifest.json"));
             StringAssert.Contains(manifest, inspection.DiskGuid!.Value.ToString("D"));
             StringAssert.Contains(manifest, inspection.MelodyDataPartition!.UniqueGuid.ToString("D"));
-            StringAssert.Contains(manifest, "vda3");
+            StringAssert.Contains(manifest, "vda4");
 
             // A valid prefix is not enough for a destructive operation: require the declared size.
-            File.WriteAllBytes(part3Path, new byte[16384]);
+            File.WriteAllBytes(part4Path, new byte[16384]);
             Assert.IsFalse((await installer.FormatExistingDataPartitionAsync(
-                diskPath, part3Path, mountDir, stageDir, mke2fsPath: fakeMke2fs)).Succeeded);
+                diskPath, part4Path, mountDir, stageDir, mke2fsPath: fakeMke2fs)).Succeeded);
             Assert.AreEqual(1, runner.Invocations.Count);
 
             // Write ext4 superblock magic (0xEF53 at offset 1024 + 0x38 = 1080) and confirm safety gate refuses overwrite
             byte[] ext4Buf = new byte[4096];
             ext4Buf[1024 + 0x38] = 0x53;
             ext4Buf[1024 + 0x39] = 0xEF;
-            File.WriteAllBytes(part3Path, ext4Buf);
-            Assert.IsTrue(MelodyInstaller.HasExt4Superblock(part3Path));
-            Assert.IsFalse(MelodyInstaller.IsPartitionBlank(part3Path));
+            File.WriteAllBytes(part4Path, ext4Buf);
+            Assert.IsTrue(MelodyInstaller.HasExt4Superblock(part4Path));
+            Assert.IsFalse(MelodyInstaller.IsPartitionBlank(part4Path));
 
             MelodyInstallResult refused = await installer.FormatExistingDataPartitionAsync(
                 diskPath,
-                part3Path,
+                part4Path,
                 mountDir,
                 stageDir,
                 allowOverwrite: false,
@@ -564,18 +559,10 @@ public sealed class StorageInstallerTests
     [TestMethod]
     public void GptDiskFormatter_Inspect_AcceptsFlashedImageOnLargerPhysicalUsbDriveAndRejectsTruncated()
     {
-        // Build a real 3-partition standalone UEFI GPT image, then simulate flashing it onto a larger
+        // Build a real standalone UEFI GPT image, then simulate flashing it onto a larger
         // USB key (with stale leftover GPT bytes at the end of the physical stick).
-        using var os = new MemoryStream(new byte[4096]);
         using var image = new MemoryStream();
-        var built = DiskImageBuilder.BuildToStream(image, new DiskImageBuildOptions
-        {
-            EfiLoaderBytes = [1],
-            KernelBytes = [2],
-            InitramfsBytes = [3],
-            OsPartitionImageStream = os,
-            BlankDataPartitionSizeBytes = GptLayoutOptions.MinimumDataSizeBytes,
-        });
+        var built = DiskImageBuilder.BuildToStream(image, CreateStandaloneDiskOptions());
 
         // 1) Oversized medium (+64 MiB trailing capacity with stale "EFI PART" garbage at end of stick)
         long largerUsbSize = built.TotalSizeBytes + (64L << 20);
@@ -589,7 +576,7 @@ public sealed class StorageInstallerTests
         Assert.IsTrue(oversized.BackupHeaderValid, "Image backup GPT at Primary.AlternateLBA should still validate.");
         Assert.IsTrue(oversized.HasStandaloneMelodyOsLayout);
         Assert.IsTrue(oversized.HasMelodyLayout);
-        Assert.AreEqual(3, oversized.MelodyDataPartition?.PartitionNumber);
+        Assert.AreEqual(4, oversized.MelodyDataPartition?.PartitionNumber);
 
         // 2) Truncated medium (smaller than Primary.AlternateLBA) must still be rejected
         long truncatedSize = built.TotalSizeBytes - (2L << 20);
@@ -609,6 +596,22 @@ public sealed class StorageInstallerTests
         BootConfig autoCfg = BootConfig.Parse("melody.install=auto");
         Assert.AreEqual("auto", autoCfg.InstallTarget);
         Assert.IsFalse(autoCfg.InstallForce);
+    }
+
+    private static DiskImageBuildOptions CreateStandaloneDiskOptions()
+    {
+        var os = new byte[4096];
+        return new DiskImageBuildOptions
+        {
+            EspSizeBytes = DiskImageBuildOptions.MinimumEspSizeBytes,
+            EfiLoaderBytes = [1],
+            KernelBytes = [2],
+            InitramfsBytes = [3],
+            OsPartitionImageStream = new MemoryStream(os),
+            OsPartitionSizeBytes = 1 << 20,
+            BlankDataPartitionSizeBytes = GptLayoutOptions.MinimumDataSizeBytes,
+            ImageInfo = new SystemImageInfo(1, "0.1.0", "dev-1", "x64", SystemImageFile.FromBytes(os), SystemImageFile.FromBytes([2]), SystemImageFile.FromBytes([3])),
+        };
     }
 
     private sealed class FakeInstallerCommandRunner : IInstallerCommandRunner

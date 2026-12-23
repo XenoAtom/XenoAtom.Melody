@@ -64,10 +64,10 @@ public sealed class DiskImageBuildOptions
     public TargetArchitecture Architecture { get; set; } = TargetArchitecture.X64;
 
     /// <summary>
-    /// Gets or sets the EFI System Partition size in bytes. Defaults to 64 MiB.
-    /// Must be at least <see cref="MinimumEspSizeBytes"/> to ensure FAT32.
+    /// Gets or sets the EFI System Partition size in bytes. Defaults to 256 MiB, which has room for the kernel and the initramfs of
+    /// both copies of the system. Must be at least <see cref="MinimumEspSizeBytes"/> to ensure FAT32.
     /// </summary>
-    public long EspSizeBytes { get; set; } = 64L * 1024 * 1024;
+    public long EspSizeBytes { get; set; } = 256L * 1024 * 1024;
 
     /// <summary>
     /// Gets or sets the FAT32 volume label for the ESP (up to 11 ASCII characters). Defaults to <c>MELODYEFI</c>.
@@ -80,22 +80,22 @@ public sealed class DiskImageBuildOptions
     public required byte[] EfiLoaderBytes { get; init; }
 
     /// <summary>
-    /// Gets or sets optional Linux kernel image bytes placed at <c>/melody/vmlinuz</c>.
+    /// Gets or sets optional Linux kernel image bytes placed in the folder of copy A, <c>/melody/a</c>.
     /// </summary>
     public byte[]? KernelBytes { get; set; }
 
     /// <summary>
-    /// Gets or sets optional initramfs image bytes placed at <c>/melody/initramfs.cpio.gz</c> (or custom <see cref="InitramfsEspPath"/>).
+    /// Gets or sets optional initramfs image bytes placed in the folder of copy A, <c>/melody/a</c>.
     /// </summary>
     public byte[]? InitramfsBytes { get; set; }
 
     /// <summary>
-    /// Gets or sets the ESP path where <see cref="InitramfsBytes"/> is written. Defaults to <c>/melody/initramfs.cpio.gz</c>.
+    /// Gets or sets the description of the image, written as <c>image.json</c> of copy A. An OS image needs it.
     /// </summary>
-    public string InitramfsEspPath { get; set; } = "/melody/initramfs.cpio.gz";
+    public SystemImageInfo? ImageInfo { get; set; }
 
     /// <summary>
-    /// Gets or sets optional kernel command line written into the loader config (<c>/EFI/BOOT/melody-boot.cfg</c>).
+    /// Gets or sets optional kernel command line written into the settings of copy A for the loader (<c>/melody/a/boot.cfg</c>).
     /// </summary>
     public string? KernelCommandLine { get; set; }
 
@@ -105,19 +105,19 @@ public sealed class DiskImageBuildOptions
     public Dictionary<string, byte[]> ExtraEspFiles { get; } = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Gets or sets optional read-only OS image stream (e.g. <c>melody-os.erofs</c>) placed into GPT Partition 2 (<c>MelodyOS</c>).
+    /// Gets or sets optional read-only OS image stream (e.g. <c>melody-os.erofs</c>) placed into GPT Partition 2 (<c>MelodyOS-A</c>).
     /// </summary>
     public Stream? OsPartitionImageStream { get; set; }
 
     /// <summary>
-    /// Gets or sets optional path to a read-only OS image file (e.g. <c>melody-os.erofs</c>) placed into GPT Partition 2 (<c>MelodyOS</c>).
+    /// Gets or sets optional path to a read-only OS image file (e.g. <c>melody-os.erofs</c>) placed into GPT Partition 2 (<c>MelodyOS-A</c>).
     /// </summary>
     public string? OsPartitionImagePath { get; set; }
 
     /// <summary>
-    /// Gets or sets the GPT partition name for the read-only OS image partition. Defaults to <c>MelodyOS</c>.
+    /// Gets or sets the size of <c>MelodyOS-A</c> and of <c>MelodyOS-B</c>. Defaults to 1 GiB. A larger OS image makes both larger.
     /// </summary>
-    public string OsPartitionName { get; set; } = "MelodyOS";
+    public long OsPartitionSizeBytes { get; set; } = 1L << 30;
 
     /// <summary>
     /// Gets or sets an optional preformatted ext4/data partition image stream to place into the <c>MelodyData</c> GPT partition.
@@ -138,7 +138,7 @@ public sealed class DiskImageBuildOptions
     /// <summary>
     /// Gets or sets the GPT partition name for the persistent data partition. Defaults to <c>MelodyData</c>.
     /// </summary>
-    public string DataPartitionName { get; set; } = "MelodyData";
+    public string DataPartitionName { get; set; } = SystemDiskLayout.DataPartitionName;
 }
 
 /// <summary>
@@ -151,9 +151,9 @@ public sealed class DiskImageBuildOptions
 /// <param name="HasDataPartition">Whether the <c>MelodyData</c> partition was created.</param>
 /// <param name="DataPartitionFirstSector">First LBA sector of the data partition, if present.</param>
 /// <param name="DataPartitionLastSector">Last LBA sector (inclusive) of the data partition, if present.</param>
-/// <param name="HasOsPartition">Whether the read-only <c>MelodyOS</c> EROFS partition was created.</param>
-/// <param name="OsPartitionFirstSector">First LBA sector of the OS partition, if present.</param>
-/// <param name="OsPartitionLastSector">Last LBA sector (inclusive) of the OS partition, if present.</param>
+/// <param name="HasOsPartition">Whether the OS partitions of both copies were created.</param>
+/// <param name="OsPartitionFirstSector">First LBA sector of <c>MelodyOS-A</c>, if present.</param>
+/// <param name="OsPartitionLastSector">Last LBA sector (inclusive) of <c>MelodyOS-A</c>, if present.</param>
 public sealed record DiskImageBuildResult(
     long TotalSizeBytes,
     long EspFirstSector,
@@ -168,15 +168,21 @@ public sealed record DiskImageBuildResult(
 
 /// <summary>
 /// Pure C# UEFI GPT + FAT32 raw disk image builder powered by <c>LTRData.DiscUtils.Core</c> and <c>LTRData.DiscUtils.Fat</c>.
-/// Creates a 1 MiB-aligned FAT32 ESP followed by optional OS and persistent data partitions.
+/// Creates a 1 MiB-aligned FAT32 ESP, followed by the optional partitions for two copies of the OS image and for the data. The new
+/// disk contains copy A. The partition of copy B is empty until the first update.
 /// </summary>
 public static class DiskImageBuilder
 {
     private const int SectorSize = 512;
     private const ushort ReservedSectors = 32;
     private const byte NumFats = 2;
-    private const string ConfigPath = "/EFI/BOOT/melody-boot.cfg";
-    private const string KernelPath = "/melody/vmlinuz";
+    private const char NewCopy = 'A';
+    private const string DefaultPath = "/" + SystemDiskLayout.DefaultFile;
+    private static readonly string CopyFolder = "/" + SystemDiskLayout.GetCopyFolder(NewCopy) + "/";
+    private static readonly string ConfigPath = CopyFolder + SystemDiskLayout.BootConfigFileName;
+    private static readonly string ImageInfoPath = CopyFolder + SystemDiskLayout.ImageInfoFileName;
+    private static readonly string KernelPath = CopyFolder + SystemDiskLayout.KernelFileName;
+    private static readonly string InitramfsPath = CopyFolder + SystemDiskLayout.InitramfsFileName;
     private const long AlignmentSectors = 2048; // 1 MiB alignment
     private const long TrailingGptBackupSectors = 2048; // 1 MiB tail margin (covers secondary GPT header & table)
 
@@ -282,18 +288,16 @@ public static class DiskImageBuilder
         if (options.EspSizeBytes > (long)uint.MaxValue * SectorSize - AlignmentSectors * SectorSize)
             throw new ArgumentOutOfRangeException(nameof(options), "ESP exceeds FAT32 sector addressing.");
         var efiPath = GetFallbackEfiBinaryPath(options.Architecture);
-        ValidatePartitionName(options.OsPartitionName, nameof(options.OsPartitionName));
-        ValidatePartitionName(options.DataPartitionName, nameof(options.DataPartitionName));
-        if (options.OsPartitionName.Equals(options.DataPartitionName, StringComparison.OrdinalIgnoreCase) ||
-            options.DataPartitionName.Equals("MelodyOS", StringComparison.OrdinalIgnoreCase) ||
-            options.OsPartitionName.Equals("MelodyData", StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("OS and data partitions require distinct, unambiguous names.", nameof(options));
+        ValidateDataPartitionName(options.DataPartitionName, nameof(options.DataPartitionName));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.OsPartitionSizeBytes, nameof(options.OsPartitionSizeBytes));
 
         bool hasOs = options.OsPartitionImageStream is not null || !string.IsNullOrWhiteSpace(options.OsPartitionImagePath);
         if (hasOs && (options.KernelBytes is null || options.InitramfsBytes is null) ||
             options.KernelBytes is { Length: 0 or > 128 * 1024 * 1024 } ||
             options.InitramfsBytes is { Length: 0 or > 256 * 1024 * 1024 })
             throw new ArgumentException("Standalone boot requires a non-empty kernel (max 128 MiB) and initramfs (max 256 MiB).", nameof(options));
+        if (hasOs && options.ImageInfo is null)
+            throw new ArgumentException("An OS image requires its description.", nameof(options));
 
         var cmdline = options.KernelCommandLine ?? GetDefaultCommandLine(options.Architecture);
         if (options.KernelCommandLine is null && hasOs)
@@ -303,25 +307,23 @@ public static class DiskImageBuilder
                 !string.IsNullOrWhiteSpace(options.DataPartitionImagePath))
                 cmdline += " melody.install=auto";
         }
-        if (string.IsNullOrWhiteSpace(cmdline) || cmdline.Length >= 2048 || cmdline.Any(c => c is < ' ' or > '~'))
-            throw new ArgumentException("Kernel command line must be one printable ASCII line of at most 2047 characters.", nameof(options));
-        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { efiPath, ConfigPath, KernelPath };
-        ValidateEspPath(options.InitramfsEspPath);
-        if (!paths.Add(options.InitramfsEspPath))
-            throw new ArgumentException("Initramfs path conflicts with a boot file.", nameof(options));
+        var configBytes = SystemDiskLayout.CreateBootConfig(NewCopy, cmdline);
+        var defaultBytes = SystemDiskLayout.CreateDefaultFile(NewCopy);
+        var imageInfoBytes = options.ImageInfo?.ToJson();
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { efiPath, DefaultPath, ConfigPath, ImageInfoPath, KernelPath, InitramfsPath };
         foreach (var (path, content) in options.ExtraEspFiles)
         {
             ValidateEspPath(path);
             if (content is null || !paths.Add(path)) throw new ArgumentException($"Missing or duplicate ESP file '{path}'.", nameof(options));
         }
 
-        var configBytes = Encoding.ASCII.GetBytes(BuildLoaderConfig(options.Architecture, options.InitramfsEspPath, cmdline));
         long espSectorCount = AlignUp(options.EspSizeBytes, AlignmentSectors * SectorSize) / SectorSize;
         var (sectorsPerCluster, fatSizeSectors, totalClusters) = GetFat32Layout(espSectorCount);
         long clusterBytes = sectorsPerCluster * SectorSize;
         long Clusters(byte[]? file) => AlignUp(file?.LongLength ?? 0, clusterBytes) / clusterBytes;
-        long required = 4 + Clusters(options.EfiLoaderBytes) + Clusters(options.KernelBytes) + Clusters(options.InitramfsBytes)
-                        + Clusters(configBytes) + options.ExtraEspFiles.Values.Sum(Clusters);
+        // The folders are the root, EFI, EFI/BOOT, melody, and melody/a with its long file names.
+        long required = 6 + Clusters(options.EfiLoaderBytes) + Clusters(options.KernelBytes) + Clusters(options.InitramfsBytes)
+                        + Clusters(configBytes) + Clusters(defaultBytes) + Clusters(imageInfoBytes) + options.ExtraEspFiles.Values.Sum(Clusters);
         if (required > totalClusters)
             throw new ArgumentException("Boot files exceed usable FAT32 ESP capacity. Increase EspSizeBytes.", nameof(options));
 
@@ -370,6 +372,7 @@ public static class DiskImageBuilder
 
             long? osStartSector = null;
             long? osEndSector = null;
+            long osSectorCount = 0;
             if (osStream is not null)
             {
                 if (ReferenceEquals(osStream, rawStream) || !osStream.CanRead || !osStream.CanSeek)
@@ -377,10 +380,14 @@ public static class DiskImageBuilder
                 if (osStream.Length <= 0)
                     throw new ArgumentException("OS partition image stream must not be empty.", nameof(options));
 
+                if (options.ImageInfo is { } image && (image.Os.Length != osStream.Length || image.Kernel.Length != options.KernelBytes!.Length ||
+                                                       image.Initramfs.Length != options.InitramfsBytes!.Length))
+                    throw new ArgumentException("The description belongs to another image.", nameof(options));
+
                 osStartSector = nextFreeSector;
-                var osSectorCount = AlignUp(osStream.Length, AlignmentSectors * SectorSize) / SectorSize;
+                osSectorCount = AlignUp(Math.Max(osStream.Length, options.OsPartitionSizeBytes), AlignmentSectors * SectorSize) / SectorSize;
                 osEndSector = checked(osStartSector.Value + osSectorCount - 1);
-                nextFreeSector = AlignUp(osEndSector.Value + 1, AlignmentSectors);
+                nextFreeSector = checked(osStartSector.Value + 2 * osSectorCount); // Behind the partition of copy B
             }
 
             long? dataStartSector = null;
@@ -405,7 +412,7 @@ public static class DiskImageBuilder
                 dataEndSector = checked(dataStartSector.Value + dataSectorCount - 1);
             }
 
-            long lastPartitionEnd = dataEndSector ?? osEndSector ?? espEndSector;
+            long lastPartitionEnd = dataEndSector ?? nextFreeSector - 1;
             long totalSectors = checked(lastPartitionEnd + 1 + TrailingGptBackupSectors);
 
             var totalBytes = checked(totalSectors * SectorSize);
@@ -422,19 +429,23 @@ public static class DiskImageBuilder
                     espEndSector,
                     DiskImageBuildOptions.EfiSystemPartitionGuid,
                     0,
-                    "MelodyEFI");
+                    SystemDiskLayout.EspPartitionName);
 
                 if (osStartSector.HasValue && osEndSector.HasValue)
                 {
                     var osTypeGuid = options.Architecture == TargetArchitecture.Arm64
                         ? DiskImageBuildOptions.LinuxRootArm64Guid
                         : DiskImageBuildOptions.LinuxRootX64Guid;
-                    gpt.Create(
-                        osStartSector.Value,
-                        osEndSector.Value,
-                        osTypeGuid,
-                        1L << 60, // Discoverable Partitions: read-only root
-                        options.OsPartitionName);
+                    foreach (var copy in "AB")
+                    {
+                        long offset = copy == NewCopy ? 0 : osSectorCount;
+                        gpt.Create(
+                            osStartSector.Value + offset,
+                            osEndSector.Value + offset,
+                            osTypeGuid,
+                            1L << 60, // Discoverable Partitions: read-only root
+                            SystemDiskLayout.GetOsPartitionName(copy));
+                    }
                 }
 
                 if (dataStartSector.HasValue && dataEndSector.HasValue)
@@ -469,10 +480,12 @@ public static class DiskImageBuilder
 
                     if (options.InitramfsBytes is { Length: > 0 })
                     {
-                        WriteFatFile(fat, options.InitramfsEspPath, options.InitramfsBytes);
+                        WriteFatFile(fat, InitramfsPath, options.InitramfsBytes);
                     }
 
+                    if (imageInfoBytes is not null) WriteFatFile(fat, ImageInfoPath, imageInfoBytes);
                     WriteFatFile(fat, ConfigPath, configBytes);
+                    WriteFatFile(fat, DefaultPath, defaultBytes);
 
                     foreach (var (path, content) in options.ExtraEspFiles)
                     {
@@ -521,31 +534,28 @@ public static class DiskImageBuilder
     internal static void ValidateStandaloneDisk(string path, TargetArchitecture architecture, bool requireData)
     {
         using var stream = File.OpenRead(path);
-        using var disk = new DiscUtils.Raw.Disk(stream, Ownership.None);
-        var parts = new GuidPartitionTable(disk).Partitions;
+        var inspection = GptDiskFormatter.Inspect(stream, stream.Length);
         var rootType = architecture == TargetArchitecture.Arm64
             ? DiskImageBuildOptions.LinuxRootArm64Guid : DiskImageBuildOptions.LinuxRootX64Guid;
-        if (parts.Count is not (2 or 3) ||
-            parts[0] is not GuidPartitionInfo { Name: "MelodyEFI" } esp || esp.GuidType != DiskImageBuildOptions.EfiSystemPartitionGuid ||
-            parts[1] is not GuidPartitionInfo { Name: "MelodyOS" } os || os.GuidType != rootType ||
-            (parts.Count == 3 && (parts[2] is not GuidPartitionInfo { Name: "MelodyData" } data ||
-                                  data.GuidType != DiskImageBuildOptions.LinuxFilesystemDataGuid)))
-            throw new InvalidDataException($"'{path}' is not a standalone Melody disk for {architecture}. Check --arch and --disk.");
+        if (!inspection.HasStandaloneMelodyOsLayout || inspection.GetOsPartition('A')!.TypeGuid != rootType)
+            throw new InvalidDataException($"'{path}' is not a standalone Melody disk with two copies of the system for {architecture}. Check --arch and --disk.");
 
-        if (requireData && parts.Count != 3)
+        if (requireData && !inspection.HasMelodyLayout)
             throw new InvalidDataException("This UEFI disk has no MelodyData partition. --persistent cannot add one with --no-build.");
 
-        using var volume = esp.Open();
+        using var disk = new DiscUtils.Raw.Disk(stream, Ownership.None);
+        using var volume = disk.Partitions[0].Open();
         using var fat = new FatFileSystem(volume, Ownership.None);
         if (!fat.FileExists(GetFallbackEfiBinaryPath(architecture).TrimStart('/').Replace('/', '\\')))
             throw new InvalidDataException($"Missing {architecture} bootloader on '{path}'.");
     }
 
-    private static void ValidatePartitionName(string name, string parameter)
+    private static void ValidateDataPartitionName(string name, string parameter)
     {
         if (string.IsNullOrWhiteSpace(name) || name.Length > 35 || name.Trim() != name ||
-            name.Any(c => char.IsControl(c) || char.IsSurrogate(c)) || name.Equals("MelodyEFI", StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("Invalid GPT partition name (1-35 UCS-2 characters; MelodyEFI is reserved).", parameter);
+            name.Any(c => char.IsControl(c) || char.IsSurrogate(c)) ||
+            name.Equals(SystemDiskLayout.EspPartitionName, StringComparison.OrdinalIgnoreCase) || name.StartsWith("MelodyOS", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Invalid GPT partition name (1-35 UCS-2 characters; MelodyEFI and MelodyOS are reserved).", parameter);
     }
 
     private static void CopyPartitionStream(Stream rawStream, Stream source, long startSector, long endSector, string label)
@@ -589,17 +599,6 @@ public static class DiskImageBuilder
         TargetArchitecture.Arm64 => $"console=ttyAMA0 rdinit=/init quiet {KernelCommandLine.Diagnostics}",
         _ => $"rdinit=/init {KernelCommandLine.Diagnostics}",
     };
-
-    private static string BuildLoaderConfig(TargetArchitecture arch, string initramfsPath, string cmdline)
-    {
-        var archName = arch == TargetArchitecture.X64 ? "x86_64" : "aarch64";
-        return $"""
-                # XenoAtom.Melody UEFI Boot Configuration ({archName})
-                kernel=/melody/vmlinuz
-                initrd={initramfsPath}
-                cmdline={cmdline}
-                """;
-    }
 
     private static void WriteFatFile(FatFileSystem fat, string unixPath, byte[] bytes)
     {

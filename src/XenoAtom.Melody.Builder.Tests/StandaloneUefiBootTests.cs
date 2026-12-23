@@ -163,7 +163,7 @@ public sealed class StandaloneUefiBootTests
     }
 
     [TestMethod]
-    public void DiskImageBuilder_CreatesThreePartitionStandaloneLayout_EspErofsAndBlankData()
+    public void DiskImageBuilder_CreatesStandaloneLayout_EspErofsAndBlankData()
     {
         var fs = new UnixInMemoryFileSystem();
         fs.CreateFile("/usr/hello.txt", new UnixFileContent("melody-os"u8.ToArray()), createIntermediateDirectories: true);
@@ -174,21 +174,11 @@ public sealed class StandaloneUefiBootTests
             NormalizedTimestamp = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             NormalizeOwnershipToRoot = true,
         });
-        erofsStream.Position = 0;
 
         using var diskStream = new MemoryStream();
-        var result = DiskImageBuilder.BuildToStream(diskStream, new DiskImageBuildOptions
-        {
-            Architecture = TargetArchitecture.X64,
-            EspSizeBytes = DiskImageBuildOptions.MinimumEspSizeBytes,
-            EfiLoaderBytes = "MZ_FAKE_EFI"u8.ToArray(),
-            KernelBytes = "FAKE_KERNEL"u8.ToArray(),
-            InitramfsBytes = "FAKE_ZSTD_INITRD"u8.ToArray(),
-            InitramfsEspPath = "/melody/initramfs.cpio.zst",
-            KernelCommandLine = "console=ttyS0 rdinit=/init melody.os=auto melody.install=auto",
-            OsPartitionImageStream = erofsStream,
-            BlankDataPartitionSizeBytes = 64L * 1024L * 1024L,
-        });
+        var options = DiskImageBuilderTests.CreateStandaloneOptions(erofsStream.ToArray());
+        options.KernelCommandLine = "console=ttyS0 rdinit=/init melody.os=auto melody.install=auto";
+        var result = DiskImageBuilder.BuildToStream(diskStream, options);
 
         Assert.IsTrue(result.HasOsPartition);
         Assert.IsTrue(result.OsPartitionFirstSector.HasValue);
@@ -213,24 +203,18 @@ public sealed class StandaloneUefiBootTests
         diskStream.Position = 0;
         using var disk = new DiscUtils.Raw.Disk(diskStream, Ownership.None);
         var gpt = new GuidPartitionTable(disk);
-        Assert.AreEqual(3, gpt.Partitions.Count);
+        Assert.AreEqual(4, gpt.Partitions.Count);
         var osPartition = (GuidPartitionInfo)gpt.Partitions[1];
-        Assert.AreEqual("MelodyOS", osPartition.Name);
+        Assert.AreEqual("MelodyOS-A", osPartition.Name);
         Assert.AreEqual(DiskImageBuildOptions.LinuxRootX64Guid, osPartition.GuidType);
         Assert.AreNotEqual(0L, osPartition.Attributes & (1L << 60));
 
         using var espStream = disk.Partitions[0].Open();
         using var fat = new FatFileSystem(espStream, Ownership.None);
         Assert.IsTrue(fat.FileExists(@"EFI\BOOT\BOOTX64.EFI"));
-        Assert.IsTrue(fat.FileExists(@"EFI\BOOT\melody-boot.cfg"));
-        Assert.IsTrue(fat.FileExists(@"melody\vmlinuz"));
-        Assert.IsTrue(fat.FileExists(@"melody\initramfs.cpio.zst"));
-        using (var cfgReader = new StreamReader(fat.OpenFile(@"EFI\BOOT\melody-boot.cfg", FileMode.Open, FileAccess.Read)))
+        using (var cfgReader = new StreamReader(fat.OpenFile(@"melody\a\boot.cfg", FileMode.Open, FileAccess.Read)))
         {
-            var cfg = cfgReader.ReadToEnd();
-            StringAssert.Contains(cfg, "kernel=/melody/vmlinuz");
-            StringAssert.Contains(cfg, "initrd=/melody/initramfs.cpio.zst");
-            StringAssert.Contains(cfg, "melody.os=auto melody.install=auto");
+            StringAssert.Contains(cfgReader.ReadToEnd(), "melody.os=auto melody.install=auto");
         }
 
         // Verify Partition 2 starts with valid EROFS magic at offset 1024
@@ -240,7 +224,7 @@ public sealed class StandaloneUefiBootTests
         diskStream.ReadExactly(magicBuf);
         Assert.AreEqual(ErofsImageBuilder.SuperblockMagic, BinaryPrimitives.ReadUInt32LittleEndian(magicBuf));
 
-        // Verify Partition 3 is zeroed blank space
+        // Verify the data partition is zeroed blank space
         long dataOffset = result.DataPartitionFirstSector.Value * 512L;
         diskStream.Position = dataOffset;
         byte[] lead = new byte[4096];
@@ -322,16 +306,16 @@ public sealed class StandaloneUefiBootTests
         }
 
         options.KernelCommandLine = null;
-        options.InitramfsEspPath = "/" + new string('i', 255);
-        Assert.ThrowsExactly<ArgumentException>(() => DiskImageBuilder.BuildToStream(output, options));
-        options.InitramfsEspPath = "/melody/initrd";
-        options.ExtraEspFiles["/efi/BOOT/MELODY-BOOT.CFG"] = [42];
-        Assert.ThrowsExactly<ArgumentException>(() => DiskImageBuilder.BuildToStream(output, options));
-        options.ExtraEspFiles.Clear();
+        foreach (string path in new[] { "/" + new string('i', 255), "/melody/A/BOOT.CFG", "/melody/Default" })
+        {
+            options.ExtraEspFiles[path] = [42];
+            Assert.ThrowsExactly<ArgumentException>(() => DiskImageBuilder.BuildToStream(output, options));
+            options.ExtraEspFiles.Clear();
+        }
         options.BlankDataPartitionSizeBytes = 1L << 20;
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => DiskImageBuilder.BuildToStream(output, options));
         options.BlankDataPartitionSizeBytes = 128L << 20;
-        foreach (string value in new[] { "MelodyOS", "MelodyEFI", "x\0y", " ", new string('x', 36) })
+        foreach (string value in new[] { "MelodyOS-A", "MelodyEFI", "x\0y", " ", new string('x', 36) })
         {
             options.DataPartitionName = value;
             Assert.ThrowsExactly<ArgumentException>(() => DiskImageBuilder.BuildToStream(output, options));
@@ -350,12 +334,10 @@ public sealed class StandaloneUefiBootTests
         try
         {
             string path = Path.Combine(dir, "melody-uefi.img");
-            using var os = new MemoryStream([1]);
-            DiskImageBuilder.BuildToFile(path, new DiskImageBuildOptions
-            {
-                Architecture = TargetArchitecture.Arm64, EfiLoaderBytes = [1], KernelBytes = [2],
-                InitramfsBytes = [3], OsPartitionImageStream = os,
-            });
+            var disk = DiskImageBuilderTests.CreateStandaloneOptions([1]);
+            disk.Architecture = TargetArchitecture.Arm64;
+            disk.BlankDataPartitionSizeBytes = 0;
+            DiskImageBuilder.BuildToFile(path, disk);
             var options = new MelodyDevOptions
             {
                 LockPath = "", CacheDirectory = dir, OutputDirectory = dir, UseUefiDiskBoot = true,

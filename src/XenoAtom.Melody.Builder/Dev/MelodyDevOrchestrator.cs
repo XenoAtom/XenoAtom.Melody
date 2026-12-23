@@ -24,6 +24,7 @@ using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Builder.Runtime;
 using XenoAtom.Melody.Builder.Substrate;
+using XenoAtom.Melody.Storage;
 using XenoAtom.UnixTools;
 using XenoAtom.UnixTools.Erofs;
 using XenoAtom.UnixTools.Tar;
@@ -836,7 +837,7 @@ public static class MelodyDevOrchestrator
 
         // 5. Pack .NET 11 runtime subset, layered XenoAtom.Melody.App shared framework,
         //    content-addressed Stage 2 generation + integrity manifest, and distributed DemoApp into melody-os.erofs.
-        var (generationId, _) = PackManagedOsIntoInitramfs(
+        var (generationId, sharedFramework) = PackManagedOsIntoInitramfs(
             osBuilder,
             sdkTarballPath,
             sdkArtifact.Version,
@@ -866,6 +867,19 @@ public static class MelodyDevOrchestrator
         string erofsMiB = (erofsResult.TotalBytes / (1024.0 * 1024.0)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
         logger.Info($"Emitted tiny boot initramfs ({initrdMiB} MiB zstd) + read-only EROFS OS image ({erofsMiB} MiB, {erofsResult.FileCount} files, {erofsResult.SymlinkCount} symlinks).");
 
+        var initramfsBytes = await File.ReadAllBytesAsync(finalInitramfsPath, cancellationToken).ConfigureAwait(false);
+        SystemImageFile osFile;
+        await using (var osImage = File.OpenRead(finalOsImagePath)) osFile = SystemImageFile.FromStream(osImage);
+        var imageInfo = new SystemImageInfo(
+            SystemImageInfo.CurrentFormat,
+            sharedFramework.FrameworkVersion,
+            generationId,
+            options.TargetArchitecture == TargetArchitecture.Arm64 ? "arm64" : "x64",
+            osFile,
+            SystemImageFile.FromBytes(kernelImage),
+            SystemImageFile.FromBytes(initramfsBytes));
+        WriteFileAtomic(Path.Combine(outDir, SystemDiskLayout.ImageInfoFileName), imageInfo.ToJson());
+
         string? uefiLoaderPath = null;
         if (standaloneDiskPath is not null)
         {
@@ -890,22 +904,21 @@ public static class MelodyDevOrchestrator
                 : 0;
 
             var efiBytes = await File.ReadAllBytesAsync(uefiLoaderPath, cancellationToken).ConfigureAwait(false);
-            var initramfsBytes = await File.ReadAllBytesAsync(finalInitramfsPath, cancellationToken).ConfigureAwait(false);
             var diskResult = DiskImageBuilder.BuildToFile(standaloneDiskPath, new DiskImageBuildOptions
             {
                 Architecture = options.TargetArchitecture,
-                // Leave room for FATs and directories when custom module sets outgrow the default ESP.
-                EspSizeBytes = Math.Max(64L << 20, (efiBytes.LongLength + kernelImage.LongLength + initramfsBytes.LongLength) * 105 / 100 + (1L << 20)),
+                // Both copies have their kernel and their initramfs here. An update must find room for larger ones.
+                EspSizeBytes = Math.Max(256L << 20, (kernelImage.LongLength + initramfsBytes.LongLength) * 3 + (1L << 20)),
                 EfiLoaderBytes = efiBytes,
                 KernelBytes = kernelImage,
                 InitramfsBytes = initramfsBytes,
-                InitramfsEspPath = "/melody/initramfs.cpio.zst",
+                ImageInfo = imageInfo,
                 KernelCommandLine = cmdline,
                 OsPartitionImagePath = finalOsImagePath,
                 BlankDataPartitionSizeBytes = blankDataBytes,
             }, overwrite: false);
             string diskMiB = (diskResult.TotalSizeBytes / (1024.0 * 1024.0)).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
-            logger.Info($"Emitted standalone UEFI GPT disk image '{standaloneDiskPath}' ({diskMiB} MiB, ESP + MelodyOS EROFS{(diskResult.HasDataPartition ? " + blank MelodyData" : "")}).");
+            logger.Info($"Emitted standalone UEFI GPT disk image '{standaloneDiskPath}' ({diskMiB} MiB, ESP + system copy A + empty copy B{(diskResult.HasDataPartition ? " + blank MelodyData" : "")}).");
         }
 
         return new MelodyDevBuildResult(

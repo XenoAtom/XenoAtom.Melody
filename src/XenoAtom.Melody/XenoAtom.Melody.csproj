@@ -34,6 +34,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="XenoAtom.Melody.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.Builder" />
     <InternalsVisibleTo Include="XenoAtom.Melody.Bootstrap" />
     <InternalsVisibleTo Include="XenoAtom.Melody.Bootstrap.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.LogService" />

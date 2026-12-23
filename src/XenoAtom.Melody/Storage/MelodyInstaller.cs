@@ -178,7 +178,7 @@ public sealed class MelodyInstaller
         // A whole-disk reinstall would destroy the ESP and the mounted OS before BLKRRPART.
         if (inspection.Kind == DiskPartitionTableKind.Gpt &&
             (!inspection.PrimaryHeaderValid || !inspection.BackupHeaderValid ||
-             inspection.Partitions.Any(static p => p.Name == "MelodyOS")))
+             inspection.Partitions.Any(static p => p.Name.StartsWith("MelodyOS", StringComparison.Ordinal))))
         {
             return new MelodyInstallResult(false, diskPath, espPath, dataPath,
                 $"Refusing whole-disk install on '{diskPath}': protected MelodyOS or damaged GPT.");

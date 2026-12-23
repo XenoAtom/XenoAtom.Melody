@@ -189,13 +189,54 @@ Without UEFI, such as with the direct boot of QEMU, only the console shows the p
 - **Failures:** Boot continues if reporting cannot start. A failed dump does not prevent a short report. Files are flushed before publication. The kernel log and process dump writers can run at the same time, so each removes only its own interrupted `.partial` files.
 - **Reading:** `crashes` in the recovery console lists the reports, those of the kernel included, and shows the newest one even if the process dump listener could not start. Reports and dumps hold data of the process: [only root can read them](04-capabilities-and-security.md#spawn-confinement).
 
+## Two Copies of the System
+
+A disk that a machine starts from has two copies of the system, A and B. An update writes the copy that does not run, and the machine tries it once. Only a copy that has worked becomes the default.
+
+| # | Partition | Size | Content |
+| :---: | :--- | ---: | :--- |
+| 1 | `MelodyEFI`, FAT32 | 256 MiB | The boot loader, and for each copy its kernel, its initramfs and its settings |
+| 2 | `MelodyOS-A` | 1 GiB | The read-only image of copy A |
+| 3 | `MelodyOS-B` | 1 GiB | The read-only image of copy B. Empty on a new disk. |
+| 4 | `MelodyData`, ext4 | the rest | `/melody`. Both copies use it. |
+
+The builder makes the first three larger when the image needs it. The disk of a machine that QEMU starts directly has only the first and the last one.
+
+```text
+EFI/BOOT/BOOTX64.EFI          the boot loader. An update never touches it.
+melody/default                512 bytes. The first letter is A or B.
+melody/machine.cfg            optional, one line: cmdline=…   What belongs to this machine, not to an image.
+melody/a/boot.cfg             kernel=, initrd=, cmdline=      Without this file the copy does not exist.
+melody/a/image.json           version, generation, architecture, length and SHA-256 of the image, the kernel and the initramfs
+melody/a/vmlinuz
+melody/a/initramfs.cpio.zst
+melody/b/…
+```
+
+`melody/default` is one sector and is overwritten in place, so a power cut leaves the old letter or the new one. The builder also writes `image.json` beside `melody-os.erofs`.
+
+### Which Copy Starts
+
+`melody_boot.c` decides in this order. It goes on to the next line only when files are missing or damaged, the firmware refuses the kernel, or the kernel returns.
+
+| | Copy | `melody.copy=` |
+| :---: | :--- | :--- |
+| 1 | The one that the firmware variable `MelodyBootOnce` orders, when it is not the default | `B,trial` |
+| 2 | The default: the letter in `melody/default`, or A | `A`, or `A,fallback` after a failure of line 1 |
+| 3 | The other one | `B,only` |
+
+- **The order is deleted before the copy starts.** So any reset, for any reason, brings the default back. When the variable cannot be deleted, the order does not count: a broken copy would start for ever.
+- The variable `MelodyBootOnce-6d656c6f-6479-4f53-9b1e-5a2c7e8f9a01` has the letter, then the 16 bytes of the partition GUID of the ESP. An order for another disk is left alone, because a USB stick and an internal disk can both contain Melody.
+- The kernel command line is that of `boot.cfg`, then of `machine.cfg`, then `melody.esp=<partition GUID of the ESP> melody.copy=…`. A copy whose command line gets longer than 2,047 characters is refused. A damaged `machine.cfg` is ignored.
+- When the loader or the firmware hangs before the kernel has taken control, the timer of the firmware resets the machine after 5 minutes.
+
 ## Filesystem and Persistence
 
 In every boot mode Stage 1 makes the system image the **read-only root** before it starts Stage 2. Only the filesystems mounted over it are writable: the **kernel virtual filesystems**, the **tmpfs mounts** and the **Melody state** (`/melody`).
 
 ```mermaid
 flowchart TD
-    Root["/ (read-only EROFS: raw melody-os or GPT MelodyOS)"]
+    Root["/ (read-only EROFS: raw melody-os or GPT MelodyOS-A/B)"]
     Root --> Lib["/lib (ld-musl, libxenoatom_linux.so, modules/, firmware/ with --hw-gpu)"]
     Root --> Etc["/etc, /sbin/mke2fs+mkfs.fat"]
     Root --> Usr["/usr"]
@@ -235,7 +276,7 @@ With no separate OS image, a complete initramfs (`melody-builder build --with-ma
 
 | Mountpoint | Source / Backing | FS Type | Flags / Size | Ownership & Purpose |
 | :--- | :--- | :--- | :--- | :--- |
-| `/` | raw `melody-os.erofs` or GPT `MelodyOS` | `erofs` | `ro,nosuid,nodev` (~392 MiB on disk) | Immutable OS image, demand-paged from block storage: `/usr` (native libraries, shared data, pinned `.NET 11` runtime, content-addressed `XenoAtom.Melody.App/0.1.0-g<hash8>/`), `/lib` (`ld-musl`, `libxenoatom_linux.so`, every packed kernel module for hotplug, and `firmware/` with `--hw-gpu`), pinned `/sbin/{mke2fs,e2fsck,mkfs.fat,fsck.fat}`, and `/etc/{passwd,group,ssl,mke2fs.conf}` (zero `/bin/sh`) |
+| `/` | raw `melody-os.erofs`, or GPT `MelodyOS-A` or `MelodyOS-B` | `erofs` | `ro,nosuid,nodev` (~392 MiB on disk) | Immutable OS image, demand-paged from block storage: `/usr` (native libraries, shared data, pinned `.NET 11` runtime, content-addressed `XenoAtom.Melody.App/0.1.0-g<hash8>/`), `/lib` (`ld-musl`, `libxenoatom_linux.so`, every packed kernel module for hotplug, and `firmware/` with `--hw-gpu`), pinned `/sbin/{mke2fs,e2fsck,mkfs.fat,fsck.fat}`, and `/etc/{passwd,group,ssl,mke2fs.conf}` (zero `/bin/sh`) |
 | `/proc` | kernel | `proc` | `nodev,nosuid,noexec` | Process & kernel status, `/proc/cmdline` |
 | `/sys` | kernel | `sysfs` | `nodev,nosuid,noexec` | Hardware topology, `MODALIAS`, `/sys/block/*/serial` |
 | `/sys/fs/cgroup` | kernel | `cgroup2` | `nodev,nosuid,noexec` | Per-generation and per-app cgroup v2 resource quotas and reliable teardown |
@@ -246,7 +287,7 @@ With no separate OS image, a complete initramfs (`melody-builder build --with-ma
 | `/tmp` | RAM | `tmpfs` | `size=256m,nodev,nosuid,noexec` (`1777`) | Volatile temporary files |
 | `/mnt/os` | same as `/` | `erofs` | `ro,nosuid,nodev` | The image without the filesystems that cover it: the seed of `/melody` (`/mnt/os/melody`) and the source of the booted shared framework in the rollback overlay. It is the same inode as `/`: the supervisor refuses to grant either one to a component |
 | `/usr/dotnet/shared/XenoAtom.Melody.App` *(only after upgrade)* | RAM mountpoints and symlinks | `tmpfs` | `ro,size=1m,nodev,nosuid,noexec` after populating | Mounted dynamically only when `/melody/shared/` holds older persisted framework versions; bind mounts `/mnt/os/.../<booted>` and links `/melody/shared/.../<older>`, both visible to confined components, so rolled-back generations resolve their exact original framework closure |
-| `/melody` | `MelodyData` (direct: partition 2, UEFI: partition 3) or RAM (stateless) | `ext4` (persistent) / `tmpfs` (stateless) | `nosuid,nodev` | Supervisor-owned `bin/gen-<id>/` (`XenoAtom.Melody.System.*` + `generation-manifest.json`, `boot-record.json`), `apps/<id>/` (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, `melody-app.json`), `shared/XenoAtom.Melody.App/<ver>/`, `config/` (`install-manifest.json`, policies), `crash/` (`0700`, [crash reports](#crash-reports), persistent disk only), `log/` (`0700`, owned by the [log service](#log-service)), `early-log/` (`0750`, [copies of the kernel log](#log-service) that PID 1 writes and the log service reads), and per-app `state/` *(optional `src/`, `obj/`, `packages/` only when `melody.mode=selfhost` is used; GPT Partition 1 is the FAT32 `MelodyEFI` ESP, kept unmounted during normal runtime)* |
+| `/melody` | `MelodyData` (direct: partition 2, UEFI: partition 4) or RAM (stateless) | `ext4` (persistent) / `tmpfs` (stateless) | `nosuid,nodev` | Supervisor-owned `bin/gen-<id>/` (`XenoAtom.Melody.System.*` + `generation-manifest.json`, `boot-record.json`), `apps/<id>/` (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, `melody-app.json`), `shared/XenoAtom.Melody.App/<ver>/`, `config/` (`install-manifest.json`, policies), `crash/` (`0700`, [crash reports](#crash-reports), persistent disk only), `log/` (`0700`, owned by the [log service](#log-service)), `early-log/` (`0750`, [copies of the kernel log](#log-service) that PID 1 writes and the log service reads), and per-app `state/` *(optional `src/`, `obj/`, `packages/` only when `melody.mode=selfhost` is used; GPT Partition 1 is the FAT32 `MelodyEFI` ESP, kept unmounted during normal runtime)* |
 
 ### Confined App Filesystem View
 
