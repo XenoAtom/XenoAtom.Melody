@@ -337,7 +337,8 @@ public sealed class CrashReporter : IDisposable
         }
     }
 
-    private static bool IsStorageError(Exception ex) => ex is IOException or UnauthorizedAccessException or LinuxException;
+    /// <summary>Tells whether an exception is a failure of the files, such as a full disk.</summary>
+    internal static bool IsStorageError(Exception ex) => ex is IOException or UnauthorizedAccessException or LinuxException;
 
     private static string CompleteDump(CrashDumpFile dump)
     {

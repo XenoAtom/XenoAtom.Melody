@@ -65,6 +65,7 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Melody.Services.Testing` | `TestMachine`: runs a service in a normal test, on Windows too, with the real host and event loop and the connections in memory |
 | `XenoAtom.Melody.Services.Generators` / `.Tests` | Roslyn generator that writes the code that creates a service and connects it with its clients, without reflection, and the analyzers `MEL001` to `MEL007` |
 | `XenoAtom.Melody.Bootstrap` / `.Tests` | Permanent Stage 1 NativeAOT PID 1 (`/init`); cross-published directly from Windows, Linux, or macOS via cached Zig + Alpine `musl`/`libgcc` |
+| `XenoAtom.Melody.CrashService` / `.Tests` | [Crash service](02-boot-and-self-hosting.md#crash-service): receives the dumps of all processes from the kernel, and keeps the crash reports. The image does not start it yet. |
 | `XenoAtom.Melody.LogService` / `.Tests` | NativeAOT [log service](02-boot-and-self-hosting.md#log-service) (`/usr/lib/melody/melody-log`): stores the messages of all processes with `XenoAtom.Interop.sqlite` and the SQLite library of Alpine |
 | `XenoAtom.Melody.Graphics` / `.Tests` | Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain`, `GbmVulkanSwapchain`, `VulkanQualification`), interactive V1 diagnostic UI, and V1b client surface protocol |
 | `XenoAtom.Melody.System` / `.Tests` | Stage 2 CoreCLR OS Core: broker, display/input host, offline `.NET 11` SDK self-test, confined app launcher, and virtio-serial guest dev channel |

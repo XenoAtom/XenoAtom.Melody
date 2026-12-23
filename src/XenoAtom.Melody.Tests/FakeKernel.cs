@@ -104,21 +104,34 @@ internal static class CoreDumpBuilder
 internal sealed class FakeKernel : IDisposable
 {
     private readonly OwnedFd _socket;
+    private readonly OwnedFd? _server;
     private readonly Task<CoreDumpMode> _run;
     private volatile bool _isClosed;
 
-    internal FakeKernel(byte[]? core, int requestBytes = 16, CoreDumpMark mark = CoreDumpMark.Accepted, bool keepOpen = false)
+    /// <param name="core">What the kernel sends, or <see langword="null"/> when the process is killed before.</param>
+    /// <param name="requestBytes">The size of the request.</param>
+    /// <param name="mark">What the kernel says about the answer.</param>
+    /// <param name="keepOpen">Whether the kernel stops to send without an end.</param>
+    /// <param name="listener">The path of the socket that the server listens on, or <see langword="null"/> to connect with <see cref="Server"/>.</param>
+    internal FakeKernel(byte[]? core, int requestBytes = 16, CoreDumpMark mark = CoreDumpMark.Accepted, bool keepOpen = false, string? listener = null)
     {
-        (_socket, Server) = UnixSocket.SocketPair(SocketType.Stream | SocketType.CloExec).ThrowIfError();
-        using (FdLease server = Server.Borrow())
+        if (listener is null)
         {
+            (_socket, _server) = UnixSocket.SocketPair(SocketType.Stream | SocketType.CloExec).ThrowIfError();
+            using FdLease server = _server.Borrow();
             LinuxIO.Fcntl(server.Fd, FcntlCommand.SetFl, (int)SocketType.NonBlocking).ThrowIfError();
+        }
+        else
+        {
+            _socket = UnixSocket.Socket(SocketType.Stream | SocketType.CloExec).ThrowIfError();
+            using FdLease socket = _socket.Borrow();
+            UnixSocket.Connect(socket.Fd, Encoding.UTF8.GetBytes(listener)).ThrowIfError();
         }
 
         _run = Task.Run(() => Run(core, requestBytes, mark, keepOpen));
     }
 
-    internal OwnedFd Server { get; }
+    internal OwnedFd Server => _server ?? throw new InvalidOperationException("The server accepts the connection itself.");
 
     internal int Sent { get; private set; }
 
@@ -148,7 +161,9 @@ internal sealed class FakeKernel : IDisposable
         UnixSocket.SendMsg(lease.Fd, request).ThrowIfError();
 
         byte[] ack = new byte[16];
-        Assert.AreEqual(16, LinuxIO.Read(lease.Fd, ack).ThrowIfError());
+        LinuxResult<int> answer = LinuxIO.Read(lease.Fd, ack);
+        if (answer.IsError) return CoreDumpMode.None; // The server closed the connection without an answer.
+        Assert.AreEqual(16, answer.Value);
         Assert.AreEqual(16, BinaryPrimitives.ReadInt32LittleEndian(ack));
         Assert.AreEqual(0, BinaryPrimitives.ReadInt32LittleEndian(ack.AsSpan(4)));
         var mode = (CoreDumpMode)BinaryPrimitives.ReadUInt64LittleEndian(ack.AsSpan(8));
@@ -181,6 +196,6 @@ internal sealed class FakeKernel : IDisposable
     {
         _ = _run.Wait(TimeSpan.FromSeconds(10));
         _socket.Dispose();
-        Server.Dispose();
+        _server?.Dispose();
     }
 }
