@@ -451,6 +451,7 @@ public sealed class MelodyVm : IAsyncDisposable
             {
                 if (options.Disk is not { HasPairing: true }) profile.PairingFilePath = testFolder.PairingPath;
                 profile.HasUsbController = options.HasUsb;
+                profile.PrefersDisk = !options.FirmwareChoosesDisk;
                 profile.HasUsbInput = options.HasUsbInput;
                 profile.HasSerialPort = options.HasSerialPort;
                 profile.NetworkCards = options.Cards;

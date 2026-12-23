@@ -431,7 +431,7 @@ public sealed class DiskPreparerTests
         string before = _machine.GetHash(disk);
         using var cancellation = new CancellationTokenSource();
         int last = 0;
-        await Assert.ThrowsAsync<OperationCanceledException>(() => new DiskPreparer(_machine).PrepareAsync(_machine.ReadDisks(), _machine.ReadDisks().Find(disk)!, false, progress =>
+        await Assert.ThrowsAsync<OperationCanceledException>(() => new DiskPreparer(_machine).PrepareAsync(_machine.ReadDisks(), _machine.ReadDisks().Find(disk)!, new PrepareOptions(EraseExisting: false), progress =>
         {
             last = progress.Percent;
             if (last >= 50) cancellation.Cancel();
@@ -479,7 +479,7 @@ public sealed class DiskPreparerTests
     {
         _progress.Clear();
         disks ??= _machine.ReadDisks();
-        await new DiskPreparer(_machine).PrepareAsync(disks, disks.Find(disk)!, eraseExisting, Report, default);
+        await new DiskPreparer(_machine).PrepareAsync(disks, disks.Find(disk)!, new PrepareOptions(eraseExisting), Report, default);
         Assert.AreEqual(new PrepareProgress(PrepareSteps.Formatting, 100), _progress[^1]);
 
         void Report(PrepareProgress progress)

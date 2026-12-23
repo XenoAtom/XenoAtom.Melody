@@ -5,6 +5,7 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using DiscUtils.Fat;
@@ -60,7 +61,7 @@ public sealed class VmDisk : IDisposable
     /// <summary>
     /// Gets whether the disk has the pairing of the machine. Otherwise it comes from QEMU, as for a virtual machine.
     /// </summary>
-    internal bool HasPairing { get; private init; }
+    internal bool HasPairing { get; private set; }
 
     /// <summary>
     /// Gets the file with the variables of the firmware. It exists after the first start with UEFI.
@@ -144,6 +145,41 @@ public sealed class VmDisk : IDisposable
         await stick.CreateOverlayAsync(origin.Path, sizeMiB: 8 << 10);
         await stick.EditEspAsync(fat => Write(fat, SystemDiskLayout.PairingFile, pairing.ToJson()));
         return stick;
+    }
+
+    /// <summary>
+    /// Creates a disk of a PC that <c>melody setup</c> can use: large enough, at NVMe, with data of a person at its beginning. <see cref="EditEspAsync"/> works when it has the system.
+    /// </summary>
+    /// <returns>The disk. Its file contains only what was written.</returns>
+    public static async Task<VmDisk> CreateForSetupAsync()
+    {
+        // The first partition begins where that of each disk does, and has the smallest size that melody.storage gives it.
+        var disk = new VmDisk(VmTestFolder.Current, QemuDiskFormat.Qcow2, new VmImageDisk("", 1 << 20, 256 << 20)) { Bus = QemuDiskBus.Nvme };
+        var data = disk.Path + ".data";
+        try
+        {
+            File.WriteAllBytes(data, RandomNumberGenerator.GetBytes(1 << 20));
+            await RunQemuImgAsync(["convert", "-f", "raw", "-O", "qcow2", data, disk.Path], disk._folder.CancellationToken);
+        }
+        finally
+        {
+            VmTestFolder.DeleteFile(data);
+        }
+        await RunQemuImgAsync(["resize", "-q", "-f", "qcow2", disk.Path, "8G"], disk._folder.CancellationToken);
+        return disk;
+    }
+
+    /// <summary>
+    /// Puts the disk into the place of the one from which its system was installed: it gets the variables of the firmware. No machine may use one of both at that time.
+    /// </summary>
+    /// <param name="stick">The first disk of the machine that has installed the system.</param>
+    public void TakePlaceOf(VmDisk stick)
+    {
+        ArgumentNullException.ThrowIfNull(stick);
+        File.Copy(stick.FirmwareVarsPath, FirmwareVarsPath, overwrite: true);
+        // The installation has copied both.
+        _machineArguments = stick._machineArguments;
+        HasPairing = stick.HasPairing;
     }
 
     /// <summary>

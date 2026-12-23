@@ -2,6 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Security.Cryptography;
+using System.Text;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Storage;
 
@@ -15,9 +17,16 @@ namespace XenoAtom.Melody.StorageService;
 /// <param name="IsBootDisk">Whether Melody runs from it.</param>
 /// <param name="Content">What is on it, one of <see cref="DiskContent"/>.</param>
 /// <param name="Table">The number in its GPT, which no other disk should have.</param>
-internal sealed record Disk(string Path, string Model, DeviceFacts Facts, IReadOnlyDictionary<string, DeviceFacts> Partitions, bool IsBootDisk, string Content, Guid? Table)
+/// <param name="HasSystemPartitions">Whether it has the partitions for two copies of the system.</param>
+internal sealed record Disk(string Path, string Model, DeviceFacts Facts, IReadOnlyDictionary<string, DeviceFacts> Partitions, bool IsBootDisk, string Content, Guid? Table, bool HasSystemPartitions)
 {
-    internal DiskInfo ToInfo() => new(Path, Model, Facts.Bytes, Facts.IsReadOnly, IsBootDisk, Content);
+    /// <summary>The kernel counts the disks of one start of the machine, and the table can be the same on two disks. So the identity is also one of this process.</summary>
+    private static readonly Guid s_process = Guid.NewGuid();
+
+    /// <summary>Gets a text that no other disk has, see <see cref="DiskInfo.Id"/>.</summary>
+    internal string Id { get; } = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"{s_process}|{Path}|{Model}|{Facts.Number}|{Facts.Sequence}|{Facts.Bytes}|{Content}|{Table}"))), 0, 8);
+
+    internal DiskInfo ToInfo() => new(Path, Model, Facts.Bytes, Facts.IsReadOnly, IsBootDisk, Content) { Id = Id, HasSystemPartitions = HasSystemPartitions };
 }
 
 /// <summary>The disks at one moment.</summary>
@@ -53,8 +62,8 @@ internal sealed record DiskList(Disk[] Disks, bool IsBootDiskKnown)
                 if (facts.Bytes == 0 || facts.StartSector > 0) continue; // A reader without a card, or a partition whose disk is not in the list yet.
                 Dictionary<string, DeviceFacts> partitions = ReadPartitions(parts[device.Path], machine, onFailure);
                 bool isBootDisk = system.Number is { } number && (facts.Number == number || partitions.Values.Any(partition => partition.Number == number));
-                (string content, Guid? table) = ReadContent(opened);
-                disks.Add(new Disk(path, Clean(device.Name), facts, partitions, isBootDisk, content, table));
+                (string content, Guid? table, bool hasSystemPartitions) = ReadContent(opened);
+                disks.Add(new Disk(path, Clean(device.Name), facts, partitions, isBootDisk, content, table, hasSystemPartitions));
             }
             catch (IOException exception)
             {
@@ -89,7 +98,7 @@ internal sealed record DiskList(Disk[] Disks, bool IsBootDiskKnown)
         return partitions;
     }
 
-    private static (string Content, Guid? Table) ReadContent(OpenedDevice disk)
+    private static (string Content, Guid? Table, bool HasSystemPartitions) ReadContent(OpenedDevice disk)
     {
         try
         {
@@ -101,11 +110,11 @@ internal sealed record DiskList(Disk[] Disks, bool IsBootDiskKnown)
                 DiskPartitionTableKind.Gpt when table.HasMelodyLayout || table.HasStandaloneMelodyOsLayout => DiskContent.Melody,
                 _ => DiskContent.Other,
             };
-            return (content, table.DiskGuid);
+            return (content, table.DiskGuid, content == DiskContent.Melody && table.HasStandaloneMelodyOsLayout);
         }
         catch (IOException)
         {
-            return (DiskContent.Damaged, null);
+            return (DiskContent.Damaged, null, false);
         }
     }
 

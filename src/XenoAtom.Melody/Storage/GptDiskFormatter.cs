@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace XenoAtom.Melody.Storage;
@@ -209,7 +210,6 @@ public static class GptDiskFormatter
             throw new ArgumentOutOfRangeException(nameof(diskSizeBytes), "GPT requires a positive whole number of 512-byte sectors.");
 
         ulong totalSectors = (ulong)(diskSizeBytes / SectorSize);
-        ulong firstUsableLba = 2UL + PartitionArraySectors; // LBA 34
         ulong lastLba = totalSectors > 0 ? totalSectors - 1UL : 0UL;
         if (totalSectors < AlignmentSectors * 4UL)
         {
@@ -248,10 +248,49 @@ public static class GptDiskFormatter
         var espRecord = new GptPartitionRecord(1, EfiSystemPartitionTypeGuid, espGuid, espFirstLba, espLastLba, 0UL, options.EspPartitionName);
         var dataRecord = new GptPartitionRecord(2, LinuxFilesystemDataTypeGuid, dataGuid, dataFirstLba, dataLastLba, 0UL, options.DataPartitionName);
 
+        WriteTable(diskStream, diskSizeBytes, diskGuid, [espRecord, dataRecord], areNew: true);
+        return new GptPartitionLayout(diskSizeBytes, diskGuid, espRecord, dataRecord);
+    }
+
+    /// <summary>
+    /// Places the four partitions of a disk that Melody starts from: the ESP, both copies of the system, and <c>MelodyData</c> with the rest of the disk.
+    /// </summary>
+    /// <param name="diskSizeBytes">The size of the disk in bytes.</param>
+    /// <param name="espSizeBytes">The size of the ESP in bytes.</param>
+    /// <param name="osSizeBytes">The size of each copy in bytes.</param>
+    /// <param name="architecture">The architecture of the machine, which the type of the copies names.</param>
+    /// <returns>The partitions, each with a new GUID, or <see langword="null"/> when nothing is left for <c>MelodyData</c>.</returns>
+    internal static GptPartitionRecord[]? CreateSystemPartitions(long diskSizeBytes, long espSizeBytes, long osSizeBytes, Architecture architecture)
+    {
+        const ulong ReadOnly = 1UL << 60; // Of the Discoverable Partitions Specification.
+        Guid osType = architecture == Architecture.Arm64 ? LinuxRootArm64TypeGuid : LinuxRootX64TypeGuid;
+        ulong next = AlignmentSectors, end = AlignDown((ulong)(diskSizeBytes / SectorSize) - PartitionArraySectors - 1UL, AlignmentSectors);
+        GptPartitionRecord esp = Place(1, EfiSystemPartitionTypeGuid, espSizeBytes, 0, SystemDiskLayout.EspPartitionName);
+        GptPartitionRecord first = Place(2, osType, osSizeBytes, ReadOnly, SystemDiskLayout.GetOsPartitionName('A')), second = Place(3, osType, osSizeBytes, ReadOnly, SystemDiskLayout.GetOsPartitionName('B'));
+        return next >= end ? null : [esp, first, second, new GptPartitionRecord(4, LinuxFilesystemDataTypeGuid, Guid.NewGuid(), next, end - 1UL, 0, SystemDiskLayout.DataPartitionName)];
+
+        GptPartitionRecord Place(int number, Guid type, long bytes, ulong attributes, string name)
+        {
+            ulong start = next;
+            next += AlignUp(((ulong)bytes + SectorSize - 1) / SectorSize, AlignmentSectors);
+            return new GptPartitionRecord(number, type, Guid.NewGuid(), start, next - 1UL, attributes, name);
+        }
+    }
+
+    /// <summary>Writes both copies of a table. The caller has checked that the partitions fit on the disk.</summary>
+    /// <param name="diskStream">The disk.</param>
+    /// <param name="diskSizeBytes">Its size in bytes.</param>
+    /// <param name="diskGuid">The GUID of the disk.</param>
+    /// <param name="partitions">The partitions.</param>
+    /// <param name="areNew">Whether the start of each partition is wiped. Without it, only the table changes.</param>
+    internal static void WriteTable(Stream diskStream, long diskSizeBytes, Guid diskGuid, ReadOnlySpan<GptPartitionRecord> partitions, bool areNew)
+    {
+        ulong totalSectors = (ulong)(diskSizeBytes / SectorSize), lastLba = totalSectors - 1UL;
+        ulong firstUsableLba = 2UL + PartitionArraySectors, lastUsableLba = lastLba - PartitionArraySectors - 1UL;
+
         // 1. Build 16 KiB partition entry array (128 * 128 bytes)
         byte[] entryArray = new byte[PartitionEntryCount * PartitionEntrySize];
-        WritePartitionEntry(entryArray.AsSpan(0, PartitionEntrySize), espRecord);
-        WritePartitionEntry(entryArray.AsSpan(PartitionEntrySize, PartitionEntrySize), dataRecord);
+        foreach (GptPartitionRecord partition in partitions) WritePartitionEntry(entryArray.AsSpan((partition.PartitionNumber - 1) * PartitionEntrySize, PartitionEntrySize), partition);
         uint entryArrayCrc = ComputeCrc32(entryArray);
 
         // 2. Build Protective MBR (LBA 0)
@@ -283,20 +322,22 @@ public static class GptDiskFormatter
         diskStream.Write(primaryHeader);
         diskStream.Write(entryArray);
 
-        // 5. Wipe the first 8 KiB of both new partitions so no stale filesystem superblocks linger.
-        byte[] zeroChunk = new byte[8192];
-        diskStream.Seek((long)(espFirstLba * SectorSize), SeekOrigin.Begin);
-        diskStream.Write(zeroChunk);
-        diskStream.Seek((long)(dataFirstLba * SectorSize), SeekOrigin.Begin);
-        diskStream.Write(zeroChunk);
+        // 5. Wipe the first 8 KiB of new partitions so no stale filesystem superblocks linger.
+        if (areNew)
+        {
+            byte[] zeroChunk = new byte[8192];
+            foreach (GptPartitionRecord partition in partitions)
+            {
+                diskStream.Seek((long)(partition.FirstLba * SectorSize), SeekOrigin.Begin);
+                diskStream.Write(zeroChunk);
+            }
+        }
 
         // 6. Write Backup partition array + Backup GPT header at end of disk
         diskStream.Seek((long)(backupEntriesLba * SectorSize), SeekOrigin.Begin);
         diskStream.Write(entryArray);
         diskStream.Write(backupHeader);
         diskStream.Flush();
-
-        return new GptPartitionLayout(diskSizeBytes, diskGuid, espRecord, dataRecord);
     }
 
     /// <summary>

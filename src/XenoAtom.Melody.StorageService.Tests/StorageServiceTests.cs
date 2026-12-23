@@ -34,7 +34,7 @@ public sealed class StorageServiceTests
             new DiskInfo("/dev/sda", "Disk of  somebody", FakeMachine.Size, IsReadOnly: true, IsBootDisk: false, DiskContent.Other),
             new DiskInfo("/dev/sdb", "", FakeMachine.Size, IsReadOnly: false, IsBootDisk: false, DiskContent.Blank),
             new DiskInfo("/dev/vda", "Test disk", FakeMachine.Size, IsReadOnly: false, IsBootDisk: true, DiskContent.Blank),
-        }, await machine.Open<IStorage>([]).ListDisksAsync());
+        }, (await machine.Open<IStorage>([]).ListDisksAsync()).Select(static disk => disk with { Id = null }).ToArray());
     }
 
     [TestMethod]

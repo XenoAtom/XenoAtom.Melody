@@ -3,9 +3,14 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text;
+using System.Text.Json;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Probe;
+using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Tool.Tests;
 
 namespace XenoAtom.Melody.VmTests;
 
@@ -97,6 +102,31 @@ public abstract class VmTest
     /// <param name="signal"><c>kill</c>, <c>stop</c> or <c>usage</c>.</param>
     protected static async Task SendSignalAsync(MelodyVm vm, string service, string signal) =>
         Assert.AreEqual("allowed", await vm.Open<IGrantedProbe>().TryAsync("create", $"{{state}}/{service}.{signal}"));
+
+    /// <summary>
+    /// Starts <c>melody mcp</c>, which an agent has for the machines of the test.
+    /// </summary>
+    protected async Task<McpClient> StartAgentAsync() => await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions
+    {
+        Command = "dotnet",
+        Arguments = ["exec", BuiltService.GetTool(), "mcp"],
+        EnvironmentVariables = new Dictionary<string, string?> { [MelodyHome.Variable] = VmTestFolder.Current.Home },
+    }), cancellationToken: TestContext.CancellationToken);
+
+    /// <summary>
+    /// Calls a tool of an agent.
+    /// </summary>
+    /// <returns>The data of the answer, or all of it when the call has failed before the machine did anything.</returns>
+    protected async Task<JsonElement> CallToolAsync(McpClient agent, string tool, Dictionary<string, object?> parameters, bool isError = false)
+    {
+        CallToolResult result = await agent.CallToolAsync(tool, parameters, cancellationToken: TestContext.CancellationToken);
+        string text = ((TextContentBlock)result.Content[0]).Text;
+        TestContext.WriteLine($"{tool}\n{text}");
+        Assert.AreEqual(isError, result.IsError ?? false, text);
+        if (!text.StartsWith('{')) return default;
+        JsonElement answer = JsonElement.Parse(text);
+        return answer.TryGetProperty("data", out JsonElement data) ? data : answer;
+    }
 
     /// <summary>
     /// Asks services until they give the answer that the test waits for. A service that crashes during the answer is unavailable, and the next call starts it.

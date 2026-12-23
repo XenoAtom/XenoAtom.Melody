@@ -53,6 +53,11 @@ public sealed record VmOptions
     public VmDisk? SecondDisk { get; init; }
 
     /// <summary>
+    /// Gets whether the variables of the firmware decide which disk starts, as on a real PC, instead of QEMU, which prefers <see cref="Disk"/>.
+    /// </summary>
+    public bool FirmwareChoosesDisk { get; init; }
+
+    /// <summary>
     /// Gets arguments that are added at the end of the kernel command line, after <c>melody.confirm_sec=1</c>: a test does not wait
     /// longer for the confirmation. With UEFI, they are the settings of the machine on the disk, so both copies of the system get them.
     /// </summary>

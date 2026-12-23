@@ -69,10 +69,20 @@ internal sealed class ToolRun(TextWriter output, TextWriter error, TextReader? a
     public async Task<bool> AskAsync(string question)
     {
         Tell($"{question} [y/N]");
-        // A console does not end its wait for a line when the command ends.
-        string? answer = await Task.Run(answers!.ReadLine, cancellationToken).WaitAsync(cancellationToken);
-        return answer?.Trim().ToLowerInvariant() is "y" or "yes";
+        return (await ReadAnswerAsync())?.Trim().ToLowerInvariant() is "y" or "yes";
     }
+
+    /// <summary>Asks a person for a text.</summary>
+    /// <param name="question">The question. The person writes behind it.</param>
+    /// <returns>The line exactly as it was written, or <see langword="null"/> at the end of the input.</returns>
+    public async Task<string?> AskForTextAsync(string question)
+    {
+        lock (_gate) error.Write($"{question} ");
+        return await ReadAnswerAsync();
+    }
+
+    /// <summary>Reads a line. A console does not end its wait for one when the command ends.</summary>
+    private Task<string?> ReadAnswerAsync() => Task.Run(answers!.ReadLine, cancellationToken).WaitAsync(cancellationToken);
 
     /// <summary>Writes what has failed: the data, or a text for a person.</summary>
     public void WriteError(ToolError failure) => error.WriteLine(options.IsJson ? JsonSerializer.Serialize(failure, ToolJson.Lines.ToolError) : ToolText.Clean($"{failure.Error}\n{failure.NextStep}"));

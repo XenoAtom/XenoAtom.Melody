@@ -84,7 +84,10 @@ internal sealed class LinuxDiskMachine(string systemDirectory = "/usr/dotnet") :
             checked((long)LinuxBlockDevice.GetSizeBytes(device).ThrowIfError($"read the size of '{path}'")),
             LinuxBlockDevice.GetStartSector(device).TryGetValue(out long start) ? start : -1,
             LinuxBlockDevice.GetLogicalSectorSize(device).ThrowIfError($"read the size of a sector of '{path}'"),
-            LinuxBlockDevice.IsReadOnly(device).ThrowIfError($"read whether '{path}' can be written"));
+            LinuxBlockDevice.IsReadOnly(device).ThrowIfError($"read whether '{path}' can be written"))
+        {
+            Sequence = LinuxBlockDevice.GetDiskSequence(device).ThrowIfError($"read the number of '{path}' in the kernel"),
+        };
     }
 
     private sealed class DeviceStream(SafeFileHandle device, FileAccess access) : FileStream(device, access, bufferSize: 0)

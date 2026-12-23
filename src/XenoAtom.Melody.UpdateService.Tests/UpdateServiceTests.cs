@@ -548,6 +548,36 @@ public sealed class UpdateServiceTests
     }
 
     [TestMethod]
+    public async Task Installation_OnADisk_IsAnOperationOfSystem()
+    {
+        await using TestMachine machine = await StartAsync();
+        IUpdate update = machine.Open<IUpdate>();
+        await update.ListPackagesAsync();
+        var gate = new TaskCompletionSource();
+        _packages.ApplyGate = gate.Task;
+
+        int operation = await update.InstallToDiskAsync("/dev/nvme0n1");
+        JsonRpcException busy = await Assert.ThrowsAsync<JsonRpcException>(() => update.InstallToDiskAsync("/dev/sdb"));
+        Assert.AreEqual(UpdateErrorCodes.Busy, busy.Code);
+        Assert.Contains($"operation {operation} (install the system on /dev/nvme0n1)", busy.Message);
+        gate.SetResult();
+
+        UpdateState state = await WaitAsync(update, operation);
+        Assert.AreEqual(new UpdateState(operation, "install the system on /dev/nvme0n1", DeploymentResult.Done, UpdateSteps.Done, 100, false, null), state);
+        Assert.AreEqual("/dev/nvme0n1", _packages.InstalledDisks.Single());
+        Assert.IsEmpty(_packages.Trials, "The machine does not restart before the stick is out.");
+
+        _packages.InstallWarning = "The firmware has not taken the entry.";
+        state = await WaitAsync(update, await update.InstallToDiskAsync("/dev/nvme0n1"));
+        Assert.AreEqual((DeploymentResult.Done, "The firmware has not taken the entry."), (state.Result, state.Warning));
+
+        _packages.Error = new JsonRpcException(JsonRpcErrorCodes.WrongState, "/dev/nvme0n1 stays as it is: a system of Melody is on it.");
+        state = await WaitAsync(update, await update.InstallToDiskAsync("/dev/nvme0n1"));
+        Assert.AreEqual((DeploymentResult.Undone, _packages.Error.Message, null), (state.Result, state.Error, state.Warning));
+        foreach (string disk in (string[])["", new string('x', 1000)]) Assert.AreEqual(JsonRpcErrorCodes.InvalidParams, (await Assert.ThrowsAsync<JsonRpcException>(() => update.InstallToDiskAsync(disk))).Code);
+    }
+
+    [TestMethod]
     public async Task Image_NeedsASignatureOfATrustedKeyWithStrict()
     {
         (string json, _) = AddImage();

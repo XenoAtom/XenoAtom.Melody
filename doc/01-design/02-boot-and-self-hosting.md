@@ -485,7 +485,27 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
   - `SystemFileSource` is three open files that another process has sent. That process can still change them, so neither their length nor their position counts. A file that is too short, or that is not what `image.json` describes, ends the update in step 3 or 4, and what is behind the length in `image.json` is not read.
 - **The order for the trial comes last.** When the firmware refuses it, the update ends with an error and the default stays.
 
-`melody update <folder>` does all of this over the network: `melody.update` checks the image and passes its three files to `IPackages.WriteOtherCopyAsync` of System, which checks the signature again, and `IPackages.TryOtherCopyAsync` restarts the machine with a trial that waits for the PC ([packages and updates](../02-services/05-packages-and-updates.md)). The [boot tests](06-build-qemu-and-mcp.md#boot-tests) use it too. `SystemDiskSource` is for the installation from another disk.
+`melody update <folder>` does all of this over the network: `melody.update` checks the image and passes its three files to `IPackages.WriteOtherCopyAsync` of System, which checks the signature again, and `IPackages.TryOtherCopyAsync` restarts the machine with a trial that waits for the PC ([packages and updates](../02-services/05-packages-and-updates.md)). The [boot tests](06-build-qemu-and-mcp.md#boot-tests) use it too.
+
+### Installing on Another Disk
+
+`SystemInstaller` writes the copy that runs, for example from a USB stick, as copy A of another disk. It neither partitions nor formats: [`melody.storage` has prepared the disk](#preparing-a-disk) before, and only a person at a terminal can order that, with [`melody setup`](../02-services/05-packages-and-updates.md#the-first-installation). `IUpdate.InstallToDiskAsync` starts it as an operation of `melody.update`, and `IPackages.InstallToDiskAsync` is the side of System, which checks everything itself.
+
+| | Step | The new disk |
+| :---: | :--- | :--- |
+| 1 | Check the disk, the files of the running copy and the sizes | Does not start |
+| 2 | Delete what an interrupted installation has left | Does not start |
+| 3 | Write the image, the kernel, the initramfs, `image.json`, the boot loader, `melody/default`, `melody/pairing.json` and `melody/machine.cfg` | Does not start |
+| 4 | Read all of it from the disk, and compare the SHA-256 | Does not start |
+| 5 | Write `boot.cfg` of copy A | Starts |
+| 6 | Add the entry `Melody` to the boot menu of the firmware, as its first one | Starts first |
+
+- **Refused disks:** the one that Melody runs from, also under another name; one that shares a partition GUID with another disk; one without the four partitions of a system; one that has a `boot.cfg`, or a file on its first partition that is not from Melody.
+- **After an interruption** before step 5, the disk does not start, and the next installation begins again on it without erasing it a second time.
+- **The running copy has to be the default one.** A copy on trial has not proved yet that it works.
+- **The entry of the firmware** (`EfiBootEntry`) names the partition by its GUID. It replaces the entry of an earlier installation on the same partition, and leaves all others as they are. A firmware that refuses it causes only a warning, because the boot loader is also where every firmware looks for one.
+- **The pairing** is on the first partition, because the new `/melody` is empty. The first start moves it there, as [that of a stick](#a-stick-for-a-real-machine).
+- **Two disks with Melody:** the boot loader passes the GUID of the partition that it was loaded from, and PID 1 uses this disk only. So it does not matter whether the stick is still there.
 
 ### A Copy on Trial
 
@@ -588,12 +608,19 @@ Durable V1 needs ownership, symlinks, case sensitivity, atomic rename and `fsync
 
 The service `melody.storage` (`XenoAtom.Melody.StorageService`) is the only one that can partition and format a disk, with a GPT that `GptDiskFormatter` writes and the pinned `mkfs.fat` and `mke2fs` of Alpine. The [setup mode](#setup-and-rescue-mode) asks it for that. On a [standalone UEFI disk](06-build-qemu-and-mcp.md#storage-and-uefi), the builder has already written everything but the file system of the data partition. Four rules protect the data of a person, and in doubt the disk stays as it is:
 
-1. **Data is only erased with permission.** A disk that is not blank stays as it is without `EraseExisting`, which only a person can give, for one disk: with the exact name of the disk and `melody.install_force=1` on the kernel command line, or with a client of the contract `IStorage`. Also with it, a disk with a system of Melody on it stays.
+1. **Data is only erased with permission.** A disk that is not blank stays as it is without `EraseExisting`, which only a person can give, for one disk: with the exact name of the disk and `melody.install_force=1` on the kernel command line, or by typing it for [`melody setup`](../02-services/05-packages-and-updates.md#the-first-installation), the client of the contract `IStorage`. Also with it, a disk with a system of Melody on it stays.
 2. **Blank means that every byte is zero.** The service reads the whole disk once, from the disk itself and not from a cache, and meanwhile nobody can mount a part of it. A disk with a sector that cannot be read is not blank.
 3. **The disk that Melody runs from is never partitioned.** Only its data partition is formatted, when that one is blank. When the service cannot find out which disk it is, it partitions none.
 4. **Damage is no reason to format.** A disk with a damaged GPT stays as it is, also with `EraseExisting`. So does one with only the protective MBR of a GPT. A partition whose file system cannot be mounted has data like any other.
 
 The service first writes the partition table, then creates each file system on a partition that is still blank. So a preparation that ended between two steps goes on the next time, when the table is exactly one that Melody writes and the rest of the disk is blank. One that ended in the middle of a file system has left data, and only a client that sets `EraseExisting` starts it again: the kernel command line never erases a disk that has the partitions of Melody, or one whose partition table cannot be read, because a machine that keeps the option would lose its data after the first damaged sector. One that ended in the middle of the partition table, which takes a moment, has left a damaged GPT. By rule 4 Melody never touches that disk again, and a person has to erase its first and last MiB on another computer.
+
+**With `WithSystem`**, a client gets a disk with [two copies of the system](#two-copies-of-the-system), which are still empty, instead of only the data partition. It is another shape of the table, and the four rules are the same:
+
+- **The client names the disk by its `Id`,** which `ListDisksAsync` gives: it covers the path, the model, the size, the partition table and the number that the kernel has counted the disk as. No other disk ever has it. So when a disk is pulled out, or another one plugged in, between the question to a person and the call, nothing is erased.
+- **The boot partition has at least 256 MiB, each copy 1 GiB and the data 1 GiB.** Both are larger when the running system needs it: each copy has room for twice the running image, and the boot partition is never smaller than the running one.
+- **The partitions get their final names last.** Until both file systems are there, they are called `New MelodyEFI` and so on. An interrupted preparation therefore leaves a disk with other data, which nothing takes for one of Melody, and which a person can erase again. With the final names, rule 1 would protect a half prepared disk for ever.
+- **A disk with the final names is never prepared again,** also when both copies are still empty.
 
 The kernel does not know the new partitions before it reads the table again, which only root can ask for. So `mkfs.fat` and `mke2fs` get the whole disk with the offset of the partition. `mke2fs` runs with `nodiscard`: otherwise it first tells the disk to forget its content, and a wrong offset would take the partition table with it. The service never ends one of these programs early, also when nobody waits for the answer any more: half a file system is not blank, and could then only be replaced with `EraseExisting`.
 

@@ -2,11 +2,18 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using ModelContextProtocol.Client;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Sdk.Tests;
 using XenoAtom.Melody.Storage;
+using XenoAtom.Melody.Tool;
+using XenoAtom.Melody.Tool.Tests;
 
 namespace XenoAtom.Melody.VmTests;
 
@@ -45,6 +52,87 @@ public sealed class RealMachineTests : VmTest
         Assert.IsFalse(await stick.EspContainsAsync(Convert.ToBase64String(VmTestFolder.Current.Pair().MachineKey)), "The key is still in the free space of the partition.");
         Assert.IsNull(await stick.ReadEspFileAsync(SystemDiskLayout.ReportFile), "A PC was connected, so there is nothing to report.");
         Assert.AreEqual(before, await HashAsync(disk), "Something was written to the disk of the PC.");
+    }
+
+    [TestMethod]
+    public async Task Installs_on_the_disk()
+    {
+        using VmDisk stick = await VmDisk.CreateStickAsync(), disk = await VmDisk.CreateForSetupAsync();
+        await using (MelodyVm vm = await StartPcAsync(new() { Disk = stick, SecondDisk = disk, FirmwareChoosesDisk = true, IsLongTest = true }))
+        {
+            await WaitForFrontAsync(vm, Dashboard); // Before, the first start of the stick prepares its own data partition.
+            DiskInfo[] disks = await vm.Open<IStorage>().ListDisksAsync(TestContext.CancellationToken);
+            foreach (DiskInfo info in disks) TestContext.WriteLine($"{info}");
+            Assert.IsTrue(disks.Single(static info => info.IsBootDisk).Path.StartsWith("/dev/sd", StringComparison.Ordinal), "The machine runs from the stick.");
+            int number = Array.FindIndex(disks, static info => info.Path == "/dev/nvme0n1") + 1;
+
+            // The machine starts again while the stick is still in: the first entry of the firmware is the disk, and PID 1 takes the same one.
+            string text = await SetupAsync(vm, $"{number}\n{disks[number - 1].Model}\ny\n");
+            Assert.Contains("contains other data", text);
+            Assert.DoesNotContain("Warning", text);
+            await AssertRunsFromDiskAsync(vm);
+        }
+
+        Assert.AreSequenceEqual(await stick.ReadEspFileAsync(SystemDiskLayout.MachineConfigFile), await disk.ReadEspFileAsync(SystemDiskLayout.MachineConfigFile));
+        // The PC has reached the machine again with the same keys, which came with the installation. Everybody can read the first partition, so they are not there any more.
+        Assert.IsNull(await disk.ReadEspFileAsync(SystemDiskLayout.PairingFile));
+        Assert.IsFalse(await disk.EspContainsAsync(Convert.ToBase64String(VmTestFolder.Current.Pair().MachineKey)), "The key is still in the free space of the partition.");
+
+        // The stick is pulled out.
+        disk.TakePlaceOf(stick);
+        await using (MelodyVm vm = await StartPcAsync(new() { Disk = disk, FirmwareChoosesDisk = true, IsLongTest = true }))
+        {
+            await WaitForFrontAsync(vm, Dashboard);
+            await AssertRunsFromDiskAsync(vm);
+        }
+
+        async Task AssertRunsFromDiskAsync(MelodyVm vm)
+        {
+            DiskInfo[] disks = await vm.Open<IStorage>().ListDisksAsync(TestContext.CancellationToken);
+            Assert.AreEqual("/dev/nvme0n1", disks.Single(static info => info.IsBootDisk).Path);
+            SystemVersions system = await vm.Open<IUpdate>().GetSystemAsync(TestContext.CancellationToken);
+            Assert.AreEqual(("A", "A", true, false), (system.Running, system.Default, system.Copies[0].CanStart, system.Copies[1].CanStart));
+        }
+    }
+
+    [TestMethod]
+    public async Task An_agent_cannot_erase_a_disk()
+    {
+        using VmDisk disk = CreateDiskWithData();
+        disk.Bus = QemuDiskBus.Virtio;
+        string before = await HashAsync(disk);
+        await using (MelodyVm vm = await MelodyVm.StartAsync(new() { SecondDisk = disk }))
+        {
+            DiskInfo info = (await vm.Open<IStorage>().ListDisksAsync(TestContext.CancellationToken)).Single(static info => !info.IsReadOnly);
+            await using McpClient agent = await StartAgentAsync();
+            Assert.IsEmpty((await agent.ListToolsAsync(cancellationToken: TestContext.CancellationToken)).Where(static tool => tool.Name.Contains("disk") || tool.Name.Contains("setup")));
+            var prepare = new Dictionary<string, object?> { ["disk"] = info.Path, ["options"] = new Dictionary<string, object?> { ["eraseExisting"] = true, ["withSystem"] = true, ["id"] = info.Id } };
+            var install = new Dictionary<string, object?> { ["disk"] = info.Path };
+            foreach ((string method, Dictionary<string, object?> parameters) in ((string, Dictionary<string, object?>)[])
+                [("melody.storage/prepareDisk", prepare), ("melody.storage.v1/prepareDisk", prepare), ("Melody.Storage/PrepareDisk", prepare), ("melody.update/installToDisk", install)])
+            {
+                JsonElement answer = await CallToolAsync(agent, "contract_call", new() { ["method"] = method, ["parameters"] = parameters }, isError: true);
+                Assert.Contains("Only a person can erase a disk", answer.GetProperty("error").GetString()!);
+                Assert.Contains("'melody setup --device test-vm' at a terminal", answer.GetProperty("nextStep").GetString()!);
+            }
+
+            // An agent that writes the answers into the command is not at a terminal.
+            using Process setup = MelodyPackages.CreateDotnet(VmTestFolder.Current.Path, ["exec", BuiltService.GetTool(), "setup"]);
+            setup.StartInfo.Environment[MelodyHome.Variable] = VmTestFolder.Current.Home;
+            setup.Start();
+            Task<string> output = setup.StandardOutput.ReadToEndAsync(TestContext.CancellationToken), error = setup.StandardError.ReadToEndAsync(TestContext.CancellationToken);
+            await setup.StandardInput.WriteAsync($"1\n{info.Model}\ny\n");
+            setup.StandardInput.Close();
+            await setup.WaitForExitAsync(TestContext.CancellationToken);
+            Assert.AreEqual((1, ""), (setup.ExitCode, await output));
+            Assert.Contains("nobody can answer here", await error);
+
+            // Only the tools know that it is an agent. The machine itself refuses a disk that nobody has prepared for a system.
+            UpdateState state = await vm.Device.InstallToDiskAsync(info.Path, cancellationToken: TestContext.CancellationToken);
+            Assert.AreEqual(DeploymentResult.Undone, state.Result, state.Error);
+        }
+
+        Assert.AreEqual(before, await HashAsync(disk), "Something was written to the disk.");
     }
 
     [TestMethod]
@@ -130,6 +218,22 @@ public sealed class RealMachineTests : VmTest
         // No limit was too short: a service that is not ready in time, or does not answer, starts again.
         foreach (ServiceStatus status in await services.ListAsync(TestContext.CancellationToken)) Assert.AreEqual(0, status.Restarts, status.Id);
         foreach (ServiceTrace service in (ServiceTrace[])[.. rescue.Services, .. trace.Services]) TestContext.WriteLine($"{service.Service}: started at {service.Started / 1000} ms, ready at {service.Ready / 1000} ms");
+    }
+
+    /// <summary>Runs <c>melody setup</c>, with a person who answers its questions.</summary>
+    private async Task<string> SetupAsync(MelodyVm vm, string answers)
+    {
+        var text = new StringWriter();
+        try
+        {
+            await using var run = new ToolRun(text, text, new StringReader(answers), new ToolOptions(), TestContext.CancellationToken);
+            Assert.AreEqual(0, await SetupCommand.RunAsync(run, () => Task.FromResult(vm.Device)), $"{text}");
+        }
+        finally
+        {
+            TestContext.WriteLine($"{text}");
+        }
+        return $"{text}";
     }
 
     /// <summary>Starts a machine that has nothing but the parts of a PC.</summary>

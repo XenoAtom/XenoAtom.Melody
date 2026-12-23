@@ -358,7 +358,7 @@ public sealed partial class MelodyMcpTests
         Assert.IsGreaterThan(10, commands.Length);
         foreach (string command in commands)
         {
-            if (command == "'melody release'") continue; // It is for the other person who has claimed the machine.
+            if (command == "'melody release'" || command.StartsWith("'melody setup ", StringComparison.Ordinal)) continue; // The other person who has claimed the machine does the first one, and only a person the second.
             string text = McpText.Translate(command);
             Console.WriteLine($"{command} -> {text}");
             Assert.DoesNotContain("melody ", text);
@@ -382,7 +382,7 @@ public sealed partial class MelodyMcpTests
     }
 
     /// <summary>An agent with its MCP server.</summary>
-    private sealed class Agent : IAsyncDisposable
+    internal sealed class Agent : IAsyncDisposable
     {
         private readonly CancellationTokenSource _stop = new();
         private Task _server = Task.CompletedTask;

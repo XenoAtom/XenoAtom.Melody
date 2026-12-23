@@ -2,7 +2,7 @@ boot_trace (reads)
   Shows how the services have started: when, why, and how long it took, in microseconds since the start of the kernel.
   - device?: string. The name of the machine. Leave it out when only one runs.
 contract_call (changes)
-  Calls a method of any contract. contract_describe shows the parameters. It gives the answer, or the first values of a stream, with the messages that the service has written meanwhile.
+  Calls a method of any contract. contract_describe shows the parameters. It gives the answer, or the first values of a stream, with the messages that the service has written meanwhile. Only a person can erase a disk or install the system on one, with 'melody setup' at a terminal: such a method is refused.
   - method: string. The contract and the method, such as melody.services/explain.
   - parameters?: any. An object with the parameters by their name, such as {"service": "melody.log"}.
   - count?: integer = 10. How many values of a stream at most.

@@ -201,6 +201,11 @@ public sealed class QemuProfileOptions
     public string? DiskImagePath { get; set; }
 
     /// <summary>
+    /// Gets or sets whether the firmware starts <see cref="DiskImagePath"/> before all other disks. Defaults to <see langword="true"/>. Otherwise its own variables decide, as on a real PC.
+    /// </summary>
+    public bool PrefersDisk { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets the format of <see cref="DiskImagePath"/>. Defaults to <see cref="QemuDiskFormat.Raw"/>.
     /// </summary>
     public QemuDiskFormat DiskImageFormat { get; set; }
@@ -600,7 +605,7 @@ public static class QemuProfileBuilder
 
         if (hasDisk)
         {
-            bool isBootDisk = !string.IsNullOrWhiteSpace(options.FirmwareCodePath) && string.IsNullOrWhiteSpace(options.KernelPath);
+            bool isBootDisk = options.PrefersDisk && !string.IsNullOrWhiteSpace(options.FirmwareCodePath) && string.IsNullOrWhiteSpace(options.KernelPath);
             AddDisk(args, 0, FormatDiskFile(options.DiskImagePath!, options.DiskImageFormat), options.DiskBus, isBootDisk, options.DiskSpeed);
         }
         if (hasSecondDisk) AddDisk(args, 1, FormatDiskFile(options.SecondDiskImagePath!, options.SecondDiskImageFormat), options.SecondDiskBus, isBootDisk: false, speed: null);
