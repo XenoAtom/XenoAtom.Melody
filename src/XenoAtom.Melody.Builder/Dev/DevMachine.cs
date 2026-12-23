@@ -70,7 +70,7 @@ internal sealed class DevMachine : IDisposable
 
         // QEMU does not run yet, so this process stands for the VM. When it is killed, the name is free again.
         using Process process = Process.GetCurrentProcess();
-        store.SaveLocked(device with { Vm = VirtualMachine.Create(process, folder) });
+        store.SaveLocked(device with { Vm = VirtualMachine.Create(process, folder), BeforeStart = before });
         return new DevMachine(store, device, before, path);
 
         // One that has ended gives its name away, except a real machine, of which nobody knows it here.

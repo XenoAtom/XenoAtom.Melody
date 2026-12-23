@@ -25,6 +25,8 @@ It builds an image, starts it in QEMU, and pairs the machine with your PC. When 
 
 Ctrl+C switches the machine off in order, as its power button does. Press it twice to cut the power.
 
+`dev` reserves a machine name while it prepares the VM. If the launcher ends before registering a new VM, the record of a previously stopped VM is retained, including its address and launch arguments.
+
 ### 2. Get the command
 
 Pack Melody into a folder, and install the command from there. This example has the folder of Melody and a new folder `hello` side by side:

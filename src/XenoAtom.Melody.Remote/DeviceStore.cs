@@ -33,6 +33,10 @@ public sealed record KnownDevice
     /// <summary>Gets what QEMU has started, or <see langword="null"/> for a real machine.</summary>
     public VirtualMachine? Vm { get; init; }
 
+    /// <summary>Gets the stopped machine displaced by a launcher's reservation, so an interrupted start does not lose its launch settings.</summary>
+    [JsonInclude]
+    internal KnownDevice? BeforeStart { get; init; }
+
     /// <summary>Gets whether it can be asked for: a virtual machine runs. For a real one only a connection can tell.</summary>
     [JsonIgnore]
     public bool IsPossible => Vm is null || Vm.IsRunning;
@@ -225,6 +229,7 @@ public sealed class DeviceStore(string? folder = null)
         try
         {
             KnownDevice? device = JsonSerializer.Deserialize(MelodyHome.ReadFile(path), DeviceStoreJson.Default.KnownDevice);
+            if (device is { BeforeStart: { } before, Vm.IsRunning: false }) device = before with { BeforeStart = null };
             return device is not null && device.Name == Path.GetFileNameWithoutExtension(path) && PublicKeyHash.IsValid(device.MachineKey) ? device : null;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
