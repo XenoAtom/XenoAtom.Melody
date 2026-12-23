@@ -246,7 +246,7 @@ public sealed class ServiceControlTests
             _processLoop = ServiceLoop.Start("process");
             ServiceEntry[] services = [ManagerHarness.Service("a", uses: ["b"], sets: ["network"]), ManagerHarness.Service("b", sets: ["synced"]), ManagerHarness.Service("c", waitFor: ["network"])];
             Harness = new ManagerHarness(services);
-            _broker = new ConnectionBroker(new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget { Services = ["a", "b", "c"] } }, Services = services }, Harness.Manager, Sockets, Harness.Time);
+            _broker = new ConnectionBroker(Harness.Manager, Sockets, Harness.Time);
             Harness.ConnectAsync("a").GetAwaiter().GetResult();
             (IJsonRpcTransport system, Process) = Sockets.CreateControlPair(Harness.Manager.Loop, _processLoop, ServicePlatform.GetMaxAttachments(JsonRpcContract<IMelodySystem>.Info));
             Control = RunAsync(() => new ServiceControl(new BrokerClient("a", 950, [new ContractRight("b", 1, [])]), ["kernel-log"], system, Harness.Manager, _broker, Kept)).GetAwaiter().GetResult();

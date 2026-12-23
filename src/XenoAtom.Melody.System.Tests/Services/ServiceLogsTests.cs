@@ -297,7 +297,7 @@ public class ServiceLogsTests
             ServiceEntry[] services = hasLogService ? [log, ManagerHarness.Service("test.app")] : [ManagerHarness.Service("test.app")];
             var plan = new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget() }, Services = services };
             Harness = new ManagerHarness(plan, new FixedRandom(0.5));
-            _broker = new ConnectionBroker(plan, Harness.Manager, Sockets, Harness.Time);
+            _broker = new ConnectionBroker(Harness.Manager, Sockets, Harness.Time);
             var system = new SystemClient(Harness.Manager, _broker, Sockets, Harness.Time);
             Logs = new ServiceLogs(plan, Harness.Manager, system, Sockets, Harness.Time);
             Reader = new LogReader(Harness.Manager, system, Harness.Time);

@@ -382,7 +382,7 @@ internal sealed partial class ServiceManager
             if (!instance.IsDownRaised && instance.Failure is { } failure) RaiseDown(instance, failure);
             ContinueStopAll();
         }
-        else if (service.Pending is { } pending)
+        else if (service.Pending is { } pending && !service.IsChanging)
         {
             service.Pending = null;
             BeginStart(service, pending.Reason, pending.By);

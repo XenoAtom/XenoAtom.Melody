@@ -34,15 +34,15 @@ internal sealed class SystemServices
     private readonly KeptDescriptors _kept = new();
     private RpcPort? _port;
 
-    private SystemServices(LaunchSettings settings)
+    private SystemServices(BootPlan plan, ServicePolicy policy, LaunchSettings settings)
     {
         ServiceSockets sockets = new LinuxSockets();
         TimeProvider time = TimeProvider.System;
         var launcher = new LinuxServiceLauncher(settings, sockets);
-        _manager = new ServiceManager(settings.Plan, launcher, time, Random.Shared);
-        _broker = new ConnectionBroker(settings.Plan, _manager, sockets, time);
+        _manager = new ServiceManager(plan, policy, launcher, time, Random.Shared);
+        _broker = new ConnectionBroker(_manager, sockets, time);
         var system = new SystemClient(_manager, _broker, sockets, time);
-        _logs = new ServiceLogs(settings.Plan, _manager, system, sockets, time);
+        _logs = new ServiceLogs(plan, _manager, system, sockets, time);
         _logReader = new LogReader(_manager, system, time);
         launcher.Attach(_manager, _broker, _logs, _kept);
     }
@@ -72,7 +72,7 @@ internal sealed class SystemServices
         string bootId = (await File.ReadAllTextAsync("/proc/sys/kernel/random/boot_id").ConfigureAwait(false)).Trim();
         PrepareKernel();
 
-        var services = new SystemServices(new LaunchSettings(plan, policy, folder, generationId, bootId, config.Mode == MelodyBootMode.Dev));
+        var services = new SystemServices(plan, policy, new LaunchSettings(folder, generationId, bootId, config.Mode == MelodyBootMode.Dev));
         await services._manager.Loop.InvokeAsync(() =>
         {
             services.Start(GetTarget(config, plan));

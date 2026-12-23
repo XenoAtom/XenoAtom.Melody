@@ -41,7 +41,6 @@ internal sealed class ConnectionBroker : IDisposable
 
     private static readonly Logger Log = LogManager.GetLogger("services");
 
-    private readonly BootPlan _plan;
     private readonly ServiceManager _manager;
     private readonly ServiceLoop _loop;
     private readonly ServiceSockets _sockets;
@@ -54,13 +53,11 @@ internal sealed class ConnectionBroker : IDisposable
     private bool _isDisposed;
 
     /// <summary>Creates the broker.</summary>
-    /// <param name="plan">Who offers what.</param>
-    /// <param name="manager">Starts the providers, and tells when they come and go.</param>
+    /// <param name="manager">Knows who offers what, starts the providers, and tells when they come and go.</param>
     /// <param name="sockets">What can be done with a connection.</param>
     /// <param name="time">The clock. Its timers can fire on any thread.</param>
-    internal ConnectionBroker(BootPlan plan, ServiceManager manager, ServiceSockets sockets, TimeProvider time)
+    internal ConnectionBroker(ServiceManager manager, ServiceSockets sockets, TimeProvider time)
     {
-        _plan = plan;
         _manager = manager;
         _loop = manager.Loop;
         _sockets = sockets;
@@ -119,7 +116,7 @@ internal sealed class ConnectionBroker : IDisposable
             return;
         }
 
-        string? provider = _plan.FindProvider(contract, major, out ProvidedContract? provided);
+        string? provider = _manager.Plan.FindProvider(contract, major, out ProvidedContract? provided);
         if (client.GetCaller(contract, major, provided) is not { } caller)
             Refuse(client, end, JsonRpcErrorCodes.Denied, $"{client.Id} may not open this contract. Its class must ask for it, the image must grant it, and a service must offer it.");
         else if (provider is null)
@@ -133,7 +130,7 @@ internal sealed class ConnectionBroker : IDisposable
     /// <summary>Gets the contracts that somebody can open now, sorted by their name.</summary>
     internal ContractInfo[] ListContracts() =>
     [
-        .. _plan.GetContracts().Where(offer => offer.Provider != SystemContracts.Provider || _own.ContainsKey((offer.Contract.Contract, offer.Contract.Version.Major)))
+        .. _manager.Plan.GetContracts().Where(offer => offer.Provider != SystemContracts.Provider || _own.ContainsKey((offer.Contract.Contract, offer.Contract.Version.Major)))
             .Select(static offer => new ContractInfo(offer.Contract.Contract, offer.Contract.Version.ToString(), offer.Provider, [.. offer.Contract.Permissions.Keys.Order(StringComparer.Ordinal)]))
             .OrderBy(static contract => contract.Name, StringComparer.Ordinal).ThenBy(static contract => contract.Version, StringComparer.Ordinal),
     ];

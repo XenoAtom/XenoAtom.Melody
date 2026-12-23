@@ -25,13 +25,12 @@ internal sealed partial class ServiceManager : IAsyncDisposable
     private readonly IServiceLauncher _launcher;
     private readonly TimeProvider _time;
     private readonly Random _random;
-    private readonly BootPlan _plan;
-    private readonly Service[] _services;
-    private readonly Dictionary<string, Service> _byId;
+    private readonly Dictionary<string, Service> _byId = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Service> _setters = new(StringComparer.Ordinal);
     private readonly HashSet<string> _conditions = new(StringComparer.Ordinal);
     private readonly List<Service> _trace = [];
     private readonly Queue<Notice> _notices = new();
+    private Service[] _services = [];
     private string? _target;
     private int _depth;
     private bool _isNotifying;
@@ -40,26 +39,20 @@ internal sealed partial class ServiceManager : IAsyncDisposable
 
     /// <summary>Creates the manager and starts its loop. No service starts before <see cref="StartTarget"/> or <see cref="Request(string, string, string)"/>.</summary>
     /// <param name="plan">The services of the image.</param>
+    /// <param name="policy">What the image grants to them. Only the launcher uses it.</param>
     /// <param name="launcher">Starts the processes. It is called on the loop, which is <see cref="SynchronizationContext.Current"/> there.</param>
     /// <param name="time">The clock. Its timers can fire on any thread. Its timestamps count from the start of the kernel, as those of <see cref="TimeProvider.System"/> do on Linux.</param>
     /// <param name="random">Spreads the delays before a new start. Only the loop uses it.</param>
-    internal ServiceManager(BootPlan plan, IServiceLauncher launcher, TimeProvider time, Random random)
+    internal ServiceManager(BootPlan plan, ServicePolicy policy, IServiceLauncher launcher, TimeProvider time, Random random)
     {
-        _plan = plan;
         _launcher = launcher;
         _random = random;
-        _services = [.. plan.Services.OrderBy(static entry => entry.Id, StringComparer.Ordinal).Select(entry => new Service(entry, time.GetTimestamp()))];
-        _byId = _services.ToDictionary(static service => service.Id, StringComparer.Ordinal);
-        foreach (Service service in _services)
-        {
-            foreach (string condition in service.Entry.Manifest.Sets) _setters.TryAdd(condition, service);
-        }
-
         Loop = ServiceLoop.Start("services");
         Loop.OnFailure = static exception => Log.Error(exception, "An exception that nobody has caught. The services go on.");
 
         // The timers of the system fire on the thread pool, which other parts of System can keep busy. Those of the loop only need the loop.
         _time = time == TimeProvider.System ? Loop.Time : time;
+        UsePlan(plan, policy);
     }
 
     /// <summary>
@@ -80,13 +73,19 @@ internal sealed partial class ServiceManager : IAsyncDisposable
     /// <summary>Gets the loop of the manager. From any thread.</summary>
     internal ServiceLoop Loop { get; }
 
+    /// <summary>Gets the services that the machine has now. Nobody else keeps the plan, because <see cref="ChangePlan"/> replaces it. On the loop.</summary>
+    internal BootPlan Plan { get; private set; }
+
+    /// <summary>Gets what these services can get at most. On the loop.</summary>
+    internal ServicePolicy Policy { get; private set; }
+
     /// <summary>Starts the services of a target that start at the boot, and those that it requires. On the loop.</summary>
     /// <param name="name">The name of the target.</param>
     /// <exception cref="ArgumentException">The plan has no such target.</exception>
     internal void StartTarget(string name)
     {
         using Scope scope = Enter();
-        if (!_plan.Targets.TryGetValue(name, out PlannedTarget? target)) throw new ArgumentException($"The target '{name}' does not exist. The image has: {string.Join(", ", _plan.Targets.Keys)}.", nameof(name));
+        if (!Plan.Targets.TryGetValue(name, out PlannedTarget? target)) throw new ArgumentException($"The target '{name}' does not exist. The image has: {string.Join(", ", Plan.Targets.Keys)}.", nameof(name));
         _target = name;
         _hasChanged = true;
         if (_stopping is not null) return;
@@ -220,9 +219,8 @@ internal sealed partial class ServiceManager : IAsyncDisposable
     }
 
     /// <summary>Gets whether the process of a service has not answered in time. It will be killed, and nobody should wait for anything that it still has to do. On the loop.</summary>
-    /// <param name="service">The id of the service.</param>
-    /// <exception cref="JsonRpcException">The image has no such service (<see cref="JsonRpcErrorCodes.NotFound"/>).</exception>
-    internal bool IsHanging(string service) => Find(service).Instance is { IsHanging: true };
+    /// <param name="service">The id of the service. One that <see cref="ChangePlan"/> has removed does not hang.</param>
+    internal bool IsHanging(string service) => _byId.GetValueOrDefault(service)?.Instance is { IsHanging: true };
 
     /// <summary>Gets the state of all services, sorted by their id. On the loop.</summary>
     /// <returns>A new array.</returns>
@@ -261,7 +259,7 @@ internal sealed partial class ServiceManager : IAsyncDisposable
         using Scope scope = Enter();
         if (_target is null) return default;
         bool isReady = true;
-        foreach (string id in _plan.Targets[_target].Required)
+        foreach (string id in Plan.Targets[_target].Required)
         {
             Service service = _byId[id];
             isReady &= service.State == ServiceState.Ready;
@@ -313,6 +311,9 @@ internal sealed partial class ServiceManager : IAsyncDisposable
         bool isByHand = reason == StartReason.Hand;
         switch (service.State)
         {
+            case ServiceState.Stopped when service.IsChanging:
+                service.Pending ??= (reason, by);
+                break;
             case ServiceState.Stopped:
             case ServiceState.Backoff when isByHand:
             // A process that does not die keeps its device, so there is no second one.
@@ -377,7 +378,7 @@ internal sealed partial class ServiceManager : IAsyncDisposable
         {
             if (IsTrue(condition)) continue;
             if (!_setters.TryGetValue(condition, out Service? setter)) return $"It waits for the condition '{condition}', which no service sets.";
-            string? reason = setter.State == ServiceState.Stopped ? StoppedReason : FindObstacle(setter, path);
+            string? reason = setter is { State: ServiceState.Stopped, Pending: null } ? StoppedReason : FindObstacle(setter, path);
             if (reason is not null) return DescribeWait(condition, setter, reason);
         }
         path.Remove(service);
@@ -507,7 +508,7 @@ internal sealed partial class ServiceManager : IAsyncDisposable
     /// <summary>What the manager knows about a service of the plan.</summary>
     private sealed class Service(ServiceEntry entry, long since)
     {
-        internal readonly ServiceEntry Entry = entry;
+        internal ServiceEntry Entry = entry;
         internal ServiceState State;
         internal long StateSince = since;
 
@@ -517,8 +518,11 @@ internal sealed partial class ServiceManager : IAsyncDisposable
         /// <summary>The process, until the kernel has removed it.</summary>
         internal Instance? Instance;
 
-        /// <summary>The start that follows the end of the process.</summary>
+        /// <summary>The start that follows the end of the process, or <see cref="ChangePlan"/>.</summary>
         internal (string Reason, string By)? Pending;
+
+        /// <summary>It does not start before <see cref="ChangePlan"/>.</summary>
+        internal bool IsChanging;
 
         internal string? Reason;
         internal string? RequestedBy;
