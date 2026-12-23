@@ -531,6 +531,22 @@ public sealed class StorageInstallerTests
     }
 
     [TestMethod]
+    public void GptDiskFormatter_Inspect_FindsADamagedTableByItsProtectiveMbr()
+    {
+        // The copy of the table is in the middle of the larger disk, so nothing else is left of it.
+        using var image = new MemoryStream();
+        DiskImageBuilder.BuildToStream(image, CreateStandaloneDiskOptions());
+        image.SetLength(image.Length + (64L << 20));
+        image.Position = 512;
+        image.WriteByte(0);
+
+        GptInspectionResult inspection = GptDiskFormatter.Inspect(image, image.Length);
+        Assert.AreEqual(DiskPartitionTableKind.Gpt, inspection.Kind);
+        Assert.IsFalse(inspection.PrimaryHeaderValid || inspection.BackupHeaderValid);
+        Assert.IsNull(inspection.DiskGuid);
+    }
+
+    [TestMethod]
     public void BootConfig_ParsesInstallTargetAndForceFlags()
     {
         BootConfig cfg = BootConfig.Parse("console=ttyS0 melody.install=/dev/vda melody.install_force=1");
