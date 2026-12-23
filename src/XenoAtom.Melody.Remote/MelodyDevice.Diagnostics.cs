@@ -34,13 +34,13 @@ public sealed partial class MelodyDevice
     /// <param name="canRestart">Whether the service may start again. Its callers wait meanwhile, and it loses its state.</param>
     /// <param name="cancellationToken">Stops to wait. The service still starts again.</param>
     /// <returns>Whether the service has started again.</returns>
-    /// <exception cref="JsonRpcException">There is no such service, it does not run, or the machine does not answer.</exception>
+    /// <exception cref="JsonRpcException">There is no such service, it does not run, a deployment runs, or the machine does not answer.</exception>
     /// <exception cref="MelodyDeviceException">The service has to start again and may not, or it does not start, or somebody else has claimed the machine.</exception>
     public async Task<bool> EnsureDiagnosticsAsync(string service, bool canRestart, CancellationToken cancellationToken = default)
     {
         if (await HasDiagnosticsAsync(service, cancellationToken).ConfigureAwait(false)) return false;
         if (!canRestart) throw CreateNoDiagnosticsError(service);
-        ServiceChange change = await ChangeAsync(service, Open<IDeploy>().RestartForDiagnosticsAsync, cancellationToken).ConfigureAwait(false);
+        ServiceChange change = await ChangeAsync(service, Open<IDeploy>().RestartForDiagnosticsAsync, cancellationToken, DeployErrorCodes.StartFailed).ConfigureAwait(false);
         if (change.Error is { } error) throw new MelodyDeviceException($"{service} was not started with diagnostics: {error}", $"'melody services why {service}' tells more.");
         return true;
     }

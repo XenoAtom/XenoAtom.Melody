@@ -177,6 +177,13 @@ public sealed class DiagnosticPortTests
         Assert.IsTrue(await home.Device.EnsureDiagnosticsAsync(Service, canRestart: true));
         Assert.AreEqual(Service, home.Deploy.Restarted.Single());
         Assert.IsNotNull((await devlink.GetDeviceAsync()).Claim);
+
+        // Somebody deploys something, which is no failure of the service.
+        home.Deploy.OnRestart = static () => throw new JsonRpcException(DeployErrorCodes.Busy, "Deployment 7 of test.other by somebody runs.");
+        Assert.AreEqual(DeployErrorCodes.Busy, (await Assert.ThrowsExactlyAsync<JsonRpcException>(() => home.Device.EnsureDiagnosticsAsync(Service, canRestart: true))).Code);
+        home.Deploy.OnRestart = static () => throw new JsonRpcException(DeployErrorCodes.StartFailed, "It is broken.");
+        error = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => home.Device.EnsureDiagnosticsAsync(Service, canRestart: true));
+        Assert.AreEqual($"{Service} was not started with diagnostics: It is broken.", error.Message);
     }
 
     /// <summary>Connects as a tool of .NET does.</summary>

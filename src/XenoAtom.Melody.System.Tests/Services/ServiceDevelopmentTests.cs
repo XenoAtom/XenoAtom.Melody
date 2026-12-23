@@ -118,7 +118,7 @@ public sealed class ServiceDevelopmentTests
         // The process fails, and the next attempt is a normal one.
         machine.Harness.Launcher.Prepare = static process => process.OnStart = () => FakeProcess.Fail("broken");
         JsonRpcException failure = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Developer.RestartForDiagnosticsAsync(Clock));
-        Assert.AreEqual((ServicesErrorCodes.StartFailed, "broken"), (failure.Code, failure.Message));
+        Assert.AreEqual((DeployErrorCodes.StartFailed, "broken"), (failure.Code, failure.Message));
         machine.Harness.Launcher.Prepare = null;
         await machine.Harness.ProcessAsync(Clock, static process => process.End(exitCode: 1));
         await machine.Harness.AdvanceAsync(1);

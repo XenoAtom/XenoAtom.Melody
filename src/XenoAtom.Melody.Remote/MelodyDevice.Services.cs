@@ -145,7 +145,11 @@ public sealed partial class MelodyDevice
         return new MachineStart(await GetStatusAsync(cancellationToken).ConfigureAwait(false), await TryReadLogAsync(new LogQuery(Level: LogLevel.Warn, Count: MaxChangeMessages), cancellationToken).ConfigureAwait(false));
     }
 
-    private async Task<ServiceChange> ChangeAsync(string service, Func<string, CancellationToken, Task> change, CancellationToken cancellationToken)
+    /// <param name="service">The id of the service.</param>
+    /// <param name="change">The change.</param>
+    /// <param name="cancellationToken">Stops to wait.</param>
+    /// <param name="startFailed">The code with which the contract of the change says that the service does not start.</param>
+    private async Task<ServiceChange> ChangeAsync(string service, Func<string, CancellationToken, Task> change, CancellationToken cancellationToken, int startFailed = ServicesErrorCodes.StartFailed)
     {
         ArgumentException.ThrowIfNullOrEmpty(service);
         await ClaimAsync(cancellationToken).ConfigureAwait(false);
@@ -155,7 +159,7 @@ public sealed partial class MelodyDevice
         {
             await change(service, cancellationToken).ConfigureAwait(false);
         }
-        catch (JsonRpcException exception) when (exception.Code == ServicesErrorCodes.StartFailed)
+        catch (JsonRpcException exception) when (exception.Code == startFailed)
         {
             error = exception.Message;
         }

@@ -65,7 +65,7 @@ internal sealed class ServiceDevelopment
     /// <param name="by">Who asks for it.</param>
     /// <param name="cancellationToken">Stops to wait. The service still starts again.</param>
     /// <returns>A task that ends as the one of <see cref="ServiceManager.RestartAsync"/>.</returns>
-    /// <exception cref="JsonRpcException">There is no such service (<see cref="JsonRpcErrorCodes.NotFound"/>).</exception>
+    /// <exception cref="JsonRpcException">There is no such service (<see cref="JsonRpcErrorCodes.NotFound"/>), or it does not start (<see cref="DeployErrorCodes.StartFailed"/>).</exception>
     internal Task RestartAsync(string service, string by, CancellationToken cancellationToken)
     {
         var launch = new DevelopmentLaunch();
@@ -80,6 +80,11 @@ internal sealed class ServiceDevelopment
         try
         {
             await _manager.RestartAsync(service, by).WaitAsync(RestartTimeout, _time);
+        }
+        catch (JsonRpcException exception) when (exception.Code == ServicesErrorCodes.StartFailed)
+        {
+            // The same number means something else in IDeploy.
+            throw new JsonRpcException(DeployErrorCodes.StartFailed, exception.Message, exception);
         }
         catch (TimeoutException)
         {

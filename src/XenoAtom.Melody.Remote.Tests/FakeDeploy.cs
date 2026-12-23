@@ -21,6 +21,9 @@ internal sealed class FakeDeploy : IDeploy
 
     internal List<string> Restarted { get; } = [];
 
+    /// <summary>Gets or sets what happens before a service starts again for its diagnostics, such as an error.</summary>
+    internal Action OnRestart { get; set; } = static () => { };
+
     internal Func<CancellationToken, IAsyncEnumerable<DeploymentState>> Watch { get; set; }
 
     /// <summary>Gets or sets what happens before a deployment begins, such as an error.</summary>
@@ -68,6 +71,7 @@ internal sealed class FakeDeploy : IDeploy
 
     public Task RestartForDiagnosticsAsync(string service, CancellationToken cancellationToken)
     {
+        OnRestart();
         Restarted.Add(service);
         return Task.CompletedTask;
     }
