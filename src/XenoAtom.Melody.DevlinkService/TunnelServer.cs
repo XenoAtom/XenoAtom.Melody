@@ -115,7 +115,7 @@ internal sealed class TunnelServer(Func<TunnelRequest, CancellationToken, Task<S
         }
     }
 
-    private static async Task CopyAsync(WebSocket pc, Socket service, Task<ValueWebSocketReceiveResult> next, byte[] buffer, Task end, CancellationToken stopping, CancellationTokenSource timeout)
+    private static async Task CopyAsync(WebSocket pc, Socket service, Task<ValueWebSocketReceiveResult> next, Memory<byte> buffer, Task end, CancellationToken stopping, CancellationTokenSource timeout)
     {
         // A small answer must not wait for the next one. A Unix socket has no such option, and needs none.
         if (service.ProtocolType == ProtocolType.Tcp) service.NoDelay = true;
@@ -171,7 +171,7 @@ internal sealed class TunnelServer(Func<TunnelRequest, CancellationToken, Task<S
     }
 
     /// <summary>Copies until the PC closes the WebSocket.</summary>
-    private static async Task CopyToServiceAsync(WebSocket pc, Socket service, Task<ValueWebSocketReceiveResult> next, byte[] buffer, CancellationToken cancellationToken)
+    private static async Task CopyToServiceAsync(WebSocket pc, Socket service, Task<ValueWebSocketReceiveResult> next, Memory<byte> buffer, CancellationToken cancellationToken)
     {
         bool isOpen = true;
         while (true)
@@ -182,7 +182,7 @@ internal sealed class TunnelServer(Func<TunnelRequest, CancellationToken, Task<S
             {
                 try
                 {
-                    sent += await service.SendAsync(buffer.AsMemory(sent, received.Count - sent), cancellationToken).ConfigureAwait(false);
+                    sent += await service.SendAsync(buffer.Slice(sent, received.Count - sent), cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception exception) when (exception is SocketException or ObjectDisposedException)
                 {
@@ -190,21 +190,21 @@ internal sealed class TunnelServer(Func<TunnelRequest, CancellationToken, Task<S
                     isOpen = false;
                 }
             }
-            next = pc.ReceiveAsync(buffer.AsMemory(), cancellationToken).AsTask();
+            next = pc.ReceiveAsync(buffer, cancellationToken).AsTask();
         }
     }
 
-    private static async Task<TunnelRequest?> ReadRequestAsync(WebSocket pc, byte[] buffer, CancellationToken cancellationToken)
+    private static async Task<TunnelRequest?> ReadRequestAsync(WebSocket pc, Memory<byte> buffer, CancellationToken cancellationToken)
     {
         for (int length = 0; length < buffer.Length;)
         {
-            ValueWebSocketReceiveResult received = await pc.ReceiveAsync(buffer.AsMemory(length), cancellationToken).ConfigureAwait(false);
+            ValueWebSocketReceiveResult received = await pc.ReceiveAsync(buffer[length..], cancellationToken).ConfigureAwait(false);
             if (received.MessageType != WebSocketMessageType.Text) return null;
             length += received.Count;
             if (!received.EndOfMessage) continue;
             try
             {
-                return JsonSerializer.Deserialize(buffer.AsSpan(0, length), TunnelJson.Default.TunnelRequest) is { } request && Enum.IsDefined(request.Kind) ? request : null;
+                return JsonSerializer.Deserialize(buffer.Span[..length], TunnelJson.Default.TunnelRequest) is { } request && Enum.IsDefined(request.Kind) ? request : null;
             }
             catch (JsonException)
             {

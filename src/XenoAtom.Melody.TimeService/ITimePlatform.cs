@@ -20,7 +20,7 @@ internal interface ITimePlatform
     byte[]? ReadKept();
 
     /// <summary>Keeps something for the next process of this boot. It is lost when the machine stops.</summary>
-    Task KeepAsync(byte[] content);
+    Task KeepAsync(ReadOnlyMemory<byte> content);
 
     /// <summary>Finds the addresses of a name. It can take many seconds and cannot be cancelled, but it never blocks the caller.</summary>
     /// <exception cref="System.Net.Sockets.SocketException">There is no such name, or nobody who knows it.</exception>
@@ -35,8 +35,8 @@ internal interface ITimePlatform
 internal interface ITimeConnection : IDisposable
 {
     /// <summary>Sends a packet.</summary>
-    Task SendAsync(byte[] packet, CancellationToken cancellationToken);
+    Task SendAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken);
 
     /// <summary>Waits for a packet and gets its length. What does not fit in the buffer is lost.</summary>
-    Task<int> ReceiveAsync(byte[] buffer, CancellationToken cancellationToken);
+    Task<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken);
 }

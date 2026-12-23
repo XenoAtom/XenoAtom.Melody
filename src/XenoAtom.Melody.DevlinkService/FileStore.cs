@@ -105,7 +105,7 @@ internal sealed class FileStore
     {
         if (TryUse(hash))
         {
-            await CopyAsync(hash, content, length, static (_, _) => { }, cancellationToken).ConfigureAwait(false);
+            await CopyAsync(hash, content, length, static _ => { }, cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -116,11 +116,11 @@ internal sealed class FileStore
         {
             using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0))
             {
-                await CopyAsync(hash, content, length, (buffer, count) =>
+                await CopyAsync(hash, content, length, part =>
                 {
-                    lock (_gate) _arrivedLength += count;
-                    arrived += count;
-                    file.Write(buffer, 0, count);
+                    lock (_gate) _arrivedLength += part.Length;
+                    arrived += part.Length;
+                    file.Write(part.Span);
                 }, cancellationToken).ConfigureAwait(false);
                 file.Flush(flushToDisk: true); // Otherwise a power failure could leave the name without the content.
             }
@@ -145,7 +145,7 @@ internal sealed class FileStore
     }
 
     /// <summary>Reads a content to its end, and checks its length and its SHA-256.</summary>
-    private static async Task CopyAsync(string hash, Stream content, long length, Action<byte[], int> write, CancellationToken cancellationToken)
+    private static async Task CopyAsync(string hash, Stream content, long length, Action<ReadOnlyMemory<byte>> write, CancellationToken cancellationToken)
     {
         using var sha256 = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
@@ -157,7 +157,7 @@ internal sealed class FileStore
                 received += read;
                 if (received > length) throw new InvalidDataException($"The file has more than the {length} bytes that the request has announced.");
                 sha256.AppendData(buffer, 0, read);
-                write(buffer, read);
+                write(buffer.AsMemory(0, read));
             }
             if (received < length) throw new IOException($"The content has ended after {received} of {length} bytes. Send the file again.");
         }

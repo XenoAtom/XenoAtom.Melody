@@ -58,10 +58,10 @@ internal sealed class FakePlatform(MachineClock clock) : ITimePlatform
 
     public byte[]? ReadKept() => Kept;
 
-    public Task KeepAsync(byte[] content)
+    public Task KeepAsync(ReadOnlyMemory<byte> content)
     {
         if (IsKeepBroken) throw new LinuxException(LinuxError.IOError, "memfd_create");
-        Kept = content;
+        Kept = content.ToArray();
         return Task.CompletedTask;
     }
 
@@ -109,7 +109,7 @@ internal sealed class FakeServer(MachineClock clock)
         // The service asks for the next packet when it has dealt with the one before.
         internal bool IsEverythingRead => _isClosed || Volatile.Read(ref _receiveCount) > Volatile.Read(ref _packetCount);
 
-        public Task SendAsync(byte[] packet, CancellationToken cancellationToken)
+        public Task SendAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken)
         {
             server.Questions.Enqueue(clock.Uptime);
             if (server.IsPortClosed)
@@ -118,7 +118,7 @@ internal sealed class FakeServer(MachineClock clock)
                 return Task.CompletedTask;
             }
             ulong now = Answer.ToNtp(server.Now + server.Way / 2);
-            byte[][] packets = [.. server.Reply(new Answer { Origin = Answer.GetRandom(packet), Received = now, Transmitted = now })];
+            byte[][] packets = [.. server.Reply(new Answer { Origin = Answer.GetRandom(packet.Span), Received = now, Transmitted = now })];
             if (server.Way == TimeSpan.Zero) Deliver();
             else clock.CreateTimer(_ => Deliver(), null, server.Way, Timeout.InfiniteTimeSpan);
             return Task.CompletedTask;
@@ -135,12 +135,12 @@ internal sealed class FakeServer(MachineClock clock)
             }
         }
 
-        public async Task<int> ReceiveAsync(byte[] buffer, CancellationToken cancellationToken)
+        public async Task<int> ReceiveAsync(Memory<byte> buffer, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _receiveCount);
             byte[] packet = await _packets.Reader.ReadAsync(cancellationToken) ?? throw new SocketException((int)SocketError.ConnectionRefused);
             int length = Math.Min(packet.Length, buffer.Length);
-            packet.AsSpan(0, length).CopyTo(buffer);
+            packet.AsSpan(0, length).CopyTo(buffer.Span);
             return length;
         }
 
