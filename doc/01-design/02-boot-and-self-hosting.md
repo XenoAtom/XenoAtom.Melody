@@ -454,7 +454,7 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
   - `SystemFileSource` is three open files that another process has sent. That process can still change them, so neither their length nor their position counts. A file that is too short, or that is not what `image.json` describes, ends the update in step 3 or 4, and what is behind the length in `image.json` is not read.
 - **The order for the trial comes last.** When the firmware refuses it, the update ends with an error and the default stays.
 
-`IDeploy.UpdateFromDiskAsync(disk, extraArguments)` does all of this and restarts the machine. Only a development image has it, and only for the paired PC. The [boot tests](06-build-qemu-and-mcp.md#boot-tests) use it.
+`melody update <folder>` does all of this over the network: `melody.update` checks the image and passes its three files to `IPackages.WriteOtherCopyAsync` of System, which checks the signature again, and `IPackages.TryOtherCopyAsync` restarts the machine with a trial that waits for the PC ([packages and updates](../02-services/05-packages-and-updates.md)). The [boot tests](06-build-qemu-and-mcp.md#boot-tests) use it too. `SystemDiskSource` is for the installation from another disk.
 
 ### A Copy on Trial
 

@@ -6,6 +6,7 @@ using System.Collections.Concurrent;
 using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Image;
 using XenoAtom.Melody.Builder.Native;
+using XenoAtom.Melody.Storage;
 using XenoAtom.UnixTools;
 using XenoAtom.UnixTools.Erofs;
 
@@ -67,6 +68,27 @@ public sealed class VmImage
     public string? GenerationId { get; }
 
     internal MelodyDevImage Files { get; }
+
+    /// <summary>
+    /// Gets the output folder of the build, with <c>image.json</c> and the files that it describes, as <c>melody update</c> sends them.
+    /// </summary>
+    internal string Folder => System.IO.Path.GetDirectoryName(Files.OsImagePath!)!;
+
+    /// <summary>
+    /// Copies the files of an update into a new folder of the test, with more kernel parameters in <c>image.json</c>. The copy has no signature, which only a development image accepts.
+    /// </summary>
+    /// <param name="extraArguments">Kernel parameters to add to the command line of the image, or an empty text.</param>
+    /// <returns>The folder, for <see cref="MelodyVm.UpdateAsync(string)"/>.</returns>
+    internal string Copy(string extraArguments = "")
+    {
+        string folder = VmTestFolder.Current.NewFolder("image");
+        foreach (string name in (string[])[SystemDiskLayout.KernelFileName, SystemDiskLayout.InitramfsFileName, SystemImageInfo.OsFileName])
+            File.Copy(System.IO.Path.Combine(Folder, name), System.IO.Path.Combine(folder, name));
+        SystemImageInfo image = SystemImageInfo.Parse(File.ReadAllBytes(System.IO.Path.Combine(Folder, SystemDiskLayout.ImageInfoFileName)));
+        if (extraArguments.Length > 0) image = image with { CommandLine = $"{image.CommandLine} {extraArguments}" };
+        File.WriteAllBytes(System.IO.Path.Combine(folder, SystemDiskLayout.ImageInfoFileName), image.ToJson());
+        return folder;
+    }
 
     /// <summary>
     /// Gets a disk that starts with this image, written once. Nobody changes it: each <see cref="VmDisk"/> has only its own changes.

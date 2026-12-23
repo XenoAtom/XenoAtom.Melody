@@ -78,8 +78,7 @@ internal sealed class SystemServices
 
         // Before the reporter: what it hears about a failure, the deployment has written down for the next System.
         var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, RootFileSystem.ImagePath + MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
-        var machine = new LinuxDeploymentMachine(_system, (disk, extraArguments, cancellationToken) => SystemUpdate.RunAsync(config, settings.GenerationId, disk, extraArguments, cancellationToken),
-            message => End(message, SystemContracts.Provider));
+        var machine = new LinuxDeploymentMachine(_system, message => End(message, SystemContracts.Provider));
         _deployments = new DeploymentManager(_manager, storage, machine, settings.GenerationId, DeploymentRecord.Folder, time, packages) { Refusal = DescribeRefusal(target) };
         if (plan.IsDevelopment && compiler is not null) _selfHost = new SelfHostService(compiler, machine.OpenFileAsync, (generation, by) => End(new SystemMessage(SystemMessageKind.Restart, generation), by));
         _packages = new PackagesService(_deployments, image, new LinuxPackagesMachine(config, settings.GenerationId, generations, StateRoot, isStored, () => End(new SystemMessage(SystemMessageKind.Reboot), PackageLayout.UpdateService)),
@@ -151,7 +150,7 @@ internal sealed class SystemServices
         string folder = AppContext.BaseDirectory;
         var plan = new BootPlan { DefaultTarget = "none", Targets = new(StringComparer.Ordinal) { ["none"] = new() }, Services = [] };
         var policy = new ServicePolicy { Rules = [] };
-        GenerationStore generations = SystemUpdate.OpenGenerations();
+        GenerationStore generations = SystemGenerations.Open();
         if (FindServices(folder, generations) is { } found)
         {
             folder = found;

@@ -80,7 +80,7 @@ public interface IPackages
 
     /// <summary>
     /// Restarts the machine to try the other copy once. When it does not work, the copy that runs now starts again. The call fails with <see cref="JsonRpcErrorCodes.WrongState"/> when the other copy
-    /// cannot start.
+    /// cannot start, and with <see cref="PackagesErrorCodes.Busy"/> while the copy is written or the services change.
     /// </summary>
     /// <param name="waitForPc">Whether the other copy only counts as working after <see cref="ConfirmAsync"/>.</param>
     /// <param name="cancellationToken">Cancels the call.</param>

@@ -9,6 +9,9 @@ using XenoAtom.Melody.Services;
 // A bad version of the system, for melody.target=broken.
 [assembly: Target("broken", "test.failing", Includes = ["headless"], Required = ["test.failing"])]
 
+// A version of the system that works, but without network, for melody.target=offline.
+[assembly: Target("offline", "melody.log", "melody.crash", "melody.devices", "melody.storage")]
+
 [assembly: Grant("sample.clock", Uid = 990, Contracts = ["sample.network"], MemoryMiB = 64)]
 [assembly: Grant("sample.network", Uid = 991, MemoryMiB = 64)]
 

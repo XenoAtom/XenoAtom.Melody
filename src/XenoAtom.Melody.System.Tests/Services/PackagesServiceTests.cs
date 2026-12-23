@@ -32,7 +32,7 @@ public sealed class PackagesServiceTests
     public void Cleanup() => _folders.Dispose();
 
     [TestMethod]
-    public async Task Apply_ChangesTheServices_AndADeploymentWaits()
+    public async Task Apply_ChangesTheServices_AndADeploymentOrARestartWaits()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
         IPackages packages = await ConnectAsync(machine, Create(machine));
@@ -46,6 +46,10 @@ public sealed class PackagesServiceTests
             JsonRpcException busy = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Developer.StartAsync(machine.CreateRequest(Clock)));
             Assert.AreEqual(DeployErrorCodes.Busy, busy.Code);
             StringAssert.StartsWith(busy.Message, "The change to the set 2 of installed packages by melody.update runs.");
+            JsonRpcException restart = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => packages.TryOtherCopyAsync(true));
+            Assert.AreEqual(PackagesErrorCodes.Busy, restart.Code);
+            StringAssert.StartsWith(restart.Message, "The change to the set 2 of installed packages by melody.update runs.");
+            Assert.AreEqual(0, _machine.RebootCount);
             await machine.Harness.AdvanceAsync(3);
         }
 

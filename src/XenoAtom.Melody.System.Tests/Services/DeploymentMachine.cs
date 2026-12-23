@@ -64,12 +64,6 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
     /// <summary>Gets or sets the answer of PID 1.</summary>
     internal Func<Task> OnStartGeneration { get; set; } = static () => Task.CompletedTask;
 
-    /// <summary>Gets or sets what writes the other copy of the system.</summary>
-    internal Func<string, string?, CancellationToken, Task<DiskUpdate>> OnUpdate { get; set; } = static (_, _, _) => Task.FromResult(new DiskUpdate("B", "2.0.0", "next"));
-
-    /// <summary>Gets how often the machine was asked to restart.</summary>
-    internal int RebootCount { get; private set; }
-
     /// <summary>Gets or sets what changes a file while it is opened.</summary>
     internal Func<byte[], Stream> OnOpen { get; set; } = static content => new MemoryStream(content, writable: false);
 
@@ -215,10 +209,6 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
         Started.Add(generation);
         return OnStartGeneration();
     }
-
-    Task<DiskUpdate> IDeploymentMachine.UpdateFromDiskAsync(string disk, string? extraArguments, CancellationToken cancellationToken) => OnUpdate(disk, extraArguments, cancellationToken);
-
-    void IDeploymentMachine.Reboot() => RebootCount++;
 
     private static ServiceEntry[] CreateServices() =>
     [

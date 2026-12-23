@@ -34,17 +34,7 @@ internal sealed partial class DeploymentManager
         byte[] json = next.Set.ToJson();
         if (_lastSet is { } last && last.Set!.ToJson().AsSpan().SequenceEqual(json)) return last.State;
         if (Packages.Set.ToJson().AsSpan().SequenceEqual(json)) return new Watched<DeploymentState>(CreateState(next.Set, string.Empty) with { Result = DeploymentResult.Done });
-        if (_running is not null || _updateDisk is not null)
-        {
-            try
-            {
-                ThrowIfBusy();
-            }
-            catch (JsonRpcException exception)
-            {
-                throw new JsonRpcException(PackagesErrorCodes.Busy, exception.Message);
-            }
-        }
+        if (Busy is { } busy) throw new JsonRpcException(PackagesErrorCodes.Busy, busy);
 
         // Against the installed services: a deployed one differs from them, and stays unless the set changes it.
         DeploymentPlan before = Current;

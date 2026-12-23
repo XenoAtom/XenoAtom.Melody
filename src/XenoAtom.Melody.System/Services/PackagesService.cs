@@ -218,6 +218,8 @@ internal sealed class PackagesService : IPackages
     public async Task TryOtherCopyAsync(bool waitForPc, CancellationToken cancellationToken = default)
     {
         ThrowIfBusy();
+        // A change of the services ends with its check or its undo, which the restart would cut.
+        if (_deployments.Busy is { } running) throw new JsonRpcException(PackagesErrorCodes.Busy, running);
         try
         {
             await _machine.StartOtherOnceAsync(waitForPc);

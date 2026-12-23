@@ -57,9 +57,6 @@ internal sealed partial class DeploymentManager : IDeploy
     private readonly List<Deployment> _deployments = [];
     private Deployment? _running;
 
-    // The disk from which the other copy of the system is written.
-    private string? _updateDisk;
-
     /// <summary>Creates the object. On the loop, or before the loop has something to do.</summary>
     /// <param name="manager">The services. Its plan has to be the one of the image with the installed packages.</param>
     /// <param name="storage">The files.</param>
@@ -154,27 +151,6 @@ internal sealed partial class DeploymentManager : IDeploy
         return Task.FromResult(states.ToArray());
     }
 
-    /// <inheritdoc />
-    public async Task<DiskUpdate> UpdateFromDiskAsync(string disk, string? extraArguments, CancellationToken cancellationToken = default)
-    {
-        if (Refusal is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, Refusal);
-        ThrowIfBusy();
-        if (string.IsNullOrWhiteSpace(disk)) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "An update needs the disk with the new version, such as /dev/vdb.");
-        string caller = ServiceCaller.Current.Component;
-        Log.Info($"The update from {disk} by {caller} begins.");
-        _updateDisk = disk;
-        try
-        {
-            DiskUpdate update = await _machine.UpdateFromDiskAsync(disk, extraArguments, cancellationToken);
-            _machine.Reboot();
-            return update;
-        }
-        finally
-        {
-            _updateDisk = null;
-        }
-    }
-
     private Deployment Begin(DeploymentKind kind, string target, string owner)
     {
         var deployment = new Deployment(_record.LastNumber + 1, kind, target, owner);
@@ -255,12 +231,12 @@ internal sealed partial class DeploymentManager : IDeploy
         return [.. own.Reverse().TakeWhile(message => (bytes += JsonSerializer.SerializeToUtf8Bytes(message, LogJson.Default.LogEntry).Length) <= MaxMessageBytes).Reverse()];
     }
 
+    /// <summary>Gets what changes the services now, and what to do, or <see langword="null"/>. On the loop.</summary>
+    internal string? Busy => _running is { } running ? $"{running.Title} by {running.Owner} runs. Wait until it has ended, which takes a minute at most, and try again." : null;
+
     private void ThrowIfBusy()
     {
-        if (_running is { } running)
-            throw new JsonRpcException(DeployErrorCodes.Busy, $"{running.Title} by {running.Owner} runs. Wait until it has ended, which takes a minute at most, and try again.");
-        if (_updateDisk is { } disk)
-            throw new JsonRpcException(DeployErrorCodes.Busy, $"An update of the system from {disk} runs. The machine restarts when it has worked. Try again after that.");
+        if (Busy is { } busy) throw new JsonRpcException(DeployErrorCodes.Busy, busy);
     }
 
     private Deployment Find(int number) => _deployments.Find(deployment => deployment.Number == number)
