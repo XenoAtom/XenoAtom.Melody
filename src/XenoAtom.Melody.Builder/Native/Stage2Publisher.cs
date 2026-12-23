@@ -67,7 +67,9 @@ internal static class Stage2Publisher
     /// <summary>Creates the project that builds the others.</summary>
     internal static XDocument CreateProject(string[] images, (string Project, string Directory)[] programs, string rid)
     {
-        string properties = $"RuntimeIdentifier={rid};SelfContained=false;_IsPublishing=true";
+        // Many processes start at the same time at the boot, on a few processors. Without precompiled code, each of them would compile the same libraries again.
+        string runtime = $"RuntimeIdentifier={rid};PublishReadyToRun=true";
+        string properties = $"{runtime};SelfContained=false;_IsPublishing=true";
         string[] all = [.. images, .. programs.Select(static program => program.Project)];
         return new XDocument(new XElement("Project", new XAttribute("DefaultTargets", "Publish"),
             new XElement("ItemGroup",
@@ -77,7 +79,7 @@ internal static class Stage2Publisher
                     new XAttribute("AdditionalProperties", $"PublishDir={Escape(program.Directory + Path.DirectorySeparatorChar)}")))),
             // One restore for all: several would write the files of the same libraries.
             new XElement("Target", new XAttribute("Name", "Restore"),
-                CallMSBuild(Escape(all[0]), "Restore", $"RuntimeIdentifier={rid};RestoreIgnoreFailedSources=true;RestoreGraphProjectInput={string.Join(';', all.Select(Escape))}")),
+                CallMSBuild(Escape(all[0]), "Restore", $"{runtime};RestoreIgnoreFailedSources=true;RestoreGraphProjectInput={string.Join(';', all.Select(Escape))}")),
             new XElement("Target", new XAttribute("Name", "Publish"),
                 CallMSBuild("@(Program)", "Build", properties),
                 CallMSBuild("@(ImageProject)", "Build", null),
