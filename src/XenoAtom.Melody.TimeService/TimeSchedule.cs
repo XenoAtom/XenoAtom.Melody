@@ -25,6 +25,7 @@ internal sealed class TimeSchedule(TimeProvider time)
     private TimeSpan _retry = FirstRetry;
     private TimeSpan _delay;
     private long _delayStart;
+    private long? _lastAnswer;
 
     /// <summary>Gets how often all servers have failed. A server with several addresses is asked at another one each time.</summary>
     internal int PassCount { get; private set; }
@@ -33,7 +34,7 @@ internal sealed class TimeSchedule(TimeProvider time)
     internal int ServerCount => _servers.Length;
 
     /// <summary>Tells what the network is like now.</summary>
-    /// <returns><see langword="true"/> if it is online again or has other servers, so that the next question can leave at once, or if it is offline.</returns>
+    /// <returns><see langword="true"/> if something has changed. The next question can then leave at once, except shortly after an answer.</returns>
     internal bool SetNetwork(bool isOnline, TimeServer[] servers)
     {
         bool isSame = _servers.AsSpan().SequenceEqual(servers);
@@ -44,12 +45,21 @@ internal sealed class TimeSchedule(TimeProvider time)
             _servers = servers;
             _index = 0;
         }
-        AskNow();
+        ForgetDelays();
+
+        // A network that comes and goes all the time must not become a flood of questions, and the clock was right a moment ago.
+        if (_lastAnswer is { } last) Wait(FirstInterval - time.GetElapsedTime(last));
         return true;
     }
 
     /// <summary>Forgets all delays, except for a server that does not want to be asked.</summary>
     internal void AskNow()
+    {
+        _lastAnswer = null;
+        ForgetDelays();
+    }
+
+    private void ForgetDelays()
     {
         _failureCount = 0;
         _interval = TimeSpan.Zero;
@@ -92,6 +102,7 @@ internal sealed class TimeSchedule(TimeProvider time)
     /// <param name="hasJumped">Whether the clock was so wrong that it had to jump. Then it is checked again soon.</param>
     internal void OnAnswer(bool hasJumped)
     {
+        _lastAnswer = time.GetTimestamp();
         _failureCount = 0;
         _retry = FirstRetry;
         _interval = hasJumped || _interval == TimeSpan.Zero ? FirstInterval : Min(_interval * 2, LastInterval);

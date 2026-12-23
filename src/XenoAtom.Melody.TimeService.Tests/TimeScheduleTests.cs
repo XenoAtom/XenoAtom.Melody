@@ -101,7 +101,31 @@ public sealed class TimeScheduleTests
     {
         _schedule.SetNetwork(true, [s_a]);
         _schedule.OnAnswer(hasJumped: false);
+        AssertWaitsThen(64);
+        _schedule.OnAnswer(hasJumped: false);
+        _time.Advance(TimeSpan.FromSeconds(100));
+        AssertWaits(TimeSpan.FromSeconds(28));
         Assert.IsTrue(_schedule.SetNetwork(true, [s_b, s_c]));
+        AssertAsks(s_b);
+    }
+
+    [TestMethod]
+    public void NetworkThatComesAndGoes_IsNoReasonToAskAllTheTime()
+    {
+        _schedule.SetNetwork(true, [s_a]);
+        _schedule.OnAnswer(hasJumped: false);
+        for (int i = 0; i < 60; i++)
+        {
+            _time.Advance(TimeSpan.FromSeconds(1));
+            _schedule.SetNetwork(false, [s_a]);
+            _schedule.SetNetwork(true, i % 2 == 0 ? [s_b] : [s_a]);
+        }
+        AssertWaits(TimeSpan.FromSeconds(4));
+
+        // But a person who has set the time does not wait.
+        _schedule.AskNow();
+        AssertAsks(s_a);
+        Assert.IsTrue(_schedule.SetNetwork(true, [s_b]));
         AssertAsks(s_b);
     }
 

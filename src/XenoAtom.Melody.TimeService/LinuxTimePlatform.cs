@@ -18,6 +18,7 @@ internal sealed class LinuxTimePlatform(ServiceContext context) : ITimePlatform,
     // Always the whole file, so that one write replaces all of it.
     private const int KeptSize = 4096;
 
+    private readonly Dictionary<string, Task<IPAddress[]>> _lookups = [];
     private OwnedFd? _kept;
 
     public LinuxResult SetClock(DateTimeOffset time) => SystemClock.Set(time);
@@ -71,8 +72,16 @@ internal sealed class LinuxTimePlatform(ServiceContext context) : ITimePlatform,
         LinuxIO.PWrite(lease.Fd, page, 0).ThrowIfError("pwrite");
     }
 
-    // The function of the C library blocks its thread until all name servers have answered or the time is over.
-    public Task<IPAddress[]> FindAddressesAsync(string host) => Task.Run(() => Dns.GetHostAddresses(host));
+    /// <summary>Gets what finds the addresses of a name. A test replaces it.</summary>
+    internal Func<string, IPAddress[]> Lookup { get; init; } = Dns.GetHostAddresses;
+
+    // The function of the C library blocks its thread until all name servers have answered or the time is over. Whoever asks again meanwhile gets the same answer: otherwise a network
+    // that comes and goes would block more and more threads.
+    public Task<IPAddress[]> FindAddressesAsync(string host)
+    {
+        if (!_lookups.TryGetValue(host, out Task<IPAddress[]>? lookup) || lookup.IsCompleted) _lookups[host] = lookup = Task.Run(() => Lookup(host));
+        return lookup;
+    }
 
     public ITimeConnection Connect(IPAddress address, int port)
     {

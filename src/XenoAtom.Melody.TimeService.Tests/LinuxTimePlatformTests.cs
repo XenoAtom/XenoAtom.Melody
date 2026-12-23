@@ -66,6 +66,31 @@ public sealed class LinuxTimePlatformTests
     }
 
     [TestMethod]
+    public async Task SlowLookup_IsNotStartedTwice()
+    {
+        using var isOver = new ManualResetEventSlim();
+        int count = 0;
+        using var platform = new LinuxTimePlatform(null!)
+        {
+            Lookup = host =>
+            {
+                Interlocked.Increment(ref count);
+                if (host == "slow") isOver.Wait(s_timeout);
+                return [IPAddress.Loopback];
+            },
+        };
+        Task<IPAddress[]>[] slow = [.. Enumerable.Range(0, 100).Select(_ => platform.FindAddressesAsync("slow"))];
+        await platform.FindAddressesAsync("other");
+        isOver.Set();
+        await Task.WhenAll(slow);
+        Assert.AreEqual(2, count);
+
+        // The next one can have another result.
+        await platform.FindAddressesAsync("slow");
+        Assert.AreEqual(3, count);
+    }
+
+    [TestMethod]
     public async Task WholeRound_OverRealSockets()
     {
         using var server = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
