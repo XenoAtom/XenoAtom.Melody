@@ -17,6 +17,7 @@ namespace XenoAtom.Melody.DisplayService.Tests;
 internal sealed class FakeMachine(ServiceContext context, TestDisplay test) : DisplayMachine
 {
     private static readonly ConcurrentDictionary<int, string> s_files = [];
+    private static readonly ConcurrentDictionary<int, long[]> s_positions = [];
     private static int s_number = 10_000;
 
     private readonly DrmMachine _kernel = new(context);
@@ -53,6 +54,21 @@ internal sealed class FakeMachine(ServiceContext context, TestDisplay test) : Di
     }
 
     internal override string ReadFile(OwnedFd file) => LinuxRuntimeInfo.IsSupportedLinuxTarget ? _kernel.ReadFile(file) : s_files[file.DangerousGetRawFd()];
+
+    internal override KeptPosition OpenPosition(OwnedFd? kept)
+    {
+        if (test.HasNoDescriptors) throw new LinuxException(LinuxError.TooManyOpenFiles);
+        return test.Position = LinuxRuntimeInfo.IsSupportedLinuxTarget ? _kernel.OpenPosition(kept) : new FakePosition(kept ?? CreateDescriptor());
+    }
+
+    private sealed class FakePosition(OwnedFd file) : KeptPosition
+    {
+        private readonly long[] _memory = s_positions.GetOrAdd(file.DangerousGetRawFd(), static _ => new long[1]);
+
+        internal override OwnedFd File => file;
+
+        protected override ref long Number => ref _memory[0];
+    }
 }
 
 /// <summary>A file that the service has written for its next process.</summary>

@@ -120,5 +120,7 @@ internal sealed class RealDisplay : IAsyncDisposable
         internal override OwnedFd CreateFile(string text) => machine.CreateFile(text);
 
         internal override string ReadFile(OwnedFd file) => machine.ReadFile(file);
+
+        internal override KeptPosition OpenPosition(OwnedFd? kept) => machine.OpenPosition(kept);
     }
 }

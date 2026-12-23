@@ -31,6 +31,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     private const int MaxTitleLength = 200;
     private const string CardName = "card";
     private const string OrderName = "order";
+    private const string PositionName = "pointer";
 
     private readonly ServiceContext _context;
     private readonly IInput _input;
@@ -44,6 +45,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     private readonly List<Surface> _surfaces = [];
     private readonly Watched<ScreenInfo[]> _screens = new([]);
     private readonly Watched<string> _order;
+    private readonly KeptPosition? _position;
     private readonly TaskCompletionSource _hasLooked = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _capture = new(1), _preparation = new(1);
     private DisplayCard? _card;
@@ -60,7 +62,8 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         _table = new SurfaceTable(new SurfaceLimits(), _machine.Inspect);
         using (OwnedFd? order = context.TakeDescriptor(OrderName)) _order = new Watched<string>(order is null ? "" : _machine.ReadFile(order));
         _stack = new SurfaceStack<Surface>(_order.Value.Split('\n', StringSplitOptions.RemoveEmptyEntries));
-        _router = new InputRouter { OnNextSurface = ShowNextSurface, OnPointerMoved = () => _pointer!.OnChanged() };
+        _position = OpenPosition(context.TakeDescriptor(PositionName));
+        _router = new InputRouter(_position?.Value) { OnNextSurface = ShowNextSurface, OnPointerMoved = OnPointerMoved };
         _presenter = new Presenter(context, _stack) { GetPointer = GetPointer, OnCardChanged = OnCardChanged, OnShown = OnShown };
         _pointer = new PointerPresenter(context, _presenter) { GetPointer = () => GetPointer(_router!.Focused), OnRefused = OnPointerRefused };
     }
@@ -77,6 +80,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         _context.RunInBackground(WatchCardsAsync);
         _context.RunInBackground(ReadInputAsync);
         _context.RunInBackground(KeepOrderAsync);
+        if (_position is not null) _context.RunInBackground(KeepPositionAsync);
         if (_stack.IsWaiting) _context.RunInBackground(StopWaitingAsync);
         return Task.CompletedTask;
     }
@@ -244,6 +248,12 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         _pointer.OnChanged(); // It can also be the first picture of the screen, and before it the card shows no pointer.
     }
 
+    private void OnPointerMoved()
+    {
+        if (_position is not null) _position.Value = _router.Pointer;
+        _pointer.OnChanged();
+    }
+
     /// <summary>Gets where the pointer is, and how it looks over a surface. Where no surface is, it is the arrow.</summary>
     private Pointer? GetPointer(Surface? surface)
     {
@@ -364,6 +374,26 @@ internal sealed class DisplayService : IDisplay, IServiceStart
                 Log.Warn($"The order of the apps is not kept for the next start: {exception.Message}");
             }
         }
+    }
+
+    private KeptPosition? OpenPosition(OwnedFd? kept)
+    {
+        try
+        {
+            return _machine.OpenPosition(kept);
+        }
+        catch (LinuxException exception)
+        {
+            Log.Warn($"The position of the pointer is not kept for the next start: {exception.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>Gives System the memory once. Each movement then writes into it.</summary>
+    private async Task KeepPositionAsync(CancellationToken stopping)
+    {
+        using OwnedFd file = _position!.File;
+        await _context.KeepAsync(PositionName, file, stopping);
     }
 
     private async Task StopWaitingAsync(CancellationToken stopping)

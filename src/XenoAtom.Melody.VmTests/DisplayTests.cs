@@ -219,7 +219,9 @@ public sealed partial class DisplayTests : VmTest
             });
         }
 
-        // The next display has the cursor of the app again. It does not know where the pointer was.
+        // The next display has the cursor of the app again, at the same place, although nobody moves the mouse.
+        ProbePicture last = Draw(await MoveAsync(0.3, 0.7));
+        await ExpectAsync(last);
         ServiceStatus before = await GetStatusAsync(vm.Open<IServices>(), Display);
         await SendSignalAsync(vm, Display, "kill");
         await RetryAsync("another process of the display", async cancellationToken =>
@@ -228,6 +230,7 @@ public sealed partial class DisplayTests : VmTest
             return (status.State == ServiceState.Ready && status.ProcessId != before.ProcessId, status);
         });
         await WaitForFrontAsync(vm, TestApp);
+        await ExpectAsync(last);
         ProbePicture own = Draw(await MoveAsync(0.25, 0.5));
         await ExpectAsync(own);
 

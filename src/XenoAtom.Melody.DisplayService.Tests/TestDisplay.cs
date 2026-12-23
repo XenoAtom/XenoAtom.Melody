@@ -27,6 +27,9 @@ internal sealed class TestDisplay : IAsyncDisposable
     /// <summary>Gets or sets the last file that the service has written for its next process.</summary>
     internal WrittenFile? LastFile { get; set; }
 
+    /// <summary>Gets or sets the memory with the position of the pointer.</summary>
+    internal KeptPosition? Position { get; set; }
+
     /// <summary>Gets or sets what says when an image is finished.</summary>
     internal Func<AppImage, CancellationToken, Task> WaitUntilFinished { get; set; } = static (_, _) => Task.CompletedTask;
 
@@ -71,12 +74,15 @@ internal sealed class TestDisplay : IAsyncDisposable
 
     /// <summary>Ends the service without a warning, and starts the next one with another card.</summary>
     /// <param name="users">The apps that the next process has to know, the one in front first.</param>
-    internal async Task CrashAsync(params uint[] users)
+    internal Task CrashAsync(params uint[] users) => CrashAsync(new FakeCard(Screen), users);
+
+    /// <inheritdoc cref="CrashAsync(uint[])"/>
+    internal async Task CrashAsync(FakeCard card, params uint[] users)
     {
-        // The service closes the file when System has it.
+        // The service closes a file when System has it.
         string order = string.Join('\n', users.Select(static user => $"app.{user}"));
-        await WaitUntilAsync(() => LastFile is { } last && last.Text == order && last.File.IsClosed);
-        Card = new FakeCard(Screen);
+        await WaitUntilAsync(() => LastFile is { } last && last.Text == order && last.File.IsClosed && Position?.File.IsClosed != false);
+        Card = card;
         await Machine.RestartAsync();
     }
 

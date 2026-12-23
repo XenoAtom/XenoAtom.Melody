@@ -33,6 +33,11 @@ internal abstract class DisplayMachine
 
     /// <summary>Reads what <see cref="CreateFile"/> has written.</summary>
     internal abstract string ReadFile(OwnedFd file);
+
+    /// <summary>Opens the memory for the position of the pointer, which the next process finds again.</summary>
+    /// <param name="kept">The file that the process before has left. It belongs to this method.</param>
+    /// <exception cref="LinuxException">There is no memory, or the process has too many open files.</exception>
+    internal abstract KeptPosition OpenPosition(OwnedFd? kept);
 }
 
 /// <summary>A card with a monitor. Only the loop uses it, and no method holds the loop for long.</summary>

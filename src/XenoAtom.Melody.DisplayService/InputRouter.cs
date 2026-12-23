@@ -19,6 +19,14 @@ internal sealed class InputRouter
     private int _width, _height;
     private double _x, _y;
 
+    /// <summary>Creates the router.</summary>
+    /// <param name="pointer">Where the pointer was for the process before, or <see langword="null"/>. <see cref="Resize"/> limits it to the screen.</param>
+    internal InputRouter((int X, int Y)? pointer = null)
+    {
+        Pointer = pointer;
+        if (pointer is not null) (_x, _y) = pointer.Value;
+    }
+
     /// <summary>Gets what is called for <c>Alt+Tab</c>.</summary>
     internal required Action OnNextSurface { get; init; }
 
@@ -54,7 +62,7 @@ internal sealed class InputRouter
     /// <summary>Tells how large the screen is.</summary>
     internal void Resize(int width, int height)
     {
-        if (Pointer is not null && _width > 0 && _height > 0) MovePointer(_x * width / _width, _y * height / _height, width, height);
+        if (Pointer is not null) MovePointer(_width > 0 ? _x * width / _width : _x, _height > 0 ? _y * height / _height : _y, width, height);
         (_width, _height) = (width, height);
     }
 

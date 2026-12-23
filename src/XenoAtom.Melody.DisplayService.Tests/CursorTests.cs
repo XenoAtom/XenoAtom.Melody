@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using XenoAtom.Melody.Graphics.Screens;
+using XenoAtom.Melody.Linux.IO;
 
 namespace XenoAtom.Melody.DisplayService.Tests;
 
@@ -91,6 +92,98 @@ public sealed class CursorTests
         await display.WaitForPointerAsync(static pointer => pointer is null);
         await next.PresentWrongAsync(99);
         await display.WaitForPointerAsync((320, 240), CursorShape.Arrow);
+    }
+
+    [TestMethod]
+    [DataRow(false, DisplayName = "The card draws the pointer")]
+    [DataRow(true, DisplayName = "The CPU draws the pointer")]
+    public async Task Crash_LeavesThePointerWhereItWas(bool hasNoPointer)
+    {
+        await using TestDisplay display = await StartAsync();
+        TestSurface app = await display.ShowSurfaceAsync(1);
+        await display.Input.SendAsync(new InputEvent(1, Moved: new PointerMovement(-120, 35)));
+        await display.WaitForPointerAsync((200, 275), CursorShape.Arrow);
+
+        // Nobody touches the mouse from now on. The second time, the file comes from a process that has got it itself.
+        for (int i = 0; i < 2; i++)
+        {
+            await display.CrashAsync(new FakeCard(TestDisplay.Screen) { HasNoPointer = hasNoPointer }, 1);
+            await app.WaitForEndAsync();
+            app = await display.CreateSurfaceAsync(1);
+            await app.SetCursorAsync(CursorShape.Hand); // Before the image, like AppSurface.
+            await app.AttachAsync();
+            await app.Surface.PresentAsync(1, null);
+            Assert.AreEqual((1u, 1), await display.Card!.NextAsync());
+            if (hasNoPointer) Assert.AreEqual(GetPointer(200, 275, CursorShape.Hand), display.Card.Pointers.First(), "It is in the first picture.");
+            else await display.WaitForPointerAsync((200, 275), CursorShape.Hand);
+            Assert.AreEqual(new PointerEvent(200, 275), (await app.WaitForAsync(static item => item.Pointer is not null)).Pointer);
+            await display.AdvanceAsync(DisplayService.ReturnTime); // A crash leaves the waits of the process in the clock, and the next process has to be the only one that waits.
+        }
+
+        // Without the app, it is the arrow.
+        await display.CrashAsync(new FakeCard(TestDisplay.Screen) { HasNoPointer = hasNoPointer }, 1);
+        await display.AdvanceAsync(DisplayService.ReturnTime);
+        Assert.AreEqual((0u, 0), await display.Card!.NextAsync());
+        if (hasNoPointer) Assert.AreEqual(GetPointer(200, 275, CursorShape.Arrow), display.Card.Pointers.First());
+        else await display.WaitForPointerAsync((200, 275), CursorShape.Arrow);
+    }
+
+    [TestMethod]
+    [DataRow(3000, 100, 639, 100, DisplayName = "The screen was larger")]
+    [DataRow(-7, int.MaxValue, 0, 479, DisplayName = "Outside on two sides")]
+    [DataRow(int.MinValue, int.MinValue, 0, 0, DisplayName = "Far outside")]
+    public async Task PositionOutsideOfTheScreen_IsLimitedToIt(int x, int y, int expectedX, int expectedY)
+    {
+        await using TestDisplay display = await StartAsync();
+        await display.ShowSurfaceAsync(1);
+        await display.WaitForPointerAsync((320, 240), CursorShape.Arrow);
+        display.Position!.Value = (x, y);
+        await display.CrashAsync(1);
+        await display.ShowSurfaceAsync(1);
+        await display.WaitForPointerAsync((expectedX, expectedY), CursorShape.Arrow);
+    }
+
+    [TestMethod]
+    public void Mouse_GoesOnFromThePositionOfBefore()
+    {
+        var router = new InputRouter((600, 100)) { OnNextSurface = static () => { }, OnPointerMoved = static () => { } };
+        router.Resize(640, 480);
+        Assert.AreEqual((600, 100), router.Pointer);
+        router.Handle(new InputEvent(1, Moved: new PointerMovement(10, -20)));
+        Assert.AreEqual((610, 80), router.Pointer);
+        router.Resize(320, 240);
+        Assert.AreEqual((305, 40), router.Pointer, "It moves with the size of the screen.");
+    }
+
+    [TestMethod]
+    public void MemoryOfThePosition_IsSharedByTwoProcesses_AndADamagedFileIsReplaced()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Needs Linux.");
+        MemoryPosition first = MemoryPosition.Open(null), second = MemoryPosition.Open(Pictures.Copy(first.File));
+        Assert.IsNull(second.Value);
+        foreach ((int X, int Y) position in new[] { (0, 0), (7679, 4319), (0, 1), (1, 0) })
+        {
+            first.Value = position;
+            Assert.AreEqual(position, second.Value);
+        }
+
+        // The file can be closed.
+        first.File.Dispose();
+        second.File.Dispose();
+        first.Value = (5, 6);
+        Assert.AreEqual((5, 6), second.Value);
+
+        foreach (int size in new[] { 0, 7, 4096 })
+        {
+            OwnedFd damaged = MemFd.Create("test"u8, MemFdFlags.CloExec).ThrowIfError("memfd");
+            using (FdLease lease = damaged.Borrow()) LinuxIO.PWrite(lease.Fd, Enumerable.Repeat((byte)0xFF, size).ToArray(), 0).ThrowIfError("write");
+            MemoryPosition other = MemoryPosition.Open(damaged);
+            Assert.IsTrue(damaged.IsClosed);
+            Assert.IsNull(other.Value);
+            other.Value = (1, 2);
+            Assert.AreEqual((1, 2), other.Value);
+            other.File.Dispose();
+        }
     }
 
     [TestMethod]

@@ -129,12 +129,15 @@ public sealed class CardScreenTests
         crashed.Show(old.Framebuffer);
         CardFramebuffer image = crashed.Card.TryAddFramebuffer(CreateTable().Check(1, [buffer.Describe()])[0])!;
         Assert.IsNotNull(image);
-        using (FdLease lease = crashed.Card.Descriptor.Borrow()) kept = new OwnedFd((int)LinuxIO.Fcntl(lease.Fd, FcntlCommand.DupFdCloExec).ThrowIfError("dup"));
+        Assert.IsTrue(crashed.Screen.SetPointer(new Pointer(200, 100, PointerPicture.Get(CursorShape.Arrow, crashed.Height)!)));
+        uint[] before = crashed.Read();
+        kept = Copy(crashed.Card.Descriptor);
 
         // The process is gone, and nothing was given back. The kernel closes its descriptor and its mappings.
         crashed.Card.Dispose();
         crashed.Screen.Dispose();
         old.Dispose();
+        using (ScreenCard reader = ScreenCard.Take(Copy(kept), [crashed.Node])!) CollectionAssert.AreEqual(before, VirtualScreen.Read(reader, crashed.Width, crashed.Height), "The picture has to stay with its pointer.");
         using var screen = new VirtualScreen(kept);
         AssertPicture(screen, 0);
         using CardBuffer own = CreatePicture(screen, 1);
@@ -147,6 +150,12 @@ public sealed class CardScreenTests
         Assert.IsGreaterThanOrEqualTo(2, buffers);
         AssertPicture(screen, 1);
         Assert.AreEqual((0, 0), screen.Card.RemoveLeftovers());
+
+        static OwnedFd Copy(OwnedFd descriptor)
+        {
+            using FdLease lease = descriptor.Borrow();
+            return new OwnedFd((int)LinuxIO.Fcntl(lease.Fd, FcntlCommand.DupFdCloExec).ThrowIfError("dup"));
+        }
     }
 
     [TestMethod]
