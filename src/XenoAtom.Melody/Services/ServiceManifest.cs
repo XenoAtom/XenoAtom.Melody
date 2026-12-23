@@ -102,7 +102,7 @@ public sealed record ServiceManifest
     internal string? FindProblem()
     {
         // A null in the file reaches what cannot be null.
-        if (Array.Exists(Provides, static contract => contract?.Hash is null) || Array.Exists(Use.Contracts, static contract => contract is null) || Array.Exists(Use.Devices, static device => device?.Class is null)
+        if (Array.Exists(Provides, static contract => contract?.Hash is null) || Array.Exists(Use.Contracts, static contract => contract is null || Array.Exists(contract.Permissions, static permission => permission is null)) || Array.Exists(Use.Devices, static device => device?.Class is null)
             || Array.Exists(Settings, static setting => setting is null) || Array.Exists(Use.Programs, static program => program is null)) return "A value is null.";
 
         // The id and the version are also names of folders.

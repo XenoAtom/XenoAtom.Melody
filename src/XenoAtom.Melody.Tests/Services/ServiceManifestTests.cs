@@ -164,6 +164,7 @@ public sealed class ServiceManifestTests
     [DataRow("\"2.3\"", "\"0.3\"", "The version of a contract is a text such as \"1.0\".")]
     [DataRow("\"2.3\"", "\"2.-3\"", "The version of a contract is a text such as \"1.0\".")]
     [DataRow("\"ask-time\"", "\"ask/time\"", "'ask/time' is not the name of a permission")]
+    [DataRow("\"ask-time\"", "null", "A value is null.")]
     [DataRow("\"input\"", "\"../input\"", "'../input' is not the name of a permission or of a class of devices.")]
     [DataRow("\"mkfs.fat\"", "\"../mkfs.fat\"", "'../mkfs.fat' is not the name of a program. It has only letters, digits")]
     [DataRow("\"mkfs.fat\"", "\"-mkfs\"", "'-mkfs' is not the name of a program.")]
