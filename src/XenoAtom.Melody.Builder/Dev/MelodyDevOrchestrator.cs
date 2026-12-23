@@ -734,7 +734,7 @@ public static class MelodyDevOrchestrator
         //      + compressed kernel modules (including erofs.ko.gz).
         //    - Read-only demand-paged EROFS OS image (melody-os.erofs), the complete root after early boot: mountpoints, /etc,
         //      full /usr (Alpine runtime libs + .NET 11 + XenoAtom.Melody.App/<ver>/), all kernel modules (hotplug), the
-        //      programs that format a disk, prebuilt /melody/bin/gen-<id>/ + /melody/apps/melody.demo/ + optional GPU firmware.
+        //      programs that format a disk, prebuilt /melody/bin/gen-<id>/ with the services and apps + optional GPU firmware.
         var bootRootFs = new UnixInMemoryFileSystem();
         var bootInitramfs = new InitramfsBuilder(bootRootFs, initializeSkeleton: true);
 

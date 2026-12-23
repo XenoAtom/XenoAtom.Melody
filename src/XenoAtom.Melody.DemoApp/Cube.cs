@@ -8,7 +8,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using XenoAtom.Graphics;
 
-namespace XenoAtom.Melody.CubeApp;
+namespace XenoAtom.Melody.DemoApp;
 
 /// <summary>A cube that turns.</summary>
 internal sealed class Cube : IDisposable

@@ -22,7 +22,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="XenoAtom.Melody.CrashService.Tests" />
-    <InternalsVisibleTo Include="XenoAtom.Melody.CubeApp.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.DemoApp.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.Dashboard.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.LogService.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.DevicesService.Tests" />

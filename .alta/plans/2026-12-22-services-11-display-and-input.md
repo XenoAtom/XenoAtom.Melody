@@ -290,7 +290,8 @@ while (!melody.Stopping.IsCancellationRequested)
 | `DemoAppLauncher`, `DemoAppIpcCodec`, `DemoAppProtocol`, `DemoAppClient` | 1,843 | `ServiceManager`, `ISurface` |
 | `ReadinessSignaler` and the pipe on descriptor 3 | 240 | The control connection |
 | `DefaultPolicyFactory`, `PolicyCatalog`, `CapabilityBroker`, `ComponentManifest`, `MelodyAppManifest`, the folder `/melody/apps` | | `policy.json`, `service.json` |
-| The Vulkan code of `XenoAtom.Melody.Graphics` | 3,773 | `XenoAtom.Graphics` |
+| The Vulkan code of `XenoAtom.Melody.Graphics`, and with it GBM and the OpenGL drivers in the image | 3,773 | `XenoAtom.Graphics` |
+| `XenoAtom.Melody/Input` | 1,047 | `melody.input` |
 
 - `XenoAtom.Melody.Graphics` leaves the shared framework. Only the display service brings it.
 - The checks that the demo app makes of its own sandbox are covered by `A_service_gets_only_what_was_granted` (plan 5).
@@ -311,8 +312,8 @@ while (!melody.Stopping.IsCancellationRequested)
 - [x] 4. **The three ways:** `ScreenCard`, `CardScreen`, `CpuComposer`, `GpuComposer`, the cursor. The Linux tests get `vgem`, `vkms` and the graphics libraries of the image. The old Vulkan code goes in step 8, because System draws with it until then.
 - [x] 5. **`melody.display`** with `KeepAsync`, `CaptureAsync` and `WaitUntilQuietAsync`.
 - [x] 6. **`melody.input`** with hot-plug, the power button and the calls for the PC.
-- [x] 7. **`XenoAtom.Melody.Surfaces`**, then `melody.dashboard` (`XenoAtom.Melody.Dashboard`) and `melody.demo` (`XenoAtom.Melody.CubeApp` until the old demo is gone). `PixelSwapchain.Present()` does not wait, so it is no `PresentAsync()`.
-- [ ] 8. **System without a screen.** Change the targets, delete everything in the table above, and `test.probe` gets `ShowAsync(color)`, `HideAsync()` and `GetEventsAsync()`.
+- [x] 7. **`XenoAtom.Melody.Surfaces`**, then `melody.dashboard` (`XenoAtom.Melody.Dashboard`) and `melody.demo` (`XenoAtom.Melody.DemoApp`). `PixelSwapchain.Present()` does not wait, so it is no `PresentAsync()`.
+- [x] 8. **System without a screen.** Change the targets, delete everything in the table above, and `test.probe` gets `ShowAsync(color)`, `HideAsync()` and `GetEventsAsync()`.
 - [ ] 9. **From the PC** (after plan 8): the address, the commands, the MCP tools.
 - [ ] 10. **Documents.** New: `doc/02-services/06-display-and-input.md`, with "how to write an app". Rewritten: `doc/01-design/05-graphics-and-runtime.md`. Changed: `01-architecture.md` (processes, projects), `04-capabilities-and-security.md` (who gets input, capture), `06-build-qemu-and-mcp.md`, `07-open-questions.md`, `readme.md` with a new picture.
 
@@ -334,17 +335,16 @@ while (!melody.Stopping.IsCancellationRequested)
 | Test | What it must see |
 | :--- | :--- |
 | `The_dashboard_is_an_app` | `melody.display`, `melody.input` and `melody.dashboard` are `Ready`. The screenshot of QMP equals the one of `CaptureAsync`. |
-| `The_demo_draws_with_Vulkan` | Two captures differ. Prints the frames per second and the time from `PresentAsync` to `Shown`. |
+| `An_app_draws_with_Vulkan_and_is_not_started_again` | Two captures differ. Prints the frames per second and the time from `PresentAsync` to `Shown`. Exit code 0 → `Stopped`. A crash of the demo → `Stopped` with the signal. A crash of the dashboard → it is back. |
 | `Only_the_surface_in_front_gets_the_keys` | Keys from QMP and from `TypeTextAsync`, with `Alt+Tab` between them |
 | `A_crash_of_the_display_is_only_a_pause` | The display is killed four times in a row, so that its next start waits 800 ms. In this time QMP still shows the old picture. Then the demo goes on, with the same process id. |
-| `An_app_that_ends_is_not_started_again` | Exit code 0 → `Stopped`. A crash of the demo → `Stopped` with the signal. A crash of the dashboard → it is back. |
 | `A_machine_without_a_screen_is_fine` | `VmOptions` without a graphics card: the boot is confirmed |
 | `The_PC_sees_and_types` (step 9) | `melody screenshot`, `melody type`, and the same over MCP |
 
 - [ ] All tests pass, with those of the earlier plans. `The_power_button_ends_everything` now goes through `melody.input`, also in `headless`.
 - [ ] `melody.display` uses less than 1 % of one CPU while nothing changes on the screen.
 - [ ] System no longer loads Vulkan or `libdrm`. Its memory before and after, and that of the new processes, are in the document.
-- [ ] `src/XenoAtom.Melody.System` references neither `XenoAtom.Melody.Graphics` nor any `XenoAtom.Interop` package of graphics.
+- [x] `src/XenoAtom.Melody.System` references neither `XenoAtom.Melody.Graphics` nor any `XenoAtom.Interop` package of graphics.
 
 ## Parts for sub-sessions
 

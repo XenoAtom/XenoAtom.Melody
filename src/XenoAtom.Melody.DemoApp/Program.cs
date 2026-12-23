@@ -4,7 +4,7 @@
 
 using XenoAtom.Graphics;
 using XenoAtom.Melody.Contracts;
-using XenoAtom.Melody.CubeApp;
+using XenoAtom.Melody.DemoApp;
 using XenoAtom.Melody.Surfaces;
 
 [assembly: MelodyApp("melody.demo")]

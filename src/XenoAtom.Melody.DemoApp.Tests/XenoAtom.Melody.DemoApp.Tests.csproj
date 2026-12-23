@@ -16,7 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\XenoAtom.Melody.CubeApp\XenoAtom.Melody.CubeApp.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.DemoApp\XenoAtom.Melody.DemoApp.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
     <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
   </ItemGroup>
@@ -29,7 +29,7 @@
 
   <!-- The sandbox tests start the app with what it really asks for. -->
   <Target Name="CopyServiceManifest" AfterTargets="CopyFilesToOutputDirectory">
-    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\XenoAtom.Melody.CubeApp\bin\$(Configuration)\$(TargetFramework)\service.json" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\XenoAtom.Melody.DemoApp\bin\$(Configuration)\$(TargetFramework)\service.json" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>
 
 </Project>

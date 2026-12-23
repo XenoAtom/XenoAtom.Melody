@@ -520,7 +520,7 @@ using GraphicsDevice device = AppGraphics.CreateDevice(surface);
 using var swapchain = new MelodySwapchain(device, surface);
 ```
 
-`Acquire` returns `SwapchainStatus.Timeout` where `BeginAsync` gives no frame: there is an event to read. The app draws nothing in this turn and goes on with its loop, as [`Cube.Draw`](../../src/XenoAtom.Melody.CubeApp/Cube.cs) does. Without a GPU, the same code draws with the CPU, straight into the memory that the display reads.
+`Acquire` returns `SwapchainStatus.Timeout` where `BeginAsync` gives no frame: there is an event to read. The app draws nothing in this turn and goes on with its loop, as [`Cube.Draw`](../../src/XenoAtom.Melody.DemoApp/Cube.cs) does. Without a GPU, the same code draws with the CPU, straight into the memory that the display reads.
 
 - **The size** is the one of the screen, and it can change. The next frame has the new size, so ask the frame or the swapchain for it each time. An app that draws only after a change also draws after a `Resized`.
 - **The speed** is the one of the screen. An app behind another one waits in `BeginAsync` or `Acquire`, and uses no CPU time.

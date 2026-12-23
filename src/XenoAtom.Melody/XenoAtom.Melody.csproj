@@ -41,7 +41,7 @@
     <InternalsVisibleTo Include="XenoAtom.Melody.Bootstrap.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.CrashService" />
     <InternalsVisibleTo Include="XenoAtom.Melody.CrashService.Tests" />
-    <InternalsVisibleTo Include="XenoAtom.Melody.CubeApp.Tests" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.DemoApp.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.Dashboard.Tests" />
     <InternalsVisibleTo Include="XenoAtom.Melody.LogService" />
     <InternalsVisibleTo Include="XenoAtom.Melody.LogService.Tests" />

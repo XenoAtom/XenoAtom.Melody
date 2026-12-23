@@ -5,7 +5,7 @@
 using XenoAtom.Linux.Process;
 using XenoAtom.Melody.Services.Tests;
 
-namespace XenoAtom.Melody.CubeApp.Tests;
+namespace XenoAtom.Melody.DemoApp.Tests;
 
 /// <summary>The cube in its real sandbox, with the driver of the image and a display that the test plays. It needs root on Melody's kernel.</summary>
 [TestClass]
