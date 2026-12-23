@@ -255,8 +255,8 @@ A helper of the tests writes the same kind of signature with its own certificate
 | `An_image_without_network_is_abandoned` | The new image has no `melody.network` (the target `offline` of the test image), and `melody.grace_sec=20`. The old copy is back, and `melody status` shows the failed trial. |
 | `A_release_image_refuses_strangers` | With `strict=1`: an unsigned package, one of another owner, a kernel right for an owner without `Restricted`, and an unsigned image. Without `strict`, a development image takes a package beyond the level of its owner as one from the PC. |
 
-- [ ] All tests pass, and the whole run is not longer than 8 minutes on a PC with 32 logical processors.
-- [ ] Updating the image takes less than 60 s in QEMU, from the command to the confirmation. The time of each part is printed.
+- [x] All tests pass, and the whole run is not longer than 8 minutes on a PC with 32 logical processors. On `745a9c6`, the merge of plan 12 with the corrections of the reviews: 6 min 35 s in all (build 21 s, tests 371 s) with 95 boot tests. Its one failure was in a test, which called the machine after a reset over the connections from before; `ca30bee` corrects it, and the six `PackageTests` then passed. On `ca30bee`, all tests without a VM pass on Linux as an ordinary user.
+- [x] Updating the image takes less than 60 s in QEMU, from the command to the confirmation. The time of each part is printed. `melody update` prints the parts of `ImageUpdate`, and `An_image_is_updated_over_the_network` in the run on `745a9c6` printed: 3 files sent in 11.6 s, written in 4.2 s, verified in 1.0 s, restarted in 9.8 s, confirmed in 0.1 s, so 26.7 s to the confirmation; with the trial of 19.3 s, B is the default after 46.0 s.
 - [x] By hand: `dotnet pack` of `samples/Clock`, `melody install`, `melody undo`. On a development VM, `sample.network` was packed and installed first: the Clock uses it, and the development image does not have it. Each `install` took under 4 s, each `undo` under 0.5 s, and the services of the image kept their processes.
 
 ## Parts for sub-sessions
