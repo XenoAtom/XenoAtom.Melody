@@ -215,6 +215,29 @@ public sealed class NetworkServiceTests : IDisposable
     }
 
     [TestMethod]
+    public async Task A_failed_lease_save_is_reported_once_and_retried()
+    {
+        Directory.CreateDirectory(LeasesPath + ".new");
+        _kernel.AddCard(2);
+        _server.LeaseSeconds = 100;
+        await using TestMachine machine = await StartAsync();
+        await machine.WaitForConditionAsync("network.address");
+        _kernel.ClearHistory();
+
+        _time.Advance(TimeSpan.FromSeconds(50));
+        await WaitUntilAsync(() => _kernel.Changes.Contains("set 10.0.2.15/24"));
+        await machine.Open<INetwork>().GetStateAsync();
+        lock (_log) Assert.AreEqual(1, _log.Count(static line => line.Contains("cannot be saved")));
+
+        Directory.Delete(LeasesPath + ".new");
+        _time.Advance(TimeSpan.FromSeconds(50));
+        await WaitUntilAsync(() => File.Exists(LeasesPath));
+        var saved = new LeaseFile(LeasesPath);
+        Assert.IsNull(saved.Load());
+        Assert.AreEqual(Ip("10.0.2.15"), saved.Find(_kernel.Read().Value.Links.Single(static link => link.Index == 2).HardwareAddress)!.Address);
+    }
+
+    [TestMethod]
     public async Task After_a_new_start_of_the_machine_the_card_asks_for_its_last_address()
     {
         _kernel.AddCard(2);

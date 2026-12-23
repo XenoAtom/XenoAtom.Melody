@@ -91,7 +91,7 @@ A wrong value is left out. The log and the state of the card say what is wrong w
 | :--- | :--- |
 | `leases.json` in the state directory | The last address of each card, with its router and servers, for the last 16 cards. With it, a card gets the same address again, and the service finds the router and servers of an address after a restart. |
 
-Deleting the file does no harm. The cards may then get other addresses.
+When it cannot be written, the old file stays, and the next change of the network tries again. Deleting the file does no harm. The cards may then get other addresses.
 
 ### Limits
 
