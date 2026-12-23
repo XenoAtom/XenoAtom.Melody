@@ -99,21 +99,6 @@ public sealed partial class BootstrapControllerTests
     }
 
     [TestMethod]
-    public void SourceIdentityUsesInstalledSdkVersionsRatherThanBootstrapRuntimeVersion()
-    {
-        string root = Directory.CreateTempSubdirectory("melody-sdk-identity-").FullName;
-        try
-        {
-            Directory.CreateDirectory(Path.Combine(root, "sdk", "11.0.200"));
-            Directory.CreateDirectory(Path.Combine(root, "sdk", "11.0.100"));
-            Assert.AreEqual("11.0.100;11.0.200", LinuxBootstrapPlatform.GetInstalledSdkIdentity(root));
-            Directory.CreateDirectory(Path.Combine(root, "sdk", "11.0.300"));
-            Assert.AreEqual("11.0.100;11.0.200;11.0.300", LinuxBootstrapPlatform.GetInstalledSdkIdentity(root));
-        }
-        finally { Directory.Delete(root, true); }
-    }
-
-    [TestMethod]
     public async Task FailedPersistentMountNeverLaunchesFromUnderlyingDirectory()
     {
         string root = Directory.CreateTempSubdirectory("melody-mount-failure-").FullName;
@@ -122,7 +107,7 @@ public sealed partial class BootstrapControllerTests
             var store = new GenerationStore(root);
             InstallFakeGeneration(store, "old");
             store.ConfirmActiveGeneration("old");
-            var platform = new FakeBootstrapPlatform(store) { MountSucceeded = false };
+            var platform = new FakeBootstrapPlatform() { MountSucceeded = false };
             var controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1"), store, platform,
                 new StringReader("poweroff\n"), new StringWriter());
             await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
@@ -145,7 +130,7 @@ public sealed partial class BootstrapControllerTests
             InstallFakeGeneration(store, "old");
             store.ConfirmActiveGeneration("old");
             Func<bool> damaged = static () => throw new IOException("damaged image");
-            var platform = new FakeBootstrapPlatform(store)
+            var platform = new FakeBootstrapPlatform()
             {
                 OnEnterSystemRoot = failsOnRoot ? damaged : null,
                 OnMountPersistentStorage = failsOnRoot ? null : static () => throw new IOException("damaged image"),
@@ -169,7 +154,7 @@ public sealed partial class BootstrapControllerTests
         {
             var steps = new List<string>();
             var store = new GenerationStore(root);
-            var platform = new FakeBootstrapPlatform(store)
+            var platform = new FakeBootstrapPlatform()
             {
                 OnEarlyMounts = () =>
                 {
@@ -195,17 +180,18 @@ public sealed partial class BootstrapControllerTests
     [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
-    public async Task RetryFromRecoveryResumesAtTheFailedMountAndRunsSelfHost(bool failsOnRoot)
+    public async Task RetryFromRecoveryResumesAtTheFailedMount(bool failsOnRoot)
     {
         string root = Directory.CreateTempSubdirectory("melody-root-retry-").FullName;
         try
         {
             var store = new GenerationStore(root);
+            InstallFakeGeneration(store, "new");
+            store.ConfirmActiveGeneration("new");
             int roots = 0, mounts = 0;
             BootstrapController? controller = null;
-            var platform = new FakeBootstrapPlatform(store)
+            var platform = new FakeBootstrapPlatform()
             {
-                SourceIdentity = "new",
                 OnEnterSystemRoot = () => ++roots > 1 || !failsOnRoot,
                 OnMountPersistentStorage = () => ++mounts > 1 || failsOnRoot ? StorageResult.Mounted : NoDisk,
                 OnLaunchSystem = (id, _) =>
@@ -214,13 +200,12 @@ public sealed partial class BootstrapControllerTests
                     return new FakeSystemHandle(99, id, becomesReady: true);
                 },
             };
-            controller = new BootstrapController(BootConfig.Parse("melody.mode=selfhost"), store, platform,
+            controller = new BootstrapController(new BootConfig(), store, platform,
                 new StringReader("retry\n"), new StringWriter());
             await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
 
             Assert.AreEqual(failsOnRoot ? 2 : 1, roots);
             Assert.AreEqual(failsOnRoot ? 1 : 2, mounts);
-            CollectionAssert.AreEqual(new[] { "new" }, platform.BuildCalls);
             CollectionAssert.AreEqual(new[] { "new" }, platform.LaunchedGenerations);
         }
         finally { Directory.Delete(root, true); }
@@ -232,43 +217,35 @@ public sealed partial class BootstrapControllerTests
     }
 
     [TestMethod]
-    [DataRow(false, "retry", 0, "new")]
-    [DataRow(true, "retry", 1, "new")]
-    [DataRow(true, "rollback", 0, "old")]
-    public async Task CrashRecoveryPrecedesBuildAndDoesNotSpendALaunchAttempt(bool selfHost, string command, int builds, string generation)
+    [DataRow("retry", "new")]
+    [DataRow("rollback", "old")]
+    public async Task CrashRecoveryDoesNotSpendALaunchAttempt(string command, string generation)
     {
         string root = Directory.CreateTempSubdirectory("melody-crash-retry-").FullName;
         try
         {
             var store = new GenerationStore(root, maxAttempts: 1);
-            if (!selfHost || command == "rollback")
-            {
-                InstallFakeGeneration(store, "old");
-                store.ConfirmActiveGeneration("old");
-                InstallFakeGeneration(store, "new");
-                store.RecordPendingGeneration("new");
-            }
+            InstallFakeGeneration(store, "old");
+            store.ConfirmActiveGeneration("old");
+            InstallFakeGeneration(store, "new");
+            Assert.IsTrue(store.TryStartNext("new"));
 
             BootstrapController? controller = null;
-            var platform = new FakeBootstrapPlatform(store)
+            var platform = new FakeBootstrapPlatform()
             {
                 PreviousPanics = 3,
-                SourceIdentity = "new",
                 OnLaunchSystem = (id, _) => new FakeSystemHandle(99, id, becomesReady: true, onAfterReady: () => controller!.RequestShutdown()),
             };
             int prompts = 0;
             var input = new CallbackReader(() =>
             {
-                Assert.IsEmpty(platform.BuildCalls);
                 Assert.AreEqual(0, store.LoadBootRecord(out _).PendingAttempts);
                 return ++prompts == 1 ? command : "poweroff";
             });
-            controller = new BootstrapController(selfHost ? BootConfig.Parse("melody.mode=selfhost") : new BootConfig(),
-                store, platform, input, new StringWriter());
+            controller = new BootstrapController(new BootConfig(), store, platform, input, new StringWriter());
             await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(5));
 
             Assert.AreEqual(1, prompts);
-            Assert.AreEqual(builds, platform.BuildCalls.Count);
             CollectionAssert.AreEqual(new[] { generation }, platform.LaunchedGenerations);
         }
         finally { Directory.Delete(root, true); }
@@ -284,7 +261,7 @@ public sealed partial class BootstrapControllerTests
             InstallFakeGeneration(store, "gen");
             store.ConfirmActiveGeneration("gen");
             BootstrapController? controller = null;
-            var platform = new FakeBootstrapPlatform(store)
+            var platform = new FakeBootstrapPlatform()
             {
                 OnLaunchSystem = (_, _) => { controller!.RequestShutdown(); throw new IOException("no memory"); },
             };
@@ -311,7 +288,7 @@ public sealed partial class BootstrapControllerTests
             var steps = new List<string>();
             var output = new StringWriter();
             BootstrapController? controller = null;
-            var platform = new FakeBootstrapPlatform(store)
+            var platform = new FakeBootstrapPlatform()
             {
                 OnEnterSystemRoot = () => { steps.Add("root"); return steps.Count > 1; },
                 OnMountPersistentStorage = () => { steps.Add("storage"); return StorageResult.Mounted; },
@@ -341,11 +318,11 @@ public sealed partial class BootstrapControllerTests
         {
             var store = new GenerationStore(root);
             InstallFakeGeneration(store, "gen");
-            store.RecordPendingGeneration("gen");
+            Assert.IsTrue(store.TryStartNext("gen"));
             var output = new StringWriter();
             int mounts = 0, promptsAtLaunch = 0;
             BootstrapController? controller = null;
-            var platform = new FakeBootstrapPlatform(store)
+            var platform = new FakeBootstrapPlatform()
             {
                 OnMountPersistentStorage = () => ++mounts > 1 || !storageFailsFirst ? StorageResult.Mounted : NoDisk,
                 OnLaunchSystem = (id, _) =>
@@ -401,9 +378,9 @@ public sealed partial class BootstrapControllerTests
         {
             var store = new GenerationStore(root, maxAttempts: 1);
             InstallFakeGeneration(store, "gen-1");
-            store.RecordPendingGeneration("gen-1");
+            Assert.IsTrue(store.TryStartNext("gen-1"));
             var events = new List<string>();
-            var platform = new FakeBootstrapPlatform(store)
+            var platform = new FakeBootstrapPlatform()
             {
                 OnMountPersistentStorage = () => { events.Add("mount"); return StorageResult.Mounted; },
                 OnCopyKernelLog = () => events.Add("copy"),
@@ -428,7 +405,7 @@ public sealed partial class BootstrapControllerTests
         finally { Directory.Delete(root, true); }
     }
 
-    // The power can be cut at any time while PID 1 waits: for a build, for Stage 2, and for a command.
+    // The power can be cut at any time while PID 1 waits: for Stage 2, and for a command.
     [TestMethod]
     public async Task TheKernelLogIsCopiedAgainWhilePid1Waits()
     {
@@ -437,16 +414,11 @@ public sealed partial class BootstrapControllerTests
         {
             var store = new GenerationStore(root, maxAttempts: 1);
             int copies = 0;
-            var platform = new FakeBootstrapPlatform(store) { SourceIdentity = "gen-1", OnCopyKernelLog = () => Interlocked.Increment(ref copies) };
-            platform.CustomBuildHandler = async (id, _) =>
-            {
-                await WaitForCopiesAsync();
-                InstallFakeGeneration(store, id);
-                store.RecordPendingGeneration(id);
-                return new BuildWorkerResult(true, id, store.GetGenerationDirectory(id), 20, "build ok");
-            };
+            InstallFakeGeneration(store, "gen-1");
+            Assert.IsTrue(store.TryStartNext("gen-1"));
+            var platform = new FakeBootstrapPlatform() { OnCopyKernelLog = () => Interlocked.Increment(ref copies) };
             platform.OnLaunchSystem = (id, _) => new FakeSystemHandle(100, id, becomesReady: false, readinessGate: WaitForCopiesAsync());
-            var controller = new BootstrapController(BootConfig.Parse("melody.mode=selfhost"), store, platform, new CallbackReader(() =>
+            var controller = new BootstrapController(new BootConfig(), store, platform, new CallbackReader(() =>
             {
                 WaitForCopiesAsync().Wait();
                 return "poweroff";
@@ -473,7 +445,7 @@ public sealed partial class BootstrapControllerTests
         try
         {
             var store = new GenerationStore(root);
-            var platform = new FakeBootstrapPlatform(store);
+            var platform = new FakeBootstrapPlatform();
             var controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1"), store, platform,
                 reader, new StringWriter());
             Task run = controller.RunAsync();
@@ -498,7 +470,7 @@ public sealed partial class BootstrapControllerTests
             var store = new GenerationStore(root);
             var polled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             int copies = 0;
-            var platform = new FakeBootstrapPlatform(store) { PreviousPanics = panics, MountSucceeded = false, OnPollHotplugEvents = () => polled.TrySetResult() };
+            var platform = new FakeBootstrapPlatform() { PreviousPanics = panics, MountSucceeded = false, OnPollHotplugEvents = () => polled.TrySetResult() };
             platform.OnCopyKernelLog = () => Interlocked.Increment(ref copies);
             var controller = new BootstrapController(BootConfig.Parse(""), store, platform, reader, new StringWriter(), new BootstrapControllerOptions { KernelLogCopyInterval = TimeSpan.FromMilliseconds(1) });
             Task run = controller.RunAsync();
@@ -520,15 +492,16 @@ public sealed partial class BootstrapControllerTests
     }
 
     [TestMethod]
-    public async Task FirstBoot_BuildsPendingGeneration_ConfirmsOnReadiness_ReapsOrphans_AndCleanlyShutsDown()
+    public async Task NewGeneration_IsConfirmedOnReadiness_ReapsOrphans_AndCleanlyShutsDown()
     {
         string tempBin = Directory.CreateTempSubdirectory("melody-boot-first-").FullName;
         try
         {
             var store = new GenerationStore(tempBin, maxAttempts: 2);
-            var platform = new FakeBootstrapPlatform(store)
+            InstallFakeGeneration(store, "gen-v1");
+            Assert.IsTrue(store.TryStartNext("gen-v1"));
+            var platform = new FakeBootstrapPlatform()
             {
-                SourceIdentity = "gen-v1",
                 PendingOrphansToReap = 3,
             };
 
@@ -539,7 +512,7 @@ public sealed partial class BootstrapControllerTests
                 becomesReady: true,
                 onAfterReady: () => controller!.RequestShutdown(RebootCommand.PowerOff));
 
-            var config = BootConfig.Parse("melody.mode=selfhost melody.grace_sec=5");
+            var config = BootConfig.Parse("melody.grace_sec=5");
             controller = new BootstrapController(
                 config,
                 store,
@@ -550,8 +523,6 @@ public sealed partial class BootstrapControllerTests
 
             int exitCode = await controller.RunAsync();
             Assert.AreEqual(0, exitCode);
-            Assert.AreEqual(1, platform.BuildCalls.Count);
-            Assert.AreEqual("gen-v1", platform.BuildCalls[0]);
             Assert.AreEqual(1, platform.LaunchedGenerations.Count);
             Assert.AreEqual(3L, controller.TotalReapedChildren);
             Assert.AreEqual(0, platform.HotplugPollCalls, "The devices service listens while System runs.");
@@ -570,7 +541,7 @@ public sealed partial class BootstrapControllerTests
     }
 
     [TestMethod]
-    public async Task WarmBoot_SkipsBuildWhenConfirmedGenerationMatchesSourceHash()
+    public async Task ConfirmedGeneration_StartsAgain()
     {
         string tempBin = Directory.CreateTempSubdirectory("melody-boot-warm-").FullName;
         try
@@ -579,7 +550,7 @@ public sealed partial class BootstrapControllerTests
             InstallFakeGeneration(store, "gen-warm");
             store.ConfirmActiveGeneration("gen-warm");
 
-            var platform = new FakeBootstrapPlatform(store) { SourceIdentity = "gen-warm" };
+            var platform = new FakeBootstrapPlatform();
 
             BootstrapController? controller = null;
             platform.OnLaunchSystem = (genId, _) => new FakeSystemHandle(
@@ -589,7 +560,7 @@ public sealed partial class BootstrapControllerTests
                 onAfterReady: () => controller!.RequestShutdown(RebootCommand.Restart));
 
             controller = new BootstrapController(
-                BootConfig.Parse("melody.mode=selfhost"),
+                BootConfig.Parse("console=ttyS0 rdinit=/init"),
                 store,
                 platform,
                 new StringReader(string.Empty),
@@ -597,50 +568,8 @@ public sealed partial class BootstrapControllerTests
                 new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
 
             await controller.RunAsync();
-            Assert.AreEqual(0, platform.BuildCalls.Count, "Warm boot must skip redundant build.");
             CollectionAssert.AreEqual(new[] { "gen-warm" }, platform.LaunchedGenerations);
             Assert.AreEqual(RebootCommand.Restart, platform.ExecutedReboot);
-        }
-        finally
-        {
-            Directory.Delete(tempBin, recursive: true);
-        }
-    }
-
-    [TestMethod]
-    public async Task FailedBuild_FallsBackToExistingConfirmedGeneration()
-    {
-        string tempBin = Directory.CreateTempSubdirectory("melody-boot-buildfail-").FullName;
-        try
-        {
-            var store = new GenerationStore(tempBin, maxAttempts: 2);
-            InstallFakeGeneration(store, "gen-good");
-            store.ConfirmActiveGeneration("gen-good");
-
-            var platform = new FakeBootstrapPlatform(store)
-            {
-                SourceIdentity = "gen-broken-src",
-                FailBuild = true,
-            };
-
-            BootstrapController? controller = null;
-            platform.OnLaunchSystem = (genId, _) => new FakeSystemHandle(
-                pid: 101,
-                generationId: genId,
-                becomesReady: true,
-                onAfterReady: () => controller!.RequestShutdown(RebootCommand.PowerOff));
-
-            controller = new BootstrapController(
-                BootConfig.Parse("melody.mode=selfhost"),
-                store,
-                platform,
-                new StringReader(string.Empty),
-                new StringWriter(),
-                new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
-
-            await controller.RunAsync();
-            Assert.AreEqual(1, platform.BuildCalls.Count);
-            CollectionAssert.AreEqual(new[] { "gen-good" }, platform.LaunchedGenerations);
         }
         finally
         {
@@ -658,7 +587,10 @@ public sealed partial class BootstrapControllerTests
             InstallFakeGeneration(store, "gen-v1");
             store.ConfirmActiveGeneration("gen-v1");
 
-            var platform = new FakeBootstrapPlatform(store) { SourceIdentity = "gen-v2-bad" };
+            InstallFakeGeneration(store, "gen-v2-bad");
+            Assert.IsTrue(store.TryStartNext("gen-v2-bad"));
+
+            var platform = new FakeBootstrapPlatform();
 
             int cleanupCount = 0;
             BootstrapController? controller = null;
@@ -678,7 +610,7 @@ public sealed partial class BootstrapControllerTests
             };
 
             controller = new BootstrapController(
-                BootConfig.Parse("melody.mode=selfhost melody.max_attempts=2"),
+                BootConfig.Parse("melody.max_attempts=2"),
                 store,
                 platform,
                 new StringReader(string.Empty),
@@ -694,6 +626,7 @@ public sealed partial class BootstrapControllerTests
             BootRecord finalRecord = store.LoadBootRecord(out _);
             Assert.AreEqual("gen-v1", finalRecord.ConfirmedGenerationId);
             Assert.IsNull(finalRecord.PendingGenerationId);
+            Assert.AreEqual("gen-v2-bad", finalRecord.RejectedGenerationId, "System does not start it again by itself.");
         }
         finally
         {
@@ -709,26 +642,7 @@ public sealed partial class BootstrapControllerTests
         try
         {
             var store = new GenerationStore(tempBin, maxAttempts: 1);
-            var platform = new FakeBootstrapPlatform(store)
-            {
-                SourceIdentity = "gen-fixed",
-                FailBuild = true, // First boot build fails -> no predecessor -> no System at all.
-            };
-
-            // status -> log -> retry (the build now succeeds) -> Stage 2 starts and triggers the shutdown.
-            // Also test a second run with explicit `reboot` command.
-            int buildAttempt = 0;
-            platform.CustomBuildHandler = (genId, _) =>
-            {
-                buildAttempt++;
-                if (buildAttempt == 1)
-                {
-                    return Task.FromResult(new BuildWorkerResult(false, genId, null, 10, "compile error CS1002"));
-                }
-
-                InstallFakeGeneration(store, genId);
-                return Task.FromResult(new BuildWorkerResult(true, genId, store.GetGenerationDirectory(genId), 20, "build ok"));
-            };
+            var platform = new FakeBootstrapPlatform(); // There is no System at all.
 
             BootstrapController? controller = null;
             platform.OnLaunchSystem = (genId, _) => new FakeSystemHandle(
@@ -737,10 +651,22 @@ public sealed partial class BootstrapControllerTests
                 becomesReady: true,
                 onAfterReady: () => controller!.RequestShutdown(RebootCommand.PowerOff));
 
+            // status -> log -> retry (there is a generation now) -> Stage 2 starts and triggers the shutdown.
+            // Also test a second run with explicit `reboot` command.
             var output = new StringWriter();
-            var input = new StringReader("status\nlog\nretry\n");
+            var commands = new Queue<string>(["status", "log", "retry"]);
+            var input = new CallbackReader(() =>
+            {
+                if (commands.Count == 1)
+                {
+                    InstallFakeGeneration(store, "gen-fixed");
+                    Assert.IsTrue(store.TryStartNext("gen-fixed"));
+                }
+
+                return commands.Dequeue();
+            });
             controller = new BootstrapController(
-                BootConfig.Parse("melody.mode=selfhost"),
+                new BootConfig(),
                 store,
                 platform,
                 input,
@@ -752,17 +678,17 @@ public sealed partial class BootstrapControllerTests
             string consoleText = output.ToString();
             StringAssert.Contains(consoleText, "MELODY OS - CONSOLE OF PID 1");
             StringAssert.Contains(consoleText, "Confirmed generation: (none)");
-            StringAssert.Contains(consoleText, "compile error CS1002");
+            StringAssert.Contains(consoleText, "[bootstrap] No healthy generation exists.");
             CollectionAssert.AreEqual(new[] { "gen-fixed" }, platform.LaunchedGenerations);
 
             // Second test: recovery console `reboot` command triggers clean RebootCommand.Restart.
             string emptyBin = Path.Combine(tempBin, "empty-bin");
             Directory.CreateDirectory(emptyBin);
             var emptyStore = new GenerationStore(emptyBin, maxAttempts: 1);
-            var rebootPlatform = new FakeBootstrapPlatform(emptyStore) { SourceIdentity = null };
+            var rebootPlatform = new FakeBootstrapPlatform();
             var rebootOut = new StringWriter();
             var rebootController = new BootstrapController(
-                BootConfig.Parse("melody.mode=selfhost"),
+                new BootConfig(),
                 emptyStore,
                 rebootPlatform,
                 new StringReader("help\nreboot\n"),
@@ -797,26 +723,13 @@ public sealed partial class BootstrapControllerTests
 
     private sealed class FakeBootstrapPlatform : IBootstrapPlatform
     {
-        private readonly GenerationStore _store;
-
-        public FakeBootstrapPlatform(GenerationStore store)
-        {
-            _store = store;
-        }
-
-        public string? SourceIdentity { get; set; }
-
-        public Action? OnComputeSourceIdentity { get; set; }
-        public bool FailBuild { get; set; }
         public bool MountSucceeded { get; set; } = true;
         public int PendingOrphansToReap { get; set; }
         public Action? OnPollHotplugEvents { get; set; }
         public int HotplugPollCalls { get; private set; }
         public bool SyncedFilesystems { get; private set; }
         public RebootCommand? ExecutedReboot { get; private set; }
-        public List<string> BuildCalls { get; } = [];
         public List<string> LaunchedGenerations { get; } = [];
-        public Func<string, CancellationToken, Task<BuildWorkerResult>>? CustomBuildHandler { get; set; }
         public Func<string, string, ISystemProcessHandle>? OnLaunchSystem { get; set; }
 
         public Func<IReadOnlyList<MountStepResult>>? OnEarlyMounts { get; set; }
@@ -897,29 +810,6 @@ public sealed partial class BootstrapControllerTests
 
         public void DetachStorage() => OnDetachStorage?.Invoke();
 
-        public string? ComputeSourceIdentity(BootConfig config)
-        {
-            OnComputeSourceIdentity?.Invoke();
-            return SourceIdentity;
-        }
-
-        public Task<BuildWorkerResult> RunBuildAsync(string generationId, CancellationToken cancellationToken)
-        {
-            BuildCalls.Add(generationId);
-            if (CustomBuildHandler is not null)
-            {
-                return CustomBuildHandler(generationId, cancellationToken);
-            }
-
-            if (FailBuild)
-            {
-                return Task.FromResult(new BuildWorkerResult(false, generationId, null, 15, "simulated build failure"));
-            }
-
-            InstallFakeGeneration(_store, generationId);
-            return Task.FromResult(new BuildWorkerResult(true, generationId, _store.GetGenerationDirectory(generationId), 25, "ok"));
-        }
-
         public ISystemProcessHandle LaunchSystem(SystemLaunch launch, BootConfig config)
         {
             (string generationId, string generationDirectory, BootTarget target) = launch;
@@ -958,7 +848,7 @@ public sealed partial class BootstrapControllerTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
-    public async Task Stage2AsksForARestart_TriggersRebuildWithoutCrashRollback(bool cleanupFails)
+    public async Task Stage2AsksForARestart_StartsTheNextGenerationWithoutCrashRollback(bool cleanupFails)
     {
         string root = Path.Combine(Path.GetTempPath(), $"melody-boot-rebuild-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
@@ -966,10 +856,10 @@ public sealed partial class BootstrapControllerTests
         {
             var store = new GenerationStore(root);
             InstallFakeGeneration(store, "gen-v1");
-            store.RecordPendingGeneration("gen-v1");
             store.ConfirmActiveGeneration("gen-v1");
+            InstallFakeGeneration(store, "gen-v2");
 
-            var platform = new FakeBootstrapPlatform(store) { SourceIdentity = "gen-v1" };
+            var platform = new FakeBootstrapPlatform();
             int launchCount = 0;
 
             BootstrapController? controller = null;
@@ -978,10 +868,9 @@ public sealed partial class BootstrapControllerTests
                 launchCount++;
                 if (launchCount == 1)
                 {
-                    platform.SourceIdentity = "gen-v2";
                     return new FakeSystemHandle(100, genId, becomesReady: true,
                         onStop: cleanupFails ? () => throw new IOException("cgroup.kill failed") : null,
-                        asks: new(SystemMessageKind.Restart, genId));
+                        asks: new(SystemMessageKind.Restart, "gen-v2"));
                 }
 
                 return new FakeSystemHandle(101, genId, becomesReady: true, onAfterReady: () => controller!.RequestShutdown(RebootCommand.PowerOff));
@@ -989,7 +878,7 @@ public sealed partial class BootstrapControllerTests
 
             using var logs = new TestLog();
             controller = new BootstrapController(
-                BootConfig.Parse("melody.mode=selfhost"),
+                new BootConfig(),
                 store,
                 platform,
                 new StringReader(""),
@@ -998,8 +887,6 @@ public sealed partial class BootstrapControllerTests
 
             int exitCode = await controller.RunAsync();
             Assert.AreEqual(0, exitCode);
-            Assert.AreEqual(1, platform.BuildCalls.Count);
-            Assert.AreEqual("gen-v2", platform.BuildCalls[0]);
             Assert.AreEqual(2, launchCount);
             Assert.AreEqual(cleanupFails ? 1 : 0, logs.Entries.Count(e => e.Message.Contains("cgroup.kill failed", StringComparison.Ordinal)));
 
@@ -1012,43 +899,6 @@ public sealed partial class BootstrapControllerTests
         finally
         {
             Directory.Delete(root, recursive: true);
-        }
-    }
-
-    [TestMethod]
-    public async Task StandardMode_BootsPrebuiltGenerationDirectlyWithoutCallingBuild()
-    {
-        string tempBin = Directory.CreateTempSubdirectory("melody-boot-std-").FullName;
-        try
-        {
-            var store = new GenerationStore(tempBin);
-            InstallFakeGeneration(store, "gen-prebuilt");
-            store.ConfirmActiveGeneration("gen-prebuilt");
-
-            var platform = new FakeBootstrapPlatform(store) { SourceIdentity = "gen-different-source" };
-            BootstrapController? controller = null;
-            platform.OnLaunchSystem = (genId, _) => new FakeSystemHandle(
-                pid: 77,
-                generationId: genId,
-                becomesReady: true,
-                onAfterReady: () => controller!.RequestShutdown(RebootCommand.PowerOff));
-
-            controller = new BootstrapController(
-                BootConfig.Parse("console=ttyS0 rdinit=/init"),
-                store,
-                platform,
-                new StringReader(string.Empty),
-                TextWriter.Null,
-                new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
-
-            int exitCode = await controller.RunAsync();
-            Assert.AreEqual(0, exitCode);
-            Assert.AreEqual(0, platform.BuildCalls.Count, "Default Standard mode must boot prebuilt OS assemblies without compiling.");
-            CollectionAssert.AreEqual(new[] { "gen-prebuilt" }, platform.LaunchedGenerations);
-        }
-        finally
-        {
-            Directory.Delete(tempBin, recursive: true);
         }
     }
 
@@ -1070,7 +920,7 @@ public sealed partial class BootstrapControllerTests
             }
 
             stores[0].ConfirmActiveGeneration("os-1");
-            var platform = new FakeBootstrapPlatform(stores[1])
+            var platform = new FakeBootstrapPlatform()
             {
                 OnLaunchSystem = static (genId, _) => new FakeSystemHandle(201, genId, becomesReady: false),
             };
@@ -1087,47 +937,6 @@ public sealed partial class BootstrapControllerTests
         finally
         {
             Directory.Delete(root, recursive: true);
-        }
-    }
-
-    [TestMethod]
-    public async Task Stage2AsksForARestart_InPrebuiltMode_DoesNotTriggerSourceBuild()
-    {
-        string tempBin = Directory.CreateTempSubdirectory("melody-boot-no-rebuild-").FullName;
-        try
-        {
-            var store = new GenerationStore(tempBin, maxAttempts: 1);
-            InstallFakeGeneration(store, "gen-dev");
-            store.ConfirmActiveGeneration("gen-dev");
-
-            var platform = new FakeBootstrapPlatform(store) { SourceIdentity = "gen-other" };
-            int launches = 0;
-            BootstrapController? controller = null;
-            platform.OnLaunchSystem = (genId, _) =>
-            {
-                launches++;
-                if (launches == 1)
-                {
-                    return new FakeSystemHandle(90, genId, becomesReady: true, asks: new(SystemMessageKind.Restart, genId));
-                }
-
-                return new FakeSystemHandle(91, genId, becomesReady: true, onAfterReady: () => controller!.RequestShutdown(RebootCommand.PowerOff));
-            };
-
-            controller = new BootstrapController(
-                BootConfig.Parse("melody.mode=dev"),
-                store,
-                platform,
-                new StringReader(string.Empty),
-                TextWriter.Null,
-                new BootstrapControllerOptions { SupervisionPollInterval = TimeSpan.FromMilliseconds(5) });
-
-            await controller.RunAsync();
-            Assert.AreEqual(0, platform.BuildCalls.Count, "Prebuilt Dev mode must never invoke a source build.");
-        }
-        finally
-        {
-            Directory.Delete(tempBin, recursive: true);
         }
     }
 

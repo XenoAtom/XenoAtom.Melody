@@ -158,12 +158,6 @@ public interface IBootstrapPlatform
     /// <returns>The messages of the kernel, PID 1 and Stage 2, or <see langword="null"/> without a kernel log.</returns>
     string? DescribeLog(bool warningsOnly) => null;
 
-    /// <summary>Computes the frozen source-tree generation identity hash, or returns <see langword="null"/> if sources are absent.</summary>
-    string? ComputeSourceIdentity(BootConfig config);
-
-    /// <summary>Executes the isolated offline build worker to build and install <paramref name="generationId"/>.</summary>
-    Task<BuildWorkerResult> RunBuildAsync(string generationId, CancellationToken cancellationToken);
-
     /// <summary>
     /// Shows the shared frameworks that were added to <c>/melody</c> since it was mounted. A generation can need one, and is only complete
     /// with it. No Stage 2 runs meanwhile.

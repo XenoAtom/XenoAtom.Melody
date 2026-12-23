@@ -227,13 +227,7 @@ public sealed class MelodyVm : IAsyncDisposable
     /// <returns>The generation, the display and the services.</returns>
     /// <exception cref="OperationCanceledException">System did not answer. It answers once its generation is confirmed.</exception>
     /// <exception cref="AssertFailedException">QEMU ended. The message has the last lines of the console.</exception>
-    public async Task<GuestInspectResult> InspectAsync()
-    {
-        using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
-        var stream = await ConnectAsync(DevChannelEndpoint, timeout.Token);
-        await using var client = new MelodyGuestChannelClient(stream);
-        return await client.InspectAsync(cancellationToken: timeout.Token);
-    }
+    public Task<GuestInspectResult> InspectAsync() => AskSystemAsync(AnswerTimeout, static (client, token) => client.InspectAsync(cancellationToken: token));
 
     /// <summary>
     /// Asks System for the log of a boot through the development channel.
@@ -243,13 +237,16 @@ public sealed class MelodyVm : IAsyncDisposable
     /// <returns>The latest 1000 messages of PID 1, System, the kernel and the services, one per line.</returns>
     /// <exception cref="OperationCanceledException">System did not answer. It answers once its generation is confirmed.</exception>
     /// <exception cref="AssertFailedException">QEMU ended. The message has the last lines of the console.</exception>
-    public async Task<string> LogsAsync(int boot = 0, bool warningsOnly = false)
-    {
-        using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
-        var stream = await ConnectAsync(DevChannelEndpoint, timeout.Token);
-        await using var client = new MelodyGuestChannelClient(stream);
-        return (await client.LogsAsync(boot, warningsOnly, count: 1000, timeout.Token)).Text;
-    }
+    public async Task<string> LogsAsync(int boot = 0, bool warningsOnly = false) =>
+        (await AskSystemAsync(AnswerTimeout, (client, token) => client.LogsAsync(boot, warningsOnly, count: 1000, token))).Text;
+
+    /// <summary>
+    /// Has System compile the sources of the machine.
+    /// </summary>
+    /// <returns>The answer of System. After a success, it starts the result.</returns>
+    /// <exception cref="OperationCanceledException">System did not answer.</exception>
+    /// <exception cref="AssertFailedException">QEMU ended. The message has the last lines of the console.</exception>
+    public Task<GuestRebuildResult> RebuildAsync() => AskSystemAsync(UpdateTimeout, static (client, token) => client.RebuildAsync(cancellationToken: token));
 
     /// <summary>
     /// Gets a client for a service of the machine, with all permissions. It can be used at once: the first call waits until System runs.
@@ -266,13 +263,8 @@ public sealed class MelodyVm : IAsyncDisposable
     /// <returns>The answer of System.</returns>
     /// <exception cref="OperationCanceledException">System did not answer.</exception>
     /// <exception cref="AssertFailedException">QEMU ended. The message has the last lines of the console.</exception>
-    public async Task<GuestUpdateResult> UpdateAsync(string? extraArguments = null)
-    {
-        using var timeout = CreateTimeout(UpdateTimeout * _timeoutFactor);
-        var stream = await ConnectAsync(DevChannelEndpoint, timeout.Token);
-        await using var client = new MelodyGuestChannelClient(stream);
-        return await client.UpdateAsync("/dev/vdb", $"{ConfirmSoon} {extraArguments}".TrimEnd(), timeout.Token);
-    }
+    public Task<GuestUpdateResult> UpdateAsync(string? extraArguments = null) =>
+        AskSystemAsync(UpdateTimeout, (client, token) => client.UpdateAsync("/dev/vdb", $"{ConfirmSoon} {extraArguments}".TrimEnd(), token));
 
     /// <summary>
     /// Takes a picture of the screen.
@@ -320,6 +312,15 @@ public sealed class MelodyVm : IAsyncDisposable
     }
 
     internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    // Through the development channel, with a connection of its own.
+    private async Task<T> AskSystemAsync<T>(TimeSpan limit, Func<MelodyGuestChannelClient, CancellationToken, Task<T>> ask)
+    {
+        using var timeout = CreateTimeout(limit * _timeoutFactor);
+        var stream = await ConnectAsync(DevChannelEndpoint, timeout.Token);
+        await using var client = new MelodyGuestChannelClient(stream);
+        return await ask(client, timeout.Token);
+    }
 
     private static async Task<MelodyVm> StartCoreAsync(VmOptions options, VmImage image, VmTestFolder testFolder)
     {

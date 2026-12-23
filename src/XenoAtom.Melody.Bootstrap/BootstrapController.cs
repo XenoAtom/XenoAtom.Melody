@@ -21,12 +21,7 @@ public sealed class BootstrapControllerOptions
     public string BootModulesListPath { get; set; } = ModuleLoader.DefaultBootModulesListPath;
 
     /// <summary>Gets or sets the required relative files validated inside every generation directory.</summary>
-    public IReadOnlyList<string> RequiredSystemFiles { get; set; } =
-    [
-        "XenoAtom.Melody.System.dll",
-        "XenoAtom.Melody.System.runtimeconfig.json",
-        "XenoAtom.Melody.System.deps.json",
-    ];
+    public IReadOnlyList<string> RequiredSystemFiles { get; set; } = GenerationStore.SystemFiles;
 
     /// <summary>Gets or sets the polling interval while supervising a running Stage 2 process and reaping orphans.</summary>
     public TimeSpan SupervisionPollInterval { get; set; } = TimeSpan.FromMilliseconds(50);
@@ -61,7 +56,7 @@ public sealed class BootstrapControllerOptions
 
 /// <summary>
 /// Permanent Stage 1 PID 1 orchestration controller implementing early boot initialization,
-/// module loading, storage mount, self-hosting source hash check and isolated build,
+/// module loading, storage mount,
 /// generation-bound readiness confirmation, automatic rollback, orphan reaping, and clean shutdown.
 /// What it cannot do itself, it leaves to the System of the image: preparing a disk (<c>setup</c>), and helping somebody to repair the machine (<c>rescue</c>). Only when that one fails too,
 /// or when there is none, it opens its own <see cref="RescueConsole"/>.
@@ -89,7 +84,6 @@ public sealed class BootstrapController
     private readonly GenerationStore _generationStore;
     private readonly IBootstrapPlatform _platform;
     private static readonly Logger BootstrapLog = LogManager.GetLogger("bootstrap");
-    private static readonly Logger BuildLog = LogManager.GetLogger("build");
     private static readonly Logger DevicesLog = LogManager.GetLogger("devices");
     private static readonly Logger ConsoleLog = LogManager.GetLogger("console");
     private static readonly Logger SupervisorLog = LogManager.GetLogger("supervisor");
@@ -101,7 +95,6 @@ public sealed class BootstrapController
     private DeviceManagerReport? _deviceManagerReport;
     private bool _rootEntered;
     private StorageUse _storage;
-    private bool _prepareGeneration;
     private bool _panicsReported;
     private bool _imageConfirmed;
     // The setup and the rescue mode go on, also with another System, until this one or somebody at the console asks for the normal system.
@@ -200,7 +193,7 @@ public sealed class BootstrapController
             ReapOrphans();
 
             // Nothing comes next after a trial that has failed: the machine restarts.
-            if (await SelectStepAsync(cancellationToken).ConfigureAwait(false) is not { } step) break;
+            if (SelectStep() is not { } step) break;
             if (step.Launch is { } launch) await SuperviseAsync(launch, cancellationToken).ConfigureAwait(false);
             else if (!await OpenConsoleAsync(step.ConsoleReason!, cancellationToken).ConfigureAwait(false)) break;
         }
@@ -210,7 +203,7 @@ public sealed class BootstrapController
 
     // Decides what comes next: at the start of the machine, and each time after System or the console has ended. What has worked is never done again. From the new root, PID 1 could not read the
     // devices or mount the image a second time.
-    private async Task<BootStep?> SelectStepAsync(CancellationToken cancellationToken)
+    private BootStep? SelectStep()
     {
         if (!InitializeKernel()) return OpenConsole("The first file systems are not available.");
 
@@ -235,7 +228,7 @@ public sealed class BootstrapController
         else
         {
             // Selecting a pending generation spends one of its launch attempts, even if we never launch it.
-            GenerationLaunchDecision decision = await SelectGenerationAsync(cancellationToken).ConfigureAwait(false);
+            GenerationLaunchDecision decision = SelectGeneration();
             BootstrapLog.Info(decision.Reason);
             if (decision is { EnterRecovery: false, GenerationId: { } id, GenerationDirectory: { } directory }) return new BootStep(new SystemLaunch(id, directory, BootTarget.Normal), null);
             _target = BootTarget.Rescue(decision.Reason);
@@ -274,15 +267,8 @@ public sealed class BootstrapController
 
     private string DescribeTarget() => _target.Disk is { } disk ? $" The disk '{disk}' is not prepared." : $" Before that: {_target.Reason}";
 
-    private async Task<GenerationLaunchDecision> SelectGenerationAsync(CancellationToken cancellationToken)
+    private GenerationLaunchDecision SelectGeneration()
     {
-        if (_prepareGeneration)
-        {
-            _prepareGeneration = false;
-            if (_config.CanSelfHostRebuild) await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
-            else BootstrapLog.Info($"Booting prebuilt managed OS generation (mode={_config.Mode}).");
-        }
-
         try
         {
             return _generationStore.SelectGenerationToLaunch(_options.RequiredSystemFiles);
@@ -432,7 +418,6 @@ public sealed class BootstrapController
         }
 
         _storage = StorageUse.Disk;
-        _prepareGeneration = true;
         BootstrapLog.Info(BootEvents.StorageMounted, "Mounted /melody.");
         try
         {
@@ -452,62 +437,6 @@ public sealed class BootstrapController
     {
         _platform.DetachStorage();
         _storage = StorageUse.None;
-    }
-
-    private async Task<bool> EnsureSourceGenerationBuiltAsync(CancellationToken cancellationToken)
-    {
-        string? sourceIdentity;
-        try
-        {
-            sourceIdentity = await ComputeSourceIdentityAsync().ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            BuildLog.Error(ex, "Failed to compute source identity.");
-            return false;
-        }
-
-        if (string.IsNullOrEmpty(sourceIdentity))
-        {
-            BuildLog.Warn("No guest source tree found; skipping self-host build.");
-            return false;
-        }
-
-        BootRecord record = _generationStore.LoadBootRecord(out bool corrupted);
-        if (corrupted)
-        {
-            BootstrapLog.Warn($"Boot record was corrupted ({record.LastFailureReason}); rebuilding from source.");
-        }
-
-        bool matchesConfirmed = string.Equals(record.ConfirmedGenerationId, sourceIdentity, StringComparison.Ordinal) &&
-                                _generationStore.IsGenerationDirectoryValid(sourceIdentity, _options.RequiredSystemFiles);
-        if (matchesConfirmed)
-        {
-            BuildLog.Info($"Warm boot: confirmed generation '{sourceIdentity}' matches source identity; skipping build.");
-            return true;
-        }
-
-        bool matchesPending = string.Equals(record.PendingGenerationId, sourceIdentity, StringComparison.Ordinal) &&
-                              _generationStore.IsGenerationDirectoryValid(sourceIdentity, _options.RequiredSystemFiles);
-        if (matchesPending)
-        {
-            BuildLog.Info($"Pending generation '{sourceIdentity}' is already staged; proceeding to activation.");
-            return true;
-        }
-
-        BuildLog.Info($"Building managed OS generation '{sourceIdentity}' via isolated worker...");
-        BuildWorkerResult result = await WaitAsync(_platform.RunBuildAsync(sourceIdentity, cancellationToken)).ConfigureAwait(false);
-        ReapOrphans();
-
-        if (!result.Succeeded)
-        {
-            BuildLog.Error($"Build of generation '{sourceIdentity}' failed in {result.DurationMs}ms: {SummarizeDiagnostics(result.Diagnostics)}");
-            return false;
-        }
-
-        _generationStore.RecordPendingGeneration(sourceIdentity);
-        BuildLog.Info($"Generation '{sourceIdentity}' built and staged durably in {result.DurationMs}ms.");
-        return true;
     }
 
     private async Task SuperviseAsync(SystemLaunch launch, CancellationToken cancellationToken)
@@ -562,7 +491,7 @@ public sealed class BootstrapController
                         case SystemMessageKind.Restart:
                             SupervisorLog.Info($"Stage 2 generation '{generationId}' has stopped everything and asks for {(message.Generation is { } wanted ? $"generation '{wanted}'" : "the normal system")}.");
                             await StopAndCleanupAsync().ConfigureAwait(false);
-                            if (isNormal) await PrepareNextAsync(generationId, message.Generation ?? generationId, cancellationToken).ConfigureAwait(false);
+                            if (isNormal) PrepareNext(generationId, message.Generation ?? generationId);
                             else LeaveTarget(message.Generation);
                             return;
 
@@ -630,7 +559,7 @@ public sealed class BootstrapController
         {
             if (process is null) return;
             var handle = process;
-            process = null; // Stop exactly once, including before a rebuild starts a worker.
+            process = null; // Stop exactly once.
             Volatile.Write(ref _activeGenerationId, null);
             try
             {
@@ -689,7 +618,6 @@ public sealed class BootstrapController
 
         _hasPrepared = _target.Disk is not null;
         ReturnToNormal();
-        if (next is not null) _prepareGeneration = false;
     }
 
     private void ReturnToNormal()
@@ -697,7 +625,6 @@ public sealed class BootstrapController
         _target = BootTarget.Normal;
         _imageFailures = 0;
         _panicsReported = true;
-        _prepareGeneration = true;
         // The next step looks at the disk again.
         if (_storage == StorageUse.Memory) _storage = StorageUse.Broken;
     }
@@ -718,22 +645,9 @@ public sealed class BootstrapController
     }
 
     // Stage 2 has ended because it was asked to. Whatever goes wrong here is no failure of its generation, which can start again.
-    private async Task PrepareNextAsync(string current, string next, CancellationToken cancellationToken)
+    private void PrepareNext(string current, string next)
     {
-        try
-        {
-            if (next == current && _config.CanSelfHostRebuild)
-            {
-                await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
-                return;
-            }
-
-            if (!TryStartNext(next)) SupervisorLog.Warn($"Generation '{next}' cannot start, so generation '{current}' starts again: it is not there, or not complete.");
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            SupervisorLog.Warn(ex, $"Generation '{next}' cannot start, so generation '{current}' starts again.");
-        }
+        if (!TryStartNext(next)) SupervisorLog.Warn($"Generation '{next}' cannot start, so generation '{current}' starts again: it is not there, or not complete.");
     }
 
     // It writes a crash report meanwhile.
@@ -812,12 +726,8 @@ public sealed class BootstrapController
 
         _hasPrepared = false;
         ReturnToNormal();
-        if (action == RescueAction.GenerationSelected) _prepareGeneration = false;
         return true;
     }
-
-    // It reads all sources.
-    private Task<string?> ComputeSourceIdentityAsync() => WaitAsync(Task.Run(() => _platform.ComputeSourceIdentity(_config)));
 
     // Every wait of PID 1 for something that can take long. It feeds the watchdog and copies the kernel log on this same control flow,
     // so the copies never run concurrently with a shutdown.
@@ -888,17 +798,6 @@ public sealed class BootstrapController
         {
             Interlocked.Add(ref _totalReapedChildren, count);
         }
-    }
-
-    private static string SummarizeDiagnostics(string diagnostics)
-    {
-        if (string.IsNullOrWhiteSpace(diagnostics))
-        {
-            return "(no output)";
-        }
-
-        string trimmed = diagnostics.Trim();
-        return trimmed.Length <= 512 ? trimmed : trimmed[^512..];
     }
 
     /// <summary>What starts next: System, or the console with its reason.</summary>

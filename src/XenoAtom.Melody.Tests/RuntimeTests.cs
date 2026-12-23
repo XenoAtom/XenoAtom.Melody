@@ -58,7 +58,7 @@ public sealed class RuntimeTests
         {
             var store = new GenerationStore(root, 2);
             Directory.CreateDirectory(store.GetGenerationDirectory("one"));
-            store.RecordPendingGeneration("one");
+            Assert.IsTrue(store.TryStartNext("one"));
             store.ConfirmActiveGeneration("one");
             for (int i = 0; i < 2; i++)
             {
@@ -137,7 +137,7 @@ public sealed class RuntimeTests
             Assert.IsTrue(store.SelectGenerationToLaunch(RequiredFiles).EnterRecovery);
 
             // The one that worked can replace one that waits.
-            store.RecordPendingGeneration("added");
+            Assert.IsTrue(store.TryStartNext("added"));
             Assert.IsTrue(store.TryStartNext("os-1", RequiredFiles));
             BootRecord record = store.LoadBootRecord(out _);
             Assert.AreEqual(("os-1", null, 0, null), (record.ConfirmedGenerationId, record.PendingGenerationId, record.ConfirmedFailures, record.LastFailureReason));
@@ -536,7 +536,7 @@ public sealed class RuntimeTests
             Directory.CreateDirectory(stage1);
             File.WriteAllText(Path.Combine(stage1, "XenoAtom.Melody.System.dll"), "fake-dll-v1");
             store.StageAndInstallGeneration(gen1, stage1, ["XenoAtom.Melody.System.dll"]);
-            store.RecordPendingGeneration(gen1);
+            Assert.IsTrue(store.TryStartNext(gen1));
 
             GenerationLaunchDecision d1 = store.SelectGenerationToLaunch(["XenoAtom.Melody.System.dll"]);
             Assert.IsFalse(d1.EnterRecovery);
@@ -558,7 +558,7 @@ public sealed class RuntimeTests
             Directory.CreateDirectory(stage2);
             File.WriteAllText(Path.Combine(stage2, "XenoAtom.Melody.System.dll"), "fake-dll-v2");
             store.StageAndInstallGeneration(gen2, stage2, ["XenoAtom.Melody.System.dll"]);
-            store.RecordPendingGeneration(gen2);
+            Assert.IsTrue(store.TryStartNext(gen2));
 
             // Attempt 1 fails before ready.
             GenerationLaunchDecision try1 = store.SelectGenerationToLaunch(["XenoAtom.Melody.System.dll"]);
@@ -607,7 +607,8 @@ public sealed class RuntimeTests
 
             Assert.AreEqual(entersRecovery, store.SelectGenerationToLaunch(RequiredFiles).EnterRecovery);
 
-            store.RecordPendingGeneration("dev-1");
+            CreateGeneration(bin, "dev-2");
+            Assert.IsTrue(store.TryStartNext("dev-2"));
             for (int attempt = 0; attempt < maxAttempts; attempt++) Assert.IsTrue(store.SelectGenerationToLaunch(RequiredFiles).IsPending);
             Assert.IsFalse(store.SelectGenerationToLaunch(RequiredFiles).IsPending);
         }
@@ -638,17 +639,19 @@ public sealed class RuntimeTests
             foreach (string id in new[] { "added-1", "added-2" })
             {
                 CreateGeneration(bin, id);
-                store.RecordPendingGeneration(id);
+                Assert.IsTrue(store.TryStartNext(id));
                 Assert.AreEqual(id, store.SelectGenerationToLaunch(RequiredFiles).GenerationId);
                 store.ConfirmActiveGeneration(id);
             }
 
             foreach (string expected in new[] { "added-1", "os-1" })
             {
-                store.RecordLaunchFailure(store.LoadBootRecord(out _).ConfirmedGenerationId!, "crashed");
+                string crashed = store.LoadBootRecord(out _).ConfirmedGenerationId!;
+                store.RecordLaunchFailure(crashed, "crashed");
                 GenerationLaunchDecision decision = store.SelectGenerationToLaunch(RequiredFiles);
                 Assert.IsTrue(decision.IsRollback);
                 Assert.AreEqual(expected, decision.GenerationId);
+                Assert.AreEqual(crashed, store.LoadBootRecord(out _).RejectedGenerationId);
             }
 
             store.RecordLaunchFailure("os-1", "The last one crashed too.");
@@ -683,6 +686,18 @@ public sealed class RuntimeTests
             Assert.IsTrue(store.TryForceRollback(RequiredFiles));
             Assert.AreEqual("os-1", store.SelectGenerationToLaunch(RequiredFiles).GenerationId);
             Assert.IsFalse(store.TryForceRollback(RequiredFiles));
+            Assert.AreEqual("added-1", store.LoadBootRecord(out _).RejectedGenerationId);
+
+            // One that waits is left in the same way.
+            CreateGeneration(bin, "added-2");
+            Assert.IsTrue(store.TryStartNext("added-2", RequiredFiles));
+            Assert.IsTrue(store.TryForceRollback(RequiredFiles));
+            Assert.AreEqual("added-2", store.LoadBootRecord(out _).RejectedGenerationId);
+
+            // Somebody asks for it, and now it works.
+            Assert.IsTrue(store.TryStartNext("added-2", RequiredFiles));
+            store.ConfirmActiveGeneration("added-2");
+            Assert.IsNull(store.LoadBootRecord(out _).RejectedGenerationId);
         }
         finally
         {
@@ -826,7 +841,41 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
-    public async Task IsolatedBuildWorker_OfflineArgs_EnvironmentIsolation_AndInstallation()
+    public void IsolatedBuildWorker_GenerationIdDependsOnTheSourcesAndTheSdks()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-sdk-identity-").FullName;
+        try
+        {
+            string sources = Path.Combine(root, "src"), dotnet = Path.Combine(root, "dotnet");
+            var worker = new IsolatedBuildWorker(new BuildWorkerOptions { SourceDirectory = sources, DotnetRoot = dotnet }, new GenerationStore(Path.Combine(root, "bin")));
+            Assert.IsNull(worker.ComputeGenerationId());
+
+            Directory.CreateDirectory(sources);
+            Assert.ThrowsExactly<DirectoryNotFoundException>(() => worker.ComputeGenerationId());
+            Directory.CreateDirectory(Path.Combine(dotnet, "sdk"));
+            Assert.ThrowsExactly<InvalidDataException>(() => worker.ComputeGenerationId());
+
+            var ids = new HashSet<string?>();
+            foreach (string change in new[] { "dotnet/sdk/11.0.200", "dotnet/sdk/11.0.100", "src/A" })
+            {
+                Directory.CreateDirectory(Path.Combine(root, change));
+                File.WriteAllText(Path.Combine(root, change, "file"), "");
+                Assert.IsTrue(ids.Add(worker.ComputeGenerationId()), change);
+                Assert.IsFalse(ids.Add(worker.ComputeGenerationId()), change);
+            }
+
+            Assert.AreEqual("11.0.100;11.0.200", IsolatedBuildWorker.GetInstalledSdks(dotnet));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task IsolatedBuildWorker_OfflineArgs_EnvironmentIsolation_AndInstallation(bool changesSources)
     {
         string tempRoot = Directory.CreateTempSubdirectory("melody-worker-test-").FullName;
         try
@@ -836,6 +885,10 @@ public sealed class RuntimeTests
             string objDir = Path.Combine(tempRoot, "obj");
             Directory.CreateDirectory(Path.Combine(srcDir, "XenoAtom.Melody.System"));
             File.WriteAllText(Path.Combine(srcDir, "NuGet.Config"), "<configuration/>");
+            string sdkDir = Path.Combine(tempRoot, "dotnet");
+            Directory.CreateDirectory(Path.Combine(sdkDir, "sdk", "11.0.101"));
+            string left = Path.Combine(objDir, "build-0");
+            Directory.CreateDirectory(Path.Combine(left, "tmp"));
 
             var store = new GenerationStore(binDir);
             var options = new BuildWorkerOptions
@@ -843,8 +896,8 @@ public sealed class RuntimeTests
                 SourceDirectory = srcDir,
                 WorkRootDirectory = objDir,
                 PackagesFeedDirectory = "/melody/packages",
-                DotnetRoot = "/opt/sdk",
-                DotnetExecutable = "/opt/sdk/dotnet",
+                DotnetRoot = sdkDir,
+                DotnetExecutable = Path.Combine(sdkDir, "dotnet"),
                 NuGetConfigPath = Path.Combine(tempRoot, "offline.config"),
             };
 
@@ -852,20 +905,26 @@ public sealed class RuntimeTests
             var fakeRunner = new DelegateBuildProcessRunner((inv, _) =>
             {
                 invocations.Add(inv);
+                Assert.IsFalse(Directory.Exists(left), "A build that was killed leaves nothing for ever.");
                 if (inv.Arguments[0] == "build")
                 {
                     int outIdx = inv.Arguments.ToList().IndexOf("-o");
                     string stageDir = inv.Arguments[outIdx + 1];
-                    File.WriteAllText(Path.Combine(stageDir, "XenoAtom.Melody.System.dll"), "compiled-binary");
+                    foreach (string file in GenerationStore.SystemFiles) File.WriteAllText(Path.Combine(stageDir, file), "compiled");
+                    if (changesSources) File.WriteAllText(Path.Combine(srcDir, "New.cs"), "");
                 }
 
                 return Task.FromResult(new BuildProcessResult(0, $"ok:{inv.Arguments[0]}", TimedOut: false));
             });
 
             var worker = new IsolatedBuildWorker(options, store, fakeRunner);
-            BuildWorkerResult result = await worker.BuildAndInstallAsync("gen-abc123");
+            string id = worker.ComputeGenerationId()!;
+            BuildWorkerResult result = await worker.BuildAndInstallAsync(id);
 
-            Assert.IsTrue(result.Succeeded, result.Diagnostics);
+            // What was compiled is not what the id says when the sources change meanwhile.
+            Assert.AreEqual(!changesSources, result.Succeeded, result.Diagnostics);
+            Assert.AreEqual(!changesSources, store.IsGenerationDirectoryValid(id, GenerationStore.SystemFiles));
+            Assert.IsEmpty(Directory.GetFileSystemEntries(objDir));
             Assert.AreEqual(2, invocations.Count);
 
             // Verify restore step: offline feed + locked mode + NuGetAudit=false.
@@ -897,10 +956,8 @@ public sealed class RuntimeTests
                 CollectionAssert.DoesNotContain(inputs, "/usr/dotnet");
                 CollectionAssert.Contains(inputs, options.NuGetConfigPath);
                 Assert.AreEqual(srcDir, confinement.WorkingDirectory);
-                Assert.AreEqual(2, confinement.Grant.Directories.Count);
+                Assert.AreEqual(1, confinement.Grant.Directories.Count);
             }
-
-            Assert.IsTrue(store.IsGenerationDirectoryValid("gen-abc123", ["XenoAtom.Melody.System.dll"]));
         }
         finally
         {

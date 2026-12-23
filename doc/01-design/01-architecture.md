@@ -26,7 +26,7 @@ flowchart BT
 ```
 
 - **APIs do not enforce security:** Confinement must hold when apps bypass Melody and call BCL/native APIs.
-- **Bootstrap stays small:** Boot, reaping, build/activation supervision (it talks with System over a [link](02-boot-and-self-hosting.md#link-between-pid-1-and-stage-2) of short texts, without JSON), the choice of the [setup or rescue mode](02-boot-and-self-hosting.md#setup-and-rescue-mode) and a console for the case that nothing else runs, the [trial of an update](02-boot-and-self-hosting.md#a-copy-on-trial) and the hardware watchdog. No graphics or embedded CoreCLR in PID 1.
+- **Bootstrap stays small:** Boot, reaping, activation and supervision of Stage 2 (it talks with System over a [link](02-boot-and-self-hosting.md#link-between-pid-1-and-stage-2) of short texts, without JSON), the choice of the [setup or rescue mode](02-boot-and-self-hosting.md#setup-and-rescue-mode) and a console for the case that nothing else runs, the [trial of an update](02-boot-and-self-hosting.md#a-copy-on-trial) and the hardware watchdog. No graphics or embedded CoreCLR in PID 1.
 - **System is trusted, its services are not:** Broker, [service manager](../02-services/02-service-manager.md), display and input share a process, not isolation. Each service is a process with a user and a sandbox of its own.
 - **Kernel UAPI is not libc ABI:** Use per-architecture kernel layouts, not POSIX/libc-private structs. The CLR/BCL still use libc.
 - **Graphics bindings are separate:** Local Vulkan/DRM/GBM bindings have no `XenoAtom.Interop.musl` dependency; native libraries still need matching libc/architecture.

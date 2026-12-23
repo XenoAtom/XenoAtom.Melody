@@ -1,13 +1,13 @@
 # 02 — Boot Sequence, Shared Runtime & Optional Self-Hosting
 
-By default, Melody ships **prebuilt, verified managed OS assemblies** (`/melody/bin/gen-<id>/`) and the layered `.NET 11` shared framework (`/usr/dotnet/shared/XenoAtom.Melody.App/<version>/` on top of `Microsoft.NETCore.App`) straight in the OS image — booting directly without compiling source code or bundling the `.NET SDK`. Each image carries its own generation, which starts from the read-only image. Readiness confirmation and rollback also govern the generations that are added to a running image. Opt-in boot-time self-hosting (`melody.mode=selfhost`) remains supported when a developer explicitly installs `/melody/src` and the optional `.NET SDK`.
+By default, Melody ships **prebuilt, verified managed OS assemblies** (`/melody/bin/gen-<id>/`) and the layered `.NET 11` shared framework (`/usr/dotnet/shared/XenoAtom.Melody.App/<version>/` on top of `Microsoft.NETCore.App`) straight in the OS image — booting directly without compiling source code or bundling the `.NET SDK`. Each image carries its own generation, which starts from the read-only image. Readiness confirmation and rollback also govern the generations that are added to a running image. With `melody.mode=selfhost`, `/melody/src` and the optional `.NET SDK`, the machine also [compiles Stage 2 itself](#optional-offline-self-hosting-contract-melodymodeselfhost).
 
 ## Two Stages, Not Fixed PIDs
 
 | Stage | Role |
 | :--- | :--- |
-| **PID 1: `Melody.Bootstrap` (`/init`)** | NativeAOT; loads approved prebuilt modules, switches to the read-only root, mounts storage, activates the confirmed prebuilt generation (or runs opt-in self-host build in `melody.mode=selfhost`) or [the setup or rescue mode](#setup-and-rescue-mode), reaps orphaned children, handles shutdown |
-| **Stage 2: `Melody.System`** | CoreCLR child referencing `XenoAtom.Melody.App`; broker, service supervision, device/display/input host, confined app launcher (`/melody/apps/<id>/`), and development UI. Its PID is not necessarily 2 |
+| **PID 1: `Melody.Bootstrap` (`/init`)** | NativeAOT; loads approved prebuilt modules, switches to the read-only root, mounts storage, activates the confirmed generation or [the setup or rescue mode](#setup-and-rescue-mode), reaps orphaned children, handles shutdown |
+| **Stage 2: `Melody.System`** | CoreCLR child referencing `XenoAtom.Melody.App`; broker, service supervision, device/display/input host, confined app launcher (`/melody/apps/<id>/`), development UI, and the opt-in build on the machine. Its PID is not necessarily 2 |
 
 PID 1's exit panics Linux, which [keeps the kernel log](#failures-of-pid-1) and restarts. NativeAOT may create threads before `Main`; use the same native spawn boundary as CoreCLR.
 
@@ -89,14 +89,22 @@ The service `melody.devices` (`XenoAtom.Melody.DevicesService`) does the work of
 
 ## Optional Offline Self-Hosting Contract (`melody.mode=selfhost`)
 
-Boot-time OS compilation is **not required** for standard Melody OS images (`melody.mode=standard` / `dev`). When a developer opts into on-device self-hosting (`melody.mode=selfhost`) by shipping the optional `.NET 11 SDK`, `/melody/src`, and `/melody/packages`, MSBuild `Exec` uses `sh` on Unix[^exec], so the build graph remains audited and shell-free:
+Boot-time OS compilation is **not required** for standard Melody OS images (`melody.mode=standard` / `dev`). When a developer opts into on-device self-hosting (`melody.mode=selfhost`) by shipping the optional `.NET 11 SDK`, `/melody/src`, and `/melody/packages`, Stage 2 (`SystemCompiler`) compiles these sources while it works:
+
+- **At its start,** it compares the sources with its own generation. When they differ, it compiles them in the background and starts the result as soon as its own generation is confirmed, so that there is always one to come back to.
+- **On request,** `guest_rebuild` and the button REBUILD of the dashboard do the same at once. Only one build runs at a time.
+- **No loop:** The [record](#generations-and-recovery) keeps the generation that the machine has left last, because it failed or because somebody went back. It only starts again when somebody asks for it.
+- **The sources decide:** A generation that `StartGenerationAsync` starts runs until its Stage 2 has compiled the sources.
+- **The image needs a compiled Stage 2,** because nothing else can compile the first one.
+
+MSBuild `Exec` uses `sh` on Unix[^exec], so the build graph remains audited and shell-free:
 
 1. Ship first-party/generated sources, SDK/targeting packs for every TFM, build imports, generators, locked packages, assets and licenses. No sibling-checkout dependency.
 2. Use a guest entry graph excluding host tools, native publishes, packaging and external-tool workloads. Skip the repository's MinVer task and inject recorded versions; no Git lookup.[^minver]
 3. Ship a **`.nupkg` feed**, separate from writable expanded packages. Use locked restore, explicit config, no remote sources/plugins/credentials and guest `NuGetAudit=false`; audit during image construction. Qualify offline signature checks/trust stores rather than bypassing verification.
 4. Invoke `/usr/dotnet/dotnet` directly for restore, build and framework-dependent staging. Keep RID/properties/artifacts paths consistent; build/publish use `--no-restore`. No solution-wide output-directory collision.[^restore]
 5. Set `DOTNET_ROOT`, narrow `PATH`, writable `HOME`/`DOTNET_CLI_HOME`, `TMPDIR`, `NUGET_PACKAGES`, `NUGET_SCRATCH`. Disable telemetry, advertising updates, interactive first-run work and persistent build servers. Temp must support locks/Unix sockets.
-6. Build tasks/generators execute code: use a worker with no network/device/admin grants, **not PID 1's authority**. Stop its descendants, validate outputs, then install into supervisor-owned generations.
+6. Build tasks/generators execute code: use a worker (`IsolatedBuildWorker`) with no network/device/admin grants, **not the authority of Stage 2**. Stop its descendants, validate outputs, then install into supervisor-owned generations. When the sources have changed during the build, nothing is installed.
 7. The worker compiles System, but no services: a generation without `boot-plan.json` starts the services of the image, with the rights that the image grants. When the image has none either, System goes on without services and says so in the kernel log.
 
 Pin the image SDK despite repository `latestMinor` roll-forward. `InvariantGlobalization=true` belongs to `/init`; do not export invariant mode to SDK/apps. See [runtime requirements](05-graphics-and-runtime.md).
@@ -107,7 +115,7 @@ Pin the image SDK despite repository `latestMinor` roll-forward. `InvariantGloba
 
 - **Identity & integrity:** Prebuilt OS generations use content-addressed generation IDs (`dev-<hash8>` / `os-<hash8>`) and immutable content-addressed shared framework versions (`XenoAtom.Melody.App/0.1.0-g<hash8>/`). Each generation carries `generation-manifest.json` recording SHA-256 digests of every host file and every pinned shared framework assembly, verified by `GenerationStore.ValidateStagedTree` before launch (`System` uses `rollForward: "Disable"` to pin to its exact framework version). Opt-in self-host builds hash a frozen source snapshot plus options, manifests, SDK/RID, package/native locks, and generated inputs.
 - **A generation belongs to its image:** The generation of an image starts from `/mnt/os/melody/bin/gen-<id>`, and nothing of it is copied to the disk. `/melody/bin` only has generations that were added to a running image, such as one compiled there. Each image has a record of its own, `boot-record.<id of its generation>.json`, so one image never starts the System of another one on its own runtime.
-- **Durability:** Stage on the destination filesystem, validate, flush files/directories, then rename into `gen-<id>`. The record of the image tracks pending/confirmed/previous/attempts; two symlinks are not a transaction.
+- **Durability:** Stage on the destination filesystem, validate, flush files/directories, then rename into `gen-<id>`. The record of the image tracks pending/confirmed/previous/rejected/attempts; two symlinks are not a transaction.
 - **Activation:** Launch the resolved immutable generation, not mutable `current`. PID 1 confirms it when Stage 2 [says that it is ready](#link-between-pid-1-and-stage-2): the display and the required services have then worked for 30 seconds.
 - **Rollback:** Retain the confirmed generation, bound retries and handle later crashes. A generation that fails `melody.max_attempts` times in a row (3 by default, for this boot) gives way to the previous one of the same image, and at last to the one inside the image. When that one fails too, PID 1 starts the [rescue mode](#setup-and-rescue-mode) with the reason. A copy of the system [on trial](#a-copy-on-trial) gets one attempt instead. Before a restart, PID 1 [kills and removes the cgroups](03-linux-uapi.md#process-lifetime) of Stage 2 and of its components, which releases their devices. Test power loss during activation.
 - **Failures in a row:** Stage 2 fails when it is not ready in time, hangs, or ends without being asked to. The next failure continues the row, also after a restart. The row ends when Stage 2 has run for 10 minutes, when it runs while the machine is asked to stop, or when somebody asks for this generation with `StartGenerationAsync` of the contract `IServices`. It also ends when somebody leaves the rescue mode or the [console of PID 1](#setup-and-rescue-mode), because they have seen what is wrong. To be ready is not enough: a Stage 2 that ends one minute after each start would start for ever.
@@ -158,7 +166,7 @@ Stage 2 decides when it works and when the machine ends. PID 1 only watches it. 
 | :--- | :--- | :--- |
 | `alive` | Stage 2 | It works. It says so every 5 seconds, from the loop that also manages the [services](../02-services/02-service-manager.md) |
 | `ready <generation>` | Stage 2 | Everything works. PID 1 confirms the generation, and the copy on trial |
-| `restart <generation>` | Stage 2 | It has ended everything, and PID 1 starts this generation. With `melody.mode=selfhost`, PID 1 builds first |
+| `restart <generation>` | Stage 2 | It has ended everything, and PID 1 starts this generation |
 | `restart` | Stage 2 | It has ended the [setup or rescue mode](#setup-and-rescue-mode), and PID 1 chooses as at the start of the machine |
 | `reboot`, `poweroff` | Stage 2 | It has ended everything, and PID 1 restarts the machine or switches it off |
 | `reboot`, `poweroff`, `stop` | PID 1 | Stage 2 has to end, because the machine or only Stage 2 ends |
@@ -167,7 +175,7 @@ Stage 2 decides when it works and when the machine ends. PID 1 only watches it. 
 - **A required service that has failed for good** ends Stage 2 with an error, and the rules for its [failures](#generations-and-recovery) decide what starts next.
 - **Hangs:** After the first `alive`, PID 1 waits at most 30 seconds for the next message. Then it aborts Stage 2, which leaves a [crash report](#crash-reports) with what each thread did, and starts it again. It only counts the time in which it ran itself, so that a virtual machine that was paused does not lose its Stage 2.
 - **End:** After its message, PID 1 gives Stage 2 15 seconds: 4 for the display and the input, 10 for the services. Then it kills what still runs.
-- **Another generation:** `StartGenerationAsync` of `IServices` leads to `restart`. PID 1 first shows the shared frameworks that were added to `/melody/shared` meanwhile, because the generation can need one of them. Then it gives the generation all its attempts. When it finds the generation missing or incomplete, it logs a warning and starts the same one again.
+- **Another generation:** `StartGenerationAsync` of `IServices` and a [build on the machine](#optional-offline-self-hosting-contract-melodymodeselfhost) lead to `restart`. PID 1 first shows the shared frameworks that were added to `/melody/shared` meanwhile, because the generation can need one of them. Then it gives the generation all its attempts. When it finds the generation missing or incomplete, it logs a warning and starts the same one again.
 - **Power button:** Stage 2 reads it as a key, ends everything and sends `poweroff`.
 
 ## Logs

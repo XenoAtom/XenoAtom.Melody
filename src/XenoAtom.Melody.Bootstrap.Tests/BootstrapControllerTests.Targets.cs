@@ -227,7 +227,7 @@ public sealed partial class BootstrapControllerTests
             await using var boot = new CopyBoot(random.Next(4) == 0 ? "melody.copy=B,only" : "melody.copy=A");
             boot.Platform.PreviousPanics = random.Next(6);
             if (random.Next(2) == 0) InstallFakeGeneration(boot.Store, "dev-1");
-            if (random.Next(2) == 0 && Directory.Exists(boot.Store.GetGenerationDirectory("dev-1"))) boot.Store.RecordPendingGeneration("dev-1");
+            if (random.Next(2) == 0 && Directory.Exists(boot.Store.GetGenerationDirectory("dev-1"))) boot.Store.TryStartNext("dev-1");
             boot.Platform.OnMountPersistentStorage = () => random.Next(4) switch
             {
                 0 => NoDisk,

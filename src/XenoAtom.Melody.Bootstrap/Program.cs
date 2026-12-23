@@ -34,8 +34,7 @@ public static class Program
         BootConfig config = BootConfig.LoadFromProcCmdline();
 
         var generationStore = new GenerationStore("/melody/bin", config.MaxAttempts);
-        var buildOptions = new BuildWorkerOptions();
-        var platform = new LinuxBootstrapPlatform(generationStore, buildOptions);
+        var platform = new LinuxBootstrapPlatform(generationStore);
 
         var controller = new BootstrapController(
             config,

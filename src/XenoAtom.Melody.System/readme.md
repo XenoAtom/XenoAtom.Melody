@@ -75,6 +75,6 @@ require VM acceptance.
 require `BootConfig.CanSelfHostRebuild` (`melody.mode=selfhost` without
 `melody.prebuilt=1`) unless a custom `RebuildExecutor` is injected. On standard
 and dev prebuilt images, rebuild requests are rejected cleanly with an explicit
-error. When `CanSelfHostRebuild` is active, Stage 2 ends with `restart`, and
-`BootstrapController` in PID 1 runs the isolated rebuild and stages a new pending
-generation.
+error. When `CanSelfHostRebuild` is active, `SystemCompiler` runs the isolated
+rebuild while Stage 2 works, and Stage 2 then ends with `restart <generation>`.
+It also compares the sources with its own generation when it starts.

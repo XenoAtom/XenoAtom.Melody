@@ -21,29 +21,24 @@ public sealed partial class BootstrapControllerTests
         try
         {
             var store = new GenerationStore(root, maxAttempts: 1);
-            var platform = new FakeBootstrapPlatform(store) { SourceIdentity = "gen-1" };
+            InstallFakeGeneration(store, "gen-1");
+            Assert.IsTrue(store.TryStartNext("gen-1"));
+            var platform = new FakeBootstrapPlatform();
             var waits = new List<string>();
-            platform.OnComputeSourceIdentity = () => WaitForFeedsAsync("sources").Wait();
-            platform.CustomBuildHandler = async (id, _) =>
-            {
-                await WaitForFeedsAsync("build");
-                InstallFakeGeneration(store, id);
-                store.RecordPendingGeneration(id);
-                return new BuildWorkerResult(true, id, store.GetGenerationDirectory(id), 20, "build ok");
-            };
             BootstrapController? controller = null;
             platform.OnLaunchSystem = (id, _) => platform.LaunchedGenerations.Count == 1
                 ? new FakeSystemHandle(100, id, becomesReady: false, readinessGate: WaitForFeedsAsync("readiness"))
                 : new FakeSystemHandle(101, id, becomesReady: true, onAfterReady: ShutDownAfterFeeds, onStop: () => WaitForFeedsAsync("stop").Wait());
-            controller = new BootstrapController(BootConfig.Parse("melody.mode=selfhost"), store, platform, new CallbackReader(() =>
+            controller = new BootstrapController(new BootConfig(), store, platform, new CallbackReader(() =>
             {
                 WaitForFeedsAsync("command").Wait();
+                Assert.IsTrue(store.TryStartNext("gen-1"));
                 return "retry";
             }), new StringWriter(), new BootstrapControllerOptions { KernelLogCopyInterval = TimeSpan.FromMilliseconds(5) });
 
             await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(30));
 
-            Assert.AreEqual("sources, build, readiness, command, sources, build, supervision, stop", string.Join(", ", waits));
+            Assert.AreEqual("readiness, command, supervision, stop", string.Join(", ", waits));
 
             async void ShutDownAfterFeeds()
             {
@@ -93,7 +88,7 @@ public sealed partial class BootstrapControllerTests
             var store = new GenerationStore(root);
             InstallFakeGeneration(store, "gen-1");
             store.ConfirmActiveGeneration("gen-1");
-            var platform = new FakeBootstrapPlatform(store);
+            var platform = new FakeBootstrapPlatform();
             BootstrapController? controller = null;
             platform.OnLaunchSystem = (id, _) => new FakeSystemHandle(100, id, becomesReady: true, onAfterReady: () => controller!.RequestShutdown(), onStop: end.Wait);
             var gaveUp = new TaskCompletionSource<int>();
