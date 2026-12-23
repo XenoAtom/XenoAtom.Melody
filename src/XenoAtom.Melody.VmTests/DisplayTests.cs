@@ -43,6 +43,11 @@ public sealed partial class DisplayTests : VmTest
         });
         Assert.IsGreaterThan(5, screen.ColorCount);
 
+        // The virtual card says so itself. Loading Vulkan to find it out took 0.9 s and 40 MiB.
+        List<LogEntry> log = await ReadAsync(vm.Open<ILog>(), new LogQuery(Level: LogLevel.Info, Component: Display));
+        foreach (LogEntry entry in log) TestContext.WriteLine($"{entry.Uptime.TotalSeconds:0.000} {entry.Text}");
+        Assert.ContainsSingle(static entry => entry.Text.Contains("The virtual machine has no GPU with Vulkan", StringComparison.Ordinal), log);
+
         // Nothing changes on the screen, so nobody works.
         IDisplay display = vm.Open<IDisplay>();
         string[] services = [Display, Input, Dashboard, "melody.system"];

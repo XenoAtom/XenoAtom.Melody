@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace XenoAtom.Linux.Devices;
 
@@ -150,6 +151,15 @@ public static class DrmIoctl
 
     /// <summary><c>DRM_IOCTL_MODE_DESTROY_DUMB</c> (<c>0xC00464B4</c>).</summary>
     public static readonly uint ModeDestroyDumb = LinuxIoctl.IoWR<DrmModeDestroyDumb>(DrmMagic, 0xB4);
+
+    /// <summary>Gets the name of the DRM driver of a device, such as <c>virtio_gpu</c> or <c>i915</c>, via <c>DRM_IOCTL_VERSION</c>. The driver in sysfs can be the one of the bus.</summary>
+    public static unsafe LinuxResult<string> GetDriverName(BorrowedFd drmFd)
+    {
+        byte* name = stackalloc byte[64];
+        var req = new DrmVersion { Name = (nint)name, NameLen = 64 };
+        var res = LinuxIoctl.InvokeReadWrite(drmFd, Version, ref req);
+        return res.IsError ? res.Error : LinuxResult<string>.Success(Encoding.ASCII.GetString(name, (int)Math.Min(req.NameLen, 64)));
+    }
 
     /// <summary>Queries a DRM device capability via <c>DRM_IOCTL_GET_CAP</c>.</summary>
     public static LinuxResult<ulong> GetCapability(BorrowedFd drmFd, DrmCapability capability)

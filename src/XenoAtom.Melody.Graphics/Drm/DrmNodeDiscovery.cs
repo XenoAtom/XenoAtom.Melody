@@ -27,7 +27,7 @@ public enum DrmNodeKind
 /// <param name="NodeName">Entry name such as <c>"card0"</c> or <c>"renderD128"</c>.</param>
 /// <param name="DevPath">Resolved device node path such as <c>"/dev/dri/card0"</c>.</param>
 /// <param name="DevMajorMinor">Contents of <c>dev</c> file formatted as <c>"major:minor"</c>.</param>
-/// <param name="DriverName">Driver name extracted from <c>device/uevent</c> (<c>DRIVER=</c>), if available.</param>
+/// <param name="DriverName">Name of the DRM driver, or of the driver in <c>device/uevent</c> when the node cannot be opened.</param>
 /// <param name="PhysicalDeviceKey">Canonical sysfs path or identifier of the backing hardware device used to pair primary and render nodes.</param>
 /// <param name="IsBootVga">Whether <c>device/boot_vga</c> equals <c>1</c>.</param>
 /// <param name="SupportsKms">Whether the node supports KMS modesetting (probed via <c>drmIsKMS</c>).</param>
@@ -279,7 +279,7 @@ public static class DrmNodeDiscovery
 
             if (probeCapabilities && OperatingSystem.IsLinux() && File.Exists(devPath))
             {
-                ProbeNodeCapabilities(devPath, kind, ref supportsKms, ref supportsDumb, ref supportsPrime);
+                ProbeNodeCapabilities(devPath, kind, ref driver, ref supportsKms, ref supportsDumb, ref supportsPrime);
             }
 
             entries.Add(new DrmSysfsEntry(
@@ -358,7 +358,7 @@ public static class DrmNodeDiscovery
                 return kmsCmp;
             }
 
-            // Prefer real/virtual GPU drivers (virtio_gpu, i915, amdgpu, etc.) over firmware simpledrm fallback.
+            // Prefer real/virtual GPU drivers (virtio_gpu, i915, amdgpu, etc.) over those that only have the picture of the firmware.
             bool aSimple = IsFirmwareFallbackDriver(a.DriverName);
             bool bSimple = IsFirmwareFallbackDriver(b.DriverName);
             int driverCmp = aSimple.CompareTo(bSimple);
@@ -386,10 +386,7 @@ public static class DrmNodeDiscovery
         return minorCmp != 0 ? minorCmp : string.CompareOrdinal(a.Name, b.Name);
     }
 
-    private static bool IsFirmwareFallbackDriver(string driverName) =>
-        string.Equals(driverName, "simpledrm", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(driverName, "efifb", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(driverName, "vesafb", StringComparison.OrdinalIgnoreCase);
+    private static bool IsFirmwareFallbackDriver(string driverName) => driverName is "simpledrm" or "efidrm" or "vesadrm" or "ofdrm";
 
     private static bool IsAllAsciiDigits(ReadOnlySpan<char> span)
     {
@@ -451,6 +448,7 @@ public static class DrmNodeDiscovery
     private static void ProbeNodeCapabilities(
         string devPath,
         DrmNodeKind kind,
+        ref string? driver,
         ref bool supportsKms,
         ref bool supportsDumb,
         ref bool supportsPrime)
@@ -475,6 +473,12 @@ public static class DrmNodeDiscovery
 
         using var ownedFd = openRes.Value;
         using var lease = ownedFd.Borrow();
+
+        // The driver in sysfs is the one of the bus, such as virtio-pci, and tells nothing about the card.
+        if (DrmIoctl.GetDriverName(lease.Fd) is { IsSuccess: true, Value: { Length: > 0 } name })
+        {
+            driver = name;
+        }
 
         if (kind == DrmNodeKind.Primary)
         {

@@ -22,6 +22,8 @@ For each image it takes the first way that is possible, and the log says why whe
 
 The setting `way=copy` of `melody.display` allows only the last one, for a machine whose graphics driver has a fault. Then the display does not load a driver at all. It also copies when the card has no pointer of its own.
 
+The display loads the driver of a GPU when an app first creates a surface, and only if the card has a GPU. The card of a virtual machine says itself whether the host gives it one with Vulkan.
+
 ### An App Is Not Trusted
 
 - The display asks the kernel for the size and the kind of each buffer, and compares it with what the app says. It never maps shared memory of an app: a page that does not exist would be created and counted for the display.

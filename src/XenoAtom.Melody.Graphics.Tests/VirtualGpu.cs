@@ -21,7 +21,7 @@ internal sealed class VirtualGpu : IDisposable
     internal VirtualGpu()
     {
         VirtualScreen.LoadDriver("vgem");
-        DrmNodeInfo node = DrmNodeDiscovery.DiscoverNodes().Single(static node => node is { DriverName: "faux_driver", Kind: DrmNodeKind.Primary, SupportsKms: false });
+        DrmNodeInfo node = DrmNodeDiscovery.DiscoverNodes().Single(static node => node is { DriverName: "vgem", Kind: DrmNodeKind.Primary });
         _card = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(node.DevicePath), OpenHow.Create(OpenFlags.ReadWrite | OpenFlags.CloExec)).ThrowIfError("open the virtual GPU");
     }
 

@@ -42,8 +42,7 @@ internal sealed unsafe class VirtualScreen : IDisposable
 
     internal int Height => Screen.Info.Height;
 
-    /// <summary>Tells the screen from <see cref="VirtualGpu"/>, whose driver has the same name.</summary>
-    internal static bool IsScreen(DrmNodeInfo node) => node is { DriverName: "faux_driver", Kind: DrmNodeKind.Primary, SupportsKms: true };
+    internal static bool IsScreen(DrmNodeInfo node) => node is { DriverName: "vkms", Kind: DrmNodeKind.Primary, SupportsKms: true };
 
     /// <summary>Loads a driver that makes a virtual device.</summary>
     internal static void LoadDriver(string name)
