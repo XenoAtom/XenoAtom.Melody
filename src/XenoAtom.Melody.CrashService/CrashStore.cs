@@ -86,7 +86,8 @@ internal sealed class CrashStore(string directory)
                 failure = exception;
             }
 
-            Entry? other = Array.Find(_entries, entry => record.IsOtherPartOf(entry.Record));
+            // With a process id that was used again, more than one can match. .NET writes its report just before the dump.
+            Entry? other = _entries.Where(entry => record.IsOtherPartOf(entry.Record)).MinBy(entry => (entry.Record.Time - record.Time).Duration());
             if (other is not null && TryReadText(other) is { } otherText) (record, text) = CrashRecord.Join(record, text, other.Record, otherText);
             else if (allow is not null && !allow()) return null;
             else other = null;

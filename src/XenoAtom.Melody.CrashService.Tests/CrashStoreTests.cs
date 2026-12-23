@@ -67,7 +67,11 @@ public sealed class CrashStoreTests
         Assert.IsFalse(store.HasOtherPart(Dump(7)));
         store.Add(Dump(7) with { Time = s_time.AddMinutes(1) }, "later dump", true);
         store.Add(Runtime(7), "stacks", false);
-        Assert.HasCount(2, store.Crashes.Value);
+        CollectionAssert.AreEqual(new[] { "later dump", "stacks\ndump" }, store.Crashes.Value.Select(crash => store.ReadReport(crash.Id)).ToArray());
+        store.Add(Runtime(8), "stacks 8", false);
+        store.Add(Runtime(8) with { Time = s_time.AddMinutes(1) }, "later stacks 8", false);
+        store.Add(Dump(8), "dump 8", true);
+        CollectionAssert.AreEqual(new[] { "later stacks 8", "stacks 8\ndump 8" }, store.Crashes.Value.Take(2).Select(crash => store.ReadReport(crash.Id)).ToArray());
 
         // Nobody knows the boot of an old file, and process ids are the same in each boot.
         store.Add(Dump(9) with { Boot = Guid.Empty }, "old", true);
