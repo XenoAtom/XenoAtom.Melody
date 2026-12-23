@@ -58,7 +58,8 @@ public interface IDevlink
 /// <param name="Framework">The name of the shared framework, with which each program runs.</param>
 /// <param name="FrameworkVersion">Its version.</param>
 /// <param name="Assemblies">Its assemblies. A program brings only others, and those that differ.</param>
-public sealed record DeviceInfo(string Name, string Version, string Generation, string Framework, string FrameworkVersion, DeviceAssembly[] Assemblies);
+/// <param name="Claim">Who works with the machine now, or <see langword="null"/>.</param>
+public sealed record DeviceInfo(string Name, string Version, string Generation, string Framework, string FrameworkVersion, DeviceAssembly[] Assemblies, DeviceClaim? Claim);
 
 /// <summary>An assembly of the shared framework.</summary>
 /// <param name="File">The name of its file.</param>

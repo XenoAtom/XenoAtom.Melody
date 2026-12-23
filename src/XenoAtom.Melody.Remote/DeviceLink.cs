@@ -125,7 +125,7 @@ internal sealed class DeviceLink : IDisposable
         using HttpResponseMessage response = await _http.PutAsync($"files/{sha256}", body, cancellationToken).ConfigureAwait(false);
         if (response.IsSuccessStatusCode) return;
         string text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        throw new MelodyDeviceException($"{_device.Name} does not take a file of {content.Length} bytes: {text}", $"'melody log melody.devlink --device {_device.Name}' tells more.");
+        throw new MelodyDeviceException($"{_device.Name} does not take a file of {content.Length} bytes: {text}", $"'melody services log melody.devlink --device {_device.Name}' tells more.");
     }
 
     /// <summary>Finds the innermost reason, in one line.</summary>

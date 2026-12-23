@@ -46,7 +46,7 @@ internal sealed class DevlinkService(ServiceContext context) : IDevlink, IServic
     {
         string version = typeof(MelodySharedFrameworkInfo).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
         return new DeviceInfo(_settings.Pairing.Name, version, Environment.GetEnvironmentVariable("MELODY_GENERATION") ?? string.Empty, MelodySharedFrameworkInfo.DefaultFrameworkName,
-            Path.GetFileName(_settings.FrameworkFolder), await _assemblies);
+            Path.GetFileName(_settings.FrameworkFolder), await _assemblies, GetTimeLeft() is { } left ? new DeviceClaim(true, _claim!.Value.Owner, left) : null);
     }
 
     public Task<string[]> GetMissingFilesAsync(string[] hashes, CancellationToken cancellationToken) => Task.Run(() => _files.GetMissing(hashes), cancellationToken);
