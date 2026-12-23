@@ -39,12 +39,9 @@ public sealed class CrashReporter : IDisposable
     // Crashes that wait for their turn. The kernel ends a process without a dump when the queue is full.
     private const int Backlog = 16;
 
-    // Crashes of one component reported in one minute.
-    private const int MaxReportsPerMinute = 5;
-
     private static readonly Logger Log = LogManager.GetLogger("crash");
     private readonly bool _fullDumps;
-    private readonly Dictionary<string, Queue<long>> _recent = new(StringComparer.Ordinal);
+    private readonly CrashRateLimit _limit = new();
     private OwnedFd? _listener;
     private volatile string? _generationId;
     private volatile bool _disposed;
@@ -188,14 +185,29 @@ public sealed class CrashReporter : IDisposable
         }
     }
 
-    private CrashReport? ReadPeer(BorrowedFd socket)
+    private CrashReport? ReadPeer(BorrowedFd socket) => ReadPeer(socket, (report, info, pidFd) =>
+    {
+        // SO_PEERCRED and SO_PEERPIDFD refer to the same struct pid. The numeric pid can be reused after SIGKILL:
+        // never read an already reaped peer, and only keep /proc data if the same pidfd still identifies it afterwards.
+        if ((info.Mask & PidFdInfoMask.Pid) == 0 || info.Pid != report.Pid) return;
+        report.GenerationId = GenerationId;
+        ReadProcess(report, $"/proc/{report.Pid.ToString(CultureInfo.InvariantCulture)}");
+        ValidateProcess(report, pidFd);
+    });
+
+    /// <summary>Asks the kernel who is at the other end of a connection to the coredump socket.</summary>
+    /// <param name="socket">The connection.</param>
+    /// <param name="describe">Completes the report with what the caller can find out about the process.</param>
+    /// <returns>The report, or <see langword="null"/> for a process that did not crash.</returns>
+    /// <exception cref="LinuxException">The kernel does not tell it.</exception>
+    internal static CrashReport? ReadPeer(BorrowedFd socket, Action<CrashReport, PidFdInfo, BorrowedFd> describe)
     {
         UCred peer = UnixSocket.GetPeerCredentials(socket).ThrowIfError("identify a crashed process");
         using OwnedFd pidFd = UnixSocket.GetPeerPidFd(socket).ThrowIfError("open a crashed process");
         using FdLease pidLease = pidFd.Borrow();
 
         // Exit keeps the information available when the process was killed meanwhile.
-        PidFdInfo info = PidFd.GetInfo(pidLease.Fd, PidFdInfoMask.CoreDump | PidFdInfoMask.Exit).ThrowIfError("read the state of a crashed process");
+        PidFdInfo info = PidFd.GetInfo(pidLease.Fd, PidFdInfoMask.CgroupId | PidFdInfoMask.CoreDump | PidFdInfoMask.Exit).ThrowIfError("read the state of a crashed process");
         const PidFdInfoMask required = PidFdInfoMask.CoreDump | PidFdInfoMask.CoreDumpSignal | PidFdInfoMask.CoreDumpCode;
         if ((info.Mask & required) != required || (info.CoreDumpState & PidFdCoreDumpState.Dumped) == 0)
         {
@@ -213,12 +225,7 @@ public sealed class CrashReporter : IDisposable
             Uptime = TimeSpan.FromMilliseconds(Environment.TickCount64),
         };
 
-        // SO_PEERCRED and SO_PEERPIDFD refer to the same struct pid. The numeric pid can be reused after SIGKILL:
-        // never read an already reaped peer, and only keep /proc data if the same pidfd still identifies it afterwards.
-        if ((info.Mask & PidFdInfoMask.Pid) == 0 || info.Pid != peer.Pid) return report;
-        report.GenerationId = GenerationId;
-        ReadProcess(report, $"/proc/{peer.Pid.ToString(CultureInfo.InvariantCulture)}");
-        ValidateProcess(report, pidLease.Fd);
+        describe(report, info, pidLease.Fd);
         return report;
     }
 
@@ -348,33 +355,7 @@ public sealed class CrashReporter : IDisposable
         }
     }
 
-    // A component that keeps crashing must not keep PID 1 busy or fill the log.
-    internal bool TryCount(string component, long now)
-    {
-        const int Minute = 60_000;
-        if (!_recent.TryGetValue(component, out Queue<long>? times))
-        {
-            // Do not reset the quotas of active components when the table fills.
-            if (_recent.Count >= 256)
-            {
-                foreach (var pair in _recent)
-                {
-                    if (now - pair.Value.Last() >= Minute) _recent.Remove(pair.Key);
-                }
-
-                if (_recent.Count >= 256) return false;
-            }
-
-            _recent[component] = times = new Queue<long>(MaxReportsPerMinute);
-        }
-
-        while (times.TryPeek(out long oldest) && now - oldest >= Minute) times.Dequeue();
-        if (times.Count == MaxReportsPerMinute) return false;
-        times.Enqueue(now);
-        if (times.Count == MaxReportsPerMinute)
-            Log.Warn($"Component '{component}' keeps crashing: the report limit for one minute has been reached.");
-        return true;
-    }
+    internal bool TryCount(string component, long now) => _limit.TryCount(component, now);
 
     /// <summary>Reads what <c>/proc</c> tells about a process. What cannot be read stays unknown.</summary>
     internal static void ReadProcess(CrashReport report, string procDirectory)

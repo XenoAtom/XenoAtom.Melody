@@ -190,6 +190,28 @@ public sealed class KernelCrashLogTests
     }
 
     [TestMethod]
+    public void ReadingTheRecordsAloneCopiesNothingAndErasesOnlyOnRequest()
+    {
+        WriteRecord("dmesg-efi_pstore-1", "Panic#1 Part1\nfirst", FirstBoot);
+        string unreadable = Path.Combine(Pstore, "dmesg-efi_pstore-2");
+        WriteRecord("dmesg-efi_pstore-2", "Panic#1 Part1\nsecond", SecondBoot);
+        var log = new KernelCrashLog(Pstore, Run);
+        using (new FileStream(unreadable, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.IsTrue(log.ReadRecords(out IOException? failure));
+            Assert.IsNotNull(failure);
+        }
+
+        Assert.AreEqual("first\n", log.Crashes.Single().Log);
+        Assert.IsFalse(Directory.Exists(Run));
+        Assert.HasCount(2, Directory.GetFiles(Pstore));
+        Assert.IsFalse(log.ReadRecords(out _), "The records to erase are those of the first call.");
+        Assert.IsNull(log.EraseRecords());
+        Assert.AreEqual(unreadable, Directory.GetFiles(Pstore).Single());
+        Assert.HasCount(1, log.Crashes);
+    }
+
+    [TestMethod]
     public void AnUnreadableRecordDoesNotHideOrEraseOtherFailures()
     {
         WriteRecord("dmesg-efi_pstore-1", "Panic#1 Part1\nfirst", FirstBoot);

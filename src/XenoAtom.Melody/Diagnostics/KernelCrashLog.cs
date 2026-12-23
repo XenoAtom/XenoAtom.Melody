@@ -138,20 +138,33 @@ public sealed class KernelCrashLog
     /// <exception cref="LinuxException">The directory of the reports cannot be checked.</exception>
     public void Read()
     {
-        if (_readRecords.Count != 0 || !Directory.Exists(_pstore)) return;
+        if (!ReadRecords(out IOException? failure)) return;
+        foreach (KernelCrash crash in Crashes) _runReports.Add(Write(_runDirectory, crash));
+        if (failure is not null) throw failure;
+    }
+
+    /// <summary>Reads the failures of the earlier boots, and copies nothing. The first call that finds records decides which ones <see cref="EraseRecords"/> erases.</summary>
+    /// <param name="failure">Why some records could not be read, or <see langword="null"/>. <see cref="Crashes"/> has the others.</param>
+    /// <returns><see langword="false"/> if the records were read before, or there is no storage.</returns>
+    /// <exception cref="IOException">The storage cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the storage is denied.</exception>
+    internal bool ReadRecords(out IOException? failure)
+    {
+        failure = null;
+        if (_readRecords.Count != 0 || !Directory.Exists(_pstore)) return false;
         // Bound both the number and size of parts PID 1 takes from firmware, even for damaged records. The kernel writes parts of
         // about 2 KiB. A larger one is cut, because a record that is never read is never erased.
         const int MaxParts = 256, MaxPartLength = 16 * 1024;
         var files = new List<(DateTime Time, string Text)>();
         var paths = new List<string>();
         char[] buffer = new char[MaxPartLength];
-        Exception? failure = null;
+        Exception? reason = null;
         int count = 0;
         foreach (string path in Directory.EnumerateFiles(_pstore, "dmesg-*"))
         {
             if (++count > MaxParts)
             {
-                failure = new IOException("Too many pstore records.");
+                reason = new IOException("Too many pstore records.");
                 break;
             }
 
@@ -168,14 +181,29 @@ public sealed class KernelCrashLog
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                failure ??= ex;
+                reason ??= ex;
             }
         }
 
         Crashes = Parse(files);
         _readRecords.AddRange(paths);
-        foreach (KernelCrash crash in Crashes) _runReports.Add(Write(_runDirectory, crash));
-        if (failure is not null) throw new IOException("Some pstore records could not be read.", failure);
+        if (reason is not null) failure = new IOException("Some pstore records could not be read.", reason);
+        return true;
+    }
+
+    /// <summary>Erases the records that <see cref="ReadRecords"/> has read, and no others: not those that it could not read, and not those of failures during this boot.</summary>
+    /// <returns>Why some records could not be erased, or <see langword="null"/>.</returns>
+    internal IOException? EraseRecords()
+    {
+        Exception? reason = null;
+        foreach (string path in _readRecords)
+        {
+            try { File.Delete(path); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { reason ??= ex; }
+        }
+
+        _readRecords.Clear();
+        return reason is null ? null : new IOException("Some pstore records could not be erased.", reason);
     }
 
     /// <summary>
@@ -192,7 +220,7 @@ public sealed class KernelCrashLog
     {
         // Stateless boots and full disks keep the reports in /run. Never erase the only copy.
         bool copied = _runReports.Count == Crashes.Count;
-        Exception? eraseFailure = null;
+        IOException? eraseFailure = null;
         try
         {
             if (persistentDirectory is not null)
@@ -206,20 +234,11 @@ public sealed class KernelCrashLog
         {
             Crashes = [];
             _runReports.Clear();
-            // Do not touch unrelated records, unreadable parts or failures that happened during this boot.
-            if (copied)
-            {
-                foreach (string path in _readRecords)
-                {
-                    try { File.Delete(path); }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { eraseFailure ??= ex; }
-                }
-            }
-
+            if (copied) eraseFailure = EraseRecords();
             _readRecords.Clear();
         }
 
-        if (eraseFailure is not null) throw new IOException("Some pstore records could not be erased.", eraseFailure);
+        if (eraseFailure is not null) throw eraseFailure;
     }
 
     private static string Write(string directory, KernelCrash crash)
