@@ -289,6 +289,7 @@ public static class MelodySharedFrameworkPacker
             writer.WriteString("entryAssembly", entryAssemblyFileName);
             writer.WriteString("frameworkName", sharedFramework.FrameworkName);
             writer.WriteString("frameworkVersion", sharedFramework.FrameworkVersion);
+            writer.WriteString("architecture", sharedFramework.TargetRid.AsSpan(sharedFramework.TargetRid.LastIndexOf('-') + 1));
 
             writer.WritePropertyName("files");
             writer.WriteStartObject();

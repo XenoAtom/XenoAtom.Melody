@@ -183,7 +183,7 @@ internal sealed class MelodyMcpTools(McpMachines machines)
         [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) => RunAsync(device, async machine =>
         {
             Action<string> report = CreateReport(progress);
-            string output = system ? await SystemBuild.RunAsync(folder, report, cancellationToken) : folder;
+            string output = system ? await SystemBuild.RunAsync(folder, machine, report, cancellationToken) : folder;
             return Give(machine.Name, await machine.DeployAsync(output, state => report(state.Step), cancellationToken));
         });
 

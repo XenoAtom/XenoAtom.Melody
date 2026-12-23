@@ -5,6 +5,7 @@
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Storage;
 using XenoAtom.Melody.SystemHost;
 
 namespace XenoAtom.Melody.System.Tests;
@@ -126,9 +127,11 @@ public sealed class DeploymentStorageTests
     [TestMethod]
     public async Task WrongGeneration_IsRefused()
     {
+        string other = SystemImageInfo.CurrentArchitecture == "x64" ? "arm64" : "x64";
         _folders.AddImageGeneration("image", V1);
         await AssertRefusedAsync("is the one of the generation 'other'", _folders.CreateGeneration("new", V2, change: static manifest => manifest.GenerationId = "other"));
         await AssertRefusedAsync("needs XenoAtom.Melody.App 0.1.0-g7, and the request brings", _folders.CreateGeneration("new", V2, change: static manifest => manifest.FrameworkVersion = "0.1.0-g7"));
+        await AssertRefusedAsync($"is for {other}, and this machine is {SystemImageInfo.CurrentArchitecture}", _folders.CreateGeneration("new", V2, change: manifest => manifest.Architecture = other));
         await AssertRefusedAsync("does not have the file 'services/a/a.dll'", _folders.CreateGeneration("new", V2, change: static manifest => manifest.Files.Remove("services/a/a.dll")));
         await AssertRefusedAsync("Missing verified generation file 'b.dll'", _folders.CreateGeneration("new", V2, change: static manifest => manifest.Files["b.dll"] = new string('0', 64)));
         await AssertRefusedAsync("SHA-256 mismatch", _folders.CreateGeneration("new", V2, change: static manifest => manifest.FrameworkAssemblies["XenoAtom.Melody.dll"] = new string('0', 64)));

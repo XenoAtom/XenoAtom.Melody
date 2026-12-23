@@ -11,6 +11,7 @@ using XenoAtom.Linux.IO;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services.Devlink;
+using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody.DevlinkService;
 
@@ -25,6 +26,9 @@ internal sealed record DevlinkSettings(PairingFile? Pairing, IPEndPoint? EndPoin
 
     /// <summary>Gets the only version of TLS. A test on macOS changes it, because .NET has no server for TLS 1.3 there.</summary>
     internal SslProtocols Protocol { get; init; } = SslProtocols.Tls13;
+
+    /// <summary>Gets the architecture of the machine. A test changes it.</summary>
+    internal string Architecture { get; init; } = SystemImageInfo.CurrentArchitecture;
 
     /// <summary>Gets what makes a socket of a descriptor of System, for a tunnel. It owns the descriptor.</summary>
     internal Func<OwnedFd, Socket> OpenSocket { get; init; } = static descriptor => new Socket(new SafeSocketHandle(descriptor.Detach(), ownsHandle: true));

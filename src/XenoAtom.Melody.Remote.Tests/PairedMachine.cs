@@ -13,6 +13,7 @@ using XenoAtom.Logging;
 using XenoAtom.Melody.DevlinkService;
 using XenoAtom.Melody.Services.Devlink;
 using XenoAtom.Melody.Services.Testing;
+using XenoAtom.Melody.Storage;
 
 [assembly: Parallelize(Scope = ExecutionScope.ClassLevel)]
 
@@ -67,6 +68,9 @@ internal sealed class PairedMachine : IAsyncDisposable
 
     internal PcKey Key { get; }
 
+    /// <summary>Gets or sets the architecture that the machine tells after its next start.</summary>
+    internal string Architecture { get; set; } = SystemImageInfo.CurrentArchitecture;
+
     /// <summary>Gets the server, or <see langword="null"/> when the machine is not paired.</summary>
     internal DevlinkServer Server { get; private set; } = null!;
 
@@ -118,7 +122,7 @@ internal sealed class PairedMachine : IAsyncDisposable
 
     private static DevlinkSettings CreateSettings(PairedMachine machine, bool isPaired)
     {
-        var settings = new DevlinkSettings(isPaired ? machine._pairing : null, machine._endPoint, machine.FrameworkFolder) { Protocol = Protocol };
+        var settings = new DevlinkSettings(isPaired ? machine._pairing : null, machine._endPoint, machine.FrameworkFolder) { Protocol = Protocol, Architecture = machine.Architecture };
         return LinuxRuntimeInfo.IsSupportedLinuxTarget ? settings : settings with { OpenSocket = static descriptor => s_sockets.TryRemove(descriptor.DangerousGetRawFd(), out Socket? socket) ? socket : throw new InvalidOperationException("The test has no such socket.") };
     }
 

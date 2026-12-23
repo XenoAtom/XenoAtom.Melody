@@ -35,7 +35,7 @@ public sealed class SystemInstallerTests
         // The stick runs its copy B, after an update.
         byte[] os = new byte[(3 << 20) + 4096], kernel = new byte[(1 << 20) + 100], initramfs = new byte[5000];
         foreach (byte[] content in (byte[][])[os, kernel, initramfs]) Random.Shared.NextBytes(content);
-        var image = new SystemImageInfo(1, "1.0", "os-7", RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64", "quiet", SystemImageFile.FromBytes(os), SystemImageFile.FromBytes(kernel), SystemImageFile.FromBytes(initramfs));
+        var image = new SystemImageInfo(1, "1.0", "os-7", SystemImageInfo.CurrentArchitecture, "quiet", SystemImageFile.FromBytes(os), SystemImageFile.FromBytes(kernel), SystemImageFile.FromBytes(initramfs));
         File.WriteAllBytes(Path.Combine(_root, "running-os-b"), [.. os, .. new byte[1000]]);
         Write("stick/melody/b/vmlinuz", kernel);
         Write("stick/melody/b/initramfs.cpio.zst", initramfs);

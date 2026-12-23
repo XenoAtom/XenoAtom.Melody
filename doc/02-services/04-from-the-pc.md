@@ -214,7 +214,7 @@ dev-1b2c55b8 was ready after 1.41 s.
 dev-1b2c55b8 is deployed.
 ```
 
-It builds a new [generation](../01-design/02-boot-and-self-hosting.md#generations-and-recovery) and sends what has changed. The machine does not start again: PID 1 ends the old System and starts the new one. The PC confirms it as soon as all services run. When the new System crashes, is not ready in time, or is not confirmed, the one from before comes back. On a machine with a persistent disk, a new System that has worked for 30 s after that also stays after a restart.
+It builds a new [generation](../01-design/02-boot-and-self-hosting.md#generations-and-recovery) for the processor of the machine, which can be another one than that of the PC, and sends what has changed. The machine does not start again: PID 1 ends the old System and starts the new one. The PC confirms it as soon as all services run. When the new System crashes, is not ready in time, or is not confirmed, the one from before comes back. On a machine with a persistent disk, a new System that has worked for 30 s after that also stays after a restart.
 
 A change of PID 1, of the kernel or of a package of Alpine needs a new image: [`melody update`](05-packages-and-updates.md#a-new-image) brings it onto the machine and restarts it.
 

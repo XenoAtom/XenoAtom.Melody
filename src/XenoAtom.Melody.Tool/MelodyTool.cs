@@ -324,7 +324,7 @@ internal static class MelodyTool
     {
         if (values["folder"] is null == values["system"] is null) throw new MelodyDeviceException("It is not clear what to deploy.", "Give the folder with the output of a build, or '--system' to build System and deploy it.");
         MelodyDevice device = await run.ConnectAsync(); // Before the build, which takes longer.
-        string folder = values["folder"] ?? await SystemBuild.RunAsync(Environment.CurrentDirectory, run.Tell, run.CancellationToken);
+        string folder = values["folder"] ?? await SystemBuild.RunAsync(Environment.CurrentDirectory, device, run.Tell, run.CancellationToken);
         return WriteDeployment(run, await device.DeployAsync(folder, TellDeployment(run), run.CancellationToken));
     }
 

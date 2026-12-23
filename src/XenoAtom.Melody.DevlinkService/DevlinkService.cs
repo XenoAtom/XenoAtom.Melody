@@ -66,7 +66,7 @@ internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy, IN
     public async Task<DeviceInfo> GetDeviceAsync(CancellationToken cancellationToken)
     {
         return new DeviceInfo(_settings.Pairing?.Name ?? Environment.MachineName, GetVersion(), Environment.GetEnvironmentVariable("MELODY_GENERATION") ?? string.Empty, MelodySharedFrameworkInfo.DefaultFrameworkName,
-            Path.GetFileName(_settings.FrameworkFolder), await _assemblies, GetTimeLeft() is { } left ? new DeviceClaim(true, _claim!.Value.Owner, left) : null);
+            Path.GetFileName(_settings.FrameworkFolder), await _assemblies, GetTimeLeft() is { } left ? new DeviceClaim(true, _claim!.Value.Owner, left) : null) { Architecture = _settings.Architecture };
     }
 
     public Task<string[]> GetMissingFilesAsync(string[] hashes, CancellationToken cancellationToken) => Task.Run(() => _files.GetMissing(hashes), cancellationToken);

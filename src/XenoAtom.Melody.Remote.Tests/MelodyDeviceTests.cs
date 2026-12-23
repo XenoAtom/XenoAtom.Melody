@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -311,6 +312,7 @@ public sealed class MelodyDeviceTests
         DeviceInfo info = await devlink.GetDeviceAsync();
         Assert.AreEqual("test-vm", info.Name);
         Assert.AreEqual("1.2.3", info.FrameworkVersion);
+        Assert.AreEqual(RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), info.Architecture);
         Assert.AreSequenceEqual([new DeviceAssembly("Library.dll", Convert.ToHexStringLower(SHA256.HashData("a library"u8)))], info.Assemblies);
 
         Assert.AreEqual(new DeviceClaim(true, "an agent", TimeSpan.FromMinutes(10)), await devlink.ClaimAsync("an agent", 10));

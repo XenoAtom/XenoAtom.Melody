@@ -4,6 +4,8 @@
 
 using System.Diagnostics;
 using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Remote.Tests;
+using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody.Tool.Tests;
 
@@ -30,10 +32,11 @@ public sealed class SystemBuildTests
             Assert.AreEqual("first: dev", await dev.StandardOutput.ReadLineAsync(TestContext.CancellationToken));
             _sources.WriteProgram(CreateProgram("second"));
 
+            await using PairedMachine machine = await PairedMachine.StartAsync();
             var lines = new List<string>();
-            string output = await SystemBuild.RunAsync(Path.Combine(_sources.Root, "src"), line => { lock (lines) lines.Add(line); }, TestContext.CancellationToken);
+            string output = await SystemBuild.RunAsync(Path.Combine(_sources.Root, "src"), machine.Device, line => { lock (lines) lines.Add(line); }, TestContext.CancellationToken);
             Assert.AreEqual(Path.Combine(_sources.Root, "out", "deploy"), output);
-            Assert.AreSequenceEqual([$"second: generation --out {output}"], lines);
+            Assert.AreSequenceEqual([$"second: generation --out {output} --arch {SystemImageInfo.CurrentArchitecture}"], lines);
             Assert.IsFalse(dev.HasExited);
         }
         finally
@@ -43,13 +46,27 @@ public sealed class SystemBuildTests
         }
     }
 
+    /// <summary>A Mac with Apple Silicon can have a real machine with an x64 processor, and its builder makes a System for the Mac unless somebody says it.</summary>
+    [TestMethod]
+    [Timeout(120_000, CooperativeCancellation = true)]
+    public async Task System_IsBuilt_ForTheProcessorOfTheMachine()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync();
+        machine.Architecture = SystemImageInfo.CurrentArchitecture == "x64" ? "arm64" : "x64";
+        await machine.RestartAsync();
+        var lines = new List<string>();
+        string output = await SystemBuild.RunAsync(_sources.Root, machine.Device, line => { lock (lines) lines.Add(line); }, TestContext.CancellationToken);
+        Assert.AreSequenceEqual([$"first: generation --out {output} --arch {machine.Architecture}"], lines);
+    }
+
     [TestMethod]
     [Timeout(120_000, CooperativeCancellation = true)]
     public async Task ErrorOfTheBuild_IsTold()
     {
+        await using PairedMachine machine = await PairedMachine.StartAsync();
         _sources.WriteProgram("#warning Not this one\nint number = \"text\";\nreturn number + missing;\n");
         var told = new List<string>();
-        MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => SystemBuild.RunAsync(_sources.Root, line => { lock (told) told.Add(line); }, TestContext.CancellationToken));
+        MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => SystemBuild.RunAsync(_sources.Root, machine.Device, line => { lock (told) told.Add(line); }, TestContext.CancellationToken));
         Assert.IsFalse(told.Any(static line => line.Contains("error CS")), "The person at the PC would read each error twice.");
         string[] lines = exception.Message.Split('\n');
         Assert.HasCount(3, lines, exception.Message);
@@ -62,8 +79,9 @@ public sealed class SystemBuildTests
     [Timeout(120_000, CooperativeCancellation = true)]
     public async Task ErrorOfTheBuilder_IsTold()
     {
+        await using PairedMachine machine = await PairedMachine.StartAsync();
         _sources.WriteProgram("Console.WriteLine(\"Builds.\");\nConsole.Error.WriteLine(\"The image has a mistake.\");\nreturn 1;\n");
-        MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => SystemBuild.RunAsync(_sources.Root, static _ => { }, TestContext.CancellationToken));
+        MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => SystemBuild.RunAsync(_sources.Root, machine.Device, static _ => { }, TestContext.CancellationToken));
         Assert.Contains("The image has a mistake.", exception.Message);
     }
 

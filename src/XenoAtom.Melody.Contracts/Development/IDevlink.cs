@@ -87,7 +87,12 @@ public interface IDevlink
 /// <param name="FrameworkVersion">Its version.</param>
 /// <param name="Assemblies">Its assemblies. A program brings only others, and those that differ.</param>
 /// <param name="Claim">Who works with the machine now, or <see langword="null"/>. <see cref="DeviceClaim.IsGranted"/> is always <see langword="true"/> here: this call does not know who asks.</param>
-public sealed record DeviceInfo(string Name, string Version, string Generation, string Framework, string FrameworkVersion, DeviceAssembly[] Assemblies, DeviceClaim? Claim);
+public sealed record DeviceInfo(string Name, string Version, string Generation, string Framework, string FrameworkVersion, DeviceAssembly[] Assemblies, DeviceClaim? Claim)
+{
+    /// <summary>Gets the architecture for which a System or an image has to be built, <c>x64</c> or <c>arm64</c>, or <see langword="null"/> from an older version of Melody.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Architecture { get; init; }
+}
 
 /// <summary>An assembly of the shared framework.</summary>
 /// <param name="File">The name of its file.</param>

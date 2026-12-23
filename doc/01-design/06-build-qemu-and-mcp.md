@@ -18,7 +18,7 @@ Run ordinary solution commands from `src` (or pass `src/XenoAtom.Melody.slnx`) s
 | `dotnet run --project src/XenoAtom.Melody.Builder -- run` | Launch an explicit kernel/initrd or UEFI disk using a typed cross-platform QEMU profile |
 | `dotnet run --project src/XenoAtom.Melody.Builder -- lock --update` / `verify-lock` / `fetch` | Refresh or validate `substrate.lock.json` (root-seeded transitive closure) and populate `.melody-cache/` |
 
-Place global `--offline`, `--arch x86_64|aarch64`, `--lock` and `--cache` options before the command. `dev`, `usb` and `generation` also accept `--arch` after the command name. Its default is the architecture of this computer, which a VM needs for KVM, WHPX or HVF. For `usb` it is `x86_64`, because the drive is for another computer.
+Place global `--offline`, `--arch x86_64|aarch64`, `--lock` and `--cache` options before the command. `dev`, `usb` and `generation` also accept `--arch` after the command name. Its default is the architecture of this computer, which a VM needs for KVM, WHPX or HVF. For `usb` it is `x86_64`, because the drive is for another computer. `melody deploy --system` and `melody update` pass that of the machine.
 
 `dev`, `generation` and `usb --pairing` build the services of `XenoAtom.Melody.Image.Development`, which this PC can reach. `usb` without a pairing and `build --with-managed-os` build those of `XenoAtom.Melody.Image`, which has no such door. `--image-project <project>` builds those of [another image](../02-services/02-service-manager.md#the-services-of-an-image). It cannot be used with `--no-build`, which starts what is there.
 

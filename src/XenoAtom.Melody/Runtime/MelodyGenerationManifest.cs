@@ -48,6 +48,9 @@ public sealed class MelodyGenerationManifest
     /// <summary>Gets or sets the exact immutable shared framework version (for example <c>0.1.0-g1a2b3c4d</c>).</summary>
     public required string FrameworkVersion { get; set; }
 
+    /// <summary>Gets or sets the architecture for which the generation was built, <c>x64</c> or <c>arm64</c>, or <see langword="null"/> when an older builder has made it.</summary>
+    public string? Architecture { get; set; }
+
     /// <summary>Gets or sets the SHA-256 digests (lowercase hex) of every file inside the generation directory (excluding this manifest).</summary>
     public Dictionary<string, string> Files { get; set; } = new(StringComparer.Ordinal);
 

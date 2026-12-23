@@ -50,7 +50,7 @@ Done: install sample.clock 1.2.0.
 
 ### A New Image
 
-`melody update` in the sources of Melody builds the image, with the drivers of real machines when the image that runs there has them (`hasHardware` in `image.json`). `melody update <folder>` takes the output folder of the builder instead, such as `out/usb-x86_64`. The image needs a [signature](../01-design/06-build-qemu-and-mcp.md#signing-an-image), except on a development image.
+`melody update` in the sources of Melody builds the image for the processor of the machine, x64 or ARM64, and with the drivers of real machines when the image that runs there has them (`hasHardware` in `image.json`). `melody update <folder>` takes the output folder of the builder instead, such as `out/usb-x86_64`. The image needs a [signature](../01-design/06-build-qemu-and-mcp.md#signing-an-image), except on a development image.
 
 ```mermaid
 sequenceDiagram

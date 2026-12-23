@@ -12,6 +12,7 @@ using ModelContextProtocol.Server;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Remote;
 using XenoAtom.Melody.Remote.Tests;
+using XenoAtom.Melody.Storage;
 using XenoAtom.Melody.Tool.Mcp;
 
 namespace XenoAtom.Melody.Tool.Tests;
@@ -138,9 +139,10 @@ public sealed partial class MelodyMcpTests
         await using Agent agent = await Agent.StartAsync();
         string image = FakeUpdate.CreateImage(home.Machine.Folder), calls = Path.Combine(home.Machine.Folder, "calls.txt");
         using var sources = new FakeSources($$""""
-            File.AppendAllText("""{{calls}}""", string.Join(' ', args[..2]) + (args.Contains("--hardware") ? " --hardware" : "") + "\n");
-            string output = Directory.CreateDirectory(args[Array.IndexOf(args, "--out") + 1]).FullName;
-            foreach (string file in Directory.GetFiles("""{{image}}""")) File.Copy(file, Path.Combine(output, Path.GetFileName(file)));
+            int index = Array.IndexOf(args, "--out");
+            File.AppendAllText("""{{calls}}""", string.Join(' ', args.Where((_, i) => i != index + 1)) + "\n");
+            string output = Directory.CreateDirectory(args[index + 1]).FullName;
+            foreach (string file in Directory.GetFiles("""{{image}}""")) File.Copy(file, Path.Combine(output, Path.GetFileName(file)), overwrite: true);
             """");
         Dictionary<string, object?> arguments = new() { ["folder"] = Path.Combine(sources.Root, "src"), ["build"] = true };
         JsonElement error = await agent.CallAsync("image_deploy", arguments, isError: true);
@@ -153,9 +155,13 @@ public sealed partial class MelodyMcpTests
         await home.Update.Restarted;
 
         home.Update.System = FakeUpdate.FirstImage with { Copies = [new SystemVersion("A", true, "0.1.0", "os-1") { HasHardware = true }, FakeUpdate.FirstImage.Copies[1]] };
+        home.Machine.Architecture = "arm64"; // It tells it after the restart of this update.
         await agent.CallAsync("image_deploy", arguments);
         await home.Update.Restarted;
-        Assert.AreSequenceEqual(["dev --no-run", "dev --no-run --hardware"], File.ReadAllLines(calls));
+        await agent.CallAsync("image_deploy", arguments);
+        await home.Update.Restarted;
+        string first = $"dev --no-run --out --arch {SystemImageInfo.CurrentArchitecture}";
+        Assert.AreSequenceEqual([first, $"{first} --hardware", "dev --no-run --out --arch arm64"], File.ReadAllLines(calls));
     }
 
     [TestMethod]

@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Remote;
 using XenoAtom.Melody.Services.Devlink;
@@ -13,32 +14,35 @@ internal static class SystemBuild
 {
     /// <summary>Builds System and the services of the image with the builder command <c>generation</c>.</summary>
     /// <param name="folder">A folder in the sources.</param>
+    /// <param name="device">The machine that gets it. It can have another architecture than this PC.</param>
     /// <param name="tell">Gets each line that the build writes, except its errors, which are in the exception.</param>
     /// <param name="cancellationToken">Ends the build.</param>
     /// <returns>The folder to deploy.</returns>
     /// <exception cref="MelodyDeviceException">There are no sources, or the build has failed.</exception>
-    public static async Task<string> RunAsync(string folder, Action<string> tell, CancellationToken cancellationToken)
+    /// <exception cref="JsonRpcException">The machine does not answer.</exception>
+    public static async Task<string> RunAsync(string folder, MelodyDevice device, Action<string> tell, CancellationToken cancellationToken)
     {
         string root = FindRoot(folder, "generation");
         string output = Path.Combine(root, "out", "deploy");
-        await RunBuilderAsync(root, ["generation", "--out", output], tell, "System was not built. The machine runs as before.", "Correct the errors, and deploy it again.", cancellationToken);
+        await RunBuilderAsync(root, ["generation", "--out", output, .. await GetArchitectureAsync(device, cancellationToken)], tell, "System was not built. The machine runs as before.", "Correct the errors, and deploy it again.", cancellationToken);
         return output;
     }
 
     /// <summary>Builds a whole image with the builder command <c>dev</c>, for the machine that gets it.</summary>
     /// <param name="folder">A folder in the sources.</param>
-    /// <param name="device">The machine. Its image tells whether it needs the drivers of real machines.</param>
+    /// <param name="device">The machine. It tells its architecture, and its image whether it needs the drivers of real machines.</param>
     /// <param name="tell">Gets each line that the build writes, except its errors, which are in the exception.</param>
     /// <param name="cancellationToken">Ends the build.</param>
     /// <returns>The folder with the image.</returns>
     /// <exception cref="MelodyDeviceException">There are no sources, the build has failed, or the machine has no copies of the system.</exception>
+    /// <exception cref="JsonRpcException">The machine does not answer.</exception>
     public static async Task<string> BuildImageAsync(string folder, MelodyDevice device, Action<string> tell, CancellationToken cancellationToken)
     {
         string root = FindRoot(folder, "dev --no-run");
         SystemVersions system = await device.GetSystemAsync(cancellationToken);
         bool hasHardware = Array.Exists(system.Copies, copy => copy.Copy == system.Running && copy.HasHardware);
         string output = Path.Combine(root, "out", hasHardware ? "update-hardware" : "update");
-        await RunBuilderAsync(root, ["dev", "--no-run", "--out", output, .. (string[])(hasHardware ? ["--hardware"] : [])], tell, "The image was not built. The machine runs as before.", "Correct the errors, and update it again.", cancellationToken);
+        await RunBuilderAsync(root, ["dev", "--no-run", "--out", output, .. await GetArchitectureAsync(device, cancellationToken), .. (string[])(hasHardware ? ["--hardware"] : [])], tell, "The image was not built. The machine runs as before.", "Correct the errors, and update it again.", cancellationToken);
         return output;
     }
 
@@ -71,6 +75,10 @@ internal static class SystemBuild
             File.Delete(newFile);
         }
     }
+
+    // An older version of Melody does not tell it. The builder then takes the architecture of this PC, which a VM has.
+    private static async Task<string[]> GetArchitectureAsync(MelodyDevice device, CancellationToken cancellationToken) =>
+        (await device.Open<IDevlink>().GetDeviceAsync(cancellationToken)).Architecture is { } architecture ? ["--arch", architecture] : [];
 
     // The builder has a folder of its own here: the one that runs the machine locks its files on Windows.
     private static Task RunBuilderAsync(string root, string[] arguments, Action<string> tell, string failure, string nextStep, CancellationToken cancellationToken) =>

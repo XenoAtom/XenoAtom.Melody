@@ -3,7 +3,6 @@
 // See license.txt file in the project root for full license information.
 
 using System.Buffers;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -40,8 +39,8 @@ internal sealed class SystemCopyWriter(EspVolume esp, char copy, Action? afterCh
     public FileStream Open(SystemImageInfo image, string osDevicePath)
     {
         _ = SystemDiskLayout.CreateBootConfig(copy, image.CommandLine);
-        string architecture = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
-        if (image.Architecture != architecture) throw new InvalidDataException($"This version of the system is for {image.Architecture}, and this machine is {architecture}.");
+        if (image.Architecture != SystemImageInfo.CurrentArchitecture)
+            throw new InvalidDataException($"This version of the system is for {image.Architecture}, and this machine is {SystemImageInfo.CurrentArchitecture}.");
 
         FileStream partition = OpenPartition(osDevicePath, out long partitionSize);
         try
