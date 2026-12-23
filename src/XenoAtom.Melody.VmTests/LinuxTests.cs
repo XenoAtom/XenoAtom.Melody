@@ -17,6 +17,7 @@ public sealed partial class LinuxTests : VmTest
     private static readonly string[] AcceptedReasons =
     [
         "This kernel has CLONE_PIDFD_AUTOKILL.",
+        "This machine has a UEFI firmware, and its boot menu stays as it is.",
     ];
 
     [TestMethod]
