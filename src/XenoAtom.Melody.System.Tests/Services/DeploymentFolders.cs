@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Services;
 using XenoAtom.Melody.SystemHost;
 
 namespace XenoAtom.Melody.System.Tests;
@@ -64,7 +65,7 @@ internal sealed class DeploymentFolders : IDisposable
     }
 
     /// <summary>Describes a generation, and stores its files.</summary>
-    internal DeploymentRequest CreateGeneration(string id, string version, string code = "code", Action<MelodyGenerationManifest>? change = null)
+    internal DeploymentRequest CreateGeneration(string id, string version, string code = "code", Action<MelodyGenerationManifest>? change = null, string? plan = null)
     {
         DeployedFile system = Store("XenoAtom.Melody.System.dll", $"{code} {id}"), service = Store("services/a/a.dll", "service"), framework = Store("XenoAtom.Melody.dll", $"framework {version}");
         var manifest = new MelodyGenerationManifest
@@ -76,11 +77,17 @@ internal sealed class DeploymentFolders : IDisposable
             Files = new() { [system.Path] = system.Sha256, [service.Path] = service.Sha256 },
             FrameworkAssemblies = new() { [framework.Path] = framework.Sha256 },
         };
+        DeployedFile[] others = [];
+        if (plan is not null)
+        {
+            others = [Store(BootPlan.FileName, plan)];
+            manifest.Files[BootPlan.FileName] = others[0].Sha256;
+        }
         change?.Invoke(manifest);
         DeployedFile description = Store(MelodySharedFrameworkInfo.GenerationManifestFileName, JsonSerializer.Serialize(manifest, MelodyAppManifestJsonContext.Default.MelodyGenerationManifest));
         return new DeploymentRequest(DeploymentKind.Generation, id,
         [
-            .. new[] { system, service, description }.Select(file => file with { Path = $"bin/gen-{id}/{file.Path}" }),
+            .. others.Concat([system, service, description]).Select(file => file with { Path = $"bin/gen-{id}/{file.Path}" }),
             framework with { Path = $"shared/XenoAtom.Melody.App/{version}/{framework.Path}" },
         ], "the test");
     }

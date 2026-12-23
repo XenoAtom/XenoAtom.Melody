@@ -238,6 +238,28 @@ public sealed class DeploymentGenerationTests
     }
 
     [TestMethod]
+    [DataRow("{\"format\":1}", false)]
+    [DataRow("{\"format\":1,\"development\":false}", false)]
+    [DataRow("[]", false)]
+    [DataRow("{", false)]
+    [DataRow("{\"format\":2,\"development\":true,\"unknown\":1}", true)]
+    public async Task GenerationWithoutTheAccessOfThePc_IsRefused(string plan, bool isForDevelopment)
+    {
+        // It would have nobody who asks the PC, and so it would stay for ever.
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        int number = await machine.Developer.StartAsync(_folders.CreateGeneration("new", "0.1.0-g2", plan: plan));
+        if (isForDevelopment)
+        {
+            await machine.UntilAsync(number, "starting");
+            CollectionAssert.AreEqual(new[] { "new" }, machine.Started, "Only the new System has to know the rest of the file.");
+            return;
+        }
+        await machine.AssertUndoneAsync(number, "[assembly: DevelopmentImage]");
+        Assert.IsEmpty(machine.Started);
+        Assert.IsFalse(Directory.Exists($"{_folders.Melody}/bin/gen-new"));
+    }
+
+    [TestMethod]
     public async Task RecordThatCannotBeWritten_KeepsTheOldSystem()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);

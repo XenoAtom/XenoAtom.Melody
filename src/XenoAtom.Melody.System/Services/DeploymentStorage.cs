@@ -3,11 +3,13 @@
 // See license.txt file in the project root for full license information.
 
 using System.Security.Cryptography;
+using System.Text.Json;
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.SystemHost;
 
@@ -134,7 +136,11 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
 
         // First the generation, because its manifest tells what the framework has to be.
         await StageAsync(stagedGeneration, Select(files, binPrefix), open);
-        MelodyGenerationManifest manifest = await Task.Run(() => ReadManifest(stagedGeneration, id, version, Select(files, binPrefix)));
+        MelodyGenerationManifest manifest = await Task.Run(() =>
+        {
+            CheckIsForDevelopment(stagedGeneration, id);
+            return ReadManifest(stagedGeneration, id, version, Select(files, binPrefix));
+        });
 
         // A version of the image is the one that runs, whatever else has the same name.
         bool isInImage = Directory.Exists(Path.Combine(imageFrameworks, MelodySharedFrameworkInfo.DefaultFrameworkName, version));
@@ -172,6 +178,28 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
 
     private static DeployedFile[] Select(DeployedFile[] files, string prefix) =>
         [.. files.Where(file => file.Path.StartsWith(prefix, StringComparison.Ordinal)).Select(file => file with { Path = file.Path[prefix.Length..] })];
+
+    /// <summary>Refuses the generation of an image without deployments: nobody there would ask the PC, so it would stay, and the PC would never reach the machine again.</summary>
+    /// <remarks>It reads nothing else of the boot plan, whose format can be one that only the new System knows. A generation without a boot plan runs the services of the image.</remarks>
+    private static void CheckIsForDevelopment(string folder, string id)
+    {
+        string path = Path.Combine(folder, BootPlan.FileName);
+        if (!File.Exists(path) || IsForDevelopment(File.ReadAllBytes(path))) return;
+        throw new InvalidDataException($"The generation '{id}' is not for development, so no PC could reach the machine any more. Build it from an image project with [assembly: DevelopmentImage].");
+
+        static bool IsForDevelopment(byte[] plan)
+        {
+            try
+            {
+                using JsonDocument document = JsonDocument.Parse(plan);
+                return document.RootElement is { ValueKind: JsonValueKind.Object } root && root.TryGetProperty("development", out JsonElement value) && value.ValueKind == JsonValueKind.True;
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+        }
+    }
 
     /// <summary>Reads the manifest of a generation, and checks that it knows each file. Nobody would ever notice a changed file that it does not know.</summary>
     private static MelodyGenerationManifest ReadManifest(string folder, string id, string version, DeployedFile[] files)
