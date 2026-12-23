@@ -124,7 +124,9 @@ public sealed class SwapchainTests
                 }
                 await screen.Display.RestartAsync();
             }
-            Assert.AreEqual(1, screen.Display.OpenCount);
+
+            // The display disposes the surface of an ended connection a moment later.
+            await screen.Display.WaitForAsync(() => screen.Display.OpenCount == 1);
             await screen.Display.WaitForAsync(() => screen.Display.Surface!.AttachCount == 1);
 
             // Three images of the app and the same ones of the display.
@@ -199,8 +201,17 @@ public sealed class SwapchainTests
 
     private static GraphicsDevice CreateDevice(AppSurface surface)
     {
+        // A machine can have no Vulkan, or only its loader. The run on Melody's kernel accepts neither.
         if (!System.Runtime.InteropServices.NativeLibrary.TryLoad("libvulkan.so.1", out _)) Assert.Inconclusive("Needs Vulkan.");
-        return AppGraphics.CreateDevice(surface);
+        try
+        {
+            return AppGraphics.CreateDevice(surface);
+        }
+        catch (GraphicsException exception) when (exception.Message.Contains("VK_ERROR_INCOMPATIBLE_DRIVER", StringComparison.Ordinal))
+        {
+            Assert.Inconclusive("Needs a driver of Vulkan.");
+            throw;
+        }
     }
 
     private static async Task WaitForResizeAsync(AppSurface surface)
