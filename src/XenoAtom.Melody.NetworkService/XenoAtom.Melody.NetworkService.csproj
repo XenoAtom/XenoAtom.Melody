@@ -6,6 +6,8 @@
     <TargetFramework>net11.0</TargetFramework>
     <OutputType>MelodyService</OutputType>
     <IsPackable>false</IsPackable>
+    <!-- It has almost nothing to collect, so it needs no thread for the garbage collector. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
   </PropertyGroup>
 
   <ItemGroup>

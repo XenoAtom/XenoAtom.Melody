@@ -4,6 +4,7 @@
 
 using System.Diagnostics;
 using System.Reflection;
+using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -16,6 +17,17 @@ namespace XenoAtom.Melody.Sdk.Tests;
 [TestClass]
 public sealed class ManifestBuildTests
 {
+    [TestMethod]
+    public void Service_KeepsTheConcurrentGarbageCollector()
+    {
+        string manifest = typeof(ManifestBuildTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(static attribute => attribute.Key == "ClockManifest").Value!;
+        JsonNode settings = JsonNode.Parse(File.ReadAllText(Path.Combine(Path.GetDirectoryName(manifest)!, "Clock.Service.runtimeconfig.json")))!["runtimeOptions"]!["configProperties"]!;
+        Assert.IsFalse((bool)settings["System.Runtime.TieredPGO"]!, "The other settings of the SDK are there.");
+
+        // .NET turns it on when nothing is set. Without it, a full collection stops the service.
+        Assert.IsTrue((bool?)settings["System.GC.Concurrent"] ?? true);
+    }
+
     [TestMethod]
     public async Task VersionChange_UpdatesTheManifestWithoutRecompiling()
     {

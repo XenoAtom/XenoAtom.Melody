@@ -6,6 +6,8 @@
     <OutputType>MelodyService</OutputType>
     <IsPackable>false</IsPackable>
     <Description>Sets the clock of the machine from the network</Description>
+    <!-- It has almost nothing to collect, so it needs no thread for the garbage collector. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
   </PropertyGroup>
 
   <ItemGroup>

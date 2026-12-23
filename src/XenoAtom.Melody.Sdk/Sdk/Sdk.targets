@@ -4,8 +4,10 @@
     <IsMelodyService Condition="'$(OutputType)' == 'MelodyService'">true</IsMelodyService>
     <HasServiceManifest>true</HasServiceManifest>
     <OutputType>Exe</OutputType>
-    <!-- Many services share one machine, and each one has little to do: less memory and a faster start count more than the highest throughput. -->
-    <ConcurrentGarbageCollection Condition="'$(ConcurrentGarbageCollection)' == ''">false</ConcurrentGarbageCollection>
+    <!--
+      Many services share one machine, and each one has little to do: less memory and a faster start count more than the highest throughput.
+      The concurrent garbage collector stays on, because a full collection without it stops the service for many milliseconds.
+    -->
     <TieredPGO Condition="'$(TieredPGO)' == ''">false</TieredPGO>
     <EventSourceSupport Condition="'$(EventSourceSupport)' == ''">false</EventSourceSupport>
     <InvariantGlobalization Condition="'$(InvariantGlobalization)' == ''">true</InvariantGlobalization>
