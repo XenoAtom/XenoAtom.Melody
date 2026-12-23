@@ -147,6 +147,23 @@ public sealed class DeviceManager : IDisposable
     }
 
     /// <summary>
+    /// Takes over the devices that are already there from another process: applies the rights and symlinks of their nodes, and
+    /// removes the symlinks to devices that went away meanwhile. It loads no driver before <see cref="ReloadModulesAndColdplug"/>,
+    /// and leaves the base of <c>/dev</c> to PID 1. The <see cref="UeventMonitor"/> has its socket already.
+    /// </summary>
+    internal void TakeOver(string sysfsRoot, string devRoot)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        _sysfsRoot = sysfsRoot;
+        _devRoot = devRoot;
+        lock (_hotplugLock)
+        {
+            ApplySysfsState(new ColdplugPass());
+            _policyApplier.RemoveOtherSymlinks(devRoot);
+        }
+    }
+
+    /// <summary>
     /// Reloads the <see cref="KernelModuleDatabase"/> after the OS image, which can hold more
     /// modules than the initramfs and their <c>/lib/firmware</c>, became the root, and runs a fresh multi-wave sysfs coldplug pass so
     /// firmware-dependent drivers (such as bare-metal GPU modules <c>amdgpu</c>, <c>i915</c>, <c>xe</c>, and
@@ -270,7 +287,8 @@ public sealed class DeviceManager : IDisposable
     private int? ApplyNodePolicy(DeviceNodeInfo node)
     {
         if (_policyApplier.ApplyDevice(node, _sysfsRoot, _devRoot) is not { } applied) return null;
-        if (applied.AttributeResult.IsError && applied.AttributeResult.Error != LinuxError.NoSuchFileOrDirectory)
+        // In the sandbox of a service, some nodes such as /dev/null are read-only mounts. PID 1 has set their rights.
+        if (applied.AttributeResult.IsError && applied.AttributeResult.Error != LinuxError.NoSuchFileOrDirectory && applied.AttributeResult.Error != LinuxError.ReadOnlyFileSystem)
         {
             Log.Warn($"Failed to apply /dev policy to '/dev/{node.DevName}': {applied.AttributeResult.Error}");
         }

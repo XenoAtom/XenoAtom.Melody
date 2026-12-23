@@ -21,7 +21,7 @@ public sealed class HotplugLossTests
     [TestMethod]
     public void EmptyDrain_ReportsNoLoss()
     {
-        var kernel = new FakeKernel();
+        var kernel = new FakeUeventKernel();
         using var monitor = kernel.CreateMonitor(out List<LinuxError> losses);
 
         Assert.AreEqual(0, monitor.PollPendingEvents());
@@ -35,7 +35,7 @@ public sealed class HotplugLossTests
     [TestMethod]
     public void Overrun_IsReportedOnceAfterTheQueueWasReadEmpty()
     {
-        var kernel = new FakeKernel();
+        var kernel = new FakeUeventKernel();
         using var monitor = kernel.CreateMonitor(out List<LinuxError> losses);
         int waitingAtLoss = -1;
         int devicesAtLoss = -1;
@@ -60,7 +60,7 @@ public sealed class HotplugLossTests
     [TestMethod]
     public void TruncatedMessage_IsALossAndTheNextMessageIsRead()
     {
-        var kernel = new FakeKernel();
+        var kernel = new FakeUeventKernel();
         using var monitor = kernel.CreateMonitor(out List<LinuxError> losses);
 
         kernel.SendTooLong();
@@ -73,7 +73,7 @@ public sealed class HotplugLossTests
     [TestMethod]
     public void UnreadableMessage_IsALossOnlyWhenTheKernelSentIt()
     {
-        var kernel = new FakeKernel();
+        var kernel = new FakeUeventKernel();
         using var monitor = kernel.CreateMonitor(out List<LinuxError> losses);
 
         kernel.Send([1, 2, 3], senderPid: 42);
@@ -89,7 +89,7 @@ public sealed class HotplugLossTests
     [TestMethod]
     public void BrokenSocket_EndsTheDrainAndKeepsAskingForSysfs()
     {
-        var kernel = new FakeKernel();
+        var kernel = new FakeUeventKernel();
         using var monitor = kernel.CreateMonitor(out List<LinuxError> losses);
 
         kernel.Fail(LinuxError.BadFileDescriptor);
@@ -106,7 +106,7 @@ public sealed class HotplugLossTests
     [TestMethod]
     public void Monitor_CannotPollOrSubscribeAfterDisposal()
     {
-        var kernel = new FakeKernel();
+        var kernel = new FakeUeventKernel();
         var monitor = kernel.CreateMonitor(out _);
         monitor.Dispose();
         monitor.Dispose();
@@ -118,7 +118,7 @@ public sealed class HotplugLossTests
     [TestMethod]
     public void SteadyFlood_EndsEachPollAndAsksForSysfsAtMostOncePerInterval()
     {
-        var kernel = new FakeKernel { Flood = true };
+        var kernel = new FakeUeventKernel { Flood = true };
         using var monitor = kernel.CreateMonitor(out List<LinuxError> losses);
 
         // The queue never gets empty: a poll ends by itself and the loss stays pending.
@@ -153,7 +153,7 @@ public sealed class HotplugLossTests
     [TestMethod]
     public void DrainTimeLimit_SpreadsAFullQueueOverPollsAndAsksForSysfsOnce()
     {
-        var kernel = new FakeKernel { ReceiveTime = TimeSpan.FromMilliseconds(1) };
+        var kernel = new FakeUeventKernel { ReceiveTime = TimeSpan.FromMilliseconds(1) };
         var losses = new List<LinuxError>();
         using var monitor = new UeventMonitor(kernel.Receive, kernel.Time) { DrainTimeLimit = TimeSpan.FromMilliseconds(4) };
         monitor.EventsLost += losses.Add;
@@ -175,7 +175,7 @@ public sealed class HotplugLossTests
     [TestMethod]
     public void DrainTimeLimit_BoundsEveryPollOfASteadyFlood()
     {
-        var kernel = new FakeKernel { Flood = true, ReceiveTime = TimeSpan.FromMilliseconds(1) };
+        var kernel = new FakeUeventKernel { Flood = true, ReceiveTime = TimeSpan.FromMilliseconds(1) };
         var losses = new List<LinuxError>();
         using var monitor = new UeventMonitor(kernel.Receive, kernel.Time) { DrainTimeLimit = TimeSpan.FromMilliseconds(4) };
         monitor.EventsLost += losses.Add;
@@ -195,7 +195,7 @@ public sealed class HotplugLossTests
     public void Snapshot_RemovesFirstAndKeepsWhatDidNotChange()
     {
         using var sysfs = new FakeSysfs();
-        var kernel = new FakeKernel();
+        var kernel = new FakeUeventKernel();
         using var monitor = kernel.CreateMonitor(out _);
         sysfs.AddDevice("input", "kept", "input/event1", 13, 65);
         sysfs.AddDevice("input", "replaced", "input/event2", 13, 66);
@@ -231,7 +231,7 @@ public sealed class HotplugLossTests
     public void Snapshot_WinsOverEarlierMessagesAndLeavesTheirSequence()
     {
         using var sysfs = new FakeSysfs();
-        var kernel = new FakeKernel();
+        var kernel = new FakeUeventKernel();
         using var monitor = kernel.CreateMonitor(out _);
         kernel.Send("add", "/class/input/event1", "input/event1", 13, 65, subsystem: "other");
         monitor.PollPendingEvents();
@@ -250,7 +250,7 @@ public sealed class HotplugLossTests
     public void Input_ADeviceKeepsItsReaderWhenItTookANameDuringTheScan(bool lostRemove)
     {
         using var sysfs = new FakeSysfs();
-        var kernel = new FakeKernel();
+        var kernel = new FakeUeventKernel();
         using var monitor = new UeventMonitor(kernel.Receive, kernel.Time) { SubsystemFilter = "input" };
         var opened = new List<string>();
         using var input = new InputManager(path => { opened.Add(path); return new EvdevReader(path); });
@@ -275,7 +275,7 @@ public sealed class HotplugLossTests
     public void DeviceManager_ReappliesPolicyToAReusedInputName(bool lostRemove)
     {
         using var sysfs = new FakeSysfs();
-        var kernel = new FakeKernel();
+        var kernel = new FakeUeventKernel();
         var applied = new List<(uint Mode, uint Group)>();
         var applier = new DeviceNodePolicyApplier((_, mode, _, gid) =>
         {
@@ -298,7 +298,7 @@ public sealed class HotplugLossTests
         }
     }
 
-    private static int ReplaceInputDevice(FakeSysfs sysfs, FakeKernel kernel, Func<int> poll, bool lostRemove)
+    private static int ReplaceInputDevice(FakeSysfs sysfs, FakeUeventKernel kernel, Func<int> poll, bool lostRemove)
     {
         sysfs.AddDevice("input", "new", "input/event1", 13, 65);
         kernel.Fail(LinuxError.NoBufferSpace);
@@ -322,7 +322,7 @@ public sealed class HotplugLossTests
     public void DeviceManager_TracksBusDevicesWithoutANode()
     {
         using var sysfs = new FakeSysfs();
-        var kernel = new FakeKernel();
+        var kernel = new FakeUeventKernel();
         var applier = new DeviceNodePolicyApplier((_, _, _, _) => LinuxResult.Success);
         using var manager = new DeviceManager(new ModuleLoader(_ => LinuxResult.Success), applier, new UeventMonitor(kernel.Receive, kernel.Time));
         manager.InitializeAndColdplug(sysfs.CreateModules(), bootModulesListPath: null, sysfs.Sys, sysfs.Dev, TimeSpan.Zero);
@@ -346,7 +346,7 @@ public sealed class HotplugLossTests
     public void DeviceManager_ReportsLiveLoadsDuringColdplug(bool fail)
     {
         using var sysfs = new FakeSysfs();
-        var kernel = new FakeKernel();
+        var kernel = new FakeUeventKernel();
         var loader = new ModuleLoader(_ => fail ? LinuxError.PermissionDenied : LinuxResult.Success);
         var applier = new DeviceNodePolicyApplier((_, _, _, _) => LinuxResult.Success);
         using var manager = new DeviceManager(loader, applier, new UeventMonitor(kernel.Receive, kernel.Time));
@@ -363,7 +363,7 @@ public sealed class HotplugLossTests
     public void DeviceManager_LossInsideAWaveCountsItsModuleAndDiscoversTheDriverChild()
     {
         using var sysfs = new FakeSysfs();
-        var kernel = new FakeKernel();
+        var kernel = new FakeUeventKernel();
         sysfs.AddDevice("input", "event1", "input/event1", 13, 65);
         var loader = new ModuleLoader(_ =>
         {
@@ -389,7 +389,7 @@ public sealed class HotplugLossTests
     public void DeviceManager_ReloadWhileALossIsPendingUsesTheNewDatabaseAndKeepsTheSocket()
     {
         using var sysfs = new FakeSysfs();
-        var kernel = new FakeKernel();
+        var kernel = new FakeUeventKernel();
         using var logs = new TestLog();
         var loaded = new List<string>();
         var loader = new ModuleLoader(path => { loaded.Add(Path.GetFileName(path)); return LinuxResult.Success; });
@@ -422,7 +422,7 @@ public sealed class HotplugLossTests
         sysfs.AddDevice("virtio-ports", "vport0p1", "vport0p1", 249, 1, ("name", "first.port"));
         sysfs.AddDevice("block", "vda", "vda", 254, 0);
 
-        var kernel = new FakeKernel();
+        var kernel = new FakeUeventKernel();
         using var logs = new TestLog();
         var loaded = new List<string>();
         var applied = new List<string>();
@@ -493,76 +493,6 @@ public sealed class HotplugLossTests
     }
 
     private static bool IsLink(string path) => new FileInfo(path).LinkTarget is not null;
-
-    /// <summary>The receive side of the uevent socket: what waits in its queue, in order.</summary>
-    private sealed class FakeKernel
-    {
-        private readonly Queue<(byte[]? Message, LinuxError Error, uint SenderPid)> _queue = new();
-        private int _sequence;
-
-        public ManualTimeProvider Time { get; } = new();
-
-        /// <summary>Gets or sets whether messages are lost and sent faster than they are read.</summary>
-        public bool Flood { get; set; }
-
-        /// <summary>Gets or sets the time that passes while a message is read.</summary>
-        public TimeSpan ReceiveTime { get; set; }
-
-        public int Received { get; private set; }
-
-        public int Waiting => _queue.Count;
-
-        public UeventMonitor CreateMonitor(out List<LinuxError> losses)
-        {
-            var monitor = new UeventMonitor(Receive, Time);
-            var seen = losses = [];
-            monitor.EventsLost += seen.Add;
-            return monitor;
-        }
-
-        public void Send(string action, string devPath, string? devName, int major = 1, int minor = 1, string subsystem = "input")
-        {
-            string node = devName is null ? "" : $"DEVNAME={devName}\0MAJOR={major}\0MINOR={minor}\0";
-            Send(Encoding.UTF8.GetBytes($"{action}@{devPath}\0ACTION={action}\0DEVPATH={devPath}\0SUBSYSTEM={subsystem}\0{node}SEQNUM={++_sequence}\0"));
-        }
-
-        public void Send(byte[] message, uint senderPid = 0) => _queue.Enqueue((message, LinuxError.None, senderPid));
-
-        public void SendTooLong(uint senderPid = 0) => Send(new byte[100_000], senderPid);
-
-        public void Fail(LinuxError error) => _queue.Enqueue((null, error, 0));
-
-        public LinuxResult<int> Receive(Span<byte> buffer, out SockAddrNl sender)
-        {
-            sender = default;
-            Received++;
-            Time.Advance(ReceiveTime);
-            if (Flood)
-            {
-                if (Received % 100 == 1) return LinuxError.NoBufferSpace;
-                Send("change", "/devices/flood", "flood");
-            }
-
-            if (!_queue.TryDequeue(out var next)) return LinuxError.TryAgain;
-            if (next.Message is null) return next.Error;
-            sender.Family = (ushort)SocketDomain.Netlink;
-            sender.Pid = next.SenderPid;
-            if (next.Message.Length > buffer.Length) return LinuxError.MessageTooLong;
-            next.Message.CopyTo(buffer);
-            return LinuxResult<int>.Success(next.Message.Length);
-        }
-    }
-
-    private sealed class ManualTimeProvider : TimeProvider
-    {
-        private long _ticks;
-
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-
-        public override long GetTimestamp() => _ticks;
-
-        public void Advance(TimeSpan time) => _ticks += time.Ticks;
-    }
 
     private sealed class FakeSysfs : IDisposable
     {
