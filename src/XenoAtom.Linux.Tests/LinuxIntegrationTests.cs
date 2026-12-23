@@ -389,6 +389,8 @@ public sealed class LinuxIntegrationTests
             MemFd.AddSeals(lease.Fd, FileSeals.Shrink | FileSeals.Grow).ThrowIfError("F_ADD_SEALS");
             var seals = MemFd.GetSeals(lease.Fd).ThrowIfError("F_GET_SEALS");
             Assert.IsTrue((seals & (FileSeals.Shrink | FileSeals.Grow)) == (FileSeals.Shrink | FileSeals.Grow));
+            LinuxFs.DropCache(lease.Fd).ThrowIfError("fadvise64");
+            Assert.AreEqual(LinuxError.BadFileDescriptor, LinuxFs.DropCache(BorrowedFd.Invalid).Error);
         }
 
         using var epoll = Epoll.Create().ThrowIfError("epoll_create1");
