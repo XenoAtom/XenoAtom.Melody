@@ -437,6 +437,8 @@ public sealed class DeploymentManagerTests
         await machine.GetResultAsync(number);
 
         int removal = await machine.Developer.RemoveAsync(Devlink);
+        Assert.AreEqual((ServiceState.Ready, "2.0.0"), await GetVersionAsync(machine, Devlink), "The answer passes it first.");
+        await machine.Harness.AdvanceAsync(DeploymentManager.AnswerTime.TotalSeconds);
         await machine.UntilAsync(removal, "watching");
         Assert.AreEqual((ServiceState.Ready, "1.0.0"), await GetVersionAsync(machine, Devlink));
         CollectionAssert.AreEqual(new[] { $"{Devlink}/1" }, machine.GetServiceFolders(), "It can still be needed.");
@@ -445,6 +447,7 @@ public sealed class DeploymentManagerTests
         Assert.AreEqual((ServiceState.Ready, "2.0.0"), await GetVersionAsync(machine, Devlink));
 
         removal = await machine.Developer.RemoveAsync(Devlink);
+        await machine.Harness.AdvanceAsync(DeploymentManager.AnswerTime.TotalSeconds);
         await machine.UntilAsync(removal, "watching");
         await machine.Developer.ConfirmAsync(removal);
         await machine.Harness.AdvanceAsync(3);
