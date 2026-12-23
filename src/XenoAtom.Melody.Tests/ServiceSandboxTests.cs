@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Text;
 using XenoAtom.Linux;
+using XenoAtom.Linux.Devices;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
@@ -128,7 +129,7 @@ public sealed class ServiceSandboxTests
             Assert.AreEqual(NotPermitted, service.Ask($"call {LinuxSyscallId.SetHostName} 0 0"));
         }
 
-        using (Service service = Start(new() { Kernel = [KernelRight.SetTime], Devices = [new() { Class = "input" }, new() { Class = "display" }, new() { Class = "gpu" }] }))
+        using (Service service = Start(new() { Kernel = [KernelRight.SetTime], Devices = [new() { Class = "input" }, new() { Class = "display", ReadWrite = true }, new() { Class = "gpu", ReadWrite = true }] }))
         {
             AssertStatus(service, "0000000002000000", "27 97 98"); // Only CAP_SYS_TIME
             Assert.AreEqual($"{Allowed} {Allowed}", service.Ask("set-time"));
@@ -543,10 +544,10 @@ public sealed class ServiceSandboxTests
     }
 
     [TestMethod]
-    public void ServiceWithoutALog_WritesItsErrorsToTheKernelLog()
+    public void LogService_WritesItsErrorsToTheKernelLog()
     {
         string name = Guid.NewGuid().ToString("N");
-        using (Service service = Start(new(), hasLog: false))
+        using (Service service = Start(new(), isLogService: true))
         {
             string[] links = service.Ask("links /proc/self/fd").Split('\n');
             foreach (string link in new[] { "0 /dev/null", "1 /dev/null", "2 /dev/kmsg" }) CollectionAssert.Contains(links, link);
@@ -573,8 +574,13 @@ public sealed class ServiceSandboxTests
         StringAssert.Contains(end, $"System.InvalidOperationException: {name} has ended.");
         StringAssert.Contains(end, "   at XenoAtom.Melody.Tests.");
 
-        // The usual service must not write there.
-        using (Service service = Start(new())) Assert.AreEqual(Allowed, service.Ask($"print {name}: from a stranger"));
+        // Another service must not write there, also not in an image without a log service.
+        foreach (bool hasLog in new[] { true, false })
+        {
+            using Service service = Start(new(), hasLog: hasLog);
+            CollectionAssert.Contains(service.Ask("links /proc/self/fd").Split('\n'), "2 /dev/null");
+            Assert.AreEqual(Allowed, service.Ask($"print {name}: from a stranger"));
+        }
         CollectionAssert.DoesNotContain(ReadKernelLog(), $"{name}: from a stranger");
 
         static string[] ReadKernelLog()
@@ -644,6 +650,7 @@ public sealed class ServiceSandboxTests
                 Assert.AreEqual(Allowed, service.Ask("open /dev/input/before 0"));
                 Assert.AreEqual(NoTerminal, service.Ask("ioctl /dev/input/before"), "The driver gets the call.");
                 Assert.AreEqual(Denied, service.Ask($"open /dev/input/before {WriteOnly}"));
+                Assert.AreEqual(NotPermitted, service.Ask($"ioctl /dev/input/before {Evdev.EviocGrab}"));
 
                 // Plugged in later.
                 MakeDevice("/dev/input/after", 97);
@@ -659,6 +666,7 @@ public sealed class ServiceSandboxTests
             using (Service service = Start(new() { Devices = [new() { Class = "input", ReadWrite = true }] }))
             {
                 Assert.AreEqual(Allowed, service.Ask($"open /dev/input/before {WriteOnly}"));
+                Assert.AreEqual(NoTerminal, service.Ask($"ioctl /dev/input/before {Evdev.EviocGrab}"));
                 Assert.AreEqual(Denied, service.Ask("ioctl /dev/null"), "Only the classes that were granted.");
             }
         }
@@ -678,18 +686,14 @@ public sealed class ServiceSandboxTests
                 Assert.AreEqual(Denied, service.Ask("open /dev/dri/card7 0"));
             }
 
-            using (Service service = Start(new() { Devices = [new() { Class = "gpu" }, new() { Class = "display" }] }))
+            using (Service service = Start(new() { Devices = [new() { Class = "gpu", ReadWrite = true }, new() { Class = "display", ReadWrite = true }] }))
             {
-                foreach (string device in new[] { "/dev/dri/renderD135", "/dev/dri/card7" })
-                {
-                    Assert.AreEqual(Allowed, service.Ask($"open {device} 0"));
-                    Assert.AreEqual(Denied, service.Ask($"open {device} {WriteOnly}"));
-                }
+                foreach (string device in new[] { "/dev/dri/renderD135", "/dev/dri/card7" }) Assert.AreEqual(Allowed, service.Ask($"open {device} 2"));
             }
 
-            // Otherwise the write access to the render nodes would also be one to the cards.
+            // A card that is opened to read also draws and shows pictures.
+            Assert.ThrowsExactly<ArgumentException>(() => Start(new() { Devices = [new() { Class = "gpu" }] }));
             Assert.ThrowsExactly<ArgumentException>(() => Start(new() { Devices = [new() { Class = "gpu", ReadWrite = true }, new() { Class = "display" }] }));
-            Assert.IsFalse(Directory.Exists($"{_cgroups}/{Group}"), "Nothing is left of a start that failed.");
         }
         finally { Shell("rm -f /dev/dri/card7 /dev/dri/renderD135"); }
     }
@@ -717,6 +721,11 @@ public sealed class ServiceSandboxTests
             Assert.AreEqual(Denied, service.Ask($"open {again} 0"), "System has not given it to the group yet.");
             Shell($"chown 0:97 {again} && chmod 660 {again}");
             Assert.AreEqual(Allowed, service.Ask($"open {again} 0"));
+
+            // The driver itself does not ask how the keyboard was opened.
+            const uint SetKeyCode = 0x40084504; // EVIOCSKEYCODE, for all who use the keyboard
+            foreach (uint change in new[] { Evdev.EviocGrab, SetKeyCode }) Assert.AreEqual(NotPermitted, service.Ask($"ioctl {again} {change}"), $"{change:x}");
+            foreach (uint question in new[] { Evdev.EviocGId, Evdev.EviocGBit(0, 8) }) Assert.AreEqual(Allowed, service.Ask($"ioctl {again} {question}"), $"{question:x}");
         }
         finally { Shell("rmmod evdev"); }
     }
@@ -742,7 +751,59 @@ public sealed class ServiceSandboxTests
     }
 
     [TestMethod]
-    public void NextStart_RemovesTheGroupOfThePreviousInstance()
+    public void ServiceStarts_WhenSystemHasMoreOpenFilesThanTheServiceMayHave()
+    {
+        const int Limit = 100;
+        OwnedFd[] open = [.. Enumerable.Range(0, 4 * Limit).Select(static _ => MemFd.Create("open"u8).ThrowIfError())];
+        try
+        {
+            using Service service = Start(new(), limits: new() { MemoryMiB = 128, OpenFiles = Limit });
+            StringAssert.Matches(service.Ask("read /proc/self/limits"), new($@"Max open files +{Limit} +{Limit} "));
+        }
+        finally { foreach (OwnedFd file in open) file.Dispose(); }
+    }
+
+    [TestMethod]
+    public void MemoryThatOutlivesTheProcess_CountsForTheNextOne()
+    {
+        // As a service that gives System a file to keep and starts again: with a new group each time, it would have more than its limit.
+        const int Size = 40;
+        using OwnedFd kept = MemFd.Create("kept"u8).ThrowIfError();
+        using (Service service = Start(new()))
+        {
+            Assert.AreEqual(Allowed, service.Ask($"received-fill {Size}", kept));
+            Assert.IsGreaterThanOrEqualTo(Size, GetShared());
+            service.Process.KillGroup();
+            Assert.IsTrue(service.Process.WaitForExit(s_timeout));
+        }
+        Assert.IsGreaterThanOrEqualTo(Size, GetShared(), "Between two processes.");
+        using (Start(new())) Assert.IsGreaterThanOrEqualTo(Size, GetShared());
+        using (Start(new())) Assert.IsGreaterThanOrEqualTo(Size, GetShared());
+
+        // In MiB.
+        long GetShared() => long.Parse(File.ReadLines($"{_cgroups}/{Group}/memory.stat").Single(static line => line.StartsWith("shmem ", StringComparison.Ordinal))["shmem ".Length..]) >> 20;
+    }
+
+    [TestMethod]
+    public void ProcessThatUsesTooMuchMemory_IsToldFromOthers()
+    {
+        // The group stays, and with it the count of its kernel. Only the end of this process matters.
+        using (Service service = Start(new()))
+        {
+            service.Send("fill 200");
+            Assert.IsTrue(service.Process.WaitForExit(s_timeout));
+            Assert.IsTrue(service.Process.HasUsedAllMemory());
+        }
+        using (Service service = Start(new()))
+        {
+            service.Process.KillGroup();
+            Assert.IsTrue(service.Process.WaitForExit(s_timeout));
+            Assert.IsFalse(service.Process.HasUsedAllMemory());
+        }
+    }
+
+    [TestMethod]
+    public void NextStart_EndsThePreviousInstance()
     {
         using Service previous = Start(new());
         using Service next = Start(new());
@@ -859,7 +920,6 @@ public sealed class ServiceSandboxTests
         try
         {
             Assert.AreEqual(LinuxError.TooManySymbolicLinks, Assert.ThrowsExactly<LinuxException>(() => Start(new(), folder: link)).Error);
-            Assert.IsFalse(Directory.Exists($"{_cgroups}/{Group}"), "A failed start leaves no group.");
         }
         finally { Directory.Delete(link); }
     }
@@ -908,6 +968,37 @@ public sealed class ServiceSandboxTests
         // A directory that anyone can change could be replaced at any time.
         Shell($"rm {_state}/{Id} && chmod 777 {_state}");
         Assert.ThrowsExactly<UnauthorizedAccessException>(() => Start(new() { State = true }));
+    }
+
+    [TestMethod]
+    public void ProviderThatIsKilled_EndsItsConnections()
+    {
+        using Service service = Start(new());
+        (OwnedFd client, OwnedFd provider) = UnixSocket.SocketPair().ThrowIfError();
+        (OwnedFd waitingClient, OwnedFd waitingProvider) = UnixSocket.SocketPair().ThrowIfError();
+        using (client)
+        using (waitingClient)
+        {
+            // The provider has the first connection. The second one is still in its socket when it ends.
+            using (provider) Assert.AreEqual("", service.Ask("list /tmp", provider));
+            Assert.AreEqual("0", service.Ask("hang"));
+            using (waitingProvider) service.Send("list /tmp", waitingProvider);
+            service.ControlOfService.Dispose(); // System has no copy either.
+            Assert.IsFalse(HasEnded(client, TimeSpan.Zero));
+            Assert.IsFalse(HasEnded(waitingClient, TimeSpan.Zero));
+
+            service.Process.KillGroup();
+
+            Assert.IsTrue(HasEnded(client, s_timeout));
+            Assert.IsTrue(HasEnded(waitingClient, s_timeout));
+        }
+
+        static bool HasEnded(OwnedFd socket, TimeSpan timeout)
+        {
+            using FdLease lease = socket.Borrow();
+            Span<PollFd> descriptors = [new PollFd(lease.Fd, PollEvents.None)];
+            return Poll.Wait(descriptors, timeout).ThrowIfError() == 1 && (descriptors[0].ReturnedEvents & PollEvents.HangUp) != 0;
+        }
     }
 
     [TestMethod]
@@ -964,7 +1055,7 @@ public sealed class ServiceSandboxTests
         foreach ((string name, ServiceRequests use) in new (string, ServiceRequests)[]
         {
             ("no rights", new()),
-            ("every right", new() { State = true, Network = new() { Listen = [80] }, Kernel = Enum.GetValues<KernelRight>(), Programs = ["mke2fs", "mkfs.fat"], Devices = [new() { Class = "input" }, new() { Class = "gpu" }] }),
+            ("every right", new() { State = true, Network = new() { Listen = [80] }, Kernel = Enum.GetValues<KernelRight>(), Programs = ["mke2fs", "mkfs.fat"], Devices = [new() { Class = "input" }, new() { Class = "gpu", ReadWrite = true }] }),
         })
         {
             var first = new List<double>();
@@ -991,7 +1082,7 @@ public sealed class ServiceSandboxTests
         }
     }
 
-    private Service Start(ServiceRequests use, uint userId = UserId, string? folder = null, string? entry = null, string group = Group, bool outlivesParent = false, Dictionary<string, string>? environment = null, ResourceLimits? limits = null, bool hasLog = true)
+    private Service Start(ServiceRequests use, uint userId = UserId, string? folder = null, string? entry = null, string group = Group, bool outlivesParent = false, Dictionary<string, string>? environment = null, ResourceLimits? limits = null, bool hasLog = true, bool isLogService = false)
     {
         // The rights of the image, computed as System does it.
         entry ??= "XenoAtom.Melody.Tests.dll";
@@ -1013,8 +1104,8 @@ public sealed class ServiceSandboxTests
             long start = Stopwatch.GetTimestamp();
             SupervisedProcess process = _supervisor.StartService(new()
             {
-                Id = Id, Folder = folder ?? AppContext.BaseDirectory.TrimEnd('/'), Entry = entry, Rights = rights, Control = controlOfService, Log = hasLog ? logOfService : null,
-                Group = group, Environment = environment ?? [], OutlivesParent = outlivesParent,
+                Id = Id, Folder = folder ?? AppContext.BaseDirectory.TrimEnd('/'), Entry = entry, Rights = rights, Control = controlOfService, Log = hasLog && !isLogService ? logOfService : null,
+                WritesErrorsToKernelLog = isLogService, Group = group, Environment = environment ?? [], OutlivesParent = outlivesParent,
             });
             return new Service(process, control, controlOfService, log, logOfService, Stopwatch.GetElapsedTime(start));
         }
@@ -1049,11 +1140,17 @@ public sealed class ServiceSandboxTests
 
         internal OwnedFd LogOfService { get; } = logOfService;
 
-        internal string Ask(string request, OwnedFd? descriptor = null)
+        internal void Send(string request, OwnedFd? descriptor = null)
         {
             using FdLease lease = control.Borrow();
             using FdPin? pin = descriptor?.Pin();
             UnixSocket.SendMsg(lease.Fd, Encoding.UTF8.GetBytes(request), pin is null ? [] : [pin.Fd]).ThrowIfError(request);
+        }
+
+        internal string Ask(string request, OwnedFd? descriptor = null)
+        {
+            Send(request, descriptor);
+            using FdLease lease = control.Borrow();
             if (Poll.Wait([new PollFd(lease.Fd, PollEvents.In)], s_timeout).ThrowIfError(request) == 0)
                 Assert.Fail($"No answer to '{request}'. {(Process.TryPollExit(out ProcessExitStatus status) ? $"The process ended: exit code {status.ExitCode}, signal {status.Signal}." : "The process runs.")}");
             using UnixRecvResult answer = UnixSocket.RecvMsg(lease.Fd, _buffer, maxFds: 0, MsgFlags.None).ThrowIfError(request);

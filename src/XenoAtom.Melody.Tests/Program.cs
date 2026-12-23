@@ -73,7 +73,8 @@ namespace XenoAtom.Melody.Tests
             "links" => string.Join('\n', Directory.GetFileSystemEntries(args[0]).Select(static path => $"{Path.GetFileName(path)} {new FileInfo(path).LinkTarget}")),
             "environment" => string.Join('\n', Environment.GetEnvironmentVariables().Keys.Cast<string>().Order(StringComparer.Ordinal).Select(static key => $"{key}={Environment.GetEnvironmentVariable(key)}")),
             "open" => Open(args[0], int.Parse(args[1])),
-            "ioctl" => Ioctl(args[0]),
+            "ioctl" => Ioctl(args[0], args.Length > 1 ? nint.Parse(args[1]) : 0x5401), // TCGETS: a file that is no terminal answers ENOTTY, unless Landlock refuses the call before.
+            "fill" => Fill(int.Parse(args[0])),
             "mkdir" => WithPath(args[0], static path => LinuxSyscall.Syscall3(LinuxSyscallId.MkdirAt, -100, path, 0x1C0)),
             "execute" => Execute(args[0]),
             "call" => Call(Enum.Parse<LinuxSyscallId>(args[0]), [.. args[1..].Select(nint.Parse)]),
@@ -86,6 +87,7 @@ namespace XenoAtom.Melody.Tests
             "abort-connections" => AbortConnections(int.Parse(args[0])),
             "received-read" => WithReceived(static fd => { byte* buffer = stackalloc byte[8192]; return LinuxSyscall.Syscall3(LinuxSyscallId.Read, fd, (nint)buffer, 8192); }),
             "received-write" => WithReceived(static fd => { byte text = (byte)'x'; return LinuxSyscall.Syscall3(LinuxSyscallId.Write, fd, (nint)(&text), 1); }),
+            "received-fill" => FillReceived(int.Parse(args[0])),
             "received-reopen" => Open($"/proc/self/fd/{s_received!.DangerousGetRawFd()}", int.Parse(args[0])),
             "received-accept" => WithReceived(static fd => LinuxSyscall.Syscall4(LinuxSyscallId.Accept4, fd, 0, 0, 0)),
             "received-events" => ReadEvents(args[0]),
@@ -187,13 +189,33 @@ namespace XenoAtom.Melody.Tests
             return Error(fd);
         }
 
-        private static string Ioctl(string path)
+        // Uses so many MiB of memory.
+        private static string Fill(int size)
         {
-            const nint terminalAttributes = 0x5401; // TCGETS: a file that is no terminal answers ENOTTY, unless Landlock refuses the call before.
+            new Span<byte>(System.Runtime.InteropServices.NativeMemory.Alloc((nuint)size << 20), size << 20).Fill(1);
+            return "0";
+        }
+
+        private static string FillReceived(int size)
+        {
+            byte[] data = new byte[1 << 20];
+            string answer = "0";
+            for (int i = 0; i < size && answer == "0"; i++)
+            {
+                answer = WithReceived(fd =>
+                {
+                    fixed (byte* start = data) return LinuxSyscall.Syscall3(LinuxSyscallId.Write, fd, (nint)start, data.Length);
+                });
+            }
+            return answer;
+        }
+
+        private static string Ioctl(string path, nint command)
+        {
             nint fd = OpenRaw(path, 0);
             if (fd < 0) return $"open {Error(fd)}";
             byte* buffer = stackalloc byte[256];
-            nint result = LinuxSyscall.Syscall3(LinuxSyscallId.Ioctl, fd, terminalAttributes, (nint)buffer);
+            nint result = LinuxSyscall.Syscall3(LinuxSyscallId.Ioctl, fd, command, (nint)buffer);
             LinuxSyscall.Syscall1(LinuxSyscallId.Close, fd);
             return Error(result);
         }

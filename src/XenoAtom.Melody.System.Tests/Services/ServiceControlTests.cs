@@ -110,6 +110,7 @@ public sealed class ServiceControlTests
     [DataRow("""{"jsonrpc":"2.0","method":"melody.system/open","params":{"contract":null,"version":1,"connection":{"$fd":0}}}""", 1, "'contract'")]
     [DataRow("""{"jsonrpc":"2.0","method":"melody.system/open","params":{"contract":"b","version":1,"connection":{"$fd":0}}}""", 1, "SOCK_SEQPACKET")]
     [DataRow("""{"jsonrpc":"2.0","method":"melody.system/power-off","params":{}}""", 16, "not served")]
+    [DataRow("""{"jsonrpc":"2.0","method":"melody.system/setCondition","params":{"name":"synced","value":true}}""", 0, "does not declare")]
     public async Task Nonsense_EndsTheConnection_AndNothingElse(string text, int descriptors, string expected)
     {
         foreach (bool isReal in LinuxRuntimeInfo.IsSupportedLinuxTarget ? new[] { false, true } : [false])
@@ -232,6 +233,39 @@ public sealed class ServiceControlTests
         }
     }
 
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public async Task ProcessThatEnds_LosesItsConnections(bool isReal, bool isStarted)
+    {
+        await using var machine = new Machine(isReal);
+        machine.Harness.Launcher.Prepare = process =>
+        {
+            process.OnAccept = static (_, _, _, _) => Task.CompletedTask;
+            if (!isStarted) process.OnStart = FakeProcess.Never;
+        };
+        IMelodySystem system = machine.StartProcess();
+        for (int i = 0; i < ConnectionBroker.MaxWaitingOfClient; i++)
+        {
+            using OwnedFd end = machine.CreateEnd();
+            await system.OpenAsync("b", 1, end, default);
+        }
+        await machine.UntilAsync(() => machine.Client.ConnectionCount == ConnectionBroker.MaxWaitingOfClient);
+
+        // The other ends stay open: a process can hide them in a socket that System keeps for the service. Its next process begins at 0, so it could take all places in a few starts.
+        await machine.RunAsync(() =>
+        {
+            machine.Control.Dispose();
+            return 0;
+        });
+        await machine.UntilAsync(() => machine.Client.ConnectionCount == 0);
+        Assert.IsEmpty(await machine.RunAsync(() => machine.Broker.GetPairs()));
+        Assert.AreEqual(0, await machine.RunAsync(() => machine.Broker.GetWaitingCount("b")));
+        await machine.VerifyClientsHaveEndedAsync();
+    }
+
     /// <summary>System with the service <c>a</c>, whose process is the test. It may call <c>b</c>, and <c>c</c> waits for its condition.</summary>
     private sealed class Machine : IAsyncDisposable, IMelodyProcess
     {
@@ -249,7 +283,7 @@ public sealed class ServiceControlTests
             _broker = new ConnectionBroker(new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget { Services = ["a", "b", "c"] } }, Services = services }, Harness.Manager, Sockets, Harness.Time);
             Harness.ConnectAsync("a").GetAwaiter().GetResult();
             (IJsonRpcTransport system, Process) = Sockets.CreateControlPair(Harness.Manager.Loop, _processLoop, ServicePlatform.GetMaxAttachments(JsonRpcContract<IMelodySystem>.Info));
-            Control = RunAsync(() => new ServiceControl(new BrokerClient("a", 950, [new ContractRight("b", 1, [])]), ["kernel-log"], system, Harness.Manager, _broker, Kept)).GetAwaiter().GetResult();
+            Control = RunAsync(() => new ServiceControl(Client, ["kernel-log"], system, Harness.Manager, _broker, Kept)).GetAwaiter().GetResult();
         }
 
         internal TestSockets Sockets { get; }
@@ -259,6 +293,10 @@ public sealed class ServiceControlTests
         internal KeptDescriptors Kept { get; } = new();
 
         internal ServiceControl Control { get; }
+
+        internal BrokerClient Client { get; } = new("a", 950, [new ContractRight("b", 1, [])]);
+
+        internal ConnectionBroker Broker => _broker;
 
         /// <summary>Gets the side of the process, for a test that sends its own messages.</summary>
         internal IJsonRpcTransport Process { get; }
@@ -288,6 +326,16 @@ public sealed class ServiceControlTests
             (IJsonRpcTransport own, OwnedFd end) = Sockets.CreatePair(_processLoop);
             _clients.Add(own);
             return end;
+        }
+
+        /// <summary>Waits until all connections of the process have ended.</summary>
+        internal async Task VerifyClientsHaveEndedAsync()
+        {
+            foreach (IJsonRpcTransport client in _clients)
+            {
+                Task<bool> hasEnded = Task.Run(async () => await client.ReceiveAsync(1000, default) is null);
+                Assert.IsTrue(await hasEnded.WaitAsync(ManagerHarness.Timeout));
+            }
         }
 
         internal Task<string?> GetEndAsync() => Control.Disconnected.WaitAsync(ManagerHarness.Timeout);

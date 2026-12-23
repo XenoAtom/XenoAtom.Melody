@@ -17,12 +17,17 @@ internal sealed record DeviceClass(string Name, string Path, uint[] Groups)
 {
     private const string DevicesRoot = "/dev";
 
+    /// <summary>
+    /// Gets whether nobody can have the class only to read. A driver for graphics does not ask how a card was opened, so a service that may only read could also draw, and show its own picture.
+    /// </summary>
+    internal bool IsAlwaysWritten { get; init; }
+
     /// <summary>Gets all classes.</summary>
     internal static DeviceClass[] All { get; } =
     [
-        new("disks", DevicesRoot, [SystemDeviceGroups.Disk]), // They have no directory of their own.
-        new("display", "/dev/dri", [SystemDeviceGroups.Video, SystemDeviceGroups.Render]),
-        new("gpu", "/dev/dri", [SystemDeviceGroups.Render]),
+        new("disks", DevicesRoot, [SystemDeviceGroups.Disk]), // They have no directory of their own. The drivers of disks ask how one was opened, so a service can have them only to read.
+        new("display", "/dev/dri", [SystemDeviceGroups.Video, SystemDeviceGroups.Render]) { IsAlwaysWritten = true },
+        new("gpu", "/dev/dri", [SystemDeviceGroups.Render]) { IsAlwaysWritten = true },
         new("input", "/dev/input", [SystemDeviceGroups.Input]),
     ];
 

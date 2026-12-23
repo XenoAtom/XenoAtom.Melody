@@ -166,6 +166,49 @@ public class ServiceLogsTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
+    public async Task ClientOfTheNextLogService_WaitsUntilItHasAllSockets(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        await machine.StartLogServiceAsync();
+        await machine.StartProcessAsync(1);
+        await machine.StartProcessAsync(2);
+        await machine.UntilAsync(() => machine.Added.Count == 2);
+        await machine.CrashLogServiceAsync();
+
+        // The messages that the crash has left in the sockets belong to the answer.
+        var answer = new TaskCompletionSource();
+        machine.BeforeAnswer = answer.Task;
+        Task<string> reading = machine.Reader.ReadAsync(0, false, 100, TestContext.CancellationToken);
+        await machine.Harness.AdvanceAsync(1);
+        await machine.UntilAsync(() => machine.Added.Count == 3);
+        Assert.AreEqual(1, machine.OpenConnections, "Only System itself.");
+        Task<string> later = machine.Reader.ReadAsync(0, false, 100, TestContext.CancellationToken);
+        await machine.Harness.SettleAsync();
+        Assert.AreEqual(1, machine.OpenConnections, "Also when the log service already runs.");
+
+        answer.SetResult();
+        await Task.WhenAll(reading, later).WaitAsync(ManagerHarness.Timeout);
+        Assert.AreEqual(4, machine.AddedBeforeQuery);
+    }
+
+    [TestMethod]
+    public async Task LogServiceThatTakesNoSocket_StillAnswers()
+    {
+        await using var machine = new Machine(isReal: false);
+        machine.BeforeAnswer = new TaskCompletionSource().Task;
+        ServiceLogs.ProcessLog log = await machine.StartProcessAsync(1);
+        await machine.StartLogServiceAsync();
+        await machine.UntilAsync(() => machine.Added.Count == 1);
+
+        // The clients do not wait longer than the call that adds the socket.
+        await machine.Harness.AdvanceAsync(10);
+        await machine.UntilAsync(() => log.Reader is null);
+        Assert.StartsWith("The boot of", await machine.ReadAsync(0));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task ConnectionThatEndsAlone_IsOpenedAgain(bool isReal)
     {
         await using var machine = new Machine(isReal);
@@ -188,6 +231,26 @@ public class ServiceLogsTests
         await machine.CloseConnectionsAsync();
         await machine.Harness.AdvanceAsync(5);
         Assert.AreEqual(ServiceState.Stopped, await machine.Harness.GetStateAsync(LogId));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task LogServiceThatEndsEachConnectionOfSystem_StillAnswersTheOthers(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        machine.BeforeAnswer = new TaskCompletionSource().Task;
+        await machine.StartProcessAsync(1);
+        await machine.StartLogServiceAsync();
+        await machine.UntilAsync(() => machine.Added.Count == 1);
+
+        // The process goes on and is ready, but System cannot give it the socket.
+        await machine.CloseConnectionsAsync();
+        await machine.UntilAsync(() => !machine.Logs.IsConnected);
+        Task<string> reading = machine.ReadAsync(0);
+        await machine.Harness.AdvanceAsync(1);
+        Assert.StartsWith("The boot of", await reading);
+        Assert.AreEqual(1, machine.Harness.Launcher.Count(LogId));
     }
 
     [TestMethod]
@@ -298,9 +361,8 @@ public class ServiceLogsTests
             var plan = new BootPlan { DefaultTarget = "test", Targets = new() { ["test"] = new PlannedTarget() }, Services = services };
             Harness = new ManagerHarness(plan, new FixedRandom(0.5));
             _broker = new ConnectionBroker(plan, Harness.Manager, Sockets, Harness.Time);
-            var system = new SystemClient(Harness.Manager, _broker, Sockets, Harness.Time);
-            Logs = new ServiceLogs(plan, Harness.Manager, system, Sockets, Harness.Time);
-            Reader = new LogReader(Harness.Manager, system, Harness.Time);
+            Logs = new ServiceLogs(plan, Harness.Manager, _broker, Sockets, Harness.Time);
+            Reader = new LogReader(Harness.Manager, new SystemClient(Harness.Manager, _broker, Sockets, Harness.Time), Harness.Time);
             Harness.Launcher.Created = process => process.OnAccept = Accept;
         }
 
@@ -329,6 +391,8 @@ public class ServiceLogsTests
         internal LogEntry[] Entries { get; set; } = [];
 
         internal LogQuery? Query { get; set; }
+
+        internal int AddedBeforeQuery { get; private set; }
 
         internal int OpenConnections
         {
@@ -461,6 +525,7 @@ public class ServiceLogsTests
         public async IAsyncEnumerable<LogEntry> QueryAsync(LogQuery query, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             Query = query;
+            AddedBeforeQuery = Added.Count;
             await BeforeEntries.WaitAsync(cancellationToken);
             foreach (LogEntry entry in Entries) yield return entry;
         }

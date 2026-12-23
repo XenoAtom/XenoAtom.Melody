@@ -40,12 +40,11 @@ public sealed partial class ComponentSupervisor
     /// <summary>
     /// Starts the process of a service with exactly its rights. It has an unprivileged user of its own, and sees only its folder as
     /// <c>/melody/services/&lt;id&gt;</c>, .NET, a private <c>/tmp</c>, and its state directory, its devices and its programs if it has them. Its descriptors are <c>/dev/null</c> as 0 to 2,
-    /// <see cref="ServiceControlFd"/> and <see cref="ServiceLogFd"/>. The service without a <see cref="ServiceLaunchSpec.Log"/> writes its
-    /// errors to the kernel log instead of <c>/dev/null</c>. This returns when the program was started, not when the service is ready.
+    /// <see cref="ServiceControlFd"/> and <see cref="ServiceLogFd"/>. This returns when the program was started, not when the service is ready.
     /// </summary>
     /// <param name="spec">The service.</param>
-    /// <returns>The process. It has no readiness pipe: the service answers on its control connection.</returns>
-    /// <exception cref="ArgumentException">A name or a path is not valid, a right is unknown, or two classes of devices in one directory have different access.</exception>
+    /// <returns>The process. The service tells on its control connection when it is ready.</returns>
+    /// <exception cref="ArgumentException">A name or a path is not valid, a right is unknown, or a device that is always to write is only to read.</exception>
     /// <exception cref="PlatformNotSupportedException">The kernel cannot confine the service.</exception>
     /// <exception cref="TimeoutException">Processes of the previous instance cannot be ended.</exception>
     /// <exception cref="LinuxException">The kernel refused a step, or the folder, the state directory or a program cannot be opened without a link.</exception>
@@ -73,17 +72,19 @@ public sealed partial class ComponentSupervisor
         ComponentFileView? files = null;
         var mounts = new List<ViewMount>();
         SpawnResult? child = null;
-        groups.KillAndRemoveCgroup(cgroupPath, s_previousInstanceTimeout);
         try
         {
+            // The group stays from one process to the next. What an earlier one has used and somebody still holds, such as a file in memory
+            // that System keeps for the service, counts for the limit of the next one.
+            groups.KillCgroup(cgroupPath, s_previousInstanceTimeout);
             groups.CreateAndConfigureCgroup(spec.Group, component.Grant.Quota, out cgroupFd);
+            long memoryKills = CgroupManager.CountMemoryKills(cgroupPath);
             using FdPin cgroup = cgroupFd!.Pin();
 
             AddServiceMounts(spec, devices, mounts);
             files = ComponentFileView.Create(component, cgroup.Fd, mounts, rights.Network);
             nullDevice = OpenNullDevice();
-            // Otherwise nobody would learn why the service that stores the messages of all others does not work.
-            if (spec.Log is null) KernelLog.OpenWriter().TryGetValue(out kernelLog);
+            if (spec.WritesErrorsToKernelLog) KernelLog.OpenWriter().TryGetValue(out kernelLog);
 
             using FdPin ruleset = files.LandlockRuleset.Pin();
             using FdPin mountNamespace = files.MountNamespace.Pin();
@@ -101,12 +102,11 @@ public sealed partial class ComponentSupervisor
             if (rights.Network is not null) options.CloneFlags &= ~CloneFlags.NewNet;
 
             child = SpawnOrThrow(options);
-            return new SupervisedProcess(spec.Id, spec.Environment.GetValueOrDefault("MELODY_GENERATION", string.Empty), child.Pid, child.PidFd, readinessReadFd: null, cgroupPath, groups);
+            return new SupervisedProcess(spec.Id, spec.Environment.GetValueOrDefault("MELODY_GENERATION", string.Empty), child.Pid, child.PidFd, cgroupPath, groups) { MemoryKillsBefore = memoryKills };
         }
         catch
         {
             child?.Dispose();
-            groups.RemoveAfterFailedLaunch(cgroupPath);
             throw;
         }
         finally
@@ -223,6 +223,8 @@ public sealed partial class ComponentSupervisor
 
         for (int i = 0; i < devices.Length; i++)
         {
+            if (devices[i].IsAlwaysWritten && !rights.Devices[i].ReadWrite) throw new ArgumentException($"The class of devices '{devices[i].Name}' cannot only be read.");
+
             LandlockAccessFs access = LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir | LandlockAccessFs.IoctlDev | (rights.Devices[i].ReadWrite ? LandlockAccessFs.WriteFile : LandlockAccessFs.None);
             string path = devices[i].Path;
             if (mounts.Find(mount => mount.Path == path) is { } other)

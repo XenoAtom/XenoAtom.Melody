@@ -23,10 +23,10 @@ public sealed class VmImage
 {
     private static readonly SemaphoreSlim BuildLock = new(1);
     private static readonly ConcurrentDictionary<string, Lazy<Task<VmImage>>> Images = new(StringComparer.Ordinal);
-    private static readonly Lazy<Task<VmImage>> DefaultImage = new(static () =>
-        Environment.GetEnvironmentVariable("MELODY_VM_IMAGE") is { Length: > 0 } folder ? Task.Run(() => Open(folder)) : Task.Run(() => BuildCoreAsync("default")));
     private static readonly Lazy<Task<VmImage>> ServicesImage = new(static () =>
-        Task.Run(() => BuildCoreAsync("services", static options => options.ImageProjectPath = Path.Combine(VmRun.Current.RepositoryRoot, "src", "XenoAtom.Melody.TestImage", "XenoAtom.Melody.TestImage.csproj"))));
+        Task.Run(() => BuildCoreAsync("default", static options => options.ImageProjectPath = Path.Combine(VmRun.Current.RepositoryRoot, "src", "XenoAtom.Melody.TestImage", "XenoAtom.Melody.TestImage.csproj"))));
+    private static readonly Lazy<Task<VmImage>> DefaultImage = new(static () =>
+        Environment.GetEnvironmentVariable("MELODY_VM_IMAGE") is { Length: > 0 } folder ? Task.Run(() => Open(folder)) : ServicesImage.Value);
 
     private readonly Lazy<Task<VmImageDisk>> _disk;
 
@@ -38,12 +38,13 @@ public sealed class VmImage
     }
 
     /// <summary>
-    /// Gets the image of the current sources, or the one in the folder that <c>MELODY_VM_IMAGE</c> names.
+    /// Gets the image of the current sources with the services of the tests, or the one in the folder that <c>MELODY_VM_IMAGE</c> names.
     /// </summary>
     public static Task<VmImage> Default => DefaultImage.Value;
 
     /// <summary>
-    /// Gets the image of <c>XenoAtom.Melody.TestImage</c>, which has services that only the tests need. It is always built.
+    /// Gets the image of <c>XenoAtom.Melody.TestImage</c>, which has services that only the tests need. It is <see cref="Default"/>, except with
+    /// <c>MELODY_VM_IMAGE</c>.
     /// </summary>
     public static Task<VmImage> WithTestServices => ServicesImage.Value;
 
@@ -65,7 +66,7 @@ public sealed class VmImage
     internal static TimeSpan BuildTimeout => TimeSpan.FromMinutes(10) * VmRun.Current.TimeoutFactor;
 
     /// <summary>
-    /// Builds an image of the current sources with another generation, for tests of updates.
+    /// Builds the image of Melody, without the services of the tests, and with another generation. Updates also use it.
     /// </summary>
     /// <param name="label">Letters, digits and dashes. Each label gives another generation.</param>
     /// <returns>The image. A second call with the same label returns the same one.</returns>

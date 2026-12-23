@@ -153,13 +153,14 @@ public static class InitramfsFeatureCatalog
                 ]),
             new(
                 "hid",
-                "USB/generic HID and evdev keyboard/mouse/touch input drivers",
+                "USB/generic HID and evdev keyboard/mouse/touch input drivers, and the power button of the machine",
                 [
                     "kernel/drivers/hid/hid*",
                     "kernel/drivers/hid/usbhid/*",
                     "kernel/drivers/input/evdev*",
                     "kernel/drivers/input/keyboard/*",
                     "kernel/drivers/input/mouse/*",
+                    "kernel/drivers/acpi/button*",
                 ]),
             new(
                 "drm",

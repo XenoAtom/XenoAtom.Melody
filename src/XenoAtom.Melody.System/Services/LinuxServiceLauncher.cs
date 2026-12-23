@@ -67,6 +67,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
                 Rights = rights,
                 Control = controlEnd,
                 Log = log?.Write,
+                WritesErrorsToKernelLog = isLast,
                 Group = isLast ? $"{service.Id}-0" : $"system/{service.Id}",
                 OutlivesParent = isLast,
                 Environment = new Dictionary<string, string> { ["MELODY_GENERATION"] = settings.GenerationId, ["MELODY_BOOT_ID"] = settings.BootId },
@@ -146,26 +147,13 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
                         if (!_process.TryPollExit(out _)) await watch.WaitAsync(EpollEvents.In);
                     }
                     if (_process.TryPollExit(out ProcessExitStatus status))
-                        return status.Signal == 0 ? new ServiceExit(status.ExitCode, null) : new ServiceExit(null, status.Signal, status.Signal == 9 && HasUsedAllMemory());
+                        return status.Signal == 0 ? new ServiceExit(status.ExitCode, null) : new ServiceExit(null, status.Signal, status.Signal == 9 && _process.HasUsedAllMemory());
                 }
                 catch (LinuxException)
                 {
                     // The kernel watches no more descriptors. Nobody else would see the end, so ask again.
                 }
                 await Task.Delay(s_pollInterval, _loop.Time);
-            }
-        }
-
-        /// <summary>The kernel kills a process of a group that reaches its limit. Without a word of System, nobody could tell this from another SIGKILL.</summary>
-        private bool HasUsedAllMemory()
-        {
-            try
-            {
-                return File.ReadLines($"{_process.CgroupPath}/memory.events").Any(static line => line.StartsWith("oom_kill ", StringComparison.Ordinal) && line != "oom_kill 0");
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                return false;
             }
         }
     }

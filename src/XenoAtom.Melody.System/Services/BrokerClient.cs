@@ -14,6 +14,9 @@ internal sealed class BrokerClient(string id, uint user, ContractRight[]? contra
 {
     internal string Id => id;
 
+    /// <summary>Gets whether it is System, which gives a provider what it needs before the other clients reach it. See <see cref="ConnectionBroker.HoldClients"/>.</summary>
+    internal bool PreparesProviders { get; init; }
+
     /// <summary>Gets or sets how many connections it has. Only for <see cref="ConnectionBroker"/>.</summary>
     internal int ConnectionCount { get; set; }
 

@@ -51,8 +51,8 @@ public sealed record VmOptions
     public VmDisk? SecondDisk { get; init; }
 
     /// <summary>
-    /// Gets arguments that are added at the end of the kernel command line. With UEFI, they are the settings of the machine on
-    /// the disk, so both copies of the system get them.
+    /// Gets arguments that are added at the end of the kernel command line, after <c>melody.confirm_sec=1</c>: a test does not wait
+    /// longer for the confirmation. With UEFI, they are the settings of the machine on the disk, so both copies of the system get them.
     /// </summary>
     public IReadOnlyList<string> KernelArguments { get; init; } = [];
 
@@ -70,6 +70,11 @@ public sealed record VmOptions
     /// Gets whether the test makes the kernel panic, or reads about a panic. Otherwise the text of one ends each wait for the console with a failure.
     /// </summary>
     public bool ExpectPanic { get; init; }
+
+    /// <summary>
+    /// Gets whether the test takes about a minute or more. It then gets a free place before the other tests, so that the run does not end with this test alone.
+    /// </summary>
+    public bool IsLongTest { get; init; }
 
     /// <summary>
     /// Gets what returns the ports for one attempt to start QEMU.

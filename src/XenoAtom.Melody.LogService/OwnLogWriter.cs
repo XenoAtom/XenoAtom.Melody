@@ -11,7 +11,7 @@ namespace XenoAtom.Melody.LogService;
 /// <summary>
 /// Keeps the messages of the log service itself, from any thread, until the <see cref="LogServer"/> stores them. They have the form of the packets of the other processes.
 /// </summary>
-/// <remarks>What stores the messages writes none here: a failure of the store goes to the console.</remarks>
+/// <remarks>What stores the messages writes none here: a failure of the store goes to the error output.</remarks>
 /// <param name="onAdded">Called after each message, on the thread that wrote it.</param>
 internal sealed class OwnLogWriter(Action onAdded) : LogWriter
 {

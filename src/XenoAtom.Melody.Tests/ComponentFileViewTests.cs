@@ -352,11 +352,10 @@ public sealed class ComponentFileViewTests
 
             using (SupervisedProcess process = supervisor.Launch(Component("/bin/true")))
             {
-                Assert.IsFalse(process.WaitForReadiness(TimeSpan.FromSeconds(2)));
-                Assert.IsTrue(SpinWait.SpinUntil(() => process.TryPollExit(out _), 2_000));
+                Assert.IsTrue(process.WaitForExit(TimeSpan.FromSeconds(4)));
                 process.StopAndReap(TimeSpan.Zero);
             }
-            CollectionAssert.AreEquivalent(before, ListMountNamespaces(), "after exit before readiness");
+            CollectionAssert.AreEquivalent(before, ListMountNamespaces(), "after an exit");
 
             var error = Assert.ThrowsExactly<LinuxException>(() => supervisor.Launch(Component("/bin/missing")).Dispose());
             Assert.AreEqual(LinuxError.NoSuchFileOrDirectory, error.Error);

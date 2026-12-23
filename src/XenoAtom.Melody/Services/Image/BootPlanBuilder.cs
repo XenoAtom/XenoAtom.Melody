@@ -252,6 +252,8 @@ public static class BootPlanBuilder
             string grant = request.ReadWrite ? $"{request.Class}{ServiceRule.AccessSeparator}{ServiceRule.WriteAccess}" : request.Class;
             if (right is null || right.ReadWrite != request.ReadWrite) Add(request.ReadWrite ? $"the devices of the class {request.Class}, also to write," : $"the devices of the class {request.Class}", $"Devices = [\"{grant}\"]");
         }
+        foreach (DeviceRequest request in service.Use.Devices.Where(static request => !request.ReadWrite && DeviceClass.Find(request.Class) is { IsAlwaysWritten: true }))
+            errors.Add(new(PlanError.WrongDeclaration, $"{service.Id} asks for the devices of the class {request.Class} only to read, but their drivers also draw then. It needs [UseDevice(\"{request.Class}\", ReadWrite = true)]."));
         foreach (KernelRight right in service.Use.Kernel.Except(rights.Kernel)) Add($"the kernel right {right}", $"KernelRights = [KernelRight.{right}]");
         foreach (string program in service.Use.Programs.Except(rights.Programs)) Add($"the program {program}", $"Programs = [\"{program}\"]");
         if (service.Use.Network is { } network)

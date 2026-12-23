@@ -1,0 +1,185 @@
+# 02 — How Services Run
+
+System starts the [services](01-writing-a-service.md) of an image, connects them with each other, watches them, and starts them again after a failure. This page is for those who build an image, and for those who want to know why a service does not run.
+
+```mermaid
+flowchart LR
+    P["PID 1"] <-->|"alive, ready"| S["System"]
+    S -->|"starts, asks if it works"| A["sample.clock"]
+    S -->|"starts, asks if it works"| B["sample.network"]
+    S -->|"starts, asks if it works"| L["melody.log"]
+    A <-->|"calls"| B
+    A -.->|"messages"| L
+    B -.->|"messages"| L
+```
+
+- **Nobody declares an order.** All services of the machine start at the same time. A call to a service that is not ready yet waits until it is.
+- **All decisions are in one class**, `ServiceManager` in `XenoAtom.Melody.System`. It knows nothing about Linux, so its tests run on Windows, with a clock that the test moves.
+- **System does not trust a service.** What a service sends or does ends at most the service itself.
+
+## The Services of an Image
+
+An image is a C# project with `<IsMelodyImage>true</IsMelodyImage>`. It has a reference to the project of each service, and attributes that say what starts and what each service can get. `src/XenoAtom.Melody.Image` is the image of Melody, and this is an image with one more service:
+
+```csharp
+using XenoAtom.Melody.Services;
+
+[assembly: Target("headless", "sample.clock")]
+[assembly: Grant("sample.clock", Uid = 990, Contracts = ["sample.network"], MemoryMiB = 64)]
+```
+
+Build and start it with `dotnet run --project src/XenoAtom.Melody.Builder -- dev --image-project <project>`.
+
+### Targets
+
+A target is a list of services with a name. The kernel parameter `melody.target=<name>` chooses one, and otherwise the target with `IsDefault = true` starts.
+
+- `Includes` takes the services of other targets. Several projects can add services to one target.
+- `Required` names the services without which this system is not usable. The [copy of the system](../01-design/02-boot-and-self-hosting.md#a-copy-on-trial) is confirmed only when they work. When one of them has failed for good, System ends, and PID 1 decides what starts next.
+- A service with `ServiceStart.Demand` needs no target: the first call starts it.
+
+### Grants
+
+A service gets what it [asks for](01-writing-a-service.md#what-a-service-asks-for) **and** what the image grants. The build fails when a service asks for more, so a new version of a service cannot take more rights without a change of the image.
+
+| Property of `Grant` | Meaning |
+| :--- | :--- |
+| `Uid` | The user and the group of the service, from 900 to 999, for this service only. It [must not change](../01-design/04-capabilities-and-security.md#sandbox-of-a-service) between two versions of an image |
+| `Contracts` | `melody.time` is the contract with everything that is harmless, and `melody.time/set` also has the permission `set` |
+| `Devices` | `input` and `disks` can be read, `input:write` and `disks:write` also written. The other classes are only complete: `gpu:write` and `display:write` |
+| `KernelRights` | Privileges of the kernel, such as `KernelRight.SetTime` |
+| `Programs` | Programs of the image that the service can start, such as `mke2fs` |
+| `Network`, `ListenPorts` | The network, and the ports to listen on |
+| `MemoryMiB`, `Processes`, `CpuPercent`, `OpenFiles` | 96 MiB, 32 processes and threads, 100 percent of one processor, and 512 files, connections included, when the image does not say more |
+
+What these rights are in the kernel is in [Sandbox of a Service](../01-design/04-capabilities-and-security.md#sandbox-of-a-service).
+
+### Errors of the Image
+
+`BootPlanBuilder` checks the image and its services together. It reports all errors at once:
+
+| Code | What is wrong |
+| :--- | :--- |
+| `PLAN001` | A service needs a contract that nobody offers |
+| `PLAN002` | Two services offer the same contract, or set the same condition |
+| `PLAN003` | Services wait for each other |
+| `PLAN004` | A service asks for something that the image does not grant |
+| `PLAN005` | A service needs a newer version of a contract than the one in the image |
+| `PLAN006` | A service waits for a condition that nobody sets |
+| `PLAN007` | A target or a grant is wrong: a service that does not exist, a user that two services have, or `gpu` or `display` only to read |
+
+The result is a part of the generation, `/melody/bin/gen-<id>/`, and goes into its id:
+
+| File | Contains |
+| :--- | :--- |
+| `boot-plan.json` | The targets, and the `service.json` of each service. System reads no other file to start them |
+| `policy.json` | What each service can get at most |
+| `services/<id>/` | The files of the service. It sees them as `/melody/services/<id>`, whatever the generation |
+
+## The Life of a Process
+
+```mermaid
+stateDiagram-v2
+    [*] --> Stopped
+    Stopped --> Waiting: somebody needs it
+    Waiting --> Starting: its conditions are true
+    Starting --> Ready: StartAsync has returned
+    Starting --> Backoff: it fails
+    Ready --> Backoff: it fails
+    Ready --> Stopping: stop, or it hangs
+    Starting --> Stopping: stop, or it hangs
+    Stopping --> Stopped
+    Stopping --> Backoff: it had failed
+    Stopping --> Waiting: somebody needs it again
+    Backoff --> Waiting: after the delay
+    Backoff --> Failed: fifth failure in 60 s
+    Failed --> Waiting: started by hand
+```
+
+A stop also ends `Waiting` and `Backoff`.
+
+| What | Time |
+| :--- | :--- |
+| Start, until `StartAsync` has returned | 30 seconds |
+| "Do you still work?" | Every 5 seconds. A service that has not answered for 15 seconds hangs |
+| Service that hangs | It is aborted, which leaves a [crash report](../01-design/02-boot-and-self-hosting.md#crash-reports), and killed 10 seconds later if it still exists |
+| Delay before the next start | 100 ms, then twice as long after each failure, up to 10 seconds. It is back at 100 ms after 60 seconds without a failure |
+| Failures | After five in 60 seconds, the service is `Failed`, and only a start by hand helps |
+| Stop | 4.5 seconds for `StopAsync` until its token is cancelled, and it is killed after 5 seconds |
+
+A start costs little. Measured in a VM with two processors: System needs about 5 ms to start a process, and `melody.log` is ready 100 to 200 ms after its start. At the boot it takes 250 to 650 ms, because System, the display and all services start at the same time.
+
+- **The end of a process on its own is a failure**, also with the exit code 0.
+- **A process that the kernel cannot end**, for example one that waits for a broken disk, makes its service `Failed` with the reason `Hangs in the kernel`. A second process beside it would write the same files.
+- **A condition that becomes false** does not stop a service. It only holds back the next start. The condition of a service is false as soon as this service ends.
+- **A service that waits for a condition waits as long as it takes**, for example without a network cable. Each call to it ends with its own deadline, and `ExplainAsync` names the condition.
+
+## Connections
+
+A client asks System for a contract and gets one end of a socket. The other end goes to the process that offers the contract. After that, System is not involved in the calls. The provider is told by System who the client is and which permissions it has, so a client cannot claim to be somebody else.
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as System
+    participant P as Provider
+    C->>S: Open "sample.network", with one end of a socket
+    alt Not granted
+        S-->>C: Denied, on this socket
+    else Provider is not ready
+        S->>P: Start
+        P-->>S: Ready
+    end
+    S->>P: The socket, the client and its permissions
+    C->>P: Calls
+```
+
+**No client waits for ever.** Each way in which a provider can end reaches its clients:
+
+| The provider | What its clients see |
+| :--- | :--- |
+| Does not start, or has failed too often | `Unavailable`, with the reason of the last failure |
+| Crashes or is killed | The connection is closed. The next call opens a new one, which waits for the next process |
+| Hangs | System cuts the connections at the moment in which it aborts the process |
+| Stops | It answers its open calls first. System gives it no new connection, and those wait for the next process |
+
+| Limit | Value | Then |
+| :--- | ---: | :--- |
+| Connections that wait for one provider | 64 | `Exhausted` |
+| Connections of one client that wait | 16 | `Exhausted` |
+| Open connections of one client | 128 | `Exhausted` |
+| Descriptors that System [keeps](01-writing-a-service.md#file-descriptors) for one service | 16 | `Exhausted` |
+
+The connections of a client end with its process.
+
+## Stopping the Machine
+
+The operating system ends when somebody presses the power button or calls `PowerOffAsync` or `RebootAsync` of `IServices`, and after an update.
+
+1. System stops the display and the input, for at most 4 seconds.
+2. It stops the services, for at most 10 seconds: a client always before the services that it uses, and at the same time what does not depend on each other. When clients form a circle, the one with the fewest users goes first.
+3. `melody.log` is the last one. It has 2 of the 10 seconds for itself, so that it stores what the others said at their end.
+4. System tells PID 1 that everything has ended. PID 1 kills what is left, unmounts the disks, and ends the machine.
+
+When only System ends, for example after a crash, the kernel ends all its services with it. Only the log service goes on for a moment and [stores the last messages](../01-design/02-boot-and-self-hosting.md#log-service).
+
+## Why Does It Not Run?
+
+The contract `IServices` (`melody.services`, in `XenoAtom.Melody.Contracts`) answers this question:
+
+| Method | Answers |
+| :--- | :--- |
+| `ListAsync`, `WatchAsync` | The state of each service, its process, and how often it was started again |
+| `ExplainAsync` | Why it was started and by whom, what it waits for, how many clients wait for it, its last failure, and when it starts again |
+| `GetBootTraceAsync` | When each service was asked for, started and ready |
+| `StartAsync`, `StopAsync`, `RestartAsync` | Need the permission `melody.services/control`. A start by hand forgets the earlier failures |
+| `PowerOffAsync`, `RebootAsync` | Need the permission `melody.services/power` |
+
+The log has each start and each failure, with the reason:
+
+```
+[INF] [services] sample.clock is ready (pid 624).
+[WRN] [services] test.probe has failed: The process was ended by the signal 6 (SIGABRT).
+```
+
+In a boot test, `vm.Open<IServices>()` is a client for a running machine: see [Boot Tests](../01-design/06-build-qemu-and-mcp.md#boot-tests).

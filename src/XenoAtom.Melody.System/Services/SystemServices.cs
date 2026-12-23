@@ -2,9 +2,9 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
+using XenoAtom.Linux.IO;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
@@ -32,28 +32,36 @@ internal sealed class SystemServices
     private readonly ServiceLogs _logs;
     private readonly LogReader _logReader;
     private readonly KeptDescriptors _kept = new();
+    private readonly SystemReporter _reporter;
+    private readonly SystemLink? _link;
+    private readonly Action<SystemEnd> _end;
     private RpcPort? _port;
 
-    private SystemServices(LaunchSettings settings)
+    private SystemServices(LaunchSettings settings, TimeSpan confirmAfter, SystemLink? link, Action<SystemEnd> end)
     {
+        _link = link;
+        // Whoever ends System may wait for a lock, and the loop goes on meanwhile.
+        _end = reason => Task.Run(() => end(reason));
         ServiceSockets sockets = new LinuxSockets();
         TimeProvider time = TimeProvider.System;
         var launcher = new LinuxServiceLauncher(settings, sockets);
         _manager = new ServiceManager(settings.Plan, launcher, time, Random.Shared);
         _broker = new ConnectionBroker(settings.Plan, _manager, sockets, time);
-        var system = new SystemClient(_manager, _broker, sockets, time);
-        _logs = new ServiceLogs(settings.Plan, _manager, system, sockets, time);
-        _logReader = new LogReader(_manager, system, time);
+        _logs = new ServiceLogs(settings.Plan, _manager, _broker, sockets, time);
+        _logReader = new LogReader(_manager, new SystemClient(_manager, _broker, sockets, time), time);
         launcher.Attach(_manager, _broker, _logs, _kept);
+        _reporter = new SystemReporter(_manager, message => link is null || link.TrySend(message), settings.GenerationId, confirmAfter, _end, time);
     }
 
     /// <summary>Starts the target of the generation beside System.</summary>
     /// <param name="config">The parameters of the kernel.</param>
     /// <param name="generationId">The generation.</param>
+    /// <param name="link">The link to PID 1, or <see langword="null"/> without PID 1.</param>
+    /// <param name="end">Ends System, when PID 1, a service or a caller asks for it, or when the target cannot work. It is called from any thread, also more than once.</param>
     /// <returns>The services. They start in the background.</returns>
     /// <exception cref="IOException">A file of the generation cannot be read.</exception>
     /// <exception cref="InvalidDataException">A file of the generation is not valid.</exception>
-    internal static async Task<SystemServices> StartAsync(BootConfig config, string generationId)
+    internal static async Task<SystemServices> StartAsync(BootConfig config, string generationId, SystemLink? link, Action<SystemEnd> end)
     {
         string folder = AppContext.BaseDirectory;
         var plan = new BootPlan { DefaultTarget = "none", Targets = new(StringComparer.Ordinal) { ["none"] = new() }, Services = [] };
@@ -72,7 +80,7 @@ internal sealed class SystemServices
         string bootId = (await File.ReadAllTextAsync("/proc/sys/kernel/random/boot_id").ConfigureAwait(false)).Trim();
         PrepareKernel();
 
-        var services = new SystemServices(new LaunchSettings(plan, policy, folder, generationId, bootId, config.Mode == MelodyBootMode.Dev));
+        var services = new SystemServices(new LaunchSettings(plan, policy, folder, generationId, bootId, config.Mode == MelodyBootMode.Dev), config.ConfirmPeriod, link, end);
         await services._manager.Loop.InvokeAsync(() =>
         {
             services.Start(GetTarget(config, plan));
@@ -100,24 +108,65 @@ internal sealed class SystemServices
     /// <summary>Reads the log as text. See <see cref="LogReader.ReadAsync"/>.</summary>
     internal Task<string> ReadLogAsync(int boot, bool warningsOnly, int count, CancellationToken cancellationToken) => _logReader.ReadAsync(boot, warningsOnly, count, cancellationToken);
 
+    /// <summary>Gets whether PID 1 knows that the generation works.</summary>
+    internal bool IsConfirmed => _reporter.IsReadySent;
+
+    /// <summary>What System does besides the services works. PID 1 confirms the generation a while later, when nothing has failed until then.</summary>
+    internal void SetHostReady() => _manager.Loop.Post(static state => ((SystemReporter)state!).SetHostReady(), _reporter);
+
     /// <summary>Kills the log service, to test that it starts again.</summary>
     internal void KillLogService() => _manager.Loop.Post(static state => ((ServiceManager)state!).GetReadyProcess(ServiceStopOrder.LogService)?.Kill(), _manager);
 
-    /// <summary>Stops all services: those that use others first, and the log service at the end. What still runs after a time is killed. The end of this process closes everything else.</summary>
-    /// <param name="isBootOver">Whether the machine stops. Otherwise the log service goes on until this process has ended, and does not write that the boot has ended.</param>
-    /// <param name="timeout">The time.</param>
-    internal async Task StopAsync(bool isBootOver, TimeSpan timeout)
+    /// <summary>Blocks the loop for ever, to test that PID 1 notices it.</summary>
+    internal void Freeze() => _manager.Loop.Post(static _ => Thread.Sleep(Timeout.Infinite), null);
+
+    /// <summary>
+    /// Stops all services: those that use others first, and the log service at the end. What still runs after 10 seconds is killed. The end of this process closes everything else.
+    /// </summary>
+    /// <param name="end">Why System ends. When the boot goes on, the log service does too until this process has ended, and does not write that the boot has ended.</param>
+    internal Task StopAsync(SystemEnd end) => _manager.Loop.InvokeAsync(() =>
     {
-        using var over = new CancellationTokenSource(timeout);
-        await _manager.Loop.InvokeAsync(() => _manager.StopAllAsync(_broker.GetPairs(), keepsLog: !isBootOver, over.Token)).ConfigureAwait(false);
-    }
+        _reporter.BeginEnd(end);
+        return _manager.StopAllAsync(_broker.GetPairs(), keepsLog: end is not (SystemEnd.Reboot or SystemEnd.PowerOff), CancellationToken.None);
+    });
 
     /// <summary>On the loop.</summary>
     private void Start(string target)
     {
-        _broker.Provide<IServices>(new ServicesService(_manager, _broker, static (_, _) => throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, "System cannot switch the machine off yet.")));
+        _broker.Provide<IServices>(new ServicesService(_manager, _broker, (isRestart, by) =>
+        {
+            Log.Info($"{by} {(isRestart ? "restarts the machine" : "switches the machine off")}.");
+            _end(isRestart ? SystemEnd.Reboot : SystemEnd.PowerOff);
+        }));
         _manager.Changed += () => _kept.CloseUnused(_manager.List());
         _manager.StartTarget(target);
+        _reporter.Start();
+        if (_link is not null) _ = ReceiveAsync(_link);
+    }
+
+    /// <summary>Reads what PID 1 asks for. On the loop.</summary>
+    private async Task ReceiveAsync(SystemLink link)
+    {
+        try
+        {
+            using LoopWatch watch = _manager.Loop.Watch(link.Socket);
+            for (EpollEvents events = default; ; events = await watch.WaitAsync(EpollEvents.In | EpollEvents.RdHup))
+            {
+                while (link.TryReceive(out SystemMessage message))
+                {
+                    if (message.Kind is not (SystemMessageKind.Stop or SystemMessageKind.Reboot or SystemMessageKind.PowerOff)) continue;
+                    Log.Info($"PID 1 ends this process: {message.ToString()}.");
+                    _end(message.Kind switch { SystemMessageKind.Reboot => SystemEnd.Reboot, SystemMessageKind.PowerOff => SystemEnd.PowerOff, _ => SystemEnd.Stop });
+                }
+
+                if ((events & (EpollEvents.RdHup | EpollEvents.Hup)) != 0) return;
+            }
+        }
+        catch (Exception exception) when (exception is LinuxException or ObjectDisposedException)
+        {
+            // It still ends this process with a signal.
+            Log.Error(exception, "The messages of PID 1 do not arrive any more.");
+        }
     }
 
     private static string GetTarget(BootConfig config, BootPlan plan)

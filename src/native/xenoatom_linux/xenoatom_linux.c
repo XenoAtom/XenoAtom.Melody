@@ -465,22 +465,6 @@ static void xl_child_main(
         }
     }
 
-    /* Apply resource limits */
-    for (uint32_t i = 0; i < spec->rlimit_count; i++) {
-        struct xl_rlimit64 rl;
-        rl.rlim_cur = spec->rlimits[i].soft_limit;
-        rl.rlim_max = spec->rlimits[i].hard_limit;
-        r = xl_raw_syscall4(
-            XL_SYS_prlimit64,
-            0,
-            (intptr_t)spec->rlimits[i].resource,
-            (intptr_t)&rl,
-            0);
-        if (xl_is_err(r)) {
-            xl_child_fail(err_fd, XENOLINUX_STAGE_RLIMIT, xl_to_errno(r));
-        }
-    }
-
     /* Step 5: Cycle-safe FD remapping + closing non-granted FDs */
     int32_t max_target_fd = 2;
     for (uint32_t i = 0; i < spec->fd_map_count; i++) {
@@ -569,6 +553,24 @@ static void xl_child_main(
             (intptr_t)XL_CLOSE_RANGE_CLOEXEC);
         if (xl_is_err(r)) {
             xl_child_fail(err_fd, XENOLINUX_STAGE_FD_MAP, xl_to_errno(r));
+        }
+    }
+
+    /* Apply resource limits. Not before the descriptors are in place: a parent with more open files than the
+     * child may have leaves no free number below RLIMIT_NOFILE for the copies. Not after the capabilities are
+     * dropped: a higher limit needs one. */
+    for (uint32_t i = 0; i < spec->rlimit_count; i++) {
+        struct xl_rlimit64 rl;
+        rl.rlim_cur = spec->rlimits[i].soft_limit;
+        rl.rlim_max = spec->rlimits[i].hard_limit;
+        r = xl_raw_syscall4(
+            XL_SYS_prlimit64,
+            0,
+            (intptr_t)spec->rlimits[i].resource,
+            (intptr_t)&rl,
+            0);
+        if (xl_is_err(r)) {
+            xl_child_fail(err_fd, XENOLINUX_STAGE_RLIMIT, xl_to_errno(r));
         }
     }
 

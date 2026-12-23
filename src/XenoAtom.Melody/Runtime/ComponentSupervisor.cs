@@ -34,7 +34,7 @@ public static class EnvironmentAllowlist
             "DOTNET_CLI_HOME" or "NUGET_PACKAGES" or "NUGET_SCRATCH" or "NUGET_CERT_REVOCATION_MODE" or "DOTNET_CLI_TELEMETRY_OPTOUT" or
             "DOTNET_SKIP_FIRST_TIME_EXPERIENCE" or "DOTNET_NOLOGO" or "DOTNET_EnableWriteXorExecute" or
             "DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER" or "MSBUILDDISABLENODEREUSE" or
-            "MELODY_GENERATION" or "MELODY_COMPONENT" or "MELODY_READY_FD" or LogServiceWriter.SocketEnvironmentVariable or "MELODY_DEV_CHANNEL" or "MELODY_BOOT_MODE" or
+            "MELODY_GENERATION" or "MELODY_COMPONENT" or SystemLink.EnvironmentVariable or LogServiceWriter.SocketEnvironmentVariable or "MELODY_DEV_CHANNEL" or "MELODY_BOOT_MODE" or
             "MELODY_BOOT_ID"); // A component sees no /proc/sys, where the id of the boot is.
     }
 
@@ -188,9 +188,9 @@ public static class SeccompProfiles
     public static SeccompFilter BuildConfinedProfile(LinuxArchitecture architecture) => Build(architecture, [], [], []);
 
     /// <summary>
-    /// Builds the profile of a service: the confined one, with the system calls of its kernel rights, and with sockets only for what the
-    /// sandbox controls. Landlock knows the ports of TCP and UDP. Every other protocol could receive without a granted port, or reach
-    /// what no other part of the sandbox restricts, such as a virtual machine host over vsock.
+    /// Builds the profile of a service: the confined one, with the system calls of its kernel rights, without changes to input devices that
+    /// it may only read, and with sockets only for what the sandbox controls. Landlock knows the ports of TCP and UDP. Every other protocol
+    /// could receive without a granted port, or reach what no other part of the sandbox restricts, such as a virtual machine host over vsock.
     /// </summary>
     internal static SeccompFilter BuildServiceProfile(LinuxArchitecture architecture, ServiceRights rights)
     {
@@ -259,6 +259,28 @@ public static class SeccompProfiles
             SockFilter.Stmt(Return, noOption),
         ];
 
+        // The input drivers do not ask how a device was opened: with read access alone, a service could keep all input to itself, or give a
+        // key another meaning for everybody. What changes a device has the direction "write" in its number. Allowed is only what concerns
+        // the open file itself: its end, which events it gets, and their clock.
+        uint ioctl = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.Ioctl, architecture);
+        const uint Command = 24, WriteToInput = 0x4000_4500 /* 'E' */, WriteToJoystick = 0x4000_6A00 /* 'j' */;
+        ReadOnlySpan<SockFilter> readOnlyInput =
+        [
+            SockFilter.Stmt(Load, Command),
+            SockFilter.Stmt(And, 0x4000_FF00),
+            SockFilter.Jump(JumpIfEqual, WriteToInput, 1, 0),
+            SockFilter.Jump(JumpIfEqual, WriteToJoystick, 6, 5),
+            SockFilter.Stmt(Load, Command),
+            SockFilter.Stmt(And, 0xFF),
+            SockFilter.Jump(JumpIfEqual, 0x91 /* EVIOCREVOKE */, 2, 0),
+            SockFilter.Jump(JumpIfEqual, 0x93 /* EVIOCSMASK */, 1, 0),
+            SockFilter.Jump(JumpIfEqual, 0xA0 /* EVIOCSCLOCKID */, 0, 1),
+            SockFilter.Stmt(Return, Allow),
+            SockFilter.Stmt(Return, denial),
+        ];
+        // Every class whose drivers do not know the difference is always to write, so this is only about input.
+        ReadOnlySpan<SockFilter> devices = Array.Exists(rights.Devices, static device => !device.ReadWrite) ? [SockFilter.Jump(JumpIfEqual, ioctl, 0, (byte)readOnlyInput.Length), .. readOnlyInput] : [];
+
         ReadOnlySpan<SockFilter> sockets = rights.Network is null ? onlyUnix : network;
         return Build(architecture, allowed, denied,
         [
@@ -268,6 +290,7 @@ public static class SeccompProfiles
             .. onlyUnix,
             SockFilter.Jump(JumpIfEqual, setSocketOption, 0, (byte)options.Length),
             .. options,
+            .. devices,
         ]);
     }
 
@@ -410,6 +433,24 @@ public sealed class CgroupManager
         return Path.Combine([_rootPath, .. names]);
     }
 
+    /// <summary>Counts the processes that the kernel has killed because their group had reached its memory limit.</summary>
+    /// <param name="cgroupPath">The path of the group.</param>
+    /// <returns>The count since the group was created. It is 0 when nothing is known.</returns>
+    internal static long CountMemoryKills(string? cgroupPath)
+    {
+        try
+        {
+            foreach (string line in File.ReadLines($"{cgroupPath}/memory.events"))
+            {
+                if (line.StartsWith("oom_kill ", StringComparison.Ordinal)) return long.Parse(line.AsSpan("oom_kill ".Length), CultureInfo.InvariantCulture);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+        return 0;
+    }
+
     /// <summary>Removes the group of a process that did not start. A failure is not reported, because it would hide the reason: PID 1 removes what is left.</summary>
     internal void RemoveAfterFailedLaunch(string cgroupPath)
     {
@@ -523,6 +564,22 @@ public sealed class CgroupManager
 
         TimeSpan timeout = drainTimeout ?? TimeSpan.FromSeconds(5);
         ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero, nameof(drainTimeout));
+        KillCgroup(cgroupPath, path => DrainAndRemove(path, Stopwatch.GetTimestamp(), timeout));
+    }
+
+    /// <summary>Kills all processes of a group and waits until they are gone. The group stays, with everything that still counts for it, such as memory that somebody else holds.</summary>
+    /// <param name="cgroupPath">The path of the group, which does not have to exist.</param>
+    /// <param name="timeout">How long to wait. With zero, this only kills.</param>
+    /// <exception cref="TimeoutException">Processes are left after this time.</exception>
+    /// <exception cref="IOException">A required cgroup operation failed.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access was denied or the path is outside the configured root.</exception>
+    internal void KillCgroup(string cgroupPath, TimeSpan timeout) => KillCgroup(cgroupPath, path =>
+    {
+        if (timeout > TimeSpan.Zero && !WaitUntilEmpty(path, Stopwatch.GetTimestamp(), timeout)) throw CreateStillPopulated(path);
+    });
+
+    private void KillCgroup(string cgroupPath, Action<string> then)
+    {
         string fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cgroupPath));
         string rootPrefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_rootPath)) + Path.DirectorySeparatorChar;
         if (!fullPath.StartsWith(rootPrefix, StringComparison.Ordinal))
@@ -531,7 +588,7 @@ public sealed class CgroupManager
         try
         {
             WriteRequiredCgroupFile(fullPath, "cgroup.kill", "1");
-            DrainAndRemove(fullPath, Stopwatch.GetTimestamp(), timeout);
+            then(fullPath);
         }
         catch (DirectoryNotFoundException) { } // Already removed.
     }
@@ -552,9 +609,11 @@ public sealed class CgroupManager
         return true;
     }
 
+    private static TimeoutException CreateStillPopulated(string path) => new($"Cgroup '{path}' is still populated after cgroup.kill.");
+
     private static void DrainAndRemove(string path, long start, TimeSpan timeout)
     {
-        if (!WaitUntilEmpty(path, start, timeout)) throw new TimeoutException($"Cgroup '{path}' is still populated after cgroup.kill.");
+        if (!WaitUntilEmpty(path, start, timeout)) throw CreateStillPopulated(path);
 
         // cgroup.kill and "populated" cover the subtree. rmdir must still proceed leaves first;
         // never recursively unlink the kernel's control files.
@@ -641,7 +700,6 @@ public sealed class ComponentLaunchSpec
 public sealed class SupervisedProcess : IDisposable
 {
     private readonly OwnedFd? _pidFd;
-    private readonly OwnedFd? _readinessReadFd;
     private readonly CgroupManager? _cgroupManager;
     private int _disposed;
     private int _aborted;
@@ -654,7 +712,6 @@ public sealed class SupervisedProcess : IDisposable
         string generationId,
         int pid,
         OwnedFd? pidFd,
-        OwnedFd? readinessReadFd,
         string? cgroupPath,
         CgroupManager? cgroupManager)
     {
@@ -662,7 +719,6 @@ public sealed class SupervisedProcess : IDisposable
         GenerationId = generationId;
         Pid = pid;
         _pidFd = pidFd;
-        _readinessReadFd = readinessReadFd;
         CgroupPath = cgroupPath;
         _cgroupManager = cgroupManager;
     }
@@ -684,68 +740,6 @@ public sealed class SupervisedProcess : IDisposable
     public OwnedFd? PidFdHandle => _pidFd;
 
     /// <summary>
-    /// Formats the generation-bound readiness token expected over the inherited readiness pipe.
-    /// </summary>
-    public static string FormatReadinessToken(string generationId) => $"MELODY_READY:{generationId}\n";
-
-    /// <summary>
-    /// Waits for the generation-bound readiness heartbeat token (<c>MELODY_READY:&lt;generationId&gt;</c>)
-    /// within <paramref name="gracePeriod"/> while checking for early child exit.
-    /// </summary>
-    public bool WaitForReadiness(TimeSpan gracePeriod, CancellationToken cancellationToken = default)
-    {
-        if (_readinessReadFd is null || !LinuxRuntimeInfo.IsSupportedLinuxTarget)
-        {
-            return false;
-        }
-
-        var accumulated = new StringBuilder(128);
-        byte[] buf = new byte[256];
-        long deadline = Environment.TickCount64 + (long)gracePeriod.TotalMilliseconds;
-
-        using FdLease pipeLease = _readinessReadFd.Borrow();
-        while (!cancellationToken.IsCancellationRequested && Environment.TickCount64 < deadline)
-        {
-            // Check if child already exited.
-            if (TryPollExit(out _))
-            {
-                return false;
-            }
-
-            var readRes = LinuxIO.Read(pipeLease.Fd, buf);
-            if (readRes.IsSuccess)
-            {
-                if (readRes.Value == 0)
-                {
-                    // Pipe write end closed without sending readiness token.
-                    return false;
-                }
-
-                accumulated.Append(Encoding.UTF8.GetString(buf, 0, readRes.Value));
-                if (HasCompleteReadinessToken(accumulated.ToString(), GenerationId))
-                {
-                    return !TryPollExit(out _);
-                }
-
-                if (accumulated.Length > 4096)
-                {
-                    return false;
-                }
-            }
-            else if (readRes.Error == LinuxError.TryAgain || readRes.Error == LinuxError.Interrupted)
-            {
-                Thread.Sleep(20);
-            }
-            else
-            {
-                return false;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>
     /// Checks without blocking whether the process has exited. The status stays available until this handle is disposed.
     /// </summary>
     /// <param name="status">How the process ended, when this method returns <see langword="true"/>.</param>
@@ -764,6 +758,18 @@ public sealed class SupervisedProcess : IDisposable
         ProcessExitStatus? exited = PidFd.WaitForExit(lease.Fd, TimeSpan.Zero).ThrowIfError("wait for component exit");
         status = exited.GetValueOrDefault();
         return exited.HasValue;
+    }
+
+    /// <summary>Waits until the process has exited.</summary>
+    /// <param name="timeout">How long.</param>
+    /// <returns><see langword="false"/> when it still runs after this time.</returns>
+    /// <exception cref="LinuxException">The kernel cannot report the state of the process.</exception>
+    /// <exception cref="ObjectDisposedException">This handle was disposed.</exception>
+    internal bool WaitForExit(TimeSpan timeout)
+    {
+        if (_pidFd is null || !LinuxRuntimeInfo.IsSupportedLinuxTarget) return false;
+        using FdLease lease = _pidFd.Borrow();
+        return PidFd.WaitForExit(lease.Fd, timeout).ThrowIfError("wait for component exit").HasValue;
     }
 
     /// <summary>The time between the two <c>SIGABRT</c> of <see cref="Abort"/>.</summary>
@@ -797,29 +803,20 @@ public sealed class SupervisedProcess : IDisposable
         using (lease) return PidFd.SendSignal(lease.Fd, SigAbrt).IsSuccess;
     }
 
+    /// <summary>Gets <see cref="CgroupManager.CountMemoryKills"/> from before the start.</summary>
+    internal long MemoryKillsBefore { get; init; }
+
+    /// <summary>Gets whether the kernel has killed a process of the group since the start, because the group had reached its memory limit. Otherwise nobody could tell this from another <c>SIGKILL</c>.</summary>
+    internal bool HasUsedAllMemory() => CgroupManager.CountMemoryKills(CgroupPath) > MemoryKillsBefore;
+
     /// <summary>
-    /// Kills all processes of the group at once, also those that the component has started, and removes the group when nothing is left in it. This does not wait. Otherwise the next
-    /// start with the same group removes it.
+    /// Kills all processes of the group at once, also those that the component has started. This does not wait, and the group stays for the next start.
     /// </summary>
     /// <exception cref="IOException">The group cannot be used.</exception>
     /// <exception cref="UnauthorizedAccessException">The group cannot be changed.</exception>
     internal void KillGroup()
     {
-        try
-        {
-            if (CgroupPath is not null) _cgroupManager?.KillAndRemoveCgroup(CgroupPath, TimeSpan.Zero);
-        }
-        catch (TimeoutException)
-        {
-            // They are killed, and the kernel needs a moment to remove them.
-        }
-    }
-
-    internal static bool HasCompleteReadinessToken(string text, string generationId)
-    {
-        string expected = FormatReadinessToken(generationId);
-        return text.StartsWith(expected, StringComparison.Ordinal) ||
-            text.Contains("\n" + expected, StringComparison.Ordinal);
+        if (CgroupPath is not null) _cgroupManager?.KillCgroup(CgroupPath, TimeSpan.Zero);
     }
 
     /// <summary>
@@ -862,7 +859,6 @@ public sealed class SupervisedProcess : IDisposable
             return;
         }
 
-        _readinessReadFd?.Dispose();
         _pidFd?.Dispose();
     }
 }
@@ -874,9 +870,6 @@ public sealed class SupervisedProcess : IDisposable
 /// </summary>
 public sealed partial class ComponentSupervisor
 {
-    /// <summary>Target child file descriptor slot used for the generation-bound readiness pipe.</summary>
-    public const int ReadinessChildFd = 3;
-
     /// <summary>
     /// The minimum Landlock ABI version required to launch a confined component: the first one with every right that its ruleset
     /// restricts. The kernel shipped by Melody has a newer one, so an older kernel is an error and not a reason to restrict less.
@@ -914,7 +907,6 @@ public sealed partial class ComponentSupervisor
     /// <param name="architecture">Target Linux CPU architecture for seccomp BPF generation.</param>
     /// <param name="cgroupFd">Optional cgroup v2 directory FD.</param>
     /// <param name="landlockRulesetFd">Optional Landlock ruleset FD.</param>
-    /// <param name="readinessWriteFd">Optional readiness pipe write end FD mapped to child FD 3.</param>
     /// <param name="mountNamespaceFd">Mount namespace FD with the files of the component, required when it is confined.</param>
     /// <returns>The configured <see cref="SpawnOptions"/>.</returns>
     /// <exception cref="PlatformNotSupportedException">The kernel does not support <see cref="RequiredLandlockAbi"/> and the component is confined (fail-closed).</exception>
@@ -925,7 +917,6 @@ public sealed partial class ComponentSupervisor
         LinuxArchitecture architecture,
         BorrowedFd? cgroupFd = null,
         BorrowedFd? landlockRulesetFd = null,
-        BorrowedFd? readinessWriteFd = null,
         BorrowedFd? mountNamespaceFd = null)
     {
         ArgumentNullException.ThrowIfNull(spec);
@@ -934,23 +925,17 @@ public sealed partial class ComponentSupervisor
         ArgumentNullException.ThrowIfNull(spec.Arguments);
         if (spec.IsConfined) ThrowIfLandlockUnsupported(spec.Grant.ComponentId);
 
-        var fdMappings = new List<FdMapping>(spec.ExtraFdMappings);
         var envDict = new Dictionary<string, string>(spec.Environment, StringComparer.Ordinal)
         {
             ["MELODY_GENERATION"] = spec.Grant.GenerationId,
             ["MELODY_COMPONENT"] = spec.Grant.ComponentId,
         };
-        if (readinessWriteFd is { IsValid: true } readyFd)
-        {
-            envDict["MELODY_READY_FD"] = ReadinessChildFd.ToString(CultureInfo.InvariantCulture);
-            fdMappings.Add(new FdMapping(readyFd, ReadinessChildFd, KeepCloExec: false));
-        }
 
         return BuildSpawnOptionsCore(spec, architecture, cgroupFd ?? BorrowedFd.Invalid, landlockRulesetFd ?? BorrowedFd.Invalid,
-            mountNamespaceFd ?? BorrowedFd.Invalid, envDict, fdMappings);
+            mountNamespaceFd ?? BorrowedFd.Invalid, envDict, spec.ExtraFdMappings);
     }
 
-    // The worker has a diagnostics pipe instead of a readiness protocol. Both launchers use the same confinement.
+    // All launchers use the same confinement.
     internal static SpawnOptions BuildSpawnOptionsCore(
         ComponentLaunchSpec spec, LinuxArchitecture architecture, BorrowedFd groupFd, BorrowedFd rulesetFd,
         BorrowedFd namespaceFd, IReadOnlyDictionary<string, string> environment, IReadOnlyList<FdMapping> fdMappings)
@@ -1064,7 +1049,7 @@ public sealed partial class ComponentSupervisor
     }
 
     /// <summary>
-    /// Launches a supervised component on Linux with an allowlisted environment and a generation-bound readiness pipe.
+    /// Launches a supervised component on Linux with an allowlisted environment.
     /// Confined components require cgroup v2 limits, a private file view, Landlock and seccomp. Stage 2 keeps the system view.
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="spec"/> is <see langword="null"/>.</exception>
@@ -1086,8 +1071,6 @@ public sealed partial class ComponentSupervisor
         string? cgroupPath = null;
         OwnedFd? cgroupFd = null;
         ComponentFileView? files = null;
-        OwnedFd? readyRead = null;
-        OwnedFd? readyWrite = null;
         OwnedFd? devNullFd = null;
         SpawnResult? child = null;
 
@@ -1114,14 +1097,6 @@ public sealed partial class ComponentSupervisor
                 files = ComponentFileView.Create(spec, cgPin.Fd);
             }
 
-            var pipeRes = LinuxIO.Pipe2(PipeFlags.CloExec | PipeFlags.NonBlocking);
-            if (pipeRes.IsError)
-            {
-                throw new LinuxException(pipeRes.Error, "pipe2(readiness)");
-            }
-
-            (readyRead, readyWrite) = pipeRes.Value;
-
             bool needsStdNull = false;
             for (int stdFd = 0; stdFd <= 2; stdFd++)
             {
@@ -1140,14 +1115,12 @@ public sealed partial class ComponentSupervisor
             using FdPin? llPin = files?.LandlockRuleset.Pin();
             using FdPin? namespacePin = files?.MountNamespace.Pin();
             using FdPin? nullPin = devNullFd?.Pin();
-            using FdLease rwLease = readyWrite.Borrow();
 
             SpawnOptions spawnOpts = BuildSpawnOptions(
                 spec,
                 LinuxRuntimeInfo.CurrentArchitecture,
                 cgroupFd: cgPin is not null ? cgPin.Fd : BorrowedFd.Invalid,
                 landlockRulesetFd: llPin is not null ? llPin.Fd : BorrowedFd.Invalid,
-                readinessWriteFd: rwLease.Fd,
                 mountNamespaceFd: namespacePin?.Fd);
 
             if (nullPin is not null)
@@ -1161,21 +1134,18 @@ public sealed partial class ComponentSupervisor
                 spec.Grant.GenerationId,
                 child.Pid,
                 child.PidFd,
-                readyRead,
                 cgroupPath,
                 _cgroupManager);
         }
         catch
         {
             child?.Dispose();
-            readyRead?.Dispose();
             if (cgroupPath is not null) _cgroupManager.RemoveAfterFailedLaunch(cgroupPath);
             throw;
         }
         finally
         {
-            // The new handle owns only the pidfd and the readiness read end.
-            readyWrite?.Dispose();
+            // The new handle owns only the pidfd.
             files?.Dispose();
             cgroupFd?.Dispose();
             devNullFd?.Dispose();

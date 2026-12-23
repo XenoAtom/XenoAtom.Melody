@@ -311,6 +311,29 @@ public sealed class ConnectionBrokerTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
+    public async Task EndOfAClient_EndsItsConnectionsToSystem(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        BrokerClient client = CreateClient(new ContractRight("melody.services", 1, [])), other = CreateClient(new ContractRight("melody.services", 1, []));
+        JsonRpcConnection connection = machine.Connect(client, "melody.services", 1);
+        IServices services = machine.Open<IServices>(other);
+        Assert.HasCount(1, await connection.GetClient<IServices>().ListAsync());
+        await services.ListAsync();
+
+        await machine.RunAsync(broker =>
+        {
+            broker.EndClient(client);
+            return 0;
+        });
+        await connection.Completion.WaitAsync(ManagerHarness.Timeout);
+        await machine.UntilAsync(() => client.ConnectionCount == 0);
+        Assert.HasCount(1, await services.ListAsync());
+        Assert.AreEqual(1, other.ConnectionCount);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public async Task OnlySoManyConnections_WaitForOneProvider(bool isReal)
     {
         await using var machine = new Machine(isReal);
@@ -450,7 +473,6 @@ public sealed class ConnectionBrokerTests
                 _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, (isRestart, by) =>
                 {
                     Ended.Add($"{(isRestart ? "restart" : "off")} by {by}");
-                    return Task.CompletedTask;
                 }));
                 return Task.CompletedTask;
             }).GetAwaiter().GetResult();

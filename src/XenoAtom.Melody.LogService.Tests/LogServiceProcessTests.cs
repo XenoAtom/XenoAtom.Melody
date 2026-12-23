@@ -158,7 +158,7 @@ public sealed class LogServiceProcessTests
             var supervisor = new ComponentSupervisor(new CgroupManager($"{groups}/{name}")) { StateRoot = state };
             using SupervisedProcess process = supervisor.StartService(new()
             {
-                Id = manifest.Id, Folder = folder, Entry = manifest.Entry, Group = "system/melody.log", Control = control,
+                Id = manifest.Id, Folder = folder, Entry = manifest.Entry, Group = "system/melody.log", Control = control, WritesErrorsToKernelLog = true,
                 Environment = new Dictionary<string, string> { [LogService.BootIdEnvironmentVariable] = Boot },
                 Rights = ServiceRights.Compute(new BootPlan { DefaultTarget = "test", Targets = [], Services = [] }, manifest, new ServiceRule { Id = manifest.Id, Uid = 901 }),
             });

@@ -19,7 +19,8 @@
   -->
   <PropertyGroup Condition="'$(UsesContracts)' == 'true' and '$(XenoAtomJsonRpcPath)' != ''">
     <XenoAtomJsonRpcPath>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '$(XenoAtomJsonRpcPath)'))</XenoAtomJsonRpcPath>
-    <JsonRpcBuildAssembly>$(XenoAtomJsonRpcPath)XenoAtom.JsonRpc.Build\bin\$(Configuration)\netstandard2.0\XenoAtom.JsonRpc.Build.dll</JsonRpcBuildAssembly>
+    <JsonRpcBuildAssembly Condition="'$(JsonRpcArtifactsPath)' == ''">$(XenoAtomJsonRpcPath)XenoAtom.JsonRpc.Build\bin\$(Configuration)\netstandard2.0\XenoAtom.JsonRpc.Build.dll</JsonRpcBuildAssembly>
+    <JsonRpcBuildAssembly Condition="'$(JsonRpcArtifactsPath)' != ''">$([System.IO.Path]::Combine('$(XenoAtomJsonRpcPath)XenoAtom.JsonRpc.Build', '$(JsonRpcArtifactsPath)', 'bin\XenoAtom.JsonRpc.Build\$(Configuration.ToLowerInvariant())\XenoAtom.JsonRpc.Build.dll'))</JsonRpcBuildAssembly>
     <JsonRpcTaskFactory>TaskHostFactory</JsonRpcTaskFactory>
     <!-- The solution does not contain these projects, and would build them as Debug. -->
     <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>

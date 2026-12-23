@@ -11,7 +11,8 @@ flowchart BT
     M["XenoAtom.Melody: capabilities, IPC, runtime, devices"]
     G["XenoAtom.Melody.Graphics: DRM/KMS, Vulkan, UI, surface protocol"]
     B["Melody.Bootstrap: permanent NativeAOT PID 1"]
-    S["Melody.System: CoreCLR broker + initial service host"]
+    S["Melody.System: CoreCLR broker, service manager, display and input"]
+    V["Services, one confined process each (melody.log)"]
     A["Confined .NET applications (Melody.DemoApp)"]
     K --> L --> M --> S
     K --> N --> I --> G --> S
@@ -21,11 +22,12 @@ flowchart BT
     N --> S
     B -->|"Spawn / supervise"| S
     S -->|"Explicit grants"| A
+    S -->|"Start, connect, watch"| V
 ```
 
 - **APIs do not enforce security:** Confinement must hold when apps bypass Melody and call BCL/native APIs.
-- **Bootstrap stays small:** Boot, reaping, build/activation supervision, recovery, the [trial of an update](02-boot-and-self-hosting.md#a-copy-on-trial) and the hardware watchdog. No graphics or embedded CoreCLR in PID 1.
-- **System is initially trusted:** Broker, display and input share a process, not isolation. Split services when contracts stabilize.
+- **Bootstrap stays small:** Boot, reaping, build/activation supervision (it talks with System over a [link](02-boot-and-self-hosting.md#link-between-pid-1-and-stage-2) of short texts, without JSON), recovery, the [trial of an update](02-boot-and-self-hosting.md#a-copy-on-trial) and the hardware watchdog. No graphics or embedded CoreCLR in PID 1.
+- **System is trusted, its services are not:** Broker, [service manager](../02-services/02-service-manager.md), display and input share a process, not isolation. Each service is a process with a user and a sandbox of its own.
 - **Kernel UAPI is not libc ABI:** Use per-architecture kernel layouts, not POSIX/libc-private structs. The CLR/BCL still use libc.
 - **Graphics bindings are separate:** Local Vulkan/DRM/GBM bindings have no `XenoAtom.Interop.musl` dependency; native libraries still need matching libc/architecture.
 
@@ -62,6 +64,7 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Melody.Sdk` / `.Tests` | MSBuild SDK of a service: the settings, the references, and the task that writes `service.json` from the compiled assembly. `samples/Clock` uses it. |
 | `XenoAtom.Melody.Contracts` | The contracts of System and of the services that every Melody has, such as `IServices` and `ILog` |
 | `XenoAtom.Melody.Image` | What the image contains: the list of its services, its targets, and what each service can get at most, as attributes. `BootPlanBuilder` in `XenoAtom.Melody` checks them and makes `boot-plan.json` and `policy.json`. |
+| `XenoAtom.Melody.TestImage`, `.ProbeService`, `.FailingService`, `.SampleNetworkService` | The image of the [boot tests](06-build-qemu-and-mcp.md#boot-tests) and its services, which do on request what a bad service does. No image of Melody contains them |
 | `XenoAtom.Melody.Services.Testing` | `TestMachine`: runs a service in a normal test, on Windows too, with the real host and event loop and the connections in memory |
 | `XenoAtom.Melody.Services.Generators` / `.Tests` | Roslyn generator that writes the code that creates a service and connects it with its clients, without reflection, and the analyzers `MEL001` to `MEL007` |
 | `XenoAtom.Melody.Bootstrap` / `.Tests` | Permanent Stage 1 NativeAOT PID 1 (`/init`); cross-published directly from Windows, Linux, or macOS via cached Zig + Alpine `musl`/`libgcc` |
@@ -70,7 +73,7 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Melody.StorageService` / `.Tests` | The service `melody.storage`: knows the disks, and [prepares one for Melody](02-boot-and-self-hosting.md#preparing-a-disk). Not in the image yet |
 | `XenoAtom.Melody.DevicesService` / `.Tests` | [Devices service](02-boot-and-self-hosting.md#devices-service): loads the drivers of the devices and sets who can open them, with the classes of `XenoAtom.Melody/Devices`. Not in the image yet |
 | `XenoAtom.Melody.Graphics` / `.Tests` | Direct DRM Atomic KMS + Vulkan display stack (`LavapipeDrmSwapchain`, `GbmVulkanSwapchain`, `VulkanQualification`), interactive V1 diagnostic UI, and V1b client surface protocol |
-| `XenoAtom.Melody.System` / `.Tests` | Stage 2 CoreCLR OS Core: broker, display/input host, offline `.NET 11` SDK self-test, confined app launcher, and virtio-serial guest dev channel |
+| `XenoAtom.Melody.System` / `.Tests` | Stage 2 CoreCLR OS Core: [service manager](../02-services/02-service-manager.md) and broker, display/input host, offline `.NET 11` SDK self-test, confined app launcher, and virtio-serial guest dev channel |
 | `XenoAtom.Melody.DemoApp` | Capability-confined V1b sample application: verifies the sealed `memfd` surface handoff and the sandbox denial, then shows a live 3D scene rendered with `XenoAtom.Graphics` |
 | `XenoAtom.Qmp` / `.Tests` | Pure C# AOT-compatible QMP framing, negotiation, correlated commands, events, and pure-C# PPM→PNG fallback; no Melody guest protocol |
 | `XenoAtom.Qmp.McpServer` / `.Tests` | Host MCP server built on official `ModelContextProtocol` 2.5.0 (`vm_*`, `guest_*` tools over stdio) |
@@ -84,7 +87,7 @@ Do not put `QemuProcess`, source sync, or Melody telemetry in the protocol-only 
 | :--- | :--- |
 | `XenoAtom.Linux` | Root: errors/FD ownership; `.FileSystem`, `.IO`, `.Process`, `.Security`, `.Net`, `.Devices` |
 | `XenoAtom.Linux.CodeGen` | Root: spec models, syscall `.tbl` parser, C#/C emitters, drift verifier |
-| `XenoAtom.Melody` | `.Capabilities`, `.Ipc`, `.Runtime`, `.Devices`, `.Storage`, `.Input`, `.Diagnostics`, `.Services` |
+| `XenoAtom.Melody` | `.Capabilities`, `.Ipc`, `.Runtime`, `.Devices`, `.Storage`, `.Input`, `.Diagnostics`, `.Services` (also what the image declares, `boot-plan.json` and `policy.json`) |
 | `XenoAtom.Melody.Services` | Root: what a service uses; `.Control`: the contracts between System and the process of a service; `.Generated`: for generated code |
 | `XenoAtom.Melody.Contracts` | Root: all contracts and their types |
 | `XenoAtom.Melody.Graphics` | Root: swapchain factory, blitting, diagnostic UI; `.Drm`, `.Vulkan`, `.Compositor` |

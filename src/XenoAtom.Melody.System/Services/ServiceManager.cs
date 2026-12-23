@@ -347,11 +347,21 @@ internal sealed partial class ServiceManager : IAsyncDisposable
     }
 
     /// <summary>Starts a service whose conditions are true, but later: so a caller of a member has its result before anything happens, and the loop does other things between two starts.</summary>
-    private void PostLaunch(Service service) => Loop.Post(_ =>
+    private void PostLaunch(Service service)
+    {
+        // A service can change its condition as often as it likes, so the callbacks must not add up.
+        if (service.IsLaunchPosted) return;
+        service.IsLaunchPosted = true;
+        Loop.Post(OnLaunchPosted, service);
+    }
+
+    private void OnLaunchPosted(object? state)
     {
         using Scope scope = Enter();
+        var service = (Service)state!;
+        service.IsLaunchPosted = false;
         if (service.State == ServiceState.Waiting && Array.TrueForAll(service.Entry.Manifest.WaitFor, IsTrue)) Launch(service);
-    }, null);
+    }
 
     /// <summary>Asks for the services that set what a service waits for, and for those that these wait for.</summary>
     private void RequestSetters(Service service, HashSet<Service> visited)
@@ -516,6 +526,9 @@ internal sealed partial class ServiceManager : IAsyncDisposable
 
         /// <summary>The process, until the kernel has removed it.</summary>
         internal Instance? Instance;
+
+        /// <summary>Whether the loop still comes to the callback that starts the service.</summary>
+        internal bool IsLaunchPosted;
 
         /// <summary>The start that follows the end of the process.</summary>
         internal (string Reason, string By)? Pending;
