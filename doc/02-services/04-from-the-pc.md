@@ -222,7 +222,7 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image: [`
 
 | Command | Shows or does |
 | :--- | :--- |
-| `melody devices` | The machines that this PC knows, and what does not work on them |
+| `melody devices` | The machines that this PC knows, what does not work on them, and [others in its network](#find-a-machine-in-the-network) |
 | `melody usb --name <name>` | Builds the image of a [stick that starts a real machine](../01-design/02-boot-and-self-hosting.md#a-stick-for-a-real-machine), and pairs the machine with this PC. It writes a file, never a stick |
 | `melody pair show\|add\|join\|list\|remove` | [More PCs](#a-second-pc) that a machine lets in |
 | `melody status` | The same for one machine, and the two copies of its system |
@@ -297,6 +297,16 @@ Each PC and each machine have a key, and a machine knows the public keys of its 
 
 [Access From the PC](../01-design/04-capabilities-and-security.md#access-from-the-pc) has the rules in detail.
 
+### Find a Machine in the Network
+
+A real machine gets its address from the router, and can get another one tomorrow. You do not have to care: name the machine, and the PC finds it.
+
+- **The machine tells its network** its name, its addresses and the hash of its public key, with multicast DNS (`_melody._tcp.local`). Only a development image does that.
+- **The PC remembers the last address.** When nothing answers there within 300 ms, it asks the network, and tries each address that claims the key of the machine. The first one that proves the key is the new address.
+- **No router is necessary.** A cable directly between the PC and the machine is enough.
+
+`melody devices` also shows the machines that this PC does not know, with the status `NotPaired`. Nothing proves what they say about themselves: everybody in the network can invent a name. A virtual machine tells nobody, and this PC reaches it through QEMU.
+
 ### A Second PC
 
 A PC that the machine lets in already adds another one. Nobody has to compare a code, because the first PC sends the key of the second one over its own connection.
@@ -323,8 +333,9 @@ Each error says what to do next. These are the usual ones:
 
 | Message | What to do |
 | :--- | :--- |
-| `This PC knows no machine.` | Start one with `dev`, as [above](#1-start-a-machine) |
+| `This PC knows no machine, and finds none in its network.` | Start one with `dev`, as [above](#1-start-a-machine), or [prepare a real one](08-real-machine.md) |
 | `melody-vm does not answer at 127.0.0.1:…` | It takes some seconds after its start. After that, `melody vm console` shows how far it got |
+| `lab-pc does not answer at 192.168.…` | It was not found in the network either. [When Something Fails](08-real-machine.md#when-something-fails) goes through the reasons |
 | `… does not let this PC in. It is paired with another key …` | The PC has got a new key since the machine started, for example because its folder was deleted. End `dev` and start it again. Or another PC [has removed it](#a-second-pc) |
 | `No service of this machine offers this contract in this version.` | `melody contracts` lists what it offers. `melody services why <service>` tells why the service does not run |
 | `melody-vm is used by …, who has claimed it for 7 more minutes.` | Wait, or ask them for `melody release`. Add `--force` when nobody works with it any more |

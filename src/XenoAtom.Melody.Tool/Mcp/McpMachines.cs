@@ -45,10 +45,11 @@ internal sealed class McpMachines : IAsyncDisposable
         {
             if (_machines.TryGetValue(known.Name, out MelodyDevice? machine))
             {
-                if (machine.Device == known) return machine;
+                // It follows a new address by itself.
+                if (machine.Device == known with { Address = machine.Device.Address, Port = machine.Device.Port }) return machine;
                 _ended.Add(machine); // It was started again, so it has another process. A call can still wait for the old one.
             }
-            return _machines[known.Name] = new MelodyDevice(known, key, new MelodyDeviceOptions { Owner = GetOwner() });
+            return _machines[known.Name] = new MelodyDevice(known, key, new MelodyDeviceOptions { Owner = GetOwner(), Store = Store });
         }
     }
 

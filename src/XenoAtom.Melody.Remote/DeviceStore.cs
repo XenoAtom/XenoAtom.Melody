@@ -234,6 +234,24 @@ public sealed class DeviceStore(string? folder = null)
         return device;
     }
 
+    /// <summary>
+    /// Remembers where a machine was reached, so that the next program finds it at once. An address with a name, such as <c>lab-pc.example</c>, stays: a person has chosen it, and it can be right again.
+    /// </summary>
+    /// <param name="device">The machine, with its new address.</param>
+    internal void Move(KnownDevice device)
+    {
+        try
+        {
+            using IDisposable @lock = Lock();
+            if (Find(device.Name) is not { Vm: null } known || known.MachineKey != device.MachineKey) return;
+            if (IPAddress.TryParse(known.Address, out _) || known.Address == PairingFile.GetHostName(known.MachineKey)) SaveLocked(known with { Address = device.Address, Port = device.Port });
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or MelodyDeviceException)
+        {
+            // The next program looks for the machine again.
+        }
+    }
+
     /// <summary>Forgets a machine.</summary>
     /// <param name="name">Its name.</param>
     /// <returns>Whether it was known.</returns>

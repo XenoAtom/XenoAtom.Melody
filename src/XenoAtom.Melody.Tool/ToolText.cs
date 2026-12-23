@@ -35,10 +35,11 @@ internal static partial class ToolText
 
     public static string Format(DeviceStatus[] devices)
     {
-        if (devices.Length == 0) return "This PC knows no machine. The builder adds a virtual one when it starts it: 'dotnet run --project XenoAtom.Melody.Builder -- dev' in the folder src of Melody.";
+        if (devices.Length == 0) return "This PC knows no machine, and finds none in its network. The builder adds a virtual one when it starts it: 'dotnet run --project XenoAtom.Melody.Builder -- dev' in the folder src of Melody. 'melody usb' makes a stick for a real one.";
         string text = FormatTable(["MACHINE", "TYPE", "STATUS", "ADDRESS", "VERSION", "USED BY"],
             devices.Select(static device => new[] { device.Name, device.Type, device.Status, device.Address, device.Version ?? "", device.ClaimedBy ?? "" }));
-        return Clean(string.Join('\n', [text, .. devices.SelectMany(GetProblems)]));
+        string[] help = devices.All(static device => device.IsPaired) ? [] : ["A PC that a machine lets in can add this one: 'melody pair show' has the command for it."];
+        return Clean(string.Join('\n', [text, .. devices.SelectMany(GetProblems), .. help]));
     }
 
     public static string Format(DeviceStatus device) => string.Join('\n', (string[])[Format([device]), .. device.System is { } system ? ["", Format(system)] : (string[])[], .. device.SystemProblem is { } problem ? ["", Clean($"The copies of its system are not known: {problem}")] : (string[])[]]);

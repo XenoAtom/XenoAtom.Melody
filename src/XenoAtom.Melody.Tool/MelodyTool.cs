@@ -45,7 +45,7 @@ internal static class MelodyTool
             new VersionOption(),
             "",
             "Commands:",
-            Create("devices", "Show the machines that this PC knows, and what does not work on them", ListDevicesAsync, Options.Json, static (command, values) => command.Add("msbuild", "Write one line for each machine that answers, for the SDK", value => values["msbuild"] = value)),
+            Create("devices", "Show the machines that this PC knows, what does not work on them, and others in its network", ListDevicesAsync, Options.Json, static (command, values) => command.Add("msbuild", "Write one line for each machine that answers, for the SDK", value => values["msbuild"] = value)),
             Create("status", "Show whether a machine answers, what does not work on it, and the two copies of its system", ShowStatusAsync, Options.Device | Options.Json),
             Create("hardware", "Show the cards of a machine and its devices at USB, their drivers, and what does not work", ShowHardwareAsync, Options.Device | Options.Json),
             Create("usb", "Build the image of a stick that starts a real machine, and pair this machine with this PC. The current folder has to be in the sources of Melody", static (run, values) =>
@@ -221,13 +221,11 @@ internal static class MelodyTool
     private static async Task<int> ListDevicesAsync(ToolRun run, Values values)
     {
         var store = new DeviceStore();
-        DeviceStatus[] devices = [];
-        if (store.List().Count > 0)
-        {
-            using PcKey key = PcKey.LoadOrCreate();
-            devices = await MelodyDevice.ListAsync(store, key, s_timeForStatus, run.CancellationToken);
-        }
-        run.Write(devices, ToolJson.Indented.DeviceStatusArray, values["msbuild"] is null ? ToolText.Format : ToolText.FormatForMSBuild);
+        using PcKey key = PcKey.LoadOrCreate();
+        // The SDK starts a program on one of them, so it only needs those that let this PC in.
+        bool isForSdk = values["msbuild"] is not null;
+        DeviceStatus[] devices = await (isForSdk ? MelodyDevice.ListAsync(store, key, s_timeForStatus, run.CancellationToken) : MelodyDevice.ListAllAsync(store, key, s_timeForStatus, run.CancellationToken));
+        run.Write(devices, ToolJson.Indented.DeviceStatusArray, isForSdk ? ToolText.FormatForMSBuild : ToolText.Format);
         return 0;
     }
 

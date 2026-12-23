@@ -152,7 +152,7 @@ A graphics card of Intel or AMD tests the most: images in the layout of the GPU,
 - [x] 1. **Drivers and firmware.** The three features, the packages in the lock file, the processor updates, `--hardware`, `Problem` of a device, `melody hardware`.
 - [x] 2. **A VM like a PC.** In `XenoAtom.Melody.VmTests`: `VmOptions.Cards` (`igb`, `e1000e`, `rtl8139`, `usb-net`, `vmxnet3`), `VmDisk.Bus` (`Usb`, `Nvme`, `Sata`) and `VmDisk.Speed`, `VmOptions.HasSerialPort = false`, and `VmNetwork.Wire`: with `-netdev dgram` the test itself is the other end of the cable, and reads and writes the packets.
 - [x] 3. **The stick:** `melody usb`, the pairing on the first partition, `machine.cfg`, `report.txt`.
-- [ ] 4. **Finding,** with `XenoAtom.Mdns`: the answer of `melody.devlink`, `DeviceFinder`, `melody devices`. The library is written at the same time in its own repository. `XenoAtomMdnsPath` in `Local.props` uses it from a folder, as `XenoAtomJsonRpcPath` does for `XenoAtom.JsonRpc`. `main` gets this step when the package is on NuGet.
+- [x] 4. **Finding,** with `XenoAtom.Mdns`: the answer of `melody.devlink`, `DeviceFinder`, `melody devices`. The library is written at the same time in its own repository. `XenoAtomMdnsPath` in `Local.props` uses it from a folder, as `XenoAtomJsonRpcPath` does for `XenoAtom.JsonRpc`. `main` gets this step when the package is on NuGet.
 - [x] 5. **Installing:** `EfiBootEntry`, `SystemInstaller`, the two methods, `melody setup`, the refusal in `contract_call` and `melody call`.
 - [x] 6. **Who is connected**, and the second PC.
 - [ ] 7. **Documents.** New: `doc/02-services/08-real-machine.md`: what to prepare, the first start with a picture of each screen, what to do when something fails, and a table of tested machines, still empty. Changed: `06-build-qemu-and-mcp.md` (the stick), `02-boot-and-self-hosting.md` (initramfs), `04-capabilities-and-security.md` (what is visible in the network), `readme.md`.
@@ -181,8 +181,7 @@ A graphics card of Intel or AMD tests the most: images in the layout of the GPU,
 | `Each_network_card_gets_an_address` | `igb`, `e1000e`, `rtl8139`, `usb-net`. One VM with all four. |
 | `The_rescue_console_works_on_the_screen` | No serial port, `melody.recovery=console`: the screenshot shows it, and it takes keys |
 | `A_machine_without_a_driver_says_so` | A card `vmxnet3`, which the image does not know: `report.txt` names it |
-| `The_machine_answers_by_its_name` | With `VmNetwork.Wire`: a question for `_melody._tcp.local`, the answer with its four records, the goodbye at the end. Broken packets are ignored. |
-| `Works_without_a_router` | No DHCP: the answer has the link-local IPv6 address, and port 7700 answers there |
+| `The_machine_answers_by_its_name` | With `VmNetwork.Wire`: a question for `_melody._tcp.local`, the answer with its four records, the goodbye at the end. Broken packets are ignored. **Without a router** first (no DHCP): the answer has the link-local IPv6 address, and port 7700 answers there. Then with one: the answer has both addresses. One VM for all of it, because each start costs time |
 | `Installs_on_the_disk` | `melody setup`, the stick is pulled out, a restart: the entry `Melody` starts copy A from the NVMe disk, with the same pairing |
 | `An_agent_cannot_erase_a_disk` | `contract_call` is refused. Without a terminal, `melody setup` ends with an error. |
 | `A_second_PC` | Refused, then added, then removed |

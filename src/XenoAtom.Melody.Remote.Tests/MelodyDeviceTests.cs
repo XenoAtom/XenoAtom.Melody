@@ -84,7 +84,7 @@ public sealed class MelodyDeviceTests
             JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => device.Open<IDevlink>().GetDeviceAsync());
             MelodyDeviceException explained = device.Explain(exception);
             Assert.StartsWith($"test-vm does not answer at 127.0.0.1:{machine.Known.Port}: ", explained.Message);
-            Assert.AreEqual("Check that it runs and that its cable is connected.", explained.NextStep);
+            Assert.AreEqual("Check that it runs and that its cable is connected. 'melody devices' shows the machines that this PC finds in its network.", explained.NextStep);
         }
     }
 

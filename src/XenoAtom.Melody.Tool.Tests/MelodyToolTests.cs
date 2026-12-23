@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using XenoAtom.Melody.Contracts;
@@ -30,6 +31,26 @@ public sealed partial class MelodyToolTests
         Assert.MatchesRegex(@"^test-vm\|Machine\|Online\|Melody \S+ at 127\.0\.0\.1:\d+$", output);
         (_, output, _) = await ToolHome.RunAsync(["devices", "--json"]);
         Assert.AreEqual("Online", JsonElement.Parse(output)[0].GetProperty("status").GetString());
+    }
+
+    [TestMethod]
+    public async Task Machines_OfTheNetwork_AreShown_WithoutBelievingThem()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        using var network = new TestNetwork();
+        IPEndPoint endPoint = IPEndPoint.Parse("192.168.1.50:7700");
+        // The first one says to have the key of the known machine, which has answered itself.
+        network.Say(new("test-vm (2)", home.Machine.Known.MachineKey, "9.9", [endPoint]), new("lab-pc", new string('a', 64), "1.2.3", [endPoint]));
+        (int exitCode, string output, _) = await ToolHome.RunAsync(["devices"]);
+        Assert.AreEqual(0, exitCode);
+        Assert.MatchesRegex(@"test-vm +Machine +Online +127\.0\.0\.1:\d+", output);
+        Assert.MatchesRegex(@"lab-pc +Machine +NotPaired +192\.168\.1\.50:7700 +1\.2\.3", output);
+        Assert.Contains("lab-pc is in the network, and not paired with this PC.\nA PC that a machine lets in can add this one: 'melody pair show'", output);
+        Assert.DoesNotContain("9.9", output);
+
+        // The SDK can start a program only on a machine that lets this PC in.
+        (_, output, _) = await ToolHome.RunAsync(["devices", "--msbuild"]);
+        Assert.DoesNotContain("lab-pc", output);
     }
 
     [TestMethod]

@@ -4,6 +4,7 @@
     <OutputType>Library</OutputType>
     <TargetFramework>net11.0</TargetFramework>
     <UsesContracts>true</UsesContracts>
+    <UsesMdns>true</UsesMdns>
     <IsPackable>true</IsPackable>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>

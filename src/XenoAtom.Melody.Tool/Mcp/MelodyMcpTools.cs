@@ -52,9 +52,9 @@ internal sealed class MelodyMcpTools(McpMachines machines)
     private static readonly TimeSpan s_timeForStatus = TimeSpan.FromSeconds(3);
 
     [McpServerTool(Name = "device_list", ReadOnly = true)]
-    [Description("Shows the machines that this PC knows: whether each one answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services.")]
+    [Description("Shows the machines that this PC knows: whether each one answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services. A machine with the status NotPaired was only seen in the network: nothing proves what it says, and no other tool can use it.")]
     public Task<CallToolResult> ListDevicesAsync(CancellationToken cancellationToken = default) => AnswerAsync(async () =>
-        Give("the machines", await MelodyDevice.ListAsync(machines.Store, machines.Key, s_timeForStatus, cancellationToken), ToolJson.Lines.DeviceStatusArray));
+        Give("the machines", await MelodyDevice.ListAllAsync(machines.Store, machines.Key, s_timeForStatus, cancellationToken), ToolJson.Lines.DeviceStatusArray));
 
     [McpServerTool(Name = "device_status", ReadOnly = true)]
     [Description("Shows whether a machine answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services. 'system' has the two copies of the system on its disk: the 'running' one, the 'default' one that starts after a reset, and in 'lastTrial' the copy that still has to prove that it works, or that has failed to. Without 'system', 'systemProblem' tells why, for example because the machine has no disk with two copies.")]

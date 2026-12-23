@@ -39,21 +39,30 @@ internal sealed class DeviceLink : IDisposable
     /// </summary>
     private const int MaxClosed = 4;
 
-    private readonly KnownDevice _device;
+    /// <summary>After this time without an answer of its last address, the machine is also looked for in the network.</summary>
+    private static readonly TimeSpan s_timeForLastAddress = TimeSpan.FromMilliseconds(300);
+
     private readonly PcKey _key;
     private readonly Func<string?> _getEnd;
+    private readonly DeviceSearch? _search;
+    private readonly DeviceStore? _store;
     private readonly HttpClient _http;
+    private volatile KnownDevice _device;
     private volatile string? _lastFailure;
 
     /// <summary>Creates the link. It connects nothing.</summary>
     /// <param name="device">The machine.</param>
     /// <param name="key">The key of this PC.</param>
     /// <param name="getEnd">Tells why the machine will never answer, or <see langword="null"/>.</param>
-    internal DeviceLink(KnownDevice device, PcKey key, Func<string?> getEnd)
+    /// <param name="finder">Finds the machine when it has another address now, or <see langword="null"/> for one that keeps its address.</param>
+    /// <param name="store">Remembers the new address, or <see langword="null"/>.</param>
+    internal DeviceLink(KnownDevice device, PcKey key, Func<string?> getEnd, DeviceFinder? finder = null, DeviceStore? store = null)
     {
         _device = device;
         _key = key;
         _getEnd = getEnd;
+        _search = finder is null ? null : new DeviceSearch(finder, device.MachineKey);
+        _store = store;
         _http = new HttpClient(CreateHandler(new Attempt())) { BaseAddress = s_baseAddress, Timeout = Timeout.InfiniteTimeSpan };
     }
 
@@ -64,10 +73,17 @@ internal sealed class DeviceLink : IDisposable
         internal volatile bool IsConnected;
     }
 
+    /// <summary>Gets the machine, with the address where it was reached last.</summary>
+    internal KnownDevice Device => _device;
+
     /// <summary>Gets why there is no connection yet, or <see langword="null"/> when the last attempt has worked.</summary>
     internal string? LastFailure => _lastFailure;
 
-    public void Dispose() => _http.Dispose();
+    public void Dispose()
+    {
+        _search?.Dispose();
+        _http.Dispose();
+    }
 
     /// <summary>Opens a contract. It tries again until the machine answers, or refuses this PC.</summary>
     /// <exception cref="JsonRpcException">The machine refuses, or it will never answer.</exception>
@@ -107,7 +123,8 @@ internal sealed class DeviceLink : IDisposable
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
                 webSocket.Dispose();
-                if (FindRefusal(exception) is { } refusal) throw refusal;
+                // Another computer can have the last address of the machine now.
+                if (FindRefusal(exception) is { } refusal && _search is not { Current.CanFindMore: true }) throw refusal;
                 if (webSocket.HttpStatusCode == HttpStatusCode.ServiceUnavailable)
                     throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"{_device.Name} has too many open connections. Close some of the programs that use it.");
                 if (webSocket.HttpStatusCode is not 0) throw new JsonRpcException(JsonRpcErrorCodes.InvalidRequest, $"{_device.Name} does not accept a WebSocket for {name}: HTTP status {(int)webSocket.HttpStatusCode}.");
@@ -199,18 +216,76 @@ internal sealed class DeviceLink : IDisposable
         MaxResponseHeadersLength = 16,
     };
 
+    /// <summary>Connects with the last address of the machine. When it does not answer at once, it also connects with each one that the network names. The first one with the right key wins.</summary>
     private async Task<Stream> ConnectAsync(Attempt attempt, CancellationToken cancellationToken)
+    {
+        KnownDevice device = _device;
+        if (_search is null) return await ConnectAsync(device, attempt, cancellationToken).ConfigureAwait(false);
+
+        using var ended = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Task<Stream> last = ConnectAsync(device, attempt, ended.Token);
+        var connections = new Dictionary<Task<Stream>, KnownDevice> { [last] = device };
+        var tried = new HashSet<IPEndPoint>();
+        Task silence = Task.Delay(s_timeForLastAddress, ended.Token);
+        try
+        {
+            while (connections.Count > 0)
+            {
+                DeviceSearch.Result found = _search.Current;
+                foreach (IPEndPoint endPoint in found.EndPoints.Where(tried.Add))
+                {
+                    KnownDevice moved = device with { Address = endPoint.Address.ToString(), Port = endPoint.Port };
+                    connections.Add(ConnectAsync(moved, attempt, ended.Token), moved);
+                }
+
+                Task first = await Task.WhenAny([.. connections.Keys, found.Replaced, silence]).ConfigureAwait(false);
+                if (first is Task<Stream> connection && connections.Remove(connection, out KnownDevice? reached))
+                {
+                    if (connection.IsCompletedSuccessfully)
+                    {
+                        _search.Reset();
+                        if (reached != device)
+                        {
+                            _device = reached;
+                            _store?.Move(reached);
+                        }
+                        return await connection.ConfigureAwait(false);
+                    }
+                    _search.Start();
+                }
+                else if (first == silence)
+                {
+                    _search.Start();
+                    silence = Task.Delay(Timeout.Infinite, ended.Token);
+                }
+            }
+            return await last.ConfigureAwait(false); // Its failure. Those of the other addresses say nothing about the machine.
+        }
+        finally
+        {
+            await ended.CancelAsync().ConfigureAwait(false);
+            foreach (Task<Stream> connection in connections.Keys) await CloseAsync(connection).ConfigureAwait(false);
+        }
+
+        static async Task CloseAsync(Task<Stream> connection)
+        {
+            await ((Task)connection).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (connection.IsCompletedSuccessfully) await (await connection.ConfigureAwait(false)).DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task<Stream> ConnectAsync(KnownDevice device, Attempt attempt, CancellationToken cancellationToken)
     {
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         SslStream? stream = null;
         bool isOther = false;
         try
         {
-            await socket.ConnectAsync(_device.Address, _device.Port, cancellationToken).ConfigureAwait(false);
+            await socket.ConnectAsync(device.Address, device.Port, cancellationToken).ConfigureAwait(false);
             stream = new SslStream(new NetworkStream(socket, ownsSocket: true));
             await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
             {
-                TargetHost = _device.Name,
+                TargetHost = device.Name,
                 EnabledSslProtocols = SslProtocols.Tls13,
                 ClientCertificateContext = SslStreamCertificateContext.Create(_key.Certificate, additionalCertificates: null, offline: true),
                 AllowTlsResume = false,
@@ -224,7 +299,7 @@ internal sealed class DeviceLink : IDisposable
                     TrustMode = X509ChainTrustMode.CustomRootTrust,
                     VerificationFlags = X509VerificationFlags.AllFlags,
                 },
-                RemoteCertificateValidationCallback = (_, certificate, _, _) => !(isOther = !PublicKeyHash.Matches(certificate, _device.MachineKey)),
+                RemoteCertificateValidationCallback = (_, certificate, _, _) => !(isOther = !PublicKeyHash.Matches(certificate, device.MachineKey)),
             }, cancellationToken).ConfigureAwait(false);
             attempt.IsConnected = true;
             return stream;
@@ -233,7 +308,7 @@ internal sealed class DeviceLink : IDisposable
         {
             if (stream is not null) await stream.DisposeAsync().ConfigureAwait(false);
             socket.Dispose();
-            if (isOther) throw new JsonRpcException(JsonRpcErrorCodes.Denied, $"The computer at {_device.Address}:{_device.Port} is not {_device.Name}: it has another key. Nothing was sent to it.", exception);
+            if (isOther) throw new JsonRpcException(JsonRpcErrorCodes.Denied, $"The computer at {device.Address}:{device.Port} is not {device.Name}: it has another key. Nothing was sent to it.", exception);
             throw;
         }
     }

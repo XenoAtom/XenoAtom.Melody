@@ -11,7 +11,7 @@ namespace XenoAtom.Melody.Remote;
 /// <summary>What the PC knows about a machine now.</summary>
 /// <param name="Name">The name.</param>
 /// <param name="Type"><c>VM</c> or <c>Machine</c>.</param>
-/// <param name="Status"><c>Online</c>, <c>Offline</c> for a virtual machine that does not run, or <c>NotReachable</c>.</param>
+/// <param name="Status"><c>Online</c>, <c>Offline</c> for a virtual machine that does not run, <c>NotReachable</c>, or <c>NotPaired</c> for one that was only seen in the network.</param>
 /// <param name="Address">Its address and port.</param>
 /// <param name="Problem">Why it cannot be reached, or <see langword="null"/>.</param>
 /// <param name="Version">The version of Melody.</param>
@@ -32,13 +32,22 @@ public sealed record DeviceStatus(string Name, string Type, string Status, strin
     [JsonIgnore]
     public bool IsOnline => Status == OnlineStatus;
 
-    internal const string OnlineStatus = "Online", OfflineStatus = "Offline", NotReachableStatus = "NotReachable";
+    /// <summary>Gets whether this PC knows its key. Without it, the machine was only seen in the network, and nothing proves what it says.</summary>
+    [JsonIgnore]
+    public bool IsPaired => Status != NotPairedStatus;
+
+    internal const string OnlineStatus = "Online", OfflineStatus = "Offline", NotReachableStatus = "NotReachable", NotPairedStatus = "NotPaired";
 }
 
 public sealed partial class MelodyDevice
 {
     /// <summary>The component of System in the log.</summary>
     private const string SystemComponent = "melody.system";
+
+    /// <summary>How many machines that this PC does not know are shown. Everybody in the network can invent some.</summary>
+    private const int MaxFound = 50;
+
+    private static readonly TimeSpan s_timeToFind = TimeSpan.FromSeconds(2);
 
     /// <summary>Asks all machines that this PC knows, at the same time.</summary>
     /// <param name="store">The machines.</param>
@@ -51,9 +60,28 @@ public sealed partial class MelodyDevice
         ArgumentNullException.ThrowIfNull(store);
         return await Task.WhenAll(store.List().Select(async known =>
         {
-            await using var device = new MelodyDevice(known, key, new MelodyDeviceOptions { Deadline = timeout });
+            await using var device = new MelodyDevice(known, key, new MelodyDeviceOptions { Deadline = timeout, Store = store });
             return await device.GetStatusAsync(cancellationToken).ConfigureAwait(false);
         })).ConfigureAwait(false);
+    }
+
+    /// <summary>Asks all machines that this PC knows, and looks for others in its network at the same time.</summary>
+    /// <param name="store">The machines that this PC knows.</param>
+    /// <param name="key">The key of this PC.</param>
+    /// <param name="timeout">How long to wait for each one.</param>
+    /// <param name="cancellationToken">Cancels it.</param>
+    /// <returns>The known machines by their name, then the others. What the others say about themselves is not proven.</returns>
+    public static async Task<DeviceStatus[]> ListAllAsync(DeviceStore store, PcKey key, TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        Task<FoundDevice[]> search = DeviceFinder.Default.FindAsync(s_timeToFind, cancellationToken);
+        DeviceStatus[] known = await ListAsync(store, key, timeout, cancellationToken).ConfigureAwait(false);
+        HashSet<string> keys = [.. store.List().Select(static device => device.MachineKey)];
+        return
+        [
+            .. known,
+            .. (await search.ConfigureAwait(false)).Where(device => keys.Add(device.Key)).Take(MaxFound).Select(static device => new DeviceStatus(device.Name, "Machine", DeviceStatus.NotPairedStatus, $"{device.EndPoints[0]}",
+                $"{device.Name} is in the network, and not paired with this PC.", device.Version, null, null, null)),
+        ];
     }
 
     /// <summary>Tells whether the machine answers, and what does not work on it.</summary>

@@ -31,7 +31,7 @@ device_console (reads)
   - cursor?: integer. Where to begin. Leave it out for the end of the text, or give the 'cursor' of the last answer for what is new.
   - device?: string. The name of the machine. Leave it out when only one runs.
 device_list (reads)
-  Shows the machines that this PC knows: whether each one answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services.
+  Shows the machines that this PC knows: whether each one answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services. A machine with the status NotPaired was only seen in the network: nothing proves what it says, and no other tool can use it.
 device_power (changes)
   Starts a machine, starts it again, or switches it off. It waits until the machine answers, and gives its status with the warnings and errors since the start.
   - action: start | reboot | off | reset. 'start' starts a virtual machine that is off. 'reboot' stops all services and starts it again. 'off' stops all services and switches it off. 'reset' starts a virtual machine again at once, for one that does not answer: what was not written to its disk is lost.

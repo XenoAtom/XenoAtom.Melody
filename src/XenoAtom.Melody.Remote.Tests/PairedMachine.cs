@@ -41,6 +41,7 @@ internal sealed class PairedMachine : IAsyncDisposable
         config.RootLogger.MinimumLevel = LogLevel.Debug;
         config.RootLogger.Writers.Add(s_log);
         LogManager.Initialize(config);
+        TestNetwork.Leave(); // The real one of this PC could have a machine.
     }
 
     private PairedMachine(string name)
