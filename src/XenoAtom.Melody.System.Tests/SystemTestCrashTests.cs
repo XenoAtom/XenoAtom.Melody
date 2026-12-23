@@ -62,15 +62,18 @@ public sealed class SystemTestCrashTests
             var all = new TaskCompletionSource();
             Task sending = SystemTestCrash.SendSignalsAsync(BootConfig.Parse("melody.test_crash=service-signals"), "dev-1", directory, (service, signal) => Add($"{signal} {service}"), service => Add($"usage {service}"), stop.Token);
             await all.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            all = new TaskCompletionSource();
+            File.WriteAllText(Path.Combine(directory, "melody.log.kill"), "");
+            await all.Task.WaitAsync(TimeSpan.FromSeconds(10));
             await stop.CancelAsync();
             await sending.WaitAsync(TimeSpan.FromSeconds(10));
-            CollectionAssert.AreEquivalent(new[] { "9 melody.time", "19 melody.network", "usage melody.input" }, signals);
+            CollectionAssert.AreEquivalent(new[] { "9 melody.time", "19 melody.network", "usage melody.input", "9 melody.log" }, signals);
             CollectionAssert.AreEqual(new[] { "file" }, Directory.GetFiles(directory).Select(Path.GetFileName).ToArray());
 
             void Add(string signal)
             {
                 signals.Add(signal);
-                if (signals.Count == 3) all.SetResult();
+                if (signals.Count >= 3) all.SetResult();
             }
         }
         finally { Directory.Delete(directory, recursive: true); }

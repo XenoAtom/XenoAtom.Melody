@@ -93,11 +93,18 @@ internal static class SystemTestCrash
     public static async Task SendSignalsAsync(BootConfig config, string generationId, string directory, Action<string, int> send, Action<string> logUsage, CancellationToken cancellationToken)
     {
         if (!IsAsked(config, "service-signals", generationId)) return;
-        while (true)
+        try
         {
-            try
+            // It exists once its service has started. Tests also measure what System uses while nothing happens, so after that nobody looks for files again and again.
+            while (!Directory.Exists(directory)) await Task.Delay(50, cancellationToken).ConfigureAwait(false);
+            using var changes = new SemaphoreSlim(1); // Some files can be there already.
+            using var watcher = new FileSystemWatcher(directory);
+            watcher.Created += (_, _) => changes.Release();
+            watcher.EnableRaisingEvents = true;
+            while (true)
             {
-                foreach (string path in Directory.Exists(directory) ? Directory.GetFiles(directory) : [])
+                await changes.WaitAsync(cancellationToken).ConfigureAwait(false);
+                foreach (string path in Directory.GetFiles(directory))
                 {
                     int signal = Path.GetExtension(path) switch { ".kill" => 9 /* SIGKILL */, ".stop" => 19 /* SIGSTOP */, ".usage" => 0, _ => -1 };
                     if (signal < 0) continue;
@@ -111,17 +118,15 @@ internal static class SystemTestCrash
                     Log.Warn($"Sending the signal {signal} to {service} as melody.test_crash=service-signals asks.");
                     send(service, signal);
                 }
-                await Task.Delay(50, cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                Log.Error(exception, $"The signals of the test cannot be read from {directory}.");
-                return;
-            }
+        }
+        catch (OperationCanceledException)
+        {
+            // System ends.
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Log.Error(exception, $"The signals of the test cannot be read from {directory}.");
         }
     }
 
