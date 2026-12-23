@@ -469,6 +469,7 @@ Send something larger as a stream, or as a descriptor of a file or of shared mem
 | `MEL005` | `SetConditionAsync` without `[SetsCondition]` |
 | `MEL006` | The name of a service, a contract or a condition is not valid |
 | `MEL007` | The class cannot be a service. The message says why. |
+| `MEL008` | A helper in the project of a contract calls a method of it that needs a permission. The build of a service does not see this call, so the helper belongs to a project of its own. |
 | `MEL101` | The project has the output type `MelodyService`, and no class with `[MelodyService]` |
 | `MEL102` | An attribute has an impossible value, such as the port 70000 |
 | `MEL103` | A contract has no description, because its project does not use the SDK |

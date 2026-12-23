@@ -132,4 +132,33 @@ public sealed class AnalyzerTests
         Assert.AreEqual("S", code);
         Assert.AreEqual($"'S' cannot be a service, because it {reason}", message);
     }
+
+    [TestMethod]
+    [DataRow("time.SetAsync(default)", "time.SetAsync(default)")]
+    [DataRow("Task.Run(() => time.SetAsync(default))", "time.SetAsync(default)", DisplayName = "In a lambda")]
+    [DataRow("((Func<CancellationToken, Task>)time.SetAsync)(default)", "time.SetAsync", DisplayName = "As a delegate")]
+    [DataRow("time.GetAsync(default)", null, DisplayName = "Without a permission")]
+    [DataRow("Task.FromResult(nameof(time.SetAsync))", null, DisplayName = "Only the name")]
+    public async Task MEL008_CallInTheProjectOfTheContract(string call, string? marked)
+    {
+        string source = $$"""
+            [MelodyContract("sample.time", 1)] public interface ITime
+            {
+                Task GetAsync(CancellationToken cancellationToken);
+                [RequiresPermission("set", PermissionLevel.Restricted)] Task SetAsync(CancellationToken cancellationToken);
+            }
+            public static class TimeExtensions { public static Task SetNowAsync(this ITime time) => {{call}}; }
+            """;
+        (string Id, string Code, string Message)[] mistakes = await Compiler.AnalyzeAsync(source, isService: false);
+        if (marked is null)
+        {
+            Assert.IsEmpty(mistakes);
+            return;
+        }
+        Assert.AreEqual(("MEL008", marked, "A service that uses this code would not ask for the permission 'set' of 'ITime.SetAsync', because its build does not see calls in the project of the contract. Move the code to a project of its own."),
+            Assert.ContainsSingle(mistakes));
+
+        // A program with its own contract, such as a project of tests, is not a library of a service.
+        Assert.IsEmpty(await Compiler.AnalyzeAsync(source + "static class Program { static void Main() { } }", isService: false));
+    }
 }

@@ -30,6 +30,9 @@ internal static class Diagnostics
     internal static readonly DiagnosticDescriptor NotAService = Create("MEL007", "Class that cannot be a service",
         "'{0}' cannot be a service, because it {1}");
 
+    internal static readonly DiagnosticDescriptor CallBesideContract = Create("MEL008", "Call that the build of a service does not see",
+        "A service that uses this code would not ask for the permission '{1}' of '{0}', because its build does not see calls in the project of the contract. Move the code to a project of its own.");
+
     private static DiagnosticDescriptor Create(string id, string title, string message, DiagnosticSeverity severity = DiagnosticSeverity.Error, bool isAtEnd = false) =>
         new(id, title, message, "Melody", severity, isEnabledByDefault: true, customTags: isAtEnd ? [WellKnownDiagnosticTags.CompilationEnd] : []);
 }

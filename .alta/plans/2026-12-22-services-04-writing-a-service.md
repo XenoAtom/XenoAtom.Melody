@@ -275,7 +275,7 @@ internal sealed class Clock_Service_ClockServiceInfo : MelodyServiceInfo<ClockSe
 
 The base class is in `XenoAtom.Melody.Services.Generated`. The lists are created at their first use, because the order of two module initializers is not defined.
 
-It also reports mistakes: `MEL001` two services in one project · `MEL002` constructor parameter that is not possible · `MEL003` call that blocks the loop (`.Result`, `.Wait()`, `GetAwaiter().GetResult()`, `Thread.Sleep`, `Task.WaitAll`) · `MEL004` `Open<T>()` for a contract that is not in the constructor · `MEL005` `SetConditionAsync` without `[SetsCondition]` · `MEL006` invalid name · `MEL007` class that cannot be a service.
+It also reports mistakes: `MEL001` two services in one project · `MEL002` constructor parameter that is not possible · `MEL003` call that blocks the loop (`.Result`, `.Wait()`, `GetAwaiter().GetResult()`, `Thread.Sleep`, `Task.WaitAll`) · `MEL004` `Open<T>()` for a contract that is not in the constructor · `MEL005` `SetConditionAsync` without `[SetsCondition]` · `MEL006` invalid name · `MEL007` class that cannot be a service · `MEL008` method beside a contract that calls it, whose permission the SDK would not find.
 
 **The SDK** (`XenoAtom.Melody.Sdk`) makes the project short:
 
