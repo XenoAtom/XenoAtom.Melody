@@ -243,7 +243,6 @@ public sealed class WatchedRunTests
     {
         private readonly List<(string Name, string? Value)> _previous = [];
         private readonly LockedWriter _output = new(), _error = new();
-        private readonly TaskCompletionSource _deployed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         /// <summary>The port on which <c>dotnet watch</c> waits for the agent.</summary>
         private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
@@ -252,8 +251,8 @@ public sealed class WatchedRunTests
 
         internal required CancellationTokenSource Stop { get; init; }
 
-        /// <summary>Gets what ends when the service was ready.</summary>
-        internal Task Deployed => _deployed.Task.WaitAsync(s_timeout);
+        /// <summary>Gets what ends when the command has told that the service is ready. The machine knows it earlier, and a command that is stopped between the two does not wait for the news.</summary>
+        internal Task Deployed => WaitUntilReadyAsync();
 
         /// <summary>Gets the connection of the agent in the service.</summary>
         internal Socket? Agent { get; private set; }
@@ -310,7 +309,12 @@ public sealed class WatchedRunTests
             Watcher = await _listener.AcceptSocketAsync();
             await AssertSendsAsync(Agent!, Watcher, "hello"u8.ToArray());
             yield return FakeDeploy.Create(DeploymentResult.Done, "watching") with { ReadyAfter = TimeSpan.FromSeconds(0.25) };
-            _deployed.SetResult();
+        }
+
+        private async Task WaitUntilReadyAsync()
+        {
+            for (long end = Environment.TickCount64 + (long)s_timeout.TotalMilliseconds; !_error.ToString().Contains("test.sample was ready after", StringComparison.Ordinal); await Task.Delay(10))
+                Assert.IsLessThan(end, Environment.TickCount64, $"The service is not ready:\n{_error}");
         }
 
         private void Set(string name, string value)

@@ -19,7 +19,7 @@ namespace XenoAtom.Melody.DevicesService;
 [UseKernelRight(KernelRight.LoadModules)]
 [UseKernelRight(KernelRight.ManageDevices)]
 [SetsCondition("devices.ready")]
-internal sealed class DevicesService(ServiceContext context) : IDevices, IServiceStart
+internal sealed class DevicesService(ServiceContext context, ILog? kernelLog) : IDevices, IServiceStart
 {
     /// <summary>System waits 10 seconds for <c>devices.ready</c>, from the start of the process.</summary>
     internal static readonly TimeSpan FirstPassLimit = TimeSpan.FromSeconds(8);
@@ -30,6 +30,8 @@ internal sealed class DevicesService(ServiceContext context) : IDevices, IServic
     private readonly Watched<DeviceTable> _devices = new(DeviceTable.Empty);
     private readonly TaskCompletionSource _firstPass = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    private DeviceDetails _details = null!;
+
     /// <summary>Gets the access to the devices. A test replaces it.</summary>
     internal DeviceMachine Machine { get => field ??= DeviceMachine.Get(context); init; }
 
@@ -37,6 +39,7 @@ internal sealed class DevicesService(ServiceContext context) : IDevices, IServic
     {
         DeviceMachine machine = Machine;
         var worker = new DeviceWorker(machine, context.Log);
+        _details = new DeviceDetails(machine, () => worker.Modules, kernelLog, context.Time, context.Log);
         context.RunInBackground(stopping => RunAsync(machine, worker, stopping));
         context.RunInBackground(stopping => EndFirstPassAsync(worker, stopping));
         return Task.CompletedTask;
@@ -45,7 +48,7 @@ internal sealed class DevicesService(ServiceContext context) : IDevices, IServic
     public async IAsyncEnumerable<DeviceEntry> ListAsync([EnumeratorCancellation] CancellationToken cancellationToken)
     {
         await _firstPass.Task.WaitAsync(cancellationToken);
-        foreach (DeviceEntry device in _devices.Value.GetAll()) yield return device;
+        foreach (DeviceEntry device in await _details.CompleteAsync(_devices.Value.GetAll(), cancellationToken)) yield return device;
     }
 
     public async IAsyncEnumerable<DeviceEntry[]> WatchAsync(string subsystem, [EnumeratorCancellation] CancellationToken cancellationToken)
@@ -60,9 +63,10 @@ internal sealed class DevicesService(ServiceContext context) : IDevices, IServic
             last = list;
 
             // A part of the devices would look like all of them.
-            if (!list.FitsInMessage)
-                throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"The {list.Devices.Length} devices of '{subsystem}' do not fit in one message. {nameof(IDevices.ListAsync)} gives them one by one.");
-            yield return list.Devices;
+            DeviceEntry[] devices = await _details.CompleteAsync(list.Devices, cancellationToken);
+            if (!DeviceList.FitInMessage(devices))
+                throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"The {devices.Length} devices of '{subsystem}' do not fit in one message. {nameof(IDevices.ListAsync)} gives them one by one.");
+            yield return devices;
         }
     }
 

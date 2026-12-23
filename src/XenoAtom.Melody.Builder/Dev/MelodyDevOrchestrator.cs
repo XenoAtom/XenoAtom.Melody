@@ -27,6 +27,7 @@ using XenoAtom.Melody.Builder.Runtime;
 using XenoAtom.Melody.Builder.Substrate;
 using XenoAtom.Melody.Remote;
 using XenoAtom.Melody.Services;
+using XenoAtom.Melody.Services.Devlink;
 using XenoAtom.Melody.Storage;
 using XenoAtom.UnixTools;
 using XenoAtom.UnixTools.Erofs;
@@ -123,8 +124,11 @@ public sealed class MelodyDevOptions
     /// <summary>Gets or sets the QEMU GPU backend mode (defaults to <see cref="QemuGpuMode.Software"/>).</summary>
     public QemuGpuMode GpuMode { get; set; } = QemuGpuMode.Software;
 
-    /// <summary>Gets or sets whether to pack bare-metal GPU drivers (<c>drm-hw</c>) and pinned <c>gpu-firmware</c> blobs into the image.</summary>
-    public bool IncludeHardwareGpuSupport { get; set; }
+    /// <summary>
+    /// Gets or sets whether the image is for a real machine: with <see cref="InitramfsFeatureCatalog.HardwareFeatures"/>, the firmware of graphics
+    /// and network cards, the Vulkan drivers of real cards, and the updates for the processors.
+    /// </summary>
+    public bool IncludeHardware { get; set; }
 
     /// <summary>Gets or sets whether to build and boot a standalone UEFI GPT disk image via OVMF/AAVMF (no direct <c>-kernel</c>/<c>-initrd</c> flags).</summary>
     public bool UseUefiDiskBoot { get; set; }
@@ -145,16 +149,14 @@ public sealed class MelodyDevOptions
     public bool StandardMode { get; set; }
 
     /// <summary>
-    /// Gets or sets whether to include <c>console=tty0</c> ahead of the serial console in the UEFI kernel command line
-    /// so bare-metal displays show boot progress alongside serial output.
+    /// Gets or sets whether the standalone UEFI disk is a stick for a real machine, see <see cref="UsbStick"/>. QEMU also connects it at USB.
     /// </summary>
-    public bool EnableFramebufferConsole { get; set; }
+    public bool IsStick { get; set; }
 
     /// <summary>
-    /// Gets or sets whether to attach a standalone UEFI disk in QEMU as an emulated xHCI USB 3.0 flash drive
-    /// (<c>qemu-xhci</c> + <c>usb-storage</c>) instead of <c>virtio-blk-pci</c>.
+    /// Gets or sets the pairing with a PC that a stick gets, or <see langword="null"/>.
     /// </summary>
-    public bool AttachDiskAsUsb { get; set; }
+    public PairingFile? Pairing { get; set; }
 
     /// <summary>
     /// Gets or sets an optional default filename for the emitted standalone UEFI GPT image inside <see cref="OutputDirectory"/>
@@ -268,7 +270,7 @@ public static class MelodyDevOrchestrator
 
     /// <summary>
     /// Bare-metal hardware GPU Vulkan ICD packages (~78 MiB uncompressed on x64) that are only packed when
-    /// <c>--hw-gpu</c> is enabled, avoiding unused driver payload and probe noise on QEMU software/Venus VMs.
+    /// <c>--hardware</c> is enabled, avoiding unused driver payload and probe noise on QEMU software/Venus VMs.
     /// </summary>
     private static readonly HashSet<string> BareMetalGpuIcdPackages = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -544,7 +546,7 @@ public static class MelodyDevOrchestrator
             DisplayWidth = options.DisplayWidth,
             DisplayHeight = options.DisplayHeight,
             Network = options.Network,
-            AttachDiskAsUsb = options.AttachDiskAsUsb,
+            DiskBus = options.IsStick ? QemuDiskBus.Usb : QemuDiskBus.Virtio,
             QmpPort = options.QmpPort,
             SerialPort = options.SerialPort,
             UseQmpMonitorObject = QemuProfileBuilder.ProbeQmpMonitorObjectSupport(qemuPath),
@@ -785,7 +787,7 @@ public static class MelodyDevOrchestrator
         //      + compressed kernel modules (including erofs.ko.gz).
         //    - Read-only demand-paged EROFS OS image (melody-os.erofs), the complete root after early boot: mountpoints, /etc,
         //      full /usr (Alpine runtime libs + .NET 11 + XenoAtom.Melody.App/<ver>/), all kernel modules (hotplug), the
-        //      programs that format a disk, prebuilt /melody/bin/gen-<id>/ with the services and apps + optional GPU firmware.
+        //      programs that format a disk, prebuilt /melody/bin/gen-<id>/ with the services and apps + the firmware for real machines with --hardware.
         var bootRootFs = new UnixInMemoryFileSystem();
         var bootInitramfs = new InitramfsBuilder(bootRootFs, initializeSkeleton: true);
 
@@ -809,7 +811,7 @@ public static class MelodyDevOrchestrator
 
         var release = releases[0].Name;
         var requestedFeatures = options.Features is { Count: > 0 } ? options.Features : selectedFlavor.Features;
-        var (bootFeatures, osFeatures) = PartitionModuleFeatures(requestedFeatures, options.IncludeHardwareGpuSupport);
+        var (bootFeatures, osFeatures) = PartitionModuleFeatures(requestedFeatures, options.IncludeHardware);
         var bootModulePackageSet = KernelModulePlanner.BuildPackageSet(
             kernelFs,
             release,
@@ -833,7 +835,7 @@ public static class MelodyDevOrchestrator
             logger.Info($"Packaged {bootModulePackageSet.Modules.Count} compressed kernel module(s) for '{release}'.");
         }
 
-        var filteredPackages = FilterPackagesForImageProfile(archLock.Packages, options.IncludeHardwareGpuSupport);
+        var filteredPackages = FilterPackagesForImageProfile(archLock.Packages, options.IncludeHardware);
 
         // Populate tiny boot initramfs with Stage 1's minimal native packages, and full OS EROFS with the complete userland.
         foreach (var pkg in filteredPackages)
@@ -855,23 +857,9 @@ public static class MelodyDevOrchestrator
             ApkExtractor.ExtractToFileSystem(osPkgStream, osRootFs, extractOpts);
         }
 
-        if (options.IncludeHardwareGpuSupport &&
-            archLock.OptionalPackages is not null &&
-            archLock.OptionalPackages.TryGetValue("gpu-firmware", out var gpuFirmwarePackages))
-        {
-            foreach (var fwPkg in gpuFirmwarePackages)
-            {
-                logger.Info($"Ensuring bare-metal GPU firmware package '{fwPkg.Name}-{fwPkg.Version}'...");
-                var fwPath = await cache.EnsureArtifactAsync(fwPkg.Url, fwPkg.Sha256, null, cancellationToken).ConfigureAwait(false);
-                await using var fwStream = File.OpenRead(fwPath);
-                ApkExtractor.ExtractToFileSystem(fwStream, osRootFs, new ApkExtractionOptions
-                {
-                    StripDocumentationAndHeaders = true,
-                    AllowAbsoluteSymlinks = true,
-                    AllowOverwrite = false,
-                });
-            }
-        }
+        IReadOnlyList<byte[]> processorUpdates = options.IncludeHardware
+            ? await HardwarePackages.ExtractAsync(archLock, cache, osRootFs, logger, cancellationToken).ConfigureAwait(false)
+            : [];
 
         byte[] shimBytes = await File.ReadAllBytesAsync(shimPath, cancellationToken).ConfigureAwait(false);
         byte[] initBytes = await File.ReadAllBytesAsync(initPath, cancellationToken).ConfigureAwait(false);
@@ -909,7 +897,7 @@ public static class MelodyDevOrchestrator
         var finalInitramfsPath = Path.Combine(outDir, "initramfs.cpio.zst");
         var finalOsImagePath = Path.Combine(outDir, SystemImageInfo.OsFileName);
         WriteFileAtomic(finalKernelPath, kernelImage);
-        bootInitramfs.WriteToFile(finalInitramfsPath, new InitramfsBuildOptions { Compression = InitramfsCompression.Zstd });
+        bootInitramfs.WriteToFile(finalInitramfsPath, new InitramfsBuildOptions { Compression = InitramfsCompression.Zstd, ProcessorUpdates = processorUpdates });
         var erofsResult = ErofsImageBuilder.WriteToFile(osRootFs, finalOsImagePath, new ErofsBuildOptions
         {
             VolumeName = "melody-os",
@@ -935,7 +923,7 @@ public static class MelodyDevOrchestrator
             commandLine,
             osFile,
             SystemImageFile.FromBytes(kernelImage),
-            SystemImageFile.FromBytes(initramfsBytes));
+            SystemImageFile.FromBytes(initramfsBytes)) { HasHardware = options.IncludeHardware };
         ImageSigner.WriteUnsigned(outDir, imageInfo);
 
         string? uefiLoaderPath = null;
@@ -1010,6 +998,7 @@ public static class MelodyDevOrchestrator
             OsPartitionImagePath = image.OsImagePath,
             BlankDataPartitionSizeBytes = ShouldIncludeUefiDataPartition(options) ? (long)options.DiskSizeMiB << 20 : 0,
         };
+        if (options.IsStick) UsbStick.Configure(disk, options.Pairing);
         configure?.Invoke(disk);
 
         var result = DiskImageBuilder.BuildToFile(diskPath, disk, overwrite: false);
@@ -1027,13 +1016,14 @@ public static class MelodyDevOrchestrator
     /// </summary>
     internal static (IReadOnlyList<string> BootFeatures, IReadOnlyList<string>? OsFeatures) PartitionModuleFeatures(
         IEnumerable<string> requestedFeatures,
-        bool includeHardwareGpuSupport)
+        bool includeHardware)
     {
         ArgumentNullException.ThrowIfNull(requestedFeatures);
         string[] osFeatures =
         [
             .. requestedFeatures
-                .Concat(includeHardwareGpuSupport ? ["erofs", "drm-hw"] : ["erofs"])
+                .Append("erofs")
+                .Concat(includeHardware ? InitramfsFeatureCatalog.HardwareFeatures : [])
                 .Where(static feature => !string.IsNullOrWhiteSpace(feature))
                 .Select(static feature => feature.Trim())
                 .Distinct(StringComparer.OrdinalIgnoreCase),
@@ -1048,11 +1038,9 @@ public static class MelodyDevOrchestrator
     internal static string BuildStandaloneUefiCommandLine(MelodyDevOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var consoleDev = options.TargetArchitecture == TargetArchitecture.Arm64 ? "ttyAMA0" : "ttyS0";
-        var consoleArg = options.EnableFramebufferConsole
-            ? $"console=tty0 console={consoleDev}"
-            : $"console={consoleDev}";
-        var cmdline = $"{consoleArg} rdinit=/init {KernelCommandLine.Shared}";
+        // The speed matters to a real serial port. The kernel ignores one that the settings of the machine name later.
+        var console = options.TargetArchitecture == TargetArchitecture.Arm64 ? "ttyAMA0,115200" : "ttyS0,115200";
+        var cmdline = $"console={console} rdinit=/init {KernelCommandLine.Shared}";
         if (!options.VerboseKernel)
         {
             cmdline += " loglevel=3";
@@ -1074,13 +1062,13 @@ public static class MelodyDevOrchestrator
 
     internal static IReadOnlyList<LockedApkPackage> FilterPackagesForImageProfile(
         IReadOnlyList<LockedApkPackage> packages,
-        bool includeHardwareGpuSupport)
+        bool includeHardware)
     {
         ArgumentNullException.ThrowIfNull(packages);
         var filtered = new List<LockedApkPackage>(packages.Count);
         foreach (var pkg in packages)
         {
-            if (!includeHardwareGpuSupport && BareMetalGpuIcdPackages.Contains(pkg.Name))
+            if (!includeHardware && BareMetalGpuIcdPackages.Contains(pkg.Name))
             {
                 continue;
             }
@@ -1227,7 +1215,7 @@ public static class MelodyDevOrchestrator
             relativePath.StartsWith($"shared/{name}", StringComparison.Ordinal) && (relativePath.Length == "shared/".Length + name.Length || relativePath["shared/".Length + name.Length] == '/');
     }
 
-    private static byte[] ReadGuestFile(UnixInMemoryFileSystem fs, string path)
+    internal static byte[] ReadGuestFile(UnixInMemoryFileSystem fs, string path)
     {
         if (!fs.TryGetEntry(path, out var entry) || entry is not UnixFile file)
         {

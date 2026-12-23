@@ -36,6 +36,12 @@ internal sealed class ManualTime : TimeProvider
         return timer;
     }
 
+    /// <summary>Gets whether a timer ends exactly after this time. What starts it can come over the thread pool, so a test waits for it before it moves the clock.</summary>
+    internal bool HasTimer(TimeSpan dueTime)
+    {
+        lock (_gate) return _timers.Exists(timer => timer.Due == _now + dueTime.Ticks);
+    }
+
     /// <summary>Moves to the next timer and fires it, or to the end when no timer comes before.</summary>
     /// <returns><see langword="false"/> at the end.</returns>
     internal bool MoveToNext(TimeSpan end)

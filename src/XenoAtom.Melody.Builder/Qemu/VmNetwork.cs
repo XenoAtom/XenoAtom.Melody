@@ -23,6 +23,11 @@ public enum VmNetwork
     /// As <see cref="PcOnly"/>, and the machine reaches what this PC reaches. The PC is <c>10.0.2.2</c>, also for programs that listen only on its <c>127.0.0.1</c>.
     /// </summary>
     Full,
+
+    /// <summary>
+    /// The card has a cable whose other end is a program on this PC. There is no router and no other machine, except what that program answers.
+    /// </summary>
+    Wire,
 }
 
 /// <summary>

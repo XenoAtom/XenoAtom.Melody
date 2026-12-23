@@ -6,6 +6,7 @@
     <TargetFramework>net11.0</TargetFramework>
     <OutputType>MelodyService</OutputType>
     <IsPackable>false</IsPackable>
+    <UsesMdns>true</UsesMdns>
   </PropertyGroup>
 
   <ItemGroup>

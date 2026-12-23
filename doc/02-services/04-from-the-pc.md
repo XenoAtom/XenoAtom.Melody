@@ -3,7 +3,7 @@
 You write a service on your PC, and it runs on a machine with Melody seconds after its build: without a new image and without a restart. The command `melody` does it, and it also shows what happens on the machine.
 
 > [!WARNING]
-> This access is full control of the machine. Only a development image has it, and only for the one PC that the machine is paired with. See [Who Gets In](#who-gets-in).
+> This access is full control of the machine. Only a development image has it, and only for the PCs that the machine is paired with. See [Who Gets In](#who-gets-in).
 
 ## In Ten Minutes
 
@@ -214,7 +214,7 @@ dev-1b2c55b8 was ready after 1.41 s.
 dev-1b2c55b8 is deployed.
 ```
 
-It builds a new [generation](../01-design/02-boot-and-self-hosting.md#generations-and-recovery) and sends what has changed. The machine does not start again: PID 1 ends the old System and starts the new one. The PC confirms it as soon as all services run. When the new System crashes, is not ready in time, or is not confirmed, the one from before comes back. On a machine with a persistent disk, a new System that has worked for 30 s after that also stays after a restart.
+It builds a new [generation](../01-design/02-boot-and-self-hosting.md#generations-and-recovery) for the processor of the machine, which can be another one than that of the PC, and sends what has changed. The machine does not start again: PID 1 ends the old System and starts the new one. The PC confirms it as soon as all services run. When the new System crashes, is not ready in time, or is not confirmed, the one from before comes back. On a machine with a persistent disk, a new System that has worked for 30 s after that also stays after a restart.
 
 A change of PID 1, of the kernel or of a package of Alpine needs a new image: [`melody update`](05-packages-and-updates.md#a-new-image) brings it onto the machine and restarts it.
 
@@ -222,8 +222,11 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image: [`
 
 | Command | Shows or does |
 | :--- | :--- |
-| `melody devices` | The machines that this PC knows, and what does not work on them |
+| `melody devices` | The machines that this PC knows, what does not work on them, and [others in its network](#find-a-machine-in-the-network) |
+| `melody usb --name <name>` | Builds the image of a [stick that starts a real machine](../01-design/02-boot-and-self-hosting.md#a-stick-for-a-real-machine), and pairs the machine with this PC. It writes a file, never a stick |
+| `melody pair show\|add\|join\|list\|remove` | [More PCs](#a-second-pc) that a machine lets in |
 | `melody status` | The same for one machine, and the two copies of its system |
+| `melody hardware` | The cards and the USB devices, their drivers, and [why one does not work](../01-design/02-boot-and-self-hosting.md#devices-service) |
 | `melody services` | What all services do |
 | `melody services why <service>` | Why a service runs or does not run, with its last messages and its last crash |
 | `melody services log <service>` | The messages of one service |
@@ -234,9 +237,10 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image: [`
 | `melody boot` | When each service was asked for, started and ready |
 | `melody diagnostics <service>` | Opens the service for `dotnet-trace` and other [profilers](07-hot-reload-and-profilers.md#profilers) on the PC, until Ctrl+C |
 | `melody contracts`, `melody contracts <contract>` | All contracts, or the methods of one |
-| `melody call <contract>/<method>` | Calls any method. Of a stream, it shows the first 10 values |
+| `melody call <contract>/<method>` | Calls any method, except those that [erase a disk](../01-design/04-capabilities-and-security.md#only-a-person-erases-a-disk). Of a stream, it shows the first 10 values |
 | `melody packages`, `melody install`, `melody remove`, `melody undo` | The services that are [installed as packages](05-packages-and-updates.md#the-tools) |
 | `melody update`, `melody rollback` | The [image of the machine](05-packages-and-updates.md#a-new-image), and the one from before |
+| `melody setup` | [Installs the system](05-packages-and-updates.md#the-first-installation) that runs from a USB stick on a disk of the machine, and erases this disk. Only for a person at a terminal |
 | `melody screenshot [<file>]` | Writes a picture of the screen as a PNG file. `--surface <number>` takes the surface of one app, also behind another one, and `--quiet 200` waits until nothing has changed for 200 ms |
 | `melody type <text>`, `melody press <keys>` | Types a text, or presses keys together, such as `Ctrl+Shift+T`. The app in front gets them |
 | `melody click <x> <y>` | Clicks on a pixel of the screen. `--button right` and `--double` exist too |
@@ -285,7 +289,7 @@ await foreach (ServiceStatus[] services in device.Open<IServices>().WatchAsync()
 
 ## Who Gets In
 
-The PC and the machine have a key each, and each one knows the public key of the other. Nobody else gets as far as sending a request.
+Each PC and each machine have a key, and a machine knows the public keys of its PCs, as they know the one of the machine. Nobody else gets as far as sending a request. The dashboard shows `controlled by <PC>` while one is connected.
 
 - **A virtual machine** of `dev` is paired when it starts. Its port is only open on the PC itself.
 - **The key of the PC** is in `%LOCALAPPDATA%\XenoAtom.Melody`, or in `~/.local/share/XenoAtom.Melody` on Linux, beside the list of the machines. `MELODY_HOME` names another folder. Whoever has this key has your machines, so do not copy it.
@@ -293,15 +297,46 @@ The PC and the machine have a key each, and each one knows the public key of the
 
 [Access From the PC](../01-design/04-capabilities-and-security.md#access-from-the-pc) has the rules in detail.
 
+### Find a Machine in the Network
+
+A real machine gets its address from the router, and can get another one tomorrow. You do not have to care: name the machine, and the PC finds it.
+
+- **The machine tells its network** its name, its addresses and the hash of its public key, with multicast DNS (`_melody._tcp.local`). Only a development image does that. A 64-character name is shortened to 63 characters in the announcement; its pairing name and key stay the same.
+- **The PC remembers the last address.** When nothing answers there within 300 ms, it asks the network, and tries the addresses that claim the key of the machine, 16 at the same time and 64 in all. The first one that proves the key is the new address.
+- **No router is necessary.** A cable directly between the PC and the machine is enough.
+
+`melody devices` also shows the machines that this PC does not know, with the status `NotPaired`. Nothing proves what they say about themselves: everybody in the network can invent a name. What a virtual machine tells stays in the network inside QEMU, and this PC reaches it at a port of its own.
+
+### A Second PC
+
+A PC that the machine lets in already adds another one. Nobody has to compare a code, because the first PC sends the key of the second one over its own connection.
+
+1. On the second PC, `melody pair show` shows its key. The key is public, so send it to yourself in any way in which nobody can replace it.
+2. On the first PC, add it:
+
+   ```sh
+   melody pair add 1111…1111 --name laptop --device lab-pc
+   ```
+
+   It answers with the command for the second PC.
+3. On the second PC, type this command. It has the key of the machine:
+
+   ```sh
+   melody pair join aaaa…aaaa --name lab-pc
+   ```
+
+Both PCs can now do the same, also add and remove others. `melody pair list` shows them, and `melody pair remove laptop` closes the connections of the second PC and does not let it in any more. The PC that has paired the machine cannot be removed.
+
 ## When It Does Not Work
 
 Each error says what to do next. These are the usual ones:
 
 | Message | What to do |
 | :--- | :--- |
-| `This PC knows no machine.` | Start one with `dev`, as [above](#1-start-a-machine) |
+| `This PC knows no machine, and finds none in its network.` | Start one with `dev`, as [above](#1-start-a-machine), or [prepare a real one](08-real-machine.md) |
 | `melody-vm does not answer at 127.0.0.1:…` | It takes some seconds after its start. After that, `melody vm console` shows how far it got |
-| `… does not let this PC in. It is paired with another key …` | The PC has got a new key since the machine started, for example because its folder was deleted. End `dev` and start it again |
+| `lab-pc does not answer at 192.168.…` | It was not found in the network either. [When Something Fails](08-real-machine.md#when-something-fails) goes through the reasons |
+| `… does not let this PC in. It is paired with another key …` | The PC has got a new key since the machine started, for example because its folder was deleted. End `dev` and start it again. Or another PC [has removed it](#a-second-pc) |
 | `No service of this machine offers this contract in this version.` | `melody contracts` lists what it offers. `melody services why <service>` tells why the service does not run |
 | `melody-vm is used by …, who has claimed it for 7 more minutes.` | Wait, or ask them for `melody release`. Add `--force` when nobody works with it any more |
 | `… has failed`, and it starts again and again | `melody services why <service>`, then `melody crashes` |

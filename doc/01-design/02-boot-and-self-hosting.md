@@ -60,7 +60,9 @@ The kernel modules of an image are chosen by declarative `mkinitfs`-style hardwa
 | `base`, `watchdog`, `virtio`, `nvme`, `ata`, `scsi`, `usb`, `erofs`, `ext4`, `vfat` | Initramfs and system image: what finds and mounts the system image |
 | `console` (USB keyboards, and the screen that the firmware has set up) | Initramfs and system image: for the [console of PID 1](#setup-and-rescue-mode) when there is no system image |
 | `virtio-devices` (GPU, input, network, memory balloon, `virtiofs`), `hid` (also the driver of the power button), `drm`, `network` | Only the system image |
-| `drm-hw`, `btrfs`, `xfs` | Optional, only the system image |
+| `nvme-vmd` (disks behind a controller of Intel) | Only with [`--hardware`](#real-machines): initramfs and system image |
+| `drm-hw` (graphics cards), `network-hw` (network cards, also at USB), `machine` (temperature, fans, battery, input at I2C) | Only with `--hardware`: the system image |
+| `btrfs`, `xfs` | Optional, only the system image |
 
 PID 1 only loads drivers of the initramfs, and mounts the system image as its root. All others are loaded by the [devices service](#devices-service).
 
@@ -71,6 +73,28 @@ PID 1 only loads drivers of the initramfs, and mounts the system image as its ro
   - Netlink can silently drop broadcasts until the queue empties. Only `EAGAIN` confirms it is empty. Each monitor coalesces losses, refreshes from sysfs after the drain at most once per second, and logs one warning per refresh. If a poll stops early, the refresh waits for the polls that empty the queue. When a flood does not let them within a second, it is done anyway and a final one stays pending.
   - A refresh loads drivers, updates the inventory and reapplies rights and symlinks.
 - **Least-privilege `/dev` rights & symlinks (`DeviceNodeRules` / `DeviceNodePolicyApplier`):** Initramfs ships baseline `/etc/passwd`, `/etc/group` (`tty:5`, `disk:6`, `kmem:9`, `audio:18`, `video:27`, `input:97`, `render:98`, `kvm:99`, `plugdev:100`), and early `/dev` nodes. After `devtmpfs` mounts, `EarlySystemInit` and `DeviceManager` maintain `/dev/{fd,stdin,stdout,stderr}`, `/dev/virtio-ports/<name>`, `/dev/{char,block}/<M>:<m>`, sticky `1777` on `/tmp` and `/dev/shm`, and symlink-safe (`fchownat`/`fchmodat2` with `AT_SYMLINK_NOFOLLOW`) least-privilege node modes (`0666` for stateless pseudo-devices, `0660` for `video`/`render`/`input`/`audio`/`disk`/`plugdev`/`kvm`, fail-closed `0600 root:root` for `virtio-ports` and unrecognized nodes).
+
+### Real Machines
+
+`melody-builder` builds an image for a real machine with `--hardware`. An image for a VM has none of this, and its initramfs stays the same:
+
+| Part | Where | Size |
+| :--- | :--- | ---: |
+| The features `nvme-vmd`, `drm-hw`, `network-hw` and `machine` | See the table above | 79 modules |
+| The firmware of graphics and network cards: the groups `gpu-firmware` and `hardware` of `substrate.lock.json` | `/lib/firmware` of the system image | 245 MiB more than for a VM, with the modules and the Vulkan drivers |
+| The updates for processors (`intel-ucode`, `amd-ucode`) | Only in the initramfs | 16 MiB |
+
+**The updates for the processor come first in the initramfs**, and are not compressed: the kernel reads them before it can decompress anything. They are archives of their own (`InitramfsBuildOptions.ProcessorUpdates`). In a VM, the kernel does not load them.
+
+#### A Stick for a Real Machine
+
+`melody usb --name lab-pc` builds the development image for a real machine, as the file of a whole USB stick with both [copies of the system](#two-copies-of-the-system) and a data partition of 2 GiB. `melody-builder usb` does the same for the image of a release, which no PC can reach. The machine uses only the stick, and leaves its own disk as it is. Three things differ from the disk of a VM:
+
+- **The first partition has the type Basic Data** (`EBD0A0A2-B9E5-4433-87C0-68B6B72699C7`), because Windows does not show an EFI system partition. Firmware starts the loader from both. `HasMelodyEsp` accepts both types.
+- **`melody/machine.cfg` has `cmdline=console=tty0 melody.name=lab-pc`.** The image itself has `console=ttyS0,115200` (ARM64: `ttyAMA0`). The last console is the one of PID 1, so its progress and its console are on the screen, and the messages of the kernel are also on a serial port, if there is one.
+- **`melody/pairing.json` is the [pairing](04-capabilities-and-security.md#access-from-the-pc)** of the machine with the PC. System moves it to `/melody/pairing.json` before the services start (`PairingImport`), where only root can read it. It writes zeros over the file on the stick before it deletes it. A new file on the partition replaces the pairing, so whoever has the stick can also pair the machine again. When `/melody` is only in memory, the file stays on the stick for the next start.
+
+**The report:** The machine writes `melody/report.txt` to the first partition when no PC has connected for `melody.report_sec`, 60 seconds by default, after the start of the services (`MachineReport`). It has the network cards with their addresses, all hardware with [what is wrong with it](#devices-service), the services, and the last 200 warnings. So a machine without a network can be understood by putting its stick into a PC. The rescue mode writes it too, and it says there why the normal system does not run. A disk that is no stick gets none, because Windows would not show it, and neither does an image without `melody.devlink`.
 
 ### Devices Service
 
@@ -86,6 +110,7 @@ The service `melody.devices` (`XenoAtom.Melody.DevicesService`) does the work of
 - **Events:** System opens the socket `uevents` before it starts the process, and a new one for each instance. So an instance misses nothing after its start, and step 1 finds what happened before.
 - **A driver that hangs:** Nothing can end it. After 3 seconds the other devices go on without it, and the log has its name. When it ends later, its devices come as events. At the end of a first pass that took too long, the log names all drivers that have not started.
 - **`WatchAsync`:** Every event of a subsystem gives a new state, also a `change` that alters no text, such as a monitor plugged into a card. After lost events, every subsystem with devices gives one. The files of the devices in a state already have their owner and mode.
+- **Why a device does not work:** A card or a USB device can have a `Problem`: `no driver in this image`, `firmware is missing: rtl_nic/rtl8125b-2.fw`, or `the driver igb has failed: ETIMEDOUT (110)`. The last two come from the warnings of the kernel, which the service reads from `melody.log`. It does this, and looks up the names of PCI cards in `/usr/share/hwdata/pci.ids`, only when a client asks for `pci` or `usb`, so the start of the machine does not wait for it. Bridges and other devices that need no driver have no problem. `melody hardware` [shows all of them](../02-services/04-from-the-pc.md#look-at-the-machine).
 - **Limits:** A message has at most 64 KiB, so a name is cut after 128 characters. When the devices of a subsystem still need more than 60 KiB, about 300 of them, `WatchAsync` fails with `Exhausted`, because a part of them would look like all. `ListAsync` gives them one by one.
 
 ## Optional Offline Self-Hosting Contract (`melody.mode=selfhost`)
@@ -118,9 +143,9 @@ Pin the image SDK despite repository `latestMinor` roll-forward. `InvariantGloba
 
 ## Generations and Recovery
 
-- **Identity & integrity:** Prebuilt OS generations use content-addressed generation IDs (`dev-<hash8>` / `os-<hash8>`) and immutable content-addressed shared framework versions (`XenoAtom.Melody.App/0.1.0-g<hash8>/`). Each generation carries `generation-manifest.json` recording SHA-256 digests of every host file and every pinned shared framework assembly, verified by `GenerationStore.ValidateStagedTree` before launch (`System` uses `rollForward: "Disable"` to pin to its exact framework version). Opt-in self-host builds hash a frozen source snapshot plus options, manifests, SDK/RID, package/native locks, and generated inputs.
+- **Identity & integrity:** Prebuilt OS generations use content-addressed generation IDs (`dev-<hash8>` / `os-<hash8>`) and immutable content-addressed shared framework versions (`XenoAtom.Melody.App/0.1.0-g<hash8>/`). Each generation carries `generation-manifest.json` recording its architecture and SHA-256 digests of every host file and every pinned shared framework assembly, verified by `GenerationStore.ValidateStagedTree` before launch (`System` uses `rollForward: "Disable"` to pin to its exact framework version). Opt-in self-host builds hash a frozen source snapshot plus options, manifests, SDK/RID, package/native locks, and generated inputs.
 - **A generation belongs to its image:** The generation of an image starts from `/mnt/os/melody/bin/gen-<id>`, and nothing of it is copied to the disk. `/melody/bin` only has generations that were added to a running image, such as one compiled there. Each image has a record of its own, `boot-record.<id of its generation>.json`, so one image never starts the System of another one on its own runtime.
-- **A deployed generation comes from the PC:** System writes it below `/melody/bin` and `/melody/shared`, first as `.deploy-*`, which PID 1 never starts, and renames it when it is complete and its manifest is right. The empty file `.deployed` in its folder says so. System refuses a generation whose image is not [for development](../02-services/04-from-the-pc.md#who-gets-in), because no PC could reach the machine after it. Before the next one is written, System deletes the folders that have this file, except those that run or that a boot record can start. 32 MiB of the disk stay free, and when the copy fails, nothing of it stays. The state of the deployment is in `/run/melody/deployment.json`, because the System that starts it is not the one that ends it.
+- **A deployed generation comes from the PC:** System writes it below `/melody/bin` and `/melody/shared`, first as `.deploy-*`, which PID 1 never starts, and renames it when it is complete and its manifest is right. The empty file `.deployed` in its folder says so. System refuses a generation whose image is not [for development](../02-services/04-from-the-pc.md#who-gets-in), because no PC could reach the machine after it, and one for another architecture. Before the next one is written, System deletes the folders that have this file, except those that run or that a boot record can start. 32 MiB of the disk stay free, and when the copy fails, nothing of it stays. The state of the deployment is in `/run/melody/deployment.json`, because the System that starts it is not the one that ends it.
 - **An unconfirmed deployed generation ends with the boot:** Only the PC can confirm it, and `/run/melody/deployment.json` is in memory. So after a power cut or a restart by the watchdog, PID 1 does not start it again, but the confirmed one. This also holds for the first 30 seconds after the PC has confirmed it, because PID 1 stores it only when Stage 2 [says that it is ready](#link-between-pid-1-and-stage-2). A new System that finds no such file, or one about another deployment, goes back as well. For the same reason, `StartGenerationAsync` refuses a deployed generation that no PC has confirmed. When the generation from before does not start any more either, the new one stays, and its deployment counts as undone.
 - **Durability:** Stage on the destination filesystem, validate, flush files/directories, then rename into `gen-<id>`. The record of the image tracks pending/confirmed/previous/rejected/attempts; two symlinks are not a transaction.
 - **Activation:** Launch the resolved immutable generation, not mutable `current`. PID 1 confirms it when Stage 2 [says that it is ready](#link-between-pid-1-and-stage-2): the required services have then worked for 30 seconds.
@@ -154,7 +179,7 @@ flowchart TB
 
 - **Both modes are [targets](../02-services/02-service-manager.md#targets) of the image,** `setup` and `rescue`, with only the services for the log, the crashes, the devices, the disks, the network and the input, which reads the power button. They have neither display nor apps. They always run the generation inside the read-only image, which nothing on the machine can change. PID 1 says so with `MELODY_TARGET`, which wins over `melody.target`, and gives the disk in `MELODY_SETUP_DISK` or the reason in `MELODY_RESCUE_REASON`.
 - **Setup mode:** The disk of `melody.install` has no file system of Melody. `/melody` is in memory. Stage 2 asks `melody.storage` to [prepare the disk](#preparing-a-disk), and PID 1 then mounts it and starts the normal system. When the disk has to stay as it is, or the preparation has not gone on for 10 minutes, Stage 2 writes the reason on the console and waits for somebody. PID 1 lets it prepare the disk once: when the disk still has no file system of Melody after that, the rescue mode starts.
-- **Rescue mode:** Every generation has failed, the disk cannot be used, the last [3 boots failed](#failures-of-pid-1), or somebody asks for it with `melody.recovery=1`. Stage 2 writes the reason on the console. The services run, so a PC can still read the log and the crashes: in a development image, `melody.devlink` runs in both modes too. Nothing can be deployed there, because the generation inside the read-only image always runs. When the disk cannot be mounted, `/melody` is in memory.
+- **Rescue mode:** Every generation has failed, the disk cannot be used, the last [3 boots failed](#failures-of-pid-1), or somebody asks for it with `melody.recovery=1`. Stage 2 writes the reason on the console, and again when a driver of a graphics card has taken the screen over, because then only the last lines stay (`MaintenanceHost`). The services run, so a PC can still read the log and the crashes: in a development image, `melody.devlink` runs in both modes too. Nothing can be deployed there, because the generation inside the read-only image always runs. When the disk cannot be mounted, `/melody` is in memory.
 - **Back to the normal system:** `StartGenerationAsync` starts it at once. After a restart (also with Ctrl+Alt+Del) or the power button, the next start is a normal one with all attempts. Only [kernel panics](#failures-of-pid-1) still count when `/melody` is in memory, because their records would be lost. `retry` in the console of PID 1 then starts the normal system.
 - **Console of PID 1:** Stage 2 has failed 3 times in a row in one of these modes, the read-only root is not available, the last [4 boots failed](#failures-of-pid-1), or somebody asks for it with `melody.recovery=console`. It needs no other process, and nothing on the disk can change it. It uses `/dev/console`, which is the last `console=` of the kernel command line. For `console=tty0`, PID 1 first loads the drivers for a USB keyboard and for the screen of the UEFI firmware (built into the kernel for x64). One that hangs delays the console by 5 seconds at most. The commands:
 
@@ -269,6 +294,7 @@ They count until a system works. An orderly end of the rescue mode also erases t
 | `efi_pstore.pstore_disable=1` | Never write to the firmware variables, for a machine whose firmware does not support it. A panic then leaves no record there, and only the boot record counts it |
 | `melody.grace_sec=N` | How long Stage 2 may take until it is [ready](#link-between-pid-1-and-stage-2) (90 seconds by default) |
 | `melody.confirm_sec=N` | How long everything has to work before Stage 2 is ready (30 seconds by default). It is at most half of `melody.grace_sec` |
+| `melody.report_sec=N` | How long a PC has time to connect before a machine that runs from a stick writes its [report](#a-stick-for-a-real-machine) (60 seconds by default) |
 | `melody.target=<name>` | The [target](../02-services/02-service-manager.md#targets) whose services start, instead of the default one of the image |
 | `melody.name=<name>` | The name of the machine, which its DHCP server shows: up to 63 letters, digits and hyphens (`melody` by default). System gives it to the kernel before the first service starts |
 | `melody.set=<service>:<name>=<value>` | The value of a [setting](../02-services/02-service-manager.md#settings) of a service, once for each setting |
@@ -368,7 +394,7 @@ A disk that a machine starts from has two copies of the system, A and B. An upda
 
 | # | Partition | Size | Content |
 | :---: | :--- | ---: | :--- |
-| 1 | `MelodyEFI`, FAT32 | 256 MiB | The boot loader, and for each copy its kernel, its initramfs and its settings |
+| 1 | `MelodyEFI`, FAT32 | 256 MiB | The boot loader, and for each copy its kernel, its initramfs and its settings. On a [stick](#a-stick-for-a-real-machine) it has another type |
 | 2 | `MelodyOS-A` | 1 GiB | The read-only image of copy A |
 | 3 | `MelodyOS-B` | 1 GiB | The read-only image of copy B. Empty on a new disk. |
 | 4 | `MelodyData`, ext4 | the rest | `/melody`. Both copies use it. |
@@ -379,6 +405,8 @@ The builder makes the first three larger when the image needs it. The disk of a 
 EFI/BOOT/BOOTX64.EFI          the boot loader. An update never touches it.
 melody/default                512 bytes. The first letter is A or B.
 melody/machine.cfg            optional, one line: cmdline=…   What belongs to this machine, not to an image.
+melody/pairing.json           only until the first start of a real machine
+melody/report.txt             only on a stick, when no PC has connected
 melody/a/boot.cfg             kernel=, initrd=, cmdline=      Without this file the copy does not exist.
 melody/a/image.json           version, generation, architecture, kernel command line, length and SHA-256 of the image, the kernel and the initramfs
 melody/a/vmlinuz
@@ -396,7 +424,7 @@ The builder also writes `image.json` beside `melody-os.erofs`. It describes the 
   "version": "0.1.0-g1a2b3c4d",
   "generation": "os-68a00699",
   "architecture": "x64",
-  "commandLine": "console=ttyS0 rdinit=/init … melody.os=auto melody.install=auto",
+  "commandLine": "console=ttyS0,115200 rdinit=/init … melody.os=auto melody.install=auto",
   "os": { "length": 412876800, "sha256": "…" },
   "kernel": { "length": 13107200, "sha256": "…" },
   "initramfs": { "length": 8388608, "sha256": "…" }
@@ -404,6 +432,7 @@ The builder also writes `image.json` beside `melody-os.erofs`. It describes the 
 ```
 
 - **The command line belongs to the image,** because it switches protections on, such as `module.sig_enforce=1`. `boot.cfg` is always made from it. What belongs to a machine is in `machine.cfg`.
+- **`"hasHardware": true`** is only in the description of an image with the drivers of [real machines](#real-machines). `melody update` then builds the next one with them too.
 - **`melody.install=auto` is part of it,** so that the image also finds the data on the disk of another machine that gets it with an update. Only an image of `usb --stateless` does not have it, and keeps nothing.
 - **A description is refused** when a part is missing or not possible, or when the boot loader would not accept the command line: it has one line of at most 1,976 printable ASCII characters, and closes its quotes.
 
@@ -457,7 +486,28 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
   - `SystemFileSource` is three open files that another process has sent. That process can still change them, so neither their length nor their position counts. A file that is too short, or that is not what `image.json` describes, ends the update in step 3 or 4, and what is behind the length in `image.json` is not read.
 - **The order for the trial comes last.** When the firmware refuses it, the update ends with an error and the default stays.
 
-`melody update <folder>` does all of this over the network: `melody.update` checks the image and passes its three files to `IPackages.WriteOtherCopyAsync` of System, which checks the signature again, and `IPackages.TryOtherCopyAsync` restarts the machine with a trial that waits for the PC ([packages and updates](../02-services/05-packages-and-updates.md)). The [boot tests](06-build-qemu-and-mcp.md#boot-tests) use it too. `SystemDiskSource` is for the installation from another disk.
+`melody update <folder>` does all of this over the network: `melody.update` checks the image and passes its three files to `IPackages.WriteOtherCopyAsync` of System, which checks the signature again, and `IPackages.TryOtherCopyAsync` restarts the machine with a trial that waits for the PC ([packages and updates](../02-services/05-packages-and-updates.md)). The [boot tests](06-build-qemu-and-mcp.md#boot-tests) use it too.
+
+### Installing on Another Disk
+
+`SystemInstaller` writes the copy that runs, for example from a USB stick, as copy A of another disk. It neither partitions nor formats: [`melody.storage` has prepared the disk](#preparing-a-disk) before, and only a person at a terminal can order that, with [`melody setup`](../02-services/05-packages-and-updates.md#the-first-installation). `IUpdate.InstallToDiskAsync` starts it as an operation of `melody.update`, and `IPackages.InstallToDiskAsync` is the side of System, which checks everything itself.
+
+| | Step | The new disk |
+| :---: | :--- | :--- |
+| 1 | Check the disk, the files of the running copy and the sizes | Does not start |
+| 2 | Delete what an interrupted installation has left | Does not start |
+| 3 | Write the image, the kernel, the initramfs, `image.json`, the boot loader, `melody/default`, `melody/pairing.json` and `melody/machine.cfg` | Does not start |
+| 4 | Read all of it from the disk, and compare the SHA-256 | Does not start |
+| 5 | Add the entry `Melody` to the boot menu of the firmware, as its first one | Does not start: the boot loader finds no copy, and the firmware goes on with the stick |
+| 6 | Write `boot.cfg` of copy A | Starts |
+
+- **Refused disks:** the one that Melody runs from, also under another name; one that shares a partition GUID with another disk; one without the four partitions of a system; one that has a `boot.cfg`, or anything on its first partition that an interrupted installation does not leave.
+- **The disk stays open** from the check to the end, and its table is compared once more after it was opened. So another disk that is plugged in meanwhile cannot get its name.
+- **After an interruption** before step 6, the disk does not start, and the next installation begins again on it without erasing it a second time.
+- **The running copy has to be the default one.** A copy on trial has not proved yet that it works.
+- **The entry of the firmware** (`EfiBootEntry`) names the partition by its GUID. It replaces the entry of an earlier installation on the same partition, and leaves all others as they are. A firmware that refuses it causes only a warning, because the boot loader is also where every firmware looks for one.
+- **The pairing** is on the first partition, because the new `/melody` is empty. The first start moves it there, as [that of a stick](#a-stick-for-a-real-machine).
+- **Two disks with Melody:** the boot loader passes the GUID of the partition that it was loaded from, and PID 1 uses this disk only. So it does not matter whether the stick is still there.
 
 ### A Copy on Trial
 
@@ -485,7 +535,7 @@ In every boot mode Stage 1 makes the system image the **read-only root** before 
 ```mermaid
 flowchart TD
     Root["/ (read-only EROFS: raw melody-os or GPT MelodyOS-A/B)"]
-    Root --> Lib["/lib (ld-musl, libxenoatom_linux.so, modules/, firmware/ with --hw-gpu)"]
+    Root --> Lib["/lib (ld-musl, libxenoatom_linux.so, modules/, firmware/ with --hardware)"]
     Root --> Etc["/etc, /sbin/mke2fs+mkfs.fat"]
     Root --> Usr["/usr"]
     Root --> MntOs["/mnt/os (the same image, without the mounts that cover it)"]
@@ -520,7 +570,7 @@ With no separate OS image, a complete initramfs (`melody-builder build --with-ma
 
 | Mountpoint | Source / Backing | FS Type | Flags / Size | Ownership & Purpose |
 | :--- | :--- | :--- | :--- | :--- |
-| `/` | raw `melody-os.erofs`, or GPT `MelodyOS-A` or `MelodyOS-B` | `erofs` | `ro,nosuid,nodev` (~392 MiB on disk) | Immutable OS image, demand-paged from block storage: `/usr` (native libraries, shared data, pinned `.NET 11` runtime, content-addressed `XenoAtom.Melody.App/0.1.0-g<hash8>/`), `/lib` (`ld-musl`, `libxenoatom_linux.so`, every packed kernel module for hotplug, and `firmware/` with `--hw-gpu`), pinned `/sbin/{mke2fs,e2fsck,mkfs.fat,fsck.fat}`, and `/etc/{passwd,group,ssl,mke2fs.conf}` (zero `/bin/sh`) |
+| `/` | raw `melody-os.erofs`, or GPT `MelodyOS-A` or `MelodyOS-B` | `erofs` | `ro,nosuid,nodev` (~392 MiB on disk) | Immutable OS image, demand-paged from block storage: `/usr` (native libraries, shared data, pinned `.NET 11` runtime, content-addressed `XenoAtom.Melody.App/0.1.0-g<hash8>/`), `/lib` (`ld-musl`, `libxenoatom_linux.so`, every packed kernel module for hotplug, and `firmware/` with `--hardware`), pinned `/sbin/{mke2fs,e2fsck,mkfs.fat,fsck.fat}`, and `/etc/{passwd,group,ssl,mke2fs.conf}` (zero `/bin/sh`) |
 | `/proc` | kernel | `proc` | `nodev,nosuid,noexec` | Process & kernel status, `/proc/cmdline` |
 | `/sys` | kernel | `sysfs` | `nodev,nosuid,noexec` | Hardware topology, `MODALIAS`, `/sys/block/*/serial` |
 | `/sys/firmware/efi/efivars` *(started by the boot loader)* | firmware | `efivarfs` | `nodev,nosuid,noexec` | Variables of the firmware, with the order to [start the other copy once](#which-copy-starts) |
@@ -560,12 +610,19 @@ Durable V1 needs ownership, symlinks, case sensitivity, atomic rename and `fsync
 
 The service `melody.storage` (`XenoAtom.Melody.StorageService`) is the only one that can partition and format a disk, with a GPT that `GptDiskFormatter` writes and the pinned `mkfs.fat` and `mke2fs` of Alpine. The [setup mode](#setup-and-rescue-mode) asks it for that. On a [standalone UEFI disk](06-build-qemu-and-mcp.md#storage-and-uefi), the builder has already written everything but the file system of the data partition. Four rules protect the data of a person, and in doubt the disk stays as it is:
 
-1. **Data is only erased with permission.** A disk that is not blank stays as it is without `EraseExisting`, which only a person can give, for one disk: with the exact name of the disk and `melody.install_force=1` on the kernel command line, or with a client of the contract `IStorage`. Also with it, a disk with a system of Melody on it stays.
+1. **Data is only erased with permission.** A disk that is not blank stays as it is without `EraseExisting`, which only a person can give, for one disk: with the exact name of the disk and `melody.install_force=1` on the kernel command line, or by typing it for [`melody setup`](../02-services/05-packages-and-updates.md#the-first-installation), the client of the contract `IStorage`. Also with it, a disk with a system of Melody on it stays.
 2. **Blank means that every byte is zero.** The service reads the whole disk once, from the disk itself and not from a cache, and meanwhile nobody can mount a part of it. A disk with a sector that cannot be read is not blank.
 3. **The disk that Melody runs from is never partitioned.** Only its data partition is formatted, when that one is blank. When the service cannot find out which disk it is, it partitions none.
 4. **Damage is no reason to format.** A disk with a damaged GPT stays as it is, also with `EraseExisting`. So does one with only the protective MBR of a GPT. A partition whose file system cannot be mounted has data like any other.
 
 The service first writes the partition table, then creates each file system on a partition that is still blank. So a preparation that ended between two steps goes on the next time, when the table is exactly one that Melody writes and the rest of the disk is blank. One that ended in the middle of a file system has left data, and only a client that sets `EraseExisting` starts it again: the kernel command line never erases a disk that has the partitions of Melody, or one whose partition table cannot be read, because a machine that keeps the option would lose its data after the first damaged sector. One that ended in the middle of the partition table, which takes a moment, has left a damaged GPT. By rule 4 Melody never touches that disk again, and a person has to erase its first and last MiB on another computer.
+
+**With `WithSystem`**, a client gets a disk with [two copies of the system](#two-copies-of-the-system), which are still empty, instead of only the data partition. It is another shape of the table, and the four rules are the same:
+
+- **The client names the disk by its `Id`,** which `ListDisksAsync` gives: it covers the path, the model, the size, the partition table and the number that the kernel has counted the disk as. No other disk ever has it. So when a disk is pulled out, or another one plugged in, between the question to a person and the call, nothing is erased.
+- **The boot partition has at least 256 MiB, each copy 1 GiB and the data 1 GiB.** Both are larger when the running system needs it: each copy has room for twice the running image, and the boot partition is never smaller than the running one.
+- **The partitions get their final names last.** Until both file systems are there, they are called `New MelodyEFI` and so on. An interrupted preparation therefore leaves a disk with other data, which nothing takes for one of Melody, and which a person can erase again. With the final names, rule 1 would protect a half prepared disk for ever.
+- **A disk with the final names is never prepared again,** also when both copies are still empty.
 
 The kernel does not know the new partitions before it reads the table again, which only root can ask for. So `mkfs.fat` and `mke2fs` get the whole disk with the offset of the partition. `mke2fs` runs with `nodiscard`: otherwise it first tells the disk to forget its content, and a wrong offset would take the partition table with it. The service never ends one of these programs early, also when nobody waits for the answer any more: half a file system is not blank, and could then only be replaced with `EraseExisting`.
 

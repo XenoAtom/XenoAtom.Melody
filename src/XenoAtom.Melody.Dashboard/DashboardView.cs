@@ -44,6 +44,23 @@ internal static class DashboardView
         canvas.DrawText("XenoAtom.Melody", layout.Header, Accent, layout.Scale * 2);
         DrawAtRight(canvas, layout, state.Time, layout.Header, Text);
         DrawAtRight(canvas, layout, state.Address, layout.Header with { Y = layout.Header.Y + layout.LineHeight }, MutedText);
+        if (state.Controllers.Length > 0) DrawControllers(canvas, layout, state.Controllers);
+    }
+
+    /// <summary>Tells who can change the machine from outside now, between the title and the time.</summary>
+    private static void DrawControllers(Canvas canvas, Layout layout, string controllers)
+    {
+        const int TitleLength = 32, TimeLength = 11, DotLength = 2;
+        int size = BitmapFont8x8.GlyphWidth * layout.Scale, unit = layout.Scale;
+        string text = Cut($"controlled by {controllers}", Math.Max(layout.Header.Width / size - TitleLength - TimeLength - DotLength, 0));
+        Rectangle line = layout.Header with { Width = Math.Max(layout.Header.Width - TimeLength * size, 0) };
+        DrawAtRight(canvas, layout, text, line, Text);
+
+        // The font has no dot.
+        var dot = new Rectangle(line.Right - (text.Length + DotLength) * size, line.Y, size, size);
+        canvas.Fill(Rectangle.Inflate(dot, -2 * unit, 0), Good);
+        canvas.Fill(Rectangle.Inflate(dot, -unit, -unit), Good);
+        canvas.Fill(Rectangle.Inflate(dot, 0, -2 * unit), Good);
     }
 
     private static void DrawAtRight(Canvas canvas, Layout layout, string text, Rectangle line, uint color)

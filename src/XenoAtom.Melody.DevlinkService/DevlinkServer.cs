@@ -27,7 +27,7 @@ using XenoAtom.Melody.Services.Devlink;
 namespace XenoAtom.Melody.DevlinkService;
 
 /// <summary>
-/// The server for the paired PC: HTTP/1.1 over TLS 1.3, and nothing before the check of the key. <c>/rpc/&lt;contract&gt;?version=1</c> is a WebSocket with the messages of a contract, and
+/// The server for the paired PCs: HTTP/1.1 over TLS 1.3, and nothing before the check of the key. <c>/rpc/&lt;contract&gt;?version=1</c> is a WebSocket with the messages of a contract, and
 /// <c>/tunnel</c> one for <see cref="TunnelServer"/>. <c>PUT /files/&lt;sha256&gt;</c> stores a file, and <c>GET /screen.png</c> is a picture of the screen.
 /// </summary>
 /// <remarks>Everything here runs on the thread pool.</remarks>
@@ -54,12 +54,13 @@ internal sealed class DevlinkServer
 
     private readonly DevlinkSettings _settings;
     private readonly FileStore _files;
+    private readonly PairedPcs _pcs;
+    private readonly SessionList _sessions;
     private readonly ScreenPictures _pictures;
     private readonly Func<string, int, CancellationToken, Task<IJsonRpcTransport>> _open;
     private readonly Logger _log;
     private readonly RefusalLog _refusals;
     private readonly CancellationTokenSource _stopping = new();
-    private readonly string _pcKey;
     private readonly X509Certificate2 _certificate;
     private readonly SslStreamCertificateContext _certificateContext;
     private readonly WebApplication _app;
@@ -68,20 +69,23 @@ internal sealed class DevlinkServer
     /// <summary>Creates the server. It does not listen before <see cref="StartAsync"/>.</summary>
     /// <param name="settings">The keys, without which there is no server, and where to listen.</param>
     /// <param name="files">Stores the files.</param>
+    /// <param name="pcs">Tells which PCs get in.</param>
+    /// <param name="sessions">Learns which of them are connected.</param>
     /// <param name="open">Opens a contract by its name and its major version.</param>
     /// <param name="tunnels">Connects the PC with the process of a service.</param>
     /// <param name="log">The log of the service.</param>
-    internal DevlinkServer(DevlinkSettings settings, FileStore files, Func<string, int, CancellationToken, Task<IJsonRpcTransport>> open, TunnelServer tunnels, Logger log)
+    internal DevlinkServer(DevlinkSettings settings, FileStore files, PairedPcs pcs, SessionList sessions, Func<string, int, CancellationToken, Task<IJsonRpcTransport>> open, TunnelServer tunnels, Logger log)
     {
         _settings = settings;
         _files = files;
+        _pcs = pcs;
+        _sessions = sessions;
         _pictures = new ScreenPictures(open);
         _open = open;
         Tunnels = tunnels;
         _log = log;
         _refusals = new RefusalLog(log);
         PairingFile pairing = settings.Pairing ?? throw new ArgumentException("Without the keys, nobody could be let in.", nameof(settings));
-        _pcKey = pairing.PcKey;
         _certificate = pairing.CreateCertificate();
         _certificateContext = SslStreamCertificateContext.Create(_certificate, additionalCertificates: null, offline: true); // Once, and not for each stranger.
 
@@ -139,6 +143,7 @@ internal sealed class DevlinkServer
         options.Use(Gate.Enter);
         options.UseHttps(new TlsHandshakeCallbackOptions { OnConnection = context => new ValueTask<SslServerAuthenticationOptions>(CreateTlsOptions(context.Connection)), HandshakeTimeout = s_handshakeTimeout });
         options.Use(Gate.Pass);
+        options.Use(next => _sessions.Track(_pcs, next));
     }
 
     private SslServerAuthenticationOptions CreateTlsOptions(BaseConnectionContext connection) => new()
@@ -163,8 +168,8 @@ internal sealed class DevlinkServer
 
     private bool IsPaired([NotNullWhen(true)] X509Certificate? certificate, EndPoint? address)
     {
-        if (PublicKeyHash.Matches(certificate, _pcKey)) return true;
-        _refusals.Add(address, certificate is null ? "has shown no key" : "has another key than the paired PC");
+        if (_pcs.Contains(certificate)) return true;
+        _refusals.Add(address, certificate is null ? "has shown no key" : "has another key than the PCs that are paired");
         return false;
     }
 
@@ -175,7 +180,7 @@ internal sealed class DevlinkServer
             if (ConnectionGate.IsOverLimit(context.Features.GetRequiredFeature<IConnectionItemsFeature>().Items))
             {
                 context.Response.Headers.Connection = "close";
-                await AnswerAsync(context, StatusCodes.Status503ServiceUnavailable, $"This PC has {ConnectionGate.MaxProven} open connections, and more are not possible. Close some of the tools that use this machine.").ConfigureAwait(false);
+                await AnswerAsync(context, StatusCodes.Status503ServiceUnavailable, $"This machine has {ConnectionGate.MaxProven} open connections with its PCs, and more are not possible. Close some of the tools that use it.").ConfigureAwait(false);
                 return;
             }
             await (context.Request.Path.Value!.Split('/') switch
@@ -218,7 +223,7 @@ internal sealed class DevlinkServer
         {
             if (Interlocked.Increment(ref _openContracts) > MaxOpenContracts)
             {
-                await AnswerAsync(context, StatusCodes.Status503ServiceUnavailable, $"This PC has {MaxOpenContracts} open contracts, and more are not possible. Close some of the tools that use this machine.").ConfigureAwait(false);
+                await AnswerAsync(context, StatusCodes.Status503ServiceUnavailable, $"The PCs of this machine have {MaxOpenContracts} open contracts, and more are not possible. Close some of the tools that use it.").ConfigureAwait(false);
                 return;
             }
 

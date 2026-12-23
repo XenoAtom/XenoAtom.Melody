@@ -33,7 +33,7 @@ public sealed class DevicesServiceTests
         CollectionAssert.AreEqual(new DeviceEntry[]
         {
             new("/devices/mouse/event3", "input", null, null, null, "input/event3"),
-            new("/devices/pci/controller", "pci", null, "pci:8086:15f3", null, null),
+            new("/devices/pci/controller", "pci", "Ethernet Controller I225-V", "pci:8086:15f3", null, null),
             new("/devices/pci/controller/sda", "block", "A disk", null, null, "sda"),
             new("/devices/pci/controller/sda/sda1", "block", null, null, null, "sda1"),
             new("/devices/virtual/null", "mem", null, null, null, "null"),

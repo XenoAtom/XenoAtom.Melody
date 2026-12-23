@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -211,6 +212,46 @@ public sealed class DeviceStore(string? folder = null)
         MelodyHome.WritePrivateFile(GetPath(device.Name), JsonSerializer.SerializeToUtf8Bytes(device, DeviceStoreJson.Default.KnownDevice));
     }
 
+    /// <summary>Adds a machine that lets this PC in, because another PC has added this one.</summary>
+    /// <param name="name">The name of the machine.</param>
+    /// <param name="machineKey">Its <see cref="KnownDevice.MachineKey"/>.</param>
+    /// <param name="address">Its address or the name of its host, with or without a port, or <see langword="null"/> for the name that it has in its network.</param>
+    /// <param name="replaces">Whether it can take the place of another machine with this name.</param>
+    /// <returns>The machine.</returns>
+    /// <exception cref="ArgumentException">A value is not possible.</exception>
+    /// <exception cref="MelodyDeviceException">This PC knows another machine with this name.</exception>
+    public KnownDevice Join(string name, string machineKey, string? address, bool replaces)
+    {
+        if (!PairingFile.IsValidName(name)) throw new ArgumentException($"'{name}' is not the name of a machine.", nameof(name));
+        if (!PublicKeyHash.IsValid(machineKey)) throw new ArgumentException("The key of the machine is not a SHA-256 of 64 hexadecimal digits in lower case.", nameof(machineKey));
+        (string host, int port) = address is null ? (PairingFile.GetHostName(machineKey), KnownDevice.DefaultPort) : ParseAddress(address);
+        using IDisposable @lock = Lock();
+        KnownDevice? known = Find(name);
+        KnownDevice device = known?.MachineKey == machineKey ? known with { Address = host, Port = port } : new KnownDevice { Name = name, Address = host, Port = port, MachineKey = machineKey };
+        if (!replaces && known is not null && known.MachineKey != machineKey)
+            throw new MelodyDeviceException($"This PC knows another machine '{name}' already.", "Give this one another name with '--name', only on this PC. Or add '--replace' to forget the other one.");
+        SaveLocked(device);
+        return device;
+    }
+
+    /// <summary>
+    /// Remembers where a machine was reached, so that the next program finds it at once. An address with a name, such as <c>lab-pc.example</c>, stays: a person has chosen it, and it can be right again.
+    /// </summary>
+    /// <param name="device">The machine, with its new address.</param>
+    internal void Move(KnownDevice device)
+    {
+        try
+        {
+            using IDisposable @lock = Lock();
+            if (Find(device.Name) is not { Vm: null } known || known.MachineKey != device.MachineKey) return;
+            if (IPAddress.TryParse(known.Address, out _) || known.Address == PairingFile.GetHostName(known.MachineKey)) SaveLocked(known with { Address = device.Address, Port = device.Port });
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or MelodyDeviceException)
+        {
+            // The next program looks for the machine again.
+        }
+    }
+
     /// <summary>Forgets a machine.</summary>
     /// <param name="name">Its name.</param>
     /// <returns>Whether it was known.</returns>
@@ -236,6 +277,16 @@ public sealed class DeviceStore(string? folder = null)
         {
             return null;
         }
+    }
+
+    private static (string Host, int Port) ParseAddress(string address)
+    {
+        // It also reads "::1" and "[::1]:7700".
+        if (IPEndPoint.TryParse(address, out IPEndPoint? endPoint)) return (endPoint.Address.ToString(), endPoint.Port == 0 ? KnownDevice.DefaultPort : endPoint.Port);
+        string[] parts = address.Split(':');
+        int port = KnownDevice.DefaultPort;
+        bool isPossible = Uri.CheckHostName(parts[0]) == UriHostNameType.Dns && (parts.Length == 1 || (parts.Length == 2 && int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out port) && port is > 0 and <= IPEndPoint.MaxPort));
+        return isPossible ? (parts[0], port) : throw new ArgumentException($"'{address}' is not an address, such as 192.168.1.50 or lab-pc.example:7700.", nameof(address));
     }
 
     private string GetPath(string name) => Path.Combine(_folder, $"{name}.json");

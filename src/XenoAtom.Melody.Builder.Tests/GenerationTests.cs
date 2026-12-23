@@ -150,7 +150,9 @@ public sealed class GenerationTests
             string folder = Directory.GetDirectories(Path.Combine(output, "bin")).Single(), shared = Path.Combine(output, "shared");
             Assert.AreEqual($"gen-{result.Id}", Path.GetFileName(folder));
             Assert.AreEqual(result.FrameworkVersion, Path.GetFileName(Directory.GetDirectories(Path.Combine(shared, "XenoAtom.Melody.App")).Single()));
-            MelodyGenerationManifest.Parse(File.ReadAllText(Path.Combine(folder, "generation-manifest.json"))).VerifyIntegrity(folder, shared);
+            MelodyGenerationManifest manifest = MelodyGenerationManifest.Parse(File.ReadAllText(Path.Combine(folder, "generation-manifest.json")));
+            manifest.VerifyIntegrity(folder, shared);
+            Assert.AreEqual("x64", manifest.Architecture);
 
             FileInfo[] files = [.. new[] { "bin", "shared" }.SelectMany(name => new DirectoryInfo(Path.Combine(output, name)).GetFiles("*", SearchOption.AllDirectories))];
             Assert.AreEqual((files.Length, files.Sum(static file => file.Length)), (result.FileCount, result.Size));

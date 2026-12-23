@@ -29,6 +29,10 @@ public interface IStorage
     /// The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when there is no such disk, with <see cref="JsonRpcErrorCodes.WrongState"/> while another call prepares one, with
     /// <see cref="StorageErrorCodes.DiskProtected"/> when the disk must stay as it is, and with <see cref="StorageErrorCodes.PreparationFailed"/> when a step did not work. The message tells why.
     /// </para>
+    /// <para>
+    /// With <see cref="PrepareOptions.WithSystem"/>, the disk also gets room for two copies of the system. They are empty: <c>IUpdate.InstallToDiskAsync</c> writes the first one. The partitions get their
+    /// names last. So a disk whose preparation was interrupted looks like one with other data, and needs <see cref="PrepareOptions.EraseExisting"/> the next time.
+    /// </para>
     /// </summary>
     /// <param name="disk">The disk, from <see cref="DiskInfo.Path"/>.</param>
     /// <param name="options">What is allowed.</param>
@@ -55,7 +59,23 @@ public static class StorageErrorCodes
 /// <param name="IsReadOnly">Whether nothing can be written to it.</param>
 /// <param name="IsBootDisk">Whether Melody runs from it. It is then never partitioned.</param>
 /// <param name="Content">What is on it, one of <see cref="DiskContent"/>. Later versions can have more.</param>
-public sealed record DiskInfo(string Path, string Model, long Bytes, bool IsReadOnly, bool IsBootDisk, string Content);
+public sealed record DiskInfo(string Path, string Model, long Bytes, bool IsReadOnly, bool IsBootDisk, string Content)
+{
+    /// <summary>
+    /// Gets a text for <see cref="PrepareOptions.Id"/> that names this disk with the partition table that it has now. Another disk never has it, also not one that gets the same path later. It changes
+    /// when the machine or the service starts again.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Id { get; init; }
+
+    /// <summary>Gets whether the disk has the partitions for two copies of the system. They can still be empty.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HasSystemPartitions { get; init; }
+
+    /// <summary>Gets the serial number, which is also printed on the disk, or <see langword="null"/> when the disk does not tell one. With it, a person can tell two disks of the same model apart.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Serial { get; init; }
+}
 
 /// <summary>The values of <see cref="DiskInfo.Content"/>.</summary>
 public static class DiskContent
@@ -80,7 +100,21 @@ public static class DiskContent
 /// Whether the data of the disk can be lost. Only a person can decide that, for this one disk. Also with it, a disk stays as it is when Melody runs from it, has a system on it, or cannot read its
 /// partition table.
 /// </param>
-public sealed record PrepareOptions(bool EraseExisting);
+public sealed record PrepareOptions(bool EraseExisting)
+{
+    /// <summary>
+    /// Gets whether the disk also gets room for two copies of the system, so that the machine can start from it. It needs <see cref="Id"/>, and Melody must not run from this disk.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool WithSystem { get; init; }
+
+    /// <summary>
+    /// Gets the <see cref="DiskInfo.Id"/> of the disk that somebody has chosen. When the path belongs to another disk now, or the disk has another partition table, it stays as it is. Without it, only
+    /// the path counts.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Id { get; init; }
+}
 
 /// <summary>How far the preparation of a disk is.</summary>
 /// <param name="Step">What it does now, one of <see cref="PrepareSteps"/>. Later versions can have more.</param>

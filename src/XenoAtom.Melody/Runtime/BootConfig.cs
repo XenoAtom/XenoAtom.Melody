@@ -45,6 +45,9 @@ public sealed class BootConfig
     /// <summary>Default time in seconds that everything has to work until Stage 2 is ready.</summary>
     public const int DefaultConfirmSeconds = 30;
 
+    /// <summary>Default time in seconds that a PC has to connect before a machine that runs from a stick writes its report.</summary>
+    public const int DefaultReportSeconds = 60;
+
     /// <summary>Default maximum consecutive launch attempts for a pending generation before rollback.</summary>
     public const int DefaultMaxAttempts = 3;
 
@@ -91,6 +94,7 @@ public sealed class BootConfig
         BootCopy? copy = null,
         int watchdogSeconds = DefaultWatchdogSeconds,
         int confirmSeconds = DefaultConfirmSeconds,
+        int reportSeconds = DefaultReportSeconds,
         string? machineName = null,
         IReadOnlyList<BootSetting>? settings = null,
         IReadOnlyList<string>? ignoredParameters = null)
@@ -100,6 +104,7 @@ public sealed class BootConfig
         ConsoleDevice = string.IsNullOrWhiteSpace(consoleDevice) ? null : consoleDevice;
         GraceSeconds = Math.Clamp(graceSeconds, MinGraceSeconds, MaxGraceSeconds);
         ConfirmPeriod = TimeSpan.FromSeconds(Math.Clamp(confirmSeconds, 0, GraceSeconds / 2));
+        ReportDelay = TimeSpan.FromSeconds(Math.Max(reportSeconds, 0));
         MaxAttempts = Math.Clamp(maxAttempts, 1, 10);
         RootDevice = string.IsNullOrWhiteSpace(rootDevice) ? null : rootDevice;
         InstallTarget = string.IsNullOrWhiteSpace(installTarget) ? null : installTarget;
@@ -149,6 +154,9 @@ public sealed class BootConfig
     /// (<c>melody.confirm_sec=</c>). It is part of <see cref="GracePeriod"/>, and at most half of it: Stage 2 also needs time to start.
     /// </summary>
     public TimeSpan ConfirmPeriod { get; }
+
+    /// <summary>Gets how long a PC has time to connect, from the start of the services on, before a machine that runs from a stick writes its report there (<c>melody.report_sec=</c>).</summary>
+    public TimeSpan ReportDelay { get; }
 
     /// <summary>Gets the maximum launch attempts for a pending generation before automatic rollback (<c>melody.max_attempts=</c>).</summary>
     public int MaxAttempts { get; }
@@ -299,6 +307,7 @@ public sealed class BootConfig
         var settings = new List<BootSetting>();
         var ignored = new List<string>();
         int confirmSec = DefaultConfirmSeconds;
+        int reportSec = DefaultReportSeconds;
 
         foreach (string token in tokens)
         {
@@ -375,6 +384,14 @@ public sealed class BootConfig
                     if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedConfirm))
                     {
                         confirmSec = parsedConfirm;
+                    }
+
+                    break;
+
+                case "melody.report_sec":
+                    if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedReport))
+                    {
+                        reportSec = parsedReport;
                     }
 
                     break;
@@ -488,6 +505,7 @@ public sealed class BootConfig
             copy: BootCopy.Parse(raw.GetValueOrDefault("melody.copy"), raw.GetValueOrDefault("melody.esp")),
             watchdogSeconds: watchdogSec,
             confirmSeconds: confirmSec,
+            reportSeconds: reportSec,
             machineName: machineName,
             settings: settings,
             ignoredParameters: ignored);

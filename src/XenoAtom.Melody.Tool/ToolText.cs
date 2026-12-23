@@ -35,10 +35,11 @@ internal static partial class ToolText
 
     public static string Format(DeviceStatus[] devices)
     {
-        if (devices.Length == 0) return "This PC knows no machine. The builder adds a virtual one when it starts it: 'dotnet run --project XenoAtom.Melody.Builder -- dev' in the folder src of Melody.";
+        if (devices.Length == 0) return "This PC knows no machine, and finds none in its network. The builder adds a virtual one when it starts it: 'dotnet run --project XenoAtom.Melody.Builder -- dev' in the folder src of Melody. 'melody usb' makes a stick for a real one.";
         string text = FormatTable(["MACHINE", "TYPE", "STATUS", "ADDRESS", "VERSION", "USED BY"],
             devices.Select(static device => new[] { device.Name, device.Type, device.Status, device.Address, device.Version ?? "", device.ClaimedBy ?? "" }));
-        return Clean(string.Join('\n', [text, .. devices.SelectMany(GetProblems)]));
+        string[] help = devices.All(static device => device.IsPaired) ? [] : ["A PC that a machine lets in can add this one: 'melody pair show' has the command for it."];
+        return Clean(string.Join('\n', [text, .. devices.SelectMany(GetProblems), .. help]));
     }
 
     public static string Format(DeviceStatus device) => string.Join('\n', (string[])[Format([device]), .. device.System is { } system ? ["", Format(system)] : (string[])[], .. device.SystemProblem is { } problem ? ["", Clean($"The copies of its system are not known: {problem}")] : (string[])[]]);
@@ -66,6 +67,18 @@ internal static partial class ToolText
 
     public static string Format(ImageUpdate update) => $"{Format(update.System)}\n\n{FormatTable(["PART", "SECONDS"],
         ((string, TimeSpan)[])[($"send {update.SentFiles} of 3 files", update.Send), ("check and write", update.Write), ("verify", update.Verify), ("restart until it answers", update.Restart), ("confirm", update.Confirm), ("trial until it is the default", update.Trial), ("total", update.Total)])}";
+
+    /// <summary>Lists the PCs that a machine lets in.</summary>
+    /// <param name="pcs">The PCs.</param>
+    /// <param name="ownKey">The key of this PC.</param>
+    public static string Format(PairedPc[] pcs, string ownKey) => Clean(FormatTable(["PC", "KEY", ""], pcs.Select(pc => new[]
+    {
+        pc.Name ?? "-",
+        pc.Key.Length > 12 ? $"{pc.Key[..12]}\u2026" : pc.Key,
+        string.Join(", ", (string[])[.. pc.Name is null ? ["has paired the machine"] : (string[])[], .. pc.Key == ownKey ? ["this PC"] : (string[])[]]),
+    })));
+
+    public static string Format(HardwareDevice[] devices) => devices.Length == 0 ? "The machine has no cards and nothing at USB." : Clean(HardwareDevice.Format(devices));
 
     public static string Format(MachineStart start) => Clean(string.Join('\n', [start.Status.IsOnline ? $"{start.Status.Name} runs, with Melody {start.Status.Version}." : $"{start.Status.Name}: {start.Status.Status}.", .. GetProblems(start.Status), Format(start.Messages)]));
 
@@ -182,10 +195,28 @@ internal static partial class ToolText
 
     public static string Format(UpdateState state) => Clean(state.Result switch
     {
-        DeploymentResult.Done => $"Done: {state.Title}.",
+        DeploymentResult.Done => $"Done: {state.Title}.{(state.Warning is { } warning ? $"\nWarning: {warning}" : "")}",
         DeploymentResult.Undone => $"Not done: {state.Title}. {state.Error}",
         _ => $"{state.Title}: {state.Step}.",
     });
+
+    /// <summary>Shows the disks with the numbers from 1.</summary>
+    public static string Format(DiskInfo[] disks, string[] names) => Clean(FormatTable(["", "DISK", "SIZE", ""], disks.Select((disk, index) => new[]
+    {
+        (index + 1).ToString(CultureInfo.InvariantCulture),
+        names[index],
+        disk.Bytes >= 1_000_000_000 ? $"{disk.Bytes / 1_000_000_000} GB" : $"{disk.Bytes / 1_000_000} MB", // As it is written on the disk.
+        disk switch
+        {
+            { IsBootDisk: true } => "started from here",
+            { IsReadOnly: true } => "nothing can be written to it",
+            { HasSystemPartitions: true } => "prepared for Melody",
+            { Content: DiskContent.Blank } => "seems to be empty",
+            { Content: DiskContent.Melody } => "contains data of Melody",
+            { Content: DiskContent.Damaged } => "is damaged, or has data that is not known",
+            _ => "contains other data",
+        },
+    })));
 
     public static string Format(CrashInfo[] crashes) => crashes.Length == 0
         ? "The machine knows no crash."

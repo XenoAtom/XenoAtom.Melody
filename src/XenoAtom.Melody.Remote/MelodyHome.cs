@@ -40,9 +40,7 @@ public static class MelodyHome
         string temporary = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
-            using (FileStream file = OperatingSystem.IsWindows()
-                ? CreateOnWindows(temporary)
-                : new FileStream(temporary, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, UnixCreateMode = PrivateFile }))
+            using (FileStream file = CreatePrivateFile(temporary))
             {
                 file.Write(content);
             }
@@ -53,6 +51,12 @@ public static class MelodyHome
             File.Delete(temporary);
         }
     }
+
+    /// <summary>Creates a new read-write file that only the user can read, from its first moment on. The parent folder must exist.</summary>
+    /// <param name="path">The new file.</param>
+    internal static FileStream CreatePrivateFile(string path) => OperatingSystem.IsWindows()
+        ? CreateOnWindows(path)
+        : new FileStream(path, new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, Share = FileShare.None, UnixCreateMode = PrivateFile });
 
     /// <summary>
     /// Keeps the other programs from changing the files of a folder until the result is disposed. What was read before can be different now. It does not work twice in one program either.

@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Storage;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.SystemHost;
 
@@ -74,6 +75,7 @@ internal sealed class DeploymentFolders : IDisposable
             EntryAssembly = system.Path,
             FrameworkName = MelodySharedFrameworkInfo.DefaultFrameworkName,
             FrameworkVersion = version,
+            Architecture = SystemImageInfo.CurrentArchitecture,
             Files = new() { [system.Path] = system.Sha256, [service.Path] = service.Sha256 },
             FrameworkAssemblies = new() { [framework.Path] = framework.Sha256 },
         };

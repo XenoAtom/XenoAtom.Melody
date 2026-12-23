@@ -814,6 +814,8 @@ public sealed class ConnectionBrokerTests
             yield return new CopyProgress($"{count} descriptors", 100);
         }
 
+        public IAsyncEnumerable<CopyProgress> InstallToDiskAsync(string disk, CancellationToken cancellationToken) => throw new NotSupportedException();
+
         public Task TryOtherCopyAsync(bool waitForPc, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task ConfirmAsync(CancellationToken cancellationToken) => throw new NotSupportedException();

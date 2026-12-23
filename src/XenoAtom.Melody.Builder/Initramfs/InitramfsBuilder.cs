@@ -69,6 +69,12 @@ public sealed class InitramfsBuildOptions
         get => Compression == InitramfsCompression.Gzip;
         set => Compression = value ? InitramfsCompression.Gzip : (Compression == InitramfsCompression.Gzip ? InitramfsCompression.None : Compression);
     }
+
+    /// <summary>
+    /// Gets or sets the updates for the processors of real machines: archives like <c>intel-ucode.img</c>, which are not compressed. The
+    /// kernel reads them before it can decompress anything, so they come first in the file. By default there are none.
+    /// </summary>
+    public IReadOnlyList<byte[]> ProcessorUpdates { get; set; } = [];
 }
 
 /// <summary>
@@ -390,16 +396,26 @@ public sealed class InitramfsBuilder
 
     /// <summary>
     /// Normalizes timestamps and ownership across the entire filesystem for deterministic builds,
-    /// then writes the newc CPIO archive (optionally gzip-compressed) to <paramref name="outputStream"/>.
+    /// then writes the newc CPIO archive (optionally compressed) to <paramref name="outputStream"/>, after
+    /// <see cref="InitramfsBuildOptions.ProcessorUpdates"/>.
     /// </summary>
     /// <param name="outputStream">Destination stream.</param>
     /// <param name="options">Optional build and compression options.</param>
+    /// <exception cref="ArgumentException">An update for the processors is not an uncompressed newc archive.</exception>
     public void WriteTo(Stream outputStream, InitramfsBuildOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(outputStream);
         options ??= new InitramfsBuildOptions();
         if (options.NormalizedTimestamp.ToUnixTimeSeconds() is < 0 or > uint.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(options), "newc timestamps must fit an unsigned 32-bit Unix timestamp.");
+
+        foreach (byte[] update in options.ProcessorUpdates)
+        {
+            if (!update.AsSpan().StartsWith("070701"u8)) throw new ArgumentException("An update for the processors has to be a newc archive that is not compressed.", nameof(options));
+            outputStream.Write(update);
+            // The kernel looks for the next archive only at multiples of 4 bytes, and skips zeros between two of them.
+            outputStream.Write([0, 0, 0], 0, -update.Length & 3);
+        }
 
         switch (options.Compression)
         {

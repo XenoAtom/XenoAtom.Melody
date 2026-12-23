@@ -4,6 +4,8 @@
 
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using XenoAtom.Linux;
 using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.Storage;
@@ -35,6 +37,13 @@ public sealed record SystemImageInfo(
 
     /// <summary>The only version of the description.</summary>
     public const int CurrentFormat = 1;
+
+    /// <summary>Gets the name of the architecture of this machine, as <see cref="Architecture"/> has it.</summary>
+    public static string CurrentArchitecture => LinuxRuntimeInfo.CurrentArchitecture == LinuxArchitecture.Arm64 ? "arm64" : "x64";
+
+    /// <summary>Gets whether the image has the drivers and the firmware of real machines, and not only those of a virtual one.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HasHardware { get; init; }
 
     /// <summary>
     /// Reads a description.

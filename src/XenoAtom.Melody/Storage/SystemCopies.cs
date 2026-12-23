@@ -2,14 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using System.Buffers;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Text;
-using Microsoft.Win32.SafeHandles;
 using XenoAtom.Linux;
-using XenoAtom.Linux.Devices;
-using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.Firmware;
 using XenoAtom.Melody.Runtime;
 
@@ -57,11 +50,6 @@ public enum SystemCopyStep
 /// </remarks>
 public sealed class SystemCopies : IDisposable
 {
-    private const int BufferSize = 1 << 20;
-
-    // The answer of a file to the request for a block device.
-    private static readonly LinuxError NotADevice = LinuxError.InappropriateIoctl;
-
     private readonly EspVolume _esp;
     private readonly Guid _espPartition;
     private readonly GenerationStore _generations;
@@ -181,15 +169,8 @@ public sealed class SystemCopies : IDisposable
 
         char copy = Other.Letter;
         SystemImageInfo image = source.Image;
-        byte[] bootConfig = SystemDiskLayout.CreateBootConfig(copy, image.CommandLine);
-        string architecture = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
-        if (image.Architecture != architecture) throw new InvalidDataException($"This version of the system is for {image.Architecture}, and this machine is {architecture}.");
-
-        await using FileStream partition = OpenPartition(Other.OsDevicePath, out long partitionSize);
-        if (image.Os.Length > partitionSize) throw new InvalidDataException($"The image has {image.Os.Length} bytes, and its partition only {partitionSize}.");
-        Int128 needed = (Int128)image.Kernel.Length + image.Initramfs.Length + BufferSize; // No length of the description can make it overflow
-        if (_esp.GetAvailableBytes(copy) is var available && needed > available)
-            throw new InvalidDataException($"The kernel and the initramfs need {needed} bytes on the EFI system partition, and only {available} are free.");
+        var writer = new SystemCopyWriter(_esp, copy, AfterChange, cancellationToken);
+        await using FileStream partition = writer.Open(image, Other.OsDevicePath);
         await StepAsync(SystemCopyStep.Checked).ConfigureAwait(false);
 
         // The settings first: without them, the boot loader does not look at the rest. Then all the others, because a power cut can have
@@ -213,96 +194,17 @@ public sealed class SystemCopies : IDisposable
         AfterChange?.Invoke();
         await StepAsync(SystemCopyStep.Removed).ConfigureAwait(false);
 
-        await using (Stream content = source.OpenOs()) await CopyAsync(content, partition, image.Os.Length).ConfigureAwait(false);
-        partition.Flush(flushToDisk: true);
-        await using (Stream content = source.OpenKernel()) await WriteFileAsync(SystemDiskLayout.KernelFileName, content, image.Kernel.Length).ConfigureAwait(false);
-        await using (Stream content = source.OpenInitramfs()) await WriteFileAsync(SystemDiskLayout.InitramfsFileName, content, image.Initramfs.Length).ConfigureAwait(false);
-        byte[] description = image.ToJson();
-        await WriteFileAsync(SystemDiskLayout.ImageInfoFileName, new MemoryStream(description), description.Length).ConfigureAwait(false);
+        await writer.WriteAsync(source, partition).ConfigureAwait(false);
         await StepAsync(SystemCopyStep.Written).ConfigureAwait(false);
 
-        // From the disk, and not from the memory of the kernel, which has what was meant.
-        DropCache(partition);
-        partition.Position = 0;
-        await VerifyAsync("The image", partition, image.Os).ConfigureAwait(false);
-        await VerifyFileAsync(SystemDiskLayout.KernelFileName, image.Kernel).ConfigureAwait(false);
-        await VerifyFileAsync(SystemDiskLayout.InitramfsFileName, image.Initramfs).ConfigureAwait(false);
-        await VerifyFileAsync(SystemDiskLayout.ImageInfoFileName, SystemImageFile.FromBytes(description)).ConfigureAwait(false);
+        await writer.VerifyAsync(image, partition).ConfigureAwait(false);
         await StepAsync(SystemCopyStep.Verified).ConfigureAwait(false);
 
-        // Under another name first, so that the boot loader never finds half of the settings. Without "overwrite", .NET copies the file
-        // where a file cannot have two names, as in FAT.
-        await WriteFileAsync(SystemDiskLayout.NewBootConfigFileName, new MemoryStream(bootConfig), bootConfig.Length).ConfigureAwait(false);
-        File.Move(_esp.GetPath(copy, SystemDiskLayout.NewBootConfigFileName), _esp.GetPath(copy, SystemDiskLayout.BootConfigFileName), overwrite: true);
-        _esp.Flush();
-        AfterChange?.Invoke();
+        await writer.EnableAsync(image.CommandLine).ConfigureAwait(false);
         Other = Other with { CanStart = true, Image = image };
         await StepAsync(SystemCopyStep.Complete).ConfigureAwait(false);
 
         Task StepAsync(SystemCopyStep step) => onStep?.Invoke(step) ?? Task.CompletedTask;
-
-        async Task WriteFileAsync(string name, Stream content, long length)
-        {
-            await using (FileStream file = _esp.Create(copy, name))
-            {
-                await CopyAsync(content, file, length).ConfigureAwait(false);
-                file.Flush(flushToDisk: true);
-            }
-
-            _esp.Flush();
-            AfterChange?.Invoke();
-        }
-
-        async Task VerifyFileAsync(string name, SystemImageFile expected)
-        {
-            await using FileStream file = File.OpenRead(_esp.GetPath(copy, name));
-            DropCache(file);
-            if (file.Length != expected.Length) throw new InvalidDataException($"The file {name} has {file.Length} bytes on the disk instead of {expected.Length}.");
-            await VerifyAsync($"The file {name}", file, expected).ConfigureAwait(false);
-        }
-
-        async Task CopyAsync(Stream from, Stream to, long length)
-        {
-            byte[] buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
-            try
-            {
-                for (long left = length; left > 0;)
-                {
-                    int count = await from.ReadAsync(buffer.AsMemory(0, (int)Math.Min(left, BufferSize)), cancellationToken).ConfigureAwait(false);
-                    if (count == 0) throw new InvalidDataException($"The new version is not complete: a content of {length} bytes ends {left} bytes too early.");
-                    await to.WriteAsync(buffer.AsMemory(0, count), cancellationToken).ConfigureAwait(false);
-                    AfterChange?.Invoke();
-                    left -= count;
-                }
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(buffer);
-            }
-        }
-
-        async Task VerifyAsync(string what, Stream content, SystemImageFile expected)
-        {
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            byte[] buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
-            try
-            {
-                for (long left = expected.Length; left > 0;)
-                {
-                    int count = await content.ReadAsync(buffer.AsMemory(0, (int)Math.Min(left, BufferSize)), cancellationToken).ConfigureAwait(false);
-                    if (count == 0) break;
-                    hash.AppendData(buffer, 0, count);
-                    left -= count;
-                }
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(buffer);
-            }
-
-            if (Convert.ToHexStringLower(hash.GetHashAndReset()) != expected.Sha256)
-                throw new InvalidDataException($"{what} on the disk is not what {SystemDiskLayout.ImageInfoFileName} describes. The new version or the disk is damaged.");
-        }
     }
 
     /// <summary>
@@ -344,32 +246,4 @@ public sealed class SystemCopies : IDisposable
 
     /// <inheritdoc />
     public void Dispose() => _esp.Dispose();
-
-    // Alone: the kernel refuses it for a partition that is mounted, so this can never be the image that runs. A file has no size of a
-    // device: the tests use one as partition.
-    private static FileStream OpenPartition(string path, out long size)
-    {
-        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
-        {
-            var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None, bufferSize: 0);
-            size = file.Length;
-            return file;
-        }
-
-        OpenHow how = OpenHow.Create(OpenFlags.ReadWrite | OpenFlags.Exclusive | OpenFlags.CloExec);
-        using OwnedFd device = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how).ThrowIfError($"open {path}");
-        LinuxResult<ulong> deviceSize;
-        using (FdLease lease = device.Borrow()) deviceSize = LinuxBlockDevice.GetSizeBytes(lease.Fd);
-        size = deviceSize.Error == NotADevice ? new FileInfo(path).Length : checked((long)deviceSize.ThrowIfError($"get the size of {path}"));
-        return new FileStream(new SafeFileHandle(device.Detach(), ownsHandle: true), FileAccess.ReadWrite, bufferSize: 0);
-    }
-
-    private static void DropCache(FileStream file)
-    {
-        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return;
-        BorrowedFd fd = BorrowedFd.FromRaw((int)file.SafeFileHandle.DangerousGetHandle());
-        LinuxResult dropped = LinuxBlockDevice.FlushBuffers(fd);
-        if (dropped.Error == NotADevice) dropped = LinuxFs.DropCache(fd);
-        dropped.ThrowIfError("drop what the kernel has of the disk in memory");
-    }
 }

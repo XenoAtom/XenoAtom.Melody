@@ -146,6 +146,58 @@ internal sealed class EspVolume : IDisposable
         }
     }
 
+    /// <summary>Reads a small file.</summary>
+    /// <param name="name">The name from <see cref="SystemDiskLayout"/>.</param>
+    /// <param name="maxLength">More than the file can have.</param>
+    /// <returns>The content, or <see langword="null"/> when there is no such file.</returns>
+    /// <exception cref="InvalidDataException">The file is larger.</exception>
+    public byte[]? ReadFile(string name, int maxLength)
+    {
+        try
+        {
+            using var file = File.OpenRead(GetPath(name));
+            if (file.Length > maxLength) throw new InvalidDataException($"{name} has {file.Length} bytes, and {maxLength} are possible.");
+            var content = new byte[file.Length];
+            file.ReadExactly(content);
+            return content;
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Creates or replaces a file. When the power fails meanwhile, the old content is still there under this name, or the new one is under the name with <c>.new</c>.</summary>
+    /// <param name="name">The name from <see cref="SystemDiskLayout"/>.</param>
+    /// <param name="content">The new content.</param>
+    public void ReplaceFile(string name, ReadOnlySpan<byte> content)
+    {
+        string path = GetPath(name), next = path + ".new";
+        using (var file = new FileStream(next, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 0))
+        {
+            file.Write(content);
+            file.Flush(flushToDisk: true);
+        }
+
+        File.Move(next, path, overwrite: true);
+        Flush();
+    }
+
+    /// <summary>Deletes a file with a secret. It first writes zeros over it, because FAT only frees the space. A stick can still have the old content in a place that only its own controller can read.</summary>
+    /// <param name="name">The name from <see cref="SystemDiskLayout"/>.</param>
+    public void EraseFile(string name)
+    {
+        string path = GetPath(name);
+        using (var file = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.None, bufferSize: 0))
+        {
+            file.Write(new byte[file.Length]);
+            file.Flush(flushToDisk: true);
+        }
+
+        File.Delete(path);
+        Flush();
+    }
+
     /// <summary>Gets how many bytes a copy can use: what is free, and the files that it already has.</summary>
     public long GetAvailableBytes(char copy)
     {
@@ -166,8 +218,8 @@ internal sealed class EspVolume : IDisposable
         if (File.Exists(path)) File.Delete(path);
     }
 
-    /// <summary>Creates a file of a copy. The folders of both copies exist since the disk was made.</summary>
-    public FileStream Create(char copy, string name) => new(GetPath(copy, name), FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0);
+    /// <summary>Creates a file, from its name in <see cref="SystemDiskLayout"/>. Its folder exists: those of both copies are there since the disk was made.</summary>
+    public FileStream Create(string name) => new(GetPath(name), FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0);
 
     /// <summary>
     /// Waits until everything that was written is on the disk, the directories and the allocation table included.

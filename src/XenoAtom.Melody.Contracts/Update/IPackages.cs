@@ -79,6 +79,18 @@ public interface IPackages
     IAsyncEnumerable<CopyProgress> WriteOtherCopyAsync(string imageJson, string? signature, OwnedFd os, OwnedFd kernel, OwnedFd initramfs, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Writes the copy of the system that runs on another disk, reads it back, and adds the disk to the boot menu of the firmware. System erases nothing for it: it refuses a disk that
+    /// <see cref="IStorage.PrepareDiskAsync"/> has not prepared with <see cref="PrepareOptions.WithSystem"/>, one with a system, and the one that Melody runs from. The stream fails with
+    /// <see cref="JsonRpcErrorCodes.WrongState"/> when nothing has changed, and with <see cref="PackagesErrorCodes.CopyFailed"/> when the disk was not written completely: it does not start then, and the
+    /// next call begins again.
+    /// </summary>
+    /// <param name="disk">The path of the disk, such as <c>/dev/nvme0n1</c>.</param>
+    /// <param name="cancellationToken">Ends the stream, and stops to write.</param>
+    /// <returns>The progress. The last item has the step <see cref="UpdateSteps.Done"/>, and <see cref="CopyProgress.Warning"/> when the firmware has refused the entry.</returns>
+    [RequiresPermission("apply", PermissionLevel.Restricted)]
+    IAsyncEnumerable<CopyProgress> InstallToDiskAsync(string disk, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Restarts the machine to try the other copy once. When it does not work, the copy that runs now starts again. The call fails with <see cref="JsonRpcErrorCodes.WrongState"/> when the other copy
     /// cannot start, and with <see cref="PackagesErrorCodes.Busy"/> while the copy is written or the services change.
     /// </summary>
@@ -105,7 +117,7 @@ public static class PackagesErrorCodes
     /// <summary>The set has an error, and nothing has changed.</summary>
     public const int Refused = 2;
 
-    /// <summary>The other copy of the system was not written completely, and cannot start.</summary>
+    /// <summary>The copy of the system was not written completely, and cannot start.</summary>
     public const int CopyFailed = 3;
 }
 
@@ -131,7 +143,12 @@ public sealed record PackageSetCheck(RequestedRight[] Rights, string? ImageVersi
 /// <summary>How far a copy of the system is.</summary>
 /// <param name="Step">What System does now: <see cref="UpdateSteps.Checking"/>, <see cref="UpdateSteps.Writing"/>, <see cref="UpdateSteps.Verifying"/> or <see cref="UpdateSteps.Done"/>.</param>
 /// <param name="Percent">How much of this step is done, from 0 to 100.</param>
-public sealed record CopyProgress(string Step, int Percent);
+public sealed record CopyProgress(string Step, int Percent)
+{
+    /// <summary>Gets what a person should know although the copy is complete, or <see langword="null"/>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Warning { get; init; }
+}
 
 /// <summary>The types of <see cref="IPackages"/>.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]

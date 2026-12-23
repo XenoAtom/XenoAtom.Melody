@@ -38,6 +38,9 @@ internal sealed class DeviceWorker
     /// <summary>Gets whether events were lost and the devices were not read again since. Only between two steps.</summary>
     internal bool HasLostEvents => _machine.Events.IsLossPending;
 
+    /// <summary>Gets the modules of the image, or <see langword="null"/> before <see cref="LoadDrivers"/>. From any thread.</summary>
+    internal KernelModuleDatabase? Modules => _devices.ModuleDatabase;
+
     /// <summary>Tells which drivers have not answered. From any thread.</summary>
     internal string DescribeDrivers() => _drivers.Describe();
 

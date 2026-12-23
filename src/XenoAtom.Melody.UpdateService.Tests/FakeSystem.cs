@@ -27,7 +27,7 @@ internal sealed class FakePackages : IPackages
     /// <summary>Gets or sets the result of an application, from the set.</summary>
     public Func<PackageSet, DeploymentState> Apply { get; set; } = static set => State(set, DeploymentResult.Done, null);
 
-    /// <summary>Gets or sets a task that each application waits for, or <see langword="null"/>.</summary>
+    /// <summary>Gets or sets a task that each application and each installation on a disk waits for, or <see langword="null"/>.</summary>
     public Task? ApplyGate { get; set; }
 
     /// <summary>
@@ -44,11 +44,16 @@ internal sealed class FakePackages : IPackages
 
     public ConcurrentQueue<ImageFiles> WrittenImages { get; } = new();
 
+    public ConcurrentQueue<string> InstalledDisks { get; } = new();
+
+    /// <summary>Gets or sets the warning with which an installation on a disk ends, or <see langword="null"/>.</summary>
+    public string? InstallWarning { get; set; }
+
     public ConcurrentQueue<bool> Trials { get; } = new();
 
     public int Confirmations;
 
-    /// <summary>Gets or sets the error of the calls that answer at once: the check of a set, the copies, a trial and a confirmation. <see langword="null"/> for none.</summary>
+    /// <summary>Gets or sets the error of the calls that answer at once: the check of a set, the copies, an installation on a disk, a trial and a confirmation. <see langword="null"/> for none.</summary>
     public JsonRpcException? Error { get; set; }
 
     public static DeploymentState State(PackageSet set, DeploymentResult result, string? error) =>
@@ -95,6 +100,16 @@ internal sealed class FakePackages : IPackages
         await Task.Yield();
         yield return new CopyProgress(UpdateSteps.Verifying, 100);
         yield return new CopyProgress(UpdateSteps.Done, 100);
+    }
+
+    public async IAsyncEnumerable<CopyProgress> InstallToDiskAsync(string disk, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        if (Error is { } error) throw error;
+        InstalledDisks.Enqueue(disk);
+        yield return new CopyProgress(UpdateSteps.Writing, 0);
+        if (ApplyGate is { } gate) await gate.WaitAsync(cancellationToken);
+        yield return new CopyProgress(UpdateSteps.Verifying, 100);
+        yield return new CopyProgress(UpdateSteps.Done, 100) { Warning = InstallWarning };
     }
 
     public Task TryOtherCopyAsync(bool waitForPc, CancellationToken cancellationToken)
@@ -147,6 +162,14 @@ internal sealed class FakeDevlink(string folder) : IDevlink
     }
 
     public Task<DeviceInfo> GetDeviceAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task<PairedPc[]> ListPcsAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task AddPcAsync(string name, string key, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task RemovePcAsync(string name, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public IAsyncEnumerable<DevlinkSession[]> WatchSessionsAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
 
     public Task<string[]> GetMissingFilesAsync(string[] hashes, CancellationToken cancellationToken) => throw new NotSupportedException();
 

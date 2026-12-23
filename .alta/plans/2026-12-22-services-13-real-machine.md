@@ -1,6 +1,6 @@
 ---
 title: "Services 13: the real machine"
-status: draft
+status: in-progress
 created: 2026-12-22
 summary: "Melody starts from a USB stick on a PC with a network cable, is found in the network by its name, installs itself on the disk of the PC, and is developed with the same tools as the VM. All of it is prepared and tested in QEMU first. The second part begins when a person has set up the machine."
 ---
@@ -26,14 +26,15 @@ flowchart LR
 
 ### Drivers and firmware
 
-The kernel package has the drivers, but the image takes only those of a VM. A real machine needs more, so there are two new features in `InitramfsFeatureCatalog`:
+The kernel package has the drivers, but the image takes only those of a VM. A real machine needs more, so there are three new features in `InitramfsFeatureCatalog`:
 
 | Feature | Modules | Firmware (Alpine package, size) |
 | :--- | :--- | :--- |
-| `network-hw` | `igc`, `igb`, `r8169` with `realtek`, `atlantic`, `tg3`, `alx`, and for USB `r8152`, `ax88179_178a`, `cdc_ether`, `cdc_ncm` | `linux-firmware-rtl_nic` (0.1 MB), `linux-firmware-tigon` |
-| `machine` | `vmd` (NVMe disks behind Intel VMD), `thermal`, `fan`, `processor_thermal_device`, `battery`, `ac`, `i2c-hid-acpi`, the `pinctrl` modules | `intel-ucode` (16.8 MB), `amd-ucode` (0.3 MB) |
+| `network-hw` | `igc`, `igb`, `r8169` with `realtek`, `atlantic`, `tg3`, `alx`, and for USB `r8152`, `ax88179_178a`, `cdc_ether`, `cdc_ncm`. Also the cards `8139cp` and `8139too`, which QEMU has | `linux-firmware-rtl_nic` (0.1 MB), `linux-firmware-tigon` |
+| `nvme-vmd` | `vmd` (NVMe disks behind Intel VMD). Also in the initramfs, which has to find an installed system there | |
+| `machine` | `thermal`, `fan`, `processor_thermal_device`, `battery`, `ac`, `i2c-hid-acpi`, the `pinctrl` modules | `intel-ucode` (16.8 MB), `amd-ucode` (0.3 MB) |
 
-- **One option turns on all of it: `--hardware`**, with the graphics drivers and their firmware that `--hw-gpu` adds today (`--hw-gpu` disappears). `melody usb` sets it. `GetDeviceAsync` says whether a machine is a VM, and `melody update` then builds the right image by itself.
+- **One option turns on all of it: `--hardware`**, with the graphics drivers and their firmware that `--hw-gpu` adds today (`--hw-gpu` disappears). `melody usb` sets it. `image.json` of such an image has `"hasHardware": true`, and `melody update` without a folder builds the next one like the one that runs. So nothing asks whether a machine is a VM.
 - **Processor updates:** `boot/intel-ucode.img` and `boot/amd-ucode.img` in these packages are small archives without compression. The kernel reads them when they come first in the initramfs, so the builder writes them before the compressed part.
 - The new packages go into `substrate.lock.json` as `hardware`, beside `gpu-firmware`.
 
@@ -50,8 +51,8 @@ The names come from the package `hwdata-pci`, which the image has already.
 
 ### A PC has no serial port
 
-- The stick has `cmdline=console=ttyS0,115200 console=tty0` in `melody/machine.cfg` (plan 9). The last console is `/dev/console`, so progress and the rescue console are on the screen, with a USB keyboard. On x64 the kernel has all it needs for the screen (`simpledrm`, `FRAMEBUFFER_CONSOLE`), and the initramfs has the driver of the keyboard. On ARM64 `simpledrm` is a module that no coldplug finds: only the console of PID 1 loads it, so the progress before that is not on the screen, and nobody has tried it.
-- **A report that Windows can read.** When no PC could connect 60 s after the start, System writes `melody/report.txt` on the first partition of the stick, which is FAT: the list of `melody hardware`, the addresses, and the last 200 warnings. So a machine without a working network card can be diagnosed by putting the stick back into the PC.
+- The image has `console=ttyS0,115200`, and the stick adds `cmdline=console=tty0 melody.name=lab-pc` in `melody/machine.cfg` (plan 9): the kernel ignores the options of a console that is named twice. The last console is `/dev/console`, so progress and the rescue console are on the screen, with a USB keyboard. On x64 the kernel has all it needs for the screen (`simpledrm`, `FRAMEBUFFER_CONSOLE`), and the initramfs has the driver of the keyboard. On ARM64 `simpledrm` is a module that no coldplug finds: only the console of PID 1 loads it, so the progress before that is not on the screen, and nobody has tried it.
+- **A report that Windows can read.** When no PC could connect 60 s after the start (`melody.report_sec`), System writes `melody/report.txt` on the first partition of the stick, which is FAT: the list of `melody hardware`, the addresses, the services, and the last 200 warnings. `IDevlink.WatchSessionsAsync` tells it who has connected. So a machine without a working network card can be diagnosed by putting the stick back into the PC.
 
 ### The stick
 
@@ -62,6 +63,7 @@ out/usb-x64/melody-lab-pc.img    2.8 GB
   Windows: Rufus, "DD image".   Linux: dd if=<file> of=/dev/sdX bs=4M
 ```
 
+- **The first partition has the type Basic Data**, because Windows does not show an EFI system partition, and nobody could read the report there.
 - It is the development image with `--hardware`, in the layout of plan 9 with both copies. **So the whole system can run and be updated from the stick**, and the disk of the machine stays as it is.
 - **This is the pairing.** The command creates the key of the machine and `devices/lab-pc.json` on the PC, and puts `melody/pairing.json` on the first partition. At its first start, System moves the file to `/melody/pairing.json` with mode 0600, and deletes it from the partition.
 - It replaces `melody-builder usb`. That command stays for a release image without pairing.
@@ -106,11 +108,11 @@ sequenceDiagram
     U->>S: install the running system on this disk
     Note over S: writes copy A from the running copy,<br/>the boot loader, machine.cfg and the pairing
     Note over S: adds the entry "Melody" to the firmware
-    P->>P: "Remove the stick", restart
+    P->>P: restart, "Remove the stick as soon as the machine starts again"
 ```
 
 - `PrepareOptions` of plan 6 gets `bool WithSystem`, for the four partitions of plan 9. The disk of a VM has only the first and the last one, because QEMU brings the image.
-- `SystemCopies` has the source for it since plan 9: another disk with Melody. The stick is this source now, and the new disk is the target: `SystemCopies.For(disk)`.
+- `SystemInstaller` has the running copy as its source, and the new disk as its target. It shares `SystemCopyWriter` with `SystemCopies` of plan 9. The disk starts only after everything on it was read and compared, and an interrupted installation goes on without erasing the disk again.
 - `InstallToDiskAsync(string disk)`, in `IUpdate` for the tool and in `IPackages` for System, does for a new disk what `InstallImageAsync` and `WriteOtherCopyAsync` do for the other copy.
 - **The firmware gets an entry**, because many PCs start the loader at the default path only from a stick. `EfiBootEntry` in `XenoAtom.Linux/Firmware/` writes `Boot####` and puts it first in `BootOrder`, both with the vendor GUID `8be4df61-93ca-11d2-aa0d-00e098032b8c`:
 
@@ -124,12 +126,12 @@ sequenceDiagram
 | 4 | End: `7F FF 04 00` |
 
 > [!WARNING]
-> **Only a person erases a disk.** There is no MCP tool for it, and `contract_call` refuses `melody.storage/prepareDisk`. The command needs a terminal and the name of the disk, and has no option that skips the question.
+> **Only a person erases a disk.** There is no MCP tool for it, and `contract_call` and `melody call` refuse `melody.storage/prepareDisk` and `installToDisk`. The command needs a terminal and the name of the disk, and has no option that skips the question. An agent that wants to get around it still can, with a terminal or a program of its own: it has the key of the PC. [The document](../../doc/01-design/04-capabilities-and-security.md#only-a-person-erases-a-disk) says how.
 
 ### Who is connected
 
-- `IDevlink.WatchSessionsAsync` gives the connected PCs with their name from the pairing, address and start. The dashboard shows `● controlled by <name>` in a corner as long as there is one.
-- **A second PC** is added by the first one, without a code to compare: `melody pair show` prints the public key of the second PC, and `melody pair add <key> --name laptop --device lab-pc` on the first one sends it. The answer is the line to type on the second PC. `melody pair list` and `melody pair remove` complete it. The machine keeps the list in `/melody/pairing.json`.
+- `IDevlink.WatchSessionsAsync` gives the connected PCs with their name, address and start. The name of a PC that was added is the one that it got then, and the first PC has the one in its certificate. The dashboard shows `● controlled by <name>` in a corner as long as there is one.
+- **A second PC** is added by the first one, without a code to compare: `melody pair show` prints the public key of the second PC, and `melody pair add <key> --name laptop --device lab-pc` on the first one sends it. The answer is the line to type on the second PC (`melody pair join <key of the machine> --name lab-pc`). `melody pair list` and `melody pair remove` complete it. `/melody/pairing.json` stays as it is, with the first PC, so the older copy of the system can still read it. The PCs that were added are in `pcs.json` in the state directory of `melody.devlink`.
 
 ## What the person prepares
 
@@ -137,7 +139,7 @@ sequenceDiagram
 | :--- | :--- |
 | A PC, 64 bits, with UEFI | Secure Boot off. 4 GB of memory or more. |
 | A network cable | To the same network as the development PC |
-| A USB stick | 4 GB or more. Everything on it is lost. |
+| A USB stick | 8 GB or more, because the image has 4.6 GB. Everything on it is lost. |
 | A screen and a USB keyboard | For the first start, and when something fails |
 | A disk without important data | Only for `melody setup`. All other points work from the stick. |
 
@@ -147,13 +149,13 @@ A graphics card of Intel or AMD tests the most: images in the layout of the GPU,
 
 ### Part 1: in QEMU
 
-- [ ] 1. **Drivers and firmware.** The two features, the packages in the lock file, the processor updates, `--hardware`, `Problem` of a device, `melody hardware`.
-- [ ] 2. **A VM like a PC.** In `XenoAtom.Melody.VmTests`: `VmOptions.Card` (`igb`, `e1000e`, `rtl8139`, `usb-net`), `VmDisk.Bus` (`Usb`, `Nvme`, `Sata`), `VmOptions.SerialPort = false`, and `VmNetwork.Wire`: with `-netdev dgram` the test itself is the other end of the cable, and reads and writes the packets.
-- [ ] 3. **The stick:** `melody usb`, the pairing on the first partition, `machine.cfg`, `report.txt`.
-- [ ] 4. **Finding,** with `XenoAtom.Mdns`: the answer of `melody.devlink`, `DeviceFinder`, `melody devices`. The library is written at the same time in its own repository. `XenoAtomMdnsPath` in `Local.props` uses it from a folder, as `XenoAtomJsonRpcPath` does for `XenoAtom.JsonRpc`. `main` gets this step when the package is on NuGet.
-- [ ] 5. **Installing:** `EfiBootEntry`, `SystemCopies.For`, the two methods, `melody setup`, the refusal in `contract_call`.
-- [ ] 6. **Who is connected**, and the second PC.
-- [ ] 7. **Documents.** New: `doc/02-services/08-real-machine.md`: what to prepare, the first start with a picture of each screen, what to do when something fails, and a table of tested machines, still empty. Changed: `06-build-qemu-and-mcp.md` (the stick), `02-boot-and-self-hosting.md` (initramfs), `04-capabilities-and-security.md` (what is visible in the network), `readme.md`.
+- [x] 1. **Drivers and firmware.** The three features, the packages in the lock file, the processor updates, `--hardware`, `Problem` of a device, `melody hardware`.
+- [x] 2. **A VM like a PC.** In `XenoAtom.Melody.VmTests`: `VmOptions.Cards` (`igb`, `e1000e`, `rtl8139`, `usb-net`, `vmxnet3`), `VmDisk.Bus` (`Usb`, `Nvme`, `Sata`) and `VmDisk.Speed`, `VmOptions.HasSerialPort = false`, and `VmNetwork.Wire`: with `-netdev dgram` the test itself is the other end of the cable, and reads and writes the packets.
+- [x] 3. **The stick:** `melody usb`, the pairing on the first partition, `machine.cfg`, `report.txt`.
+- [x] 4. **Finding,** with `XenoAtom.Mdns`: the answer of `melody.devlink`, `DeviceFinder`, `melody devices`. The library has its own repository. `XenoAtomMdnsPath` in `Local.props` uses it from a folder instead of from NuGet, as `XenoAtomJsonRpcPath` does for `XenoAtom.JsonRpc`.
+- [x] 5. **Installing:** `EfiBootEntry`, `SystemInstaller`, the two methods, `melody setup`, the refusal in `contract_call` and `melody call`.
+- [x] 6. **Who is connected**, and the second PC.
+- [x] 7. **Documents.** New: `doc/02-services/08-real-machine.md`: what to prepare, the first start with a picture of each screen, what to do when something fails, and a table of tested machines, still empty. Changed: `06-build-qemu-and-mcp.md` (the stick), `02-boot-and-self-hosting.md` (initramfs), `04-capabilities-and-security.md` (what is visible in the network), `readme.md`.
 
 **Stop here.** Report what was tested, and ask the person for the machine.
 
@@ -179,13 +181,12 @@ A graphics card of Intel or AMD tests the most: images in the layout of the GPU,
 | `Each_network_card_gets_an_address` | `igb`, `e1000e`, `rtl8139`, `usb-net`. One VM with all four. |
 | `The_rescue_console_works_on_the_screen` | No serial port, `melody.recovery=console`: the screenshot shows it, and it takes keys |
 | `A_machine_without_a_driver_says_so` | A card `vmxnet3`, which the image does not know: `report.txt` names it |
-| `The_machine_answers_by_its_name` | With `VmNetwork.Wire`: a question for `_melody._tcp.local`, the answer with its four records, the goodbye at the end. Broken packets are ignored. |
-| `Works_without_a_router` | No DHCP: the answer has the link-local IPv6 address, and port 7700 answers there |
+| `The_machine_answers_by_its_name` | With `VmNetwork.Wire`: a question for `_melody._tcp.local`, the answer with its four records, the goodbye at the end. Broken packets are ignored. **Without a router** first (no DHCP): the answer has the link-local IPv6 address, and port 7700 answers there. Then with one: the answer has both addresses. One VM for all of it, because each start costs time |
 | `Installs_on_the_disk` | `melody setup`, the stick is pulled out, a restart: the entry `Melody` starts copy A from the NVMe disk, with the same pairing |
 | `An_agent_cannot_erase_a_disk` | `contract_call` is refused. Without a terminal, `melody setup` ends with an error. |
 | `A_second_PC` | Refused, then added, then removed |
 
-- [ ] All tests pass, with those of the earlier plans, and the initramfs of a VM has not become larger.
+- [x] All tests pass, with those of the earlier plans, and the initramfs of a VM has not become larger. With the corrections for macOS of `main`, and with the code of `XenoAtom.Mdns` 1.0.0: 8 min 7 s in all, with 104 boot tests. The initramfs of a VM has 7.67 MB, and the same 252 entries as before beside `i6300esb` of `main`. Its system image has 419.0 MB instead of 418.2.
 
 ### Part 2
 

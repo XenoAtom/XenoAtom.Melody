@@ -3,7 +3,6 @@
 // See license.txt file in the project root for full license information.
 
 using System.IO.Pipes;
-using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 using XenoAtom.Linux;
 using XenoAtom.Melody.Runtime;
@@ -276,6 +275,7 @@ public sealed class SystemCopiesTests
         {
             Exception exception = await Assert.ThrowsAsync<Exception>(() => copies.WriteOtherAsync(image, onStep: null));
             Assert.IsTrue(exception is InvalidDataException or ArgumentException, exception.ToString());
+            if (problem == "architecture") Assert.AreEqual($"This version of the system is for {image.Image.Architecture}, and this machine is {SystemImageInfo.CurrentArchitecture}.", exception.Message);
         }
 
         AssertComplete('B', "os-0");
@@ -498,7 +498,7 @@ public sealed class SystemCopiesTests
             _kernel = new byte[(1 << 20) + 100 + generation[^1]];
             _initramfs = new byte[5000 - generation[^1]];
             foreach (byte[] content in new[] { _os, _kernel, _initramfs }) random.NextBytes(content);
-            string architecture = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
+            string architecture = SystemImageInfo.CurrentArchitecture;
             Image = new SystemImageInfo(1, "1.0", generation, architecture, $"quiet of-{generation}", SystemImageFile.FromBytes(_os), SystemImageFile.FromBytes(_kernel), SystemImageFile.FromBytes(_initramfs));
         }
 

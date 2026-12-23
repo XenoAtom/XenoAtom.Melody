@@ -50,8 +50,8 @@ internal sealed class FakeMachine : IDiskMachine
     internal DeviceEntry[] Entries => [.. _entries];
 
     /// <summary>Adds a disk with zeros.</summary>
-    internal string AddDisk(string name, long bytes = Size, int sectorSize = 512, bool isReadOnly = false, string? model = "Test disk") =>
-        Add(name, $"/devices/{name}", new FakeDisk(), 0, bytes, sectorSize, isReadOnly, model);
+    internal string AddDisk(string name, long bytes = Size, int sectorSize = 512, bool isReadOnly = false, string? model = "Test disk", string? serial = null) =>
+        Add(name, $"/devices/{name}", new FakeDisk(), 0, bytes, sectorSize, isReadOnly, model, serial);
 
     /// <summary>Adds a partition that the kernel knows.</summary>
     internal string AddPartition(string disk, string name, long offset, long bytes) => Add(name, $"/devices/{disk["/dev/".Length..]}/{name}", _devices[disk].Disk, offset, bytes, 512, false, null);
@@ -142,9 +142,9 @@ internal sealed class FakeMachine : IDiskMachine
         if (missing != 3) Write(path, offset + (512 * (Reserved + (2 * TableSectors))), "MELODYEFI  "u8);
     }
 
-    private string Add(string name, string path, FakeDisk disk, long offset, long bytes, int sectorSize, bool isReadOnly, string? model)
+    private string Add(string name, string path, FakeDisk disk, long offset, long bytes, int sectorSize, bool isReadOnly, string? model, string? serial = null)
     {
-        _entries.Add(new DeviceEntry(path, "block", model, null, null, name));
+        _entries.Add(new DeviceEntry(path, "block", model, null, null, name) { Serial = serial });
         _devices.Add($"/dev/{name}", new Device(disk, offset, new DeviceFacts(new DeviceNumber(8, _minor++), bytes, offset / 512, sectorSize, isReadOnly)));
         return $"/dev/{name}";
     }

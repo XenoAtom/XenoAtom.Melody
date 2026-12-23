@@ -458,11 +458,11 @@ public sealed class DevWorkflowTests
             new() { Name = "mesa-vulkan-nouveau" },
         };
 
-        var vmNames = MelodyDevOrchestrator.FilterPackagesForImageProfile(packages, includeHardwareGpuSupport: false)
+        var vmNames = MelodyDevOrchestrator.FilterPackagesForImageProfile(packages, includeHardware: false)
             .Select(static p => p.Name).ToArray();
         CollectionAssert.AreEquivalent(new[] { "musl", "mesa-vulkan-swrast", "mesa-vulkan-virtio" }, vmNames);
 
-        var hwNames = MelodyDevOrchestrator.FilterPackagesForImageProfile(packages, includeHardwareGpuSupport: true)
+        var hwNames = MelodyDevOrchestrator.FilterPackagesForImageProfile(packages, includeHardware: true)
             .Select(static p => p.Name).ToArray();
         Assert.AreEqual(packages.Count, hwNames.Length);
 
@@ -488,29 +488,28 @@ public sealed class DevWorkflowTests
     [TestMethod]
     public void DevOrchestrator_PartitionModuleFeatures_KeepsOnlyTheStartInTheInitramfs()
     {
-        var (defaultBoot, defaultOs) = MelodyDevOrchestrator.PartitionModuleFeatures(InitramfsFeatureCatalog.DefaultFeatures, includeHardwareGpuSupport: false);
+        var (defaultBoot, defaultOs) = MelodyDevOrchestrator.PartitionModuleFeatures(InitramfsFeatureCatalog.DefaultFeatures, includeHardware: false);
         CollectionAssert.AreEqual(new[] { "base", "watchdog", "virtio", "nvme", "ata", "scsi", "usb", "console", "erofs", "ext4", "vfat" }, defaultBoot.ToArray());
         Assert.IsNotNull(defaultOs);
         CollectionAssert.AreEqual(InitramfsFeatureCatalog.DefaultFeatures.ToArray(), defaultOs.ToArray());
 
         // The initramfs mounts the image, so it always has erofs.
-        var (sameBoot, sameOs) = MelodyDevOrchestrator.PartitionModuleFeatures([" base", "USB", "usb", ""], includeHardwareGpuSupport: false);
+        var (sameBoot, sameOs) = MelodyDevOrchestrator.PartitionModuleFeatures([" base", "USB", "usb", ""], includeHardware: false);
         CollectionAssert.AreEqual(new[] { "base", "USB", "erofs" }, sameBoot.ToArray());
         Assert.IsNull(sameOs);
 
         var (hwBoot, hwOs) = MelodyDevOrchestrator.PartitionModuleFeatures(
             ["base", "usb", "drm"],
-            includeHardwareGpuSupport: true);
-        Assert.IsFalse(hwBoot.Contains("drm-hw", StringComparer.OrdinalIgnoreCase), "drm-hw must not be packed into early-boot initramfs before /lib/firmware is mounted.");
-        Assert.IsTrue(hwBoot.Contains("erofs", StringComparer.OrdinalIgnoreCase));
+            includeHardware: true);
+        // The disk of the system can be behind a controller of Intel. All other drivers of real machines find their firmware only in the image.
+        CollectionAssert.AreEqual(new[] { "base", "usb", "erofs", "nvme-vmd" }, hwBoot.ToArray());
         Assert.IsNotNull(hwOs);
-        Assert.IsTrue(hwOs.Contains("drm-hw", StringComparer.OrdinalIgnoreCase));
-        Assert.IsTrue(hwOs.Contains("usb", StringComparer.OrdinalIgnoreCase));
+        CollectionAssert.AreEqual(new[] { "base", "usb", "drm", "erofs", "nvme-vmd", "drm-hw", "network-hw", "machine" }, hwOs.ToArray());
 
         // Explicit drm-hw in --features is also deferred to melody-os.erofs.
         var (explicitBoot, explicitOs) = MelodyDevOrchestrator.PartitionModuleFeatures(
             ["base", "drm", "drm-hw"],
-            includeHardwareGpuSupport: false);
+            includeHardware: false);
         Assert.IsFalse(explicitBoot.Contains("drm-hw", StringComparer.OrdinalIgnoreCase));
         Assert.IsNotNull(explicitOs);
         Assert.IsTrue(explicitOs.Contains("drm-hw", StringComparer.OrdinalIgnoreCase));

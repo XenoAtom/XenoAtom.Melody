@@ -153,11 +153,12 @@ public sealed class CopyTests : VmTest
     [TestMethod]
     public async Task An_image_without_network_is_abandoned()
     {
-        using var disk = await VmDisk.FromImageAsync(await VmImage.BuildAsync("update"));
+        using var disk = await VmDisk.FromImageAsync();
+        VmImage update = await VmImage.BuildAsync("update");
         await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, IsLongTest = true });
         await vm.Console.WaitForAsync("Confirmed active generation");
-        // Its System works, but it waits for the PC, which cannot reach it.
-        Task<ImageUpdate> updated = vm.UpdateAsync(await VmImage.WithTestServices, "melody.target=offline melody.grace_sec=20");
+        // All of its services work, but it has no driver for the network card. So it waits for the PC, which cannot reach it.
+        Task<ImageUpdate> updated = vm.UpdateAsync(update, "module_blacklist=virtio_net melody.grace_sec=20");
 
         await vm.Console.WaitForAsync("Copy B of the system is on trial.");
         await AssertCopyAIsBackAsync(vm, "Copy A of the system runs.");

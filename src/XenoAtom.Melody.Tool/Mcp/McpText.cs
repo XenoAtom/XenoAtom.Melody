@@ -15,6 +15,7 @@ internal static partial class McpText
     [
         ("devices", "device_list", null, null),
         ("status", "device_status", null, null),
+        ("hardware", "hardware_list", null, null),
         ("vm start", "device_power", null, "start"),
         ("vm stop", "device_power", null, "off"),
         ("vm reset", "device_power", null, "reset"),

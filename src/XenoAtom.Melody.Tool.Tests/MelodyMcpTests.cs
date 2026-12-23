@@ -12,6 +12,7 @@ using ModelContextProtocol.Server;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Remote;
 using XenoAtom.Melody.Remote.Tests;
+using XenoAtom.Melody.Storage;
 using XenoAtom.Melody.Tool.Mcp;
 
 namespace XenoAtom.Melody.Tool.Tests;
@@ -129,6 +130,40 @@ public sealed partial class MelodyMcpTests
         Assert.AreEqual("A", data.GetProperty("system").GetProperty("running").GetString());
     }
 
+    /// <summary>Nobody has to say whether it is a real machine: its image tells it.</summary>
+    [TestMethod]
+    [Timeout(120_000)]
+    public async Task AnImage_IsBuiltForTheMachineThatGetsIt()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        await using Agent agent = await Agent.StartAsync();
+        string image = FakeUpdate.CreateImage(home.Machine.Folder), calls = Path.Combine(home.Machine.Folder, "calls.txt");
+        using var sources = new FakeSources($$""""
+            int index = Array.IndexOf(args, "--out");
+            File.AppendAllText("""{{calls}}""", string.Join(' ', args.Where((_, i) => i != index + 1)) + "\n");
+            string output = Directory.CreateDirectory(args[index + 1]).FullName;
+            foreach (string file in Directory.GetFiles("""{{image}}""")) File.Copy(file, Path.Combine(output, Path.GetFileName(file)), overwrite: true);
+            """");
+        Dictionary<string, object?> arguments = new() { ["folder"] = Path.Combine(sources.Root, "src"), ["build"] = true };
+        JsonElement error = await agent.CallAsync("image_deploy", arguments, isError: true);
+        Assert.Contains("not started from a disk with two copies", error.GetProperty("error").GetString()!);
+        Assert.IsFalse(File.Exists(calls), "Nobody has to wait for an image that no machine can get.");
+
+        home.Update.System = FakeUpdate.FirstImage;
+        JsonElement data = await agent.CallAsync("image_deploy", arguments);
+        Assert.AreEqual("B", data.GetProperty("system").GetProperty("running").GetString());
+        await home.Update.Restarted;
+
+        home.Update.System = FakeUpdate.FirstImage with { Copies = [new SystemVersion("A", true, "0.1.0", "os-1") { HasHardware = true }, FakeUpdate.FirstImage.Copies[1]] };
+        home.Machine.Architecture = "arm64"; // It tells it after the restart of this update.
+        await agent.CallAsync("image_deploy", arguments);
+        await home.Update.Restarted;
+        await agent.CallAsync("image_deploy", arguments);
+        await home.Update.Restarted;
+        string first = $"dev --no-run --out --arch {SystemImageInfo.CurrentArchitecture}";
+        Assert.AreSequenceEqual([first, $"{first} --hardware", "dev --no-run --out --arch arm64"], File.ReadAllLines(calls));
+    }
+
     [TestMethod]
     public async Task AChange_ComesWithTheMessagesThatItCaused()
     {
@@ -170,6 +205,7 @@ public sealed partial class MelodyMcpTests
         [
             ("device_list", [], ["devices"]),
             ("device_status", [], ["status"]),
+            ("hardware_list", [], ["hardware"]),
             ("service_list", [], ["services"]),
             ("service_why", new() { ["service"] = "test.good" }, ["services", "why", "test.good"]),
             ("service_settings", new() { ["service"] = "test.good" }, ["services", "settings", "test.good"]),
@@ -328,7 +364,7 @@ public sealed partial class MelodyMcpTests
         Assert.IsGreaterThan(10, commands.Length);
         foreach (string command in commands)
         {
-            if (command == "'melody release'") continue; // It is for the other person who has claimed the machine.
+            if (command == "'melody release'" || command.StartsWith("'melody setup ", StringComparison.Ordinal)) continue; // The other person who has claimed the machine does the first one, and only a person the second.
             string text = McpText.Translate(command);
             Console.WriteLine($"{command} -> {text}");
             Assert.DoesNotContain("melody ", text);
@@ -352,7 +388,7 @@ public sealed partial class MelodyMcpTests
     }
 
     /// <summary>An agent with its MCP server.</summary>
-    private sealed class Agent : IAsyncDisposable
+    internal sealed class Agent : IAsyncDisposable
     {
         private readonly CancellationTokenSource _stop = new();
         private Task _server = Task.CompletedTask;

@@ -34,7 +34,7 @@ public sealed class StorageServiceTests
             new DiskInfo("/dev/sda", "Disk of  somebody", FakeMachine.Size, IsReadOnly: true, IsBootDisk: false, DiskContent.Other),
             new DiskInfo("/dev/sdb", "", FakeMachine.Size, IsReadOnly: false, IsBootDisk: false, DiskContent.Blank),
             new DiskInfo("/dev/vda", "Test disk", FakeMachine.Size, IsReadOnly: false, IsBootDisk: true, DiskContent.Blank),
-        }, await machine.Open<IStorage>([]).ListDisksAsync());
+        }, (await machine.Open<IStorage>([]).ListDisksAsync()).Select(static disk => disk with { Id = null }).ToArray());
     }
 
     [TestMethod]
@@ -59,11 +59,11 @@ public sealed class StorageServiceTests
     [TestMethod]
     public async Task ManyDisks_FitIntoOneMessage()
     {
-        for (int i = 0; i < DiskList.MaxDisks + 5; i++) _machine.AddDisk($"nvme{i}n1", long.MaxValue / 512 * 512, model: new string('"', DiskList.MaxModelLength + 5));
+        for (int i = 0; i < DiskList.MaxDisks + 5; i++) _machine.AddDisk($"nvme{i}n1", long.MaxValue / 512 * 512, model: new string('"', DiskList.MaxModelLength + 5), serial: new string('S', 32));
         await using TestMachine machine = await StartAsync();
         DiskInfo[] disks = await machine.Open<IStorage>().ListDisksAsync();
         Assert.HasCount(DiskList.MaxDisks, disks);
-        Assert.IsTrue(disks.All(static disk => disk.Model.Length == DiskList.MaxModelLength));
+        Assert.IsTrue(disks.All(static disk => disk.Model.Length == DiskList.MaxModelLength && disk.Serial!.Length == 32));
         AssertOutput("Only the first 100 of 105 disks can be used");
     }
 

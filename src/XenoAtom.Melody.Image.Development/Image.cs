@@ -12,4 +12,5 @@ using XenoAtom.Melody.Services;
 // The setup mode includes it.
 [assembly: Target("rescue", "melody.devlink")]
 
-[assembly: Grant("melody.devlink", Uid = 907, ListenPorts = [7700], KernelRights = [KernelRight.ReadPairing], Contracts = ["*"], MemoryMiB = 256)]
+// 5353 is the port of mDNS, over which the PC finds the machine.
+[assembly: Grant("melody.devlink", Uid = 907, ListenPorts = [7700, 5353], KernelRights = [KernelRight.ReadPairing], Contracts = ["*"], MemoryMiB = 256)]

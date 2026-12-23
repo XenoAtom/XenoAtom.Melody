@@ -105,6 +105,25 @@ public sealed partial class MelodyDevice
         return (await ConfirmOtherCopyAsync(before, isOrdered: true, onProgress, cancellationToken).ConfigureAwait(false)).System;
     }
 
+    /// <summary>
+    /// Installs the system that runs, for example from a USB stick, on another disk of the machine. It erases nothing: <see cref="IStorage.PrepareDiskAsync"/> has to prepare the disk before, and only a
+    /// person decides that.
+    /// </summary>
+    /// <param name="disk">The path of the disk, from <see cref="DiskInfo.Path"/>.</param>
+    /// <param name="onProgress">Is told what happens, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Stops to wait. An installation that has begun goes on.</param>
+    /// <returns>The last state: <see cref="DeploymentResult.Done"/>, also with a <see cref="UpdateState.Warning"/>, or <see cref="DeploymentResult.Undone"/> with the reason.</returns>
+    /// <exception cref="MelodyDeviceException">The installation could not begin, or its end is unknown.</exception>
+    /// <exception cref="JsonRpcException">The machine does not answer.</exception>
+    public async Task<UpdateState> InstallToDiskAsync(string disk, Action<UpdateProgress>? onProgress = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(disk);
+        await ClaimAsync(cancellationToken).ConfigureAwait(false);
+        int operation = await AskUpdateAsync(update => update.InstallToDiskAsync(disk, cancellationToken), cancellationToken).ConfigureAwait(false);
+        return await FollowUpdateAsync(operation, s_maxAbsence, state => onProgress?.Invoke(new UpdateProgress(state.Step, state.Percent)), cancellationToken).ConfigureAwait(false)
+            ?? throw new MelodyDeviceException($"{Name} no longer knows the installation on {disk}, because {UpdateContract} has started again.", $"The disk does not start, or is complete. 'melody setup --device {Name}' goes on with it, and refuses a complete one.");
+    }
+
     /// <summary>Reads what the builder has written. The description stays as it is, because its signature covers each byte.</summary>
     private static (ImageFiles Image, RemoteFile[] Files) ReadImage(string folder)
     {

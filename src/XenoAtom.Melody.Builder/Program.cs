@@ -27,6 +27,7 @@ using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Packaging;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Builder.Substrate;
+using XenoAtom.Melody.Services.Devlink;
 using XenoAtom.Melody.Storage;
 using XenoAtom.UnixTools;
 
@@ -123,6 +124,7 @@ public static class Program
         // dev, usb and build options
         string? imageProject = null;
         const string imageProjectHelp = "Project with the services of the image, their targets and their grants (default src/XenoAtom.Melody.Image) {PATH}";
+        const string hardwareHelp = "An image for a real machine: the drivers and the firmware of its graphics and network cards, and the updates for its processor. A VM needs none of them";
         const string developmentImageProjectHelp = "Project with the services of the image, their targets and their grants (default src/XenoAtom.Melody.Image.Development) {PATH}";
 
         // build options
@@ -150,7 +152,7 @@ public static class Program
         string? devDiskPath = null;
         int? devDiskSizeMiB = null;
         var gpuModeStr = "sw";
-        var includeHwGpu = false;
+        var includeHardware = false;
         var verboseKernel = false;
         var devUefi = false;
         string? devFirmwareCode = null;
@@ -161,12 +163,13 @@ public static class Program
         // usb options
         string? usbOutDir = null;
         string? usbDiskPath = null;
+        string? usbPairingPath = null;
         int? usbDiskSizeMiB = null;
         var usbStateless = false;
         var usbTestQemu = false;
         var usbNoBuild = false;
         var usbHeadless = false;
-        var usbIncludeHwGpu = true;
+        var usbIncludeHardware = true;
 
         // generation options
         string? generationOutDir = null;
@@ -236,7 +239,7 @@ public static class Program
                 { "disk=", "Persistent disk path; with --uefi create a new disk here or reuse it with --no-build {PATH}", v => devDiskPath = v },
                 { "disk-size=", "Size in MiB: direct disk (min 130) or UEFI MelodyData (min 128), default 1024 {MIB}", (int v) => devDiskSizeMiB = v },
                 { "gpu=", "QEMU GPU mode: sw (virtio-gpu + Lavapipe), venus (virtio-gpu-gl + Venus), or auto (default sw) {MODE}", v => gpuModeStr = v },
-                { "hw-gpu", "Include bare-metal GPU kernel modules (drm-hw: i915, xe, amdgpu, nouveau, ARM64) and pinned /lib/firmware GPU microcode", v => includeHwGpu = v is not null },
+                { "hardware", hardwareHelp, v => includeHardware = v is not null },
                 { "uefi", "Create a standalone UEFI GPT disk via OVMF/AAVMF; use --no-build to boot an existing disk", v => devUefi = v is not null },
                 { "firmware-code=", "Explicit OVMF/AAVMF read-only UEFI firmware code path for --uefi {PATH}", v => devFirmwareCode = v },
                 { "firmware-vars=", "Explicit OVMF/AAVMF blank NVRAM template path for --uefi {PATH}", v => devFirmwareVars = v },
@@ -278,7 +281,7 @@ public static class Program
                             CpuCount = devCpus,
                             Accelerator = accel,
                             GpuMode = gpuMode,
-                            IncludeHardwareGpuSupport = includeHwGpu,
+                            IncludeHardware = includeHardware,
                             UseUefiDiskBoot = devUefi,
                             FirmwareCodePath = devFirmwareCode,
                             FirmwareVarsPath = devFirmwareVars,
@@ -302,19 +305,20 @@ public static class Program
                         cancellationToken).ConfigureAwait(false);
                 }
             },
-            new Command("usb", "Build a bare-metal flashable UEFI GPT USB image (hardware GPUs + firmware + standard mode + console=tty0) and optionally test-boot it via emulated xHCI USB in QEMU")
+            new Command("usb", "Build the image of a USB stick that starts a real machine, with the drivers and the firmware for it. It can also start in QEMU")
             {
                 new CommandUsage(),
                 _,
                 { "arch=", "Target Alpine architecture: x86_64 (default) or aarch64 {ARCH}", (string? v) => SetArchitecture(v) },
                 { "out=", "Output directory for built USB artifacts (defaults to out/usb-<arch>) {DIR}", v => usbOutDir = v },
-                { "disk=", "Output path for the raw flashable USB .img (defaults to <out>/melody-usb-<arch>.img) {PATH}", v => usbDiskPath = v },
-                { "disk-size=", "Size in MiB for the persistent MelodyData partition formatted on first boot (min 128, default 512) {MIB}", (int v) => usbDiskSizeMiB = v },
+                { "disk=", "Output path for the raw flashable USB .img (defaults to <out>/melody-usb-<arch>.img, or <out>/melody-<name>.img with --pairing) {PATH}", v => usbDiskPath = v },
+                { "pairing=", "Build a development image for the machine of this pairing file, which its PC can reach. 'melody usb' creates the pairing and uses this option. The .img contains the private key of the machine {PATH}", v => usbPairingPath = v },
+                { "disk-size=", "Size in MiB for the persistent MelodyData partition formatted on first boot (min 128, default 512, or 2048 with --pairing) {MIB}", (int v) => usbDiskSizeMiB = v },
                 { "stateless", "Build a 2-partition read-only live USB image without a persistent MelodyData partition", v => usbStateless = v is not null },
-                { "no-hw-gpu", "Exclude bare-metal GPU drivers (drm-hw) and /lib/firmware GPU microcode for a smaller software-only USB image", v => usbIncludeHwGpu = v is null },
+                { "no-hardware", "A smaller image without the drivers and the firmware of real machines, for a VM", v => usbIncludeHardware = v is null },
                 { "flavor=", "Kernel flavor (linux-lts or linux-virt) {FLAVOR}", v => kernelFlavor = v },
                 { "features=", "Comma-separated mkinitfs feature list overriding lockfile features {LIST}", v => featuresCsv = v },
-                { "image-project=", imageProjectHelp, v => imageProject = v },
+                { "image-project=", "Project with the services of the image, their targets and their grants (default src/XenoAtom.Melody.Image, or src/XenoAtom.Melody.Image.Development with --pairing) {PATH}", v => imageProject = v },
                 { "zig=", "Explicit path to zig executable {PATH}", v => zigPath = v },
                 { "verbose-kernel", "Emit full kernel dmesg boot output instead of loglevel=3", v => verboseKernel = v is not null },
                 { "test-qemu", "Test-boot the generated USB image in QEMU via emulated xHCI USB 3.0 + blank-NVRAM OVMF/AAVMF", v => usbTestQemu = v is not null },
@@ -338,6 +342,11 @@ public static class Program
                         throw new ArgumentException("--no-build requires --test-qemu on the usb command.");
                     if (usbNoBuild && usbDiskSizeMiB.HasValue)
                         throw new ArgumentException("--disk-size cannot resize an existing USB image with --no-build.");
+                    if (usbPairingPath is not null && usbTestQemu)
+                        throw new ArgumentException("--pairing cannot be combined with --test-qemu: the first start takes the pairing from the image, and the real machine would have none.");
+                    if (usbPairingPath is not null && usbStateless)
+                        throw new ArgumentException("--pairing cannot be combined with --stateless: the machine would forget its pairing at the end of its first start.");
+                    var pairing = usbPairingPath is null ? null : PairingFile.Parse(await File.ReadAllBytesAsync(usbPairingPath, cancellationToken).ConfigureAwait(false));
 
                     var repoRoot = Path.GetDirectoryName(Path.GetFullPath(lockPath)) ?? Directory.GetCurrentDirectory();
                     var resolvedOut = usbOutDir ?? Path.Combine(repoRoot, "out", $"usb-{usbArch}");
@@ -351,7 +360,7 @@ public static class Program
                         LockPath = lockPath,
                         CacheDirectory = cacheDir,
                         OutputDirectory = resolvedOut,
-                        OutputDiskFileName = $"melody-usb-{usbArch}.img",
+                        OutputDiskFileName = pairing is null ? $"melody-usb-{usbArch}.img" : $"melody-{pairing.Name}.img",
                         TargetArchitecture = targetArch,
                         KernelFlavor = kernelFlavor,
                         Features = features,
@@ -366,11 +375,11 @@ public static class Program
                         CpuCount = devCpus,
                         Accelerator = accel,
                         GpuMode = QemuGpuMode.Software,
-                        IncludeHardwareGpuSupport = usbIncludeHwGpu,
+                        IncludeHardware = usbIncludeHardware,
                         UseUefiDiskBoot = true,
-                        StandardMode = true,
-                        EnableFramebufferConsole = true,
-                        AttachDiskAsUsb = true,
+                        StandardMode = pairing is null,
+                        IsStick = true,
+                        Pairing = pairing,
                         FirmwareCodePath = devFirmwareCode,
                         FirmwareVarsPath = devFirmwareVars,
                         VerboseKernel = verboseKernel,
@@ -381,7 +390,8 @@ public static class Program
                         Persistent = !usbStateless,
                         IncludeUefiDataPartition = !usbStateless,
                         DiskImagePath = usbDiskPath,
-                        DiskSizeMiB = usbDiskSizeMiB ?? 512,
+                        // An update sends the files of an image, 700 MB, and melody.devlink takes files up to half of the free space.
+                        DiskSizeMiB = usbDiskSizeMiB ?? (pairing is null ? 512 : 2048),
                         ImageProjectPath = imageProject,
                     };
 
@@ -393,7 +403,8 @@ public static class Program
                         logger,
                         cancellationToken).ConfigureAwait(false);
 
-                    if (exitCode == 0 && !usbTestQemu)
+                    // For a stick with a pairing, 'melody usb' says what to do.
+                    if (exitCode == 0 && !usbTestQemu && pairing is null)
                     {
                         var imgPath = MelodyDevOrchestrator.ResolveUefiDiskPath(usbOptions, forBuild: false);
                         ctx.Out.WriteLine();
@@ -634,7 +645,7 @@ public static class Program
                 { "nupkg-dir=", "Optional local directory containing locked .nupkg files to pack guest sources {DIR}", v => localNuGetDir = v },
                 { "version=", "Recorded semantic version for MinVerSkip=true when packing guest sources {VERSION}", v => recordedVersion = v },
                 { "zig=", "Explicit path to zig executable {PATH}", v => zigPath = v },
-                { "hw-gpu", "Include bare-metal GPU kernel modules (drm-hw) and pinned GPU firmware blobs", v => includeHwGpu = v is not null },
+                { "hardware", hardwareHelp, v => includeHardware = v is not null },
                 { "with-managed-os", "Also publish and pack prebuilt .NET 11 runtime, XenoAtom.Melody.App shared framework, and Stage 2 host generation with the services and apps of the image", v => withManagedOs = v is not null },
                 new HelpOption(),
                 async (ctx, _) =>
@@ -682,10 +693,7 @@ public static class Program
                     var selectedFeatures = (!string.IsNullOrWhiteSpace(featuresCsv)
                         ? featuresCsv.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                         : selectedFlavor.Features.ToArray()).ToList();
-                    if (includeHwGpu && !selectedFeatures.Any(f => string.Equals(f, "drm-hw", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        selectedFeatures.Add("drm-hw");
-                    }
+                    if (includeHardware) selectedFeatures.AddRange(InitramfsFeatureCatalog.HardwareFeatures.Except(selectedFeatures, StringComparer.OrdinalIgnoreCase));
                     var modulePackageSet = KernelModulePlanner.BuildPackageSet(
                         kernelFs,
                         release,
@@ -706,22 +714,9 @@ public static class Program
                         });
                     }
 
-                    if (includeHwGpu &&
-                        archLock.OptionalPackages is not null &&
-                        archLock.OptionalPackages.TryGetValue("gpu-firmware", out var gpuFwPackages))
-                    {
-                        foreach (var fwPkg in gpuFwPackages)
-                        {
-                            var fwPath = await cache.EnsureArtifactAsync(fwPkg.Url, fwPkg.Sha256, null, cancellationToken).ConfigureAwait(false);
-                            await using var fwStream = File.OpenRead(fwPath);
-                            ApkExtractor.ExtractToFileSystem(fwStream, rootFs, new ApkExtractionOptions
-                            {
-                                StripDocumentationAndHeaders = true,
-                                AllowAbsoluteSymlinks = true,
-                                AllowOverwrite = false,
-                            });
-                        }
-                    }
+                    IReadOnlyList<byte[]> processorUpdates = includeHardware
+                        ? await HardwarePackages.ExtractAsync(archLock, cache, rootFs, logger, cancellationToken).ConfigureAwait(false)
+                        : [];
 
                     if (!skipShim)
                     {
@@ -793,7 +788,7 @@ public static class Program
                     }
 
                     var initramfsFile = Path.Combine(outputDir, "initramfs.cpio.gz");
-                    initramfs.WriteToFile(initramfsFile, new InitramfsBuildOptions { CompressGzip = true });
+                    initramfs.WriteToFile(initramfsFile, new InitramfsBuildOptions { CompressGzip = true, ProcessorUpdates = processorUpdates });
                     WriteKernelImage(Path.Combine(outputDir, "vmlinuz"), kernelImage);
                     if (!string.IsNullOrWhiteSpace(localNuGetDir))
                     {

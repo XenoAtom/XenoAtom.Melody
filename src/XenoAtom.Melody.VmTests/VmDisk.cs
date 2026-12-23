@@ -5,12 +5,14 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using DiscUtils.Fat;
 using DiscUtils.Streams;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Qemu;
+using XenoAtom.Melody.Services.Devlink;
 using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody.VmTests;
@@ -26,6 +28,9 @@ public sealed class VmDisk : IDisposable
 
     private readonly VmTestFolder _folder;
     private readonly VmImageDisk? _origin;
+
+    // The kernel parameters of the machine that the disk has by itself, and all that are on it now.
+    private string[] _ownArguments = [];
     private string _machineArguments = "";
 
     private VmDisk(VmTestFolder folder, QemuDiskFormat format, VmImageDisk? origin = null)
@@ -42,6 +47,21 @@ public sealed class VmDisk : IDisposable
     public string Path { get; }
 
     internal QemuDiskFormat Format { get; }
+
+    /// <summary>
+    /// Gets or sets where the disk is connected. It can change between two machines, as when a stick is put into another PC.
+    /// </summary>
+    public QemuDiskBus Bus { get; set; }
+
+    /// <summary>
+    /// Gets or sets how fast the disk is, or <see langword="null"/> for the speed of this PC. Only the first disk of a machine can be slow.
+    /// </summary>
+    public QemuDiskSpeed? Speed { get; set; }
+
+    /// <summary>
+    /// Gets whether the disk has the pairing of the machine. Otherwise it comes from QEMU, as for a virtual machine.
+    /// </summary>
+    internal bool HasPairing { get; private set; }
 
     /// <summary>
     /// Gets the file with the variables of the firmware. It exists after the first start with UEFI.
@@ -102,13 +122,82 @@ public sealed class VmDisk : IDisposable
     /// Creates a disk that starts with an image: the boot loader, the image as copy A, an empty copy B and an empty data partition.
     /// </summary>
     /// <param name="image">The image. Defaults to <see cref="VmImage.Default"/>.</param>
+    /// <param name="sizeMiB">The size, or 0 for that of the file that <c>melody-builder</c> writes. A stick is larger than what is written to it, so nothing is at its end.</param>
     /// <returns>The disk, for <see cref="VmFirmware.Uefi"/>. Its file contains only what the test changes.</returns>
-    public static async Task<VmDisk> FromImageAsync(VmImage? image = null)
+    public static async Task<VmDisk> FromImageAsync(VmImage? image = null, int sizeMiB = 0)
     {
         var origin = await (image ?? await VmImage.Default).Disk;
         var disk = new VmDisk(VmTestFolder.Current, QemuDiskFormat.Qcow2, origin);
-        await disk.CreateOverlayAsync(origin.Path);
+        await disk.CreateOverlayAsync(origin.Path, sizeMiB);
         return disk;
+    }
+
+    /// <summary>
+    /// Creates a stick for a real machine, as <c>melody usb</c> does. It has <see cref="VmImage.Hardware"/>, and its first partition the pairing of the machine.
+    /// </summary>
+    /// <returns>The stick, for <see cref="VmFirmware.Uefi"/>.</returns>
+    /// <remarks>On an Arm computer, the test is inconclusive: <c>melody usb</c> makes sticks only for x64.</remarks>
+    public static async Task<VmDisk> CreateStickAsync()
+    {
+        if (VmRun.Architecture != TargetArchitecture.X64) Assert.Inconclusive("Needs a PC with an x64 processor, which QEMU only emulates here, too slowly for the tests.");
+        VmTestFolder folder = VmTestFolder.Current;
+        VmImageDisk origin = await (await VmImage.Hardware).Disk;
+        PairingFile pairing = folder.Pair();
+        var stick = new VmDisk(folder, QemuDiskFormat.Qcow2, origin) { Bus = QemuDiskBus.Usb, HasPairing = true, _ownArguments = [UsbStick.GetMachineArguments(pairing.Name)] };
+        await stick.CreateOverlayAsync(origin.Path, sizeMiB: 8 << 10);
+        await stick.EditEspAsync(fat => Write(fat, SystemDiskLayout.PairingFile, pairing.ToJson()));
+        return stick;
+    }
+
+    /// <summary>
+    /// Creates a disk of a PC that <c>melody setup</c> can use: large enough, at NVMe, with the partitions of Windows, which the kernel knows. <see cref="EditEspAsync"/> works when it has the system.
+    /// </summary>
+    /// <returns>The disk. Its file contains only what was written.</returns>
+    public static async Task<VmDisk> CreateForSetupAsync()
+    {
+        // The first partition begins where that of each disk does, and has the smallest size that melody.storage gives it.
+        var disk = new VmDisk(VmTestFolder.Current, QemuDiskFormat.Qcow2, new VmImageDisk("", 1 << 20, 256 << 20)) { Bus = QemuDiskBus.Nvme };
+        var data = disk.Path + ".data";
+        try
+        {
+            WriteWindows(data);
+            await RunQemuImgAsync(["convert", "-f", "raw", "-O", "qcow2", data, disk.Path], disk._folder.CancellationToken);
+        }
+        finally
+        {
+            VmTestFolder.DeleteFile(data);
+        }
+        await RunQemuImgAsync(["resize", "-q", "-f", "qcow2", disk.Path, "8G"], disk._folder.CancellationToken);
+        return disk;
+
+        static void WriteWindows(string path)
+        {
+            const int Size = 64 << 20, Sector = GptDiskFormatter.SectorSize;
+            byte[] content = new byte[Size];
+            using var stream = new MemoryStream(content);
+            GptPartitionRecord[] partitions =
+            [
+                new(1, GptDiskFormatter.EfiSystemPartitionTypeGuid, Guid.NewGuid(), 2048, 34815, 1UL << 63, "EFI system partition"),
+                new(2, new Guid("e3c9e316-0b5c-4db8-817d-f92df00215ae"), Guid.NewGuid(), 34816, 67583, 1UL << 63, "Microsoft reserved partition"),
+                new(3, new Guid("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"), Guid.NewGuid(), 67584, 129023, 0, "Basic data partition"),
+            ];
+            GptDiskFormatter.WriteTable(stream, Size, Guid.NewGuid(), partitions, areNew: false);
+            foreach (GptPartitionRecord partition in partitions) RandomNumberGenerator.Fill(content.AsSpan((int)partition.FirstLba * Sector, 1 << 20));
+            File.WriteAllBytes(path, content);
+        }
+    }
+
+    /// <summary>
+    /// Puts the disk into the place of the one from which its system was installed: it gets the variables of the firmware. No machine may use one of both at that time.
+    /// </summary>
+    /// <param name="stick">The first disk of the machine that has installed the system.</param>
+    public void TakePlaceOf(VmDisk stick)
+    {
+        ArgumentNullException.ThrowIfNull(stick);
+        File.Copy(stick.FirmwareVarsPath, FirmwareVarsPath, overwrite: true);
+        // The installation has copied both.
+        _machineArguments = stick._machineArguments;
+        HasPairing = stick.HasPairing;
     }
 
     /// <summary>
@@ -117,7 +206,7 @@ public sealed class VmDisk : IDisposable
     /// <returns>A disk with the same content.</returns>
     public VmDisk Copy()
     {
-        var copy = new VmDisk(_folder, Format, _origin) { _machineArguments = _machineArguments };
+        var copy = new VmDisk(_folder, Format, _origin) { _ownArguments = _ownArguments, _machineArguments = _machineArguments, HasPairing = HasPairing, Bus = Bus, Speed = Speed };
         File.Copy(Path, copy.Path);
         if (File.Exists(FirmwareVarsPath)) File.Copy(FirmwareVarsPath, copy.FirmwareVarsPath);
         return copy;
@@ -165,12 +254,8 @@ public sealed class VmDisk : IDisposable
     public async Task EditEspAsync(Action<FatFileSystem> edit, bool loseAllocations = false)
     {
         ArgumentNullException.ThrowIfNull(edit);
-        if (_origin is null) throw new InvalidOperationException("Only a disk that was created from an image has a known EFI system partition.");
-
-        // Only this partition is copied, not the whole disk.
         var esp = Path + ".esp";
-        var partition = string.Create(CultureInfo.InvariantCulture,
-            $"driver=raw,offset={_origin.EspOffset},size={_origin.EspLength},file.driver=qcow2,file.file.driver=file,file.file.filename={QemuProfileBuilder.EscapeOptionPath(Path)}");
+        var partition = EspOfImage;
         try
         {
             await RunQemuImgAsync(["convert", "--image-opts", partition, "-O", "raw", esp], _folder.CancellationToken);
@@ -195,17 +280,70 @@ public sealed class VmDisk : IDisposable
     /// </summary>
     internal async Task SetMachineArgumentsAsync(IReadOnlyList<string> arguments)
     {
-        var path = SystemDiskLayout.MachineConfigFile.Replace('/', '\\');
-        var text = string.Join(' ', arguments);
+        var text = string.Join(' ', [.. _ownArguments, .. arguments]);
         if (text == _machineArguments) return;
-        await EditEspAsync(fat =>
-        {
-            if (fat.FileExists(path)) fat.DeleteFile(path);
-            if (text.Length == 0) return;
-            using var file = fat.OpenFile(path, FileMode.CreateNew, FileAccess.Write);
-            file.Write(Encoding.ASCII.GetBytes($"cmdline={text}\n"));
-        });
+        await EditEspAsync(fat => Write(fat, SystemDiskLayout.MachineConfigFile, text.Length == 0 ? null : Encoding.ASCII.GetBytes($"cmdline={text}\n")));
         _machineArguments = text;
+    }
+
+    /// <summary>
+    /// Reads a file of the first partition. A machine may use the disk: what it has flushed is there.
+    /// </summary>
+    /// <param name="name">The name from <see cref="SystemDiskLayout"/>.</param>
+    /// <returns>The file, or <see langword="null"/> when there is none, or the machine was writing at that moment.</returns>
+    internal async Task<byte[]?> ReadEspFileAsync(string name)
+    {
+        var esp = Path + ".read";
+        try
+        {
+            await RunQemuImgAsync(["convert", "-U", "--image-opts", EspOfImage, "-O", "raw", esp], _folder.CancellationToken);
+            using var fat = new FatFileSystem(new FileStream(esp, FileMode.Open, FileAccess.Read, FileShare.None), Ownership.Dispose);
+            var path = name.Replace('/', '\\');
+            if (!fat.FileExists(path)) return null;
+            using var file = fat.OpenFile(path, FileMode.Open, FileAccess.Read);
+            var content = new byte[file.Length];
+            file.ReadExactly(content);
+            return content;
+        }
+        catch (IOException) when (_folder.HasRunningVm)
+        {
+            return null;
+        }
+        finally
+        {
+            VmTestFolder.DeleteFile(esp);
+        }
+    }
+
+    /// <summary>
+    /// Gets whether the first partition has a text somewhere, also in space that is free. No machine may use the disk at that time.
+    /// </summary>
+    internal async Task<bool> EspContainsAsync(string text)
+    {
+        var esp = Path + ".read";
+        try
+        {
+            await RunQemuImgAsync(["convert", "--image-opts", EspOfImage, "-O", "raw", esp], _folder.CancellationToken);
+            return File.ReadAllBytes(esp).AsSpan().IndexOf(Encoding.UTF8.GetBytes(text)) >= 0;
+        }
+        finally
+        {
+            VmTestFolder.DeleteFile(esp);
+        }
+    }
+
+    /// <summary>Gets the first partition for <c>--image-opts</c> of <c>qemu-img</c>. So only this partition is copied, not the whole disk.</summary>
+    private string EspOfImage => _origin is null
+        ? throw new InvalidOperationException("Only a disk that was created from an image has a known EFI system partition.")
+        : string.Create(CultureInfo.InvariantCulture, $"driver=raw,offset={_origin.EspOffset},size={_origin.EspLength},file.driver=qcow2,file.file.driver=file,file.file.filename={QemuProfileBuilder.EscapeOptionPath(Path)}");
+
+    private static void Write(FatFileSystem fat, string name, byte[]? content)
+    {
+        var path = name.Replace('/', '\\');
+        if (fat.FileExists(path)) fat.DeleteFile(path);
+        if (content is null) return;
+        using var file = fat.OpenFile(path, FileMode.CreateNew, FileAccess.Write);
+        file.Write(content);
     }
 
     /// <summary>
@@ -240,7 +378,8 @@ public sealed class VmDisk : IDisposable
         return (offset, content);
     }
 
-    private Task CreateOverlayAsync(string origin) => RunQemuImgAsync(["create", "-q", "-f", "qcow2", "-b", origin, "-F", "raw", Path], _folder.CancellationToken);
+    private Task CreateOverlayAsync(string origin, int sizeMiB = 0) =>
+        RunQemuImgAsync(["create", "-q", "-f", "qcow2", "-b", origin, "-F", "raw", Path, .. (string[])(sizeMiB > 0 ? [$"{sizeMiB}M"] : [])], _folder.CancellationToken);
 
     private static async Task<string> RunQemuImgAsync(IEnumerable<string> arguments, CancellationToken cancellationToken)
     {

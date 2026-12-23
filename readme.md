@@ -58,22 +58,24 @@ Useful flags:
 - `--no-run` — build `out/dev-<arch>/` without launching QEMU
 - `--persistent` / `--disk <path>` — attach a persistent disk. With `--uefi`, these add a blank `MelodyData` partition on the boot disk, formatted as ext4 on first boot. `--disk-size <MiB>` sets the new data partition size (minimum 128; direct boot: whole disk, minimum 130), default 1024. It does not resize existing images.
 - `--gpu sw|venus|auto` — select portable `virtio-gpu-pci` + Lavapipe (`sw`, default), Linux QEMU `virtio-gpu-gl-pci` + Mesa Venus (`venus`), or host-probed `auto`
-- `--hw-gpu` — include bare-metal GPU kernel modules (`drm-hw`: `i915`, `xe`, `amdgpu`, `nouveau`, ARM64 SoC GPUs), bare-metal Vulkan ICDs, and pinned `/lib/firmware` GPU microcode
+- `--hardware` — an image for a real machine: the drivers and the firmware of its graphics and network cards, their Vulkan drivers, and the updates for its processor. A VM needs none of them
 - `--verbose-kernel` — print full Linux kernel `dmesg` boot output to serial instead of `loglevel=3`
 - `--network none|pc|full` — what the VM reaches: nothing (no network card), only the PC reaches the VM, or everything that the PC reaches (`full`, default). See [Network of a VM](doc/01-design/06-build-qemu-and-mcp.md#network-of-a-vm)
 - `--name <name>` — the name of the VM for the command `melody`, which reaches it without any setup (default `melody-vm`). See [The VM of `dev`](doc/01-design/06-build-qemu-and-mcp.md#the-vm-of-dev-and-the-command-melody)
 - `--headless` — run without a GUI window (also auto-enabled on Linux when `DISPLAY`/`WAYLAND_DISPLAY` are unset)
 - `--arch x86_64|aarch64` — the architecture of the VM. The default is that of your computer, which runs it at full speed: `aarch64` on a Mac with Apple Silicon. The other one is emulated, many times slower
 
-For a build-only image, run `dev --uefi --persistent --no-run`, then `dev --uefi --no-build` to start it. To build a **bare-metal flashable USB image** (hardware GPU drivers + `/lib/firmware`, `melody.mode=standard`, `console=tty0` + serial, and persistent `MelodyData` formatted on first boot):
+For a build-only image, run `dev --uefi --persistent --no-run`, then `dev --uefi --no-build` to start it. To start a **real machine from a USB stick**, build the content of the stick:
 
 ```sh
+# A machine for development, which this PC can reach. It has the name lab-pc.
+melody usb --name lab-pc
+# Or the image of a release, which nobody can reach. The second command starts it in QEMU.
 dotnet run --project src/XenoAtom.Melody.Builder -- usb
-# Optionally test-boot the USB image in QEMU via emulated xHCI USB 3.0 + OVMF:
 dotnet run --project src/XenoAtom.Melody.Builder -- usb --no-build --test-qemu
 ```
 
-Flash `out/usb-x86_64/melody-usb-x86_64.img` directly onto a USB drive (Rufus DD-image mode / BalenaEtcher / `dd`), then boot via UEFI (with Secure Boot disabled). The [UEFI & USB workflow](doc/01-design/06-build-qemu-and-mcp.md#storage-and-uefi) covers firmware, architecture selection, oversized USB flashing, and disk reuse.
+[Melody on a Real Machine](doc/02-services/08-real-machine.md) leads through all of it, step by step: write the `.img` file to a USB drive (Rufus in its DD mode, BalenaEtcher or `dd`), and start the machine from it with UEFI, without Secure Boot. The file has the private key of the machine, so only you can read it: delete it when the stick is written. The disk of the machine stays as it is. The [UEFI & USB workflow](doc/01-design/06-build-qemu-and-mcp.md#storage-and-uefi) covers firmware, architecture selection, oversized USB flashing, and disk reuse.
 
 You can also set `XenoAtom.Melody.Builder` as your startup project and press **F5** in Visual Studio or Rider.
 
@@ -102,6 +104,7 @@ dotnet run --project src/XenoAtom.Melody.Builder -c Release -- verify-lock
 - [Developing From the PC](doc/02-services/04-from-the-pc.md)
 - [Packages and Updates](doc/02-services/05-packages-and-updates.md)
 - [Hot Reload and Profilers](doc/02-services/07-hot-reload-and-profilers.md)
+- [Melody on a Real Machine](doc/02-services/08-real-machine.md)
 
 ## 🪪 License
 

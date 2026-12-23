@@ -45,8 +45,33 @@ internal static class MelodyTool
             new VersionOption(),
             "",
             "Commands:",
-            Create("devices", "Show the machines that this PC knows, and what does not work on them", ListDevicesAsync, Options.Json, static (command, values) => command.Add("msbuild", "Write one line for each machine that answers, for the SDK", value => values["msbuild"] = value)),
+            Create("devices", "Show the machines that this PC knows, what does not work on them, and others in its network", ListDevicesAsync, Options.Json, static (command, values) => command.Add("msbuild", "Write one line for each machine that answers, for the SDK", value => values["msbuild"] = value)),
             Create("status", "Show whether a machine answers, what does not work on it, and the two copies of its system", ShowStatusAsync, Options.Device | Options.Json),
+            Create("hardware", "Show the cards of a machine and its devices at USB, their drivers, and what does not work", ShowHardwareAsync, Options.Device | Options.Json),
+            Create("usb", "Build the image of a stick that starts a real machine, and pair this machine with this PC. The current folder has to be in the sources of Melody", static (run, values) =>
+                UsbCommand.RunAsync(run, Environment.CurrentDirectory, values["name"], values["replace"] is not null), Options.Json, static (command, values) =>
+            {
+                command.Add("name=", "Give the machine this {NAME}: letters from a to z, digits and hyphens", value => values["name"] = value);
+                command.Add("replace", "Forget another machine with this name, and replace its image", value => values["replace"] = value);
+            }),
+            CreateGroup("pair", "Let other PCs use a machine too. Each of them then has full control of it",
+                Create("show", "Show the key of this PC, for a PC that the machine lets in already", static (run, _) => PairCommand.ShowAsync(run), Options.Json),
+                Create("add", "Let another PC in, and show what to type there", static (run, values) => PairCommand.AddAsync(run, values.Get("key"), values["name"]), Options.All, static (command, values) =>
+                {
+                    command.Add("name=", "Give the PC this {NAME}: letters from a to z, digits and hyphens", value => values["name"] = value);
+                    command.Add("<key>", "The key of the other PC. 'melody pair show' shows it there", value => values["key"] = value);
+                }),
+                Create("join", "Get to know a machine that lets this PC in. 'melody pair add' shows the whole command", static (run, values) =>
+                    PairCommand.JoinAsync(run, values.Get("key"), values["name"], values["address"], values["replace"] is not null), Options.Json, static (command, values) =>
+                {
+                    command.Add("name=", "The {NAME} of the machine on this PC", value => values["name"] = value);
+                    command.Add("address=", "The {ADDRESS} of the machine, with or without a port. Without it, this PC asks the network", value => values["address"] = value);
+                    command.Add("replace", "Forget another machine with this name", value => values["replace"] = value);
+                    command.Add("<key>", "The key of the machine", value => values["key"] = value);
+                }),
+                Create("list", "Show the PCs that a machine lets in", static (run, _) => PairCommand.ListAsync(run), Options.Device | Options.Json),
+                Create("remove", "Let a PC no longer in, and close its connections", static (run, values) => PairCommand.RemoveAsync(run, values.Get("name")), Options.All, static (command, values) =>
+                    command.Add("<name>", "The name of the PC, from the list", value => values["name"] = value))),
             CreateGroup("vm", "Start and stop a virtual machine of this PC",
                 Create("start", "Start it again, and wait until it answers", StartVmAsync, Options.Device | Options.Json),
                 Create("stop", "Stop its services, and switch it off", StopVmAsync, Options.Device | Options.Force),
@@ -74,8 +99,9 @@ internal static class MelodyTool
             }),
             Create("undo", "Take the last installation or removal back, and the next time the one before", UndoAsync, Options.All),
             Create("update", "Replace the whole system with another image, and restart the machine with it. When the new one does not work, the old one comes back", UpdateAsync, Options.All, static (command, values) =>
-                command.Add("<folder>", "The output folder of the builder, with image.json", value => values["folder"] = value)),
+                command.Add("<folder>?", "The output folder of the builder, with image.json. Without it, the image is built, and the current folder has to be in the sources of Melody", value => values["folder"] = value)),
             Create("rollback", "Restart the machine with the system from before the last update", RollBackAsync, Options.All),
+            Create("setup", "Install the system that runs from a stick on a disk of the machine. It asks for the disk, and erases it", static (run, _) => SetupCommand.RunAsync(run, run.ConnectAsync), Options.All),
             Create("diagnostics", "Open the diagnostic port of a service on this PC until Ctrl+C, for dotnet-trace, dotnet-counters and other tools of .NET", static (run, values) =>
                 DiagnosticsCommand.RunAsync(run, values.Get("service"), values["restart"] is not null), Options.All, static (command, values) =>
             {
@@ -195,13 +221,11 @@ internal static class MelodyTool
     private static async Task<int> ListDevicesAsync(ToolRun run, Values values)
     {
         var store = new DeviceStore();
-        DeviceStatus[] devices = [];
-        if (store.List().Count > 0)
-        {
-            using PcKey key = PcKey.LoadOrCreate();
-            devices = await MelodyDevice.ListAsync(store, key, s_timeForStatus, run.CancellationToken);
-        }
-        run.Write(devices, ToolJson.Indented.DeviceStatusArray, values["msbuild"] is null ? ToolText.Format : ToolText.FormatForMSBuild);
+        using PcKey key = PcKey.LoadOrCreate();
+        // The SDK starts a program on one of them, so it only needs those that let this PC in.
+        bool isForSdk = values["msbuild"] is not null;
+        DeviceStatus[] devices = await (isForSdk ? MelodyDevice.ListAsync(store, key, s_timeForStatus, run.CancellationToken) : MelodyDevice.ListAllAsync(store, key, s_timeForStatus, run.CancellationToken));
+        run.Write(devices, ToolJson.Indented.DeviceStatusArray, isForSdk ? ToolText.FormatForMSBuild : ToolText.Format);
         return 0;
     }
 
@@ -210,6 +234,13 @@ internal static class MelodyTool
         DeviceStatus status = await run.Choose().GetFullStatusAsync(run.CancellationToken);
         run.Write(status, ToolJson.Indented.DeviceStatus, ToolText.Format);
         return status.IsOnline ? 0 : 1;
+    }
+
+    private static async Task<int> ShowHardwareAsync(ToolRun run, Values values)
+    {
+        MelodyDevice device = await run.ConnectAsync();
+        run.Write(await device.ListHardwareAsync(run.CancellationToken), ToolJson.Indented.HardwareDeviceArray, ToolText.Format);
+        return 0;
     }
 
     private static async Task<int> StartVmAsync(ToolRun run, Values values)
@@ -293,7 +324,7 @@ internal static class MelodyTool
     {
         if (values["folder"] is null == values["system"] is null) throw new MelodyDeviceException("It is not clear what to deploy.", "Give the folder with the output of a build, or '--system' to build System and deploy it.");
         MelodyDevice device = await run.ConnectAsync(); // Before the build, which takes longer.
-        string folder = values["folder"] ?? await SystemBuild.RunAsync(Environment.CurrentDirectory, run.Tell, run.CancellationToken);
+        string folder = values["folder"] ?? await SystemBuild.RunAsync(Environment.CurrentDirectory, device, run.Tell, run.CancellationToken);
         return WriteDeployment(run, await device.DeployAsync(folder, TellDeployment(run), run.CancellationToken));
     }
 
@@ -383,7 +414,8 @@ internal static class MelodyTool
     private static async Task<int> UpdateAsync(ToolRun run, Values values)
     {
         MelodyDevice device = await run.ConnectAsync();
-        run.Write(await device.InstallImageAsync(values.Get("folder"), TellProgress(run), run.CancellationToken), ToolJson.Indented.ImageUpdate, ToolText.Format);
+        string folder = values["folder"] ?? await SystemBuild.BuildImageAsync(Environment.CurrentDirectory, device, run.Tell, run.CancellationToken);
+        run.Write(await device.InstallImageAsync(folder, TellProgress(run), run.CancellationToken), ToolJson.Indented.ImageUpdate, ToolText.Format);
         return 0;
     }
 
@@ -520,7 +552,7 @@ internal static class MelodyTool
         return await WaitForStartAsync(run, device, device.RebootAsync(run.CancellationToken));
     }
 
-    private static async Task<int> WaitForStartAsync(ToolRun run, MelodyDevice device, Task<MachineStart> starting)
+    internal static async Task<int> WaitForStartAsync(ToolRun run, MelodyDevice device, Task<MachineStart> starting)
     {
         long start = Stopwatch.GetTimestamp();
         run.Tell($"{device.Name} starts.");

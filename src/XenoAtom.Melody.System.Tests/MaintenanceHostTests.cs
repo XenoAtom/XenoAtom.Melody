@@ -13,6 +13,7 @@ public sealed class MaintenanceHostTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
 
     private readonly StringWriter _console = new();
+    private volatile string _screens = "0 simpledrmdrmfb\n";
 
     [TestMethod]
     public async Task PreparedDisk_StartsTheNormalSystem()
@@ -47,6 +48,25 @@ public sealed class MaintenanceHostTests
         Assert.AreEqual(SystemEnd.Stop, await run.WaitAsync(Timeout));
     }
 
+    [TestMethod]
+    public async Task NewScreen_ShowsTheReasonAgain()
+    {
+        using MaintenanceHost host = Create(BootTarget.Rescue("Generation 'os-1' ended."), static _ => null);
+        Task<SystemEnd> run = host.RunAsync();
+        await WaitForReasonsAsync(1);
+        _screens = ""; // The screen of the firmware goes before the driver of the card is ready.
+        _screens = "0 amdgpudrmfb\n";
+        await WaitForReasonsAsync(2);
+        host.RequestShutdown();
+        Assert.AreEqual(SystemEnd.Stop, await run.WaitAsync(Timeout));
+
+        async Task WaitForReasonsAsync(int count)
+        {
+            using var limit = new CancellationTokenSource(Timeout);
+            while (_console.ToString().Split("The normal system does not run: Generation 'os-1' ended.").Length - 1 < count) await Task.Delay(20, limit.Token);
+        }
+    }
+
     // PID 1 counts it, and opens its console in the end.
     [TestMethod]
     public async Task Exception_IsAFailure()
@@ -61,5 +81,5 @@ public sealed class MaintenanceHostTests
     {
         await Task.Yield();
         return prepareDisk(disk);
-    });
+    }, () => _screens);
 }

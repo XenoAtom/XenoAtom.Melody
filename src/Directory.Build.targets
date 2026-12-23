@@ -35,4 +35,16 @@
     <ProjectReference Include="$(XenoAtomJsonRpcPath)XenoAtom.JsonRpc.Build\XenoAtom.JsonRpc.Build.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
   <Import Project="$(XenoAtomJsonRpcPath)XenoAtom.JsonRpc\buildTransitive\XenoAtom.JsonRpc.targets" Condition="'$(UsesContracts)' == 'true' and '$(XenoAtomJsonRpcPath)' != ''" />
+
+  <!-- In the same way, a project with <UsesMdns>true</UsesMdns> gets XenoAtom.Mdns, from NuGet or from the folder XenoAtomMdnsPath. -->
+  <PropertyGroup Condition="'$(UsesMdns)' == 'true' and '$(XenoAtomMdnsPath)' != ''">
+    <XenoAtomMdnsPath>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '$(XenoAtomMdnsPath)'))</XenoAtomMdnsPath>
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(UsesMdns)' == 'true' and '$(XenoAtomMdnsPath)' == ''">
+    <PackageReference Include="XenoAtom.Mdns" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(UsesMdns)' == 'true' and '$(XenoAtomMdnsPath)' != ''">
+    <ProjectReference Include="$(XenoAtomMdnsPath)XenoAtom.Mdns\XenoAtom.Mdns.csproj" />
+  </ItemGroup>
 </Project>

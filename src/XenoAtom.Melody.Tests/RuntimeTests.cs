@@ -543,6 +543,13 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
+    [DataRow("", 60)]
+    [DataRow("melody.report_sec=5", 5)]
+    [DataRow("melody.report_sec=-1", 0)]
+    [DataRow("melody.report_sec=soon", 60)]
+    public void ReportDelay_IsRead(string commandLine, int expected) => Assert.AreEqual(TimeSpan.FromSeconds(expected), BootConfig.Parse(commandLine).ReportDelay);
+
+    [TestMethod]
     public void GenerationStore_Lifecycle_ColdWarmRebuildRollbackAndCorruption()
     {
         string tempRoot = Directory.CreateTempSubdirectory("melody-genstore-test-").FullName;

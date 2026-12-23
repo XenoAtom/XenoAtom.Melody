@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.Security;
@@ -94,6 +95,7 @@ internal static class KernelRights
             Directories =
             [
                 new("/sys"),
+                new("/usr/share/hwdata"), // The names of cards.
                 new("/dev", LandlockAccessFs.ReadDir | LandlockAccessFs.MakeDir | LandlockAccessFs.MakeSym | LandlockAccessFs.RemoveDir | LandlockAccessFs.RemoveFile),
             ],
             DescriptorName = "uevents",
@@ -122,6 +124,22 @@ internal static class KernelRights
         }
 
         return null;
+    }
+
+    /// <summary>Reads the pairing file of the machine, for another disk of it.</summary>
+    /// <returns>Its content, or <see langword="null"/> when the machine is not paired.</returns>
+    /// <exception cref="InvalidDataException">The file cannot be used.</exception>
+    /// <exception cref="IOException">The file cannot be read.</exception>
+    /// <exception cref="LinuxException">The file cannot be opened.</exception>
+    internal static byte[]? ReadPairing()
+    {
+        using OwnedFd? opened = OpenPairing();
+        if (opened is null) return null;
+        using var file = new FileStream(new SafeFileHandle((nint)opened.Detach(), ownsHandle: true), FileAccess.Read);
+        byte[] buffer = new byte[PairingFile.MaxLength];
+        byte[] content = buffer.AsSpan(0, file.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false)).ToArray();
+        PairingFile.Parse(content);
+        return content;
     }
 
     /// <summary>Gets the capabilities of all <paramref name="rights"/>, as a mask.</summary>

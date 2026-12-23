@@ -21,6 +21,9 @@ public sealed record MelodyDeviceOptions
 
     /// <summary>Gets what tells why the machine will never answer, or <see langword="null"/> while it can. Without it, the end of the process of a virtual machine does.</summary>
     public Func<string?>? GetEnd { get; init; }
+
+    /// <summary>Gets where the new address of the machine is remembered when the network has given it another one, or <see langword="null"/> to forget it.</summary>
+    public DeviceStore? Store { get; init; }
 }
 
 /// <summary>
@@ -55,17 +58,17 @@ public sealed partial class MelodyDevice : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(key);
-        Device = device;
         _key = key;
         _options = options ?? new MelodyDeviceOptions();
-        _link = new DeviceLink(device, key, _options.GetEnd ?? GetEndOfVm);
+        // A virtual machine has a port of this PC, and QEMU keeps it.
+        _link = new DeviceLink(device, key, _options.GetEnd ?? GetEndOfVm, device.Vm is null ? DeviceFinder.Default : null, _options.Store);
         _rpcOptions = new JsonRpcOptions { Deadline = _options.Deadline, IsTracingEnabled = false };
     }
 
     private MelodyDevice(KnownDevice device, PcKey key, MelodyDeviceOptions? options, bool ownsKey) : this(device, key, options) => _ownsKey = ownsKey;
 
-    /// <summary>Gets what this PC knows about the machine.</summary>
-    public KnownDevice Device { get; }
+    /// <summary>Gets what this PC knows about the machine. The address is the one where it was reached last.</summary>
+    public KnownDevice Device => _link.Device;
 
     /// <summary>Gets the name of the machine.</summary>
     public string Name => Device.Name;
@@ -75,7 +78,12 @@ public sealed partial class MelodyDevice : IAsyncDisposable
     /// <param name="options">The settings, or <see langword="null"/> for the default ones.</param>
     /// <returns>The machine.</returns>
     /// <exception cref="MelodyDeviceException">There is no such machine.</exception>
-    public static MelodyDevice Create(string? name = null, MelodyDeviceOptions? options = null) => new(new DeviceStore().Choose(name), PcKey.LoadOrCreate(), options, ownsKey: true);
+    public static MelodyDevice Create(string? name = null, MelodyDeviceOptions? options = null)
+    {
+        options ??= new MelodyDeviceOptions();
+        DeviceStore store = options.Store ?? new DeviceStore();
+        return new(store.Choose(name), PcKey.LoadOrCreate(), options with { Store = store }, ownsKey: true);
+    }
 
     /// <summary>Connects with a machine that this PC knows, and waits until it answers.</summary>
     /// <param name="name">Its name, or <see langword="null"/> when only one machine runs.</param>
@@ -170,7 +178,7 @@ public sealed partial class MelodyDevice : IAsyncDisposable
         {
             JsonRpcErrorCodes.DeadlineExceeded or JsonRpcErrorCodes.Unavailable when _link.LastFailure is { } failure => new MelodyDeviceException(
                 $"{Name} does not answer at {at}: {failure}.",
-                Device.Vm is null ? "Check that it runs and that its cable is connected." : $"It runs, so look at what it writes: 'melody vm console --device {Name}'.", exception),
+                Device.Vm is null ? "Check that it runs and that its cable is connected. 'melody devices' shows the machines that this PC finds in its network." : $"It runs, so look at what it writes: 'melody vm console --device {Name}'.", exception),
             JsonRpcErrorCodes.WrongState when !Device.IsPossible => new MelodyDeviceException(exception.Message, vmStart, exception),
             JsonRpcErrorCodes.Denied when exception.Permission is null => new MelodyDeviceException(exception.Message,
                 Device.Vm is null ? $"Pair it again. Until then 'melody devices' still shows {Name}." : $"Another program can use its port. Stop it and start it again: 'melody vm stop --device {Name}', then 'melody vm start --device {Name}'.", exception),

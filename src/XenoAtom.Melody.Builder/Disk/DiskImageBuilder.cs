@@ -12,6 +12,7 @@ using DiscUtils.Fat;
 using DiscUtils.Partitions;
 using DiscUtils.Streams;
 using XenoAtom.Melody.Builder.Kernel;
+using XenoAtom.Melody.Remote;
 using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody.Builder.Disk;
@@ -68,6 +69,16 @@ public sealed class DiskImageBuildOptions
     /// both copies of the system. Must be at least <see cref="MinimumEspSizeBytes"/> to ensure FAT32.
     /// </summary>
     public long EspSizeBytes { get; set; } = 256L * 1024 * 1024;
+
+    /// <summary>
+    /// Gets or sets whether the disk is a stick, whose first partition Windows shows to a person: it has the type <see cref="GptDiskFormatter.BasicDataTypeGuid"/>.
+    /// </summary>
+    public bool IsStick { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether only the user can read the file of the disk, because it has a private key, independently of the rights of its folder.
+    /// </summary>
+    public bool IsPrivate { get; set; }
 
     /// <summary>
     /// Gets or sets the FAT32 volume label for the ESP (up to 11 ASCII characters). Defaults to <c>MELODYEFI</c>.
@@ -227,7 +238,9 @@ public static class DiskImageBuilder
         try
         {
             DiskImageBuildResult result;
-            using (var rawStream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            using (FileStream rawStream = options.IsPrivate
+                ? MelodyHome.CreatePrivateFile(tempPath)
+                : new FileStream(tempPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
             {
                 result = BuildToStream(rawStream, options);
                 rawStream.Flush(flushToDisk: true);
@@ -415,7 +428,7 @@ public static class DiskImageBuilder
                 var espPartitionIndex = gpt.Create(
                     espStartSector,
                     espEndSector,
-                    DiskImageBuildOptions.EfiSystemPartitionGuid,
+                    options.IsStick ? GptDiskFormatter.BasicDataTypeGuid : DiskImageBuildOptions.EfiSystemPartitionGuid,
                     0,
                     SystemDiskLayout.EspPartitionName);
 

@@ -5,6 +5,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Storage;
@@ -35,6 +36,10 @@ internal sealed class PreparationFailedException(string message, Exception? inne
 /// The partition table is written first, then a file system on each partition that is still blank. So a preparation that was interrupted between two steps goes on the next time, when the rest of the
 /// disk is still blank too. One that was interrupted in the middle of a file system leaves a partition with data, which rule 1 protects like all other data.
 /// </para>
+/// <para>
+/// A disk for a system (<see cref="PrepareOptions.WithSystem"/>) is only another shape of the table. Its partitions have other names until everything is there, because rule 1 protects the final ones for
+/// ever: an interrupted preparation leaves a disk with other data, which a person can erase again.
+/// </para>
 /// <para>The disk stays open from the first check to the end. So its name cannot become the one of another disk meanwhile, also when it is pulled out.</para>
 /// </remarks>
 internal sealed class DiskPreparer(IDiskMachine machine)
@@ -42,7 +47,10 @@ internal sealed class DiskPreparer(IDiskMachine machine)
     private const int ChunkSize = 1024 * 1024;
     private const long MiB = 1024 * 1024;
     private const ulong ReadOnlyAttribute = 1UL << 60;
-    private const string BootLabel = "MELODYEFI";
+    private const string BootLabel = "MELODYEFI", UnfinishedPrefix = "New ";
+
+    /// <summary>What the partitions of a disk for a system have at least. The data partition gets the files of an image twice, before the other copy of the system is written.</summary>
+    private const long MinimumSystemBootBytes = 256 * MiB, MinimumSystemCopyBytes = 1024 * MiB, MinimumSystemDataBytes = 1024 * MiB;
 
     private static readonly GptLayoutOptions s_layout = new();
     private static readonly long s_minimumBytes = s_layout.EspSizeBytes + GptLayoutOptions.MinimumDataSizeBytes + 2 * MiB; // The table needs one aligned MiB at each end.
@@ -50,14 +58,16 @@ internal sealed class DiskPreparer(IDiskMachine machine)
     /// <summary>Prepares a disk. It blocks the thread while it reads and writes.</summary>
     /// <param name="disks">The disks of this moment.</param>
     /// <param name="disk">One of them.</param>
-    /// <param name="eraseExisting">Whether its data can be lost.</param>
+    /// <param name="options">Whether its data can be lost, and which partitions it gets.</param>
     /// <param name="report">Gets the progress, except <see cref="PrepareSteps.Done"/>.</param>
     /// <param name="cancellationToken">Stops while the disk is read, and later before the next step.</param>
     /// <exception cref="DiskProtectedException">A rule protects the disk.</exception>
     /// <exception cref="PreparationFailedException">A step failed.</exception>
     /// <exception cref="OperationCanceledException">It was cancelled.</exception>
-    internal async Task PrepareAsync(DiskList disks, Disk disk, bool eraseExisting, Action<PrepareProgress> report, CancellationToken cancellationToken)
+    internal async Task PrepareAsync(DiskList disks, Disk disk, PrepareOptions options, Action<PrepareProgress> report, CancellationToken cancellationToken)
     {
+        if (options.Id is { } id && id != disk.Id) throw Protect(disk, "it is not the disk anymore that was chosen, or somebody has changed its partitions since");
+        if (options.WithSystem && disk.IsBootDisk) throw Protect(disk, "Melody runs from it");
         if (disk.Facts.IsReadOnly) throw Protect(disk, "nothing can be written to it");
         if (disk.Facts.StartSector != 0) throw Protect(disk, "the kernel does not tell whether it is a whole disk");
         if (disk.Facts.SectorSize != GptDiskFormatter.SectorSize) throw Protect(disk, $"it has sectors of {disk.Facts.SectorSize} bytes, and Melody can only use those of {GptDiskFormatter.SectorSize}");
@@ -65,13 +75,19 @@ internal sealed class DiskPreparer(IDiskMachine machine)
         using OpenedDevice opened = Check(disk, () => machine.OpenToRead(disk.Path));
         if (opened.Facts != disk.Facts) throw Protect(disk, "it is not the disk anymore that was in the list");
         if (!disk.IsBootDisk && !disks.IsBootDiskKnown) throw Protect(disk, "it is not certain from which disk Melody runs, and it could be this one");
-        FileSystemToCreate[] fileSystems = Check(disk, () => disk.IsBootDisk ? [CheckBootDisk(disk, opened, report, cancellationToken)] : Partition(disks, disk, eraseExisting, report, cancellationToken));
+        SystemTable? system = null;
+        FileSystemToCreate[] fileSystems = Check(disk, () => disk.IsBootDisk ? [CheckBootDisk(disk, opened, report, cancellationToken)] : Partition(disks, disk, options, report, out system, cancellationToken));
 
         for (int i = 0; i < fileSystems.Length; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             report(new PrepareProgress(PrepareSteps.Formatting, 100 * i / fileSystems.Length));
             await CreateAsync(disk, fileSystems[i]);
+        }
+        if (system is not null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            NamePartitions(disk, system);
         }
         report(new PrepareProgress(PrepareSteps.Formatting, 100));
     }
@@ -101,6 +117,11 @@ internal sealed class DiskPreparer(IDiskMachine machine)
     /// <param name="IsData">Whether it is the data partition, and not the one of the boot loader.</param>
     private sealed record FileSystemToCreate(Guid Table, string Device, long Offset, long Bytes, bool IsData);
 
+    /// <summary>The table of a disk for a system, with the final names of its partitions.</summary>
+    /// <param name="Id">The number of the table on the disk, which has other names until the file systems are there.</param>
+    /// <param name="Partitions">The partitions.</param>
+    private sealed record SystemTable(Guid Id, GptPartitionRecord[] Partitions);
+
     /// <summary>Rule 3.</summary>
     private FileSystemToCreate CheckBootDisk(Disk disk, OpenedDevice opened, Action<PrepareProgress> report, CancellationToken cancellationToken)
     {
@@ -124,8 +145,10 @@ internal sealed class DiskPreparer(IDiskMachine machine)
 
     /// <summary>Checks a disk that Melody does not run from, and writes its partition table if it has none.</summary>
     /// <returns>The partitions that need a file system.</returns>
-    private FileSystemToCreate[] Partition(DiskList disks, Disk disk, bool eraseExisting, Action<PrepareProgress> report, CancellationToken cancellationToken)
+    private FileSystemToCreate[] Partition(DiskList disks, Disk disk, PrepareOptions options, Action<PrepareProgress> report, out SystemTable? system, CancellationToken cancellationToken)
     {
+        bool eraseExisting = options.EraseExisting;
+        system = null;
         using OpenedDevice alone = OpenAlone(disk, disk.Path, disk.Facts);
         Stream stream = alone.Stream;
         GptInspectionResult table = alone.ReadTable();
@@ -139,24 +162,85 @@ internal sealed class DiskPreparer(IDiskMachine machine)
             if (disks.Disks.FirstOrDefault(other => other.Path != disk.Path && other.Table == table.DiskGuid) is { } same) throw Protect(disk, $"it has the same partition table as {same.Path}, so both can be one disk");
         }
 
-        if (!eraseExisting && table.HasMelodyLayout) return FindBlankPartitions(disk, stream, table, report, cancellationToken);
-        if (disk.Facts.Bytes < s_minimumBytes) throw Protect(disk, $"it has {disk.Facts.Bytes / MiB} MiB, and Melody needs {s_minimumBytes / MiB}");
+        if (!options.WithSystem && !eraseExisting && table.HasMelodyLayout) return FindBlankPartitions(disk, stream, table, report, cancellationToken);
+        (long bootBytes, long copyBytes) = options.WithSystem ? GetSystemSizes(disks) : default;
+        long minimumBytes = options.WithSystem ? bootBytes + (2 * copyBytes) + MinimumSystemDataBytes + (2 * MiB) : s_minimumBytes;
+        if (disk.Facts.Bytes < minimumBytes) throw Protect(disk, $"it has {disk.Facts.Bytes / MiB} MiB, and Melody needs {minimumBytes / MiB}");
         if (!eraseExisting && (table.Kind != DiskPartitionTableKind.Blank || !new BlankCheck(stream, disk.Facts.Bytes, report, cancellationToken).IsBlank(0, disk.Facts.Bytes)))
             throw Protect(disk, "it has data", hasData: true);
 
         cancellationToken.ThrowIfCancellationRequested();
         report(new PrepareProgress(PrepareSteps.Partitioning, 0));
-        GptPartitionLayout layout;
+        Guid id;
+        GptPartitionRecord boot, data;
         try
         {
-            layout = GptDiskFormatter.Format(stream, disk.Facts.Bytes, s_layout);
+            if (options.WithSystem)
+            {
+                system = new SystemTable(id = Guid.NewGuid(), GptDiskFormatter.CreateSystemPartitions(disk.Facts.Bytes, bootBytes, copyBytes, RuntimeInformation.ProcessArchitecture)!);
+                (boot, data) = (system.Partitions[0], system.Partitions[^1]);
+                GptDiskFormatter.WriteTable(stream, disk.Facts.Bytes, id, [.. system.Partitions.Select(static partition => partition with { Name = UnfinishedPrefix + partition.Name })], areNew: true);
+            }
+            else
+            {
+                GptPartitionLayout layout = GptDiskFormatter.Format(stream, disk.Facts.Bytes, s_layout);
+                (id, boot, data) = (layout.DiskGuid, layout.EspPartition, layout.DataPartition);
+            }
         }
         catch (IOException exception)
         {
             throw new PreparationFailedException($"The partition table of {disk.Path} cannot be written: {exception.Message}", exception);
         }
         report(new PrepareProgress(PrepareSteps.Partitioning, 100));
-        return [Locate(disk, layout.DiskGuid, layout.EspPartition, isData: false), Locate(disk, layout.DiskGuid, layout.DataPartition, isData: true)];
+        return [Locate(disk, id, boot, isData: false), Locate(disk, id, data, isData: true)];
+    }
+
+    /// <summary>
+    /// Finds out how large the partitions for a system are. The running one goes on the disk, and later ones can be larger: each copy has room for twice its image, and the boot partition is not smaller
+    /// than that of the running system, where the builder has left room for a third kernel.
+    /// </summary>
+    private (long Boot, long Copy) GetSystemSizes(DiskList disks)
+    {
+        long boot = MinimumSystemBootBytes, copy = MinimumSystemCopyBytes;
+        if (Array.Find(disks.Disks, static disk => disk.IsBootDisk) is { } running)
+        {
+            if (running.HasSystemPartitions && running.Partitions.TryGetValue(BlockDeviceDiscovery.GetPartitionDevicePath(running.Path, 1), out DeviceFacts? facts)) boot = Math.Max(boot, facts.Bytes);
+            DeviceNumber? system = machine.GetSystemDevice().Number;
+            string path = running.Partitions.FirstOrDefault(partition => partition.Value.Number == system).Key ?? running.Path;
+            using OpenedDevice image = machine.OpenToRead(path);
+            copy = Math.Max(copy, 2 * GetImageBytes(image));
+        }
+        return (boot, copy);
+    }
+
+    /// <summary>Reads the size of the read-only image that a device begins with, from the superblock of EROFS. A device with something else is as large as it is.</summary>
+    private static long GetImageBytes(OpenedDevice device)
+    {
+        const int Offset = 1024, BlockBitsOffset = 12, BlocksOffset = 36;
+        const uint Magic = 0xE0F5E1E2;
+        var superblock = new byte[128];
+        device.Stream.Seek(Offset, SeekOrigin.Begin);
+        device.Stream.ReadExactly(superblock);
+        long bytes = BinaryPrimitives.ReadUInt32LittleEndian(superblock) == Magic && superblock[BlockBitsOffset] is >= 9 and <= 16 and var bits
+            ? (long)BinaryPrimitives.ReadUInt32LittleEndian(superblock.AsSpan(BlocksOffset)) << bits
+            : device.Facts.Bytes;
+        return Math.Min(bytes, device.Facts.Bytes);
+    }
+
+    /// <summary>Gives the partitions of a disk for a system their final names, after both file systems are there. Nothing else in the table changes.</summary>
+    private void NamePartitions(Disk disk, SystemTable table)
+    {
+        try
+        {
+            using OpenedDevice alone = machine.OpenAlone(disk.Path);
+            if (alone.Facts != disk.Facts || alone.ReadTable().DiskGuid != table.Id) throw new PreparationFailedException($"{disk.Path} is not the disk anymore that was checked.");
+            GptDiskFormatter.WriteTable(alone.Stream, disk.Facts.Bytes, table.Id, table.Partitions, areNew: false);
+            if (alone.ReadTable() is not { HasStandaloneMelodyOsLayout: true, BackupHeaderValid: true }) throw new PreparationFailedException($"The partition table of {disk.Path} was written, but it is not what the disk has now.");
+        }
+        catch (IOException exception)
+        {
+            throw new PreparationFailedException($"The partition table of {disk.Path} cannot be written: {exception.Message}", exception);
+        }
     }
 
     /// <summary>Goes on with a disk that Melody has partitioned. An interruption came before it had both file systems. Nothing else may be on it.</summary>

@@ -10,6 +10,7 @@ using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
+using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody.SystemHost;
 
@@ -211,6 +212,8 @@ internal sealed class DeploymentStorage(string servicesFolder, string sharedFold
         const string name = MelodySharedFrameworkInfo.GenerationManifestFileName;
         MelodyGenerationManifest manifest = MelodyGenerationManifest.Parse(File.ReadAllText(Path.Combine(folder, name)));
         if (manifest.GenerationId != id) throw new InvalidDataException($"The {name} is the one of the generation '{manifest.GenerationId}', and the request is for '{id}'.");
+        if (manifest.Architecture is { } architecture && architecture != SystemImageInfo.CurrentArchitecture)
+            throw new InvalidDataException($"The generation '{id}' is for {architecture}, and this machine is {SystemImageInfo.CurrentArchitecture}. Build it with '--arch {SystemImageInfo.CurrentArchitecture}'.");
         if (manifest.FrameworkName != MelodySharedFrameworkInfo.DefaultFrameworkName || manifest.FrameworkVersion != version)
             throw new InvalidDataException($"The generation needs {manifest.FrameworkName} {manifest.FrameworkVersion}, and the request brings {MelodySharedFrameworkInfo.DefaultFrameworkName} {version}. Build both together.");
         if (Array.Find(files, file => file.Path != name && !manifest.Files.ContainsKey(file.Path)) is { } unknown) throw new InvalidDataException($"The {name} does not have the file '{unknown.Path}'. Build the generation again.");

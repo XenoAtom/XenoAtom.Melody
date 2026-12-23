@@ -7,6 +7,8 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection.PortableExecutable;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading.Tasks;
 using DiscUtils.Fat;
@@ -17,6 +19,7 @@ using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Qemu;
+using XenoAtom.Melody.Services.Devlink;
 using XenoAtom.Melody.Storage;
 using XenoAtom.UnixTools;
 using XenoAtom.UnixTools.Erofs;
@@ -383,7 +386,7 @@ public sealed class StandaloneUefiBootTests
     }
 
     [TestMethod]
-    public async Task BareMetalUsb_CommandLineAndCliValidation_ConfigureStandardModeAndFramebufferConsole()
+    public async Task BareMetalUsb_CommandLineAndCliValidation()
     {
         var x64Usb = new MelodyDevOptions
         {
@@ -391,13 +394,12 @@ public sealed class StandaloneUefiBootTests
             TargetArchitecture = TargetArchitecture.X64,
             UseUefiDiskBoot = true,
             StandardMode = true,
-            EnableFramebufferConsole = true,
             Persistent = true,
             IncludeUefiDataPartition = true,
             OutputDiskFileName = "melody-usb-x86_64.img",
         };
         var x64Cmd = MelodyDevOrchestrator.BuildStandaloneUefiCommandLine(x64Usb);
-        Assert.AreEqual("console=tty0 console=ttyS0 rdinit=/init panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M module.sig_enforce=1 loglevel=3 melody.mode=standard melody.os=auto melody.install=auto", x64Cmd);
+        Assert.AreEqual("console=ttyS0,115200 rdinit=/init panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M module.sig_enforce=1 loglevel=3 melody.mode=standard melody.os=auto melody.install=auto", x64Cmd);
 
         var arm64StatelessUsb = new MelodyDevOptions
         {
@@ -405,13 +407,12 @@ public sealed class StandaloneUefiBootTests
             TargetArchitecture = TargetArchitecture.Arm64,
             UseUefiDiskBoot = true,
             StandardMode = true,
-            EnableFramebufferConsole = true,
             Persistent = false,
             IncludeUefiDataPartition = false,
             DiskImagePath = Path.Combine(Path.GetTempPath(), "custom-stateless.img"),
         };
         var arm64Cmd = MelodyDevOrchestrator.BuildStandaloneUefiCommandLine(arm64StatelessUsb);
-        Assert.AreEqual("console=tty0 console=ttyAMA0 rdinit=/init panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M module.sig_enforce=1 loglevel=3 melody.mode=standard melody.os=auto", arm64Cmd);
+        Assert.AreEqual("console=ttyAMA0,115200 rdinit=/init panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M module.sig_enforce=1 loglevel=3 melody.mode=standard melody.os=auto", arm64Cmd);
         Assert.IsFalse(MelodyDevOrchestrator.ShouldIncludeUefiDataPartition(arm64StatelessUsb));
 
         // An image for no disk in particular finds the data on the one that gets it with an update.
@@ -421,9 +422,80 @@ public sealed class StandaloneUefiBootTests
         Assert.AreEqual(0, await Program.Main(["usb", "--help"]));
         Assert.AreEqual(1, await Program.Main(["usb", "--stateless", "--disk-size", "256"]));
         Assert.AreEqual(1, await Program.Main(["usb", "--no-build"]));
+        Assert.AreEqual(1, await Program.Main(["usb", "--pairing", "missing.json", "--test-qemu"]));
+        Assert.AreEqual(1, await Program.Main(["usb", "--pairing", "missing.json", "--stateless"]));
+        Assert.AreEqual(1, await Program.Main(["usb", "--pairing", "missing.json"]));
     }
 
-    private static string FindRepoRoot()
+    [TestMethod]
+    public void Stick_HasAPartitionThatWindowsShows_WithTheSettingsAndThePairingOfTheMachine()
+    {
+        PairingFile pairing = PairingFile.Create("lab-pc", new string('0', 64));
+        foreach (PairingFile? given in (PairingFile?[])[pairing, null])
+        {
+            var options = DiskImageBuilderTests.CreateStandaloneOptions(new byte[4096]);
+            UsbStick.Configure(options, given);
+            using var stream = new MemoryStream();
+            DiskImageBuilder.BuildToStream(stream, options);
+
+            GptInspectionResult inspection = GptDiskFormatter.Inspect(stream, stream.Length);
+            Assert.AreEqual(GptDiskFormatter.BasicDataTypeGuid, inspection.Partitions[0].TypeGuid);
+            Assert.IsTrue(inspection.HasStandaloneMelodyOsLayout && inspection.HasMelodyLayout);
+            Assert.AreEqual(given is not null, options.IsPrivate);
+
+            using var disk = new DiscUtils.Raw.Disk(stream, Ownership.None);
+            using var partition = disk.Partitions[0].Open();
+            using var fat = new FatFileSystem(partition, Ownership.None);
+            using (var settings = new StreamReader(fat.OpenFile(@"melody\machine.cfg", FileMode.Open, FileAccess.Read)))
+                Assert.AreEqual(given is null ? "cmdline=console=tty0\n" : "cmdline=console=tty0 melody.name=lab-pc\n", settings.ReadToEnd());
+            Assert.AreEqual(given is not null, fat.FileExists(@"melody\pairing.json"));
+            if (given is null) continue;
+            using var file = fat.OpenFile(@"melody\pairing.json", FileMode.Open, FileAccess.Read);
+            var content = new byte[file.Length];
+            file.ReadExactly(content);
+            Assert.AreEqual(pairing.GetMachineKeyHash(), PairingFile.Parse(content).GetMachineKeyHash());
+        }
+    }
+
+    [TestMethod]
+    public void PrivateStickImage_DoesNotInheritReadAccessFromItsFolder()
+    {
+        var folder = Directory.CreateTempSubdirectory("melody-private-stick-");
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                DirectorySecurity security = folder.GetAccessControl();
+                security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+                    FileSystemRights.ReadAndExecute, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                folder.SetAccessControl(security);
+            }
+
+            var options = DiskImageBuilderTests.CreateStandaloneOptions(new byte[4096]);
+            options.IsPrivate = true;
+            string path = Path.Combine(folder.FullName, "stick.img");
+            DiskImageBuilder.BuildToFile(path, options);
+
+            if (OperatingSystem.IsWindows())
+            {
+                using WindowsIdentity user = WindowsIdentity.GetCurrent();
+                FileSecurity security = new FileInfo(path).GetAccessControl();
+                Assert.IsTrue(security.AreAccessRulesProtected, "The image contains a machine key and must not inherit the folder's readers.");
+                FileSystemAccessRule[] rules = [.. security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()];
+                Assert.AreEqual(user.User, rules.Single().IdentityReference);
+            }
+            else
+            {
+                Assert.AreEqual(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+            }
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    internal static string FindRepoRoot()
     {
         var dir = AppContext.BaseDirectory;
         while (!string.IsNullOrEmpty(dir))

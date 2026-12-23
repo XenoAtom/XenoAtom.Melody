@@ -22,6 +22,7 @@ public sealed class DashboardAppTests
     private readonly FakeLog _log = new();
     private readonly FakeNetwork _network = new(FakeNetwork.Card("10.0.2.2", "10.0.2.15/24"));
     private readonly FakeTime _time = new();
+    private readonly FakeDevlink _devlink = new();
     private readonly FakeTimeProvider _now = new(Samples.Time);
     private readonly ServiceClock _clock;
     private DashboardState _expected = new() { Address = "10.0.2.15", Time = "05:17 UTC" };
@@ -63,6 +64,17 @@ public sealed class DashboardAppTests
         await ExpectAsync(state => state with { Address = "10.0.2.15" });
         _network.Send(FakeNetwork.Card(null, "fe80::1/64"));
         await ExpectAsync(state => state with { Address = "fe80::1" });
+    });
+
+    [TestMethod]
+    public Task Pc_IsShownWhileItIsConnected() => RunAsync(async () =>
+    {
+        _devlink.Send("DESK");
+        await ExpectAsync(state => state with { Controllers = "DESK" });
+        _devlink.Send("DESK", "laptop");
+        await ExpectAsync(state => state with { Controllers = "DESK, laptop" });
+        _devlink.Send();
+        await ExpectAsync(state => state with { Controllers = "" });
     });
 
     [TestMethod]
@@ -128,6 +140,7 @@ public sealed class DashboardAppTests
     [TestMethod]
     public async Task Close_EndsTheApp()
     {
+        // This machine has no door for a PC, as a release.
         await using TestMachine machine = await TestMachine.StartAsync(_display, _services, _log, _network, _time);
         await using MelodyClient melody = await machine.ConnectAppAsync();
         _display.IsAutomatic = false;
@@ -152,7 +165,7 @@ public sealed class DashboardAppTests
     /// <summary>Runs the app until the end of the test. System then stops it.</summary>
     private async Task RunAsync(Func<Task> test)
     {
-        await using TestMachine machine = await TestMachine.StartAsync(_display, _services, _log, _network, _time);
+        await using TestMachine machine = await TestMachine.StartAsync(_display, _services, _log, _network, _time, _devlink);
         await using MelodyClient melody = await machine.ConnectAppAsync();
         Task app = DashboardApp.RunAsync(melody, _clock);
         await ExpectAsync(static state => state);

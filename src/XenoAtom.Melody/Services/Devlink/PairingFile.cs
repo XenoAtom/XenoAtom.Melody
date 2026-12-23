@@ -10,8 +10,8 @@ using System.Text.Json.Serialization;
 namespace XenoAtom.Melody.Services.Devlink;
 
 /// <summary>
-/// What a machine knows about the one PC that can reach it: <c>pairing.json</c>. The PC writes it, and a virtual machine gets it from QEMU. It has the private key of the machine, so only root
-/// can read it there, and only its user on the PC.
+/// What a machine knows about the one PC that can reach it: <c>pairing.json</c>. The PC writes it. A virtual machine gets it from QEMU, and a real one from the stick that it starts from. It has the
+/// private key of the machine, so only root can read it there, and only its user on the PC.
 /// </summary>
 public sealed record PairingFile
 {
@@ -126,6 +126,13 @@ public sealed record PairingFile
     /// <summary>Does not print the key.</summary>
     /// <returns>The name of the machine.</returns>
     public override string ToString() => $"{FileName} of {Name}";
+
+    /// <summary>Gets the name of the host of a machine in its network. It has a part of the key, so two machines with the same name do not have the same one.</summary>
+    /// <param name="machineKey">The <see cref="PublicKeyHash"/> of the machine.</param>
+    /// <returns>A name such as <c>melody-1a2b3c4d.local</c>.</returns>
+    /// <exception cref="ArgumentException"><paramref name="machineKey"/> is not a <see cref="PublicKeyHash"/>.</exception>
+    public static string GetHostName(string machineKey) =>
+        PublicKeyHash.IsValid(machineKey) ? $"melody-{machineKey[..8]}.local" : throw new ArgumentException("The key of the machine is not a SHA-256.", nameof(machineKey));
 
     /// <summary>Gets whether a text can be the name of a machine. It is also the name of a file on the PC.</summary>
     /// <param name="name">The text.</param>

@@ -141,7 +141,7 @@ A service has no capability and no directory of the kernel, unless the policy of
 | `ReceiveCrashDumps` | | | Descriptor `coredump-socket`, `/sys/fs/cgroup` of the whole machine to read |
 | `ReadKernelCrashes` | | | `/sys/fs/pstore`, whose group becomes the one of the service, with the mode 0770: it can delete the records |
 | `LoadModules` | `CAP_SYS_MODULE` | `init_module`, `finit_module`, `delete_module` | |
-| `ManageDevices` | `CAP_CHOWN`, `CAP_FOWNER`, `CAP_DAC_OVERRIDE` | | Descriptor `uevents`, `/sys` to read, `/dev` to change owners, modes, folders and links |
+| `ManageDevices` | `CAP_CHOWN`, `CAP_FOWNER`, `CAP_DAC_OVERRIDE` | | Descriptor `uevents`, `/sys` and the names of cards in `/usr/share/hwdata` to read, `/dev` to change owners, modes, folders and links |
 
 - **Capabilities without root:** The launcher keeps the capabilities of the rights in the ambient set and drops all others from every set, the bounding set included. `no_new_privs` keeps a program from getting more.
 - **`LoadModules` is safe only with a check of the signature:** who may load any module controls the kernel. So every start of Melody has [`module.sig_enforce=1`](02-boot-and-self-hosting.md#failures-of-pid-1), and the kernel takes only modules that its own package has signed. Nobody can switch it off while the machine runs.
@@ -168,20 +168,22 @@ An app gets the contract `melody.display` and nothing else of the [display and t
 
 - **Only the app that the screen shows gets keys.** When the screen shows another one, the one before gets nothing more, not even the end of a key that is down: it is told that it has lost the keys. The new one gets nothing of a key that was pressed earlier.
 - **`Alt+Tab` changes who is in front, and so does a new surface.** An app can therefore show itself at any time and get what is typed from then on, but not without being seen. A desktop [has to decide](07-open-questions.md#q7-graphics-scope-and-host-acceleration) who may do that.
-- **The PC that a development image [lets in](#access-from-the-pc)** has all permissions, the three above included.
+- **Each PC that a development image [lets in](#access-from-the-pc)** has all permissions, the three above included.
 
 ## Access From the PC
 
-A development image lets one PC in over the network, with the service `melody.devlink` on port 7700. [Developing From the PC](../02-services/04-from-the-pc.md) shows how to use it.
+A development image lets the PCs in that are paired with it, over the network, with the service `melody.devlink` on port 7700. [Developing From the PC](../02-services/04-from-the-pc.md) shows how to use it.
 
 > [!WARNING]
-> This access is full control of the machine. The PC can call every contract with every permission, and replace each service and System itself.
+> This access is full control of the machine. Each PC can call every contract with every permission, and replace each service and System itself.
 
 | Layer | Rule |
 | :--- | :--- |
 | Image | Only an image with `[DevelopmentImage]` may grant `KernelRight.ReadPairing` and `Contracts = ["*"]`, else its build fails with `PLAN009`. The image of a release has neither `melody.devlink` nor `melody.deploy`, nor ASP.NET Core |
 | Keys | The PC and the machine have a key each, and each side knows the SHA-256 of the public key of the other. Both are compared during the TLS 1.3 handshake, before the first byte of a request. No certificate authority, name or date counts, so it also works while the clock is wrong |
-| Pairing | `pairing.json` has the key of the machine and the hash of the one PC. A VM gets it from QEMU over `fw_cfg`, a real machine has it as `/melody/pairing.json`. Only root can read it: System passes it to `melody.devlink` as an open file. Without it, the service runs and says so, but listens nowhere |
+| Pairing | `pairing.json` has the key of the machine and the hash of the first PC. A VM gets it from QEMU over `fw_cfg`. A real machine has it as `/melody/pairing.json`, and takes it at its first start from the [stick that `melody usb` has made](02-boot-and-self-hosting.md#a-stick-for-a-real-machine). The `.img` file of the stick has the key too: it is created with access for its user only, on Windows as on Unix, even in a shared output folder. Delete it when the stick is written. Only root can read it on the machine: System passes it to `melody.devlink` as an open file. Without it, the service runs and says so, but listens nowhere |
+| More PCs | A PC that gets in can add others with `melody pair add`, by the hash of their key, and remove them. There are at most 16. `melody.devlink` keeps them in `pcs.json` in its state directory, together with the hash of the key of the machine: after a new pairing, none of them gets in. A PC that is removed loses its connections at once. The first one can only be replaced, by a new pairing |
+| Finding | Everybody in the network can read the name of the machine, its addresses, the hash of its public key and the version of Melody: `melody.devlink` answers questions for them on UDP port 5353, with multicast DNS. Names and addresses from the network prove nothing. The PC uses them only to try a connection, in which the key counts, and shows them without control characters |
 | Strangers | At most 64 connections without a proven key, 16 of them from one address, for 5 s and with 128 KiB each. A new one takes the place of one from the address with the most, but not of one from an address that has shown the key |
 | Sandbox | `melody.devlink` is a service like the others: it has a user, a memory limit and a view of the files of its own, and it opens each contract through System |
 | Messages | It passes the messages on and does not read them. The service that gets a message checks it. A file descriptor never leaves the machine: for a picture of the screen, `melody.devlink` calls the display itself, reads the shared memory and sends a PNG file |
@@ -190,7 +192,26 @@ A development image lets one PC in over the network, with the service `melody.de
 
 The key of the PC and the machines that it knows are in `%LOCALAPPDATA%\XenoAtom.Melody` (`~/.local/share/XenoAtom.Melody` on Linux), or in the folder that `MELODY_HOME` names. Only the user can read them, but each program of this user can. Whoever has the key has the machine.
 
-In QEMU, port 7700 of the machine is a port of `127.0.0.1` on the PC, so nobody else in its network can try it.
+In QEMU, port 7700 of the machine is a port of `127.0.0.1` on the PC, and what the machine tells its network stays inside QEMU. So nobody else in the network of the PC can try it or read its name.
+
+### Only a Person Erases a Disk
+
+[`melody setup`](../02-services/05-packages-and-updates.md#the-first-installation) is the one command that erases a disk. It needs a terminal, and a person who types the name of the disk. The machine cannot tell a person from an agent, because both have the key of the PC. So the tools refuse, and `melody.storage` protects what must never be erased:
+
+| Way | What stops an agent |
+| :--- | :--- |
+| A tool of the MCP server | There is none for it |
+| `contract_call`, `melody call` | `MelodyDevice.CallAsync` refuses `melody.storage/prepareDisk` and `installToDisk` in every spelling and version, before it sends anything |
+| `melody setup` in a shell | It ends without a terminal. **An agent that opens a pseudo-terminal and types the name is not stopped** |
+| A program of its own with the key of the PC | **Nothing**: every program of the user can read the key |
+| `service_deploy`, `image_deploy` | **Nothing**: in a development image, a new service gets what its class asks for, also `melody.storage/prepare` or the device class `disks`. System itself and the whole image can be replaced too |
+| `package_install` | Both rights are `Restricted`, so a person has to accept them. The tool only asks the agent to ask its person |
+| A tunnel | It leads only into a process that was started for development, and gives what this process may do |
+
+In all of them, [the rules of `melody.storage`](02-boot-and-self-hosting.md#preparing-a-disk) still hold, except for a service with the device class `disks`, another System or another image: the disk that Melody runs from and a disk with a system stay as they are, and a disk for a system needs the `id` of the one that was chosen.
+
+> [!WARNING]
+> Let an agent work with a development image only on a machine whose disks have nothing that you need, or unplug them.
 
 ## Installed Packages
 

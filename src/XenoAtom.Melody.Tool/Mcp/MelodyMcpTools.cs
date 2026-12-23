@@ -52,9 +52,9 @@ internal sealed class MelodyMcpTools(McpMachines machines)
     private static readonly TimeSpan s_timeForStatus = TimeSpan.FromSeconds(3);
 
     [McpServerTool(Name = "device_list", ReadOnly = true)]
-    [Description("Shows the machines that this PC knows: whether each one answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services.")]
+    [Description("Shows the machines that this PC knows: whether each one answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services. A machine with the status NotPaired was only seen in the network: nothing proves what it says, and no other tool can use it.")]
     public Task<CallToolResult> ListDevicesAsync(CancellationToken cancellationToken = default) => AnswerAsync(async () =>
-        Give("the machines", await MelodyDevice.ListAsync(machines.Store, machines.Key, s_timeForStatus, cancellationToken), ToolJson.Lines.DeviceStatusArray));
+        Give("the machines", await MelodyDevice.ListAllAsync(machines.Store, machines.Key, s_timeForStatus, cancellationToken), ToolJson.Lines.DeviceStatusArray));
 
     [McpServerTool(Name = "device_status", ReadOnly = true)]
     [Description("Shows whether a machine answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services. 'system' has the two copies of the system on its disk: the 'running' one, the 'default' one that starts after a reset, and in 'lastTrial' the copy that still has to prove that it works, or that has failed to. Without 'system', 'systemProblem' tells why, for example because the machine has no disk with two copies.")]
@@ -117,6 +117,11 @@ internal sealed class MelodyMcpTools(McpMachines machines)
             return Task.FromResult(part with { Text = ToolText.Clean(part.Text) });
         }, ToolJson.Lines.ConsoleText);
 
+    [McpServerTool(Name = "hardware_list", ReadOnly = true)]
+    [Description("Shows the cards of a machine and its devices at USB, with their numbers, names and drivers. 'problem' tells why one does not work: the image has no driver for it, its firmware is missing, or its driver has failed. A bridge needs no driver, and has neither.")]
+    public Task<CallToolResult> ListHardwareAsync([Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+        RunAsync(device, machine => machine.ListHardwareAsync(cancellationToken), ToolJson.Lines.HardwareDeviceArray);
+
     [McpServerTool(Name = "service_list", ReadOnly = true)]
     [Description("Shows all services of a machine: their version, state and process, and how often each one was started again after a failure of this version.")]
     public Task<CallToolResult> ListServicesAsync([Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
@@ -178,7 +183,7 @@ internal sealed class MelodyMcpTools(McpMachines machines)
         [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) => RunAsync(device, async machine =>
         {
             Action<string> report = CreateReport(progress);
-            string output = system ? await SystemBuild.RunAsync(folder, report, cancellationToken) : folder;
+            string output = system ? await SystemBuild.RunAsync(folder, machine, report, cancellationToken) : folder;
             return Give(machine.Name, await machine.DeployAsync(output, state => report(state.Step), cancellationToken));
         });
 
@@ -231,9 +236,15 @@ internal sealed class MelodyMcpTools(McpMachines machines)
     [McpServerTool(Name = "image_deploy", Destructive = true)]
     [Description("Replaces the whole system of a machine with an image from the builder: it sends the files, writes the copy of the system that does not run, restarts the machine with it, confirms it, and waits until the new copy is the 'default', because all of it has worked for about 30 seconds. This takes about a minute, and nothing on the machine can be used meanwhile, so tell the person you work for when somebody else could use it. When the new copy does not work or cannot be reached, also after the confirmation, the machine goes back to the old one by itself, and the error tells it. The answer has the copies and the time of each part. For a changed service, use service_deploy or package_install, which need no restart.")]
     public Task<CallToolResult> InstallImageAsync(
-        [Description("The absolute path of the output folder of the builder, with image.json. 'dotnet run --project src/XenoAtom.Melody.Builder -- dev --no-run' in the sources of Melody builds one.")] string folder,
-        IProgress<ProgressNotificationValue> progress, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
-        RunAsync(device, machine => machine.InstallImageAsync(folder, ToolText.CreateProgress(CreateReport(progress)), cancellationToken), ToolJson.Lines.ImageUpdate);
+        [Description("The absolute path of the output folder of the builder, with image.json. With 'build', any folder in the sources of Melody.")] string folder,
+        IProgress<ProgressNotificationValue> progress,
+        [Description("Builds the image from the sources first, with the drivers that this machine needs. This takes about a minute more.")] bool build = false,
+        [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) => RunAsync(device, async machine =>
+        {
+            Action<string> report = CreateReport(progress);
+            string image = build ? await SystemBuild.BuildImageAsync(folder, machine, report, cancellationToken) : folder;
+            return await machine.InstallImageAsync(image, ToolText.CreateProgress(report), cancellationToken);
+        }, ToolJson.Lines.ImageUpdate);
 
     [McpServerTool(Name = "image_rollback", Destructive = true)]
     [Description("Restarts a machine with the other copy of its system, which was the running one before the last image_deploy, confirms it, and waits until it is the default. device_status shows before what is in this copy. The installed packages and all data stay. When the copy does not work, the machine comes back with the one of now, and the error tells it. The answer has both copies.")]
@@ -267,7 +278,7 @@ internal sealed class MelodyMcpTools(McpMachines machines)
         }, ToolJson.Lines.ContractDescription);
 
     [McpServerTool(Name = "contract_call", Destructive = true)]
-    [Description("Calls a method of any contract. contract_describe shows the parameters. It gives the answer, or the first values of a stream, with the messages that the service has written meanwhile.")]
+    [Description("Calls a method of any contract. contract_describe shows the parameters. It gives the answer, or the first values of a stream, with the messages that the service has written meanwhile. Only a person can erase a disk or install the system on one, with 'melody setup' at a terminal: such a method is refused.")]
     public Task<CallToolResult> CallAsync(
         [Description("The contract and the method, such as melody.services/explain.")] string method,
         [Description("An object with the parameters by their name, such as {\"service\": \"melody.log\"}.")] JsonElement? parameters = null,

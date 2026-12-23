@@ -39,6 +39,7 @@ internal sealed record Screenshot(
 
 /// <summary>The results of the commands and of the MCP tools. Both write the same data.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
+[JsonSerializable(typeof(AddedPc))]
 [JsonSerializable(typeof(BootTrace))]
 [JsonSerializable(typeof(ConsoleText))]
 [JsonSerializable(typeof(ContractAnswer))]
@@ -49,6 +50,7 @@ internal sealed record Screenshot(
 [JsonSerializable(typeof(DeploymentState))]
 [JsonSerializable(typeof(DeviceStatus))]
 [JsonSerializable(typeof(DeviceStatus[]))]
+[JsonSerializable(typeof(HardwareDevice[]))]
 [JsonSerializable(typeof(ImageUpdate))]
 [JsonSerializable(typeof(InstalledPackage[]))]
 [JsonSerializable(typeof(LogEntry))]
@@ -58,6 +60,8 @@ internal sealed record Screenshot(
 [JsonSerializable(typeof(McpError))]
 [JsonSerializable(typeof(McpScreen))]
 [JsonSerializable(typeof(OpenPort))]
+[JsonSerializable(typeof(PairedPc[]))]
+[JsonSerializable(typeof(PcIdentity))]
 [JsonSerializable(typeof(RecordedTrace))]
 [JsonSerializable(typeof(Screenshot))]
 [JsonSerializable(typeof(ServiceChange))]
@@ -65,6 +69,7 @@ internal sealed record Screenshot(
 [JsonSerializable(typeof(ServiceSetting[]))]
 [JsonSerializable(typeof(ServiceStatus[]))]
 [JsonSerializable(typeof(SettingChange))]
+[JsonSerializable(typeof(StickImage))]
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(SystemVersions))]
 [JsonSerializable(typeof(ToolError))]

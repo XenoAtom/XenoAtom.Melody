@@ -2,7 +2,7 @@ boot_trace (reads)
   Shows how the services have started: when, why, and how long it took, in microseconds since the start of the kernel.
   - device?: string. The name of the machine. Leave it out when only one runs.
 contract_call (changes)
-  Calls a method of any contract. contract_describe shows the parameters. It gives the answer, or the first values of a stream, with the messages that the service has written meanwhile.
+  Calls a method of any contract. contract_describe shows the parameters. It gives the answer, or the first values of a stream, with the messages that the service has written meanwhile. Only a person can erase a disk or install the system on one, with 'melody setup' at a terminal: such a method is refused.
   - method: string. The contract and the method, such as melody.services/explain.
   - parameters?: any. An object with the parameters by their name, such as {"service": "melody.log"}.
   - count?: integer = 10. How many values of a stream at most.
@@ -31,7 +31,7 @@ device_console (reads)
   - cursor?: integer. Where to begin. Leave it out for the end of the text, or give the 'cursor' of the last answer for what is new.
   - device?: string. The name of the machine. Leave it out when only one runs.
 device_list (reads)
-  Shows the machines that this PC knows: whether each one answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services.
+  Shows the machines that this PC knows: whether each one answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services. A machine with the status NotPaired was only seen in the network: nothing proves what it says, and no other tool can use it.
 device_power (changes)
   Starts a machine, starts it again, or switches it off. It waits until the machine answers, and gives its status with the warnings and errors since the start.
   - action: start | reboot | off | reset. 'start' starts a virtual machine that is off. 'reboot' stops all services and starts it again. 'off' stops all services and switches it off. 'reset' starts a virtual machine again at once, for one that does not answer: what was not written to its disk is lost.
@@ -42,9 +42,13 @@ device_release (changes)
 device_status (reads)
   Shows whether a machine answers, its version, who has claimed it, and which services have failed or wait. service_list shows all services. 'system' has the two copies of the system on its disk: the 'running' one, the 'default' one that starts after a reset, and in 'lastTrial' the copy that still has to prove that it works, or that has failed to. Without 'system', 'systemProblem' tells why, for example because the machine has no disk with two copies.
   - device?: string. The name of the machine. Leave it out when only one runs.
+hardware_list (reads)
+  Shows the cards of a machine and its devices at USB, with their numbers, names and drivers. 'problem' tells why one does not work: the image has no driver for it, its firmware is missing, or its driver has failed. A bridge needs no driver, and has neither.
+  - device?: string. The name of the machine. Leave it out when only one runs.
 image_deploy (changes)
   Replaces the whole system of a machine with an image from the builder: it sends the files, writes the copy of the system that does not run, restarts the machine with it, confirms it, and waits until the new copy is the 'default', because all of it has worked for about 30 seconds. This takes about a minute, and nothing on the machine can be used meanwhile, so tell the person you work for when somebody else could use it. When the new copy does not work or cannot be reached, also after the confirmation, the machine goes back to the old one by itself, and the error tells it. The answer has the copies and the time of each part. For a changed service, use service_deploy or package_install, which need no restart.
-  - folder: string. The absolute path of the output folder of the builder, with image.json. 'dotnet run --project src/XenoAtom.Melody.Builder -- dev --no-run' in the sources of Melody builds one.
+  - folder: string. The absolute path of the output folder of the builder, with image.json. With 'build', any folder in the sources of Melody.
+  - build?: boolean = False. Builds the image from the sources first, with the drivers that this machine needs. This takes about a minute more.
   - device?: string. The name of the machine. Leave it out when only one runs.
 image_rollback (changes)
   Restarts a machine with the other copy of its system, which was the running one before the last image_deploy, confirms it, and waits until it is the default. device_status shows before what is in this copy. The installed packages and all data stay. When the copy does not work, the machine comes back with the one of now, and the error tells it. The answer has both copies.

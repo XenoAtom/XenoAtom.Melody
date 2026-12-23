@@ -22,7 +22,7 @@ public sealed class StorageServiceSandboxTests
         using var disk = new ScsiDisk("delay=0 lbpu=1");
         await using SandboxedService service = await StartAsync(machine, disk);
         IStorage storage = await OpenAsync(service);
-        Assert.AreEqual(new DiskInfo(disk.Path, "scsi_debug", ScsiDisk.Bytes, IsReadOnly: false, IsBootDisk: false, DiskContent.Blank), (await storage.ListDisksAsync()).Single());
+        Assert.AreEqual(new DiskInfo(disk.Path, "scsi_debug", ScsiDisk.Bytes, IsReadOnly: false, IsBootDisk: false, DiskContent.Blank), (await storage.ListDisksAsync()).Single() with { Id = null });
 
         List<PrepareProgress> progress = [];
         await foreach (PrepareProgress item in storage.PrepareDiskAsync(disk.Path, new PrepareOptions(EraseExisting: false))) progress.Add(item);
@@ -110,11 +110,11 @@ public sealed class StorageServiceSandboxTests
             DiskList disks = DiskList.Read(entries, linux, static failure => Assert.Fail(failure));
             Assert.IsTrue(disks.IsBootDiskKnown && disks.Disks.Single().IsBootDisk);
             string before = GetHashes();
-            await new DiskPreparer(linux).PrepareAsync(disks, disks.Disks[0], eraseExisting: false, static _ => { }, default);
+            await new DiskPreparer(linux).PrepareAsync(disks, disks.Disks[0], new PrepareOptions(EraseExisting: false), static _ => { }, default);
             Assert.AreEqual(before, GetHashes(), "The table and the other partitions.");
             SandboxMachine.Shell($"e2fsck -f -n {disk.Path}4");
 
-            DiskProtectedException exception = await Assert.ThrowsExactlyAsync<DiskProtectedException>(() => new DiskPreparer(linux).PrepareAsync(disks, disks.Disks[0], eraseExisting: true, static _ => { }, default));
+            DiskProtectedException exception = await Assert.ThrowsExactlyAsync<DiskProtectedException>(() => new DiskPreparer(linux).PrepareAsync(disks, disks.Disks[0], new PrepareOptions(EraseExisting: true), static _ => { }, default));
             Assert.Contains("its data partition has data", exception.Message);
         }
         finally { SandboxMachine.Shell($"umount {MountPoint}"); }

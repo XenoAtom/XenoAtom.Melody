@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -84,15 +85,14 @@ public sealed class MelodyDeviceTests
             JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => device.Open<IDevlink>().GetDeviceAsync());
             MelodyDeviceException explained = device.Explain(exception);
             Assert.StartsWith($"test-vm does not answer at 127.0.0.1:{machine.Known.Port}: ", explained.Message);
-            Assert.AreEqual("Check that it runs and that its cable is connected.", explained.NextStep);
+            Assert.AreEqual("Check that it runs and that its cable is connected. 'melody devices' shows the machines that this PC finds in its network.", explained.NextStep);
         }
     }
 
     [TestMethod]
     public async Task OnlyThePairedPC_GetsIn()
     {
-        // TLS 1.2 tells a client about its certificate at another time, and so in another way.
-        if (PairedMachine.Protocol != SslProtocols.Tls13) Assert.Inconclusive("Needs a server for TLS 1.3, which .NET does not have on macOS. DevlinkTests checks the same with a VM.");
+        PairedMachine.RequireTls13();
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: new Echo());
         using PcKey stranger = PcKey.LoadOrCreate(Path.Combine(machine.Folder, "stranger"));
         await using (var device = new MelodyDevice(machine.Known, stranger))
@@ -128,7 +128,7 @@ public sealed class MelodyDeviceTests
 
         // Many attempts, one message.
         Assert.HasCount(1, PairedMachine.GetLog("[WARN]"), string.Join('\n', PairedMachine.GetLog(string.Empty)));
-        Assert.HasCount(1, PairedMachine.GetLog("Refused a connection: 127.0.0.1 has another key than the paired PC."));
+        Assert.HasCount(1, PairedMachine.GetLog("Refused a connection: 127.0.0.1 has another key than the PCs that are paired."));
         Assert.AreEqual("still here", await machine.Device.Open<IEcho>().EchoAsync("still here"));
     }
 
@@ -266,7 +266,7 @@ public sealed class MelodyDeviceTests
         using PcKey key = PcKey.LoadOrCreate(folder);
         PairingFile pairing = PairingFile.Create("test-vm", key.Hash);
         var service = new DeafService();
-        var server = new DevlinkServer(new DevlinkSettings(pairing, new IPEndPoint(IPAddress.Loopback, 0), folder) { Protocol = PairedMachine.Protocol }, new FileStore(folder, TimeProvider.System),
+        var server = new DevlinkServer(new DevlinkSettings(pairing, new IPEndPoint(IPAddress.Loopback, 0), folder) { Protocol = PairedMachine.Protocol }, new FileStore(folder, TimeProvider.System), new PairedPcs(folder, pairing, LogManager.GetLogger("test")), new SessionList(TimeProvider.System),
             (_, _, _) => Task.FromResult<IJsonRpcTransport>(service), new TunnelServer(static (_, _) => throw new NotSupportedException()), LogManager.GetLogger("test"));
         await server.StartAsync(CancellationToken.None);
         try
@@ -311,6 +311,7 @@ public sealed class MelodyDeviceTests
         DeviceInfo info = await devlink.GetDeviceAsync();
         Assert.AreEqual("test-vm", info.Name);
         Assert.AreEqual("1.2.3", info.FrameworkVersion);
+        Assert.AreEqual(RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), info.Architecture);
         Assert.AreSequenceEqual([new DeviceAssembly("Library.dll", Convert.ToHexStringLower(SHA256.HashData("a library"u8)))], info.Assemblies);
 
         Assert.AreEqual(new DeviceClaim(true, "an agent", TimeSpan.FromMinutes(10)), await devlink.ClaimAsync("an agent", 10));
@@ -429,7 +430,8 @@ public sealed class MelodyDeviceTests
         return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pkcs12), null);
     }
 
-    private static async Task AssertClosedAsync(Task<SslStream> connecting)
+    /// <summary>Checks that the machine does not let somebody in. TLS 1.3 tells it to a client only after the handshake, and TLS 1.2 in it.</summary>
+    internal static async Task AssertClosedAsync(Task<SslStream> connecting)
     {
         try
         {

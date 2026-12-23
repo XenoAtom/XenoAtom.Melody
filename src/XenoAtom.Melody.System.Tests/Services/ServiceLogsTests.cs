@@ -218,7 +218,7 @@ public class ServiceLogsTests
 
         // The log service goes on.
         await machine.CloseConnectionsAsync();
-        await machine.UntilAsync(() => !machine.Logs.IsConnected);
+        await machine.UntilAsync(machine.WaitsForNextConnection);
         await machine.StartProcessAsync(2);
         await machine.Harness.AdvanceAsync(1);
         await machine.UntilAsync(() => machine.Added.Count == 3);
@@ -244,7 +244,7 @@ public class ServiceLogsTests
 
         // The process goes on and is ready, but System cannot give it the socket.
         await machine.CloseConnectionsAsync();
-        await machine.UntilAsync(() => !machine.Logs.IsConnected);
+        await machine.UntilAsync(machine.WaitsForNextConnection);
         Task<LogEntry[]> reading = machine.ReadAsync();
         await machine.Harness.AdvanceAsync(1);
         Assert.HasCount(1, await reading);
@@ -277,6 +277,9 @@ public class ServiceLogsTests
         }
 
         internal ServiceLogs Logs { get; }
+
+        /// <summary>Whether System has seen the end of its connection, and opens the next one in a second.</summary>
+        internal bool WaitsForNextConnection() => !Logs.IsConnected && Harness.Time.HasTimer(TimeSpan.FromSeconds(1));
 
         /// <summary>Gets what System has told the log service, and the sockets.</summary>
         internal List<LogSource> Added { get; } = [];

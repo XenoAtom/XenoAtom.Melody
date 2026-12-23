@@ -12,22 +12,26 @@ using XenoAtom.Melody.Services.Devlink;
 namespace XenoAtom.Melody.DevlinkService;
 
 /// <summary>
-/// Lets the paired PC in: it can open every contract of the machine, send files, and connect with the process of a service. The server and the copies of messages run on the thread pool. They use this
+/// Lets the paired PCs in: each one can open every contract of the machine, send files, and connect with the process of a service. The server and the copies of messages run on the thread pool. They use this
 /// service only through objects that every thread can use: <see cref="FileStore"/>, <see cref="MelodyClient.OpenTransportAsync"/>, and a client of <see cref="IDeploy"/>.
 /// </summary>
 [MelodyService("melody.devlink", Start = ServiceStart.Boot)]
 [UseStateDirectory]
 [UseKernelRight(KernelRight.ReadPairing)]
-[UseNetwork(Listen = [DevlinkServer.Port])]
+[UseNetwork(Listen = [DevlinkServer.Port, MulticastDnsPort])]
 [UseAllContracts]
 [ServiceLimits(MemoryMiB = 256)]
-internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy) : IDevlink, IServiceStart, IServiceStop
+internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy, INetwork? network) : IDevlink, IServiceStart, IServiceStop
 {
-    private const int MaxOwnerLength = 200, MaxClaimMinutes = 60;
+    private const int MaxOwnerLength = 200, MaxClaimMinutes = 60, MulticastDnsPort = 5353;
+
+    private readonly SessionList _sessions = new(context.Time);
 
     private DevlinkSettings _settings = null!;
     private FileStore _files = null!;
+    private PairedPcs? _pcs;
     private DevlinkServer? _server;
+    private MachineAnnouncer? _announcer;
     private Task<DeviceAssembly[]> _assemblies = null!;
     private (string Owner, long Start, TimeSpan Duration)? _claim;
 
@@ -39,24 +43,30 @@ internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy) : 
         if (_settings.Pairing is null)
         {
             // No failure of the service: it would end System, whose target needs this service, and nobody can reach the machine anyway.
-            context.Log.Warn($"This machine is not paired with a PC, so nobody can reach it. A virtual machine gets the pairing from QEMU, with -fw_cfg name={PairingFile.FirmwareName}, and a real machine has {PairingFile.InstalledPath}.");
+            context.Log.Warn($"This machine is not paired with a PC, so nobody can reach it. A virtual machine gets the pairing from QEMU, with -fw_cfg name={PairingFile.FirmwareName}, and a real machine from the stick that 'melody usb' has made.");
             return;
         }
 
-        var server = new DevlinkServer(_settings, _files, context.Melody.OpenTransportAsync, new TunnelServer(OpenTunnelAsync), context.Log);
+        _pcs = await Task.Run(() => new PairedPcs(context.StateDirectory, _settings.Pairing, context.Log), cancellationToken);
+        var server = new DevlinkServer(_settings, _files, _pcs, _sessions, context.Melody.OpenTransportAsync, new TunnelServer(OpenTunnelAsync), context.Log);
         _server = server;
         await Task.Run(() => server.StartAsync(cancellationToken), cancellationToken);
-        context.Log.Info($"The paired PC can reach {_settings.Pairing.Name} on port {server.EndPoint.Port}.");
+        context.Log.Info($"{_pcs.List().Length switch { 1 => "The paired PC", int count => $"{count} paired PCs" }} can reach {_settings.Pairing.Name} on port {server.EndPoint.Port}.");
         _settings.OnListening?.Invoke(server);
+        if (network is null) return;
+
+        MachineAnnouncer announcer = _announcer = new MachineAnnouncer(_settings.Pairing, server.EndPoint.Port, GetVersion(), context.Log);
+        context.RunInBackground(stopping => announcer.FollowNetworkAsync(network, context.Time, stopping));
     }
 
-    public Task StopAsync(CancellationToken cancellationToken) => _server is { } server ? Task.Run(() => server.StopAsync(cancellationToken), cancellationToken) : Task.CompletedTask;
+    public Task StopAsync(CancellationToken cancellationToken) => Task.WhenAll(
+        _announcer is { } announcer ? announcer.DisposeAsync().AsTask() : Task.CompletedTask,
+        _server is { } server ? Task.Run(() => server.StopAsync(cancellationToken), cancellationToken) : Task.CompletedTask);
 
     public async Task<DeviceInfo> GetDeviceAsync(CancellationToken cancellationToken)
     {
-        string version = typeof(MelodySharedFrameworkInfo).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
-        return new DeviceInfo(_settings.Pairing?.Name ?? Environment.MachineName, version, Environment.GetEnvironmentVariable("MELODY_GENERATION") ?? string.Empty, MelodySharedFrameworkInfo.DefaultFrameworkName,
-            Path.GetFileName(_settings.FrameworkFolder), await _assemblies, GetTimeLeft() is { } left ? new DeviceClaim(true, _claim!.Value.Owner, left) : null);
+        return new DeviceInfo(_settings.Pairing?.Name ?? Environment.MachineName, GetVersion(), Environment.GetEnvironmentVariable("MELODY_GENERATION") ?? string.Empty, MelodySharedFrameworkInfo.DefaultFrameworkName,
+            Path.GetFileName(_settings.FrameworkFolder), await _assemblies, GetTimeLeft() is { } left ? new DeviceClaim(true, _claim!.Value.Owner, left) : null) { Architecture = _settings.Architecture };
     }
 
     public Task<string[]> GetMissingFilesAsync(string[] hashes, CancellationToken cancellationToken) => Task.Run(() => _files.GetMissing(hashes), cancellationToken);
@@ -81,12 +91,32 @@ internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy) : 
         return Task.CompletedTask;
     }
 
+    public IAsyncEnumerable<DevlinkSession[]> WatchSessionsAsync(CancellationToken cancellationToken) => _sessions.WatchAsync(cancellationToken);
+
+    public Task<PairedPc[]> ListPcsAsync(CancellationToken cancellationToken) => Task.FromResult(_pcs?.List() ?? []);
+
+    public Task AddPcAsync(string name, string key, CancellationToken cancellationToken) => Task.Run(() =>
+    {
+        if (GetPcs().Add(name, key)) context.Log.Info($"The PC '{name}' gets in now. Its key begins with {key[..12]}.");
+    }, cancellationToken);
+
+    public Task RemovePcAsync(string name, CancellationToken cancellationToken) => Task.Run(() =>
+    {
+        string key = GetPcs().Remove(name);
+        _sessions.Abort(key);
+        context.Log.Info($"The PC '{name}' does not get in any more. Its key begins with {key[..12]}.");
+    }, cancellationToken);
+
     /// <summary>Opens a tunnel. The server calls it on the thread pool.</summary>
     private async Task<Socket> OpenTunnelAsync(TunnelRequest request, CancellationToken cancellationToken)
     {
         if (deploy is null) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "This machine has no melody.deploy, which opens the tunnels.");
         return _settings.OpenSocket(await deploy.OpenTunnelAsync(request, cancellationToken).ConfigureAwait(false));
     }
+
+    private static string GetVersion() => typeof(MelodySharedFrameworkInfo).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
+
+    private PairedPcs GetPcs() => _pcs ?? throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "This machine is not paired with a PC, so no other one can be added.");
 
     private TimeSpan? GetTimeLeft() => _claim is { } claim && claim.Duration - context.Time.GetElapsedTime(claim.Start) is var left && left > TimeSpan.Zero ? left : null;
 }

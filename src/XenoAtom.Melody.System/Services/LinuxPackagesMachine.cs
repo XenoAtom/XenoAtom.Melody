@@ -66,7 +66,7 @@ internal sealed class LinuxPackagesMachine : IPackagesMachine
             HasFailed: trial.Failed || trial.Copy != copies.Current.Letter, WaitsForPc: trial == WaitingTrial);
         return new SystemVersions(copies.Current.Letter.ToString(), copies.Default.ToString(), [Describe(copies.Current), Describe(copies.Other)], last);
 
-        static SystemVersion Describe(SystemCopy copy) => new(copy.Letter.ToString(), copy.CanStart, copy.Image?.Version, copy.Image?.Generation);
+        static SystemVersion Describe(SystemCopy copy) => new(copy.Letter.ToString(), copy.CanStart, copy.Image?.Version, copy.Image?.Generation) { HasHardware = copy.Image is { HasHardware: true } };
     }
 
     /// <inheritdoc />
@@ -103,6 +103,20 @@ internal sealed class LinuxPackagesMachine : IPackagesMachine
     }
 
     /// <inheritdoc />
+    public Task<string?> InstallToDiskAsync(string disk, Func<SystemCopyStep, Task> onStep, CancellationToken cancellationToken) => Task.Run(async () =>
+    {
+        BootCopy current = GetCurrent();
+        byte[] pairing = KernelRights.ReadPairing() ?? throw new InvalidOperationException("This machine is not paired, so nobody could reach the installed system. Start it from a stick that 'melody usb' has made.");
+        using SystemInstaller installer = SystemInstaller.Open(current, BlockDeviceDiscovery.EnumerateDisks(), disk);
+        var clock = Stopwatch.StartNew();
+        return await installer.WriteAsync(pairing, async step =>
+        {
+            Log.Info($"Installation on {disk}: {step}, after {clock.ElapsedMilliseconds} ms.");
+            await onStep(step).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
+    }, CancellationToken.None);
+
+    /// <inheritdoc />
     public async Task StartOtherOnceAsync(bool waitForPc)
     {
         char other = await Task.Run(() =>
@@ -136,9 +150,8 @@ internal sealed class LinuxPackagesMachine : IPackagesMachine
         return true;
     }
 
-    private SystemCopies Open()
-    {
-        if (_config.Copy is not { } current) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The boot loader did not start this system, so there are no two copies of it on the disk.");
-        return SystemCopies.Open(current, BlockDeviceDiscovery.EnumerateDisks(), _generations);
-    }
+    private SystemCopies Open() => SystemCopies.Open(GetCurrent(), BlockDeviceDiscovery.EnumerateDisks(), _generations);
+
+    private BootCopy GetCurrent() =>
+        _config.Copy ?? throw new JsonRpcException(JsonRpcErrorCodes.WrongState, "The boot loader did not start this system, so there are no two copies of it on the disk.");
 }

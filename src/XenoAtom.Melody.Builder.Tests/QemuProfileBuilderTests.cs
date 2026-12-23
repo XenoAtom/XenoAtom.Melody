@@ -233,7 +233,7 @@ public sealed class QemuProfileBuilderTests
     }
 
     [TestMethod]
-    public void Build_AttachDiskAsUsb_EmitsXhciAndUsbStorageWithBootIndexForUefi()
+    public void Build_WithADiskAtUsb_EmitsXhciAndUsbStorageWithBootIndexForUefi()
     {
         var vmDir = Path.Combine(Path.GetTempPath(), "melody-test-vm-usb");
         var plan = QemuProfileBuilder.Build(new QemuProfileOptions
@@ -244,12 +244,12 @@ public sealed class QemuProfileBuilderTests
             FirmwareCodePath = @"C:\fw\OVMF_CODE.fd",
             FirmwareVarsPath = Path.Combine(vmDir, "OVMF_VARS.fd"),
             DiskImagePath = @"C:\out\melody-usb-x86_64.img",
-            AttachDiskAsUsb = true,
+            DiskBus = QemuDiskBus.Usb,
             VmStateDirectory = vmDir,
         });
 
         Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "qemu-xhci,id=xhci"));
-        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "usb-storage,bus=xhci.0,drive=disk0,bootindex=1"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "usb-storage,bus=xhci.0,removable=on,drive=disk0,bootindex=1"));
         Assert.IsFalse(plan.Arguments.Any(a => a.StartsWith("virtio-blk-pci", StringComparison.Ordinal)));
     }
 
@@ -267,7 +267,7 @@ public sealed class QemuProfileBuilderTests
             HostArchitecture = Architecture.X64,
             DiskImagePath = @"C:\out\disk.img",
             HasUsbController = hasController,
-            AttachDiskAsUsb = isUsbDisk,
+            DiskBus = isUsbDisk ? QemuDiskBus.Usb : QemuDiskBus.Virtio,
             VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-test-vm-usb"),
         });
         Assert.AreEqual(count, plan.Arguments.Count(static argument => argument == "qemu-xhci,id=xhci"));
@@ -301,7 +301,7 @@ public sealed class QemuProfileBuilderTests
             HostPlatform = HostPlatform.Windows,
             HostArchitecture = Architecture.X64,
             GpuMode = gpuMode,
-            HasVgaCard = true,
+            VgaCard = "VGA",
             VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-test-vm-vga"),
         });
         Assert.IsTrue(ContainsPair(plan.Arguments, "-device", card));
@@ -323,6 +323,102 @@ public sealed class QemuProfileBuilderTests
         Assert.IsTrue(ContainsPair(plan.Arguments, "-netdev", expected));
         Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "virtio-net-pci,netdev=net0"));
         Assert.DoesNotContain("-nic", plan.Arguments);
+    }
+
+    /// <summary>A machine as a person has it: nothing of it is made for virtual machines, except the generator of random numbers.</summary>
+    [TestMethod]
+    public void Build_LikeAPc_HasNoVirtioAndNoSerialPort()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "melody-test-vm-pc");
+        QemuLaunchPlan plan = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            HostPlatform = HostPlatform.Windows,
+            FirmwareCodePath = @"C:\fw\code.fd",
+            DiskImagePath = @"C:\out\stick.img",
+            DiskBus = QemuDiskBus.Usb,
+            DiskSpeed = new QemuDiskSpeed(20_000_000, 500),
+            SecondDiskImagePath = @"C:\out\disk.img",
+            SecondDiskBus = QemuDiskBus.Nvme,
+            VgaCard = "VGA",
+            HasUsbInput = true,
+            HasSerialPort = false,
+            NetworkCards = ["igb", "usb-net"],
+            Network = VmNetwork.PcOnly,
+            ForwardedPorts = [new(17700, 7700)],
+            VmStateDirectory = folder,
+        });
+
+        Assert.IsTrue(plan.Arguments.Any(static argument => argument.StartsWith("id=disk0,", StringComparison.Ordinal) && argument.EndsWith(",throttling.bps-read=20000000,throttling.iops-read=500", StringComparison.Ordinal)));
+        Assert.IsTrue(plan.Arguments.Any(static argument => argument.StartsWith("id=disk1,", StringComparison.Ordinal) && !argument.Contains("throttling", StringComparison.Ordinal)));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "usb-storage,bus=xhci.0,removable=on,drive=disk0,bootindex=1"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "nvme,serial=melody-1,drive=disk1"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "usb-kbd,bus=xhci.0"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "usb-tablet,bus=xhci.0"));
+        Assert.AreEqual(1, plan.Arguments.Count(static argument => argument == "qemu-xhci,id=xhci"));
+        Assert.AreSequenceEqual(["virtio-rng-pci,rng=rng0"], plan.Arguments.Where(static argument => argument.StartsWith("virtio", StringComparison.Ordinal)));
+
+        // Each card has a network of its own, and the PC comes in through the first one.
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-netdev", "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:17700-:7700"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "igb,netdev=net0"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-netdev", "user,id=net1,net=10.0.3.0/24,restrict=on"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "usb-net,bus=xhci.0,netdev=net1"));
+
+        Assert.DoesNotContain("-serial", plan.Arguments);
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-chardev", $"null,id=serial0,logfile={plan.SerialLogPath},logappend=off"));
+    }
+
+    [TestMethod]
+    public void Build_WithoutAPreferredDisk_LeavesTheChoiceToTheFirmware()
+    {
+        QemuLaunchPlan plan = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            HostPlatform = HostPlatform.Windows,
+            DiskImagePath = @"C:\out\one.img",
+            FirmwareCodePath = "code.fd",
+            PrefersDisk = false,
+            VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-test-vm-order"),
+        });
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "virtio-blk-pci,drive=disk0"));
+        Assert.IsFalse(plan.Arguments.Any(static argument => argument.Contains("bootindex")));
+    }
+
+    [TestMethod]
+    public void Build_WithADiskAtSata_HasOneController()
+    {
+        QemuLaunchPlan plan = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            HostPlatform = HostPlatform.Windows,
+            DisableSata = true,
+            DiskImagePath = @"C:\out\one.img",
+            DiskBus = QemuDiskBus.Sata,
+            SecondDiskImagePath = @"C:\out\two.img",
+            SecondDiskBus = QemuDiskBus.Sata,
+            VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-test-vm-sata"),
+        });
+        Assert.AreEqual(1, plan.Arguments.Count(static argument => argument == "ich9-ahci,id=ahci"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "ide-hd,bus=ahci.0,drive=disk0"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "ide-hd,bus=ahci.1,drive=disk1"));
+    }
+
+    [TestMethod]
+    public void Build_WithAWire_ConnectsOneCardWithTheProgram()
+    {
+        QemuLaunchPlan plan = Build(new QemuWire(20001, 20002), ["e1000e"]);
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-netdev", "dgram,id=net0,local.type=inet,local.host=127.0.0.1,local.port=20001,remote.type=inet,remote.host=127.0.0.1,remote.port=20002"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "e1000e,netdev=net0"));
+        Assert.ThrowsExactly<ArgumentException>(() => Build(null, ["e1000e"]));
+        Assert.ThrowsExactly<ArgumentException>(() => Build(new QemuWire(20001, 20002), ["e1000e", "igb"]));
+        Assert.ThrowsExactly<ArgumentException>(() => Build(new QemuWire(20001, 20002), ["igb,romfile=x"]));
+        Assert.ThrowsExactly<ArgumentException>(() => Build(new QemuWire(20001, 20002), ["igb"], new ForwardedPort(17700, 7700)));
+
+        static QemuLaunchPlan Build(QemuWire? wire, string[] cards, params ForwardedPort[] ports) => QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            Network = VmNetwork.Wire,
+            Wire = wire,
+            NetworkCards = cards,
+            ForwardedPorts = ports,
+            VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-test-vm-wire"),
+        });
     }
 
     [TestMethod]

@@ -36,6 +36,32 @@ public static class EfiVariables
     private static readonly uint SetFlags = LinuxIoctl.IoW<long>((byte)'f', 2);
 
     /// <summary>
+    /// Gets the names of all variables of a vendor.
+    /// </summary>
+    /// <param name="vendor">The identity of who defines the names.</param>
+    /// <returns>The names in no order, or <see cref="LinuxError.NoSuchFileOrDirectory"/> without a UEFI firmware.</returns>
+    public static LinuxResult<string[]> GetNames(Guid vendor)
+    {
+        string end = $"-{vendor:D}";
+        try
+        {
+            return LinuxResult<string[]>.Success([.. Directory.EnumerateFiles(MountPoint).Select(static path => Path.GetFileName(path)).Where(name => name.Length > end.Length && name.EndsWith(end, StringComparison.OrdinalIgnoreCase)).Select(name => name[..^end.Length])]);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return LinuxError.NoSuchFileOrDirectory;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return LinuxError.PermissionDenied;
+        }
+        catch (IOException)
+        {
+            return LinuxError.IOError;
+        }
+    }
+
+    /// <summary>
     /// Reads a variable.
     /// </summary>
     /// <param name="name">The name.</param>

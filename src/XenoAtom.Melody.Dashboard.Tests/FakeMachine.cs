@@ -98,6 +98,35 @@ internal sealed class FakeTime : ITime
     public Task SetTimeAsync(DateTimeOffset time, CancellationToken cancellationToken) => throw new NotSupportedException();
 }
 
+/// <summary>The door for the PCs, which come and go as the test says.</summary>
+internal sealed class FakeDevlink : IDevlink
+{
+    private readonly Channel<DevlinkSession[]> _sessions = Channel.CreateUnbounded<DevlinkSession[]>();
+
+    internal void Send(params string[] pcs) => _sessions.Writer.TryWrite([.. pcs.Select(static pc => new DevlinkSession(pc, "192.168.1.2", Samples.Time))]);
+
+    public async IAsyncEnumerable<DevlinkSession[]> WatchSessionsAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await foreach (DevlinkSession[] sessions in _sessions.Reader.ReadAllAsync(cancellationToken)) yield return sessions;
+    }
+
+    public Task<DeviceInfo> GetDeviceAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task<string[]> GetMissingFilesAsync(string[] hashes, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task<OwnedFd> OpenFileAsync(string sha256, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task<DeviceClaim> ClaimAsync(string owner, int minutes, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task ReleaseAsync(string owner, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task<PairedPc[]> ListPcsAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task AddPcAsync(string name, string key, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+    public Task RemovePcAsync(string name, CancellationToken cancellationToken) => throw new NotSupportedException();
+}
+
 /// <summary>A log with the messages of the test.</summary>
 internal sealed class FakeLog : ILog
 {

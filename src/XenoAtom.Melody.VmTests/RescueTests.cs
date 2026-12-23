@@ -152,7 +152,7 @@ public sealed partial class RescueTests : VmTest
     {
         using var disk = await VmDisk.FromImageAsync();
         string[] arguments = [VmRun.Architecture == TargetArchitecture.X64 ? "console=ttyS0" : "console=ttyAMA0", "console=tty0", "loglevel=7", argument]; // The last console is that of PID 1. The kernel writes its log to both.
-        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, HasVgaCard = true, HasUsb = true, KernelArguments = arguments, ExpectPanic = panics > 0, IsLongTest = panics > 0 });
+        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, VgaCard = "VGA", HasUsb = true, KernelArguments = arguments, ExpectPanic = panics > 0, IsLongTest = panics > 0 });
         for (var panic = 1; panic <= panics; panic++)
         {
             if (panic == 4) await vm.Console.WaitForAsync("Starting the rescue mode: The last 3 boots ended with a kernel panic.");

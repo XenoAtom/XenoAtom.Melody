@@ -16,12 +16,14 @@ using XenoAtom.Melody.Storage;
 namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>
-/// The side of System for <c>melody.update</c>: runs the installed packages and writes the other copy of the system. It believes nothing that it can check itself, because a package could have taken
+/// The side of System for <c>melody.update</c>: runs the installed packages, and writes the other copy of the system or the one of another disk. It believes nothing that it can check itself, because a package could have taken
 /// <c>melody.update</c> over: it computes the plan and the rights of each set, and checks the signature of an image again. On the loop.
 /// </summary>
 internal sealed class PackagesService : IPackages
 {
     private static readonly Logger Log = LogManager.GetLogger("packages");
+
+    private const int MaxPathLength = 128;
 
     private readonly DeploymentManager _deployments;
     private readonly DeploymentPlan _image;
@@ -150,11 +152,43 @@ internal sealed class PackagesService : IPackages
             throw;
         }
 
-        _busy = $"The copy of the system is written with the image {image.Version} ({image.Generation}).";
+        var texts = new CopyTexts(
+            Busy: $"The copy of the system is written with the image {image.Version} ({image.Generation}).",
+            Begin: $"The other copy of the system is written with the image {image.Version} ({image.Generation}).",
+            DoesNotFit: "The image does not fit this machine",
+            Failed: "The other copy of the system was not written completely, so it cannot start");
+        await foreach (CopyProgress value in CopyAsync(texts, JsonRpcErrorCodes.InvalidParams, async (onStep, stop) =>
+        {
+            await _machine.WriteOtherAsync(image, os, kernel, initramfs, onStep, stop);
+            return null;
+        }, cancellationToken)) yield return value;
+    }
+
+    /// <inheritdoc />
+    public async IAsyncEnumerable<CopyProgress> InstallToDiskAsync(string disk, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        if (disk is not { Length: > 0 and <= MaxPathLength } || disk.Any(char.IsControl)) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "'disk' has to be the path of a disk, such as /dev/nvme0n1.");
+        ThrowIfBusy();
+        var texts = new CopyTexts(
+            Busy: $"The system is installed on {disk}.",
+            Begin: $"The system that runs is installed on {disk}.",
+            DoesNotFit: $"The system cannot be installed on {disk}",
+            Failed: $"The system was not installed completely on {disk}, so the disk does not start");
+        await foreach (CopyProgress value in CopyAsync(texts, JsonRpcErrorCodes.WrongState, (onStep, stop) => _machine.InstallToDiskAsync(disk, onStep, stop), cancellationToken)) yield return value;
+    }
+
+    /// <summary>Writes a copy of the system, as the only one that does, and gives its progress. An exception of the machine becomes an error that says whether something has changed.</summary>
+    /// <param name="texts">What people read.</param>
+    /// <param name="doesNotFit">The code of the error when the system does not fit, and nothing has changed.</param>
+    /// <param name="copy">Writes the copy. Its result is a warning, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Ends the stream, and stops to write.</param>
+    private async IAsyncEnumerable<CopyProgress> CopyAsync(CopyTexts texts, int doesNotFit, Func<Func<SystemCopyStep, Task>, CancellationToken, Task<string?>> copy, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        _busy = texts.Busy;
         Channel<CopyProgress> progress = Channel.CreateUnbounded<CopyProgress>(new UnboundedChannelOptions { SingleReader = true });
         progress.Writer.TryWrite(new CopyProgress(UpdateSteps.Checking, 0));
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        Task written = WriteAsync();
+        Task<string?> written = WriteAsync();
         try
         {
             await foreach (CopyProgress value in progress.Reader.ReadAllAsync(cancellationToken)) yield return value;
@@ -163,18 +197,17 @@ internal sealed class PackagesService : IPackages
         {
             // A caller that stops reading stops the copy, and the call ends with it: nothing writes after it, and the next call is not refused as busy.
             stop.Cancel();
-            await written.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+            await ((Task)written).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
         }
-        await written;
-        yield return new CopyProgress(UpdateSteps.Done, 100);
+        yield return new CopyProgress(UpdateSteps.Done, 100) { Warning = await written };
 
-        async Task WriteAsync()
+        async Task<string?> WriteAsync()
         {
-            Log.Info($"The other copy of the system is written with the image {image.Version} ({image.Generation}).");
+            Log.Info(texts.Begin);
             bool hasChanged = false;
             try
             {
-                await _machine.WriteOtherAsync(image, os, kernel, initramfs, step =>
+                return await copy(step =>
                 {
                     hasChanged = step != SystemCopyStep.Checked;
                     CopyProgress? next = step switch
@@ -194,12 +227,12 @@ internal sealed class PackagesService : IPackages
             }
             catch (Exception exception) when (exception is InvalidDataException or ArgumentException && !hasChanged)
             {
-                throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"The image does not fit this machine: {exception.Message}");
+                throw new JsonRpcException(doesNotFit, $"{texts.DoesNotFit}: {exception.Message}");
             }
             catch (Exception exception) when (exception is InvalidDataException or IOException or LinuxException or ArgumentException)
             {
-                Log.Error(exception, "The other copy of the system was not written completely.");
-                throw new JsonRpcException(PackagesErrorCodes.CopyFailed, $"The other copy of the system was not written completely, so it cannot start: {exception.Message} Try again.");
+                Log.Error(exception, $"{texts.Failed}.");
+                throw new JsonRpcException(PackagesErrorCodes.CopyFailed, $"{texts.Failed}: {exception.Message} Try again.");
             }
             finally
             {
@@ -208,6 +241,13 @@ internal sealed class PackagesService : IPackages
             }
         }
     }
+
+    /// <summary>What people read about a copy of the system.</summary>
+    /// <param name="Busy">What the next caller is told while it is written.</param>
+    /// <param name="Begin">The line in the log at its beginning.</param>
+    /// <param name="DoesNotFit">The begin of the error when nothing has changed.</param>
+    /// <param name="Failed">The begin of the error when it was not written completely.</param>
+    private sealed record CopyTexts(string Busy, string Begin, string DoesNotFit, string Failed);
 
     /// <summary>Checks the signature before anything else of the image is read, because melody.update could have been taken over. Then it reads the description.</summary>
     private SystemImageInfo Check(string imageJson, string? signature)

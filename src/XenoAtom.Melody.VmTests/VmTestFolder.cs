@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Services.Devlink;
 using XenoAtom.Qmp;
 
 namespace XenoAtom.Melody.VmTests;
@@ -13,6 +14,7 @@ namespace XenoAtom.Melody.VmTests;
 internal sealed class VmTestFolder
 {
     private const string PropertyName = "Melody.VmTestFolder";
+    private const string MachineName = "test-vm";
 
     private readonly TestContext _context;
     private readonly List<MelodyVm> _machines = [];
@@ -60,6 +62,16 @@ internal sealed class VmTestFolder
     /// Gets the key of this PC. All machines of the test are paired with it.
     /// </summary>
     public PcKey Key => _key.Value;
+
+    /// <summary>
+    /// Gets the file with the pairing that all machines of the test have.
+    /// </summary>
+    public string PairingPath => System.IO.Path.Combine(Home, PairingFile.FileName);
+
+    /// <summary>
+    /// Gets the pairing that all machines of the test have. The first call creates it.
+    /// </summary>
+    public PairingFile Pair() => VmPairing.Prepare(PairingPath, MachineName, Key);
 
     /// <summary>
     /// Gets a token that is canceled when the test run is.
