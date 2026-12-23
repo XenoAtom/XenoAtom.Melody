@@ -78,7 +78,7 @@ public sealed class LogTests : VmTest
 
         var log = await again.LogsAsync(-1);
         Assert.Contains("did not end normally", log);
-        Assert.Contains("Received SIGTERM; initiating clean Stage 2 shutdown.", log);
+        Assert.Contains("PID 1 ends this process: stop.", log);
         AssertOnce("Entering Stage 1 serial recovery console", log);
     }
 

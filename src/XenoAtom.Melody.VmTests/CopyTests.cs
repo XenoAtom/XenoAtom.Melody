@@ -86,8 +86,8 @@ public sealed class CopyTests : VmTest
             Assert.IsTrue(result.Succeeded, result.Message);
 
             await vm.Console.WaitForAsync("Copy B of the system is on trial.");
-            await vm.Console.WaitForAsync("Copy B of the system is the default one from now on.");
-            await vm.Console.WaitForAsync("DemoApp verification completed: PASS (");
+            // In any order.
+            await vm.Console.WaitForAsync(new Regex(@"(?=.*Copy B of the system is the default one from now on\.).*DemoApp verification completed: PASS \(", RegexOptions.Singleline));
             Assert.AreEqual(update.GenerationId, (await vm.InspectAsync()).Generation);
             Assert.Contains("melody.grace_sec=50 melody.esp=", await vm.LogsAsync());
             Assert.Contains("Update of copy B, step 6 of 6", await vm.LogsAsync(-1));

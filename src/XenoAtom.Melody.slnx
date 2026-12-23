@@ -64,5 +64,6 @@
   <Project Path="XenoAtom.Melody.Probe/XenoAtom.Melody.Probe.csproj" />
   <Project Path="XenoAtom.Melody.ProbeService/XenoAtom.Melody.ProbeService.csproj" />
   <Project Path="XenoAtom.Melody.GrantedProbeService/XenoAtom.Melody.GrantedProbeService.csproj" />
+  <Project Path="XenoAtom.Melody.FailingService/XenoAtom.Melody.FailingService.csproj" />
   <Project Path="XenoAtom.Melody.VmTests/XenoAtom.Melody.VmTests.csproj" />
 </Solution>

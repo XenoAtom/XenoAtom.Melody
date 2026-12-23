@@ -34,6 +34,9 @@ public sealed record VmScreenshot(string Path, int ColorCount);
 public sealed class MelodyVm : IAsyncDisposable
 {
     private const int MaxStartAttempts = 5;
+
+    // Before the arguments of the test, so that it can have another value.
+    private const string ConfirmSoon = "melody.confirm_sec=1";
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(30);
@@ -114,6 +117,7 @@ public sealed class MelodyVm : IAsyncDisposable
         var testFolder = VmTestFolder.Current;
         if (testFolder.HasRunningVm) throw new InvalidOperationException("A machine of this test still runs. End it before you start another one.");
         var image = options.Image ?? await VmImage.Default;
+        options = options with { KernelArguments = [ConfirmSoon, .. options.KernelArguments] };
         if (options.Firmware == VmFirmware.Uefi) await options.Disk!.SetMachineArgumentsAsync(options.KernelArguments);
 
         await VmRun.Current.Slots.WaitAsync(testFolder.CancellationToken);
@@ -137,6 +141,31 @@ public sealed class MelodyVm : IAsyncDisposable
     {
         using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
         await _qmp.SystemResetAsync(timeout.Token);
+    }
+
+    /// <summary>
+    /// Presses the power button. System stops everything and switches the machine off.
+    /// </summary>
+    public async Task PressPowerButtonAsync()
+    {
+        using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
+        await _qmp.SystemPowerdownAsync(timeout.Token);
+    }
+
+    /// <summary>
+    /// Waits until the machine has switched itself off.
+    /// </summary>
+    /// <param name="limit">How long it may take.</param>
+    /// <exception cref="AssertFailedException">It still runs. The message has the last lines of the console.</exception>
+    public async Task WaitForPowerOffAsync(TimeSpan limit)
+    {
+        limit *= _timeoutFactor;
+        var clock = Stopwatch.StartNew();
+        while (_runner.IsRunning)
+        {
+            if (clock.Elapsed > limit) throw new AssertFailedException($"The machine still runs after {limit.TotalSeconds:0} s.{Environment.NewLine}{Console.LastLines()}");
+            await Task.Delay(50, _testFolder.CancellationToken);
+        }
     }
 
     /// <summary>
@@ -189,7 +218,7 @@ public sealed class MelodyVm : IAsyncDisposable
         using var timeout = CreateTimeout(UpdateTimeout * _timeoutFactor);
         var stream = await ConnectAsync(DevChannelEndpoint, timeout.Token);
         await using var client = new MelodyGuestChannelClient(stream);
-        return await client.UpdateAsync("/dev/vdb", extraArguments, timeout.Token);
+        return await client.UpdateAsync("/dev/vdb", $"{ConfirmSoon} {extraArguments}".TrimEnd(), timeout.Token);
     }
 
     /// <summary>
