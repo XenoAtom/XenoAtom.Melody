@@ -486,7 +486,6 @@ public sealed class ServiceSandboxTests
 
             // Otherwise the write access to the render nodes would also be one to the cards.
             Assert.ThrowsExactly<ArgumentException>(() => Start(new() { Devices = [new() { Class = "gpu", ReadWrite = true }, new() { Class = "display" }] }));
-            Assert.IsFalse(Directory.Exists($"{_cgroups}/{Group}"), "Nothing is left of a start that failed.");
         }
         finally { Shell("rm -f /dev/dri/card7 /dev/dri/renderD135"); }
     }
@@ -552,7 +551,46 @@ public sealed class ServiceSandboxTests
     }
 
     [TestMethod]
-    public void NextStart_RemovesTheGroupOfThePreviousInstance()
+    public void MemoryThatOutlivesTheProcess_CountsForTheNextOne()
+    {
+        // As a service that gives System a file to keep and starts again: with a new group each time, it would have more than its limit.
+        const int Size = 40;
+        using OwnedFd kept = MemFd.Create("kept"u8).ThrowIfError();
+        using (Service service = Start(new()))
+        {
+            Assert.AreEqual(Allowed, service.Ask($"received-fill {Size}", kept));
+            Assert.IsGreaterThanOrEqualTo(Size, GetShared());
+            service.Process.KillGroup();
+            Assert.IsTrue(service.Process.WaitForExit(s_timeout));
+        }
+        Assert.IsGreaterThanOrEqualTo(Size, GetShared(), "Between two processes.");
+        using (Start(new())) Assert.IsGreaterThanOrEqualTo(Size, GetShared());
+        using (Start(new())) Assert.IsGreaterThanOrEqualTo(Size, GetShared());
+
+        // In MiB.
+        long GetShared() => long.Parse(File.ReadLines($"{_cgroups}/{Group}/memory.stat").Single(static line => line.StartsWith("shmem ", StringComparison.Ordinal))["shmem ".Length..]) >> 20;
+    }
+
+    [TestMethod]
+    public void ProcessThatUsesTooMuchMemory_IsToldFromOthers()
+    {
+        // The group stays, and with it the count of its kernel. Only the end of this process matters.
+        using (Service service = Start(new()))
+        {
+            service.Send("fill 200");
+            Assert.IsTrue(service.Process.WaitForExit(s_timeout));
+            Assert.IsTrue(service.Process.HasUsedAllMemory());
+        }
+        using (Service service = Start(new()))
+        {
+            service.Process.KillGroup();
+            Assert.IsTrue(service.Process.WaitForExit(s_timeout));
+            Assert.IsFalse(service.Process.HasUsedAllMemory());
+        }
+    }
+
+    [TestMethod]
+    public void NextStart_EndsThePreviousInstance()
     {
         using Service previous = Start(new());
         using Service next = Start(new());
@@ -669,7 +707,6 @@ public sealed class ServiceSandboxTests
         try
         {
             Assert.AreEqual(LinuxError.TooManySymbolicLinks, Assert.ThrowsExactly<LinuxException>(() => Start(new(), folder: link)).Error);
-            Assert.IsFalse(Directory.Exists($"{_cgroups}/{Group}"), "A failed start leaves no group.");
         }
         finally { Directory.Delete(link); }
     }

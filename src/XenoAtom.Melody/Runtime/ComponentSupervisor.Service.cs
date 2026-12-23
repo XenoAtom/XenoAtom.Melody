@@ -73,10 +73,13 @@ public sealed partial class ComponentSupervisor
         ComponentFileView? files = null;
         var mounts = new List<ViewMount>();
         SpawnResult? child = null;
-        groups.KillAndRemoveCgroup(cgroupPath, s_previousInstanceTimeout);
         try
         {
+            // The group stays from one process to the next. What an earlier one has used and somebody still holds, such as a file in memory
+            // that System keeps for the service, counts for the limit of the next one.
+            groups.KillCgroup(cgroupPath, s_previousInstanceTimeout);
             groups.CreateAndConfigureCgroup(spec.Group, component.Grant.Quota, out cgroupFd);
+            long memoryKills = CgroupManager.CountMemoryKills(cgroupPath);
             using FdPin cgroup = cgroupFd!.Pin();
 
             AddServiceMounts(spec, devices, mounts);
@@ -101,12 +104,11 @@ public sealed partial class ComponentSupervisor
             if (rights.Network is not null) options.CloneFlags &= ~CloneFlags.NewNet;
 
             child = SpawnOrThrow(options);
-            return new SupervisedProcess(spec.Id, spec.Environment.GetValueOrDefault("MELODY_GENERATION", string.Empty), child.Pid, child.PidFd, cgroupPath, groups);
+            return new SupervisedProcess(spec.Id, spec.Environment.GetValueOrDefault("MELODY_GENERATION", string.Empty), child.Pid, child.PidFd, cgroupPath, groups) { MemoryKillsBefore = memoryKills };
         }
         catch
         {
             child?.Dispose();
-            groups.RemoveAfterFailedLaunch(cgroupPath);
             throw;
         }
         finally

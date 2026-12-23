@@ -72,6 +72,7 @@ namespace XenoAtom.Melody.Tests
             "environment" => string.Join('\n', Environment.GetEnvironmentVariables().Keys.Cast<string>().Order(StringComparer.Ordinal).Select(static key => $"{key}={Environment.GetEnvironmentVariable(key)}")),
             "open" => Open(args[0], int.Parse(args[1])),
             "ioctl" => Ioctl(args[0]),
+            "fill" => Fill(int.Parse(args[0])),
             "mkdir" => WithPath(args[0], static path => LinuxSyscall.Syscall3(LinuxSyscallId.MkdirAt, -100, path, 0x1C0)),
             "execute" => Execute(args[0]),
             "call" => Call(Enum.Parse<LinuxSyscallId>(args[0]), [.. args[1..].Select(nint.Parse)]),
@@ -84,6 +85,7 @@ namespace XenoAtom.Melody.Tests
             "abort-connections" => AbortConnections(int.Parse(args[0])),
             "received-read" => WithReceived(static fd => { byte* buffer = stackalloc byte[8192]; return LinuxSyscall.Syscall3(LinuxSyscallId.Read, fd, (nint)buffer, 8192); }),
             "received-write" => WithReceived(static fd => { byte text = (byte)'x'; return LinuxSyscall.Syscall3(LinuxSyscallId.Write, fd, (nint)(&text), 1); }),
+            "received-fill" => FillReceived(int.Parse(args[0])),
             "received-reopen" => Open($"/proc/self/fd/{s_received!.DangerousGetRawFd()}", int.Parse(args[0])),
             _ => throw new ArgumentException(command),
         };
@@ -112,6 +114,27 @@ namespace XenoAtom.Melody.Tests
             nint fd = OpenRaw(path, flags);
             if (fd >= 0) LinuxSyscall.Syscall1(LinuxSyscallId.Close, fd);
             return Error(fd);
+        }
+
+        // Uses so many MiB of memory.
+        private static string Fill(int size)
+        {
+            new Span<byte>(System.Runtime.InteropServices.NativeMemory.Alloc((nuint)size << 20), size << 20).Fill(1);
+            return "0";
+        }
+
+        private static string FillReceived(int size)
+        {
+            byte[] data = new byte[1 << 20];
+            string answer = "0";
+            for (int i = 0; i < size && answer == "0"; i++)
+            {
+                answer = WithReceived(fd =>
+                {
+                    fixed (byte* start = data) return LinuxSyscall.Syscall3(LinuxSyscallId.Write, fd, (nint)start, data.Length);
+                });
+            }
+            return answer;
         }
 
         private static string Ioctl(string path)

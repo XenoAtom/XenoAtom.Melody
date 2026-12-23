@@ -410,6 +410,24 @@ public sealed class CgroupManager
         return Path.Combine([_rootPath, .. names]);
     }
 
+    /// <summary>Counts the processes that the kernel has killed because their group had reached its memory limit.</summary>
+    /// <param name="cgroupPath">The path of the group.</param>
+    /// <returns>The count since the group was created. It is 0 when nothing is known.</returns>
+    internal static long CountMemoryKills(string? cgroupPath)
+    {
+        try
+        {
+            foreach (string line in File.ReadLines($"{cgroupPath}/memory.events"))
+            {
+                if (line.StartsWith("oom_kill ", StringComparison.Ordinal)) return long.Parse(line.AsSpan("oom_kill ".Length), CultureInfo.InvariantCulture);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+        return 0;
+    }
+
     /// <summary>Removes the group of a process that did not start. A failure is not reported, because it would hide the reason: PID 1 removes what is left.</summary>
     internal void RemoveAfterFailedLaunch(string cgroupPath)
     {
@@ -523,6 +541,22 @@ public sealed class CgroupManager
 
         TimeSpan timeout = drainTimeout ?? TimeSpan.FromSeconds(5);
         ArgumentOutOfRangeException.ThrowIfLessThan(timeout, TimeSpan.Zero, nameof(drainTimeout));
+        KillCgroup(cgroupPath, path => DrainAndRemove(path, Stopwatch.GetTimestamp(), timeout));
+    }
+
+    /// <summary>Kills all processes of a group and waits until they are gone. The group stays, with everything that still counts for it, such as memory that somebody else holds.</summary>
+    /// <param name="cgroupPath">The path of the group, which does not have to exist.</param>
+    /// <param name="timeout">How long to wait. With zero, this only kills.</param>
+    /// <exception cref="TimeoutException">Processes are left after this time.</exception>
+    /// <exception cref="IOException">A required cgroup operation failed.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access was denied or the path is outside the configured root.</exception>
+    internal void KillCgroup(string cgroupPath, TimeSpan timeout) => KillCgroup(cgroupPath, path =>
+    {
+        if (timeout > TimeSpan.Zero && !WaitUntilEmpty(path, Stopwatch.GetTimestamp(), timeout)) throw CreateStillPopulated(path);
+    });
+
+    private void KillCgroup(string cgroupPath, Action<string> then)
+    {
         string fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cgroupPath));
         string rootPrefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_rootPath)) + Path.DirectorySeparatorChar;
         if (!fullPath.StartsWith(rootPrefix, StringComparison.Ordinal))
@@ -531,7 +565,7 @@ public sealed class CgroupManager
         try
         {
             WriteRequiredCgroupFile(fullPath, "cgroup.kill", "1");
-            DrainAndRemove(fullPath, Stopwatch.GetTimestamp(), timeout);
+            then(fullPath);
         }
         catch (DirectoryNotFoundException) { } // Already removed.
     }
@@ -552,9 +586,11 @@ public sealed class CgroupManager
         return true;
     }
 
+    private static TimeoutException CreateStillPopulated(string path) => new($"Cgroup '{path}' is still populated after cgroup.kill.");
+
     private static void DrainAndRemove(string path, long start, TimeSpan timeout)
     {
-        if (!WaitUntilEmpty(path, start, timeout)) throw new TimeoutException($"Cgroup '{path}' is still populated after cgroup.kill.");
+        if (!WaitUntilEmpty(path, start, timeout)) throw CreateStillPopulated(path);
 
         // cgroup.kill and "populated" cover the subtree. rmdir must still proceed leaves first;
         // never recursively unlink the kernel's control files.
@@ -744,22 +780,20 @@ public sealed class SupervisedProcess : IDisposable
         using (lease) return PidFd.SendSignal(lease.Fd, SigAbrt).IsSuccess;
     }
 
+    /// <summary>Gets <see cref="CgroupManager.CountMemoryKills"/> from before the start.</summary>
+    internal long MemoryKillsBefore { get; init; }
+
+    /// <summary>Gets whether the kernel has killed a process of the group since the start, because the group had reached its memory limit. Otherwise nobody could tell this from another <c>SIGKILL</c>.</summary>
+    internal bool HasUsedAllMemory() => CgroupManager.CountMemoryKills(CgroupPath) > MemoryKillsBefore;
+
     /// <summary>
-    /// Kills all processes of the group at once, also those that the component has started, and removes the group when nothing is left in it. This does not wait. Otherwise the next
-    /// start with the same group removes it.
+    /// Kills all processes of the group at once, also those that the component has started. This does not wait, and the group stays for the next start.
     /// </summary>
     /// <exception cref="IOException">The group cannot be used.</exception>
     /// <exception cref="UnauthorizedAccessException">The group cannot be changed.</exception>
     internal void KillGroup()
     {
-        try
-        {
-            if (CgroupPath is not null) _cgroupManager?.KillAndRemoveCgroup(CgroupPath, TimeSpan.Zero);
-        }
-        catch (TimeoutException)
-        {
-            // They are killed, and the kernel needs a moment to remove them.
-        }
+        if (CgroupPath is not null) _cgroupManager?.KillCgroup(CgroupPath, TimeSpan.Zero);
     }
 
     /// <summary>

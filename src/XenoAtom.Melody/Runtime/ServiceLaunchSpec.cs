@@ -33,7 +33,7 @@ internal sealed class ServiceLaunchSpec
 
     /// <summary>
     /// Gets the name of the cgroup: <c>system/&lt;service&gt;</c>, or with <see cref="OutlivesParent"/> <c>&lt;service&gt;-&lt;number&gt;</c>.
-    /// A group of this name that is left from the previous instance is removed, with the processes in it. The reporter of crashes reads the service from this name.
+    /// The processes of the previous instance that are left in it are killed first. The reporter of crashes reads the service from this name.
     /// </summary>
     internal required string Group { get; init; }
 
