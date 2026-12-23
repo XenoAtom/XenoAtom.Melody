@@ -47,7 +47,9 @@ internal sealed record ToolError(string Error, string NextStep)
 [JsonSerializable(typeof(McpScreen))]
 [JsonSerializable(typeof(ServiceChange))]
 [JsonSerializable(typeof(ServiceReport))]
+[JsonSerializable(typeof(ServiceSetting[]))]
 [JsonSerializable(typeof(ServiceStatus[]))]
+[JsonSerializable(typeof(SettingChange))]
 [JsonSerializable(typeof(ToolError))]
 internal sealed partial class ToolJson : JsonSerializerContext
 {

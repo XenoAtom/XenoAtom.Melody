@@ -77,6 +77,16 @@ service_restart (changes)
   - service: string. The id of the service, such as melody.log.
   - action?: restart | start | stop = restart. What to do.
   - device?: string. The name of the machine. Leave it out when only one runs.
+service_set (changes)
+  Changes a setting of a service on this machine, also for the next boots. A service that runs starts again with it. It gives the setting and the service after it, with the messages that this has caused.
+  - service: string. The id of the service, such as melody.log.
+  - setting: string. The name of the setting.
+  - value?: string. The value. Leave it out to go back to the one of the image or of the service.
+  - device?: string. The name of the machine. Leave it out when only one runs.
+service_settings (reads)
+  Shows the settings of a service: their values, what they do, and where each value comes from. The later one of these wins: default, image, machine, command-line.
+  - service: string. The id of the service, such as melody.log.
+  - device?: string. The name of the machine. Leave it out when only one runs.
 service_undeploy (changes)
   Brings the installed version of a service back, in place of the one that was deployed.
   - service: string. The id of the service, such as melody.log.

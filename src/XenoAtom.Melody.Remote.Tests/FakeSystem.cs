@@ -14,6 +14,8 @@ internal sealed class FakeServices(FakeLog log) : IServices
 {
     internal static readonly DateTimeOffset Since = new(2026, 12, 23, 10, 0, 0, TimeSpan.Zero);
 
+    private string? _text;
+
     internal List<string> Calls { get; } = [];
 
     internal Action? OnPowerOff { get; init; }
@@ -58,27 +60,39 @@ internal sealed class FakeServices(FakeLog log) : IServices
 
     public Task StopAsync(string service, CancellationToken cancellationToken) => Record($"stop {service}");
 
-    public Task RestartAsync(string service, CancellationToken cancellationToken) => Record($"restart {service}");
+    public Task RestartAsync(string service, CancellationToken cancellationToken) => EndConnectionAsync($"restart {service}", cancellationToken);
 
-    public Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cancellationToken) => throw new NotSupportedException();
+    /// <summary>Only <c>test.good</c> has settings: <c>text</c>, and <c>fixed</c> with a value of the kernel command line.</summary>
+    public async Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cancellationToken)
+    {
+        await ExplainAsync(service, cancellationToken);
+        return service != "test.good" ? [] : [new("text", _text ?? "hello", _text is null ? "default" : "machine", "What it says."), new("fixed", "1", "command-line", "It never changes.")];
+    }
 
-    public Task ChangeSettingAsync(string service, string name, string? value, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public async Task ChangeSettingAsync(string service, string name, string? value, CancellationToken cancellationToken)
+    {
+        if ((await ListSettingsAsync(service, cancellationToken)).All(setting => setting.Name != name)) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"{service} has no setting '{name}'.");
+        if (name == "text") _text = value;
+        await Record($"set {service} {name}={value ?? "nothing"}");
+        log.Add(service, $"It starts with '{value}'.");
+        if (value == "bad") throw new JsonRpcException(ServicesErrorCodes.StartFailed, "The service test.good does not like the text.");
+    }
 
     public Task StartGenerationAsync(string? generation, CancellationToken cancellationToken) => throw new NotSupportedException();
 
     public Task PowerOffAsync(CancellationToken cancellationToken)
     {
         OnPowerOff?.Invoke();
-        return StopMachineAsync("power off", cancellationToken);
+        return EndConnectionAsync("power off", cancellationToken);
     }
 
     public Task RebootAsync(CancellationToken cancellationToken)
     {
         log.Restart(keepsMessages: false);
-        return StopMachineAsync("reboot", cancellationToken);
+        return EndConnectionAsync("reboot", cancellationToken);
     }
 
-    private async Task StopMachineAsync(string call, CancellationToken cancellationToken)
+    private async Task EndConnectionAsync(string call, CancellationToken cancellationToken)
     {
         await Record(call);
         if (LosesAnswer is null) return;

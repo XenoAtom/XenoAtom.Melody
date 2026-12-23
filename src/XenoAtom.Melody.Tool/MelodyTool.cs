@@ -84,6 +84,14 @@ internal static class MelodyTool
                 AddLog(command, values);
                 AddService(command, values);
             }));
+            command.Add(Create("settings", "Show the settings of a service, and where their values come from", ListSettingsAsync, Options.Device | Options.Json, AddService));
+            command.Add(Create("set", "Change a setting on this machine. A service that runs starts again with it", ChangeSettingAsync, Options.All, static (command, values) =>
+            {
+                command.Add("reset", "Go back to the value of the image or of the service", value => values["reset"] = value);
+                AddService(command, values);
+                command.Add("<setting>", "The name of the setting", value => values["setting"] = value);
+                command.Add("<value>?", "The value, in quotes when it has spaces", value => values["value"] = value);
+            }));
             command.Add(Create("start", "Start a service, also one that has failed too often", (run, values) => ChangeServiceAsync(run, values, static (device, service, token) => device.StartServiceAsync(service, token)), Options.All, AddService));
             command.Add(Create("stop", "Stop a service. It starts again when somebody calls it", (run, values) => ChangeServiceAsync(run, values, static (device, service, token) => device.StopServiceAsync(service, token)), Options.All, AddService));
             command.Add(Create("restart", "Stop a service and start it", (run, values) => ChangeServiceAsync(run, values, static (device, service, token) => device.RestartServiceAsync(service, token)), Options.All, AddService));
@@ -205,6 +213,22 @@ internal static class MelodyTool
         ServiceChange result = await change(device, values.Get("service"), run.CancellationToken);
         run.Write(result, ToolJson.Indented.ServiceChange, ToolText.Format);
         return result.Error is null ? 0 : 1;
+    }
+
+    private static async Task<int> ListSettingsAsync(ToolRun run, Values values)
+    {
+        MelodyDevice device = await run.ConnectAsync();
+        run.Write(await device.Open<IServices>().ListSettingsAsync(values.Get("service"), run.CancellationToken), ToolJson.Indented.ServiceSettingArray, ToolText.Format);
+        return 0;
+    }
+
+    private static async Task<int> ChangeSettingAsync(ToolRun run, Values values)
+    {
+        if (values["value"] is null == values["reset"] is null) throw new MelodyDeviceException("It is not clear what to change.", "Give a value, or '--reset' to go back to the one of the image or of the service.");
+        MelodyDevice device = await run.ConnectAsync();
+        SettingChange result = await device.ChangeSettingAsync(values.Get("service"), values.Get("setting"), values["value"], run.CancellationToken);
+        run.Write(result, ToolJson.Indented.SettingChange, ToolText.Format);
+        return result.Service.Error is null ? 0 : 1;
     }
 
     private static async Task<int> DeployAsync(ToolRun run, Values values)

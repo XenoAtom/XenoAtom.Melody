@@ -62,7 +62,7 @@ A service [declares its settings](01-writing-a-service.md#settings). The last on
 | :--- | :--- |
 | `default` | `Default` of `[UseSetting]`, in the service |
 | `image` | `[assembly: Setting("melody.time", "servers", "time.example.com")]`, in the project of the image |
-| `machine` | `/melody/state/settings.json`, which only System writes, when somebody calls `ChangeSettingAsync` |
+| `machine` | `/melody/state/settings.json`, which only System writes, when somebody calls `ChangeSettingAsync`. From the PC: `melody services set melody.time servers time.example.com` |
 | `command-line` | `melody.set=melody.time:servers=10.0.2.2:1123`, one kernel parameter for each setting. It is for tests, and for a machine that nobody can reach. A value with spaces is in quotes: `melody.set="sample.clock:text=good morning"` |
 
 - `ChangeSettingAsync` of `IServices` saves the value and starts the service again, if it runs and gets another value. The call fails with the reason when the service does not start with it. The value stays saved, and the next call can correct it.

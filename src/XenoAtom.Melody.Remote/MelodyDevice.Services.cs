@@ -19,6 +19,11 @@ public sealed record MachineStart(DeviceStatus Status, LogEntry[] Messages);
 /// <param name="Messages">What the service and System have written about it since then, 100 messages at most.</param>
 public sealed record ServiceChange(ServiceStatus Status, string? Error, LogEntry[] Messages);
 
+/// <summary>What the change of a setting has done.</summary>
+/// <param name="Setting">The setting after it. Its <see cref="ServiceSetting.Source"/> tells whether another value counts more, such as one of the kernel command line.</param>
+/// <param name="Service">What has happened to the service. It only starts again when it ran with another value.</param>
+public sealed record SettingChange(ServiceSetting Setting, ServiceChange Service);
+
 /// <summary>Why a service runs or does not run, with what it has said.</summary>
 /// <param name="Explanation">What System knows about it.</param>
 /// <param name="Messages">Its last messages, 20 at most.</param>
@@ -66,6 +71,21 @@ public sealed partial class MelodyDevice
     /// <exception cref="JsonRpcException">There is no such service, or the machine does not answer.</exception>
     /// <exception cref="MelodyDeviceException">Somebody else has claimed the machine.</exception>
     public Task<ServiceChange> RestartServiceAsync(string service, CancellationToken cancellationToken = default) => ChangeAsync(service, Open<IServices>().RestartAsync, cancellationToken);
+
+    /// <summary>Changes the value of this machine for a setting of a service. A service that runs with another value starts again, and this waits until it is ready.</summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="setting">The name of the setting.</param>
+    /// <param name="value">The value, or <see langword="null"/> to go back to the one of the image or of the service.</param>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>What has happened. A service that does not start with the value is an answer too: the value is saved all the same.</returns>
+    /// <exception cref="JsonRpcException">There is no such service or setting, no setting can have the value, or the machine does not answer.</exception>
+    /// <exception cref="MelodyDeviceException">Somebody else has claimed the machine.</exception>
+    public async Task<SettingChange> ChangeSettingAsync(string service, string setting, string? value, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(setting);
+        ServiceChange change = await ChangeAsync(service, (service, token) => Open<IServices>().ChangeSettingAsync(service, setting, value, token), cancellationToken).ConfigureAwait(false);
+        return new SettingChange((await Open<IServices>().ListSettingsAsync(service, cancellationToken).ConfigureAwait(false)).Single(item => item.Name == setting), change);
+    }
 
     /// <summary>Stops all services, and switches the machine off.</summary>
     /// <param name="cancellationToken">Cancels the call.</param>
@@ -134,6 +154,10 @@ public sealed partial class MelodyDevice
         catch (JsonRpcException exception) when (exception.Code == ServicesErrorCodes.StartFailed)
         {
             error = exception.Message;
+        }
+        catch (JsonRpcException exception) when (exception is { MayHaveRun: true, Code: not JsonRpcErrorCodes.DeadlineExceeded })
+        {
+            // It is between this PC and System, as melody.devlink, so its end was also the end of the connection. Its state tells the rest.
         }
         ServiceExplanation after = await Open<IServices>().ExplainAsync(service, cancellationToken).ConfigureAwait(false);
         return new ServiceChange(after.Status, error, await ReadNewMessagesAsync(service, before, cancellationToken).ConfigureAwait(false));

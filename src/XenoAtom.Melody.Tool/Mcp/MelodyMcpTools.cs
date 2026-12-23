@@ -147,6 +147,23 @@ internal sealed class MelodyMcpTools(McpMachines machines)
             return Give(machine.Name, change, ToolJson.Lines.ServiceChange, isError: change.Error is not null);
         });
 
+    [McpServerTool(Name = "service_settings", ReadOnly = true)]
+    [Description("Shows the settings of a service: their values, what they do, and where each value comes from. The later one of these wins: default, image, machine, command-line.")]
+    public Task<CallToolResult> ListSettingsAsync([Description(ServiceHelp)] string service, [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+        RunAsync(device, machine => machine.Open<IServices>().ListSettingsAsync(service, cancellationToken), ToolJson.Lines.ServiceSettingArray);
+
+    [McpServerTool(Name = "service_set", Destructive = true)]
+    [Description("Changes a setting of a service on this machine, also for the next boots. A service that runs starts again with it. It gives the setting and the service after it, with the messages that this has caused.")]
+    public Task<CallToolResult> ChangeSettingAsync(
+        [Description(ServiceHelp)] string service, [Description("The name of the setting.")] string setting,
+        [Description("The value. Leave it out to go back to the one of the image or of the service.")] string? value = null,
+        [Description(DeviceHelp)] string? device = null, CancellationToken cancellationToken = default) =>
+        RunAsync(device, async machine =>
+        {
+            SettingChange change = await machine.ChangeSettingAsync(service, setting, value, cancellationToken);
+            return Give(machine.Name, change, ToolJson.Lines.SettingChange, isError: change.Service.Error is not null);
+        });
+
     [McpServerTool(Name = "service_deploy", Destructive = true)]
     [Description("Runs the version of a service that was just built, in place of the one that runs, and waits until it is ready. A version that does not start is undone, and the answer has its error and its messages. It also deploys System itself. Build a service first with 'dotnet build'.")]
     public Task<CallToolResult> DeployAsync(

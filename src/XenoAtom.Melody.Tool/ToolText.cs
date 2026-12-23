@@ -99,6 +99,18 @@ internal static partial class ToolText
         return Clean(text);
     }
 
+    public static string Format(ServiceSetting[] settings) => settings.Length == 0
+        ? "This service has no setting."
+        : Clean(FormatTable(["SETTING", "VALUE", "FROM", "DESCRIPTION"], settings.Select(static setting => new[] { setting.Name, setting.Value ?? "", setting.Value is null ? "" : setting.Source, setting.Description })));
+
+    public static string Format(SettingChange change)
+    {
+        ServiceSetting setting = change.Setting;
+        string text = setting.Value is null ? $"{setting.Name} has no value." : $"{setting.Name} is '{setting.Value}', from: {setting.Source}.";
+        if (setting.Source == "command-line") text += " A value of this machine only counts without the kernel parameter melody.set.";
+        return $"{Clean(text)}\n{Format(change.Service)}";
+    }
+
     public static string Format(LogEntry[] entries) => string.Join('\n', entries.Select(Format));
 
     public static string Format(LogEntry entry)

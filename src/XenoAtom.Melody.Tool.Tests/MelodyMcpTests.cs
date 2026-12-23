@@ -89,6 +89,11 @@ public sealed partial class MelodyMcpTests
         data = await agent.CallAsync("service_restart", new() { ["service"] = "test.bad", ["action"] = "start" }, isError: true);
         Assert.AreEqual("The service test.bad has ended before it was ready.", data.GetProperty("error").GetString());
         await agent.CallAsync("service_restart", new() { ["service"] = "test.good" });
+        data = await agent.CallAsync("service_set", new() { ["service"] = "test.good", ["setting"] = "text", ["value"] = "new" });
+        Assert.AreEqual("machine", data.GetProperty("setting").GetProperty("source").GetString());
+        Assert.AreSequenceEqual(["It starts with 'new'."], GetTexts(data.GetProperty("service")));
+        data = await agent.CallAsync("service_set", new() { ["service"] = "test.good", ["setting"] = "text", ["value"] = "bad" }, isError: true);
+        Assert.AreEqual("The service test.good does not like the text.", data.GetProperty("service").GetProperty("error").GetString());
 
         data = await agent.CallAsync("contract_call", new() { ["method"] = "melody.services/start", ["parameters"] = new Dictionary<string, object?> { ["service"] = "test.good" } });
         Assert.AreEqual("The service test.good was started.", GetTexts(data).Single()); // melody.system offers this contract.
@@ -98,7 +103,7 @@ public sealed partial class MelodyMcpTests
 
         data = await agent.CallAsync("device_power", new() { ["action"] = "reboot" });
         Assert.AreEqual("Online", data.GetProperty("status").GetProperty("status").GetString());
-        Assert.AreSequenceEqual(["start test.good", "start test.bad", "restart test.good", "start test.good", "reboot"], home.Services.Calls);
+        Assert.AreSequenceEqual(["start test.good", "start test.bad", "restart test.good", "set test.good text=new", "set test.good text=bad", "start test.good", "reboot"], home.Services.Calls);
 
         static string[] GetTexts(JsonElement data) => [.. data.GetProperty("messages").EnumerateArray().Select(static entry => entry.GetProperty("text").GetString()!)];
     }
@@ -115,6 +120,7 @@ public sealed partial class MelodyMcpTests
             ("device_list", [], ["devices"]),
             ("service_list", [], ["services"]),
             ("service_why", new() { ["service"] = "test.good" }, ["services", "why", "test.good"]),
+            ("service_settings", new() { ["service"] = "test.good" }, ["services", "settings", "test.good"]),
             ("service_log", [], ["logs"]),
             ("service_log", new() { ["level"] = "warning", ["count"] = 5 }, ["logs", "--level", "warning", "-n", "5"]),
             ("service_log", new() { ["service"] = "test.good" }, ["services", "log", "test.good"]),

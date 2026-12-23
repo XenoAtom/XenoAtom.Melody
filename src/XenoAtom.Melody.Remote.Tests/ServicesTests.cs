@@ -57,6 +57,17 @@ public sealed class ServicesTests
         Assert.AreSequenceEqual(["reboot", "power off"], _services.Calls);
     }
 
+    /// <summary>A service between the PC and System, such as <c>melody.devlink</c>, takes the connection with it.</summary>
+    [TestMethod]
+    public async Task ALostAnswer_OfAServiceThatStartsAgain_IsNotAFailure()
+    {
+        await using PairedMachine machine = await StartAsync();
+        _services.LosesAnswer = machine.RestartAsync;
+        ServiceChange change = await machine.Device.RestartServiceAsync("test.good", TestContext.CancellationToken);
+        Assert.AreEqual((ServiceState.Ready, null), (change.Status.State, change.Error));
+        Assert.AreSequenceEqual(["restart test.good"], _services.Calls);
+    }
+
     /// <summary>Nobody knows whether a machine stops that has the call and says nothing.</summary>
     [TestMethod]
     public async Task ASystemThatDoesNotAnswer_IsAFailure()
