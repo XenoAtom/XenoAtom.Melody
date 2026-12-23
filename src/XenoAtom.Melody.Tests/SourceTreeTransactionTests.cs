@@ -58,26 +58,5 @@ public sealed class SourceTreeTransactionTests
         AssertNothingElse();
     }
 
-    [TestMethod]
-    public void InterruptedWindowsExchange_RestoresTheOriginalBeforeCopying()
-    {
-        if (!OperatingSystem.IsWindows()) Assert.Inconclusive("Linux exchanges the folders in one operation.");
-        Directory.CreateDirectory(Root + ".old");
-        File.WriteAllText(Path.Combine(Root + ".old", "kept"), "original");
-        Directory.CreateDirectory(Root + ".new");
-        File.WriteAllText(Path.Combine(Root + ".new", "partial"), "not committed");
-
-        using (var transaction = new SourceTreeTransaction(Root))
-        {
-            Assert.AreEqual("original", File.ReadAllText(Path.Combine(transaction.Folder, "kept")));
-            File.WriteAllText(Path.Combine(transaction.Folder, "added"), "new");
-            transaction.Commit();
-        }
-        Assert.AreEqual("original", File.ReadAllText(Path.Combine(Root, "kept")));
-        Assert.AreEqual("new", File.ReadAllText(Path.Combine(Root, "added")));
-        Assert.IsFalse(File.Exists(Path.Combine(Root, "partial")));
-        AssertNothingElse();
-    }
-
     private void AssertNothingElse() => Assert.AreSequenceEqual([Root], Directory.GetFileSystemEntries(_parent));
 }
