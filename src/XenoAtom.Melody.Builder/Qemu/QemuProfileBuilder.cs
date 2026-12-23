@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -175,6 +176,11 @@ public sealed class QemuProfileOptions
     /// Gets or sets the path of an optional second disk, attached via <c>virtio-blk-pci</c>. The firmware does not start from it.
     /// </summary>
     public string? SecondDiskImagePath { get; set; }
+
+    /// <summary>
+    /// Gets or sets what the hardware clock shows at the start, for a machine whose clock is wrong. It is the time of this PC by default.
+    /// </summary>
+    public DateTimeOffset? StartTime { get; set; }
 
     /// <summary>
     /// Gets or sets the format of <see cref="SecondDiskImagePath"/>. Defaults to <see cref="QemuDiskFormat.Raw"/>.
@@ -450,6 +456,12 @@ public static class QemuProfileBuilder
             "-smp", options.CpuCount.ToString(),
             "-m", $"{options.MemoryMiB}M",
         };
+
+        if (options.StartTime is { } startTime)
+        {
+            args.Add("-rtc");
+            args.Add(string.Create(CultureInfo.InvariantCulture, $"base={startTime.UtcDateTime:yyyy-MM-ddTHH:mm:ss}"));
+        }
 
         if (resolvedGpuMode == QemuGpuMode.Venus && options.HostPlatform == HostPlatform.Linux)
         {

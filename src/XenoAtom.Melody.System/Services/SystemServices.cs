@@ -123,6 +123,25 @@ internal sealed class SystemServices
     /// <summary>Kills the log service, to test that it starts again.</summary>
     internal void KillLogService() => _manager.Loop.Post(static state => ((ServiceManager)state!).GetReadyProcess(ServiceStopOrder.LogService)?.Kill(), _manager);
 
+    /// <summary>Sends a signal to the process of a service, to test what happens when it dies or hangs.</summary>
+    /// <param name="service">The id of the service.</param>
+    /// <param name="signal">The number of the signal.</param>
+    internal void SendSignal(string service, int signal) => _manager.Loop.Post(_ =>
+    {
+        int? processId = Array.Find(_manager.List(), status => status.Id == service)?.ProcessId;
+        LinuxError error = processId is { } id ? Send(id, signal) : LinuxError.NoSuchProcess;
+        if (error != LinuxError.None) Log.Warn($"The signal {signal} does not reach {service}: {error}.");
+
+        static LinuxError Send(int processId, int signal)
+        {
+            LinuxResult<OwnedFd> opened = PidFd.Open(processId);
+            if (opened.IsError) return opened.Error;
+            using OwnedFd process = opened.Value;
+            using FdLease lease = process.Borrow();
+            return PidFd.SendSignal(lease.Fd, signal).Error;
+        }
+    }, null);
+
     /// <summary>Blocks the loop for ever, to test that PID 1 notices it.</summary>
     internal void Freeze() => _manager.Loop.Post(static _ => Thread.Sleep(Timeout.Infinite), null);
 

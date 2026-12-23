@@ -175,6 +175,18 @@ public sealed class MelodyVm : IAsyncDisposable
     }
 
     /// <summary>
+    /// Reads the hardware clock, which the machine has after a reset. It has full seconds.
+    /// </summary>
+    public async Task<DateTimeOffset> GetHardwareClockAsync()
+    {
+        using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
+        var time = await _qmp.ExecuteAsync("qom-get", JsonSerializer.SerializeToElement(new { path = "/machine", property = "rtc-time" }), timeout.Token);
+        return new DateTimeOffset(1900 + Get("tm_year"), 1 + Get("tm_mon"), Get("tm_mday"), Get("tm_hour"), Get("tm_min"), Get("tm_sec"), TimeSpan.Zero);
+
+        int Get(string name) => time.GetProperty(name).GetInt32();
+    }
+
+    /// <summary>
     /// Presses the power button. System stops everything and switches the machine off.
     /// </summary>
     public async Task PressPowerButtonAsync()
@@ -326,6 +338,7 @@ public sealed class MelodyVm : IAsyncDisposable
             var launch = await MelodyDevOrchestrator.PrepareLaunchAsync(devOptions, files, TextWriter.Null, reason, VmRun.Log, testFolder.CancellationToken, profile =>
             {
                 profile.ForwardedPorts = forwardedPorts;
+                profile.StartTime = options.StartTime;
                 if (options.Disk is { } disk) profile.DiskImageFormat = disk.Format;
                 if (options.SecondDisk is { } secondDisk) (profile.SecondDiskImagePath, profile.SecondDiskImageFormat) = (secondDisk.Path, secondDisk.Format);
                 if (isUefi) profile.FirmwareVarsPath = options.Disk!.FirmwareVarsPath;

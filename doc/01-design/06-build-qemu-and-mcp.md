@@ -114,7 +114,7 @@ QEMU is the DHCP server, the router and the name server of a small network of it
 | `dev --network` | `VmNetwork` | What the VM reaches | Default of |
 | :--- | :--- | :--- | :--- |
 | `none` | `None` | Nothing: it has no network card | `run` |
-| `pc` | `PcOnly` | Nothing outside, but it gets an address, and the PC reaches its forwarded ports | The [boot tests](#boot-tests) |
+| `pc` | `PcOnly` | Nothing outside, but it gets an address (without a router and a name server), and the PC reaches its forwarded ports | The [boot tests](#boot-tests) |
 | `full` | `Full` | What the PC reaches | `dev` and `usb --test-qemu` |
 
 - **The PC is `10.0.2.2`** for a VM with `full`. This is also the way to a program that listens only on `127.0.0.1` of the PC, so use `pc` or `none` for a VM that you do not trust.
@@ -173,7 +173,8 @@ string status = await again.Console.RunAsync("status");
 - **Long tests:** A test that takes about a minute or more sets `IsLongTest`. Its VMs get a free place first, so that the run does not end with this test alone.
 - **Failures:** A test that fails leaves `serial.log` and `screenshot.png` of each VM in `out/vm-tests/tests/<class>.<test>/` until the next run, and attaches them to its result.
 - **Faults:** The [kernel parameters for tests](02-boot-and-self-hosting.md#failures-of-pid-1) crash Stage 2 or open the recovery console. `VmImage.BuildAsync("label")` builds the image of Melody, without the services for tests, as another generation.
-- **Network:** `Network` is `VmNetwork.PcOnly` by default, so no test depends on the internet. With `ForwardedPorts = [7700]`, `vm.GetPort(7700)` is the port on the PC that leads to port 7700 of the machine. `vm.SetCableAsync(false)` pulls the cable.
+- **Network:** `Network` is `VmNetwork.PcOnly` by default, so no test depends on the internet. With `ForwardedPorts = [7700]`, `vm.GetPort(7700)` is the port on the PC that leads to port 7700 of the machine. `vm.SetCableAsync(false)` pulls the cable. A test that needs a server on the PC uses `VmNetwork.Full` and reaches it as `10.0.2.2`.
+- **Clock:** `StartTime` is what the hardware clock of the machine shows at its start, and `vm.GetHardwareClockAsync()` reads it.
 - **Isolation:** Each VM has its own ports, disk and folder. A checkout runs the boot tests once at a time: a second run waits. The image is built in `out/vm-tests/artifacts` and not in `obj/` of the projects, which `dotnet test` uses at the same time.
 - **Interrupted runs:** `QemuRunner` writes the process id and start time of QEMU to `qemu.pid`. The next run ends the QEMU processes that are still there, and no others.
 - **Linux tests:** `LinuxTestImage` packs the kernel of the image, BusyBox, a reduced .NET SDK and the output of the test projects into one initramfs, which runs them as PID 1. BusyBox is in the `linux-tests` package group of `substrate.lock.json`, which no image of Melody contains. The projects are the `LinuxTestProject` items of `XenoAtom.Melody.VmTests.csproj`. A test that needs a disk makes one with the driver `scsi_debug`, also one with bad sectors, and one that needs network cards makes a pair with `veth` in a network namespace of its own. A test that is inconclusive there for an unexpected reason is a failure.
