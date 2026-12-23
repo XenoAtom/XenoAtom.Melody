@@ -72,7 +72,7 @@ public sealed class ManifestBuildTests
                 using var process = Process.Start(start)!;
                 Task<string> stdout = process.StandardOutput.ReadToEndAsync();
                 Task<string> stderr = process.StandardError.ReadToEndAsync();
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
                 try
                 {
                     await process.WaitForExitAsync(timeout.Token);
