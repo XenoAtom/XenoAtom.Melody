@@ -223,6 +223,11 @@ public sealed class DisplayServiceTests
         bad = await display.ShowSurfaceAsync(1);
         Assert.AreEqual("It is no fence.", (await bad.PresentWrongAsync(2)).Message);
 
+        // Without this, the image waits for ever, and all later ones behind it.
+        display.WaitUntilFinished = static image => image.Number == 2 ? throw new LinuxException(LinuxError.TooManyOpenFiles) : Task.CompletedTask;
+        bad = await display.ShowSurfaceAsync(1);
+        Assert.Contains("cannot wait for the image", (await bad.PresentWrongAsync(2)).Message);
+
         bad = await display.ShowSurfaceAsync(1);
         display.Card!.OnShow = static image =>
         {
@@ -346,6 +351,19 @@ public sealed class DisplayServiceTests
         Assert.AreEqual(new SurfaceSize(1920, 1080), (await app.WaitForAsync(static item => item.Resized is not null)).Resized);
         Assert.AreEqual(1920, (await FirstAsync(all.WatchScreensAsync())).Width);
         Assert.IsFalse(display.Card.IsDisposed);
+    }
+
+    [TestMethod]
+    public async Task DevicesThatDoNotAnswer_AreAskedAgain_AndThePictureStays()
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        await using TestSurface app = await display.ShowSurfaceAsync(1);
+        display.Devices.Fail();
+        await display.AdvanceAsync(TimeSpan.FromMilliseconds(100));
+        Assert.IsTrue(display.Log.Any(static line => line.Contains("The devices are gone.")));
+        display.Card!.Monitor = TestDisplay.Screen with { Width = 1920, Height = 1080 };
+        display.Devices.Change();
+        Assert.AreEqual(new SurfaceSize(1920, 1080), (await app.WaitForAsync(static item => item.Resized is not null)).Resized, "The surface is still the same.");
     }
 
     [TestMethod]

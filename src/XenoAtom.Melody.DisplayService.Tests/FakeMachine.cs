@@ -178,15 +178,33 @@ internal sealed class FakeInput : IInput
 internal sealed class FakeDevices : IDevices
 {
     private readonly Watched<DeviceEntry[]> _state = new([]);
+    private CancellationTokenSource _failure = new();
     private int _changes;
 
     internal void Change() => _state.Value = [new($"/devices/{++_changes}", "drm", null, null, null, null)];
 
+    /// <summary>Ends the stream, like a service that crashes.</summary>
+    internal void Fail() => Interlocked.Exchange(ref _failure, new CancellationTokenSource()).Cancel();
+
     public IAsyncEnumerable<DeviceEntry> ListAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
 
-    public IAsyncEnumerable<DeviceEntry[]> WatchAsync(string subsystem, CancellationToken cancellationToken)
+    public async IAsyncEnumerable<DeviceEntry[]> WatchAsync(string subsystem, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         Assert.AreEqual("drm", subsystem);
-        return _state.WatchAsync(cancellationToken);
+        CancellationToken failure = _failure.Token;
+        using var end = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, failure);
+        await using IAsyncEnumerator<DeviceEntry[]> states = _state.WatchAsync(end.Token).GetAsyncEnumerator(CancellationToken.None);
+        while (true)
+        {
+            try
+            {
+                if (!await states.MoveNextAsync()) yield break;
+            }
+            catch (OperationCanceledException) when (failure.IsCancellationRequested)
+            {
+                throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The devices are gone.");
+            }
+            yield return states.Current;
+        }
     }
 }

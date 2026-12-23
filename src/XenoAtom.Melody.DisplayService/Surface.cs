@@ -40,7 +40,7 @@ internal sealed class Surface(DisplayService display, int id, ServiceCaller owne
             _isAttaching = true;
             try
             {
-                foreach (AppImage image in accepted) await display.PrepareAsync(image, cancellationToken);
+                await display.PrepareAsync(accepted, cancellationToken);
             }
             finally
             {
@@ -84,6 +84,12 @@ internal sealed class Surface(DisplayService display, int id, ServiceCaller owne
             catch (InvalidOperationException exception)
             {
                 End(new JsonRpcException(JsonRpcErrorCodes.InvalidParams, exception.Message));
+                return;
+            }
+            catch (LinuxException exception)
+            {
+                // The images behind it would wait for ever.
+                End(new JsonRpcException(JsonRpcErrorCodes.Unavailable, $"The display cannot wait for the image {image}: {exception.Error}. Create the surface again."));
                 return;
             }
 

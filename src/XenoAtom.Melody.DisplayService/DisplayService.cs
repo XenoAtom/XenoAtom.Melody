@@ -157,16 +157,20 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         }
     }
 
-    /// <summary>For <see cref="Surface"/>: makes an image known to the card.</summary>
-    /// <exception cref="JsonRpcException">The display cannot show it.</exception>
-    internal async Task PrepareAsync(AppImage image, CancellationToken cancellationToken)
+    /// <summary>For <see cref="Surface"/>: makes the images of one call known to the card, which has to be the same one for all of them.</summary>
+    /// <exception cref="JsonRpcException">The display cannot show one of them.</exception>
+    internal async Task PrepareAsync(AppImage[] images, CancellationToken cancellationToken)
     {
-        if (image.Memory == ImageMemory.SharedMemory) return;
+        if (Array.TrueForAll(images, static image => image.Memory == ImageMemory.SharedMemory)) return;
         await _hasLooked.Task.WaitAsync(cancellationToken);
         DisplayCard card = _presenter.Card ?? throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "The machine has no screen, so the display only takes shared memory.");
-        string? reason = await AskAsync(card.PrepareAsync(image));
-        if (card != _presenter.Card) throw CreateCardChanged();
-        if (reason is not null) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, reason);
+        foreach (AppImage image in images)
+        {
+            if (image.Memory == ImageMemory.SharedMemory) continue;
+            string? reason = await AskAsync(card.PrepareAsync(image));
+            if (card != _presenter.Card) throw CreateCardChanged();
+            if (reason is not null) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, reason);
+        }
     }
 
     /// <summary>For <see cref="Surface"/>: waits until an image is finished.</summary>
@@ -246,7 +250,9 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     {
         OwnedFd? kept = _context.TakeDescriptor(CardName);
         DisplayCard? card = null;
-        await foreach (DeviceEntry[] _ in _devices.WatchAsync("drm", stopping))
+        await FollowAsync("devices", token => _devices.WatchAsync("drm", token), LookAsync, stopping);
+
+        async Task LookAsync(DeviceEntry[] devices)
         {
             DisplayCard? found = await _machine.FindCardAsync(card, kept);
             kept = null;
@@ -259,26 +265,37 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         }
     }
 
-    private async Task ReadInputAsync(CancellationToken stopping)
+    private Task ReadInputAsync(CancellationToken stopping)
+    {
+        return FollowAsync("keyboards and mice", _input.ReadEventsAsync, Handle, stopping, _router.ReleaseAll); // The next process of their service does not know which keys were down.
+
+        Task Handle(InputEvent happened)
+        {
+            _router.Handle(happened);
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>Reads what another service tells. When that service ends, it is asked again after a pause, and the picture stays meanwhile.</summary>
+    private async Task FollowAsync<T>(string what, Func<CancellationToken, IAsyncEnumerable<T>> read, Func<T, Task> handle, CancellationToken stopping, Action? onEnd = null)
     {
         TimeSpan pause = TimeSpan.FromMilliseconds(100);
         while (true)
         {
             try
             {
-                await foreach (InputEvent happened in _input.ReadEventsAsync(stopping))
+                await foreach (T value in read(stopping))
                 {
-                    _router.Handle(happened);
+                    await handle(value);
                     pause = TimeSpan.FromMilliseconds(100);
                 }
             }
             catch (JsonRpcException exception)
             {
-                Log.Warn($"The keyboards and mice do not answer: {exception.Message}");
+                Log.Warn($"The {what} do not answer: {exception.Message}");
             }
 
-            // The service of the input has ended. Its next process does not know which keys were down.
-            _router.ReleaseAll();
+            onEnd?.Invoke();
             await Task.Delay(pause, _context.Time, stopping);
             if (pause < TimeSpan.FromSeconds(10)) pause *= 2;
         }
