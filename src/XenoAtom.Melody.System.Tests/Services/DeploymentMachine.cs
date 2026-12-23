@@ -33,6 +33,7 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
     {
         Folders = folders;
         BootPlanResult image = BuildImage();
+        Image = new DeploymentPlan(image.Plan!, image.Policy!, null);
         Harness = new ManagerHarness(image.Plan!, new FixedRandom(0.5), image.Policy);
         Harness.Time.MoveToNext(uptime);
         _broker = new ConnectionBroker(Harness.Manager, _sockets, Harness.Time);
@@ -40,6 +41,9 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
     }
 
     internal DeploymentFolders Folders { get; }
+
+    /// <summary>Gets the plan of the image, without packages.</summary>
+    internal DeploymentPlan Image { get; }
 
     internal ManagerHarness Harness { get; }
 

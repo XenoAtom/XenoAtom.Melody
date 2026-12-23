@@ -7,12 +7,13 @@ using System.Text.Json;
 using XenoAtom.JsonRpc;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Packaging;
 using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>
-/// Replaces a service or System while the machine runs, and goes back when the new version does not work. It has no Linux call: <see cref="DeploymentStorage"/> has the files, and
+/// Replaces a service, the installed packages or System while the machine runs, and goes back when the new version does not work. It has no Linux call: <see cref="DeploymentStorage"/> has the files, and
 /// <see cref="IDeploymentMachine"/> the rest.
 /// </summary>
 /// <remarks>
@@ -49,7 +50,8 @@ internal sealed partial class DeploymentManager : IDeploy
     private readonly DeploymentStorage _storage;
     private readonly IDeploymentMachine _machine;
     private readonly TimeProvider _time;
-    private readonly DeploymentPlan _installed;
+    // The image with the installed packages.
+    private DeploymentPlan _installed;
 
     // The latest one at the end.
     private readonly List<Deployment> _deployments = [];
@@ -59,13 +61,14 @@ internal sealed partial class DeploymentManager : IDeploy
     private string? _updateDisk;
 
     /// <summary>Creates the object. On the loop, or before the loop has something to do.</summary>
-    /// <param name="manager">The services. Its plan has to be the one of the image.</param>
+    /// <param name="manager">The services. Its plan has to be the one of the image with the installed packages.</param>
     /// <param name="storage">The files.</param>
     /// <param name="machine">The rest of the machine.</param>
     /// <param name="generation">The generation of this System.</param>
     /// <param name="recordFolder">The folder of <see cref="DeploymentRecord"/>, <c>/run/melody</c>.</param>
     /// <param name="time">The clock. Its timestamps count from the start of the kernel, as those of the manager.</param>
-    internal DeploymentManager(ServiceManager manager, DeploymentStorage storage, IDeploymentMachine machine, string generation, string recordFolder, TimeProvider time)
+    /// <param name="packages">The installed packages, whose plan the manager has, or <see langword="null"/> when it has the plan of the image alone.</param>
+    internal DeploymentManager(ServiceManager manager, DeploymentStorage storage, IDeploymentMachine machine, string generation, string recordFolder, TimeProvider time, PackagePlan? packages = null)
     {
         _manager = manager;
         _storage = storage;
@@ -74,6 +77,7 @@ internal sealed partial class DeploymentManager : IDeploy
         _recordFolder = recordFolder;
         _time = time == TimeProvider.System ? manager.Loop.Time : time;
         _installed = Current;
+        Packages = packages is null ? PackagePlan.FromImage(_installed) : packages with { Installed = _installed };
         _record = DeploymentRecord.Read(recordFolder, Uptime);
         manager.Ready += OnReady;
         manager.Down += OnDown;
@@ -204,7 +208,7 @@ internal sealed partial class DeploymentManager : IDeploy
         {
             // The service may still wait for a change that does not come.
             Use(Current);
-            Log.Error(exception, $"Deployment {deployment.Number} of {deployment.Target} has failed in an unexpected way.");
+            Log.Error(exception, $"{deployment.Title} has failed in an unexpected way.");
             error = $"System has failed: {exception.Message}";
         }
 
@@ -214,13 +218,13 @@ internal sealed partial class DeploymentManager : IDeploy
         string? crashReport = null;
         if (deployment.Since is { } since)
         {
-            string component = deployment.Kind == DeploymentKind.Service ? deployment.Target : SystemContracts.Provider;
+            string component = deployment.Component ?? (deployment.Kind == DeploymentKind.Service ? deployment.Target : SystemContracts.Provider);
             messages = GetLatest(await AskAsync(token => _machine.GetMessagesAsync(component, since, token), []), deployment);
             if (error is not null) crashReport = await AskAsync(token => _machine.FindCrashReportAsync(component, since, token), null);
         }
 
-        if (error is null) Log.Info($"Deployment {deployment.Number} of {deployment.Target} is done.");
-        else Log.Warn($"Deployment {deployment.Number} of {deployment.Target} is undone: {error}");
+        if (error is null) Log.Info($"{deployment.Title} is done.");
+        else Log.Warn($"{deployment.Title} is undone: {error}");
         if (error?.Length > MaxErrorLength) error = $"{error.AsSpan(0, MaxErrorLength)}…";
 
         // First this one, because whoever sees the result can begin the next one.
@@ -254,7 +258,7 @@ internal sealed partial class DeploymentManager : IDeploy
     private void ThrowIfBusy()
     {
         if (_running is { } running)
-            throw new JsonRpcException(DeployErrorCodes.Busy, $"Deployment {running.Number} of {running.Target} by {running.Owner} runs. Wait until it has ended, which takes a minute at most, and try again.");
+            throw new JsonRpcException(DeployErrorCodes.Busy, $"{running.Title} by {running.Owner} runs. Wait until it has ended, which takes a minute at most, and try again.");
         if (_updateDisk is { } disk)
             throw new JsonRpcException(DeployErrorCodes.Busy, $"An update of the system from {disk} runs. The machine restarts when it has worked. Try again after that.");
     }
@@ -290,6 +294,21 @@ internal sealed partial class DeploymentManager : IDeploy
         internal readonly string Target = target;
         internal readonly string Owner = owner;
         internal readonly Watched<DeploymentState> State = new(new DeploymentState(number, kind, target, DeploymentResult.Running, CheckingStep, NeedsConfirmation: false, null, null, [], null, null));
+
+        /// <summary>The set of installed packages that it applies, or <see langword="null"/> for one service or a generation.</summary>
+        internal PackageSet? Set { get; init; }
+
+        /// <summary>The services that start with the new version: the target of a deployed service, the changed services of a set.</summary>
+        internal string[] Services { get; init; } = kind == DeploymentKind.Service ? [target] : [];
+
+        /// <summary>The services of a set that are not ready yet.</summary>
+        internal readonly HashSet<string> Starting = [];
+
+        /// <summary>The service whose messages and crash report come with the result, when it is not the target.</summary>
+        internal string? Component;
+
+        /// <summary>The name of the deployment for people.</summary>
+        internal string Title => Set is null ? $"Deployment {Number} of {Target}" : $"The change to the set {Number} of installed packages";
 
         /// <summary>The PC has reached the machine since the new version is ready.</summary>
         internal readonly TaskCompletionSource Confirmed = new();
