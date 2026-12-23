@@ -95,8 +95,11 @@ internal sealed class CrashReportStore
     }
 
     /// <summary>Writes a report durably, then removes the oldest ones over the limits.</summary>
+    /// <param name="name">The name from <see cref="Prepare"/>.</param>
+    /// <param name="report">The text.</param>
+    /// <param name="replace">Whether the report exists and gets a new text. After a power cut, it has the old or the new one.</param>
     /// <returns>The path of the report.</returns>
-    internal string Write(string name, string report)
+    internal string Write(string name, string report, bool replace = false)
     {
         string path = Path.Combine(_directory, name + ReportExtension);
         string partial = path + PartialExtension;
@@ -109,7 +112,7 @@ internal sealed class CrashReportStore
                 stream.Flush(flushToDisk: true);
             }
 
-            File.Move(partial, path);
+            File.Move(partial, path, replace);
         }
         catch
         {

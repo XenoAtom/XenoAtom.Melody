@@ -27,10 +27,22 @@ internal sealed class ElfCoreSummary
     // struct elf_prstatus of include/linux/elfcore.h: pr_pid, and pr_reg after elf_prstatus_common.
     private const int PrStatusPidOffset = 32, PrStatusRegistersOffset = 112;
 
+    // struct elf_prpsinfo: pr_uid, pr_fname and pr_psargs, the start of the command line.
+    private const int PrPsInfoSize = 136, PrPsInfoUidOffset = 16, PrPsInfoNameOffset = 40, PrPsInfoArgumentsOffset = 56;
+
     // The program headers come before the notes. The kernel dumps at most 65535 of them with a 16-bit count, and more with the
     // extended numbering. A process with more mappings than this gives a report without registers.
     private const ulong MaxNotesOffset = 8 * 1024 * 1024;
     private const int MaxNoteBytes = 1024 * 1024;
+
+    // Elf64_Nhdr, and "CORE" or "LINUX" padded to eight bytes.
+    private const int NoteHeaderSize = 20;
+
+    // Each thread has its registers, up to about 12 KiB with all extensions.
+    private const ulong MaxThreadNotes = 64 * 1024 * 1024;
+
+    // What Read has left of the notes, and of the note whose header it has read.
+    private ulong _remainingNotes, _remainingNote;
 
     // struct user_regs_struct of arch/x86/include/asm/user_64.h, with the usual names of the registers.
     private static readonly string[] X64Registers =
@@ -63,6 +75,15 @@ internal sealed class ElfCoreSummary
 
     /// <summary>Gets the ID of the thread that crashed, or 0.</summary>
     internal int ThreadId { get; private set; }
+
+    /// <summary>Gets the user ID of the process.</summary>
+    internal uint Uid { get; private set; }
+
+    /// <summary>Gets the name of the process, which it can change, or <see langword="null"/>.</summary>
+    internal string? Name { get; private set; }
+
+    /// <summary>Gets the first 80 bytes of the command line, or <see langword="null"/>.</summary>
+    internal string? Arguments { get; private set; }
 
     /// <summary>Gets the signal information, or <see langword="null"/>.</summary>
     internal SigInfo? Signal { get; private set; }
@@ -120,6 +141,32 @@ internal sealed class ElfCoreSummary
         return summary;
     }
 
+    /// <summary>Counts the threads of the process. It reads on after <see cref="Read"/>, through the registers of all threads, but not the memory of the process.</summary>
+    /// <param name="stream">The stream of <see cref="Read"/>, where that has left it. Call this once.</param>
+    /// <exception cref="InvalidDataException">The notes are not those of the kernel, or too many.</exception>
+    /// <exception cref="IOException">The stream ended too early or cannot be read.</exception>
+    internal int CountThreads(Stream stream)
+    {
+        if (_remainingNotes > MaxThreadNotes) throw new InvalidDataException("The core dump has too many notes to count its threads.");
+        int count = 1;
+        Span<byte> header = stackalloc byte[NoteHeaderSize];
+        while (true)
+        {
+            if (_remainingNote > _remainingNotes) throw new InvalidDataException("Invalid core dump note size.");
+            Skip(stream, (int)_remainingNote);
+            _remainingNotes -= _remainingNote;
+            _remainingNote = 0;
+            if (_remainingNotes == 0) return count;
+
+            if (_remainingNotes < NoteHeaderSize) throw new InvalidDataException("The core dump notes are truncated.");
+            stream.ReadExactly(header);
+            _remainingNotes -= NoteHeaderSize;
+            if (BinaryPrimitives.ReadUInt32LittleEndian(header) is not (> 4 and <= 8)) throw new InvalidDataException("Invalid core dump note name.");
+            _remainingNote = ((ulong)BinaryPrimitives.ReadUInt32LittleEndian(header[4..]) + 3) & ~3UL;
+            if (BinaryPrimitives.ReadUInt32LittleEndian(header[8..]) == NtPrStatus && header[12..].StartsWith("CORE\0"u8)) count++;
+        }
+    }
+
     /// <summary>Names the file and the offset in it of an address, or returns <see langword="null"/> when no file is mapped there.</summary>
     internal string? Locate(ulong address)
     {
@@ -142,7 +189,7 @@ internal sealed class ElfCoreSummary
         // write_note_info in fs/binfmt_elf.c: exactly these CORE notes precede the other regsets.
         // NT_FILE is optional. Never scan an unbounded note segment or skip a large unknown payload.
         ReadOnlySpan<uint> types = [NtPrStatus, NtPrPsInfo, NtSigInfo, NtAuxV, NtFile];
-        Span<byte> header = stackalloc byte[20]; // Elf64_Nhdr and "CORE\0" padded to four bytes
+        Span<byte> header = stackalloc byte[NoteHeaderSize];
         foreach (uint expected in types)
         {
             if (remaining == 0 && expected == NtFile) return;
@@ -150,9 +197,11 @@ internal sealed class ElfCoreSummary
             stream.ReadExactly(header);
             uint size = BinaryPrimitives.ReadUInt32LittleEndian(header[4..]);
             uint type = BinaryPrimitives.ReadUInt32LittleEndian(header[8..]);
-            if (expected == NtFile && type != NtFile) return;
             ulong padded = ((ulong)size + 3) & ~3UL;
             remaining -= (ulong)header.Length;
+            _remainingNotes = remaining;
+            _remainingNote = padded;
+            if (expected == NtFile && type != NtFile) return;
             if (type != expected || BinaryPrimitives.ReadUInt32LittleEndian(header) != 5 || !header[12..].StartsWith("CORE\0"u8) ||
                 padded > remaining || (type != NtFile && padded > MaxNoteBytes))
             {
@@ -162,7 +211,9 @@ internal sealed class ElfCoreSummary
             // The kernel can legitimately send a file list larger than our report budget.
             if (padded > MaxNoteBytes) return;
             remaining -= padded;
-            if (type is NtPrPsInfo or NtAuxV)
+            _remainingNotes = remaining;
+            _remainingNote = 0;
+            if (type == NtAuxV)
             {
                 Skip(stream, (int)padded);
                 continue;
@@ -175,6 +226,9 @@ internal sealed class ElfCoreSummary
             {
                 case NtPrStatus:
                     ReadThread(data);
+                    break;
+                case NtPrPsInfo:
+                    ReadProcess(data);
                     break;
                 case NtSigInfo:
                     if (!MemoryMarshal.TryRead(data, out SigInfo signal)) throw new InvalidDataException("Truncated signal information.");
@@ -202,6 +256,21 @@ internal sealed class ElfCoreSummary
         }
 
         Registers = registers;
+    }
+
+    private void ReadProcess(ReadOnlySpan<byte> info)
+    {
+        if (info.Length < PrPsInfoSize) throw new InvalidDataException("The process information of the core dump is too small.");
+        Uid = BinaryPrimitives.ReadUInt32LittleEndian(info[PrPsInfoUidOffset..]);
+        Name = ReadText(info[PrPsInfoNameOffset..PrPsInfoArgumentsOffset]);
+        Arguments = ReadText(info[PrPsInfoArgumentsOffset..PrPsInfoSize]);
+
+        static string? ReadText(ReadOnlySpan<byte> field)
+        {
+            int end = field.IndexOf((byte)0);
+            string text = Encoding.UTF8.GetString(end < 0 ? field : field[..end]).TrimEnd();
+            return text.Length == 0 ? null : text;
+        }
     }
 
     // fill_files_note of fs/binfmt_elf.c: count, page size, count times { start, end, offset in pages }, then the names.

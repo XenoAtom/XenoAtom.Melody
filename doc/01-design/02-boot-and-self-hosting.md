@@ -252,6 +252,29 @@ They are the feature `watchdog` of the initramfs. Without a watchdog, PID 1 logs
 - **Failures:** Boot continues if reporting cannot start. A failed dump does not prevent a short report. Files are flushed before publication. The kernel log and process dump writers can run at the same time, so each removes only its own interrupted `.partial` files.
 - **Reading:** `crashes` in the recovery console lists the reports, those of the kernel included, and shows the newest one even if the process dump listener could not start. Reports and dumps hold data of the process: [only root can read them](04-capabilities-and-security.md#spawn-confinement).
 
+### Crash Service
+
+The service `melody.crash` (`XenoAtom.Melody.CrashService`) replaces `CrashReporter`. It is ready, but the image does not start it yet. Clients read the reports with `ICrash`.
+
+A report has up to two parts, which become one file, whichever comes first:
+
+| Part | From | Content |
+| :--- | :--- | :--- |
+| .NET | The JSON file that .NET writes when it crashes. System gives it to the service with `AddFileAsync`. | The type of the exception, the C# stacks of all threads |
+| Dump | The kernel, over [the coredump socket](03-linux-uapi.md#core-dumps), or a file `core.<pid>` from the time before the service | Component, process, signal and address, registers of the crashed thread, mapped files |
+
+- **Native crashes have only the dump.** After a wrong memory access in native code (`SIGSEGV`), the crash reporter of .NET 11.0.1 crashes itself on musl. It leaves an empty `*.crashreport.json.tmp`, and the address in the dump is then the one in `libcoreclr.so`, not the first one. Exceptions, `Environment.FailFast` and `SIGABRT` give both parts.
+- **C# stacks are those of the threads at the end.** An exception that nobody catches after an `await` shows the method that waited, not the one that failed first.
+- **Joining:** Both parts have the same boot and process id, a time less than 5 minutes apart, and the same component. So a process id that is used again gives a new report. A file from before this boot is never joined.
+- **Waiting:** The crashed process stays until its report is on the disk, but at most 8 seconds. The kernel has 3 seconds to send the notes. The service never reads the memory of the process.
+- **Threads:** Each dump has a thread of its own, at most 16 at the same time. The loop only accepts connections, so a slow dump holds up neither other crashes nor clients.
+- **Restart:** System keeps the socket. A crash waits in its queue for the next process of the service. When the service itself crashes, it ends at once, because it is not dumpable.
+- **Trust:** The kernel says who crashed: it gives the cgroup of the process. The JSON file and the names in a dump come from the process. The service reads at most 256 KiB of JSON, 16 levels deep, and keeps what is readable of a damaged file. Control characters and line breaks in it become spaces.
+- **Limits:** As in the table above: 5 crashes per component in 60 seconds, 5 reports per component and 50 in total. The two parts of a crash count once.
+- **Disk errors:** Up to 16 reports of dumps stay in memory. The service writes them again each minute and when it stops. `AddFileAsync` fails instead, so that System keeps the file.
+- **Crashes of the kernel:** The service copies the records of [`pstore`](#failures-of-pid-1) when it starts, the latest 5. Only `BootConfirmedAsync` erases them, and only when their reports are on the disk.
+- **Files:** `<number>-<component>-<pid>.txt` in the state directory. The first line is what `ListAsync` shows, in JSON.
+
 ## Two Copies of the System
 
 A disk that a machine starts from has two copies of the system, A and B. An update writes the copy that does not run, and the machine tries it once. Only a copy that has worked becomes the default.
