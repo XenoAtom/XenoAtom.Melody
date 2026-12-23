@@ -5,7 +5,9 @@
 using System.Runtime.CompilerServices;
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
+using XenoAtom.Linux.FileSystem;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Packaging;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Services.Generated;
@@ -447,6 +449,30 @@ public sealed class ConnectionBrokerTests
     }
 
     [TestMethod]
+    public async Task ContractOfSystem_TakesTheDescriptorsOfItsMethods()
+    {
+        await using var machine = new Machine(isReal: true);
+        var packages = new DescriptorPackages();
+        await machine.RunAsync(broker =>
+        {
+            broker.Provide<IPackages>(packages);
+            return 0;
+        });
+        JsonRpcContractInfo contract = JsonRpcContract<IPackages>.Info;
+        IPackages client = machine.Connect(CreateClient(new ContractRight(contract.Name, contract.Version, ["apply"])), contract.Name, contract.Version, ServicePlatform.GetMaxAttachments(contract)).GetClient<IPackages>();
+
+        using OwnedFd os = OpenNull(), kernel = OpenNull(), initramfs = OpenNull();
+        CopyProgress[] progress = await ReadAsync(client.WriteOtherCopyAsync("{}", null, os, kernel, initramfs)).WaitAsync(ManagerHarness.Timeout);
+        Assert.AreEqual("3 descriptors", progress.Single().Step);
+
+        static OwnedFd OpenNull()
+        {
+            OpenHow how = OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.CloExec);
+            return LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/dev/null"u8, in how).ThrowIfError("open /dev/null");
+        }
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public async Task Services_AreOfferedBySystem(bool isReal)
@@ -694,9 +720,9 @@ public sealed class ConnectionBrokerTests
         /// <summary>Gets or sets what happens before the generations are read from the disk.</summary>
         internal Action BeforeSearch { get; set; } = static () => { };
 
-        internal JsonRpcConnection Connect(BrokerClient client, string contract, int version)
+        internal JsonRpcConnection Connect(BrokerClient client, string contract, int version, int maxAttachments = 0)
         {
-            (IJsonRpcTransport own, OwnedFd end) = Sockets.CreatePair(_clients);
+            (IJsonRpcTransport own, OwnedFd end) = Sockets.CreatePair(_clients, maxAttachments);
             var connection = new JsonRpcConnection(own);
             lock (_connections) _connections.Add(connection);
             connection.Start();
@@ -763,5 +789,33 @@ public sealed class ConnectionBrokerTests
         public IAsyncEnumerable<LogEntry> FollowAsync(LogQuery query, CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task AddSourceAsync(LogSource source, OwnedFd socket, CancellationToken cancellationToken) => throw new NotSupportedException();
+    }
+
+    /// <summary>Counts the descriptors that System gets for the other copy, and offers nothing else.</summary>
+    private sealed class DescriptorPackages : IPackages
+    {
+        public Task<PackagesInfo> GetInfoAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<PackageSetCheck> CheckAsync(PackageSet set, string? package, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public IAsyncEnumerable<DeploymentState> ApplyAsync(PackageSet set, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task DeleteStateAsync(string package, int user, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task<SystemVersions> GetCopiesAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public async IAsyncEnumerable<CopyProgress> WriteOtherCopyAsync(string imageJson, string? signature, OwnedFd os, OwnedFd kernel, OwnedFd initramfs, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            int count = new[] { os, kernel, initramfs }.Count(static descriptor => !descriptor.IsClosed);
+            os.Dispose();
+            kernel.Dispose();
+            initramfs.Dispose();
+            await Task.Yield();
+            yield return new CopyProgress($"{count} descriptors", 100);
+        }
+
+        public Task TryOtherCopyAsync(bool waitForPc, CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public Task ConfirmAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 }
