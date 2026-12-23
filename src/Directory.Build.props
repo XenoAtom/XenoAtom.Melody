@@ -1,4 +1,12 @@
-<Project>
+<Project TreatAsLocalProperty="IsTestProject">
+  <!--
+    dotnet-releaser builds a test project with the global property IsTestProject, which adds its test logger. MSBuild hands a global property on to the projects that a project
+    references, so the logger would also get into what these are packed and published with: the tests of the SDK do this after the build.
+    This is not needed any more when dotnet-releaser gives the property to the test project alone.
+  -->
+  <PropertyGroup Condition="'$(IsTestProject)' == 'true' and !$(MSBuildProjectName.EndsWith('Tests'))">
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
   <!-- As in XenoAtom.Melody.Sdk/Sdk/Sdk.props: a value at this place is for all projects. -->
   <PropertyGroup>
     <JsonRpcArtifactsPath>$(ArtifactsPath)</JsonRpcArtifactsPath>
