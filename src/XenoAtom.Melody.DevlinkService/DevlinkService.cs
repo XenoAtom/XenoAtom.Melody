@@ -97,14 +97,14 @@ internal sealed class DevlinkService(ServiceContext context, IDeploy? deploy, IN
 
     public Task AddPcAsync(string name, string key, CancellationToken cancellationToken) => Task.Run(() =>
     {
-        if (GetPcs().Add(name, key)) context.Log.Info($"The PC '{name}' with the key {key[..12]}\u2026 gets in now.");
+        if (GetPcs().Add(name, key)) context.Log.Info($"The PC '{name}' gets in now. Its key begins with {key[..12]}.");
     }, cancellationToken);
 
     public Task RemovePcAsync(string name, CancellationToken cancellationToken) => Task.Run(() =>
     {
         string key = GetPcs().Remove(name);
         _sessions.Abort(key);
-        context.Log.Info($"The PC '{name}' with the key {key[..12]}\u2026 does not get in any more.");
+        context.Log.Info($"The PC '{name}' does not get in any more. Its key begins with {key[..12]}.");
     }, cancellationToken);
 
     /// <summary>Opens a tunnel. The server calls it on the thread pool.</summary>

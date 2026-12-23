@@ -400,15 +400,10 @@ public static class Program
                         logger,
                         cancellationToken).ConfigureAwait(false);
 
-                    if (exitCode == 0 && !usbTestQemu)
+                    // For a stick with a pairing, 'melody usb' says what to do.
+                    if (exitCode == 0 && !usbTestQemu && pairing is null)
                     {
                         var imgPath = MelodyDevOrchestrator.ResolveUefiDiskPath(usbOptions, forBuild: false);
-                        if (pairing is not null)
-                        {
-                            ctx.Out.WriteLine($"The image of the stick for {pairing.Name}, with its private key: {imgPath}");
-                            return 0;
-                        }
-
                         ctx.Out.WriteLine();
                         ctx.Out.WriteLine($"Flashable bare-metal UEFI USB image ready: {imgPath}");
                         ctx.Out.WriteLine("  - Windows: Rufus (DD Image mode) or BalenaEtcher -> select your USB drive.");
