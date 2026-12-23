@@ -77,17 +77,20 @@ public sealed class DisplayServiceTests
         await using TestSurface behind = await display.ShowSurfaceAsync(1), front = await display.ShowSurfaceAsync(2);
         await display.Card.NextAsync();
         await display.Card.NextAsync();
-        behind.TakeAll();
+        Assert.AreEqual(new SurfaceEvent(HasFocus: false), await behind.NextAsync());
         await behind.Surface.PresentAsync(2, null);
         await behind.Surface.PresentAsync(3, null);
         await front.Surface.PresentAsync(2, null);
         Assert.AreEqual((2u, 2), await display.Card.NextAsync());
         Assert.IsFalse(display.Card.HasNext);
-        Assert.IsFalse(behind.TakeAll().Any(static item => item.FreeImage is not null || item.Shown is not null));
 
         // A picture of it shows the newest image, although no screen has shown it.
         using OwnedFd _ = (await display.OpenForCapture().CaptureAsync(1)).Pixels;
         Assert.AreEqual(3, (await display.OpenForCapture().CaptureAsync(1)).Stride, "The fake card returns the number of the image here.");
+
+        // The events of a surface are in order, so this one shows that nothing came before it.
+        await front.DisposeAsync();
+        Assert.AreEqual(new SurfaceEvent(HasFocus: true), await behind.NextAsync());
     }
 
     [TestMethod]
@@ -95,26 +98,26 @@ public sealed class DisplayServiceTests
     {
         await using TestDisplay display = await TestDisplay.StartAsync();
         await using TestSurface one = await display.ShowSurfaceAsync(1), two = await display.ShowSurfaceAsync(2);
-        one.TakeAll();
+        Assert.AreEqual(new SurfaceEvent(HasFocus: false), await one.NextAsync());
         InputEvent down = Key("A", KeyA, isDown: true, text: "a"), up = Key("A", KeyA, isDown: false);
         await display.Input.SendAsync(down, down with { Key = down.Key! with { IsRepeat = true } });
         Assert.AreEqual(down.Key, (await two.WaitForAsync(static item => item.Key is not null)).Key);
         Assert.IsTrue((await two.NextAsync()).Key!.IsRepeat);
 
-        // The key goes up when the other one is in front, which never saw it go down.
+        // The key goes up when the other one is in front, which never saw it go down. The next key that it gets goes down again.
         await display.Input.SendAsync(Key(KeyNames.Tab, KeyTab, isDown: true, KeyModifiers.Alt), Key(KeyNames.Tab, KeyTab, isDown: false, KeyModifiers.Alt), down with { Key = down.Key! with { IsRepeat = true } }, up);
         Assert.AreEqual(new SurfaceEvent(HasFocus: true), await one.NextAsync());
-        await one.SettleAsync(display.Input);
-        Assert.IsEmpty(one.TakeAll());
         await display.Input.SendAsync(down, up);
         Assert.AreEqual(down.Key, (await one.NextAsync()).Key);
         Assert.AreEqual(up.Key, (await one.NextAsync()).Key);
 
         await display.Input.SendAsync(Key("F4", KeyF4, isDown: true, KeyModifiers.Alt), Key("F4", KeyF4, isDown: false, KeyModifiers.Alt));
         Assert.AreEqual(new SurfaceEvent(CloseRequested: true), await one.NextAsync());
-        await one.SettleAsync(display.Input);
-        SurfaceEvent[] seen = two.TakeAll();
-        CollectionAssert.AreEqual(new[] { new SurfaceEvent(HasFocus: false) }, seen, "The app behind has seen a key.");
+
+        // The app behind sees that it loses the focus and gets it again, and no key between them.
+        await one.DisposeAsync();
+        Assert.AreEqual(new SurfaceEvent(HasFocus: false), await two.NextAsync());
+        Assert.AreEqual(new SurfaceEvent(HasFocus: true), await two.NextAsync());
     }
 
     [TestMethod]
@@ -228,7 +231,6 @@ public sealed class DisplayServiceTests
         Assert.AreEqual("The GPU does not finish.", (await bad.PresentWrongAsync(3)).Message);
 
         // The numbers of images that were replaced are no error, because the message can be on its way.
-        good.TakeAll();
         Assert.AreEqual(4, await good.AttachAsync());
         await good.Surface.PresentAsync(1, null);
         await good.Surface.PresentAsync(4, null);
@@ -291,6 +293,7 @@ public sealed class DisplayServiceTests
         await two.WaitForEndAsync();
 
         // The app that was behind comes first. It gets neither the screen nor the keys.
+        await display.OpenForCapture().GetFormatsAsync();
         one = await display.CreateSurfaceAsync(1);
         await one.AttachAsync();
         await one.Surface.PresentAsync(1, null);
@@ -299,8 +302,10 @@ public sealed class DisplayServiceTests
         Assert.IsFalse(display.Card!.HasNext, "The old picture has to stay.");
         two = await display.ShowSurfaceAsync(2);
         Assert.AreEqual((2u, 1), await display.Card.NextAsync());
-        await two.SettleAsync(display.Input);
-        CollectionAssert.AreEqual(new[] { new SurfaceEvent(Resized: new SurfaceSize(640, 480)), new SurfaceEvent(HasFocus: false) }, one.TakeAll());
+        await two.DisposeAsync();
+        Assert.AreEqual(new SurfaceEvent(Resized: new SurfaceSize(640, 480)), await one.NextAsync());
+        Assert.AreEqual(new SurfaceEvent(HasFocus: false), await one.NextAsync());
+        Assert.AreEqual(new SurfaceEvent(HasFocus: true), await one.NextAsync());
     }
 
     [TestMethod]
