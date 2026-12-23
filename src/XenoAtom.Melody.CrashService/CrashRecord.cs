@@ -17,7 +17,8 @@ namespace XenoAtom.Melody.CrashService;
 /// <param name="Parts">What the report consists of.</param>
 /// <param name="Exception">See <see cref="CrashInfo.Exception"/>, but whole.</param>
 /// <param name="Method">See <see cref="CrashInfo.Method"/>, but whole.</param>
-internal sealed record CrashRecord(DateTimeOffset Time, Guid Boot, string Component, int ProcessId, string Signal, CrashParts Parts, string? Exception = null, string? Method = null)
+/// <param name="RuntimeTime">The time of the report of .NET, when <paramref name="Time"/> is the one of the dump.</param>
+internal sealed record CrashRecord(DateTimeOffset Time, Guid Boot, string Component, int ProcessId, string Signal, CrashParts Parts, string? Exception = null, string? Method = null, DateTimeOffset? RuntimeTime = null)
 {
     /// <summary>The most bytes of <see cref="Exception"/> and of <see cref="Method"/> in a <see cref="CrashInfo"/>, so that 50 of them fit into one message.</summary>
     internal const int MaxTextBytes = 380;
@@ -31,29 +32,46 @@ internal sealed record CrashRecord(DateTimeOffset Time, Guid Boot, string Compon
     internal CrashInfo ToInfo(string id) =>
         new(id, Time, Boot, Component, ProcessId, Signal, Exception is null ? null : JsonTextLimit.Cut(Exception, MaxTextBytes), Method is null ? null : JsonTextLimit.Cut(Method, MaxTextBytes));
 
-    /// <summary>Tells whether both together are a whole report.</summary>
+    /// <summary>Tells whether this belongs into the report of the other one: both together are a whole report, or the other one is only a signal.</summary>
     internal bool IsOtherPartOf(CrashRecord other) =>
-        (Parts ^ other.Parts) == (CrashParts.Runtime | CrashParts.Dump) && IsOfSameCrash(other);
+        ((Parts ^ other.Parts) == (CrashParts.Runtime | CrashParts.Dump) || (Parts != CrashParts.Exit && other.Parts == CrashParts.Exit)) && IsOfSameCrash(other);
 
-    /// <summary>Tells whether both are of the same crash.</summary>
-    internal bool IsOfSameCrash(CrashRecord other) =>
-        Boot == other.Boot && Boot != Guid.Empty && ProcessId == other.ProcessId &&
-        (Component == other.Component || Component == CrashReport.UnknownComponent || other.Component == CrashReport.UnknownComponent) &&
-        (Time - other.Time).Duration() <= MaxTimeBetweenParts;
+    /// <summary>
+    /// Tells whether this crash already has a part. System gives a file again when it got no answer, also after a restart of the machine: nobody knows the boot of the file then, but its time is the same.
+    /// </summary>
+    internal bool Includes(CrashRecord part) => part.Parts switch
+    {
+        CrashParts.Exit => IsOfSameCrash(part),
+        CrashParts.Dump => Parts.HasFlag(CrashParts.Dump) && IsOfSameProcess(part) && Time == part.Time,
+        CrashParts.Runtime => Parts.HasFlag(CrashParts.Runtime) && IsOfSameProcess(part) && (RuntimeTime ?? Time) == part.Time,
+        _ => false,
+    };
 
-    /// <summary>Puts the two parts of a crash together: the C# stacks, then what the kernel says.</summary>
+    private bool IsOfSameCrash(CrashRecord other) =>
+        Boot == other.Boot && Boot != Guid.Empty && IsOfSameProcess(other) && (Time - other.Time).Duration() <= MaxTimeBetweenParts;
+
+    private bool IsOfSameProcess(CrashRecord other) =>
+        ProcessId == other.ProcessId && (Component == other.Component || Component == CrashReport.UnknownComponent || other.Component == CrashReport.UnknownComponent);
+
+    /// <summary>Puts the two parts of a crash together: the C# stacks, then what the kernel says. Of one that is only a signal, no text stays.</summary>
     internal static (CrashRecord Record, string Text) Join(CrashRecord record, string text, CrashRecord other, string otherText)
     {
+        if (other.Parts == CrashParts.Exit) return (record.CompleteWith(other), text);
         (CrashRecord runtime, string runtimeText, CrashRecord dump, string dumpText) = record.Parts == CrashParts.Runtime ? (record, text, other, otherText) : (other, otherText, record, text);
-        return (dump with
+        return (dump.CompleteWith(runtime) with
         {
-            Component = dump.Component == CrashReport.UnknownComponent ? runtime.Component : dump.Component,
-            Signal = dump.Signal == RuntimeReport.UnknownSignal ? runtime.Signal : dump.Signal,
             Parts = CrashParts.Runtime | CrashParts.Dump,
             Exception = runtime.Exception,
             Method = runtime.Method,
+            RuntimeTime = runtime.Time,
         }, $"{runtimeText}\n{dumpText}");
     }
+
+    private CrashRecord CompleteWith(CrashRecord other) => this with
+    {
+        Component = Component == CrashReport.UnknownComponent ? other.Component : Component,
+        Signal = Signal == RuntimeReport.UnknownSignal ? other.Signal : Signal,
+    };
 }
 
 /// <summary>The parts of a report.</summary>

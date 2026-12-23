@@ -11,7 +11,7 @@ using XenoAtom.Melody.Diagnostics;
 namespace XenoAtom.Melody.CrashService;
 
 /// <summary>
-/// Receives the dump of a process from the kernel. The process waits until its report is on the disk, or until <see cref="ReleaseTimeout"/>, whatever fails.
+/// Receives the dump of a process from the kernel. The process waits until its report is on the disk, or until <see cref="ReleaseTimeout"/> or <see cref="SystemReleaseTimeout"/>, whatever fails.
 /// </summary>
 internal sealed class CrashReceiver(CrashMachine machine, CrashStore store, CrashRateLimit limit, TimeProvider time)
 {
@@ -27,6 +27,12 @@ internal sealed class CrashReceiver(CrashMachine machine, CrashStore store, Cras
     /// Gets the longest time that a crashed process waits. It is less than the 10 seconds after which System kills a process that it has aborted: the report is then still that of the crash.
     /// </summary>
     internal static TimeSpan ReleaseTimeout { get; set; } = TimeSpan.FromSeconds(8);
+
+    /// <summary>
+    /// Gets the longest time that System waits after its dump was read. When System ends, the kernel kills this service too, and a report that still waits for the disk is lost. PID 1 would end
+    /// a System that is silent for 30 seconds.
+    /// </summary>
+    internal static TimeSpan SystemReleaseTimeout { get; set; } = TimeSpan.FromSeconds(20);
 
     /// <summary>Receives a dump on a new thread.</summary>
     /// <param name="connection">The connection of the kernel. The receiver closes it in every case.</param>
@@ -67,6 +73,7 @@ internal sealed class CrashReceiver(CrashMachine machine, CrashStore store, Cras
             using (connection)
             {
                 if (ReadDump(connection, start) is not { } report) return;
+                if (report.Component == KernelMessage.SystemComponent) release.Change(SystemReleaseTimeout, Timeout.InfiniteTimeSpan);
                 CrashRecord record = CreateRecord(report, machine.BootId);
                 string id = store.Add(record, report.Format(), keepUnsaved: true)!.Id;
                 Log.Error($"{report.Summarize()} Report: {id}");
