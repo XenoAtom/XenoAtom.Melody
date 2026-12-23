@@ -117,6 +117,8 @@ public enum LinuxSyscallId
     Fdatasync,
     /// <summary><c>syncfs</c></summary>
     SyncFs,
+    /// <summary><c>fadvise64</c></summary>
+    Fadvise64,
     /// <summary><c>ftruncate</c></summary>
     Ftruncate,
     /// <summary><c>getdents64</c></summary>
@@ -481,6 +483,8 @@ public static class SyscallNumbers
         public const int GetTid = 186;
         /// <summary><c>__NR_getdents64</c></summary>
         public const int GetDents64 = 217;
+        /// <summary><c>__NR_fadvise64</c></summary>
+        public const int Fadvise64 = 221;
         /// <summary><c>__NR_clock_settime</c></summary>
         public const int ClockSetTime = 227;
         /// <summary><c>__NR_exit_group</c></summary>
@@ -832,6 +836,8 @@ public static class SyscallNumbers
         public const int Clone = 220;
         /// <summary><c>__NR_mmap</c></summary>
         public const int Mmap = 222;
+        /// <summary><c>__NR_fadvise64</c></summary>
+        public const int Fadvise64 = 223;
         /// <summary><c>__NR_swapon</c></summary>
         public const int SwapOn = 224;
         /// <summary><c>__NR_swapoff</c></summary>
@@ -1020,6 +1026,7 @@ public static class SyscallNumbers
         LinuxSyscallId.Fsync => X64.Fsync,
         LinuxSyscallId.Fdatasync => X64.Fdatasync,
         LinuxSyscallId.SyncFs => X64.SyncFs,
+        LinuxSyscallId.Fadvise64 => X64.Fadvise64,
         LinuxSyscallId.Ftruncate => X64.Ftruncate,
         LinuxSyscallId.GetDents64 => X64.GetDents64,
         LinuxSyscallId.Chdir => X64.Chdir,
@@ -1177,6 +1184,7 @@ public static class SyscallNumbers
         LinuxSyscallId.Fsync => Arm64.Fsync,
         LinuxSyscallId.Fdatasync => Arm64.Fdatasync,
         LinuxSyscallId.SyncFs => Arm64.SyncFs,
+        LinuxSyscallId.Fadvise64 => Arm64.Fadvise64,
         LinuxSyscallId.Ftruncate => Arm64.Ftruncate,
         LinuxSyscallId.GetDents64 => Arm64.GetDents64,
         LinuxSyscallId.Chdir => Arm64.Chdir,

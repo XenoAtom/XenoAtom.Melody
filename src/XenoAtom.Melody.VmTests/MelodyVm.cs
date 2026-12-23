@@ -7,6 +7,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using XenoAtom.Melody.Builder.Dev;
+using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Qmp;
 using XenoAtom.Qmp.McpServer;
@@ -36,6 +37,7 @@ public sealed class MelodyVm : IAsyncDisposable
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan AnswerTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan UpdateTimeout = TimeSpan.FromMinutes(2);
 
     private readonly VmTestFolder _testFolder;
     private readonly QemuRunner _runner;
@@ -98,12 +100,16 @@ public sealed class MelodyVm : IAsyncDisposable
     /// <returns>The machine. Its kernel has just started.</returns>
     /// <remarks>A test ends its machine before it starts the next one. Tests that hold one and wait for another could wait for each other.</remarks>
     /// <exception cref="InvalidOperationException">QEMU ended at once, or a machine of this test still runs.</exception>
+    /// <exception cref="ArgumentException">A start with UEFI has no disk, or an image that is not on the disk.</exception>
     public static async Task<MelodyVm> StartAsync(VmOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (options.Firmware == VmFirmware.Uefi && (options.Disk is null || options.Image is not null))
+            throw new ArgumentException("With UEFI, the machine starts what is on its disk. Create the disk with the image.", nameof(options));
         var testFolder = VmTestFolder.Current;
         if (testFolder.HasRunningVm) throw new InvalidOperationException("A machine of this test still runs. End it before you start another one.");
         var image = options.Image ?? await VmImage.Default;
+        if (options.Firmware == VmFirmware.Uefi) await options.Disk!.SetMachineArgumentsAsync(options.KernelArguments);
 
         await VmRun.Current.Slots.WaitAsync(testFolder.CancellationToken);
         try
@@ -159,6 +165,22 @@ public sealed class MelodyVm : IAsyncDisposable
     }
 
     /// <summary>
+    /// Has System write the copy of the system that does not run, from <see cref="VmOptions.SecondDisk"/>. After a success, the machine
+    /// restarts to try it once.
+    /// </summary>
+    /// <param name="extraArguments">Kernel parameters for the new copy, or <see langword="null"/>.</param>
+    /// <returns>The answer of System.</returns>
+    /// <exception cref="OperationCanceledException">System did not answer.</exception>
+    /// <exception cref="AssertFailedException">QEMU ended. The message has the last lines of the console.</exception>
+    public async Task<GuestUpdateResult> UpdateAsync(string? extraArguments = null)
+    {
+        using var timeout = CreateTimeout(UpdateTimeout * _timeoutFactor);
+        var stream = await ConnectAsync(DevChannelEndpoint, timeout.Token);
+        await using var client = new MelodyGuestChannelClient(stream);
+        return await client.UpdateAsync("/dev/vdb", extraArguments, timeout.Token);
+    }
+
+    /// <summary>
     /// Takes a picture of the screen.
     /// </summary>
     /// <returns>The picture, in the folder of the test.</returns>
@@ -208,22 +230,36 @@ public sealed class MelodyVm : IAsyncDisposable
     {
         for (var attempt = 1; ; attempt++)
         {
+            var isUefi = options.Firmware == VmFirmware.Uefi;
+            var directFirmware = options.Firmware == VmFirmware.DirectWithVariables
+                ? QemuFirmwareLocator.FindFirmware(TargetArchitecture.X64, QemuProfileOptions.DetectCurrentHostPlatform(), QemuProfileBuilder.FindQemuExecutable(TargetArchitecture.X64))
+                    ?? throw new InvalidOperationException("QEMU has no UEFI firmware here.")
+                : null;
             var folder = testFolder.NewVmFolder();
             var ports = options.FindPorts(3);
             var devOptions = VmRun.Current.CreateOptions(Path.GetDirectoryName(image.Files.KernelPath)!);
             devOptions.VmStateDirectory = folder;
             devOptions.DiskImagePath = options.Disk?.Path;
-            devOptions.ExtraKernelArguments = string.Join(' ', options.KernelArguments);
+            devOptions.UseUefiDiskBoot = isUefi;
+            if (!isUefi) devOptions.ExtraKernelArguments = string.Join(' ', options.KernelArguments);
             devOptions.MemoryMiB = options.MemoryMiB;
             devOptions.CpuCount = options.CpuCount;
             (devOptions.QmpPort, devOptions.SerialPort, devOptions.DevChannelPort) = (ports[0], ports[1], ports[2]);
 
             var reason = new StringWriter();
-            var launch = await MelodyDevOrchestrator.PrepareLaunchAsync(devOptions, image.Files, TextWriter.Null, reason, VmRun.Log, testFolder.CancellationToken)
-                ?? throw new InvalidOperationException(reason.ToString());
+            var files = isUefi ? image.Files with { UefiDiskPath = options.Disk!.Path } : image.Files;
+            var launch = await MelodyDevOrchestrator.PrepareLaunchAsync(devOptions, files, TextWriter.Null, reason, VmRun.Log, testFolder.CancellationToken, profile =>
+            {
+                if (options.Disk is { } disk) profile.DiskImageFormat = disk.Format;
+                if (options.SecondDisk is { } secondDisk) (profile.SecondDiskImagePath, profile.SecondDiskImageFormat) = (secondDisk.Path, secondDisk.Format);
+                if (isUefi) profile.FirmwareVarsPath = options.Disk!.FirmwareVarsPath;
+                if (directFirmware is not null) (profile.FirmwareCodePath, profile.FirmwareVarsPath) = (directFirmware.CodePath, QemuFirmwareLocator.GetVmVarsPath(profile.VmStateDirectory!));
+            }) ?? throw new InvalidOperationException(reason.ToString());
 
+            // The runner starts with new variables each time. Those of a disk survive the end of QEMU, as its content.
+            if (isUefi) options.Disk!.PrepareFirmware(launch.Firmware!);
             var errors = new StringBuilder();
-            var runner = new QemuRunner(launch.Plan) { FirmwareTemplate = launch.Firmware };
+            var runner = new QemuRunner(launch.Plan) { FirmwareTemplate = directFirmware };
             try
             {
                 runner.Start(onStandardError: line => { lock (errors) errors.AppendLine(line); });

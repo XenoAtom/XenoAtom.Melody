@@ -8,6 +8,7 @@ using XenoAtom.Logging;
 using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody.Bootstrap;
 
@@ -33,6 +34,15 @@ public sealed class BootstrapControllerOptions
     /// <summary>Gets or sets how often the kernel log is copied while PID 1 waits and Stage 2 does not store it.</summary>
     public TimeSpan KernelLogCopyInterval { get; set; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>Gets or sets how long Stage 2 has to run until its earlier failures do not count any more.</summary>
+    public TimeSpan HealthyAfter { get; set; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// Gets or sets how long PID 1 feeds the watchdog while it stops Stage 2. All steps of a stop together take less, so after this
+    /// time the kernel does not end a process, and only a reset of the machine helps.
+    /// </summary>
+    public TimeSpan StopTimeout { get; set; } = TimeSpan.FromSeconds(60);
+
     /// <summary>
     /// Gets or sets the shutdown command executed when <see cref="BootstrapController.RequestShutdown"/> is triggered
     /// without an explicit command (defaults to <see cref="RebootCommand.PowerOff"/>).
@@ -50,6 +60,12 @@ public sealed class BootstrapController
 {
     /// <summary>Exit code returned by Stage 2 (<c>XenoAtom.Melody.System</c>) to request an in-place live rebuild without crash rollback.</summary>
     public const int RebuildRequestedExitCode = 75;
+
+    /// <summary>Exit code returned by Stage 2 (<c>XenoAtom.Melody.System</c>) to request a restart of the machine, for example after an update.</summary>
+    public const int MachineRestartRequestedExitCode = 76;
+
+    // How often a wait of PID 1 tells the watchdog that it goes on.
+    private static readonly TimeSpan WaitInterval = TimeSpan.FromSeconds(1);
 
     // Boots in a row that ended with a kernel panic before the recovery console replaces another attempt.
     private const int MaxFailedBoots = 2;
@@ -70,6 +86,9 @@ public sealed class BootstrapController
     private DeviceManagerReport? _deviceManagerReport;
     private bool _rootEntered;
     private bool _crashLoopReported;
+    private bool _imageConfirmed;
+    // The copy of the system has to prove that it works. Until then, any problem ends this boot, and the other copy starts.
+    private bool _onTrial;
     private volatile int _shutdownRequested;
     private RebootCommand _requestedShutdownCommand;
     private string? _activeGenerationId;
@@ -101,6 +120,7 @@ public sealed class BootstrapController
         _consoleOutput = consoleOutput;
         _options = options ?? new BootstrapControllerOptions();
         _requestedShutdownCommand = _options.DefaultShutdownCommand;
+        _onTrial = config.Copy?.Reason == BootCopyReason.Trial;
     }
 
     /// <summary>Gets the currently running Stage 2 generation ID, if any.</summary>
@@ -135,6 +155,13 @@ public sealed class BootstrapController
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
         try { return await RunCoreAsync(lifetime.Token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return 0; }
+        catch (Exception ex) when (_onTrial)
+        {
+            // Without a restart, PID 1 would wait for somebody for ever.
+            BootstrapLog.Error(BootEvents.Fatal, ex, "PID 1 cannot continue.");
+            LeaveTrial(ex.Message);
+            return 1;
+        }
         finally
         {
             ReapOrphans();
@@ -152,6 +179,7 @@ public sealed class BootstrapController
         bool recoveryAsked = _config.StartInRecovery;
         while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
         {
+            _platform.FeedWatchdog();
             if (!storageOk)
             {
                 storageOk = MountSystem();
@@ -195,6 +223,8 @@ public sealed class BootstrapController
 
             if (decision.EnterRecovery || decision.GenerationId is null || decision.GenerationDirectory is null)
             {
+                if (!recoveryAsked && LeaveTrial(decision.Reason)) break;
+
                 // Whatever opened the console, who asked for it has seen it.
                 recoveryAsked = false;
                 RecoveryAction action = await EnterRecoveryConsoleAsync(decision.Reason, cancellationToken).ConfigureAwait(false);
@@ -224,6 +254,7 @@ public sealed class BootstrapController
                 }
 
                 if (action is RecoveryAction.Installed or RecoveryAction.GenerationSelected) prepareGeneration = false;
+                if (action == RecoveryAction.RetryLaunch && storageOk) ForgetFailures();
 
                 continue;
             }
@@ -234,9 +265,63 @@ public sealed class BootstrapController
         return 0;
     }
 
-    // A machine that restarts by itself after each failure would never show what is wrong.
+    // A copy on trial neither tries again nor waits for somebody: the boot loader starts the other one after any reset.
+    private bool LeaveTrial(string reason)
+    {
+        if (!_onTrial) return false;
+        _onTrial = false;
+        SupervisorLog.Error(BootEvents.TrialFailed, $"Copy {_config.Copy!.Letter} of the system failed its trial: {reason} Restarting with the other copy.");
+        try
+        {
+            _platform.MountStorageForLog(_config);
+        }
+        catch (Exception ex)
+        {
+            SupervisorLog.Error(ex, "The log of this boot cannot be stored.");
+        }
+
+        RequestShutdown(RebootCommand.Restart);
+        return true;
+    }
+
+    // Tells in the log why this copy of the system runs, and how the last trial ended.
+    private void ReviewCopy()
+    {
+        if (_config.Copy is not { } copy) return;
+        char other = SystemDiskLayout.GetOtherCopy(copy.Letter);
+        switch (copy.Reason)
+        {
+            case BootCopyReason.Trial:
+                BootstrapLog.Info($"Copy {copy.Letter} of the system is on trial.");
+                return;
+            case BootCopyReason.Fallback:
+                BootstrapLog.Error($"Copy {other} of the system was ordered, but it cannot be started: its files are missing or damaged. Copy {copy.Letter} runs.");
+                break;
+            case BootCopyReason.Only:
+                BootstrapLog.Error($"Copy {other} of the system, the default one, cannot be started: its files are missing or damaged. Copy {copy.Letter} runs.");
+                break;
+            default:
+                BootstrapLog.Info($"Copy {copy.Letter} of the system runs.");
+                break;
+        }
+
+        string folder = _generationStore.RootDirectory;
+        if (SystemTrial.Load(folder) is not { Failed: false } trial) return;
+        if (trial.Copy == copy.Letter)
+        {
+            // It was confirmed, and the power went before the file was deleted.
+            if (copy.Reason == BootCopyReason.Default) SystemTrial.Delete(folder);
+            return;
+        }
+
+        SupervisorLog.Error(BootEvents.TrialFailed, $"Copy {trial.Copy} of the system, with generation '{trial.Generation ?? "unknown"}', did not pass its trial of {trial.Time.UtcDateTime:yyyy-MM-dd HH:mm:ss} UTC. Copy {copy.Letter} runs again.");
+        (trial with { Failed = true }).Save(folder);
+    }
+
+    // A machine that restarts by itself after each failure would never show what is wrong. A trial restarts only once, and it can be
+    // the way out: the failures before it are those of the other copy.
     private bool IsCrashLoop(int failedBoots) =>
-        !_crashLoopReported && _platform.PreviousCrashes.Count(static c => c.IsPanic) >= failedBoots;
+        !_crashLoopReported && !_onTrial && _platform.PreviousCrashes.Count(static c => c.IsPanic) >= failedBoots;
 
     // Only advance after each step succeeds. In particular a retry after the pivot must never
     // initialize devices or mount the OS image again from the new root.
@@ -287,6 +372,16 @@ public sealed class BootstrapController
             if (!wasEntered) BootstrapLog.Info(BootEvents.RootEntered, "Entered the read-only system root.");
             if (!_platform.MountPersistentStorage(_config)) return false;
             BootstrapLog.Info(BootEvents.StorageMounted, "Mounted /melody.");
+            try
+            {
+                ReviewCopy();
+            }
+            catch (Exception ex)
+            {
+                // Only the log is poorer. The storage works.
+                BootstrapLog.Error(ex, "The last trial of a copy of the system cannot be read or closed.");
+            }
+
             _platform.CopyKernelLog();
             return true;
         }
@@ -302,7 +397,7 @@ public sealed class BootstrapController
         string? sourceIdentity;
         try
         {
-            sourceIdentity = _platform.ComputeSourceIdentity(_config);
+            sourceIdentity = await ComputeSourceIdentityAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -339,7 +434,7 @@ public sealed class BootstrapController
         }
 
         BuildLog.Info($"Building managed OS generation '{sourceIdentity}' via isolated worker...");
-        BuildWorkerResult result = await WaitWithLogCopiesAsync(_platform.RunBuildAsync(sourceIdentity, cancellationToken)).ConfigureAwait(false);
+        BuildWorkerResult result = await WaitAsync(_platform.RunBuildAsync(sourceIdentity, cancellationToken)).ConfigureAwait(false);
         ReapOrphans();
 
         if (!result.Succeeded)
@@ -362,7 +457,7 @@ public sealed class BootstrapController
             Volatile.Write(ref _activeGenerationId, generationId);
             SupervisorLog.Info(BootEvents.SystemStarted, $"Spawned Stage 2 generation '{generationId}' (pid={process.Pid}); awaiting readiness within {_config.GraceSeconds}s.");
 
-            bool ready = await WaitWithLogCopiesAsync(process.WaitForReadinessAsync(_config.GracePeriod, cancellationToken)).ConfigureAwait(false);
+            bool ready = await WaitAsync(process.WaitForReadinessAsync(_config.GracePeriod, cancellationToken)).ConfigureAwait(false);
             ReapOrphans();
 
             if (!ready || process.TryPollExit(out _))
@@ -373,17 +468,27 @@ public sealed class BootstrapController
                     : $"Generation '{generationId}' timed out waiting for readiness heartbeat ({_config.GraceSeconds}s).";
 
                 SupervisorLog.Error(BootEvents.SystemFailed, reason);
-                _generationStore.RecordLaunchFailure(generationId, reason);
+                if (!LeaveTrial(reason)) _generationStore.RecordLaunchFailure(generationId, reason);
                 return;
             }
 
             _generationStore.ConfirmActiveGeneration(generationId);
             _platform.ConfirmBoot();
+            ConfirmImage();
             SupervisorLog.Info(BootEvents.SystemReady, $"Confirmed active generation '{generationId}' durably.");
 
             // Monitor liveness, reap orphaned children, and pump plug-and-play hotplug uevents until exit or shutdown.
+            long start = Environment.TickCount64;
+            bool ranWell = false;
             while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
             {
+                if (!ranWell && Environment.TickCount64 - start >= _options.HealthyAfter.TotalMilliseconds)
+                {
+                    ranWell = true;
+                    ForgetFailures();
+                }
+
+                _platform.FeedWatchdog();
                 ReapOrphans();
                 PollHotplug();
 
@@ -392,12 +497,20 @@ public sealed class BootstrapController
                     if (exitCode == RebuildRequestedExitCode)
                     {
                         SupervisorLog.Info($"Stage 2 generation '{generationId}' requested live rebuild (exitCode={exitCode}); cleaning up and rebuilding.");
-                        StopAndCleanup();
+                        await StopAndCleanupAsync().ConfigureAwait(false);
                         if (_config.CanSelfHostRebuild)
                         {
                             await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
                         }
 
+                        return;
+                    }
+
+                    if (exitCode == MachineRestartRequestedExitCode)
+                    {
+                        SupervisorLog.Info($"Stage 2 generation '{generationId}' requested a restart of the machine (exitCode={exitCode}).");
+                        if (!ranWell) ForgetFailures();
+                        RequestShutdown(RebootCommand.Restart);
                         return;
                     }
 
@@ -407,10 +520,11 @@ public sealed class BootstrapController
                     return;
                 }
 
-                await Task.Delay(_options.SupervisionPollInterval, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(_options.SupervisionPollInterval, cancellationToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
 
             // Clean shutdown requested while Stage 2 was healthy.
+            if (!ranWell && !process.TryPollExit(out _)) ForgetFailures();
             SupervisorLog.Info($"Stopping Stage 2 generation '{generationId}' for shutdown...");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -420,14 +534,14 @@ public sealed class BootstrapController
         {
             string reason = $"Failed to launch generation '{generationId}': {ex.Message}";
             SupervisorLog.Error(BootEvents.SystemFailed, ex, reason);
-            _generationStore.RecordLaunchFailure(generationId, reason);
+            if (!LeaveTrial(reason)) _generationStore.RecordLaunchFailure(generationId, reason);
         }
         finally
         {
-            StopAndCleanup();
+            await StopAndCleanupAsync().ConfigureAwait(false);
         }
 
-        void StopAndCleanup()
+        async Task StopAndCleanupAsync()
         {
             if (process is null) return;
             var handle = process;
@@ -435,7 +549,8 @@ public sealed class BootstrapController
             Volatile.Write(ref _activeGenerationId, null);
             try
             {
-                using (handle) handle.StopAndCleanup();
+                Task stop = Task.Run(() => { using (handle) handle.StopAndCleanup(); });
+                await WaitAsync(stop, feedFor: _options.StopTimeout).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -448,6 +563,47 @@ public sealed class BootstrapController
         }
     }
 
+    // Only failures in a row count. Otherwise a machine that runs for years would stop in the recovery console one day.
+    private void ForgetFailures()
+    {
+        try
+        {
+            if (_generationStore.ForgetFailures()) SupervisorLog.Info("The earlier failures of this generation do not count any more.");
+        }
+        catch (Exception ex)
+        {
+            // It can start, and that matters more.
+            SupervisorLog.Error(ex, "The earlier failures of this generation still count.");
+        }
+    }
+
+    // After the generation: a power cut between both leaves the other copy as the default one, and it works.
+    private void ConfirmImage()
+    {
+        _onTrial = false;
+        if (_imageConfirmed) return;
+        try
+        {
+            _platform.ConfirmImage(_config);
+            _imageConfirmed = true;
+        }
+        catch (Exception ex)
+        {
+            // System runs, so the machine is useful. The next start uses the default copy.
+            BootstrapLog.Error(ex, "The image of this boot works, but this cannot be stored.");
+        }
+    }
+
+    // First to the previous generation of this image, then to the other copy of the system.
+    private (RecoveryAction? Next, string Message) RollBack()
+    {
+        if (_generationStore.TryForceRollback(_options.RequiredSystemFiles)) return (RecoveryAction.GenerationSelected, "Rolled back boot record to previous known-good generation.");
+        // Until confirmation is attempted, a reset alone leaves the trial, even without the disk or the firmware variables.
+        if (_onTrial) return (RecoveryAction.Reboot, $"Copy {SystemDiskLayout.GetOtherCopy(_config.Copy!.Letter)} of the system is the default one.");
+        (bool ordered, string message) = _platform.OrderOtherCopy(_config);
+        return (ordered ? RecoveryAction.Reboot : null, $"No valid previous generation is available. {message}");
+    }
+
     private async Task<RecoveryAction> EnterRecoveryConsoleAsync(string reason, CancellationToken cancellationToken)
     {
         RecoveryLog.Warn(BootEvents.RecoveryEntered, $"Entering Stage 1 serial recovery console: {reason}");
@@ -457,13 +613,13 @@ public sealed class BootstrapController
             BuildStatusReport,
             async ct =>
             {
-                string? id = _platform.ComputeSourceIdentity(_config);
+                string? id = await ComputeSourceIdentityAsync().ConfigureAwait(false);
                 if (string.IsNullOrEmpty(id))
                 {
                     return (false, "Source directory is missing or empty.");
                 }
 
-                BuildWorkerResult res = await WaitWithLogCopiesAsync(_platform.RunBuildAsync(id, ct)).ConfigureAwait(false);
+                BuildWorkerResult res = await WaitAsync(_platform.RunBuildAsync(id, ct)).ConfigureAwait(false);
                 if (!res.Succeeded)
                 {
                     return (false, $"Rebuild failed ({res.DurationMs}ms): {SummarizeDiagnostics(res.Diagnostics)}");
@@ -472,31 +628,55 @@ public sealed class BootstrapController
                 _generationStore.RecordPendingGeneration(id);
                 return (true, $"Built and staged generation '{id}' in {res.DurationMs}ms.");
             },
-            () =>
-            {
-                bool ok = _generationStore.TryForceRollback(_options.RequiredSystemFiles);
-                return ok
-                    ? (true, "Rolled back boot record to previous known-good generation.")
-                    : (false, "No valid previous generation is available for rollback.");
-            },
+            RollBack,
             _platform.DescribeBlockDevices,
-            _platform.InstallToDiskAsync,
+            // No copy of the log: /melody changes meanwhile.
+            (disk, allowOverwrite, ct) => WaitAsync(Task.Run(() => _platform.InstallToDiskAsync(disk, allowOverwrite, ct), ct), copyLog: false),
             _platform.DescribeCrashes,
             _platform.DescribeLog)
         {
             // The user may switch the machine off here.
             BeforeInput = _platform.CopyKernelLog,
-            WaitForInput = WaitWithLogCopiesAsync,
+            WaitForInput = read => WaitAsync(read),
         };
 
         return await console.RunAsync(reason, cancellationToken).ConfigureAwait(false);
     }
 
-    // Copy on this same control flow, never concurrently with an installation or a shutdown.
-    private async Task<T> WaitWithLogCopiesAsync<T>(Task<T> operation)
+    // It reads all sources.
+    private Task<string?> ComputeSourceIdentityAsync() => WaitAsync(Task.Run(() => _platform.ComputeSourceIdentity(_config)));
+
+    // Every wait of PID 1 for something that can take long. It feeds the watchdog and copies the kernel log on this same control flow,
+    // so the copies never run concurrently with an installation or a shutdown.
+    private async Task<T> WaitAsync<T>(Task<T> operation, bool copyLog = true)
     {
-        while (await Task.WhenAny(operation, Task.Delay(_options.KernelLogCopyInterval)).ConfigureAwait(false) != operation) _platform.CopyKernelLog();
+        await WaitAsync((Task)operation, copyLog).ConfigureAwait(false);
         return await operation.ConfigureAwait(false);
+    }
+
+    // With feedFor, an operation that never ends leads to a reset by the watchdog.
+    private async Task WaitAsync(Task operation, bool copyLog = true, TimeSpan? feedFor = null)
+    {
+        TimeSpan copyInterval = _options.KernelLogCopyInterval;
+        TimeSpan interval = copyInterval < WaitInterval ? copyInterval : WaitInterval;
+        long start = Environment.TickCount64, lastCopy = start;
+        _platform.FeedWatchdog();
+        while (await Task.WhenAny(operation, Task.Delay(interval)).ConfigureAwait(false) != operation)
+        {
+            if (feedFor is { } limit && Environment.TickCount64 - start >= limit.TotalMilliseconds)
+            {
+                SupervisorLog.Error($"Stage 2 does not end within {limit.TotalSeconds:0} s. PID 1 does not feed the watchdog any more, so that it resets the machine.");
+                _platform.CopyKernelLog();
+                break;
+            }
+
+            _platform.FeedWatchdog();
+            if (!copyLog || Environment.TickCount64 - lastCopy < copyInterval.TotalMilliseconds) continue;
+            _platform.CopyKernelLog();
+            lastCopy = Environment.TickCount64;
+        }
+
+        await operation.ConfigureAwait(false);
     }
 
     private string BuildStatusReport()
@@ -504,10 +684,12 @@ public sealed class BootstrapController
         BootRecord record = _generationStore.LoadBootRecord(out bool corrupted);
         var sb = new StringBuilder();
         sb.AppendLine($"Mode: {_config.Mode} (prebuilt={_config.Prebuilt}, dev_channel={_config.DevChannelEnabled}, grace={_config.GraceSeconds}s)");
+        if (_config.Copy is { } copy) sb.AppendLine($"Copy of the system:   {copy.Letter} ({copy.Reason})");
         sb.AppendLine($"BootRecord corrupted: {corrupted}");
         sb.AppendLine($"Confirmed generation: {record.ConfirmedGenerationId ?? "(none)"} (failures={record.ConfirmedFailures})");
-        sb.AppendLine($"Pending generation:   {record.PendingGenerationId ?? "(none)"} (attempts={record.PendingAttempts}/{record.MaxAttempts})");
+        sb.AppendLine($"Pending generation:   {record.PendingGenerationId ?? "(none)"} (attempts={record.PendingAttempts}/{_generationStore.MaxAttempts})");
         sb.AppendLine($"Previous generation:  {record.PreviousGenerationId ?? "(none)"}");
+        sb.AppendLine($"Image generation:     {_generationStore.ImageGenerationId ?? "(none)"}");
         sb.AppendLine($"Last failure:         {record.LastFailureReason ?? "(none)"}");
         sb.AppendLine($"Reaped orphans:       {TotalReapedChildren}");
         sb.AppendLine($"Hotplug uevents:      {TotalHotplugEvents}");

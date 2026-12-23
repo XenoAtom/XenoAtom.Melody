@@ -12,8 +12,9 @@ using XenoAtom.Linux.FileSystem;
 namespace XenoAtom.Melody.Runtime;
 
 /// <summary>
-/// Durable atomic boot state persisted in <c>boot-record.json</c> inside the supervisor-owned
-/// generations directory (<c>/melody/bin</c>). Replaces non-atomic dual-symlink activation.
+/// Durable atomic boot state of one image of the system, persisted in the supervisor-owned generations directory
+/// (<c>/melody/bin</c>), see <see cref="GenerationStore.BootRecordPath"/>. How many attempts a generation has belongs to the boot
+/// (<c>melody.max_attempts</c>), not to this record.
 /// </summary>
 public sealed class BootRecord
 {
@@ -32,11 +33,8 @@ public sealed class BootRecord
     /// <summary>Gets or sets the number of launch attempts made for <see cref="PendingGenerationId"/>.</summary>
     public int PendingAttempts { get; set; }
 
-    /// <summary>Gets or sets the number of consecutive launch failures of <see cref="ConfirmedGenerationId"/>.</summary>
+    /// <summary>Gets or sets the number of failures in a row of <see cref="ConfirmedGenerationId"/>.</summary>
     public int ConfirmedFailures { get; set; }
-
-    /// <summary>Gets or sets the maximum launch attempts permitted before triggering rollback.</summary>
-    public int MaxAttempts { get; set; } = BootConfig.DefaultMaxAttempts;
 
     /// <summary>Gets or sets the most recent diagnostic failure reason, if any.</summary>
     public string? LastFailureReason { get; set; }
@@ -85,12 +83,16 @@ public sealed record GenerationLaunchDecision(
 
 /// <summary>
 /// Manages supervisor-owned immutable OS generations (<c>gen-&lt;id&gt;</c>), deterministic source identity
-/// hashing, staged output validation + <c>fsync</c> installation, atomic <c>boot-record.json</c> persistence,
+/// hashing, staged output validation + <c>fsync</c> installation, atomic boot record persistence,
 /// and bounded automatic rollback decisions.
 /// </summary>
+/// <remarks>
+/// The read-only image contains one generation, which is started from there. The store has only those that were added to a running
+/// image, and one boot record per image: a generation never runs on the runtime of another image.
+/// </remarks>
 public sealed class GenerationStore
 {
-    /// <summary>Filename of the single atomic boot record JSON file.</summary>
+    /// <summary>Filename of the boot record for an image without a generation. The one of an image also has the id of its generation.</summary>
     public const string BootRecordFileName = "boot-record.json";
 
     /// <summary>Directory prefix for immutable generation directories.</summary>
@@ -107,36 +109,60 @@ public sealed class GenerationStore
     };
 
     private readonly string _rootDirectory;
-    private readonly int _defaultMaxAttempts;
+    private string? _imageGenerationDirectory;
 
     /// <summary>
     /// Initializes a new <see cref="GenerationStore"/> rooted at <paramref name="rootDirectory"/> (normally <c>/melody/bin</c>).
     /// </summary>
-    /// <param name="rootDirectory">Supervisor-owned directory containing <c>boot-record.json</c> and <c>gen-*</c> directories.</param>
-    /// <param name="defaultMaxAttempts">Default maximum launch attempts before rollback (clamped to 1..10).</param>
-    public GenerationStore(string rootDirectory, int defaultMaxAttempts = BootConfig.DefaultMaxAttempts)
+    /// <param name="rootDirectory">Supervisor-owned directory containing the boot records and <c>gen-*</c> directories.</param>
+    /// <param name="maxAttempts">How many times a generation is launched before rollback (clamped to 1..10).</param>
+    public GenerationStore(string rootDirectory, int maxAttempts = BootConfig.DefaultMaxAttempts)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootDirectory);
         _rootDirectory = Path.GetFullPath(rootDirectory);
-        _defaultMaxAttempts = Math.Clamp(defaultMaxAttempts, 1, 10);
+        MaxAttempts = Math.Clamp(maxAttempts, 1, 10);
     }
 
     /// <summary>Gets the supervisor-owned root directory path.</summary>
     public string RootDirectory => _rootDirectory;
 
+    /// <summary>Gets how many times a generation is launched before rollback.</summary>
+    public int MaxAttempts { get; }
+
+    /// <summary>Gets the id of the generation inside the image that runs, or <see langword="null"/> before <see cref="UseImage"/>.</summary>
+    public string? ImageGenerationId { get; private set; }
+
     /// <summary>Gets the folder with the shared frameworks that a generation manifest is verified against.</summary>
     internal string SharedFrameworksRoot { get; init; } = MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot;
 
-    /// <summary>Gets the full path to <c>boot-record.json</c>.</summary>
-    public string BootRecordPath => Path.Combine(_rootDirectory, BootRecordFileName);
+    /// <summary>Gets the full path to the boot record of the image that runs: <c>boot-record.&lt;id of its generation&gt;.json</c>.</summary>
+    public string BootRecordPath => Path.Combine(_rootDirectory, GetBootRecordFileName(ImageGenerationId));
+
+    private static string GetBootRecordFileName(string? imageGenerationId) =>
+        imageGenerationId is null ? BootRecordFileName : $"boot-record.{imageGenerationId}.json";
+
+    /// <summary>
+    /// Finds the generation inside the read-only image that runs. It is launched from there, and it is what remains when all others fail.
+    /// </summary>
+    /// <param name="imageDirectory">The directory of the image with its <c>gen-*</c> directory. An image for self-hosting can have none.</param>
+    /// <exception cref="InvalidDataException">The image has several generations, or one with an invalid id.</exception>
+    public void UseImage(string imageDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(imageDirectory);
+        string[] generations = Directory.Exists(imageDirectory) ? Directory.GetDirectories(imageDirectory, GenerationPrefix + "*") : [];
+        if (generations.Length == 0) return;
+        string id = Path.GetFileName(generations[0])[GenerationPrefix.Length..];
+        if (generations.Length > 1 || !IsValidGenerationId(id)) throw new InvalidDataException($"'{imageDirectory}' must contain one generation.");
+        (ImageGenerationId, _imageGenerationDirectory) = (id, Path.GetFullPath(generations[0]));
+    }
 
     /// <summary>Gets the full directory path for <paramref name="generationId"/>.</summary>
     /// <param name="generationId">Validated generation identifier.</param>
-    /// <returns>The full path <c>&lt;RootDirectory&gt;/gen-&lt;generationId&gt;</c>.</returns>
+    /// <returns>The full path <c>&lt;RootDirectory&gt;/gen-&lt;generationId&gt;</c>, or the directory inside the image for its own generation.</returns>
     public string GetGenerationDirectory(string generationId)
     {
         ValidateGenerationId(generationId);
-        return Path.Combine(_rootDirectory, GenerationPrefix + generationId);
+        return generationId == ImageGenerationId ? _imageGenerationDirectory! : Path.Combine(_rootDirectory, GenerationPrefix + generationId);
     }
 
     /// <summary>
@@ -324,48 +350,43 @@ public sealed class GenerationStore
     }
 
     /// <summary>
-    /// Loads <c>boot-record.json</c>. If the file does not exist or is corrupted/unreadable,
-    /// returns a clean default <see cref="BootRecord"/> (with <paramref name="wasCorrupted"/> set when corruption occurred)
-    /// so PID 1 never panics on storage corruption.
+    /// Loads the boot record of the image that runs. If the file does not exist or is corrupted/unreadable,
+    /// returns the record of a new image, whose own generation is the confirmed one (with <paramref name="wasCorrupted"/> set when
+    /// corruption occurred), so PID 1 never panics on storage corruption.
     /// </summary>
     public BootRecord LoadBootRecord(out bool wasCorrupted)
     {
-        wasCorrupted = false;
-        if (!File.Exists(BootRecordPath))
-        {
-            return new BootRecord { MaxAttempts = _defaultMaxAttempts };
-        }
+        BootRecord? record = ReadBootRecord(BootRecordPath, out string? corruption);
+        wasCorrupted = corruption is not null;
+        return record ?? new BootRecord { ConfirmedGenerationId = ImageGenerationId, LastFailureReason = corruption };
+    }
 
+    private static BootRecord? ReadBootRecord(string path, out string? corruption)
+    {
+        corruption = null;
+        if (!File.Exists(path)) return null;
+        string name = Path.GetFileName(path);
         try
         {
-            using var file = SecureDirectory.OpenReadPath(BootRecordPath);
+            using var file = SecureDirectory.OpenReadPath(path);
             if (file.Length > 64 * 1024) throw new InvalidDataException("Boot record exceeds its size limit.");
             using var reader = new StreamReader(file, Encoding.UTF8);
             string json = reader.ReadToEnd();
             BootRecord? record = JsonSerializer.Deserialize(json, MelodyJsonContext.Default.BootRecord);
             if (record is null || record.SchemaVersion != 1)
             {
-                wasCorrupted = true;
-                return new BootRecord
-                {
-                    MaxAttempts = _defaultMaxAttempts,
-                    LastFailureReason = "boot-record.json failed schema validation.",
-                };
+                corruption = $"{name} failed schema validation.";
+                return null;
             }
 
             if ((record.ConfirmedGenerationId is not null && !IsValidGenerationId(record.ConfirmedGenerationId)) ||
                 (record.PendingGenerationId is not null && !IsValidGenerationId(record.PendingGenerationId)) ||
                 (record.PreviousGenerationId is not null && !IsValidGenerationId(record.PreviousGenerationId)))
             {
-                wasCorrupted = true;
-                return new BootRecord
-                {
-                    MaxAttempts = _defaultMaxAttempts,
-                    LastFailureReason = "boot-record.json contained invalid generation identifiers.",
-                };
+                corruption = $"{name} contained invalid generation identifiers.";
+                return null;
             }
 
-            record.MaxAttempts = Math.Clamp(record.MaxAttempts <= 0 ? _defaultMaxAttempts : record.MaxAttempts, 1, 10);
             if (record.PendingAttempts < 0)
             {
                 record.PendingAttempts = 0;
@@ -380,17 +401,13 @@ public sealed class GenerationStore
         }
         catch (Exception ex) when (ex is JsonException or IOException or InvalidDataException or UnauthorizedAccessException or LinuxException)
         {
-            wasCorrupted = true;
-            return new BootRecord
-            {
-                MaxAttempts = _defaultMaxAttempts,
-                LastFailureReason = $"Corrupted boot-record.json: {ex.Message}",
-            };
+            corruption = $"Corrupted {name}: {ex.Message}";
+            return null;
         }
     }
 
     /// <summary>
-    /// Atomically persists <paramref name="record"/> to <c>boot-record.json</c> via write-temp + fsync + atomic rename + directory fsync.
+    /// Atomically persists <paramref name="record"/> to <see cref="BootRecordPath"/> via write-temp + fsync + atomic rename + directory fsync.
     /// </summary>
     /// <param name="record">The boot record to persist.</param>
     public void SaveBootRecordAtomic(BootRecord record)
@@ -399,38 +416,9 @@ public sealed class GenerationStore
         using var root = OpenOrCreateRoot();
 
         record.SchemaVersion = 1;
-        record.MaxAttempts = Math.Clamp(record.MaxAttempts <= 0 ? _defaultMaxAttempts : record.MaxAttempts, 1, 10);
         record.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
-        byte[] utf8 = JsonSerializer.SerializeToUtf8Bytes(record, MelodyIndentedJsonContext.Default.BootRecord);
-        string tempPath = Path.Combine(root.AccessPath, $".{BootRecordFileName}.tmp.{Guid.NewGuid():N}");
-
-        try
-        {
-            using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                fs.Write(utf8);
-                fs.Flush(flushToDisk: true);
-            }
-
-            File.Move(tempPath, Path.Combine(root.AccessPath, BootRecordFileName), overwrite: true);
-            root.Flush();
-        }
-        catch
-        {
-            try
-            {
-                if (File.Exists(tempPath))
-                {
-                    File.Delete(tempPath);
-                }
-            }
-            catch
-            {
-            }
-
-            throw;
-        }
+        root.WriteAtomically(GetBootRecordFileName(ImageGenerationId), JsonSerializer.SerializeToUtf8Bytes(record, MelodyIndentedJsonContext.Default.BootRecord));
     }
 
     /// <summary>
@@ -463,7 +451,7 @@ public sealed class GenerationStore
         if (!string.IsNullOrEmpty(record.PendingGenerationId))
         {
             bool validPending = IsGenerationDirectoryValid(record.PendingGenerationId, requiredRelativeFiles);
-            if (validPending && record.PendingAttempts < record.MaxAttempts)
+            if (validPending && record.PendingAttempts < MaxAttempts)
             {
                 record.PendingAttempts++;
                 SaveBootRecordAtomic(record);
@@ -473,7 +461,7 @@ public sealed class GenerationStore
                     IsPending: true,
                     IsRollback: false,
                     EnterRecovery: false,
-                    Reason: $"Launching pending generation '{record.PendingGenerationId}' (attempt {record.PendingAttempts}/{record.MaxAttempts}).");
+                    Reason: $"Launching pending generation '{record.PendingGenerationId}' (attempt {record.PendingAttempts}/{MaxAttempts}).");
             }
 
             // Pending generation exhausted retries or is missing -> roll back.
@@ -481,7 +469,7 @@ public sealed class GenerationStore
             record.PendingGenerationId = null;
             record.PendingAttempts = 0;
             record.LastFailureReason = validPending
-                ? $"Pending generation '{failedPending}' exceeded max attempts ({record.MaxAttempts}); rolling back."
+                ? $"Pending generation '{failedPending}' exceeded max attempts ({MaxAttempts}); rolling back."
                 : $"Pending generation '{failedPending}' directory is missing or invalid; rolling back.";
             dirty = true;
             rolledBack = true;
@@ -489,7 +477,7 @@ public sealed class GenerationStore
 
         // 2. Try ConfirmedGenerationId if present, valid, and not exhausted by repeated crashes.
         if (!string.IsNullOrEmpty(record.ConfirmedGenerationId) &&
-            record.ConfirmedFailures < record.MaxAttempts &&
+            record.ConfirmedFailures < MaxAttempts &&
             IsGenerationDirectoryValid(record.ConfirmedGenerationId, requiredRelativeFiles))
         {
             if (dirty)
@@ -508,12 +496,9 @@ public sealed class GenerationStore
                     : $"Launching confirmed generation '{record.ConfirmedGenerationId}'.");
         }
 
-        // 3. Try PreviousGenerationId if confirmed generation is missing or repeatedly crashed.
-        if (!string.IsNullOrEmpty(record.PreviousGenerationId) &&
-            !string.Equals(record.PreviousGenerationId, record.ConfirmedGenerationId, StringComparison.Ordinal) &&
-            IsGenerationDirectoryValid(record.PreviousGenerationId, requiredRelativeFiles))
+        // 3. Go back if the confirmed generation is missing or repeatedly crashed.
+        if (FindPreviousGeneration(record, requiredRelativeFiles) is { } previous)
         {
-            string previous = record.PreviousGenerationId;
             record.ConfirmedGenerationId = previous;
             record.ConfirmedFailures = 0;
             record.PreviousGenerationId = null;
@@ -548,7 +533,7 @@ public sealed class GenerationStore
     }
 
     /// <summary>
-    /// Durably confirms <paramref name="generationId"/> after it passes Stage 2 readiness and grace checks.
+    /// Durably confirms <paramref name="generationId"/> after Stage 2 signals readiness before its deadline.
     /// Promotes a pending generation to confirmed and retains the prior confirmed generation as <see cref="BootRecord.PreviousGenerationId"/>.
     /// </summary>
     public BootRecord ConfirmActiveGeneration(string generationId)
@@ -573,7 +558,7 @@ public sealed class GenerationStore
         else if (string.Equals(record.ConfirmedGenerationId, generationId, StringComparison.Ordinal))
         {
             // Readiness alone is not proof of sustained health. Resetting here lets
-            // a generation that repeatedly signals ready then crashes retry forever.
+            // a generation that repeatedly signals ready then crashes retry forever. ForgetFailures does it.
             record.LastFailureReason = null;
         }
         else
@@ -611,7 +596,7 @@ public sealed class GenerationStore
         }
         else if (string.Equals(record.ConfirmedGenerationId, generationId, StringComparison.Ordinal))
         {
-            record.ConfirmedFailures = Math.Min(record.MaxAttempts, (int)Math.Min(int.MaxValue, (long)record.ConfirmedFailures + 1));
+            record.ConfirmedFailures = (int)Math.Min(int.MaxValue, (long)record.ConfirmedFailures + 1);
         }
 
         SaveBootRecordAtomic(record);
@@ -619,7 +604,21 @@ public sealed class GenerationStore
     }
 
     /// <summary>
-    /// Explicitly requests a rollback to <see cref="BootRecord.PreviousGenerationId"/> (for example from the recovery console).
+    /// Ends a row of failures, because a generation ran well or a person asks for another attempt. It gets all <see cref="MaxAttempts"/> again.
+    /// </summary>
+    /// <returns><see langword="false"/> when there was no failure. Nothing is written then.</returns>
+    public bool ForgetFailures()
+    {
+        BootRecord record = LoadBootRecord(out _);
+        if (record is { ConfirmedFailures: 0, PendingAttempts: 0 }) return false;
+        record.ConfirmedFailures = 0;
+        record.PendingAttempts = 0;
+        SaveBootRecordAtomic(record);
+        return true;
+    }
+
+    /// <summary>
+    /// Explicitly requests a rollback to the generation before, at last to the one inside the image (for example from the recovery console).
     /// </summary>
     /// <returns><see langword="true"/> if a rollback target existed and was promoted; otherwise <see langword="false"/>.</returns>
     public bool TryForceRollback(IReadOnlyList<string>? requiredRelativeFiles = null)
@@ -632,13 +631,12 @@ public sealed class GenerationStore
             record.LastFailureReason = "Manual rollback requested.";
             SaveBootRecordAtomic(record);
             return IsGenerationDirectoryValid(record.ConfirmedGenerationId, requiredRelativeFiles) ||
-                   IsGenerationDirectoryValid(record.PreviousGenerationId, requiredRelativeFiles);
+                   FindPreviousGeneration(record, requiredRelativeFiles) is not null;
         }
 
-        if (!string.IsNullOrEmpty(record.PreviousGenerationId) &&
-            IsGenerationDirectoryValid(record.PreviousGenerationId, requiredRelativeFiles))
+        if (FindPreviousGeneration(record, requiredRelativeFiles) is { } previous)
         {
-            record.ConfirmedGenerationId = record.PreviousGenerationId;
+            record.ConfirmedGenerationId = previous;
             record.PreviousGenerationId = null;
             record.ConfirmedFailures = 0;
             record.LastFailureReason = "Manual rollback to previous generation.";
@@ -647,6 +645,53 @@ public sealed class GenerationStore
         }
 
         return false;
+    }
+
+    // Each step back forgets the generation it leaves, so the one inside the image is never left for another.
+    private string? FindPreviousGeneration(BootRecord record, IReadOnlyList<string>? requiredRelativeFiles)
+    {
+        return IsPrevious(record.PreviousGenerationId) ? record.PreviousGenerationId : IsPrevious(ImageGenerationId) ? ImageGenerationId : null;
+
+        bool IsPrevious(string? id) =>
+            !string.Equals(id, record.ConfirmedGenerationId, StringComparison.Ordinal) && IsGenerationDirectoryValid(id, requiredRelativeFiles);
+    }
+
+    /// <summary>
+    /// Deletes the boot records of images that no copy of the system contains any more, with the generations that were added to them.
+    /// The image that runs is always kept.
+    /// </summary>
+    /// <param name="imageGenerationIds">The ids of the generations inside the images that are still there.</param>
+    /// <exception cref="IOException">A record or a generation could not be deleted. The next call tries again.</exception>
+    /// <exception cref="LinuxException">The disk did not take the deletions.</exception>
+    public void ForgetOtherImages(IReadOnlyCollection<string> imageGenerationIds)
+    {
+        ArgumentNullException.ThrowIfNull(imageGenerationIds);
+        if (!Directory.Exists(_rootDirectory)) return;
+        using var root = OpenOrCreateRoot();
+        string[] kept = [GetBootRecordFileName(ImageGenerationId), .. imageGenerationIds.Select(GetBootRecordFileName)];
+        string[] records = [.. Directory.GetFiles(root.AccessPath, "boot-record*.json").Select(path => Path.GetFileName(path))];
+        var added = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string name in records.Except(kept)) added.UnionWith(GetGenerations(name));
+        foreach (string name in records.Intersect(kept)) added.ExceptWith(GetGenerations(name));
+
+        // The records last: without them, nobody would find these generations again.
+        foreach (string id in added)
+        {
+            string directory = Path.Combine(root.AccessPath, GenerationPrefix + id);
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+
+        foreach (string name in records.Except(kept)) File.Delete(Path.Combine(root.AccessPath, name));
+
+        // Otherwise a power cut could bring a record back, and with it the failures of an image that was written again since.
+        root.Flush();
+
+        IEnumerable<string> GetGenerations(string name)
+        {
+            // Not through root.AccessPath: it is a link on Linux, which the safe reader refuses.
+            BootRecord? record = ReadBootRecord(Path.Combine(_rootDirectory, name), out _);
+            return new[] { record?.ConfirmedGenerationId, record?.PendingGenerationId, record?.PreviousGenerationId }.OfType<string>();
+        }
     }
 
     /// <summary>

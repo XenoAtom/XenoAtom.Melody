@@ -7,6 +7,7 @@ using System.Text.Json.Serialization;
 using XenoAtom.Melody.Capabilities;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
+using XenoAtom.Melody.Storage;
 
 namespace XenoAtom.Melody;
 
@@ -74,6 +75,18 @@ internal sealed partial class MelodyIndentedJsonContext : JsonSerializerContext
 [JsonSerializable(typeof(GuestSyncFileAck))]
 [JsonSerializable(typeof(GuestRebuildRequestPayload))]
 [JsonSerializable(typeof(GuestRebuildResult))]
+[JsonSerializable(typeof(GuestUpdateRequestPayload))]
+[JsonSerializable(typeof(GuestUpdateResult))]
 internal sealed partial class GuestChannelJsonContext : JsonSerializerContext
+{
+}
+
+/// <summary>
+/// Source-generated JSON serialization context for the description of an image, and of the trial of a copy.
+/// </summary>
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
+[JsonSerializable(typeof(SystemImageInfo))]
+[JsonSerializable(typeof(SystemTrial))]
+internal sealed partial class SystemImageJsonContext : JsonSerializerContext
 {
 }

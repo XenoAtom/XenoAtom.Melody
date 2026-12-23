@@ -124,6 +124,18 @@ public sealed record GuestRebuildResult(
     string? Output);
 
 /// <summary>
+/// Request payload for <c>update</c>.
+/// </summary>
+internal sealed record GuestUpdateRequestPayload(string? Disk, string? ExtraArguments = null);
+
+/// <summary>
+/// Result returned by <c>update</c>.
+/// </summary>
+/// <param name="Succeeded">Whether the other copy of the system was written and starts next.</param>
+/// <param name="Message">What happened, for people.</param>
+public sealed record GuestUpdateResult(bool Succeeded, string Message);
+
+/// <summary>
 /// Configuration options for <see cref="GuestDevChannelHost"/>.
 /// </summary>
 public sealed class GuestDevChannelHostOptions
@@ -141,7 +153,7 @@ public sealed class GuestDevChannelHostOptions
     public const int MaxSyncFiles = 4096;
 
     /// <summary>
-    /// Gets or sets whether admin-equivalent dev operations (<c>guest_sync</c> and <c>guest_rebuild</c>)
+    /// Gets or sets whether admin-equivalent dev operations (<c>guest_sync</c>, <c>guest_rebuild</c> and <c>update</c>)
     /// are enabled. Defaults to <see langword="false"/> and must only be enabled when <c>melody.dev_channel=1</c>.
     /// </summary>
     public bool DevChannelEnabled { get; set; }
@@ -169,13 +181,19 @@ public sealed class GuestDevChannelHostOptions
 
     /// <summary>Gets or sets the optional callback serving <c>guest_rebuild</c> when <see cref="DevChannelEnabled"/> is <see langword="true"/>.</summary>
     public Func<string?, bool, CancellationToken, Task<GuestRebuildResult>>? RebuildHandler { get; init; }
+
+    /// <summary>
+    /// Gets or sets the optional callback serving <c>update</c> when <see cref="DevChannelEnabled"/> is <see langword="true"/>: the disk
+    /// with the new version of the system, and the kernel parameters to add to it.
+    /// </summary>
+    public Func<string, string?, CancellationToken, Task<GuestUpdateResult>>? UpdateHandler { get; init; }
 }
 
 /// <summary>
 /// Guest-side framed server matching <c>XenoAtom.Qmp.McpServer.MelodyGuestChannelClient</c> byte-for-byte
 /// over <c>/dev/virtio-ports/org.xenoatom.melody.dev</c> or an injected <see cref="Stream"/>.
 /// Serves <c>inspect</c>, <c>logs</c>, <c>sync</c> (staged atomic writes with path/symlink escape rejection and SHA-256 verification),
-/// and <c>rebuild</c> (strictly gated on <see cref="GuestDevChannelHostOptions.DevChannelEnabled"/>).
+/// <c>rebuild</c> and <c>update</c> (all three strictly gated on <see cref="GuestDevChannelHostOptions.DevChannelEnabled"/>).
 /// </summary>
 public sealed class GuestDevChannelHost
 {
@@ -218,6 +236,7 @@ public sealed class GuestDevChannelHost
             InspectHandler = options.InspectHandler,
             LogsHandler = options.LogsHandler,
             RebuildHandler = options.RebuildHandler,
+            UpdateHandler = options.UpdateHandler,
         };
     }
 
@@ -317,6 +336,7 @@ public sealed class GuestDevChannelHost
                     "logs" => await HandleLogsAsync(request, cancellationToken).ConfigureAwait(false),
                     "sync" => HandleSync(request, cancellationToken),
                     "rebuild" => await HandleRebuildAsync(request, cancellationToken).ConfigureAwait(false),
+                    "update" => await HandleUpdateAsync(request, cancellationToken).ConfigureAwait(false),
                     _ => new GuestChannelResponseEnvelope(ProtocolVersion, request.Id, false, $"Unknown guest channel operation '{request.Op}'.", null),
                 };
             }
@@ -526,6 +546,22 @@ public sealed class GuestDevChannelHost
 
         GuestRebuildResult result = await _options.RebuildHandler(target, restartAfterBuild, cancellationToken).ConfigureAwait(false);
         JsonElement resultElement = JsonSerializer.SerializeToElement(result, GuestChannelJsonContext.Default.GuestRebuildResult);
+        return new GuestChannelResponseEnvelope(ProtocolVersion, request.Id, true, null, resultElement);
+    }
+
+    private async Task<GuestChannelResponseEnvelope> HandleUpdateAsync(GuestChannelRequestEnvelope request, CancellationToken cancellationToken)
+    {
+        string? error = null;
+        if (!_options.DevChannelEnabled) error = "Dev channel 'update' is disabled (melody.dev_channel=1 required).";
+        else if (_options.UpdateHandler is null) error = "Guest update handler is not configured.";
+        GuestUpdateRequestPayload? payload = error is null && request.Payload is { ValueKind: JsonValueKind.Object } payloadElement
+            ? payloadElement.Deserialize(GuestChannelJsonContext.Default.GuestUpdateRequestPayload)
+            : null;
+        if (error is null && string.IsNullOrWhiteSpace(payload?.Disk)) error = "Dev channel 'update' needs a disk.";
+        if (error is not null) return new GuestChannelResponseEnvelope(ProtocolVersion, request.Id, false, error, null);
+
+        GuestUpdateResult result = await _options.UpdateHandler!(payload!.Disk!, payload.ExtraArguments, cancellationToken).ConfigureAwait(false);
+        JsonElement resultElement = JsonSerializer.SerializeToElement(result, GuestChannelJsonContext.Default.GuestUpdateResult);
         return new GuestChannelResponseEnvelope(ProtocolVersion, request.Id, true, null, resultElement);
     }
 

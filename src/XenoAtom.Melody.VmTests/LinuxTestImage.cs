@@ -11,6 +11,7 @@ using XenoAtom.Melody.Builder.Cache;
 using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Initramfs;
+using XenoAtom.Melody.Builder.Kernel;
 using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Substrate;
 using XenoAtom.UnixTools;
@@ -29,6 +30,9 @@ internal static class LinuxTestImage
     /// </summary>
     public const string EndMarker = "melody-tests: done";
 
+    // The drivers that the tests need, by their names in InitramfsFeatureCatalog.
+    private static readonly string[] ModuleFeatures = ["base", "watchdog"];
+
     private const string MetadataPrefix = "LinuxTestProject:";
     private const string DotNetFolder = "/usr/dotnet";
     private const UnixFileMode Mode0644 = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
@@ -41,6 +45,10 @@ internal static class LinuxTestImage
         mkdir -p /dev/pts /dev/shm; mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /dev/shm
         mount -t tmpfs tmpfs /run; mount -t tmpfs tmpfs /tmp
         mount -t cgroup2 cgroup2 /sys/fs/cgroup; mount -t tracefs tracefs /sys/kernel/tracing
+        modprobe efivarfs; mount -t efivarfs efivarfs /sys/firmware/efi/efivars
+        modprobe lpc_ich; modprobe iTCO_wdt
+        echo "melody-tests: stop_on_reboot=$(cat /sys/module/watchdog/parameters/stop_on_reboot)"
+        dmesg -n 1 # Only a panic. Other messages would split the lines of the results.
         echo "+cpu +memory +pids +io" > /sys/fs/cgroup/cgroup.subtree_control
         ip link set lo up
         export DOTNET_ROOT=/usr/dotnet HOME=/root DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
@@ -98,6 +106,13 @@ internal static class LinuxTestImage
             });
         }
 
+        var kernel = architecture.KernelFlavors[options.KernelFlavor ?? manifest.Alpine.DefaultKernelFlavor];
+        var kernelFileSystem = new UnixInMemoryFileSystem();
+        await using (var stream = File.OpenRead(await cache.EnsureArtifactAsync(kernel.Url, kernel.Sha256, null, cancellationToken)))
+            ApkExtractor.ExtractToFileSystem(stream, kernelFileSystem, new ApkExtractionOptions { AllowAbsoluteSymlinks = true });
+        var release = ((UnixDirectory)kernelFileSystem.GetEntry("/lib/modules")).Entries.OfType<UnixDirectory>().Single().Name;
+        builder.AddKernelModulePackage(KernelModulePlanner.BuildPackageSet(kernelFileSystem, release, ModuleFeatures), writeBootModulesList: false);
+
         // The package creates the commands in a script. This file has their paths, without the first slash.
         foreach (var command in Encoding.UTF8.GetString(ReadFile(builder.FileSystem, "/etc/busybox-paths.d/busybox")).Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
@@ -114,7 +129,7 @@ internal static class LinuxTestImage
 
         File.Copy(melody.KernelPath, Path.Combine(folder, "vmlinuz"), overwrite: true);
         builder.WriteToFile(Path.Combine(folder, "initramfs.cpio.zst"), new InitramfsBuildOptions { Compression = InitramfsCompression.Zstd });
-        return new VmImage(MelodyDevOrchestrator.ResolveImage(options), generationId: null);
+        return new VmImage("linux-tests", MelodyDevOrchestrator.ResolveImage(options), generationId: null);
     }
 
     // The drivers of real GPUs find no device here.

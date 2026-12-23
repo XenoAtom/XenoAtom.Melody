@@ -1,6 +1,6 @@
 # 02 — Boot Sequence, Shared Runtime & Optional Self-Hosting
 
-By default, Melody ships **prebuilt, verified managed OS assemblies** (`/melody/bin/gen-<id>/`) and the layered `.NET 11` shared framework (`/usr/dotnet/shared/XenoAtom.Melody.App/<version>/` on top of `Microsoft.NETCore.App`) straight in the OS image — booting directly without compiling source code or bundling the `.NET SDK`. Atomic generations, readiness confirmation, and crash rollback still govern OS updates and recovery. Opt-in boot-time self-hosting (`melody.mode=selfhost`) remains supported when a developer explicitly installs `/melody/src` and the optional `.NET SDK`.
+By default, Melody ships **prebuilt, verified managed OS assemblies** (`/melody/bin/gen-<id>/`) and the layered `.NET 11` shared framework (`/usr/dotnet/shared/XenoAtom.Melody.App/<version>/` on top of `Microsoft.NETCore.App`) straight in the OS image — booting directly without compiling source code or bundling the `.NET SDK`. Each image carries its own generation, which starts from the read-only image. Readiness confirmation and rollback also govern the generations that are added to a running image. Opt-in boot-time self-hosting (`melody.mode=selfhost`) remains supported when a developer explicitly installs `/melody/src` and the optional `.NET SDK`.
 
 ## Two Stages, Not Fixed PIDs
 
@@ -22,7 +22,7 @@ sequenceDiagram
     P->>P: Switch to the read-only image or seal the all-in-one initramfs
     P->>P: Mount persistent /melody (or run MelodyInstaller on blank disk)
     P->>S: Launch confirmed prebuilt generation (via XenoAtom.Melody.App)
-    alt Ready and remains healthy through grace interval
+    alt Ready before the grace deadline
         S-->>P: Generation-bound readiness + liveness
         P->>P: Confirm boot record durably
         S->>A: Spawn confined app reusing /usr/dotnet/shared/XenoAtom.Melody.App
@@ -47,7 +47,7 @@ V1 uses a pinned distro kernel/module/firmware set. **No kernel/module compilati
 
 ### Prebuilt Module Loading & Plug-and-Play Device Management
 
-Initramfs images are assembled from declarative `mkinitfs`-style hardware and filesystem feature profiles (`base`, `virtio`, `nvme`, `ata`, `scsi`, `usb`, `hid`, `drm`, `network`, `ext4`, `vfat`, plus optional `drm-hw`, `btrfs`, `xfs`) defined in `InitramfsFeatureCatalog` and configured in `substrate.lock.json`.
+Initramfs images are assembled from declarative `mkinitfs`-style hardware and filesystem feature profiles (`base`, `watchdog`, `virtio`, `nvme`, `ata`, `scsi`, `usb`, `hid`, `drm`, `network`, `ext4`, `vfat`, plus optional `drm-hw`, `btrfs`, `xfs`) defined in `InitramfsFeatureCatalog` and configured in `substrate.lock.json`.
 
 - **Compressed modules preserved verbatim:** `KernelModulePlanner.BuildPackageSet` resolves feature globs plus transitive `modules.dep` hard dependencies and `modules.softdep` (`pre:`/`post:` via `modules.alias`) soft dependencies, packs the kernel's original compressed `.ko.gz`/`.ko.zst`/`.ko.xz` (or `.ko`) payloads without build-time decompression, and emits filtered `modules.dep`, `modules.alias`, `modules.softdep`, `modules.builtin`, and `modules.order` under `/lib/modules/<release>/`.
 - **Kernel compression contract:** `ModuleLoader` first passes the compressed file to `finit_module(2)` with `MODULE_INIT_COMPRESSED_FILE`, which needs `CONFIG_MODULE_DECOMPRESS=y`. The pinned Alpine `linux-lts` kernels set `CONFIG_MODULE_COMPRESS_GZIP=y` without it and return `EOPNOTSUPP`/`EINVAL`. `ModuleLoader` then logs a one-time warning and streams `.ko.gz` or `.ko.zst` (using `.NET 11` `GZipStream`/`ZstandardStream` + `ArrayPool<byte>.Shared`) into a sealed read-only `memfd` before calling `finit_module(2)`. Release pairing, vermagic, and module signatures are always preserved (never force-loaded).
@@ -74,11 +74,13 @@ Pin the image SDK despite repository `latestMinor` roll-forward. `InvariantGloba
 
 ## Generations and Recovery
 
-- **Identity & integrity:** Prebuilt OS generations use content-addressed generation IDs (`dev-<hash8>` / `os-<hash8>`) and immutable content-addressed shared framework versions (`XenoAtom.Melody.App/0.1.0-g<hash8>/`). Each generation carries `generation-manifest.json` recording SHA-256 digests of every host file and every pinned shared framework assembly, verified by `GenerationStore.ValidateStagedTree` before launch (`System` uses `rollForward: "Disable"` to pin to its exact framework version). On persistent disks, `/melody/shared/XenoAtom.Melody.App/` mirrors every booted framework version without overwriting prior versions and symlinks them back into `/usr/dotnet/shared/XenoAtom.Melody.App/`, while newer boot images stage into `/melody/bin/gen-<newId>` as `pending` so rollback always runs the previous confirmed generation against its exact original framework closure. Opt-in self-host builds hash a frozen source snapshot plus options, manifests, SDK/RID, package/native locks, and generated inputs.
-- **Durability:** Stage on the destination filesystem, validate, flush files/directories, then rename into `gen-<id>`. One atomic record tracks pending/confirmed/previous/attempts; two symlinks are not a transaction.
+- **Identity & integrity:** Prebuilt OS generations use content-addressed generation IDs (`dev-<hash8>` / `os-<hash8>`) and immutable content-addressed shared framework versions (`XenoAtom.Melody.App/0.1.0-g<hash8>/`). Each generation carries `generation-manifest.json` recording SHA-256 digests of every host file and every pinned shared framework assembly, verified by `GenerationStore.ValidateStagedTree` before launch (`System` uses `rollForward: "Disable"` to pin to its exact framework version). Opt-in self-host builds hash a frozen source snapshot plus options, manifests, SDK/RID, package/native locks, and generated inputs.
+- **A generation belongs to its image:** The generation of an image starts from `/mnt/os/melody/bin/gen-<id>`, and nothing of it is copied to the disk. `/melody/bin` only has generations that were added to a running image, such as one compiled there. Each image has a record of its own, `boot-record.<id of its generation>.json`, so one image never starts the System of another one on its own runtime.
+- **Durability:** Stage on the destination filesystem, validate, flush files/directories, then rename into `gen-<id>`. The record of the image tracks pending/confirmed/previous/attempts; two symlinks are not a transaction.
 - **Activation:** Launch the resolved immutable generation, not mutable `current`. Confirm the inherited generation-bound readiness endpoint after required broker/display checks; deadlines account for cold/TCG boots.
-- **Rollback:** Retain the confirmed generation, bound retries and handle later crashes. Before a restart, PID 1 [kills and removes the cgroups](03-linux-uapi.md#process-lifetime) of Stage 2 and of its components, which releases their devices. Test power loss during activation.
-- **Limits:** Code/config rollback does not undo user state; avoid incompatible migrations. First-boot failure has no predecessor: enter immutable serial recovery (`status`, `logs`, `crashes`, `disks`, `retry`, `install <dev>`, `rebuild`, `rollback`, `reboot`, `poweroff`). `install` needs the mounted image as its source and explicit confirmation. After success, Stage 1 launches from the newly installed disk without mounting the configured target over it.
+- **Rollback:** Retain the confirmed generation, bound retries and handle later crashes. A generation that fails `melody.max_attempts` times in a row (3 by default, for this boot) gives way to the previous one of the same image, and at last to the one inside the image. When that one fails too, PID 1 opens the recovery console with the reason. A copy of the system [on trial](#a-copy-on-trial) gets one attempt instead. Before a restart, PID 1 [kills and removes the cgroups](03-linux-uapi.md#process-lifetime) of Stage 2 and of its components, which releases their devices. Test power loss during activation.
+- **Failures in a row:** Stage 2 fails when it is not ready in time, or ends without being asked to. The next failure continues the row, also after a restart. The row ends when Stage 2 has run for 10 minutes, when it runs while the machine is asked to stop, or when somebody types `retry` in the recovery console. To be ready is not enough: a Stage 2 that ends one minute after each start would start for ever.
+- **Limits:** Code/config rollback does not undo user state; avoid incompatible migrations. The commands of the immutable serial recovery console are `status`, `logs`, `crashes`, `disks`, `retry`, `install <dev>`, `rebuild`, `rollback`, `reboot` and `poweroff`. `install` needs the mounted image as its source and explicit confirmation. After success, Stage 1 launches from the newly installed disk without mounting the configured target over it.
 - **PID 1 duties:** Watch Stage 2 through its pidfd, reap orphans, [log](#logs), receive [crash reports](#crash-reports), sync on shutdown, and use runtime-compatible signal handling. The kernel reaps the processes that Melody starts, so `waitid(P_ALL)` only returns orphans.
 - **Prebuilt default & production split rootfs:** Standard and dev images split early boot from the OS payload: a tiny **~10 MiB** `zstd`-compressed boot initramfs (`initramfs.cpio.zst`, produced with `.NET 11` `ZstandardStream`, unpacking in ~200 ms) starts NativeAOT PID 1 `/init` in under 1 s, and switches to the pure-C#-built read-only **EROFS** OS image (`melody-os.erofs`, `melody.os=auto`) as its root, so `.NET 11`, `XenoAtom.Melody.App`, and Mesa/LLVM demand-page directly from block storage instead of copying hundreds of megabytes into tmpfs RAM. Prebuilt generations boot to `DemoApp PASS` in ~3.5 s on QEMU WHPX without compiling on boot. Opt-in cold/warm offline self-hosting (`melody.mode=selfhost`, `IsolatedBuildWorker` with `-m:1`, `NUGET_CERT_REVOCATION_MODE=offline`) also remains verified when sources and SDK are explicitly installed.
 
@@ -153,22 +155,52 @@ Until Stage 2 is ready, PID 1 counts panics, not individual records or oopses. P
 | 2 | Stops after mounting `/melody`, before building or spending a generation launch attempt |
 | 3 or more | Stops in the recovery console before loading other drivers |
 
-`retry` in the console continues the boot.
+`retry` in the console continues the boot, and gives the generation all its attempts again. A copy of the system on trial ignores the count, because the panics before it are those of the other copy.
 
 | Kernel parameter | Effect |
 | :--- | :--- |
 | `panic=10 printk.devkmsg=on log_buf_len=2M` | Set by the builder: restart after a panic, do not limit the rate of `/dev/kmsg`, and keep 2 MiB of the kernel log for the log service. The kernel needs 10.5 MiB of memory for it, because it reserves descriptions for many short records |
+| `watchdog.stop_on_reboot=0` | Set by the builder: the [watchdog](#hangs) also covers a restart that hangs. The drivers for Intel and AMD would stop it when the restart begins |
 | `efi_pstore.pstore_disable=1` | Never write to the firmware variables, for a machine whose firmware does not support it. A failure then leaves no record, and the machine keeps restarting |
+| `melody.max_attempts=N` | How often this boot starts a generation that fails, 1 to 10 (3 by default). The [failures in a row](#generations-and-recovery) are counted across boots, the limit is not stored |
 | `melody.recovery=1` | Open the recovery console after mounting `/melody`, before starting a generation. It opens at most once per boot, and `retry` continues |
+| `melody.watchdog_sec=N` | How long PID 1 may stay silent before the [watchdog](#hangs) resets the machine, 5 to 600 seconds (20 by default). `0` leaves the watchdog off |
 | `melody.test_crash=managed` or `native` | Crash PID 1 on purpose instead of starting Stage 2, to test all this |
-| `melody.test_crash=system-start` | Crash Stage 2 on purpose before it is ready, each time, to test the [rollback](#generations-and-recovery) |
+| `melody.test_crash=hang` | Stop PID 1 for ever instead of starting Stage 2, to test the watchdog |
+| `melody.test_crash=kernel` | Make the kernel panic one second after Stage 2 is ready, once per boot |
+| `melody.test_crash=system-start` | Crash Stage 2 on purpose before it is ready, each time, to test the [recovery](#generations-and-recovery) |
 | `melody.test_crash=system-hang` | Stage 2 never gets ready, to test that PID 1 stops it after `melody.grace_sec` |
 | `melody.test_crash=system-ready` | Crash Stage 2 on purpose one second after it is ready, once per boot, to test its restart and the [crash reports](#crash-reports) |
+| `melody.test_crash=update-N` | Stop an [update](#writing-the-other-copy) for ever after its step N, or after the order with `update-6`, to cut the power there |
 | `melody.test_crash=log-service` | Kill the [log service](#log-service) one second after Stage 2 is ready, once per boot, to test its restart |
 
-With `,<generation>` after `system-start`, `system-ready` or `log-service`, only the Stage 2 of that generation follows it. `melody-builder dev --append` sets these switches, and the [boot tests](06-build-qemu-and-mcp.md#boot-tests) use them.
+With `,<generation>` after `system-start`, `system-ready`, `log-service` or `kernel`, only the Stage 2 of that generation follows it. `melody-builder dev --append` sets these switches, and the [boot tests](06-build-qemu-and-mcp.md#boot-tests) use them.
 
 Without UEFI, such as with the direct boot of QEMU, only the console shows the panic.
+
+### Hangs
+
+A kernel or a PID 1 that hangs leaves no panic. The hardware watchdog then resets the machine, which also ends a [trial](#a-copy-on-trial).
+
+```mermaid
+flowchart LR
+    H["Hardware watchdog"] -->|"watches"| K["Kernel and PID 1"] -->|"watches"| S["Stage 2"]
+```
+
+- **Start:** PID 1 opens `/dev/watchdog0` after the first coldplug, which loads its driver, and sets the time of `melody.watchdog_sec`. A hang before that is not covered: the timer of the firmware [ends with the start of the kernel](#which-copy-starts).
+- **Feeding:** Only the loops of PID 1 feed the watchdog, never a timer, which would go on when a loop hangs. Each wait of PID 1 does it, and work that takes long runs beside such a wait. The hardware gets it four times per period.
+- **Stopping Stage 2:** PID 1 feeds the watchdog for at most 60 seconds meanwhile. When a process still exists then, the kernel cannot end it, and the watchdog resets the machine.
+- **Installation:** The first start reads a whole partition to prove that it is blank, which can take long. PID 1 feeds the watchdog as long as this goes on, and stops after 10 minutes in which nothing happens. It has no such limit for `install` in the recovery console, where somebody watches.
+- **Shutdown:** Writing everything to a slow disk is no hang, so PID 1 then allows 2 minutes. It stops the watchdog before power off, but not before a restart, and `watchdog.stop_on_reboot=0` keeps the drivers from doing that.
+- **Report:** A reset leaves no record in the firmware. The log has what PID 1 [copied](#log-service) before, and the next boot logs an error when the hardware knows that the watchdog ended the one before.
+
+| Driver | Machine | Resets |
+| :--- | :--- | :--- |
+| `iTCO_wdt`, with `lpc_ich` or `i2c-i801`, which create its device | Intel, and QEMU with `q35` | After the second period: 40 seconds by default |
+| `sp5100_tco` | AMD | After one period |
+| `wdat_wdt` | Any that describes its watchdog in ACPI | After one period |
+
+They are the feature `watchdog` of the initramfs. Without a watchdog, PID 1 logs one warning, and somebody has to switch a machine that hangs off and on.
 
 ## Crash Reports
 
@@ -190,13 +222,98 @@ Without UEFI, such as with the direct boot of QEMU, only the console shows the p
 - **Failures:** Boot continues if reporting cannot start. A failed dump does not prevent a short report. Files are flushed before publication. The kernel log and process dump writers can run at the same time, so each removes only its own interrupted `.partial` files.
 - **Reading:** `crashes` in the recovery console lists the reports, those of the kernel included, and shows the newest one even if the process dump listener could not start. Reports and dumps hold data of the process: [only root can read them](04-capabilities-and-security.md#spawn-confinement).
 
+## Two Copies of the System
+
+A disk that a machine starts from has two copies of the system, A and B. An update writes the copy that does not run, and the machine tries it once. Only a copy that has worked becomes the default.
+
+| # | Partition | Size | Content |
+| :---: | :--- | ---: | :--- |
+| 1 | `MelodyEFI`, FAT32 | 256 MiB | The boot loader, and for each copy its kernel, its initramfs and its settings |
+| 2 | `MelodyOS-A` | 1 GiB | The read-only image of copy A |
+| 3 | `MelodyOS-B` | 1 GiB | The read-only image of copy B. Empty on a new disk. |
+| 4 | `MelodyData`, ext4 | the rest | `/melody`. Both copies use it. |
+
+The builder makes the first three larger when the image needs it. The disk of a machine that QEMU starts directly has only the first and the last one.
+
+```text
+EFI/BOOT/BOOTX64.EFI          the boot loader. An update never touches it.
+melody/default                512 bytes. The first letter is A or B.
+melody/machine.cfg            optional, one line: cmdline=…   What belongs to this machine, not to an image.
+melody/a/boot.cfg             kernel=, initrd=, cmdline=      Without this file the copy does not exist.
+melody/a/image.json           version, generation, architecture, length and SHA-256 of the image, the kernel and the initramfs
+melody/a/vmlinuz
+melody/a/initramfs.cpio.zst
+melody/b/…
+```
+
+`melody/default` is one sector and is overwritten in place, so a power cut leaves the old letter or the new one. The builder also writes `image.json` beside `melody-os.erofs`.
+
+### Which Copy Starts
+
+`melody_boot.c` decides in this order. It goes on to the next line only when files are missing or damaged, the firmware refuses the kernel, or the kernel returns.
+
+| | Copy | `melody.copy=` |
+| :---: | :--- | :--- |
+| 1 | The one that the firmware variable `MelodyBootOnce` orders, when it is not the default | `B,trial` |
+| 2 | The default: the letter in `melody/default`, or A | `A`, or `A,fallback` after a failure of line 1 |
+| 3 | The other one | `B,only` |
+
+- **The order is deleted before the copy starts.** So any reset, for any reason, brings the default back. When the variable cannot be deleted, the order does not count: a broken copy would start for ever.
+- The variable `MelodyBootOnce-6d656c6f-6479-4f53-9b1e-5a2c7e8f9a01` has the letter, then the 16 bytes of the partition GUID of the ESP. An order for another disk is left alone, because a USB stick and an internal disk can both contain Melody.
+- The kernel command line is that of `boot.cfg`, then of `machine.cfg`, then `melody.esp=<partition GUID of the ESP> melody.copy=…`. Each of the two files must close its quotes, because an open one would hide what comes after it.
+- Both files together have at most 1,976 characters for the command line. The kernel reads 2,047, and the loader needs the rest. `machine.cfg` is ignored, with a message on the screen, when it is damaged or does not fit: it must never keep both copies from starting.
+- When a copy hangs before its kernel has taken control, the timer of the firmware resets the machine after 5 minutes. Each copy gets the whole time.
+
+PID 1 reads both parameters. `melody.os=auto` then means the partition of this copy on the disk with this ESP, and nothing else: another disk with Melody does not matter. When two disks have the same GUIDs, because one is a copy of the other, PID 1 takes the first one and logs an error. An update refuses then, because it could write to the wrong disk.
+
+### Writing the Other Copy
+
+`SystemCopies.WriteOtherAsync` replaces the copy that does not run. Each step is on the disk before the next one begins, so after an interruption at any moment the copy that runs starts again, and the next update begins from the start.
+
+| | Step | The other copy |
+| :---: | :--- | :--- |
+| 1 | Check the architecture, the command line and the sizes | As before |
+| 2 | Write zeros over `boot.cfg`, then delete it and all its other files | Does not exist |
+| 3 | Write the image to its partition, then the kernel, the initramfs and `image.json` | Does not exist |
+| 4 | Read all of it from the disk, not from the memory of the kernel, and compare the SHA-256 | Does not exist |
+| 5 | Write `boot.cfg.new`, and rename it to `boot.cfg` | Can start |
+
+- **Only the default copy can write the other one.** While the default does not start, the other copy is the one that the machine needs. The kernel also refuses to open the partition of the running image for writing, because it is mounted.
+- **A new start for the image:** Step 2 also deletes the [boot records](#generations-and-recovery) of the other images. An image that failed before and is written again gets all its attempts.
+- **Files whose space is marked as free** can be on the EFI system partition after an interruption, because FAT writes the name of a file and its space separately. All of them are deleted before the first new file gets space, and none is written over. A `boot.cfg` in this state would be dangerous: the copy would still start and become the default, and the next update would write over its settings. That is why step 2 makes it unusable before it deletes it.
+- **`errors=continue`** is an option of the mount: without it, Linux makes the partition read-only at the first such file. The builder creates the folders of both copies, and an update never changes them.
+- **Space that is marked as used and belongs to no file** is the opposite, and rarer. Nothing frees it, so after many such power cuts an update can report that the space is missing.
+- **What no order of writes covers:** Both copies share the allocation table of the EFI system partition. A disk that damages more than the sector it writes, when it loses its power, can damage the copy that runs. Flash without protection against power loss can do this, and disks that emulate sectors of 512 bytes on larger ones.
+- **The source** is an `ISystemImageSource`. The only one is `SystemDiskSource`: the default copy of another disk with Melody, which is opened read-only.
+- **The order for the trial comes last.** When the firmware refuses it, the update ends with an error and the default stays.
+
+The operation `update` of the development channel does all of this and restarts the machine. The [boot tests](06-build-qemu-and-mcp.md#boot-tests) use it.
+
+### A Copy on Trial
+
+```mermaid
+flowchart TB
+    O["Copy A writes <code>trial.json</code>, then<br/>orders copy B from the firmware"] --> T["Copy B runs, on trial"]
+    T -->|"System is ready"| D["B is the default,<br/><code>trial.json</code> is deleted"]
+    T -->|"System fails, or the root or<br/>the disk is unavailable"| L["PID 1 logs the reason<br/>and restarts"]
+    T -->|"Panic, reset or power cut"| A["Copy A runs. It finds <code>trial.json</code><br/>and logs that the trial has failed"]
+    L --> A
+```
+
+- **One attempt:** On trial, PID 1 neither tries a generation again nor waits in the recovery console, and the failure does not count for the generation. It opens the console only with `melody.recovery=1`.
+- **The reason is in the log of the other copy:** Both copies have the same `/melody`. Before the restart, PID 1 [copies the kernel log](#log-service) to it, and mounts it for that when the trial fails earlier. After a panic, the [record of the firmware](#failures-of-pid-1) has the reason.
+- **Confirmation:** When System is ready, PID 1 confirms the generation, then the copy: it writes `melody/default`, and deletes `trial.json` last. A power cut between these steps leaves one of two copies that both work. It then deletes the boot records of images that no copy contains any more.
+- **Only a trial restarts by itself.** When the default copy fails, or the one that runs because the default is damaged (`only`), PID 1 opens the recovery console: the boot loader would choose the same copy again.
+- **`rollback`** in the recovery console goes back to the previous generation of this image. When there is none, it orders the other copy once and restarts. Before trial confirmation, a reset alone returns to the default; after confirmation, rollback uses the default now on disk, not the reason recorded at boot. This also works in a machine whose drivers bring the kernel down, because PID 1 mounts the variables of the firmware before it loads them.
+- `/melody/bin/trial.json` has the letter of the copy, its generation, the time of the order, and `failed` as soon as another copy has started after it.
+
 ## Filesystem and Persistence
 
 In every boot mode Stage 1 makes the system image the **read-only root** before it starts Stage 2. Only the filesystems mounted over it are writable: the **kernel virtual filesystems**, the **tmpfs mounts** and the **Melody state** (`/melody`).
 
 ```mermaid
 flowchart TD
-    Root["/ (read-only EROFS: raw melody-os or GPT MelodyOS)"]
+    Root["/ (read-only EROFS: raw melody-os or GPT MelodyOS-A/B)"]
     Root --> Lib["/lib (ld-musl, libxenoatom_linux.so, modules/, firmware/ with --hw-gpu)"]
     Root --> Etc["/etc, /sbin/mke2fs+mkfs.fat"]
     Root --> Usr["/usr"]
@@ -205,14 +322,14 @@ flowchart TD
     Root --> Tmpfs["/run, /tmp, /dev/shm (tmpfs RW)"]
     Root --> Melody["/melody (ext4 RW on MelodyData, or tmpfs RW when stateless)"]
 
-    MntOs -. "seed of a new /melody" .-> Melody
+    MntOs -. "apps of the image, mounted read-only" .-> Apps
     Usr --> UsrLib["/usr/lib (Mesa/LLVM, ICU, OpenSSL, libdrm, vulkan)"]
     Usr --> UsrShare["/usr/share (icu, vulkan/icd.d, zoneinfo, hwdata)"]
     Usr --> Dotnet["/usr/dotnet (dotnet, host/fxr, Microsoft.NETCore.App, XenoAtom.Melody.App)"]
 
-    Melody --> Bin["/melody/bin (boot-record.json, gen-*/ + generation-manifest.json)"]
+    Melody --> Bin["/melody/bin (boot-record.*.json, gen-*/ added on this machine)"]
     Melody --> Apps["/melody/apps/id/ (Entry.dll, .runtimeconfig, .deps, melody-app.json)"]
-    Melody --> Shared["/melody/shared/XenoAtom.Melody.App/ver/ (rollback mirror)"]
+    Melody --> Shared["/melody/shared/XenoAtom.Melody.App/ver/ (frameworks of added generations)"]
     Melody --> Config["/melody/config (install-manifest.json, policies)"]
     Melody --> State["/melody/state (per-app private RW data)"]
 ```
@@ -226,9 +343,9 @@ Stage 1 reads the command line from procfs, completes the early mounts and subsc
 3. From the image, call `pivot_root(".", ".")` then `umount2(".", MNT_DETACH)`. Linux 7.3 mounts the initramfs over the immutable `nullfs`, so the old root can be detached.[^nullfs] Firmware lookups follow PID 1's new root.
 4. Unlink the old files through the retained initramfs directory descriptor, never following links or crossing mounts (including bind mounts). PID 1 stays alive with its original console descriptors and mapped `/init`, musl and native shim. Detachment alone would not reclaim the other files. The reported saving (about 9 MiB) estimates the change in system-wide `Shmem`. Cleanup errors are warnings, not a reason to pivot again.
 5. If the module lists differ, reload the database and coldplug with the image's modules and firmware. The same netlink subscription remains open throughout the switch. Stage 1 drains queued events synchronously, not from a concurrent loader.
-6. Mount and seed `/melody`, then prepare the generation. For each Stage 2 launch, map a fresh devtmpfs `/dev/console` onto its three standard streams, or use `/dev/null` if opening the console failed. This never replaces PID 1's recovery streams.
+6. Mount `/melody`, create its directories and mount the apps of the image in it, then prepare the generation. For each Stage 2 launch, map a fresh devtmpfs `/dev/console` onto its three standard streams, or use `/dev/null` if opening the console failed. This never replaces PID 1's recovery streams.
 
-A failed switch detaches the image and its clones, leaving the early mounts in the writable initramfs. A later storage failure opens the same recovery console on the read-only root. `retry` resumes at the failed step, without repeating completed mounts or the pivot. If seeding fails, Stage 1 detaches the new mount before retrying; it does not undo writes to a persistent disk.
+A failed switch detaches the image and its clones, leaving the early mounts in the writable initramfs. A later storage failure opens the same recovery console on the read-only root. `retry` resumes at the failed step, without repeating completed mounts or the pivot. If this preparation fails, Stage 1 detaches the new mount before retrying; it does not undo writes to a persistent disk.
 
 With no separate OS image, a complete initramfs (`melody-builder build --with-managed-os`) instead gets the same nonrecursive `/mnt/os` view and is sealed read-only in place with `mount_setattr`. Its files stay in memory. The same storage selection applies: persistent if configured, otherwise tmpfs.
 
@@ -236,18 +353,20 @@ With no separate OS image, a complete initramfs (`melody-builder build --with-ma
 
 | Mountpoint | Source / Backing | FS Type | Flags / Size | Ownership & Purpose |
 | :--- | :--- | :--- | :--- | :--- |
-| `/` | raw `melody-os.erofs` or GPT `MelodyOS` | `erofs` | `ro,nosuid,nodev` (~392 MiB on disk) | Immutable OS image, demand-paged from block storage: `/usr` (native libraries, shared data, pinned `.NET 11` runtime, content-addressed `XenoAtom.Melody.App/0.1.0-g<hash8>/`), `/lib` (`ld-musl`, `libxenoatom_linux.so`, every packed kernel module for hotplug, and `firmware/` with `--hw-gpu`), pinned `/sbin/{mke2fs,e2fsck,mkfs.fat,fsck.fat}`, and `/etc/{passwd,group,ssl,mke2fs.conf}` (zero `/bin/sh`) |
+| `/` | raw `melody-os.erofs`, or GPT `MelodyOS-A` or `MelodyOS-B` | `erofs` | `ro,nosuid,nodev` (~392 MiB on disk) | Immutable OS image, demand-paged from block storage: `/usr` (native libraries, shared data, pinned `.NET 11` runtime, content-addressed `XenoAtom.Melody.App/0.1.0-g<hash8>/`), `/lib` (`ld-musl`, `libxenoatom_linux.so`, every packed kernel module for hotplug, and `firmware/` with `--hw-gpu`), pinned `/sbin/{mke2fs,e2fsck,mkfs.fat,fsck.fat}`, and `/etc/{passwd,group,ssl,mke2fs.conf}` (zero `/bin/sh`) |
 | `/proc` | kernel | `proc` | `nodev,nosuid,noexec` | Process & kernel status, `/proc/cmdline` |
 | `/sys` | kernel | `sysfs` | `nodev,nosuid,noexec` | Hardware topology, `MODALIAS`, `/sys/block/*/serial` |
+| `/sys/firmware/efi/efivars` *(started by the boot loader)* | firmware | `efivarfs` | `nodev,nosuid,noexec` | Variables of the firmware, with the order to [start the other copy once](#which-copy-starts) |
 | `/sys/fs/cgroup` | kernel | `cgroup2` | `nodev,nosuid,noexec` | Per-generation and per-app cgroup v2 resource quotas and reliable teardown |
 | `/dev` | kernel | `devtmpfs` | `nosuid,noexec` | Least-privilege device nodes (`0666` pseudo, `0660` `video`/`render`/`input`/`audio`/`disk`/`kvm`/`plugdev`, `0600` `virtio-ports`) plus `/dev/{fd,stdin,stdout,stderr,virtio-ports/*,char/*,block/*}` |
 | `/dev/pts` | kernel | `devpts` | `nosuid,noexec` | Pseudo-terminal devices |
 | `/dev/shm` | RAM | `tmpfs` | `size=128m,nodev,nosuid,noexec` (`1777`) | POSIX shared memory |
 | `/run` | RAM | `tmpfs` | `size=64m,nodev,nosuid,noexec` | Volatile Stage 1/2 runtime state (`/run/melody-system`), the coredump socket and volatile crash reports (`/run/melody-crash`, `0700`) |
 | `/tmp` | RAM | `tmpfs` | `size=256m,nodev,nosuid,noexec` (`1777`) | Volatile temporary files |
-| `/mnt/os` | same as `/` | `erofs` | `ro,nosuid,nodev` | The image without the filesystems that cover it: the seed of `/melody` (`/mnt/os/melody`) and the source of the booted shared framework in the rollback overlay. It is the same inode as `/`: the supervisor refuses to grant either one to a component |
-| `/usr/dotnet/shared/XenoAtom.Melody.App` *(only after upgrade)* | RAM mountpoints and symlinks | `tmpfs` | `ro,size=1m,nodev,nosuid,noexec` after populating | Mounted dynamically only when `/melody/shared/` holds older persisted framework versions; bind mounts `/mnt/os/.../<booted>` and links `/melody/shared/.../<older>`, both visible to confined components, so rolled-back generations resolve their exact original framework closure |
-| `/melody` | `MelodyData` (direct: partition 2, UEFI: partition 3) or RAM (stateless) | `ext4` (persistent) / `tmpfs` (stateless) | `nosuid,nodev` | Supervisor-owned `bin/gen-<id>/` (`XenoAtom.Melody.System.*` + `generation-manifest.json`, `boot-record.json`), `apps/<id>/` (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, `melody-app.json`), `shared/XenoAtom.Melody.App/<ver>/`, `config/` (`install-manifest.json`, policies), `crash/` (`0700`, [crash reports](#crash-reports), persistent disk only), `log/` (`0700`, owned by the [log service](#log-service)), `early-log/` (`0750`, [copies of the kernel log](#log-service) that PID 1 writes and the log service reads), and per-app `state/` *(optional `src/`, `obj/`, `packages/` only when `melody.mode=selfhost` is used; GPT Partition 1 is the FAT32 `MelodyEFI` ESP, kept unmounted during normal runtime)* |
+| `/mnt/os` | same as `/` | `erofs` | `ro,nosuid,nodev` | The image without the filesystems that cover it: its generation (`/mnt/os/melody/bin`), its apps (`/mnt/os/melody/apps`) and its shared framework. It is the same inode as `/`: the supervisor refuses to grant either one to a component |
+| `/usr/dotnet/shared/XenoAtom.Melody.App` *(only with an added generation)* | RAM mountpoints and symlinks | `tmpfs` | `ro,size=1m,nodev,nosuid,noexec` after populating | Mounted only when `/melody/shared/` has framework versions that the image does not have; bind mounts `/mnt/os/.../<version of the image>` and links `/melody/shared/.../<added version>`, both visible to confined components, so that an added generation finds its exact framework |
+| `/melody/apps/<id>` *(apps of the image)* | `/mnt/os/melody/apps/<id>` | `erofs` | `ro,nosuid,nodev` | An app of the image, always in the version that its framework belongs to |
+| `/melody` | `MelodyData` (direct: partition 2, UEFI: partition 4) or RAM (stateless) | `ext4` (persistent) / `tmpfs` (stateless) | `nosuid,nodev` | Supervisor-owned `bin/` (`boot-record.<generation of the image>.json`, `trial.json`, and `gen-<id>/` with `XenoAtom.Melody.System.*` + `generation-manifest.json` for added generations), `apps/<id>/` (`<Entry>.dll`, `.runtimeconfig.json`, trimmed `.deps.json`, `melody-app.json`), `shared/XenoAtom.Melody.App/<ver>/`, `config/` (`install-manifest.json`, policies), `crash/` (`0700`, [crash reports](#crash-reports), persistent disk only), `log/` (`0700`, owned by the [log service](#log-service)), `early-log/` (`0750`, [copies of the kernel log](#log-service) that PID 1 writes and the log service reads), and per-app `state/` *(optional `src/`, `obj/`, `packages/` only when `melody.mode=selfhost` is used; GPT Partition 1 is the FAT32 `MelodyEFI` ESP. It is mounted only while it is used, and no directory shows it)* |
 
 ### Confined App Filesystem View
 
@@ -268,7 +387,7 @@ The app finds no other path (`ENOENT`), such as the directories of other apps, t
 
 The build worker sees its configured SDK and runtime dependencies, not the demo, Vulkan manifests or probe socket. Its sources, package feed and NuGet configuration are read-only; only its work and staging directories are writable. Stage 2 keeps the system view. In a stateless boot the data is on a tmpfs and **not persistent**.
 
-Durable V1 needs ownership, symlinks, case sensitivity, atomic rename and `fsync`. FAT32 is an ESP/archive carrier, not the build filesystem. First-boot installation is handled by `MelodyInstaller` (resolved in [Q5](07-open-questions.md#q5-persistent-storage-with-a-managed-builder)): `GptDiskFormatter` writes a pure-C# GPT table (`MelodyEFI` + `MelodyData`), triggers `BLKFLSBUF`+`BLKRRPART` via `LinuxBlockDevice`, invokes pinned Alpine `v3.25` `/sbin/mkfs.fat` and `/sbin/mke2fs` directly through `xenolinux_spawn` (zero `/bin/sh`), mounts Partition 2 onto `/melody`, migrates staged generations/symlinks, and writes `/melody/config/install-manifest.json`. For a [standalone UEFI disk](06-build-qemu-and-mcp.md#storage-and-uefi), the host has already written the GPT, ESP and OS. Stage 1 initializes only a verified blank `MelodyData` partition, using the same seeding and manifest steps. Never auto-format state after a mount failure.
+Durable V1 needs ownership, symlinks, case sensitivity, atomic rename and `fsync`. FAT32 is an ESP/archive carrier, not the build filesystem. First-boot installation is handled by `MelodyInstaller` (resolved in [Q5](07-open-questions.md#q5-persistent-storage-with-a-managed-builder)): `GptDiskFormatter` writes a pure-C# GPT table (`MelodyEFI` + `MelodyData`), triggers `BLKFLSBUF`+`BLKRRPART` via `LinuxBlockDevice`, invokes pinned Alpine `v3.25` `/sbin/mkfs.fat` and `/sbin/mke2fs` directly through `xenolinux_spawn` (zero `/bin/sh`), mounts Partition 2 onto `/melody`, creates its directories, and writes `/melody/config/install-manifest.json`. For a [standalone UEFI disk](06-build-qemu-and-mcp.md#storage-and-uefi), the host has already written the GPT, ESP and OS. Stage 1 initializes only a verified blank `MelodyData` partition, with the same directories and manifest. Never auto-format state after a mount failure.
 
 [^landlock]: [Linux Landlock configuration and ABI probing](https://docs.kernel.org/7.3/userspace-api/landlock.html#kernel-support).
 [^modules]: [Linux `finit_module` compression and version checks](https://man7.org/linux/man-pages/man2/finit_module.2.html).

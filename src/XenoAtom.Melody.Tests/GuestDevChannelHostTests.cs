@@ -277,6 +277,12 @@ public sealed class GuestDevChannelHostTests
                     StringAssert.Contains(syncDenied.RootElement.GetProperty("error").GetString()!, "disabled");
                 }
 
+                using (JsonDocument updateDenied = await SendWireRequestAsync(pair.ClientStream, """{"version":1,"id":"d-4","op":"update","payload":{"disk":"/dev/vdb"}}"""))
+                {
+                    Assert.IsFalse(updateDenied.RootElement.GetProperty("ok").GetBoolean());
+                    StringAssert.Contains(updateDenied.RootElement.GetProperty("error").GetString()!, "disabled");
+                }
+
                 using (JsonDocument rebuildDenied = await SendWireRequestAsync(pair.ClientStream, """{"version":1,"id":"d-3","op":"rebuild","payload":{"restartAfterBuild":true}}"""))
                 {
                     Assert.IsFalse(rebuildDenied.RootElement.GetProperty("ok").GetBoolean());

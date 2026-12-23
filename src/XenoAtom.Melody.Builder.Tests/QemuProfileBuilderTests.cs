@@ -38,7 +38,7 @@ public sealed class QemuProfileBuilderTests
         Assert.AreEqual("whpx", whpxPlan.ResolvedAccelerator);
         Assert.IsTrue(whpxPlan.Arguments.Contains("q35,accel=whpx,kernel-irqchip=off"));
         Assert.IsTrue(ContainsPair(whpxPlan.Arguments, "-cpu", "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,+xsave,+avx,+rdrand,+avx2,+bmi1,+bmi2,+f16c,+fma,+abm,+movbe"));
-        Assert.IsTrue(whpxPlan.Arguments.Any(a => a.Contains("console=ttyS0 rdinit=/init panic=10 printk.devkmsg=on log_buf_len=2M", StringComparison.Ordinal)));
+        Assert.IsTrue(whpxPlan.Arguments.Any(a => a.Contains("console=ttyS0 rdinit=/init panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M", StringComparison.Ordinal)));
         Assert.IsTrue(whpxPlan.Arguments.Contains("virtio-gpu-pci"));
         Assert.IsTrue(whpxPlan.Arguments.Contains("virtio-keyboard-pci"));
         Assert.IsTrue(whpxPlan.Arguments.Contains("virtio-tablet-pci"));
@@ -249,6 +249,26 @@ public sealed class QemuProfileBuilderTests
         Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "usb-storage,bus=xhci.0,drive=disk0,bootindex=1"));
         Assert.IsFalse(plan.Arguments.Any(a => a.StartsWith("virtio-blk-pci", StringComparison.Ordinal)));
         Assert.IsNull(plan.DevChannelEndpoint);
+    }
+
+    [TestMethod]
+    public void Build_TwoDisks_HaveTheirFormatsAndOnlyTheFirstOneStarts()
+    {
+        var plan = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            HostPlatform = HostPlatform.Linux,
+            HostArchitecture = Architecture.X64,
+            FirmwareCodePath = "/fw/code.fd",
+            DiskImagePath = "/disks/own.qcow2",
+            DiskImageFormat = QemuDiskFormat.Qcow2,
+            SecondDiskImagePath = "/disks/a,b.img",
+            VmStateDirectory = "/tmp/vm",
+        });
+
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-drive", $"id=disk0,if=none,format=qcow2,file={Path.GetFullPath("/disks/own.qcow2")}"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "virtio-blk-pci,drive=disk0,bootindex=1"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-drive", $"id=disk1,if=none,format=raw,file={Path.GetFullPath("/disks/a,b.img").Replace(",", ",,", StringComparison.Ordinal)}"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "virtio-blk-pci,drive=disk1"));
     }
 
     [TestMethod]

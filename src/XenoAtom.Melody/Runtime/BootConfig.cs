@@ -38,6 +38,15 @@ public sealed class BootConfig
     /// <summary>Maximum allowed grace period in seconds.</summary>
     public const int MaxGraceSeconds = 600;
 
+    /// <summary>Default time in seconds that the hardware watchdog waits for a sign of PID 1.</summary>
+    public const int DefaultWatchdogSeconds = 20;
+
+    /// <summary>Minimum time in seconds that the hardware watchdog waits for a sign of PID 1, which can take more than one second.</summary>
+    public const int MinWatchdogSeconds = 5;
+
+    /// <summary>Maximum time in seconds that the hardware watchdog waits for a sign of PID 1.</summary>
+    public const int MaxWatchdogSeconds = 600;
+
     private readonly Dictionary<string, string> _rawParameters;
 
     /// <summary>
@@ -59,7 +68,9 @@ public sealed class BootConfig
         bool efiCrashLogEnabled = true,
         string? testCrash = null,
         string? testCrashGeneration = null,
-        bool startInRecovery = false)
+        bool startInRecovery = false,
+        BootCopy? copy = null,
+        int watchdogSeconds = DefaultWatchdogSeconds)
     {
         Mode = mode;
         Prebuilt = prebuilt ?? (mode != MelodyBootMode.SelfHost);
@@ -76,6 +87,8 @@ public sealed class BootConfig
         TestCrash = string.IsNullOrWhiteSpace(testCrash) ? null : testCrash;
         TestCrashGeneration = string.IsNullOrWhiteSpace(testCrashGeneration) ? null : testCrashGeneration;
         StartInRecovery = startInRecovery;
+        Copy = copy;
+        WatchdogTimeout = TimeSpan.FromSeconds(watchdogSeconds <= 0 ? 0 : Math.Clamp(watchdogSeconds, MinWatchdogSeconds, MaxWatchdogSeconds));
         _rawParameters = rawParameters is null
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : new Dictionary<string, string>(rawParameters, StringComparer.Ordinal);
@@ -149,10 +162,17 @@ public sealed class BootConfig
     public bool EfiCrashLogEnabled { get; }
 
     /// <summary>
+    /// Gets how long the hardware watchdog waits for a sign of PID 1 before it resets the machine (<c>melody.watchdog_sec=</c>).
+    /// <see cref="TimeSpan.Zero"/> leaves it off.
+    /// </summary>
+    public TimeSpan WatchdogTimeout { get; }
+
+    /// <summary>
     /// Gets which crash the boot must have, to check what follows it (<c>melody.test_crash=</c>). With <c>managed</c> or
-    /// <c>native</c>, PID 1 crashes instead of starting Stage 2. With <c>system-start</c>, Stage 2 crashes before it is ready, each
-    /// time. With <c>system-hang</c>, it never gets ready. With <c>system-ready</c>, it crashes one second after it is ready, once per boot. With <c>log-service</c>, it then kills
-    /// the log service instead.
+    /// <c>native</c>, PID 1 crashes instead of starting Stage 2. With <c>hang</c>, it stops there. With <c>system-start</c>, Stage 2
+    /// crashes before it is ready, each time. With <c>system-hang</c>, it never gets ready. With <c>system-ready</c>, it crashes one
+    /// second after it is ready, once per boot. With <c>log-service</c>, it then kills the log service instead, and with <c>kernel</c>
+    /// it brings the kernel down. With <c>update-1</c> to <c>update-6</c>, it stops for ever after this step of an update.
     /// </summary>
     public string? TestCrash { get; }
 
@@ -167,6 +187,12 @@ public sealed class BootConfig
     /// generation (<c>melody.recovery=1</c>). The <c>retry</c> command continues the boot.
     /// </summary>
     public bool StartInRecovery { get; }
+
+    /// <summary>
+    /// Gets the copy of the system that the boot loader started, or <see langword="null"/> when something else started the kernel,
+    /// such as QEMU.
+    /// </summary>
+    public BootCopy? Copy { get; }
 
     /// <summary>Gets all raw parsed command-line key/value tokens.</summary>
     public IReadOnlyDictionary<string, string> RawParameters => _rawParameters;
@@ -226,6 +252,7 @@ public sealed class BootConfig
         string? testCrash = null;
         string? testCrashGeneration = null;
         bool startInRecovery = false;
+        int watchdogSec = DefaultWatchdogSeconds;
 
         foreach (string token in tokens)
         {
@@ -342,10 +369,19 @@ public sealed class BootConfig
                 case "melody.test_crash":
                     int separator = value.IndexOf(',');
                     string crash = separator < 0 ? value : value[..separator];
-                    if (value is "managed" or "native" || crash is "system-start" or "system-hang" or "system-ready" or "log-service")
+                    if (value is "managed" or "native" or "hang" || crash is "system-start" or "system-hang" or "system-ready" or "log-service" or "kernel" ||
+                        crash is ['u', 'p', 'd', 'a', 't', 'e', '-', >= '1' and <= '6'])
                     {
                         testCrash = crash;
                         testCrashGeneration = separator < 0 ? null : value[(separator + 1)..];
+                    }
+
+                    break;
+
+                case "melody.watchdog_sec":
+                    if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedWatchdog))
+                    {
+                        watchdogSec = parsedWatchdog;
                     }
 
                     break;
@@ -380,7 +416,9 @@ public sealed class BootConfig
             efiCrashLogEnabled: efiCrashLog,
             testCrash: testCrash,
             testCrashGeneration: testCrashGeneration,
-            startInRecovery: startInRecovery);
+            startInRecovery: startInRecovery,
+            copy: BootCopy.Parse(raw.GetValueOrDefault("melody.copy"), raw.GetValueOrDefault("melody.esp")),
+            watchdogSeconds: watchdogSec);
     }
 
     private static bool ParseBoolFlag(string value) =>

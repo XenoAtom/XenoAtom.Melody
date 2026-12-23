@@ -50,6 +50,18 @@ public enum QemuAccelerator
 }
 
 /// <summary>
+/// Format of a disk image file.
+/// </summary>
+public enum QemuDiskFormat
+{
+    /// <summary>The bytes of the disk.</summary>
+    Raw,
+
+    /// <summary>The format of QEMU, which can contain only the changes to another file.</summary>
+    Qcow2,
+}
+
+/// <summary>
 /// GPU presentation backend requested for QEMU virtual machines.
 /// </summary>
 public enum QemuGpuMode
@@ -150,9 +162,24 @@ public sealed class QemuProfileOptions
     public string? OsImagePath { get; set; }
 
     /// <summary>
-    /// Gets or sets an optional raw disk image path attached via <c>virtio-blk-pci</c> (or emulated xHCI USB mass storage when <see cref="AttachDiskAsUsb"/> is enabled).
+    /// Gets or sets an optional disk image path attached via <c>virtio-blk-pci</c> (or emulated xHCI USB mass storage when <see cref="AttachDiskAsUsb"/> is enabled).
     /// </summary>
     public string? DiskImagePath { get; set; }
+
+    /// <summary>
+    /// Gets or sets the format of <see cref="DiskImagePath"/>. Defaults to <see cref="QemuDiskFormat.Raw"/>.
+    /// </summary>
+    public QemuDiskFormat DiskImageFormat { get; set; }
+
+    /// <summary>
+    /// Gets or sets the path of an optional second disk, attached via <c>virtio-blk-pci</c>. The firmware does not start from it.
+    /// </summary>
+    public string? SecondDiskImagePath { get; set; }
+
+    /// <summary>
+    /// Gets or sets the format of <see cref="SecondDiskImagePath"/>. Defaults to <see cref="QemuDiskFormat.Raw"/>.
+    /// </summary>
+    public QemuDiskFormat SecondDiskImageFormat { get; set; }
 
     /// <summary>
     /// Gets or sets whether to attach <see cref="DiskImagePath"/> as an emulated USB 3.0 flash drive
@@ -322,6 +349,7 @@ public static class QemuProfileBuilder
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.CpuCount);
         if (!Enum.IsDefined(options.TargetArchitecture) || !Enum.IsDefined(options.HostPlatform) ||
             !Enum.IsDefined(options.Accelerator) || !Enum.IsDefined(options.GpuMode) ||
+            !Enum.IsDefined(options.DiskImageFormat) || !Enum.IsDefined(options.SecondDiskImageFormat) ||
             (options.ControlTransport is { } control && !Enum.IsDefined(control)))
             throw new ArgumentException("Unsupported QEMU profile enum value.", nameof(options));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.VenusHostMemMiB);
@@ -470,7 +498,7 @@ public static class QemuProfileBuilder
                 args.Add("-device");
                 args.Add("qemu-xhci,id=xhci");
                 args.Add("-drive");
-                args.Add($"id=disk0,if=none,format=raw,file={EscapeOptionPath(options.DiskImagePath)}");
+                args.Add($"id=disk0,if=none,{FormatDiskFile(options.DiskImagePath, options.DiskImageFormat)}");
                 args.Add("-device");
                 args.Add(uefiBootDisk
                     ? "usb-storage,bus=xhci.0,drive=disk0,bootindex=1"
@@ -479,12 +507,20 @@ public static class QemuProfileBuilder
             else
             {
                 args.Add("-drive");
-                args.Add($"id=disk0,if=none,format=raw,file={EscapeOptionPath(options.DiskImagePath)}");
+                args.Add($"id=disk0,if=none,{FormatDiskFile(options.DiskImagePath, options.DiskImageFormat)}");
                 args.Add("-device");
                 args.Add(uefiBootDisk
                     ? "virtio-blk-pci,drive=disk0,bootindex=1"
                     : "virtio-blk-pci,drive=disk0");
             }
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.SecondDiskImagePath))
+        {
+            args.Add("-drive");
+            args.Add($"id=disk1,if=none,{FormatDiskFile(options.SecondDiskImagePath, options.SecondDiskImageFormat)}");
+            args.Add("-device");
+            args.Add("virtio-blk-pci,drive=disk1");
         }
 
         // Core Melody V1 virtio devices: GPU (2D software or GL+Venus hardware), keyboard, tablet, RNG
@@ -610,7 +646,10 @@ public static class QemuProfileBuilder
             ResolvedGpuMode: resolvedGpuMode);
     }
 
-    private static string EscapeOptionPath(string path)
+    private static string FormatDiskFile(string path, QemuDiskFormat format)
+        => $"format={(format == QemuDiskFormat.Qcow2 ? "qcow2" : "raw")},file={EscapeOptionPath(path)}";
+
+    internal static string EscapeOptionPath(string path)
         => Path.GetFullPath(path).Replace(",", ",,", StringComparison.Ordinal);
 
     /// <summary>

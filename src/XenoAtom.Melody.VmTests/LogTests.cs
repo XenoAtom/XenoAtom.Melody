@@ -52,7 +52,7 @@ public sealed class LogTests : VmTest
             await vm.Console.WaitForAsync("melody-recovery> ");
         } // Ends QEMU at once, like a power cut
 
-        await using var again = await StartUpdateAsync(disk);
+        await using var again = await StartAgainAsync(disk);
 
         var log = await again.LogsAsync(-1);
         AssertOnce(FirstMessage, log);
@@ -72,7 +72,7 @@ public sealed class LogTests : VmTest
             await vm.Console.WaitForAsync("melody-recovery> ");
         }
 
-        await using var again = await StartUpdateAsync(disk);
+        await using var again = await StartAgainAsync(disk);
 
         var log = await again.LogsAsync(-1);
         Assert.Contains("did not end normally", log);
@@ -96,10 +96,10 @@ public sealed class LogTests : VmTest
         AssertOnce(FirstMessage, log);
     }
 
-    // PID 1 does not start a generation again that failed three times, but another one.
-    private static async Task<MelodyVm> StartUpdateAsync(VmDisk disk)
+    // PID 1 does not start a generation again that failed three times, unless this boot allows more attempts.
+    private static async Task<MelodyVm> StartAgainAsync(VmDisk disk)
     {
-        var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.BuildAsync("update"), Disk = disk });
+        var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.max_attempts=4"] });
         await vm.Console.WaitForAsync("Confirmed active generation");
         return vm;
     }

@@ -9,6 +9,14 @@ using XenoAtom.Melody.Builder.Native;
 namespace XenoAtom.Melody.VmTests;
 
 /// <summary>
+/// A raw disk that starts with an image.
+/// </summary>
+/// <param name="Path">The file.</param>
+/// <param name="EspOffset">Where the EFI system partition starts, in bytes.</param>
+/// <param name="EspLength">The size of the EFI system partition, in bytes.</param>
+internal sealed record VmImageDisk(string Path, long EspOffset, long EspLength);
+
+/// <summary>
 /// An image of Melody, built once for all tests of a run.
 /// </summary>
 public sealed class VmImage
@@ -18,10 +26,13 @@ public sealed class VmImage
     private static readonly Lazy<Task<VmImage>> DefaultImage = new(static () =>
         Environment.GetEnvironmentVariable("MELODY_VM_IMAGE") is { Length: > 0 } folder ? Task.Run(() => Open(folder)) : Task.Run(() => BuildCoreAsync(null)));
 
-    internal VmImage(MelodyDevImage files, string? generationId)
+    private readonly Lazy<Task<VmImageDisk>> _disk;
+
+    internal VmImage(string name, MelodyDevImage files, string? generationId)
     {
         Files = files;
         GenerationId = generationId;
+        _disk = new Lazy<Task<VmImageDisk>>(() => Task.Run(() => BuildDiskAsync(name, files)));
     }
 
     /// <summary>
@@ -35,6 +46,11 @@ public sealed class VmImage
     public string? GenerationId { get; }
 
     internal MelodyDevImage Files { get; }
+
+    /// <summary>
+    /// Gets a disk that starts with this image, written once. Nobody changes it: each <see cref="VmDisk"/> has only its own changes.
+    /// </summary>
+    internal Task<VmImageDisk> Disk => _disk.Value;
 
     /// <summary>
     /// Gets how long the build of one image may take. The first one also downloads the pinned artifacts.
@@ -76,12 +92,12 @@ public sealed class VmImage
     }
 
     private static VmImage Open(string folder)
-        => new(MelodyDevOrchestrator.ResolveImage(VmRun.Current.CreateOptions(Path.GetFullPath(folder))), generationId: null);
+        => new("given", MelodyDevOrchestrator.ResolveImage(VmRun.Current.CreateOptions(Path.GetFullPath(folder))), generationId: null);
 
     private static async Task<VmImage> BuildCoreAsync(string? label)
     {
         var name = label is null ? "default" : $"label-{label}";
-        var options = VmRun.Current.CreateOptions(Path.Combine(VmRun.Current.Folder, "images", name));
+        var options = VmRun.Current.CreateOptions(GetFolder(name));
         options.GenerationLabel = label;
         await BuildLock.WaitAsync();
         try
@@ -89,7 +105,7 @@ public sealed class VmImage
             return await BuildWithTimeoutAsync(name, BuildTimeout, async token =>
             {
                 var result = await MelodyDevOrchestrator.BuildDevImageAsync(options, ZigProvisioner.EnsureCachedZigAsync, VmRun.Log, token);
-                return new VmImage(MelodyDevOrchestrator.ResolveImage(options), result.GenerationId);
+                return new VmImage(name, MelodyDevOrchestrator.ResolveImage(options), result.GenerationId);
             });
         }
         finally
@@ -97,4 +113,27 @@ public sealed class VmImage
             BuildLock.Release();
         }
     }
+
+    private static async Task<VmImageDisk> BuildDiskAsync(string name, MelodyDevImage files)
+    {
+        var options = VmRun.Current.CreateOptions(GetFolder(name));
+        options.IncludeUefiDataPartition = true;
+        options.DiskSizeMiB = 256;
+        Directory.CreateDirectory(options.OutputDirectory);
+        var path = Path.Combine(options.OutputDirectory, "disk.img");
+        File.Delete(path);
+
+        using var limit = new CancellationTokenSource(BuildTimeout);
+        var zig = await ZigProvisioner.EnsureCachedZigAsync(null, options.LockPath, options.CacheDirectory, Path.Combine(options.CacheDirectory, "tools"), offline: false, VmRun.Log, limit.Token)
+            ?? throw new FileNotFoundException("Zig is not available, so the boot loader cannot be built.");
+        var result = await MelodyDevOrchestrator.BuildStandaloneDiskAsync(options, files, path, zig, static disk =>
+        {
+            // Half of a real disk, because it is written at each run.
+            disk.EspSizeBytes = 128L << 20;
+            disk.OsPartitionSizeBytes = 512L << 20;
+        }, VmRun.Log, limit.Token);
+        return new VmImageDisk(path, result.EspFirstSector * 512, (result.EspLastSector - result.EspFirstSector + 1) * 512);
+    }
+
+    private static string GetFolder(string name) => Path.Combine(VmRun.Current.Folder, "images", name);
 }
