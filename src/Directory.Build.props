@@ -1,4 +1,8 @@
 <Project>
+  <!-- As in XenoAtom.Melody.Sdk/Sdk/Sdk.props: a value at this place is for all projects. -->
+  <PropertyGroup>
+    <JsonRpcArtifactsPath>$(ArtifactsPath)</JsonRpcArtifactsPath>
+  </PropertyGroup>
   <!-- Settings of one checkout, ignored by git. Example: <XenoAtomJsonRpcPath>../../XenoAtom.JsonRpc/src/</XenoAtomJsonRpcPath> -->
   <Import Project="$(MSBuildThisFileDirectory)Local.props" Condition="Exists('$(MSBuildThisFileDirectory)Local.props')" />
   <PropertyGroup>
