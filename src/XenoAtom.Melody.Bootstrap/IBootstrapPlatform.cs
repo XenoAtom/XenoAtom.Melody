@@ -55,6 +55,26 @@ public interface IBootstrapPlatform
     }
 
     /// <summary>
+    /// Records that the image of this boot works. A copy of the system that was on trial, or that replaces a default copy without
+    /// files, becomes the default one. The generations and boot records of images that no longer exist are deleted.
+    /// </summary>
+    void ConfirmImage(BootConfig config)
+    {
+    }
+
+    /// <summary>Orders the boot loader to start the other copy of the system at the next start.</summary>
+    /// <returns>Whether a restart starts the other copy, and a message for the recovery console.</returns>
+    (bool Succeeded, string Message) OrderOtherCopy(BootConfig config) => (false, "This platform has no other copy of the system.");
+
+    /// <summary>
+    /// Mounts <c>/melody</c> when the boot failed before that, only so that <see cref="CopyKernelLog"/> can tell the other copy of the
+    /// system why. It does nothing without a formatted disk.
+    /// </summary>
+    void MountStorageForLog(BootConfig config)
+    {
+    }
+
+    /// <summary>
     /// Initializes the plug-and-play <see cref="DeviceManager"/>: subscribes to <c>NETLINK_KOBJECT_UEVENT</c>,
     /// loads the kernel module database, runs any explicit boot module list, performs multi-wave sysfs coldplug
     /// <c>MODALIAS</c> autoloading, and applies least-privilege <c>/dev</c> permissions and symlinks.

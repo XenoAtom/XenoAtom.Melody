@@ -913,6 +913,28 @@ public sealed class RuntimeTests
     }
 
     [TestMethod]
+    [DataRow("A", 'A', BootCopyReason.Default)]
+    [DataRow("B,trial", 'B', BootCopyReason.Trial)]
+    [DataRow("A,fallback", 'A', BootCopyReason.Fallback)]
+    [DataRow("B,only", 'B', BootCopyReason.Only)]
+    [DataRow("B,of a later boot loader", 'B', BootCopyReason.Default)]
+    public void BootConfig_ReadsWhichCopyTheBootLoaderStarted(string value, char letter, BootCopyReason reason)
+    {
+        // The boot loader adds its parameters at the end, so those of an image or of a machine never win.
+        BootCopy? copy = BootConfig.Parse($"melody.copy=C melody.esp=1 quiet melody.esp=01020304-0506-0708-090a-0b0c0d0e0f10 melody.copy=\"{value}\"").Copy;
+        Assert.AreEqual(new BootCopy(letter, reason, new Guid("01020304-0506-0708-090a-0b0c0d0e0f10")), copy);
+    }
+
+    [TestMethod]
+    [DataRow("quiet")]
+    [DataRow("melody.copy=A")]
+    [DataRow("melody.esp=01020304-0506-0708-090a-0b0c0d0e0f10")]
+    [DataRow("melody.copy=C melody.esp=01020304-0506-0708-090a-0b0c0d0e0f10")]
+    [DataRow("melody.copy=AB melody.esp=01020304-0506-0708-090a-0b0c0d0e0f10")]
+    [DataRow("melody.copy=A melody.esp=0102030405060708090a0b0c0d0e0f10")]
+    public void BootConfig_KnowsNoCopyWithoutTheBootLoader(string commandLine) => Assert.IsNull(BootConfig.Parse(commandLine).Copy);
+
+    [TestMethod]
     public void BootConfig_ConstructorAndParse_MatchDefaultsAndCanSelfHostRebuild()
     {
         var ctorStd = new BootConfig(MelodyBootMode.Standard);

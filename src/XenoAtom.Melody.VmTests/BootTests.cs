@@ -35,8 +35,11 @@ public sealed partial class BootTests : VmTest
     public async Task Starts_from_its_own_disk()
     {
         using var disk = await VmDisk.FromImageAsync();
-        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, KernelArguments = ["melody.grace_sec=50"] });
+        using var other = await VmDisk.FromImageAsync(await VmImage.BuildAsync("update"));
+        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = other, KernelArguments = ["melody.grace_sec=50"] });
 
+        // The disk with another version of Melody changes nothing.
+        await vm.Console.WaitForAsync("Copy A of the system runs.");
         var generation = (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value;
 
         if ((await VmImage.Default).GenerationId is { } built) Assert.AreEqual(built, generation);

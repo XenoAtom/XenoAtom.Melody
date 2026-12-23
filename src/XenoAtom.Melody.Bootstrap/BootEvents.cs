@@ -22,4 +22,5 @@ internal static class BootEvents
     internal static readonly LogEventId SystemFailed = new(9, "Boot.SystemFailed");
     internal static readonly LogEventId RecoveryEntered = new(10, "Boot.RecoveryEntered");
     internal static readonly LogEventId Fatal = new(11, "Boot.Fatal");
+    internal static readonly LogEventId TrialFailed = new(12, "Boot.TrialFailed");
 }

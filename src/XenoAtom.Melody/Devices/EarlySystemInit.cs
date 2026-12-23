@@ -273,82 +273,54 @@ public sealed class EarlySystemInit
         string fsType = "ext4",
         MountAttrFlags attrFlags = MountAttrFlags.NoSuid | MountAttrFlags.NoDev)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(devicePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetPath);
-        ArgumentException.ThrowIfNullOrWhiteSpace(fsType);
-
-        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
+        LinuxResult<OwnedFd> opened = OpenBlockDevice(devicePath, fsType, attrFlags);
+        if (!opened.TryGetValue(out OwnedFd? mount)) return new MountStepResult(targetPath, fsType, false, opened.Error);
+        using (mount)
         {
-            return new MountStepResult(targetPath, fsType, false, LinuxError.OperationNotSupported);
-        }
-
-        try
-        {
-            Directory.CreateDirectory(targetPath);
-        }
-        catch (IOException)
-        {
-        }
-
-        var fsOpenRes = LinuxFs.FsOpen(Encoding.UTF8.GetBytes(fsType), FsOpenFlags.CloExec);
-        if (fsOpenRes.IsError)
-        {
-            return new MountStepResult(targetPath, fsType, false, fsOpenRes.Error);
-        }
-
-        using OwnedFd fsFd = fsOpenRes.Value;
-        using FdLease fsLease = fsFd.Borrow();
-
-        LinuxResult srcRes = LinuxFs.FsConfig(
-            fsLease.Fd,
-            FsConfigCommand.SetString,
-            "source"u8,
-            Encoding.UTF8.GetBytes(devicePath));
-        if (srcRes.IsError)
-        {
-            return new MountStepResult(targetPath, fsType, false, srcRes.Error);
-        }
-
-        if ((attrFlags & MountAttrFlags.ReadOnly) != 0)
-        {
-            LinuxResult roRes = LinuxFs.FsConfig(
-                fsLease.Fd,
-                FsConfigCommand.SetFlag,
-                "ro"u8,
-                ReadOnlySpan<byte>.Empty);
-            if (roRes.IsError)
+            try
             {
-                return new MountStepResult(targetPath, fsType, false, roRes.Error);
+                Directory.CreateDirectory(targetPath);
             }
-        }
+            catch (IOException)
+            {
+            }
 
-        LinuxResult createRes = LinuxFs.FsConfig(fsLease.Fd, FsConfigCommand.CmdCreate, ReadOnlySpan<byte>.Empty);
-        if (createRes.IsError)
+            using FdLease lease = mount.Borrow();
+            return FromMountResult(targetPath, fsType, LinuxFs.MoveMount(
+                lease.Fd,
+                ReadOnlySpan<byte>.Empty,
+                BorrowedFd.AtFdCwd,
+                Encoding.UTF8.GetBytes(targetPath),
+                MoveMountFlags.FromEmptyPath));
+        }
+    }
+
+    /// <summary>
+    /// Mounts the filesystem of a block device without attaching it to a directory. Only who has the descriptor reaches it, through
+    /// <c>/proc/self/fd</c>, and it is unmounted when the descriptor is closed or the process ends.
+    /// </summary>
+    /// <param name="devicePath">The device, such as <c>/dev/vda1</c>.</param>
+    /// <param name="fsType">The name of the filesystem. Its driver is already loaded.</param>
+    /// <param name="attrFlags">The attributes of the mount.</param>
+    /// <returns>The descriptor of the mount, or the error of the kernel.</returns>
+    /// <exception cref="ArgumentException">An argument is empty.</exception>
+    public static LinuxResult<OwnedFd> OpenBlockDevice(string devicePath, string fsType, MountAttrFlags attrFlags)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(devicePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fsType);
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return LinuxError.OperationNotSupported;
+
+        LinuxResult<OwnedFd> context = LinuxFs.FsOpen(Encoding.UTF8.GetBytes(fsType), FsOpenFlags.CloExec);
+        if (!context.TryGetValue(out OwnedFd? filesystem)) return context.Error;
+        using (filesystem)
         {
-            return FromMountResult(targetPath, fsType, createRes);
+            using FdLease lease = filesystem.Borrow();
+            LinuxResult result = LinuxFs.FsConfig(lease.Fd, FsConfigCommand.SetString, "source"u8, Encoding.UTF8.GetBytes(devicePath));
+            if (result.IsSuccess && (attrFlags & MountAttrFlags.ReadOnly) != 0) result = LinuxFs.FsConfig(lease.Fd, FsConfigCommand.SetFlag, "ro"u8, []);
+            if (result.IsSuccess) result = LinuxFs.FsConfig(lease.Fd, FsConfigCommand.CmdCreate, []);
+            return result.IsSuccess ? LinuxFs.FsMount(lease.Fd, FsMountFlags.CloExec, attrFlags) : result.Error;
         }
-
-        var mntRes = LinuxFs.FsMount(fsLease.Fd, FsMountFlags.CloExec, attrFlags);
-        if (mntRes.IsError)
-        {
-            return new MountStepResult(targetPath, fsType, false, mntRes.Error);
-        }
-
-        using OwnedFd mntFd = mntRes.Value;
-        using FdLease mntLease = mntFd.Borrow();
-        LinuxResult moveRes = LinuxFs.MoveMount(
-            mntLease.Fd,
-            ReadOnlySpan<byte>.Empty,
-            BorrowedFd.AtFdCwd,
-            Encoding.UTF8.GetBytes(targetPath),
-            MoveMountFlags.FromEmptyPath);
-
-        if (moveRes.IsError)
-        {
-            return FromMountResult(targetPath, fsType, moveRes);
-        }
-
-        return new MountStepResult(targetPath, fsType, true, LinuxError.None);
     }
 
     /// <summary>

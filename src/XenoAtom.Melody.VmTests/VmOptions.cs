@@ -15,6 +15,11 @@ public enum VmFirmware
     Direct,
 
     /// <summary>
+    /// As <see cref="Direct"/>, but through the firmware, so that the kernel has its variables. They are new at each start.
+    /// </summary>
+    DirectWithVariables,
+
+    /// <summary>
     /// The firmware starts the boot loader on <see cref="VmOptions.Disk"/>, as on a real machine. <see cref="VmDisk.FromImageAsync"/> creates such a disk.
     /// </summary>
     Uefi,

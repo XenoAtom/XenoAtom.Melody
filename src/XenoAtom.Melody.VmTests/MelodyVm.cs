@@ -7,6 +7,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using XenoAtom.Melody.Builder.Dev;
+using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Qmp;
 using XenoAtom.Qmp.McpServer;
@@ -213,6 +214,10 @@ public sealed class MelodyVm : IAsyncDisposable
         for (var attempt = 1; ; attempt++)
         {
             var isUefi = options.Firmware == VmFirmware.Uefi;
+            var directFirmware = options.Firmware == VmFirmware.DirectWithVariables
+                ? QemuFirmwareLocator.FindFirmware(TargetArchitecture.X64, QemuProfileOptions.DetectCurrentHostPlatform(), QemuProfileBuilder.FindQemuExecutable(TargetArchitecture.X64))
+                    ?? throw new InvalidOperationException("QEMU has no UEFI firmware here.")
+                : null;
             var folder = testFolder.NewVmFolder();
             var ports = options.FindPorts(3);
             var devOptions = VmRun.Current.CreateOptions(Path.GetDirectoryName(image.Files.KernelPath)!);
@@ -231,12 +236,13 @@ public sealed class MelodyVm : IAsyncDisposable
                 if (options.Disk is { } disk) profile.DiskImageFormat = disk.Format;
                 if (options.SecondDisk is { } secondDisk) (profile.SecondDiskImagePath, profile.SecondDiskImageFormat) = (secondDisk.Path, secondDisk.Format);
                 if (isUefi) profile.FirmwareVarsPath = options.Disk!.FirmwareVarsPath;
+                if (directFirmware is not null) (profile.FirmwareCodePath, profile.FirmwareVarsPath) = (directFirmware.CodePath, QemuFirmwareLocator.GetVmVarsPath(profile.VmStateDirectory!));
             }) ?? throw new InvalidOperationException(reason.ToString());
 
-            // The runner would start with new variables each time. Those of a test survive the end of QEMU, as its disk.
+            // The runner starts with new variables each time. Those of a disk survive the end of QEMU, as its content.
             if (isUefi) options.Disk!.PrepareFirmware(launch.Firmware!);
             var errors = new StringBuilder();
-            var runner = new QemuRunner(launch.Plan);
+            var runner = new QemuRunner(launch.Plan) { FirmwareTemplate = directFirmware };
             try
             {
                 runner.Start(onStandardError: line => { lock (errors) errors.AppendLine(line); });

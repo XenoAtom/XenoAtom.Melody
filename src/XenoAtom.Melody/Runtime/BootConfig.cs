@@ -59,7 +59,8 @@ public sealed class BootConfig
         bool efiCrashLogEnabled = true,
         string? testCrash = null,
         string? testCrashGeneration = null,
-        bool startInRecovery = false)
+        bool startInRecovery = false,
+        BootCopy? copy = null)
     {
         Mode = mode;
         Prebuilt = prebuilt ?? (mode != MelodyBootMode.SelfHost);
@@ -76,6 +77,7 @@ public sealed class BootConfig
         TestCrash = string.IsNullOrWhiteSpace(testCrash) ? null : testCrash;
         TestCrashGeneration = string.IsNullOrWhiteSpace(testCrashGeneration) ? null : testCrashGeneration;
         StartInRecovery = startInRecovery;
+        Copy = copy;
         _rawParameters = rawParameters is null
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : new Dictionary<string, string>(rawParameters, StringComparer.Ordinal);
@@ -167,6 +169,12 @@ public sealed class BootConfig
     /// generation (<c>melody.recovery=1</c>). The <c>retry</c> command continues the boot.
     /// </summary>
     public bool StartInRecovery { get; }
+
+    /// <summary>
+    /// Gets the copy of the system that the boot loader started, or <see langword="null"/> when something else started the kernel,
+    /// such as QEMU.
+    /// </summary>
+    public BootCopy? Copy { get; }
 
     /// <summary>Gets all raw parsed command-line key/value tokens.</summary>
     public IReadOnlyDictionary<string, string> RawParameters => _rawParameters;
@@ -380,7 +388,8 @@ public sealed class BootConfig
             efiCrashLogEnabled: efiCrashLog,
             testCrash: testCrash,
             testCrashGeneration: testCrashGeneration,
-            startInRecovery: startInRecovery);
+            startInRecovery: startInRecovery,
+            copy: BootCopy.Parse(raw.GetValueOrDefault("melody.copy"), raw.GetValueOrDefault("melody.esp")));
     }
 
     private static bool ParseBoolFlag(string value) =>

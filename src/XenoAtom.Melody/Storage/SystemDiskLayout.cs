@@ -39,6 +39,12 @@ public static class SystemDiskLayout
     /// <summary>The size of <see cref="DefaultFile"/>: one sector, which a power cut leaves old or new, but never half written.</summary>
     public const int DefaultFileSize = 512;
 
+    /// <summary>The name of the firmware variable that orders one start of a copy, see <see cref="CreateBootOnce"/>. The boot loader deletes it before that start.</summary>
+    public const string BootOnceVariable = "MelodyBootOnce";
+
+    /// <summary>The vendor GUID of <see cref="BootOnceVariable"/>.</summary>
+    public static readonly Guid BootOnceVendor = new("6d656c6f-6479-4f53-9b1e-5a2c7e8f9a01");
+
     /// <summary>The number of characters that the boot loader accepts in a kernel command line.</summary>
     public const int MaxCommandLineLength = 2047;
 
@@ -80,6 +86,14 @@ public static class SystemDiskLayout
         content[1] = (byte)'\n';
         return content;
     }
+
+    /// <summary>
+    /// Creates the value of <see cref="BootOnceVariable"/>.
+    /// </summary>
+    /// <param name="copy">The letter of the copy to start once.</param>
+    /// <param name="espPartition">The partition GUID of the ESP with this copy. The boot loader of another disk ignores the order.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="copy"/> is neither <c>A</c> nor <c>B</c>.</exception>
+    public static byte[] CreateBootOnce(char copy, Guid espPartition) => [(byte)Validate(copy), .. espPartition.ToByteArray()];
 
     /// <summary>
     /// Creates the content of the file <see cref="BootConfigFileName"/> of a copy.

@@ -54,13 +54,14 @@ public static class InitramfsFeatureCatalog
         [
             new(
                 "base",
-                "Core checksum/CRC crypto, hardware RNG, RTC drivers, and the EFI storage of the log of a kernel panic",
+                "Core checksum/CRC crypto, hardware RNG, RTC drivers, and the EFI variables with the log of a kernel panic",
                 [
                     "kernel/crypto/crc32*",
                     "kernel/arch/*/crypto/crc32*",
                     "kernel/drivers/char/hw_random/*",
                     "kernel/drivers/rtc/*",
                     "kernel/drivers/firmware/efi/efi-pstore*",
+                    "kernel/fs/efivarfs/*",
                 ]),
             new(
                 "virtio",
@@ -177,6 +178,7 @@ public static class InitramfsFeatureCatalog
                 "FAT32 / VFAT EFI System Partition filesystem and NLS codepages",
                 [
                     "kernel/fs/fat/*",
+                    "kernel/fs/nls/nls_ascii*",
                     "kernel/fs/nls/nls_utf8*",
                     "kernel/fs/nls/nls_cp437*",
                     "kernel/fs/nls/nls_iso8859-1*",

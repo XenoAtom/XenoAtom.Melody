@@ -24,6 +24,20 @@ public sealed record BlockDeviceInfo(
 {
     /// <summary>Gets the disk size in mebibytes.</summary>
     public long SizeMiB => SizeBytes / (1024L * 1024L);
+
+    /// <summary>
+    /// Gets the device of the partition with the read-only image of one copy of the system.
+    /// </summary>
+    /// <param name="copy">The letter of the copy, <c>A</c> or <c>B</c>.</param>
+    /// <returns>The path of the device, which can still be missing, or <see langword="null"/> when the disk has no such partition.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="copy"/> is neither <c>A</c> nor <c>B</c>.</exception>
+    public string? GetOsDevicePath(char copy) => GetDevicePath(Inspection.GetOsPartition(copy));
+
+    /// <summary>Gets the device of the partition <c>MelodyData</c>, or <see langword="null"/> when the disk has none.</summary>
+    public string? DataDevicePath => GetDevicePath(Inspection.MelodyDataPartition);
+
+    private string? GetDevicePath(GptPartitionRecord? partition) =>
+        partition is null ? null : BlockDeviceDiscovery.GetPartitionDevicePath(DevicePath, partition.PartitionNumber);
 }
 
 /// <summary>
@@ -130,9 +144,7 @@ public static class BlockDeviceDiscovery
             else if (disk.Inspection.HasStandaloneMelodyOsLayout || disk.Inspection.HasMelodyLayout)
             {
                 string layout = disk.Inspection.HasStandaloneMelodyOsLayout ? "UEFI MelodyOS" : "Melody installed";
-                string data = disk.Inspection.MelodyDataPartition is { } part
-                    ? $"MelodyData={GetPartitionDevicePath(disk.DevicePath, part.PartitionNumber)}"
-                    : "stateless";
+                string data = disk.DataDevicePath is { } part ? $"MelodyData={part}" : "stateless";
                 state = $"GPT ({layout}, {data})";
             }
 

@@ -407,6 +407,27 @@ public sealed class ModuleLoader
     }
 
     /// <summary>
+    /// Loads one module of the running kernel that has no dependency, with parameters. It needs no database, so it also works before
+    /// the devices are initialized.
+    /// </summary>
+    /// <param name="kernelRelease">The release of the running kernel.</param>
+    /// <param name="relativePath">The path in the folder of this release, such as <c>kernel/fs/efivarfs/efivarfs.ko</c>. The file can also be compressed.</param>
+    /// <param name="parameters">The parameters, such as <c>name=value</c>, separated by spaces.</param>
+    /// <returns>Success, also for a module that is already loaded, <see cref="LinuxError.NoSuchFileOrDirectory"/> when the kernel has no such module, or the error of the kernel.</returns>
+    /// <exception cref="ArgumentException">A path is empty.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="parameters"/> is null.</exception>
+    public LinuxResult LoadFromKernel(string kernelRelease, string relativePath, string parameters = "")
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(kernelRelease);
+        ArgumentException.ThrowIfNullOrWhiteSpace(relativePath);
+        string path = $"/lib/modules/{kernelRelease}/{relativePath}";
+        string? file = new[] { path, path + ".gz", path + ".zst", path + ".xz" }.FirstOrDefault(File.Exists);
+        if (file is null) return LinuxError.NoSuchFileOrDirectory;
+        LinuxResult loaded = LoadFile(file, parameters);
+        return loaded.Error == LinuxError.FileExists ? LinuxResult.Success : loaded;
+    }
+
+    /// <summary>
     /// Normalizes a module filename or relative path (strips directory and <c>.ko*</c> extension, maps <c>-</c> to <c>_</c>).
     /// </summary>
     public static string NormalizeModuleName(string moduleNameOrPath)

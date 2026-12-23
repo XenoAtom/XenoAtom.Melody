@@ -80,7 +80,7 @@ start_copy(first == 'A' ? 'B' : 'A', ",only"); /* the files of the default are m
 
 ### PID 1 starts what the loader chose
 
-- `BootConfig` reads `melody.esp` and `melody.copy` into `Copy` (`Letter`, `IsTrial`, `EspPartition`).
+- `BootConfig` reads `melody.esp` and `melody.copy` into `Copy` (`Letter`, `Reason`, `EspPartition`). The reason is `Default`, `Trial`, `Fallback` or `Only`.
 - `ResolveOsImageDevice("auto")` waits up to 10 s, as today, for the disk with this ESP, and takes `MelodyOS-<letter>` and `MelodyData` of the same disk. A second disk with Melody no longer matters.
 - Without `melody.esp`, QEMU has started the kernel directly. Then the read-only drive with the serial number `OsDeviceSerial` is the image, as today.
 
@@ -103,20 +103,20 @@ start_copy(first == 'A' ? 'B' : 'A', ",only"); /* the files of the default are m
 // BootstrapController: the only addition to its flow
 private bool LeaveTrial(string reason)
 {
-    if (!_config.Copy.IsTrial) return false;
+    if (!_onTrial) return false;   // Until System is ready
     SupervisorLog.Error($"Copy {_config.Copy.Letter} failed its trial: {reason} Restarting with the other copy.");
     RequestShutdown(RebootCommand.Restart);
     return true;
 }
 ```
 
-It is called where PID 1 would record a failed launch or enter recovery: the root or the disk is unavailable, System ends or is not ready in time. The copy of the kernel log (plan 2) then carries the reason into the logs of A.
+It is called where PID 1 would record a failed launch or enter recovery: the root or the disk is unavailable, System ends or is not ready in time. The copy of the kernel log (plan 2) then carries the reason into the logs of A. When `/melody` is not mounted yet, PID 1 mounts it for that. The panics that the firmware has stored do not stop a trial: they are those of the other copy, and `rollback` must lead out of them.
 
-When System is ready, PID 1 confirms the generation as today, and then the copy: it mounts the ESP on `/run/melody/esp`, writes the letter to `melody/default`, and unmounts it.
+When System is ready, PID 1 confirms the generation as today, and then the copy: it writes the letter to `melody/default`. The ESP is mounted without a directory (`fsmount`), so nothing else can keep it in use, and it is unmounted with its descriptor, also when PID 1 or System crashes.
 
-`/melody/bin/trial.json` (`copy`, `generation`, `time`) is written before the restart and deleted by the confirmation. When A starts and finds it, PID 1 logs that the trial has failed. Plan 10 shows it to the user.
+`/melody/bin/trial.json` (`copy`, `generation`, `time`, `failed`) is written before the restart and deleted by the confirmation. When A starts and finds it, PID 1 logs that the trial has failed and sets `failed`. Plan 10 shows it to the user.
 
-`rollback` in the recovery console goes back to the previous generation of this image. When there is none, it orders the other copy once and restarts.
+`rollback` in the recovery console goes back to the previous generation of this image. When there is none, it orders the other copy once and restarts. PID 1 mounts `efivarfs` before it loads the drivers, so this also works when one of them brings the kernel down.
 
 ### Somebody watches everybody
 
@@ -147,19 +147,19 @@ They become the feature `watchdog` of `InitramfsFeatureCatalog`. `efivarfs` goes
 // XenoAtom.Melody/Storage/SystemCopies.cs
 public sealed class SystemCopies
 {
-    /// <summary>Finds the disk that was started. Null without the boot loader.</summary>
-    public static SystemCopies? Find(BootConfig config, IReadOnlyList<BlockDeviceInfo> disks);
+    /// <summary>Opens the copies on the disk that was started, and keeps its ESP mounted until it is disposed.</summary>
+    public static SystemCopies Open(BootCopy current, IReadOnlyList<BlockDeviceInfo> disks, string trialFolder);
 
     public SystemCopy Current { get; }
     public SystemCopy Other { get; }
     public char Default { get; }
 
     public void ConfirmCurrent();                       // PID 1
-    public void StartOnce(char copy);                   // Writes the firmware variable and trial.json
+    public void StartOtherOnce();                       // Writes trial.json, then the firmware variable
     public Task WriteOtherAsync(ISystemImageSource source, IProgress<long>? progress, CancellationToken cancellationToken);
 }
 
-public sealed record SystemCopy(char Letter, string OsPartition, SystemImageInfo? Image);   // Image: its image.json
+public sealed record SystemCopy(char Letter, string OsDevicePath, bool CanStart, SystemImageInfo? Image);   // CanStart: boot.cfg exists. Image: its image.json
 ```
 
 `WriteOtherAsync` has five steps, each one finished on the disk (`fsync`, `syncfs`) before the next:
@@ -199,7 +199,7 @@ public static LinuxResult Delete(string name, Guid vendor);
 - [x] 2. **The disk.** `DiskImageBuilder`, `GptInspectionResult`, `image.json` (`SystemImageInfo`), both callers (`MelodyDevOrchestrator`, `Program.cs`), and their tests.
 - [x] 3. **The harness.** `VmFirmware`, overlays, kept variables, a second disk. First test: `Starts_from_its_own_disk`.
 - [x] 4. **A generation belongs to its image.** `GenerationStore` gets the id and the folder of the image. Delete what the table names. The test `Goes_back_when_a_new_generation_fails` of plan 1 becomes `A_failing_System_ends_in_recovery`: the console shows the reason.
-- [ ] 5. **PID 1 chooses, tries and confirms.** `BootConfig.Copy`, `ResolveOsImageDevice`, `LeaveTrial`, `ConfirmCurrent`, `trial.json`, `rollback`. `EfiVariables` with a test on Melody's kernel.
+- [x] 5. **PID 1 chooses, tries and confirms.** `BootConfig.Copy`, `ResolveOsImageDevice`, `LeaveTrial`, `ConfirmCurrent`, `trial.json`, `rollback`. `EfiVariables` with a test on Melody's kernel.
 - [ ] 6. **The watchdog.** `XenoAtom.Linux/Devices/Watchdog.cs`, the modules, the loop of PID 1. New values of `melody.test_crash`: `hang` (the loop of PID 1 stops) and `kernel` (a kernel panic after System is ready).
 - [ ] 7. **Writing a copy.** `SystemCopies.WriteOtherAsync`, the source "another disk", the operation `update`. Then the other boot tests.
 - [ ] 8. **Documents.** `02-boot-and-self-hosting.md`: disk, loader, trial, watchdog, kernel parameters. `01-architecture.md`: the sentence on generations. `06-build-qemu-and-mcp.md`: UEFI in the boot tests. `07-open-questions.md`: what is answered.

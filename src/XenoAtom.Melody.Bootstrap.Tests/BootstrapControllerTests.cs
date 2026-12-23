@@ -13,7 +13,7 @@ using XenoAtom.Melody.Tests;
 namespace XenoAtom.Melody.Bootstrap.Tests;
 
 [TestClass]
-public sealed class BootstrapControllerTests
+public sealed partial class BootstrapControllerTests
 {
     [TestMethod]
     public void UnhandledExceptionStillHasACauseWhenFormattingFails()
@@ -44,6 +44,8 @@ public sealed class BootstrapControllerTests
         ], true, true);
         var boot = other with { Name = "vdb", DevicePath = "/dev/vdb", Inspection = standalone };
         Assert.AreEqual(boot, LinuxBootstrapPlatform.SelectInstallDisk([other, boot], "auto", "/dev/vdb2"));
+        Assert.AreEqual(boot, LinuxBootstrapPlatform.SelectInstallDisk([other, boot], "auto", "/dev/vdb3"));
+        Assert.IsNull(LinuxBootstrapPlatform.SelectInstallDisk([other, boot], "auto", "/dev/vdb4"));
         Assert.IsNull(LinuxBootstrapPlatform.SelectInstallDisk([other, boot with { IsReadOnly = true }], "auto", "/dev/vdb2"));
         Assert.IsNull(LinuxBootstrapPlatform.SelectInstallDisk([other], "auto", "/dev/vdb2"));
         Assert.IsNull(LinuxBootstrapPlatform.SelectInstallDisk([other, boot], "auto", null));
@@ -56,30 +58,44 @@ public sealed class BootstrapControllerTests
     }
 
     [TestMethod]
-    public void OsDiscovery_RequiresErofsAndUniqueCompatiblePartition()
+    public void OsDiscovery_UsesOnlyTheCopyThatTheBootLoaderStarted()
     {
         string root = Directory.CreateTempSubdirectory("melody-os-probe-").FullName;
         try
         {
-            var inspection = new GptInspectionResult(DiskPartitionTableKind.Gpt, Guid.NewGuid(),
+            BlockDeviceInfo first = CreateDisk("nvme0n1"), second = CreateDisk("vda");
+            var copy = new BootCopy('B', BootCopyReason.Trial, second.Inspection.Partitions[0].UniqueGuid);
+            string partition = second.DevicePath + "3";
+            WriteErofs(first.DevicePath + "p2");
+            WriteErofs(first.DevicePath + "p3");
+            WriteErofs(second.DevicePath + "2");
+            File.WriteAllBytes(partition, new byte[4096]);
+
+            Assert.IsNull(LinuxBootstrapPlatform.SelectOsImageDevice([first, second], copy), "Copy B of this disk has no image, so nothing replaces it.");
+            WriteErofs(partition);
+            Assert.AreEqual(partition, LinuxBootstrapPlatform.SelectOsImageDevice([first, second], copy));
+            Assert.IsNull(LinuxBootstrapPlatform.SelectOsImageDevice([first], copy));
+
+            // Without the boot loader, only a read-only disk is an image.
+            Assert.IsNull(LinuxBootstrapPlatform.SelectOsImageDevice([first, second], copy: null));
+            var raw = new BlockDeviceInfo("vdb", Path.Combine(root, "vdb"), 1 << 20, true, false, "", "", new GptInspectionResult(DiskPartitionTableKind.RawData, null, [], false, false), [], "melody-os");
+            WriteErofs(raw.DevicePath);
+            Assert.AreEqual(raw.DevicePath, LinuxBootstrapPlatform.SelectOsImageDevice([first, second, raw], copy: null));
+            Assert.AreEqual(partition, LinuxBootstrapPlatform.SelectOsImageDevice([first, second, raw], copy));
+
+            BlockDeviceInfo CreateDisk(string name) => new(name, Path.Combine(root, name), 256L << 20, false, false, "", "", new GptInspectionResult(DiskPartitionTableKind.Gpt, Guid.NewGuid(),
             [
                 new(1, GptDiskFormatter.EfiSystemPartitionTypeGuid, Guid.NewGuid(), 2048, 9999, 0, "MelodyEFI"),
-                new(2, GptDiskFormatter.LinuxRootArm64TypeGuid, Guid.NewGuid(), 10000, 19999, 0, "MelodyOS-A"),
-                new(3, GptDiskFormatter.LinuxRootArm64TypeGuid, Guid.NewGuid(), 20000, 29999, 0, "MelodyOS-B"),
-            ], true, true);
-            var disk = new BlockDeviceInfo("nvme0n1", Path.Combine(root, "nvme0n1"), 256L << 20, true, false, "", "", inspection, []);
-            string part = disk.DevicePath + "p2";
-            File.WriteAllBytes(part, new byte[4096]);
-            Assert.IsNull(LinuxBootstrapPlatform.SelectOsImageDevice([disk], arm64: true));
-            using (var file = File.OpenWrite(part))
+                new(2, GptDiskFormatter.LinuxRootX64TypeGuid, Guid.NewGuid(), 10000, 19999, 0, "MelodyOS-A"),
+                new(3, GptDiskFormatter.LinuxRootX64TypeGuid, Guid.NewGuid(), 20000, 29999, 0, "MelodyOS-B"),
+            ], true, true), []);
+
+            static void WriteErofs(string path)
             {
+                using var file = File.Create(path);
                 file.Position = 1024;
                 file.Write([0xe2, 0xe1, 0xf5, 0xe0]);
             }
-            Assert.AreEqual(part, LinuxBootstrapPlatform.SelectOsImageDevice([disk], arm64: true));
-            Assert.IsNull(LinuxBootstrapPlatform.SelectOsImageDevice([disk], arm64: false));
-            Assert.IsNull(LinuxBootstrapPlatform.SelectOsImageDevice(
-                [disk, disk with { DevicePath = Path.Combine(root, "vda") }], arm64: true));
         }
         finally { Directory.Delete(root, true); }
     }
@@ -459,7 +475,7 @@ public sealed class BootstrapControllerTests
         var output = new StringWriter();
         var console = new RecoveryConsole(new StringReader("rebuild\npoweroff\n"), output,
             () => "status",
-            _ => throw new IOException("build unavailable"), () => (false, "none"));
+            _ => throw new IOException("build unavailable"), () => (null, "none"));
         Assert.AreEqual(RecoveryAction.PowerOff, await console.RunAsync("test"));
         StringAssert.Contains(output.ToString(), "build unavailable");
     }
@@ -479,7 +495,7 @@ public sealed class BootstrapControllerTests
         var output = new StringWriter();
         var console = new RecoveryConsole(new StringReader("crashes\npoweroff\n"), output,
             () => "status",
-            _ => throw new IOException("build unavailable"), () => (false, "none"), crashesProvider: () => "component   melody.system");
+            _ => throw new IOException("build unavailable"), () => (null, "none"), crashesProvider: () => "component   melody.system");
         Assert.AreEqual(RecoveryAction.PowerOff, await console.RunAsync("test"));
         StringAssert.Contains(output.ToString(), "component   melody.system");
     }
@@ -498,7 +514,7 @@ public sealed class BootstrapControllerTests
         var output = new StringWriter();
         var console = new RecoveryConsole(new StringReader(command + "\npoweroff\n"), output,
             () => "status",
-            _ => throw new IOException("build unavailable"), () => (false, "none"), logProvider: static warningsOnly => $"warningsOnly={warningsOnly}");
+            _ => throw new IOException("build unavailable"), () => (null, "none"), logProvider: static warningsOnly => $"warningsOnly={warningsOnly}");
         Assert.AreEqual(RecoveryAction.PowerOff, await console.RunAsync("test"));
         StringAssert.Contains(output.ToString(), expected);
     }
@@ -954,6 +970,21 @@ public sealed class BootstrapControllerTests
 
         public void CopyKernelLog() => OnCopyKernelLog?.Invoke();
 
+        public int ConfirmedImages { get; private set; }
+        public int MountsForLog { get; private set; }
+        public Action? OnConfirmImage { get; set; }
+        public (bool Succeeded, string Message) OtherCopy { get; set; } = (false, "no other copy");
+
+        public void ConfirmImage(BootConfig config)
+        {
+            OnConfirmImage?.Invoke();
+            ConfirmedImages++;
+        }
+
+        public (bool Succeeded, string Message) OrderOtherCopy(BootConfig config) => OtherCopy;
+
+        public void MountStorageForLog(BootConfig config) => MountsForLog++;
+
         public Action? OnInstall { get; set; }
 
         public Task<(bool Succeeded, string Message)> InstallToDiskAsync(string targetDiskPath, bool allowOverwrite, CancellationToken cancellationToken)
@@ -1217,7 +1248,7 @@ public sealed class BootstrapControllerTests
                 output,
                 statusProvider: () => "status-ok",
                 rebuildHandler: _ => Task.FromResult((false, "unused")),
-                rollbackHandler: () => (false, "unused"),
+                rollbackHandler: () => (null, "unused"),
                 disksProvider: () => "DEVICE  SIZE\n/dev/vda  1024 MiB  Blank\n",
                 installHandler: (dev, overwrite, _) =>
                 {

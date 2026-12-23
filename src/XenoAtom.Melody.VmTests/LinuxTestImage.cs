@@ -11,6 +11,7 @@ using XenoAtom.Melody.Builder.Cache;
 using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Initramfs;
+using XenoAtom.Melody.Builder.Kernel;
 using XenoAtom.Melody.Builder.Native;
 using XenoAtom.Melody.Builder.Substrate;
 using XenoAtom.UnixTools;
@@ -29,6 +30,9 @@ internal static class LinuxTestImage
     /// </summary>
     public const string EndMarker = "melody-tests: done";
 
+    // The drivers that the tests need, by their names in InitramfsFeatureCatalog.
+    private static readonly string[] ModuleFeatures = ["base"];
+
     private const string MetadataPrefix = "LinuxTestProject:";
     private const string DotNetFolder = "/usr/dotnet";
     private const UnixFileMode Mode0644 = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
@@ -41,6 +45,7 @@ internal static class LinuxTestImage
         mkdir -p /dev/pts /dev/shm; mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /dev/shm
         mount -t tmpfs tmpfs /run; mount -t tmpfs tmpfs /tmp
         mount -t cgroup2 cgroup2 /sys/fs/cgroup; mount -t tracefs tracefs /sys/kernel/tracing
+        modprobe efivarfs; mount -t efivarfs efivarfs /sys/firmware/efi/efivars
         echo "+cpu +memory +pids +io" > /sys/fs/cgroup/cgroup.subtree_control
         ip link set lo up
         export DOTNET_ROOT=/usr/dotnet HOME=/root DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
@@ -97,6 +102,13 @@ internal static class LinuxTestImage
                 AllowOverwrite = true, // Both lists contain musl.
             });
         }
+
+        var kernel = architecture.KernelFlavors[options.KernelFlavor ?? manifest.Alpine.DefaultKernelFlavor];
+        var kernelFileSystem = new UnixInMemoryFileSystem();
+        await using (var stream = File.OpenRead(await cache.EnsureArtifactAsync(kernel.Url, kernel.Sha256, null, cancellationToken)))
+            ApkExtractor.ExtractToFileSystem(stream, kernelFileSystem, new ApkExtractionOptions { AllowAbsoluteSymlinks = true });
+        var release = ((UnixDirectory)kernelFileSystem.GetEntry("/lib/modules")).Entries.OfType<UnixDirectory>().Single().Name;
+        builder.AddKernelModulePackage(KernelModulePlanner.BuildPackageSet(kernelFileSystem, release, ModuleFeatures), writeBootModulesList: false);
 
         // The package creates the commands in a script. This file has their paths, without the first slash.
         foreach (var command in Encoding.UTF8.GetString(ReadFile(builder.FileSystem, "/etc/busybox-paths.d/busybox")).Split('\n', StringSplitOptions.RemoveEmptyEntries))

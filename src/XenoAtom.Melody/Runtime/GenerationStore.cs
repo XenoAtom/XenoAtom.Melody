@@ -418,36 +418,7 @@ public sealed class GenerationStore
         record.SchemaVersion = 1;
         record.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
-        byte[] utf8 = JsonSerializer.SerializeToUtf8Bytes(record, MelodyIndentedJsonContext.Default.BootRecord);
-        string fileName = GetBootRecordFileName(ImageGenerationId);
-        string tempPath = Path.Combine(root.AccessPath, $".{fileName}.tmp.{Guid.NewGuid():N}");
-
-        try
-        {
-            using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                fs.Write(utf8);
-                fs.Flush(flushToDisk: true);
-            }
-
-            File.Move(tempPath, Path.Combine(root.AccessPath, fileName), overwrite: true);
-            root.Flush();
-        }
-        catch
-        {
-            try
-            {
-                if (File.Exists(tempPath))
-                {
-                    File.Delete(tempPath);
-                }
-            }
-            catch
-            {
-            }
-
-            throw;
-        }
+        root.WriteAtomically(GetBootRecordFileName(ImageGenerationId), JsonSerializer.SerializeToUtf8Bytes(record, MelodyIndentedJsonContext.Default.BootRecord));
     }
 
     /// <summary>

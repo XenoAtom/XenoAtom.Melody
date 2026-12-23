@@ -3,10 +3,10 @@
 // See license.txt file in the project root for full license information.
 
 using System.Globalization;
-using System.Runtime.InteropServices;
 using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
+using XenoAtom.Linux.Firmware;
 using XenoAtom.Linux.Process;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Capabilities;
@@ -78,9 +78,21 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         {
             StartCrashReporter(config);
             ReadKernelCrashes(config);
+            if (config.Copy is not null) MountFirmwareVariables();
         }
 
         return report;
+    }
+
+    // Before the devices, like the log of a panic: the recovery console orders the other copy even when a driver brings the kernel down.
+    private void MountFirmwareVariables()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return;
+        LinuxResult loaded = _deviceManager.ModuleLoader.LoadFromKernel(_kernelRelease ?? "unknown", "kernel/fs/efivarfs/efivarfs.ko");
+        MountStepResult mount = loaded.IsError
+            ? new MountStepResult(EfiVariables.MountPoint, "efivarfs", false, loaded.Error)
+            : EarlySystemInit.MountVirtualFs(EfiVariables.MountPoint, "efivarfs", MountAttrFlags.NoDev | MountAttrFlags.NoSuid | MountAttrFlags.NoExec);
+        if (!mount.Succeeded) BootstrapLog.Warn($"The variables of the firmware are not available, so the other copy of the system cannot be started: {mount.Error}.");
     }
 
     // Before the devices: their drivers are the most likely to bring the kernel down.
@@ -121,6 +133,73 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         {
             CrashLog.Error(ex, "The kernel failures of the earlier boots cannot be saved.");
         }
+    }
+
+    /// <inheritdoc />
+    public void ConfirmImage(BootConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return;
+        IReadOnlyList<BlockDeviceInfo> disks = BlockDeviceDiscovery.EnumerateDisks();
+        if (config.Copy is not { } copy)
+        {
+            // Each start can have another image, so nobody comes back to the older ones, except to the copies on a disk.
+            if (!disks.Any(static disk => disk.Inspection.HasStandaloneMelodyOsLayout)) _generationStore.ForgetOtherImages([]);
+            return;
+        }
+
+        // The default copy changes nothing.
+        if (copy.Reason is BootCopyReason.Default or BootCopyReason.Fallback) return;
+        using SystemCopies copies = SystemCopies.Open(copy, disks, _generationStore.RootDirectory);
+        copies.ConfirmCurrent();
+        BootstrapLog.Info($"Copy {copy.Letter} of the system is the default one from now on.");
+        if (!copies.Other.CanStart) _generationStore.ForgetOtherImages([]);
+        else if (copies.Other.Image is { } other) _generationStore.ForgetOtherImages([other.Generation]);
+    }
+
+    /// <inheritdoc />
+    public (bool Succeeded, string Message) OrderOtherCopy(BootConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        if (config.Copy is not { } copy) return (false, "The boot loader did not start this system, so there is no other copy.");
+        char other = SystemDiskLayout.GetOtherCopy(copy.Letter);
+        if (copy.Reason == BootCopyReason.Only) return (false, $"Copy {other} of the system, the default one, cannot be started: its files are missing or damaged.");
+        if (copy.Reason == BootCopyReason.Trial) return (true, $"Copy {other} of the system is the default one.");
+
+        // Without the disk, the boot loader finds out whether the other copy exists. It starts this one again when it does not.
+        IReadOnlyList<BlockDeviceInfo> disks = BlockDeviceDiscovery.EnumerateDisks();
+        if (SystemCopies.FindDisk(disks, copy.EspPartition) is null || !CrashReporter.IsMount("/melody", out _))
+        {
+            SystemCopies.OrderOnce(other, copy.EspPartition);
+        }
+        else
+        {
+            LoadFatDrivers();
+            using SystemCopies copies = SystemCopies.Open(copy, disks, _generationStore.RootDirectory);
+            if (!copies.Other.CanStart) return (false, $"There is no copy {other} of the system.");
+            copies.StartOtherOnce();
+        }
+
+        return (true, $"Copy {other} of the system starts next.");
+    }
+
+    // The kernel cannot load the tables for the names by itself: CONFIG_FAT_DEFAULT_CODEPAGE and CONFIG_FAT_DEFAULT_IOCHARSET. System
+    // also needs these drivers, for an update.
+    private void LoadFatDrivers()
+    {
+        _ = _deviceManager.EnsureFileSystemModuleLoaded("vfat");
+        foreach (string table in (ReadOnlySpan<string>)["nls_cp437", "nls_ascii"]) _ = _deviceManager.ModuleLoader.LoadByNameOrAlias(table);
+    }
+
+    /// <inheritdoc />
+    public void MountStorageForLog(BootConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget || config.Copy is not { } copy || CrashReporter.IsMount("/melody", out _)) return;
+        if (SystemCopies.FindDisk(BlockDeviceDiscovery.EnumerateDisks(), copy.EspPartition)?.DataDevicePath is not { } data || !MelodyInstaller.HasExt4Superblock(data)) return;
+        _ = _deviceManager.EnsureFileSystemModuleLoaded("ext4");
+        MountStepResult mount = EarlySystemInit.MountBlockDevice(data, "/melody");
+        if (!mount.Succeeded) BootstrapLog.Error($"The log of this boot is lost: '{data}' cannot be mounted: {mount.Error}.");
     }
 
     /// <inheritdoc />
@@ -221,7 +300,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         if (!string.IsNullOrWhiteSpace(requested) || !initramfsIsSystem)
         {
             requested = string.IsNullOrWhiteSpace(requested) ? "auto" : requested;
-            osDev = ResolveOsImageDevice(requested);
+            osDev = ResolveOsImageDevice(requested, config.Copy);
             if (osDev is null && !initramfsIsSystem)
             {
                 BootstrapLog.Error($"Read-only EROFS OS image device '{requested}' not found.");
@@ -352,7 +431,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     internal static bool HaveSameContent(string first, string second) =>
         File.ReadAllBytes(first).AsSpan().SequenceEqual(File.ReadAllBytes(second));
 
-    private string? ResolveOsImageDevice(string requested)
+    private string? ResolveOsImageDevice(string requested, BootCopy? copy)
     {
         if (string.Equals(requested, "auto", StringComparison.OrdinalIgnoreCase))
         {
@@ -363,8 +442,13 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             {
                 _ = _deviceManager.PollHotplugEvents();
                 var disks = BlockDeviceDiscovery.EnumerateDisks();
-                string? match = SelectOsImageDevice(disks, RuntimeInformation.ProcessArchitecture == Architecture.Arm64);
-                if (match is not null) return match;
+                string? match = SelectOsImageDevice(disks, copy);
+                if (match is not null)
+                {
+                    if (copy is not null && disks.Count(disk => SystemCopies.FindDisk([disk], copy.EspPartition) is not null) > 1)
+                        BootstrapLog.Error($"Several disks have the identity {copy.EspPartition}, because one is a copy of another. Melody uses '{match}'.");
+                    return match;
+                }
 
                 Thread.Sleep(25);
             }
@@ -375,28 +459,22 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         return WaitForBlockDeviceNode(requested, 3000) ? requested : null;
     }
 
-    internal static string? SelectOsImageDevice(IReadOnlyList<BlockDeviceInfo> disks, bool arm64)
+    internal static string? SelectOsImageDevice(IReadOnlyList<BlockDeviceInfo> disks, BootCopy? copy)
     {
-        // Direct boot explicitly tags its read-only raw OS drive. Otherwise require a unique
-        // architecture-compatible GPT candidate, even if a second partition node is still pending.
+        if (copy is not null)
+        {
+            // The boot loader started one copy on one disk. Nothing replaces it, even when another disk also has Melody.
+            string? partition = SystemCopies.FindDisk(disks, copy.EspPartition)?.GetOsDevicePath(copy.Letter);
+            return partition is not null && HasErofsSuperblock(partition) ? partition : null;
+        }
+
+        // Direct boot explicitly tags its read-only raw OS drive.
         var tagged = disks.Where(static d => d.IsReadOnly &&
             string.Equals(d.Serial, OsDeviceSerial, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
         if (tagged.Length != 0)
         {
             return tagged.Length == 1 && HasErofsSuperblock(tagged[0].DevicePath) ? tagged[0].DevicePath : null;
         }
-
-        Guid rootType = arm64 ? GptDiskFormatter.LinuxRootArm64TypeGuid : GptDiskFormatter.LinuxRootX64TypeGuid;
-        string? candidate = null;
-        foreach (var disk in disks)
-        {
-            if (!disk.Inspection.HasStandaloneMelodyOsLayout || disk.Inspection.GetOsPartition('A') is not { } os ||
-                os.TypeGuid != rootType) continue;
-            if (candidate is not null) return null;
-            candidate = BlockDeviceDiscovery.GetPartitionDevicePath(disk.DevicePath, os.PartitionNumber);
-        }
-
-        if (candidate is not null) return HasErofsSuperblock(candidate) ? candidate : null;
 
         var raw = disks.Where(static d => d.IsReadOnly && HasErofsSuperblock(d.DevicePath)).Take(2).ToArray();
         return raw.Length == 1 ? raw[0].DevicePath : null;
@@ -442,6 +520,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             }
         }
 
+        if (config.Copy is not null) LoadFatDrivers();
         if (!string.IsNullOrWhiteSpace(config.InstallTarget))
         {
             return MountOrInstallTargetDisk(config);
@@ -512,10 +591,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         // reinstall of the standalone boot medium. A failed ext4 mount is never a format request.
         bool force = config.InstallForce && !inspection.HasStandaloneMelodyOsLayout &&
                      !string.Equals(config.InstallTarget, "auto", StringComparison.OrdinalIgnoreCase);
-        GptPartitionRecord? dataRecord = inspection.MelodyDataPartition;
-        if (inspection.HasMelodyLayout && dataRecord is not null && !force)
+        if (inspection.HasMelodyLayout && selected.DataDevicePath is { } dataPart && !force)
         {
-            string dataPart = BlockDeviceDiscovery.GetPartitionDevicePath(targetDisk, dataRecord.PartitionNumber);
             if (!WaitForBlockDeviceNode(dataPart, 3000))
             {
                 InstallerLog.Error($"Detected MelodyData partition '{dataPart}' on '{targetDisk}', but its device node did not appear.");
@@ -602,8 +679,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             // The mounted OS is a partition, not a raw drive. If its parent vanished, is
             // read-only or failed GPT inspection, never fall back to another writable disk.
             return disks.FirstOrDefault(d => !d.IsReadOnly && d.Inspection.HasStandaloneMelodyOsLayout &&
-                d.Inspection.GetOsPartition('A') is { } os &&
-                BlockDeviceDiscovery.GetPartitionDevicePath(d.DevicePath, os.PartitionNumber) == osDevice);
+                (d.GetOsDevicePath('A') == osDevice || d.GetOsDevicePath('B') == osDevice));
         }
 
         BlockDeviceInfo? target = null;
