@@ -13,6 +13,8 @@ namespace XenoAtom.Melody.TimeService.Tests;
 /// <summary>The kernel and the network of a test. It stays when the service starts again, as they do.</summary>
 internal sealed class FakePlatform(MachineClock clock) : ITimePlatform
 {
+    private volatile FakeServer.Connection? _connection;
+
     /// <summary>Gets the servers, by their address.</summary>
     internal ConcurrentDictionary<string, FakeServer> Servers { get; } = [];
 
@@ -29,6 +31,9 @@ internal sealed class FakePlatform(MachineClock clock) : ITimePlatform
     internal LinuxError ClockError { get; set; }
 
     internal bool IsKeepBroken { get; set; }
+
+    /// <summary>Gets whether the service has read all packets and waits for another one, or has closed the connection. It has one connection at a time.</summary>
+    internal bool IsEverythingRead => _connection is not { IsEverythingRead: false };
 
     /// <summary>Adds a server whose time is the given one now.</summary>
     internal FakeServer AddServer(string address, DateTimeOffset time) => Servers[address] = new FakeServer(clock) { Now = time };
@@ -67,7 +72,7 @@ internal sealed class FakePlatform(MachineClock clock) : ITimePlatform
     }
 
     public ITimeConnection Connect(IPAddress address, int port) =>
-        Servers.TryGetValue(address.ToString(), out FakeServer? server) ? server.Connect() : throw new SocketException((int)SocketError.NetworkUnreachable);
+        Servers.TryGetValue(address.ToString(), out FakeServer? server) ? _connection = server.Connect() : throw new SocketException((int)SocketError.NetworkUnreachable);
 }
 
 /// <summary>A time server without a network.</summary>
@@ -92,18 +97,24 @@ internal sealed class FakeServer(MachineClock clock)
     /// <summary>Gets or sets whether the computer has no time server.</summary>
     internal bool IsPortClosed { get; set; }
 
-    internal ITimeConnection Connect() => new Connection(this, clock);
+    internal Connection Connect() => new(this, clock);
 
-    private sealed class Connection(FakeServer server, MachineClock clock) : ITimeConnection
+    internal sealed class Connection(FakeServer server, MachineClock clock) : ITimeConnection
     {
         private readonly Channel<byte[]?> _packets = Channel.CreateUnbounded<byte[]?>();
+        private int _packetCount;
+        private int _receiveCount;
+        private volatile bool _isClosed;
+
+        // The service asks for the next packet when it has dealt with the one before.
+        internal bool IsEverythingRead => _isClosed || Volatile.Read(ref _receiveCount) > Volatile.Read(ref _packetCount);
 
         public Task SendAsync(byte[] packet, CancellationToken cancellationToken)
         {
             server.Questions.Enqueue(clock.Uptime);
             if (server.IsPortClosed)
             {
-                _packets.Writer.TryWrite(null);
+                Write(null);
                 return Task.CompletedTask;
             }
             ulong now = Answer.ToNtp(server.Now + server.Way / 2);
@@ -114,18 +125,29 @@ internal sealed class FakeServer(MachineClock clock)
 
             void Deliver()
             {
-                foreach (byte[] reply in packets) _packets.Writer.TryWrite(reply);
+                foreach (byte[] reply in packets) Write(reply);
+            }
+
+            void Write(byte[]? reply)
+            {
+                Interlocked.Increment(ref _packetCount);
+                _packets.Writer.TryWrite(reply);
             }
         }
 
         public async Task<int> ReceiveAsync(byte[] buffer, CancellationToken cancellationToken)
         {
+            Interlocked.Increment(ref _receiveCount);
             byte[] packet = await _packets.Reader.ReadAsync(cancellationToken) ?? throw new SocketException((int)SocketError.ConnectionRefused);
             int length = Math.Min(packet.Length, buffer.Length);
             packet.AsSpan(0, length).CopyTo(buffer);
             return length;
         }
 
-        public void Dispose() => _packets.Writer.TryComplete();
+        public void Dispose()
+        {
+            _isClosed = true;
+            _packets.Writer.TryComplete();
+        }
     }
 }

@@ -816,7 +816,8 @@ public sealed class TimeServiceTests
 
     /// <summary>
     /// Lets the service do what it can do without more time. Each call is a turn of its loop, and of the one of the machine. But .NET also sends it over the thread pool, for example after a cancelled delay, and nobody
-    /// can say how many turns that takes on a busy PC. With a network, the service always comes to wait for two points in time: its next step, and the next time that it writes to the disk.
+    /// can say how many turns that takes on a busy PC. With a network, the service always comes to wait for two points in time: its next step, and the next time that it writes to the disk. While it asks a server, it
+    /// waits for a packet too.
     /// </summary>
     private async Task SettleAsync()
     {
@@ -824,7 +825,7 @@ public sealed class TimeServiceTests
         while (true)
         {
             for (int i = 0; i < 8; i++) await _time.GetStateAsync();
-            if (_serviceClock.WaitCount == 2 || _seenNetwork.LastState is not { IsOnline: true }) return;
+            if ((_serviceClock.WaitCount == 2 && _platform.IsEverythingRead) || _seenNetwork.LastState is not { IsOnline: true }) return;
             Assert.IsLessThan(s_testTimeout, TimeProvider.System.GetElapsedTime(start), "The service waits for nothing.");
             await Task.Delay(1);
         }

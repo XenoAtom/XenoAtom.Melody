@@ -30,12 +30,14 @@ internal sealed class ServiceClock(TimeProvider time) : TimeProvider
         internal Wait(ServiceClock clock, TimeProvider time, TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             _clock = clock;
-            Interlocked.Increment(ref clock._waitCount);
             _timer = time.CreateTimer(_ =>
             {
                 End();
                 callback(state);
             }, null, dueTime, period);
+
+            // Not earlier: the test moves the clock as soon as it sees the wait, and a timer that starts after that is late.
+            Interlocked.Increment(ref clock._waitCount);
         }
 
         public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
