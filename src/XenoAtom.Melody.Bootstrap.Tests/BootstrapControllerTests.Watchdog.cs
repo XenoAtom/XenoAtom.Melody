@@ -58,6 +58,102 @@ public sealed partial class BootstrapControllerTests
     }
 
     [TestMethod]
+    public async Task PID_1_ends_when_it_cannot_continue()
+    {
+        using var logs = new TestLog();
+        await using var boot = new CopyBoot("melody.copy=A");
+        int copies = 0, keptAlive = 0;
+        boot.Platform.OnCopyKernelLog = () => copies++;
+        boot.Platform.OnFeedWatchdog = static () => throw new InvalidOperationException("The reason.");
+        var controller = new BootstrapController(BootConfig.Parse(""), boot.Store, boot.Platform, new StringReader(""), TextWriter.Null, boot.Options);
+
+        int result = await Program.RunAsync(controller, boot.Platform, KeepAliveAsync, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        // The kernel then restarts the machine. A PID 1 that stays would feed the watchdog, and nothing would run.
+        Assert.AreEqual(1, result);
+        Assert.AreEqual(0, keptAlive);
+        Assert.AreEqual(1, copies, "A firmware that keeps no log.");
+        Assert.IsNull(boot.Platform.ExecutedReboot);
+        Assert.ContainsSingle(static entry => entry.Message.Contains("PID 1 cannot continue", StringComparison.Ordinal), logs.Entries);
+
+        Task KeepAliveAsync()
+        {
+            keptAlive++;
+            return Task.CompletedTask;
+        }
+    }
+
+    // A restart would end in the same console again.
+    [TestMethod]
+    [DataRow("nobody types")]
+    [DataRow("nothing can be written")]
+    public async Task PID_1_stays_when_nobody_can_use_its_console(string problem)
+    {
+        using var logs = new TestLog();
+        await using var boot = new CopyBoot("melody.copy=A");
+        TextWriter output = problem == "nobody types" ? TextWriter.Null : new BrokenWriter();
+        var controller = new BootstrapController(BootConfig.Parse("melody.recovery=console"), boot.Store, boot.Platform, new StringReader(""), output, boot.Options);
+        int keptAlive = 0;
+
+        int result = await Program.RunAsync(controller, boot.Platform, () => Task.FromResult(keptAlive++), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.AreEqual(0, result);
+        Assert.AreEqual(1, keptAlive);
+    }
+
+    [TestMethod]
+    public async Task A_new_device_that_hangs_does_not_hold_up_the_console()
+    {
+        using var logs = new TestLog();
+        await using var boot = new CopyBoot("melody.copy=A");
+        using var polled = new ManualResetEventSlim();
+        using var end = new ManualResetEventSlim();
+        boot.Options.KernelLogCopyInterval = TimeSpan.FromMilliseconds(1);
+        boot.Options.ConsoleDriverTimeout = TimeSpan.FromMilliseconds(100);
+        boot.Platform.OnPollHotplugEvents = () =>
+        {
+            polled.Set();
+            end.Wait(TimeSpan.FromSeconds(30));
+        };
+        var controller = new BootstrapController(BootConfig.Parse("melody.recovery=console"), boot.Store, boot.Platform, new CallbackReader(() =>
+        {
+            polled.Wait(TimeSpan.FromSeconds(5));
+            int start = boot.Platform.WatchdogFeeds;
+            SpinWait.SpinUntil(() => boot.Platform.WatchdogFeeds > start + 3, TimeSpan.FromSeconds(5));
+            return "poweroff";
+        }), TextWriter.Null, boot.Options);
+        try
+        {
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally { end.Set(); }
+
+        Assert.AreEqual(RebootCommand.PowerOff, boot.Platform.ExecutedReboot);
+        Assert.AreEqual(1, boot.Platform.HotplugPollCalls, "One after the other.");
+    }
+
+    [TestMethod]
+    public void Long_work_feeds_the_watchdog_until_its_limit()
+    {
+        TimeSpan interval = TimeSpan.FromMilliseconds(1);
+        int feeds = 0;
+        using var fed = new ManualResetEventSlim();
+        Assert.AreEqual(7, MachineWatchdog.Wait(() => fed.Wait(TimeSpan.FromSeconds(10)) ? 7 : 0, TimeSpan.FromMinutes(1), interval, () =>
+        {
+            if (++feeds == 3) fed.Set();
+        }));
+
+        // It hangs. The watchdog has to notice that.
+        Assert.AreEqual(8, MachineWatchdog.Wait(static () => { Thread.Sleep(50); return 8; }, TimeSpan.Zero, interval, static () => Assert.Fail("The limit is over.")));
+        Assert.ThrowsExactly<IOException>(() => MachineWatchdog.Wait<int>(static () => throw new IOException(), TimeSpan.Zero, interval, static () => { }));
+    }
+
+    private sealed class BrokenWriter : StringWriter
+    {
+        public override Task WriteLineAsync(string? value) => throw new IOException("Input/output error");
+    }
+
+    [TestMethod]
     public async Task A_loop_that_hangs_does_not_feed_the_watchdog()
     {
         using var logs = new TestLog();

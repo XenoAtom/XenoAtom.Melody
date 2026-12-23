@@ -103,6 +103,9 @@ public sealed class BootstrapController
     // Those that ended before the system worked, as the boot record knows them. While this boot counts too, the record has one more.
     private int _unfinishedBoots;
     private bool _isCounted;
+    // What loads drivers while the console is open: one after the other, and beside the console, because nothing ends a driver that hangs.
+    private Task _driverWork = Task.CompletedTask;
+    private string? _driverProblem;
     private bool _imageConfirmed;
     // The setup and the rescue mode go on, also with another System, until this one or somebody at the console asks for the normal system.
     private BootTarget _target = BootTarget.Normal;
@@ -798,9 +801,19 @@ public sealed class BootstrapController
                 _platform.CopyKernelLog();
             },
             // A keyboard can be plugged in now. After panics, the drivers may be what brings the kernel down.
-            WaitForInput = read => WaitAsync(read, whileWaiting: _deviceManagerReport is null ? null : () => _platform.PollHotplugEvents()),
+            WaitForInput = read => WaitAsync(read, whileWaiting: _deviceManagerReport is null ? null : PollDevices),
         };
-        RescueAction action = await console.RunAsync(reason, cancellationToken).ConfigureAwait(false);
+        RescueAction action;
+        try
+        {
+            action = await console.RunAsync(reason, cancellationToken).ConfigureAwait(false);
+        }
+        catch (IOException ex)
+        {
+            ConsoleLog.Error(ex, "The console of PID 1 cannot be read or written.");
+            return false;
+        }
+
         if (action == RescueAction.Exit) return false;
 
         // Whoever leaves the console has seen what is wrong.
@@ -811,9 +824,30 @@ public sealed class BootstrapController
             return false;
         }
 
+        // The boot loads drivers too.
+        await WaitAsync(Task.WhenAny(_driverWork, Task.Delay(_options.ConsoleDriverTimeout, CancellationToken.None))).ConfigureAwait(false);
         _hasPrepared = false;
         ReturnToNormal(null);
         return true;
+    }
+
+    private void PollDevices()
+    {
+        if (_driverWork.IsCompleted) _driverWork = Task.Run(Poll);
+
+        void Poll()
+        {
+            try
+            {
+                _platform.PollHotplugEvents();
+            }
+            catch (Exception ex)
+            {
+                if (ex.Message == _driverProblem) return;
+                _driverProblem = ex.Message;
+                DevicesLog.Warn($"The console does not find new devices: {ex.Message}");
+            }
+        }
     }
 
     private async Task LoadConsoleDriversAsync()
@@ -828,7 +862,8 @@ public sealed class BootstrapController
         try
         {
             // One that hangs costs the keyboard or the screen, not the console.
-            await WaitAsync(Task.Run(_platform.LoadConsoleDrivers).WaitAsync(_options.ConsoleDriverTimeout)).ConfigureAwait(false);
+            _driverWork = Task.Run(_platform.LoadConsoleDrivers);
+            await WaitAsync(_driverWork.WaitAsync(_options.ConsoleDriverTimeout)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

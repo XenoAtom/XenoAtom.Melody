@@ -42,6 +42,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
     private readonly ModuleLoader _moduleLoader = new();
     private readonly EarlySystemInit _earlySystem = new();
+    private static readonly TimeSpan s_mountLimit = TimeSpan.FromMinutes(5);
+
     private readonly MachineWatchdog _watchdog = new();
     private readonly AddedFrameworks _frameworks = new(Path.Combine(MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, MelodySharedFrameworkInfo.DefaultFrameworkName),
         RootFileSystem.ImagePath + Path.Combine(MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, MelodySharedFrameworkInfo.DefaultFrameworkName),
@@ -618,7 +620,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         }
 
         if (!WaitForBlockDeviceNode(device, 3000)) return StorageResult.Failed($"There is no device '{device}'.");
-        FinishStorageMount(device, EarlySystemInit.MountBlockDevice(device, "/melody", fsType: "ext4"));
+        // After a power cut, the kernel first replays the journal, which can have a gigabyte. A reset by the watchdog would only start this again.
+        FinishStorageMount(device, MachineWatchdog.Wait(() => EarlySystemInit.MountBlockDevice(device, "/melody", fsType: "ext4"), s_mountLimit, TimeSpan.FromSeconds(1), FeedWatchdog));
         BootstrapLog.Info($"The data of Melody is on '{device}'.");
         return StorageResult.Mounted;
     }
