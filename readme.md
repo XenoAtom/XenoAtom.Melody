@@ -38,6 +38,7 @@ Useful flags:
 - `--gpu sw|venus|auto` — select portable `virtio-gpu-pci` + Lavapipe (`sw`, default), Linux QEMU `virtio-gpu-gl-pci` + Mesa Venus (`venus`), or host-probed `auto`
 - `--hw-gpu` — include bare-metal GPU kernel modules (`drm-hw`: `i915`, `xe`, `amdgpu`, `nouveau`, ARM64 SoC GPUs), bare-metal Vulkan ICDs, and pinned `/lib/firmware` GPU microcode
 - `--verbose-kernel` — print full Linux kernel `dmesg` boot output to serial instead of `loglevel=3`
+- `--network none|pc|full` — what the VM reaches: nothing (no network card), only the PC reaches the VM, or everything that the PC reaches (`full`, default). See [Network of a VM](doc/01-design/06-build-qemu-and-mcp.md#network-of-a-vm)
 - `--headless` — run without a GUI window (also auto-enabled on Linux when `DISPLAY`/`WAYLAND_DISPLAY` are unset)
 - `--arch aarch64` — target ARM64 instead of `x86_64`
 

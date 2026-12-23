@@ -3,6 +3,9 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text.RegularExpressions;
+using XenoAtom.Melody.Builder.Qemu;
+using XenoAtom.Melody.Runtime;
+using XenoAtom.Qmp;
 
 namespace XenoAtom.Melody.VmTests;
 
@@ -12,11 +15,13 @@ namespace XenoAtom.Melody.VmTests;
 [TestClass]
 public sealed partial class BootTests : VmTest
 {
+    private const string SettingWithSpaces = "melody.set=\"sample.clock:text=good morning\"";
+
     [TestMethod]
     public async Task Boots_a_blank_disk()
     {
         using var disk = VmDisk.CreateBlank();
-        await using var vm = await MelodyVm.StartAsync(new() { Disk = disk });
+        await using var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = [SettingWithSpaces] });
 
         var generation = (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value;
 
@@ -25,6 +30,7 @@ public sealed partial class BootTests : VmTest
         Assert.AreEqual(generation, state.Generation);
         var screenshot = await vm.ScreenshotAsync();
         Assert.IsGreaterThan(1, screenshot.ColorCount, "The screen shows nothing.");
+        AssertNameAndSetting(await vm.LogsAsync());
 
         await vm.ResetAsync();
         await vm.Console.WaitForAsync("Detected existing Melody GPT installation");
@@ -36,16 +42,26 @@ public sealed partial class BootTests : VmTest
     {
         using var disk = await VmDisk.FromImageAsync();
         using var other = await VmDisk.FromImageAsync(await VmImage.BuildAsync("update"));
-        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = other, KernelArguments = ["melody.grace_sec=50"] });
+        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = other, KernelArguments = ["melody.grace_sec=50", SettingWithSpaces] });
 
         // The disk with another version of Melody changes nothing.
         await vm.Console.WaitForAsync("Copy A of the system runs.");
         var generation = (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value;
 
         if ((await VmImage.Default).GenerationId is { } built) Assert.AreEqual(built, generation);
-        Assert.Contains("melody.grace_sec=50 melody.esp=", await vm.LogsAsync());
+        var log = await vm.LogsAsync();
+        Assert.Contains($"melody.grace_sec=50 {SettingWithSpaces} melody.esp=", log);
+        AssertNameAndSetting(log);
         await vm.ResetAsync();
         await vm.Console.WaitForAsync(ConfirmedGeneration());
+    }
+
+    [TestMethod]
+    public async Task Melody_boots_without_a_network_card()
+    {
+        await using var vm = await MelodyVm.StartAsync(new() { Network = VmNetwork.None });
+        await vm.Console.WaitForAsync(ConfirmedGeneration());
+        await Assert.ThrowsExactlyAsync<QmpCommandException>(() => vm.SetCableAsync(false));
     }
 
     [TestMethod]
@@ -100,6 +116,17 @@ public sealed partial class BootTests : VmTest
         await using var again = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.max_attempts=4"] });
         Assert.AreEqual(generation, (await again.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value);
     }
+
+    // The kernel shows the text that PID 1 and System read from /proc/cmdline.
+    private static void AssertNameAndSetting(string log)
+    {
+        var config = BootConfig.Parse(CommandLine().Match(log).Groups[1].Value);
+        Assert.AreEqual("melody-vm", config.MachineName);
+        CollectionAssert.AreEqual(new[] { new BootSetting("sample.clock", "text", "good morning") }, config.Settings.ToArray());
+    }
+
+    [GeneratedRegex("Command line: (.*)")]
+    private static partial Regex CommandLine();
 
     [GeneratedRegex("Reason: Generation '([^']+)' exited before readiness")]
     private static partial Regex FailedGeneration();

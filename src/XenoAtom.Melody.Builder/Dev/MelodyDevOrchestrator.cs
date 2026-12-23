@@ -102,6 +102,9 @@ public sealed class MelodyDevOptions
     /// <summary>Gets or sets the loopback port on Windows for calls from tests to the services, or <see langword="null"/> for none.</summary>
     public int? RpcPort { get; set; }
 
+    /// <summary>Gets or sets what the VM reaches. Defaults to <see cref="VmNetwork.Full"/>.</summary>
+    public VmNetwork Network { get; set; } = VmNetwork.Full;
+
     /// <summary>
     /// Gets or sets an optional raw disk image path to attach via <c>virtio-blk-pci</c>.
     /// Direct boot creates a blank disk if missing. UEFI builds create a new GPT disk with MelodyData;
@@ -237,6 +240,9 @@ internal sealed record MelodyLaunch(QemuLaunchPlan Plan, QemuUefiFirmware? Firmw
 public static class MelodyDevOrchestrator
 {
     private const string DevGenerationPrefix = "dev";
+
+    // Only an image for a real machine is without them.
+    private const string DevArguments = "melody.mode=dev melody.dev_channel=1 melody.name=melody-vm";
 
     /// <summary>
     /// Minimal Alpine packages included in the tiny Stage 1 boot <c>initramfs.cpio.zst</c> so NativeAOT
@@ -500,7 +506,7 @@ public static class MelodyDevOrchestrator
             VenusHostAvailable = venusHostAvailable,
             DisplayWidth = options.DisplayWidth,
             DisplayHeight = options.DisplayHeight,
-            Offline = true,
+            Network = options.Network,
             EnableDevChannel = !options.StandardMode,
             AttachDiskAsUsb = options.AttachDiskAsUsb,
             QmpPort = options.QmpPort,
@@ -541,7 +547,7 @@ public static class MelodyDevOrchestrator
             }
 
             string? effectiveOsImage = File.Exists(image.OsImagePath) ? image.OsImagePath : null;
-            string extraCmdline = "melody.mode=dev melody.dev_channel=1";
+            string extraCmdline = DevArguments;
             if (effectiveOsImage is not null)
             {
                 extraCmdline += " melody.os=auto";
@@ -1036,7 +1042,7 @@ public static class MelodyDevOrchestrator
 
         cmdline += options.StandardMode
             ? " melody.mode=standard melody.os=auto"
-            : " melody.mode=dev melody.dev_channel=1 melody.os=auto";
+            : $" {DevArguments} melody.os=auto";
         if (ShouldIncludeUefiDataPartition(options))
         {
             cmdline += " melody.install=auto";

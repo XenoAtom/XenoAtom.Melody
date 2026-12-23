@@ -171,13 +171,13 @@ public sealed record ServiceSetting(string Name, string? Value, string Source, s
 ```
 
 - `Source` is `default`, `image`, `machine` or `command-line`.
-- `service.json` lists the settings, and `boot-plan.json` has the values of the image. An image that sets one that does not exist is the error `PLAN008`. A wrong name on the command line is a warning in the log.
+- `service.json` lists the settings, and `boot-plan.json` has the values of the image. An image that sets one that does not exist is the error `PLAN008`. A wrong name on the command line is a warning in the log, and so is each text in `BootConfig.IgnoredParameters`, which is not a setting at all.
 - System passes the values in `StartInfo.Settings`. A change restarts the service, so no service needs code for it.
 - **A setting is never a secret:** everybody who may call `melody.services` can read it.
 
 ### The name of the machine
 
-The kernel parameter `melody.name` (letters, digits and `-`, 63 at most, `melody` when it is missing). System calls `sethostname` before it starts the first service, and each service gets a copy. DHCP sends this name. The builder passes `melody-vm`.
+The kernel parameter `melody.name` (letters, digits and `-`, 63 at most, `melody` when it is missing; `BootConfig.MachineName`). A name that no network accepts is ignored. System calls `sethostname` before it starts the first service, and each service gets a copy. DHCP sends this name. The builder passes `melody-vm`.
 
 ### Rights
 
@@ -198,13 +198,13 @@ There is no firewall. A port is open only when the image has granted it to a ser
 | `Full` | The same without `restrict=on` | Default of `dev`, and tests with a server on the PC. The PC is `10.0.2.2`. |
 
 - `QemuProfileOptions.Network` and `ForwardedPorts` replace `Offline`. The option is `dev --network none|pc|full`.
-- `ForwardedPorts = [7700]` opens `127.0.0.1:<free port>` on the PC, never another address. `vm.GetPort(7700)` returns the free port. When it was taken meanwhile, QEMU ends with `Could not set up host forwarding rule`, and the harness tries another one, three times.
+- `ForwardedPorts = [7700]` opens `127.0.0.1:<free port>` on the PC, never another address. `vm.GetPort(7700)` returns the free port. When it was taken meanwhile, QEMU ends with `Could not set up host forwarding rule`, and the harness starts it again with other ports, as for its own ports.
 - `vm.SetCableAsync(false)` pulls the cable (QMP `set_link`).
 
 ## Steps
 
-- [ ] 1. **Settings and name.** `UseSettingAttribute`, `SettingAttribute`, `PLAN008`, `StartInfo.Settings`, `ServiceContext.GetSetting`, both methods of `IServices`, `melody.set` (a list in `BootConfig`), `melody.name`. `TestMachine.StartAsync` accepts settings.
-- [ ] 2. **QEMU and harness.** `VmNetwork`, forwarded ports, `vm.GetPort`, `vm.SetCableAsync`, `dev --network`. `test.probe` gets `ConnectAsync`, `ResolveAsync`, `ListenAsync(port)` and a small DNS server for one name.
+- [ ] 1. **Settings and name.** `UseSettingAttribute`, `SettingAttribute`, `PLAN008`, `StartInfo.Settings`, `ServiceContext.GetSetting`, both methods of `IServices`, `melody.set` (a list in `BootConfig`), `melody.name`. `TestMachine.StartAsync` accepts settings. *Open: all that is in System (`IServices`, the store, the order of the sources, `sethostname`, the warnings).*
+- [ ] 2. **QEMU and harness.** `VmNetwork`, forwarded ports, `vm.GetPort`, `vm.SetCableAsync`, `dev --network`. `test.probe` gets `ConnectAsync`, `ResolveAsync`, `ListenAsync(port)` and a small DNS server for one name. *Open: `test.probe`.*
 - [x] 3. **`XenoAtom.Linux`.** `RtNetlinkConnection` sends requests and reads answers of several packets (`NLM_F_DUMP`): lists of cards, addresses and routes, `SetUp`, `ReplaceAddress`, `RemoveAddress`, `ReplaceRoute`, `RemoveRoute`. `RtNetlinkEvents` tells that cards, addresses or routes have changed. Both are apart from `RtNetlink`, which is part of PID 1. New: `Time/SystemClock.cs`.
 - [ ] 4. **Image.** `resolv.conf` and `hosts` in `/etc`, the kernel right `ManageNetwork`, the directory in `/run`, the view of services with `[UseNetwork]`.
 - [x] 5. **`XenoAtom.Melody.NetworkService`** with `DhcpMessage`, `DhcpClient`, `NetworkService`, and the contract in `XenoAtom.Melody.Contracts/Network`.

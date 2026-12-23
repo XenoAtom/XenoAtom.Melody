@@ -2,6 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using XenoAtom.Melody.Builder.Qemu;
+
 namespace XenoAtom.Melody.VmTests;
 
 /// <summary>
@@ -55,6 +57,16 @@ public sealed record VmOptions
     /// the disk, so both copies of the system get them.
     /// </summary>
     public IReadOnlyList<string> KernelArguments { get; init; } = [];
+
+    /// <summary>
+    /// Gets what the machine reaches. By default, only this PC reaches the machine, so no test depends on what else is in the network.
+    /// </summary>
+    public VmNetwork Network { get; init; } = VmNetwork.PcOnly;
+
+    /// <summary>
+    /// Gets the TCP ports of the machine that the test connects to. <see cref="MelodyVm.GetPort"/> says where each one is on this PC.
+    /// </summary>
+    public IReadOnlyList<int> ForwardedPorts { get; init; } = [];
 
     /// <summary>
     /// Gets the memory in MiB.
