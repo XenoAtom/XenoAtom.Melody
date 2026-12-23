@@ -51,14 +51,16 @@ public sealed partial class PackageTests : VmTest
         AssertSameProcesses(others, await GetOtherProcessesAsync(vm));
         Assert.AreEqual("1.1.0", (await vm.Device.ListPackagesAsync()).Single().Version);
 
-        // Before the next call, the machine has started again completely: the connection from before can look alive for a moment.
+        // The machine starts again completely, and the tool comes again, as a person runs it after a restart: a connection from before looks alive until its first call.
         await vm.ResetAsync();
         await vm.Console.WaitForAsync("Confirmed active generation");
+        await using var again = new MelodyDevice(vm.Device.Device, VmTestFolder.Current.Key, new MelodyDeviceOptions { Deadline = TimeSpan.FromSeconds(60) * VmRun.Current.TimeoutFactor });
+        probe = again.Open<IProbe>();
         await WaitForVersionAsync(probe, Newer);
 
-        Assert.AreEqual(DeploymentResult.Done, (await vm.Device.RemovePackageAsync(Probe)).Result);
+        Assert.AreEqual(DeploymentResult.Done, (await again.RemovePackageAsync(Probe)).Result);
         await WaitForVersionAsync(probe, First);
-        Assert.IsEmpty(await vm.Device.ListPackagesAsync());
+        Assert.IsEmpty(await again.ListPackagesAsync());
     }
 
     [TestMethod]
