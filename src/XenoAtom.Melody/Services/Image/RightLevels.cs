@@ -4,6 +4,7 @@
 
 using System.Globalization;
 using System.Text.Json;
+using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.Services;
 
@@ -94,7 +95,8 @@ public static class RightLevels
             string number = value.ToString(CultureInfo.InvariantCulture);
             Add($"{limit.Name}:{number}", value <= limit.Sensitive ? PermissionLevel.Sensitive : PermissionLevel.Restricted, $"Uses up to {string.Format(CultureInfo.InvariantCulture, limit.Description, number)}");
         }
-        return [.. rights.DistinctBy(static right => right.Name)];
+        // A name can come twice, as through two major versions of a contract. Its highest level counts: a package could offer itself one of them with a lower level.
+        return [.. rights.GroupBy(static right => right.Name, StringComparer.Ordinal).Select(static group => group.OrderByDescending(static right => right.Level).First())];
 
         void Add(string name, PermissionLevel level, string description) => rights.Add(new PackageRight(name, level, description));
     }
@@ -112,7 +114,7 @@ public static class RightLevels
 
     private static bool Includes(string accepted, string name)
     {
-        if (accepted == name || accepted == $"{name}{ServiceRule.AccessSeparator}{ServiceRule.WriteAccess}") return true;
+        if (accepted == name || (DeviceClass.Find(name) is not null && accepted == $"{name}{ServiceRule.AccessSeparator}{ServiceRule.WriteAccess}")) return true;
         (string kind, string? value) = ServiceRule.Split(name, ServiceRule.AccessSeparator);
         (string acceptedKind, string? acceptedValue) = ServiceRule.Split(accepted, ServiceRule.AccessSeparator);
         return kind == acceptedKind && Array.Exists(s_limits, limit => limit.Name == kind) && TryRead(value, out int asked) && TryRead(acceptedValue, out int most) && asked <= most;

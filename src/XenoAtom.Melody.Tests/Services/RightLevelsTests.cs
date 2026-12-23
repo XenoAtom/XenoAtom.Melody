@@ -96,6 +96,18 @@ public sealed class RightLevelsTests
     }
 
     [TestMethod]
+    public void RightAskedTwice_HasItsHighestLevel()
+    {
+        // The same name through two major versions of a contract: the package offers the second one itself, with a lower level.
+        ServiceManifest package = Manifest() with
+        {
+            Provides = [Provides("a.clock", ("set", Normal)) with { Version = new(2, 0) }],
+            Use = new() { Contracts = [new() { Contract = "a.clock", Version = new(2, 0), Permissions = ["set"] }, new() { Contract = "a.clock", Version = new(1, 0), Permissions = ["set"] }] },
+        };
+        Assert.AreEqual("a.clock: Normal, a.clock/set: Restricted", Show(package));
+    }
+
+    [TestMethod]
     public void NameOfTheSystem_NeedsTheMostTrust()
     {
         ServiceManifest package = Manifest("melody.time") with { Provides = [Provides("melody.time"), Provides("melody.zone"), Provides("a.other")] };
@@ -121,6 +133,8 @@ public sealed class RightLevelsTests
     [DataRow("listen:7000", "listen:8000", true)]
     [DataRow("input", "input:write", false)]
     [DataRow("input:write", "input", true)]
+    [DataRow("a.clock/set", "a.clock/set:write", true)]
+    [DataRow("listen:7000", "listen:7000:write", true)]
     [DataRow("*", "", true)]
     public void Acceptance_IsForThisOrLess(string asked, string accepted, bool needsAcceptance)
     {
