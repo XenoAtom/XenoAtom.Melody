@@ -1,6 +1,6 @@
 ---
 title: "Services 4: writing a service in C#"
-status: in-progress
+status: done
 created: 2026-12-22
 summary: A service becomes a C# interface, a class and one line in Program.cs. The build writes its manifest, and a normal test runs it on Windows without a machine. The image does not change yet, plan 5 starts the first service.
 ---
@@ -370,7 +370,7 @@ Members that are empty are left out. Only the provider states the level of a per
 - [x] `dotnet build -c Release -p:MelodyRuntimeAsync=false` passes.
 - [x] The boot tests of plans 1 and 2 still pass: the image has not changed.
 - [x] Somebody who did not work on this plan writes `sample.hello` with the guide only. A session did: no build failed, and its six tests passed. What it had to guess is in the guide now.
-- [ ] What was wrong or missing in `XenoAtom.JsonRpc` is corrected there. Then 1.0.0 is released, and all checks above pass with the package and without `Local.props`. They pass with 0.2.0. Two corrections come with 0.2.1: the detour over the thread pool (see Risks), and `UpdateContracts`, which then needs no `--no-dependencies` in the guide.
+- [x] What was wrong or missing in `XenoAtom.JsonRpc` is corrected there, and all checks above pass with its package (0.2.1) and without `Local.props`.
 
 ## Parts for sub-sessions
 
@@ -395,7 +395,6 @@ After step 2:
 ## Risks
 
 - **The public types are wrong in some detail.** Plans 5 to 8 use them at once. Until the first stable release of Melody they can change without `[Obsolete]`.
-- **A service that calls another one still takes one detour over the thread pool per call.** The `await` of runtime async causes it: 143 µs for a call between two loops in WSL, against 86 µs when the caller is compiled without runtime async. It is corrected in version 0.2.1 of the library.
 - **A service author blocks the loop in a way that `MEL003` does not see**, for example with synchronous file access. The warning after 100 ms shows it.
 
 ## Out of scope

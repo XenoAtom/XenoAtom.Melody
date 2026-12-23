@@ -398,11 +398,8 @@ Assert.AreEqual("sample.clock/set", exception.Permission);
 A contract can change freely until it is published. To publish it, write its description to `contracts/sample.clock.openrpc.json` in its project, and commit the file:
 
 ```sh
-dotnet build samples/Clock/Clock.Contracts
-dotnet build samples/Clock/Clock.Contracts --no-dependencies -p:UpdateContracts=true
+dotnet build samples/Clock/Clock.Contracts -p:UpdateContracts=true
 ```
-
-Without `--no-dependencies`, the second command also publishes the contracts of the projects that this one references.
 
 From then on, the build compares the interface with this file:
 

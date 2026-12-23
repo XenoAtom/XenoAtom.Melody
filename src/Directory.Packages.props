@@ -26,7 +26,7 @@
     <PackageVersion Include="XenoAtom.Interop.libgbm" Version="1.1.1" />
     <PackageVersion Include="XenoAtom.Interop.sqlite" Version="1.2.1" />
     <PackageVersion Include="XenoAtom.Interop.vulkan" Version="1.4.1" />
-    <PackageVersion Include="XenoAtom.JsonRpc" Version="0.2.0" />
+    <PackageVersion Include="XenoAtom.JsonRpc" Version="0.2.1" />
     <PackageVersion Include="XenoAtom.Logging" Version="2.0.0" />
 
     <!-- Host Tooling & MCP -->
