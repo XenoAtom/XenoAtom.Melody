@@ -106,7 +106,8 @@ public sealed class RuntimeReportTests
     [TestMethod]
     public void ACutFile_KeepsWhatComesBefore()
     {
-        byte[] sample = ReadSample("exception.json");
+        // Without its line break, which Git can change, every cut takes a part of the JSON.
+        byte[] sample = ReadSample("exception.json").AsSpan().TrimEnd("\r\n"u8).ToArray();
         for (int length = 0; length < sample.Length; length += 7)
         {
             RuntimeReport report = RuntimeReport.Parse(sample.AsSpan(0, length));
