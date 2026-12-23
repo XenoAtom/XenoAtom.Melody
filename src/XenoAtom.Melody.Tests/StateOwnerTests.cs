@@ -41,20 +41,24 @@ public sealed class StateOwnerTests
     }
 
     [TestMethod]
-    public void Interruption_LeavesTheOtherOwner_AndTheNextStartEndsIt()
+    public void Interruption_LeavesTheDirectoryToNobody_AndEitherUserEndsIt()
     {
         WithState(ImageUser, (state, _) =>
         {
-            // Too deep a folder stops the walk in the middle, as a power cut would.
+            // Too deep a folder stops the walk in the middle, as a power cut would. A part of the content can have the new user already.
             string deep = $"{state}/deep" + string.Concat(Enumerable.Repeat("/d", StateOwner.MaxDepth));
             Directory.CreateDirectory(deep);
             for (string path = deep; path != state; path = Path.GetDirectoryName(path)!) SetOwner(path, ImageUser);
             IOException error = Assert.ThrowsExactly<IOException>(() => StateOwner.GiveTo(state, PackageUser));
             StringAssert.Contains(error.Message, $"more than {StateOwner.MaxDepth} levels deep");
-            Assert.AreEqual(ImageUser, StateOwner.FindOtherOwner(state, PackageUser), "The directory itself is the last, so the next start does it again.");
+            Assert.AreEqual(StateOwner.Nobody, StateOwner.FindOtherOwner(state, PackageUser), "The next start does it again.");
+            Assert.AreEqual(StateOwner.Nobody, StateOwner.FindOtherOwner(state, ImageUser), "So does the other copy of the system, which goes back to the user from before.");
+            Assert.ThrowsExactly<UnauthorizedAccessException>(() => PrivateDirectory.OpenOrCreate(state, ImageUser, ImageUser));
 
             Directory.Delete($"{state}/deep", recursive: true);
-            Assert.IsGreaterThan(0L, StateOwner.GiveTo(state, PackageUser));
+            Assert.IsGreaterThan(0L, StateOwner.GiveTo(state, ImageUser));
+            foreach (string name in Owned) Assert.AreEqual(ImageUser, GetOwner($"{state}/{name}"), name);
+            Assert.AreEqual(Owned.Length, StateOwner.GiveTo(state, PackageUser));
             foreach (string name in Owned) Assert.AreEqual(PackageUser, GetOwner($"{state}/{name}"), name);
             Assert.IsNull(StateOwner.FindOtherOwner(state, PackageUser));
         });

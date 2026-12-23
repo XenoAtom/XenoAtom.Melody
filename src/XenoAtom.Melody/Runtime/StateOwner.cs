@@ -23,6 +23,12 @@ internal static class StateOwner
     /// <summary>The deepest folder in a state directory. Each level keeps a descriptor open while its content is walked.</summary>
     internal const int MaxDepth = 256;
 
+    /// <summary>
+    /// The owner of a state directory while its content is given to another user: no service is this user, and <see cref="PrivateDirectory"/> refuses it. A start after a power cut finds it,
+    /// also on the other copy of the system that goes back to the user from before, and does it again.
+    /// </summary>
+    internal const uint Nobody = 65534;
+
     private const uint AtSymlinkNoFollow = 0x100;
 
     // The name of one entry of a folder that is open: no link, and no other file system.
@@ -45,8 +51,9 @@ internal static class StateOwner
     }
 
     /// <summary>
-    /// Gives the state directory and all its content to the user: first what is in it, folder by folder, and the directory itself last. A start after a power cut in between still finds
-    /// the other owner, and does it again. It follows no link: a link gets the user, and what it points to keeps its owner. It crosses no mount, and what belongs to root keeps its owner.
+    /// Gives the state directory and all its content to the user: first the directory to <see cref="Nobody"/>, then what is in it, folder by folder, and the directory itself last. A start
+    /// after a power cut in between finds <see cref="Nobody"/>, whatever its user is, and does it again. It follows no link: a link gets the user, and what it points to keeps its owner.
+    /// It crosses no mount, and what belongs to root keeps its owner.
     /// </summary>
     /// <param name="path">The state directory. Its parents must belong to root, and nobody else may write in them.</param>
     /// <param name="uid">The user, who also becomes the group.</param>
@@ -63,6 +70,16 @@ internal static class StateOwner
         long changed = 0;
         try
         {
+            using (FdLease lease = folders.Peek().Folder.Borrow())
+            {
+                LinuxFs.Statx(lease.Fd, [], StatxAtFlags.EmptyPath, StatxMask.Uid, out StatxBuffer stat).ThrowIfError($"read the owner of '{path}'");
+                if (stat.Uid != 0 && stat.Uid != uid && stat.Uid != Nobody)
+                {
+                    LinuxFs.Fchown(lease.Fd, Nobody, Nobody).ThrowIfError($"give '{path}' to nobody while its content changes");
+                    LinuxFs.Fsync(lease.Fd).ThrowIfError($"write the owner of '{path}' to the disk");
+                }
+            }
+
             while (folders.Count > 0)
             {
                 (OwnedFd folder, long next) = folders.Peek();
@@ -106,15 +123,18 @@ internal static class StateOwner
                     continue;
                 }
 
-                // Everything in it has its user: the folder itself is last.
+                // Everything in it has its user: the folder itself is last. The state directory waits until all of its content is on the disk.
                 folders.Pop();
+                bool isState = folders.Count == 0;
                 using (folder)
                 using (FdLease lease = folder.Borrow())
                 {
                     LinuxFs.Statx(lease.Fd, [], StatxAtFlags.EmptyPath, StatxMask.Uid, out StatxBuffer stat).ThrowIfError($"read the owner of a folder in '{path}'");
                     if (stat.Uid != 0 && stat.Uid != uid)
                     {
+                        if (isState) LinuxFs.SyncFs(lease.Fd).ThrowIfError($"write the owners in '{path}' to the disk");
                         LinuxFs.Fchown(lease.Fd, uid, uid).ThrowIfError($"give a folder in '{path}' to the user {uid}");
+                        if (isState) LinuxFs.Fsync(lease.Fd).ThrowIfError($"write the owner of '{path}' to the disk");
                         changed++;
                     }
                 }
