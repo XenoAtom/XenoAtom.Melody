@@ -91,7 +91,9 @@ public sealed class AnalyzerTests
     [DataRow("OpenIfAvailable")]
     public async Task MEL004_ContractNotInTheConstructor(string method)
     {
-        (string id, string code, string message) = Assert.ContainsSingle(await Compiler.AnalyzeAsync(InService($"context.Melody.{method}<IClock2>();")));
+        string source = InService($"context.Melody.{method}<IClock2>();");
+        Assert.IsEmpty(await Compiler.AnalyzeAsync(source, isService: false));
+        (string id, string code, string message) = Assert.ContainsSingle(await Compiler.AnalyzeAsync(source));
         Assert.AreEqual("MEL004", id);
         Assert.AreEqual($"context.Melody.{method}<IClock2>()", code);
         Assert.AreEqual("The service may not open 'IClock2', because it is not a parameter of its constructor. Add the parameter and use it instead of this call.", message);

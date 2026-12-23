@@ -15,7 +15,7 @@ namespace XenoAtom.Melody.Services.Generators;
 public sealed class ServiceAnalyzer : DiagnosticAnalyzer
 {
     /// <summary>
-    /// The property that the SDK sets for a service. A project of tests can contain several services, and its own threads may block.
+    /// The property that the SDK sets for a service. A project of tests can contain several services, its own threads may block, and it can have the client of an app.
     /// </summary>
     private const string IsServiceProperty = "build_property.IsMelodyService";
 
@@ -122,7 +122,7 @@ public sealed class ServiceAnalyzer : DiagnosticAnalyzer
             }
 
             if (context.Operation is not IInvocationOperation call) return;
-            if (member.Name is "Open" or "OpenIfAvailable" && SymbolEqualityComparer.Default.Equals(member.ContainingType, client)) AnalyzeOpen(context, call, services.Value);
+            if (isService && member.Name is ("Open" or "OpenIfAvailable") && SymbolEqualityComparer.Default.Equals(member.ContainingType, client)) AnalyzeOpen(context, call, services.Value);
             else if (member.Name == "SetConditionAsync" && SymbolEqualityComparer.Default.Equals(member.ContainingType, serviceContext)) AnalyzeSetCondition(context, call, services.Value);
         }, OperationKind.Invocation, OperationKind.PropertyReference);
     }

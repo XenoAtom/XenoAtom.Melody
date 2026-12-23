@@ -5,7 +5,7 @@
 namespace XenoAtom.Melody.Services;
 
 /// <summary>Sets how much of the machine the service can use. Each value is at least 1. What is not set has the default of the image.</summary>
-[AttributeUsage(AttributeTargets.Class, Inherited = false)]
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Assembly, Inherited = false)]
 public sealed class ServiceLimitsAttribute : Attribute
 {
     /// <summary>Gets or sets the memory in MiB. A service that needs more is ended by the kernel.</summary>

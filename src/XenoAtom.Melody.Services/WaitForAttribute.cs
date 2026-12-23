@@ -9,7 +9,7 @@ namespace XenoAtom.Melody.Services;
 /// another service waits by itself until that one runs.
 /// </summary>
 /// <param name="condition">The condition. Another service sets it, see <see cref="SetsConditionAttribute"/>.</param>
-[AttributeUsage(AttributeTargets.Class, AllowMultiple = true, Inherited = false)]
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Assembly, AllowMultiple = true, Inherited = false)]
 public sealed class WaitForAttribute(string condition) : Attribute
 {
     /// <summary>Gets the condition.</summary>

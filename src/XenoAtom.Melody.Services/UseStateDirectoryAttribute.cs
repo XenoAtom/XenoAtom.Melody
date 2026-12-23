@@ -4,6 +4,6 @@
 
 namespace XenoAtom.Melody.Services;
 
-/// <summary>Asks for a private directory that stays when the service starts again and when it is updated: <see cref="ServiceContext.StateDirectory"/>.</summary>
-[AttributeUsage(AttributeTargets.Class, Inherited = false)]
+/// <summary>Asks for a private directory that stays when the service starts again and when it is updated: <see cref="ServiceContext.StateDirectory"/>, or <see cref="MelodyClient.StateDirectory"/> in an app.</summary>
+[AttributeUsage(AttributeTargets.Class | AttributeTargets.Assembly, Inherited = false)]
 public sealed class UseStateDirectoryAttribute : Attribute;

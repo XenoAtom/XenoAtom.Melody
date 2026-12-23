@@ -41,9 +41,10 @@ internal abstract class ServicePlatform
     {
     }
 
-    /// <summary>Tells why a service cannot open a contract.</summary>
-    internal virtual string DescribeMissing(string service, Type type, JsonRpcContractInfo contract) =>
-        $"The service '{service}' cannot open {contract.Name}. Either {type.Name} is not a parameter of its constructor, or no service of this machine offers it.";
+    /// <summary>Tells why a service or an app cannot open a contract.</summary>
+    internal virtual string DescribeMissing(string id, bool isApp, Type type, JsonRpcContractInfo contract) => isApp
+        ? $"The app '{id}' cannot open {contract.Name}, because no service of this machine offers it."
+        : $"The service '{id}' cannot open {contract.Name}. Either {type.Name} is not a parameter of its constructor, or no service of this machine offers it.";
 
     /// <summary>
     /// Gets how many descriptors one message of a contract can carry: none, or as many as the kernel allows, because a group of calls has those of all its calls.

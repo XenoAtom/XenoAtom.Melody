@@ -29,8 +29,8 @@ internal sealed class TestPlatform(TestDescriptors descriptors, TestOutput outpu
 
     internal override void Report(string service, LogLevel level, string message, Exception? exception = null) => output.Write(level, service, message, exception?.ToString());
 
-    internal override string DescribeMissing(string service, Type type, JsonRpcContractInfo contract) =>
-        $"The machine has no {type.Name}, which '{service}' needs. Give it an object that implements it: {nameof(TestMachine)}.{nameof(TestMachine.StartAsync)}<…>(provide: new Fake{type.Name.TrimStart('I')}()).";
+    internal override string DescribeMissing(string id, bool isApp, Type type, JsonRpcContractInfo contract) =>
+        $"The machine has no {type.Name}, which '{id}' needs. Give it an object that implements it: {nameof(TestMachine)}.{nameof(TestMachine.StartAsync)}<…>(provide: new Fake{type.Name.TrimStart('I')}()).";
 
     /// <summary>Ends all connections without a word, as the kernel does after a crash.</summary>
     internal async Task CrashAsync()

@@ -444,6 +444,32 @@ So use an enum in an answer only when its values will never change. For a set th
 
 A new version is a second interface, `[MelodyContract("sample.clock", 2)]`. The class can implement both, until no program uses the old one.
 
+## Apps
+
+An app is a program that offers nothing to others, such as one with a window. It has a normal `Main`, and an attribute of the assembly instead of a class:
+
+```csharp
+[assembly: MelodyApp("sample.hello")]
+[assembly: UseStateDirectory]
+
+await using MelodyClient melody = await MelodyClient.ConnectAsync();
+IClock clock = melody.Open<IClock>();
+await foreach (ClockState state in clock.WatchStateAsync(melody.Stopping)) Console.WriteLine(state.Now);
+```
+
+- `ConnectAsync` comes first. System has started the process, and the app is ready with this call. A thread of its own then answers System, so the code of the app can do with its threads what it wants.
+- All [attributes](#what-a-service-asks-for) for a class can be on the assembly, except `[SetsCondition]`.
+- `melody.Stopping` is cancelled when System wants the app to end. It then has 5 seconds.
+- `melody.StateDirectory` is the private directory.
+
+Put the code of the app into a method that gets the `MelodyClient`, so a test can call it:
+
+```csharp
+await using TestMachine machine = await TestMachine.StartAsync(new FakeClock());
+await using MelodyClient melody = await machine.ConnectAppAsync();
+await HelloApp.RunAsync(melody);
+```
+
 ## Testing
 
 | `TestMachine` | What it does |
@@ -457,6 +483,8 @@ A new version is a second interface, `[MelodyContract("sample.clock", 2)]`. The 
 | `RestartAsync` | Ends the service as a crash does, in the middle of its work, and starts it again. Its state directory and the descriptors that it kept are still there. |
 | `WaitForFailureAsync` | Waits until the service fails, and returns the exception |
 | `StopAsync` | Stops the service as a machine does |
+| `ConnectAppAsync()` | The `MelodyClient` of an [app](#apps), which uses the service and the objects of `provide`. `StopAsync` cancels its token `Stopping` too. |
+| `StartAsync(provide: …)` | A machine without a service, for the test of an app |
 
 - The log of the service is in the output of the test.
 - Without `StateDirectory` in the options, each machine has an empty directory of its own, and deletes it at its end.
