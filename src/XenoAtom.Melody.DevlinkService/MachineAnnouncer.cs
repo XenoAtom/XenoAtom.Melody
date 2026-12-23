@@ -16,6 +16,8 @@ namespace XenoAtom.Melody.DevlinkService;
 /// </summary>
 internal sealed class MachineAnnouncer : IAsyncDisposable
 {
+    private const int MaxAnnouncementNameLength = 63;
+
     private static readonly TimeSpan s_firstRetry = TimeSpan.FromMilliseconds(250), s_lastRetry = TimeSpan.FromSeconds(30);
 
     private readonly MdnsNetwork _cards = new();
@@ -33,10 +35,11 @@ internal sealed class MachineAnnouncer : IAsyncDisposable
     internal MachineAnnouncer(PairingFile pairing, int port, string version, Logger log)
     {
         _log = log;
-        _wantedName = pairing.Name;
+        // Pairing names are ASCII and may have 64 characters, but an mDNS label has at most 63 bytes.
+        _wantedName = pairing.Name[..Math.Min(pairing.Name.Length, MaxAnnouncementNameLength)];
         string key = pairing.GetMachineKeyHash();
         _responder = new MdnsResponder(new MdnsResponderOptions { HostName = PairingFile.GetHostName(key).Split('.')[0], Network = _cards });
-        _announcement = _responder.Add(new MdnsService(pairing.Name, MachineAnnouncement.ServiceType, port) { Text = [new(MachineAnnouncement.KeyEntry, key), new(MachineAnnouncement.VersionEntry, version)] });
+        _announcement = _responder.Add(new MdnsService(_wantedName, MachineAnnouncement.ServiceType, port) { Text = [new(MachineAnnouncement.KeyEntry, key), new(MachineAnnouncement.VersionEntry, version)] });
         _responder.Changed += (_, _) => OnChanged();
         _responder.Start();
     }
