@@ -123,7 +123,7 @@ public sealed class NetworkTests : VmTest
     [TestMethod]
     public async Task A_fixed_address_and_a_name_server_are_used()
     {
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         await using var vm = await MelodyVm.StartAsync(new()
         {
             Image = await VmImage.WithTestServices, Disk = disk, KernelArguments = ["melody.set=melody.network:address=10.0.2.50/24", "melody.set=melody.network:dns=127.0.0.1"],
@@ -147,7 +147,7 @@ public sealed class NetworkTests : VmTest
         await services.ChangeSettingAsync("melody.network", "address", "10.0.2.51/24");
         await AssertSettingsAsync();
         await vm.ResetAsync();
-        await vm.Console.WaitForAsync("Detected existing Melody GPT installation");
+        await vm.Console.WaitForAsync("The data of Melody is on ");
         await vm.Console.WaitForAsync("Confirmed active generation");
         await AssertSettingsAsync();
 
@@ -165,7 +165,7 @@ public sealed class NetworkTests : VmTest
     public async Task The_clock_comes_from_the_network()
     {
         await using var server = new TimeServer();
-        using var disk = VmDisk.CreateBlank();
+        using var disk = await VmDisk.CreatePreparedAsync();
         await using var vm = await MelodyVm.StartAsync(new()
         {
             Image = await VmImage.WithTestServices, Disk = disk, Network = VmNetwork.Full, StartTime = new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero),
@@ -216,7 +216,7 @@ public sealed class NetworkTests : VmTest
 
         // The machine starts again, still without a network.
         await vm.ResetAsync();
-        await vm.Console.WaitForAsync("Detected existing Melody GPT installation");
+        await vm.Console.WaitForAsync("The data of Melody is on ");
         await vm.Console.WaitForAsync("Confirmed active generation");
         state = await WaitForClockAsync("the state of the clock", static _ => true);
         Assert.IsFalse(state.IsSynchronized);

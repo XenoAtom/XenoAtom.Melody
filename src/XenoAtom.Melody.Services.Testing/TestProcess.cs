@@ -15,6 +15,7 @@ internal sealed class TestProcess
     private const int MaxAttachments = 16;
 
     private readonly TestPlatform _platform;
+    private readonly TestOutput _output;
     private readonly ServiceLoop _loop;
     private readonly JsonRpcConnection _control;
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -22,8 +23,8 @@ internal sealed class TestProcess
     internal TestProcess(MelodyServiceInfo service, TestPlatform platform, TestDescriptors descriptors, TestOutput output, ServiceLoop machineLoop, IMelodySystem system, Action<TestProcess> onEnded)
     {
         _platform = platform;
-        _loop = ServiceLoop.Start(service.Id);
-        output.Follow(_loop);
+        _output = output;
+        _loop = output.StartLoop(service.Id);
         (IJsonRpcTransport own, OwnedFd other) = descriptors.CreatePair(MaxAttachments);
         Host = new ServiceHost(service, _loop, platform.CreateTransport(_loop, other, MaxAttachments), platform);
         _control = new JsonRpcConnection(own, new JsonRpcOptions
@@ -49,6 +50,8 @@ internal sealed class TestProcess
 
     internal async Task StartAsync(StartInfo info)
     {
+        // The methods that a connection calls run in the context in which it was started.
+        _output.Follow();
         try
         {
             Host.Start();

@@ -84,6 +84,11 @@ public sealed record VmOptions
     public int CpuCount { get; init; } = 2;
 
     /// <summary>
+    /// Gets whether the machine has a USB controller, for <see cref="MelodyVm.AddUsbDeviceAsync"/>.
+    /// </summary>
+    public bool HasUsb { get; init; }
+
+    /// <summary>
     /// Gets whether the test makes the kernel panic, or reads about a panic. Otherwise the text of one ends each wait for the console with a failure.
     /// </summary>
     public bool ExpectPanic { get; init; }

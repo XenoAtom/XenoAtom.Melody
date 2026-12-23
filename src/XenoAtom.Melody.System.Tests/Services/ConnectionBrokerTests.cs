@@ -436,6 +436,19 @@ public sealed class ConnectionBrokerTests
     }
 
     [TestMethod]
+    public async Task RescueMode_GoesBackToTheNormalSystem()
+    {
+        await using var machine = new Machine(isReal: false, isNormal: false);
+        IServices power = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, ["power"])));
+        await power.StartGenerationAsync(null);
+        machine.Generations.ConfirmActiveGeneration("works");
+        await power.StartGenerationAsync(null);
+        Directory.CreateDirectory(machine.Generations.GetGenerationDirectory("added"));
+        await power.StartGenerationAsync("added");
+        CollectionAssert.AreEqual(new[] { "restart by a.client", "restart by a.client", "restart added by a.client" }, machine.Ended);
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public async Task ChangedSetting_StartsTheServiceAgain(bool isReal)
@@ -509,7 +522,7 @@ public sealed class ConnectionBrokerTests
         private readonly List<JsonRpcConnection> _connections = [];
         private readonly ConnectionBroker _broker;
 
-        internal Machine(bool isReal)
+        internal Machine(bool isReal, bool isNormal = true)
         {
             // First, because it ends the test where there are no sockets, and a loop that nobody stops would keep the process alive.
             Sockets = TestSockets.Create(isReal);
@@ -532,7 +545,7 @@ public sealed class ConnectionBrokerTests
             Harness.Launcher.Created = process => process.OnAccept = Accept;
             Harness.Manager.Loop.InvokeAsync(() =>
             {
-                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, settings, Generations, (message, by) => Ended.Add($"{message.ToString()} by {by}")));
+                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, settings, Generations, isNormal, (message, by) => Ended.Add($"{message.ToString()} by {by}")));
                 return Task.CompletedTask;
             }).GetAwaiter().GetResult();
         }

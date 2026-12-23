@@ -30,12 +30,12 @@ internal sealed class DevicesService(ServiceContext context) : IDevices, IServic
     private readonly Watched<DeviceTable> _devices = new(DeviceTable.Empty);
     private readonly TaskCompletionSource _firstPass = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    /// <summary>Gives access to the devices. A test replaces it.</summary>
-    internal static Func<ServiceContext, DeviceMachine> GetMachine { get; set; } = DeviceMachine.Get;
+    /// <summary>Gets the access to the devices. A test replaces it.</summary>
+    internal DeviceMachine Machine { get => field ??= DeviceMachine.Get(context); init; }
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        DeviceMachine machine = GetMachine(context);
+        DeviceMachine machine = Machine;
         var worker = new DeviceWorker(machine, context.Log);
         context.RunInBackground(stopping => RunAsync(machine, worker, stopping));
         context.RunInBackground(stopping => EndFirstPassAsync(worker, stopping));

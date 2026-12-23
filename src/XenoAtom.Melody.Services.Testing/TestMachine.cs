@@ -60,9 +60,8 @@ public sealed class TestMachine : IAsyncDisposable
         AddSettings();
         _output = new TestOutput(options.Output);
         _platform = new TestPlatform(_descriptors, _output, time: null);
-        _loop = ServiceLoop.Start("test machine");
+        _loop = _output.StartLoop("test machine");
         _loop.OnFailure = exception => _platform.Report("test machine", LogLevel.Error, "An exception that nobody has caught.", exception);
-        _output.Follow(_loop);
         foreach ((string name, OwnedFd descriptor) in options.Descriptors) _kept.Add(name, descriptor);
         _stateDirectory = options.StateDirectory;
         if (_stateDirectory is null && service.HasStateDirectory)

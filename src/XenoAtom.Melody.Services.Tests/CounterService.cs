@@ -104,7 +104,10 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
         _count.Value = await store.ReadAsync(cancellationToken);
         if (_count.Value < 0) throw new InvalidDataException("The store is damaged.");
         context.Log.Info($"started with {_count.Value}");
+        context.RunInBackground(_ => LogElsewhereAsync("the background"));
     }
+
+    private async Task LogElsewhereAsync(string origin) => await Task.Run(() => context.Log.Info($"slow work of {origin}"));
 
     public async Task<int> AddAsync(int value, CancellationToken cancellationToken)
     {
@@ -145,6 +148,7 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
             case "fail": throw new FormatException("not for the caller");
             case "error": throw new JsonRpcException(7, "for the caller");
             case "block": Thread.Sleep(150); return "";
+            case "log elsewhere": await LogElsewhereAsync("a call"); return "";
             case "block for the test": Blocked.Release(); Unblock.Wait(CancellationToken.None); return "";
             case "hang": new ManualResetEventSlim().Wait(CancellationToken.None); return "";
             case "hour": await Task.Delay(TimeSpan.FromHours(1), time, cancellationToken); return "over";

@@ -14,6 +14,7 @@ internal sealed class TestApp
     private const int MaxAttachments = 16;
 
     private readonly TestPlatform _platform;
+    private readonly TestOutput _output;
     private readonly AppHost _host;
     private readonly JsonRpcConnection _control;
     private readonly string _stateDirectory = Directory.CreateTempSubdirectory("melody-test-app-").FullName;
@@ -21,8 +22,8 @@ internal sealed class TestApp
     internal TestApp(TestPlatform platform, TestDescriptors descriptors, TestOutput output, ServiceLoop machineLoop, IMelodySystem system, string id)
     {
         _platform = platform;
-        ServiceLoop loop = ServiceLoop.Start(id);
-        output.Follow(loop);
+        _output = output;
+        ServiceLoop loop = output.StartLoop(id);
         (IJsonRpcTransport own, OwnedFd other) = descriptors.CreatePair(MaxAttachments);
         _host = new AppHost(loop, platform.CreateTransport(loop, other, MaxAttachments), platform);
         _control = new JsonRpcConnection(own, new JsonRpcOptions
@@ -36,6 +37,8 @@ internal sealed class TestApp
 
     internal async Task<MelodyClient> StartAsync(string id, string[] contracts)
     {
+        // The methods that a connection calls run in the context in which it was started.
+        _output.Follow();
         _control.Start();
         Task<MelodyClient> connected = _host.ConnectAsync();
         await _control.GetClient<IMelodyProcess>().StartAsync(new StartInfo(id, "1.0.0", IsDevelopment: true, _stateDirectory, contracts, []), CancellationToken.None).ConfigureAwait(false);

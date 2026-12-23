@@ -2,7 +2,6 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using System.Runtime.CompilerServices;
 using XenoAtom.Logging;
 
 namespace XenoAtom.Melody.Services.Testing;
@@ -11,15 +10,15 @@ namespace XenoAtom.Melody.Services.Testing;
 /// <param name="write">Gets each line, or <see langword="null"/> for the console.</param>
 internal sealed class TestOutput(Action<string>? write)
 {
-    // The log is global to the process, but several tests can run at the same time. The thread that logs tells which one it is.
-    private static readonly ConditionalWeakTable<ServiceLoop, TestOutput> s_outputs = [];
+    // The log is global to the process, but several tests can run at the same time. This tells which one it is, also in the work that a service gives to other threads.
+    private static readonly AsyncLocal<TestOutput?> s_current = new();
     private static readonly Lock s_startGate = new();
 
     // A test framework finds the test of a console line with an AsyncLocal, which the thread of the service does not have.
     private readonly ExecutionContext? _context = ExecutionContext.Capture();
 
-    /// <summary>Sends what the services on a loop log to this output.</summary>
-    internal void Follow(ServiceLoop loop)
+    /// <summary>Starts a loop. What its callbacks log, and the work that they start, goes to this output.</summary>
+    internal ServiceLoop StartLoop(string name)
     {
         lock (s_startGate)
         {
@@ -31,8 +30,11 @@ internal sealed class TestOutput(Action<string>? write)
                 LogManager.Initialize(config);
             }
         }
-        s_outputs.Add(loop, this);
+        return ServiceLoop.Start(name, Follow);
     }
+
+    /// <summary>Sends what the caller logs from now on to this output, with all that it starts.</summary>
+    internal void Follow() => s_current.Value = this;
 
     internal void Write(LogLevel level, string logger, string text, string? exception)
     {
@@ -47,10 +49,7 @@ internal sealed class TestOutput(Action<string>? write)
     {
         protected override void Log(LogMessage message)
         {
-            if (ServiceLoop.OfThread is { } loop && s_outputs.TryGetValue(loop, out TestOutput? output))
-            {
-                output.Write(message.Level, message.LoggerName.ToString(), message.Text.ToString(), message.ExceptionText?.ToString());
-            }
+            s_current.Value?.Write(message.Level, message.LoggerName.ToString(), message.Text.ToString(), message.ExceptionText?.ToString());
         }
     }
 }

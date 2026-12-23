@@ -92,6 +92,11 @@ public sealed class EarlySystemInit
         return MountVirtualFs("/proc", "proc", hardenedVolatile);
     }
 
+    /// <summary>Tells whether a file system is mounted on a directory, on a disk or in memory. Without one, it is a directory of the read-only image.</summary>
+    internal static bool IsMountPoint(string path) =>
+        LinuxFs.Statx(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), StatxAtFlags.None, StatxMask.BasicStats, out StatxBuffer stat).IsSuccess &&
+        (stat.Attributes & StatxAttributes.MountRoot) != 0;
+
     /// <summary>
     /// Runs Stage 1 early system initialization: mounts <c>/proc</c>, <c>/sys</c>, <c>/dev</c>, <c>/dev/pts</c>,
     /// <c>/dev/shm</c>, <c>/run</c>, <c>/tmp</c> (<c>nodev,nosuid,noexec</c>), and cgroup v2 (<c>/sys/fs/cgroup</c>);

@@ -42,7 +42,7 @@ Prefer distinct host UIDs plus mount/IPC/network isolation for the first profile
 
 ### Process Lifetime
 
-`ComponentSupervisor`, `IsolatedBuildWorker` and `MelodyInstaller` start every process (Stage 2, apps, build workers, formatters) with three `clone3` flags of Linux 7.1, and fail with a clear error on an older kernel:[^autokill]
+`ComponentSupervisor` and `IsolatedBuildWorker` start every process (Stage 2, services, apps, build workers) with three `clone3` flags of Linux 7.1, and fail with a clear error on an older kernel:[^autokill]
 
 | Flag | Effect |
 | :--- | :--- |
@@ -60,18 +60,18 @@ Prefer distinct host UIDs plus mount/IPC/network isolation for the first profile
 
 ### Core Dumps
 
-PID 1 writes `@@/run/melody-crash/coredump.sock` to `/proc/sys/kernel/core_pattern`. For each crash, the kernel then connects to that `AF_UNIX` socket itself:[^coredump]
+While the [crash service](02-boot-and-self-hosting.md#crash-reports) is ready, System has `@@/run/melody-crash/coredump.sock` in `/proc/sys/kernel/core_pattern`. For each crash, the kernel then connects to that `AF_UNIX` socket itself:[^coredump]
 
 1. The kernel sends a `coredump_req` with the modes it supports. The crashed process waits for the answer.
-2. PID 1 checks the peer and sends a `coredump_ack`: `COREDUMP_KERNEL` to receive the dump or `COREDUMP_REJECT` to refuse it. It does not request `COREDUMP_WAIT`.
-3. The kernel sends a four-byte mark. After a successful acknowledgment requesting a dump, the kernel writes the ELF core. For a short report PID 1 reads only the headers and the first thread's notes, then closes the connection.
+2. The service checks the peer and sends a `coredump_ack`: `COREDUMP_KERNEL` to receive the dump, with `COREDUMP_WAIT`, or `COREDUMP_REJECT` to refuse it.
+3. The kernel sends a four-byte mark. After a successful acknowledgment requesting a dump, the kernel writes the ELF core. The service reads only the headers and the notes, writes its report, then closes the connection.
 
 - **Path:** The kernel resolves it from the root of PID 1 with its own credentials and follows no symlink. The mount namespace, network namespace and Landlock rules of the crashed process do not apply, so a component that cannot see the socket is reported too. The kernel accepts the setting only from the mount namespace of PID 1.
-- **Peer check:** `SO_PEERCRED` and `SO_PEERPIDFD` identify the same process. PID 1 requires `PIDFD_COREDUMPED` from `PIDFD_GET_INFO`. It keeps the generation and `/proc/<pid>` data only if that pidfd still identifies the same PID after the reads. Otherwise the component is unknown.
-- **`RLIMIT_CORE` has no effect** in this mode, so Melody does not set it. PID 1 bounds the dump.
-- **Lifetime:** `PidFd.WaitForExit` returns once the dump ends or PID 1 closes the connection. `SIGKILL` and `cgroup.kill` interrupt a dump. `SIGTERM` does not, so a stop first waits its whole grace period.
-- **Losses:** The listener requests a backlog of 16. The kernel connects without blocking; if the queue is full or nothing listens, the process ends without a dump.
-- **`COREDUMP_WAIT`:** The [crash service](02-boot-and-self-hosting.md#crash-service) will receive the dumps in place of PID 1. It also asks for this mode: the process then stays until the service has closed the connection. A parent that crashes keeps its children until then, so the service can receive the crash of System, which has started it.
+- **Peer check:** `SO_PEERCRED` and `SO_PEERPIDFD` identify the same process. The service requires `PIDFD_COREDUMPED` from `PIDFD_GET_INFO`. It keeps the generation and `/proc/<pid>` data only if that pidfd still identifies the same PID after the reads. Otherwise the component is unknown.
+- **`RLIMIT_CORE`** has no effect in this mode. It limits a dump that the kernel writes into a file, and with 0 there is no file. So each component has a limit of 16 MiB.
+- **Lifetime:** With `COREDUMP_WAIT`, the process stays until the service has closed the connection. A parent that crashes keeps its children until then, so the service can receive the crash of System, which has started it. `SIGKILL` and `cgroup.kill` interrupt a dump. `SIGTERM` does not, so a stop first waits its whole grace period.
+- **Losses:** The listener requests a backlog of 16. The kernel connects without blocking; if the queue is full or nothing listens, the process ends without a dump. While a connection waits and nobody accepts it, its process hangs.
+- **Files:** The kernel looks for the path of a file in the mount namespace of the crashed process, unlike the path of the socket. So a confined component leaves none.
 - **PID 1 is not dumpable** (`PR_SET_DUMPABLE`): it would wait for itself instead of ending with a kernel panic. `execve` resets this for its children.
 
 ## Runtime Coexistence

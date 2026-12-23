@@ -22,7 +22,6 @@ public sealed class LogServiceTests
     [TestInitialize]
     public void Initialize()
     {
-        LogService.GetMachine = static () => new LogMachine(Boot, "6.0", CopyDirectory: null);
         SystemLog.Stop(TimeSpan.FromSeconds(5));
         Assert.IsTrue(SystemLog.Start(TextWriter.Null));
     }
@@ -30,7 +29,6 @@ public sealed class LogServiceTests
     [TestCleanup]
     public void Cleanup()
     {
-        LogService.GetMachine = LogMachine.Get;
         SystemLog.Stop(TimeSpan.FromSeconds(5));
         Directory.Delete(_directory, recursive: true);
     }
@@ -209,8 +207,7 @@ public sealed class LogServiceTests
     [TestMethod]
     public async Task Start_WithoutTheBoot_Fails()
     {
-        LogService.GetMachine = LogMachine.Get;
-        InvalidOperationException exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(StartAsync);
+        InvalidOperationException exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => TestMachine.StartAsync<LogService>(new TestMachineOptions { StateDirectory = _directory }));
         StringAssert.Contains(exception.Message, LogService.BootIdEnvironmentVariable);
     }
 
@@ -232,7 +229,8 @@ public sealed class LogServiceTests
         Assert.IsTrue(entries.All(static entry => entry is { ProcessId: 77, Logger: "test", Level: LogLevel.Info }));
     }
 
-    private Task<TestMachine> StartAsync() => TestMachine.StartAsync<LogService>(new TestMachineOptions { StateDirectory = _directory });
+    private Task<TestMachine> StartAsync() =>
+        TestMachine.StartAsync(new TestMachineOptions { StateDirectory = _directory }, static context => new LogService(context) { Machine = new LogMachine(Boot, "6.0", CopyDirectory: null) });
 
     private LogStore OpenStore(string bootId) => new(new LogStoreOptions(_directory, 16 * 1024 * 1024, bootId, "6.0"));
 

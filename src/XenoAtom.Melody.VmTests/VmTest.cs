@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 
@@ -42,6 +43,27 @@ public abstract class VmTest
     }
 
     /// <summary>
+    /// Waits until the crash service has certain reports. System gives it a part of them only after the process has ended.
+    /// </summary>
+    /// <param name="service">The crash service.</param>
+    /// <param name="condition">Whether these are all.</param>
+    protected Task<CrashInfo[]> WaitForCrashesAsync(ICrash service, Func<CrashInfo[], bool> condition) => RetryAsync("the crash reports", async cancellationToken =>
+    {
+        CrashInfo[] crashes = await service.ListAsync(cancellationToken);
+        return (condition(crashes), crashes);
+    });
+
+    /// <summary>
+    /// Reads a whole crash report.
+    /// </summary>
+    protected static async Task<string> ReadReportAsync(ICrash service, CrashInfo crash)
+    {
+        var text = new StringBuilder();
+        await foreach (string part in service.ReadReportAsync(crash.Id)) text.Append(part);
+        return text.ToString();
+    }
+
+    /// <summary>
     /// Reads the log.
     /// </summary>
     protected Task<List<LogEntry>> ReadAsync(ILog log, LogQuery query) => RetryAsync("the messages", async cancellationToken =>
@@ -72,7 +94,7 @@ public abstract class VmTest
                 {
                     (bool isDone, T value) = await attempt(timeout.Token);
                     if (isDone) return value;
-                    last = $"{value}";
+                    last = value is Array array ? $"[{string.Join(", ", array.Cast<object>())}]" : $"{value}";
                 }
                 catch (JsonRpcException exception) when (exception.Code is JsonRpcErrorCodes.Unavailable or JsonRpcErrorCodes.DeadlineExceeded)
                 {

@@ -11,8 +11,8 @@ using XenoAtom.Logging;
 namespace XenoAtom.Melody.Diagnostics;
 
 /// <summary>
-/// Writes to the log of the kernel (<c>/dev/kmsg</c>) and reads it. It survives the end of PID 1: the kernel saves it when it panics, and
-/// <see cref="KernelCrashLog"/> reads it at the next boot.
+/// Writes to the log of the kernel (<c>/dev/kmsg</c>) and reads it. It survives the end of PID 1: the kernel saves it when it panics, and the
+/// crash service makes a report of it at the next boot.
 /// </summary>
 /// <remarks>It does not depend on XenoAtom.Logging, so that a fatal error can be written whatever the state of the process.</remarks>
 public sealed class KernelLog : IDisposable

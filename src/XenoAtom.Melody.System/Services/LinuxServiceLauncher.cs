@@ -29,14 +29,16 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
     private ServiceManager _manager = null!;
     private ConnectionBroker _broker = null!;
     private ServiceLogs _logs = null!;
+    private ServiceCrashes _crashes = null!;
     private KeptDescriptors _kept = null!;
 
     /// <summary>Tells the launcher to whom the processes talk. It must be called before the first start, and cannot be part of the constructor, because the manager needs the launcher.</summary>
-    internal void Attach(ServiceManager manager, ConnectionBroker broker, ServiceLogs logs, KeptDescriptors kept)
+    internal void Attach(ServiceManager manager, ConnectionBroker broker, ServiceLogs logs, ServiceCrashes crashes, KeptDescriptors kept)
     {
         _manager = manager;
         _broker = broker;
         _logs = logs;
+        _crashes = crashes;
         _kept = kept;
     }
 
@@ -81,7 +83,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
                 Settings = settings.ServiceSettings.Get(service.Id),
                 ImageTime = settings.Plan.ImageTime,
             };
-            return new ServiceProcess(_manager.Loop, process, control, info, opened, log);
+            return new ServiceProcess(_manager.Loop, process, control, info, opened, log, _crashes);
         }
         catch
         {
@@ -107,14 +109,16 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
         private readonly ServiceControl _control;
         private readonly NamedDescriptor[] _opened;
         private readonly ServiceLogs.ProcessLog? _log;
+        private readonly ServiceCrashes _crashes;
 
-        internal ServiceProcess(ServiceLoop loop, SupervisedProcess process, ServiceControl control, StartInfo startInfo, NamedDescriptor[] opened, ServiceLogs.ProcessLog? log)
+        internal ServiceProcess(ServiceLoop loop, SupervisedProcess process, ServiceControl control, StartInfo startInfo, NamedDescriptor[] opened, ServiceLogs.ProcessLog? log, ServiceCrashes crashes)
         {
             _loop = loop;
             _process = process;
             _control = control;
             _opened = opened;
             _log = log;
+            _crashes = crashes;
             StartInfo = startInfo;
             Ended = WaitForEndAsync();
         }
@@ -152,7 +156,11 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
                         if (!_process.TryPollExit(out _)) await watch.WaitAsync(EpollEvents.In);
                     }
                     if (_process.TryPollExit(out ProcessExitStatus status))
-                        return status.Signal == 0 ? new ServiceExit(status.ExitCode, null) : new ServiceExit(null, status.Signal, status.Signal == 9 && _process.HasUsedAllMemory());
+                    {
+                        var exit = status.Signal == 0 ? new ServiceExit(status.ExitCode, null) : new ServiceExit(null, status.Signal, status.Signal == 9 && _process.HasUsedAllMemory());
+                        _crashes.Add(StartInfo.Id, ProcessId, exit, _process.TakeReportFolder());
+                        return exit;
+                    }
                 }
                 catch (LinuxException)
                 {

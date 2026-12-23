@@ -134,6 +134,11 @@ internal sealed partial class ServiceManager : IAsyncDisposable
         }
     }
 
+    /// <summary>Gets whether a condition of the machine is true. On the loop.</summary>
+    /// <param name="name">The condition.</param>
+    /// <returns>Its value, and with <see langword="false"/> why it will stay so, or <see langword="null"/> when it can still change.</returns>
+    internal (bool IsTrue, string? Obstacle) GetCondition(string name) => (IsTrue(name), FindObstacle(name, []));
+
     /// <summary>
     /// Starts a service by hand, and waits until it is ready. A service that has failed too often or waits for its next start starts at once, and its earlier failures are forgotten. Nothing
     /// happens when the service runs. On the loop.
@@ -402,13 +407,19 @@ internal sealed partial class ServiceManager : IAsyncDisposable
         if (!path.Add(service)) return "Services wait for each other.";
         foreach (string condition in service.Entry.Manifest.WaitFor)
         {
-            if (IsTrue(condition)) continue;
-            if (!_setters.TryGetValue(condition, out Service? setter)) return $"It waits for the condition '{condition}', which no service sets.";
-            string? reason = setter.State == ServiceState.Stopped ? StoppedReason : FindObstacle(setter, path);
-            if (reason is not null) return DescribeWait(condition, setter, reason);
+            if (FindObstacle(condition, path) is { } reason) return reason;
         }
         path.Remove(service);
         return null;
+    }
+
+    /// <summary>Finds why a condition will not become true. <see langword="null"/> means that it is true, or can still become true.</summary>
+    private string? FindObstacle(string condition, HashSet<Service> path)
+    {
+        if (IsTrue(condition)) return null;
+        if (!_setters.TryGetValue(condition, out Service? setter)) return $"It waits for the condition '{condition}', which no service sets.";
+        string? reason = setter.State == ServiceState.Stopped ? StoppedReason : FindObstacle(setter, path);
+        return reason is null ? null : DescribeWait(condition, setter, reason);
     }
 
     /// <summary>Gets whether a condition is true, and stays so as far as the manager knows: the service that has set it does not end at the moment.</summary>

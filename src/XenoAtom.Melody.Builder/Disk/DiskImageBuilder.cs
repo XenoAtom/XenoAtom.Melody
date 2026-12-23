@@ -130,8 +130,8 @@ public sealed class DiskImageBuildOptions
     public string? DataPartitionImagePath { get; set; }
 
     /// <summary>
-    /// Gets or sets an optional size in bytes for a blank zeroed <c>MelodyData</c> partition formatted on first boot
-    /// by Stage 1 <c>MelodyInstaller</c> (minimum 64 MiB; mutually exclusive with <see cref="DataPartitionImageStream"/> and <see cref="DataPartitionImagePath"/>).
+    /// Gets or sets an optional size in bytes for a blank zeroed <c>MelodyData</c> partition, which the service <c>melody.storage</c> formats at
+    /// the first boot (minimum 64 MiB; mutually exclusive with <see cref="DataPartitionImageStream"/> and <see cref="DataPartitionImagePath"/>).
     /// </summary>
     public long BlankDataPartitionSizeBytes { get; set; }
 
