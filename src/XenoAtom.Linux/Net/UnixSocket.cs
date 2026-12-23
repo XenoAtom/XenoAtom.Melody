@@ -196,6 +196,9 @@ public static unsafe class UnixSocket
     /// <summary><c>SO_PEERCRED</c> socket option (17 on x86_64 and aarch64).</summary>
     public const int SoPeerCred = 17;
 
+    /// <summary><c>SO_DOMAIN</c>.</summary>
+    public const int SoDomain = 39;
+
     /// <summary><c>SO_PEERPIDFD</c> socket option (77 on x86_64 and aarch64).</summary>
     public const int SoPeerPidFd = 77;
 
@@ -338,6 +341,17 @@ public static unsafe class UnixSocket
         uint len = sizeof(int);
         nint raw = LinuxSyscall.Syscall5(LinuxSyscallId.GetSockOpt, socketFd.RawFd, SolSocket, SoType, (nint)(&type), (nint)(&len));
         return LinuxError.TryGetError(raw, out var err) ? err : LinuxResult<SocketType>.Success((SocketType)type);
+    }
+
+    /// <summary>Queries the address family of a socket via <c>getsockopt(SOL_SOCKET, SO_DOMAIN)</c>.</summary>
+    /// <param name="socketFd">The descriptor. It can be of any kind.</param>
+    /// <returns>The family, also one that <see cref="SocketDomain"/> does not name, or <see cref="LinuxError.NotASocket"/> if the descriptor is something else.</returns>
+    public static LinuxResult<SocketDomain> GetSocketDomain(BorrowedFd socketFd)
+    {
+        int domain = 0;
+        uint len = sizeof(int);
+        nint raw = LinuxSyscall.Syscall5(LinuxSyscallId.GetSockOpt, socketFd.RawFd, SolSocket, SoDomain, (nint)(&domain), (nint)(&len));
+        return LinuxError.TryGetError(raw, out var err) ? err : LinuxResult<SocketDomain>.Success((SocketDomain)domain);
     }
 
     /// <summary>

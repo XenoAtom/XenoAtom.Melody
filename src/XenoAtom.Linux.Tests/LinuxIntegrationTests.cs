@@ -213,6 +213,8 @@ public sealed class LinuxIntegrationTests
         using var memoryLease = memory.Borrow();
         Assert.AreEqual(SocketType.SeqPacket, UnixSocket.GetSocketType(aLease.Fd).ThrowIfError());
         Assert.AreEqual(LinuxError.NotASocket, UnixSocket.GetSocketType(memoryLease.Fd).Error);
+        Assert.AreEqual(SocketDomain.Unix, UnixSocket.GetSocketDomain(aLease.Fd).ThrowIfError());
+        Assert.AreEqual(LinuxError.NotASocket, UnixSocket.GetSocketDomain(memoryLease.Fd).Error);
 
         LinuxResult refuse = UnixSocket.SetPassRights(bLease.Fd, isAllowed: false);
         if (refuse.IsError && refuse.Error == LinuxError.ProtocolNotAvailable) Assert.Inconclusive("Needs Linux 6.16.");
