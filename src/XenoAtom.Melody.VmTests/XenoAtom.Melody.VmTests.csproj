@@ -4,11 +4,14 @@
     <TargetFramework>net11.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
+    <!-- For TerminalKey.cs, which calls Windows. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- MSTest blocks one thread of the pool for each test that runs, up to one per processor. When most memory of the PC is used, .NET adds others so slowly that all tests stand still for up to a minute. -->
     <ThreadPoolMinThreads>128</ThreadPoolMinThreads>
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="ModelContextProtocol.Core" />
     <PackageReference Include="MSTest" />
     <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
   </ItemGroup>
@@ -20,6 +23,12 @@
     <ProjectReference Include="..\XenoAtom.Melody.Remote\XenoAtom.Melody.Remote.csproj" />
     <ProjectReference Include="..\XenoAtom.Qmp\XenoAtom.Qmp.csproj" />
     <ProjectReference Include="..\XenoAtom.Qmp.McpServer\XenoAtom.Qmp.McpServer.csproj" />
+  </ItemGroup>
+
+  <!-- A test starts the command melody, and takes the packages of a release for a service outside of the repository. The tests of the SDK build all that is in them. -->
+  <ItemGroup>
+    <Compile Include="..\XenoAtom.Melody.Sdk.Tests\MelodyPackages.cs;..\XenoAtom.Melody.Tool.Tests\TerminalKey.cs" LinkBase="Tool" />
+    <ProjectReference Include="..\XenoAtom.Melody.Sdk.Tests\XenoAtom.Melody.Sdk.Tests.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
   </ItemGroup>
 
   <!-- The services that a test deploys. BuiltService takes their output. -->
