@@ -190,9 +190,9 @@ The diagnostic port of melody.time on melody-vm is open on this PC. Ctrl+C close
   dotnet-counters monitor --diagnostic-port melody-vm.melody.time,connect
 ```
 
-Each connection of a tool is one tunnel. For a service of the image, the command asks first, because the service has to start again.
+Each connection of a tool is one tunnel. For a service of the image, the command asks first, because the service has to start again. Without a person at a terminal it needs `--restart`.
 
-For agents, `melody mcp` gets `service_trace(service, seconds)`: it runs `dotnet-trace collect` and `dotnet-trace report <file> topN` on the PC, and returns the path of the file and the 20 functions that used the most time. Without `dotnet-trace` it answers with the command that installs it.
+For agents, `melody mcp` gets `service_trace(service, seconds, restart)`: it runs `dotnet-trace collect` and `dotnet-trace report <file> topN` on the PC, and returns the path of the file and up to 20 functions that used the most time. Without `dotnet-trace` it answers with the command that installs it.
 
 ### Debugger
 
@@ -242,7 +242,7 @@ A debugger for .NET is a program on the same machine as the service. The editor 
 - [x] 2. **`NetworkNamespace`** in `XenoAtom.Linux/Net/`, and the launcher that uses it.
 - [x] 3. **The tunnel:** `TunnelRequest`, `OpenTunnelAsync` for `HotReload` and `Diagnostics`, `/tunnel` in `XenoAtom.Melody.DevlinkService`, `MelodyDevice.OpenTunnelAsync`.
 - [x] 4. **Hot Reload:** `melody run`, the capability in `Run.targets`, the loop in the guide.
-- [ ] 5. **Profilers:** `melody diagnostics`, `service_trace`.
+- [x] 5. **Profilers:** `melody diagnostics`, `service_trace`.
 - [ ] 6. **Debugger:** the process beside the service, the pause of the pings, `WaitForDebugger` in the generated `Main`, `melody debug` with `--install` and `--from-start`.
 - [ ] 7. **Documents.** New: `doc/02-services/07-hot-reload-and-debugger.md`, with `launch.json` for VS Code and the same for Visual Studio (`DebugAdapterHost.Launch`). Changed: `01-writing-a-service.md` (loops), `04-from-the-pc.md` (commands), `04-capabilities-and-security.md` (what development opens), `readme.md`.
 
