@@ -74,7 +74,7 @@ public interface IDeploy
 
     /// <summary>
     /// Brings the installed version of a service back after a time, as <see cref="RemoveAsync"/> does, unless another version is deployed before. It is for a tool that does not know whether another
-    /// one comes: <c>dotnet watch</c> ends <c>melody run</c> for each new version, and also at its own end. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when no version of this
+    /// one comes: <c>dotnet watch</c> ends <c>melody run</c> for each new version, and also at its own end. A version that is just being deployed counts too. The call fails with <see cref="JsonRpcErrorCodes.NotFound"/> when no version of this
     /// service is deployed, and with <see cref="JsonRpcErrorCodes.WrongState"/> for a service without which no PC reaches the machine: its removal needs a confirmation at once.
     /// </summary>
     /// <param name="service">The id of the service.</param>

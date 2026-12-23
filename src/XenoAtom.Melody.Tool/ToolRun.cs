@@ -18,9 +18,11 @@ internal sealed class ToolOptions
     public bool IsForced { get; set; }
 }
 
-/// <summary>One run of a command.</summary>
+/// <summary>One run of a command. Several threads can write at the same time.</summary>
 internal sealed class ToolRun(TextWriter output, TextWriter error, ToolOptions options, CancellationToken cancellationToken) : IAsyncDisposable
 {
+    private readonly Lock _gate = new();
+
     /// <summary>Gets the machine, after <see cref="ConnectAsync()"/>.</summary>
     public MelodyDevice? Device { get; private set; }
 
@@ -40,14 +42,18 @@ internal sealed class ToolRun(TextWriter output, TextWriter error, ToolOptions o
     /// <summary>Writes a text that already has its line breaks.</summary>
     public void WriteRaw(string text)
     {
-        output.Write(text);
-        output.Flush();
+        lock (_gate)
+        {
+            output.Write(text);
+            output.Flush();
+        }
     }
 
     /// <summary>Tells a person what happens meanwhile. It is not part of the result.</summary>
     public void Tell(string text)
     {
-        if (!options.IsJson) error.WriteLine(text);
+        if (options.IsJson) return;
+        lock (_gate) error.WriteLine(text);
     }
 
     public ValueTask DisposeAsync() => Device?.DisposeAsync() ?? ValueTask.CompletedTask;

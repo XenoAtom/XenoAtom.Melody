@@ -43,16 +43,16 @@ public sealed class DotnetRunTests
             DeploymentRequest request = home.Deploy.Requests.Single();
             Assert.Contains("Clock.Service.dll", request.Files.Select(static file => file.Path));
             Assert.Contains("service.json", request.Files.Select(static file => file.Path));
-            home.Log.Add("test.sample", "It ticks."); // The name that the fake gives to everything that it deploys.
-            await WaitAsync(() => lines.Any(static line => line.EndsWith("test.sample  It ticks.", StringComparison.Ordinal)));
+            home.Log.Add("sample.clock", "It ticks.");
+            await WaitAsync(() => lines.Any(static line => line.EndsWith("sample.clock  It ticks.", StringComparison.Ordinal)));
 
             // Nothing stays behind, neither of the command nor in the machine.
             home.Deploy.Watch = static cancellationToken => WatchSlowRemovalAsync(cancellationToken);
             TerminalKey.PressCtrlC(process);
             await process.WaitForExitAsync(TestContext.CancellationToken);
-            Assert.AreEqual("test.sample", home.Deploy.Removed.Single());
+            Assert.AreEqual("sample.clock", home.Deploy.Removed.Single());
             Assert.AreEqual(0, process.ExitCode);
-            Assert.AreEqual("The installed version of test.sample is back.", lines.Last());
+            Assert.AreEqual("The installed version of sample.clock is back.", lines.Last());
         }
         finally
         {

@@ -162,11 +162,12 @@ public static LinuxResult<OwnedFd> Listen(ushort port = 0, int backlog = 8);
 **In `melody run`:**
 
 - It takes the settings from its own environment: `DOTNET_STARTUP_HOOKS` (the path of the agent on the PC), `DOTNET_WATCH_HOTRELOAD_WEBSOCKET_ENDPOINT` and `…_KEY`. It adds the agent to the files of the deployment as `hot-reload/<name>.dll`.
-- It opens the tunnel before it starts the service. **The agent waits 5 s for its connection, and the service does not start before.** After 5 s the service runs without Hot Reload.
-- After the end of a connection it opens the next tunnel.
+- It opens the tunnel, and then deploys the service. It does not have to wait in between, because System listens already when the process starts. **The agent waits 5 s for its connection, and the service does not start before.** After 5 s the service runs without Hot Reload.
+- **One agent for each `melody run`:** `dotnet watch` gives a second agent no changes, and then says that it cannot apply them. So Hot Reload is only for the first process of a deployment. When it ends, `melody run` ends too, and `dotnet watch` starts it again at the next change of a file.
+- **Ctrl+C from `dotnet watch` means a new version or its own end**, and nothing tells which one. It kills the command after 5 s. So `melody run` asks System to bring the installed version back in 15 s (`IDeploy.RemoveLaterAsync`), unless another version comes. The next version ends the 3 s of watching of the one before.
 - `XenoAtom.Melody.Tool` sets `<StartupHookSupport>false</StartupHookSupport>`. Otherwise .NET loads the agent into `melody` as well, and it connects in the place of the service.
 
-**In the SDK**, one line turns it on:
+**In the SDK**, one line in `Run.targets` turns it on:
 
 ```xml
 <ItemGroup><ProjectCapability Include="HotReloadWebSockets" /></ItemGroup>
@@ -174,7 +175,7 @@ public static LinuxResult<OwnedFd> Listen(ushort port = 0, int backlog = 8);
 
 **What a developer has to know** goes into the guide:
 
-- A method that runs keeps its old code until it is called again. So a loop calls a method for its work, and the templates of the SDK do it like this.
+- A method that runs keeps its old code until it is called again. So a loop calls a method for its work. (Melody has no templates for `dotnet new` yet, so the guide shows it.)
 - Only assemblies of the project itself can change. Those of the shared framework are optimized.
 - For other edits, `dotnet watch` asks and starts the service again. With `DOTNET_WATCH_RESTART_ON_RUDE_EDIT=1` it does not ask.
 
@@ -240,14 +241,14 @@ A debugger for .NET is a program on the same machine as the service. The editor 
 - [x] 1. **Settings for development.** `DevelopmentLaunch` and `HotReloadSettings` in `XenoAtom.Melody/Services/Image/`, the variables in the launcher of System, the folder for the diagnostics, the three openings of the sandbox, `IDeploy.RestartForDiagnosticsAsync`. Tests that a service of the image gets none of it.
 - [x] 2. **`NetworkNamespace`** in `XenoAtom.Linux/Net/`, and the launcher that uses it.
 - [x] 3. **The tunnel:** `TunnelRequest`, `OpenTunnelAsync` for `HotReload` and `Diagnostics`, `/tunnel` in `XenoAtom.Melody.DevlinkService`, `MelodyDevice.OpenTunnelAsync`.
-- [ ] 4. **Hot Reload:** `melody run`, the capability in `Sdk.targets`, the loop in the templates.
+- [x] 4. **Hot Reload:** `melody run`, the capability in `Run.targets`, the loop in the guide.
 - [ ] 5. **Profilers:** `melody diagnostics`, `service_trace`.
 - [ ] 6. **Debugger:** the process beside the service, the pause of the pings, `WaitForDebugger` in the generated `Main`, `melody debug` with `--install` and `--from-start`.
 - [ ] 7. **Documents.** New: `doc/02-services/07-hot-reload-and-debugger.md`, with `launch.json` for VS Code and the same for Visual Studio (`DebugAdapterHost.Launch`). Changed: `01-writing-a-service.md` (loops), `04-from-the-pc.md` (commands), `04-capabilities-and-security.md` (what development opens), `readme.md`.
 
 ## How it is verified
 
-**On Windows:** the variables for each kind of launch, compared with a committed text. `melody run` with a fake machine: the order "tunnel, then start", and the endpoint `localhost` that becomes `127.0.0.1`. `/tunnel` with `TestMachine`: an error in the first message, a slow reader, 100 MB in both directions, an end from each side.
+**On Windows:** the variables for each kind of launch, compared with a committed text. `melody run` with a fake machine: the settings and the file of the agent in the request, the endpoint `localhost` that becomes `127.0.0.1`, and each way to its end. `/tunnel` with `TestMachine`: an error in the first message, a slow reader, 100 MB in both directions, an end from each side.
 
 **On Melody's kernel:** `NetworkNamespace`: the service reaches its port and nothing else, and the threads of the thread pool are still in the old namespace. A service without `DevelopmentLaunch` cannot create a socket or a pipe in its temporary folder, cannot call `listen`, and has no TCP sockets.
 
@@ -255,9 +256,8 @@ A debugger for .NET is a program on the same machine as the service. The editor 
 
 | Test | What it must see |
 | :--- | :--- |
-| `dotnet_watch_changes_a_running_service` | A real `dotnet watch` with a project outside of the repository: a changed body, a new `await`, then an edit that needs a new process. The process id stays the same for the first two. The times are printed. |
-| `Hot_Reload_does_not_open_the_sandbox` | During `dotnet watch` the service still cannot reach the PC, another port or another service that it did not ask for |
-| `A_lost_connection_does_no_harm` | `melody run` is killed: the service goes on with its last code. The next `melody run` replaces it. |
+| `dotnet_watch_changes_a_running_service` | A real `dotnet watch` with a project outside of the repository: a changed body, a new `await`, then an edit that needs a new process. The process id stays the same for the first two. The times are printed. In each process, the service cannot reach the PC, another port or another service that it did not ask for. |
+| `A_lost_connection_does_no_harm` | `dotnet watch` is killed with all its processes: the service goes on with its last code. The next `dotnet watch` replaces it. |
 | `A_trace_is_taken_from_the_PC` | `dotnet-trace` through `melody diagnostics`, for a service from the PC and for one of the image |
 | `A_debugger_attaches` | With `DbgShim`: attach, stop for 20 s, go on, detach. The service has the same process id, and System did not end it. |
 | `A_service_waits_for_its_debugger` | `--from-start`: `Ready` only after the attach |
@@ -273,7 +273,7 @@ The steps 1 to 3 come first, by one session. Then in parallel:
 
 | Part | Step | Files |
 | :--- | :---: | :--- |
-| Hot Reload | 4 | `XenoAtom.Melody.Tool` (`run`), `XenoAtom.Melody.Sdk`, the templates |
+| Hot Reload | 4 | `XenoAtom.Melody.Tool` (`run`), `XenoAtom.Melody.Sdk` |
 | Profilers | 5 | `XenoAtom.Melody.Tool` (`diagnostics`, MCP) |
 | Debugger | 6 | `XenoAtom.Melody.System`, the generator of plan 4, `XenoAtom.Melody.Tool` (`debug`) |
 

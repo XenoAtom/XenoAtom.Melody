@@ -25,7 +25,7 @@ internal sealed partial class DeploymentManager
     public Task RemoveLaterAsync(string service, int seconds, CancellationToken cancellationToken = default)
     {
         if (seconds is < 1 or > MaxRemovalSeconds) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, $"A deployed version is removed after 1 to {MaxRemovalSeconds} seconds.");
-        ThrowIfNotDeployed(service);
+        if (_running?.Target != service) ThrowIfNotDeployed(service); // The one that is just deployed counts too: nobody has to wait for its end.
         if (s_doors.Contains(service)) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"{service} cannot be removed later: the PC has to confirm at once that it still reaches the machine. Remove it now.");
         KeepDeployed(service);
         var stopped = new CancellationTokenSource();

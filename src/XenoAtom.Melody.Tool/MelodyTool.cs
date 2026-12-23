@@ -49,7 +49,7 @@ internal static class MelodyTool
                 command.Add("<folder>?", "The output of the build of a service, such as bin/Debug/net11.0, or of the builder command 'generation'", value => values["folder"] = value);
             }),
             Create("undeploy", "Bring the installed version of a service back", UndeployAsync, Options.All, AddService),
-            Create("run", "Deploy a service and show its messages. Ctrl+C brings the installed version back", RunServiceAsync, Options.All, static (command, values) =>
+            Create("run", "Deploy a service and show its messages. Ctrl+C brings the installed version back", static (run, values) => ServiceRun.RunAsync(run, values.Get("assembly")), Options.All, static (command, values) =>
                 command.Add("<assembly>", "The assembly of the service, such as bin/Debug/net11.0/Clock.Service.dll", value => values["assembly"] = value)),
             Create("logs", "Show the latest messages of all services, of System and of the kernel", ShowLogAsync, Options.Device | Options.Json, AddLog),
             Create("crashes", "Show the crashes of all services, of System and of the kernel, or the report of one", ShowCrashesAsync, Options.Device | Options.Json, static (command, values) =>
@@ -238,7 +238,8 @@ internal static class MelodyTool
     {
         if (values["folder"] is null == values["system"] is null) throw new MelodyDeviceException("It is not clear what to deploy.", "Give the folder with the output of a build, or '--system' to build System and deploy it.");
         MelodyDevice device = await run.ConnectAsync(); // Before the build, which takes longer.
-        return WriteDeployment(run, await DeployAsync(run, device, values["folder"] ?? await SystemBuild.RunAsync(Environment.CurrentDirectory, run.Tell, run.CancellationToken), run.CancellationToken));
+        string folder = values["folder"] ?? await SystemBuild.RunAsync(Environment.CurrentDirectory, run.Tell, run.CancellationToken);
+        return WriteDeployment(run, await device.DeployAsync(folder, TellDeployment(run), run.CancellationToken));
     }
 
     private static async Task<int> UndeployAsync(ToolRun run, Values values)
@@ -249,40 +250,19 @@ internal static class MelodyTool
         return state.Result == DeploymentResult.Done ? 0 : 1;
     }
 
-    private static async Task<int> RunServiceAsync(ToolRun run, Values values)
-    {
-        MelodyDevice device = await run.ConnectAsync();
-        LogPosition last = await device.GetLogPositionAsync(run.CancellationToken);
-        // Not even Ctrl+C ends this: the deployment would go on in the machine, and nobody would remove the service.
-        DeploymentState state = await DeployAsync(run, device, Path.GetDirectoryName(Path.GetFullPath(values.Get("assembly")))!, CancellationToken.None);
-        if (state.Result != DeploymentResult.Done) return WriteDeployment(run, state);
-        try
-        {
-            await foreach (LogEntry entry in device.FollowServiceAsync(state.Target, last, run.CancellationToken)) run.Write(entry, ToolJson.Lines.LogEntry, ToolText.Format);
-        }
-        catch (Exception exception) when (run.CancellationToken.IsCancellationRequested && exception is OperationCanceledException or JsonRpcException { Code: JsonRpcErrorCodes.Cancelled })
-        {
-            // Ctrl+C
-        }
-        state = await device.UndeployAsync(state.Target);
-        await device.ReleaseAsync();
-        if (state.Result != DeploymentResult.Done) return WriteDeployment(run, state);
-        run.Tell($"The installed version of {state.Target} is back.");
-        return 0;
-    }
-
-    private static async Task<DeploymentState> DeployAsync(ToolRun run, MelodyDevice device, string folder, CancellationToken cancellationToken)
+    /// <summary>Tells a person the steps of a deployment that begins now, and when the new version is ready.</summary>
+    internal static Action<DeploymentState> TellDeployment(ToolRun run)
     {
         long start = Stopwatch.GetTimestamp();
         bool isReady = false;
         Action<DeploymentState> tellStep = TellSteps(run);
-        return await device.DeployAsync(folder, state =>
+        return state =>
         {
             // System then watches it for some seconds, which nobody has to wait for.
             if (!isReady && state.ReadyAfter is not null) run.Tell($"{state.Target} was ready after {Stopwatch.GetElapsedTime(start).TotalSeconds:0.00} s.");
             isReady |= state.ReadyAfter is not null;
             tellStep(state);
-        }, cancellationToken);
+        };
     }
 
     private static Action<DeploymentState> TellSteps(ToolRun run)
@@ -294,7 +274,9 @@ internal static class MelodyTool
         };
     }
 
-    private static int WriteDeployment(ToolRun run, DeploymentState state)
+    /// <summary>Writes the end of a deployment.</summary>
+    /// <returns>The exit code of the command.</returns>
+    internal static int WriteDeployment(ToolRun run, DeploymentState state)
     {
         run.Write(state, ToolJson.Indented.DeploymentState, ToolText.Format);
         return state.Result == DeploymentResult.Done ? 0 : 1;

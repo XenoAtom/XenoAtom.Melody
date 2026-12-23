@@ -42,7 +42,7 @@ public sealed class ToolTests : VmTest
             var lines = new ConcurrentQueue<string>();
             using Process process = MelodyPackages.CreateDotnet(projectFolder, ["run", "--no-build"]);
             process.StartInfo.Environment[MelodyHome.Variable] = VmTestFolder.Current.Home;
-            process.StartInfo.Environment["MelodyTool"] = GetTool();
+            process.StartInfo.Environment["MelodyTool"] = BuiltService.GetTool();
             TerminalKey.Prepare(process.StartInfo);
             process.OutputDataReceived += OnLine;
             process.ErrorDataReceived += OnLine;
@@ -111,7 +111,7 @@ public sealed class ToolTests : VmTest
         await using McpClient agent = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions
         {
             Command = "dotnet",
-            Arguments = ["exec", GetTool(), "mcp"],
+            Arguments = ["exec", BuiltService.GetTool(), "mcp"],
             EnvironmentVariables = new Dictionary<string, string?> { [MelodyHome.Variable] = VmTestFolder.Current.Home },
         }), cancellationToken: TestContext.CancellationToken);
         JsonElement result = await CallToolAsync("service_deploy", new() { ["folder"] = CreateProbe("The wrong version.") }, isError: true);
@@ -139,13 +139,11 @@ public sealed class ToolTests : VmTest
         return folder;
     }
 
-    private static string GetTool() => Path.Combine(BuiltService.GetOutput("XenoAtom.Melody.Tool"), "melody.dll");
-
     private async Task<JsonElement> RunForJsonAsync(params string[] arguments) => JsonElement.Parse(await RunAsync([.. arguments, "--json"]));
 
     private async Task<string> RunAsync(params string[] arguments)
     {
-        using Process process = MelodyPackages.CreateDotnet(VmTestFolder.Current.Path, ["exec", GetTool(), .. arguments]);
+        using Process process = MelodyPackages.CreateDotnet(VmTestFolder.Current.Path, ["exec", BuiltService.GetTool(), .. arguments]);
         process.StartInfo.Environment[MelodyHome.Variable] = VmTestFolder.Current.Home;
         process.Start();
         process.StandardInput.Close();

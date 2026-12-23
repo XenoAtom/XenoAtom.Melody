@@ -154,6 +154,8 @@ The image has no grant for it, so it runs only until the next start of the machi
   [assembly: Grant("sample.hello", Uid = 990)]
 ```
 
+With `dotnet watch` in the place of `dotnet run`, each file that you save changes the service while it runs, in less than a second. [Hot Reload](07-hot-reload-and-debugger.md#hot-reload) explains it.
+
 Unlike `dotnet run`, `melody deploy` returns, and the new version stays until the machine starts again. `melody undeploy sample.hello` removes it at once.
 
 ### 6. Break it

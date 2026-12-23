@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Runtime.CompilerServices;
 using XenoAtom.Linux;
 using XenoAtom.Melody.Contracts;
 
@@ -22,6 +23,12 @@ internal sealed class FakeDeploy : IDeploy
 
     internal Func<CancellationToken, IAsyncEnumerable<DeploymentState>> Watch { get; set; }
 
+    /// <summary>Gets or sets what happens before a deployment begins, such as an error.</summary>
+    internal Action OnStart { get; set; } = static () => { };
+
+    /// <summary>Gets or sets what happens before the machine promises to remove a version later.</summary>
+    internal Action OnRemoveLater { get; set; } = static () => { };
+
     internal List<TunnelRequest> Tunnels { get; } = [];
 
     /// <summary>Gets or sets the answer to <see cref="OpenTunnelAsync"/>.</summary>
@@ -36,11 +43,15 @@ internal sealed class FakeDeploy : IDeploy
 
     public Task<int> StartAsync(DeploymentRequest request, CancellationToken cancellationToken)
     {
+        OnStart();
         Requests.Add(request);
         return Task.FromResult(1);
     }
 
-    public IAsyncEnumerable<DeploymentState> WatchAsync(int deployment, CancellationToken cancellationToken) => Watch(cancellationToken);
+    public async IAsyncEnumerable<DeploymentState> WatchAsync(int deployment, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await foreach (DeploymentState state in Watch(cancellationToken)) yield return Requests.Count == 0 ? state : state with { Target = Requests[^1].Id };
+    }
 
     public Task ConfirmAsync(int deployment, CancellationToken cancellationToken)
     {
@@ -63,6 +74,7 @@ internal sealed class FakeDeploy : IDeploy
 
     public Task RemoveLaterAsync(string service, int seconds, CancellationToken cancellationToken)
     {
+        OnRemoveLater();
         RemovedLater.Add((service, seconds));
         return Task.CompletedTask;
     }
@@ -77,7 +89,7 @@ internal sealed class FakeDeploy : IDeploy
 
     public Task<DiskUpdate> UpdateFromDiskAsync(string disk, string? extraArguments, CancellationToken cancellationToken) => throw new NotSupportedException();
 
-    private static async IAsyncEnumerable<DeploymentState> WatchSuccess()
+    internal static async IAsyncEnumerable<DeploymentState> WatchSuccess()
     {
         yield return Create(DeploymentResult.Running, "starting");
         await Task.Yield();

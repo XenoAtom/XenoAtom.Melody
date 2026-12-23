@@ -12,6 +12,40 @@ A profiler and a debugger of .NET look into the process of a service, and Hot Re
 
 **The sandbox is the one of later.** Your service has the same rights, files and network as when it is installed, so you notice a missing right while you write the service. [What Development Opens](../01-design/04-capabilities-and-security.md#what-development-opens) lists the three exceptions. Nobody can ask for them in a manifest or with a variable of the environment: only a paired PC gets them, and only from System.
 
+## Hot Reload
+
+In the folder of your service:
+
+```sh
+dotnet watch --device melody-vm
+```
+
+It builds the service, deploys it and shows its messages, as [`dotnet run`](04-from-the-pc.md#4-run-it) does. Then change a method and save the file. The new code runs in the same process, which keeps its fields and its clients.
+
+| Change | What happens |
+| :--- | :--- |
+| The body of a method, a new `await`, a new method | The process gets it |
+| What .NET cannot change in a running program, such as a new interface on a class | `dotnet watch` asks, then builds the service and deploys it again. With `DOTNET_WATCH_RESTART_ON_RUDE_EDIT=1` it does not ask |
+| The service ends, by a failure or because somebody else has started it again | `melody` says why. The next change of a file deploys the service again |
+
+- **A method that runs keeps its old code** until somebody calls it again. So a loop calls a method for its work:
+
+  ```csharp
+  private async Task WorkAsync(CancellationToken cancellationToken)
+  {
+      while (!cancellationToken.IsCancellationRequested)
+      {
+          await UpdateAsync(cancellationToken);   // Its next call has the new code
+          await Task.Delay(1000, cancellationToken);
+      }
+  }
+  ```
+
+- **Only your project changes.** The assemblies of .NET and of Melody are optimized, and stay as they are.
+- **Ctrl+C** brings the installed version back after 15 seconds. `dotnet watch` ends the command `melody` in the same way before each new version, and nobody knows yet whether another one comes. A service that has failed stays for 10 minutes.
+- **When the PC goes away**, the service goes on with its last code. The next `dotnet watch` replaces it.
+- **Not for `melody.devlink` and `melody.network`:** the changes would come through them. Use `dotnet watch --no-hot-reload`, which deploys each version as a new one, and `melody undeploy` at the end.
+
 ## The Connection Into a Service
 
 All tools use the same way, a *tunnel*: `MelodyDevice.OpenTunnelAsync` gives a `Stream` between a program on the PC and the process of the service.

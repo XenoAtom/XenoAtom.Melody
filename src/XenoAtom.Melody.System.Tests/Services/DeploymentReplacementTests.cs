@@ -150,6 +150,37 @@ public sealed class DeploymentReplacementTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task InstalledVersion_ComesBack_AlsoWhenNobodyHasSeenTheEndOfTheDeployment(bool isReady)
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        var start = new TaskCompletionSource();
+        machine.Harness.Launcher.Prepare = process => process.OnStart = () => start.Task;
+        int number = await machine.DeployAsync(Clock, "starting");
+        await machine.Developer.RemoveLaterAsync(Clock, 1);
+        machine.Harness.Launcher.Prepare = null;
+        if (!isReady)
+        {
+            await machine.Harness.AdvanceAsync(10);
+            await machine.AssertUndoneAsync(number, "was not ready");
+            await machine.Harness.AdvanceAsync(60);
+            Assert.HasCount(1, await machine.Developer.ListAsync());
+            Assert.AreEqual("1.0.0", await GetVersionAsync(machine));
+            return;
+        }
+
+        await machine.Harness.RunAsync(_ => start.SetResult());
+        await machine.UntilAsync(number, "watching");
+        await machine.Harness.AdvanceAsync(3);
+        Assert.AreEqual(DeploymentResult.Done, (await machine.GetResultAsync(number)).Result);
+        await machine.Harness.AdvanceAsync(1);
+        await UntilBegunAsync(machine, number + 1);
+        await machine.UntilAsync(number + 1, "watching");
+        Assert.AreEqual("1.0.0", await GetVersionAsync(machine));
+    }
+
+    [TestMethod]
     public async Task RemoveLater_ChecksItsArguments()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
