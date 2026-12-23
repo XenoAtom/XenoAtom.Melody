@@ -78,6 +78,20 @@ public static class SystemLog
         }
     }
 
+    /// <summary>Adds a writer after <see cref="Start"/>, for a process that only finds out later where its messages go. It gets those that are logged from now on.</summary>
+    /// <param name="writer">The writer. <see cref="Stop"/> disposes it.</param>
+    /// <returns><see langword="false"/> if logging has not started.</returns>
+    internal static bool AddWriter(LogWriter writer)
+    {
+        if (_config is not { } config) return false;
+        lock (config)
+        {
+            config.RootLogger.Writers.Add(writer);
+            config.ApplyChanges();
+        }
+        return true;
+    }
+
     /// <summary>Stops logging. The latest messages stay available.</summary>
     /// <param name="timeout">The maximum time to wait for the writers.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="timeout"/> is negative or too long.</exception>
