@@ -76,7 +76,7 @@ start_copy(first == 'A' ? 'B' : 'A', ",only"); /* the files of the default are m
 - **When the variable cannot be deleted, the order is ignored.** Otherwise a broken copy would start for ever. The loader reads it again after the deletion, because some firmware answers with success and keeps it.
 - `RuntimeServices` is a `void *` in `EFI_SYSTEM_TABLE` today. It gets its type, with `GetVariable` at offset 72 and `SetVariable` at 88, checked by `_Static_assert` as the other tables.
 - `parse_boot_config` stays, without the three `*.fallback` keys: the other copy is the fallback now. `EFI/BOOT/melody-boot.cfg` disappears.
-- The command line is that of `boot.cfg`, then of `machine.cfg`, then what PID 1 needs to know: `melody.esp=<guid> melody.copy=B,trial`. When it is longer than 2,047 characters, this copy is refused.
+- The command line is that of `boot.cfg`, then of `machine.cfg`, then what PID 1 needs to know: `melody.esp=<guid> melody.copy=B,trial`. The kernel reads 2,047 characters. `boot.cfg` and `machine.cfg` together leave room for the longest text that the loader adds, otherwise `machine.cfg` is ignored: whether a copy starts must not depend on the reason of its start.
 
 ### PID 1 starts what the loader chose
 

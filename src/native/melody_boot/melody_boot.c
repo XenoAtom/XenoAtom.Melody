@@ -50,14 +50,19 @@ typedef void *EFI_HANDLE;
 #define EFI_NATIVE_INTERFACE      0U
 #define EFI_FILE_MODE_READ        0x0000000000000001ULL
 
-/* A start that hangs before the kernel takes over ends with a reset. ExitBootServices stops
- * this timer. Codes up to 0xFFFF belong to the firmware. */
+/* A start that hangs before the kernel takes over ends with a reset. Each copy gets the whole time,
+ * because the kernel before it can have used it, or stopped the timer. ExitBootServices stops it.
+ * Codes up to 0xFFFF belong to the firmware. */
 #define START_TIMEOUT_SECONDS     300U
 #define START_TIMEOUT_CODE        0x10000ULL
 
 #define MAX_CONFIG_BYTES          16384U
 #define MAX_PATH_CHARS            256U
 #define MAX_CMDLINE_CHARS         2048U
+/* boot.cfg and machine.cfg together leave room for what start_copy adds with the longest reason, so
+ * whether a copy starts never depends on the reason. SystemDiskLayout.MaxCommandLineLength is one less. */
+#define MAX_CONFIG_CMDLINE_CHARS  (MAX_CMDLINE_CHARS + 1U - \
+    sizeof(" melody.esp=00000000-0000-0000-0000-000000000000 melody.copy=A,fallback"))
 #define MAX_KERNEL_BYTES          (128ULL * 1024ULL * 1024ULL)
 #define MAX_INITRD_BYTES          (256ULL * 1024ULL * 1024ULL)
 
@@ -458,9 +463,11 @@ static int copy_config_value(const char *src, size_t len, CHAR16 *dst, size_t ca
     if (path && src[0] != '/' && src[0] != '\\') return 0;
 
     size_t component = 0;
+    int quoted = 0;
     for (size_t i = 0; i < len; i++) {
         uint8_t c = (uint8_t)src[i];
         if (c < ' ' || c > '~') return 0;
+        if (c == '"') quoted = !quoted;
         if (path) {
             if (c == '/' || c == '\\') {
                 if (i && (component == i || src[i - 1] == '.' || src[i - 1] == ' ')) return 0;
@@ -473,6 +480,7 @@ static int copy_config_value(const char *src, size_t len, CHAR16 *dst, size_t ca
         dst[i] = c;
     }
     if (path && (component == len || src[len - 1] == '.')) return 0;
+    if (quoted) return 0; /* It would hide the arguments that start_copy adds. */
     dst[len] = 0;
     return 1;
 }
@@ -528,7 +536,7 @@ static EFI_STATUS parse_boot_config(const uint8_t *data, size_t len, MELODY_BOOT
         } else if (ascii_eq_n(key, key_len, "initrd")) {
             valid = copy_config_value(val, val_len, cfg->InitrdPath, MAX_PATH_CHARS, 1);
         } else if (ascii_eq_n(key, key_len, "cmdline")) {
-            valid = copy_config_value(val, val_len, cfg->Cmdline, MAX_CMDLINE_CHARS, 0);
+            valid = copy_config_value(val, val_len, cfg->Cmdline, MAX_CONFIG_CMDLINE_CHARS, 0);
         } else {
             return EFI_INVALID_PARAMETER;
         }
@@ -788,6 +796,7 @@ static void start_copy(const MELODY_LOADER *loader, char letter, const CHAR16 *w
     name[0] = (CHAR16)letter;
     format_guid(loader->EspGuid, guid);
 
+    st->BootServices->SetWatchdogTimer(START_TIMEOUT_SECONDS, START_TIMEOUT_CODE, 0, NULL);
     print_ascii(st, letter == 'A' ? "[melody_boot] Starting copy A\n" : "[melody_boot] Starting copy B\n");
     EFI_STATUS status = read_config(loader, path, &cfg);
     if (!EFI_IS_ERROR(status) && (!cfg.KernelPath[0] || !cfg.InitrdPath[0] || !cfg.Cmdline[0])) status = EFI_LOAD_ERROR;
@@ -796,8 +805,10 @@ static void start_copy(const MELODY_LOADER *loader, char letter, const CHAR16 *w
         return;
     }
 
-    /* A damaged machine.cfg must not keep both copies from starting. */
+    /* A machine.cfg that is damaged or too long must not keep both copies from starting. */
     status = read_config(loader, L"\\melody\\machine.cfg", &machine);
+    if (!EFI_IS_ERROR(status) && str16_len(cfg.Cmdline) + 1 + str16_len(machine.Cmdline) >= MAX_CONFIG_CMDLINE_CHARS)
+        status = EFI_BUFFER_TOO_SMALL;
     if (EFI_IS_ERROR(status)) machine.Cmdline[0] = 0;
     if (EFI_IS_ERROR(status) && status != EFI_NOT_FOUND) print_error(st, "Ignored machine.cfg", status);
 
@@ -853,7 +864,6 @@ EFI_STATUS EFIAPI EfiMain(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
     }
 
     EFI_BOOT_SERVICES *bs = SystemTable->BootServices;
-    bs->SetWatchdogTimer(START_TIMEOUT_SECONDS, START_TIMEOUT_CODE, 0, NULL);
     print_ascii(SystemTable, "[melody_boot] XenoAtom.Melody UEFI loader starting...\n");
 
     MELODY_LOADER loader = { .Image = ImageHandle, .SystemTable = SystemTable };

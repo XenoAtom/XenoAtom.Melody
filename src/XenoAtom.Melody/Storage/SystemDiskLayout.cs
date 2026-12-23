@@ -51,8 +51,11 @@ public static class SystemDiskLayout
     /// <summary>The vendor GUID of <see cref="BootOnceVariable"/>.</summary>
     public static readonly Guid BootOnceVendor = new("6d656c6f-6479-4f53-9b1e-5a2c7e8f9a01");
 
-    /// <summary>The number of characters that the boot loader accepts in a kernel command line.</summary>
-    public const int MaxCommandLineLength = 2047;
+    /// <summary>
+    /// The number of characters that the boot loader accepts in the kernel command line of a copy. The kernel reads 2,047, and the boot
+    /// loader needs the rest for what it adds.
+    /// </summary>
+    public const int MaxCommandLineLength = 1976;
 
     /// <summary>
     /// Returns whether <paramref name="copy"/> is <c>A</c> or <c>B</c>.
@@ -107,12 +110,15 @@ public static class SystemDiskLayout
     /// <param name="copy">The letter of the copy.</param>
     /// <param name="commandLine">The kernel command line. The boot loader adds what belongs to the machine, the disk and the copy.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="copy"/> is neither <c>A</c> nor <c>B</c>.</exception>
-    /// <exception cref="ArgumentException"><paramref name="commandLine"/> is empty, too long, or not one line of printable ASCII characters.</exception>
+    /// <exception cref="ArgumentException"><paramref name="commandLine"/> is empty, too long, not one line of printable ASCII characters, or has a quote without its end.</exception>
     public static byte[] CreateBootConfig(char copy, string commandLine)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(commandLine);
         if (commandLine.Length > MaxCommandLineLength || commandLine.AsSpan().ContainsAnyExceptInRange(' ', '~'))
             throw new ArgumentException($"The kernel command line must be one line of at most {MaxCommandLineLength} printable ASCII characters.", nameof(commandLine));
+
+        // It would hide what the boot loader adds.
+        if (commandLine.AsSpan().Count('"') % 2 != 0) throw new ArgumentException("The kernel command line has a quote without its end.", nameof(commandLine));
 
         var folder = GetCopyFolder(copy);
         return Encoding.ASCII.GetBytes($"kernel=/{folder}/{KernelFileName}\ninitrd=/{folder}/{InitramfsFileName}\ncmdline={commandLine}\n");

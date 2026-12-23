@@ -52,7 +52,11 @@ public sealed class SystemImageInfoTests
         Assert.AreEqual("MelodyOS-B", SystemDiskLayout.GetOsPartitionName('B'));
         Assert.AreEqual("kernel=/melody/b/vmlinuz\ninitrd=/melody/b/initramfs.cpio.zst\ncmdline=quiet\n", Encoding.ASCII.GetString(SystemDiskLayout.CreateBootConfig('B', "quiet")));
         Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => SystemDiskLayout.GetOsPartitionName('a'));
-        foreach (var line in new[] { " ", "two\nlines", "é", new string('x', 2048) })
+        foreach (var line in new[] { " ", "two\nlines", "é", "a=\"b c", new string('x', SystemDiskLayout.MaxCommandLineLength + 1) })
             Assert.ThrowsExactly<ArgumentException>(() => SystemDiskLayout.CreateBootConfig('A', line));
+
+        // test_boot.c has the same number.
+        Assert.AreEqual(1976, SystemDiskLayout.MaxCommandLineLength);
+        _ = SystemDiskLayout.CreateBootConfig('A', $"a=\"b c\" {new string('x', 1968)}");
     }
 }

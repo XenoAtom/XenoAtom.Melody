@@ -259,8 +259,9 @@ melody/b/…
 
 - **The order is deleted before the copy starts.** So any reset, for any reason, brings the default back. When the variable cannot be deleted, the order does not count: a broken copy would start for ever.
 - The variable `MelodyBootOnce-6d656c6f-6479-4f53-9b1e-5a2c7e8f9a01` has the letter, then the 16 bytes of the partition GUID of the ESP. An order for another disk is left alone, because a USB stick and an internal disk can both contain Melody.
-- The kernel command line is that of `boot.cfg`, then of `machine.cfg`, then `melody.esp=<partition GUID of the ESP> melody.copy=…`. A copy whose command line gets longer than 2,047 characters is refused. A damaged `machine.cfg` is ignored.
-- When the loader or the firmware hangs before the kernel has taken control, the timer of the firmware resets the machine after 5 minutes.
+- The kernel command line is that of `boot.cfg`, then of `machine.cfg`, then `melody.esp=<partition GUID of the ESP> melody.copy=…`. Each of the two files must close its quotes, because an open one would hide what comes after it.
+- Both files together have at most 1,976 characters for the command line. The kernel reads 2,047, and the loader needs the rest. `machine.cfg` is ignored, with a message on the screen, when it is damaged or does not fit: it must never keep both copies from starting.
+- When a copy hangs before its kernel has taken control, the timer of the firmware resets the machine after 5 minutes. Each copy gets the whole time.
 
 PID 1 reads both parameters. `melody.os=auto` then means the partition of this copy on the disk with this ESP, and nothing else: another disk with Melody does not matter. When two disks have the same GUIDs, because one is a copy of the other, PID 1 takes the first one and logs an error. An update refuses then, because it could write to the wrong disk.
 

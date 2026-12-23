@@ -157,7 +157,7 @@ static EFI_STATUS EFIAPI fake_unload_image(EFI_HANDLE image) {
     return EFI_SUCCESS;
 }
 
-/* Keeps the command line, and returns like a kernel that refuses the machine. */
+/* Keeps the command line, and returns like a kernel that refuses the machine and has stopped the timer. */
 static EFI_STATUS EFIAPI fake_start_image(EFI_HANDLE image, UINTN *exit_size, CHAR16 **exit_data) {
     (void)image; (void)exit_size; (void)exit_data;
     fake.images--;
@@ -171,7 +171,8 @@ static EFI_STATUS EFIAPI fake_start_image(EFI_HANDLE image, UINTN *exit_size, CH
     EFI_DEVICE_PATH_PROTOCOL end = gLinuxInitrdDevicePath.End;
     if (fake.protocols != 2 ||
         gInitrdLoader.Protocol.LoadFile(&gInitrdLoader.Protocol, &end, 0, &size, NULL) != EFI_BUFFER_TOO_SMALL ||
-        size != sizeof("initramfs") - 1) fake.starts[fake.start_count][0] = '!';
+        size != sizeof("initramfs") - 1 || !fake.timeout) fake.starts[fake.start_count][0] = '!';
+    fake.timeout = 0;
     fake.order_at_start[fake.start_count++] = fake.has_order;
     return EFI_UNSUPPORTED;
 }
@@ -272,7 +273,6 @@ static int run(const char *first, const char *second, const char *third) {
         else CHECK(fake.start_count <= i);
     }
     CHECK(!fake.open_files && !fake.pools && !fake.protocols && !fake.images);
-    CHECK(fake.timeout > 0);
     return 0;
 }
 
@@ -372,25 +372,32 @@ static int test_machine(void) {
     CHECK_THAT(run("from-a console=tty0 quiet melody.esp=" ESP_TEXT " melody.copy=A",
                    "from-b console=tty0 quiet melody.esp=" ESP_TEXT " melody.copy=B,only", NULL));
 
-    /* A damaged file does not keep the machine from starting. */
+    /* A damaged file does not keep the machine from starting. An open quote would hide what comes after it. */
     new_disk_with_both();
     ADD(L"\\melody\\machine.cfg", "cmdline=\x01");
     CHECK_THAT(run(ARGS("a", "A"), ARGS("b", "B,only"), NULL));
+    new_disk_with_both();
+    ADD(L"\\melody\\machine.cfg", "cmdline=a=\"b c");
+    CHECK_THAT(run(ARGS("a", "A"), ARGS("b", "B,only"), NULL));
 
-    /* What does not fit is refused, not cut: 2,047 characters are the limit. */
+    /* Neither does one that is too long, whatever the end of the command line says: "fallback" is the longest. */
     static char machine[8 + MAX_CMDLINE_CHARS];
-    const size_t fits = MAX_CMDLINE_CHARS - 1 - (sizeof(ARGS("b", "B,only")) - 1) - 1;
+    const size_t fits = MAX_CMDLINE_CHARS - 1 - (sizeof(ARGS("a", "A,fallback")) - 1) - 1;
     memcpy(machine, "cmdline=", 8);
     memset(machine + 8, 'm', MAX_CMDLINE_CHARS);
     new_disk_with_both();
+    order('B', ESP_GUID);
     add_file(L"\\melody\\machine.cfg", machine, 8 + fits);
     CHECK(EFI_IS_ERROR(EfiMain(&fake_loader_image, &fake_system)));
-    CHECK(fake.start_count == 2 && fake.starts[1][MAX_CMDLINE_CHARS - 2] == 'y' && !fake.starts[1][MAX_CMDLINE_CHARS - 1]);
+    CHECK(fake.start_count == 3 && fake.starts[0][7] == 'm' && fake.starts[2][7] == 'm');
+    CHECK(fake.starts[1][MAX_CMDLINE_CHARS - 2] == 'k' && !fake.starts[1][MAX_CMDLINE_CHARS - 1]);
     new_disk_with_both();
+    order('B', ESP_GUID);
     add_file(L"\\melody\\machine.cfg", machine, 8 + fits + 1);
-    CHECK(EFI_IS_ERROR(EfiMain(&fake_loader_image, &fake_system)));
-    CHECK(fake.start_count == 1 && fake.starts[0][0] == 'f'); /* only the shorter one */
-    CHECK(!fake.open_files && !fake.pools && !fake.protocols);
+    CHECK_THAT(run(ARGS("b", "B,trial"), ARGS("a", "A,fallback"), ARGS("b", "B,only")));
+    new_disk_with_both();
+    add_file(L"\\melody\\machine.cfg", machine, sizeof(machine));
+    CHECK_THAT(run(ARGS("a", "A"), ARGS("b", "B,only"), NULL));
 
     /* Without the GUID of the partition, PID 1 could not find the disk. */
     new_disk_with_both();
@@ -426,11 +433,15 @@ static int test_config(void) {
     CHECK(PARSE("kernel=relative\ninitrd=/i") == EFI_INVALID_PARAMETER);
     CHECK(PARSE("kernel=/a//b\ninitrd=/i") == EFI_INVALID_PARAMETER);
     CHECK(PARSE(ENTRY "cmdline=a\rb") == EFI_INVALID_PARAMETER);
+    CHECK(PARSE(ENTRY "cmdline=a=\"b c\" d=\"\"") == EFI_SUCCESS);
+    CHECK(PARSE(ENTRY "cmdline=a=\"b c\" d=\"") == EFI_INVALID_PARAMETER);
+    CHECK(PARSE("\0\0\0\0\0\0\0\0\0\ninitrd=/i\ncmdline=x") == EFI_INVALID_PARAMETER); /* SystemCopies writes zeros over the start. */
 
+    /* SystemDiskLayout.MaxCommandLineLength. */
     static const char prefix[] = ENTRY "cmdline=";
-    static char line[sizeof(prefix) - 1 + MAX_CMDLINE_CHARS];
+    static char line[sizeof(prefix) - 1 + 1976 + 1];
     memcpy(line, prefix, sizeof(prefix) - 1);
-    memset(line + sizeof(prefix) - 1, 'a', MAX_CMDLINE_CHARS);
+    memset(line + sizeof(prefix) - 1, 'a', 1976 + 1);
     CHECK(parse_boot_config((uint8_t *)line, sizeof(line) - 1, &cfg) == EFI_SUCCESS);
     CHECK(parse_boot_config((uint8_t *)line, sizeof(line), &cfg) == EFI_INVALID_PARAMETER);
     CHECK(parse_boot_config((uint8_t *)line, MAX_CONFIG_BYTES + 1, &cfg) == EFI_INVALID_PARAMETER);
