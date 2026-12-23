@@ -438,7 +438,9 @@ PID 1 reads both parameters. `melody.os=auto` then means the partition of this c
 - **`errors=continue`** is an option of the mount: without it, Linux makes the partition read-only at the first such file. The builder creates the folders of both copies, and an update never changes them.
 - **Space that is marked as used and belongs to no file** is the opposite, and rarer. Nothing frees it, so after many such power cuts an update can report that the space is missing.
 - **What no order of writes covers:** Both copies share the allocation table of the EFI system partition. A disk that damages more than the sector it writes, when it loses its power, can damage the copy that runs. Flash without protection against power loss can do this, and disks that emulate sectors of 512 bytes on larger ones.
-- **The source** is an `ISystemImageSource`. The only one is `SystemDiskSource`: the default copy of another disk with Melody, which is opened read-only.
+- **The source** is an `ISystemImageSource`: an `image.json` and its three contents.
+  - `SystemDiskSource` is the default copy of another disk with Melody, which is opened read-only.
+  - `SystemFileSource` is three open files that another process has sent. That process can still change them, so neither their length nor their position counts. A file that is too short, or that is not what `image.json` describes, ends the update in step 3 or 4, and what is behind the length in `image.json` is not read.
 - **The order for the trial comes last.** When the firmware refuses it, the update ends with an error and the default stays.
 
 `IDeploy.UpdateFromDiskAsync(disk, extraArguments)` does all of this and restarts the machine. Only a development image has it, and only for the paired PC. The [boot tests](06-build-qemu-and-mcp.md#boot-tests) use it.

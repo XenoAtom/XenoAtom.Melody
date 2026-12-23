@@ -2,7 +2,9 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using XenoAtom.Linux;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Storage;
@@ -348,6 +350,78 @@ public sealed class SystemCopiesTests
         Assert.ThrowsExactly<InvalidDataException>(() => OpenSource(null));
 
         SystemDiskSource OpenSource(string? extraArguments) => new(new EspVolume(Path.Combine(_root, "esp")), GetOsPath, extraArguments);
+    }
+
+    [TestMethod]
+    public async Task Three_open_files_are_a_source()
+    {
+        // The other process has read them to their end, and they are longer than image.json says.
+        using SystemFileSource source = OpenFiles(new TestImage("os-2"), atEnd: true, static content => [.. content, 1, 2, 3]);
+        using SystemCopies copies = Open('A');
+        await copies.WriteOtherAsync(source, onStep: null);
+        AssertComplete('B', "os-2");
+
+        // It can be used again, because the files are still open.
+        await copies.WriteOtherAsync(source, onStep: null);
+        AssertComplete('B', "os-2");
+    }
+
+    [TestMethod]
+    [DataRow("os", "shorter")]
+    [DataRow("kernel", "shorter")]
+    [DataRow("initramfs", "shorter")]
+    [DataRow("os", "changed")]
+    [DataRow("kernel", "changed")]
+    [DataRow("initramfs", "changed")]
+    public async Task An_open_file_that_changes_during_the_update_never_starts(string name, string change)
+    {
+        WriteCopy('B', "os-0");
+        using SystemFileSource source = OpenFiles(new TestImage("os-2"));
+        using SystemCopies copies = Open('A');
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() => copies.WriteOtherAsync(source, step =>
+        {
+            // The other process does it after all checks that come before the first change of the disk.
+            if (step != SystemCopyStep.Checked) return Task.CompletedTask;
+            using var file = new FileStream(Path.Combine(_root, "sent-" + name), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+            if (change == "shorter") file.SetLength(file.Length / 2);
+            else
+            {
+                int first = file.ReadByte();
+                file.Position = 0;
+                file.WriteByte((byte)~first);
+            }
+
+            return Task.CompletedTask;
+        }));
+
+        Assert.IsFalse(copies.Other.CanStart);
+        Assert.AreEqual('A', StartLikeTheBootLoader(order: 'B'));
+    }
+
+    [TestMethod]
+    public void A_pipe_is_no_source()
+    {
+        using var pipe = new AnonymousPipeServerStream(PipeDirection.In);
+        using var handle = new SafeFileHandle(pipe.SafePipeHandle.DangerousGetHandle(), ownsHandle: false);
+        using SystemFileSource files = OpenFiles(new TestImage("os-2"));
+        using SafeFileHandle file = File.OpenHandle(Path.Combine(_root, "sent-os"), share: FileShare.ReadWrite);
+        Assert.AreEqual("initramfs", Assert.ThrowsExactly<ArgumentException>(() => new SystemFileSource(files.Image, file, file, handle)).ParamName);
+        Assert.IsFalse(file.IsClosed, "The caller still has it.");
+    }
+
+    private SystemFileSource OpenFiles(TestImage image, bool atEnd = false, Func<byte[], byte[]>? change = null)
+    {
+        return new SystemFileSource(image.Image, OpenFile("os", image.OpenOs()), OpenFile("kernel", image.OpenKernel()), OpenFile("initramfs", image.OpenInitramfs()));
+
+        SafeFileHandle OpenFile(string name, Stream content)
+        {
+            string path = Path.Combine(_root, "sent-" + name);
+            byte[] bytes = ((MemoryStream)content).ToArray();
+            File.WriteAllBytes(path, change?.Invoke(bytes) ?? bytes);
+            var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (atEnd) file.Position = file.Length;
+            return file.SafeFileHandle; // Moves the position of the descriptor too
+        }
     }
 
     private const int PartitionSize = 4 << 20;
