@@ -43,7 +43,11 @@ internal sealed class MelodyPackages
             </configuration>
             """, cancellationToken);
         await RunDotnetAsync(folder, ["pack", solution, "--configuration", configuration, "--no-build", "--output", Path.Combine(folder, "feed"), "-nologo", "-nodeReuse:false"], cancellationToken);
-        return new MelodyPackages(folder);
+        var result = new MelodyPackages(folder);
+        // NuGet would take it instead of the new one, without a word.
+        string other = Path.Combine(user, "xenoatom.melody.sdk", result.Version);
+        Assert.IsFalse(Directory.Exists(other), $"'{other}' is a package of another build with the same version. Delete this version of XenoAtom.Linux, XenoAtom.Qmp and XenoAtom.Melody* in '{user}'.");
+        return result;
     }
 
     /// <summary>Writes a service that no image knows: <c>sample.hello</c>. It asks <c>melody.network</c> whether the machine has a network.</summary>
@@ -148,6 +152,7 @@ internal sealed class MelodyPackages
     {
         var start = new ProcessStartInfo("dotnet", arguments) { WorkingDirectory = folder, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
         start.Environment.Remove("MSBUILDENSURESTDOUTFORTASKPROCESSES"); // `dotnet test` sets it, and then a node of MSBuild keeps the pipes open.
+        start.Environment.Remove("NUGET_PACKAGES"); // It would replace the folder "packages" of the nuget.config, and the packages of the tests would stay in the folder of the user.
         start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0"; // It would be a child of the command, and end with it, in the middle of the builds of others: they fail then without a word.
         start.Environment["DOTNET_CLI_UI_LANGUAGE"] = "en";
         return new Process { StartInfo = start };
