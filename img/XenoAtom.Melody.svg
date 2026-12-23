@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="512" height="512" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc">
+  <title id="title">XenoAtom.Melody</title>
+  <desc id="desc">A glowing orange kernel inside five blue shells that turn around it.</desc>
+  <!-- After a change, export the PNG: inkscape XenoAtom.Melody.svg -o XenoAtom.Melody.png -w 512 -h 512 -->
+  <defs>
+    <!-- Light of the kernel, which dies out in the dark between the shells.
+         The last stop is the blue of the shells, so the dark leaves no line on the rim. -->
+    <radialGradient id="kernel" cx="256" cy="256" r="252" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFE9A3"/>
+      <stop offset="0.175" stop-color="#FFC44E"/>
+      <stop offset="0.333" stop-color="#FF8F25"/>
+      <stop offset="0.444" stop-color="#FB5310"/>
+      <stop offset="0.548" stop-color="#B52A1E"/>
+      <stop offset="0.659" stop-color="#4A1547"/>
+      <stop offset="0.778" stop-color="#0E1452"/>
+      <stop offset="0.98" stop-color="#081048"/>
+      <stop offset="1" stop-color="#45BDFF"/>
+    </radialGradient>
+    <!-- The shells are bright at the rim and deep near the kernel. The light comes from the upper left. -->
+    <linearGradient id="lit" x1="460" y1="404" x2="152" y2="181" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#86E8FF"/>
+      <stop offset="0.167" stop-color="#56D1FF"/>
+      <stop offset="0.333" stop-color="#34AFFF"/>
+      <stop offset="0.5" stop-color="#228BFD"/>
+      <stop offset="0.667" stop-color="#1969F1"/>
+      <stop offset="0.833" stop-color="#114AD6"/>
+      <stop offset="1" stop-color="#0B2FA6"/>
+    </linearGradient>
+    <linearGradient id="half" x1="460" y1="404" x2="152" y2="181" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5AD4FF"/>
+      <stop offset="0.167" stop-color="#38B7FF"/>
+      <stop offset="0.333" stop-color="#2296FD"/>
+      <stop offset="0.5" stop-color="#1775F5"/>
+      <stop offset="0.667" stop-color="#1356E2"/>
+      <stop offset="0.833" stop-color="#0D3BC1"/>
+      <stop offset="1" stop-color="#092690"/>
+    </linearGradient>
+    <linearGradient id="shaded" x1="460" y1="404" x2="152" y2="181" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#52C8FF"/>
+      <stop offset="0.167" stop-color="#32A6FE"/>
+      <stop offset="0.333" stop-color="#1E84F9"/>
+      <stop offset="0.5" stop-color="#1564EA"/>
+      <stop offset="0.667" stop-color="#1149D1"/>
+      <stop offset="0.833" stop-color="#0C32AB"/>
+      <stop offset="1" stop-color="#081F7C"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Kernel, and the space between the shells -->
+  <circle cx="256" cy="256" r="252" fill="url(#kernel)"/>
+
+  <!-- Shells: one shape, turned by a fifth of a circle each time. Its three arcs belong to circles that
+       touch each other on the rim, so the space between two shells starts there with no width. -->
+  <path d="M508 256A252 252 0 0 1 333.87 495.67A158 158 0 0 1 158.06 251.39A175 175 0 1 0 508 256Z" fill="url(#shaded)"/>
+  <path d="M508 256A252 252 0 0 1 333.87 495.67A158 158 0 0 1 158.06 251.39A175 175 0 1 0 508 256Z" fill="url(#half)" transform="rotate(72 256 256)"/>
+  <path d="M508 256A252 252 0 0 1 333.87 495.67A158 158 0 0 1 158.06 251.39A175 175 0 1 0 508 256Z" fill="url(#lit)" transform="rotate(144 256 256)"/>
+  <path d="M508 256A252 252 0 0 1 333.87 495.67A158 158 0 0 1 158.06 251.39A175 175 0 1 0 508 256Z" fill="url(#lit)" transform="rotate(216 256 256)"/>
+  <path d="M508 256A252 252 0 0 1 333.87 495.67A158 158 0 0 1 158.06 251.39A175 175 0 1 0 508 256Z" fill="url(#half)" transform="rotate(288 256 256)"/>
+</svg>
