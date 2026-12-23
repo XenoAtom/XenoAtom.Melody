@@ -31,7 +31,18 @@
     <InternalsVisibleTo Include="XenoAtom.Melody.System.Tests" />
     <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
     <ProjectReference Include="..\XenoAtom.Melody\XenoAtom.Melody.csproj" />
+    <!-- The package has it, so that a service gets both together. This project does not use it. -->
+    <ProjectReference Include="..\XenoAtom.Melody.Services.Generators\XenoAtom.Melody.Services.Generators.csproj" ReferenceOutputAssembly="false" OutputItemType="GeneratorForPackage" PrivateAssets="all" />
   </ItemGroup>
+
+  <PropertyGroup>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);AddGeneratorToPackage</TargetsForTfmSpecificContentInPackage>
+  </PropertyGroup>
+  <Target Name="AddGeneratorToPackage" DependsOnTargets="ResolveProjectReferences">
+    <ItemGroup>
+      <TfmSpecificPackageFile Include="@(GeneratorForPackage)" PackagePath="analyzers/dotnet/cs" />
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <PackageReference Include="MinVer">

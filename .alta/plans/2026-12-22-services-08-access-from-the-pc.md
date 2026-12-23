@@ -244,7 +244,7 @@ The test without a network card (plan 7) and those that look at the time before 
 - [ ] 5. **Deployment in System:** `DeploymentManager` with the steps above, first without Linux calls and with a fake clock, then the folder in memory, and generations. The builder command `generation`. Open: `SystemServices` creates it, and PID 1 shows new frameworks.
 - [ ] 6. **`XenoAtom.Melody.Tool`:** the commands. Each prints from a data type, so that `--json` and MCP give the same. Open: `crashes` and `services settings`, which need plans 6 and 7, and `dev` has to register its VM.
 - [ ] 7. **`melody mcp`.** Delete `XenoAtom.Qmp.McpServer` (open, with `crash_list` and `crash_get`).
-- [ ] 8. **SDK:** the two targets, the packages (open), a test outside of the repository (open).
+- [ ] 8. **SDK:** the two targets, the packages with their committed list (`Packages.txt`), a service outside of the repository that needs only the packages. Open: the same service in a VM with `dotnet run`.
 - [ ] 9. **Delete** both serial ports, and add `melody.selfhost`.
 - [ ] 10. **Documents.** New: `doc/02-services/04-from-the-pc.md` with one path from an empty folder to a running service. Changed: the guide of plan 4, `06-build-qemu-and-mcp.md` (tools), `04-capabilities-and-security.md` (this access), `01-architecture.md`, `readme.md`.
 

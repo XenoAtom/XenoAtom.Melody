@@ -7,7 +7,7 @@
   <PropertyGroup>
     <!-- The command of the .NET tool XenoAtom.Melody.Tool, or the path of a melody.dll. Inside of the repository of Melody it is the one that was built there. -->
     <_MelodyToolOutput>$(MelodySourcePath)XenoAtom.Melody.Tool\bin\$(Configuration)\net11.0\melody.dll</_MelodyToolOutput>
-    <MelodyTool Condition="'$(MelodyTool)' == '' and Exists('$(MelodySourcePath)XenoAtom.Melody.Tool')">$([MSBuild]::NormalizePath('$(_MelodyToolOutput)'))</MelodyTool>
+    <MelodyTool Condition="'$(MelodyTool)' == '' and '$(MelodySourcePath)' != ''">$([MSBuild]::NormalizePath('$(_MelodyToolOutput)'))</MelodyTool>
     <MelodyTool Condition="'$(MelodyTool)' == ''">melody</MelodyTool>
     <_MelodyToolIsAssembly Condition="$(MelodyTool.EndsWith('.dll'))">true</_MelodyToolIsAssembly>
   </PropertyGroup>
