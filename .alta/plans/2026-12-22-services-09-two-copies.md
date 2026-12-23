@@ -129,7 +129,7 @@ A hang of the kernel or of PID 1 is the case that nothing covers today. PID 1 op
 
 - At the last sync the time becomes 2 minutes, because a slow disk is no hang. Before power off PID 1 writes `V`, which stops the timer. Before a restart it does not, so that a hang there is covered too. `watchdog.stop_on_reboot=0` on the kernel command line keeps the drivers for Intel and AMD from stopping it there.
 - PID 1 stops System on another thread and feeds the watchdog for at most 60 s meanwhile.
-- `melody.watchdog_sec` changes the time, and `0` switches it off. Without a driver there is one warning in the log.
+- `melody.watchdog_sec` changes the time, with 5 seconds as the minimum, and `0` switches it off. Without a driver there is one warning in the log.
 
 | Driver | Machine | |
 | :--- | :--- | :--- |

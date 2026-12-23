@@ -662,6 +662,7 @@ public sealed class GenerationStore
     /// </summary>
     /// <param name="imageGenerationIds">The ids of the generations inside the images that are still there.</param>
     /// <exception cref="IOException">A record or a generation could not be deleted. The next call tries again.</exception>
+    /// <exception cref="LinuxException">The disk did not take the deletions.</exception>
     public void ForgetOtherImages(IReadOnlyCollection<string> imageGenerationIds)
     {
         ArgumentNullException.ThrowIfNull(imageGenerationIds);
@@ -681,6 +682,9 @@ public sealed class GenerationStore
         }
 
         foreach (string name in records.Except(kept)) File.Delete(Path.Combine(root.AccessPath, name));
+
+        // Otherwise a power cut could bring a record back, and with it the failures of an image that was written again since.
+        root.Flush();
 
         IEnumerable<string> GetGenerations(string name)
         {
