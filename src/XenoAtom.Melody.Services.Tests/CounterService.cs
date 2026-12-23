@@ -162,6 +162,13 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
                 });
                 return "";
             case "void": FailLater(); return "";
+            case "program":
+                using (var program = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("/bin/ls", ["-l", "/proc/self/fd"]) { RedirectStandardOutput = true })!)
+                {
+                    string descriptors = await program.StandardOutput.ReadToEndAsync(cancellationToken);
+                    await program.WaitForExitAsync(cancellationToken);
+                    return descriptors;
+                }
             case "keep":
                 using (OwnedFd file = CreateFile("kept", 1234)) await context.KeepAsync("file", file, cancellationToken);
                 return "";
