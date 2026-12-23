@@ -1,0 +1,305 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.JsonRpc;
+using XenoAtom.Linux;
+using XenoAtom.Melody.Services;
+using XenoAtom.Melody.Services.Control;
+
+namespace XenoAtom.Melody.SystemHost;
+
+/// <summary>
+/// Decides who may talk to whom, and connects both. A client creates the two ends of a connection and sends one of them. The broker checks what the image grants, starts the provider
+/// when it does not run, and passes the end on. It never reads what goes over the connection.
+/// </summary>
+/// <remarks>
+/// <para>Everything runs on the loop of <see cref="ServiceManager"/>.</para>
+/// <para>
+/// The broker keeps its copy of each end, because a socket only closes when all copies are closed: also one that is still on its way to a process that has just ended. So the end of a
+/// provider would never reach its clients by itself, and the broker shuts their connections down.
+/// </para>
+/// </remarks>
+internal sealed class ConnectionBroker : IDisposable
+{
+    /// <summary>How many connections can wait for one provider.</summary>
+    internal const int MaxWaiting = 64;
+
+    /// <summary>How many of them can be of one client, so that it does not take the places of all others.</summary>
+    internal const int MaxWaitingOfClient = 16;
+
+    /// <summary>How many connections one client can have. Each one is an open file of System.</summary>
+    internal const int MaxConnectionsOfClient = 128;
+
+    /// <summary>
+    /// How long a provider that was asked to stop has for its open connections. It closes them itself and tells which calls it has begun, so that no other one fails.
+    /// The manager kills it after the same time.
+    /// </summary>
+    private static readonly TimeSpan s_stopTimeout = TimeSpan.FromSeconds(5);
+
+    private readonly BootPlan _plan;
+    private readonly ServiceManager _manager;
+    private readonly ServiceLoop _loop;
+    private readonly ConnectionEnds _ends;
+    private readonly TimeProvider _time;
+    private readonly Dictionary<(string Contract, int Major), Action<JsonRpcConnection>> _own = [];
+
+    // In the order in which they came, so the first calls are also the first that a provider gets.
+    private readonly Dictionary<string, List<Connection>> _connections = [];
+    private readonly HashSet<JsonRpcConnection> _served = [];
+    private bool _isDisposed;
+
+    /// <summary>Creates the broker.</summary>
+    /// <param name="plan">Who offers what.</param>
+    /// <param name="manager">Starts the providers, and tells when they come and go.</param>
+    /// <param name="ends">What can be done with a connection.</param>
+    /// <param name="time">The clock. Its timers can fire on any thread.</param>
+    internal ConnectionBroker(BootPlan plan, ServiceManager manager, ConnectionEnds ends, TimeProvider time)
+    {
+        _plan = plan;
+        _manager = manager;
+        _loop = manager.Loop;
+        _ends = ends;
+        _time = time;
+        manager.Ready += OnReady;
+        manager.Down += OnDown;
+    }
+
+    /// <summary>The end that a client has sent. It is there until one of both sides has ended the connection.</summary>
+    private sealed class Connection(BrokerClient client, string contract, int major, ServiceCaller caller, OwnedFd end)
+    {
+        internal BrokerClient Client => client;
+        internal string Contract => contract;
+        internal int Major => major;
+        internal ServiceCaller Caller => caller;
+        internal OwnedFd End => end;
+        internal IDisposable? Watch { get; set; }
+
+        /// <summary>Gets or sets the process that has it. Without one, it waits.</summary>
+        internal IServiceProcess? Process { get; set; }
+
+        internal bool IsWaiting => Process is null;
+    }
+
+    /// <summary>Offers a contract of System itself, which is in <see cref="SystemContracts"/>.</summary>
+    /// <typeparam name="T">The interface of the contract.</typeparam>
+    /// <param name="service">The object that all clients share. Its methods run on the loop.</param>
+    internal void Provide<T>(T service) where T : class
+    {
+        JsonRpcContractInfo contract = JsonRpcContract<T>.Info;
+        _own.Add((contract.Name, contract.Version), connection => connection.Serve(service));
+    }
+
+    /// <summary>Connects a client with the one that offers a contract, now or as soon as it runs. A refusal goes to the client over the connection, with its reason.</summary>
+    /// <param name="client">The client.</param>
+    /// <param name="contract">The name of the contract. It can be any text.</param>
+    /// <param name="major">Its major version. It can be any number.</param>
+    /// <param name="end">The end for the provider. The broker owns it.</param>
+    /// <exception cref="JsonRpcException">The descriptor is not a connection, so nobody can be told over it.</exception>
+    internal void Open(BrokerClient client, string contract, int major, OwnedFd end)
+    {
+        if (!_ends.IsConnection(end))
+        {
+            end.Dispose();
+            throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, "The descriptor for a new connection is not a SOCK_SEQPACKET socket.");
+        }
+
+        if (_isDisposed || client.ConnectionCount >= MaxConnectionsOfClient)
+        {
+            // Without a word, because that needs the open file a little longer.
+            _ends.Shutdown(end);
+            end.Dispose();
+            return;
+        }
+
+        string? provider = _plan.FindProvider(contract, major, out ProvidedContract? provided);
+        if (client.GetCaller(contract, major, provided) is not { } caller)
+            Refuse(client, end, JsonRpcErrorCodes.Denied, $"{client.Id} may not open this contract. Its class must ask for it, the image must grant it, and a service must offer it.");
+        else if (provider is null)
+            Refuse(client, end, JsonRpcErrorCodes.NotFound, "No service of this machine offers this contract in this version.");
+        else if (provider == SystemContracts.Provider)
+            Serve(client, contract, major, caller, end);
+        else
+            Connect(new Connection(client, contract, major, caller, end), provider);
+    }
+
+    /// <summary>Gets how many connections wait for a provider.</summary>
+    internal int GetWaitingCount(string provider) => _connections.TryGetValue(provider, out List<Connection>? connections) ? connections.Count(static connection => connection.IsWaiting) : 0;
+
+    /// <summary>Gets who is connected with whom, for the order in which the services stop.</summary>
+    internal (string Client, string Provider)[] GetPairs() =>
+        [.. _connections.SelectMany(static provider => provider.Value.Where(static connection => !connection.IsWaiting).Select(connection => (connection.Client.Id, provider.Key))).Distinct()];
+
+    /// <summary>Ends all connections. Later ones are refused.</summary>
+    public void Dispose()
+    {
+        if (_isDisposed) return;
+        _isDisposed = true;
+        _manager.Ready -= OnReady;
+        _manager.Down -= OnDown;
+        foreach (List<Connection> connections in _connections.Values) Shutdown(connections, static _ => true);
+        foreach (JsonRpcConnection connection in _served.ToArray()) _ = connection.CloseAsync();
+    }
+
+    private void Connect(Connection connection, string provider)
+    {
+        if (!_connections.TryGetValue(provider, out List<Connection>? connections)) _connections.Add(provider, connections = []);
+        IServiceProcess? process = _manager.GetReadyProcess(provider);
+        if (process is null)
+        {
+            if (connections.Count(static other => other.IsWaiting) >= MaxWaiting || connections.Count(other => other.IsWaiting && other.Client == connection.Client) >= MaxWaitingOfClient)
+            {
+                Refuse(connection.Client, connection.End, JsonRpcErrorCodes.Exhausted, $"Too many connections wait for {provider}.");
+                return;
+            }
+            if (_manager.Request(provider, StartReason.Demand, connection.Client.Id) is { } refusal)
+            {
+                Refuse(connection.Client, connection.End, JsonRpcErrorCodes.Unavailable, refusal);
+                return;
+            }
+        }
+
+        try
+        {
+            // A client that ends while it waits also takes back its one-way calls. Nobody promises that they run.
+            connection.Watch = _ends.Watch(_loop, connection.End, () => Forget(connections, connection));
+        }
+        catch
+        {
+            connection.End.Dispose();
+            throw;
+        }
+        connections.Add(connection);
+        connection.Client.ConnectionCount++;
+        if (process is not null) Pass(connections, connection, process);
+    }
+
+    private void OnReady(string provider, IServiceProcess process)
+    {
+        if (!_connections.TryGetValue(provider, out List<Connection>? connections)) return;
+        foreach (Connection connection in connections.Where(static connection => connection.IsWaiting).ToArray()) Pass(connections, connection, process);
+    }
+
+    /// <summary>The provider has ended, was asked to stop, does not answer, or could not start.</summary>
+    private void OnDown(string provider, string reason)
+    {
+        if (!_connections.TryGetValue(provider, out List<Connection>? connections)) return;
+        foreach (Connection connection in connections.Where(static connection => connection.IsWaiting).ToArray())
+        {
+            Remove(connections, connection);
+            Refuse(connection.Client, connection.End, JsonRpcErrorCodes.Unavailable, reason);
+        }
+        foreach (IServiceProcess process in connections.Select(static connection => connection.Process!).Distinct().ToArray()) _ = ShutdownAsync(connections, process);
+    }
+
+    /// <summary>Ends the connections of a process as soon as it has ended, or when it takes too long.</summary>
+    private async Task ShutdownAsync(List<Connection> connections, IServiceProcess process)
+    {
+        if (!process.Ended.IsCompleted)
+        {
+            using var hasEnded = new CancellationTokenSource();
+            await Task.WhenAny(process.Ended, Task.Delay(s_stopTimeout, _time, hasEnded.Token));
+            await hasEnded.CancelAsync();
+        }
+        Shutdown(connections, connection => connection.Process == process);
+    }
+
+    /// <summary>Without a word: the client knows which of its calls can go to the next process.</summary>
+    private void Shutdown(List<Connection> connections, Func<Connection, bool> filter)
+    {
+        foreach (Connection connection in connections.Where(filter).ToArray())
+        {
+            _ends.Shutdown(connection.End);
+            Forget(connections, connection);
+        }
+    }
+
+    private void Pass(List<Connection> connections, Connection connection, IServiceProcess process)
+    {
+        connection.Process = process;
+        _ = PassAsync(connections, connection, process.Control);
+    }
+
+    private async Task PassAsync(List<Connection> connections, Connection connection, IMelodyProcess process)
+    {
+        try
+        {
+            await process.AcceptAsync(connection.Contract, connection.Major, connection.Caller, connection.End, CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            // The process has just ended, or it reads nothing and too much waits for it. The manager finds out about both, but the client should not wait for that.
+            if (!connections.Contains(connection)) return;
+            Remove(connections, connection);
+            Refuse(connection.Client, connection.End, JsonRpcErrorCodes.Unavailable, "The service does not take new connections.");
+        }
+    }
+
+    /// <summary>The connection has ended.</summary>
+    private static void Forget(List<Connection> connections, Connection connection)
+    {
+        Remove(connections, connection);
+        connection.End.Dispose();
+    }
+
+    private static void Remove(List<Connection> connections, Connection connection)
+    {
+        if (!connections.Remove(connection)) return;
+        connection.Client.ConnectionCount--;
+        connection.Watch!.Dispose();
+    }
+
+    /// <summary>System is the provider.</summary>
+    private void Serve(BrokerClient client, string contract, int major, ServiceCaller caller, OwnedFd end)
+    {
+        if (!_own.TryGetValue((contract, major), out Action<JsonRpcConnection>? serve))
+        {
+            Refuse(client, end, JsonRpcErrorCodes.NotFound, "System does not offer this contract yet.");
+            return;
+        }
+
+        var connection = new JsonRpcConnection(_ends.CreateTransport(_loop, end, maxAttachments: 0), new JsonRpcOptions
+        {
+            Context = _loop,
+            State = caller,
+            Authorize = static authorization => ((ServiceCaller)authorization.Connection.State!).HasPermission(authorization.Permission),
+            IsTracingEnabled = false,
+            MaxCalls = 32,
+            MaxStreams = 8,
+            MaxQueuedBytes = 256 * 1024,
+        });
+        serve(connection);
+        _served.Add(connection);
+        client.ConnectionCount++;
+        _ = ForgetAfterEndAsync(client, connection);
+        connection.Start();
+    }
+
+    private void Refuse(BrokerClient client, OwnedFd end, int code, string reason)
+    {
+        // It counts until the client has read the reason, which can take a second. Otherwise a client that does not read could use up the open files of System.
+        client.ConnectionCount++;
+        var connection = new JsonRpcConnection(_ends.CreateTransport(_loop, end, maxAttachments: 0), new JsonRpcOptions { Context = _loop, IsTracingEnabled = false });
+        _ = RefuseAsync(client, connection, new JsonRpcException(code, reason));
+    }
+
+    private static async Task RefuseAsync(BrokerClient client, JsonRpcConnection connection, JsonRpcException reason)
+    {
+        await connection.CloseAsync(reason);
+        client.ConnectionCount--;
+    }
+
+    private async Task ForgetAfterEndAsync(BrokerClient client, JsonRpcConnection connection)
+    {
+        try
+        {
+            await connection.Completion;
+        }
+        catch (JsonRpcException)
+        {
+            // How a client ends is its own matter.
+        }
+        _served.Remove(connection);
+        client.ConnectionCount--;
+    }
+}

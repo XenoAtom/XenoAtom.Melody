@@ -19,6 +19,9 @@ internal sealed class FakeLauncher(Func<ServiceLoop> loop, ManualTime time) : IS
     /// <summary>Gets what has happened to the processes, in this order, such as <c>stop a</c>.</summary>
     internal List<string> Journal { get; } = [];
 
+    /// <summary>Gets or sets what each process gets, before <see cref="Prepare"/>.</summary>
+    internal Action<FakeProcess>? Created { get; set; }
+
     /// <summary>Gets or sets what changes a process before it starts. It can also throw.</summary>
     internal Action<FakeProcess>? Prepare { get; set; }
 
@@ -34,6 +37,7 @@ internal sealed class FakeLauncher(Func<ServiceLoop> loop, ManualTime time) : IS
         Check(Loop.IsCurrent, "Launch is not on the loop.");
         Check(Processes.Where(process => process.Id == service.Id).All(static process => process.DisposeCount == 1), $"A second process of {service.Id}.");
         var process = new FakeProcess(this, service.Id, attempt, 100 + Processes.Count);
+        Created?.Invoke(process);
         Prepare?.Invoke(process);
         Processes.Add(process);
         Journal.Add($"launch {service.Id}");
@@ -83,6 +87,9 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
     internal int DisposeCount { get; private set; }
 
     internal int KillsAfterEnd { get; private set; }
+
+    /// <summary>Gets or sets what happens with a new connection. The descriptor belongs to System.</summary>
+    internal Func<string, int, ServiceCaller, OwnedFd, Task> OnAccept { get; set; } = static (_, _, _, _) => throw new NotSupportedException();
 
     internal bool HasEnded { get; private set; }
 
@@ -164,7 +171,11 @@ internal sealed class FakeProcess(FakeLauncher launcher, string id, int attempt,
         return OnStop(this, cancellationToken);
     }
 
-    public Task AcceptAsync(string contract, int version, ServiceCaller caller, OwnedFd connection, CancellationToken cancellationToken) => throw new NotSupportedException();
+    public Task AcceptAsync(string contract, int version, ServiceCaller caller, OwnedFd connection, CancellationToken cancellationToken)
+    {
+        Verify();
+        return OnAccept(contract, version, caller, connection);
+    }
 
     public Task SetLogLevelAsync(string logger, string level, CancellationToken cancellationToken) => throw new NotSupportedException();
 
