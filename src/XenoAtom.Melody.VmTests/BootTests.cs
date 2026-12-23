@@ -2,7 +2,11 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text;
 using System.Text.RegularExpressions;
+using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Qemu;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
@@ -43,6 +47,51 @@ public sealed partial class BootTests : VmTest
         await vm.ResetAsync();
         Assert.AreEqual(generation, (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value);
         Assert.HasCount(2, vm.Console.Text.Split("Starting the setup mode"), "The second boot does not need it.");
+    }
+
+    /// <summary>
+    /// Ctrl+C in <c>dev</c> is no power cut, not even while the machine still starts: its log would miss the last messages, and the start would count as a failed one.
+    /// Without a network, the machine is not paired with this PC. It works all the same.
+    /// </summary>
+    [TestMethod]
+    [DataRow("Spawned Stage 2")]
+    [DataRow("Confirmed active generation")]
+    public async Task The_end_of_dev_switches_the_machine_off(string pressAt)
+    {
+        VmImage image = await VmImage.Default;
+        await VmRun.Current.Slots.WaitAsync(isLongTest: false, TestContext.CancellationToken);
+        try
+        {
+            int[] ports = MelodyVm.FindFreePorts(3);
+            MelodyDevOptions options = VmRun.Current.CreateOptions(Path.GetDirectoryName(image.Files.KernelPath)!);
+            options.NoBuild = true;
+            options.Network = VmNetwork.None;
+            options.ExtraKernelArguments = "melody.confirm_sec=1";
+            options.VmStateDirectory = Path.Combine(VmTestFolder.Current.Path, "vm-dev");
+            (options.QmpPort, options.SerialPort, options.DevChannelPort) = (ports[0], ports[1], ports[2]);
+
+            using var key = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
+            var lines = new ConcurrentQueue<string>();
+            long pressed = 0;
+            await using var output = new LineWriter(line =>
+            {
+                lines.Enqueue(line);
+                if (pressed != 0 || !line.Contains(pressAt, StringComparison.Ordinal)) return;
+                pressed = Stopwatch.GetTimestamp();
+                key.Cancel();
+            });
+            int exitCode = await MelodyDevOrchestrator.RunAsync(options, static (_, _, _, _, _, _, _) => throw new InvalidOperationException("It builds nothing."), output, output, VmRun.Log, key.Token);
+
+            TestContext.WriteLine($"The machine was off {Stopwatch.GetElapsedTime(pressed).TotalSeconds:0.0} s after the key.\n{string.Join('\n', lines)}");
+            Assert.AreEqual(0, exitCode);
+            string text = string.Join('\n', lines);
+            foreach (string expected in (string[])[pressAt, "The VM switches itself off.", "The power button was pressed.", "All services stop."]) Assert.Contains(expected, text);
+            Assert.DoesNotContain("The power of the VM is cut.", text);
+        }
+        finally
+        {
+            VmRun.Current.Slots.Release();
+        }
     }
 
     [TestMethod]
@@ -122,6 +171,14 @@ public sealed partial class BootTests : VmTest
 
         await using var again = await MelodyVm.StartAsync(new() { Disk = disk });
         CollectionAssert.AreEqual(new[] { crash }, await again.Open<ICrash>().ListAsync());
+    }
+
+    // Gives each line that a command shows.
+    private sealed class LineWriter(Action<string> onLine) : TextWriter
+    {
+        public override Encoding Encoding => Encoding.UTF8;
+
+        public override void WriteLine(string? line) => onLine(line ?? "");
     }
 
     // The kernel shows the text that PID 1 and System read from /proc/cmdline.

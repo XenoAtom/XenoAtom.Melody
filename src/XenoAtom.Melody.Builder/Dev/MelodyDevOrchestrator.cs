@@ -252,6 +252,9 @@ public static class MelodyDevOrchestrator
 {
     private const string DevGenerationPrefix = "dev";
 
+    /// <summary>How long a VM has to switch itself off. A service has 15 seconds for its end.</summary>
+    private static readonly TimeSpan MaxShutdown = TimeSpan.FromSeconds(20);
+
     // Only an image for a real machine is without them.
     private const string DevArguments = $"melody.mode=dev melody.dev_channel=1 melody.name={DevMachine.DefaultName}";
 
@@ -293,7 +296,9 @@ public static class MelodyDevOrchestrator
     /// <param name="output">Standard output writer for status and live guest serial console output.</param>
     /// <param name="error">Standard error writer.</param>
     /// <param name="logger">Logger instance.</param>
-    /// <param name="cancellationToken">Cancellation token (for example Ctrl+C).</param>
+    /// <param name="cancellationToken">
+    /// Ends the build at once. When the VM runs already, it is switched off with its power button, so that its services end in order. The next Ctrl+C, or 20 seconds, cut its power.
+    /// </param>
     /// <returns>Process exit code (<c>0</c> on success).</returns>
     public static async Task<int> RunAsync(
         MelodyDevOptions options,
@@ -358,37 +363,62 @@ public static class MelodyDevOrchestrator
         output.WriteLine(machine is null
             ? "  Machine:     the command melody does not reach it"
             : $"  Machine:     {machine.Name}, for example: melody services --device {machine.Name}");
-        output.WriteLine("Press Ctrl+C or close the QEMU window to stop.");
+        output.WriteLine("Press Ctrl+C to switch it off. To close the QEMU window cuts its power.");
         output.WriteLine(new string('-', 72));
 
         await using var runner = new QemuRunner(plan) { FirmwareTemplate = launch.Firmware };
         runner.Start(
             onStandardOutput: line => output.WriteLine($"[qemu] {line}"),
             onStandardError: line => error.WriteLine($"[qemu] {line}"));
-        if (runner.ProcessId is { } processId) machine?.Save(plan, processId);
+        VirtualMachine? vm = runner.ProcessId is { } processId ? DevMachine.Describe(plan, processId) : null;
+        if (vm is not null) machine?.Save(vm);
 
-        using var serialCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        // It also shows how the VM ends.
+        using var serialCts = new CancellationTokenSource();
         var serialTask = StreamSerialConsoleAsync(plan.SerialEndpoint, output, serialCts.Token);
+        var exitCode = await WaitForEndAsync(runner, vm, output, cancellationToken).ConfigureAwait(false);
+        serialCts.CancelAfter(TimeSpan.FromSeconds(1)); // Until then, it shows the last lines.
         try
         {
-            var exitCode = await runner.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-            serialCts.Cancel();
-            try
-            {
-                await serialTask.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-
-            return exitCode;
+            await serialTask.ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            serialCts.Cancel();
-            await runner.StopAsync().ConfigureAwait(false);
-            return 0;
         }
+
+        return exitCode;
+    }
+
+    private static async Task<int> WaitForEndAsync(QemuRunner runner, VirtualMachine? vm, TextWriter output, CancellationToken cancellationToken)
+    {
+        // This token would cut the power.
+        var ended = runner.WaitForExitAsync(CancellationToken.None);
+        try
+        {
+            return await ended.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            output.WriteLine("The VM switches itself off. Press Ctrl+C again to cut its power.");
+        }
+
+        using var again = new CancellationTokenSource();
+        ConsoleCancelEventHandler onKey = (_, key) => { key.Cancel = true; again.Cancel(); };
+        Console.CancelKeyPress += onKey;
+        try
+        {
+            if (vm is null || await vm.SwitchOffAsync(MaxShutdown, again.Token).ConfigureAwait(false)) return 0;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            Console.CancelKeyPress -= onKey;
+        }
+        output.WriteLine("The power of the VM is cut.");
+        await runner.StopAsync().ConfigureAwait(false);
+        return 0;
     }
 
     /// <summary>

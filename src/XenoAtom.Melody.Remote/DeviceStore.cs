@@ -3,9 +3,12 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using XenoAtom.Melody.Services.Devlink;
+using XenoAtom.Qmp;
 
 namespace XenoAtom.Melody.Remote;
 
@@ -76,6 +79,50 @@ public sealed record VirtualMachine
                 return false; // It does not exist, or belongs to somebody else.
             }
         }
+    }
+
+    /// <summary>
+    /// Presses the power button until the machine has switched itself off: its services end first, and its disk has everything. It presses again every second, because nobody reads the button while
+    /// the machine starts.
+    /// </summary>
+    /// <param name="timeout">How long it tries.</param>
+    /// <param name="cancellationToken">Stops to wait. A button that was pressed still has its effect.</param>
+    /// <returns>Whether the machine has ended. One that hangs still runs, and so does one whose control port another program uses all the time.</returns>
+    public async Task<bool> SwitchOffAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        long start = TimeProvider.System.GetTimestamp();
+        using var time = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        time.CancelAfter(timeout);
+        try
+        {
+            await using QmpClient qmp = await ConnectQmpAsync(time.Token).ConfigureAwait(false);
+            do await qmp.SystemPowerdownAsync(time.Token).ConfigureAwait(false);
+            while (!await WaitForEndAsync(TimeSpan.FromSeconds(1), time.Token).ConfigureAwait(false));
+            return true;
+        }
+        catch (Exception exception) when (exception is QmpException or SocketException or IOException or TimeoutException or InvalidDataException || (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            // The time is over, or QEMU closes the port at its end, just before the end of its process.
+            return await WaitForEndAsync(timeout - TimeProvider.System.GetElapsedTime(start), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Waits until the process has ended.</summary>
+    /// <returns>Whether it has ended in this time.</returns>
+    internal async Task<bool> WaitForEndAsync(TimeSpan time, CancellationToken cancellationToken)
+    {
+        for (long start = TimeProvider.System.GetTimestamp(); IsRunning; await Task.Delay(50, cancellationToken).ConfigureAwait(false))
+        {
+            if (TimeProvider.System.GetElapsedTime(start) > time) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Connects with the control port of QEMU. It has one user at a time.</summary>
+    internal Task<QmpClient> ConnectQmpAsync(CancellationToken cancellationToken)
+    {
+        string qmp = Qmp ?? throw new IOException("QEMU was started without a control port.");
+        return QmpClient.ConnectAsync(IPEndPoint.TryParse(qmp, out IPEndPoint? address) ? address : new UnixDomainSocketEndPoint(qmp), cancellationToken: cancellationToken);
     }
 
     /// <summary>Compares the values, also those of <see cref="Arguments"/>.</summary>

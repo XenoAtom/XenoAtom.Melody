@@ -18,6 +18,7 @@ public sealed class VmControlTests
 {
     private readonly ConcurrentQueue<string> _commands = new();
     private bool _writesPng = true;
+    private Action? _onPowerButton;
 
     public required TestContext TestContext { get; init; }
 
@@ -118,6 +119,23 @@ public sealed class VmControlTests
         Assert.IsFalse(device.Device.IsPossible);
     }
 
+    /// <summary>A machine that still starts does not answer, and nobody in it reads the power button yet. A power cut would count as a failed start.</summary>
+    [TestMethod]
+    public async Task AMachineThatStarts_SwitchesItselfOff_WhenItReadsThePowerButton()
+    {
+        using Process process = StartProcess();
+        await using PairedMachine machine = await PairedMachine.StartAsync();
+        await machine.Server.StopAsync(new CancellationToken(canceled: true));
+        await using MockQmpServer qemu = CreateQemu(process);
+        await using MelodyDevice device = CreateVm(machine, qemu, process);
+        _onPowerButton = () =>
+        {
+            if (_commands.Count == 2) process.Kill();
+        };
+        await device.StopVmAsync(TestContext.CancellationToken);
+        Assert.AreSequenceEqual(["system_powerdown", "system_powerdown"], _commands);
+    }
+
     [TestMethod]
     public async Task AMachineThatDoesNotAnswer_IsStoppedByQemu()
     {
@@ -125,7 +143,7 @@ public sealed class VmControlTests
         await using PairedMachine machine = await PairedMachine.StartAsync();
         await machine.Server.StopAsync(new CancellationToken(canceled: true));
         await using MockQmpServer qemu = CreateQemu(process);
-        await using MelodyDevice device = CreateVm(machine, qemu, process);
+        await using MelodyDevice device = CreateVm(machine, qemu, process, maxShutdown: 0.5);
         using (var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken))
         {
             Task reset = device.ResetVmAsync(stop.Token);
@@ -135,7 +153,7 @@ public sealed class VmControlTests
             await Assert.ThrowsAsync<Exception>(() => reset);
         }
         await device.StopVmAsync(TestContext.CancellationToken);
-        Assert.AreSequenceEqual(["system_reset", "quit"], _commands);
+        Assert.AreSequenceEqual(["system_reset", "system_powerdown", "quit"], _commands);
     }
 
     [TestMethod]
@@ -218,10 +236,10 @@ public sealed class VmControlTests
         Assert.Contains("not a virtual machine", error.Message);
     }
 
-    private static MelodyDevice CreateVm(PairedMachine machine, MockQmpServer qemu, Process process) => new(machine.Known with
+    private static MelodyDevice CreateVm(PairedMachine machine, MockQmpServer qemu, Process process, double maxShutdown = 20) => new(machine.Known with
     {
         Vm = VirtualMachine.Create(process, machine.Folder) with { Qmp = qemu.EndPoint.ToString(), Console = Path.Combine(machine.Folder, "console.log") },
-    }, machine.Key);
+    }, machine.Key) { MaxShutdown = TimeSpan.FromSeconds(maxShutdown) };
 
     private MockQmpServer CreateQemu(Process? process) => new(async (connection, command, id, arguments, token) =>
     {
@@ -244,6 +262,7 @@ public sealed class VmControlTests
             default:
                 _commands.Enqueue(command);
                 if (command == "quit") process!.Kill();
+                if (command == "system_powerdown") _onPowerButton?.Invoke();
                 break;
         }
         await connection.SendReturnAsync(id, "{}", token);

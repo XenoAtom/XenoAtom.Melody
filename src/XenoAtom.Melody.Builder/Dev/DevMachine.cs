@@ -68,21 +68,24 @@ internal sealed class DevMachine
     }
 
     /// <summary>Tells the tools of this PC about the VM. It stays known after its end, so that <c>melody vm start</c> can start it again.</summary>
+    /// <param name="vm">The VM.</param>
+    internal void Save(VirtualMachine vm) => _store.Save(_device with { Vm = vm });
+
+    /// <summary>Describes a VM for the tools of this PC.</summary>
     /// <param name="plan">How QEMU was started.</param>
     /// <param name="processId">Its process.</param>
-    internal void Save(QemuLaunchPlan plan, int processId)
+    /// <returns>The VM, or <see langword="null"/> when it has ended already. QEMU tells why.</returns>
+    internal static VirtualMachine? Describe(QemuLaunchPlan plan, int processId)
     {
-        VirtualMachine vm;
         try
         {
             using Process process = Process.GetProcessById(processId);
-            vm = VirtualMachine.Create(process, plan.VmStateDirectory);
+            return VirtualMachine.Create(process, plan.VmStateDirectory) with { Qmp = plan.QmpEndpoint, Console = plan.SerialLogPath, Program = plan.ExecutablePath, Arguments = [.. plan.Arguments] };
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
         {
-            return; // It has ended already, and QEMU tells why.
+            return null;
         }
-        _store.Save(_device with { Vm = vm with { Qmp = plan.QmpEndpoint, Console = plan.SerialLogPath, Program = plan.ExecutablePath, Arguments = [.. plan.Arguments] } });
     }
 
     // Another program can take it before QEMU does. QEMU then ends and says so.

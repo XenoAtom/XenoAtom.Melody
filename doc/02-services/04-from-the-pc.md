@@ -23,6 +23,8 @@ It builds an image, starts it in QEMU, and pairs the machine with your PC. When 
   Machine:     melody-vm, for example: melody services --device melody-vm
 ```
 
+Ctrl+C switches the machine off in order, as its power button does. Press it twice to cut the power.
+
 ### 2. Get the command
 
 Pack Melody into a folder, and install the command from there. This example has the folder of Melody and a new folder `hello` side by side:
@@ -225,7 +227,7 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image.
 | `melody contracts`, `melody contracts <contract>` | All contracts, or the methods of one |
 | `melody call <contract>/<method>` | Calls any method. Of a stream, it shows the first 10 values |
 | `melody power off\|reboot` | Stops all services first |
-| `melody vm start\|stop\|reset\|console` | A virtual machine of this PC. `console` also works when the machine does not answer |
+| `melody vm start\|stop\|reset\|console` | A virtual machine of this PC. `stop` cuts the power only when the machine does not end within 20 seconds. `console` also works when the machine does not answer |
 
 - `--json` gives the data instead of a text.
 - A command that changes something claims the machine for 10 minutes. Meanwhile, the commands of somebody else fail and name the owner. `melody release` ends your claim early, and `--force` takes the machine over from somebody else.

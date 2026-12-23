@@ -127,6 +127,7 @@ QEMU is the DHCP server, the router and the name server of a small network of it
 
 - **Name:** `melody-vm`. While another running VM has it, the next one is `melody-vm-2`, and so on. `dev --name <name>` chooses another one, and fails when another machine uses it.
 - **The key** stays the same as long as the VM keeps its folder and its name.
+- **Its end:** Ctrl+C presses the power button of the VM and waits at most 20 seconds until all services have ended and the machine is off. A second Ctrl+C cuts the power at once, and so does closing the window of QEMU.
 - **After its end**, the VM stays in the list, and `melody vm start` starts it again as `dev` did.
 - **Not paired:** a VM with `--network none`, whose `melody.devlink` listens nowhere, and one in standard mode, whose image does not have this service.
 

@@ -100,10 +100,13 @@ public sealed partial class MelodyDevice
 {
     private const int MaxTypedLength = 4096, MaxInputBatch = 64, MaxScrollSteps = 50, MaxConsoleRead = 64 * 1024;
 
-    private static readonly TimeSpan s_maxShutdown = TimeSpan.FromSeconds(20), s_maxQuit = TimeSpan.FromSeconds(5), s_timeToFail = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan s_maxQuit = TimeSpan.FromSeconds(5), s_timeToFail = TimeSpan.FromMilliseconds(500);
 
     /// <summary>The size of the last picture, in which the caller has found the places.</summary>
     private volatile ScreenSize? _screenSize;
+
+    /// <summary>Gets how long a virtual machine has to switch itself off. A service has 15 seconds for its end.</summary>
+    internal TimeSpan MaxShutdown { get; init; } = TimeSpan.FromSeconds(20);
 
     /// <summary>Starts a virtual machine of this PC again, with the disk that it had. It goes on when this program ends. When several programs do this at the same moment, it starts once.</summary>
     /// <param name="store">The machines.</param>
@@ -162,7 +165,7 @@ public sealed partial class MelodyDevice
         }
     }
 
-    /// <summary>Switches a virtual machine off. It stops its services first when it answers.</summary>
+    /// <summary>Switches a virtual machine off. It stops its services first, also when it still starts. Only one that does not end within 20 seconds loses its power.</summary>
     /// <param name="cancellationToken">Stops to wait.</param>
     /// <returns>A task that ends when QEMU has ended.</returns>
     /// <exception cref="MelodyDeviceException">It is not a virtual machine of this PC, or somebody else has claimed it.</exception>
@@ -170,21 +173,21 @@ public sealed partial class MelodyDevice
     {
         VirtualMachine vm = GetVm();
         if (!vm.IsRunning) return;
-        if (await TryClaimAsync(cancellationToken).ConfigureAwait(false))
+        bool isStopping = await TryClaimAsync(cancellationToken).ConfigureAwait(false);
+        if (isStopping)
         {
-            bool isStopping = true;
             try
             {
                 await Open<IServices>().PowerOffAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (JsonRpcException exception)
             {
-                isStopping = exception.MayHaveRun; // The service that answers ends too, and the connection with it. To end QEMU now would be a power cut.
+                isStopping = exception.MayHaveRun; // The service that answers ends too, and the connection with it.
             }
-            if (isStopping && await WaitForEndAsync(vm, s_maxShutdown, cancellationToken).ConfigureAwait(false)) return;
         }
+        if (await (isStopping ? vm.WaitForEndAsync(MaxShutdown, cancellationToken) : vm.SwitchOffAsync(MaxShutdown, cancellationToken)).ConfigureAwait(false)) return;
         await ControlAsync(static (qmp, token) => qmp.QuitAsync(token), cancellationToken).ConfigureAwait(false);
-        if (!await WaitForEndAsync(vm, s_maxQuit, cancellationToken).ConfigureAwait(false)) throw new MelodyDeviceException("QEMU does not end.", $"End its process {vm.ProcessId}.");
+        if (!await vm.WaitForEndAsync(s_maxQuit, cancellationToken).ConfigureAwait(false)) throw new MelodyDeviceException("QEMU does not end.", $"End its process {vm.ProcessId}.");
     }
 
     /// <summary>Starts a virtual machine again at once, as its reset button does, and waits until it answers. What was not written to the disk is lost.</summary>
@@ -318,15 +321,6 @@ public sealed partial class MelodyDevice
         return bytes.Length;
     }
 
-    private static async Task<bool> WaitForEndAsync(VirtualMachine vm, TimeSpan time, CancellationToken cancellationToken)
-    {
-        for (long start = TimeProvider.System.GetTimestamp(); vm.IsRunning; await Task.Delay(50, cancellationToken).ConfigureAwait(false))
-        {
-            if (TimeProvider.System.GetElapsedTime(start) > time) return false;
-        }
-        return true;
-    }
-
     private async Task SendPointerAsync(QmpClient qmp, PointerInput input, CancellationToken cancellationToken)
     {
         if (_screenSize is null) await CaptureAsync(qmp, cancellationToken).ConfigureAwait(false);
@@ -434,8 +428,7 @@ public sealed partial class MelodyDevice
         if (vm.Qmp is null) throw new MelodyDeviceException($"{Name} was started without the control port of QEMU.", "Start it with 'melody vm start'.");
         try
         {
-            EndPoint endPoint = IPEndPoint.TryParse(vm.Qmp, out IPEndPoint? address) ? address : new UnixDomainSocketEndPoint(vm.Qmp);
-            await using QmpClient qmp = await QmpClient.ConnectAsync(endPoint, cancellationToken: cancellationToken).ConfigureAwait(false);
+            await using QmpClient qmp = await vm.ConnectQmpAsync(cancellationToken).ConfigureAwait(false);
             return await action(qmp, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is QmpException or SocketException or IOException or TimeoutException or InvalidDataException)

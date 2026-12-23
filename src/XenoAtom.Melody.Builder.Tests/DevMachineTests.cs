@@ -28,7 +28,7 @@ public sealed class DevMachineTests
         PairingFile pairing = PairingFile.Parse(File.ReadAllBytes(options.PairingFilePath!));
         Assert.AreEqual(("melody-vm", key.Hash), (pairing.Name, pairing.PcKey));
 
-        machine.Save(CreatePlan(Path.Combine(folder, "vm")), Environment.ProcessId);
+        machine.Save(DevMachine.Describe(CreatePlan(Path.Combine(folder, "vm")), Environment.ProcessId)!);
         KnownDevice known = store.Find("melody-vm")!;
         Assert.AreEqual((pairing.GetMachineKeyHash(), options.ForwardedPorts[1].PcPort, 7700), (known.MachineKey, known.Port, options.ForwardedPorts[1].VmPort));
         Assert.IsTrue(known.Vm!.IsRunning);
@@ -46,10 +46,10 @@ public sealed class DevMachineTests
     public void TwoVms_HaveTwoNames() => WithMachines((folder, store, key) =>
     {
         // A process that runs as long as the test.
-        Pair(null, "first").Save(CreatePlan(Path.Combine(folder, "first")), Environment.ProcessId);
+        Pair(null, "first").Save(DevMachine.Describe(CreatePlan(Path.Combine(folder, "first")), Environment.ProcessId)!);
         DevMachine second = Pair(null, "second");
         Assert.AreEqual("melody-vm-2", second.Name);
-        second.Save(CreatePlan(Path.Combine(folder, "second")), Environment.ProcessId);
+        second.Save(DevMachine.Describe(CreatePlan(Path.Combine(folder, "second")), Environment.ProcessId)!);
         Assert.AreEqual("melody-vm-3", Pair(null, "third").Name);
 
         Assert.AreEqual("kitchen", Pair("kitchen", "third").Name);
