@@ -264,14 +264,10 @@ public sealed class RtNetlinkConnection : IDisposable
             for (var i = 0; i < MaxDatagrams; i++)
             {
                 var received = NetlinkSocket.Receive(lease.Fd, buffer, out var sender);
-                if (received.IsError)
-                {
-                    if (received.Error == LinuxError.Interrupted) continue;
-                    return received.Error;
-                }
 
-                // Only the kernel has the port 0.
-                if (sender.Pid != 0) continue;
+                // Only the kernel has the port 0. What a program with CAP_NET_ADMIN sends to this socket does not count, also when it is too long.
+                if (sender.Pid != 0 || received.Error == LinuxError.Interrupted) continue;
+                if (received.IsError) return received.Error;
                 if (answer.Read(buffer.AsSpan(0, received.Value))) return answer.Result;
             }
 
