@@ -140,6 +140,7 @@ public sealed class RealMachineTests : VmTest
     {
         using VmDisk stick = await VmDisk.CreateStickAsync();
         await using MelodyVm vm = await StartPcAsync(new() { Disk = stick, Cards = ["igb", "e1000e", "rtl8139", "usb-net", "vmxnet3"], VgaCard = "vmware-svga" });
+        await WaitForFrontAsync(vm, Dashboard); // Before, the cards already get addresses while the first start of the stick prepares it, and then the machine restarts.
         INetwork network = vm.Open<INetwork>();
         await RetryAsync("an address for each card", async cancellationToken =>
         {
@@ -151,7 +152,6 @@ public sealed class RealMachineTests : VmTest
         Assert.AreSequenceEqual(["15ad:0405", "15ad:07b0"], devices.Where(static device => device.Problem == NoDriver).Select(static device => device.Id).Order());
 
         // The display works with the screen of the firmware.
-        await WaitForFrontAsync(vm, Dashboard);
         Assert.MatchesRegex(@"The card /dev/dri/card\d \(simpledrm\) has the screen", await vm.LogsAsync());
         Assert.IsGreaterThan(5, (await vm.ScreenshotAsync()).ColorCount);
     }
