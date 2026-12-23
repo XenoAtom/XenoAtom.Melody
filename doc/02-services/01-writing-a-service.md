@@ -2,8 +2,7 @@
 
 A service is a process that offers something to the other programs of the machine: the time, the network, the settings. You write a C# interface, a class and one line in `Program.cs`. The build writes the rest, and a normal test runs the service on your PC, also on Windows, without a machine.
 
-> [!NOTE]
-> Today a service runs only in its tests. No image starts one yet.
+An [image](02-service-manager.md) says which services a machine has, and what each of them can get at most.
 
 A service has three projects. This guide builds a small clock, which is complete in [`samples/Clock`](../../samples/Clock).
 
@@ -229,7 +228,7 @@ dotnet test samples/Clock/Clock.Tests
 | Start | The constructor runs, then `IServiceStart.StartAsync` if the class has it. When it returns, the service is ready and gets its first call. When it fails, the start has failed. |
 | Work | Calls arrive. `context.RunInBackground` runs work beside them. |
 | Stop | The clients are disconnected, and all tokens are cancelled. The calls and the work in the background have two seconds to end. Then `IServiceStop.StopAsync` runs, which can still call other services, then `Dispose`. |
-| Failure | An exception in `RunInBackground` or in an `async void` method ends the process, and System starts it again: a service that starts again is better than half a service. An exception in a call ends only this call. |
+| Failure | An exception in `RunInBackground` or in an `async void` method ends the process, and System [starts it again](02-service-manager.md#the-life-of-a-process): a service that starts again is better than half a service. An exception in a call ends only this call. |
 
 - **Do not wait for another service in `StartAsync`.** Use `RunInBackground`. The machine starts faster, and it works when the other service does not.
 - **Only a stop runs `StopAsync` and `Dispose`.** A crash, a failure and a start that failed do not. So nothing important may depend on them.

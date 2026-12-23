@@ -1,6 +1,6 @@
 # 04 — Capabilities, Security & IPC
 
-Melody uses **capability-oriented policy over Linux**, not a claim that Linux becomes a pure object-capability kernel. Bootstrap, the initial System host, native drivers and the runtime are trusted. Apps and source-build workers are confined even if they invoke raw native/BCL APIs.
+Melody uses **capability-oriented policy over Linux**, not a claim that Linux becomes a pure object-capability kernel. Bootstrap, the initial System host, native drivers and the runtime are trusted. Services, apps and source-build workers are confined even if they invoke raw native/BCL APIs.
 
 ## Broker Authority and Routing
 
@@ -92,6 +92,52 @@ Example **request**, resolved by trusted policy (not a grant):
   "isolation": { "profile": "app", "network": "none", "memoryMiB": 256 }
 }
 ```
+
+## Sandbox of a Service
+
+A [service](../02-services/02-service-manager.md) starts through the same launcher as an app, with `ComponentSupervisor.StartService`. It gets what it asks for and what the [image grants](../02-services/02-service-manager.md#grants), and no more:
+
+| Layer | Every service | Only with a grant |
+| :--- | :--- | :--- |
+| User | A user and a group of its own, never root | |
+| Capabilities | None | Those of a kernel right, such as `CAP_SYS_TIME` |
+| Files | Its folder and .NET (both read-only), a private `/tmp` that can take half of its memory limit | `/melody/state/<id>`, the directory of a device class |
+| Devices | `/dev/null`, `/dev/zero`, `/dev/urandom` | The group of the device class, which decides what it can open |
+| Network | A network namespace without interfaces | The network of the machine, and the ports to listen on (Landlock) |
+| Sockets | Unix only, without `listen` | TCP, UDP, and netlink for reading the routes |
+| Descriptors | `/dev/null` as 0 to 2, the connection to System as 3, the socket for its log as 4 | What a kernel right opens, over the connection |
+| Limits | Memory, processes, processor time, open files (cgroup and `RLIMIT_NOFILE`) | |
+
+| Kernel right | Gives |
+| :--- | :--- |
+| `ReadKernelLog` | A descriptor of `/dev/kmsg` for reading, and `/melody/early-log`, read-only |
+| `SetTime` | `CAP_SYS_TIME`, and the system calls `clock_settime` and `settimeofday` |
+
+| Device class | Directory | Groups |
+| :--- | :--- | :--- |
+| `input` | `/dev/input` | `input` |
+| `gpu` | `/dev/dri`, only the render nodes | `render` |
+| `display` | `/dev/dri` | `video`, `render` |
+
+- **Capabilities without root:** The launcher keeps the capabilities of the rights in the ambient set and drops all others from every set, the bounding set included. `no_new_privs` keeps a program from getting more. A new right is one row in `KernelRights`.
+- **State:** `/melody/state/<id>` belongs to the user of the service and has the mode `0700`. System refuses to start a service whose directory belongs to somebody else. So **the user id of a service must not change** between two versions of an image. The directory has no limit of its size yet.
+- **`gpu` with `display`:** Both are in `/dev/dri`, and Landlock knows one access for a directory. A service that has both needs the same access for both, otherwise the image is not built (`PLAN007`). With `gpu` alone, the names of the other nodes are visible, but it cannot open them.
+- **`input` for reading** also lets a service keep all input to itself (`EVIOCGRAB`).
+- **Devices that come later** appear in a service that already runs. `/dev/input` and `/dev/dri` contain a file `.keep`: the kernel would otherwise remove the directory with its last device, and the service would look into the removed one for ever.
+- **Ports:** Landlock checks the ports in `bind` and `connect`. A service that calls `listen` without `bind` gets a random port that Landlock does not see. Without a granted port, `listen` is refused, and a service does not get one this way. **A service with at least one granted port can open more, random ones.** This is accepted: it could already offer the same on its own port, and nobody is told the random one. Do not rely on Landlock as a firewall.
+- **Slow closes:** `SO_LINGER` and `TCP_ULP` are refused with `ENOPROTOOPT`. With them, the last `close` of a socket can wait, and System closes descriptors that a service has sent. It closes them on another thread than its loop, too.
+- **A previous process** is killed with its cgroup before the next one starts. When the kernel cannot end it within 500 ms, the start fails.
+- **Abort:** `SIGABRT` makes .NET write a [crash report](02-boot-and-self-hosting.md#crash-reports). Its handler can wait for a thread that hangs, so System sends the signal again after 500 ms, and the second one ends the process.
+
+`ServiceSandboxTests` starts a program in this sandbox on the kernel of Melody and checks each refusal, and that the same operation works with the grant. A start takes about 5 ms until the program runs.
+
+### Between Two Services
+
+`ConnectionBroker` in System connects a client with a provider. The client asks on its connection to System, so System knows who asks, whatever the message says. System then checks the contract and the permissions against `policy.json`, and tells the provider the name of the client and its permissions.
+
+- **What System reads from a service is untrusted:** a message that is no JSON, too long, or not in the contract ends the connection, and with it the process. A method can only take as many descriptors as its contract allows, and every other one is closed.
+- **A service that does not read** cannot block System: its queue is limited, and the connection ends when it is full.
+- **A service that asks for too much** reaches a [limit](../02-services/02-service-manager.md#connections) for itself, and not for the others.
 
 ## IPC: Safe Baseline, Then Shared Memory
 

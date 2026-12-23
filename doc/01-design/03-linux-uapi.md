@@ -36,7 +36,7 @@ The launcher is an audited state machine, not a single “race-free syscall”:
 4. **Set up:** For a confined child, join the prepared mount namespace with `setns(2)`, which resets both root and working directory. Apply resource limits before dropping privileges.
 5. **Remap FDs:** Handle source/target cycles and reserved descriptors. Close everything except granted slots, stdio and setup channels; one indiscriminate `close_range` would close the grants too. Mark only intended inherited slots non-CLOEXEC.
 6. **Confine and exec:** Drop groups, credentials and capabilities in the tested order. Enter the working directory with the final credentials. Ensure `no_new_privs`, apply Landlock, reset child signals and apply seccomp. `execveat` the approved ELF, never a shell script. Report stage + errno on setup failure and exit natively.
-7. **Complete:** Error-pipe closure is not app readiness: observe pidfd/exit status and the separate readiness protocol. Kill on cancellation or timeout; release every temporary FD.
+7. **Complete:** Error-pipe closure is not app readiness: observe pidfd/exit status and what the program says over its own connection. Kill on cancellation or timeout; release every temporary FD.
 
 Prefer distinct host UIDs plus mount/IPC/network isolation for the first profile. User namespaces are optional after the handshake is tested. A child created with `CLONE_NEWPID` becomes its namespace's PID 1 and needs signal/reaping semantics; do not enable it for ordinary apps without a reaper design.
 
