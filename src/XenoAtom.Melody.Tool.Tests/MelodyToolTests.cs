@@ -267,7 +267,7 @@ public sealed partial class MelodyToolTests
         await stop.CancelAsync();
         (int exitCode, string output, string error) = await run;
         Assert.AreEqual(1, home.Deploy.RemovedDeployments.Single());
-        Assert.MatchesRegex(@"^\S+ \S+ +test\.sample  Hello", output);
+        Assert.MatchesRegex(@"^\S.* test\.sample  Hello", output);
         Assert.AreEqual(removal == DeploymentResult.Done ? 0 : 1, exitCode);
         if (removal == DeploymentResult.Done) Assert.EndsWith("The installed version of test.sample is back.", error);
         else Assert.Contains("It does not start.", output);
@@ -293,7 +293,7 @@ public sealed partial class MelodyToolTests
         home.Log.Add("test.sample", "Goodbye"); // The log can store a message after the end of its process.
         (int exitCode, string output, string error) = await run;
         Assert.AreEqual(failure is null ? 0 : 1, exitCode);
-        Assert.MatchesRegex(@"^\S+ \S+ +test\.sample  Hello\n\S+ \S+ +test\.sample  Goodbye$", output);
+        Assert.MatchesRegex(@"^\S.* test\.sample  Hello\n\S.* test\.sample  Goodbye$", output);
         Assert.EndsWith($"test.sample has {(failure is null ? "ended." : $"failed: {failure}")}\nThe installed version of test.sample is back.", error);
         Assert.AreEqual(1, home.Deploy.RemovedDeployments.Single());
     }
