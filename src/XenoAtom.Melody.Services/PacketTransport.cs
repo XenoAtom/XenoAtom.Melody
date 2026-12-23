@@ -2,7 +2,6 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks.Sources;
 using XenoAtom.JsonRpc;
@@ -20,13 +19,8 @@ namespace XenoAtom.Melody.Services;
 /// </remarks>
 public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRpcMessage?>
 {
-    /// <summary>After so many packets in a row, the rest of the loop gets its turn.</summary>
-    private const int MaxPacketsPerTurn = 64;
-
-    /// <summary>The same after this time, because the other side chooses how much work a packet is. The timers of the loop must not wait for it.</summary>
-    private static readonly TimeSpan s_maxTurn = TimeSpan.FromMilliseconds(2);
-
     private readonly ServiceLoop _loop;
+    private readonly LoopShare _share;
     private readonly OwnedFd _socket;
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _isDisposed;
@@ -34,8 +28,7 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
     // Only the loop uses these.
     private LoopWatch? _watch;
     private byte[]? _buffer;
-    private int _packetCount;
-    private long _turnStart = Stopwatch.GetTimestamp();
+    private bool _isWaitingForTurn;
 
     // The receive that waits. It ends on the loop, and the connection goes on right there. After an async method it would go on on the thread pool, because the loop is a SynchronizationContext.
     private readonly Action _onReadable;
@@ -48,13 +41,21 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
     /// <param name="socket">The connected socket. The transport owns it from now on.</param>
     /// <param name="maxAttachments">How many descriptors a message can carry. With 0, the kernel refuses them.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxAttachments"/> is negative or above <see cref="UnixSocket.MaxRightsFds"/>.</exception>
-    public PacketTransport(ServiceLoop loop, OwnedFd socket, int maxAttachments = 0)
+    public PacketTransport(ServiceLoop loop, OwnedFd socket, int maxAttachments = 0) : this(new LoopShare(loop), socket, maxAttachments)
     {
-        ArgumentNullException.ThrowIfNull(loop);
+    }
+
+    /// <summary>Creates a transport that shares the turns of its loop with the other connections of the same caller.</summary>
+    /// <param name="share">The share of the caller.</param>
+    /// <param name="socket">The connected socket. The transport owns it from now on.</param>
+    /// <param name="maxAttachments">How many descriptors a message can carry. With 0, the kernel refuses them.</param>
+    internal PacketTransport(LoopShare share, OwnedFd socket, int maxAttachments)
+    {
         ArgumentNullException.ThrowIfNull(socket);
         ArgumentOutOfRangeException.ThrowIfNegative(maxAttachments);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maxAttachments, UnixSocket.MaxRightsFds);
-        _loop = loop;
+        _loop = share.Loop;
+        _share = share;
         _socket = socket;
         _onReadable = OnReadable;
         MaxAttachments = maxAttachments;
@@ -94,12 +95,14 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
     {
         // The connection can come from another thread: when it starts, and after it has waited for the other side to read its answers.
         bool isOnLoop = _loop.IsCurrent;
-        if (isOnLoop && ++_packetCount <= MaxPacketsPerTurn && Stopwatch.GetElapsedTime(_turnStart) < s_maxTurn && TryReceive(maxBytes, out JsonRpcMessage? message)) return new ValueTask<JsonRpcMessage?>(message);
+        bool isInTurn = isOnLoop && _share.TryUse();
+        if (isInTurn && TryReceive(maxBytes, out JsonRpcMessage? message)) return new ValueTask<JsonRpcMessage?>(message);
 
         _received.Reset();
         _maxBytes = maxBytes;
         var received = new ValueTask<JsonRpcMessage?>(this, _received.Version);
-        if (isOnLoop) WaitUntilReadable();
+        if (isInTurn) WaitUntilReadable();
+        else if (isOnLoop) WaitForTurn();
         else if (!_loop.TryPost(static state => ((PacketTransport)state!).Receive(), this, runsAtEnd: true)) _received.SetResult(null);
         return received;
     }
@@ -127,6 +130,12 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
         // The connection can still read the last message on another thread, so the buffer does not go back to the loop.
         _buffer = null;
         _watch?.Dispose();
+        if (_loop.IsCurrent && _isWaitingForTurn)
+        {
+            // On another thread, the loop has ended, and it ends the receive itself.
+            _isWaitingForTurn = false;
+            _received.SetResult(null);
+        }
         _socket.Dispose();
         _closed.TrySetResult();
     }
@@ -196,8 +205,25 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
         foreach (FdPin? pin in pins) pin?.Dispose();
     }
 
-    /// <summary>Ends the receive that waits, or goes on waiting. On the loop.</summary>
+    /// <summary>Ends the receive that waits, now or when it is the turn of the connection. On the loop.</summary>
     private void Receive()
+    {
+        // The other connections of the caller that already wait come first.
+        if (_share.HasWaiting || !_share.TryUse()) WaitForTurn();
+        else ReceiveInTurn();
+    }
+
+    /// <summary>For <see cref="LoopShare"/>: the connection can go on.</summary>
+    internal void OnTurn()
+    {
+        // It can be closed meanwhile.
+        if (!_isWaitingForTurn) return;
+        _isWaitingForTurn = false;
+        ReceiveInTurn();
+    }
+
+    /// <summary>Ends the receive that waits, or goes on waiting for a packet.</summary>
+    private void ReceiveInTurn()
     {
         if (_loop.HasEnded)
         {
@@ -205,8 +231,6 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
             return;
         }
 
-        _packetCount = 0;
-        _turnStart = Stopwatch.GetTimestamp();
         JsonRpcMessage? message;
         try
         {
@@ -226,11 +250,29 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
         _received.SetResult(message);
     }
 
-    private void WaitUntilReadable()
+    /// <summary>Goes on in a later turn, because the caller has used its share of this one. The kernel reports a socket that is readable as long as it is, so nothing is lost meanwhile.</summary>
+    private void WaitForTurn()
     {
-        // A connection that waits has no buffer: all those of a loop share one.
+        ReturnBuffer();
+        if (_loop.HasEnded)
+        {
+            _received.SetResult(null);
+            return;
+        }
+        _isWaitingForTurn = true;
+        _share.Enqueue(this);
+    }
+
+    /// <summary>A connection that waits has no buffer: all those of a loop share one.</summary>
+    private void ReturnBuffer()
+    {
         if (_buffer is not null) _loop.ReturnBuffer(_buffer);
         _buffer = null;
+    }
+
+    private void WaitUntilReadable()
+    {
+        ReturnBuffer();
         try
         {
             _readable = GetWatch().WaitAsync(EpollEvents.In | EpollEvents.RdHup).ConfigureAwait(false).GetAwaiter();
@@ -284,6 +326,7 @@ public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRp
                     return true;
                 }
 
+                _share.CountPacket();
                 message = new JsonRpcMessage(_buffer.AsMemory(0, received.BytesReceived), received.ReceivedFds);
                 return true;
             }

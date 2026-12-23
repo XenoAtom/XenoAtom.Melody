@@ -1,0 +1,212 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.JsonRpc;
+using XenoAtom.Melody.Linux;
+using XenoAtom.Melody.Linux.Net;
+
+namespace XenoAtom.Melody.Services.Tests;
+
+/// <summary>Connections that share the turns of a loop, over real sockets.</summary>
+[TestClass]
+public sealed class LoopShareTests
+{
+    private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(30);
+
+    private readonly List<OwnedFd> _peers = [];
+    private readonly List<PacketTransport> _transports = [];
+    private ServiceLoop _loop = null!;
+
+    [TestInitialize]
+    public void Start()
+    {
+        LinuxOnly.Require();
+        _loop = ServiceLoop.Start("shares");
+    }
+
+    [TestCleanup]
+    public async Task StopAsync()
+    {
+        if (_loop is null) return;
+        foreach (OwnedFd peer in _peers) peer.Dispose();
+        foreach (PacketTransport transport in _transports) await transport.DisposeAsync().AsTask().WaitAsync(s_timeout);
+        _loop.Stop();
+        await _loop.Ended.WaitAsync(s_timeout);
+    }
+
+    [TestMethod]
+    public async Task ManyConnections_UseOneShareOfATurn()
+    {
+        var share = new LoopShare(_loop);
+        var others = new LoopShare(_loop);
+        var read = new List<(int Connection, int Number, long Turn)>();
+        var tasks = new List<Task>();
+        _loop.Send(_ =>
+        {
+            for (int i = 0; i <= 100; i++)
+            {
+                (OwnedFd peer, PacketTransport transport) = CreateConnection(i < 100 ? share : others);
+
+                // Each packet of the 100 connections costs more than the share of a turn.
+                tasks.Add(ReadAsync(transport, i, read, i < 100 ? 3 : 0));
+                for (int number = 0; number < (i < 100 ? 3 : 20); number++) Send(peer, number);
+            }
+            ClosePeers();
+        }, null);
+        await Task.WhenAll(tasks).WaitAsync(s_timeout);
+
+        Assert.HasCount(320, read);
+        Assert.AreEqual(1, read.Where(static packet => packet.Connection < 100).GroupBy(static packet => packet.Turn).Max(static turn => turn.Count()));
+
+        // The kernel reports 64 sockets at once, so the last one comes with the second turn at the latest.
+        int first = read.FindIndex(static packet => packet.Connection == 100);
+        Assert.IsInRange(0, 3, first);
+    }
+
+    [TestMethod]
+    public async Task Packets_KeepTheirOrderAndNoneIsLost()
+    {
+        const int Connections = 20, Before = 200, After = 500;
+        var share = new LoopShare(_loop);
+        var read = new List<(int Connection, int Number, long Turn)>();
+        var tasks = new List<Task>();
+        _loop.Send(_ =>
+        {
+            for (int i = 0; i < Connections; i++)
+            {
+                (OwnedFd peer, PacketTransport transport) = CreateConnection(share);
+                tasks.Add(ReadAsync(transport, i, read));
+                for (int number = 0; number < Before; number++) Send(peer, number);
+            }
+        }, null);
+
+        // The others arrive while the connections read, wait for their turn, or sleep.
+        await Task.Run(() =>
+        {
+            for (int number = Before; number < Before + After; number++)
+            {
+                foreach (OwnedFd peer in _peers) Send(peer, number);
+            }
+            ClosePeers();
+        }).WaitAsync(s_timeout);
+        await Task.WhenAll(tasks).WaitAsync(s_timeout);
+
+        for (int i = 0; i < Connections; i++) CollectionAssert.AreEqual(Enumerable.Range(0, Before + After).ToArray(), read.Where(packet => packet.Connection == i).Select(static packet => packet.Number).ToArray());
+
+        // One after the other: none has read for the third time before all others have begun.
+        int lastFirst = Enumerable.Range(0, Connections).Max(i => read.FindIndex(packet => packet.Connection == i));
+        Assert.IsLessThan(read.FindIndex(static packet => packet.Number == 128), lastFirst);
+    }
+
+    [TestMethod]
+    public async Task LoopWithAUsedShare_SleepsWhenEverythingIsRead()
+    {
+        var share = new LoopShare(_loop);
+        var read = new List<(int Connection, int Number, long Turn)>();
+        _loop.Send(_ =>
+        {
+            for (int i = 0; i < 10; i++)
+            {
+                (OwnedFd peer, PacketTransport transport) = CreateConnection(share);
+                _ = ReadAsync(transport, i, read);
+                for (int number = 0; number < 100; number++) Send(peer, number);
+            }
+        }, null);
+        int count = 0;
+        while (count < 1000)
+        {
+            await Task.Delay(5);
+            _loop.Send(_ => count = read.Count, null);
+        }
+
+        // The kernel can still report a socket that is empty now. After that, only this test wakes the loop.
+        long before = 0, after = 0;
+        for (int i = 0; i < 5; i++) _loop.Send(_ => before = _loop.Turn, null);
+        await Task.Delay(100);
+        _loop.Send(_ => after = _loop.Turn, null);
+        Assert.IsLessThanOrEqualTo(3, after - before);
+    }
+
+    [TestMethod]
+    [DataRow(true, DisplayName = "On the loop")]
+    [DataRow(false, DisplayName = "On another thread")]
+    public async Task Dispose_WhileItWaitsForItsTurn_EndsTheReceive(bool isOnLoop)
+    {
+        await _loop.InvokeAsync(async () =>
+        {
+            (PacketTransport transport, Task<JsonRpcMessage?> receiving) = await UseShareAsync();
+            Task closed = isOnLoop ? transport.DisposeAsync().AsTask() : Task.Run(() => transport.DisposeAsync().AsTask());
+            if (isOnLoop) Assert.IsTrue(receiving.IsCompletedSuccessfully);
+            Assert.IsNull(await receiving);
+            await closed;
+        }).WaitAsync(s_timeout);
+    }
+
+    [TestMethod]
+    public async Task EndOfTheLoop_WhileOneWaitsForItsTurn_EndsTheReceive()
+    {
+        for (int i = 0; i < 50; i++)
+        {
+            Task<JsonRpcMessage?> receiving = null!;
+            Task closing = null!;
+            await _loop.InvokeAsync(async () =>
+            {
+                (PacketTransport transport, receiving) = await UseShareAsync();
+                _loop.Abort();
+
+                // At the same time as the loop ends.
+                closing = Task.Run(() => transport.DisposeAsync().AsTask());
+            }).WaitAsync(s_timeout);
+            Assert.IsNull(await receiving.WaitAsync(s_timeout));
+            await closing.WaitAsync(s_timeout);
+            await _loop.Ended.WaitAsync(s_timeout);
+            _loop = ServiceLoop.Start("shares");
+        }
+    }
+
+    /// <summary>Uses the whole share of a turn with the first of two packets. On the loop.</summary>
+    /// <returns>The transport, and the receive of the second packet, which waits for the next turn.</returns>
+    private async Task<(PacketTransport Transport, Task<JsonRpcMessage?> Receiving)> UseShareAsync()
+    {
+        (OwnedFd peer, PacketTransport transport) = CreateConnection(new LoopShare(_loop));
+        Send(peer, 0);
+        Send(peer, 1);
+        Assert.IsNotNull(await transport.ReceiveAsync(1000, default));
+        Thread.Sleep(3);
+        Task<JsonRpcMessage?> receiving = transport.ReceiveAsync(1000, default).AsTask();
+        Assert.IsFalse(receiving.IsCompleted);
+        return (transport, receiving);
+    }
+
+    /// <summary>Reads as a connection does, until the other side closes.</summary>
+    private async Task ReadAsync(PacketTransport transport, int connection, List<(int Connection, int Number, long Turn)> read, int milliseconds = 0)
+    {
+        while (await transport.ReceiveAsync(1000, default).ConfigureAwait(false) is { } message)
+        {
+            read.Add((connection, BitConverter.ToInt32(message.Json.Span), _loop.Turn));
+            if (milliseconds > 0) Thread.Sleep(milliseconds);
+        }
+    }
+
+    private (OwnedFd Peer, PacketTransport Transport) CreateConnection(LoopShare share)
+    {
+        (OwnedFd peer, OwnedFd own) = UnixSocket.SocketPair().ThrowIfError("socketpair");
+        var transport = new PacketTransport(share, own, maxAttachments: 0);
+        _peers.Add(peer);
+        _transports.Add(transport);
+        return (peer, transport);
+    }
+
+    private void ClosePeers()
+    {
+        foreach (OwnedFd peer in _peers) peer.Dispose();
+    }
+
+    /// <summary>Sends a number. When the socket is full, it waits until the loop has read something.</summary>
+    private static void Send(OwnedFd peer, int number)
+    {
+        using FdLease socket = peer.Borrow();
+        UnixSocket.SendMsg(socket.Fd, BitConverter.GetBytes(number), []).ThrowIfError("send");
+    }
+}

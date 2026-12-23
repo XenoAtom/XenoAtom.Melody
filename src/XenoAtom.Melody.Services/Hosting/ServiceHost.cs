@@ -20,6 +20,9 @@ internal sealed class ServiceHost : ProcessHost
     private static readonly TimeSpan s_stopTimeout = TimeSpan.FromSeconds(2);
 
     private readonly Dictionary<JsonRpcConnection, Task> _clients = [];
+
+    // One for each user that has ever called, and these are only the services and apps of the machine.
+    private readonly Dictionary<uint, LoopShare> _shares = [];
     private object? _instance;
     private Task? _started;
     private Task? _stopped;
@@ -52,7 +55,9 @@ internal sealed class ServiceHost : ProcessHost
 
     public override async Task AcceptAsync(string contract, int version, ServiceCaller caller, OwnedFd connection, CancellationToken cancellationToken)
     {
-        IJsonRpcTransport transport = Platform.CreateTransport(Loop, connection, GetMaxAttachments(contract, version));
+        // A client can have many connections, and an object that it gets has one of its own. The other clients must not wait for all of them.
+        if (!_shares.TryGetValue(caller.User, out LoopShare? share)) _shares.Add(caller.User, share = new LoopShare(Loop));
+        IJsonRpcTransport transport = Platform.CreateTransport(share, connection, GetMaxAttachments(contract, version));
         var client = new JsonRpcConnection(transport, new JsonRpcOptions
         {
             Context = Loop,
@@ -64,7 +69,7 @@ internal sealed class ServiceHost : ProcessHost
             MaxQueuedBytes = 256 * 1024,
             TimeProvider = Time,
             OnFailure = OnCallFailed,
-            CreateObjectPair = () => Platform.CreateObjectPair(Loop),
+            CreateObjectPair = () => Platform.CreateObjectPair(share),
         });
 
         if (!_isReady || _stopped is not null || IsEnding)

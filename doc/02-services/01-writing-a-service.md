@@ -304,6 +304,7 @@ _hashes.Add(name, hash);   // On the thread of the service again
 ```
 
 - Calls overlap at an `await`. So check a field again after an `await`, when another call can have changed it. Two calls can also write the same file at the same time with `WriteAllTextAsync`, but not with `WriteAllText`.
+- **The clients take turns.** In one turn, the service reads at most 64 messages of a client and works on them for about 2 ms, over all its connections and [objects](#objects) together. The rest waits for the next turn, so a client that sends too much holds up only itself. Nothing interrupts a method, so one that takes long still holds up all clients.
 - Do not write `ConfigureAwait(false)` in the class of a service: the code after it is on another thread.
 - Something that blocks the service for 100 ms or more is a warning in the log. In a development image and in a test, it has the name of the method.
 - The garbage collector does most of a full collection while the service runs. A service that keeps very little in memory and hardly allocates can do without the thread for it, with `<ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>` in its project. A full collection then stops the service until it ends, which takes longer the more it keeps: 4 ms with 16 MiB and 19 ms with 48 MiB on a fast PC.

@@ -412,7 +412,7 @@ public sealed class TestMachine : IAsyncDisposable
             State = caller,
             IsTracingEnabled = false,
             OnFailure = failure => _platform.Report("test machine", LogLevel.Error, $"{failure.Method} of the test failed.", failure.Exception),
-            CreateObjectPair = () => _platform.CreateObjectPair(_loop),
+            CreateObjectPair = () => _platform.CreateObjectPair(new LoopShare(_loop)),
         };
         Provided? provided = _provided.GetValueOrDefault(MelodyClient.GetWireName(contract, version));
         var client = new JsonRpcConnection(_platform.CreateTransport(_loop, connection, provided is null ? 0 : ServicePlatform.GetMaxAttachments(provided.Contract)), options);

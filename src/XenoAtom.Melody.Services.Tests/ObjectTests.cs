@@ -99,6 +99,30 @@ public sealed class ObjectTests
     }
 
     [TestMethod]
+    public async Task ManyObjectsOfOneClient_LeaveTheServiceToOthers()
+    {
+        LinuxOnly.Require();
+        await using var machine = new Machine(new FakeOtherLibrary());
+        await machine.StartAsync();
+        ILibrary library = machine.Connect<ILibrary>("test.library", maxAttachments: 1);
+        (ILibrary others, OwnedFd end) = machine.CreateClient<ILibrary>(maxAttachments: 1);
+        await machine.AcceptAsync("test.library", 1, end, user: 1001).WaitAsync(s_timeout);
+        IBook other = await others.OpenAsync("of another client").WaitAsync(s_timeout);
+        var books = new List<IBook>();
+        for (int i = 0; i < 60; i++) books.Add(await library.OpenAsync($"{i}").WaitAsync(s_timeout));
+
+        // Each object has a connection of its own. All calls are there before the service goes on, and the one of the other client is the last.
+        Task<int> count = Task.FromResult(0);
+        machine.Loop.Send(_ =>
+        {
+            foreach (IBook book in books) _ = book.WriteAsync(LibraryService.Slowly);
+            count = other.CountSlowAsync();
+        }, null);
+        Assert.IsInRange(0, 3, await count.WaitAsync(s_timeout));
+        while (await other.CountSlowAsync().WaitAsync(s_timeout) != books.Count) await Task.Delay(5);
+    }
+
+    [TestMethod]
     public async Task Restart_EndsTheObjectsAndNotTheContract()
     {
         await using TestMachine machine = await TestMachine.StartAsync<LibraryService>();
@@ -163,6 +187,8 @@ public sealed class ObjectTests
             _host.Start();
             Provide("test.other", other, maxAttachments: 1);
         }
+
+        internal ServiceLoop Loop => _serviceLoop;
 
         internal Task StartAsync() => Process.StartAsync(new Control.StartInfo("test.library", "1.0.0", IsDevelopment: true, StateDirectory: null, Contracts, []), default).WaitAsync(s_timeout);
 

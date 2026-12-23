@@ -1,0 +1,78 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using System.Diagnostics;
+
+namespace XenoAtom.Melody.Services;
+
+/// <summary>
+/// What one caller can use of each turn of a <see cref="ServiceLoop"/>. All its connections read within it, one after the other, so a caller gets no more of the loop with many connections than with one.
+/// </summary>
+/// <remarks>Everything runs on the loop, except the constructor.</remarks>
+internal sealed class LoopShare
+{
+    /// <summary>After so many packets, the others get their turn.</summary>
+    private const int MaxPackets = 64;
+
+    /// <summary>The same after this time (2 ms), because the caller chooses how much work a packet is.</summary>
+    private static readonly long s_maxTime = Stopwatch.Frequency / 500;
+
+    // Those that go on in a later turn, in their order. One that is closed meanwhile stays in it and does nothing.
+    private readonly Queue<PacketTransport> _waiting = new();
+
+    // What was used in this turn.
+    private long _turn;
+    private int _packetCount;
+    private long _time;
+
+    /// <summary>Creates a share. A connection without a caller has one for itself.</summary>
+    /// <param name="loop">The loop that reads.</param>
+    internal LoopShare(ServiceLoop loop)
+    {
+        ArgumentNullException.ThrowIfNull(loop);
+        Loop = loop;
+    }
+
+    internal ServiceLoop Loop { get; }
+
+    /// <summary>Gets whether connections wait for their turn. A connection that becomes readable goes behind them.</summary>
+    internal bool HasWaiting => _waiting.Count > 0;
+
+    /// <summary>Gets or sets whether the loop knows that connections wait. Only for <see cref="ServiceLoop"/>.</summary>
+    internal bool IsListed { get; set; }
+
+    /// <summary>Gets whether a connection can read a packet now. The callback that runs counts for this share then.</summary>
+    internal bool TryUse() => HasRest(Loop.UseShare(this));
+
+    /// <summary>Gets whether something is left in this turn.</summary>
+    /// <param name="time">What the callback that runs has used, which is not counted yet.</param>
+    internal bool HasRest(long time = 0)
+    {
+        if (_turn != Loop.Turn)
+        {
+            _turn = Loop.Turn;
+            _packetCount = 0;
+            _time = 0;
+        }
+        return _packetCount < MaxPackets && _time + time < s_maxTime;
+    }
+
+    internal void CountPacket() => _packetCount++;
+
+    internal void CountTime(long time) => _time += time;
+
+    /// <summary>Lets a connection wait for its turn.</summary>
+    internal void Enqueue(PacketTransport transport)
+    {
+        _waiting.Enqueue(transport);
+        if (!IsListed) Loop.AddWaiting(this);
+    }
+
+    /// <summary>Lets the first one that waits read.</summary>
+    internal void ReadNext()
+    {
+        Loop.UseShare(this);
+        _waiting.Dequeue().OnTurn();
+    }
+}
