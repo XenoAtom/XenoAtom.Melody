@@ -154,16 +154,18 @@ public sealed class DhcpClientTests
     }
 
     [TestMethod]
-    public void A_server_that_offers_and_does_nothing_does_not_keep_the_others_away()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void A_server_that_offers_and_then_refuses_or_does_nothing_does_not_keep_the_others_away(bool isRefusing)
     {
-        var liar = new DhcpServer { Id = Ip("10.0.2.99"), Address = Ip("10.0.2.77") };
+        var liar = new DhcpServer { Id = Ip("10.0.2.99"), Address = Ip("10.0.2.77"), IsRefusing = isRefusing };
         _client.Connect(_now);
         for (int i = 0; i < 20 && _client.State != DhcpState.Online; i++)
         {
             while (Step() is { } sent)
             {
                 // The liar is always the first.
-                if (sent.Message.Type == DhcpMessageType.Discover) _client.Receive(liar.Answer(sent.Message)!, _now);
+                if ((sent.Message.Type == DhcpMessageType.Discover || isRefusing) && liar.Answer(sent.Message) is { } lie) _client.Receive(lie, _now);
                 if (_server.Answer(sent.Message) is { } answer) _client.Receive(answer, _now);
             }
 
@@ -172,6 +174,27 @@ public sealed class DhcpClientTests
 
         Assert.AreEqual(Ip("10.0.2.15"), _client.Lease!.Address);
         Assert.IsLessThan(TimeSpan.FromSeconds(10), _now);
+    }
+
+    [TestMethod]
+    public void A_server_that_has_failed_once_is_still_good_enough_when_it_is_the_only_one()
+    {
+        _client.Connect(_now);
+        _server.IsRefusing = true;
+        Run(seconds: 1);
+        Assert.AreEqual(DhcpState.Asking, _client.State);
+        _server.IsRefusing = false;
+        DhcpSend? sent;
+        while ((sent = Step())?.Message.Type != DhcpMessageType.Discover) _now = _client.NextStep!.Value;
+
+        // The others have a second. The offer waits as long, and a flood of them is only one.
+        DhcpMessage offer = _server.Answer(sent!.Value.Message)!;
+        Assert.IsTrue(_client.Receive(offer, _now));
+        Assert.IsFalse(_client.Receive(offer, _now));
+        Assert.AreEqual(_now + TimeSpan.FromSeconds(1), _client.NextStep);
+        Assert.IsNull(Step());
+        Run(seconds: 1);
+        Assert.AreEqual(DhcpState.Online, _client.State);
     }
 
     [TestMethod]
@@ -186,6 +209,20 @@ public sealed class DhcpClientTests
         _server.IsRefusing = false;
         Run(seconds: 60);
         Assert.AreEqual(DhcpState.Online, _client.State);
+    }
+
+    [TestMethod]
+    public void A_lease_is_good_until_its_last_moment()
+    {
+        _server.IsSilent = true;
+        _client.Adopt(new DhcpLease { Address = Ip("10.0.2.15"), PrefixLength = 24, Seconds = 1, RenewalSeconds = 0, RebindingSeconds = 0 }, _now);
+        _client.Connect(_now);
+        Run(seconds: 0.9);
+        Assert.AreEqual(Ip("10.0.2.15"), _client.Lease!.Address);
+        Assert.AreEqual(1u, _client.GetRemainingSeconds(_now));
+        Run(seconds: 0.1);
+        Assert.IsNull(_client.Lease);
+        Assert.AreEqual(0u, _client.GetRemainingSeconds(_now));
     }
 
     [TestMethod]

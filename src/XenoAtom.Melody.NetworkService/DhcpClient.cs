@@ -78,6 +78,8 @@ internal sealed class DhcpClient(PhysicalAddress card, string? hostName, Func<ui
     private IPv4? _remembered;
     private DhcpLease? _offer;
     private IPv4? _unreliable;       // The server that has not kept its last offer
+    private DhcpLease? _lastResort;  // Its next offer, for the case that no other server has one
+    private TimeSpan _lastDiscover;
 
     // Of Lease
     private TimeSpan _renewal;
@@ -111,7 +113,7 @@ internal sealed class DhcpClient(PhysicalAddress card, string? hostName, Func<ui
     }
 
     /// <summary>Gets for how many seconds the lease can still be used, or <see cref="DhcpLease.Forever"/>.</summary>
-    public uint GetRemainingSeconds(TimeSpan now) => _end == TimeSpan.MaxValue ? DhcpLease.Forever : (uint)Math.Clamp((_end - now).TotalSeconds, 0, DhcpLease.Forever - 1);
+    public uint GetRemainingSeconds(TimeSpan now) => _end == TimeSpan.MaxValue ? DhcpLease.Forever : (uint)Math.Clamp(Math.Ceiling((_end - now).TotalSeconds), 0, DhcpLease.Forever - 1);
 
     /// <summary>Asks for this address first, because the card had it before.</summary>
     public void Remember(IPv4 address) => _remembered = address;
@@ -147,7 +149,7 @@ internal sealed class DhcpClient(PhysicalAddress card, string? hostName, Func<ui
     /// <returns>A message to send, or <see langword="null"/> when nothing is left to do until <see cref="NextStep"/>.</returns>
     public DhcpSend? Step(TimeSpan now)
     {
-        if (Lease is not null && GetRemainingSeconds(now) == 0)
+        if (Lease is not null && now >= _end)
         {
             Lease = null;
             if (_phase != Phase.None) Begin(Phase.Discovering, now);
@@ -173,7 +175,14 @@ internal sealed class DhcpClient(PhysicalAddress card, string? hostName, Func<ui
                 if (!DhcpLease.TryCreate(answer, out DhcpLease? offer, out string? problem)) return Refuse(problem);
 
                 // A server that offers quickly and then does nothing must not keep the others from the card. They have one second.
-                if (offer.Server == _unreliable && now - _asked < s_firstRetry) return false;
+                if (offer.Server == _unreliable && now - _lastDiscover < s_firstRetry)
+                {
+                    if (_lastResort is not null) return false;
+                    _lastResort = offer;
+                    _next = _lastDiscover + s_firstRetry;
+                    return true;
+                }
+
                 _offer = offer;
                 Begin(Phase.Requesting, now, isSameTransaction: true);
                 return true;
@@ -244,6 +253,7 @@ internal sealed class DhcpClient(PhysicalAddress card, string? hostName, Func<ui
         _phase = phase;
         _sent = 0;
         _next = now;
+        _lastResort = null;
         if (!isSameTransaction) _transactionId = createTransactionId();
         _asked = now;
     }
@@ -279,8 +289,14 @@ internal sealed class DhcpClient(PhysicalAddress card, string? hostName, Func<ui
                 if (_phase == Phase.Requesting) request.With(DhcpOption.Server, _offer!.Server!.Value);
                 return Send(request, IPv4.Broadcast);
 
+            case Phase.Discovering when _lastResort is not null:
+                _offer = _lastResort;
+                Begin(Phase.Requesting, now, isSameTransaction: true);
+                return null;
+
             case Phase.Discovering:
                 _next = now + GetDelay(_discovered);
+                _lastDiscover = now;
                 if (_discovered >= MaxRequests) Problem ??= NoAnswer;
                 _discovered++;
                 DhcpMessage discover = Create(DhcpMessageType.Discover, now);
