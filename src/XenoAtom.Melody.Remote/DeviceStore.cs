@@ -147,7 +147,7 @@ public sealed class DeviceStore(string? folder = null)
     }
 
     /// <summary>Keeps the other programs from changing a machine.</summary>
-    /// <returns>What ends it. Until then <see cref="SaveLocked"/> saves, and the other members that change something would wait for ever.</returns>
+    /// <returns>What ends it. Until then <see cref="SaveLocked"/> saves, and the other members that change something would wait for it in vain.</returns>
     /// <exception cref="MelodyDeviceException">Another program does not finish with the machines.</exception>
     internal IDisposable Lock() => MelodyHome.Lock(_folder);
 
