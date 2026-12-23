@@ -51,7 +51,7 @@ The new project `src/XenoAtom.Melody.Image` has no code, only attributes and the
 | Attribute | Properties | Meaning |
 | :--- | :--- | :--- |
 | `[Target(name, services…)]` | `Includes`, `Required` | A named list of services. When a `Required` one fails, the generation is bad. |
-| `[Grant(id)]` | `Uid`, `Devices`, `KernelRights`, `Contracts`, `ListenPorts`, `CreateScopes`, `MemoryMiB`, `Processes`, `CpuPercent`, `OpenFiles` | The most this service can get. `Contracts` contains `"melody.time"` or `"melody.time:set"`. |
+| `[Grant(id)]` | `Uid`, `Devices`, `KernelRights`, `Contracts`, `ListenPorts`, `CreateScopes`, `MemoryMiB`, `Processes`, `CpuPercent`, `OpenFiles` | The most this service can get. `Contracts` contains `"melody.time"` or `"melody.time/set"`. |
 
 A service *requests* (its own attributes, plan 4), the image *grants*. A service gets what is in both. The attributes are in `XenoAtom.Melody/Services/`, because the builder reads them from the compiled assembly with the reader of plan 4.
 
@@ -169,7 +169,7 @@ The manager runs on a `ServiceLoop` (plan 4), on a thread of its own beside the 
 1. **May it?** The contract is in the grant of the caller. Otherwise `$/closed` with `Denied` goes over the connection.
 2. **Who provides it?** One service of the plan, with the same major version. Otherwise `NotFound`.
 3. **Does it run?** If not, `Request(provider, Demand, caller)`. The connection waits, at most 64 for one provider (`Exhausted`). The first calls of the client are already in the socket.
-4. **When it is ready:** `provider.AcceptAsync(contract, version, caller, connection)`. `ServiceCaller` has the id, the user id and the granted permissions of the client.
+4. **When it is ready:** `provider.AcceptAsync(contract, version, caller, connection)`. `ServiceCaller` has the id, the user id and the granted permissions of the client. After `StopAsync`, a process gets no connection anymore, because it would end with the process: the connection waits for the next one.
 
 System keeps a copy of the end that it passed on, to be able to cut a connection.
 

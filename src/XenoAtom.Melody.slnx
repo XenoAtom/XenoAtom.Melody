@@ -24,12 +24,24 @@
     <File Path="dotnet-releaser.toml" />
     <File Path="global.json" />
   </Folder>
+  <Folder Name="/samples/">
+    <Project Path="../samples/Clock/Clock.Contracts/Clock.Contracts.csproj" />
+    <Project Path="../samples/Clock/Clock.Service/Clock.Service.csproj" />
+    <Project Path="../samples/Clock/Clock.Tests/Clock.Tests.csproj" />
+  </Folder>
   <Project Path="XenoAtom.Linux/XenoAtom.Linux.csproj" />
   <Project Path="XenoAtom.Linux.Tests/XenoAtom.Linux.Tests.csproj" />
   <Project Path="XenoAtom.Linux.CodeGen/XenoAtom.Linux.CodeGen.csproj" />
   <Project Path="XenoAtom.Linux.CodeGen.Tests/XenoAtom.Linux.CodeGen.Tests.csproj" />
   <Project Path="XenoAtom.Melody/XenoAtom.Melody.csproj" />
   <Project Path="XenoAtom.Melody.Tests/XenoAtom.Melody.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.Services/XenoAtom.Melody.Services.csproj" />
+  <Project Path="XenoAtom.Melody.Services.Tests/XenoAtom.Melody.Services.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.Services.Testing/XenoAtom.Melody.Services.Testing.csproj" />
+  <Project Path="XenoAtom.Melody.Sdk/XenoAtom.Melody.Sdk.csproj" />
+  <Project Path="XenoAtom.Melody.Sdk.Tests/XenoAtom.Melody.Sdk.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.Services.Generators/XenoAtom.Melody.Services.Generators.csproj" />
+  <Project Path="XenoAtom.Melody.Services.Generators.Tests/XenoAtom.Melody.Services.Generators.Tests.csproj" />
   <Project Path="XenoAtom.Melody.Bootstrap/XenoAtom.Melody.Bootstrap.csproj" />
   <Project Path="XenoAtom.Melody.Bootstrap.Tests/XenoAtom.Melody.Bootstrap.Tests.csproj" />
   <Project Path="XenoAtom.Melody.LogService/XenoAtom.Melody.LogService.csproj" />

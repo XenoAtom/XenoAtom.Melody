@@ -74,6 +74,23 @@ public sealed class SystemLogTests
     }
 
     [TestMethod]
+    public void TheLevelCanChangeWhileMessagesAreWritten()
+    {
+        using var logs = new TestLog();
+        Logger other = LogManager.GetLogger("other");
+        SystemLog.SetLevel("", LogLevel.Error);
+        SystemLog.SetLevel("boot", LogLevel.Trace);
+        Log.Trace("seen");
+        other.Warn("not seen");
+        SystemLog.SetLevel("", LogLevel.Warn);
+        other.Warn("seen too");
+        CollectionAssert.AreEqual(new[] { "seen", "seen too" }, logs.Entries.Select(static entry => entry.Message).ToArray());
+
+        SystemLog.Stop(TimeSpan.FromSeconds(5));
+        SystemLog.SetLevel("", LogLevel.Info);
+    }
+
+    [TestMethod]
     public void AFailingConsoleDoesNotReachTheCaller()
     {
         var console = new StringWriter();

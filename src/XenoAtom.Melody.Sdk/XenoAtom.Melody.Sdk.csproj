@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>XenoAtom.Melody.Services.Build</RootNamespace>
+    <Description>MSBuild SDK for the services of Melody: Sdk/Sdk.props and Sdk/Sdk.targets, and the task that writes service.json</Description>
+    <Authors>Alexandre Mutel</Authors>
+    <!-- The base class of the task would be ambiguous with System.Threading.Tasks.Task. -->
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- MSBuild brings these assemblies itself. -->
+    <PackageReference Include="Microsoft.Build.Utilities.Core" PrivateAssets="all" />
+    <PackageReference Include="System.Reflection.Metadata" PrivateAssets="all" />
+    <PackageReference Include="System.Text.Json" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The same source files as in System and the builder, which read what this task writes. -->
+    <Compile Include="..\XenoAtom.Melody\Services\*.cs" LinkBase="Services" />
+    <None Include="Sdk\*" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.Sdk.Tests" />
+  </ItemGroup>
+</Project>

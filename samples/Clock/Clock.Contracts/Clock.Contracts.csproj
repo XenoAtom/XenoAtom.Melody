@@ -1,0 +1,10 @@
+<!-- Outside of the repository of Melody, the first and the last line are not needed: <Project Sdk="XenoAtom.Melody.Sdk"> -->
+<Project>
+  <Import Project="../../../src/XenoAtom.Melody.Sdk/Sdk/Sdk.props" />
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+
+  <Import Project="../../../src/XenoAtom.Melody.Sdk/Sdk/Sdk.targets" />
+</Project>

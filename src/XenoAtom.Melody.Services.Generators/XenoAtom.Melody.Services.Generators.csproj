@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Description>Source generator and analyzers for the services of Melody. XenoAtom.Melody.Sdk adds them to a service.</Description>
+    <Authors>Alexandre Mutel</Authors>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <IsPackable>false</IsPackable>
+    <!-- RS2008: the errors are documented in doc/02-services/01-writing-a-service.md, and there is no release tracking file. -->
+    <NoWarn>$(NoWarn);RS2008</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The rules for names, which System and the builder check too. -->
+    <Compile Include="..\XenoAtom.Melody\Services\ServiceName.cs" Link="ServiceName.cs" />
+    <InternalsVisibleTo Include="XenoAtom.Melody.Services.Generators.Tests" />
+  </ItemGroup>
+</Project>

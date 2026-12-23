@@ -1,0 +1,25 @@
+<Project>
+  <!--
+    The SDK for a service of Melody and for its contracts:
+
+      <Project Sdk="XenoAtom.Melody.Sdk">
+        <PropertyGroup>
+          <TargetFramework>net11.0</TargetFramework>
+          <OutputType>MelodyService</OutputType>      Not in a project with contracts
+        </PropertyGroup>
+      </Project>
+
+    Inside of the repository of Melody, a project imports the two files by their path, as in samples/Clock.
+    See doc/02-services/01-writing-a-service.md.
+  -->
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+
+  <PropertyGroup>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- The library XenoAtom.JsonRpc with its generator: see src/Directory.Build.targets. -->
+    <UsesContracts>true</UsesContracts>
+    <!-- The projects of Melody, until plan 8 of the services makes packages of them. -->
+    <MelodySourcePath>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..\..\'))</MelodySourcePath>
+  </PropertyGroup>
+</Project>
