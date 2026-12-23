@@ -45,7 +45,7 @@ public sealed partial class MelodyDevice
             var file = new RemoteFile(ReadSources(folder, () => File.ReadAllBytes(fullPath)));
             if (known.GetValueOrDefault(path) == file.Sha256) continue;
             int entryLength = MaxFileEntryLength + JsonEncodedText.Encode(path).EncodedUtf8Bytes.Length;
-            long pages = (file.Content.Length + PageSize - 1L) / PageSize * PageSize;
+            long pages = (file.Length + PageSize - 1L) / PageSize * PageSize;
             if (group.Count > 0 && (listLength + entryLength > MaxRequestLength || size + pages > MaxSourcesSize))
             {
                 await WriteSourcesAsync(selfHost, group, cancellationToken).ConfigureAwait(false);
@@ -84,7 +84,7 @@ public sealed partial class MelodyDevice
 
     private async Task WriteSourcesAsync(ISelfHost selfHost, List<(string Path, RemoteFile File)> files, CancellationToken cancellationToken)
     {
-        DeployedFile[] list = [.. files.Select(static file => new DeployedFile(file.Path, file.File.Sha256, file.File.Content.Length))];
+        DeployedFile[] list = [.. files.Select(static file => new DeployedFile(file.Path, file.File.Sha256, file.File.Length))];
         for (int i = 1; ; i++)
         {
             await SendAsync([.. files.Select(static file => file.File)], cancellationToken).ConfigureAwait(false);

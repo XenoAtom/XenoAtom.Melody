@@ -311,6 +311,13 @@ public sealed class MelodyDeviceTests
         var another = new RemoteFile("another"u8.ToArray());
         Assert.AreEqual(1, await machine.Device.SendAsync([.. files, another], CancellationToken.None));
 
+        byte[] large = RandomNumberGenerator.GetBytes(3_000_000);
+        string path = Path.Combine(machine.Folder, "large");
+        await File.WriteAllBytesAsync(path, large);
+        var fromDisk = new RemoteFile(path, large.Length, Convert.ToHexStringLower(SHA256.HashData(large)));
+        Assert.AreEqual(1, await machine.Device.SendAsync([fromDisk], CancellationToken.None));
+        Assert.AreEqual(0, await machine.Device.SendAsync([fromDisk], CancellationToken.None));
+
         MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => machine.Device.SendAsync(new RemoteFile("changed"u8.ToArray()) { Sha256 = files[0].Sha256 }, CancellationToken.None));
         Assert.Contains($"The content has the SHA-256 {Convert.ToHexStringLower(SHA256.HashData("changed"u8))}, and not {files[0].Sha256}.", exception.Message);
         JsonRpcException wrongHash = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => machine.Device.Open<IDevlink>().GetMissingFilesAsync(["../x"]));

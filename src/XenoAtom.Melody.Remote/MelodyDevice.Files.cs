@@ -9,13 +9,37 @@ using XenoAtom.Melody.Contracts;
 namespace XenoAtom.Melody.Remote;
 
 /// <summary>A file for a machine.</summary>
-/// <param name="content">Its content.</param>
-internal sealed class RemoteFile(ReadOnlyMemory<byte> content)
+internal sealed class RemoteFile
 {
-    internal ReadOnlyMemory<byte> Content => content;
+    private readonly Func<HttpContent> _open;
+
+    /// <summary>Creates a file from its content.</summary>
+    /// <param name="content">The content.</param>
+    internal RemoteFile(ReadOnlyMemory<byte> content)
+    {
+        _open = () => new ReadOnlyMemoryContent(content);
+        Length = content.Length;
+        Sha256 = Convert.ToHexStringLower(SHA256.HashData(content.Span));
+    }
+
+    /// <summary>Creates a file that is read while it is sent, for one that is too large for the memory.</summary>
+    /// <param name="path">Where it is.</param>
+    /// <param name="length">Its length.</param>
+    /// <param name="sha256">Its SHA-256. The machine refuses the file when the content has another one.</param>
+    internal RemoteFile(string path, long length, string sha256)
+    {
+        _open = () => new StreamContent(File.OpenRead(path), 128 * 1024);
+        Length = length;
+        Sha256 = sha256;
+    }
+
+    internal long Length { get; }
 
     /// <summary>Gets its name on the machine.</summary>
-    internal string Sha256 { get; init; } = Convert.ToHexStringLower(SHA256.HashData(content.Span));
+    internal string Sha256 { get; init; }
+
+    /// <summary>Opens the content for one request, which disposes it.</summary>
+    internal HttpContent Open() => _open();
 }
 
 public sealed partial class MelodyDevice
@@ -55,10 +79,10 @@ public sealed partial class MelodyDevice
         {
             // When the cable is pulled after the last byte, nothing else ends the wait for the answer. A slow network has 1 MiB in a second.
             using var time = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            time.CancelAfter(_options.Deadline + TimeSpan.FromSeconds(file.Content.Length / (1024.0 * 1024.0)));
+            time.CancelAfter(_options.Deadline + TimeSpan.FromSeconds(file.Length / (1024.0 * 1024.0)));
             try
             {
-                await _link.SendFileAsync(file.Sha256, file.Content, time.Token).ConfigureAwait(false);
+                await _link.SendFileAsync(file, time.Token).ConfigureAwait(false);
                 return;
             }
             catch (Exception exception) when (exception is HttpRequestException || (exception is OperationCanceledException && !cancellationToken.IsCancellationRequested))
@@ -66,7 +90,7 @@ public sealed partial class MelodyDevice
                 if (DeviceLink.FindRefusal(exception) is { } refusal) throw Explain(refusal);
                 if (i == MaxAttempts)
                 {
-                    throw new MelodyDeviceException($"{Name} does not get a file of {file.Content.Length} bytes: {DeviceLink.Describe(exception)}.",
+                    throw new MelodyDeviceException($"{Name} does not get a file of {file.Length} bytes: {DeviceLink.Describe(exception)}.",
                         "Nothing was changed. 'melody devices' tells whether it answers. Then try again.", exception);
                 }
                 await Task.Delay(100 * i, cancellationToken).ConfigureAwait(false);

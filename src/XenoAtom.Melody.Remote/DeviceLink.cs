@@ -113,19 +113,18 @@ internal sealed class DeviceLink : IDisposable
     }
 
     /// <summary>Sends a file.</summary>
-    /// <param name="sha256">Its hash.</param>
-    /// <param name="content">Its content.</param>
+    /// <param name="file">The file.</param>
     /// <param name="cancellationToken">Ends it.</param>
     /// <exception cref="MelodyDeviceException">The machine does not take it.</exception>
     /// <exception cref="HttpRequestException">The connection has failed.</exception>
-    internal async Task SendFileAsync(string sha256, ReadOnlyMemory<byte> content, CancellationToken cancellationToken)
+    internal async Task SendFileAsync(RemoteFile file, CancellationToken cancellationToken)
     {
-        using var body = new ReadOnlyMemoryContent(content);
+        using HttpContent body = file.Open();
         body.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
-        using HttpResponseMessage response = await _http.PutAsync($"files/{sha256}", body, cancellationToken).ConfigureAwait(false);
+        using HttpResponseMessage response = await _http.PutAsync($"files/{file.Sha256}", body, cancellationToken).ConfigureAwait(false);
         if (response.IsSuccessStatusCode) return;
         string text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        throw new MelodyDeviceException($"{_device.Name} does not take a file of {content.Length} bytes: {text}", $"'melody services log melody.devlink --device {_device.Name}' tells more.");
+        throw new MelodyDeviceException($"{_device.Name} does not take a file of {file.Length} bytes: {text}", $"'melody services log melody.devlink --device {_device.Name}' tells more.");
     }
 
     /// <summary>Finds the innermost reason, in one line.</summary>
