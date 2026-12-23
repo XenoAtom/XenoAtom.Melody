@@ -101,34 +101,38 @@ PID 1 and Stage 2 log with `XenoAtom.Logging`. `SystemLog.Start` configures the 
 
 ### Log Service
 
-`melody-log` (`XenoAtom.Melody.LogService`) stores the messages of PID 1, Stage 2 and the kernel in one SQLite database, `/melody/log/system.db`. It is a NativeAOT program of the OS image, separate from Stage 2, so that no fault of the storage or of SQLite reaches it. PID 1 does not know that it exists.
+The service `melody.log` (`XenoAtom.Melody.LogService`) stores the messages of PID 1, Stage 2, the kernel and the services in one SQLite database, `system.db` in its state directory `/melody/state/melody.log`. It is a [service](../02-services/01-writing-a-service.md) as any other, in a process of its own, so that no fault of the storage or of SQLite reaches Stage 2. It offers the contract `ILog`. PID 1 does not know that it exists.
 
 ```mermaid
 flowchart LR
     I["PID 1"] -->|"messages"| K["Kernel: /dev/kmsg"]
     S["Stage 2"] -->|"messages"| K
-    K --> L["melody-log"]
+    K --> L["melody.log"]
     S -->|"starts, asks, stops"| L
-    L --> D[("/melody/log/system.db")]
+    L --> D[("/melody/state/melody.log/system.db")]
     I -.->|"copy, while Stage 2 does not run"| E["/melody/early-log"]
     E -.->|"read at the next boot"| L
 ```
 
 - **Start:** Stage 2 starts it before the display and the devices. If it ends, Stage 2 starts it again after 1 second, then after up to 1 minute if it keeps failing. Stage 2 never waits for it to start, and goes on without it.
 - **Sources:** A process that does not write to the kernel log gets a `SOCK_SEQPACKET` pair of its own. No process of the image uses one yet. Stage 2 creates the pair and tells the service which process has it, so a source cannot claim to be another one. Stage 2 also keeps the receiving end: messages wait there before the service starts and while it restarts. It keeps up to eight ended sources with unread messages, and warns before dropping the oldest socket.
+- **No loss after a crash:** The service only peeks at the packets of a source, commits their messages, and then removes them from the socket. If it ends in between, the next process finds them again, and at most stores a few hundred messages twice. It commits after 256 waiting messages of a source or 128 KiB, so that the socket does not fill up.
 - **Never blocks:** A source does not wait for the service. When its socket is full, the next packet that fits reports how many messages were lost. A source may store 10,000 messages in 30 seconds. The service reports losses and skipped messages at the end of the window, when the source closes or at shutdown.
+- **Threads:** The loop of the service only waits for messages and clients. All work with SQLite, which waits for the disk, runs on another thread in small steps, one at a time: a turn reads up to 256 messages of each source, so none of them delays the others.
+- **Clients:** A query gives the latest messages of each source in the order of their time, at most 1,000, and with all that were written before the call. A client gets them in small parts, and only as fast as it asks. Between two parts, new messages are stored. A client that follows the log and is so slow that its next messages were removed gets an error. A client can have 8 streams open, and all together 64. A text that does not fit into a message of the connection is cut, and its end says so.
+- **Own messages:** What the service itself logs goes directly to its store. An error of the store goes only to the console, because a message about it would cause the next one.
 - **Kernel log:** Stage 2 passes `/dev/kmsg` open for reading. The service stores the messages of the kernel, of PID 1 and of Stage 2 from `Info`, each with a limit of its own. It decodes the bytes that `/dev/kmsg` escapes and joins the lines of one message: a message of a process is complete when its next one begins, or 200 ms after its last line. It commits the kernel sequence number with the messages, and never a number inside a message, so a restart neither loses nor repeats one, even after trimming.
-- **Stop:** When PID 1 stops a Stage 2 that was ready, Stage 2 has the service store what is left and mark the boot as ended. A boot without that mark did not end normally, or never started the service.
+- **Stop:** When PID 1 stops a Stage 2 that was ready, Stage 2 has the service store what is left, for at most 1 second, and mark the boot as ended. A boot without that mark did not end normally, or never started the service. When the service starts again in the same boot, it removes the mark.
 - **Stage 2 ends first:** When Stage 2 crashes, or ends for a rebuild, the service sees that its connection is closed. It reads until every source is closed, for at most 1 second, commits and ends. It runs in a cgroup of its own, `/sys/fs/cgroup/melody-last`: the kernel does not kill it with Stage 2, and PID 1 gives the processes there 2 seconds before it kills them and starts Stage 2 again. The next service continues after the last number.
 - **Copy of PID 1:** No service stores what PID 1 says while Stage 2 does not run. So PID 1 copies the kernel log to `/melody/early-log/<boot id>.txt` when it has mounted `/melody`, each time Stage 2 has ended, before each prompt of the recovery console, and just before a reboot. It does so every 10 seconds too while it waits for a build, for Stage 2 to be ready, or for a command, and when it cannot continue. After the first copy it only adds the new records, so the file keeps those that the kernel overwrites, and it writes nothing if there are none. A write that fails is done again the next time, without touching the records before. Past 8 MiB PID 1 starts the file again with what the kernel still has. It keeps the latest four boots. The first line has the version of the format, the boot, the kernel and the start in Unix milliseconds. The records follow as `/dev/kmsg` gives them.
-- **Import:** When the service opens its database, it adds the records of these copies that it does not have. The copy of the running boot comes last: after a long stay in the recovery console, it has what the kernel log lost. The service then continues in the kernel log. It keeps the row of a boot as long as its copy exists, so that a copy whose messages were removed does not come back.
-- **Confinement:** It runs as user 901 with Landlock, seccomp, no network and 96 MiB of memory. It can write only in `/melody/log`, which no app can read, and read `/melody/early-log`, where only PID 1 writes.
+- **Import:** After its start, the service adds the records of these copies that it does not have, in parts. A query waits for them. The copy of the running boot comes last: after a long stay in the recovery console, it has what the kernel log lost. The service then continues in the kernel log. It keeps the row of a boot as long as its copy exists, so that a copy whose messages were removed does not come back.
+- **Confinement:** It runs as user 901 in the sandbox of all services, without network and with 96 MiB of memory. It can write only in its state directory, which no app can read. The right `ReadKernelLog` gives it the kernel log and `/melody/early-log`, where only PID 1 writes.
 
 | Property of the database | Choice | Reason |
 | :--- | :--- | :--- |
 | Journal | Write-ahead log, exclusive lock | Few flushes, and no shared memory: only the service opens the file |
 | Flushes | `synchronous=NORMAL`, and `FULL` for the start of a boot and for errors. A checkpoint flushes outstanding commits after 10 seconds, even if logging goes quiet | A power failure or a panic can undo the commits since the last flush, but does not damage the database |
-| Transactions | At most one per second, at once after an error | Each message on its own would wear the disk |
+| Transactions | At most one per second, at once after an error or 256 messages of a source | Each message on its own would wear the disk |
 | Size | 256 MiB on a disk, 16 MiB in memory, and at most a tenth of the file system. The oldest messages go first | Freed pages are used again, so the file needs no vacuum |
 | Damage | The file is renamed to `system.db.damaged` and a new one starts | A log must not stop the logging |
 
