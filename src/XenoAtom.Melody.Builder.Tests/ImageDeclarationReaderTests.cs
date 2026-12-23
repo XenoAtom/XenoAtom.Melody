@@ -13,6 +13,10 @@ using XenoAtom.Melody.Services;
     ListenPorts = [80, 7700], CreateScopes = ["user"], MemoryMiB = 128, Processes = 0, CpuPercent = 50, OpenFiles = 100)]
 [assembly: Setting("test.one", "servers", "a, b")]
 [assembly: Setting("test.one", "servers", "")]
+[assembly: TrustedOwner("XenoAtom", PermissionLevel.Restricted)]
+[assembly: TrustedOwner("other", PermissionLevel.Normal)]
+[assembly: PackageCertificate("0e5f")]
+[assembly: ImageKey("MFkw")]
 
 namespace XenoAtom.Melody.Builder.Tests;
 
@@ -63,6 +67,14 @@ public sealed class ImageDeclarationReaderTests
     public void Settings_AreReadInTheirOrder() => CollectionAssert.AreEqual(new ImageSetting[] { new("test.one", "servers", "a, b"), new("test.one", "servers", "") }, s_image.Settings);
 
     [TestMethod]
+    public void Trust_IsRead()
+    {
+        CollectionAssert.AreEqual(new TrustedOwner[] { new("XenoAtom", PermissionLevel.Restricted), new("other", PermissionLevel.Normal) }, s_image.Trust.Owners);
+        CollectionAssert.AreEqual(new[] { "0e5f" }, s_image.Trust.Certificates);
+        CollectionAssert.AreEqual(new[] { "MFkw" }, s_image.Trust.ImageKeys);
+    }
+
+    [TestMethod]
     public void AssemblyWithoutDeclarations_IsEmpty()
     {
         ImageDeclaration image = ImageDeclarationReader.Read(typeof(ServiceManifest).Assembly.Location);
@@ -70,5 +82,6 @@ public sealed class ImageDeclarationReaderTests
         Assert.IsEmpty(image.Grants);
         Assert.IsFalse(image.IsDevelopment);
         Assert.IsEmpty(image.Settings);
+        Assert.IsEmpty(image.Trust.Owners);
     }
 }

@@ -164,6 +164,7 @@ public static class BootPlanBuilder
             Add($"The grants for {string.Join(" and ", same.Select(static grant => grant.Id).Distinct())} have the same Uid {same.Key}.");
         foreach (ServiceEntry service in services.Where(service => !Array.Exists(grants, grant => grant.Id == service.Id)))
             Add($"{service.Id} is in the image without a grant. It needs at least [assembly: Grant(\"{service.Id}\", Uid = …)].");
+        if (image.Trust.FindProblem() is { } wrong) Add(wrong);
 
         return new ServicePolicy
         {
@@ -180,6 +181,7 @@ public static class BootPlanBuilder
                     },
                 }),
             ],
+            Trust = image.Trust.Normalize(),
         };
 
         void Add(string message) => errors.Add(new(PlanError.WrongDeclaration, message));

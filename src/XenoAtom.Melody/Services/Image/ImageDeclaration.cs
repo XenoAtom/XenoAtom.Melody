@@ -4,7 +4,7 @@
 
 namespace XenoAtom.Melody.Services;
 
-/// <summary>What an image declares with <see cref="TargetAttribute"/>, <see cref="GrantAttribute"/> and <see cref="SettingAttribute"/>. <see cref="BootPlanBuilder"/> checks it.</summary>
+/// <summary>What an image declares with <see cref="TargetAttribute"/>, <see cref="GrantAttribute"/>, <see cref="SettingAttribute"/> and <see cref="TrustedOwnerAttribute"/>. <see cref="BootPlanBuilder"/> checks it.</summary>
 public sealed record ImageDeclaration
 {
     /// <summary>Gets the targets. Several ones with the same name add up.</summary>
@@ -15,6 +15,9 @@ public sealed record ImageDeclaration
 
     /// <summary>Gets the values for the settings of the services. When there are several ones for the same setting, the last one counts.</summary>
     public ImageSetting[] Settings { get; init; } = [];
+
+    /// <summary>Gets from whom the machine accepts packages and other images.</summary>
+    public ImageTrust Trust { get; init; } = new();
 
     /// <summary>Gets whether the image has a <see cref="DevelopmentImageAttribute"/>.</summary>
     public bool IsDevelopment { get; init; }
@@ -30,6 +33,7 @@ public sealed record ImageDeclaration
             Targets = [.. Targets, .. extension.Targets],
             Grants = [.. Grants, .. extension.Grants],
             Settings = [.. Settings, .. extension.Settings],
+            Trust = Trust.Add(extension.Trust),
             IsDevelopment = IsDevelopment || extension.IsDevelopment,
         };
     }

@@ -19,6 +19,9 @@ public sealed record ServicePolicy
     /// <summary>Gets one rule for each service, sorted by their id.</summary>
     public required ServiceRule[] Rules { get; init; }
 
+    /// <summary>Gets from whom the machine accepts packages and other images.</summary>
+    public ImageTrust Trust { get; init => field = value ?? new(); } = new();
+
     /// <summary>Reads a <c>policy.json</c>.</summary>
     /// <param name="json">The content of the file.</param>
     /// <returns>The policy.</returns>
@@ -34,6 +37,7 @@ public sealed record ServicePolicy
             string? problem = rule.FindProblem() ?? (ids.Add(rule.Id) ? users.Add(rule.Uid) ? null : $"Two rules have the user id {rule.Uid}." : $"The service {rule.Id} has two rules.");
             if (problem is not null) throw new InvalidDataException($"{FileName} is not valid: {problem}");
         }
+        if (policy.Trust.FindProblem() is { } wrong) throw new InvalidDataException($"{FileName} is not valid: {wrong}");
         return policy;
     }
 

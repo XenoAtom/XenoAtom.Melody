@@ -107,7 +107,7 @@ public sealed record ServiceManifest
         {
             if (!ServiceName.IsValid(name)) return $"'{name}' is not a valid name. It needs {ServiceName.Rule}.";
         }
-        if (Version is null || Version.Length is 0 or > MaxVersionLength || Version[0] is < '0' or > '9' || !Version.All(static c => IsLetterOrDigit(c) || c is '.' or '-' or '+')) return $"'{Version}' is not a version such as '1.2.0'.";
+        if (!IsVersion(Version)) return $"'{Version}' is not a version such as '1.2.0'.";
         if (Entry is null || !Entry.EndsWith(".dll", StringComparison.Ordinal) || Entry[0] is '.' or '-' || Entry.Any(static c => c is '/' or '\\' || char.IsControl(c))) return $"'{Entry}' is not the name of an assembly beside this file.";
         if (Provides.GroupBy(static contract => (contract.Contract, contract.Version.Major)).FirstOrDefault(static contracts => contracts.Count() > 1) is { } provided) return $"The service offers {provided.Key.Contract} {provided.Key.Major} twice.";
         if (Use.Contracts.GroupBy(static contract => (contract.Contract, contract.Version.Major)).FirstOrDefault(static contracts => contracts.Count() > 1) is { } used) return $"The service uses {used.Key.Contract} {used.Key.Major} twice.";
@@ -126,6 +126,9 @@ public sealed record ServiceManifest
         return Limits.FindProblem();
     }
 
+    /// <summary>Checks a version. It is also a part of the name of a folder.</summary>
+    internal static bool IsVersion(string? version) => version is { Length: > 0 and <= MaxVersionLength } && version[0] is >= '0' and <= '9' && version.All(static c => IsLetterOrDigit(c) || c is '.' or '-' or '+');
+
     private static bool IsLetterOrDigit(char c) => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9');
 
     /// <summary>Changes the type information so that empty values are not written.</summary>
@@ -140,7 +143,7 @@ public sealed record ServiceManifest
             {
                 null or false => false,
                 ICollection collection => collection.Count > 0,
-                ServiceRequests requests => !requests.IsEmpty,
+                ICanBeEmpty part => !part.IsEmpty,
                 ResourceLimits limits => limits != new ResourceLimits(),
                 _ => true,
             };
@@ -164,8 +167,14 @@ public sealed record ProvidedContract
     public SortedDictionary<string, PermissionLevel> Permissions { get; init => field = value ?? new(StringComparer.Ordinal); } = new(StringComparer.Ordinal);
 }
 
+/// <summary>A part of a file that is not written when it says nothing.</summary>
+internal interface ICanBeEmpty
+{
+    bool IsEmpty { get; }
+}
+
 /// <summary>What a service asks for.</summary>
-public sealed record ServiceRequests
+public sealed record ServiceRequests : ICanBeEmpty
 {
     /// <summary>Gets the contracts of other services.</summary>
     public ContractRequest[] Contracts { get; init => field = value ?? []; } = [];
@@ -188,7 +197,7 @@ public sealed record ServiceRequests
     /// <summary>Gets whether the service needs a directory that stays over restarts and updates.</summary>
     public bool State { get; init; }
 
-    internal bool IsEmpty => Contracts.Length == 0 && !AllContracts && Devices.Length == 0 && Kernel.Length == 0 && Programs.Length == 0 && Network is null && !State;
+    bool ICanBeEmpty.IsEmpty => Contracts.Length == 0 && !AllContracts && Devices.Length == 0 && Kernel.Length == 0 && Programs.Length == 0 && Network is null && !State;
 }
 
 /// <summary>A contract that a service calls.</summary>

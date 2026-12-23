@@ -1,6 +1,6 @@
 ---
 title: "Services 10: install, update and undo"
-status: draft
+status: in-progress
 created: 2026-12-22
 summary: A service becomes a NuGet package that the machine checks, installs, updates and removes without a reboot. A new image is sent over the network into the other copy of the disk, and stays only when it works and the PC can reach it again.
 ---
@@ -50,6 +50,8 @@ The project of the image says whom it trusts:
 [assembly: ImageKey("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE…")]      // Public key that signs images, ECDSA P-256
 ```
 
+A third one, `[assembly: PackageCertificate("<sha256>")]`, adds a certificate to those of nuget.org that Melody knows: a new one of nuget.org, or the one of the tests. All three reach the machine in `policy.json`, and System gives them to `melody.update`.
+
 | Comes from | Accepted when |
 | :--- | :--- |
 | nuget.org | Its signature is valid, and one of the **signed** names of its owners is trusted |
@@ -69,14 +71,25 @@ With the setting `strict=1`, `melody.update` refuses the PC as well, like a rele
 > [!NOTE]
 > This was tried with four real packages, on Windows and on musl. It takes about 1 ms, one changed bit is refused, and it needs one more assembly, `System.Security.Cryptography.Pkcs` (325 KB). The certificates are published in [this list](https://api.nuget.org/v3-index/repository-signatures/5.0.0/index.json).
 
-**What a package may do.** It requests in `service.json`, as every service. Each right has a level:
+**What a package may do.** It requests in `service.json`, as every service. Each right has a name, which a person accepts, and a level:
 
 | Level | Rights | Result |
 | :--- | :--- | :--- |
-| `Normal` | Contracts, the network without listening, a state directory, up to 256 MiB of memory | Granted |
-| `Sensitive` | Permissions of this level, the device class `gpu`, a port from 1024 | The person who installs must accept it |
-| `Restricted` | Permissions of this level, kernel rights, all other devices, ports below 1024 | Also accepted, and only for an owner trusted with this level |
-| `Development` | Permissions of this level | Only in a development image |
+| `Normal` | Contracts (`melody.time`), the network without listening (`network`), a state directory (`state`), the limits of the first column below | Granted |
+| `Sensitive` | Permissions of this level (`melody.log/read`), the device class `gpu` (`gpu:write`), a port from 1024 (`listen:7000`), the limits of the second column | The person who installs must accept it |
+| `Restricted` | Permissions of this level, and those that their provider does not know. Kernel rights (`kernel:set-time`), all other devices (`input`, `input:write`, `disks`, `display:write`), ports below 1024, programs of the image (`program:mke2fs`), higher limits. The place of a service of the image (`replace:melody.time`), and any other name of the system for the package or a contract (`provide:melody.zone`). | Also accepted, and only for an owner trusted with this level |
+| `Development` | Permissions of this level, and all contracts (`*`) | Only in a development image |
+
+| Limit | `Normal` up to | `Sensitive` up to |
+| :--- | ---: | ---: |
+| `memory:<MiB>` | 256 | 1,024 |
+| `processes:<n>` | 32 | 256 |
+| `cpu:<percent>` | 100 | 400 |
+| `open-files:<n>` | 512 | 4,096 |
+
+- Only the provider of a contract knows the level of a permission, so **System** computes the rights, with `RightLevels`. `melody.update` shows them.
+- An accepted limit includes each lower one, and `input:write` includes `input`. What was accepted for the installed version still counts when both versions have the same source.
+- An owner cannot get more than the image trusts them with, also in a development image. There, a package from the paired PC can have everything.
 
 ### The set of installed packages
 
@@ -85,11 +98,11 @@ With the setting `strict=1`, `melody.update` refuses the PC as well, like a rele
 ├── current                                   "7"
 ├── sets/7.json, 6.json, …                    the last ten
 ├── numbers.json                              package → number of its user. Never used twice.
-└── packages/sample.clock/1.2.0-6b1f0c2a/     service.json, contracts/, app/. Never changed.
+└── packages/sample.clock/1.2.0-<sha256>/     service.json, contracts/, app/. Never changed.
 ```
 
 ```json
-{ "format": 1, "number": 7, "time": "2027-01-14T09:12:00Z", "reason": "install sample.clock 1.2.0",
+{ "format": 1, "number": 7, "previous": 6, "time": "2027-01-14T09:12:00Z", "reason": "install sample.clock 1.2.0",
   "packages": [
     { "id": "sample.clock", "version": "1.2.0", "sha256": "6b1f0c2a…", "user": 1000001,
       "source": "nuget.org/XenoAtom", "accepted": ["listen:7000"] } ] }
@@ -139,16 +152,16 @@ public interface IUpdate
 
     [Idempotent] Task<SystemVersions> GetSystemAsync(CancellationToken cancellationToken = default);   // Both copies, the default, the last trial
     Task<int> InstallImageAsync(ImageFiles image, CancellationToken cancellationToken = default);
-    Task ConfirmImageAsync(CancellationToken cancellationToken = default);
     Task RollBackImageAsync(CancellationToken cancellationToken = default);
+    Task ConfirmAsync(CancellationToken cancellationToken = default);   // The PC reaches the new image, or the machine after an installation that could cut the connection
 
     [Idempotent] IAsyncEnumerable<UpdateState> WatchAsync(int operation, CancellationToken cancellationToken = default);
 }   // Methods that change something: [RequiresPermission("install", PermissionLevel.Restricted)]
 
 public sealed record PackageCheck(string Id, string Version, string? InstalledVersion, string Source, RequestedRight[] Rights, string[] Errors);
-public sealed record RequestedRight(string Name, PermissionLevel Level, string Description);
+public sealed record RequestedRight(string Name, PermissionLevel Level, string Description, bool NeedsAcceptance);
 public sealed record ImageFiles(string ImageJson, string? Signature);   // Its three files are found by their hash
-public sealed record UpdateState(int Id, DeploymentResult Result, string Step, int Percent, string? Error);
+public sealed record UpdateState(int Id, string Title, DeploymentResult Result, string Step, int Percent, bool NeedsConfirmation, string? Error);
 ```
 
 `melody.update` gets each file with `IDevlink.OpenFileAsync` (plan 8). It copies a package into its own directory before it checks it, so nobody can change the file between the check and the installation.
@@ -159,13 +172,17 @@ System offers the other half, granted to `melody.update` only:
 [MelodyContract("melody.packages", 1, Json = typeof(PackagesJson), MaxAttachments = 3)]
 public interface IPackages
 {
-    [Idempotent] Task<string[]> CheckAsync(PackageSet set, CancellationToken cancellationToken = default);   // Errors of the plan
+    [Idempotent] Task<PackagesInfo> GetInfoAsync(CancellationToken cancellationToken = default);   // Whom the image trusts, whether packages run and the disk is there
+    [Idempotent] Task<PackageSetCheck> CheckAsync(PackageSet set, string? package, CancellationToken cancellationToken = default);   // The rights of the package, and the errors of the plan
     IAsyncEnumerable<DeploymentState> ApplyAsync(PackageSet set, CancellationToken cancellationToken = default);
+    [Idempotent] Task DeleteStateAsync(string package, int user, CancellationToken cancellationToken = default);   // Only root can delete the directory of another user
+    [Idempotent] Task<SystemVersions> GetCopiesAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Writes the other copy of the disk and reads it back.</summary>
     IAsyncEnumerable<CopyProgress> WriteOtherCopyAsync(string imageJson, OwnedFd os, OwnedFd kernel, OwnedFd initramfs, CancellationToken cancellationToken = default);
     Task TryOtherCopyAsync(bool waitForPc, CancellationToken cancellationToken = default);   // The order "once", then the restart
-}
+    [Idempotent] Task ConfirmAsync(CancellationToken cancellationToken = default);
+}   // Each method: [RequiresPermission("apply", PermissionLevel.Restricted)]
 
 public sealed record CopyProgress(string Step, int Percent);
 ```
@@ -178,7 +195,7 @@ public sealed record CopyProgress(string Step, int Percent);
 2. `InstallImageAsync` checks the signature of `image.json` with `ImageKey`. In a development image, the paired PC needs none.
 3. `melody.update` passes `image.json` and its three files, opened, to System. `SystemCopies.WriteOtherAsync` (plan 9) writes the other copy from them, reads it back, and compares the hashes. So a file that somebody changes in the meantime does no harm.
 4. System orders the copy once and restarts.
-5. **On trial, System also waits for the PC.** `trial.json` has `"waitForPc": true`, so System reports `ready` to PID 1 only after `ConfirmImageAsync`. The tool calls it as soon as it is connected again.
+5. **On trial, System also waits for the PC.** `trial.json` has `"waitForPc": true`, so System reports `ready` to PID 1 only after `ConfirmAsync`. The tool calls it as soon as it is connected again.
 
 A new image whose network does not work is therefore abandoned like one that crashes: without `ready` within `melody.grace_sec` (90 s), PID 1 restarts with the old copy.
 
@@ -208,11 +225,11 @@ A new image whose network does not work is therefore abandoned like one that cra
 
 ## Steps
 
-- [ ] 1. **Common types:** `IUpdate`, `IPackages`, `PackageSet`, `[TrustedOwner]`, `[ImageKey]`, the table of levels as one function (`RightLevels`), and `[assembly: Grant("melody.update", Uid = 908, Contracts = ["melody.packages", "melody.devlink/files"], MemoryMiB = 256)]` in the targets `headless` and `rescue`. `melody.devlink` is optional for it: a release image has none.
+- [ ] 1. **Common types:** `IUpdate`, `IPackages`, `PackageSet`, `[TrustedOwner]`, `[ImageKey]`, the table of levels as one function (`RightLevels`), and `[assembly: Grant("melody.update", Uid = 908, Contracts = ["melody.packages/apply", "melody.devlink/files"], MemoryMiB = 256)]` in the targets `headless` and `rescue`. `melody.devlink` is optional for it: a release image has none.
 - [ ] 2. **Packages.** `dotnet pack` in `XenoAtom.Melody.Sdk`. `PackageReader` and `NuGetSignature` in `XenoAtom.Melody/Packages/`. The reader refuses `..`, absolute paths, links, two entries with one name, more than 10,000 entries, more than 1 GiB extracted, and an id that differs between `.nuspec` and `service.json`.
 - [ ] 3. **System.** The plan from image and set, packages that replace or are left out, `ApplyAsync` on top of `DeploymentManager`, user ids, `WriteOtherCopyAsync`, `TryOtherCopyAsync`, `ready` after the PC.
 - [ ] 4. **`XenoAtom.Melody.UpdateService`.** Check, extract, sets, and deleting versions that no set names.
-- [ ] 5. **Images.** `commandLine` in `image.json`, a source for `WriteOtherAsync` made of three descriptors, `sign` in the builder, `InstallImageAsync`, `ConfirmImageAsync`, `RollBackImageAsync`.
+- [ ] 5. **Images.** `commandLine` in `image.json`, a source for `WriteOtherAsync` made of three descriptors, `sign` in the builder, `InstallImageAsync`, `ConfirmAsync`, `RollBackImageAsync`.
 - [ ] 6. **Tools:** the commands and the MCP tools.
 - [ ] 7. **Two major versions** in `BootPlanBuilder`, in the broker, and in the sample.
 - [ ] 8. **Documents.** New: `doc/02-services/05-packages-and-updates.md` (package, trust, rights, sets, update of an image, the rule for data). Changed: the guide of plan 4 (packing), `02-boot-and-self-hosting.md`, `04-capabilities-and-security.md`, `readme.md`.
