@@ -28,7 +28,8 @@ internal sealed class VmRun
         RepositoryRoot = FindRepositoryRoot();
         Folder = Path.Combine(RepositoryRoot, "out", "vm-tests");
         TestsFolder = Path.Combine(Folder, "tests");
-        Slots = new SemaphoreSlim(ReadNumber("MELODY_VM_COUNT", 3));
+        // A machine has two processors, and is busy with both of them for only a part of its time.
+        Slots = new SemaphoreSlim(ReadNumber("MELODY_VM_COUNT", Math.Clamp(Environment.ProcessorCount / 5, 3, 6)));
         TimeoutFactor = ReadNumber("MELODY_VM_TIMEOUT_FACTOR", 1);
         Directory.CreateDirectory(Folder);
         _lock = TakeLock(Path.Combine(Folder, ".lock"));
