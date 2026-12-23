@@ -52,8 +52,10 @@ public sealed partial class DisplayTests : VmTest
         IDisplay display = vm.Open<IDisplay>();
         string[] services = [Display, Input, Dashboard, "melody.system"];
         await RetryAsync("a second without a new picture", async cancellationToken => (await display.WaitUntilQuietAsync(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(30), cancellationToken), 0));
-        // In the first half a minute .NET compiles again what System has often used, and that alone can take 1 % of a processor.
-        TimeSpan uptime = (await ReadUsageAsync(vm, Display))[Display].Uptime, calm = TimeSpan.FromSeconds(45);
+        // In the first seconds .NET still compiles again what was often used.
+        Dictionary<string, Usage> early = await ReadUsageAsync(vm, services);
+        foreach (string service in services) TestContext.WriteLine($"After {early[service].Uptime.TotalSeconds:0.0} s: {early[service].Text}");
+        TimeSpan uptime = early[Display].Uptime, calm = TimeSpan.FromSeconds(20);
         if (uptime < calm) await Task.Delay(calm - uptime, TestContext.CancellationToken);
         Dictionary<string, Usage> before = await ReadUsageAsync(vm, services);
         await Task.Delay(TimeSpan.FromSeconds(10), TestContext.CancellationToken);

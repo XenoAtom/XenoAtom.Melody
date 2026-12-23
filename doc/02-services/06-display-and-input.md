@@ -55,16 +55,16 @@ The service `melody.input` (`XenoAtom.Melody.InputService`) reads all keyboards 
 
 ## What They Cost
 
-Measured in QEMU with 1280 x 720 pixels at 75 Hz, where the display copies each image. "Before" is System when it still drew the dashboard and the demo itself.
+Measured in QEMU with 1280 x 720 pixels at 75 Hz, where the display copies each image, for 10 seconds that begin 20 seconds after the kernel or later. "Before" is System when it still drew the dashboard and the demo itself.
 
 | Process | Private memory | Processor while nothing changes |
 | :--- | ---: | ---: |
 | `melody.system`, before | 60 to 69 MiB | It drew all the time |
-| `melody.system` | 23 to 25 MiB | 1.9 to 3.1 % |
-| `melody.display` | 12 MiB | 0.2 to 0.4 % |
-| `melody.input` | 9 MiB | 0 to 0.1 % |
-| `melody.dashboard` | 22 to 26 MiB | 0.9 to 1.4 % |
-| `melody.demo`, while it draws a cube with llvmpipe | 93 to 123 MiB | - |
+| `melody.system` | 21 to 23 MiB | 0.3 to 0.6 % |
+| `melody.display` | 12 to 13 MiB | 0.1 to 0.4 % |
+| `melody.input` | 9 to 10 MiB | 0 to 0.2 % |
+| `melody.dashboard` | 22 to 26 MiB | 0.2 to 0.5 % |
+| `melody.demo`, while it draws a cube with llvmpipe | 93 to 128 MiB | - |
 
 - **Speed:** The demo shows 74 images in a second, each one 20 to 22 ms after it has presented it. A refresh takes 13.3 ms.
 - **Start:** The first picture of an app comes 0.2 s after the display has found the card.
