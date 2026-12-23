@@ -229,8 +229,10 @@ internal sealed class DeviceLink : IDisposable
         Task silence = Task.Delay(s_timeForLastAddress, ended.Token);
         try
         {
-            while (connections.Count > 0)
+            while (true)
             {
+                // An expired attempt is not evidence that the old address belongs to another machine.
+                cancellationToken.ThrowIfCancellationRequested();
                 DeviceSearch.Result found = _search.Current;
                 foreach (IPEndPoint endPoint in found.EndPoints.Where(tried.Add))
                 {
@@ -238,6 +240,8 @@ internal sealed class DeviceLink : IDisposable
                     connections.Add(ConnectAsync(moved, attempt, ended.Token), moved);
                 }
 
+                // A failed last address can precede the first answer from discovery, also for HTTP callers without a retry loop.
+                if (connections.Count == 0 && !found.CanFindMore) return await last.ConfigureAwait(false);
                 Task first = await Task.WhenAny([.. connections.Keys, found.Replaced, silence]).ConfigureAwait(false);
                 if (first is Task<Stream> connection && connections.Remove(connection, out KnownDevice? reached))
                 {
@@ -251,6 +255,7 @@ internal sealed class DeviceLink : IDisposable
                         }
                         return await connection.ConfigureAwait(false);
                     }
+                    await ((Task)connection).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                     _search.Start();
                 }
                 else if (first == silence)
@@ -259,7 +264,6 @@ internal sealed class DeviceLink : IDisposable
                     silence = Task.Delay(Timeout.Infinite, ended.Token);
                 }
             }
-            return await last.ConfigureAwait(false); // Its failure. Those of the other addresses say nothing about the machine.
         }
         finally
         {

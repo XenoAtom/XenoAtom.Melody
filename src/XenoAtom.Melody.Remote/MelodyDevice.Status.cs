@@ -89,18 +89,24 @@ public sealed partial class MelodyDevice
     /// <returns>The status. A machine that does not answer has one too.</returns>
     public async Task<DeviceStatus> GetStatusAsync(CancellationToken cancellationToken = default)
     {
-        string type = Device.Vm is null ? "Machine" : "VM", address = $"{Device.Address}:{Device.Port}";
-        if (!Device.IsPossible) return new DeviceStatus(Name, type, DeviceStatus.OfflineStatus, address, null, null, null, null, null);
+        string type = Device.Vm is null ? "Machine" : "VM";
+        if (!Device.IsPossible) return new DeviceStatus(Name, type, DeviceStatus.OfflineStatus, GetAddress(), null, null, null, null, null);
         try
         {
             DeviceInfo info = await Open<IDevlink>().GetDeviceAsync(cancellationToken).ConfigureAwait(false);
             ServiceStatus[] services = await Open<IServices>().ListAsync(cancellationToken).ConfigureAwait(false);
-            return new DeviceStatus(Name, type, DeviceStatus.OnlineStatus, address, null, info.Version, info.Generation, info.Claim?.Owner,
+            return new DeviceStatus(Name, type, DeviceStatus.OnlineStatus, GetAddress(), null, info.Version, info.Generation, info.Claim?.Owner,
                 [.. services.Where(static service => service.State is ServiceState.Waiting or ServiceState.Backoff or ServiceState.Failed)]);
         }
         catch (JsonRpcException exception)
         {
-            return new DeviceStatus(Name, type, DeviceStatus.NotReachableStatus, address, Explain(exception).Message, null, null, null, null);
+            return new DeviceStatus(Name, type, DeviceStatus.NotReachableStatus, GetAddress(), Explain(exception).Message, null, null, null, null);
+        }
+
+        string GetAddress()
+        {
+            KnownDevice device = Device;
+            return $"{device.Address}:{device.Port}";
         }
     }
 

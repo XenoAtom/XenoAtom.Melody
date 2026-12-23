@@ -21,6 +21,40 @@ public sealed class DeviceFinderTests
     private const string Key = "3f0c6d5bb1f2a4a7c9e8d7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6";
 
     [TestMethod]
+    public async Task Status_ShowsTheAddressWhereTheMachineAnswered()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: new FakeServices(new FakeLog()));
+        using var network = new TestNetwork();
+        network.Say(Find(machine));
+        await using var device = new MelodyDevice(machine.Known with { Port = GetFreePort() }, machine.Key);
+
+        DeviceStatus status = await device.GetStatusAsync();
+
+        Assert.IsTrue(status.IsOnline);
+        Assert.AreEqual($"{machine.Known.Address}:{machine.Known.Port}", status.Address);
+    }
+
+    [TestMethod]
+    public async Task AnHttpRequest_WaitsForTheSearchAfterTheOldAddressFails()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync();
+        using var network = new TestNetwork();
+        using var oldAddress = new TcpListener(IPAddress.Loopback, 0);
+        oldAddress.Start();
+        using var link = new DeviceLink(machine.Known with { Port = ((IPEndPoint)oldAddress.LocalEndpoint).Port }, machine.Key, static () => null, DeviceFinder.Default);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        Task send = link.SendFileAsync(new RemoteFile("a file"u8.ToArray()), timeout.Token);
+        // The old address closes before TLS; discovery has not answered yet.
+        using (Socket connection = await oldAddress.AcceptSocketAsync(timeout.Token)) connection.Shutdown(SocketShutdown.Both);
+        await network.IsAsked.Task.WaitAsync(timeout.Token);
+        network.Say(Find(machine));
+
+        await send;
+        Assert.AreEqual(machine.Known, link.Device);
+    }
+
+    [TestMethod]
     public async Task MachineWithANewAddress_IsFound_AndTheNextProgramKnowsIt()
     {
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: new Echo());
