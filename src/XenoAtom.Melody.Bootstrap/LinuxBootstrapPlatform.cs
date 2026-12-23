@@ -301,11 +301,10 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
     private bool MountStatelessStorage()
     {
-        MountStepResult melody = EarlySystemInit.MountVirtualFs("/melody", "tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev);
-        return FinishStorageMount(melody, static () => CopyDirectorySimple(StageSourceDirectory, "/melody"));
+        return FinishStorageMount(EarlySystemInit.MountVirtualFs("/melody", "tmpfs", MountAttrFlags.NoSuid | MountAttrFlags.NoDev));
     }
 
-    private bool FinishStorageMount(MountStepResult mount, Action populate)
+    private bool FinishStorageMount(MountStepResult mount)
     {
         if (!mount.Succeeded)
         {
@@ -313,17 +312,41 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             return false;
         }
 
+        AddImageContent();
+        return true;
+    }
+
+    // Nothing of the image is copied to /melody: its generation starts from the image, and its apps are only visible in /melody/apps.
+    // So a copy of the system never finds there what another one left.
+    private void AddImageContent()
+    {
         try
         {
-            populate();
-            return true;
+            foreach (string directory in (ReadOnlySpan<string>)["apps", "bin", "config", "shared", "state"]) Directory.CreateDirectory("/melody/" + directory);
+
+            _generationStore.UseImage(ImageMelodyDirectory + "/bin");
+            string apps = ImageMelodyDirectory + "/apps";
+            foreach (string app in Directory.Exists(apps) ? Directory.GetDirectories(apps) : [])
+            {
+                BindImageDirectory(app, Path.Combine(MelodySharedFrameworkInfo.DefaultAppsDirectory, Path.GetFileName(app)));
+            }
+
+            // Last, because this one is outside of /melody.
+            ShowAddedFrameworks();
         }
         catch
         {
-            // A retry must not stack another filesystem over a partially populated /melody.
-            LinuxFs.Umount2(Encoding.UTF8.GetBytes(mount.TargetPath), UmountFlags.Detach).ThrowIfError($"detach {mount.TargetPath}");
+            // A retry must not stack another filesystem over an incomplete /melody.
+            LinuxFs.Umount2("/melody"u8, UmountFlags.Detach).ThrowIfError("detach /melody");
             throw;
         }
+    }
+
+    // A mount and not a link: the image view is hidden from the components.
+    private static void BindImageDirectory(string source, string target)
+    {
+        MountStepResult mount = EarlySystemInit.BindMount(source, target, readOnly: true, recursive: false);
+        if (!mount.Succeeded) throw new LinuxException(mount.Error, $"mount {source} on {target}");
     }
 
     internal static bool HaveSameContent(string first, string second) =>
@@ -442,7 +465,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         bool allowOverwrite,
         CancellationToken cancellationToken)
     {
-        if (!Directory.Exists(StageSourceDirectory))
+        if (!Directory.Exists(ImageMelodyDirectory))
         {
             return (false, "Refusing to install: no OS image is mounted, so there is nothing to install.");
         }
@@ -459,9 +482,9 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             TargetDiskPath = targetDiskPath,
             AllowOverwriteExisting = allowOverwrite,
             MountPoint = "/melody",
-            StageSourceDirectory = StageSourceDirectory,
         }, cancellationToken).ConfigureAwait(false);
 
+        if (result.Succeeded) AddImageContent();
         return (result.Succeeded, result.Message);
     }
 
@@ -471,8 +494,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             fs => _ = _deviceManager.EnsureFileSystemModuleLoaded(fs),
             () => _deviceManager.PollHotplugEvents()));
 
-    // Files that a new /melody starts with: the image keeps them below the filesystem mounted on /melody.
-    private const string StageSourceDirectory = RootFileSystem.ImagePath + "/melody";
+    // What the image has below the filesystem mounted on /melody: its generation and its apps.
+    private const string ImageMelodyDirectory = RootFileSystem.ImagePath + "/melody";
 
     private bool MountOrInstallTargetDisk(BootConfig config)
     {
@@ -507,8 +530,9 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
             InstallerLog.Info($"Checking MelodyData partition '{dataPart}' before first-boot formatting...");
             MelodyInstallResult result = CreateInstaller().FormatExistingDataPartitionAsync(
-                targetDisk, dataPart, mountPoint: "/melody", stageSourceDirectory: StageSourceDirectory).GetAwaiter().GetResult();
-            if (!result.Succeeded) InstallerLog.Error(result.Message);
+                targetDisk, dataPart, mountPoint: "/melody").GetAwaiter().GetResult();
+            if (result.Succeeded) AddImageContent();
+            else InstallerLog.Error(result.Message);
             return result.Succeeded;
         }
 
@@ -612,153 +636,46 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         }
 
         MountStepResult mount = EarlySystemInit.MountBlockDevice(devicePath, "/melody", fsType: "ext4");
-        return FinishStorageMount(mount, PopulatePersistentStorage);
+        return FinishStorageMount(mount);
     }
 
-    private static void SyncSharedFrameworks()
+    // A generation that was added to this image can have a framework of its own in /melody/shared. The folder of the runtime is
+    // read-only, so a small overlay shows it beside those of the image.
+    private static void ShowAddedFrameworks()
     {
         const string name = MelodySharedFrameworkInfo.DefaultFrameworkName;
         string runtime = Path.Combine(MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, name);
         string image = RootFileSystem.ImagePath + runtime;
-        string persistent = Path.Combine(MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, name);
-
-        // Only rollback needs to add names to the read-only runtime. Make its image versions visible
-        // in a small overlay, then use the same mirror and rollback logic as a fresh installation.
-        bool needsOverlay = Directory.Exists(persistent) && Directory.EnumerateDirectories(persistent).Any(dir =>
-            !Path.GetFileName(dir).Contains(".tmp.", StringComparison.Ordinal) &&
-            !Directory.Exists(Path.Combine(image, Path.GetFileName(dir))));
-        if (!needsOverlay)
-        {
-            MelodyInstaller.SyncPersistentSharedFrameworks();
-            return;
-        }
+        string[] added = FindAddedFrameworks(Path.Combine(MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, name), image);
+        if (added.Length == 0) return;
 
         var flags = MountAttrFlags.NoDev | MountAttrFlags.NoSuid | MountAttrFlags.NoExec;
         MountStepResult overlay = EarlySystemInit.MountVirtualFs(runtime, "tmpfs", flags, sizeOption: "size=1m");
         if (!overlay.Succeeded)
         {
-            throw new LinuxException(overlay.Error, $"mount rollback frameworks on {runtime}");
+            throw new LinuxException(overlay.Error, $"mount the added frameworks on {runtime}");
         }
 
         try
         {
-            foreach (string version in Directory.EnumerateDirectories(image))
-            {
-                // A mount and not a link: the image view is hidden from the components that load the framework.
-                MountStepResult mount = EarlySystemInit.BindMount(
-                    version, Path.Combine(runtime, Path.GetFileName(version)), readOnly: true, recursive: false);
-                if (!mount.Succeeded) throw new LinuxException(mount.Error, $"mount framework {version}");
-            }
+            foreach (string version in Directory.GetDirectories(image)) BindImageDirectory(version, Path.Combine(runtime, Path.GetFileName(version)));
+            foreach (string version in added) Directory.CreateSymbolicLink(Path.Combine(runtime, Path.GetFileName(version)), version);
 
-            MelodyInstaller.SyncPersistentSharedFrameworks();
             var attr = new MountAttr { AttrSet = MountAttrFlags.ReadOnly };
-            LinuxFs.MountSetAttr(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(runtime), 0, in attr)
-                .ThrowIfError("seal the rollback framework overlay");
+            LinuxFs.MountSetAttr(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(runtime), 0, in attr).ThrowIfError("seal the added frameworks");
         }
         catch
         {
-            LinuxFs.Umount2(Encoding.UTF8.GetBytes(runtime), UmountFlags.Detach).ThrowIfError("detach the rollback framework overlay");
+            LinuxFs.Umount2(Encoding.UTF8.GetBytes(runtime), UmountFlags.Detach).ThrowIfError("detach the added frameworks");
             throw;
         }
     }
 
-    private void PopulatePersistentStorage()
-    {
-        // Booting a newer image with an existing persistent disk stages the generation of the image as pending, and
-        // keeps the previous confirmed generation for rollback.
-        string imageBin = StageSourceDirectory + "/bin";
-        if (Directory.Exists(imageBin))
-        {
-            var imageStore = new GenerationStore(imageBin);
-            BootRecord imageRecord = imageStore.LoadBootRecord(out bool corrupted);
-            if (!corrupted && !string.IsNullOrWhiteSpace(imageRecord.ConfirmedGenerationId))
-            {
-                StageBootImageUpgradeIfNewer(
-                    _generationStore,
-                    imageRecord.ConfirmedGenerationId,
-                    imageStore.GetGenerationDirectory(imageRecord.ConfirmedGenerationId));
-            }
-        }
-
-        // Ensure any newly bundled apps of the image exist on persistent /melody/apps/.
-        string imageApps = StageSourceDirectory + "/apps";
-        if (Directory.Exists(imageApps))
-        {
-            Directory.CreateDirectory(MelodySharedFrameworkInfo.DefaultAppsDirectory);
-            foreach (string appSrc in Directory.EnumerateDirectories(imageApps))
-            {
-                string appDest = Path.Combine(MelodySharedFrameworkInfo.DefaultAppsDirectory, Path.GetFileName(appSrc));
-                if (!Directory.Exists(appDest))
-                {
-                    CopyDirectorySimple(appSrc, appDest);
-                }
-            }
-        }
-
-        // Mount the rollback overlay last, so a failed copy cannot leave it behind.
-        SyncSharedFrameworks();
-    }
-
-    internal static bool StageBootImageUpgradeIfNewer(
-        GenerationStore persistentStore,
-        string bootGenerationId,
-        string stagedBootGenerationDirectory)
-    {
-        ArgumentNullException.ThrowIfNull(persistentStore);
-        if (string.IsNullOrWhiteSpace(bootGenerationId) || !Directory.Exists(stagedBootGenerationDirectory))
-        {
-            return false;
-        }
-
-        BootRecord persistentRecord = persistentStore.LoadBootRecord(out _);
-        if (string.Equals(persistentRecord.ConfirmedGenerationId, bootGenerationId, StringComparison.Ordinal) ||
-            string.Equals(persistentRecord.PendingGenerationId, bootGenerationId, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        string targetGenDir = persistentStore.GetGenerationDirectory(bootGenerationId);
-        if (Directory.Exists(targetGenDir))
-        {
-            // This generation was already staged on disk previously (e.g. rolled back or superseded);
-            // do not re-arm it as pending on reboot.
-            return false;
-        }
-
-        string tempDest = targetGenDir + ".tmp." + Guid.NewGuid().ToString("N")[..8];
-        try
-        {
-            CopyDirectorySimple(stagedBootGenerationDirectory, tempDest);
-            Directory.Move(tempDest, targetGenDir);
-        }
-        catch
-        {
-            if (Directory.Exists(tempDest))
-            {
-                try { Directory.Delete(tempDest, recursive: true); } catch { }
-            }
-
-            throw;
-        }
-
-        persistentStore.RecordPendingGeneration(bootGenerationId);
-        BootstrapLog.Info($"Staged upgraded prebuilt generation '{bootGenerationId}' as pending (rollback preserved: '{persistentRecord.ConfirmedGenerationId ?? "none"}').");
-        return true;
-    }
-
-    private static void CopyDirectorySimple(string sourceDir, string destDir)
-    {
-        Directory.CreateDirectory(destDir);
-        foreach (string subDir in Directory.EnumerateDirectories(sourceDir))
-        {
-            CopyDirectorySimple(subDir, Path.Combine(destDir, Path.GetFileName(subDir)));
-        }
-
-        foreach (string file in Directory.EnumerateFiles(sourceDir))
-        {
-            File.Copy(file, Path.Combine(destDir, Path.GetFileName(file)), overwrite: true);
-        }
-    }
+    // A version of the image always wins over the same one in /melody/shared.
+    internal static string[] FindAddedFrameworks(string added, string image) =>
+        !Directory.Exists(added) ? [] : [.. Directory.EnumerateDirectories(added).Where(version =>
+            !Path.GetFileName(version).Contains(".tmp.", StringComparison.Ordinal) &&
+            !Directory.Exists(Path.Combine(image, Path.GetFileName(version))))];
 
     /// <inheritdoc />
     public string? ComputeSourceIdentity(BootConfig config)

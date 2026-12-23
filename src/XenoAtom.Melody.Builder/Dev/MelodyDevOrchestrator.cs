@@ -273,11 +273,6 @@ public static class MelodyDevOrchestrator
         UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
         UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
 
-    private static readonly UnixFileMode Mode0644 =
-        UnixFileMode.UserRead | UnixFileMode.UserWrite |
-        UnixFileMode.GroupRead |
-        UnixFileMode.OtherRead;
-
     /// <summary>
     /// Runs the full <c>dev</c> workflow (build and/or launch QEMU with live serial streaming).
     /// </summary>
@@ -1077,7 +1072,7 @@ public static class MelodyDevOrchestrator
     /// <list type="bullet">
     /// <item><c>/usr/dotnet/</c> runtime subset (<c>dotnet</c>, <c>host/</c>, <c>shared/Microsoft.NETCore.App/</c>).</item>
     /// <item>Content-addressed layered shared framework <c>/usr/dotnet/shared/XenoAtom.Melody.App/&lt;ver&gt;/</c>.</item>
-    /// <item>Content-addressed Stage 2 host <c>/melody/bin/gen-&lt;prefix&gt;-&lt;hash8&gt;/</c> with <c>rollForward: Disable</c>, <c>generation-manifest.json</c>, and <c>boot-record.json</c>.</item>
+    /// <item>Content-addressed Stage 2 host <c>/melody/bin/gen-&lt;prefix&gt;-&lt;hash8&gt;/</c> with <c>rollForward: Disable</c> and <c>generation-manifest.json</c>. It is the only one in an image.</item>
     /// <item>Distributed framework-dependent <c>/melody/apps/melody.demo/</c> with <c>melody-app.json</c>.</item>
     /// </list>
     /// </summary>
@@ -1138,7 +1133,6 @@ public static class MelodyDevOrchestrator
             "XenoAtom.Melody.System.dll",
             systemPack,
             sharedFramework);
-        WriteBootRecord(initramfs, generationId);
         logger.Info($"Packed {systemPack.PackedFiles.Count} Stage 2 host file(s) + integrity manifest into {systemPack.GuestDirectory}/.");
 
         var demoAppPack = MelodySharedFrameworkPacker.PackFrameworkDependentModule(
@@ -1236,17 +1230,6 @@ public static class MelodyDevOrchestrator
                string.Equals(relativePath, "shared", StringComparison.Ordinal) ||
                string.Equals(relativePath, "shared/Microsoft.NETCore.App", StringComparison.Ordinal) ||
                relativePath.StartsWith("shared/Microsoft.NETCore.App/", StringComparison.Ordinal);
-    }
-
-    private static void WriteBootRecord(InitramfsBuilder initramfs, string generationId)
-    {
-        var json = "{\n" +
-                   "  \"schemaVersion\": 1,\n" +
-                   $"  \"confirmedGenerationId\": \"{generationId}\",\n" +
-                   "  \"maxAttempts\": 3,\n" +
-                   $"  \"updatedAtUtc\": \"{DateTimeOffset.UtcNow:O}\"\n" +
-                   "}\n";
-        initramfs.AddOrReplaceFile("/melody/bin/boot-record.json", Encoding.UTF8.GetBytes(json), Mode0644);
     }
 
     private static byte[] ReadGuestFile(UnixInMemoryFileSystem fs, string path)

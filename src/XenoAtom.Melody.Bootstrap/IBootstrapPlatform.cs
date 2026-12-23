@@ -105,7 +105,7 @@ public interface IBootstrapPlatform
 
     /// <summary>
     /// Runs the interactive Melody disk installer onto <paramref name="targetDiskPath"/>
-    /// (pure-C# GPT partitioning + pinned <c>mkfs.fat</c>/<c>mke2fs</c> + mount + generation copy).
+    /// (pure-C# GPT partitioning + pinned <c>mkfs.fat</c>/<c>mke2fs</c> + mount).
     /// </summary>
     Task<(bool Succeeded, string Message)> InstallToDiskAsync(string targetDiskPath, bool allowOverwrite, CancellationToken cancellationToken) =>
         Task.FromResult((false, "Disk installation is unavailable on this platform."));

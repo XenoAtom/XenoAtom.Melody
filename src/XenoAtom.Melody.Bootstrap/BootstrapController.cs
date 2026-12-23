@@ -506,8 +506,9 @@ public sealed class BootstrapController
         sb.AppendLine($"Mode: {_config.Mode} (prebuilt={_config.Prebuilt}, dev_channel={_config.DevChannelEnabled}, grace={_config.GraceSeconds}s)");
         sb.AppendLine($"BootRecord corrupted: {corrupted}");
         sb.AppendLine($"Confirmed generation: {record.ConfirmedGenerationId ?? "(none)"} (failures={record.ConfirmedFailures})");
-        sb.AppendLine($"Pending generation:   {record.PendingGenerationId ?? "(none)"} (attempts={record.PendingAttempts}/{record.MaxAttempts})");
+        sb.AppendLine($"Pending generation:   {record.PendingGenerationId ?? "(none)"} (attempts={record.PendingAttempts}/{_generationStore.MaxAttempts})");
         sb.AppendLine($"Previous generation:  {record.PreviousGenerationId ?? "(none)"}");
+        sb.AppendLine($"Image generation:     {_generationStore.ImageGenerationId ?? "(none)"}");
         sb.AppendLine($"Last failure:         {record.LastFailureReason ?? "(none)"}");
         sb.AppendLine($"Reaped orphans:       {TotalReapedChildren}");
         sb.AppendLine($"Hotplug uevents:      {TotalHotplugEvents}");

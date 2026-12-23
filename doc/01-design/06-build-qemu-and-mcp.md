@@ -112,7 +112,7 @@ Upstream QEMU has no uniform official portable bundle across all hosts.[^qemu-do
 
 ## Boot Tests
 
-`XenoAtom.Melody.VmTests` builds an image of the current sources, starts it in QEMU exactly like `dev`, and checks a boot from a blank disk, a power cut, a crash of Stage 2, the rollback of a bad update, and that the log has each message once after all of this. It also runs the tests that need Linux and root on the x86_64 kernel of Melody. All of it is part of `dotnet test`:
+`XenoAtom.Melody.VmTests` builds an image of the current sources, starts it in QEMU exactly like `dev`, and checks a boot from a blank disk, a power cut, a crash of Stage 2, a System that never starts, and that the log has each message once after all of this. It also runs the tests that need Linux and root on the x86_64 kernel of Melody. All of it is part of `dotnet test`:
 
 ```sh
 cd src

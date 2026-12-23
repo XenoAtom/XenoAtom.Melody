@@ -90,9 +90,10 @@ start_copy(first == 'A' ? 'B' : 'A', ",only"); /* the files of the default are m
 | :--- | :--- | :--- |
 | System of an image | Copied to `/melody/bin/gen-<id>`, first as pending | Started from the read-only image. Nothing is copied. |
 | Generations in `/melody/bin` | From images, or compiled on the machine | Only those added to a running image: compiled there, or deployed (plan 8) |
-| `boot-record.json` | One for all images | `boot-record.<generation of the image>.json`. Those of images that no copy contains any more are deleted. |
+| `boot-record.json` | One for all images | `boot-record.<generation of the image>.json`. Those of images that no copy contains any more are deleted. The limit of attempts is that of the command line, and no longer a part of the record. |
+| Apps of an image | Copied once to `/melody/apps`, and never replaced | Mounted read-only from the image on `/melody/apps/<id>`, because an app needs the framework of its image |
 | A generation fails | Back to the previous one, also of an older image | Back to the previous one of this image, at last the one inside the image |
-| The one inside the image fails | | On trial: restart. Otherwise recovery, with the reason. |
+| The one inside the image fails | Recovery | On trial: restart. Otherwise recovery, with the reason. |
 
 `StageBootImageUpgradeIfNewer` is deleted, and so is the copying of the frameworks of an image to `/melody/shared`. `SyncSharedFrameworks` still shows the framework of a generation that was compiled on the machine.
 
@@ -197,7 +198,7 @@ public static LinuxResult Delete(string name, Guid vendor);
 - [x] 1. **The loader**, as above. `tests/test_boot.c` gets a fake `GetVariable` and `SetVariable`, and one case for each line of the first table below.
 - [x] 2. **The disk.** `DiskImageBuilder`, `GptInspectionResult`, `image.json` (`SystemImageInfo`), both callers (`MelodyDevOrchestrator`, `Program.cs`), and their tests.
 - [x] 3. **The harness.** `VmFirmware`, overlays, kept variables, a second disk. First test: `Starts_from_its_own_disk`.
-- [ ] 4. **A generation belongs to its image.** `GenerationStore` gets the id and the folder of the image. Delete what the table names. The test `Goes_back_when_a_new_generation_fails` of plan 1 becomes `A_failing_System_ends_in_recovery`: the console shows the reason.
+- [x] 4. **A generation belongs to its image.** `GenerationStore` gets the id and the folder of the image. Delete what the table names. The test `Goes_back_when_a_new_generation_fails` of plan 1 becomes `A_failing_System_ends_in_recovery`: the console shows the reason.
 - [ ] 5. **PID 1 chooses, tries and confirms.** `BootConfig.Copy`, `ResolveOsImageDevice`, `LeaveTrial`, `ConfirmCurrent`, `trial.json`, `rollback`. `EfiVariables` with a test on Melody's kernel.
 - [ ] 6. **The watchdog.** `XenoAtom.Linux/Devices/Watchdog.cs`, the modules, the loop of PID 1. New values of `melody.test_crash`: `hang` (the loop of PID 1 stops) and `kernel` (a kernel panic after System is ready).
 - [ ] 7. **Writing a copy.** `SystemCopies.WriteOtherAsync`, the source "another disk", the operation `update`. Then the other boot tests.

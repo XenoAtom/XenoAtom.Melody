@@ -475,7 +475,7 @@ public sealed class RuntimeTests
             string gen1Again = GenerationStore.ComputeSourceIdentity(inputs)[..16];
             Assert.AreEqual(gen1, gen1Again);
 
-            var store = new GenerationStore(binDir, defaultMaxAttempts: 2);
+            var store = new GenerationStore(binDir, maxAttempts: 2);
 
             // Empty store -> enter recovery.
             GenerationLaunchDecision emptyDecision = store.SelectGenerationToLaunch(["XenoAtom.Melody.System.dll"]);
@@ -539,6 +539,174 @@ public sealed class RuntimeTests
         {
             Directory.Delete(tempRoot, recursive: true);
         }
+    }
+
+    [TestMethod]
+    [DataRow(1, true)]
+    [DataRow(2, false)]
+    [DataRow(5, false)]
+    public void The_limit_of_attempts_is_that_of_this_boot(int maxAttempts, bool entersRecovery)
+    {
+        string bin = Directory.CreateTempSubdirectory("melody-attempts-").FullName;
+        try
+        {
+            var store = new GenerationStore(bin, maxAttempts);
+            CreateGeneration(bin, "dev-1");
+            // As an earlier boot with the default limit left it.
+            File.WriteAllText(store.BootRecordPath, """{ "schemaVersion": 1, "confirmedGenerationId": "dev-1", "confirmedFailures": 1, "maxAttempts": 3 }""");
+
+            Assert.AreEqual(entersRecovery, store.SelectGenerationToLaunch(RequiredFiles).EnterRecovery);
+
+            store.RecordPendingGeneration("dev-1");
+            for (int attempt = 0; attempt < maxAttempts; attempt++) Assert.IsTrue(store.SelectGenerationToLaunch(RequiredFiles).IsPending);
+            Assert.IsFalse(store.SelectGenerationToLaunch(RequiredFiles).IsPending);
+        }
+        finally
+        {
+            Directory.Delete(bin, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void The_generation_inside_the_image_starts_from_there_and_remains_when_all_others_fail()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-image-").FullName;
+        try
+        {
+            string image = Path.Combine(root, "image"), bin = Path.Combine(root, "bin");
+            string inside = CreateGeneration(image, "os-1");
+            var store = new GenerationStore(bin, maxAttempts: 1);
+            store.UseImage(image);
+
+            GenerationLaunchDecision first = store.SelectGenerationToLaunch(RequiredFiles);
+            Assert.AreEqual("os-1", first.GenerationId);
+            Assert.AreEqual(inside, first.GenerationDirectory);
+            store.ConfirmActiveGeneration("os-1");
+            Assert.IsFalse(Directory.Exists(Path.Combine(bin, "gen-os-1")), "Nothing is copied.");
+
+            // Two generations are added to this image, and both work at first.
+            foreach (string id in new[] { "added-1", "added-2" })
+            {
+                CreateGeneration(bin, id);
+                store.RecordPendingGeneration(id);
+                Assert.AreEqual(id, store.SelectGenerationToLaunch(RequiredFiles).GenerationId);
+                store.ConfirmActiveGeneration(id);
+            }
+
+            foreach (string expected in new[] { "added-1", "os-1" })
+            {
+                store.RecordLaunchFailure(store.LoadBootRecord(out _).ConfirmedGenerationId!, "crashed");
+                GenerationLaunchDecision decision = store.SelectGenerationToLaunch(RequiredFiles);
+                Assert.IsTrue(decision.IsRollback);
+                Assert.AreEqual(expected, decision.GenerationId);
+            }
+
+            store.RecordLaunchFailure("os-1", "The last one crashed too.");
+            GenerationLaunchDecision last = store.SelectGenerationToLaunch(RequiredFiles);
+            Assert.IsTrue(last.EnterRecovery);
+            Assert.AreEqual("The last one crashed too.", last.Reason);
+
+            // A damaged record must not keep a machine from starting.
+            File.WriteAllText(store.BootRecordPath, "{ not valid json !!!");
+            Assert.AreEqual("os-1", store.SelectGenerationToLaunch(RequiredFiles).GenerationId);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void A_rollback_ends_at_the_generation_inside_the_image()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-rollback-").FullName;
+        try
+        {
+            string image = Path.Combine(root, "image"), bin = Path.Combine(root, "bin");
+            CreateGeneration(image, "os-1");
+            CreateGeneration(bin, "added-1");
+            var store = new GenerationStore(bin);
+            store.UseImage(image);
+            // The record names no generation before this one.
+            store.SaveBootRecordAtomic(new BootRecord { ConfirmedGenerationId = "added-1" });
+
+            Assert.IsTrue(store.TryForceRollback(RequiredFiles));
+            Assert.AreEqual("os-1", store.SelectGenerationToLaunch(RequiredFiles).GenerationId);
+            Assert.IsFalse(store.TryForceRollback(RequiredFiles));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void Each_image_has_its_own_record_until_it_is_gone()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-records-").FullName;
+        try
+        {
+            string bin = Path.Combine(root, "bin");
+            GenerationStore[] stores = [.. new[] { "os-1", "os-2", "os-3" }.Select(id =>
+            {
+                string image = Path.Combine(root, "image-" + id);
+                CreateGeneration(image, id);
+                var store = new GenerationStore(bin, maxAttempts: 1);
+                store.UseImage(image);
+                return store;
+            })];
+            CreateGeneration(bin, "added-to-1");
+            CreateGeneration(bin, "added-to-1-and-2");
+            CreateGeneration(bin, "of-nobody");
+            stores[0].SaveBootRecordAtomic(new BootRecord { ConfirmedGenerationId = "added-to-1", PreviousGenerationId = "added-to-1-and-2" });
+            stores[1].SaveBootRecordAtomic(new BootRecord { ConfirmedGenerationId = "os-2", PendingGenerationId = "added-to-1-and-2" });
+
+            // The failure of one image says nothing about another one, and an image never starts what was added to another one.
+            stores[2].RecordLaunchFailure("os-3", "crashed");
+            Assert.IsTrue(stores[2].SelectGenerationToLaunch(RequiredFiles).EnterRecovery);
+            Assert.AreEqual("added-to-1", stores[0].SelectGenerationToLaunch(RequiredFiles).GenerationId);
+
+            stores[2].ForgetOtherImages(["os-2"]);
+
+            CollectionAssert.AreEquivalent(
+                new[] { "boot-record.os-2.json", "boot-record.os-3.json", "gen-added-to-1-and-2", "gen-of-nobody" },
+                Directory.GetFileSystemEntries(bin).Select(Path.GetFileName).ToArray());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void An_image_has_at_most_one_generation()
+    {
+        string image = Directory.CreateTempSubdirectory("melody-image-").FullName;
+        try
+        {
+            var store = new GenerationStore(Path.Combine(image, "bin"));
+            store.UseImage(Path.Combine(image, "missing"));
+            store.UseImage(image);
+            Assert.IsNull(store.ImageGenerationId);
+            Assert.AreEqual("boot-record.json", Path.GetFileName(store.BootRecordPath));
+
+            CreateGeneration(image, "os-1");
+            CreateGeneration(image, "os-2");
+            Assert.ThrowsExactly<InvalidDataException>(() => store.UseImage(image));
+        }
+        finally
+        {
+            Directory.Delete(image, recursive: true);
+        }
+    }
+
+    private static readonly string[] RequiredFiles = ["XenoAtom.Melody.System.dll"];
+
+    private static string CreateGeneration(string root, string id)
+    {
+        string directory = Directory.CreateDirectory(Path.Combine(root, "gen-" + id)).FullName;
+        File.WriteAllText(Path.Combine(directory, RequiredFiles[0]), id);
+        return directory;
     }
 
     [TestMethod]

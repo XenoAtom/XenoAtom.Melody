@@ -81,26 +81,25 @@ public sealed partial class BootTests : VmTest
     }
 
     [TestMethod]
-    public async Task Goes_back_when_a_new_generation_fails()
+    public async Task A_failing_System_ends_in_recovery()
     {
         using var disk = VmDisk.CreateBlank();
-        string good;
-        await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk }))
+        string generation;
+        await using (var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.test_crash=system-start"] }))
         {
-            good = (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value;
+            for (var attempt = 1; attempt <= 3; attempt++) await vm.Console.WaitForAsync("exited before readiness");
+            generation = (await vm.Console.WaitForAsync(FailedGeneration())).Groups[1].Value;
+            await vm.Console.WaitForAsync("melody-recovery> ");
+            Assert.Contains($"Confirmed generation: {generation} (failures=3)", await vm.Console.RunAsync("status"));
         }
 
-        var update = await VmImage.BuildAsync("update");
-        Assert.AreNotEqual(good, update.GenerationId);
-        await using var updated = await MelodyVm.StartAsync(new()
-        {
-            Image = update,
-            Disk = disk,
-            KernelArguments = [$"melody.test_crash=system-start,{update.GenerationId}"],
-        });
-        for (var attempt = 1; attempt <= 3; attempt++) await updated.Console.WaitForAsync("exited before readiness");
-        Assert.AreEqual(good, (await updated.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value);
+        // The limit belongs to a boot, and not to the record of the earlier one.
+        await using var again = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = ["melody.max_attempts=4"] });
+        Assert.AreEqual(generation, (await again.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value);
     }
+
+    [GeneratedRegex("Reason: Generation '([^']+)' exited before readiness")]
+    private static partial Regex FailedGeneration();
 
     [GeneratedRegex("Confirmed active generation '([^']+)'")]
     private static partial Regex ConfirmedGeneration();

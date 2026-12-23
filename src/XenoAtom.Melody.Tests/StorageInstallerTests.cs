@@ -237,7 +237,7 @@ public sealed class StorageInstallerTests
     }
 
     [TestMethod]
-    public async Task MelodyInstaller_DetachesFreshMountWhenSeedingFails()
+    public async Task MelodyInstaller_DetachesFreshMountWhenTheManifestFails()
     {
         string dir = Directory.CreateTempSubdirectory("melody-seed-failure-").FullName;
         try
@@ -247,8 +247,8 @@ public sealed class StorageInstallerTests
             using (var file = File.Create(disk)) file.SetLength(diskSize);
             string tool = Path.Combine(dir, "mkfs");
             File.WriteAllText(tool, "");
-            string stage = Directory.CreateDirectory(Path.Combine(dir, "stage")).FullName;
-            File.WriteAllText(Path.Combine(stage, "bin"), "conflicts with the bin directory");
+            Directory.CreateDirectory(Path.Combine(dir, "melody"));
+            File.WriteAllText(Path.Combine(dir, "melody", "config"), "conflicts with the config directory");
             var platform = new FakeInstallerStoragePlatform(diskSize);
             var installer = new MelodyInstaller(new FakeInstallerCommandRunner(), platform);
 
@@ -256,7 +256,6 @@ public sealed class StorageInstallerTests
             {
                 TargetDiskPath = disk,
                 MountPoint = Path.Combine(dir, "melody"),
-                StageSourceDirectory = stage,
                 Mke2fsPath = tool,
                 MkfsFatPath = tool,
             }));
@@ -267,7 +266,7 @@ public sealed class StorageInstallerTests
     }
 
     [TestMethod]
-    public async Task MelodyInstaller_BlankDisk_WritesGptInvokesFormattersDirectlyAndPopulatesMount()
+    public async Task MelodyInstaller_BlankDisk_WritesGptInvokesFormattersDirectlyAndWritesManifest()
     {
         string tempDir = Directory.CreateTempSubdirectory("melody-inst-ok-").FullName;
         try
@@ -284,18 +283,6 @@ public sealed class StorageInstallerTests
             File.WriteAllText(fakeMke2fs, string.Empty);
             File.WriteAllText(fakeMkfsFat, string.Empty);
 
-            string stageDir = Path.Combine(tempDir, "stage");
-            Directory.CreateDirectory(Path.Combine(stageDir, "bin", "gen-v1"));
-            File.WriteAllText(Path.Combine(stageDir, "bin", "gen-v1", "XenoAtom.Melody.System.dll"), "demo-dll");
-            Directory.CreateDirectory(Path.Combine(stageDir, "apps", "melody.demo"));
-            File.WriteAllText(Path.Combine(stageDir, "apps", "melody.demo", "XenoAtom.Melody.DemoApp.dll"), "demo-app");
-            File.WriteAllText(Path.Combine(stageDir, "apps", "melody.demo", "melody-app.json"), "{}");
-
-            Directory.CreateDirectory(Path.Combine(stageDir, "log"));
-            File.WriteAllText(Path.Combine(stageDir, "log", "system.db"), "live database");
-            File.WriteAllText(Path.Combine(stageDir, "log", "system.db-wal"), "live WAL");
-            Directory.CreateDirectory(Path.Combine(stageDir, "apps", "log"));
-
             string mountDir = Path.Combine(tempDir, "melody");
             var runner = new FakeInstallerCommandRunner();
             var platform = new FakeInstallerStoragePlatform(diskSize);
@@ -306,7 +293,6 @@ public sealed class StorageInstallerTests
                 TargetDiskPath = diskPath,
                 AllowOverwriteExisting = false,
                 MountPoint = mountDir,
-                StageSourceDirectory = stageDir,
                 Mke2fsPath = fakeMke2fs,
                 MkfsFatPath = fakeMkfsFat,
             });
@@ -329,13 +315,8 @@ public sealed class StorageInstallerTests
             CollectionAssert.Contains(runner.Invocations[1].Arguments.ToList(), "MelodyData");
             CollectionAssert.Contains(runner.Invocations[1].Arguments.ToList(), diskPath + "2");
 
-            // Staged payload (/melody/bin + /melody/apps + /melody/shared) + install manifest written to mount
-            Assert.IsTrue(File.Exists(Path.Combine(mountDir, "bin", "gen-v1", "XenoAtom.Melody.System.dll")));
-            Assert.IsTrue(File.Exists(Path.Combine(mountDir, "apps", "melody.demo", "XenoAtom.Melody.DemoApp.dll")));
-            Assert.IsTrue(File.Exists(Path.Combine(mountDir, "apps", "melody.demo", "melody-app.json")));
-            Assert.IsFalse(Directory.Exists(Path.Combine(mountDir, "log")));
-            Assert.IsTrue(Directory.Exists(Path.Combine(mountDir, "apps", "log")));
-            Assert.IsTrue(Directory.Exists(Path.Combine(mountDir, "shared")));
+            // The generation and the apps stay in the image.
+            CollectionAssert.AreEqual(new[] { "config" }, Directory.GetFileSystemEntries(mountDir).Select(Path.GetFileName).ToArray());
             string manifestPath = Path.Combine(mountDir, "config", "install-manifest.json");
             Assert.IsTrue(File.Exists(manifestPath));
             string manifest = File.ReadAllText(manifestPath);
@@ -355,39 +336,6 @@ public sealed class StorageInstallerTests
     }
 
     [TestMethod]
-    public void MelodyInstaller_SyncPersistentSharedFrameworks_PreservesExistingImmutableVersions()
-    {
-        string tempDir = Directory.CreateTempSubdirectory("melody-sync-fw-").FullName;
-        try
-        {
-            string persistentShared = Path.Combine(tempDir, "persistent");
-            string runtime1 = Path.Combine(tempDir, "runtime1");
-            string runtime2 = Path.Combine(tempDir, "runtime2");
-
-            string r1Fw = Path.Combine(runtime1, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-gaaaaaaaa");
-            Directory.CreateDirectory(r1Fw);
-            File.WriteAllText(Path.Combine(r1Fw, "XenoAtom.Melody.dll"), "v1");
-
-            MelodyInstaller.SyncPersistentSharedFrameworks(persistentShared, runtime1);
-            Assert.AreEqual("v1", File.ReadAllText(Path.Combine(persistentShared, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-gaaaaaaaa", "XenoAtom.Melody.dll")));
-
-            string r2Fw = Path.Combine(runtime2, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-gbbbbbbbb");
-            Directory.CreateDirectory(r2Fw);
-            File.WriteAllText(Path.Combine(r2Fw, "XenoAtom.Melody.dll"), "v2");
-
-            MelodyInstaller.SyncPersistentSharedFrameworks(persistentShared, runtime2);
-            // Both versions exist persistently AND runtime2 can reach v1 for rollback!
-            Assert.AreEqual("v1", File.ReadAllText(Path.Combine(persistentShared, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-gaaaaaaaa", "XenoAtom.Melody.dll")));
-            Assert.AreEqual("v2", File.ReadAllText(Path.Combine(persistentShared, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-gbbbbbbbb", "XenoAtom.Melody.dll")));
-            Assert.AreEqual("v1", File.ReadAllText(Path.Combine(runtime2, MelodySharedFrameworkInfo.DefaultFrameworkName, "0.1.0-gaaaaaaaa", "XenoAtom.Melody.dll")));
-        }
-        finally
-        {
-            Directory.Delete(tempDir, recursive: true);
-        }
-    }
-
-    [TestMethod]
     public async Task MelodyInstaller_FormatExistingDataPartition_FormatsBlankAndRefusesNonBlank()
     {
         string tempDir = Directory.CreateTempSubdirectory("melody-inst-part3-").FullName;
@@ -396,11 +344,8 @@ public sealed class StorageInstallerTests
             string diskPath = Path.Combine(tempDir, "vda");
             string part4Path = Path.Combine(tempDir, "vda4");
             string fakeMke2fs = Path.Combine(tempDir, "mke2fs");
-            string stageDir = Path.Combine(tempDir, "stage");
             string mountDir = Path.Combine(tempDir, "mnt");
             File.WriteAllText(fakeMke2fs, string.Empty);
-            Directory.CreateDirectory(Path.Combine(stageDir, "bin", "gen-uefi"));
-            File.WriteAllText(Path.Combine(stageDir, "bin", "gen-uefi", "boot-record.json"), "{}");
 
             // Exercise the real host GPT writer against the Stage 1 reader, not just a file named vda4.
             var disk = DiskImageBuilder.BuildToFile(diskPath, CreateStandaloneDiskOptions());
@@ -425,14 +370,14 @@ public sealed class StorageInstallerTests
 
             var forced = await installer.InstallAsync(new MelodyInstallOptions
             {
-                TargetDiskPath = diskPath, MountPoint = mountDir, StageSourceDirectory = stageDir,
+                TargetDiskPath = diskPath, MountPoint = mountDir,
                 AllowOverwriteExisting = true, Mke2fsPath = fakeMke2fs,
             });
             Assert.IsFalse(forced.Succeeded, "Even a forced whole-disk recovery install must not destroy the copies of the system.");
 
             File.WriteAllBytes(diskPath + "2", new byte[16384]);
             var wrongPartition = await installer.FormatExistingDataPartitionAsync(
-                diskPath, diskPath + "2", mountDir, stageDir, allowOverwrite: true, mke2fsPath: fakeMke2fs);
+                diskPath, diskPath + "2", mountDir, allowOverwrite: true, mke2fsPath: fakeMke2fs);
             Assert.IsFalse(wrongPartition.Succeeded);
             Assert.AreEqual(0, runner.Invocations.Count);
 
@@ -440,7 +385,6 @@ public sealed class StorageInstallerTests
                 diskPath,
                 part4Path,
                 mountDir,
-                stageDir,
                 allowOverwrite: false,
                 mke2fsPath: fakeMke2fs);
 
@@ -450,7 +394,6 @@ public sealed class StorageInstallerTests
             Assert.IsTrue(platform.Mounted);
             Assert.IsTrue(platform.Synced);
             Assert.IsFalse(platform.ReReadCalled, "Must not modify GPT when formatting an existing MelodyData partition.");
-            Assert.IsTrue(File.Exists(Path.Combine(mountDir, "bin", "gen-uefi", "boot-record.json")));
 
             string manifest = File.ReadAllText(Path.Combine(mountDir, "config", "install-manifest.json"));
             StringAssert.Contains(manifest, inspection.DiskGuid!.Value.ToString("D"));
@@ -460,7 +403,7 @@ public sealed class StorageInstallerTests
             // A valid prefix is not enough for a destructive operation: require the declared size.
             File.WriteAllBytes(part4Path, new byte[16384]);
             Assert.IsFalse((await installer.FormatExistingDataPartitionAsync(
-                diskPath, part4Path, mountDir, stageDir, mke2fsPath: fakeMke2fs)).Succeeded);
+                diskPath, part4Path, mountDir, mke2fsPath: fakeMke2fs)).Succeeded);
             Assert.AreEqual(1, runner.Invocations.Count);
 
             // Write ext4 superblock magic (0xEF53 at offset 1024 + 0x38 = 1080) and confirm safety gate refuses overwrite
@@ -475,7 +418,6 @@ public sealed class StorageInstallerTests
                 diskPath,
                 part4Path,
                 mountDir,
-                stageDir,
                 allowOverwrite: false,
                 mke2fsPath: fakeMke2fs);
             Assert.IsFalse(refused.Succeeded);
@@ -497,7 +439,7 @@ public sealed class StorageInstallerTests
             var installer = new MelodyInstaller(runner, new FakeInstallerStoragePlatform(128L << 20));
             var result = await installer.InstallAsync(new MelodyInstallOptions
             {
-                TargetDiskPath = path, Mke2fsPath = path, AllowOverwriteExisting = true, StageSourceDirectory = null,
+                TargetDiskPath = path, Mke2fsPath = path, AllowOverwriteExisting = true,
             });
             Assert.IsFalse(result.Succeeded);
             StringAssert.Contains(result.Message, "130 MiB");
