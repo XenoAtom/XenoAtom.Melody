@@ -4,7 +4,11 @@
 
 using XenoAtom.Melody.Services;
 
-[assembly: Target("headless", "sample.clock", "sample.network")]
+[assembly: Target("headless", "sample.clock", "sample.network", "test.granted", "test.probe")]
 
 [assembly: Grant("sample.clock", Uid = 990, Contracts = ["sample.network"], MemoryMiB = 64)]
 [assembly: Grant("sample.network", Uid = 991, MemoryMiB = 64)]
+
+// Two probes that try the same: the first one has nothing, and the second one everything that a test asks for.
+[assembly: Grant("test.probe", Uid = 992)]
+[assembly: Grant("test.granted", Uid = 993, Contracts = ["melody.services"], Devices = ["input"], KernelRights = [KernelRight.SetTime], ListenPorts = [8080])]

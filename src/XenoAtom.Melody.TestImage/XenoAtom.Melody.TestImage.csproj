@@ -9,6 +9,8 @@
   <ItemGroup>
     <MelodyService Include="..\..\samples\Clock\Clock.Service\Clock.Service.csproj" />
     <MelodyService Include="..\XenoAtom.Melody.SampleNetworkService\XenoAtom.Melody.SampleNetworkService.csproj" />
+    <MelodyService Include="..\XenoAtom.Melody.ProbeService\XenoAtom.Melody.ProbeService.csproj" />
+    <MelodyService Include="..\XenoAtom.Melody.GrantedProbeService\XenoAtom.Melody.GrantedProbeService.csproj" />
   </ItemGroup>
 
   <ItemGroup>
