@@ -22,8 +22,8 @@ namespace XenoAtom.Melody.LogService;
 internal readonly record struct LogTurn(bool HasMore, bool IsImporting, bool HasOpenSources, long WakeAt, long LastId);
 
 /// <summary>
-/// Reads the messages of all sources in turns, and stores them at most once per second, or at once after an error or a few hundred messages. It never waits for a source. Any thread can use it,
-/// but only one at a time.
+/// Reads the messages of all sources in turns, and stores them at most once per second, or at once after an error or a few hundred messages. While somebody follows the log, it stores them after a
+/// tenth of a second. It never waits for a source. Any thread can use it, but only one at a time.
 /// </summary>
 /// <remarks>
 /// A message stays in the socket of its source until it is stored: a turn only peeks at the packets, and removes them after the commit. So a process that ends at any point leaves them to the next
@@ -35,7 +35,7 @@ internal sealed class LogServer : IDisposable
     internal const int MaxMessagesPerTurn = 256;
     // Messages can be much longer than usual. A socket has space for at least 200 KiB.
     private const int MaxBytesPerTurn = 128 * 1024;
-    private const int CommitDelayMs = 1000;
+    private const int CommitDelayMs = 1000, FollowedCommitDelayMs = 100;
     private const int EndTimeoutMs = 1000;
 
     private readonly LogStore _store;
@@ -70,6 +70,11 @@ internal sealed class LogServer : IDisposable
     }
 
     internal LogStore Store => _store;
+
+    /// <summary>Somebody waits for new messages, and gets each one after its commit.</summary>
+    internal bool IsFollowed { get; set; }
+
+    private int CommitDelay => IsFollowed ? FollowedCommitDelayMs : CommitDelayMs;
 
     /// <summary>Adds a source, and takes over its socket.</summary>
     /// <returns><see langword="false"/> if it has this socket already. The new copy is then closed.</returns>
@@ -123,8 +128,7 @@ internal sealed class LogServer : IDisposable
             isFull |= source.Peeked >= MaxMessagesPerTurn || source.PeekedBytes >= MaxBytesPerTurn;
         }
 
-        if (!isWaiting) _commitAt = long.MaxValue;
-        else if (_commitAt == long.MaxValue) _commitAt = now + CommitDelayMs;
+        _commitAt = isWaiting ? Math.Min(_commitAt, now + CommitDelay) : long.MaxValue;
         if (commit || isFull || _store.HasPendingError || now >= _commitAt) Commit();
         RemoveClosedSources();
         return new LogTurn(more, _store.HasImports, _sources.Count > 0, Math.Min(Math.Min(_store.FlushAt, _kernelReader.DueAt), Math.Min(reportAt, _commitAt)), _store.LastId);
@@ -187,7 +191,7 @@ internal sealed class LogServer : IDisposable
         _store.Commit();
         // Also after a failure: the store has counted what it could not write. A socket that nobody empties would lose the next messages without an end.
         foreach (SocketSource source in _sources) source.RemovePeeked();
-        _commitAt = _store.HasPending ? Environment.TickCount64 + CommitDelayMs : long.MaxValue;
+        _commitAt = _store.HasPending ? Environment.TickCount64 + CommitDelay : long.MaxValue;
     }
 
     private void RemoveClosedSources()
