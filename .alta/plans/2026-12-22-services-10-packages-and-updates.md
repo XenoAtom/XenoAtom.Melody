@@ -250,7 +250,7 @@ A helper of the tests writes the same kind of signature with its own certificate
 | `A_power_cut_during_an_installation` | `melody.update:test-stop` holds the change after `extracted`, `stored`, `applied` (System runs the new set) and `named`, and the power goes there: the old set or the new one, never a mix |
 | `Rights_must_be_accepted` | Port 7000 without `accepted` is refused, with the list of rights. Accepted, the service can bind it. |
 | `Packages_survive_a_new_image` | After an update to an image without the services of the tests, the probe package runs. `test.granted`, which needs `sample.clock`, is left out, and `ExplainAsync` says it. |
-| `An_image_is_updated_over_the_network` | `melody update` returns after the confirmation. `melody status` shows B as default. |
+| `An_image_is_updated_over_the_network` | `melody update` returns when B is the default, after the confirmation and the trial: a copy that fails after the confirmation must not look like a success (`A_bad_required_service_brings_back_the_other_copy`). |
 | `An_image_without_network_is_abandoned` | The new image has no `melody.network` (the target `offline` of the test image), and `melody.grace_sec=20`. The old copy is back, and `melody status` shows the failed trial. |
 | `A_release_image_refuses_strangers` | With `strict=1`: an unsigned package, one of another owner, a kernel right for an owner without `Restricted`, and an unsigned image. Without `strict`, a development image takes a package beyond the level of its owner as one from the PC. |
 

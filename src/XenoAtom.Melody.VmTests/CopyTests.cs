@@ -58,8 +58,10 @@ public sealed class CopyTests : VmTest
         VmImage update = await VmImage.BuildAsync("update");
         await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk });
         await vm.Console.WaitForAsync("Confirmed active generation");
-        // The PC confirms the copy before its System is ready, and so before the crash.
-        await vm.UpdateAsync(update, "melody.test_crash=system-ready-always melody.max_attempts=1");
+        // The PC confirms the copy before its System is ready, and so before the crash. Whether the tool still sees B as the default in the second before it does not matter here:
+        // the machine ends at the console of PID 1, and the tool with an error when the machine is gone.
+        Task updating = vm.UpdateAsync(update, "melody.test_crash=system-ready-always melody.max_attempts=1");
+        _ = updating.ContinueWith(static task => task.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
 
         await vm.Console.WaitForAsync("Copy B of the system is the default one from now on.");
         await vm.Console.WaitForAsync(VmConsole.Prompt);
@@ -91,16 +93,13 @@ public sealed class CopyTests : VmTest
             await vm.Console.WaitForAsync("Confirmed active generation");
             ImageUpdate result = await vm.UpdateAsync(update, "melody.grace_sec=50");
             TestContext.WriteLine($"{result.SentFiles} files sent in {result.Send.TotalSeconds:0.0} s, written in {result.Write.TotalSeconds:0.0} s, verified in {result.Verify.TotalSeconds:0.0} s, " +
-                $"restarted in {result.Restart.TotalSeconds:0.0} s, confirmed in {result.Confirm.TotalSeconds:0.0} s: {result.Total.TotalSeconds:0.0} s in all.");
-            Assert.AreEqual(("B", 3), (result.System.Running, result.SentFiles));
-            Assert.IsLessThan(TimeSpan.FromSeconds(60) * VmRun.Current.TimeoutFactor, result.Total);
+                $"restarted in {result.Restart.TotalSeconds:0.0} s, confirmed in {result.Confirm.TotalSeconds:0.0} s, the default after a trial of {result.Trial.TotalSeconds:0.0} s: {result.Total.TotalSeconds:0.0} s in all.");
 
-            // The command returns after the confirmation, and the new copy becomes the default when its System is ready. In any order.
+            // The command returns when the new copy is the default, and its trial is over.
+            Assert.AreEqual(("B", "B", null, 3), (result.System.Running, result.System.Default, result.System.LastTrial, result.SentFiles));
+            Assert.IsLessThan(TimeSpan.FromSeconds(60) * VmRun.Current.TimeoutFactor, result.Total - result.Trial, "From the command to the confirmation.");
             await vm.Console.WaitForAsync("Copy B of the system is on trial.");
             await vm.Console.WaitForAsync(new Regex(@"(?=.*Copy B of the system is the default one from now on\.).*DemoApp verification completed: PASS \(", RegexOptions.Singleline));
-            SystemVersions system = await vm.Device.GetSystemAsync();
-            // A trial that has worked is over.
-            Assert.AreEqual(("B", "B", null), (system.Running, system.Default, system.LastTrial));
             Assert.AreEqual(update.GenerationId, (await vm.Open<IDevlink>().GetDeviceAsync()).Generation);
             StringAssert.Matches(await vm.LogsAsync(), new Regex(@"melody\.grace_sec=50 .*melody\.esp="));
             Assert.Contains("Update of copy B, step 6 of 6", await vm.LogsAsync(-1));

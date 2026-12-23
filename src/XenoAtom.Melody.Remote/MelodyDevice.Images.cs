@@ -17,13 +17,14 @@ namespace XenoAtom.Melody.Remote;
 /// <param name="Verify">The time to read the other copy back.</param>
 /// <param name="Restart">The time from the order to restart until the new copy has answered.</param>
 /// <param name="Confirm">The time to tell the new copy that the PC reaches it.</param>
+/// <param name="Trial">The time from the confirmation until the new copy is the default, because all of it has worked for some time.</param>
 /// <param name="Total">The time of all of it.</param>
-public sealed record ImageUpdate(SystemVersions System, int SentFiles, TimeSpan Send, TimeSpan Write, TimeSpan Verify, TimeSpan Restart, TimeSpan Confirm, TimeSpan Total);
+public sealed record ImageUpdate(SystemVersions System, int SentFiles, TimeSpan Send, TimeSpan Write, TimeSpan Verify, TimeSpan Restart, TimeSpan Confirm, TimeSpan Trial, TimeSpan Total);
 
 public sealed partial class MelodyDevice
 {
-    /// <summary>The step of an image that is before those of <see cref="UpdateSteps"/>, and the one that is after them.</summary>
-    private const string SendingStep = "sending", ConfirmingStep = "confirming";
+    /// <summary>The step of an image that is before those of <see cref="UpdateSteps"/>, and the two that are after them.</summary>
+    private const string SendingStep = "sending", ConfirmingStep = "confirming", TrialStep = "on trial";
 
     /// <summary>Gets how long a machine can be away while it tries another copy. A copy that does not work takes 90 seconds until the machine gives up, and then the old one starts.</summary>
     internal TimeSpan MaxTrial { get; init; } = TimeSpan.FromMinutes(3);
@@ -36,13 +37,13 @@ public sealed partial class MelodyDevice
     public Task<SystemVersions> GetSystemAsync(CancellationToken cancellationToken = default) => AskUpdateAsync(update => update.GetSystemAsync(cancellationToken), cancellationToken);
 
     /// <summary>
-    /// Writes an image into the copy of the system that does not run, restarts the machine with it, and tells the new copy that the PC still reaches it. When the new copy does not work or cannot be
-    /// reached, the machine goes back to the old one by itself.
+    /// Writes an image into the copy of the system that does not run, restarts the machine with it, tells the new copy that the PC still reaches it, and waits until the new copy is the default.
+    /// When the new copy does not work or cannot be reached, the machine goes back to the old one by itself, and this is an error.
     /// </summary>
     /// <param name="folder">The output folder of the builder, with <c>image.json</c> and the three files that it describes.</param>
     /// <param name="onProgress">Is told what happens, or <see langword="null"/>.</param>
     /// <param name="cancellationToken">Stops to wait. The machine goes on, and goes back to the old copy when nobody confirms the new one.</param>
-    /// <returns>The copies after it, and the time of each part. The new copy becomes the default when it has also worked for some time.</returns>
+    /// <returns>The copies after it, with the new copy as the default, and the time of each part.</returns>
     /// <exception cref="MelodyDeviceException">The image is not complete, the machine does not accept it, or the new copy does not work.</exception>
     /// <exception cref="JsonRpcException">The machine does not answer.</exception>
     public async Task<ImageUpdate> InstallImageAsync(string folder, Action<UpdateProgress>? onProgress = null, CancellationToken cancellationToken = default)
@@ -70,15 +71,18 @@ public sealed partial class MelodyDevice
         // Without a last state, the restart was faster than the answer, or only the service has started again.
         if (lastSeen == 0) lastSeen = time.GetTimestamp();
         if (verifying == 0) verifying = lastSeen;
-        (SystemVersions system, long reached) = await ConfirmOtherCopyAsync(before, isOrdered: last is not null, onProgress, cancellationToken).ConfigureAwait(false);
+        (SystemVersions system, long reached, long confirmed) = await ConfirmOtherCopyAsync(before, isOrdered: last is not null, onProgress, cancellationToken).ConfigureAwait(false);
+        long end = time.GetTimestamp();
         return new ImageUpdate(system, sentFiles, time.GetElapsedTime(start, sent), time.GetElapsedTime(sent, verifying), time.GetElapsedTime(verifying, lastSeen), time.GetElapsedTime(lastSeen, reached),
-            time.GetElapsedTime(reached), time.GetElapsedTime(start));
+            time.GetElapsedTime(reached, confirmed), time.GetElapsedTime(confirmed, end), time.GetElapsedTime(start, end));
     }
 
-    /// <summary>Restarts the machine with the other copy of the system, which was the running one before the last update, and tells it that the PC still reaches it.</summary>
+    /// <summary>
+    /// Restarts the machine with the other copy of the system, which was the running one before the last update, tells it that the PC still reaches it, and waits until it is the default.
+    /// </summary>
     /// <param name="onProgress">Is told what happens, or <see langword="null"/>.</param>
     /// <param name="cancellationToken">Stops to wait. The machine goes on, and comes back to the copy of now when nobody confirms the other one.</param>
-    /// <returns>The copies after it. The other copy becomes the default when it has also worked for some time.</returns>
+    /// <returns>The copies after it, with the other copy as the default.</returns>
     /// <exception cref="MelodyDeviceException">The other copy cannot start, or does not work.</exception>
     /// <exception cref="JsonRpcException">The machine does not answer.</exception>
     public async Task<SystemVersions> RollBackImageAsync(Action<UpdateProgress>? onProgress = null, CancellationToken cancellationToken = default)
@@ -130,15 +134,18 @@ public sealed partial class MelodyDevice
         }
     }
 
-    /// <summary>Waits until the other copy of the system runs, and confirms it over the connection that has found it.</summary>
+    /// <summary>
+    /// Waits until the other copy of the system runs, confirms it over the connection that has found it, and waits until its trial is over: a copy that fails after the confirmation, for example
+    /// because a service that its target requires never starts, brings the old copy back.
+    /// </summary>
     /// <param name="before">The copies before the restart.</param>
     /// <param name="isOrdered">Whether it is certain that the machine restarts.</param>
     /// <param name="onProgress">Is told what happens, or <see langword="null"/>.</param>
     /// <param name="cancellationToken">Stops to wait.</param>
-    /// <returns>The copies after it, and when the other copy has answered.</returns>
-    private async Task<(SystemVersions System, long Reached)> ConfirmOtherCopyAsync(SystemVersions before, bool isOrdered, Action<UpdateProgress>? onProgress, CancellationToken cancellationToken)
+    /// <returns>The copies after it, when the other copy has answered, and when it had the confirmation.</returns>
+    private async Task<(SystemVersions System, long Reached, long Confirmed)> ConfirmOtherCopyAsync(SystemVersions before, bool isOrdered, Action<UpdateProgress>? onProgress, CancellationToken cancellationToken)
     {
-        long start = TimeProvider.System.GetTimestamp(), reached = 0;
+        long start = TimeProvider.System.GetTimestamp(), reached = 0, confirmed = 0;
         string problem = "it has not answered yet";
         MelodyDevice? link = null;
         try
@@ -158,11 +165,23 @@ public sealed partial class MelodyDevice
                             reached = TimeProvider.System.GetTimestamp();
                             onProgress?.Invoke(new UpdateProgress(ConfirmingStep, 0));
                         }
-                        await update.ConfirmAsync(cancellationToken).ConfigureAwait(false);
-                        now = await update.GetSystemAsync(cancellationToken).ConfigureAwait(false);
-                        // A confirmation that comes before the copy waits for it has no effect.
-                        if (now.LastTrial is not { HasFailed: false, WaitsForPc: true }) return (now, reached);
-                        problem = $"the copy {now.Running} still waits for the confirmation of this PC";
+                        if (now.Default == now.Running) return (now, reached, confirmed == 0 ? TimeProvider.System.GetTimestamp() : confirmed);
+                        if (now.LastTrial is { HasFailed: false, WaitsForPc: true })
+                        {
+                            // Each time it waits: a confirmation that comes before has no effect, and a System that starts again during the trial waits again. The next look tells what it has done:
+                            // the copy can also fail at once, and the machine go back to the old one.
+                            await update.ConfirmAsync(cancellationToken).ConfigureAwait(false);
+                            problem = $"the copy {now.Running} still waits for the confirmation of this PC";
+                        }
+                        else
+                        {
+                            if (confirmed == 0)
+                            {
+                                confirmed = TimeProvider.System.GetTimestamp();
+                                onProgress?.Invoke(new UpdateProgress(TrialStep, 0));
+                            }
+                            problem = $"the copy {now.Running} is on trial until all of it has worked for some time";
+                        }
                     }
                     else if (now.LastTrial is { HasFailed: true } failed && failed != before.LastTrial)
                     {
@@ -189,7 +208,8 @@ public sealed partial class MelodyDevice
                     throw new MelodyDeviceException($"{Name} has not come back with the other copy of the system within {MaxTrial.TotalMinutes:0.#} minutes: {problem}",
                         $"The machine goes back to the copy {before.Running} by itself when nobody confirms the other one. Try 'melody status --device {Name}' in a minute.{(Device.Vm is null ? "" : $" 'melody vm console --device {Name}' shows what it writes.")}");
                 }
-                await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+                // A trial takes some 30 seconds: a slower look costs less than half a second of its time.
+                await Task.Delay(confirmed == 0 ? 100 : 400, cancellationToken).ConfigureAwait(false);
             }
         }
         finally

@@ -44,6 +44,9 @@ internal sealed class FakeUpdate : IUpdate
     /// <summary>Gets or sets what the machine is after the order to start the other copy. By default the other copy runs, and waits for the PC.</summary>
     internal Func<SystemVersions, SystemVersions> AfterRestart { get; set; } = static system => system with { Running = system.LastTrial!.Copy };
 
+    /// <summary>Gets or sets how the trial ends after the confirmation. By default the new copy works, and becomes the default.</summary>
+    internal Func<SystemVersions, SystemVersions> AfterConfirmation { get; set; } = static system => system with { Default = system.Running, LastTrial = null };
+
     /// <summary>Gets or sets how many confirmations have no effect, because the new copy does not wait for one yet.</summary>
     internal int EarlyConfirmations { get; set; }
 
@@ -106,7 +109,7 @@ internal sealed class FakeUpdate : IUpdate
     {
         Confirming = JsonRpcConnection.Current;
         Confirmed.TrySetResult();
-        if (++Confirmations > EarlyConfirmations && System?.LastTrial is { HasFailed: false } trial) System = System with { LastTrial = trial with { WaitsForPc = false } };
+        if (++Confirmations > EarlyConfirmations && System?.LastTrial is { HasFailed: false } trial) System = AfterConfirmation(System with { LastTrial = trial with { WaitsForPc = false } });
         return Task.CompletedTask;
     }
 

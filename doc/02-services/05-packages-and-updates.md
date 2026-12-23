@@ -64,9 +64,10 @@ sequenceDiagram
 ```
 
 - **Before it sends anything**, the tool compares the three files with `image.json`. `image.json` and `image.sig` go to the machine byte for byte, because the signature covers them.
-- **When copy B does not work**, or the PC does not reach it, the machine goes back to copy A by itself. The tool then ends with an error that names the command for the messages of the failed start. It waits at most 3 minutes for the machine.
-- **When it has worked**, the tool shows both copies, and how long each part took: send, check and write, verify, restart until it answers, confirm, and all of it. Copy B becomes the default [a little later](../01-design/02-boot-and-self-hosting.md#a-copy-on-trial), which `melody status` shows. A reset before that starts copy A.
-- **`melody rollback`** does the same with the copy that is already there. It becomes the default in the same way. Packages and data are not in the copies, so they stay.
+- **The tool waits until copy B is the default**, after [its trial](../01-design/02-boot-and-self-hosting.md#a-copy-on-trial): all of it has to work for 30 seconds after the confirmation.
+- **When copy B does not work**, or the PC does not reach it, the machine goes back to copy A by itself, also after the confirmation, for example when a service that the target requires never starts. The tool then ends with an error that names the command for the messages of the failed start. It waits at most 3 minutes for the machine.
+- **When it has worked**, the tool shows both copies, and how long each part took: send, check and write, verify, restart until it answers, confirm, the trial until it is the default, and all of it.
+- **`melody rollback`** does the same with the copy that is already there. Packages and data are not in the copies, so they stay.
 
 `melody status` on a machine that was not started from a disk with two copies says so, and shows the rest.
 

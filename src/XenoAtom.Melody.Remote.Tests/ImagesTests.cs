@@ -35,8 +35,7 @@ public sealed class ImagesTests
         ImageUpdate result = await machine.Device.InstallImageAsync(folder, OnProgress);
         await _update.Restarted;
 
-        Assert.AreEqual("B", result.System.Running);
-        Assert.IsFalse(result.System.LastTrial!.WaitsForPc);
+        Assert.AreEqual(("B", "B", null), (result.System.Running, result.System.Default, result.System.LastTrial));
         Assert.AreSequenceEqual(["sending", "checking", "writing", "verifying", .. tellsRestart ? ["restarting"] : (string[])[], "confirming"], steps);
         Assert.AreEqual(await File.ReadAllTextAsync(Path.Combine(folder, SystemDiskLayout.ImageInfoFileName)), _update.Image!.ImageJson);
         Assert.AreEqual("c2lnbmF0dXJl\n", _update.Image.Signature);
@@ -44,8 +43,8 @@ public sealed class ImagesTests
         Assert.AreEqual(3, result.SentFiles);
         SystemImageInfo info = SystemImageInfo.Parse(Encoding.UTF8.GetBytes(_update.Image.ImageJson));
         Assert.IsEmpty(await machine.Device.Open<IDevlink>().GetMissingFilesAsync([info.Os.Sha256, info.Kernel.Sha256, info.Initramfs.Sha256]));
-        foreach (TimeSpan time in (TimeSpan[])[result.Send, result.Write, result.Verify, result.Restart, result.Confirm]) Assert.IsGreaterThanOrEqualTo(TimeSpan.Zero, time);
-        Assert.IsLessThan(TimeSpan.FromMilliseconds(1), (result.Total - result.Send - result.Write - result.Verify - result.Restart - result.Confirm).Duration(), "The parts are all of it.");
+        foreach (TimeSpan time in (TimeSpan[])[result.Send, result.Write, result.Verify, result.Restart, result.Confirm, result.Trial]) Assert.IsGreaterThanOrEqualTo(TimeSpan.Zero, time);
+        Assert.IsLessThan(TimeSpan.FromMilliseconds(1), (result.Total - result.Send - result.Write - result.Verify - result.Restart - result.Confirm - result.Trial).Duration(), "The parts are all of it.");
 
         // Back to A. The machine has the files already, and nobody has signed the image.
         File.Delete(Path.Combine(folder, ImageSignature.FileName));
@@ -68,8 +67,7 @@ public sealed class ImagesTests
         await using PairedMachine machine = await StartAsync();
         SystemVersions system = await machine.Device.RollBackImageAsync();
         await _update.Restarted;
-        Assert.AreEqual("B", system.Running);
-        Assert.IsFalse(system.LastTrial!.WaitsForPc);
+        Assert.AreEqual(("B", "B", null), (system.Running, system.Default, system.LastTrial));
         Assert.AreSequenceEqual(["roll back"], _update.Calls);
     }
 
@@ -82,8 +80,40 @@ public sealed class ImagesTests
         _update.EarlyConfirmations = 2;
         SystemVersions system = await machine.Device.RollBackImageAsync();
         await _update.Restarted;
-        Assert.IsFalse(system.LastTrial!.WaitsForPc);
+        Assert.AreEqual(("B", null), (system.Default, system.LastTrial));
         Assert.AreEqual(3, _update.Confirmations);
+    }
+
+    /// <summary>The PC reaches the new copy, and then a service that its target requires never starts, so the machine goes back.</summary>
+    [TestMethod]
+    [Timeout(20_000)]
+    public async Task ACopyThatFailsAfterTheConfirmation_IsAnError()
+    {
+        await using PairedMachine machine = await StartAsync();
+        _update.AfterConfirmation = static system => system with { Running = "A", LastTrial = system.LastTrial! with { HasFailed = true } };
+        MelodyDeviceException exception = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => machine.Device.InstallImageAsync(FakeUpdate.CreateImage(machine.Folder)));
+        await _update.Restarted;
+        Assert.AreEqual("The copy B does not work, or could not be reached in time. test-vm has gone back to the copy A by itself.", exception.Message);
+        Assert.AreEqual(1, _update.Confirmations);
+    }
+
+    [TestMethod]
+    [Timeout(20_000)]
+    public async Task TheTrial_IsAStepOfItsOwn_UntilTheNewCopyIsTheDefault()
+    {
+        await using PairedMachine machine = await StartAsync();
+        // The copy stays on trial after the confirmation, until the PC has said that it waits for the end of it.
+        _update.AfterConfirmation = static system => system;
+        var steps = new List<string>();
+        ImageUpdate update = await machine.Device.InstallImageAsync(FakeUpdate.CreateImage(machine.Folder), progress =>
+        {
+            lock (steps) steps.Add(progress.Step);
+            if (progress.Step == "on trial") _update.System = _update.System! with { Default = _update.System.Running, LastTrial = null };
+        });
+        await _update.Restarted;
+        Assert.AreEqual(("B", "B", null), (update.System.Running, update.System.Default, update.System.LastTrial));
+        lock (steps) CollectionAssert.AreEqual(new[] { "confirming", "on trial" }, steps.Skip(steps.IndexOf("confirming")).ToArray());
+        Assert.AreEqual(1, _update.Confirmations);
     }
 
     [TestMethod]

@@ -23,8 +23,8 @@ public sealed class ImageCommandTests
         (int exitCode, string output, string error) = await ToolHome.RunAsync(["update", folder]);
         Assert.AreEqual(0, exitCode, error);
         Assert.AreEqual("  sending\n  checking\n  writing 50 %\n  verifying\n  restarting 100 %\n  confirming", error);
-        Assert.MatchesRegex(@"^COPY +STATE +VERSION +GENERATION\nA +default +0\.1\.0 +os-1\nB +runs +0\.2\.0 +os-2\nThe copy B is on trial since \S.*\. It becomes the default when everything has worked for a while", output);
-        Assert.MatchesRegex(@"\nPART +SECONDS\nsend 3 of 3 files +\d+\.\d\ncheck and write +\d+\.\d\nverify +\d+\.\d\nrestart until it answers +\d+\.\d\nconfirm +\d+\.\d\ntotal +\d+\.\d$", output);
+        Assert.MatchesRegex(@"^COPY +STATE +VERSION +GENERATION\nA +0\.1\.0 +os-1\nB +runs, default +0\.2\.0 +os-2\n\n", output);
+        Assert.MatchesRegex(@"\nPART +SECONDS\nsend 3 of 3 files +\d+\.\d\ncheck and write +\d+\.\d\nverify +\d+\.\d\nrestart until it answers +\d+\.\d\nconfirm +\d+\.\d\ntrial until it is the default +\d+\.\d\ntotal +\d+\.\d$", output);
         await home.Update.Restarted;
 
         (exitCode, output, _) = await ToolHome.RunAsync(["rollback", "--json"]);
