@@ -72,6 +72,11 @@ public sealed record VmOptions
     public bool ExpectPanic { get; init; }
 
     /// <summary>
+    /// Gets whether the test takes about a minute or more. It then gets a free place before the other tests, so that the run does not end with this test alone.
+    /// </summary>
+    public bool IsLongTest { get; init; }
+
+    /// <summary>
     /// Gets what returns the ports for one attempt to start QEMU.
     /// </summary>
     internal Func<int, int[]> FindPorts { get; init; } = MelodyVm.FindFreePorts;

@@ -78,7 +78,7 @@ public sealed class CopyTests : VmTest
                 WriteFile(esp, GetPath('B', name), new byte[1 << 20]);
         }, loseAllocations: true);
 
-        await using (var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = source }))
+        await using (var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = source, IsLongTest = true }))
         {
             await vm.Console.WaitForAsync("Copy A of the system runs.");
             await vm.Console.WaitForAsync("Confirmed active generation");
@@ -100,7 +100,7 @@ public sealed class CopyTests : VmTest
 
         // The default belongs to the disk, and not to the firmware.
         disk.ForgetFirmware();
-        await using var again = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk });
+        await using var again = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, IsLongTest = true });
         await again.Console.WaitForAsync("Copy B of the system runs.");
         await again.Console.WaitForAsync("Confirmed active generation");
     }
@@ -175,7 +175,7 @@ public sealed class CopyTests : VmTest
         for (var step = 1; step <= stepCount; step++)
         {
             Task update;
-            await using (var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = source, KernelArguments = [$"melody.test_crash=update-{step}"] }))
+            await using (var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = source, KernelArguments = [$"melody.test_crash=update-{step}"], IsLongTest = true }))
             {
                 // Also after the power cut of the step before.
                 await vm.Console.WaitForAsync("Copy A of the system runs.");
@@ -188,7 +188,7 @@ public sealed class CopyTests : VmTest
         }
 
         // The last step was the order for copy B, which is complete.
-        await using var last = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk });
+        await using var last = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, IsLongTest = true });
         await last.Console.WaitForAsync("Copy B of the system is on trial.");
         await last.Console.WaitForAsync("Copy B of the system is the default one from now on.");
     }

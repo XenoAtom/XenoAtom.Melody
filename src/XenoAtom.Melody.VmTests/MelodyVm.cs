@@ -120,7 +120,7 @@ public sealed class MelodyVm : IAsyncDisposable
         options = options with { KernelArguments = [ConfirmSoon, .. options.KernelArguments] };
         if (options.Firmware == VmFirmware.Uefi) await options.Disk!.SetMachineArgumentsAsync(options.KernelArguments);
 
-        await VmRun.Current.Slots.WaitAsync(testFolder.CancellationToken);
+        await VmRun.Current.Slots.WaitAsync(options.IsLongTest, testFolder.CancellationToken);
         try
         {
             var vm = await StartCoreAsync(options, image, testFolder);

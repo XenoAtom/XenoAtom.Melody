@@ -29,7 +29,7 @@ internal sealed class VmRun
         Folder = Path.Combine(RepositoryRoot, "out", "vm-tests");
         TestsFolder = Path.Combine(Folder, "tests");
         // A machine has two processors, and is busy with both of them for only a part of its time.
-        Slots = new SemaphoreSlim(ReadNumber("MELODY_VM_COUNT", Math.Clamp(Environment.ProcessorCount / 5, 3, 6)));
+        Slots = new VmSlots(ReadNumber("MELODY_VM_COUNT", Math.Clamp(Environment.ProcessorCount / 5, 3, 6)));
         TimeoutFactor = ReadNumber("MELODY_VM_TIMEOUT_FACTOR", 1);
         Directory.CreateDirectory(Folder);
         _lock = TakeLock(Path.Combine(Folder, ".lock"));
@@ -64,7 +64,7 @@ internal sealed class VmRun
     /// <summary>
     /// Gets the free places for virtual machines.
     /// </summary>
-    public SemaphoreSlim Slots { get; }
+    public VmSlots Slots { get; }
 
     /// <summary>
     /// Gets by what the limits of the waits and of the build of an image are multiplied.
