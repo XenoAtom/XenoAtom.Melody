@@ -4,6 +4,8 @@
 
 using System.Diagnostics;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 using XenoAtom.Melody.Services.Devlink;
 
@@ -39,6 +41,23 @@ public sealed class MelodyHomeTests
         Assert.IsEmpty(Directory.GetFiles(home, "*.tmp"));
         AssertPrivate(path);
         if (!OperatingSystem.IsWindows()) Assert.AreEqual(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(home));
+    }
+
+    /// <summary>Each connection signs once. In a keychain of macOS, a signature takes 60 ms, one after the other, so that many connections at once took longer than their deadline.</summary>
+    [TestMethod]
+    public void TheKey_SignsFast()
+    {
+        using PcKey created = PcKey.LoadOrCreate(_folder), key = PcKey.LoadOrCreate(_folder);
+        Assert.AreEqual(created.Hash, key.Hash);
+        using ECDsa privateKey = key.Certificate.GetECDsaPrivateKey()!, publicKey = key.Certificate.GetECDsaPublicKey()!;
+        byte[] data = [1, 2, 3], signature = [];
+
+        var clock = Stopwatch.StartNew();
+        for (int i = 0; i < 50; i++) signature = privateKey.SignData(data, HashAlgorithmName.SHA256);
+        clock.Stop();
+
+        Assert.IsTrue(publicKey.VerifyData(data, signature, HashAlgorithmName.SHA256));
+        Assert.IsLessThan(TimeSpan.FromSeconds(1), clock.Elapsed);
     }
 
     [TestMethod]

@@ -202,7 +202,7 @@ public sealed class DevlinkTests : VmTest
                 await tls.CopyToAsync(Stream.Null, cancellationToken);
             }
         }
-        catch (Exception exception) when (exception is IOException or SocketException or AuthenticationException or OperationCanceledException)
+        catch (Exception exception) when (exception is IOException or SocketException or AuthenticationException or OperationCanceledException || IsClosedAfterHandshake(exception))
         {
             // The machine has closed the connection, or the test ends.
         }
@@ -238,10 +238,13 @@ public sealed class DevlinkTests : VmTest
             await stream.WriteAsync("GET / HTTP/1.1\r\nHost: melody\r\n\r\n"u8.ToArray(), timeout.Token);
             for (int count = 1; count > 0 && length < answer.Length; length += count) count = await stream.ReadAsync(answer.AsMemory(length), timeout.Token);
         }
-        catch (Exception exception) when (exception is IOException or AuthenticationException)
+        catch (Exception exception) when (exception is IOException or AuthenticationException || IsClosedAfterHandshake(exception))
         {
             TestContext.WriteLine($"{protocol?.ToString() ?? "HTTP"}, {(key is null ? "no key" : "a key")}: {exception.Message}");
         }
         Assert.DoesNotContain("HTTP", Encoding.ASCII.GetString(answer, 0, length));
     }
+
+    /// <summary>Tells whether the machine has closed the connection just at the end of the handshake. On macOS, .NET throws an exception of an internal type then, with the message "OSStatus -1".</summary>
+    private static bool IsClosedAfterHandshake(Exception exception) => OperatingSystem.IsMacOS() && exception.GetType().Name == "SslException";
 }
