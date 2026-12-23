@@ -105,9 +105,9 @@ public sealed class DisplayServiceTests
         Assert.IsTrue((await two.NextAsync()).Key!.IsRepeat);
 
         // The key goes up when the other one is in front, which never saw it go down. The next key that it gets goes down again.
-        await display.Input.SendAsync(Key(KeyNames.Tab, KeyTab, isDown: true, KeyModifiers.Alt), Key(KeyNames.Tab, KeyTab, isDown: false, KeyModifiers.Alt), down with { Key = down.Key! with { IsRepeat = true } }, up);
+        await display.Input.SendAsync(Key(KeyNames.Tab, KeyTab, isDown: true, KeyModifiers.Alt), Key(KeyNames.Tab, KeyTab, isDown: false, KeyModifiers.Alt));
         Assert.AreEqual(new SurfaceEvent(HasFocus: true), await one.NextAsync());
-        await display.Input.SendAsync(down, up);
+        await display.Input.SendAsync(down with { Key = down.Key! with { IsRepeat = true } }, up, down, up);
         Assert.AreEqual(down.Key, (await one.NextAsync()).Key);
         Assert.AreEqual(up.Key, (await one.NextAsync()).Key);
 
@@ -196,7 +196,7 @@ public sealed class DisplayServiceTests
         await using TestSurface bad = await display.ShowSurfaceAsync(1);
         await display.Card.NextAsync();
         var finished = new TaskCompletionSource();
-        display.WaitUntilFinished = image => image is { User: 1, Number: 2 } ? finished.Task : Task.CompletedTask;
+        display.WaitUntilFinished = (image, dropped) => image is { User: 1, Number: 2 } ? finished.Task.WaitAsync(dropped) : Task.CompletedTask;
         await bad.Surface.PresentAsync(2, null);
         await bad.Surface.PresentAsync(3, null);
         await bad.SettleAsync(display.Input);
@@ -212,6 +212,41 @@ public sealed class DisplayServiceTests
     }
 
     [TestMethod]
+    public async Task AppThatLeaves_WhileItsImageIsNeverFinished_LeavesNothing()
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        await display.Card!.NextAsync();
+        display.WaitUntilFinished = static (image, dropped) => image.Number == 2 ? Task.Delay(Timeout.Infinite, dropped) : Task.CompletedTask;
+        TestSurface app = await display.ShowSurfaceAsync(1);
+        await display.Card.NextAsync();
+        await app.Surface.PresentAsync(2, null);
+        await app.SettleAsync(display.Input);
+        await app.DisposeAsync();
+        Assert.AreEqual((0u, 0), await display.Card.NextAsync());
+        Assert.IsEmpty(await display.OpenForCapture().ListSurfacesAsync());
+    }
+
+    [TestMethod]
+    public async Task ImageThatIsReplaced_WhileItsMemoryIsUsed_IsNoFault()
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        await using TestSurface app = await display.ShowSurfaceAsync(1);
+
+        // The GPU finishes in the same moment, so the display goes on with an image whose memory is closed.
+        display.WaitUntilFinished = static (image, dropped) =>
+        {
+            var finished = new TaskCompletionSource();
+            if (image.Number == 2) dropped.Register(() => finished.SetException(new ObjectDisposedException("The memory")));
+            else finished.SetResult();
+            return finished.Task;
+        };
+        await app.Surface.PresentAsync(2, null);
+        Assert.AreEqual(4, await app.AttachAsync());
+        await app.Surface.PresentAsync(4, null);
+        await app.WaitForAsync(static item => item.Shown?.Image == 4);
+    }
+
+    [TestMethod]
     public async Task WrongCalls_EndOnlyTheirSurface()
     {
         await using TestDisplay display = await TestDisplay.StartAsync();
@@ -219,12 +254,12 @@ public sealed class DisplayServiceTests
         TestSurface bad = await display.ShowSurfaceAsync(1);
         Assert.AreEqual("The surface never had an image 4.", (await bad.PresentWrongAsync(4)).Message);
 
-        display.WaitUntilFinished = static image => image.Number == 2 ? throw new InvalidOperationException("It is no fence.") : Task.CompletedTask;
+        display.WaitUntilFinished = static (image, _) => image.Number == 2 ? throw new InvalidOperationException("It is no fence.") : Task.CompletedTask;
         bad = await display.ShowSurfaceAsync(1);
         Assert.AreEqual("It is no fence.", (await bad.PresentWrongAsync(2)).Message);
 
         // Without this, the image waits for ever, and all later ones behind it.
-        display.WaitUntilFinished = static image => image.Number == 2 ? throw new LinuxException(LinuxError.TooManyOpenFiles) : Task.CompletedTask;
+        display.WaitUntilFinished = static (image, _) => image.Number == 2 ? throw new LinuxException(LinuxError.TooManyOpenFiles) : Task.CompletedTask;
         bad = await display.ShowSurfaceAsync(1);
         Assert.Contains("cannot wait for the image", (await bad.PresentWrongAsync(2)).Message);
 

@@ -27,7 +27,10 @@ internal sealed class TestDisplay : IAsyncDisposable
     internal WrittenFile? LastFile { get; set; }
 
     /// <summary>Gets or sets what says when an image is finished.</summary>
-    internal Func<AppImage, Task> WaitUntilFinished { get; set; } = static _ => Task.CompletedTask;
+    internal Func<AppImage, CancellationToken, Task> WaitUntilFinished { get; set; } = static (_, _) => Task.CompletedTask;
+
+    /// <summary>Gets or sets whether the service has too many open files to create another one.</summary>
+    internal bool HasNoDescriptors { get; set; }
 
     internal FakeInput Input { get; } = new();
 

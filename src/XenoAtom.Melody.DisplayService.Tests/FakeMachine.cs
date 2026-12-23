@@ -26,7 +26,7 @@ internal sealed class FakeMachine(ServiceContext context, TestDisplay test) : Di
 
     internal override BufferInfo Inspect(OwnedFd buffer, ImageMemory memory) => new(1L << 30, FileSeals.Shrink | FileSeals.Grow, (0, 0, (ulong)buffer.DangerousGetRawFd()));
 
-    internal override async ValueTask WaitUntilFinishedAsync(AppImage image, OwnedFd? rendered, CancellationToken cancellationToken) => await test.WaitUntilFinished(image).WaitAsync(cancellationToken);
+    internal override async ValueTask WaitUntilFinishedAsync(AppImage image, OwnedFd? rendered, CancellationToken cancellationToken) => await test.WaitUntilFinished(image, cancellationToken);
 
     internal override Task<DisplayCard?> FindCardAsync(DisplayCard? current, OwnedFd? kept)
     {
@@ -37,6 +37,7 @@ internal sealed class FakeMachine(ServiceContext context, TestDisplay test) : Di
 
     internal override OwnedFd CreateFile(string text)
     {
+        if (test.HasNoDescriptors) throw new LinuxException(LinuxError.TooManyOpenFiles);
         OwnedFd file;
         if (LinuxRuntimeInfo.IsSupportedLinuxTarget)
         {
@@ -77,6 +78,14 @@ internal sealed class FakeCard(ScreenInfo? screen) : DisplayCard
     /// <summary>Gets or sets why the card takes no buffer of a GPU.</summary>
     internal string? Refusal { get; set; }
 
+    /// <summary>Gets or sets why there is no way to the screen for an image, although the card has taken it.</summary>
+    internal string? WhyNoWay { get; set; }
+
+    /// <summary>Gets how many images the card has prepared at the same time.</summary>
+    internal int MostPreparations { get; private set; }
+
+    private int _preparations;
+
     internal bool HasNoPointer { get; init; }
 
     internal bool IsDisposed { get; private set; }
@@ -104,12 +113,19 @@ internal sealed class FakeCard(ScreenInfo? screen) : DisplayCard
 
     internal override Task<ImageFormats> GetFormatsAsync() => Task.FromResult(new ImageFormats("226:128", [], []));
 
-    internal override Task<string?> PrepareAsync(AppImage image) => Task.FromResult(Refusal);
+    internal override async Task<string?> PrepareAsync(AppImage image)
+    {
+        MostPreparations = Math.Max(MostPreparations, ++_preparations);
+        await Task.Yield();
+        _preparations--;
+        return Refusal;
+    }
 
     internal override Task<FramePlan> ShowAsync(AppImage? image, (int X, int Y)? pointer)
     {
         if (pointer is { } position) Pointers.Enqueue(position);
         OnShow?.Invoke(image);
+        if (image is not null && WhyNoWay is { } reason) return Task.FromResult(new FramePlan(FrameWay.None, reason));
         _shown.Writer.TryWrite((image?.User ?? 0, image?.Number ?? 0));
         return Task.FromResult(new FramePlan(FrameWay.Copied, "It is a test."));
     }

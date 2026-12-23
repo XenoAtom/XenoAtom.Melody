@@ -75,10 +75,13 @@ internal sealed class Surface(DisplayService display, int id, ServiceCaller owne
             if (waiting is null) return;
             try
             {
-                await display.WaitUntilFinishedAsync(waiting.Image, rendered, waiting.Dropped);
+                // The connection waits for this call before it ends the surface, so an app that leaves has to end it.
+                using var end = CancellationTokenSource.CreateLinkedTokenSource(waiting.Dropped, cancellationToken);
+                await display.WaitUntilFinishedAsync(waiting.Image, rendered, end.Token);
             }
-            catch (OperationCanceledException) when (waiting.Dropped.IsCancellationRequested)
+            catch (Exception) when (waiting.Dropped.IsCancellationRequested || cancellationToken.IsCancellationRequested)
             {
+                // Nobody wants to see the image anymore. Its memory can be closed already, and then even a good wait fails.
                 return;
             }
             catch (InvalidOperationException exception)
