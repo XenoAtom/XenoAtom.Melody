@@ -202,7 +202,7 @@ public sealed class BootstrapController
 
     private async Task<int> RunCoreAsync(CancellationToken cancellationToken)
     {
-        BootstrapLog.Info(BootEvents.Starting, $"Melody OS Stage 1 PID 1 starting (mode={_config.Mode}, prebuilt={_config.Prebuilt}, grace={_config.GraceSeconds}s, dev_channel={_config.DevChannelEnabled}).");
+        BootstrapLog.Info(BootEvents.Starting, $"Melody OS Stage 1 PID 1 starting (mode={_config.Mode}, prebuilt={_config.Prebuilt}, grace={_config.GraceSeconds}s).");
         while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
         {
             _platform.FeedWatchdog();
@@ -909,7 +909,7 @@ public sealed class BootstrapController
     {
         BootRecord record = _generationStore.LoadBootRecord(out bool corrupted);
         var sb = new StringBuilder();
-        sb.AppendLine($"Mode: {_config.Mode} (prebuilt={_config.Prebuilt}, dev_channel={_config.DevChannelEnabled}, grace={_config.GraceSeconds}s)");
+        sb.AppendLine($"Mode: {_config.Mode} (prebuilt={_config.Prebuilt}, grace={_config.GraceSeconds}s)");
         if (_config.Copy is { } copy) sb.AppendLine($"Copy of the system:   {copy.Letter} ({copy.Reason})");
         sb.AppendLine($"Target:               {_target.Name ?? "normal"} (failures={_imageFailures}/{MaxImageFailures})");
         if (_target.Reason is { } reason) sb.AppendLine($"Reason:               {reason}");

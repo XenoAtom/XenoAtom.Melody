@@ -507,22 +507,20 @@ public sealed class RuntimeTests
     [TestMethod]
     public void BootConfig_ParsesKernelCommandLineFlags()
     {
-        const string cmdline = "console=ttyS0,115200n8 rdinit=/init melody.mode=dev melody.prebuilt=1 melody.grace_sec=45 melody.dev_channel=1 melody.max_attempts=5 melody.root=/dev/vda";
+        const string cmdline = "console=ttyS0,115200n8 rdinit=/init melody.mode=dev melody.prebuilt=1 melody.grace_sec=45 melody.max_attempts=5 melody.root=/dev/vda";
         BootConfig cfg = BootConfig.Parse(cmdline);
 
         Assert.AreEqual(MelodyBootMode.Dev, cfg.Mode);
         Assert.IsTrue(cfg.Prebuilt);
         Assert.AreEqual("ttyS0", cfg.ConsoleDevice);
         Assert.AreEqual(45, cfg.GraceSeconds);
-        Assert.IsTrue(cfg.DevChannelEnabled);
         Assert.AreEqual(5, cfg.MaxAttempts);
         Assert.AreEqual("/dev/vda", cfg.RootDevice);
 
-        // Default config uses Standard mode (prebuilt OS assemblies, no boot-time build) and dev_channel disabled.
+        // Default config uses Standard mode (prebuilt OS assemblies, no boot-time build).
         BootConfig defaults = BootConfig.Parse("console=ttyAMA0 rdinit=/init");
         Assert.AreEqual(MelodyBootMode.Standard, defaults.Mode);
         Assert.IsTrue(defaults.Prebuilt);
-        Assert.IsFalse(defaults.DevChannelEnabled);
         Assert.AreEqual("ttyAMA0", defaults.ConsoleDevice);
         Assert.AreEqual(BootConfig.DefaultGraceSeconds, defaults.GraceSeconds);
 

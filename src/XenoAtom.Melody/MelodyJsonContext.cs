@@ -52,36 +52,6 @@ internal sealed partial class MelodyIndentedJsonContext : JsonSerializerContext
 }
 
 /// <summary>
-/// Source-generated JSON serialization context for the frames of the guest dev channel. PID 1 reads its boot record with the
-/// context above, and a program contains all types of a context that it uses.
-/// </summary>
-[JsonSourceGenerationOptions(
-    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
-    PropertyNameCaseInsensitive = true,
-    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-    WriteIndented = false,
-    UseStringEnumConverter = true)]
-[JsonSerializable(typeof(GuestChannelRequestEnvelope))]
-[JsonSerializable(typeof(GuestChannelResponseEnvelope))]
-[JsonSerializable(typeof(GuestInspectRequestPayload))]
-[JsonSerializable(typeof(GuestInspectResult))]
-[JsonSerializable(typeof(GuestDisplayInfo))]
-[JsonSerializable(typeof(GuestServiceInfo))]
-[JsonSerializable(typeof(GuestLogsRequestPayload))]
-[JsonSerializable(typeof(GuestLogsResult))]
-[JsonSerializable(typeof(GuestSyncRequestPayload))]
-[JsonSerializable(typeof(GuestSyncFileEntry))]
-[JsonSerializable(typeof(GuestSyncResult))]
-[JsonSerializable(typeof(GuestSyncFileAck))]
-[JsonSerializable(typeof(GuestRebuildRequestPayload))]
-[JsonSerializable(typeof(GuestRebuildResult))]
-[JsonSerializable(typeof(GuestUpdateRequestPayload))]
-[JsonSerializable(typeof(GuestUpdateResult))]
-internal sealed partial class GuestChannelJsonContext : JsonSerializerContext
-{
-}
-
-/// <summary>
 /// Source-generated JSON serialization context for the description of an image, and of the trial of a copy.
 /// </summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]

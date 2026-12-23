@@ -62,13 +62,13 @@ public sealed partial class BootTests : VmTest
         await VmRun.Current.Slots.WaitAsync(isLongTest: false, TestContext.CancellationToken);
         try
         {
-            int[] ports = MelodyVm.FindFreePorts(3);
+            int[] ports = MelodyVm.FindFreePorts(2);
             MelodyDevOptions options = VmRun.Current.CreateOptions(Path.GetDirectoryName(image.Files.KernelPath)!);
             options.NoBuild = true;
             options.Network = VmNetwork.None;
             options.ExtraKernelArguments = "melody.confirm_sec=1";
             options.VmStateDirectory = Path.Combine(VmTestFolder.Current.Path, "vm-dev");
-            (options.QmpPort, options.SerialPort, options.DevChannelPort) = (ports[0], ports[1], ports[2]);
+            (options.QmpPort, options.SerialPort) = (ports[0], ports[1]);
 
             using var key = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CancellationToken);
             var lines = new ConcurrentQueue<string>();

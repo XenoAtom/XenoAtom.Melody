@@ -31,7 +31,6 @@ public sealed class QemuProfileBuilderTests
             VmStateDirectory = vmDir,
             QmpPort = 14444,
             SerialPort = 14445,
-            DevChannelPort = 14446,
         });
 
         Assert.AreEqual("whpx", whpxPlan.ResolvedAccelerator);
@@ -42,11 +41,9 @@ public sealed class QemuProfileBuilderTests
         Assert.IsTrue(whpxPlan.Arguments.Contains("virtio-keyboard-pci"));
         Assert.IsTrue(whpxPlan.Arguments.Contains("virtio-tablet-pci"));
         Assert.IsTrue(whpxPlan.Arguments.Contains("virtio-rng-pci,rng=rng0"));
-        Assert.IsTrue(whpxPlan.Arguments.Any(a => a.Contains(QemuProfileBuilder.MelodyDevPortName, StringComparison.Ordinal)));
         Assert.IsTrue(ContainsPair(whpxPlan.Arguments, "-nic", "none"));
         Assert.AreEqual("127.0.0.1:14444", whpxPlan.QmpEndpoint);
         Assert.AreEqual("127.0.0.1:14445", whpxPlan.SerialEndpoint);
-        Assert.AreEqual("127.0.0.1:14446", whpxPlan.DevChannelEndpoint);
 
         // TCG fallback when host acceleration is unavailable
         var tcgPlan = QemuProfileBuilder.Build(new QemuProfileOptions
@@ -97,7 +94,6 @@ public sealed class QemuProfileBuilderTests
         Assert.IsTrue(ContainsPair(hvfPlan.Arguments, "-nic", "none"));
         Assert.IsTrue(hvfPlan.QmpEndpoint.EndsWith("qmp.sock", StringComparison.Ordinal));
         Assert.IsTrue(hvfPlan.SerialEndpoint.EndsWith("serial.sock", StringComparison.Ordinal));
-        Assert.IsTrue(hvfPlan.DevChannelEndpoint!.EndsWith("dev.sock", StringComparison.Ordinal));
 
         // Cross-arch x64 on macOS arm64 must fall back to TCG
         var crossPlan = QemuProfileBuilder.Build(new QemuProfileOptions
@@ -249,14 +245,12 @@ public sealed class QemuProfileBuilderTests
             FirmwareVarsPath = Path.Combine(vmDir, "OVMF_VARS.fd"),
             DiskImagePath = @"C:\out\melody-usb-x86_64.img",
             AttachDiskAsUsb = true,
-            EnableDevChannel = false,
             VmStateDirectory = vmDir,
         });
 
         Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "qemu-xhci,id=xhci"));
         Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "usb-storage,bus=xhci.0,drive=disk0,bootindex=1"));
         Assert.IsFalse(plan.Arguments.Any(a => a.StartsWith("virtio-blk-pci", StringComparison.Ordinal)));
-        Assert.IsNull(plan.DevChannelEndpoint);
     }
 
     [TestMethod]

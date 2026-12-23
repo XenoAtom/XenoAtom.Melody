@@ -100,13 +100,13 @@ The builder generates a typed argument vector, not one “universal” command:
 | :--- | :--- |
 | Machine/CPU | x64 `q35` versus arm64 `virt`; accelerator-compatible CPU with the features of x86-64-v3, for which the libraries of .NET 11 are compiled; TCG fallback |
 | Boot | Correct kernel format, initramfs compression, `rdinit=/init`, [`panic=10 watchdog.stop_on_reboot=0 printk.devkmsg=on log_buf_len=2M module.sig_enforce=1`](02-boot-and-self-hosting.md#failures-of-pid-1); `ttyS0` on the x64 profile versus the actual arm64 UART (commonly `ttyAMA0`) |
-| Devices | virtio block, one selected GPU, keyboard/tablet, virtio-serial, virtio-rng; verify guest modules before launch |
+| Devices | virtio block, one selected GPU, keyboard/tablet, virtio-rng; verify guest modules before launch |
 | State | Read-only substrate where applicable; private writable data/firmware state per VM; no shared writable image between runs |
 | Network | [One `virtio-net` card](#network-of-a-vm), or `-nic none` |
-| Control | Private QMP endpoint (`-object monitor-qmp` when probed via `qemu -object help` on QEMU 11.2+, falling back to `-mon chardev=qmp0,mode=control` on QEMU 8–10), serial transport and guest channel; unique addresses, bounded logs, teardown on failure |
+| Control | Private QMP endpoint (`-object monitor-qmp` when probed via `qemu -object help` on QEMU 11.2+, falling back to `-mon chardev=qmp0,mode=control` on QEMU 8–10), and serial transport; unique addresses, bounded logs, teardown on failure |
 | Display | Tested windowed/headless backend; software scanout screenshot test first |
 
-Use virtio-serial for portable sync; 9p/virtiofs are optional. Require TCG correctness; measure fast-cycle timing.
+Require TCG correctness; measure fast-cycle timing.
 
 ### Network of a VM
 
@@ -127,7 +127,7 @@ QEMU is the DHCP server, the router and the name server of a small network of it
 
 - **Name:** `melody-vm`. While another running VM has it, the next one is `melody-vm-2`, and so on. `dev --name <name>` chooses another one, and fails when another machine uses it. The name belongs to `dev` from the moment it starts the VM, so two of them at the same time get two names. Two VMs cannot run in the same folder.
 - **The key** stays the same as long as the VM keeps its folder and its name.
-- **Its end:** Ctrl+C presses the power button of the VM and waits at most 20 seconds until all services have ended and the machine is off. A second Ctrl+C cuts the power at once, and so does closing the window of QEMU.
+- **Its end:** Ctrl+C presses the power button of the VM and waits at most 20 seconds until all services have ended and the machine is off. A second Ctrl+C cuts the power at once, and so does closing the window of QEMU. With `--persistent`, a power cut before the system has worked for 30 seconds counts as a [failed boot](02-boot-and-self-hosting.md#failures-of-pid-1): after three in a row, the VM starts the rescue mode.
 - **After its end**, the VM stays in the list, and `melody vm start` starts it again as `dev` did.
 - **Not paired:** a VM with `--network none`, whose `melody.devlink` listens nowhere, and one in standard mode, whose image does not have this service.
 
@@ -210,8 +210,6 @@ string status = await again.Console.RunAsync("status");
 - **Answers:** A tool gives the same data as the command with `--json`. A tool that changes something also gives the messages that it has caused, and an error names the tool that helps. Each answer says that its texts come from the machine, so that an agent does not take a message of a service for an instruction.
 - **Text of `screen_type`:** The keys are those of a US keyboard. It is no way to enter any Unicode text.
 - **Pictures:** Qualify `screendump` for each display/headless backend; success alone is not proof of scanout.[^qmp] Test changing pixels/input and distinguish guest readback from display capture.
-
-The development channel, a virtio-serial port with a protocol of its own, stays for the sources of `melody.mode=selfhost` until they have a contract. It gives full control over the machine, only a development image opens it, and no tool of the PC uses it any more.
 
 ## Milestones and Acceptance Gates
 

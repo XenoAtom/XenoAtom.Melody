@@ -93,7 +93,7 @@ public sealed class DevMachineTests
         Assert.AreEqual("melody-vm-2", DevMachine.Pair(null, Path.Combine(folder, "vm"), store, key).Name);
     });
 
-    private static QemuLaunchPlan CreatePlan(string folder) => new("qemu", ["-m", "2048M"], "tcg", folder, "127.0.0.1:4444", "127.0.0.1:4445", null, "serial.log");
+    private static QemuLaunchPlan CreatePlan(string folder) => new("qemu", ["-m", "2048M"], "tcg", folder, "127.0.0.1:4444", "127.0.0.1:4445", "serial.log");
 
     private static void WithMachines(Action<string, DeviceStore, PcKey> test)
     {

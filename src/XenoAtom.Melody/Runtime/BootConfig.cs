@@ -14,7 +14,7 @@ public enum MelodyBootMode
     /// <summary>Standard production boot mode: launches prebuilt OS runtime generations directly without boot-time compilation.</summary>
     Standard = 0,
 
-    /// <summary>Developer mode: launches prebuilt OS generations with optional host dev-channel diagnostics when configured.</summary>
+    /// <summary>Developer mode: launches prebuilt OS generations, and is what <c>melody-builder dev</c> asks for.</summary>
     Dev = 1,
 
     /// <summary>Optional opt-in self-hosting mode (<c>melody.mode=selfhost</c>): compiles managed OS sources when an SDK and source tree are present.</summary>
@@ -78,7 +78,6 @@ public sealed class BootConfig
         bool? prebuilt = null,
         string? consoleDevice = null,
         int graceSeconds = DefaultGraceSeconds,
-        bool devChannelEnabled = false,
         int maxAttempts = DefaultMaxAttempts,
         string? rootDevice = null,
         IReadOnlyDictionary<string, string>? rawParameters = null,
@@ -101,7 +100,6 @@ public sealed class BootConfig
         ConsoleDevice = string.IsNullOrWhiteSpace(consoleDevice) ? null : consoleDevice;
         GraceSeconds = Math.Clamp(graceSeconds, MinGraceSeconds, MaxGraceSeconds);
         ConfirmPeriod = TimeSpan.FromSeconds(Math.Clamp(confirmSeconds, 0, GraceSeconds / 2));
-        DevChannelEnabled = devChannelEnabled;
         MaxAttempts = Math.Clamp(maxAttempts, 1, 10);
         RootDevice = string.IsNullOrWhiteSpace(rootDevice) ? null : rootDevice;
         InstallTarget = string.IsNullOrWhiteSpace(installTarget) ? null : installTarget;
@@ -151,13 +149,6 @@ public sealed class BootConfig
     /// (<c>melody.confirm_sec=</c>). It is part of <see cref="GracePeriod"/>, and at most half of it: Stage 2 also needs time to start.
     /// </summary>
     public TimeSpan ConfirmPeriod { get; }
-
-    /// <summary>
-    /// Gets a value indicating whether the admin-equivalent virtio-serial dev channel
-    /// (<c>guest_sync</c> and <c>guest_rebuild</c>) is explicitly enabled (<c>melody.dev_channel=1</c>).
-    /// Always <see langword="false"/> unless explicitly opted in.
-    /// </summary>
-    public bool DevChannelEnabled { get; private set; }
 
     /// <summary>Gets the maximum launch attempts for a pending generation before automatic rollback (<c>melody.max_attempts=</c>).</summary>
     public int MaxAttempts { get; }
@@ -251,16 +242,14 @@ public sealed class BootConfig
         !name.Equals("localhost", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Creates a copy with another mode and development channel. The rest stays as it is.
+    /// Creates a copy with another mode. The rest stays as it is.
     /// </summary>
     /// <param name="mode">The boot mode. It decides about <see cref="Prebuilt"/> unless the command line does.</param>
-    /// <param name="devChannelEnabled">Whether the development channel is on.</param>
     /// <returns>The copy.</returns>
-    public BootConfig With(MelodyBootMode mode, bool devChannelEnabled)
+    public BootConfig With(MelodyBootMode mode)
     {
         var copy = (BootConfig)MemberwiseClone();
         copy.Mode = mode;
-        copy.DevChannelEnabled = devChannelEnabled;
         if (!_rawParameters.ContainsKey("melody.prebuilt")) copy.Prebuilt = mode != MelodyBootMode.SelfHost;
         return copy;
     }
@@ -309,7 +298,6 @@ public sealed class BootConfig
         string? melodyConsole = null;
         string? kernelConsole = null;
         int graceSec = DefaultGraceSeconds;
-        bool devChannel = false;
         int maxAttempts = DefaultMaxAttempts;
         string? rootDevice = null;
         string? installTarget = null;
@@ -402,10 +390,6 @@ public sealed class BootConfig
                         confirmSec = parsedConfirm;
                     }
 
-                    break;
-
-                case "melody.dev_channel":
-                    devChannel = ParseBoolFlag(value);
                     break;
 
                 case "melody.max_attempts":
@@ -504,7 +488,6 @@ public sealed class BootConfig
             prebuilt: prebuiltExplicit,
             consoleDevice: melodyConsole ?? kernelConsole,
             graceSeconds: graceSec,
-            devChannelEnabled: devChannel,
             maxAttempts: maxAttempts,
             rootDevice: rootDevice,
             rawParameters: raw,

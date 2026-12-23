@@ -64,11 +64,8 @@ public static class Program
                 RunStartupVerification = true,
                 ShowDemoApp = true,
                 LogLandlockDenials = true,
-                ExitOnRebuildRequest = true,
                 RebuildExecutor = compiler is null ? null : compiler.CompileAsync,
                 OnReady = () => services.SetHostReady(),
-                LogQuery = (boot, warningsOnly, count, cancellationToken) => services.ReadLogAsync(boot, warningsOnly, count, cancellationToken),
-
             })
             : new MaintenanceHost(target, Console.Out, (disk, cancellationToken) => services.CreateSetup(bootConfig).RunAsync(disk, cancellationToken), PowerButton.WaitAsync);
         using PosixSignalRegistration? sigTerm = TryRegisterSignal(PosixSignal.SIGTERM, () => host.RequestShutdown());

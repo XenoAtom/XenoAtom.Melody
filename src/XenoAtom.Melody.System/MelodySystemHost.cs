@@ -4,7 +4,6 @@
 
 using System.Collections.Concurrent;
 using System.Globalization;
-using System.Text.Json;
 using XenoAtom.Linux;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Capabilities;
@@ -36,15 +35,6 @@ public sealed class MelodySystemHostOptions
     /// <summary>Gets or sets the supervisor-owned policy catalog path (defaults to <c>/melody/config/policy.json</c>).</summary>
     public string? PolicyFilePath { get; set; } = DefaultPolicyFactory.DefaultPolicyPath;
 
-    /// <summary>Gets or sets the guest source tree root directory for <c>guest_sync</c> (defaults to <c>/melody/src</c>).</summary>
-    public string SourceRootDirectory { get; set; } = "/melody/src";
-
-    /// <summary>Gets or sets the Linux virtio-serial device path for <see cref="GuestDevChannelHost"/>.</summary>
-    public string DevChannelDevicePath { get; set; } = GuestDevChannelHostOptions.DefaultVirtioPortPath;
-
-    /// <summary>Gets or sets an optional injected dev-channel stream (used for host integration testing).</summary>
-    public Stream? DevChannelStream { get; set; }
-
     /// <summary>Gets or sets display swapchain creation options.</summary>
     public DisplaySwapchainOptions? SwapchainOptions { get; set; }
 
@@ -59,9 +49,6 @@ public sealed class MelodySystemHostOptions
 
     /// <summary>Gets or sets whether to automatically run startup SDK self-test and confined demo verification in the background.</summary>
     public bool RunStartupVerification { get; set; }
-
-    /// <summary>Gets or sets whether the REBUILD button and <c>guest_rebuild(restartAfterBuild: true)</c> also start the new generation.</summary>
-    public bool ExitOnRebuildRequest { get; set; } = true;
 
     /// <summary>Gets or sets the target interval between render/input loop frames (default 33 ms / ~30 FPS).</summary>
     public TimeSpan FrameInterval { get; set; } = TimeSpan.FromMilliseconds(33);
@@ -79,23 +66,15 @@ public sealed class MelodySystemHostOptions
     public bool ShowDemoApp { get; set; }
 
     /// <summary>
-    /// Gets or sets how <c>guest_logs</c> gets the messages of a boot: the boot (0 for this one, -1 for the one before), whether to leave
-    /// out the messages below a warning, and the maximum number of messages.
-    /// </summary>
-    public Func<int, bool, int, CancellationToken, Task<string>>? LogQuery { get; set; }
-
-    /// <summary>
     /// Gets or sets how the REBUILD button compiles System. After a success, the host ends with <see cref="SystemEnd.Restart"/>, and <see cref="MelodySystemHost.NextGeneration"/> is the result.
     /// </summary>
     public Func<CancellationToken, Task<RebuildResult>>? RebuildExecutor { get; set; }
-
 }
 
 /// <summary>
 /// Stage 2 CoreCLR Melody OS host orchestrating the <see cref="CapabilityBroker"/>, display swapchain
 /// (<see cref="DisplaySwapchainFactory"/> + <see cref="MelodyDiagnosticRenderer"/>), input hotplug
-/// (<see cref="UeventMonitor"/> + <see cref="InputManager"/>),
-/// <see cref="GuestDevChannelHost"/> telemetry/sync/rebuild server, <see cref="DotNetSelfTestService"/>,
+/// (<see cref="UeventMonitor"/> + <see cref="InputManager"/>), <see cref="DotNetSelfTestService"/>,
 /// confined <see cref="DemoAppLauncher"/>, and deterministic teardown (stopping children and dropping DRM master).
 /// </summary>
 public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposable
@@ -106,7 +85,6 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
     private const ushort KeyF5 = 63;
 
     private readonly MelodySystemHostOptions _options;
-    private static readonly Logger DevChannelLog = LogManager.GetLogger("dev-channel");
     private static readonly Logger DisplayLog = LogManager.GetLogger("display");
     private static readonly Logger InputLog = LogManager.GetLogger("input");
     private static readonly Logger LandlockLog = LogManager.GetLogger("landlock");
@@ -123,7 +101,6 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
     private readonly CompositorSurfaceTable _surfaceTable;
     private readonly DotNetSelfTestService _selfTestService;
     private readonly DemoAppLauncher _demoAppLauncher;
-    private readonly GuestDevChannelHost _devChannelHost;
 
     private MelodyDiagnosticRenderer? _renderer;
     private InputManager? _inputManager;
@@ -146,12 +123,8 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
     // What the REBUILD button does now, for the dashboard.
     private string? _rebuildStatus;
     private Task? _rebuild;
-    private int _devChannelActive;
 
     private CancellationTokenSource? _loopCts;
-    private CancellationTokenSource? _devChannelCts;
-    private FlushTrackingStream? _activeDevChannelStream;
-    private Task? _devChannelTask;
     private Task<DotNetSelfTestResult>? _backgroundSelfTestTask;
     private Task<DemoAppRunResult>? _backgroundDemoTask;
     private readonly CancellationTokenSource _lifetimeCts = new();
@@ -177,19 +150,6 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
         _surfaceTable = new CompositorSurfaceTable();
         _selfTestService = _options.SelfTestService ?? new DotNetSelfTestService(broker: _broker);
         _demoAppLauncher = new DemoAppLauncher(_broker, _supervisor, _surfaceTable, _options.DemoAppOptions);
-
-        _devChannelHost = new GuestDevChannelHost(
-            new GuestDevChannelHostOptions
-            {
-                DevChannelEnabled = _bootConfig.DevChannelEnabled,
-                SourceRootDirectory = _options.SourceRootDirectory,
-                VirtioPortPath = _options.DevChannelDevicePath,
-                InspectHandler = HandleGuestInspectAsync,
-                LogsHandler = _options.LogQuery is { } query
-                    ? async (boot, warningsOnly, count, cancellationToken) => new GuestLogsResult(await query(boot, warningsOnly, count, cancellationToken).ConfigureAwait(false))
-                    : null,
-                RebuildHandler = HandleGuestRebuildAsync,
-            });
     }
 
     /// <summary>Gets the resolved boot configuration.</summary>
@@ -203,9 +163,6 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
 
     /// <summary>Gets the active <see cref="CompositorSurfaceTable"/>.</summary>
     public CompositorSurfaceTable SurfaceTable => _surfaceTable;
-
-    /// <summary>Gets the <see cref="GuestDevChannelHost"/> serving <c>inspect</c>, <c>logs</c>, <c>sync</c>, and <c>rebuild</c>.</summary>
-    public GuestDevChannelHost DevChannelHost => _devChannelHost;
 
     /// <summary>Gets the active <see cref="MelodyDiagnosticRenderer"/> after initialization.</summary>
     public MelodyDiagnosticRenderer? Renderer => _renderer;
@@ -305,7 +262,7 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
             return;
         }
 
-        Log.Info($"Melody OS Stage 2 starting (generation='{_generationId}', mode={_bootConfig.Mode}, dev_channel={_bootConfig.DevChannelEnabled}).");
+        Log.Info($"Melody OS Stage 2 starting (generation='{_generationId}', mode={_bootConfig.Mode}).");
 
         // 1. Probe kernel features.
         _kernelFeatures = KernelFeatureProbe.Probe();
@@ -437,9 +394,7 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
     private async Task<SystemEnd> RunCoreAsync(CancellationToken cancellationToken)
     {
         using var loopCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeCts.Token);
-        using var devChannelCts = new CancellationTokenSource();
         _loopCts = loopCts;
-        _devChannelCts = devChannelCts;
 
         try
         {
@@ -449,8 +404,6 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
                 loopCts.Token.ThrowIfCancellationRequested();
                 InitializeCore(loopCts.Token);
             }
-            // Start GuestDevChannelHost if an injected stream is provided OR dev_channel=1 on Linux.
-            StartDevChannelIfConfigured(devChannelCts.Token);
 
             // Optionally launch non-blocking startup verification checks (optional SDK self-test & confined DemoApp).
             if (_options.RunStartupVerification)
@@ -526,7 +479,6 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
         {
             await EnsureTeardownAsync().ConfigureAwait(false);
             _loopCts = null;
-            _devChannelCts = null;
         }
 
         return _end;
@@ -630,89 +582,6 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
                     using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeCts.Token);
                     return await TriggerDemoAppCoreAsync(linked.Token).ConfigureAwait(false);
                 });
-        }
-    }
-
-    /// <summary>
-    /// Builds a live <see cref="GuestInspectResult"/> snapshot matching <c>MelodyGuestChannelClient</c>.
-    /// </summary>
-    public GuestInspectResult BuildInspectSnapshot(bool includeUiTree)
-    {
-        lock (_stateLock)
-        {
-            GuestDisplayInfo? displayInfo = null;
-            JsonElement? uiTree = null;
-
-            if (_renderer is not null)
-            {
-                DisplayMetrics m = _renderer.Swapchain.Metrics;
-                displayInfo = new GuestDisplayInfo(m.Width, m.Height, m.BackendName);
-
-                if (includeUiTree)
-                {
-                    DiagnosticDashboardState s = _renderer.State;
-                    int w = m.Width;
-                    int h = m.Height;
-                    DiagnosticRect pingRect = DiagnosticSurfaceCanvas.GetButtonRect(w, h, DiagnosticButtonId.Ping);
-                    DiagnosticRect themeRect = DiagnosticSurfaceCanvas.GetButtonRect(w, h, DiagnosticButtonId.CycleTheme);
-                    DiagnosticRect selfTestRect = GetSelfTestButtonRect(w, h);
-                    DiagnosticRect rebuildRect = DiagnosticSurfaceCanvas.GetButtonRect(w, h, DiagnosticButtonId.Rebuild);
-
-                    var buttons = new List<UiButtonBoundsSnapshot>(4)
-                    {
-                        new("ping", "PING", pingRect.X, pingRect.Y, pingRect.Width, pingRect.Height),
-                        new("cycle-theme", "CYCLE THEME", themeRect.X, themeRect.Y, themeRect.Width, themeRect.Height),
-                        new("self-test", "SELF-TEST", selfTestRect.X, selfTestRect.Y, selfTestRect.Width, selfTestRect.Height),
-                        new("rebuild", "REBUILD", rebuildRect.X, rebuildRect.Y, rebuildRect.Width, rebuildRect.Height),
-                    };
-
-                    var snapshot = new SystemUiTreeSnapshot(
-                        Root: "melody-diagnostic-dashboard",
-                        Width: w,
-                        Height: h,
-                        Theme: DiagnosticDashboardState.GetThemeDisplayName(s.Theme),
-                        FrameCount: s.FrameIndex,
-                        Fps: Math.Round(s.Fps, 2),
-                        LastFrameTimeMs: Math.Round(s.LastFrameTimeMs, 3),
-                        VulkanBackend: s.VulkanBackendName,
-                        GpuDevice: s.GpuDeviceName,
-                        DrmMode: s.DrmModeDescription,
-                        RuntimeVersion: s.RuntimeVersion,
-                        KernelSummary: s.KernelSummary,
-                        SelfTestStatus: _selfTestStatus,
-                        DemoAppStatus: _demoAppStatus,
-                        PingCount: s.PingCount,
-                        RebuildRequestCount: s.RebuildRequestCount,
-                        TypedText: s.TypedTextString,
-                        LastActionMessage: s.LastActionMessage,
-                        Pointer: new UiPointerSnapshot(
-                            s.PointerX,
-                            s.PointerY,
-                            s.PointerDown,
-                            FormatHoveredButton(s.HoveredButton)),
-                        Buttons: buttons);
-
-                    uiTree = JsonSerializer.SerializeToElement(snapshot, SystemJsonContext.Default.SystemUiTreeSnapshot);
-                }
-            }
-
-            var services = new List<GuestServiceInfo>
-            {
-                new("melody.system", "running", Environment.ProcessId),
-                new("melody.broker", $"active ({_broker.ActiveCatalog.Rules.Count} rules)", Environment.ProcessId),
-                new("melody.display", _renderer is not null ? _renderer.Swapchain.Metrics.BackendName : "stopped", Environment.ProcessId),
-                new("melody.input", _inputManager is not null ? $"active ({_inputManager.DeviceCount} devices)" : "stopped", Environment.ProcessId),
-                new("melody.selftest", _selfTestStatus, null),
-                new("melody.demo", _demoAppStatus, null),
-                new("melody.dev-channel", Volatile.Read(ref _devChannelActive) != 0 ? "listening" : (_bootConfig.DevChannelEnabled ? "enabled" : "disabled"), Environment.ProcessId),
-            };
-
-            return new GuestInspectResult(
-                ProtocolVersion: GuestDevChannelHost.ProtocolVersion,
-                Generation: _generationId,
-                Display: displayInfo,
-                Services: services,
-                UiTree: uiTree);
         }
     }
 
@@ -873,33 +742,6 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
         }
     }
 
-    private Task<GuestInspectResult> HandleGuestInspectAsync(bool includeUiTree, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(BuildInspectSnapshot(includeUiTree));
-    }
-
-    internal async Task<GuestRebuildResult> HandleGuestRebuildAsync(string? target, bool restartAfterBuild, CancellationToken cancellationToken)
-    {
-        DevChannelLog.Info($"Received guest_rebuild (target='{target ?? "(default)"}', restartAfterBuild={restartAfterBuild}).");
-
-        if (_options.RebuildExecutor is not { } rebuild)
-        {
-            return new GuestRebuildResult(false, _generationId, 0,
-                $"This machine does not compile System (mode='{_bootConfig.Mode}', prebuilt={_bootConfig.Prebuilt}). Boot an image with the .NET SDK and the sources with melody.mode=selfhost.");
-        }
-
-        RebuildResult result = await rebuild(cancellationToken).ConfigureAwait(false);
-        if (result is { Succeeded: true, Generation: { } generation } && restartAfterBuild && _options.ExitOnRebuildRequest)
-        {
-            // Schedule shutdown AFTER GuestDevChannelHost flushes this response frame so the client
-            // always receives the complete GuestRebuildResult before the stream closes.
-            _activeDevChannelStream?.AfterSuccessfulResponseFlush(() => RequestRestart(generation));
-        }
-
-        return new GuestRebuildResult(result.Succeeded, result.Generation, (long)result.Duration.TotalMilliseconds, result.Output);
-    }
-
     private async Task RebuildAsync()
     {
         string status = "REBUILD FAILED, SEE THE LOG";
@@ -909,7 +751,7 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
             if (result is { Succeeded: true, Generation: { } generation })
             {
                 status = $"REBUILT: {generation}";
-                if (_options.ExitOnRebuildRequest) RequestRestart(generation);
+                RequestRestart(generation);
             }
         }
         catch (Exception exception)
@@ -918,169 +760,6 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
         }
 
         lock (_stateLock) _rebuildStatus = status;
-    }
-
-    private void StartDevChannelIfConfigured(CancellationToken devChannelToken)
-    {
-        if (_options.DevChannelStream is not null)
-        {
-            var tracking = new FlushTrackingStream(_options.DevChannelStream);
-            _activeDevChannelStream = tracking;
-            Volatile.Write(ref _devChannelActive, 1);
-            _devChannelTask = RunDevChannelStreamAsync(tracking, devChannelToken);
-            return;
-        }
-
-        // Strict gating: ONLY open the Linux virtio-serial device when melody.dev_channel=1.
-        if (!_bootConfig.DevChannelEnabled)
-        {
-            DevChannelLog.Info("Dev channel disabled (melody.dev_channel != 1); virtio-serial port will not be opened.");
-            return;
-        }
-
-        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget)
-        {
-            DevChannelLog.Info($"Dev channel enabled, but virtio-serial port '{_options.DevChannelDevicePath}' is not present.");
-            return;
-        }
-
-        string? resolvedPath = ResolveVirtioSerialDevicePath(_options.DevChannelDevicePath);
-        if (resolvedPath is null)
-        {
-            DevChannelLog.Info($"Dev channel enabled, but virtio-serial port '{_options.DevChannelDevicePath}' is not present.");
-            return;
-        }
-
-        DevChannelLog.Info($"Dev channel enabled; listening on virtio-serial device '{resolvedPath}'.");
-        Volatile.Write(ref _devChannelActive, 1);
-        _devChannelTask = RunDevChannelOnLinuxDeviceAsync(resolvedPath, devChannelToken);
-    }
-
-    internal static string? ResolveVirtioSerialDevicePath(string configuredPath, string sysClassRoot = "/sys/class/virtio-ports", string devRoot = "/dev")
-    {
-        if (File.Exists(configuredPath))
-        {
-            return configuredPath;
-        }
-
-        // Without udev, devtmpfs exposes /dev/vport*p* directly while /sys/class/virtio-ports/<node>/name holds the port name.
-        string expectedPortName = Path.GetFileName(configuredPath);
-        if (string.IsNullOrWhiteSpace(expectedPortName) || !Directory.Exists(sysClassRoot))
-        {
-            return null;
-        }
-
-        try
-        {
-            foreach (string entryDir in Directory.EnumerateDirectories(sysClassRoot))
-            {
-                string nameFile = Path.Combine(entryDir, "name");
-                if (!File.Exists(nameFile))
-                {
-                    continue;
-                }
-
-                string actualName = File.ReadAllText(nameFile).Trim();
-                if (string.Equals(actualName, expectedPortName, StringComparison.Ordinal))
-                {
-                    string nodeName = Path.GetFileName(entryDir);
-                    string candidate = Path.Combine(devRoot, nodeName);
-                    if (File.Exists(candidate))
-                    {
-                        return candidate;
-                    }
-                }
-            }
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
-
-        return null;
-    }
-
-    private async Task RunDevChannelStreamAsync(FlushTrackingStream stream, CancellationToken cancellationToken)
-    {
-        try
-        {
-            await _devChannelHost.ServeStreamAsync(stream, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            DevChannelLog.Warn($"Dev channel stream terminated: {ex.Message}");
-        }
-        finally
-        {
-            Volatile.Write(ref _devChannelActive, 0);
-        }
-    }
-
-    private Task RunDevChannelOnLinuxDeviceAsync(string devicePath, CancellationToken cancellationToken) =>
-        RunDevChannelDeviceLoopAsync(
-            devicePath,
-            static path => LinuxDevChannelStream.Open(path),
-            TimeSpan.FromMilliseconds(50),
-            cancellationToken);
-
-    internal async Task RunDevChannelDeviceLoopAsync(
-        string devicePath,
-        Func<string, Stream> openDevice,
-        TimeSpan idleRetryDelay,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            while (!cancellationToken.IsCancellationRequested)
-            {
-                try
-                {
-                    await using Stream rawStream = openDevice(devicePath);
-                    var tracking = new FlushTrackingStream(rawStream);
-                    _activeDevChannelStream = tracking;
-                    DevChannelLog.Info($"Listening on virtio-serial dev channel '{devicePath}'.");
-
-                    while (!cancellationToken.IsCancellationRequested)
-                    {
-                        await _devChannelHost.ServeStreamAsync(tracking, cancellationToken).ConfigureAwait(false);
-                        if (cancellationToken.IsCancellationRequested)
-                        {
-                            break;
-                        }
-
-                        // On Linux virtio_console, read() returns 0 (EOF) whenever no host peer is attached
-                        // or after a host client disconnects. Wait briefly and keep listening for the next peer.
-                        await Task.Delay(idleRetryDelay, cancellationToken).ConfigureAwait(false);
-                    }
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (Exception ex) when (ex is IOException or LinuxException)
-                {
-                    DevChannelLog.Warn($"Virtio-serial dev channel reset ({ex.Message}); reopening...");
-                    await Task.Delay(idleRetryDelay, cancellationToken).ConfigureAwait(false);
-                }
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex)
-        {
-            DevChannelLog.Warn($"Virtio-serial dev channel stopped: {ex.Message}");
-        }
-        finally
-        {
-            _activeDevChannelStream = null;
-            Volatile.Write(ref _devChannelActive, 0);
-        }
     }
 
     private (IDisplaySwapchain Swapchain, IReadOnlyList<string> FallbackReasons) InitializeDisplaySwapchain()
@@ -1139,38 +818,12 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
         try { await _lifetimeCts.CancelAsync().ConfigureAwait(false); }
         catch (AggregateException ex) { Log.Error($"Cancellation callback failed: {ex.Message}"); }
 
-        // 1. Stop dev-channel listener cleanly; do not dispose resources under its handlers.
-        try
-        {
-            if (_devChannelCts is not null) await _devChannelCts.CancelAsync().ConfigureAwait(false);
-        }
-        catch (AggregateException ex)
-        {
-            DevChannelLog.Error($"Cancellation callback failed: {ex.Message}");
-        }
-        try
-        {
-            if (_devChannelTask is not null)
-            {
-                await _devChannelTask.ConfigureAwait(false);
-            }
-        }
-        catch
-        {
-        }
-        finally
-        {
-            _devChannelTask = null;
-            _activeDevChannelStream = null;
-            Volatile.Write(ref _devChannelActive, 0);
-        }
-
-        // 2. Join workers fully. Their finally blocks stop/reap children before revoking
+        // 1. Join workers fully. Their finally blocks stop/reap children before revoking
         // leases and releasing client surfaces; a timeout must not abandon live users.
         await ObserveWorkerAsync(_backgroundDemoTask).ConfigureAwait(false);
         await ObserveWorkerAsync(_backgroundSelfTestTask).ConfigureAwait(false);
 
-        // 3. Revoke all broker capability leases and dispose compositor surfaces + input + display (dropping DRM master).
+        // 2. Revoke all broker capability leases and dispose compositor surfaces + input + display (dropping DRM master).
         try { DisposeResources(); }
         finally { _lifetimeCts.Dispose(); }
     }
@@ -1298,19 +951,11 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
 
         BootConfig parsed = BootConfig.LoadFromProcCmdline();
 
-        return ApplyBootEnvironment(parsed, Environment.GetEnvironmentVariable("MELODY_DEV_CHANNEL"),
-            Environment.GetEnvironmentVariable("MELODY_BOOT_MODE"));
+        return ApplyBootEnvironment(parsed, Environment.GetEnvironmentVariable("MELODY_BOOT_MODE"));
     }
 
-    internal static BootConfig ApplyBootEnvironment(BootConfig parsed, string? envDevChannel, string? envBootMode)
+    internal static BootConfig ApplyBootEnvironment(BootConfig parsed, string? envBootMode)
     {
-        // The supervisor hands down numeric 1/0, never permissive truthy values.
-        bool devChannel = parsed.DevChannelEnabled;
-        if (envDevChannel is not null)
-        {
-            devChannel = envDevChannel == "1";
-        }
-
         MelodyBootMode mode = parsed.Mode;
         if (string.Equals(envBootMode, "dev", StringComparison.OrdinalIgnoreCase))
         {
@@ -1325,7 +970,7 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
             mode = MelodyBootMode.Standard;
         }
 
-        return parsed.With(mode, devChannel);
+        return parsed.With(mode);
     }
 
     private static string FormatKernelSummary(in KernelFeatures f)
@@ -1391,14 +1036,6 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
     private static string BuildCombinedStatusLine(string selfTestStatus, string demoStatus, string? rebuildStatus) =>
         rebuildStatus ?? $"SDK:{selfTestStatus} | DEMO:{demoStatus}";
 
-    private static string? FormatHoveredButton(DiagnosticButtonId? button) => button switch
-    {
-        DiagnosticButtonId.Ping => "ping",
-        DiagnosticButtonId.CycleTheme => "cycle-theme",
-        DiagnosticButtonId.Rebuild => "rebuild",
-        _ => null,
-    };
-
     private static string FormatKeyName(ushort code, char? character) => code switch
     {
         UsKeyMap.KeyEsc => "KEY_ESC",
@@ -1413,95 +1050,22 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
         _ => string.Create(CultureInfo.InvariantCulture, $"KEY_{code}"),
     };
 
-    /// <summary>
-    /// Delegating stream wrapper tracking completed <see cref="FlushAsync(CancellationToken)"/> calls so
-    /// <c>guest_rebuild(restartAfterBuild: true)</c> and <c>update</c> wait deterministically until their response frame is flushed
-    /// before canceling the dev-channel server and exiting.
-    /// </summary>
-    private sealed class FlushTrackingStream : Stream
-    {
-        private readonly Stream _inner;
-        private Action? _afterResponseFlush;
-        private bool _successfulResponseWritten;
-
-        public FlushTrackingStream(Stream inner)
-        {
-            _inner = inner;
-        }
-
-        public void AfterSuccessfulResponseFlush(Action callback)
-        {
-            _afterResponseFlush = callback;
-            _successfulResponseWritten = false;
-        }
-
-        public override bool CanRead => _inner.CanRead;
-        public override bool CanSeek => _inner.CanSeek;
-        public override bool CanWrite => _inner.CanWrite;
-        public override long Length => _inner.Length;
-        public override long Position { get => _inner.Position; set => _inner.Position = value; }
-
-        public override void Flush()
-        {
-            _inner.Flush();
-            NotifyFlushed();
-        }
-
-        public override async Task FlushAsync(CancellationToken cancellationToken)
-        {
-            await _inner.FlushAsync(cancellationToken).ConfigureAwait(false);
-            NotifyFlushed();
-        }
-
-        private void NotifyFlushed()
-        {
-            Action? callback = _afterResponseFlush;
-            _afterResponseFlush = null;
-            if (_successfulResponseWritten) callback?.Invoke();
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => _inner.ReadAsync(buffer, cancellationToken);
-        public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
-        public override void SetLength(long value) => _inner.SetLength(value);
-        public override void Write(byte[] buffer, int offset, int count) => _inner.Write(buffer, offset, count);
-        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            await _inner.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
-            // GuestDevChannelHost writes a 4-byte prefix followed by one JSON body.
-            // An oversized result may be replaced by an error envelope: never exit for it.
-            if (_afterResponseFlush is not null && buffer.Length != 4)
-            {
-                using var document = JsonDocument.Parse(buffer);
-                JsonElement root = document.RootElement;
-                _successfulResponseWritten = root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True &&
-                    root.TryGetProperty("payload", out var payload) && payload.ValueKind == JsonValueKind.Object &&
-                    payload.TryGetProperty("succeeded", out var succeeded) && succeeded.ValueKind == JsonValueKind.True;
-            }
-        }
-    }
-
     private static MelodySystemHostOptions SnapshotOptions(MelodySystemHostOptions source) => new()
     {
         BootConfig = source.BootConfig,
         GenerationId = source.GenerationId,
         OnReady = source.OnReady,
         PolicyFilePath = source.PolicyFilePath,
-        SourceRootDirectory = source.SourceRootDirectory,
-        DevChannelDevicePath = source.DevChannelDevicePath,
-        DevChannelStream = source.DevChannelStream,
         SwapchainOptions = source.SwapchainOptions,
         SwapchainOverride = source.SwapchainOverride,
         EnableLinuxInputDevices = source.EnableLinuxInputDevices,
         LogLandlockDenials = source.LogLandlockDenials,
         RunStartupVerification = source.RunStartupVerification,
-        ExitOnRebuildRequest = source.ExitOnRebuildRequest,
         FrameInterval = source.FrameInterval,
         MaxFrames = source.MaxFrames,
         SelfTestService = source.SelfTestService,
         DemoAppOptions = source.DemoAppOptions,
         ShowDemoApp = source.ShowDemoApp,
-        LogQuery = source.LogQuery,
         RebuildExecutor = source.RebuildExecutor,
     };
 }

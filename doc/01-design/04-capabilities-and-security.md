@@ -214,7 +214,7 @@ Authorization and confinement are implemented in `XenoAtom.Melody` (`CapabilityB
 
 Test authorization independently of wrapper usage: filesystem/device/network denial, credential/endpoint routing, attenuation, revocation semantics, FD leaks, quota exhaustion, malformed/truncated IPC, ring wraparound, peer death and unavailable kernel features. Run the same suite with the pinned runtime and every supported substrate.
 
-Package trust is not code confinement. MSBuild generators and local OS edits can intentionally change the trusted OS. The [access from the PC](#access-from-the-pc) and the [development channel](06-build-qemu-and-mcp.md#qmp-and-mcp) are full control of the machine, so only a development image has them.
+Package trust is not code confinement. MSBuild generators and local OS edits can intentionally change the trusted OS. The [access from the PC](#access-from-the-pc) is full control of the machine, so only a development image has it.
 
 [^unix]: [Unix socket credentials and descriptor passing](https://man7.org/linux/man-pages/man7/unix.7.html).
 [^landlock]: [Linux Landlock rights and limitations](https://docs.kernel.org/7.3/userspace-api/landlock.html).

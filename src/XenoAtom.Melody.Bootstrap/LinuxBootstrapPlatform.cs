@@ -670,7 +670,6 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             ["TMPDIR"] = "/tmp",
             ["DOTNET_EnableWriteXorExecute"] = "1",
             [SystemLink.EnvironmentVariable] = SystemLink.ChildFd.ToString(CultureInfo.InvariantCulture),
-            ["MELODY_DEV_CHANNEL"] = config.DevChannelEnabled ? "1" : "0",
             ["MELODY_BOOT_MODE"] = config.Mode switch
             {
                 MelodyBootMode.Dev => "dev",

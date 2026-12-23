@@ -35,7 +35,6 @@ internal sealed class SystemServices
     private readonly ServiceLogs _logs;
     private readonly ServiceCrashes _crashes;
     private readonly SystemClient _system;
-    private readonly LogReader _logReader;
     private readonly KeptDescriptors _kept = new();
     private readonly SystemReporter _reporter;
     // Only in a development image: the paired PC can change what runs.
@@ -63,7 +62,6 @@ internal sealed class SystemServices
         _broker = new ConnectionBroker(_manager, sockets, time);
         _logs = new ServiceLogs(plan, _manager, _broker, sockets, time);
         _system = new SystemClient(_manager, _broker, sockets, time);
-        _logReader = new LogReader(_manager, _system, time);
         _crashes = new ServiceCrashes(plan, _manager, _system, new LinuxCrashFiles(), time);
         _settings = ServiceSettings.Load(() => _manager.Plan, config.Settings, ServiceSettings.FilePath);
         launcher.Attach(_manager, _broker, _logs, _crashes, _kept, _settings);
@@ -150,9 +148,6 @@ internal sealed class SystemServices
 
         static bool HasServices(string folder) => File.Exists(Path.Combine(folder, BootPlan.FileName));
     }
-
-    /// <summary>Reads the log as text. See <see cref="LogReader.ReadAsync"/>.</summary>
-    internal Task<string> ReadLogAsync(int boot, bool warningsOnly, int count, CancellationToken cancellationToken) => _logReader.ReadAsync(boot, warningsOnly, count, cancellationToken);
 
     /// <summary>Creates what prepares the disk of the machine.</summary>
     /// <param name="config">The parameters of the kernel.</param>

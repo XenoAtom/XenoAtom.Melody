@@ -14,7 +14,7 @@ using LogSource = XenoAtom.Melody.Contracts.LogSource;
 
 namespace XenoAtom.Melody.System.Tests;
 
-/// <summary>What System does for the log: it gives the sockets of all processes to the log service, and reads the log for the development channel.</summary>
+/// <summary>What System does for the log: it gives the sockets of all processes to the log service.</summary>
 [TestClass]
 public class ServiceLogsTests
 {
@@ -178,16 +178,16 @@ public class ServiceLogsTests
         // The messages that the crash has left in the sockets belong to the answer.
         var answer = new TaskCompletionSource();
         machine.BeforeAnswer = answer.Task;
-        Task<string> reading = machine.Reader.ReadAsync(0, false, 100, TestContext.CancellationToken);
+        Task<LogEntry[]> reading = machine.ReadAsync();
         await machine.Harness.AdvanceAsync(1);
         await machine.UntilAsync(() => machine.Added.Count == 3);
         Assert.AreEqual(1, machine.OpenConnections, "Only System itself.");
-        Task<string> later = machine.Reader.ReadAsync(0, false, 100, TestContext.CancellationToken);
+        Task<LogEntry[]> later = machine.ReadAsync();
         await machine.Harness.SettleAsync();
         Assert.AreEqual(1, machine.OpenConnections, "Also when the log service already runs.");
 
         answer.SetResult();
-        await Task.WhenAll(reading, later).WaitAsync(ManagerHarness.Timeout);
+        await Task.WhenAll(reading, later);
         Assert.AreEqual(4, machine.AddedBeforeQuery);
     }
 
@@ -203,7 +203,7 @@ public class ServiceLogsTests
         // The clients do not wait longer than the call that adds the socket.
         await machine.Harness.AdvanceAsync(10);
         await machine.UntilAsync(() => log.Reader is null);
-        Assert.StartsWith("The boot of", await machine.ReadAsync(0));
+        Assert.HasCount(1, await machine.ReadAsync());
     }
 
     [TestMethod]
@@ -245,9 +245,9 @@ public class ServiceLogsTests
         // The process goes on and is ready, but System cannot give it the socket.
         await machine.CloseConnectionsAsync();
         await machine.UntilAsync(() => !machine.Logs.IsConnected);
-        Task<string> reading = machine.ReadAsync(0);
+        Task<LogEntry[]> reading = machine.ReadAsync();
         await machine.Harness.AdvanceAsync(1);
-        Assert.StartsWith("The boot of", await reading);
+        Assert.HasCount(1, await reading);
         Assert.AreEqual(1, machine.Harness.Launcher.Count(LogId));
     }
 
@@ -263,98 +263,20 @@ public class ServiceLogsTests
         Assert.AreEqual(2, machine.Added.Count, "It is not asked again and again.");
     }
 
-    [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public async Task Logs_AreText(bool isReal)
-    {
-        await using var machine = new Machine(isReal);
-        machine.Boots = [new(0, new DateTimeOffset(2026, 12, 23, 1, 2, 3, TimeSpan.Zero), null, "7.1.3"), new(-1, DateTimeOffset.UnixEpoch, null, "7.1\x1b[2J"), new(-2, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, "7.0")];
-        machine.Entries =
-        [
-            new(1, DateTimeOffset.UnixEpoch, TimeSpan.FromMilliseconds(1234.9), LogLevel.Info, "test.app", 7, "app", 0, "Two\nlines\x1b[2J", null),
-            new(2, DateTimeOffset.UnixEpoch, TimeSpan.FromMilliseconds(2000), LogLevel.Error, "kernel", 0, "", 5, "Failure", "At\nhome"),
-        ];
-
-        // The first call also starts the service.
-        Task<string> reading = machine.Reader.ReadAsync(0, false, 5000, TestContext.CancellationToken);
-        Assert.AreEqual("The boot of 2026-12-23 01:02:03 UTC (kernel 7.1.3) is running.\n[    1234ms] [INF] [test.app] [app] Two lines [2J\n[    2000ms] [ERR] [kernel] #5 Failure\n    At\n    home", await reading.WaitAsync(ManagerHarness.Timeout));
-        Assert.AreEqual(new LogQuery(0, LogLevel.Trace, null, 1000), machine.Query);
-
-        machine.Entries = [];
-        Assert.AreEqual("The boot of 1970-01-01 00:00:00 UTC (kernel 7.1 [2J) did not end normally.", await machine.ReadAsync(-1, true, 0));
-        Assert.AreEqual(new LogQuery(-1, LogLevel.Warn, null, 1), machine.Query);
-        Assert.AreEqual("The boot of 1970-01-01 00:00:00 UTC (kernel 7.0) ended normally.", await machine.ReadAsync(-2));
-        Assert.AreEqual("The log has no such boot.", await machine.ReadAsync(-3));
-        Assert.AreEqual("The log has no such boot.", await machine.ReadAsync(1));
-
-        // Each one closes its connection.
-        await machine.UntilAsync(() => machine.OpenConnections == 1);
-    }
-
-    [TestMethod]
-    public async Task Logs_TellWhyTheyAreMissing()
-    {
-        await using (var without = new Machine(isReal: false, hasLogService: false))
-        {
-            StringAssert.StartsWith(await without.ReadAsync(0), "The log service is not available: ");
-        }
-
-        await using var machine = new Machine(isReal: false);
-        machine.Harness.Launcher.Prepare = static _ => throw new InvalidOperationException("No disk\x1b.");
-        string reason = await machine.ReadAsync(0);
-        StringAssert.StartsWith(reason, "The log service is not available: No disk");
-        Assert.IsFalse(reason.Any(char.IsControl), reason);
-        machine.Harness.Launcher.Prepare = null;
-        await machine.Harness.AdvanceAsync(1);
-
-        // It crashes in the middle.
-        var never = new TaskCompletionSource();
-        machine.BeforeEntries = never.Task;
-        Task<string> reading = machine.Reader.ReadAsync(0, false, 100, TestContext.CancellationToken);
-        await machine.UntilAsync(() => machine.Query is not null);
-        await machine.CrashServiceAsync();
-        StringAssert.Contains(await reading.WaitAsync(ManagerHarness.Timeout), " is running.\n(The log service is not available: ");
-        await machine.Harness.AdvanceAsync(1);
-
-        // It hangs.
-        machine.Query = null;
-        reading = machine.Reader.ReadAsync(0, false, 100, TestContext.CancellationToken);
-        await machine.UntilAsync(() => machine.Query is not null);
-        await machine.Harness.AdvanceAsync(5);
-        StringAssert.EndsWith(await reading.WaitAsync(ManagerHarness.Timeout), " is running.\n(The log service did not finish its answer in 5 seconds.)");
-
-        using var cancellation = new CancellationTokenSource();
-        reading = machine.Reader.ReadAsync(0, false, 100, cancellation.Token);
-        cancellation.Cancel();
-        await Assert.ThrowsAsync<OperationCanceledException>(() => reading.WaitAsync(ManagerHarness.Timeout));
-    }
-
-    [TestMethod]
-    public async Task Logs_AreLimited()
-    {
-        await using var machine = new Machine(isReal: false);
-        machine.Entries = [.. Enumerable.Repeat(new LogEntry(1, DateTimeOffset.UnixEpoch, TimeSpan.Zero, LogLevel.Info, "a.b", 1, "x", 0, new string('x', 50_000), null), 200)];
-        string text = await machine.ReadAsync(0);
-        StringAssert.EndsWith(text, "\n(The rest is too long.)");
-        Assert.IsLessThan(5_000_000, text.Length);
-    }
-
     /// <summary>The real manager, broker and logs. The log service is played.</summary>
     private sealed class Machine : ServiceMachine<ILog>, ILog
     {
         private readonly List<ServiceLogs.ProcessLog> _processes = [];
         private readonly Dictionary<ServiceLogs.ProcessLog, OwnedFd> _writeEnds = [];
+        private readonly SystemClient _client;
 
         internal Machine(bool isReal, bool hasLogService = true) : base(isReal, hasLogService, new() { ["read"] = PermissionLevel.Sensitive, ["add-source"] = PermissionLevel.Restricted })
         {
             Logs = new ServiceLogs(Plan, Harness.Manager, Broker, Sockets, Harness.Time);
-            Reader = new LogReader(Harness.Manager, new SystemClient(Harness.Manager, Broker, Sockets, Harness.Time), Harness.Time);
+            _client = new SystemClient(Harness.Manager, Broker, Sockets, Harness.Time);
         }
 
         internal ServiceLogs Logs { get; }
-
-        internal LogReader Reader { get; }
 
         /// <summary>Gets what System has told the log service, and the sockets.</summary>
         internal List<LogSource> Added { get; } = [];
@@ -366,17 +288,20 @@ public class ServiceLogsTests
 
         internal Task BeforeAnswer { get; set; } = Task.CompletedTask;
 
-        internal Task BeforeEntries { get; set; } = Task.CompletedTask;
-
-        internal LogBoot[] Boots { get; set; } = [new(0, DateTimeOffset.UnixEpoch, null, "7.1.3")];
-
-        internal LogEntry[] Entries { get; set; } = [];
-
-        internal LogQuery? Query { get; set; }
-
         internal int AddedBeforeQuery { get; private set; }
 
-        internal Task<string> ReadAsync(int boot, bool warningsOnly = false, int count = 100) => Reader.ReadAsync(boot, warningsOnly, count, CancellationToken.None).WaitAsync(ManagerHarness.Timeout);
+        /// <summary>Asks the log service, as any client does.</summary>
+        internal async Task<LogEntry[]> ReadAsync()
+        {
+            LogEntry[] entries = [];
+            await Harness.Manager.Loop.InvokeAsync(async () =>
+            {
+                JsonRpcConnection connection = _client.Open<ILog>();
+                entries = await connection.GetClient<ILog>().QueryAsync(new LogQuery()).ToArrayAsync();
+                await connection.CloseAsync();
+            }).WaitAsync(ManagerHarness.Timeout);
+            return entries;
+        }
 
         /// <summary>Does what the launcher does.</summary>
         internal Task<ServiceLogs.ProcessLog> StartProcessAsync(int id) => RunAsync(() =>
@@ -417,18 +342,13 @@ public class ServiceLogsTests
             log.Dispose();
         }
 
-        public async IAsyncEnumerable<LogBoot> ListBootsAsync([EnumeratorCancellation] CancellationToken cancellationToken)
-        {
-            await Task.Yield();
-            foreach (LogBoot boot in Boots) yield return boot;
-        }
+        public IAsyncEnumerable<LogBoot> ListBootsAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public async IAsyncEnumerable<LogEntry> QueryAsync(LogQuery query, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
-            Query = query;
             AddedBeforeQuery = Added.Count;
-            await BeforeEntries.WaitAsync(cancellationToken);
-            foreach (LogEntry entry in Entries) yield return entry;
+            await Task.Yield();
+            yield return new LogEntry(1, DateTimeOffset.UnixEpoch, TimeSpan.Zero, LogLevel.Info, "test.app", 1, "app", 0, "a message", null);
         }
 
         public IAsyncEnumerable<LogEntry> FollowAsync(LogQuery query, CancellationToken cancellationToken) => throw new NotSupportedException();

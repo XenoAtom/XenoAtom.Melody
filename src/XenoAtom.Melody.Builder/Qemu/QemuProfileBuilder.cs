@@ -273,13 +273,7 @@ public sealed class QemuProfileOptions
     public int? DisplayHeight { get; set; }
 
     /// <summary>
-    /// Gets or sets whether to attach the virtio-serial Melody dev channel (<c>org.xenoatom.melody.dev</c>).
-    /// Defaults to <see langword="true"/>.
-    /// </summary>
-    public bool EnableDevChannel { get; set; } = true;
-
-    /// <summary>
-    /// Gets or sets the transport used for QMP, serial, and dev control channels.
+    /// Gets or sets the transport used for QMP and the serial console.
     /// When null, defaults to <see cref="QemuControlTransport.LoopbackTcp"/> on Windows and <see cref="QemuControlTransport.UnixSocket"/> on Unix.
     /// </summary>
     public QemuControlTransport? ControlTransport { get; set; }
@@ -293,11 +287,6 @@ public sealed class QemuProfileOptions
     /// Gets or sets the loopback TCP port for the serial console when using <see cref="QemuControlTransport.LoopbackTcp"/>.
     /// </summary>
     public int SerialPort { get; set; } = 4445;
-
-    /// <summary>
-    /// Gets or sets the loopback TCP port for the Melody virtio-serial dev channel when using <see cref="QemuControlTransport.LoopbackTcp"/>.
-    /// </summary>
-    public int DevChannelPort { get; set; } = 4446;
 
     /// <summary>
     /// Gets or sets the <c>pairing.json</c> that lets this PC in, or <see langword="null"/> when no PC can come in. The VM reads it from its firmware, so it is not in the command line, which every user
@@ -341,7 +330,6 @@ public sealed class QemuProfileOptions
 /// <param name="VmStateDirectory">Private per-VM state directory.</param>
 /// <param name="QmpEndpoint">Private QMP endpoint string (Unix socket path or <c>127.0.0.1:port</c>).</param>
 /// <param name="SerialEndpoint">Private serial endpoint string (Unix socket path or <c>127.0.0.1:port</c>).</param>
-/// <param name="DevChannelEndpoint">Private Melody dev channel endpoint string, or <see langword="null"/> if disabled.</param>
 /// <param name="SerialLogPath">Path to the captured serial log file inside <paramref name="VmStateDirectory"/>.</param>
 /// <param name="ResolvedGpuMode">Resolved GPU mode (<see cref="QemuGpuMode.Software"/> or <see cref="QemuGpuMode.Venus"/>).</param>
 public sealed record QemuLaunchPlan(
@@ -351,7 +339,6 @@ public sealed record QemuLaunchPlan(
     string VmStateDirectory,
     string QmpEndpoint,
     string SerialEndpoint,
-    string? DevChannelEndpoint,
     string SerialLogPath,
     QemuGpuMode ResolvedGpuMode = QemuGpuMode.Software);
 
@@ -360,11 +347,6 @@ public sealed record QemuLaunchPlan(
 /// </summary>
 public static class QemuProfileBuilder
 {
-    /// <summary>
-    /// Virtio-serial port name for the Melody host/guest development channel.
-    /// </summary>
-    public const string MelodyDevPortName = "org.xenoatom.melody.dev";
-
     /// <summary>
     /// The name of the network card for QMP, such as for <c>set_link</c>.
     /// </summary>
@@ -401,11 +383,7 @@ public static class QemuProfileBuilder
             throw new ArgumentException("A forwarded port needs a network.", nameof(options));
 
         List<int> ports = [.. options.ForwardedPorts.Select(static port => port.PcPort)];
-        if (transport == QemuControlTransport.LoopbackTcp)
-        {
-            ports.AddRange([options.QmpPort, options.SerialPort]);
-            if (options.EnableDevChannel) ports.Add(options.DevChannelPort);
-        }
+        if (transport == QemuControlTransport.LoopbackTcp) ports.AddRange([options.QmpPort, options.SerialPort]);
 
         if (ports.Concat(options.ForwardedPorts.Select(static port => port.VmPort)).Any(static port => port is < 1 or > 65535))
             throw new ArgumentOutOfRangeException(nameof(options), "TCP ports must be in 1..65535.");
@@ -628,11 +606,10 @@ public static class QemuProfileBuilder
             args.Add($"virtio-net-pci,netdev={NetworkCardName}");
         }
 
-        // Private per-VM QMP, serial, and virtio-serial dev channel endpoints
+        // Private per-VM QMP and serial endpoints
         var serialLogPath = Path.Combine(vmDir, "serial.log");
         string qmpEndpoint;
         string serialEndpoint;
-        string? devEndpoint = null;
 
         if (transport == QemuControlTransport.UnixSocket)
         {
@@ -656,17 +633,6 @@ public static class QemuProfileBuilder
             args.Add($"socket,id=serial0,path={EscapeOptionPath(serialEndpoint)},server=on,wait=off,logfile={EscapeOptionPath(serialLogPath)},logappend=off");
             args.Add("-serial");
             args.Add("chardev:serial0");
-
-            if (options.EnableDevChannel)
-            {
-                devEndpoint = Path.Combine(vmDir, "dev.sock");
-                args.Add("-device");
-                args.Add("virtio-serial-pci,id=vserial0");
-                args.Add("-chardev");
-                args.Add($"socket,id=melodydev,path={EscapeOptionPath(devEndpoint)},server=on,wait=off");
-                args.Add("-device");
-                args.Add($"virtserialport,bus=vserial0.0,chardev=melodydev,name={MelodyDevPortName}");
-            }
         }
         else
         {
@@ -690,17 +656,6 @@ public static class QemuProfileBuilder
             args.Add($"socket,id=serial0,host=127.0.0.1,port={options.SerialPort},server=on,wait=off,logfile={EscapeOptionPath(serialLogPath)},logappend=off");
             args.Add("-serial");
             args.Add("chardev:serial0");
-
-            if (options.EnableDevChannel)
-            {
-                devEndpoint = $"127.0.0.1:{options.DevChannelPort}";
-                args.Add("-device");
-                args.Add("virtio-serial-pci,id=vserial0");
-                args.Add("-chardev");
-                args.Add($"socket,id=melodydev,host=127.0.0.1,port={options.DevChannelPort},server=on,wait=off");
-                args.Add("-device");
-                args.Add($"virtserialport,bus=vserial0.0,chardev=melodydev,name={MelodyDevPortName}");
-            }
         }
 
         return new QemuLaunchPlan(
@@ -710,7 +665,6 @@ public static class QemuProfileBuilder
             VmStateDirectory: vmDir,
             QmpEndpoint: qmpEndpoint,
             SerialEndpoint: serialEndpoint,
-            DevChannelEndpoint: devEndpoint,
             SerialLogPath: serialLogPath,
             ResolvedGpuMode: resolvedGpuMode);
     }
