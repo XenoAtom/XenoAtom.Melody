@@ -74,11 +74,10 @@ public sealed class MelodyClient : IAsyncDisposable
         var host = new AppHost(loop, platform.CreateTransport(loop, socket, UnixSocket.MaxRightsFds), platform);
         MelodyClient client = await host.ConnectAsync().ConfigureAwait(false);
         _ = ExitWithSystemAsync(host.Ended);
-        CancellationToken stopping = client.Stopping;
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
-            // Most apps just wait with this token until their end. That is no crash.
-            if (e.ExceptionObject is OperationCanceledException && stopping.IsCancellationRequested) Environment.Exit(0);
+            // Most apps just wait with the token of Stopping until their end. That is no crash.
+            if (e.ExceptionObject is OperationCanceledException && host.IsStopWanted) Environment.Exit(0);
         };
         return client;
     }

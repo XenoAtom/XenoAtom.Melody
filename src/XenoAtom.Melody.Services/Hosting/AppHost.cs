@@ -18,6 +18,11 @@ internal sealed class AppHost(ServiceLoop loop, IJsonRpcTransport control, Servi
     private readonly TaskCompletionSource<MelodyClient> _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private string _id = "app";
     private bool _hasStopped;
+    private bool _isDisposed;
+    private volatile bool _isStopWanted;
+
+    /// <summary>Gets whether the token was cancelled because System wants the app to end, or is gone. The end of the client cancels it too. From any thread.</summary>
+    internal bool IsStopWanted => _isStopWanted;
 
     internal override string Id => _id;
 
@@ -70,6 +75,7 @@ internal sealed class AppHost(ServiceLoop loop, IJsonRpcTransport control, Servi
             await Loop.InvokeAsync(() =>
             {
                 _hasStopped = true;
+                _isDisposed = true;
                 return EndAsync(null, null);
             }).ConfigureAwait(false);
         }
@@ -83,5 +89,9 @@ internal sealed class AppHost(ServiceLoop loop, IJsonRpcTransport control, Servi
     }
 
     /// <summary>On the thread pool, because what waits for the token is code of the app, which must not hold the loop.</summary>
-    private protected override void CancelStopping() => _ = Task.Run(base.CancelStopping);
+    private protected override void CancelStopping()
+    {
+        if (!_isDisposed) _isStopWanted = true;
+        _ = Task.Run(base.CancelStopping);
+    }
 }
