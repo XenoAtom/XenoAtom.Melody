@@ -165,7 +165,7 @@ internal sealed class MelodyMcpTools(McpMachines machines)
         });
 
     [McpServerTool(Name = "service_deploy", Destructive = true)]
-    [Description("Runs the version of a service that was just built, in place of the one that runs, and waits until it is ready. A version that does not start is undone, and the answer has its error and its messages. The 'result' tells whether the version runs ('Done') or not ('Undone'). A 'missingGrant' is no error: the service runs until the next start of the machine, and the image needs this line to keep it. It also deploys System itself. Build a service first with 'dotnet build'.")]
+    [Description("Runs the version of a service that was just built, in place of the one that runs, and waits until it is ready. The 'result' is 'Done' when it works, or 'Undone' when the deployment failed. Read 'error' and the messages on failure: restoring the previous version can fail too. A 'missingGrant' is no error: the service runs until the next start of the machine, and the image needs this line to keep it. It also deploys System itself. Build a service first with 'dotnet build'.")]
     public Task<CallToolResult> DeployAsync(
         [Description("The output folder of the build of a service, such as C:/code/Clock/bin/Debug/net11.0. With 'system', any folder in the sources of Melody.")] string folder,
         IProgress<ProgressNotificationValue> progress,

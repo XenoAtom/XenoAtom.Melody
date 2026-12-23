@@ -168,17 +168,17 @@ internal sealed class HelloService(ServiceContext context) : IHello, IServiceSta
 
 ```
 > melody deploy bin/Debug/net11.0
-sample.hello is not deployed. The version from before is back. There is no greeting.
+The deployment of sample.hello failed. There is no greeting.
 07:54:22.025 FATAL sample.hello  The service cannot start.
     System.InvalidOperationException: There is no greeting.
        at HelloService.StartAsync(CancellationToken cancellationToken) in C:\hello\Hello\Program.cs:line 19
 ```
 
-The version from before answers again, so an experiment never leaves the machine without the service.
+In this case, the version from before answers again. `melody services why sample.hello` shows what runs now.
 
 ## What a Deployment Does
 
-System runs the new version from memory, in place of the installed one. It then ends in one of two ways: the new version works, or the one from before is back.
+System runs the new version from memory, in place of the installed one. It reports `Done` when the new version works. Otherwise it attempts to restore the previous version and reports `Undone` with the reason. `Undone` alone does not prove that recovery worked: the error also says when the new process could not stop or the previous version could not start. Check the current state before trying another deployment; a process that cannot stop may require a machine restart.
 
 | What happens | Result |
 | :--- | :--- |
