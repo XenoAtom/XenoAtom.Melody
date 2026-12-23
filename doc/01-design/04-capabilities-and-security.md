@@ -101,7 +101,7 @@ A [service](../02-services/02-service-manager.md) starts through the same launch
 | :--- | :--- | :--- |
 | User | A user and a group of its own, never root | |
 | Capabilities | None | Those of a kernel right, such as `CAP_SYS_TIME` |
-| Files | Its folder and .NET (both read-only), a private `/tmp` that can take half of its memory limit | `/melody/state/<id>`, the directory of a device class |
+| Files | Its folder and .NET (both read-only), a private `/tmp` that can take half of its memory limit, and `/melody/state/<id>` if it asks for it | The directory of a device class |
 | Devices | `/dev/null`, `/dev/zero`, `/dev/urandom` | The group of the device class, which decides what it can open |
 | Network | A network namespace without interfaces | The network of the machine, and the ports to listen on (Landlock) |
 | Sockets | Unix only, without `listen` | TCP, UDP, and netlink for reading the routes |
@@ -127,6 +127,7 @@ A [service](../02-services/02-service-manager.md) starts through the same launch
 - **Ports:** Landlock checks the ports in `bind` and `connect`. A service that calls `listen` without `bind` gets a random port that Landlock does not see. Without a granted port, `listen` is refused, and a service does not get one this way. **A service with at least one granted port can open more, random ones.** This is accepted: it could already offer the same on its own port, and nobody is told the random one. Do not rely on Landlock as a firewall.
 - **Slow closes:** `SO_LINGER` and `TCP_ULP` are refused with `ENOPROTOOPT`. With them, the last `close` of a socket can wait, and System closes descriptors that a service has sent. It closes them on another thread than its loop, too.
 - **A previous process** is killed with its cgroup before the next one starts. When the kernel cannot end it within 500 ms, the start fails.
+- **Other processes:** A service can find out that a process exists, with `kill(pid, 0)` or `pidfd_open`. It cannot send it a signal, and `/proc` shows only its own.
 - **Abort:** `SIGABRT` makes .NET write a [crash report](02-boot-and-self-hosting.md#crash-reports). Its handler can wait for a thread that hangs, so System sends the signal again after 500 ms, and the second one ends the process.
 
 `ServiceSandboxTests` starts a program in this sandbox on the kernel of Melody and checks each refusal, and that the same operation works with the grant. A start takes about 5 ms until the program runs.
