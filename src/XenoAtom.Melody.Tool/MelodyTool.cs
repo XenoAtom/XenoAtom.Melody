@@ -64,6 +64,7 @@ internal static class MelodyTool
                 command.Add("<method>", "The contract and the method, such as melody.services/explain", value => values["method"] = value);
                 command.Add("<parameters>?", "A JSON object with the parameters, or - to read it from the standard input", value => values["parameters"] = value);
             }),
+            Create("release", "Let others change something on the machine. A command that changes something keeps it for you for 10 minutes", ReleaseAsync, Options.Device),
             Create("mcp", "Serve all this to an agent, over MCP on the standard input and output", static async (run, _) =>
             {
                 await using var transport = new StdioServerTransport("melody");
@@ -263,6 +264,7 @@ internal static class MelodyTool
             // Ctrl+C
         }
         state = await device.UndeployAsync(state.Target);
+        await device.ReleaseAsync();
         if (state.Result != DeploymentResult.Done) return WriteDeployment(run, state);
         run.Tell($"The installed version of {state.Target} is back.");
         return 0;
@@ -348,6 +350,14 @@ internal static class MelodyTool
         ContractAnswer answer = await device.CallAsync(values.Get("method"), parameters, count, time, run.CancellationToken);
         run.Write(answer, ToolJson.Indented.ContractAnswer, ToolText.Format);
         if (answer.Messages.Length > 0) run.Tell(ToolText.Format(answer.Messages));
+        return 0;
+    }
+
+    private static async Task<int> ReleaseAsync(ToolRun run, Values values)
+    {
+        MelodyDevice device = await run.ConnectAsync();
+        await device.ReleaseAsync(run.CancellationToken);
+        run.Tell($"You have no claim on {device.Name} anymore, so others can change something on it.");
         return 0;
     }
 

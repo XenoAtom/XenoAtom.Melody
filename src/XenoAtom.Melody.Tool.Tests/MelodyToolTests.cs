@@ -218,6 +218,7 @@ public sealed partial class MelodyToolTests
         Assert.AreEqual(removal == DeploymentResult.Done ? 0 : 1, exitCode);
         if (removal == DeploymentResult.Done) Assert.EndsWith("The installed version of test.sample is back.", error);
         else Assert.Contains("It does not start.", output);
+        Assert.IsNull((await home.Machine.Device.Open<IDevlink>().GetDeviceAsync()).Claim, "Nothing of the run is left on the machine, so others can use it.");
     }
 
     [TestMethod]
@@ -258,6 +259,23 @@ public sealed partial class MelodyToolTests
         Assert.StartsWith("test-vm is used by an agent", error);
         (exitCode, _, _) = await ToolHome.RunAsync(["services", "stop", "test.good", "--force"]);
         Assert.AreEqual(0, exitCode);
+    }
+
+    [TestMethod]
+    public async Task ARelease_LetsOthersUseTheMachine_AndEndsNoClaimOfThem()
+    {
+        await using ToolHome home = await ToolHome.StartAsync();
+        IDevlink devlink = home.Machine.Device.Open<IDevlink>();
+        await ToolHome.RunAsync(["services", "stop", "test.good"]);
+        Assert.IsFalse((await devlink.ClaimAsync("an agent", 5)).IsGranted);
+
+        (int exitCode, _, string error) = await ToolHome.RunAsync(["release"]);
+        Assert.AreEqual(0, exitCode, error);
+        Assert.AreEqual("You have no claim on test-vm anymore, so others can change something on it.", error);
+        Assert.IsTrue((await devlink.ClaimAsync("an agent", 5)).IsGranted);
+
+        await ToolHome.RunAsync(["release"]);
+        Assert.AreEqual("an agent", (await devlink.GetDeviceAsync()).Claim?.Owner);
     }
 
     /// <summary>An error that names a command which does not exist sends a person, or an agent, the wrong way.</summary>

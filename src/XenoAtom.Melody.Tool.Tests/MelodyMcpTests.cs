@@ -148,6 +148,7 @@ public sealed partial class MelodyMcpTests
             JsonElement error = await agent.CallAsync("service_restart", new() { ["service"] = "test.good" }, isError: true);
             Assert.StartsWith("test-vm is used by somebody", error.GetProperty("error").GetString());
             Assert.Contains("""device_claim {"force":true}""", error.GetProperty("nextStep").GetString()!);
+            Assert.Contains("'melody release'", error.GetProperty("nextStep").GetString()!, "This one is for the person who has the machine, not for the agent.");
             Assert.IsEmpty(home.Services.Calls);
             await agent.CallAsync("device_claim", isError: true);
             JsonElement status = await agent.CallAsync("device_claim", new() { ["force"] = true });
@@ -197,6 +198,7 @@ public sealed partial class MelodyMcpTests
         Assert.IsGreaterThan(10, commands.Length);
         foreach (string command in commands)
         {
+            if (command == "'melody release'") continue; // It is for the other person who has claimed the machine.
             string text = McpText.Translate(command);
             Console.WriteLine($"{command} -> {text}");
             Assert.DoesNotContain("melody ", text);

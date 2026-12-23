@@ -149,7 +149,7 @@ public sealed partial class MelodyDevice : IAsyncDisposable
             if (claim.IsGranted) return;
         }
         throw new MelodyDeviceException($"{Name} is used by {claim.Owner}, who has claimed it for {Math.Ceiling(claim.Left.TotalMinutes):0} more minutes. Nothing was changed.",
-            "Wait until they have finished, or use another machine. When nobody works with it anymore, do it again with '--force'.");
+            "Wait until they have finished, which 'melody release' tells the machine at once, or use another machine. When nobody works with it anymore, do it again with '--force'.");
     }
 
     /// <summary>Tells the other tools that this one is done. Without it, the claim ends by itself.</summary>

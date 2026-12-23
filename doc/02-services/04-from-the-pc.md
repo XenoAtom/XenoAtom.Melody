@@ -228,7 +228,7 @@ A change of PID 1, of the kernel or of a package of Alpine needs a new image.
 | `melody vm start\|stop\|reset\|console` | A virtual machine of this PC. `console` also works when the machine does not answer |
 
 - `--json` gives the data instead of a text.
-- A command that changes something claims the machine for 10 minutes. Meanwhile, the commands of somebody else fail and name the owner. `--force` takes the machine over.
+- A command that changes something claims the machine for 10 minutes. Meanwhile, the commands of somebody else fail and name the owner. `melody release` ends your claim early, and `--force` takes the machine over from somebody else.
 - `melody <command> --help` has all options.
 
 ## For an Agent
@@ -286,6 +286,6 @@ Each error says what to do next. These are the usual ones:
 | `melody-vm does not answer at 127.0.0.1:…` | It takes some seconds after its start. After that, `melody vm console` shows how far it got |
 | `… does not let this PC in. It is paired with another key …` | The PC has got a new key since the machine started, for example because its folder was deleted. End `dev` and start it again |
 | `No service of this machine offers this contract in this version.` | `melody contracts` lists what it offers. `melody services why <service>` tells why the service does not run |
-| `melody-vm is used by …, who has claimed it for 7 more minutes.` | Wait, or add `--force` when nobody works with it any more |
+| `melody-vm is used by …, who has claimed it for 7 more minutes.` | Wait, or ask them for `melody release`. Add `--force` when nobody works with it any more |
 | `… has failed`, and it starts again and again | `melody services why <service>`, then `melody crashes` |
 | The installed version is back, although the deployment was done | The machine has started again. `melody logs --boot -1` has the messages of the time before |
