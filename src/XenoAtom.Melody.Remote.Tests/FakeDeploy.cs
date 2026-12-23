@@ -16,6 +16,8 @@ internal sealed class FakeDeploy : IDeploy
 
     internal List<string> Removed { get; } = [];
 
+    internal List<(string Service, int Seconds)> RemovedLater { get; } = [];
+
     internal List<string> Restarted { get; } = [];
 
     internal Func<CancellationToken, IAsyncEnumerable<DeploymentState>> Watch { get; set; }
@@ -56,6 +58,12 @@ internal sealed class FakeDeploy : IDeploy
     public Task RestartForDiagnosticsAsync(string service, CancellationToken cancellationToken)
     {
         Restarted.Add(service);
+        return Task.CompletedTask;
+    }
+
+    public Task RemoveLaterAsync(string service, int seconds, CancellationToken cancellationToken)
+    {
+        RemovedLater.Add((service, seconds));
         return Task.CompletedTask;
     }
 

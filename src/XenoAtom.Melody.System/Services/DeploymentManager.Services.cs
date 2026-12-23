@@ -81,7 +81,8 @@ internal sealed partial class DeploymentManager
         {
             if (await StartOnceAsync(deployment) is { } reason) return reason;
             SetStep(deployment, WatchingStep);
-            if (await WaitAsync(deployment.Failed.Task, deployment.ReadyAt!.Value + WatchTime - Uptime)) return $"It was ready, and then failed: {await deployment.Failed.Task}";
+            await WaitAsync(Task.WhenAny(deployment.Failed.Task, deployment.Replaced.Task), deployment.ReadyAt!.Value + WatchTime - Uptime);
+            if (deployment.Failed.Task.IsCompleted) return $"It was ready, and then failed: {await deployment.Failed.Task}";
         }
         if (!s_doors.Contains(deployment.Target)) return null;
 

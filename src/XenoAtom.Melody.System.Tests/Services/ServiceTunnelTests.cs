@@ -45,34 +45,18 @@ public sealed class ServiceTunnelTests
         ServiceDevelopmentTests.AssertLaunches(machine, Clock, null, null, s_hotReload);
     }
 
+    /// <summary><c>dotnet watch</c> takes one agent for each process that it has started, and answers no other one.</summary>
     [TestMethod]
-    public async Task HotReload_AfterAFailure_DependsOnATunnel()
+    public async Task HotReload_IsOnlyForTheFirstProcess()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
         await DeployAsync(machine, Clock, s_hotReload);
         await ConnectAsync(machine, Clock, 1);
         Assert.AreEqual(1, await GetNumberAsync(await OpenAsync(machine, Clock)));
-
-        // Nobody waits, so the agent would hold back the start for nothing.
-        await FailAsync(machine, Clock);
-
-        // The tool on the PC has seen the end, and waits for the next process.
         Task<OwnedFd> next = await OpenAsync(machine, Clock);
         await FailAsync(machine, Clock);
-        await ConnectAsync(machine, Clock, 2);
-        Assert.AreEqual(2, await GetNumberAsync(next));
-
-        // A tool that has gone does not count, nor do the settings of another version.
-        using var cancellation = new CancellationTokenSource();
-        Task<OwnedFd> gone = await OpenAsync(machine, Clock, cancellation.Token);
-        await machine.Harness.RunAsync(_ => cancellation.Cancel());
-        await Assert.ThrowsAsync<OperationCanceledException>(() => gone);
-        await FailAsync(machine, Clock);
-        next = await OpenAsync(machine, Clock);
-        await DeployAsync(machine, Clock, null);
-        await FailAsync(machine, Clock);
         Assert.IsFalse(next.IsCompleted);
-        ServiceDevelopmentTests.AssertLaunches(machine, Clock, null, s_hotReload, s_plain, s_hotReload, s_plain, s_plain, s_plain);
+        ServiceDevelopmentTests.AssertLaunches(machine, Clock, null, s_hotReload, s_plain);
     }
 
     [TestMethod]

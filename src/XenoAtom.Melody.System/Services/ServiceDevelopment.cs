@@ -29,9 +29,6 @@ internal sealed class ServiceDevelopment
     /// <summary>What the next start of a service gets, and no later one.</summary>
     private readonly Dictionary<string, DevelopmentLaunch> _next = new(StringComparer.Ordinal);
 
-    /// <summary>What a deployment has said about Hot Reload, and for which version.</summary>
-    private readonly Dictionary<string, (ServiceEntry Version, HotReloadSettings Settings)> _hotReload = new(StringComparer.Ordinal);
-
     /// <summary>The processes for development that exist.</summary>
     private readonly Dictionary<string, IServiceProcess> _processes = new(StringComparer.Ordinal);
 
@@ -156,19 +153,9 @@ internal sealed class ServiceDevelopment
     private DevelopmentLaunch? GetLaunch(ServiceEntry entry)
     {
         _next.Remove(entry.Id, out DevelopmentLaunch? launch);
-        if (!_isDeployed(entry)) return launch;
-        launch ??= new DevelopmentLaunch();
-        if (launch.HotReload is not null)
-        {
-            _hotReload[entry.Id] = (entry, launch.HotReload);
-        }
-        else if (_hotReload.TryGetValue(entry.Id, out (ServiceEntry Version, HotReloadSettings Settings) known))
-        {
-            // Without a tunnel, the agent would hold back the start of the service until it gives up.
-            if (!ReferenceEquals(known.Version, entry)) _hotReload.Remove(entry.Id);
-            else if (_waiting.ContainsKey(entry.Id)) launch = launch with { HotReload = known.Settings };
-        }
-        return launch;
+
+        // Hot Reload is only for the first process: `dotnet watch` sends its changes for the one that it knows, and does not take a second one.
+        return launch ?? (_isDeployed(entry) ? new DevelopmentLaunch() : null);
     }
 
     private void OnLaunched(string service, IServiceProcess process)
