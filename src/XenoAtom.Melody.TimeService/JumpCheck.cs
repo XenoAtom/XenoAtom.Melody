@@ -29,13 +29,13 @@ internal sealed class JumpCheck(TimeProvider time)
         _isReported = false;
     }
 
-    /// <summary>Takes an answer with which the clock would jump. The servers are asked in turn, so all others were asked before the same one answers again.</summary>
+    /// <summary>Takes an answer with which the clock would jump. The servers are asked in turn, so all others were asked before the same one answers again, except for those that do not want to be asked.</summary>
     /// <param name="server">The server.</param>
     /// <param name="answer">Its answer.</param>
-    /// <param name="isOnlyServer">Whether there is no other server that could be asked.</param>
+    /// <param name="schedule">Knows the other servers.</param>
     /// <param name="problem">What to tell a person, once: the answers do not agree.</param>
     /// <returns><see langword="true"/> if an earlier answer agrees.</returns>
-    internal bool IsAllowed(TimeServer server, ClockAnswer answer, bool isOnlyServer, out string? problem)
+    internal bool IsAllowed(TimeServer server, ClockAnswer answer, TimeSchedule schedule, out string? problem)
     {
         problem = null;
         if (Server is not null)
@@ -44,7 +44,8 @@ internal sealed class JumpCheck(TimeProvider time)
             DateTimeOffset other = _answer.GetNow(time);
 
             // The first answer stays, so that the silence of the others is measured from there.
-            if ((now - other).Duration() <= MaxDifference) return server != Server || isOnlyServer || time.GetElapsedTime(_answer.Timestamp) >= SilenceTime;
+            if ((now - other).Duration() <= MaxDifference)
+                return server != Server || schedule.ServerCount == 1 || (time.GetElapsedTime(_answer.Timestamp) >= SilenceTime && !schedule.IsAnyLeftAloneSince(_answer.Timestamp));
 
             if (!_isReported) problem = $"The clock stays as it is, because two answers do not agree: {server} says {TimeService.Format(now)}, and {Server} said {TimeService.Format(other)}.";
             _isReported = true;

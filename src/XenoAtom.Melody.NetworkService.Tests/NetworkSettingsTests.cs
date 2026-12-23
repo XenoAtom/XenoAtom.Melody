@@ -123,6 +123,25 @@ public sealed class LeaseFileTests : IDisposable
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void A_failed_save_is_retried_with_the_same_lease(bool hasPreviousLease)
+    {
+        var file = new LeaseFile(FilePath);
+        if (hasPreviousLease) Assert.IsNull(file.Save(Card, s_lease with { Address = Ip("10.0.2.16") }));
+
+        // A temporary write failure must not make an unchanged lease count as saved.
+        Directory.CreateDirectory(FilePath + ".new");
+        Assert.IsNotNull(file.Save(Card, s_lease));
+        Directory.Delete(FilePath + ".new");
+
+        Assert.IsNull(file.Save(Card, s_lease));
+        var next = new LeaseFile(FilePath);
+        Assert.IsNull(next.Load());
+        Assert.AreEqual(s_lease, next.Find(Card));
+    }
+
+    [TestMethod]
     public void Old_cards_are_forgotten()
     {
         var file = new LeaseFile(FilePath);

@@ -309,6 +309,7 @@ public sealed class TestMachineTests
         _store.NeverAnswers = true;
         Task first = machine.RestartAsync();
         Task<int> call = counter.AddAsync(1);
+        Assert.IsTrue(await _store.Hanging.WaitAsync(s_timeout));
         _store.NeverAnswers = false;
         await machine.RestartAsync().WaitAsync(s_timeout);
 
