@@ -222,7 +222,7 @@ The .NET SDK has [targets for devices](https://github.com/dotnet/sdk/blob/releas
 
 `$(MelodyTool)` is the command, `melody` by default. Inside this repository it is `dotnet <output of XenoAtom.Melody.Tool>/melody.dll`.
 
-**Packages:** `XenoAtom.Melody.Sdk`, `XenoAtom.Melody.Services` (with its generator), `XenoAtom.Melody.Services.Testing`, `XenoAtom.Melody.Contracts`, `XenoAtom.Melody.Remote`, `XenoAtom.Melody.Tool`, and what they reference. They can be packed after this plan. The tests use a folder as feed. Nothing is published.
+**Packages:** `XenoAtom.Melody.Sdk`, `XenoAtom.Melody.Services` (with its generator), `XenoAtom.Melody.Services.Testing`, `XenoAtom.Melody.Contracts`, `XenoAtom.Melody.Remote`, `XenoAtom.Melody.Tool`, and what they reference. They can be packed after this plan. The tests use a folder as feed. Nothing is published. A release publishes everything that can be packed, so a test compares the names of all packages of the solution with a committed list: no sample, no service of the image. All of them have the version of the release, also `XenoAtom.Qmp`, which has 1.0.0 today.
 
 ### What disappears
 
