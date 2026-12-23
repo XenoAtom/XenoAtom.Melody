@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Globalization;
+using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.Process;
@@ -158,6 +159,17 @@ public sealed partial class ComponentSupervisor
             using OwnedFd directory = PrivateDirectory.OpenOrCreate(path, rights.UserId, rights.UserId);
             using FdLease lease = directory.Borrow();
             mounts.Add(new ViewMount(path, ComponentFileView.CloneTree(lease.Fd, path, recursive: false), readWrite));
+        }
+
+        foreach (KernelRight right in rights.Kernel.Distinct())
+        {
+            if (KernelRights.Get(right).Directory is not { } path) continue;
+            var how = OpenHow.Create(OpenFlags.Path | OpenFlags.Directory | OpenFlags.CloExec, resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
+            LinuxResult<OwnedFd> opened = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
+            if (opened.IsError && opened.Error == LinuxError.NoSuchFileOrDirectory) continue;
+            using OwnedFd directory = opened.ThrowIfError($"open '{path}'");
+            using FdLease lease = directory.Borrow();
+            mounts.Add(new ViewMount(path, ComponentFileView.CloneTree(lease.Fd, path, recursive: false), LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir));
         }
 
         // Two classes can be the same directory. The groups of the service then decide which files it can open, but Landlock knows only one

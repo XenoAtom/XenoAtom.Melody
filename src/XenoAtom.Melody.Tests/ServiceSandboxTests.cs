@@ -10,6 +10,7 @@ using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
 using XenoAtom.Linux.Process;
+using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services;
 using ProcessExitStatus = XenoAtom.Linux.Process.ProcessExitStatus;
@@ -102,12 +103,13 @@ public sealed class ServiceSandboxTests
     [TestMethod]
     public void Service_HasOnlyTheEnvironmentOfTheSandbox()
     {
-        using Service service = Start(new(), environment: new() { ["MELODY_GENERATION"] = "gen-1", ["HOME"] = "/root", ["MELODY_LOG_FD"] = "9" });
+        using Service service = Start(new(), environment: new() { ["MELODY_GENERATION"] = "gen-1", ["MELODY_BOOT_ID"] = "boot-1", ["HOME"] = "/root", ["MELODY_LOG_FD"] = "9" });
         Assert.AreEqual("""
             DOTNET_EnableDiagnostics=0
             DOTNET_EnableWriteXorExecute=1
             DOTNET_ROOT=/usr/dotnet
             HOME=/tmp
+            MELODY_BOOT_ID=boot-1
             MELODY_COMPONENT=test.probe
             MELODY_GENERATION=gen-1
             MELODY_LOG_FD=4
@@ -335,6 +337,41 @@ public sealed class ServiceSandboxTests
         Assert.AreEqual(Denied, service.Ask("received-reopen 0"));
         Assert.AreEqual(NotFound, service.Ask("open /dev/kmsg 0"));
         Assert.AreEqual(NotPermitted, service.Ask($"call {LinuxSyscallId.Syslog} 3 0 0"));
+    }
+
+    [TestMethod]
+    public void EarlyKernelLog_CanOnlyBeReadWithTheRight()
+    {
+        const string Directory = KernelLogCopyHeader.DirectoryPath;
+        ServiceRequests use = new() { Kernel = [KernelRight.ReadKernelLog] };
+        Shell($"rm -rf {Directory}");
+        using (Service service = Start(use)) Assert.AreEqual(NotFound, service.Ask($"open {Directory} 0"), "The service also starts without it.");
+
+        // As PID 1 creates it. The service is in the group of the files, and even an open mode gives it no right to write.
+        Shell($"mkdir -p {Directory} && echo -n early > {Directory}/boot && echo -n secret > {Directory}/other && chown -R 0:{UserId} {Directory} && chmod 770 {Directory} && chmod 660 {Directory}/* && chown 0:0 {Directory}/other");
+        try
+        {
+            using (Service service = Start(use))
+            {
+                Assert.AreEqual("boot other", service.Ask($"list {Directory}"));
+                Assert.AreEqual("early", service.Ask($"read {Directory}/boot"));
+                Assert.AreEqual(Denied, service.Ask($"open {Directory}/other 0"), "The group decides.");
+                foreach (string path in new[] { $"{Directory}/boot {WriteOnly}", $"{Directory}/new {CreateFile}" }) Assert.IsTrue(service.Ask($"open {path}") is Denied or ReadOnlyFiles, path);
+                Assert.IsTrue(service.Ask($"mkdir {Directory}/new") is Denied or ReadOnlyFiles);
+                StringAssert.Matches(service.Ask("read /proc/self/mountinfo"), new($" {Directory} ro,nosuid,nodev,noexec"));
+            }
+
+            using (Service service = Start(new() { State = true, Kernel = [KernelRight.SetTime] }))
+            {
+                Assert.AreEqual(NotFound, service.Ask($"open {Directory} 0"));
+                Assert.AreEqual(NotFound, service.Ask($"open {Directory}/boot 0"));
+            }
+
+            // A link in its place is not followed.
+            Shell($"rm -rf {Directory} && ln -s /etc {Directory}");
+            Assert.ThrowsExactly<LinuxException>(() => Start(use));
+        }
+        finally { Shell($"rm -rf {Directory}"); }
     }
 
     [TestMethod]

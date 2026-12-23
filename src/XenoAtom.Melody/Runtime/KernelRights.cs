@@ -5,11 +5,12 @@
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.Security;
+using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Services;
 
 namespace XenoAtom.Melody.Runtime;
 
-/// <summary>What one <see cref="KernelRight"/> gives to a service: capabilities, system calls, or a descriptor that System opens for it.</summary>
+/// <summary>What one <see cref="KernelRight"/> gives to a service: capabilities, system calls, a directory, or a descriptor that System opens for it.</summary>
 /// <param name="Right">The right.</param>
 internal sealed record KernelRightEntry(KernelRight Right)
 {
@@ -18,6 +19,9 @@ internal sealed record KernelRightEntry(KernelRight Right)
 
     /// <summary>Gets the system calls that <see cref="SeccompProfiles"/> denies to everyone else.</summary>
     internal LinuxSyscallId[] Syscalls { get; init; } = [];
+
+    /// <summary>Gets a directory whose files the service can read, or <see langword="null"/> without one. The service starts without it when it does not exist.</summary>
+    internal string? Directory { get; init; }
 
     /// <summary>Gets the name under which the service finds the descriptor, or <see langword="null"/> without one.</summary>
     internal string? DescriptorName { get; init; }
@@ -34,6 +38,7 @@ internal static class KernelRights
     [
         new(KernelRight.ReadKernelLog)
         {
+            Directory = KernelLogCopyHeader.DirectoryPath, // The kernel log of earlier boots, from PID 1.
             DescriptorName = "kernel-log",
             OpenDescriptor = static () => LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, "/dev/kmsg"u8,
                 OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.NonBlocking | OpenFlags.CloExec)).ThrowIfError("open /dev/kmsg"),
