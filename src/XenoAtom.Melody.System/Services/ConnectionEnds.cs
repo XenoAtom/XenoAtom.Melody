@@ -30,7 +30,7 @@ internal abstract class ConnectionEnds
 
     /// <summary>Makes System itself the other side.</summary>
     /// <param name="loop">The loop that reads.</param>
-    /// <param name="end">The end. The transport owns it, also when this method fails.</param>
+    /// <param name="end">The end, which belongs to the transport. When this method fails, the connection has ended.</param>
     /// <param name="maxAttachments">How many descriptors one message can carry.</param>
     internal abstract IJsonRpcTransport CreateTransport(ServiceLoop loop, OwnedFd end, int maxAttachments);
 }
@@ -61,6 +61,7 @@ internal sealed class SocketEnds : ConnectionEnds
         }
         catch
         {
+            Shutdown(end);
             end.Dispose();
             throw;
         }

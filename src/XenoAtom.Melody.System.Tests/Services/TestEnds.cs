@@ -31,6 +31,26 @@ internal abstract class TestEnds : ConnectionEnds
     /// <summary>Creates a descriptor that is no connection.</summary>
     internal abstract OwnedFd CreateOther();
 
+    /// <summary>Creates the connection between System and a process, which carries descriptors.</summary>
+    internal abstract (IJsonRpcTransport System, IJsonRpcTransport Process) CreateControlPair(ServiceLoop system, ServiceLoop process, int maxAttachments);
+
+    /// <summary>Gets how many descriptors are open that this object has made, with their copies, or <see langword="null"/> when only the kernel knows.</summary>
+    internal virtual int? OpenCount => null;
+
+    /// <summary>Gets or sets how many of the next transports cannot be created, as when System has no memory for them.</summary>
+    internal int FailingTransports { get; set; }
+
+    internal sealed override IJsonRpcTransport CreateTransport(ServiceLoop loop, OwnedFd end, int maxAttachments)
+    {
+        if (FailingTransports == 0) return Create(loop, end, maxAttachments);
+        FailingTransports--;
+        Shutdown(end);
+        end.Dispose();
+        throw new LinuxException(LinuxError.OutOfMemory, "epoll_ctl");
+    }
+
+    private protected abstract IJsonRpcTransport Create(ServiceLoop loop, OwnedFd end, int maxAttachments);
+
     private sealed class RealEnds : TestEnds
     {
         private readonly SocketEnds _ends = new();
@@ -41,7 +61,7 @@ internal abstract class TestEnds : ConnectionEnds
 
         internal override void Shutdown(OwnedFd end) => _ends.Shutdown(end);
 
-        internal override IJsonRpcTransport CreateTransport(ServiceLoop loop, OwnedFd end, int maxAttachments) => _ends.CreateTransport(loop, end, maxAttachments);
+        private protected override IJsonRpcTransport Create(ServiceLoop loop, OwnedFd end, int maxAttachments) => _ends.CreateTransport(loop, end, maxAttachments);
 
         internal override (IJsonRpcTransport Own, OwnedFd End) CreatePair(ServiceLoop loop)
         {
@@ -62,18 +82,34 @@ internal abstract class TestEnds : ConnectionEnds
             two.Dispose();
             return one;
         }
+
+        internal override (IJsonRpcTransport System, IJsonRpcTransport Process) CreateControlPair(ServiceLoop system, ServiceLoop process, int maxAttachments)
+        {
+            (OwnedFd one, OwnedFd two) = UnixSocket.SocketPair().ThrowIfError("socketpair");
+            return (new PacketTransport(system, one, maxAttachments), new PacketTransport(process, two, maxAttachments));
+        }
     }
 
     private sealed class MemoryEnds : TestEnds
     {
         private readonly Lock _gate = new();
-        private readonly Dictionary<int, Pair> _pairs = [];
+        private readonly Dictionary<int, Entry> _entries = [];
         private int _lastNumber = 1_000_000;
+
+        /// <summary>What a number stands for: a connection, or something else.</summary>
+        private sealed class Entry(Pair? pair)
+        {
+            internal readonly Pair? Pair = pair;
+            internal int Count = 1;
+        }
 
         private sealed class Pair(IJsonRpcTransport other)
         {
             internal readonly IJsonRpcTransport Other = other;
             internal readonly CancellationTokenSource Ended = new();
+
+            /// <summary>Whether a process has its own copy of the end.</summary>
+            internal bool IsAccepted;
 
             internal void End()
             {
@@ -100,7 +136,7 @@ internal abstract class TestEnds : ConnectionEnds
 
         internal override bool IsConnection(OwnedFd end)
         {
-            lock (_gate) return _pairs.ContainsKey(end.DangerousGetRawFd());
+            lock (_gate) return _entries[end.DangerousGetRawFd()].Pair is not null;
         }
 
         internal override IDisposable Watch(ServiceLoop loop, OwnedFd end, Action onEnded)
@@ -119,7 +155,7 @@ internal abstract class TestEnds : ConnectionEnds
 
         internal override void Shutdown(OwnedFd end) => Find(end).End();
 
-        internal override IJsonRpcTransport CreateTransport(ServiceLoop loop, OwnedFd end, int maxAttachments)
+        private protected override IJsonRpcTransport Create(ServiceLoop loop, OwnedFd end, int maxAttachments)
         {
             IJsonRpcTransport transport = Accept(loop, end);
             end.Dispose();
@@ -129,31 +165,69 @@ internal abstract class TestEnds : ConnectionEnds
         internal override (IJsonRpcTransport Own, OwnedFd End) CreatePair(ServiceLoop loop)
         {
             (IJsonRpcTransport own, IJsonRpcTransport other) = JsonRpcMemoryTransport.CreatePair();
-            lock (_gate)
-            {
-                int number = ++_lastNumber;
-                var pair = new Pair(other);
-                _pairs.Add(number, pair);
-                return (new Side(own, pair.End), OwnedFd.CreateForTesting(number, Close));
-            }
+            var pair = new Pair(other);
+            return (new Side(own, pair.End), Add(pair));
         }
+
+        internal override (IJsonRpcTransport System, IJsonRpcTransport Process) CreateControlPair(ServiceLoop system, ServiceLoop process, int maxAttachments) =>
+            JsonRpcMemoryTransport.CreatePair(maxAttachments, attachment => Copy((OwnedFd)attachment));
 
         internal override IJsonRpcTransport Accept(ServiceLoop loop, OwnedFd end)
         {
             Pair pair = Find(end);
+            pair.IsAccepted = true;
             return new Side(pair.Other, pair.End);
         }
 
-        internal override OwnedFd CreateOther() => OwnedFd.CreateForTesting(1, static _ => 0);
+        internal override OwnedFd CreateOther() => Add(null);
+
+        internal override int? OpenCount
+        {
+            get
+            {
+                lock (_gate) return _entries.Values.Sum(static entry => entry.Count);
+            }
+        }
 
         private Pair Find(OwnedFd end)
         {
-            lock (_gate) return _pairs[end.DangerousGetRawFd()];
+            lock (_gate) return _entries[end.DangerousGetRawFd()].Pair!;
+        }
+
+        private OwnedFd Add(Pair? pair)
+        {
+            lock (_gate)
+            {
+                _entries.Add(++_lastNumber, new Entry(pair));
+                return OwnedFd.CreateForTesting(_lastNumber, Close);
+            }
+        }
+
+        /// <summary>As the kernel does for the receiver of a message. Here the copy has the same number.</summary>
+        private OwnedFd Copy(OwnedFd descriptor)
+        {
+            lock (_gate)
+            {
+                int number = descriptor.DangerousGetRawFd();
+                _entries[number].Count++;
+                return OwnedFd.CreateForTesting(number, Close);
+            }
         }
 
         private int Close(int number)
         {
-            lock (_gate) return _pairs.Remove(number) ? 0 : throw new InvalidOperationException("It was closed twice.");
+            Pair? pair;
+            lock (_gate)
+            {
+                Entry entry = _entries[number];
+                if (--entry.Count > 0) return 0;
+                _entries.Remove(number);
+                pair = entry.Pair;
+            }
+
+            // As with a socket, whose last copy is closed.
+            if (pair is { IsAccepted: false }) pair.End();
+            return 0;
         }
 
         private sealed class StrongBox

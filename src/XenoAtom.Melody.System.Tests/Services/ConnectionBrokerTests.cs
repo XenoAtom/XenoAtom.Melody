@@ -191,7 +191,7 @@ public sealed class ConnectionBrokerTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
-    public async Task ProviderThatHangs_LosesItsClientsBeforeItDies(bool isReal)
+    public async Task ProviderThatHangs_LosesItsClientsAtOnce(bool isReal)
     {
         await using var machine = new Machine(isReal);
         machine.Harness.Launcher.Prepare = static process =>
@@ -202,9 +202,45 @@ public sealed class ConnectionBrokerTests
         };
         JsonRpcConnection connection = machine.Connect(CreateClient(new ContractRight(Log, 1, [])), Log, 1);
         await machine.UntilAsync(() => machine.Harness.Launcher.Processes.Count == 1);
-        await machine.Harness.AdvanceAsync(26);
-        Assert.IsFalse(machine.Harness.Launcher.Last(Log).HasEnded);
+        while (await machine.Harness.GetStateAsync(Log) == ServiceState.Ready)
+        {
+            Assert.IsFalse(connection.Completion.IsCompleted);
+            await machine.Harness.AdvanceAsync(1);
+        }
+
+        // Without another second: it has the time to stop only when somebody has asked it to.
         await connection.Completion.WaitAsync(ManagerHarness.Timeout);
+        Assert.IsFalse(machine.Harness.Launcher.Last(Log).HasEnded);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task RefusalThatCannotBeSent_StillEndsTheConnection(bool isReal)
+    {
+        await using var machine = new Machine(isReal);
+        var isReady = new TaskCompletionSource();
+        machine.Harness.Launcher.Prepare = process => process.OnStart = () => isReady.Task;
+        BrokerClient client = CreateClient(new ContractRight(Log, 1, []));
+        JsonRpcConnection first = machine.Connect(client, Log, 1);
+        JsonRpcConnection second = machine.Connect(client, Log, 1);
+        await machine.UntilAsync(() => client.ConnectionCount == 2);
+
+        // Only the first one, so the second one still learns the reason.
+        machine.Ends.FailingTransports = 1;
+        isReady.SetException(new JsonRpcException(ServiceErrorCodes.StartFailed, "The disk is full."));
+        await first.Completion.WaitAsync(ManagerHarness.Timeout);
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => second.Completion.WaitAsync(ManagerHarness.Timeout));
+        Assert.Contains("The disk is full.", exception.Message);
+        await machine.UntilAsync(() => client.ConnectionCount == 0);
+
+        // Many of them do not use up the places of the client.
+        machine.Ends.FailingTransports = ConnectionBroker.MaxConnectionsOfClient * 2;
+        for (int i = 0; i < ConnectionBroker.MaxConnectionsOfClient; i++)
+        {
+            await machine.Connect(client, "melody.nothing", 1).Completion.WaitAsync(ManagerHarness.Timeout);
+        }
+        Assert.AreEqual(0, client.ConnectionCount);
     }
 
     [TestMethod]

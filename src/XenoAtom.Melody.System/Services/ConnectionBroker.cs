@@ -4,6 +4,7 @@
 
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
+using XenoAtom.Logging;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.Services.Control;
 
@@ -36,6 +37,8 @@ internal sealed class ConnectionBroker : IDisposable
     /// The manager kills it after the same time.
     /// </summary>
     private static readonly TimeSpan s_stopTimeout = TimeSpan.FromSeconds(5);
+
+    private static readonly Logger Log = LogManager.GetLogger("services");
 
     private readonly BootPlan _plan;
     private readonly ServiceManager _manager;
@@ -188,7 +191,10 @@ internal sealed class ConnectionBroker : IDisposable
     {
         if (!_connections.TryGetValue(provider, out List<Connection>? connections)) return;
         foreach (Connection connection in connections.Where(static connection => connection.IsWaiting).ToArray()) Refuse(connections, connection, reason);
-        foreach (IServiceProcess process in connections.Select(static connection => connection.Process!).Distinct().ToArray()) _ = ShutdownAsync(connections, process);
+
+        // Nothing can come from a process that hangs, so the calls to it fail now.
+        if (_manager.IsHanging(provider)) Shutdown(connections, static _ => true);
+        else foreach (IServiceProcess process in connections.Select(static connection => connection.Process!).Distinct().ToArray()) _ = ShutdownAsync(connections, process);
     }
 
     /// <summary>Ends the connections of a process as soon as it has ended, or when it takes too long.</summary>
@@ -294,10 +300,21 @@ internal sealed class ConnectionBroker : IDisposable
 
     private void Refuse(BrokerClient client, OwnedFd end, int code, string reason)
     {
+        IJsonRpcTransport transport;
+        try
+        {
+            transport = _ends.CreateTransport(_loop, end, maxAttachments: 0);
+        }
+        catch (Exception exception)
+        {
+            // The client sees the end without the reason. The others that wait for the same provider must still get theirs.
+            Log.Warn($"{client.Id} cannot be told why it has no connection ({reason}): {exception.Message}");
+            return;
+        }
+
         // It counts until the client has read the reason, which can take a second. Otherwise a client that does not read could use up the open files of System.
         client.ConnectionCount++;
-        var connection = new JsonRpcConnection(_ends.CreateTransport(_loop, end, maxAttachments: 0), new JsonRpcOptions { Context = _loop, IsTracingEnabled = false });
-        _ = RefuseAsync(client, connection, new JsonRpcException(code, reason));
+        _ = RefuseAsync(client, new JsonRpcConnection(transport, new JsonRpcOptions { Context = _loop, IsTracingEnabled = false }), new JsonRpcException(code, reason));
     }
 
     private static async Task RefuseAsync(BrokerClient client, JsonRpcConnection connection, JsonRpcException reason)
