@@ -238,13 +238,17 @@ internal sealed class NetworkService(ServiceContext context, TimeProvider time) 
 
     private void Publish()
     {
+        string? leaseProblem = null;
         foreach (ManagedCard card in _cards)
         {
             if (card.Dhcp is { IsConfirmed: true, Lease: { } lease } && _leases.Save(card.HardwareAddress, lease) is { } failure)
-                context.Log.Warn($"The address of {card.Name} cannot be saved, so it may get another one after a restart: {failure.Message}");
+                leaseProblem ??= $"The address of {card.Name} cannot be saved, so it may get another one after a restart: {failure.Message}";
         }
+        Report("leases", leaseProblem);
 
-        DhcpLease[] leases = [.. _cards.Select(static card => card.Dhcp?.Lease).OfType<DhcpLease>()];
+        // Nobody reaches the servers of a cable that is not there, and another card may have better ones.
+        IEnumerable<ManagedCard> cards = _cards.Any(static card => card.IsConnected) ? _cards.Where(static card => card.IsConnected) : _cards;
+        DhcpLease[] leases = [.. cards.Select(static card => card.Dhcp?.Lease).OfType<DhcpLease>()];
         string[] dnsServers = _settings.DnsServers.Length > 0 ? _settings.DnsServers : GetServers(static lease => lease.DnsServers, DhcpLease.MaxDnsServers);
         WriteResolver(dnsServers);
 
