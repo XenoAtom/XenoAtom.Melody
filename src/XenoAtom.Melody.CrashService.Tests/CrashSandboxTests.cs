@@ -57,7 +57,8 @@ public sealed class CrashSandboxTests
             StringAssert.Contains(text, "libcoreclr.so");
             Assert.IsGreaterThan(2, int.Parse(text.Split('\n').Single(static line => line.StartsWith("threads ", StringComparison.Ordinal))[12..]));
 
-            // On x64, .NET crashes again in its own reporter there, and leaves an empty file with another name.
+            // On x64, .NET crashes again in its own reporter there, and leaves an empty file with another name (dotnet/runtime#139803). When this fails, .NET has corrected it: then a native crash
+            // has both parts, also in doc/01-design/02-boot-and-self-hosting.md.
             string[] reports = Directory.GetFiles(_reports, "*.crashreport.json", SearchOption.AllDirectories);
             Assert.HasCount(RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? 1 : 0, reports);
             foreach (string report in reports) File.Delete(report);
