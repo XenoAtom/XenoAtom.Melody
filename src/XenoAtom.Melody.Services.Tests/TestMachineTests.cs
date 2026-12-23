@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.Time.Testing;
 using XenoAtom.JsonRpc;
@@ -402,6 +403,20 @@ public sealed class TestMachineTests
         _store.Value = 42;
         await using TestMachine machine = await StartAsync();
         StringAssert.Contains(GetOutput(), "[INFO] [test.counter] started with 42");
+    }
+
+    [TestMethod]
+    public async Task Log_OfAnotherThread_IsInTheOutputOfItsMachine()
+    {
+        var others = new ConcurrentQueue<string>();
+        await using TestMachine machine = await StartAsync(), other = await TestMachine.StartAsync<CounterService>(new TestMachineOptions { Provide = [_store], Output = others.Enqueue });
+        await machine.Open<ICounter>().DoAsync("log elsewhere");
+        await machine.RestartAsync();
+        Assert.IsTrue(SpinWait.SpinUntil(() => Count(GetOutput().Split('\n'), "the background") == 2 && Count(others, "the background") == 1, s_timeout), GetOutput());
+        Assert.AreEqual(1, Count(GetOutput().Split('\n'), "a call"));
+        Assert.AreEqual(0, Count(others, "a call"));
+
+        static int Count(IEnumerable<string> lines, string origin) => lines.Count(line => line == $"[INFO] [test.counter] slow work of {origin}");
     }
 
     [TestMethod]
