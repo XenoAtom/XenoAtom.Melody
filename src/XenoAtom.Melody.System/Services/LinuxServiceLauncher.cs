@@ -67,6 +67,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
                 Rights = rights,
                 Control = controlEnd,
                 Log = log?.Write,
+                WritesErrorsToKernelLog = isLast,
                 Group = isLast ? $"{service.Id}-0" : $"system/{service.Id}",
                 OutlivesParent = isLast,
                 Environment = new Dictionary<string, string> { ["MELODY_GENERATION"] = settings.GenerationId, ["MELODY_BOOT_ID"] = settings.BootId },

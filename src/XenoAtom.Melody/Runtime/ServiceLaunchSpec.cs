@@ -28,8 +28,14 @@ internal sealed class ServiceLaunchSpec
     /// <summary>Gets the end of the control connection for the service. The caller keeps it, and closes it after the start.</summary>
     internal required OwnedFd Control { get; init; }
 
-    /// <summary>Gets the socket for log messages, or <see langword="null"/> for the service that receives them: it writes its errors to the kernel log. The caller keeps it, and closes it after the start.</summary>
+    /// <summary>Gets the socket for log messages, or <see langword="null"/> when nobody would read it. The caller keeps it, and closes it after the start.</summary>
     internal OwnedFd? Log { get; init; }
+
+    /// <summary>
+    /// Gets whether the error output of the service goes to the kernel log, and not to <c>/dev/null</c>. This is only for the log service: nobody else could tell why the messages of all others are
+    /// not stored. Any other service could fill the kernel log, or write there in the name of System.
+    /// </summary>
+    internal bool WritesErrorsToKernelLog { get; init; }
 
     /// <summary>
     /// Gets the name of the cgroup: <c>system/&lt;service&gt;</c>, or with <see cref="OutlivesParent"/> <c>&lt;service&gt;-&lt;number&gt;</c>.

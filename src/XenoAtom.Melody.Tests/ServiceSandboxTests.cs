@@ -340,10 +340,10 @@ public sealed class ServiceSandboxTests
     }
 
     [TestMethod]
-    public void ServiceWithoutALog_WritesItsErrorsToTheKernelLog()
+    public void LogService_WritesItsErrorsToTheKernelLog()
     {
         string name = Guid.NewGuid().ToString("N");
-        using (Service service = Start(new(), hasLog: false))
+        using (Service service = Start(new(), isLogService: true))
         {
             string[] links = service.Ask("links /proc/self/fd").Split('\n');
             foreach (string link in new[] { "0 /dev/null", "1 /dev/null", "2 /dev/kmsg" }) CollectionAssert.Contains(links, link);
@@ -370,8 +370,13 @@ public sealed class ServiceSandboxTests
         StringAssert.Contains(end, $"System.InvalidOperationException: {name} has ended.");
         StringAssert.Contains(end, "   at XenoAtom.Melody.Tests.");
 
-        // The usual service must not write there.
-        using (Service service = Start(new())) Assert.AreEqual(Allowed, service.Ask($"print {name}: from a stranger"));
+        // Another service must not write there, also not in an image without a log service.
+        foreach (bool hasLog in new[] { true, false })
+        {
+            using Service service = Start(new(), hasLog: hasLog);
+            CollectionAssert.Contains(service.Ask("links /proc/self/fd").Split('\n'), "2 /dev/null");
+            Assert.AreEqual(Allowed, service.Ask($"print {name}: from a stranger"));
+        }
         CollectionAssert.DoesNotContain(ReadKernelLog(), $"{name}: from a stranger");
 
         static string[] ReadKernelLog()
@@ -869,7 +874,7 @@ public sealed class ServiceSandboxTests
         }
     }
 
-    private Service Start(ServiceRequests use, uint userId = UserId, string? folder = null, string? entry = null, string group = Group, bool outlivesParent = false, Dictionary<string, string>? environment = null, ResourceLimits? limits = null, bool hasLog = true)
+    private Service Start(ServiceRequests use, uint userId = UserId, string? folder = null, string? entry = null, string group = Group, bool outlivesParent = false, Dictionary<string, string>? environment = null, ResourceLimits? limits = null, bool hasLog = true, bool isLogService = false)
     {
         // The rights of the image, computed as System does it.
         entry ??= "XenoAtom.Melody.Tests.dll";
@@ -891,8 +896,8 @@ public sealed class ServiceSandboxTests
             long start = Stopwatch.GetTimestamp();
             SupervisedProcess process = _supervisor.StartService(new()
             {
-                Id = Id, Folder = folder ?? AppContext.BaseDirectory.TrimEnd('/'), Entry = entry, Rights = rights, Control = controlOfService, Log = hasLog ? logOfService : null,
-                Group = group, Environment = environment ?? [], OutlivesParent = outlivesParent,
+                Id = Id, Folder = folder ?? AppContext.BaseDirectory.TrimEnd('/'), Entry = entry, Rights = rights, Control = controlOfService, Log = hasLog && !isLogService ? logOfService : null,
+                WritesErrorsToKernelLog = isLogService, Group = group, Environment = environment ?? [], OutlivesParent = outlivesParent,
             });
             return new Service(process, control, controlOfService, log, logOfService, Stopwatch.GetElapsedTime(start));
         }

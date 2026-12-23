@@ -105,7 +105,7 @@ A [service](../02-services/02-service-manager.md) starts through the same launch
 | Devices | `/dev/null`, `/dev/zero`, `/dev/urandom` | The group of the device class, which decides what it can open |
 | Network | A network namespace without interfaces | The network of the machine, and the ports to listen on (Landlock) |
 | Sockets | Unix only, without `listen` | TCP, UDP, and netlink for reading the routes |
-| Descriptors | `/dev/null` as 0 to 2, the connection to System as 3, the socket for its log as 4 | What a kernel right opens, over the connection |
+| Descriptors | `/dev/null` as 0 to 2, the connection to System as 3, the socket for its log as 4. Only `melody.log` has the kernel log as 2 | What a kernel right opens, over the connection |
 | Limits | Memory, processes, processor time, open files (cgroup and `RLIMIT_NOFILE`) | |
 
 | Kernel right | Gives |

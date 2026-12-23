@@ -40,8 +40,7 @@ public sealed partial class ComponentSupervisor
     /// <summary>
     /// Starts the process of a service with exactly its rights. It has an unprivileged user of its own, and sees only its folder as
     /// <c>/melody/services/&lt;id&gt;</c>, .NET, a private <c>/tmp</c>, and its state directory and its devices if it has them. Its descriptors are <c>/dev/null</c> as 0 to 2,
-    /// <see cref="ServiceControlFd"/> and <see cref="ServiceLogFd"/>. The service without a <see cref="ServiceLaunchSpec.Log"/> writes its
-    /// errors to the kernel log instead of <c>/dev/null</c>. This returns when the program was started, not when the service is ready.
+    /// <see cref="ServiceControlFd"/> and <see cref="ServiceLogFd"/>. This returns when the program was started, not when the service is ready.
     /// </summary>
     /// <param name="spec">The service.</param>
     /// <returns>The process. The service tells on its control connection when it is ready.</returns>
@@ -85,8 +84,7 @@ public sealed partial class ComponentSupervisor
             AddServiceMounts(spec, devices, mounts);
             files = ComponentFileView.Create(component, cgroup.Fd, mounts, rights.Network);
             nullDevice = OpenNullDevice();
-            // Otherwise nobody would learn why the service that stores the messages of all others does not work.
-            if (spec.Log is null) KernelLog.OpenWriter().TryGetValue(out kernelLog);
+            if (spec.WritesErrorsToKernelLog) KernelLog.OpenWriter().TryGetValue(out kernelLog);
 
             using FdPin ruleset = files.LandlockRuleset.Pin();
             using FdPin mountNamespace = files.MountNamespace.Pin();
