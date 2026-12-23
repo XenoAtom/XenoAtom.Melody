@@ -19,7 +19,7 @@ internal sealed class TestProcess
     private readonly JsonRpcConnection _control;
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    internal TestProcess(MelodyServiceInfo service, TestPlatform platform, TestDescriptors descriptors, TestOutput output, ServiceLoop machineLoop, IMelodySystem system)
+    internal TestProcess(MelodyServiceInfo service, TestPlatform platform, TestDescriptors descriptors, TestOutput output, ServiceLoop machineLoop, IMelodySystem system, Action<TestProcess> onEnded)
     {
         _platform = platform;
         _loop = ServiceLoop.Start(service.Id);
@@ -34,11 +34,15 @@ internal sealed class TestProcess
         });
         _control.Serve(system);
         Contract = _control.GetClient<IMelodyProcess>();
+        Ended = ObserveEndAsync(onEnded);
     }
 
     internal ServiceHost Host { get; }
 
     internal IMelodyProcess Contract { get; }
+
+    /// <summary>Gets the end of the service after the machine has reset its process-owned state.</summary>
+    internal Task<Exception?> Ended { get; }
 
     /// <summary>Gets a task that ends when the service is ready, or when it can never be.</summary>
     internal Task Ready => _ready.Task;
@@ -51,10 +55,13 @@ internal sealed class TestProcess
             _control.Start();
             await Contract.StartAsync(info, CancellationToken.None).ConfigureAwait(false);
         }
-        catch (JsonRpcException exception)
+        catch (Exception exception) when (exception is JsonRpcException || _loop.Ended.IsCompleted)
         {
+            // A crash can come before the start, and then the connection refuses to start.
             // In the same process, the test can see the exception itself, with its stack.
-            Exception reason = await Host.Ended.ConfigureAwait(false) ?? exception;
+            await Task.WhenAny(Ended, _loop.Ended).ConfigureAwait(false);
+            if (!Ended.IsCompleted) throw new InvalidOperationException($"The service '{info.Id}' cannot start: it was started again meanwhile.", exception);
+            Exception reason = Ended.Result ?? exception;
             _loop.Stop();
             throw new InvalidOperationException($"The service '{info.Id}' cannot start: {reason.Message}", reason);
         }
@@ -68,11 +75,11 @@ internal sealed class TestProcess
     {
         try
         {
-            if (!Host.Ended.IsCompleted) await Contract.StopAsync(CancellationToken.None).ConfigureAwait(false);
+            if (!Ended.IsCompleted) await Contract.StopAsync(CancellationToken.None).ConfigureAwait(false);
         }
         catch (JsonRpcException exception)
         {
-            Exception reason = await Host.Ended.ConfigureAwait(false) ?? exception;
+            Exception reason = await Ended.ConfigureAwait(false) ?? exception;
             throw new InvalidOperationException($"The service '{Host.Service.Id}' failed while it stopped: {reason.Message}", reason);
         }
         finally
@@ -93,9 +100,16 @@ internal sealed class TestProcess
 
     private async Task EndAsync()
     {
-        await Host.Ended.ConfigureAwait(false);
+        await Ended.ConfigureAwait(false);
         await _control.CloseAsync().ConfigureAwait(false);
         _loop.Stop();
         await _loop.Ended.ConfigureAwait(false);
+    }
+
+    private async Task<Exception?> ObserveEndAsync(Action<TestProcess> onEnded)
+    {
+        Exception? failure = await Host.Ended.ConfigureAwait(false);
+        onEnded(this);
+        return failure;
     }
 }

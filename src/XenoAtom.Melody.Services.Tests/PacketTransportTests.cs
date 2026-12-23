@@ -246,6 +246,32 @@ public sealed class PacketTransportTests
     }
 
     [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task Receive_GoesOnOnTheLoop(bool beginsOnLoop)
+    {
+        (PacketTransport one, PacketTransport two) = CreatePair();
+        var goesOnOnLoop = new List<bool>();
+        async Task ReadAsync()
+        {
+            while (await two.ReceiveAsync(MaxBytes, default).ConfigureAwait(false) is not null) goesOnOnLoop.Add(_loop.IsCurrent);
+        }
+
+        // As the connection does. With a detour over the thread pool, each message would need two more changes of the thread.
+        Task reading = beginsOnLoop ? _loop.InvokeAsync(ReadAsync) : Task.Run(ReadAsync);
+        for (int i = 0; i < 10; i++)
+        {
+            await Task.Delay(10);
+            await one.SendAsync(new JsonRpcMessage("1"u8.ToArray(), []), default);
+        }
+        await one.DisposeAsync();
+        await reading.WaitAsync(s_timeout);
+        await two.DisposeAsync();
+        Assert.HasCount(10, goesOnOnLoop);
+        Assert.DoesNotContain(false, goesOnOnLoop);
+    }
+
+    [TestMethod]
     public async Task Dispose_EndsAReceiveThatWaits()
     {
         (PacketTransport one, PacketTransport two) = CreatePair();
@@ -255,6 +281,57 @@ public sealed class PacketTransportTests
         await one.DisposeAsync();
         Assert.IsNull(await receiving.WaitAsync(s_timeout));
         await two.DisposeAsync();
+    }
+
+    [TestMethod]
+    public async Task EndOfTheLoop_EndsEverythingThatWaits()
+    {
+        ServiceLoop loop = ServiceLoop.Start("short");
+        (PacketTransport one, PacketTransport two) = CreatePair(loop, maxAttachments: 1);
+        while (one.SendAsync(new JsonRpcMessage(new byte[MaxBytes], []), default) is { IsCompleted: true } sent) await sent;
+        OwnedFd file = Files.Create("sent");
+        Task sending = Task.CompletedTask, closing = Task.CompletedTask;
+        Task<JsonRpcMessage?> receiving = Task.FromResult<JsonRpcMessage?>(null);
+
+        // From another thread, after the loop was told to end, and before it has ended.
+        await loop.InvokeAsync(() =>
+        {
+            loop.Stop();
+            Task.Run(() =>
+            {
+                sending = one.SendAsync(new JsonRpcMessage("1"u8.ToArray(), [file]), default).AsTask();
+                receiving = one.ReceiveAsync(MaxBytes, default).AsTask();
+                closing = two.DisposeAsync().AsTask();
+            }).Wait();
+            return Task.CompletedTask;
+        });
+
+        JsonRpcException exception = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => sending.WaitAsync(s_timeout));
+        Assert.IsFalse(exception.MayHaveRun);
+        Assert.IsNull(await receiving.WaitAsync(s_timeout));
+        await closing.WaitAsync(s_timeout);
+
+        // The same after the end. The cleanup finds what is still open.
+        await loop.Ended.WaitAsync(s_timeout);
+        Assert.IsNull(await one.ReceiveAsync(MaxBytes, default).AsTask().WaitAsync(s_timeout));
+        await one.DisposeAsync().AsTask().WaitAsync(s_timeout);
+        file.Dispose();
+    }
+
+    [TestMethod]
+    public async Task Wait_ForNothingIsAnError()
+    {
+        (OwnedFd one, OwnedFd two) = UnixSocket.SocketPair().ThrowIfError("socketpair");
+        using (one)
+        using (two)
+        {
+            await _loop.InvokeAsync(() =>
+            {
+                using LoopWatch watch = _loop.Watch(one);
+                Assert.ThrowsExactly<ArgumentException>(() => { _ = watch.WaitAsync(EpollEvents.None); });
+                return Task.CompletedTask;
+            }).WaitAsync(s_timeout);
+        }
     }
 
     [TestMethod]

@@ -29,7 +29,7 @@ public sealed class ServiceContext
     /// <summary>Gets whether the machine runs a development image, or a test runs the service.</summary>
     public bool IsDevelopment => _info.IsDevelopment;
 
-    /// <summary>Gets the private directory of the service. Its files stay over restarts and updates.</summary>
+    /// <summary>Gets the path of the private directory of the service. The directory exists, and its files stay over restarts and updates.</summary>
     /// <exception cref="InvalidOperationException">The service has no <see cref="UseStateDirectoryAttribute"/>.</exception>
     public string StateDirectory => _info.StateDirectory
         ?? throw new InvalidOperationException($"The service '{Id}' has no state directory. Add [UseStateDirectory] to its class.");

@@ -210,6 +210,21 @@ public sealed class TestMachineTests
     }
 
     [TestMethod]
+    public async Task Failure_ResetsConditionsAndCompletesWaitersForFalse()
+    {
+        await using TestMachine machine = await StartAsync();
+        ICounter counter = machine.Open<ICounter>();
+        await counter.AddAsync(100);
+        Assert.IsTrue(machine.GetCondition("counter.full"));
+        Task empty = machine.WaitForConditionAsync("counter.full", false);
+
+        await counter.DoAsync("background");
+        await machine.WaitForFailureAsync();
+        await empty.WaitAsync(s_timeout);
+        Assert.IsFalse(machine.GetCondition("counter.full"));
+    }
+
+    [TestMethod]
     public async Task Stream_GivesOnlyTheLatestValueToASlowReader()
     {
         await using TestMachine machine = await StartAsync();
@@ -284,6 +299,41 @@ public sealed class TestMachineTests
             }
             Assert.AreEqual(0, await counter.AddAsync(0).WaitAsync(s_timeout));
         }
+    }
+
+    [TestMethod]
+    public async Task Restart_DuringTheStart_KeepsTheCallsThatWait()
+    {
+        await using TestMachine machine = await StartAsync();
+        ICounter counter = machine.Open<ICounter>();
+        _store.NeverAnswers = true;
+        Task first = machine.RestartAsync();
+        Task<int> call = counter.AddAsync(1);
+        _store.NeverAnswers = false;
+        await machine.RestartAsync().WaitAsync(s_timeout);
+
+        // It has never left, so it goes to the process that starts, although it has no [Idempotent].
+        Assert.AreEqual(1, await call.WaitAsync(s_timeout));
+        InvalidOperationException exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => first.WaitAsync(s_timeout));
+        Assert.AreEqual("The service 'test.counter' cannot start: it was started again meanwhile.", exception.Message);
+    }
+
+    [TestMethod]
+    public async Task Restart_ThatGoesOnAfterTheNextOne_LeavesTheNewProcessAlone()
+    {
+        await using TestMachine machine = await StartAsync();
+        _ = machine.Open<ICounter>().DoAsync("block for the test");
+        Assert.IsTrue(await CounterService.Blocked.WaitAsync(s_timeout));
+
+        // The first restart waits for the blocked thread. The second one ends the process that the first one has not started yet.
+        Task first = machine.RestartAsync();
+        await machine.RestartAsync().WaitAsync(s_timeout);
+        Assert.AreEqual(100, await machine.Open<ICounter>().AddAsync(100).WaitAsync(s_timeout));
+        CounterService.Unblock.Release();
+
+        InvalidOperationException exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => first.WaitAsync(s_timeout));
+        Assert.AreEqual("The service 'test.counter' cannot start: it was started again meanwhile.", exception.Message);
+        Assert.IsTrue(machine.GetCondition("counter.full"));
     }
 
     [TestMethod]

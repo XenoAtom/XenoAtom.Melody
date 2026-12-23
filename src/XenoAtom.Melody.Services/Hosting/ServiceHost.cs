@@ -181,6 +181,10 @@ internal sealed class ServiceHost : IMelodyProcess
         catch (OperationCanceledException) when (Stopping.IsCancellationRequested)
         {
         }
+        catch (InvalidOperationException) when (Loop.HasEnded)
+        {
+            // The service has ended before the work has started.
+        }
         catch (Exception exception)
         {
             if (Stopping.IsCancellationRequested) Platform.Report(Service.Id, LogLevel.Warn, "Work in the background failed while the service stopped.", exception);

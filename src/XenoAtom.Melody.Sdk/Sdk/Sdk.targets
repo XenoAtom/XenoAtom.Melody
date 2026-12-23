@@ -38,11 +38,24 @@
   <!-- The factory lets go of the assembly after the task, which a build of Melody writes itself. -->
   <UsingTask TaskName="XenoAtom.Melody.Services.Build.WriteServiceManifest" AssemblyFile="$(MelodySdkAssembly)" TaskFactory="TaskHostFactory" />
 
+  <!-- Values and removed items have no timestamp. Record them even when the assembly did not need recompiling. -->
+  <Target Name="PrepareServiceManifestInputs"
+          Condition="'$(IsMelodyService)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'">
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <WriteLinesToFile File="$(IntermediateOutputPath)service.json.inputs"
+                      Lines="$(Version);@(IntermediateAssembly);@(ReferencePath);@(ReferenceCopyLocalPaths);$(MelodySdkAssembly)"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <FileWrites Include="$(IntermediateOutputPath)service.json.inputs" />
+    </ItemGroup>
+  </Target>
+
   <!-- Writes what the service offers and asks for, from its attributes, its constructor and its calls. -->
   <Target Name="WriteServiceManifest"
           AfterTargets="CoreCompile"
+          DependsOnTargets="PrepareServiceManifestInputs"
           Condition="'$(IsMelodyService)' == 'true' and '$(DesignTimeBuild)' != 'true' and '$(SkipCompilerExecution)' != 'true'"
-          Inputs="@(IntermediateAssembly);@(ReferencePath);@(ReferenceCopyLocalPaths);$(MelodySdkAssembly)"
+          Inputs="@(IntermediateAssembly);@(ReferencePath);@(ReferenceCopyLocalPaths);$(MelodySdkAssembly);$(MSBuildAllProjects);$(IntermediateOutputPath)service.json.inputs"
           Outputs="$(IntermediateOutputPath)service.json">
     <WriteServiceManifest Assembly="@(IntermediateAssembly->'%(FullPath)')" References="@(ReferencePath)" Libraries="@(ReferenceCopyLocalPaths)" Version="$(Version)" Project="$(MSBuildProjectFullPath)" OutputFile="$(IntermediateOutputPath)service.json" />
   </Target>

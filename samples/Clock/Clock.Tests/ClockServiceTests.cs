@@ -99,17 +99,16 @@ public sealed class ClockServiceTests
         Assert.AreNotEqual(TimeSpan.Zero, states.Current.Offset);
         Task<bool> next = states.MoveNextAsync().AsTask();
 
-        // Calls are under way the whole time.
+        // Calls are under way the whole time: each reader makes its first one here, before the restart. None of them may fail.
         using var enough = new CancellationTokenSource();
-        Task<int>[] readers = [.. Enumerable.Range(0, 8).Select(_ => Task.Run(async () =>
+        async Task ReadAsync()
         {
-            int count = 0;
-            for (; !enough.IsCancellationRequested; count++) await clock.GetStateAsync();
-            return count;
-        }))];
+            while (!enough.IsCancellationRequested) await clock.GetStateAsync();
+        }
+        Task[] readers = [.. Enumerable.Range(0, 8).Select(_ => ReadAsync())];
         await machine.RestartAsync();
         await enough.CancelAsync();
-        foreach (int count in await Task.WhenAll(readers)) Assert.IsGreaterThan(0, count);
+        await Task.WhenAll(readers);
 
         // The stream goes on with the state of the new process, which has forgotten the time.
         Assert.IsTrue(await next);

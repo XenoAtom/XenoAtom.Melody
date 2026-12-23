@@ -1,6 +1,6 @@
 ---
 title: "Services 4: writing a service in C#"
-status: in-progress
+status: done
 created: 2026-12-22
 summary: A service becomes a C# interface, a class and one line in Program.cs. The build writes its manifest, and a normal test runs it on Windows without a machine. The image does not change yet, plan 5 starts the first service.
 ---
@@ -216,7 +216,7 @@ One turn of the loop:
 
 After each callback, the loop checks that no group of calls was left open (`JsonRpcGroup.IsOpen`). This is a failure of the service, as an exception that nobody catches. The library itself ends a group that a method leaves open before its first `await`: only its calls fail.
 
-`Post` from another thread wakes the loop through an `eventfd`, and only when it sleeps. On Windows a semaphore replaces `epoll`, which is all that `TestMachine` needs.
+`Post` from another thread wakes the loop through an `eventfd`, and only when it sleeps. On Windows a semaphore replaces `epoll`, which is all that `TestMachine` needs. When the loop ends, a send, a receive or an `InvokeAsync` that it has not come to fails, so nobody waits for ever.
 
 Something that has blocked the loop for 100 ms is a warning in the log, from the moment the service is ready. In development it has the name of the method, such as `sample.clock/setTime`. The name comes from the `Activity` that `XenoAtom.JsonRpc` creates for each call when somebody listens. .NET cannot read the stack of another thread. When the loop never comes back, System ends the process, and the crash report has all stacks.
 
@@ -228,6 +228,7 @@ Something that has blocked the loop for 100 ms is a warning in the log, from the
 - **It holds the descriptors of a message from the call of `SendAsync` until the packet has left.** The caller of a cancelled call can close them before. A descriptor that is already closed fails only its call.
 - **After `ECONNRESET` it reads on until the end.** When System refuses a connection whose first call nobody has read, the kernel reports `ECONNRESET` first and gives the reason afterwards (tried).
 - **The receive buffer of 64 KiB belongs to the loop, not to the connection.** The transport takes it when its socket can be read, and gives it back when the socket is empty. So 20 connections need one buffer.
+- **A receive ends on the loop.** Its `ValueTask` has a source of its own (`IValueTaskSource`), so the connection goes on right there. After an `async` method it goes on on the thread pool, because the loop is a `SynchronizationContext`, and each message costs two more changes of the thread.
 - A contract with `MaxAttachments = 0` tells the kernel to refuse descriptors (`SO_PASSRIGHTS`, new in `UnixSocket`). Otherwise the limit is the one of the kernel, 253, because a group has the descriptors of all its calls. The library checks each call.
 - `OwnedFdConverter` writes `{"$fd":0}`. It is registered once for all contracts: `[assembly: JsonRpcAttachment(typeof(OwnedFd), typeof(OwnedFdConverter))]`.
 
@@ -274,7 +275,7 @@ internal sealed class Clock_Service_ClockServiceInfo : MelodyServiceInfo<ClockSe
 
 The base class is in `XenoAtom.Melody.Services.Generated`. The lists are created at their first use, because the order of two module initializers is not defined.
 
-It also reports mistakes: `MEL001` two services in one project · `MEL002` constructor parameter that is not possible · `MEL003` call that blocks the loop (`.Result`, `.Wait()`, `GetAwaiter().GetResult()`, `Thread.Sleep`, `Task.WaitAll`) · `MEL004` `Open<T>()` for a contract that is not in the constructor · `MEL005` `SetConditionAsync` without `[SetsCondition]` · `MEL006` invalid name · `MEL007` class that cannot be a service.
+It also reports mistakes: `MEL001` two services in one project · `MEL002` constructor parameter that is not possible · `MEL003` call that blocks the loop (`.Result`, `.Wait()`, `GetAwaiter().GetResult()`, `Thread.Sleep`, `Task.WaitAll`) · `MEL004` `Open<T>()` for a contract that is not in the constructor · `MEL005` `SetConditionAsync` without `[SetsCondition]` · `MEL006` invalid name · `MEL007` class that cannot be a service · `MEL008` method beside a contract that calls it, whose permission the SDK would not find.
 
 **The SDK** (`XenoAtom.Melody.Sdk`) makes the project short:
 
@@ -365,11 +366,11 @@ Members that are empty are left out. Only the provider states the level of a per
 | Packets, on Linux | 64 KiB message, 16 descriptors, a full socket, a peer that ends, a refused connection that gives its reason. The number of open descriptors in `/proc/self/fd` is the same before and after, also with cancelled and refused calls. |
 | Real process, on Linux | The test starts `dotnet Clock.Service.dll` with `LinuxSpawn` and two socket pairs, calls it, stops it, and prints the time until it was ready |
 
-- [ ] `dotnet test -c Release` in `src` passes on Windows, and the VM of [plan 1](2026-12-22-services-01-boot-tests.md) runs the Linux tests of the new projects too.
-- [ ] `dotnet build -c Release -p:MelodyRuntimeAsync=false` passes.
-- [ ] The boot tests of plans 1 and 2 still pass: the image has not changed.
-- [ ] Somebody who did not work on this plan writes `sample.hello` with the guide only.
-- [ ] What was wrong or missing in `XenoAtom.JsonRpc` is corrected there. Then 1.0.0 is released, and all checks above pass with the package and without `Local.props`.
+- [x] `dotnet test -c Release` in `src` passes on Windows, and the VM of [plan 1](2026-12-22-services-01-boot-tests.md) runs the Linux tests of the new projects too.
+- [x] `dotnet build -c Release -p:MelodyRuntimeAsync=false` passes.
+- [x] The boot tests of plans 1 and 2 still pass: the image has not changed.
+- [x] Somebody who did not work on this plan writes `sample.hello` with the guide only. A session did: no build failed, and its six tests passed. What it had to guess is in the guide now.
+- [x] What was wrong or missing in `XenoAtom.JsonRpc` is corrected there, and all checks above pass with its package (0.2.1) and without `Local.props`.
 
 ## Parts for sub-sessions
 

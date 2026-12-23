@@ -199,6 +199,24 @@ public sealed class ServiceLoopTests
     }
 
     [TestMethod]
+    public async Task InvokeAsync_FailsWhenTheLoopEndsFirst()
+    {
+        Task late = Task.CompletedTask;
+        bool hasRun = false;
+        await RunAsync(() =>
+        {
+            _loop.Stop();
+            late = _loop.InvokeAsync(() =>
+            {
+                hasRun = true;
+                return Task.CompletedTask;
+            });
+        });
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => late.WaitAsync(s_timeout));
+        Assert.IsFalse(hasRun);
+    }
+
+    [TestMethod]
     public async Task Exception_IsToldAndTheLoopGoesOn()
     {
         var failure = new TaskCompletionSource<Exception>();

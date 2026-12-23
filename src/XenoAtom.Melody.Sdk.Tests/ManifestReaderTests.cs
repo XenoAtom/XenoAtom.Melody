@@ -266,6 +266,8 @@ public sealed class ManifestReaderTests
 
     [TestMethod]
     [DataRow("class Base : INames { public Task GetAsync() => null!; } [MelodyService(\"a.b\")] class S : Base;", DisplayName = "Of a base class")]
+    [DataRow("class Base<T> : INames { public Task GetAsync() => null!; } [MelodyService(\"a.b\")] class S : Base<int>;", DisplayName = "Of a generic base class")]
+    [DataRow("class Base<T> : INames { public Task GetAsync() => null!; } class Middle<T> : Base<T[]>; [MelodyService(\"a.b\")] class S : Middle<int>;", DisplayName = "Through generic base classes")]
     [DataRow("interface IMore : INames; [MelodyService(\"a.b\")] class S : IMore { public Task GetAsync() => null!; }", DisplayName = "Of another interface")]
     [DataRow("abstract class Base<T> : INames { public Task GetAsync() => null!; } class Middle : INames { public Task GetAsync() => null!; } [MelodyService(\"a.b\")] class S : Middle, INames;", DisplayName = "Twice")]
     public void ProvidedContract_IsFound(string code) => Assert.AreEqual("sample.names", Assert.ContainsSingle(Read(code).Provides).Contract);
@@ -275,6 +277,26 @@ public sealed class ManifestReaderTests
     {
         string library = Compile("Library", "public class Base : INames { public Task GetAsync() => null!; }", _contracts);
         Assert.AreEqual("sample.names", Assert.ContainsSingle(Read("""[MelodyService("a.b")] class S : Base;""", library).Provides).Contract);
+    }
+
+    [TestMethod]
+    public void ProvidedContract_OfAGenericBaseClassInALibrary()
+    {
+        string library = Compile("Library", "public class Base<T> : INames { public Task GetAsync() => null!; }", _contracts);
+        Assert.AreEqual("sample.names", Assert.ContainsSingle(Read("""[MelodyService("a.b")] class S : Base<string>;""", library).Provides).Contract);
+    }
+
+    [TestMethod]
+    public void PrivateProtectedConstructor_IsNotUsed()
+    {
+        ServiceManifest manifest = Read("""
+            [MelodyService("a.b")] class S
+            {
+                public S(INames names) { }
+                private protected S(INetwork network) { }
+            }
+            """);
+        Assert.AreEqual("sample.names", Assert.ContainsSingle(manifest.Use.Contracts).Contract);
     }
 
     [TestMethod]

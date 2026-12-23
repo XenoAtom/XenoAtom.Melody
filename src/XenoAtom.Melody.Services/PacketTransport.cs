@@ -2,6 +2,8 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks.Sources;
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
 using XenoAtom.Linux.IO;
@@ -15,7 +17,7 @@ namespace XenoAtom.Melody.Services;
 /// <remarks>
 /// It receives on a <see cref="ServiceLoop"/>, so the connection reads there. It can send from any thread.
 /// </remarks>
-public sealed class PacketTransport : IJsonRpcTransport
+public sealed class PacketTransport : IJsonRpcTransport, IValueTaskSource<JsonRpcMessage?>
 {
     /// <summary>After so many packets in a row, the rest of the loop gets its turn.</summary>
     private const int MaxPacketsPerTurn = 64;
@@ -30,6 +32,12 @@ public sealed class PacketTransport : IJsonRpcTransport
     private byte[]? _buffer;
     private int _packetCount;
 
+    // The receive that waits. It ends on the loop, and the connection goes on right there. After an async method it would go on on the thread pool, because the loop is a SynchronizationContext.
+    private readonly Action _onReadable;
+    private ManualResetValueTaskSourceCore<JsonRpcMessage?> _received;
+    private ConfiguredValueTaskAwaitable<EpollEvents>.ConfiguredValueTaskAwaiter _readable;
+    private int _maxBytes;
+
     /// <summary>Creates a transport.</summary>
     /// <param name="loop">The loop that receives.</param>
     /// <param name="socket">The connected socket. The transport owns it from now on.</param>
@@ -43,6 +51,7 @@ public sealed class PacketTransport : IJsonRpcTransport
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maxAttachments, UnixSocket.MaxRightsFds);
         _loop = loop;
         _socket = socket;
+        _onReadable = OnReadable;
         MaxAttachments = maxAttachments;
         if (maxAttachments > 0) return;
 
@@ -79,9 +88,15 @@ public sealed class PacketTransport : IJsonRpcTransport
     public ValueTask<JsonRpcMessage?> ReceiveAsync(int maxBytes, CancellationToken cancellationToken)
     {
         // The connection can come from another thread: when it starts, and after it has waited for the other side to read its answers.
-        if (!_loop.IsCurrent) return ContinueOnLoopAndReceiveAsync(maxBytes);
-        if (++_packetCount <= MaxPacketsPerTurn && TryReceive(maxBytes, out JsonRpcMessage? message)) return new ValueTask<JsonRpcMessage?>(message);
-        return WaitAndReceiveAsync(maxBytes);
+        bool isOnLoop = _loop.IsCurrent;
+        if (isOnLoop && ++_packetCount <= MaxPacketsPerTurn && TryReceive(maxBytes, out JsonRpcMessage? message)) return new ValueTask<JsonRpcMessage?>(message);
+
+        _received.Reset();
+        _maxBytes = maxBytes;
+        var received = new ValueTask<JsonRpcMessage?>(this, _received.Version);
+        if (isOnLoop) WaitUntilReadable();
+        else if (!_loop.TryPost(static state => ((PacketTransport)state!).Receive(), this, runsAtEnd: true)) _received.SetResult(null);
+        return received;
     }
 
     /// <summary>Closes the connection. The other side still reads what was sent.</summary>
@@ -96,11 +111,9 @@ public sealed class PacketTransport : IJsonRpcTransport
                 using (lease) UnixSocket.Shutdown(lease.Fd, ShutdownHow.ReadWrite);
             }
 
-            if (_loop.IsCurrent || !_loop.TryPost(static state => ((PacketTransport)state!).Close(), this)) Close();
+            if (_loop.IsCurrent || !_loop.TryPost(static state => ((PacketTransport)state!).Close(), this, runsAtEnd: true)) Close();
         }
-
-        // When the loop ends before it comes to the callback, nobody reads anymore, and the socket is closed with the process.
-        return _closed.Task.IsCompleted ? ValueTask.CompletedTask : new ValueTask(Task.WhenAny(_closed.Task, _loop.Ended));
+        return new ValueTask(_closed.Task);
     }
 
     /// <summary>On the loop, or after its end.</summary>
@@ -137,13 +150,14 @@ public sealed class PacketTransport : IJsonRpcTransport
 
     private async ValueTask WaitAndSendAsync(ReadOnlyMemory<byte> json, FdPin[] descriptors, CancellationToken cancellationToken)
     {
-        await _loop.SwitchAsync();
         try
         {
+            await _loop.SwitchAsync();
             while (!TrySend(json.Span, descriptors)) await GetWatch().WaitAsync(EpollEvents.Out, cancellationToken).ConfigureAwait(false);
         }
-        catch (ObjectDisposedException exception)
+        catch (InvalidOperationException exception)
         {
+            // This side has closed the connection (ObjectDisposedException), or the loop has ended.
             throw CreateNotSent("The connection is closed.", exception);
         }
         finally
@@ -177,31 +191,70 @@ public sealed class PacketTransport : IJsonRpcTransport
         foreach (FdPin? pin in pins) pin?.Dispose();
     }
 
-    private async ValueTask<JsonRpcMessage?> ContinueOnLoopAndReceiveAsync(int maxBytes)
+    /// <summary>Ends the receive that waits, or goes on waiting. On the loop.</summary>
+    private void Receive()
     {
-        await _loop.SwitchAsync();
-        return await ReceiveAsync(maxBytes, default).ConfigureAwait(false);
+        if (_loop.HasEnded)
+        {
+            _received.SetResult(null);
+            return;
+        }
+
+        _packetCount = 0;
+        JsonRpcMessage? message;
+        try
+        {
+            if (!TryReceive(_maxBytes, out message))
+            {
+                WaitUntilReadable();
+                return;
+            }
+        }
+        catch (Exception exception)
+        {
+            _received.SetException(exception);
+            return;
+        }
+
+        // The connection goes on in here, and can already begin the next receive.
+        _received.SetResult(message);
     }
 
-    private async ValueTask<JsonRpcMessage?> WaitAndReceiveAsync(int maxBytes)
+    private void WaitUntilReadable()
     {
-        while (true)
+        // A connection that waits has no buffer: all those of a loop share one.
+        if (_buffer is not null) _loop.ReturnBuffer(_buffer);
+        _buffer = null;
+        try
         {
-            // A connection that waits has no buffer: all those of a loop share one.
-            if (_buffer is not null) _loop.ReturnBuffer(_buffer);
-            _buffer = null;
-            try
-            {
-                await GetWatch().WaitAsync(EpollEvents.In | EpollEvents.RdHup).ConfigureAwait(false);
-            }
-            catch (ObjectDisposedException)
-            {
-                return null;
-            }
-
-            _packetCount = 0;
-            if (TryReceive(maxBytes, out JsonRpcMessage? message)) return message;
+            _readable = GetWatch().WaitAsync(EpollEvents.In | EpollEvents.RdHup).ConfigureAwait(false).GetAwaiter();
         }
+        catch (ObjectDisposedException)
+        {
+            _received.SetResult(null);
+            return;
+        }
+        catch (Exception exception)
+        {
+            _received.SetException(exception);
+            return;
+        }
+        _readable.UnsafeOnCompleted(_onReadable);
+    }
+
+    private void OnReadable()
+    {
+        try
+        {
+            _readable.GetResult();
+        }
+        catch (ObjectDisposedException)
+        {
+            // This side has closed the connection.
+            _received.SetResult(null);
+            return;
+        }
+        Receive();
     }
 
     /// <summary>Receives a packet if one is there.</summary>
@@ -251,4 +304,11 @@ public sealed class PacketTransport : IJsonRpcTransport
     }
 
     private static JsonRpcException CreateNotSent(string message, Exception? inner = null) => new(JsonRpcErrorCodes.Unavailable, message, inner);
+
+    JsonRpcMessage? IValueTaskSource<JsonRpcMessage?>.GetResult(short token) => _received.GetResult(token);
+
+    ValueTaskSourceStatus IValueTaskSource<JsonRpcMessage?>.GetStatus(short token) => _received.GetStatus(token);
+
+    void IValueTaskSource<JsonRpcMessage?>.OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
+        _received.OnCompleted(continuation, state, token, flags);
 }
