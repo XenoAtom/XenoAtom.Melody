@@ -220,6 +220,21 @@ public sealed partial class DisplayTests : VmTest
         await vm.PressKeysAsync("esc");
         await WaitForStateAsync(services, Demo, ServiceState.Stopped);
         await WaitForFrontAsync(vm, Dashboard);
+
+        // So is a new version of it from the PC.
+        string changed = BuiltService.Copy("XenoAtom.Melody.DisplayService", "display");
+        BuiltService.ChangeModuleId(Path.Combine(changed, "XenoAtom.Melody.DisplayService.dll"));
+        ServiceStatus dashboard = await GetStatusAsync(services, Dashboard), old = await GetStatusAsync(services, Display);
+        Task<DeploymentState> deployment = vm.Device.DeployAsync(changed);
+        int pictures = 0;
+        for (; !deployment.IsCompleted; pictures++) Assert.IsGreaterThan(5, (await vm.ScreenshotAsync()).ColorCount, "The screen went black.");
+        DeploymentState state = await deployment;
+        Assert.AreEqual(DeploymentResult.Done, state.Result, state.Error);
+        await WaitForFrontAsync(vm, Dashboard);
+        Assert.AreNotEqual(old.ProcessId, (await GetStatusAsync(services, Display)).ProcessId);
+        Assert.AreEqual((dashboard.ProcessId, dashboard.Restarts), ((await GetStatusAsync(services, Dashboard)).ProcessId, (await GetStatusAsync(services, Dashboard)).Restarts));
+        TestContext.WriteLine($"The new version was ready after {state.ReadyAfter?.TotalMilliseconds:0} ms. {pictures} pictures meanwhile.");
+
         foreach (LogEntry entry in await ReadAsync(vm.Open<ILog>(), new LogQuery(Level: LogLevel.Info, Component: Display))) TestContext.WriteLine($"{entry.Uptime.TotalSeconds:0.000} {entry.Level} {entry.Text}");
     }
 

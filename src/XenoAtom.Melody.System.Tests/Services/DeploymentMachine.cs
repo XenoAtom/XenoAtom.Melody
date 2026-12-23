@@ -212,6 +212,21 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
 
     void IDeploymentMachine.Reboot() => RebootCount++;
 
+    /// <summary>Lets a process fail at its start.</summary>
+    internal static void Break(FakeProcess process, string reason) => process.OnStart = () =>
+    {
+        process.End(exitCode: 1);
+        return FakeProcess.Fail(reason);
+    };
+
+    /// <summary>The same for a version that was deployed.</summary>
+    internal static void BreakDeployed(FakeProcess process, string reason)
+    {
+        if (IsDeployed(process)) Break(process, reason);
+    }
+
+    internal static bool IsDeployed(FakeProcess process) => process.Path.Contains("/run/dev/", StringComparison.Ordinal);
+
     private static ServiceEntry[] CreateServices() =>
     [
         ManagerHarness.Service(Clock, uses: [LogId], start: ServiceStart.Boot),

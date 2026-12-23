@@ -34,7 +34,7 @@ The display loads the driver of a GPU when an app first creates a surface, and o
 
 ### A Crash Is Only a Pause
 
-System keeps a descriptor of the card, so the last picture stays on the screen. The next process takes this card, shows its own picture, and then removes the framebuffers and the buffers of the process before. The apps go on and create their surfaces again. The display also keeps the order of the apps: the one that was in front has 2 seconds to come back. In this time nobody gets the keys, and new surfaces stay behind it.
+System keeps a descriptor of the card, so the last picture stays on the screen. The next process takes this card, shows its own picture, and then removes the framebuffers and the buffers of the process before. The apps go on and create their surfaces again. The display also keeps the order of the apps: the one that was in front has 2 seconds to come back. In this time nobody gets the keys, and new surfaces stay behind it. A new version of the display that comes [from the PC](04-from-the-pc.md) takes over in the same way.
 
 A machine without a screen is not a fault: the service runs, `WatchScreensAsync` gives an empty list, and a surface gets its size when a monitor is plugged in.
 

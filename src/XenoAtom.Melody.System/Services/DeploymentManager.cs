@@ -80,6 +80,9 @@ internal sealed partial class DeploymentManager : IDeploy
         manager.Changed += OnChanged;
     }
 
+    /// <summary>Is raised on the loop when a deployment has its result, and what it has changed stays.</summary>
+    internal event Action? Ended;
+
     /// <summary>Gets why nothing can be deployed, or <see langword="null"/>. What was deployed before is still known then.</summary>
     internal string? Refusal { get; init; }
 
@@ -227,6 +230,7 @@ internal sealed partial class DeploymentManager : IDeploy
         _running = null;
         deployment.State.Value = deployment.State.Value with { Result = error is null ? DeploymentResult.Done : DeploymentResult.Undone, NeedsConfirmation = false, Error = error, Messages = messages, CrashReport = crashReport };
         CheckDoors();
+        Ended?.Invoke();
     }
 
     private async Task<T> AskAsync<T>(Func<CancellationToken, Task<T>> ask, T none)

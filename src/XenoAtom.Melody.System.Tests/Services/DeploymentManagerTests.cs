@@ -512,19 +512,6 @@ public sealed class DeploymentManagerTests
     }
 
     /// <summary>The service tells why it cannot start, and its process ends.</summary>
-    private static void Break(FakeProcess process, string reason) => process.OnStart = () =>
-    {
-        process.End(exitCode: 1);
-        return FakeProcess.Fail(reason);
-    };
-
-    private static void BreakDeployed(FakeProcess process, string reason)
-    {
-        if (IsDeployed(process)) Break(process, reason);
-    }
-
-    private static bool IsDeployed(FakeProcess process) => process.Path.Contains("/run/dev/", StringComparison.Ordinal);
-
     private static async Task<(ServiceState State, string Version)> GetVersionAsync(DeploymentMachine machine, string service)
     {
         ServiceStatus status = await machine.Harness.GetStatusAsync(service);

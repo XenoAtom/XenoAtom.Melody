@@ -161,6 +161,9 @@ internal sealed partial class DeploymentManager
         CheckDoors();
     }
 
+    /// <summary>Gets whether a deployment changes a service, or has to wait before it does. It can be stopped for a moment then.</summary>
+    internal bool IsReplacing(string service) => (_running is { Kind: DeploymentKind.Service } deployment && deployment.Target == service) || _doorsToRestore.Contains(service);
+
     /// <summary>Gets the deployment whose new version is the service now.</summary>
     private Deployment? GetRunning(string service) => _running is { Kind: DeploymentKind.Service, Since: not null, IsGoingBack: false } deployment && deployment.Target == service ? deployment : null;
 

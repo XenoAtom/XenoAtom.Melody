@@ -235,7 +235,7 @@ internal sealed class SystemServices
             Log.Info("This is a development image: the paired PC can replace System and each service.");
         }
         if (_selfHost is not null) _broker.Provide<ISelfHost>(_selfHost);
-        _manager.Changed += () => _kept.CloseUnused(_manager.List());
+        _kept.Follow(_manager, _deployments);
         _denials = LandlockDenialWatch.Start(_manager.Loop);
         if (target is not null) _manager.StartTarget(target);
         _deployments?.Start();

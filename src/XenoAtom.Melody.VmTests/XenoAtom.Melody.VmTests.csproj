@@ -35,6 +35,7 @@
     <DeployedServiceProject Include="..\XenoAtom.Melody.ProbeService\XenoAtom.Melody.ProbeService.csproj" />
     <DeployedServiceProject Include="..\XenoAtom.Melody.NetworkService\XenoAtom.Melody.NetworkService.csproj" />
     <DeployedServiceProject Include="..\XenoAtom.Melody.DevlinkService\XenoAtom.Melody.DevlinkService.csproj" />
+    <DeployedServiceProject Include="..\XenoAtom.Melody.DisplayService\XenoAtom.Melody.DisplayService.csproj" />
     <ProjectReference Include="@(DeployedServiceProject)" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
   </ItemGroup>
 

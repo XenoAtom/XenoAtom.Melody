@@ -191,6 +191,7 @@ System runs the new version from memory, in place of the installed one. In the e
 
 - **Only what has changed is sent.** The machine keeps the files that it has got, and knows each one by its hash.
 - **After the build, it takes about a second.** In a VM on a PC with 32 logical processors, a changed service answered 0.5 to 1.0 s after the call of deploy, and all 8 services of a [new System](#a-new-system) were ready after 1.5 s. While the PC ran other tests as well, it was up to 2.0 s and 2.8 s.
+- **What the old version has [kept](01-writing-a-service.md#file-descriptors)**, the new one gets, and the old one too when it comes back. So the picture stays on the screen while `melody.display` is replaced.
 - **A service that the image does not know** gets what its class asks for. `melody deploy` prints the line that gives it a place in the image, as [above](#5-change-it). [Grants](02-service-manager.md#grants) explains it.
 - **In the rescue mode**, nothing can be deployed. `melody logs` and `melody crashes` work there.
 

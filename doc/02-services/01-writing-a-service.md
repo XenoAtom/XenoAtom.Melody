@@ -410,7 +410,7 @@ An open file, a socket or shared memory travels as an `OwnedFd` (`XenoAtom.Linux
 - **As a parameter**, the descriptor still belongs to the caller. The method gets a copy, and disposes it.
 - **As a result**, it goes to the caller for good, who disposes it. The service must not use it any more.
 
-`context.KeepAsync(name, descriptor)` gives System a copy to hold. The next process of the service finds it with `context.TakeDescriptor(name)`, also after a crash. Shared memory that System holds still counts for the memory limit of the service. A connection to another service cannot be kept: it ends with the process.
+`context.KeepAsync(name, descriptor)` gives System a copy to hold. The next process of the service finds it with `context.TakeDescriptor(name)`, also after a crash, and also when it is [another version](04-from-the-pc.md#what-a-deployment-does). When the service is stopped, System closes it. Shared memory that System holds still counts for the memory limit of the service. A connection to another service cannot be kept: it ends with the process.
 
 ### Objects
 
