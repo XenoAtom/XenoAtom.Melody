@@ -5,6 +5,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
+using System.Text.Json;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Remote;
 
@@ -25,17 +26,8 @@ public sealed class DotnetRunTests
         // One that is off. With two that run, `dotnet run` would ask which one to use.
         new DeviceStore().Save(home.Machine.Known with { Name = "off", Vm = new VirtualMachine { ProcessId = int.MaxValue, Started = default, Folder = home.Machine.Folder } });
 
-        var start = new ProcessStartInfo("dotnet", ["run", "--no-build", "--project", Path.Combine(MelodyToolTests.GetSourceFolder(), "..", "samples", "Clock", "Clock.Service"), "-c", typeof(DotnetRunTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration])
-        {
-            WorkingDirectory = home.Machine.Folder, // Without a global.json.
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        start.Environment.Remove("MSBUILDENSURESTDOUTFORTASKPROCESSES"); // `dotnet test` sets it, and then a node of MSBuild keeps the pipes open.
-        start.Environment["DOTNET_CLI_UI_LANGUAGE"] = "en";
         var lines = new ConcurrentQueue<string>();
-        using var process = new Process { StartInfo = start };
+        using Process process = CreateDotnet(home.Machine.Folder, ["run", "--no-build", "--project", GetService(), "-c", typeof(DotnetRunTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration]);
         process.OutputDataReceived += OnLine;
         process.ErrorDataReceived += OnLine;
         process.Start();
@@ -70,5 +62,64 @@ public sealed class DotnetRunTests
                 await Task.Delay(50, TestContext.CancellationToken);
             }
         }
+    }
+
+    /// <summary>MSBuild gives both streams of a command as one. What the command tells a person is no machine.</summary>
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    [Timeout(120_000, CooperativeCancellation = true)]
+    public async Task TheMachines_AreNotTakenFromTheErrorStream(bool hasMachine)
+    {
+        string folder = Directory.CreateTempSubdirectory("melody run-").FullName; // With a space.
+        try
+        {
+            // A machine tells its version itself, so this can be any text.
+            const string Machine = "test-vm|VM|Online|Melody 1'0;$(Version) at 127.0.0.1:7700";
+            File.WriteAllLines(Path.Combine(folder, "error.txt"), ["It isn't a machine; it's $(Nothing).", "a|b"]);
+            File.WriteAllLines(Path.Combine(folder, "output.txt"), hasMachine ? [Machine] : []);
+            string tool = Path.Combine(folder, OperatingSystem.IsWindows() ? "melody.cmd" : "melody");
+            File.WriteAllText(tool, OperatingSystem.IsWindows() ? "@type \"%~dp0error.txt\" 1>&2\r\n@type \"%~dp0output.txt\"\r\n@exit /b 0\r\n" : "#!/bin/sh\ncat \"$(dirname \"$0\")/error.txt\" >&2\ncat \"$(dirname \"$0\")/output.txt\"\n");
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(tool, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+            using Process process = CreateDotnet(folder, ["msbuild", GetService(), "-target:ComputeAvailableDevices", "-getItem:Devices", "-nodeReuse:false", $"-property:MelodyTool={tool}"]);
+            process.Start();
+            process.StandardInput.Close();
+            Task<string> output = process.StandardOutput.ReadToEndAsync(TestContext.CancellationToken), error = process.StandardError.ReadToEndAsync(TestContext.CancellationToken);
+            await process.WaitForExitAsync(TestContext.CancellationToken);
+            string text = $"{await output}\n{await error}";
+            Console.WriteLine(text);
+            if (hasMachine)
+            {
+                JsonElement device = JsonElement.Parse(await output).GetProperty("Items").GetProperty("Devices").EnumerateArray().Single();
+                string[] parts = Machine.Split('|');
+                Assert.AreSequenceEqual(parts, ((string[])["Identity", "Type", "Status", "Description"]).Select(name => device.GetProperty(name).GetString()));
+            }
+            else
+            {
+                Assert.AreNotEqual(0, process.ExitCode);
+                Assert.Contains("This PC knows no machine with Melody.", text);
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    private static string GetService() => Path.GetFullPath(Path.Combine(MelodyToolTests.GetSourceFolder(), "..", "samples", "Clock", "Clock.Service", "Clock.Service.csproj"));
+
+    private static Process CreateDotnet(string folder, string[] arguments)
+    {
+        var start = new ProcessStartInfo("dotnet", arguments)
+        {
+            WorkingDirectory = folder, // Without a global.json.
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        start.Environment.Remove("MSBUILDENSURESTDOUTFORTASKPROCESSES"); // `dotnet test` sets it, and then a node of MSBuild keeps the pipes open.
+        start.Environment["DOTNET_CLI_UI_LANGUAGE"] = "en";
+        return new Process { StartInfo = start };
     }
 }

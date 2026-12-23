@@ -16,20 +16,24 @@
     <Error Condition="'$(_MelodyToolIsAssembly)' == 'true' and !Exists('$(MelodyTool)')"
            Text="The command melody was not built: $(MelodyTool) does not exist. Build it with 'dotnet build $(MelodySourcePath)XenoAtom.Melody.Tool -c $(Configuration)'." />
     <PropertyGroup>
-      <_MelodyToolCommand>$(MelodyTool)</_MelodyToolCommand>
-      <_MelodyToolCommand Condition="'$(_MelodyToolIsAssembly)' == 'true'">dotnet exec &quot;$(MelodyTool)&quot;</_MelodyToolCommand>
+      <_MelodyToolCommand>&quot;$(MelodyTool)&quot;</_MelodyToolCommand>
+      <_MelodyToolCommand Condition="'$(_MelodyToolIsAssembly)' == 'true'">dotnet exec $(_MelodyToolCommand)</_MelodyToolCommand>
     </PropertyGroup>
   </Target>
 
   <!-- Each line is one machine: its name, type, status and description. -->
   <Target Name="ComputeAvailableDevices" DependsOnTargets="FindMelodyTool" Returns="@(Devices)">
     <Exec Command="$(_MelodyToolCommand) devices --msbuild" ConsoleToMSBuild="true" EchoOff="true" StandardOutputImportance="low" StandardErrorImportance="low" IgnoreExitCode="true">
-      <Output TaskParameter="ConsoleOutput" ItemName="_MelodyDevice" />
+      <Output TaskParameter="ConsoleOutput" ItemName="_MelodyOutput" />
       <Output TaskParameter="ExitCode" PropertyName="_MelodyExitCode" />
     </Exec>
     <!-- What the shells of Windows and Linux give for a command that they do not find. -->
     <Error Condition="'$(_MelodyExitCode)' == '9009' or '$(_MelodyExitCode)' == '127'" Text="The command '$(MelodyTool)' does not exist. Install it with 'dotnet tool install --global XenoAtom.Melody.Tool'." />
-    <Error Condition="'$(_MelodyExitCode)' != '0'" Text="The machines with Melody are not known. '$(MelodyTool) devices' says: @(_MelodyDevice, ' ')" />
+    <Error Condition="'$(_MelodyExitCode)' != '0'" Text="The machines with Melody are not known. '$(MelodyTool) devices' says: @(_MelodyOutput, ' ')" />
+    <!-- MSBuild gives the lines of the error stream too, which are for a person. -->
+    <ItemGroup>
+      <_MelodyDevice Include="@(_MelodyOutput)" Condition="$([System.String]::Copy('%(_MelodyOutput.Identity)').Split('|').Length) == 4" />
+    </ItemGroup>
     <Error Condition="'@(_MelodyDevice)' == ''" Text="This PC knows no machine with Melody. 'melody devices' tells how to get one." />
     <ItemGroup>
       <Devices Include="$([System.String]::Copy('%(_MelodyDevice.Identity)').Split('|')[0])">
