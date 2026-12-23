@@ -155,7 +155,7 @@ A graphics card of Intel or AMD tests the most: images in the layout of the GPU,
 - [x] 4. **Finding,** with `XenoAtom.Mdns`: the answer of `melody.devlink`, `DeviceFinder`, `melody devices`. The library is written at the same time in its own repository. `XenoAtomMdnsPath` in `Local.props` uses it from a folder, as `XenoAtomJsonRpcPath` does for `XenoAtom.JsonRpc`. `main` gets this step when the package is on NuGet.
 - [x] 5. **Installing:** `EfiBootEntry`, `SystemInstaller`, the two methods, `melody setup`, the refusal in `contract_call` and `melody call`.
 - [x] 6. **Who is connected**, and the second PC.
-- [ ] 7. **Documents.** New: `doc/02-services/08-real-machine.md`: what to prepare, the first start with a picture of each screen, what to do when something fails, and a table of tested machines, still empty. Changed: `06-build-qemu-and-mcp.md` (the stick), `02-boot-and-self-hosting.md` (initramfs), `04-capabilities-and-security.md` (what is visible in the network), `readme.md`.
+- [x] 7. **Documents.** New: `doc/02-services/08-real-machine.md`: what to prepare, the first start with a picture of each screen, what to do when something fails, and a table of tested machines, still empty. Changed: `06-build-qemu-and-mcp.md` (the stick), `02-boot-and-self-hosting.md` (initramfs), `04-capabilities-and-security.md` (what is visible in the network), `readme.md`.
 
 **Stop here.** Report what was tested, and ask the person for the machine.
 
