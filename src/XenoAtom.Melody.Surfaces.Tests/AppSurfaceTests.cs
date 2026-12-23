@@ -233,6 +233,7 @@ public sealed class AppSurfaceTests
         FakeSurface surface = screen.Display.Surface!;
         screen.Surface.SetCursor(CursorShape.Arrow); // It has this one already.
         for (int i = 0; i < 3; i++) screen.Surface.SetCursor(CursorShape.Hand);
+        await screen.Display.WaitForAsync(() => surface.Cursors.Count == 1);
         screen.Surface.SetCursor(CursorShape.Hidden);
         await screen.Display.WaitForAsync(() => surface.Cursors.Count == 2);
         CollectionAssert.AreEqual(new[] { "Hand", "Hidden" }, surface.Cursors);
@@ -241,8 +242,10 @@ public sealed class AppSurfaceTests
         uint[] pixels = new uint[9 * 9];
         Array.Fill(pixels, 0x80FF0000);
         for (int i = 0; i < 3; i++) screen.Surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
+        await screen.Display.WaitForAsync(() => surface.Cursors.Count == 3);
         pixels[0] = 0x01020304;
         screen.Surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 4, hotspotY: 4);
+        await screen.Display.WaitForAsync(() => surface.Cursors.Count == 4);
         screen.Surface.SetCursor(pixels, width: 9, height: 9, hotspotX: 0, hotspotY: 4);
         Array.Clear(pixels);
         await screen.Display.WaitForAsync(() => surface.Cursors.Count == 5);
@@ -283,6 +286,21 @@ public sealed class AppSurfaceTests
         await screen.Display.WaitForAsync(() => screen.Display.Surface != previous && screen.Display.Surface!.Cursors.Count == 1);
         Assert.AreEqual("Cross", screen.Display.Surface!.Cursors[0]);
         Assert.IsEmpty(previous.Cursors);
+    }
+
+    [TestMethod]
+    public async Task ManyCursors_ForADisplayThatDoesNotRead_EndWithTheLastOne()
+    {
+        await using TestScreen screen = await TestScreen.StartAsync(new FakeDisplay());
+        FakeSurface surface = screen.Display.Surface!;
+        const int count = 500; // Together 11 MiB, and a connection has room for 1 MiB.
+        lock (screen.Display.Gate)
+        {
+            for (int i = 1; i <= count; i++) screen.Surface.SetCursor(Enumerable.Repeat((uint)i, 64 * 64).ToArray(), 64, 64, 0, 0);
+        }
+        await screen.Display.WaitForAsync(() => surface.Cursors.LastOrDefault() is CursorImage image && BitConverter.ToInt32(image.Pixels.Span) == count, "the last cursor");
+        Assert.IsLessThan(count, surface.Cursors.Count, "Those that nobody has seen are not sent.");
+        Assert.AreSame(surface, screen.Display.Surface);
     }
 
     [TestMethod]

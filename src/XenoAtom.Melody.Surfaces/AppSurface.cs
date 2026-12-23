@@ -41,6 +41,8 @@ public sealed class AppSurface : IAsyncDisposable
     private SurfaceImages? _images;
     private CursorShape _cursorShape;
     private CursorImage? _cursorImage; // It counts instead of the shape.
+    private bool _hasNewCursor;
+    private ISurface? _cursorReceiver; // Where a cursor is on its way.
     private SurfaceSize _size = new(0, 0);
     private ImageFormats _formats = new(null, [], []);
     private bool _hasShown;
@@ -395,20 +397,42 @@ public sealed class AppSurface : IAsyncDisposable
         }
     }
 
-    /// <summary>Sends the cursor to the display. Without one, the next display gets it. The caller holds the lock, so the last cursor is the last message too.</summary>
+    /// <summary>Sends the cursor to the display. Without one, the next display gets it. The caller holds the lock.</summary>
     private void SendCursor()
     {
-        if (_surface is { } surface) _ = SendAsync(_cursorImage is { } image ? surface.SetCursorImageAsync(image) : surface.SetCursorAsync(_cursorShape.ToString()));
+        _hasNewCursor = true;
+        if (_surface is null || _surface == _cursorReceiver) return;
+        _cursorReceiver = _surface;
+        _ = SendCursorsAsync(_surface);
+    }
 
-        static async Task SendAsync(Task message)
+    /// <summary>Sends the cursor until the display has the last one. Only one is on its way, so an app that changes it all the time does not fill the connection.</summary>
+    private async Task SendCursorsAsync(ISurface surface)
+    {
+        while (true)
         {
+            Task message;
+            lock (_gate)
+            {
+                if (_surface != surface) return; // The next display gets the cursor from BeginAsync.
+                if (!_hasNewCursor)
+                {
+                    _cursorReceiver = null;
+                    return;
+                }
+                _hasNewCursor = false;
+                message = _cursorImage is { } image ? surface.SetCursorImageAsync(image) : surface.SetCursorAsync(_cursorShape.ToString());
+            }
+
             try
             {
                 await message.ConfigureAwait(false);
             }
             catch (JsonRpcException)
             {
-                // The display has ended. The next one gets the cursor again.
+                // Either the display has ended, which the loop of the events sees soon, or other messages fill the connection.
+                lock (_gate) _hasNewCursor |= _surface == surface;
+                await Task.Delay(s_firstDelay, _stopping).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             }
         }
     }
