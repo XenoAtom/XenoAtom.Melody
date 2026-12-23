@@ -7,7 +7,7 @@ using XenoAtom.Melody.Remote.Tests;
 
 namespace XenoAtom.Melody.Tool.Tests;
 
-/// <summary>A PC that knows one machine, <c>test-vm</c>, whose System is a fake.</summary>
+/// <summary>A PC that knows one machine, whose System is a fake.</summary>
 internal sealed class ToolHome : IAsyncDisposable
 {
     private readonly string? _previous = Environment.GetEnvironmentVariable(MelodyHome.Variable);
@@ -22,12 +22,12 @@ internal sealed class ToolHome : IAsyncDisposable
 
     internal FakeDeploy Deploy { get; }
 
-    internal static async Task<ToolHome> StartAsync()
+    internal static async Task<ToolHome> StartAsync(string name = "test-vm")
     {
         var log = new FakeLog();
         var services = new FakeServices(log);
         var deploy = new FakeDeploy();
-        PairedMachine machine = await PairedMachine.StartAsync(provide: [log, services, deploy, new FakeCrashes()]);
+        PairedMachine machine = await PairedMachine.StartAsync(name, log, services, deploy, new FakeCrashes());
         var home = new ToolHome(machine, log, services, deploy);
         Environment.SetEnvironmentVariable(MelodyHome.Variable, machine.Folder);
         new DeviceStore().Save(machine.Known);

@@ -24,7 +24,7 @@ public sealed class DiagnosticsTests
     [TestMethod]
     public async Task ThePort_IsOpen_UntilCtrlC()
     {
-        await using ToolHome home = await ToolHome.StartAsync();
+        await using ToolHome home = await ToolHome.StartAsync(PairedMachine.UniqueName);
         home.Deploy.OpenTunnel = static async (_, _) =>
         {
             (Socket service, Socket own) = await PairedMachine.CreateSocketPairAsync();
@@ -33,7 +33,7 @@ public sealed class DiagnosticsTests
         };
         using var command = new Command(["diagnostics", "test.good", "--json"]);
         JsonElement open = JsonElement.Parse(await command.Output.ReadAsync().AsTask().WaitAsync(s_timeout));
-        Assert.AreEqual(("test-vm", "test.good"), (open.GetProperty("device").GetString(), open.GetProperty("service").GetString()));
+        Assert.AreEqual((PairedMachine.UniqueName, "test.good"), (open.GetProperty("device").GetString(), open.GetProperty("service").GetString()));
         string port = open.GetProperty("diagnosticPort").GetString()!;
         Assert.EndsWith(",connect", port);
         await using Stream tool = await ConnectAsync(port[..^",connect".Length]);
@@ -42,7 +42,7 @@ public sealed class DiagnosticsTests
         await command.PressCtrlCAsync();
         Assert.AreEqual(0, await command.ExitCode.WaitAsync(s_timeout));
         Assert.AreEqual(0, await tool.ReadAsync(new byte[1]).AsTask().WaitAsync(s_timeout));
-        Assert.IsFalse(OperatingSystem.IsWindows() ? Directory.EnumerateFiles(@"\\.\pipe\", "test-vm.test.good").Any() : Directory.Exists(Path.GetDirectoryName(port)));
+        Assert.IsFalse(OperatingSystem.IsWindows() ? Directory.EnumerateFiles(@"\\.\pipe\", $"{PairedMachine.UniqueName}.test.good").Any() : Directory.Exists(Path.GetDirectoryName(port)));
         await UntilAsync(() => home.Machine.Server.Tunnels.OpenCount == 0);
         Assert.IsNull((await home.Machine.Device.Open<IDevlink>().GetDeviceAsync()).Claim, "It has changed nothing.");
     }
@@ -63,12 +63,12 @@ public sealed class DiagnosticsTests
         await devlink.ClaimAsync("somebody", 5);
         (exitCode, _, error) = await ToolHome.RunAsync(["diagnostics", "test.good", "--restart"]);
         Assert.AreEqual(1, exitCode);
-        Assert.StartsWith("test-vm is used by somebody", error);
+        Assert.StartsWith($"{PairedMachine.UniqueName} is used by somebody", error);
         Assert.IsEmpty(home.Deploy.Restarted);
 
         using var command = new Command(["diagnostics", "test.good", "--restart", "--force"]);
         string text = await command.Output.ReadAsync().AsTask().WaitAsync(s_timeout);
-        Assert.MatchesRegex(@"^The diagnostic port of test\.good on test-vm is open on this PC\. Ctrl\+C closes it\.\r?\n  dotnet-trace collect --diagnostic-port (\S+,connect)\r?\n  dotnet-counters monitor --diagnostic-port \1\r?\n$", text);
+        Assert.MatchesRegex($@"^The diagnostic port of test\.good on {PairedMachine.UniqueName} is open on this PC\. Ctrl\+C closes it\.\r?\n  dotnet-trace collect --diagnostic-port (\S+,connect)\r?\n  dotnet-counters monitor --diagnostic-port \1\r?\n$", text);
         Assert.AreEqual("test.good", home.Deploy.Restarted.Single());
         Assert.StartsWith("test.good has started again.", await command.Errors.ReadAsync());
         await command.PressCtrlCAsync();
@@ -102,7 +102,7 @@ public sealed class DiagnosticsTests
     /// <summary>Starts a machine whose service gets its diagnostics by a restart. Then each connection of a tool ends at once.</summary>
     private static async Task<ToolHome> StartWithoutDiagnosticsAsync()
     {
-        ToolHome home = await ToolHome.StartAsync();
+        ToolHome home = await ToolHome.StartAsync(PairedMachine.UniqueName);
         home.Deploy.OpenTunnel = async (request, _) =>
         {
             if (request.Service != "test.good") throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"There is no service '{request.Service}'.");

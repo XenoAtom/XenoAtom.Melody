@@ -39,7 +39,7 @@ public sealed class ProfilerTests : VmTest
         await using (McpClient agent = await McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions
         {
             Command = "dotnet",
-            Arguments = ["exec", GetTool(), "mcp"],
+            Arguments = ["exec", BuiltService.GetTool(), "mcp"],
             EnvironmentVariables = new Dictionary<string, string?> { [MelodyHome.Variable] = VmTestFolder.Current.Home, ["MELODY_DOTNET_TRACE"] = TraceTool.Path },
         }), cancellationToken: TestContext.CancellationToken))
         {
@@ -55,7 +55,7 @@ public sealed class ProfilerTests : VmTest
         // One of the image starts again for it, and only when somebody wants it.
         process = await GetProcessAsync(vm, OfTheImage);
         Assert.IsFalse(await vm.Device.HasDiagnosticsAsync(OfTheImage, TestContext.CancellationToken));
-        InvalidOperationException refusal = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => RunDotnetAsync(["exec", GetTool(), "diagnostics", OfTheImage, "--json"]));
+        InvalidOperationException refusal = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => RunDotnetAsync(["exec", BuiltService.GetTool(), "diagnostics", OfTheImage, "--json"]));
         Assert.Contains("'--restart'", refusal.Message);
         Assert.AreEqual(process, await GetProcessAsync(vm, OfTheImage));
         await TraceAsync(OfTheImage, "--restart");
@@ -73,7 +73,7 @@ public sealed class ProfilerTests : VmTest
     /// </summary>
     private async Task TraceAsync(string service, params string[] options)
     {
-        using Process command = MelodyPackages.CreateDotnet(VmTestFolder.Current.Path, ["exec", GetTool(), "diagnostics", service, "--json", .. options]);
+        using Process command = MelodyPackages.CreateDotnet(VmTestFolder.Current.Path, ["exec", BuiltService.GetTool(), "diagnostics", service, "--json", .. options]);
         command.StartInfo.Environment[MelodyHome.Variable] = VmTestFolder.Current.Home;
         TerminalKey.Prepare(command.StartInfo);
         long start = Stopwatch.GetTimestamp();
@@ -117,8 +117,6 @@ public sealed class ProfilerTests : VmTest
         new() { [MelodyHome.Variable] = VmTestFolder.Current.Home }, TestContext.CancellationToken);
 
     private async Task<int?> GetProcessAsync(MelodyVm vm, string service) => (await vm.Device.Open<IServices>().ExplainAsync(service, TestContext.CancellationToken)).Status.ProcessId;
-
-    private static string GetTool() => Path.Combine(BuiltService.GetOutput("XenoAtom.Melody.Tool"), "melody.dll");
 
     private static string GetTime(long start) => $"{Stopwatch.GetElapsedTime(start).TotalMilliseconds:0} ms";
 }

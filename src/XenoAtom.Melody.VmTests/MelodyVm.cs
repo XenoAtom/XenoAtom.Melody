@@ -41,7 +41,8 @@ public sealed class MelodyVm : IAsyncDisposable
 {
     private const int MaxStartAttempts = 5;
     private const int ControlPortCount = 2;
-    private const string Name = "test-vm";
+    /// <summary>The name of the machine. The diagnostic port of a service has it on Windows, where all programs of this PC share the names, also another run of these tests.</summary>
+    private static readonly string Name = $"test-vm-{Environment.ProcessId}";
 
     // Before the arguments of the test, so that it can have another value.
     private const string ConfirmSoon = "melody.confirm_sec=1";

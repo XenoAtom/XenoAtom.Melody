@@ -24,6 +24,9 @@ namespace XenoAtom.Melody.Remote.Tests;
 /// </summary>
 internal sealed class PairedMachine : IAsyncDisposable
 {
+    /// <summary>A name that no other test process on this computer uses, for what everybody here sees, such as a named pipe.</summary>
+    internal static readonly string UniqueName = $"test-vm-{Environment.ProcessId}";
+
     private static readonly ListWriter s_log = new();
     private static readonly ConcurrentDictionary<int, Socket> s_sockets = [];
     private static int s_lastDescriptor = 1_000;
@@ -40,12 +43,12 @@ internal sealed class PairedMachine : IAsyncDisposable
         LogManager.Initialize(config);
     }
 
-    private PairedMachine()
+    private PairedMachine(string name)
     {
         lock (s_log.Lines) s_log.Lines.Clear();
         Folder = Directory.CreateTempSubdirectory("melody-remote-").FullName;
         Key = PcKey.LoadOrCreate(Folder);
-        _pairing = PairingFile.Create("test-vm", Key.Hash);
+        _pairing = PairingFile.Create(name, Key.Hash);
         Directory.CreateDirectory(FrameworkFolder);
         File.WriteAllText(Path.Combine(FrameworkFolder, "Library.dll"), "a library");
     }
@@ -70,14 +73,17 @@ internal sealed class PairedMachine : IAsyncDisposable
     /// <summary>Gets the machine as the paired PC sees it.</summary>
     internal MelodyDevice Device { get; private set; } = null!;
 
-    internal static Task<PairedMachine> StartAsync(TimeProvider? time = null, params object[] provide) => StartAsync(isPaired: true, time, provide);
+    internal static Task<PairedMachine> StartAsync(TimeProvider? time = null, params object[] provide) => StartAsync("test-vm", isPaired: true, time, provide);
+
+    /// <summary>Starts the service on a machine with another name than <c>test-vm</c>.</summary>
+    internal static Task<PairedMachine> StartAsync(string name, params object[] provide) => StartAsync(name, isPaired: true, null, provide);
 
     /// <summary>Starts the service on a machine without a pairing file. <see cref="Device"/> does not reach it.</summary>
-    internal static Task<PairedMachine> StartWithoutPairingAsync() => StartAsync(isPaired: false, null, []);
+    internal static Task<PairedMachine> StartWithoutPairingAsync() => StartAsync("test-vm", isPaired: false, null, []);
 
-    private static async Task<PairedMachine> StartAsync(bool isPaired, TimeProvider? time, object[] provide)
+    private static async Task<PairedMachine> StartAsync(string name, bool isPaired, TimeProvider? time, object[] provide)
     {
-        var machine = new PairedMachine { Provided = provide };
+        var machine = new PairedMachine(name) { Provided = provide };
         try
         {
             DevlinkSettings.Read = _ => CreateSettings(machine, isPaired) with

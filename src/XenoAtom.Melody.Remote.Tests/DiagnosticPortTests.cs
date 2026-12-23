@@ -112,7 +112,7 @@ public sealed class DiagnosticPortTests
         Assert.AreEqual($"{port.Address},connect", port.ToolOption);
         if (OperatingSystem.IsWindows())
         {
-            Assert.AreEqual($"test-vm.{Service}", port.Address);
+            Assert.AreEqual($"{PairedMachine.UniqueName}.{Service}", port.Address);
             await using var pipe = new NamedPipeClientStream(".", port.Address, PipeAccessRights.ReadPermissions | PipeAccessRights.ReadWrite, PipeOptions.None, TokenImpersonationLevel.None, HandleInheritability.None);
             await pipe.ConnectAsync(s_timeout, CancellationToken.None);
             using WindowsIdentity user = WindowsIdentity.GetCurrent();
@@ -121,7 +121,7 @@ public sealed class DiagnosticPortTests
 
             // Nobody else can have taken the name before, and nobody takes it twice.
             MelodyDeviceException error = Assert.ThrowsExactly<MelodyDeviceException>(() => home.Device.OpenDiagnosticPort(Service));
-            Assert.StartsWith($"The diagnostic port 'test-vm.{Service}' is open on this PC already", error.Message);
+            Assert.StartsWith($"The diagnostic port '{PairedMachine.UniqueName}.{Service}' is open on this PC already", error.Message);
         }
         else
         {
@@ -171,7 +171,7 @@ public sealed class DiagnosticPortTests
         IDevlink devlink = home.Device.Open<IDevlink>();
         await devlink.ClaimAsync("somebody", 5);
         error = await Assert.ThrowsExactlyAsync<MelodyDeviceException>(() => home.Device.EnsureDiagnosticsAsync(Service, canRestart: true));
-        Assert.StartsWith("test-vm is used by somebody", error.Message);
+        Assert.StartsWith($"{PairedMachine.UniqueName} is used by somebody", error.Message);
         Assert.IsEmpty(home.Deploy.Restarted);
         await devlink.ReleaseAsync("somebody");
         Assert.IsTrue(await home.Device.EnsureDiagnosticsAsync(Service, canRestart: true));
@@ -223,7 +223,7 @@ public sealed class DiagnosticPortTests
         {
             var log = new FakeLog();
             var deploy = new FakeDeploy();
-            var home = new Home(await PairedMachine.StartAsync(provide: [log, new FakeServices(log), deploy]), deploy);
+            var home = new Home(await PairedMachine.StartAsync(PairedMachine.UniqueName, log, new FakeServices(log), deploy), deploy);
             home.Connect();
             return home;
         }
