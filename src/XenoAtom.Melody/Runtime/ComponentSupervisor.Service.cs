@@ -69,6 +69,7 @@ public sealed partial class ComponentSupervisor
         SpawnResult? child = null;
         groups.KillAndRemoveCgroup(cgroupPath, s_previousInstanceTimeout);
         try
+        OwnedFd? kernelLog = null;
         {
             groups.CreateAndConfigureCgroup(spec.Group, component.Grant.Quota, out cgroupFd);
             using FdPin cgroup = cgroupFd!.Pin();
@@ -81,8 +82,11 @@ public sealed partial class ComponentSupervisor
             using FdPin mountNamespace = files.MountNamespace.Pin();
             using FdPin nothing = nullDevice.Pin();
             using FdPin control = spec.Control.Pin();
+            // Otherwise nobody would learn why the service that stores the messages of all others does not work.
+            if (spec.Log is null) KernelLog.OpenWriter().TryGetValue(out kernelLog);
             using FdPin? log = spec.Log?.Pin();
-            var descriptors = new List<FdMapping> { new(nothing.Fd, 0), new(nothing.Fd, 1), new(nothing.Fd, 2), new(control.Fd, ServiceControlFd) };
+            using FdPin? errors = kernelLog?.Pin();
+            var descriptors = new List<FdMapping> { new(nothing.Fd, 0), new(nothing.Fd, 1), new((errors ?? nothing).Fd, 2), new(control.Fd, ServiceControlFd) };
             if (log is not null) descriptors.Add(new(log.Fd, ServiceLogFd));
 
             SpawnOptions options = BuildSpawnOptionsCore(component, LinuxRuntimeInfo.CurrentArchitecture, cgroup.Fd, ruleset.Fd, mountNamespace.Fd, component.Environment, descriptors);
@@ -110,6 +114,7 @@ public sealed partial class ComponentSupervisor
     }
 
     // What a service has in common with every confined component. Its own rights are added where they are needed.
+            kernelLog?.Dispose();
     private static ComponentLaunchSpec CreateComponentSpec(ServiceLaunchSpec spec)
     {
         ResourceLimits limits = spec.Rights.Limits;

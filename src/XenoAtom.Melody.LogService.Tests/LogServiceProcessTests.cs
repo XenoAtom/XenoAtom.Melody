@@ -4,7 +4,10 @@
 
 using System.Diagnostics;
 using XenoAtom.Linux;
+using XenoAtom.Linux.Process;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Services.Control;
 using XenoAtom.Melody.Services.Tests;
 using LogQuery = XenoAtom.Melody.Contracts.LogQuery;
@@ -132,6 +135,69 @@ public sealed class LogServiceProcessTests
         }
 
         StringAssert.EndsWith(ReadLines()[0], "did not end normally.");
+    }
+
+    [TestMethod]
+    public async Task FullDisk_IsToldInTheKernelLog()
+    {
+        string? groups = Environment.GetEnvironmentVariable("MELODY_TEST_CGROUP_ROOT");
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget || string.IsNullOrEmpty(groups) || LinuxProcess.GetEuid() != 0)
+            Assert.Inconclusive("Set MELODY_TEST_CGROUP_ROOT in an isolated Linux test VM running as root.");
+
+        // In the sandbox of System, with a state directory on a full disk.
+        string name = $"full-{Guid.NewGuid():N}", state = $"/{name}";
+        string folder = Path.GetDirectoryName(typeof(LogService).Assembly.Location)!, library = Path.Combine(folder, "libxenoatom_linux.so");
+        if (!File.Exists(library)) File.Copy(Environment.GetEnvironmentVariable("XENOATOM_LINUX_SHIM_PATH")!, library);
+        var manifest = new ServiceManifest { Id = "melody.log", Version = "1.0.0", Entry = Path.GetFileName(typeof(LogService).Assembly.Location), Start = ServiceStart.Boot, Use = new() { State = true } };
+        Run("mkdir", state);
+        Run("mount", "-t", "tmpfs", "-o", "size=16k,mode=755", "tmpfs", state);
+        try
+        {
+            await using var system = new TestSystem();
+            using OwnedFd control = system.TakeOther();
+            var supervisor = new ComponentSupervisor(new CgroupManager($"{groups}/{name}")) { StateRoot = state };
+            using SupervisedProcess process = supervisor.StartService(new()
+            {
+                Id = manifest.Id, Folder = folder, Entry = manifest.Entry, Group = "system/melody.log", Control = control,
+                Environment = new Dictionary<string, string> { [LogService.BootIdEnvironmentVariable] = Boot },
+                Rights = ServiceRights.Compute(new BootPlan { DefaultTarget = "test", Targets = [], Services = [] }, manifest, new ServiceRule { Id = manifest.Id, Uid = 901 }),
+            });
+            await system.Process.StartAsync(new StartInfo("melody.log", "1.0.0", false, $"{state}/melody.log", [], []), default).WaitAsync(s_timeout);
+
+            // It answers all the same.
+            (ILog log, OwnedFd other) = system.CreateClient<ILog>(maxAttachments: 1);
+            using (other) await system.Process.AcceptAsync("melody.log", 1, new ServiceCaller("melody.system", 0, ["melody.log/read"]), other, default).WaitAsync(s_timeout);
+            JsonRpcException answer = await Assert.ThrowsExactlyAsync<JsonRpcException>(async () => await log.QueryAsync(new LogQuery(), TestContext.CancellationToken).ToListAsync(TestContext.CancellationToken));
+            Assert.AreEqual(JsonRpcErrorCodes.WrongState, answer.Code);
+            string[] problems = ReadKernelLog("melody.log: ");
+            TestContext.WriteLine(string.Join('\n', problems));
+            CollectionAssert.Contains(problems, "melody.log: SQLite error 13: database or disk is full");
+        }
+        finally
+        {
+            new CgroupManager($"{groups}/{name}").KillAndRemoveAllCgroups();
+            Run("umount", state);
+            Run("rmdir", state);
+        }
+
+        static void Run(string program, params string[] arguments)
+        {
+            using Process process = Process.Start(program, arguments);
+            process.WaitForExit();
+            Assert.AreEqual(0, process.ExitCode, $"{program} {string.Join(' ', arguments)}");
+        }
+
+        static string[] ReadKernelLog(string start)
+        {
+            var lines = new List<string>();
+            using OwnedFd kernelLog = KernelLog.OpenReader();
+            using FdLease lease = kernelLog.Borrow();
+            KernelLog.Read(lease.Fd, data =>
+            {
+                if (KernelRecord.TryParse(data, out KernelRecord record) && record.Text.StartsWith(start, StringComparison.Ordinal)) lines.Add(record.Text);
+            });
+            return [.. lines];
+        }
     }
 
     [TestMethod]

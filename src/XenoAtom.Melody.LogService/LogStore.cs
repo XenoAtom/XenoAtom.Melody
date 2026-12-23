@@ -22,7 +22,8 @@ namespace XenoAtom.Melody.LogService;
 /// <param name="RetryDelayMs">How long to wait after the database could not be opened.</param>
 /// <param name="CopyDirectory">Where PID 1 keeps the kernel logs of the last boots, or <see langword="null"/>.</param>
 /// <param name="Version">The version of the log service.</param>
-internal sealed record LogStoreOptions(string Directory, long MaxBytes, string BootId, string Kernel, long RetryDelayMs = 10_000, string? CopyDirectory = null, string Version = "")
+/// <param name="OnProblem">Gets why the log does not work. Without it, the error output does.</param>
+internal sealed record LogStoreOptions(string Directory, long MaxBytes, string BootId, string Kernel, long RetryDelayMs = 10_000, string? CopyDirectory = null, string Version = "", Action<string>? OnProblem = null)
 {
     private const long MaxDiskBytes = 256 * 1024 * 1024;
     private const long MaxMemoryBytes = 16 * 1024 * 1024;
@@ -113,6 +114,11 @@ internal sealed partial class LogStore : IDisposable
         CREATE INDEX log_warning ON log(source, id) WHERE level >= 4;
         """;
 
+    /// <summary>The same problem is not reported again for ten minutes.</summary>
+    private const long ReportIntervalMs = 10 * 60 * 1000;
+
+    private const int MaxReported = 32;
+
     private readonly LogStoreOptions _options;
     private readonly string _path;
     private readonly long _maxPages;
@@ -132,6 +138,8 @@ internal sealed partial class LogStore : IDisposable
     private long _pendingKernelSequence = -1;
     private bool _durable, _pendingError;
     private long? _flushedAt;
+    // When each problem was reported.
+    private readonly Dictionary<string, long> _reported = [];
 
     /// <summary>Opens the store. It also works, without storing anything, while the database cannot be opened. The copies of PID 1 are not read yet: see <see cref="ImportNext"/>.</summary>
     internal LogStore(LogStoreOptions options)
@@ -383,7 +391,7 @@ internal sealed partial class LogStore : IDisposable
     // Everything of one transaction is lost with it.
     private void Recover(DatabaseException error)
     {
-        Report(error);
+        Report(error.Message);
         _lost += _pending;
         _pendingKernelSequence = -1;
         _pending = 0;
@@ -424,7 +432,7 @@ internal sealed partial class LogStore : IDisposable
             }
             catch (DatabaseException ex)
             {
-                Report(ex);
+                Report(ex.Message);
                 Close();
                 // SQLITE_ERROR is an error of the SQL, which is fixed: a table or a column is missing.
                 if (ex.Code is not (SQLITE_CORRUPT or SQLITE_NOTADB or SQLITE_ERROR)) break;
@@ -521,7 +529,7 @@ internal sealed partial class LogStore : IDisposable
     {
         ForgetCopies();
         if (_options.CopyDirectory is null) return;
-        List<KernelLogCopyFile> copies = KernelLogCopyFile.List(_options.CopyDirectory, static error => Console.Error.WriteLine($"melody.log: {error}"));
+        List<KernelLogCopyFile> copies = KernelLogCopyFile.List(_options.CopyDirectory, Report);
         foreach (KernelLogCopyFile copy in copies.OrderBy(copy => copy.Header.BootId == _options.BootId))
         {
             KernelLogCopyHeader header = copy.Header;
@@ -552,7 +560,7 @@ internal sealed partial class LogStore : IDisposable
         catch (Exception ex) when (ex is not DatabaseException { Code: SQLITE_CORRUPT or SQLITE_NOTADB })
         {
             // An old message must not prevent the new ones. The next start continues with this copy.
-            Report(ex);
+            Report(ex.Message);
             if (_database!.InTransaction) _database.Execute("ROLLBACK");
         }
 
@@ -749,11 +757,20 @@ internal sealed partial class LogStore : IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Report(ex);
+            Report(ex.Message);
         }
     }
 
-    private static void Report(Exception error) => Console.Error.WriteLine($"melody.log: {error.Message}");
+    /// <summary>Tells why the log does not work, or not well. System connects the error output to the kernel log.</summary>
+    private void Report(string problem)
+    {
+        // Its line in the kernel log is a message that the log stores too. When this fails, the problem would report itself again and again.
+        long now = Environment.TickCount64;
+        if (_reported.TryGetValue(problem, out long reported) && now - reported < ReportIntervalMs) return;
+        if (_reported.Count >= MaxReported) _reported.Clear();
+        _reported[problem] = now;
+        (_options.OnProblem ?? Console.Error.WriteLine)($"melody.log: {problem}");
+    }
 
     private static long ToMicroseconds(DateTime time) => (long)(time - DateTime.UnixEpoch).TotalMicroseconds;
 }

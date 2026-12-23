@@ -340,6 +340,54 @@ public sealed class ServiceSandboxTests
     }
 
     [TestMethod]
+    public void ServiceWithoutALog_WritesItsErrorsToTheKernelLog()
+    {
+        string name = Guid.NewGuid().ToString("N");
+        using (Service service = Start(new(), hasLog: false))
+        {
+            string[] links = service.Ask("links /proc/self/fd").Split('\n');
+            foreach (string link in new[] { "0 /dev/null", "1 /dev/null", "2 /dev/kmsg" }) CollectionAssert.Contains(links, link);
+            CollectionAssert.DoesNotContain(service.Ask("environment").Split('\n'), "MELODY_LOG_FD=4");
+            Assert.AreEqual(Allowed, service.Ask($"print {name}: the disk is full."));
+            // The kernel takes 1024 bytes at once, and .NET writes at most 256 characters.
+            Assert.AreEqual(Allowed, service.Ask($"print {name}: {new string('x', 2000)}"));
+            Assert.AreEqual(Allowed, service.Ask($"print {name}: {new string('é', 200)}"));
+            Assert.AreEqual(Denied, service.Ask("open /proc/self/fd/2 0"));
+            // The last words of the runtime.
+            Assert.AreEqual(Allowed, service.Ask($"throw {name} has ended."));
+            using FdLease lease = service.Process.PidFdHandle!.Borrow();
+            Assert.AreEqual(6, PidFd.WaitForExit(lease.Fd, s_timeout).ThrowIfError()!.Value.Signal);
+        }
+
+        string[] lines = ReadKernelLog();
+        CollectionAssert.Contains(lines, $"{name}: the disk is full.");
+        CollectionAssert.Contains(lines, $"{name}: {new string('é', 200)}");
+        int first = Array.FindIndex(lines, line => line.StartsWith($"{name}: x", StringComparison.Ordinal));
+        Assert.AreEqual(2000, lines[first..].TakeWhile(static line => line.EndsWith("xx", StringComparison.Ordinal)).Sum(static line => line.Count(static c => c == 'x')));
+        TestContext.WriteLine(string.Join('\n', lines[first..].SkipWhile(static line => line.EndsWith("xx", StringComparison.Ordinal))));
+        string end = string.Concat(lines[first..]);
+        StringAssert.Contains(end, "Unhandled exception. ");
+        StringAssert.Contains(end, $"System.InvalidOperationException: {name} has ended.");
+        StringAssert.Contains(end, "   at XenoAtom.Melody.Tests.");
+
+        // The usual service must not write there.
+        using (Service service = Start(new())) Assert.AreEqual(Allowed, service.Ask($"print {name}: from a stranger"));
+        CollectionAssert.DoesNotContain(ReadKernelLog(), $"{name}: from a stranger");
+
+        static string[] ReadKernelLog()
+        {
+            var lines = new List<string>();
+            using OwnedFd log = KernelLog.OpenReader();
+            using FdPin pin = log.Pin();
+            KernelLog.Read(pin.Fd, data =>
+            {
+                if (KernelRecord.TryParse(data, out KernelRecord record)) lines.Add(record.Text);
+            });
+            return [.. lines];
+        }
+    }
+
+    [TestMethod]
     public void EarlyKernelLog_CanOnlyBeReadWithTheRight()
     {
         const string Directory = KernelLogCopyHeader.DirectoryPath;
@@ -729,7 +777,7 @@ public sealed class ServiceSandboxTests
         }
     }
 
-    private Service Start(ServiceRequests use, uint userId = UserId, string? folder = null, string? entry = null, string group = Group, bool outlivesParent = false, Dictionary<string, string>? environment = null, ResourceLimits? limits = null)
+    private Service Start(ServiceRequests use, uint userId = UserId, string? folder = null, string? entry = null, string group = Group, bool outlivesParent = false, Dictionary<string, string>? environment = null, ResourceLimits? limits = null, bool hasLog = true)
     {
         // The rights of the image, computed as System does it.
         entry ??= "XenoAtom.Melody.Tests.dll";
@@ -751,7 +799,7 @@ public sealed class ServiceSandboxTests
             long start = Stopwatch.GetTimestamp();
             SupervisedProcess process = _supervisor.StartService(new()
             {
-                Id = Id, Folder = folder ?? AppContext.BaseDirectory.TrimEnd('/'), Entry = entry, Rights = rights, Control = controlOfService, Log = logOfService,
+                Id = Id, Folder = folder ?? AppContext.BaseDirectory.TrimEnd('/'), Entry = entry, Rights = rights, Control = controlOfService, Log = hasLog ? logOfService : null,
                 Group = group, Environment = environment ?? [], OutlivesParent = outlivesParent,
             });
             return new Service(process, control, controlOfService, log, logOfService, Stopwatch.GetElapsedTime(start));

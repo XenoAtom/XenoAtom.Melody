@@ -25,7 +25,7 @@ internal sealed class ServiceLaunchSpec
     /// <summary>Gets the end of the control connection for the service. The caller keeps it, and closes it after the start.</summary>
     internal required OwnedFd Control { get; init; }
 
-    /// <summary>Gets the socket for log messages, or <see langword="null"/> for the service that receives them. The caller keeps it, and closes it after the start.</summary>
+    /// <summary>Gets the socket for log messages, or <see langword="null"/> for the service that receives them: it writes its errors to the kernel log. The caller keeps it, and closes it after the start.</summary>
     internal OwnedFd? Log { get; init; }
 
     /// <summary>

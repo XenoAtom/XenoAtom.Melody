@@ -179,6 +179,20 @@ public sealed class LogStoreTests
     }
 
     [TestMethod]
+    public void AProblemThatStaysIsReportedOnce()
+    {
+        var problems = new List<string>();
+        using var store = new LogStore(new LogStoreOptions(Path.Combine(_directory, "missing"), 1024 * 1024, "boot-1", "6.0", RetryDelayMs: 0, OnProblem: problems.Add));
+        for (int i = 0; i < 100; i++)
+        {
+            store.AddOwn(LogLevel.Error, "not stored");
+            store.Commit();
+        }
+
+        Assert.AreEqual("melody.log: SQLite error 14: unable to open database file", problems.Single());
+    }
+
+    [TestMethod]
     public void ImportTrimmingKeepsTheRunningBootSequenceWithoutItsCopy()
     {
         const string oldBoot = "3f0c2a5e-8d1b-4c60-9a57-0b7e4d1c2f33";

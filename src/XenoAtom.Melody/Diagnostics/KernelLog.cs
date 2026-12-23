@@ -66,9 +66,14 @@ public sealed class KernelLog : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (!LinuxRuntimeInfo.IsSupportedLinuxTarget || source.Length > 64 || source.Any(static c => SystemLog.CleanChar(c) != c)) return null;
 
+        return OpenWriter(path).TryGetValue(out OwnedFd? device) ? new KernelLog(device, source) : null;
+    }
+
+    /// <summary>Opens the kernel log only for writing: each write is a record of its own.</summary>
+    internal static LinuxResult<OwnedFd> OpenWriter(string path = DevicePath)
+    {
         OpenHow how = OpenHow.Create(OpenFlags.WriteOnly | OpenFlags.CloExec | OpenFlags.NonBlocking);
-        LinuxResult<OwnedFd> device = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
-        return device.IsError ? null : new KernelLog(device.Value, source);
+        return LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
     }
 
     /// <summary>Opens the kernel log for reading, from the oldest record that the kernel still has.</summary>
