@@ -10,6 +10,10 @@ repo = "XenoAtom.Melody"
 user = "xoofx"
 # Publish with NuGet trusted publishing (GitHub OIDC): no NUGET_TOKEN secret is needed.
 trusted_publishing = true
+[coverage]
+# With the default (true), the coverage tool also prepares the test assemblies. For XenoAtom.Melody.Tests this took up to 14.8 GB,
+# nearly all the memory of GitHub's machine, which stopped the job at random (exit code 143) or let it hang.
+include_test_assembly = false
 [changelog]
 # Until the first release, each push would ask GitHub for every commit of the repository, which is more than its limit allows.
 # Remove this line for the first package release.
