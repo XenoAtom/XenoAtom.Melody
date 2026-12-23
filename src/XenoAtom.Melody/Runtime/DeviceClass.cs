@@ -15,9 +15,12 @@ namespace XenoAtom.Melody.Runtime;
 /// <param name="Groups">The groups that own the device files. The service gets them, and so only the files of the directory that belong to one of them.</param>
 internal sealed record DeviceClass(string Name, string Path, uint[] Groups)
 {
+    private const string DevicesRoot = "/dev";
+
     /// <summary>Gets all classes.</summary>
     internal static DeviceClass[] All { get; } =
     [
+        new("disks", DevicesRoot, [SystemDeviceGroups.Disk]), // They have no directory of their own.
         new("display", "/dev/dri", [SystemDeviceGroups.Video, SystemDeviceGroups.Render]),
         new("gpu", "/dev/dri", [SystemDeviceGroups.Render]),
         new("input", "/dev/input", [SystemDeviceGroups.Input]),
@@ -37,7 +40,7 @@ internal sealed record DeviceClass(string Name, string Path, uint[] Groups)
     internal OwnedFd OpenDirectory()
     {
         string keep = $"{Path}/.keep";
-        if (!File.Exists(keep))
+        if (Path != DevicesRoot && !File.Exists(keep))
         {
             Directory.CreateDirectory(Path);
             File.WriteAllBytes(keep, []);

@@ -1,6 +1,6 @@
 ---
 title: "Services 6: PID 1 keeps only what nobody else can do"
-status: draft
+status: in-progress
 created: 2026-12-22
 summary: Crash reports, devices and disks become services. PID 1 mounts the disk, starts System, watches it and stops the machine. When no system starts, a rescue mode does, with the same services and tools.
 ---
@@ -109,7 +109,7 @@ It does what PID 1 does today with `DeviceManager`: listen for new devices, load
 [MelodyContract("melody.devices", 1, Json = typeof(DevicesJson))]
 public interface IDevices
 {
-    IAsyncEnumerable<DeviceEntry> ListAsync(CancellationToken cancellationToken = default);   // A PC has hundreds
+    IAsyncEnumerable<DeviceEntry> ListAsync(CancellationToken cancellationToken = default);   // A PC has hundreds. Not [Idempotent]: asked again, it would give each device twice.
 
     /// <summary>The devices of one subsystem, such as "input" or "drm". Again after each event of one of them, also when a monitor is plugged into a card.</summary>
     [Idempotent]
@@ -143,8 +143,8 @@ public interface IStorage
     IAsyncEnumerable<PrepareProgress> PrepareDiskAsync(string disk, PrepareOptions options, CancellationToken cancellationToken = default);
 }
 
-public sealed record DiskInfo(string Path, string Model, long Bytes, bool IsReadOnly, bool IsBootDisk, DiskContent Content);
-public enum DiskContent { Blank, Melody, Other, Damaged }
+public sealed record DiskInfo(string Path, string Model, long Bytes, bool IsReadOnly, bool IsBootDisk, string Content);
+public static class DiskContent { /* The texts "blank", "melody", "other", "damaged". An enum in an answer could never get a new value. */ }
 public sealed record PrepareOptions(bool EraseExisting);
 public sealed record PrepareProgress(string Step, int Percent);   // "checking", "partitioning", "formatting", "done"
 ```
@@ -198,8 +198,8 @@ Task StartGenerationAsync(string? generation, CancellationToken cancellationToke
 | :--- | :--- | :--- | :--- |
 | `ReceiveCrashDumps` | | | Descriptor `coredump-socket`, `/sys/fs/cgroup` read-only |
 | `ReadKernelCrashes` | | | `/sys/fs/pstore`, group of the service, mode 0770 |
-| `LoadModules` | `CAP_SYS_MODULE` | `init_module`, `finit_module`, `delete_module` | `/lib/modules` read-only |
-| `ManageDevices` | `CAP_CHOWN`, `CAP_FOWNER`, `CAP_DAC_OVERRIDE` | | `/dev` writable, `/sys` read-only, descriptor `uevents` (the netlink socket with its buffer of 8 MiB) |
+| `LoadModules` | `CAP_SYS_MODULE` | `init_module`, `finit_module`, `delete_module` | Nothing: every service sees `/lib`, and so `/lib/modules` |
+| `ManageDevices` | `CAP_CHOWN`, `CAP_FOWNER`, `CAP_DAC_OVERRIDE` | | `/dev` writable but `nodev`, `/sys` read-only, descriptor `uevents` (the netlink socket with its buffer of 8 MiB) |
 
 - **Device class `disks`:** `/dev` with the group `disk` (6). The other devices in it belong to other groups, so the service cannot open them.
 - **`[UseProgram("mke2fs")]`** is new: a program of the image that a service may start, visible as `/sbin/<name>`. `service.json` has `use.programs`, and `[Grant]` has `Programs`. A service starts it with `System.Diagnostics.Process`.
@@ -229,7 +229,7 @@ The last step. The property `MelodyRuntimeAsync=false` disappears from `XenoAtom
 | Test | What it must see |
 | :--- | :--- |
 | `The_first_boot_prepares_a_blank_disk` | `setup`, then the normal target. The next boot goes there at once. |
-| `A_disk_with_data_is_never_touched` | One byte in the middle of the disk is not zero. `ListDisksAsync` says `Other`, and the file of the disk has the same hash after the test. |
+| `A_disk_with_data_is_never_touched` | One byte in the middle of the disk is not zero. `PrepareDiskAsync` refuses it, `ListDisksAsync` then says `other`, and the file of the disk has the same hash after the test. |
 | `A_crash_of_System_is_reported` | `melody.test_crash=system-ready`: after the restart, `ICrash` has a report of `melody.system` with `SIGABRT` and the C# method |
 | `A_crash_before_the_crash_service_is_kept` | `system-start-normal` until `rescue`: there, `ICrash` shows the early dumps |
 | `A_crash_shows_both_stacks` | `test.probe` crashes once with an exception and once in native code |

@@ -126,7 +126,7 @@ public sealed class SeccompProfileTests
     public void ServiceProfile_DiffersFromTheConfinedOneOnlyInItsRights(LinuxArchitecture architecture)
     {
         var none = new SandboxRights([], null);
-        foreach (SandboxRights rights in new[] { none, new([], []), new([], [80]), new([KernelRight.ReadKernelLog], null), new([KernelRight.SetTime], null), new([KernelRight.SetTime], [80]) })
+        foreach (SandboxRights rights in new[] { none, new([], []), new([], [80]), new([KernelRight.ReadKernelLog], null), new([KernelRight.SetTime], null), new([KernelRight.LoadModules], null), new([KernelRight.SetTime, KernelRight.LoadModules], [80]) })
         {
             SeccompFilter filter = SeccompProfiles.BuildServiceProfile(architecture, rights.Compute());
             var changed = new List<LinuxSyscallId>();
@@ -141,6 +141,7 @@ public sealed class SeccompProfileTests
             var expected = new List<LinuxSyscallId> { LinuxSyscallId.Socket, LinuxSyscallId.SocketPair }; // Family 0 is refused.
             if (rights.Listen is null or []) expected.Add(LinuxSyscallId.Listen);
             if (rights.Kernel.Contains(KernelRight.SetTime)) expected.AddRange([LinuxSyscallId.ClockSetTime, LinuxSyscallId.SetTimeOfDay]);
+            if (rights.Kernel.Contains(KernelRight.LoadModules)) expected.AddRange([LinuxSyscallId.InitModule, LinuxSyscallId.FinitModule, LinuxSyscallId.DeleteModule]);
             CollectionAssert.AreEquivalent(expected, changed, rights.ToString());
 
             // The checks for sockets come before the others, which must still see the number.

@@ -98,6 +98,8 @@ public sealed class ManifestReaderTests
             [UseDevice("gpu")]
             [UseKernelRight(KernelRight.SetTime)]
             [UseKernelRight(KernelRight.ReadKernelLog)]
+            [UseProgram("mke2fs")]
+            [UseProgram("mkfs.fat")]
             [UseNetwork(Listen = new[] { 80, 443 })]
             [UseStateDirectory]
             [WaitFor("network.online")]
@@ -166,6 +168,10 @@ public sealed class ManifestReaderTests
                 "kernel": [
                   "set-time",
                   "read-kernel-log"
+                ],
+                "programs": [
+                  "mke2fs",
+                  "mkfs.fat"
                 ],
                 "network": {
                   "listen": [
@@ -305,6 +311,7 @@ public sealed class ManifestReaderTests
     [DataRow("[UseNetwork(Listen = new[] { 0 })]", "0 is not a port.")]
     [DataRow("[ServiceLimits(MemoryMiB = 0)]", "The limit for memory is 0.")]
     [DataRow("[UseDevice(\"Input\")]", "'Input' is not the name of a permission or of a class of devices.")]
+    [DataRow("[UseProgram(\"/sbin/mke2fs\")]", "'/sbin/mke2fs' is not the name of a program.")]
     public void ValueThatIsNotPossible_IsAnError(string attribute, string message) =>
         StringAssert.StartsWith(Assert.ThrowsExactly<InvalidDataException>(() => Read($"""{attribute} [MelodyService("a.b")] class S;""").ToJson()).Message, message);
 

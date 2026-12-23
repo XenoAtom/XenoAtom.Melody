@@ -37,7 +37,7 @@ public sealed partial class ComponentSupervisor
 
     /// <summary>
     /// Starts the process of a service with exactly its rights. It has an unprivileged user of its own, and sees only its folder, .NET, a
-    /// private <c>/tmp</c>, and its state directory and its devices if it has them. Its descriptors are <c>/dev/null</c> as 0 to 2,
+    /// private <c>/tmp</c>, and its state directory, its devices and its programs if it has them. Its descriptors are <c>/dev/null</c> as 0 to 2,
     /// <see cref="ServiceControlFd"/> and <see cref="ServiceLogFd"/>. This returns when the program was started, not when the service is ready.
     /// </summary>
     /// <param name="spec">The service.</param>
@@ -45,7 +45,7 @@ public sealed partial class ComponentSupervisor
     /// <exception cref="ArgumentException">A name or a path is not valid, a right is unknown, or two classes of devices in one directory have different access.</exception>
     /// <exception cref="PlatformNotSupportedException">The kernel cannot confine the service.</exception>
     /// <exception cref="TimeoutException">Processes of the previous instance cannot be ended.</exception>
-    /// <exception cref="LinuxException">The kernel refused a step, or the folder or the state directory cannot be opened without a link.</exception>
+    /// <exception cref="LinuxException">The kernel refused a step, or the folder, the state directory or a program cannot be opened without a link.</exception>
     /// <exception cref="IOException">The cgroup cannot be set up.</exception>
     /// <exception cref="UnauthorizedAccessException">The user is root, the state directory belongs to somebody else, or a variable is not allowed.</exception>
     internal SupervisedProcess StartService(ServiceLaunchSpec spec)
@@ -161,33 +161,69 @@ public sealed partial class ComponentSupervisor
             mounts.Add(new ViewMount(path, ComponentFileView.CloneTree(lease.Fd, path, recursive: false), readWrite));
         }
 
-        foreach (KernelRight right in rights.Kernel.Distinct())
+        foreach (KernelRightDirectory shown in rights.Kernel.Distinct().SelectMany(static right => KernelRights.Get(right).Directories))
         {
-            if (KernelRights.Get(right).Directory is not { } path) continue;
-            var how = OpenHow.Create(OpenFlags.Path | OpenFlags.Directory | OpenFlags.CloExec, resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
-            LinuxResult<OwnedFd> opened = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
+            LinuxResult<OwnedFd> opened = OpenWithoutLinks(shown.Path, OpenFlags.ReadOnly | OpenFlags.Directory);
             if (opened.IsError && opened.Error == LinuxError.NoSuchFileOrDirectory) continue;
-            using OwnedFd directory = opened.ThrowIfError($"open '{path}'");
+            using OwnedFd directory = opened.ThrowIfError($"open '{shown.Path}'");
             using FdLease lease = directory.Borrow();
-            mounts.Add(new ViewMount(path, ComponentFileView.CloneTree(lease.Fd, path, recursive: false), LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir));
+            if (shown.IsForGroup)
+            {
+                // Without its file system, it is an empty folder that nobody can change.
+                LinuxFs.Statx(lease.Fd, [], StatxAtFlags.EmptyPath, StatxMask.BasicStats, out StatxBuffer stat).ThrowIfError($"read the attributes of '{shown.Path}'");
+                if ((stat.Attributes & StatxAttributes.MountRoot) == 0) continue;
+                LinuxFs.Fchown(lease.Fd, 0, rights.UserId).ThrowIfError($"set the group of '{shown.Path}'");
+                LinuxFs.Fchmod(lease.Fd, 0x1F8 /* 0770 */).ThrowIfError($"set the mode of '{shown.Path}'");
+            }
+
+            mounts.Add(new ViewMount(shown.Path, ComponentFileView.CloneTree(lease.Fd, shown.Path, recursive: false), shown.Access));
         }
 
-        // Two classes can be the same directory. The groups of the service then decide which files it can open, but Landlock knows only one
+        foreach (string name in rights.Programs)
+        {
+            // What it can do follows from the sandbox. Only root can change the image, so nobody else can put another program in its place.
+            string path = $"/sbin/{name}";
+            using OwnedFd program = OpenWithoutLinks(path, OpenFlags.Path).ThrowIfError($"open the program '{path}' of the image");
+            using FdLease lease = program.Borrow();
+            mounts.Add(new ViewMount(path, ComponentFileView.CloneTree(lease.Fd, path, recursive: false), LandlockAccessFs.ReadFile | LandlockAccessFs.Execute) { IsFile = true });
+        }
+
+        AddDevices(rights, devices, mounts);
+    }
+
+    private static void AddDevices(ServiceRights rights, DeviceClass[] devices, List<ViewMount> mounts)
+    {
+        // The directory of a class can be the one of another, or contain it. The groups of the service then decide which files it can open, but Landlock knows only one
         // access for all of them, also for the devices that appear later. More than what was granted is never the answer.
+        for (int i = 0; i < devices.Length; i++)
+        {
+            for (int j = 0; j < devices.Length; j++)
+            {
+                if (rights.Devices[i].ReadWrite && !rights.Devices[j].ReadWrite && $"{devices[j].Path}/".StartsWith($"{devices[i].Path}/", StringComparison.Ordinal))
+                    throw new ArgumentException($"The service can write to the devices '{devices[i].Name}', and so also to those of '{devices[j].Name}', which are in the same directory. It needs the same access to both.");
+            }
+        }
+
         for (int i = 0; i < devices.Length; i++)
         {
             LandlockAccessFs access = LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir | LandlockAccessFs.IoctlDev | (rights.Devices[i].ReadWrite ? LandlockAccessFs.WriteFile : LandlockAccessFs.None);
             string path = devices[i].Path;
             if (mounts.Find(mount => mount.Path == path) is { } other)
             {
-                if (other.Access == access) continue;
-                throw new ArgumentException($"The class of devices '{devices[i].Name}' needs the same access as the other one in '{path}': both to write, or none.", nameof(spec));
+                if (other.HasDevices) continue;
+                throw new ArgumentException($"A service that manages the devices cannot also open those of the class '{devices[i].Name}'.");
             }
 
             using OwnedFd directory = devices[i].OpenDirectory();
             using FdLease lease = directory.Borrow();
             mounts.Add(new ViewMount(path, ComponentFileView.CloneTree(lease.Fd, path, recursive: false), access) { HasDevices = true });
         }
+    }
+
+    private static LinuxResult<OwnedFd> OpenWithoutLinks(string path, OpenFlags flags)
+    {
+        var how = OpenHow.Create(flags | OpenFlags.CloExec, resolve: ResolveFlags.NoSymlinks | ResolveFlags.NoMagicLinks);
+        return LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), in how);
     }
 }
 

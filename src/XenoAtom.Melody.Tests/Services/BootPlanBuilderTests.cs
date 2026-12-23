@@ -94,6 +94,7 @@ public sealed class BootPlanBuilderTests
     [DataRow("device", "the devices of the class input and the image does not grant it. If it should, its grant needs Devices = [\"input\"].")]
     [DataRow("write", "the devices of the class input, also to write, and the image does not grant it. If it should, its grant needs Devices = [\"input:write\"].")]
     [DataRow("kernel", "the kernel right SetTime and the image does not grant it. If it should, its grant needs KernelRights = [KernelRight.SetTime].")]
+    [DataRow("program", "the program mkfs.fat and the image does not grant it. If it should, its grant needs Programs = [\"mkfs.fat\"].")]
     [DataRow("network", "the network and the image does not grant it. If it should, its grant needs Network = true.")]
     [DataRow("port", "the port 7701 and the image does not grant it. If it should, its grant needs ListenPorts = [7701].")]
     public void WhatIsNotGranted_IsRefused(string what, string message)
@@ -105,6 +106,7 @@ public sealed class BootPlanBuilderTests
             "device" => (new ServiceRequests { Devices = [new DeviceRequest { Class = "input" }] }, Grant("a.client", 900) with { Devices = ["gpu"] }),
             "write" => (new ServiceRequests { Devices = [new DeviceRequest { Class = "input", ReadWrite = true }] }, Grant("a.client", 900) with { Devices = ["input"] }),
             "kernel" => (new ServiceRequests { Kernel = [KernelRight.SetTime] }, Grant("a.client", 900) with { KernelRights = [KernelRight.ReadKernelLog] }),
+            "program" => (new ServiceRequests { Programs = ["mke2fs", "mkfs.fat"] }, Grant("a.client", 900) with { Programs = ["mke2fs"] }),
             "network" => (new ServiceRequests { Network = new() }, Grant("a.client", 900)),
             _ => (new ServiceRequests { Network = new() { Listen = [7700, 7701] } }, Grant("a.client", 900) with { ListenPorts = [7700] }),
         };
@@ -143,7 +145,8 @@ public sealed class BootPlanBuilderTests
         AssertErrors([Grant("a.a", 900) with { Contracts = ["a.b/set/read"] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the contract 'a.b/set/read'. It has to be a text such as 'melody.time' or 'melody.time/set'.");
         AssertErrors([Grant("a.a", 900) with { Contracts = [null!] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the contract ''. It has to be a text such as 'melody.time' or 'melody.time/set'.");
         AssertErrors([Grant("a.a", 900) with { Devices = ["input:read"] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the device 'input:read'. It has to be a text such as 'input' or 'input:write'.");
-        AssertErrors([Grant("a.a", 900) with { Devices = ["mouse"] }], [a], "PLAN007: The grant for a.a has the class of devices 'mouse', which does not exist. There are display, gpu, input.");
+        AssertErrors([Grant("a.a", 900) with { Devices = ["mouse"] }], [a], "PLAN007: The grant for a.a has the class of devices 'mouse', which does not exist. There are disks, display, gpu, input.");
+        AssertErrors([Grant("a.a", 900) with { Programs = ["/sbin/mke2fs"] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the program '/sbin/mke2fs', which is not the name of one. It has only letters, digits and the characters '.', '-', '_' and '+', and starts with a letter or a digit.");
         AssertErrors([Grant("a.a", 900) with { ListenPorts = [0] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the port 0. A port is a number from 1 to 65535.");
         AssertErrors([Grant("a.a", 900) with { Limits = new() { MemoryMiB = 0 } }], [a], "PLAN007: The grant for a.a is not valid: The limit for memory is 0. It has to be greater than 0.");
     }
@@ -200,12 +203,14 @@ public sealed class BootPlanBuilderTests
             Contracts = [Uses("a.clock", permissions: ["ask", "read"])],
             Devices = [new() { Class = "input" }],
             Kernel = [KernelRight.SetTime],
+            Programs = ["mke2fs"],
             Network = new() { Listen = [7700] },
         };
         ServiceRule granted = Grant("a.client", 900, contracts: ["a.clock/read", "a.clock/set", "melody.services/power"]) with
         {
             Devices = ["input:write", "gpu"],
             KernelRights = [KernelRight.ReadKernelLog, KernelRight.SetTime],
+            Programs = ["mkfs.fat", "mke2fs"],
             ListenPorts = [7700, 7701],
             Limits = new() { MemoryMiB = 100, Processes = 10 },
         };
@@ -220,13 +225,15 @@ public sealed class BootPlanBuilderTests
         CollectionAssert.AreEqual(new[] { "ask", "read" }, contract.Permissions, "A harmless permission needs no grant, and one that is not asked for is not given.");
         Assert.AreEqual(new DeviceRequest { Class = "input" }, rights.Devices.Single());
         CollectionAssert.AreEqual(new[] { KernelRight.SetTime }, rights.Kernel);
+        CollectionAssert.AreEqual(new[] { "mke2fs" }, rights.Programs);
         CollectionAssert.AreEqual(new[] { 7700 }, rights.Network!.Listen);
         Assert.IsFalse(rights.State);
         Assert.AreEqual(new ResourceLimits { MemoryMiB = 50, Processes = 10, CpuPercent = 100, OpenFiles = 512 }, rights.Limits);
 
         // System computes them again. A changed service cannot get more than the policy has.
-        ServiceRights changed = ServiceRights.Compute(result.Plan!, client.Manifest with { Use = asks with { Devices = [new() { Class = "gpu", ReadWrite = true }, new() { Class = "display" }], Network = new() { Listen = [80] } } }, result.Policy!.Find("a.client")!);
+        ServiceRights changed = ServiceRights.Compute(result.Plan!, client.Manifest with { Use = asks with { Programs = ["e2fsck"], Devices = [new() { Class = "gpu", ReadWrite = true }, new() { Class = "display" }], Network = new() { Listen = [80] } } }, result.Policy!.Find("a.client")!);
         Assert.AreEqual(new DeviceRequest { Class = "gpu" }, changed.Devices.Single());
+        Assert.IsEmpty(changed.Programs);
         Assert.IsEmpty(changed.Network!.Listen);
         Assert.ThrowsExactly<ArgumentException>(() => ServiceRights.Compute(result.Plan!, client.Manifest, result.Policy!.Find("a.clock")!));
     }

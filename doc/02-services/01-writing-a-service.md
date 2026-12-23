@@ -273,6 +273,7 @@ The attributes of the class ask for the rest. A service gets nothing that it doe
 | `[UseStateDirectory]` | A private directory that stays when the service starts again or is updated. See [Files That Stay](#files-that-stay). |
 | `[UseNetwork(Listen = [443])]` | The network of the machine, and the ports to listen on |
 | `[UseDevice("input", ReadWrite = true)]` | A class of devices |
+| `[UseProgram("mke2fs")]` | A program of the image, in `/sbin`. Start it with `System.Diagnostics.Process`: it has the rights of the service, but none of its connections. |
 | `[UseKernelRight(KernelRight.SetTime)]` | One privilege of the kernel |
 | `[SetsCondition("clock.synchronized")]` | The service may set this condition with `context.SetConditionAsync` |
 | `[WaitFor("time.synchronized")]` | The service starts only when this condition is true. Rarely needed: a call to another service waits by itself. |

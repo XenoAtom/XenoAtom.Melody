@@ -5,8 +5,10 @@
 using System.Buffers.Binary;
 using System.Text;
 using XenoAtom.Linux;
+using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
+using XenoAtom.Melody.Devices;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Tests;
 
@@ -77,8 +79,79 @@ namespace XenoAtom.Melody.Tests
             "received-read" => WithReceived(static fd => { byte* buffer = stackalloc byte[8192]; return LinuxSyscall.Syscall3(LinuxSyscallId.Read, fd, (nint)buffer, 8192); }),
             "received-write" => WithReceived(static fd => { byte text = (byte)'x'; return LinuxSyscall.Syscall3(LinuxSyscallId.Write, fd, (nint)(&text), 1); }),
             "received-reopen" => Open($"/proc/self/fd/{s_received!.DangerousGetRawFd()}", int.Parse(args[0])),
+            "received-accept" => WithReceived(static fd => LinuxSyscall.Syscall4(LinuxSyscallId.Accept4, fd, 0, 0, 0)),
+            "received-events" => ReadEvents(args[0]),
+            "inode" => Inode(args[0]),
+            "available-memory" => GC.GetGCMemoryInfo().TotalAvailableMemoryBytes.ToString(),
+            "chown" => WithPath(args[0], path => LinuxSyscall.Syscall5(LinuxSyscallId.FchownAt, -100, path, 0, int.Parse(args[1]), 0x100 /* AT_SYMLINK_NOFOLLOW */)),
+            "chmod" => WithPath(args[0], path => LinuxSyscall.Syscall3(LinuxSyscallId.FchmodAt, -100, path, Convert.ToInt32(args[1], 8))),
+            "make-device" => WithPath(args[0], static path => LinuxSyscall.RawSyscall4(259 /* mknodat on x86-64 */, -100, path, 0x21B0 /* a character device, 0660 */, 0x103 /* null */)),
+            "link" => WithPath(args[0], target => WithPathRaw(args[1], path => LinuxSyscall.Syscall3(LinuxSyscallId.SymlinkAt, target, -100, path))),
+            "delete" => WithPath(args[0], static path => LinuxSyscall.Syscall3(LinuxSyscallId.UnlinkAt, -100, path, 0)),
+            "delete-directory" => WithPath(args[0], static path => LinuxSyscall.Syscall3(LinuxSyscallId.UnlinkAt, -100, path, 0x200 /* AT_REMOVEDIR */)),
+            "load-module" => LoadModule(args[0]),
+            "load-file" => LoadModuleFile(args[0]),
+            "run" => RunProgram(args[0], args[1..]),
             _ => throw new ArgumentException(command),
         };
+
+        private static string Inode(string path)
+        {
+            LinuxFs.Statx(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), StatxAtFlags.None, StatxMask.Ino, out StatxBuffer stat).ThrowIfError(path);
+            return stat.Inode.ToString();
+        }
+
+        // As the service for devices does it, with the modules that the module needs.
+        private static string LoadModule(string name)
+        {
+            string directory = Directory.GetDirectories("/lib/modules").Single();
+            var loader = new ModuleLoader();
+            loader.AttachDatabase(KernelModuleDatabase.TryLoadFromDirectory(directory)!);
+            ModuleLoadReport report = loader.LoadByNameOrAlias(name);
+            return string.Join('\n', report.Items.Select(static item => $"{Path.GetFileName(item.ModulePath)} {item.Loaded} {item.Error}"));
+        }
+
+        private static string LoadModuleFile(string path)
+        {
+            nint fd = OpenRaw(path, 0);
+            if (fd < 0) return $"open {Error(fd)}";
+            nint result = WithPathRaw("", options => LinuxSyscall.Syscall3(LinuxSyscallId.FinitModule, fd, options, 0));
+            LinuxSyscall.Syscall1(LinuxSyscallId.Close, fd);
+            return Error(result);
+        }
+
+        // Waits for the event of a device whose path contains the text. The monitor closes the socket.
+        private static string ReadEvents(string text)
+        {
+            using var monitor = new UeventMonitor();
+            monitor.Subscribe(s_received!);
+            string? found = null;
+            monitor.UeventReceived += message => found ??= message.DevPath?.Contains(text, StringComparison.Ordinal) == true ? $"{message.Action} {message.Subsystem}" : null;
+            for (int i = 0; i < 100 && found is null; i++)
+            {
+                monitor.PollPendingEvents();
+                if (found is null) Thread.Sleep(50);
+            }
+
+            return found ?? "nothing";
+        }
+
+        // The exit code of a program, and what it says.
+        private static string RunProgram(string path, string[] args)
+        {
+            try
+            {
+                using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path, args) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true })!;
+                Task<string> errors = process.StandardError.ReadToEndAsync();
+                string output = process.StandardOutput.ReadToEnd() + errors.Result;
+                process.WaitForExit();
+                return $"{process.ExitCode} {output.Trim()}";
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                return $"not started: {ex.NativeErrorCode}";
+            }
+        }
 
         private static string Error(nint result) => (result < 0 ? -result : 0).ToString();
 
@@ -132,9 +205,11 @@ namespace XenoAtom.Melody.Tests
             }
         }
 
-        private static string WithPath(string path, Func<nint, nint> use)
+        private static string WithPath(string path, Func<nint, nint> use) => Error(WithPathRaw(path, use));
+
+        private static nint WithPathRaw(string path, Func<nint, nint> use)
         {
-            fixed (byte* name = Encoding.UTF8.GetBytes(path + '\0')) return Error(use((nint)name));
+            fixed (byte* name = Encoding.UTF8.GetBytes(path + '\0')) return use((nint)name);
         }
 
         private static byte[] Address(int family, int port)

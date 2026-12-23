@@ -253,6 +253,7 @@ public static class BootPlanBuilder
             if (right is null || right.ReadWrite != request.ReadWrite) Add(request.ReadWrite ? $"the devices of the class {request.Class}, also to write," : $"the devices of the class {request.Class}", $"Devices = [\"{grant}\"]");
         }
         foreach (KernelRight right in service.Use.Kernel.Except(rights.Kernel)) Add($"the kernel right {right}", $"KernelRights = [KernelRight.{right}]");
+        foreach (string program in service.Use.Programs.Except(rights.Programs)) Add($"the program {program}", $"Programs = [\"{program}\"]");
         if (service.Use.Network is { } network)
         {
             if (rights.Network is null) Add("the network", network.Listen.Length > 0 ? $"ListenPorts = [{string.Join(", ", network.Listen)}]" : "Network = true");

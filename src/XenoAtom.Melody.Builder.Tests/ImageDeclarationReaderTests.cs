@@ -8,7 +8,7 @@ using XenoAtom.Melody.Services;
 [assembly: Target("small", "test.one", "test.two", Required = ["test.two"])]
 [assembly: Target("large", Includes = ["small"], IsDefault = true)]
 [assembly: Grant("test.one", Uid = 990)]
-[assembly: Grant("test.two", Uid = 991, Devices = ["input", "gpu:write"], KernelRights = [KernelRight.SetTime, KernelRight.ReadKernelLog], Contracts = ["melody.log/read"], Network = true,
+[assembly: Grant("test.two", Uid = 991, Devices = ["input", "gpu:write"], KernelRights = [KernelRight.SetTime, KernelRight.ReadKernelLog], Programs = ["mke2fs", "mkfs.fat"], Contracts = ["melody.log/read"], Network = true,
     ListenPorts = [80, 7700], CreateScopes = ["user"], MemoryMiB = 128, Processes = 0, CpuPercent = 50, OpenFiles = 100)]
 
 namespace XenoAtom.Melody.Builder.Tests;
@@ -45,6 +45,7 @@ public sealed class ImageDeclarationReaderTests
         Assert.AreEqual("image", two.Signer);
         CollectionAssert.AreEqual(new[] { "input", "gpu:write" }, two.Devices);
         CollectionAssert.AreEqual(new[] { KernelRight.SetTime, KernelRight.ReadKernelLog }, two.KernelRights);
+        CollectionAssert.AreEqual(new[] { "mke2fs", "mkfs.fat" }, two.Programs);
         CollectionAssert.AreEqual(new[] { "melody.log/read" }, two.Contracts);
         Assert.IsTrue(two.Network);
         CollectionAssert.AreEqual(new[] { 80, 7700 }, two.ListenPorts);

@@ -168,8 +168,6 @@ public sealed class UeventMonitor : IDisposable
     /// <summary>
     /// Opens and binds a non-blocking <c>NETLINK_KOBJECT_UEVENT</c> socket.
     /// Always call this BEFORE <see cref="EnumerateSysfsColdplug"/> to avoid missing hotplug events.
-    /// The receive queue is made larger when the process has <c>CAP_NET_ADMIN</c>. Without it the default size stays,
-    /// which only makes a loss more likely.
     /// </summary>
     public LinuxResult Subscribe()
     {
@@ -179,17 +177,40 @@ public sealed class UeventMonitor : IDisposable
             return LinuxResult.Success;
         }
 
-        var res = NetlinkSocket.Create(NetlinkProtocol.KObjectUevent, KernelUeventGroup, nonBlocking: true);
+        var res = OpenSocket();
         if (res.IsError)
         {
             return res.Error;
         }
 
-        _socketFd = res.Value;
-        _receive = ReceiveFromSocket;
-        using FdLease lease = _socketFd.Borrow();
-        _ = NetlinkSocket.SetReceiveBufferSize(lease.Fd, ReceiveBufferBytes);
+        Subscribe(res.Value!);
         return LinuxResult.Success;
+    }
+
+    /// <summary>Reads from a socket of <see cref="OpenSocket"/>. The monitor closes it.</summary>
+    /// <exception cref="InvalidOperationException">The monitor already has a socket.</exception>
+    internal void Subscribe(OwnedFd socket)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (_receive is not null) throw new InvalidOperationException("The monitor already has a socket.");
+        _socketFd = socket;
+        _receive = ReceiveFromSocket;
+    }
+
+    /// <summary>
+    /// Opens a socket that gets the event of each device from now on. Its queue is made larger when the process has <c>CAP_NET_ADMIN</c>.
+    /// Without it the default size stays, which only makes a loss more likely.
+    /// </summary>
+    internal static LinuxResult<OwnedFd> OpenSocket()
+    {
+        LinuxResult<OwnedFd> socket = NetlinkSocket.Create(NetlinkProtocol.KObjectUevent, KernelUeventGroup, nonBlocking: true);
+        if (socket.IsSuccess)
+        {
+            using FdLease lease = socket.Value!.Borrow();
+            _ = NetlinkSocket.SetReceiveBufferSize(lease.Fd, ReceiveBufferBytes);
+        }
+
+        return socket;
     }
 
     /// <summary>

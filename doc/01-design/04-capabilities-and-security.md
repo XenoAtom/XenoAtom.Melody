@@ -64,7 +64,7 @@ flowchart LR
 - **Lifetime:** Only the processes of the component keep the namespace. The supervisor closes its descriptor after the start, and the kernel closes it when the supervisor crashes. Nothing has to be unmounted, however the component ends.
 - **Options:** Every mount is `nosuid`, read-only unless the grant can write, `nodev` except for individual devices, and `noexec` unless the grant can execute. These restrictions apply recursively and never clear stricter source flags.
 - **Overlaps:** Rights at the same normalized path add up. Runtime paths and grants include submounts unless a grant at that path sets `NoCrossMount`: then the view shows the underlying directory instead. Explicit child mounts go on top, at existing mountpoints only. Landlock adds rights from ancestors across mounts; a child rule cannot subtract them.
-- **Refused grants:** Neither `/` nor any path at, above or below `/mnt/os` is allowed: both image views share inodes. Only runtime paths may name a final link such as `/lib`; its target goes through the same checks. Only the exact runtime entries below can request procfs and the cgroup tree, never host directories inside or above them.
+- **Refused grants:** Neither `/` nor any path at, above or below `/mnt/os` is allowed: both image views share inodes. Only runtime paths may name a final link such as `/lib`; its target goes through the same checks. Only the exact runtime entries below can request procfs and the cgroup tree, never host directories inside or above them. A [kernel right](#kernel-rights) of a service is the exception: System adds its directories itself, and they replace the private ones at the same path.
 - **`/proc`:** An instance with `subset=pid` has no global files, such as `/proc/sys`, `/proc/cmdline` and `/proc/kallsyms`. With `hidepid=ptraceable` it lists only the processes that the component could trace, which its Landlock domain limits to its own. This needs no PID namespace. .NET takes its limits from the cgroup and from system calls.
 - **`/sys/fs/cgroup`:** Only the component's cgroup, mounted from the same directory FD used for `CLONE_INTO_CGROUP`. .NET finds its memory and CPU limits there.
 - **`/`:** It has no Landlock rule, because a rule covers everything beneath its directory and would extend every grant. A component can resolve paths through it but not list it.
@@ -78,6 +78,24 @@ The demo app checks each layer at startup by an error that only this layer gives
 | Create and delete a file in its data | allowed | Grant |
 | Open `/`, connect to a visible UNIX socket that every user may use, connect over UDP | `EACCES` | Landlock |
 | Call `open_tree_attr` | `EPERM` | seccomp |
+
+### Kernel Rights
+
+A service has no capability and no directory of the kernel, unless the policy of the image grants a `KernelRight` to it. Each right is one row in `KernelRights.cs`:
+
+| `KernelRight` | Capability | System calls allowed again | What System adds |
+| :--- | :--- | :--- | :--- |
+| `ReadKernelLog` | | | Descriptor `kernel-log`, the kernel log of earlier boots |
+| `SetTime` | `CAP_SYS_TIME` | `clock_settime`, `settimeofday` | |
+| `ReceiveCrashDumps` | | | Descriptor `coredump-socket`, `/sys/fs/cgroup` of the whole machine to read |
+| `ReadKernelCrashes` | | | `/sys/fs/pstore`, whose group becomes the one of the service, with the mode 0770: it can delete the records |
+| `LoadModules` | `CAP_SYS_MODULE` | `init_module`, `finit_module`, `delete_module` | |
+| `ManageDevices` | `CAP_CHOWN`, `CAP_FOWNER`, `CAP_DAC_OVERRIDE` | | Descriptor `uevents`, `/sys` to read, `/dev` to change owners, modes, folders and links |
+
+- **`LoadModules` is safe only with a check of the signature:** who may load any module controls the kernel. With `module.sig_enforce=1`, it takes only modules that its own package has signed.
+- **`ManageDevices` opens no device:** its `/dev` is mounted `nodev`, and its `/sys` is read-only, whatever the capabilities allow. A service cannot have it together with a class of devices in `/dev` itself.
+- **The class of devices `disks`** is `/dev` with the group `disk`. The other devices there belong to other groups, so the service cannot open them.
+- **A program of the image** (`[UseProgram]`) appears as `/sbin/<name>`. It runs in the sandbox of the service, and inherits none of its connections.
 
 Example **request**, resolved by trusted policy (not a grant):
 

@@ -96,7 +96,7 @@ public sealed record ServiceManifest
     internal string? FindProblem()
     {
         // A null in the file reaches what cannot be null.
-        if (Array.Exists(Provides, static contract => contract?.Hash is null) || Array.Exists(Use.Contracts, static contract => contract is null) || Array.Exists(Use.Devices, static device => device?.Class is null)) return "A value is null.";
+        if (Array.Exists(Provides, static contract => contract?.Hash is null) || Array.Exists(Use.Contracts, static contract => contract is null) || Array.Exists(Use.Devices, static device => device?.Class is null) || Array.Exists(Use.Programs, static program => program is null)) return "A value is null.";
 
         // The id and the version are also names of folders.
         foreach (string? name in new[] { Id }.Concat(Provides.Select(static contract => contract.Contract)).Concat(Use.Contracts.Select(static contract => contract.Contract)).Concat(WaitFor).Concat(Sets))
@@ -109,6 +109,7 @@ public sealed record ServiceManifest
         if (Use.Contracts.GroupBy(static contract => (contract.Contract, contract.Version.Major)).FirstOrDefault(static contracts => contracts.Count() > 1) is { } used) return $"The service uses {used.Key.Contract} {used.Key.Major} twice.";
         if (Provides.SelectMany(static contract => contract.Permissions.Keys).Concat(Use.Contracts.SelectMany(static contract => contract.Permissions)).Concat(Use.Devices.Select(static device => device.Class)).FirstOrDefault(static name => !ServiceName.IsWord(name)) is { } word)
             return $"'{word}' is not the name of a permission or of a class of devices. It has only letters from a to z, digits and hyphens, and starts with a letter.";
+        if (Array.Find(Use.Programs, static program => !ServiceName.IsProgram(program)) is { } wrong) return $"'{wrong}' is not the name of a program. {ServiceName.ProgramRule}.";
         foreach (int port in Use.Network?.Listen ?? [])
         {
             if (port is < 1 or > 65535) return $"{port} is not a port. A port is a number from 1 to 65535.";
@@ -166,13 +167,16 @@ public sealed record ServiceRequests
     /// <summary>Gets the privileges of the kernel.</summary>
     public KernelRight[] Kernel { get; init => field = value ?? []; } = [];
 
+    /// <summary>Gets the programs of the image that the service starts, such as <c>mke2fs</c>.</summary>
+    public string[] Programs { get; init => field = value ?? []; } = [];
+
     /// <summary>Gets the access to the network of the machine, or <see langword="null"/>.</summary>
     public NetworkRequest? Network { get; init; }
 
     /// <summary>Gets whether the service needs a directory that stays over restarts and updates.</summary>
     public bool State { get; init; }
 
-    internal bool IsEmpty => Contracts.Length == 0 && Devices.Length == 0 && Kernel.Length == 0 && Network is null && !State;
+    internal bool IsEmpty => Contracts.Length == 0 && Devices.Length == 0 && Kernel.Length == 0 && Programs.Length == 0 && Network is null && !State;
 }
 
 /// <summary>A contract that a service calls.</summary>

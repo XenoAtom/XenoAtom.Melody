@@ -40,6 +40,7 @@ internal static class ImageDeclarationReader
                     Uid = grant.Get(nameof(GrantAttribute.Uid), 0),
                     Devices = grant.GetArray<string>(nameof(GrantAttribute.Devices)),
                     KernelRights = [.. grant.GetArray<int>(nameof(GrantAttribute.KernelRights)).Select(static right => (KernelRight)right)],
+                    Programs = grant.GetArray<string>(nameof(GrantAttribute.Programs)),
                     Contracts = grant.GetArray<string>(nameof(GrantAttribute.Contracts)),
                     Network = grant.Get(nameof(GrantAttribute.Network), false),
                     ListenPorts = grant.GetArray<int>(nameof(GrantAttribute.ListenPorts)),
