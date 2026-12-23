@@ -59,12 +59,13 @@ internal sealed class ContractConnection(JsonRpcContractInfo contract, Func<Json
         {
             try
             {
-                connection.Start();
+                // The calls leave only when somebody will read them. Until then, they have certainly not run.
                 await open(contract, other).ConfigureAwait(false);
+                connection.Start();
             }
             catch (Exception)
             {
-                // Nobody will ever read the calls. They fail with Unavailable, and the one who knows the service tells why it is gone.
+                // The calls ask for a connection once more, and the one who knows the service tells why it is gone.
                 await connection.CloseAsync().ConfigureAwait(false);
             }
         }

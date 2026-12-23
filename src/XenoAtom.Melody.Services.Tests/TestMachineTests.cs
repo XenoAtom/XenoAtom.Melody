@@ -264,6 +264,23 @@ public sealed class TestMachineTests
     }
 
     [TestMethod]
+    public async Task Restart_DuringTheStart_KeepsTheCallsThatWait()
+    {
+        await using TestMachine machine = await StartAsync();
+        ICounter counter = machine.Open<ICounter>();
+        _store.NeverAnswers = true;
+        Task first = machine.RestartAsync();
+        Task<int> call = counter.AddAsync(1);
+        _store.NeverAnswers = false;
+        await machine.RestartAsync().WaitAsync(s_timeout);
+
+        // It has never left, so it goes to the process that starts, although it has no [Idempotent].
+        Assert.AreEqual(1, await call.WaitAsync(s_timeout));
+        InvalidOperationException exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => first.WaitAsync(s_timeout));
+        Assert.AreEqual("The service 'test.counter' cannot start: it was started again meanwhile.", exception.Message);
+    }
+
+    [TestMethod]
     public async Task Stop_CancelsCallsThenStopsTheService()
     {
         await using TestMachine machine = await StartAsync();

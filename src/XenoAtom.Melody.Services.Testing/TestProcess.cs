@@ -58,7 +58,9 @@ internal sealed class TestProcess
         catch (JsonRpcException exception)
         {
             // In the same process, the test can see the exception itself, with its stack.
-            Exception reason = await Ended.ConfigureAwait(false) ?? exception;
+            await Task.WhenAny(Ended, _loop.Ended).ConfigureAwait(false);
+            if (!Ended.IsCompleted) throw new InvalidOperationException($"The service '{info.Id}' cannot start: it was started again meanwhile.", exception);
+            Exception reason = Ended.Result ?? exception;
             _loop.Stop();
             throw new InvalidOperationException($"The service '{info.Id}' cannot start: {reason.Message}", reason);
         }
