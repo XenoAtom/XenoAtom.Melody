@@ -21,8 +21,8 @@
       "signer": "image",
       "contracts": [
         "melody.display",
-        "melody.log:read",
-        "melody.services:control"
+        "melody.log/read",
+        "melody.services/control"
       ],
       "limits": {
         "memoryMiB": 96,
@@ -67,7 +67,7 @@
         "display:write"
       ],
       "contracts": [
-        "melody.input:read"
+        "melody.input/read"
       ],
       "createScopes": [
         "app"
@@ -88,7 +88,7 @@
       ],
       "contracts": [
         "melody.devices",
-        "melody.services:power"
+        "melody.services/power"
       ],
       "limits": {
         "memoryMiB": 96,
@@ -177,7 +177,7 @@
       "uid": 912,
       "signer": "image",
       "contracts": [
-        "melody.time:set"
+        "melody.time/set"
       ],
       "limits": {
         "memoryMiB": 96,

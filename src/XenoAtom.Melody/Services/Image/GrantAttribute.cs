@@ -24,7 +24,7 @@ public sealed class GrantAttribute(string id) : Attribute
     public KernelRight[] KernelRights { get; set; } = [];
 
     /// <summary>
-    /// Gets or sets the contracts of other services. <c>melody.time</c> is the contract with everything that is harmless, <c>melody.time:set</c> also has the permission <c>set</c>.
+    /// Gets or sets the contracts of other services. <c>melody.time</c> is the contract with everything that is harmless, <c>melody.time/set</c> also has the permission <c>set</c>.
     /// </summary>
     public string[] Contracts { get; set; } = [];
 

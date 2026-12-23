@@ -134,7 +134,7 @@ public static class BootPlanBuilder
         {
             if (!Array.Exists(services, service => service.Id == grant.Id)) Add($"There is a grant for '{grant.Id}', which is not in the image.");
             else if (grant.FindProblem() is { } problem) Add($"The grant for {grant.Id} is not valid: {problem}");
-            foreach (string device in grant.Devices.Select(static device => ServiceRule.Split(device).Name).Distinct())
+            foreach (string device in grant.Devices.Select(static device => ServiceRule.Split(device, ServiceRule.AccessSeparator).Name).Distinct())
             {
                 if (DeviceClass.Find(device) is null) Add($"The grant for {grant.Id} has the class of devices '{device}', which does not exist. There are {string.Join(", ", DeviceClass.All.Select(static known => known.Name))}.");
             }
@@ -244,12 +244,12 @@ public static class BootPlanBuilder
             if (plan.FindProvider(request.Contract, request.Version.Major, out _) is null) continue;
             ContractRight? right = Array.Find(rights.Contracts, right => right.Contract == request.Contract && right.Major == request.Version.Major);
             if (right is null) Add($"the contract {request.Contract}", $"Contracts = [\"{request.Contract}\"]");
-            foreach (string permission in request.Permissions.Except(right?.Permissions ?? request.Permissions)) Add($"the permission {permission} of {request.Contract}", $"Contracts = [\"{request.Contract}:{permission}\"]");
+            foreach (string permission in request.Permissions.Except(right?.Permissions ?? request.Permissions)) Add($"the permission {permission} of {request.Contract}", $"Contracts = [\"{request.Contract}{ServiceRule.PermissionSeparator}{permission}\"]");
         }
         foreach (DeviceRequest request in service.Use.Devices)
         {
             DeviceRequest? right = Array.Find(rights.Devices, right => right.Class == request.Class);
-            string grant = request.ReadWrite ? $"{request.Class}:{ServiceRule.WriteAccess}" : request.Class;
+            string grant = request.ReadWrite ? $"{request.Class}{ServiceRule.AccessSeparator}{ServiceRule.WriteAccess}" : request.Class;
             if (right is null || right.ReadWrite != request.ReadWrite) Add(request.ReadWrite ? $"the devices of the class {request.Class}, also to write," : $"the devices of the class {request.Class}", $"Devices = [\"{grant}\"]");
         }
         foreach (KernelRight right in service.Use.Kernel.Except(rights.Kernel)) Add($"the kernel right {right}", $"KernelRights = [KernelRight.{right}]");

@@ -48,7 +48,7 @@ public sealed record ServiceRights
         var contracts = new List<ContractRight>();
         foreach (ContractRequest request in service.Use.Contracts)
         {
-            string?[] granted = [.. rule.Contracts.Select(ServiceRule.Split).Where(grant => grant.Name == request.Contract).Select(static grant => grant.Right)];
+            string?[] granted = [.. rule.Contracts.Select(static grant => ServiceRule.Split(grant, ServiceRule.PermissionSeparator)).Where(grant => grant.Name == request.Contract).Select(static grant => grant.Right)];
             if (granted.Length == 0 || plan.FindProvider(request.Contract, request.Version.Major, out ProvidedContract? provided) is null) continue;
             contracts.Add(new ContractRight(request.Contract, request.Version.Major,
                 [.. request.Permissions.Where(permission => granted.Contains(permission) || (provided!.Permissions.TryGetValue(permission, out PermissionLevel level) && level == PermissionLevel.Normal))]));
@@ -57,7 +57,7 @@ public sealed record ServiceRights
         var devices = new List<DeviceRequest>();
         foreach (DeviceRequest request in service.Use.Devices)
         {
-            string?[] granted = [.. rule.Devices.Select(ServiceRule.Split).Where(grant => grant.Name == request.Class).Select(static grant => grant.Right)];
+            string?[] granted = [.. rule.Devices.Select(static grant => ServiceRule.Split(grant, ServiceRule.AccessSeparator)).Where(grant => grant.Name == request.Class).Select(static grant => grant.Right)];
             if (granted.Length > 0) devices.Add(request with { ReadWrite = request.ReadWrite && granted.Contains(ServiceRule.WriteAccess) });
         }
 

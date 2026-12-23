@@ -71,7 +71,7 @@ public sealed record ServiceRule
     /// <summary>Gets the privileges of the kernel.</summary>
     public KernelRight[] KernelRights { get; init => field = value ?? []; } = [];
 
-    /// <summary>Gets the contracts, such as <c>melody.time</c> or <c>melody.time:set</c>.</summary>
+    /// <summary>Gets the contracts, such as <c>melody.time</c> or <c>melody.time/set</c>.</summary>
     public string[] Contracts { get; init => field = value ?? []; } = [];
 
     /// <summary>Gets whether the service can use the network of the machine.</summary>
@@ -99,13 +99,13 @@ public sealed record ServiceRule
         if (Signer != ImageSigner) return $"{Id} has the unknown signer '{Signer}'.";
         foreach (string contract in Contracts)
         {
-            (string name, string? permission) = Split(contract);
-            if (!ServiceName.IsValid(name) || (permission is not null && !ServiceName.IsWord(permission))) return $"{Id} has the contract '{contract}'. It has to be a text such as 'melody.time' or 'melody.time:set'.";
+            (string name, string? permission) = Split(contract, PermissionSeparator);
+            if (!ServiceName.IsValid(name) || (permission is not null && !ServiceName.IsWord(permission))) return $"{Id} has the contract '{contract}'. It has to be a text such as 'melody.time' or 'melody.time/set'.";
         }
         foreach (string device in Devices)
         {
-            (string name, string? access) = Split(device);
-            if (!ServiceName.IsWord(name) || access is not (null or WriteAccess)) return $"{Id} has the device '{device}'. It has to be a text such as 'input' or 'input:{WriteAccess}'.";
+            (string name, string? access) = Split(device, AccessSeparator);
+            if (!ServiceName.IsWord(name) || access is not (null or WriteAccess)) return $"{Id} has the device '{device}'. It has to be a text such as 'input' or 'input{AccessSeparator}{WriteAccess}'.";
         }
         if (Array.Find(CreateScopes, static scope => !ServiceName.IsWord(scope)) is { } wrong) return $"{Id} has the scope '{wrong}', which is not a name.";
         foreach (int port in ListenPorts)
@@ -115,9 +115,13 @@ public sealed record ServiceRule
         return Limits.FindProblem();
     }
 
-    /// <summary>The access to a device that comes after the colon.</summary>
+    /// <summary>Between a contract and a permission, as everywhere, and between a class of devices and the access.</summary>
+    internal const char PermissionSeparator = '/', AccessSeparator = ':';
+
+    /// <summary>The access to devices that can also be written.</summary>
     internal const string WriteAccess = "write";
 
-    /// <summary>Takes a text such as <c>melody.time:set</c> apart.</summary>
-    internal static (string Name, string? Right) Split(string? grant) => (grant ?? string.Empty).IndexOf(':') is var colon and >= 0 ? (grant![..colon], grant[(colon + 1)..]) : (grant ?? string.Empty, null);
+    /// <summary>Takes a text such as <c>melody.time/set</c> or <c>input:write</c> apart.</summary>
+    internal static (string Name, string? Right) Split(string? grant, char separator) =>
+        (grant ?? string.Empty).IndexOf(separator) is var index and >= 0 ? (grant![..index], grant[(index + 1)..]) : (grant ?? string.Empty, null);
 }

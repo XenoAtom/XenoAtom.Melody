@@ -80,7 +80,7 @@ public sealed class BootPlanBuilderTests
 
     [TestMethod]
     [DataRow("contract", "the contract a.clock and the image does not grant it. If it should, its grant needs Contracts = [\"a.clock\"].")]
-    [DataRow("permission", "the permission set of a.clock and the image does not grant it. If it should, its grant needs Contracts = [\"a.clock:set\"].")]
+    [DataRow("permission", "the permission set of a.clock and the image does not grant it. If it should, its grant needs Contracts = [\"a.clock/set\"].")]
     [DataRow("device", "the devices of the class input and the image does not grant it. If it should, its grant needs Devices = [\"input\"].")]
     [DataRow("write", "the devices of the class input, also to write, and the image does not grant it. If it should, its grant needs Devices = [\"input:write\"].")]
     [DataRow("kernel", "the kernel right SetTime and the image does not grant it. If it should, its grant needs KernelRights = [KernelRight.SetTime].")]
@@ -91,7 +91,7 @@ public sealed class BootPlanBuilderTests
         (ServiceRequests request, ServiceRule grant) = what switch
         {
             "contract" => (new ServiceRequests { Contracts = [Uses("a.clock")] }, Grant("a.client", 900)),
-            "permission" => (new ServiceRequests { Contracts = [Uses("a.clock", permissions: ["set"])] }, Grant("a.client", 900, contracts: ["a.clock", "a.other:set"])),
+            "permission" => (new ServiceRequests { Contracts = [Uses("a.clock", permissions: ["set"])] }, Grant("a.client", 900, contracts: ["a.clock", "a.other/set"])),
             "device" => (new ServiceRequests { Devices = [new DeviceRequest { Class = "input" }] }, Grant("a.client", 900) with { Devices = ["gpu"] }),
             "write" => (new ServiceRequests { Devices = [new DeviceRequest { Class = "input", ReadWrite = true }] }, Grant("a.client", 900) with { Devices = ["input"] }),
             "kernel" => (new ServiceRequests { Kernel = [KernelRight.SetTime] }, Grant("a.client", 900) with { KernelRights = [KernelRight.ReadKernelLog] }),
@@ -130,8 +130,8 @@ public sealed class BootPlanBuilderTests
         AssertErrors([Grant("a.a", 900), Grant("a.a", 901)], [a], "PLAN007: There are 2 grants for a.a.");
         AssertErrors([Grant("a.a", 900)], [a, b], "PLAN007: a.b is in the image without a grant. It needs at least [assembly: Grant(\"a.b\", Uid = …)].");
         AssertErrors([Grant("a.a", 0)], [a], "PLAN007: The grant for a.a is not valid: a.a has the user id 0. It has to be from 900 to 999.");
-        AssertErrors([Grant("a.a", 900) with { Contracts = ["a.b:set:read"] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the contract 'a.b:set:read'. It has to be a text such as 'melody.time' or 'melody.time:set'.");
-        AssertErrors([Grant("a.a", 900) with { Contracts = [null!] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the contract ''. It has to be a text such as 'melody.time' or 'melody.time:set'.");
+        AssertErrors([Grant("a.a", 900) with { Contracts = ["a.b/set/read"] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the contract 'a.b/set/read'. It has to be a text such as 'melody.time' or 'melody.time/set'.");
+        AssertErrors([Grant("a.a", 900) with { Contracts = [null!] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the contract ''. It has to be a text such as 'melody.time' or 'melody.time/set'.");
         AssertErrors([Grant("a.a", 900) with { Devices = ["input:read"] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the device 'input:read'. It has to be a text such as 'input' or 'input:write'.");
         AssertErrors([Grant("a.a", 900) with { Devices = ["mouse"] }], [a], "PLAN007: The grant for a.a has the class of devices 'mouse', which does not exist. There are display, gpu, input.");
         AssertErrors([Grant("a.a", 900) with { ListenPorts = [0] }], [a], "PLAN007: The grant for a.a is not valid: a.a has the port 0. A port is a number from 1 to 65535.");
@@ -192,7 +192,7 @@ public sealed class BootPlanBuilderTests
             Kernel = [KernelRight.SetTime],
             Network = new() { Listen = [7700] },
         };
-        ServiceRule granted = Grant("a.client", 900, contracts: ["a.clock:read", "a.clock:set", "melody.services:power"]) with
+        ServiceRule granted = Grant("a.client", 900, contracts: ["a.clock/read", "a.clock/set", "melody.services/power"]) with
         {
             Devices = ["input:write", "gpu"],
             KernelRights = [KernelRight.ReadKernelLog, KernelRight.SetTime],
@@ -310,7 +310,7 @@ public sealed class BootPlanBuilderTests
             ],
             Grants =
             [
-                Grant("sample.clock", 912, ["melody.time:set"]),
+                Grant("sample.clock", 912, ["melody.time/set"]),
                 Grant("melody.log", 901) with { KernelRights = [KernelRight.ReadKernelLog] },
                 Grant("melody.crash", 902, ["melody.services"]),
                 Grant("melody.devices", 903),
@@ -318,9 +318,9 @@ public sealed class BootPlanBuilderTests
                 Grant("melody.network", 905, ["melody.devices"]) with { ListenPorts = [68, 546] },
                 Grant("melody.time", 906, ["melody.network"]) with { KernelRights = [KernelRight.SetTime], Network = true },
                 Grant("melody.update", 908, ["melody.network"]) with { Limits = new() { MemoryMiB = 256 } },
-                Grant("melody.display", 909, ["melody.input:read"]) with { Devices = ["display:write"], CreateScopes = ["app"], Limits = new() { MemoryMiB = 512, Processes = 64, CpuPercent = 200 } },
-                Grant("melody.input", 910, ["melody.devices", "melody.services:power"]) with { Devices = ["input"] },
-                Grant("melody.dashboard", 911, ["melody.display", "melody.log:read", "melody.services:control"]),
+                Grant("melody.display", 909, ["melody.input/read"]) with { Devices = ["display:write"], CreateScopes = ["app"], Limits = new() { MemoryMiB = 512, Processes = 64, CpuPercent = 200 } },
+                Grant("melody.input", 910, ["melody.devices", "melody.services/power"]) with { Devices = ["input"] },
+                Grant("melody.dashboard", 911, ["melody.display", "melody.log/read", "melody.services/control"]),
                 Grant("melody.demo", 913, ["melody.display"]) with { Devices = ["gpu:write"] },
             ],
         };
