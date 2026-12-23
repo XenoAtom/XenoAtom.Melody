@@ -252,9 +252,8 @@ public static class BootPlanBuilder
             string grant = request.ReadWrite ? $"{request.Class}{ServiceRule.AccessSeparator}{ServiceRule.WriteAccess}" : request.Class;
             if (right is null || right.ReadWrite != request.ReadWrite) Add(request.ReadWrite ? $"the devices of the class {request.Class}, also to write," : $"the devices of the class {request.Class}", $"Devices = [\"{grant}\"]");
         }
-        // The kernel knows one access for each directory, and more than what was granted is never the answer. So the service would not start.
-        foreach (IGrouping<string, DeviceRequest> same in service.Use.Devices.GroupBy(static request => DeviceClass.Find(request.Class)?.Path ?? request.Class).Where(static same => same.DistinctBy(static request => request.ReadWrite).Count() > 1))
-            errors.Add(new(PlanError.WrongDeclaration, $"{service.Id} asks for {string.Join(" and ", same.Select(static request => $"{request.Class} to {(request.ReadWrite ? "write" : "read")}"))}. They are all in {same.Key}, so it needs the same access to them."));
+        foreach (DeviceRequest request in service.Use.Devices.Where(static request => !request.ReadWrite && DeviceClass.Find(request.Class) is { IsAlwaysWritten: true }))
+            errors.Add(new(PlanError.WrongDeclaration, $"{service.Id} asks for the devices of the class {request.Class} only to read, but their drivers also draw then. It needs [UseDevice(\"{request.Class}\", ReadWrite = true)]."));
         foreach (KernelRight right in service.Use.Kernel.Except(rights.Kernel)) Add($"the kernel right {right}", $"KernelRights = [KernelRight.{right}]");
         if (service.Use.Network is { } network)
         {

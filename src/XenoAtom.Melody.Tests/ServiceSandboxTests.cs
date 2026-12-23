@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Text;
 using XenoAtom.Linux;
+using XenoAtom.Linux.Devices;
 using XenoAtom.Linux.FileSystem;
 using XenoAtom.Linux.IO;
 using XenoAtom.Linux.Net;
@@ -128,7 +129,7 @@ public sealed class ServiceSandboxTests
             Assert.AreEqual(NotPermitted, service.Ask($"call {LinuxSyscallId.SetHostName} 0 0"));
         }
 
-        using (Service service = Start(new() { Kernel = [KernelRight.SetTime], Devices = [new() { Class = "input" }, new() { Class = "display" }, new() { Class = "gpu" }] }))
+        using (Service service = Start(new() { Kernel = [KernelRight.SetTime], Devices = [new() { Class = "input" }, new() { Class = "display", ReadWrite = true }, new() { Class = "gpu", ReadWrite = true }] }))
         {
             AssertStatus(service, "0000000002000000", "27 97 98"); // Only CAP_SYS_TIME
             Assert.AreEqual($"{Allowed} {Allowed}", service.Ask("set-time"));
@@ -446,6 +447,7 @@ public sealed class ServiceSandboxTests
                 Assert.AreEqual(Allowed, service.Ask("open /dev/input/before 0"));
                 Assert.AreEqual(NoTerminal, service.Ask("ioctl /dev/input/before"), "The driver gets the call.");
                 Assert.AreEqual(Denied, service.Ask($"open /dev/input/before {WriteOnly}"));
+                Assert.AreEqual(NotPermitted, service.Ask($"ioctl /dev/input/before {Evdev.EviocGrab}"));
 
                 // Plugged in later.
                 MakeDevice("/dev/input/after", 97);
@@ -461,6 +463,7 @@ public sealed class ServiceSandboxTests
             using (Service service = Start(new() { Devices = [new() { Class = "input", ReadWrite = true }] }))
             {
                 Assert.AreEqual(Allowed, service.Ask($"open /dev/input/before {WriteOnly}"));
+                Assert.AreEqual(NoTerminal, service.Ask($"ioctl /dev/input/before {Evdev.EviocGrab}"));
                 Assert.AreEqual(Denied, service.Ask("ioctl /dev/null"), "Only the classes that were granted.");
             }
         }
@@ -480,16 +483,13 @@ public sealed class ServiceSandboxTests
                 Assert.AreEqual(Denied, service.Ask("open /dev/dri/card7 0"));
             }
 
-            using (Service service = Start(new() { Devices = [new() { Class = "gpu" }, new() { Class = "display" }] }))
+            using (Service service = Start(new() { Devices = [new() { Class = "gpu", ReadWrite = true }, new() { Class = "display", ReadWrite = true }] }))
             {
-                foreach (string device in new[] { "/dev/dri/renderD135", "/dev/dri/card7" })
-                {
-                    Assert.AreEqual(Allowed, service.Ask($"open {device} 0"));
-                    Assert.AreEqual(Denied, service.Ask($"open {device} {WriteOnly}"));
-                }
+                foreach (string device in new[] { "/dev/dri/renderD135", "/dev/dri/card7" }) Assert.AreEqual(Allowed, service.Ask($"open {device} 2"));
             }
 
-            // Otherwise the write access to the render nodes would also be one to the cards.
+            // A card that is opened to read also draws and shows pictures.
+            Assert.ThrowsExactly<ArgumentException>(() => Start(new() { Devices = [new() { Class = "gpu" }] }));
             Assert.ThrowsExactly<ArgumentException>(() => Start(new() { Devices = [new() { Class = "gpu", ReadWrite = true }, new() { Class = "display" }] }));
         }
         finally { Shell("rm -f /dev/dri/card7 /dev/dri/renderD135"); }
@@ -518,6 +518,11 @@ public sealed class ServiceSandboxTests
             Assert.AreEqual(Denied, service.Ask($"open {again} 0"), "System has not given it to the group yet.");
             Shell($"chown 0:97 {again} && chmod 660 {again}");
             Assert.AreEqual(Allowed, service.Ask($"open {again} 0"));
+
+            // The driver itself does not ask how the keyboard was opened.
+            const uint SetKeyCode = 0x40084504; // EVIOCSKEYCODE, for all who use the keyboard
+            foreach (uint change in new[] { Evdev.EviocGrab, SetKeyCode }) Assert.AreEqual(NotPermitted, service.Ask($"ioctl {again} {change}"), $"{change:x}");
+            foreach (uint question in new[] { Evdev.EviocGId, Evdev.EviocGBit(0, 8) }) Assert.AreEqual(Allowed, service.Ask($"ioctl {again} {question}"), $"{question:x}");
         }
         finally { Shell("rmmod evdev"); }
     }
@@ -847,7 +852,7 @@ public sealed class ServiceSandboxTests
         foreach ((string name, ServiceRequests use) in new (string, ServiceRequests)[]
         {
             ("no rights", new()),
-            ("every right", new() { State = true, Network = new() { Listen = [80] }, Kernel = Enum.GetValues<KernelRight>(), Devices = [new() { Class = "input" }, new() { Class = "gpu" }] }),
+            ("every right", new() { State = true, Network = new() { Listen = [80] }, Kernel = Enum.GetValues<KernelRight>(), Devices = [new() { Class = "input" }, new() { Class = "gpu", ReadWrite = true }] }),
         })
         {
             var first = new List<double>();

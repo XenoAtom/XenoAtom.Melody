@@ -188,9 +188,9 @@ public static class SeccompProfiles
     public static SeccompFilter BuildConfinedProfile(LinuxArchitecture architecture) => Build(architecture, [], [], []);
 
     /// <summary>
-    /// Builds the profile of a service: the confined one, with the system calls of its kernel rights, and with sockets only for what the
-    /// sandbox controls. Landlock knows the ports of TCP and UDP. Every other protocol could receive without a granted port, or reach
-    /// what no other part of the sandbox restricts, such as a virtual machine host over vsock.
+    /// Builds the profile of a service: the confined one, with the system calls of its kernel rights, without changes to input devices that
+    /// it may only read, and with sockets only for what the sandbox controls. Landlock knows the ports of TCP and UDP. Every other protocol
+    /// could receive without a granted port, or reach what no other part of the sandbox restricts, such as a virtual machine host over vsock.
     /// </summary>
     internal static SeccompFilter BuildServiceProfile(LinuxArchitecture architecture, ServiceRights rights)
     {
@@ -259,6 +259,28 @@ public static class SeccompProfiles
             SockFilter.Stmt(Return, noOption),
         ];
 
+        // The input drivers do not ask how a device was opened: with read access alone, a service could keep all input to itself, or give a
+        // key another meaning for everybody. What changes a device has the direction "write" in its number. Allowed is only what concerns
+        // the open file itself: its end, which events it gets, and their clock.
+        uint ioctl = (uint)SyscallNumbers.GetNumber(LinuxSyscallId.Ioctl, architecture);
+        const uint Command = 24, WriteToInput = 0x4000_4500 /* 'E' */, WriteToJoystick = 0x4000_6A00 /* 'j' */;
+        ReadOnlySpan<SockFilter> readOnlyInput =
+        [
+            SockFilter.Stmt(Load, Command),
+            SockFilter.Stmt(And, 0x4000_FF00),
+            SockFilter.Jump(JumpIfEqual, WriteToInput, 1, 0),
+            SockFilter.Jump(JumpIfEqual, WriteToJoystick, 6, 5),
+            SockFilter.Stmt(Load, Command),
+            SockFilter.Stmt(And, 0xFF),
+            SockFilter.Jump(JumpIfEqual, 0x91 /* EVIOCREVOKE */, 2, 0),
+            SockFilter.Jump(JumpIfEqual, 0x93 /* EVIOCSMASK */, 1, 0),
+            SockFilter.Jump(JumpIfEqual, 0xA0 /* EVIOCSCLOCKID */, 0, 1),
+            SockFilter.Stmt(Return, Allow),
+            SockFilter.Stmt(Return, denial),
+        ];
+        // Every class whose drivers do not know the difference is always to write, so this is only about input.
+        ReadOnlySpan<SockFilter> devices = Array.Exists(rights.Devices, static device => !device.ReadWrite) ? [SockFilter.Jump(JumpIfEqual, ioctl, 0, (byte)readOnlyInput.Length), .. readOnlyInput] : [];
+
         ReadOnlySpan<SockFilter> sockets = rights.Network is null ? onlyUnix : network;
         return Build(architecture, allowed, denied,
         [
@@ -268,6 +290,7 @@ public static class SeccompProfiles
             .. onlyUnix,
             SockFilter.Jump(JumpIfEqual, setSocketOption, 0, (byte)options.Length),
             .. options,
+            .. devices,
         ]);
     }
 

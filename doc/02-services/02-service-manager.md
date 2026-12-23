@@ -46,7 +46,7 @@ A service gets what it [asks for](01-writing-a-service.md#what-a-service-asks-fo
 | :--- | :--- |
 | `Uid` | The user and the group of the service, from 900 to 999, for this service only. It [must not change](../01-design/04-capabilities-and-security.md#sandbox-of-a-service) between two versions of an image |
 | `Contracts` | `melody.time` is the contract with everything that is harmless, and `melody.time/set` also has the permission `set` |
-| `Devices` | `input` can be read, `input:write` also written. The classes are `input`, `gpu` and `display` |
+| `Devices` | `input` can be read, `input:write` also written. The other classes are only complete: `gpu:write` and `display:write` |
 | `KernelRights` | Privileges of the kernel, such as `KernelRight.SetTime` |
 | `Network`, `ListenPorts` | The network, and the ports to listen on |
 | `MemoryMiB`, `Processes`, `CpuPercent`, `OpenFiles` | 96 MiB, 32 processes and threads, 100 percent of one processor, and 512 files, connections included, when the image does not say more |
@@ -65,7 +65,7 @@ What these rights are in the kernel is in [Sandbox of a Service](../01-design/04
 | `PLAN004` | A service asks for something that the image does not grant |
 | `PLAN005` | A service needs a newer version of a contract than the one in the image |
 | `PLAN006` | A service waits for a condition that nobody sets |
-| `PLAN007` | A target or a grant is wrong: a service that does not exist, a user that two services have, or `gpu` and `display` with different access |
+| `PLAN007` | A target or a grant is wrong: a service that does not exist, a user that two services have, or `gpu` or `display` only to read |
 
 The result is a part of the generation, `/melody/bin/gen-<id>/`, and goes into its id:
 

@@ -114,10 +114,10 @@ public sealed class BootPlanBuilderTests
     }
 
     [TestMethod]
-    public void DevicesOfOneDirectory_NeedTheSameAccess()
+    public void Card_CannotOnlyBeRead()
     {
         ServiceRule grant = Grant("a.client", 900) with { Devices = ["display:write", "gpu:write", "input"] };
-        AssertErrors([grant], [Client(isDisplayWritten: false)], "PLAN007: a.client asks for gpu to write and display to read. They are all in /dev/dri, so it needs the same access to them.");
+        AssertErrors([grant], [Client(isDisplayWritten: false)], "PLAN007: a.client asks for the devices of the class display only to read, but their drivers also draw then. It needs [UseDevice(\"display\", ReadWrite = true)].");
         Assert.IsEmpty(Build([grant], [Client(isDisplayWritten: true)]).Errors);
 
         static ServiceEntry Client(bool isDisplayWritten) => new()

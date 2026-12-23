@@ -44,7 +44,7 @@ public sealed partial class ComponentSupervisor
     /// </summary>
     /// <param name="spec">The service.</param>
     /// <returns>The process. The service tells on its control connection when it is ready.</returns>
-    /// <exception cref="ArgumentException">A name or a path is not valid, a right is unknown, or two classes of devices in one directory have different access.</exception>
+    /// <exception cref="ArgumentException">A name or a path is not valid, a right is unknown, or a device that is always to write is only to read.</exception>
     /// <exception cref="PlatformNotSupportedException">The kernel cannot confine the service.</exception>
     /// <exception cref="TimeoutException">Processes of the previous instance cannot be ended.</exception>
     /// <exception cref="LinuxException">The kernel refused a step, or the folder or the state directory cannot be opened without a link.</exception>
@@ -178,17 +178,15 @@ public sealed partial class ComponentSupervisor
             if (KernelRights.Get(right).Directory is { } path) AddDirectory(path, path, LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir, isOptional: true);
         }
 
-        // Two classes can be the same directory. The groups of the service then decide which files it can open, but Landlock knows only one
-        // access for all of them, also for the devices that appear later. More than what was granted is never the answer.
         for (int i = 0; i < devices.Length; i++)
         {
+            if (devices[i].IsAlwaysWritten && !rights.Devices[i].ReadWrite) throw new ArgumentException($"The class of devices '{devices[i].Name}' cannot only be read.", nameof(spec));
+
             LandlockAccessFs access = LandlockAccessFs.ReadFile | LandlockAccessFs.ReadDir | LandlockAccessFs.IoctlDev | (rights.Devices[i].ReadWrite ? LandlockAccessFs.WriteFile : LandlockAccessFs.None);
             string path = devices[i].Path;
-            if (mounts.Find(mount => mount.Path == path) is { } other)
-            {
-                if (other.Access == access) continue;
-                throw new ArgumentException($"The class of devices '{devices[i].Name}' needs the same access as the other one in '{path}': both to write, or none.", nameof(spec));
-            }
+
+            // Two classes can be the same directory. The groups of the service then decide which files it can open.
+            if (mounts.Exists(mount => mount.Path == path)) continue;
 
             using OwnedFd directory = devices[i].OpenDirectory();
             using FdLease lease = directory.Borrow();

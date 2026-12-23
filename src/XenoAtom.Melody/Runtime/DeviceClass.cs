@@ -15,11 +15,16 @@ namespace XenoAtom.Melody.Runtime;
 /// <param name="Groups">The groups that own the device files. The service gets them, and so only the files of the directory that belong to one of them.</param>
 internal sealed record DeviceClass(string Name, string Path, uint[] Groups)
 {
+    /// <summary>
+    /// Gets whether nobody can have the class only to read. A driver for graphics does not ask how a card was opened, so a service that may only read could also draw, and show its own picture.
+    /// </summary>
+    internal bool IsAlwaysWritten { get; init; }
+
     /// <summary>Gets all classes.</summary>
     internal static DeviceClass[] All { get; } =
     [
-        new("display", "/dev/dri", [SystemDeviceGroups.Video, SystemDeviceGroups.Render]),
-        new("gpu", "/dev/dri", [SystemDeviceGroups.Render]),
+        new("display", "/dev/dri", [SystemDeviceGroups.Video, SystemDeviceGroups.Render]) { IsAlwaysWritten = true },
+        new("gpu", "/dev/dri", [SystemDeviceGroups.Render]) { IsAlwaysWritten = true },
         new("input", "/dev/input", [SystemDeviceGroups.Input]),
     ];
 

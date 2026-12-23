@@ -71,7 +71,7 @@ namespace XenoAtom.Melody.Tests
             "links" => string.Join('\n', Directory.GetFileSystemEntries(args[0]).Select(static path => $"{Path.GetFileName(path)} {new FileInfo(path).LinkTarget}")),
             "environment" => string.Join('\n', Environment.GetEnvironmentVariables().Keys.Cast<string>().Order(StringComparer.Ordinal).Select(static key => $"{key}={Environment.GetEnvironmentVariable(key)}")),
             "open" => Open(args[0], int.Parse(args[1])),
-            "ioctl" => Ioctl(args[0]),
+            "ioctl" => Ioctl(args[0], args.Length > 1 ? nint.Parse(args[1]) : 0x5401), // TCGETS: a file that is no terminal answers ENOTTY, unless Landlock refuses the call before.
             "fill" => Fill(int.Parse(args[0])),
             "mkdir" => WithPath(args[0], static path => LinuxSyscall.Syscall3(LinuxSyscallId.MkdirAt, -100, path, 0x1C0)),
             "execute" => Execute(args[0]),
@@ -137,13 +137,12 @@ namespace XenoAtom.Melody.Tests
             return answer;
         }
 
-        private static string Ioctl(string path)
+        private static string Ioctl(string path, nint command)
         {
-            const nint terminalAttributes = 0x5401; // TCGETS: a file that is no terminal answers ENOTTY, unless Landlock refuses the call before.
             nint fd = OpenRaw(path, 0);
             if (fd < 0) return $"open {Error(fd)}";
             byte* buffer = stackalloc byte[256];
-            nint result = LinuxSyscall.Syscall3(LinuxSyscallId.Ioctl, fd, terminalAttributes, (nint)buffer);
+            nint result = LinuxSyscall.Syscall3(LinuxSyscallId.Ioctl, fd, command, (nint)buffer);
             LinuxSyscall.Syscall1(LinuxSyscallId.Close, fd);
             return Error(result);
         }

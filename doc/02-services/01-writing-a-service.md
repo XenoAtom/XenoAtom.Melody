@@ -271,7 +271,7 @@ The attributes of the class ask for the rest. A service gets nothing that it doe
 | `[MelodyService("id", Start = ServiceStart.Boot)]` | The id of the service. It starts with the machine, or with `ServiceStart.Demand`, the default, at the first call. |
 | `[UseStateDirectory]` | A private directory that stays when the service starts again or is updated. See [Files That Stay](#files-that-stay). |
 | `[UseNetwork(Listen = [443])]` | The network of the machine, and the ports to listen on |
-| `[UseDevice("input", ReadWrite = true)]` | A class of devices |
+| `[UseDevice("input")]` | A class of devices: `input`, `gpu` or `display`. With `ReadWrite = true` also to write, which `gpu` and `display` always need |
 | `[UseKernelRight(KernelRight.SetTime)]` | One privilege of the kernel |
 | `[SetsCondition("clock.synchronized")]` | The service may set this condition with `context.SetConditionAsync` |
 | `[WaitFor("time.synchronized")]` | The service starts only when this condition is true. Rarely needed: a call to another service waits by itself. |
