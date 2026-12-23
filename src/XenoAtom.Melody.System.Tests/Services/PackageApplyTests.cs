@@ -51,6 +51,27 @@ public sealed class PackageApplyTests
     }
 
     [TestMethod]
+    public async Task StoredSet_WaitsForAnUncommittedSet_BeforeItCanBeRestored()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        PackagePlan stored = machine.Deployments.Packages;
+        Watched<DeploymentState> applied = await ApplyAsync(machine, Plan(machine, 2, Package(Zone)));
+        await UntilAsync(machine, applied, "watching");
+
+        // melody.update can restart before it names the new set. It restores the stored one before deleting unreferenced package folders.
+        JsonRpcException busy = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => ApplyAsync(machine, stored));
+        Assert.AreEqual(PackagesErrorCodes.Busy, busy.Code);
+        Assert.AreSame(applied, await ApplyAsync(machine, Plan(machine, 2, Package(Zone))), "A retry of the running change still follows it.");
+
+        await machine.Harness.AdvanceAsync(3);
+        Assert.AreEqual(DeploymentResult.Done, (await GetResultAsync(machine, applied)).Result);
+        Watched<DeploymentState> restored = await ApplyAsync(machine, stored);
+        Assert.AreEqual(DeploymentResult.Done, (await GetResultAsync(machine, restored)).Result);
+        Assert.IsNull(machine.Harness.Manager.Plan.Find(Zone));
+        Assert.AreEqual(stored.Set.Number, machine.Deployments.Packages.Set.Number);
+    }
+
+    [TestMethod]
     public async Task PackageThatDoesNotStart_BringsTheSetBefore()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);

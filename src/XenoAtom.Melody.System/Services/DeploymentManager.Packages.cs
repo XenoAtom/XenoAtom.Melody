@@ -33,8 +33,9 @@ internal sealed partial class DeploymentManager
         if (Refusal is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, Refusal);
         byte[] json = next.Set.ToJson();
         if (_lastSet is { } last && last.Set!.ToJson().AsSpan().SequenceEqual(json)) return last.State;
-        if (Packages.Set.ToJson().AsSpan().SequenceEqual(json)) return new Watched<DeploymentState>(CreateState(next.Set, string.Empty) with { Result = DeploymentResult.Done });
         if (Busy is { } busy) throw new JsonRpcException(PackagesErrorCodes.Busy, busy);
+        // Packages still names the old set while another one is watched. A restarted updater must wait before restoring it and deleting the uncommitted folders.
+        if (Packages.Set.ToJson().AsSpan().SequenceEqual(json)) return new Watched<DeploymentState>(CreateState(next.Set, string.Empty) with { Result = DeploymentResult.Done });
 
         // Against the installed services: a deployed one differs from them, and stays unless the set changes it.
         DeploymentPlan before = Current;
