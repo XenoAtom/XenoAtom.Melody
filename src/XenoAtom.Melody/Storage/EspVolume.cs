@@ -166,8 +166,8 @@ internal sealed class EspVolume : IDisposable
         if (File.Exists(path)) File.Delete(path);
     }
 
-    /// <summary>Creates a file of a copy. The folders of both copies exist since the disk was made.</summary>
-    public FileStream Create(char copy, string name) => new(GetPath(copy, name), FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0);
+    /// <summary>Creates a file, from its name in <see cref="SystemDiskLayout"/>. Its folder exists: those of both copies are there since the disk was made.</summary>
+    public FileStream Create(string name) => new(GetPath(name), FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 0);
 
     /// <summary>
     /// Waits until everything that was written is on the disk, the directories and the allocation table included.
