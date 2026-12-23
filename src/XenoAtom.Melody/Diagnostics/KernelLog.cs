@@ -29,7 +29,10 @@ public sealed class KernelLog : IDisposable
     /// <summary>The kernel refuses a record of more than 1024 bytes, and one write is one record.</summary>
     internal const int MaxRecordBytes = 900;
 
-    // The kernel gives a record of up to 1 KiB with its bytes escaped, and the lines that describe the device.
+    // Whoever reads a record gets at most 2 KiB of it, with the numbers before the text and each byte that is not printable ASCII as "\xNN". The kernel leaves out the rest without a sign.
+    private const int MaxReadableBytes = 1900;
+
+    // For such a record, and the lines that describe the device.
     private const int MaxReadBytes = 16 * 1024;
 
     // 2 MiB hold at most 64 Ki records. A driver that writes all the time must not keep PID 1 here.
@@ -191,8 +194,10 @@ public sealed class KernelLog : IDisposable
             for (int start = 0; start < bytes.Length;)
             {
                 int capacity = Math.Min(MaxRecordBytes, remaining - 1) - prefix.Length;
-                if (capacity < 4) yield break; // Always room for at least one UTF-8 scalar.
-                int end = Math.Min(bytes.Length, start + capacity);
+                int readable = MaxReadableBytes - prefix.Sum(GetReadableLength);
+                if (capacity < 4 || readable < 4 * 4) yield break; // Always room for at least one UTF-8 scalar.
+                int end = start;
+                while (end < bytes.Length && end - start < capacity && (readable -= GetReadableLength(bytes[end])) >= 0) end++;
                 // Do not cut a character.
                 while (end < bytes.Length && (bytes[end] & 0xC0) == 0x80) end--;
                 byte[] record = [.. prefix, .. bytes.AsSpan(start, end - start), (byte)'\n'];
@@ -202,5 +207,7 @@ public sealed class KernelLog : IDisposable
                 start = end;
             }
         }
+
+        static int GetReadableLength(byte value) => value is < 0x20 or >= 0x7f or (byte)'\\' ? 4 : 1;
     }
 }

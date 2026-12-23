@@ -7,6 +7,7 @@ using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Linux;
 using XenoAtom.Melody.Linux.Net;
+using XenoAtom.Melody.Linux.Process;
 
 namespace XenoAtom.Melody.Tests;
 
@@ -136,14 +137,14 @@ public sealed class KernelLogReaderTests
     {
         string text = "[boot] #3 " + string.Concat(Enumerable.Repeat("é\\", 700));
         byte[][] records = KernelLog.FormatRecords(LogLevel.Error, "melody-init: "u8.ToArray(), text + "\n   at X()\n").ToArray();
-        Assert.HasCount(4, records);
+        Assert.HasCount(6, records);
         for (int i = 0; i < records.Length; i++) Add(Encoding.ASCII.GetString(Escape(records[i], i)));
 
         KernelMessage message = _reader.Take(Now, all: true, out _).Single();
         string[] lines = message.Exception!.Split('\n');
-        Assert.AreEqual(text, "[boot] #3 " + message.Text + lines[0] + lines[1]);
-        Assert.AreEqual("   at X()", lines[2]);
-        Assert.AreEqual((0L, 3L, LogLevel.Error, 3), (message.FirstSequence, message.LastSequence, message.Level, message.EventId!.Value));
+        Assert.AreEqual(text, "[boot] #3 " + message.Text + string.Concat(lines[..^1]));
+        Assert.AreEqual("   at X()", lines[^1]);
+        Assert.AreEqual((0L, 5L, LogLevel.Error, 3), (message.FirstSequence, message.LastSequence, message.Level, message.EventId!.Value));
 
         // As /dev/kmsg does for "<11>text\n".
         static byte[] Escape(byte[] record, int sequence)
@@ -152,6 +153,29 @@ public sealed class KernelLogReaderTests
             foreach (byte value in record.AsSpan(4..^1)) escaped.Append(value is < 0x20 or > 0x7e or (byte)'\\' ? $"\\x{value:x2}" : (char)value);
             return Encoding.ASCII.GetBytes(escaped.Append('\n').ToString());
         }
+    }
+
+    [TestMethod]
+    [DataRow("é", 2000)]
+    [DataRow("\\", 4000)]
+    [DataRow("x", 4000)]
+    public void TheKernelGivesBackAllThatWasWritten(string part, int count)
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget || string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MELODY_TEST_CGROUP_ROOT")) || LinuxProcess.GetEuid() != 0)
+            Assert.Inconclusive("Set MELODY_TEST_CGROUP_ROOT in an isolated Linux test VM running as root.");
+
+        string source = $"test-{Guid.NewGuid():N}", text = string.Concat(Enumerable.Repeat(part, count));
+        using OwnedFd device = KernelLog.OpenReader();
+        using (KernelLog log = KernelLog.TryOpen(source)!) log.Write(LogLevel.Info, text);
+
+        var read = new StringBuilder();
+        using FdLease lease = device.Borrow();
+        KernelLog.Read(lease.Fd, data =>
+        {
+            Assert.IsTrue(KernelRecord.TryParse(data, out KernelRecord record));
+            if (record.Text.StartsWith(source, StringComparison.Ordinal)) read.Append(record.Text[(source.Length + 2 + (read.Length == 0 ? 0 : 4))..]);
+        });
+        Assert.AreEqual(text, read.ToString());
     }
 
     [TestMethod]
