@@ -16,6 +16,9 @@ public sealed record MelodyDeviceOptions
     /// <summary>Gets who changes something on the machine, for the people and agents who use it too. The default is the user and the computer.</summary>
     public string Owner { get; init; } = $"{Environment.UserName} on {Environment.MachineName}";
 
+    /// <summary>Gets whether it changes something although somebody else has claimed the machine.</summary>
+    public bool IgnoresClaims { get; init; }
+
     /// <summary>Gets what tells why the machine will never answer, or <see langword="null"/> while it can. Without it, the end of the process of a virtual machine does.</summary>
     public Func<string?>? GetEnd { get; init; }
 }
@@ -32,7 +35,11 @@ public sealed record MelodyDeviceOptions
 /// </example>
 public sealed partial class MelodyDevice : IAsyncDisposable
 {
-    private readonly PcKey? _ownKey;
+    /// <summary>For how long a tool claims the machine before it changes something.</summary>
+    private const int ClaimMinutes = 10;
+
+    private readonly PcKey _key;
+    private readonly bool _ownsKey;
     private readonly DeviceLink _link;
     private readonly JsonRpcOptions _rpcOptions;
     private readonly MelodyDeviceOptions _options;
@@ -49,15 +56,13 @@ public sealed partial class MelodyDevice : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(key);
         Device = device;
+        _key = key;
         _options = options ?? new MelodyDeviceOptions();
         _link = new DeviceLink(device, key, _options.GetEnd ?? GetEndOfVm);
         _rpcOptions = new JsonRpcOptions { Deadline = _options.Deadline, IsTracingEnabled = false };
     }
 
-    private MelodyDevice(KnownDevice device, PcKey key, MelodyDeviceOptions? options, bool ownsKey) : this(device, key, options)
-    {
-        if (ownsKey) _ownKey = key;
-    }
+    private MelodyDevice(KnownDevice device, PcKey key, MelodyDeviceOptions? options, bool ownsKey) : this(device, key, options) => _ownsKey = ownsKey;
 
     /// <summary>Gets what this PC knows about the machine.</summary>
     public KnownDevice Device { get; }
@@ -112,6 +117,19 @@ public sealed partial class MelodyDevice : IAsyncDisposable
         return new JsonRpcDynamicClient(GetContract(contract, version));
     }
 
+    /// <summary>Tells the other tools that this one changes something now, for ten minutes. Every method of this class that changes something does it.</summary>
+    /// <param name="cancellationToken">Cancels the call.</param>
+    /// <returns>A task that ends when the machine is claimed.</returns>
+    /// <exception cref="MelodyDeviceException">Somebody else has claimed it.</exception>
+    /// <exception cref="JsonRpcException">The machine does not answer.</exception>
+    public async Task ClaimAsync(CancellationToken cancellationToken = default)
+    {
+        DeviceClaim claim = await Open<IDevlink>().ClaimAsync(_options.Owner, ClaimMinutes, cancellationToken).ConfigureAwait(false);
+        if (claim.IsGranted || _options.IgnoresClaims) return;
+        throw new MelodyDeviceException($"{Name} is used by {claim.Owner}, who has claimed it for {Math.Ceiling(claim.Left.TotalMinutes):0} more minutes. Nothing was changed.",
+            "Wait until they have finished, or use another machine. When nobody works with it anymore, do it again with '--force'.");
+    }
+
     /// <summary>Makes an error of a call understandable: what failed, and what to do next.</summary>
     /// <param name="exception">What a call to this machine has thrown.</param>
     /// <returns>The exception for a person or an agent.</returns>
@@ -149,7 +167,7 @@ public sealed partial class MelodyDevice : IAsyncDisposable
         }
         await Task.WhenAll(contracts.Select(static contract => contract.CloseAsync().AsTask())).ConfigureAwait(false);
         _link.Dispose();
-        _ownKey?.Dispose();
+        if (_ownsKey) _key.Dispose();
     }
 
     private string? GetEndOfVm() => Device.IsPossible ? null : $"{Name} does not run: the process {Device.Vm!.ProcessId} of QEMU has ended.";

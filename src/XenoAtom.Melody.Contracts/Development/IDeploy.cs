@@ -106,11 +106,13 @@ public sealed record DeployedFile(string Path, string Sha256, long Length);
 /// <param name="Target">The id of the service or of the generation.</param>
 /// <param name="Result">How it ended.</param>
 /// <param name="Step">What System does now, or did last, for people, such as <c>starting</c>. Later versions can have others.</param>
+/// <param name="NeedsConfirmation">Whether System waits for <see cref="IDeploy.ConfirmAsync"/> now. A tool calls it over a new connection, which proves that the PC still reaches the machine.</param>
 /// <param name="Error">Why it was undone, or <see langword="null"/>.</param>
 /// <param name="MissingGrant">The line that the image needs to have this service, or <see langword="null"/> when the image grants it already.</param>
 /// <param name="Messages">The latest messages of the service since the start of the new version, 16 KiB at most.</param>
 /// <param name="CrashReport">The id of the report about a crash of the new version, or <see langword="null"/>.</param>
-public sealed record DeploymentState(int Id, DeploymentKind Kind, string Target, DeploymentResult Result, string Step, string? Error, string? MissingGrant, LogEntry[] Messages, string? CrashReport);
+public sealed record DeploymentState(int Id, DeploymentKind Kind, string Target, DeploymentResult Result, string Step, bool NeedsConfirmation, string? Error,
+    string? MissingGrant, LogEntry[] Messages, string? CrashReport);
 
 /// <summary>How a deployment ended.</summary>
 public enum DeploymentResult

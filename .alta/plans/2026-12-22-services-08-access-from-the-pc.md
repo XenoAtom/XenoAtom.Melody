@@ -120,8 +120,8 @@ public interface IDeploy
 public sealed record DeploymentRequest(DeploymentKind Kind, string Id, DeployedFile[] Files, string Owner);
 public enum DeploymentKind { Service, Generation }
 public sealed record DeployedFile(string Path, string Sha256, long Length);
-public sealed record DeploymentState(int Id, DeploymentKind Kind, string Target, DeploymentResult Result, string Step, string? Error,
-    string? MissingGrant, LogEntry[] Messages, string? CrashReport);   // The last 16 KiB of messages, and the id for ICrash
+public sealed record DeploymentState(int Id, DeploymentKind Kind, string Target, DeploymentResult Result, string Step, bool NeedsConfirmation,
+    string? Error, string? MissingGrant, LogEntry[] Messages, string? CrashReport);   // The last 16 KiB of messages, and the id for ICrash
 public enum DeploymentResult { Running, Done, Undone }
 ```
 
@@ -148,7 +148,7 @@ sequenceDiagram
 - **It lives in memory:** `/run/melody/dev/<service>/<number>/`, a `tmpfs` of 256 MiB of its own. It must not be `noexec` as `/run` is, because native libraries and precompiled code are mapped from it. A reboot brings the installed version back. Whoever wants to keep the new one installs it as a package (plan 10).
 - **System computes the plan again** with `BootPlanBuilder` (plan 5) and refuses a deployment with an error, such as a client of a contract that would be missing.
 - **It is undone** when the service is not `Ready` after 10 s, or fails again within 3 s. The previous version returns, and the answer has the last messages and names the crash report.
-- **It is also undone when the PC does not come back.** After a deployment of `melody.network`, `melody.devlink` or a generation, System waits 30 s for `ConfirmAsync`. The tools call it by themselves as soon as they are connected again.
+- **It is also undone when the PC does not come back.** After a deployment of `melody.network`, `melody.devlink` or a generation, System waits 30 s for `ConfirmAsync`. The tools call it by themselves, over a new connection, as soon as the state has `NeedsConfirmation`.
 - **A service that the image does not know** gets what it requests and a user id from 990 to 999. The tool prints the line that the image needs: `[assembly: Grant("sample.hello", Uid = …, MemoryMiB = 64)]`.
 
 **System itself** (`Kind = Generation`): the files go to `/melody/bin/gen-<id>`, and its shared framework to `/melody/shared/XenoAtom.Melody.App/<version>`, where PID 1 already looks for the frameworks of such generations. The new generation belongs to the image that runs (plan 9). System calls `StartGenerationAsync` (plan 6), and when it does not start, PID 1 takes the previous one. Before System writes a generation, it deletes the earlier deployed ones and their frameworks, except the one that runs and the previous one. Nothing else deletes them as long as their image is on the disk. The builder gets the command `generation`, which writes only these two folders.
