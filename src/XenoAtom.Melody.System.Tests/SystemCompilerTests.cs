@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Text;
+using System.Text.Json;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.SystemHost;
@@ -104,6 +105,17 @@ public sealed class SystemCompilerTests : IBuildProcessRunner
         Assert.IsTrue(Encoding.UTF8.GetByteCount(result.Output) is <= SystemCompiler.MaxOutputBytes and > SystemCompiler.MaxOutputBytes - 4);
         Assert.StartsWith("é", result.Output);
         Assert.Contains("error CS1002", result.Output);
+    }
+
+    [TestMethod]
+    public async Task EscapedOutput_FitsInOneMessage()
+    {
+        _build = static _ => Task.FromResult(new BuildProcessResult(1, new string('<', SystemCompiler.MaxOutputBytes) + " error CS1002", false));
+        RebuildResult result = await Compiler("image").CompileAsync(TestContext.CancellationToken);
+        byte[] json = JsonSerializer.SerializeToUtf8Bytes(result, SelfHostJson.Default.RebuildResult);
+        Assert.IsLessThan(64 * 1024 - 1024, json.Length, "The result must leave room for the JSON-RPC envelope.");
+        Assert.Contains("error CS1002", result.Output);
+        Assert.EndsWith("Restore step failed with exit code 1.", result.Output);
     }
 
     [TestMethod]
