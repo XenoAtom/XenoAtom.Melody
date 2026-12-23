@@ -94,13 +94,62 @@ public sealed class ServicesTests
         Assert.IsEmpty(warnings);
     }
 
+    /// <summary>The log stores what one process has written after the other, so the ids of the first messages are not in the order of their time.</summary>
+    [TestMethod]
+    [DataRow(0)]
+    [DataRow(2)]
+    public async Task ALog_IsFollowed_WithMessagesThatWereStoredInAnotherOrder(int breaksAfter)
+    {
+        await using PairedMachine machine = await StartAsync();
+        _log.Add("test.good", "at 1", second: 1);
+        _log.Add("test.good", "at 3", second: 3);
+        _log.Add("melody.system", "at 0", second: 0);
+        _log.Add("melody.system", "at 2", second: 2);
+        _log.BreaksAfter = breaksAfter;
+        List<string> texts = await ReadAsync(machine.Device.FollowLogAsync(new LogQuery(Count: 3), TestContext.CancellationToken), 4, count =>
+        {
+            if (count == 3) _log.Add("test.late", "stored late", second: 0);
+        });
+        // "at 0" is not one of the latest three. "stored late" is new, although it is older.
+        Assert.AreSequenceEqual(["at 1", "at 2", "at 3", "stored late"], texts);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ALog_IsFollowed_AcrossARestartOfTheMachine(bool keepsMessages)
+    {
+        await using PairedMachine machine = await StartAsync();
+        for (int i = 1; i <= 3; i++) _log.Add("test.good", $"first {i}");
+        _log.BreaksAfter = 2; // The third message is not given before the machine starts again.
+        List<string> texts = await ReadAsync(machine.Device.FollowLogAsync(new LogQuery(), TestContext.CancellationToken), keepsMessages ? 5 : 4, count =>
+        {
+            if (count != 2) return;
+            _log.Restart(keepsMessages);
+            for (int i = 1; i <= 2; i++) _log.Add("test.good", $"second {i}");
+        });
+        Assert.AreSequenceEqual(keepsMessages ? ["first 1", "first 2", "first 3", "second 1", "second 2"] : ["first 1", "first 2", "second 1", "second 2"], texts);
+    }
+
+    [TestMethod]
+    public async Task AChangeThatRestartsTheMachine_ComesWithTheMessagesOfTheNewBoot()
+    {
+        for (int i = 0; i < 5; i++) _log.Add("test.good", "from before");
+        var services = new FakeServices(_log) { OnStart = () => _log.Restart(keepsMessages: false) };
+        await using PairedMachine machine = await PairedMachine.StartAsync(provide: [services, _log]);
+        ServiceChange change = await machine.Device.StartServiceAsync("test.good");
+        Assert.AreSequenceEqual(["test.good starts", "The service test.good was started."], change.Messages.Select(static entry => entry.Text));
+    }
+
     [TestMethod]
     public async Task AService_IsFollowed_WithWhatSystemSaysAboutIt()
     {
         await using PairedMachine machine = await StartAsync();
-        Assert.AreEqual(0, await machine.Device.GetLastLogIdAsync());
-        _log.Add("test.good", "from before");
-        long last = await machine.Device.GetLastLogIdAsync();
+        Assert.AreEqual(0, (await machine.Device.GetLogPositionAsync()).Id);
+        _log.Add("test.good", "from before", second: 100);
+        _log.Add("test.good", "from before too", second: 1);
+        LogPosition last = await machine.Device.GetLogPositionAsync();
+        Assert.AreEqual(2, last.Id);
         await machine.Device.StartServiceAsync("test.good");
         var texts = new List<string>();
         await foreach (LogEntry entry in machine.Device.FollowServiceAsync("test.good", last, TestContext.CancellationToken))
@@ -167,6 +216,27 @@ public sealed class ServicesTests
     public void AMethod_HasTheVersionOfItsContract(string method, string contract, int version) => Assert.AreEqual((contract, version), MelodyDevice.ParseMethodName(method));
 
     private Task<PairedMachine> StartAsync() => PairedMachine.StartAsync(provide: [_services, _log]);
+
+    /// <summary>Reads some messages, and fails when they do not come.</summary>
+    private static async Task<List<string>> ReadAsync(IAsyncEnumerable<LogEntry> entries, int count, Action<int> onMessage)
+    {
+        var texts = new List<string>();
+        using var time = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            await foreach (LogEntry entry in entries.WithCancellation(time.Token))
+            {
+                texts.Add(entry.Text);
+                if (texts.Count == count) break;
+                onMessage(texts.Count);
+            }
+        }
+        catch (Exception) when (time.IsCancellationRequested)
+        {
+            // The texts tell which ones are missing.
+        }
+        return texts;
+    }
 
     private static int GetClosedPort()
     {

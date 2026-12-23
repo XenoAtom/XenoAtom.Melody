@@ -14,8 +14,11 @@ public sealed partial class MelodyDevice
     /// <summary>The largest message is 64 KiB. The rest is for what is around the request.</summary>
     private const int MaxRequestLength = 60 * 1024;
 
-    /// <summary>How long the machine can be away during a deployment. System waits 30 seconds for the PC, and the old version needs time to start again.</summary>
+    /// <summary>How long the machine can be away while it replaces a service. System waits 30 seconds for the PC, and the old version needs time to start again.</summary>
     private static readonly TimeSpan s_maxAbsence = TimeSpan.FromSeconds(90);
+
+    /// <summary>The same for System. The old one has 15 seconds to end, PID 1 waits up to 90 seconds for the new one, and then the old one starts again.</summary>
+    private static readonly TimeSpan s_maxAbsenceOfSystem = TimeSpan.FromSeconds(150);
 
     /// <summary>
     /// Starts the version of a service that was just built, in place of the one that runs. It lives in memory: the next start of the machine has the installed version again. When the new version does
@@ -55,7 +58,7 @@ public sealed partial class MelodyDevice
     public async Task<DeploymentState> UndeployAsync(string service, Action<DeploymentState>? onState = null, CancellationToken cancellationToken = default)
     {
         await ClaimAsync(cancellationToken).ConfigureAwait(false);
-        return await FollowAsync(await Open<IDeploy>().RemoveAsync(service, cancellationToken).ConfigureAwait(false), onState, cancellationToken).ConfigureAwait(false);
+        return await FollowAsync(await Open<IDeploy>().RemoveAsync(service, cancellationToken).ConfigureAwait(false), s_maxAbsence, onState, cancellationToken).ConfigureAwait(false);
     }
 
     private static ServiceManifest ReadManifest(string folder)
@@ -89,7 +92,8 @@ public sealed partial class MelodyDevice
             await SendAsync([.. files.Select(static file => file.File)], cancellationToken).ConfigureAwait(false);
             try
             {
-                return await FollowAsync(await deploy.StartAsync(request, cancellationToken).ConfigureAwait(false), onState, cancellationToken).ConfigureAwait(false);
+                int deployment = await deploy.StartAsync(request, cancellationToken).ConfigureAwait(false);
+                return await FollowAsync(deployment, kind == DeploymentKind.Generation ? s_maxAbsenceOfSystem : s_maxAbsence, onState, cancellationToken).ConfigureAwait(false);
             }
             catch (JsonRpcException exception) when (exception.Code == JsonRpcErrorCodes.NotFound && i < MaxAttempts)
             {
@@ -99,7 +103,7 @@ public sealed partial class MelodyDevice
     }
 
     /// <summary>Follows a deployment until its end, also when the connection breaks on the way, and tells System that this PC is still there.</summary>
-    private async Task<DeploymentState> FollowAsync(int deployment, Action<DeploymentState>? onState, CancellationToken cancellationToken)
+    private async Task<DeploymentState> FollowAsync(int deployment, TimeSpan maxAbsence, Action<DeploymentState>? onState, CancellationToken cancellationToken)
     {
         long lastSeen = TimeProvider.System.GetTimestamp();
         while (true)
@@ -126,7 +130,7 @@ public sealed partial class MelodyDevice
                     $"'melody boot --device {Name}' tells why it has started, and 'melody crashes --device {Name}' lists the crashes. Then deploy again.", exception);
             }
 
-            if (TimeProvider.System.GetElapsedTime(lastSeen) > s_maxAbsence)
+            if (TimeProvider.System.GetElapsedTime(lastSeen) > maxAbsence)
             {
                 throw new MelodyDeviceException($"The connection to {Name} has not come back during the deployment {deployment}: {_link.LastFailure ?? "the deployment does not end"}. System undoes a deployment that nobody confirms.",
                     $"Try 'melody devices' in a minute. {(Device.Vm is null ? "Otherwise start the machine again, which brings the installed version back." : $"Otherwise 'melody vm reset --device {Name}' brings the installed version back.")}", failure);

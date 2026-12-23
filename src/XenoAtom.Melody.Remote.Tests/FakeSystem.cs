@@ -18,6 +18,8 @@ internal sealed class FakeServices(FakeLog log) : IServices
 
     internal Action? OnPowerOff { get; init; }
 
+    internal Action? OnStart { get; init; }
+
     public Task<ServiceStatus[]> ListAsync(CancellationToken cancellationToken) => Task.FromResult<ServiceStatus[]>(
         [new("test.bad", "1.0.0", ServiceState.Failed, Since, null, 5), new("test.good", "1.2.3", ServiceState.Ready, Since, 42, 0)]);
 
@@ -44,6 +46,7 @@ internal sealed class FakeServices(FakeLog log) : IServices
     {
         await ExplainAsync(service, cancellationToken);
         Calls.Add($"start {service}");
+        OnStart?.Invoke();
         log.Add(service, $"{service} starts");
         log.Add("melody.system", $"The service {service} was started.");
         log.Add("test.other", "Something else.");
@@ -69,42 +72,84 @@ internal sealed class FakeServices(FakeLog log) : IServices
     }
 }
 
-/// <summary>A log in memory.</summary>
+/// <summary>A log in memory. As the real one, it gives the stored messages in the order of their time, and their ids in the order in which it has stored them.</summary>
 internal sealed class FakeLog : ILog
 {
-    private readonly List<LogEntry> _entries = [];
+    private readonly Lock _gate = new();
+    private readonly List<(LogBoot Boot, List<LogEntry> Entries)> _boots = [(new LogBoot(0, FakeServices.Since, null, "7.0.1"), [])]; // The current one last.
+    private long _lastId;
 
     /// <summary>Gets after how many messages the next stream breaks, or 0.</summary>
     internal int BreaksAfter { get; set; }
 
-    internal void Add(string component, string text, LogLevel level = LogLevel.Info)
+    /// <summary>Stores a message.</summary>
+    /// <param name="second">When it was written, or <see langword="null"/> for after all others.</param>
+    internal void Add(string component, string text, LogLevel level = LogLevel.Info, int? second = null)
     {
-        lock (_entries) _entries.Add(new LogEntry(_entries.Count + 1, FakeServices.Since.AddSeconds(_entries.Count), TimeSpan.FromSeconds(_entries.Count), level, component, 42, "Test", 0, text, null));
+        lock (_gate)
+        {
+            List<LogEntry> entries = _boots[^1].Entries;
+            int time = second ?? entries.Count;
+            entries.Add(new LogEntry(++_lastId, _boots[^1].Boot.Started.AddSeconds(time), TimeSpan.FromSeconds(time), level, component, 42, "Test", 0, text, null));
+        }
     }
 
-    public IAsyncEnumerable<LogBoot> ListBootsAsync(CancellationToken cancellationToken) => new[] { new LogBoot(0, FakeServices.Since, null, "7.0.1") }.ToAsyncEnumerable();
+    /// <summary>Starts the machine again: all streams break.</summary>
+    /// <param name="keepsMessages">Whether the log is on a disk. In memory it forgets everything, and its ids begin again.</param>
+    internal void Restart(bool keepsMessages)
+    {
+        lock (_gate)
+        {
+            var boot = new LogBoot(0, _boots[^1].Boot.Started.AddHours(1), null, "7.0.1");
+            if (!keepsMessages)
+            {
+                _boots.Clear();
+                _lastId = 0;
+            }
+            _boots.Add((boot, []));
+        }
+    }
+
+    public IAsyncEnumerable<LogBoot> ListBootsAsync(CancellationToken cancellationToken)
+    {
+        lock (_gate) return _boots.AsEnumerable().Reverse().Select(static (boot, index) => boot.Boot with { Boot = -index }).ToArray().ToAsyncEnumerable();
+    }
 
     public IAsyncEnumerable<LogEntry> QueryAsync(LogQuery query, CancellationToken cancellationToken) => Get(query).ToAsyncEnumerable();
 
     public async IAsyncEnumerable<LogEntry> FollowAsync(LogQuery query, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         (int breaksAfter, BreaksAfter) = (BreaksAfter, 0);
-        long last = 0;
+        LogBoot boot;
+        long stored;
+        lock (_gate) (boot, stored) = (_boots[^1].Boot, _lastId);
+        LogEntry[] entries = Get(query);
         for (int i = 1; ; await Task.Delay(10, cancellationToken))
         {
-            foreach (LogEntry entry in Get(last == 0 ? query : query with { Count = 1000 }).Where(entry => entry.Id > last))
+            foreach (LogEntry entry in entries)
             {
                 yield return entry;
-                last = entry.Id;
                 if (i++ == breaksAfter) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The log has started again.");
+            }
+            lock (_gate)
+            {
+                if (_boots[^1].Boot != boot) throw new JsonRpcException(JsonRpcErrorCodes.Unavailable, "The machine has started again.");
+                entries = [.. _boots[^1].Entries.Where(entry => entry.Id > stored && IsMatch(entry, query))];
+                stored = _lastId;
             }
         }
     }
 
     public Task AddSourceAsync(LogSource source, OwnedFd socket, CancellationToken cancellationToken) => throw new NotSupportedException();
 
+    private static bool IsMatch(LogEntry entry, LogQuery query) => entry.Level >= query.Level && (query.Component is null || entry.Component == query.Component);
+
     private LogEntry[] Get(LogQuery query)
     {
-        lock (_entries) return [.. _entries.Where(entry => entry.Level >= query.Level && (query.Component is null || entry.Component == query.Component)).TakeLast(query.Count)];
+        lock (_gate)
+        {
+            if (-query.Boot >= _boots.Count) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The log does not know the boot {query.Boot}.");
+            return [.. _boots[^(1 - query.Boot)].Entries.Where(entry => IsMatch(entry, query)).OrderBy(static entry => entry.Time).TakeLast(query.Count)];
+        }
     }
 }

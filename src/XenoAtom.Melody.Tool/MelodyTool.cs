@@ -230,7 +230,7 @@ internal static class MelodyTool
     private static async Task<int> RunServiceAsync(ToolRun run, Values values)
     {
         MelodyDevice device = await run.ConnectAsync();
-        long last = await device.GetLastLogIdAsync(run.CancellationToken);
+        LogPosition last = await device.GetLogPositionAsync(run.CancellationToken);
         DeploymentState state = await DeployAsync(run, device, Path.GetDirectoryName(Path.GetFullPath(values.Get("assembly")))!);
         if (state.Result != DeploymentResult.Done) return WriteDeployment(run, state);
         try
