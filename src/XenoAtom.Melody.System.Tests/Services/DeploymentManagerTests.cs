@@ -542,7 +542,6 @@ public sealed class DeploymentManagerTests
         CollectionAssert.AreEqual(Enumerable.Range(3, 20).Reverse().ToArray(), (await machine.Developer.ListAsync()).Select(static state => state.Id).ToArray());
     }
 
-    /// <summary>The service tells why it cannot start, and its process ends.</summary>
     private static async Task<(ServiceState State, string Version)> GetVersionAsync(DeploymentMachine machine, string service)
     {
         ServiceStatus status = await machine.Harness.GetStatusAsync(service);
