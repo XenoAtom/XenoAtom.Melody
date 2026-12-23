@@ -6,6 +6,7 @@ using System.Diagnostics;
 using Clock.Contracts;
 using Clock.Tests;
 using XenoAtom.JsonRpc;
+using XenoAtom.Melody.Services.Control;
 
 namespace XenoAtom.Melody.Services.Tests;
 
@@ -89,13 +90,28 @@ public sealed class MelodyHostTests
         ICounter counter = process.Connect<ICounter>("test.counter", maxAttachments: 1);
         await counter.DoAsync("thread").WaitAsync(s_timeout);
         Task<string> hangs = counter.DoAsync("hang");
-        await Assert.ThrowsExactlyAsync<TimeoutException>(() => process.Process.PingAsync(default).WaitAsync(TimeSpan.FromMilliseconds(300)));
-
+        // The call and the pings come over two connections, so the service can answer some pings before it hangs.
         long start = Stopwatch.GetTimestamp();
+        while (await AnswersAsync(process.Process)) Assert.IsLessThan(s_timeout, Stopwatch.GetElapsedTime(start));
+
+        start = Stopwatch.GetTimestamp();
         await process.CloseAsync();
         Assert.AreEqual(1, await process.WaitForExitAsync());
         Assert.IsLessThan(TimeSpan.FromSeconds(5), Stopwatch.GetElapsedTime(start));
         await Assert.ThrowsExactlyAsync<JsonRpcException>(() => hangs.WaitAsync(s_timeout));
+
+        static async Task<bool> AnswersAsync(IMelodyProcess process)
+        {
+            try
+            {
+                await process.PingAsync(default).WaitAsync(TimeSpan.FromMilliseconds(300));
+                return true;
+            }
+            catch (TimeoutException)
+            {
+                return false;
+            }
+        }
     }
 
     [TestMethod]
