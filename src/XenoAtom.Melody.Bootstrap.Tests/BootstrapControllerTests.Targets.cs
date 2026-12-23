@@ -68,15 +68,17 @@ public sealed partial class BootstrapControllerTests
     [DataRow(3, "melody.recovery=1", "rescue", "Asked on the kernel command line.")]
     [DataRow(4, "", "console", "The last 4 boots ended with a kernel panic.")]
     [DataRow(4, "melody.recovery=1", "console", "The last 4 boots ended with a kernel panic.")]
+    [DataRow(5, "", "console", "The last 5 boots ended with a kernel panic.")]
     [DataRow(0, "melody.recovery=console", "console", "Asked on the kernel command line.")]
     [DataRow(3, "melody.recovery=console", "console", "Asked on the kernel command line.")]
     public async Task The_start_of_the_machine_chooses_a_mode(int panics, string commandLine, string expected, string? reason)
     {
         using var logs = new TestLog();
         await using var boot = new CopyBoot($"melody.copy=A {commandLine}");
-        bool hasDevices = false;
+        bool hasDevices = false, hasConsoleDrivers = false;
         boot.Platform.PreviousPanics = panics;
         boot.Platform.OnColdplug = () => hasDevices = true;
+        boot.Platform.OnLoadConsoleDrivers = () => hasConsoleDrivers = true;
         boot.Platform.OnLaunchSystem = (id, _) => new FakeSystemHandle(99, id, becomesReady: true, onAfterReady: () => boot.Controller.RequestShutdown());
 
         string console = await boot.RunAsync("poweroff\n");
@@ -85,6 +87,106 @@ public sealed partial class BootstrapControllerTests
         if (expected == "rescue") Assert.AreEqual(reason, boot.Platform.Targets[0].Reason);
         if (expected == "console") Assert.Contains($"Reason: {reason}", console);
         Assert.AreEqual(panics < 4, hasDevices, "A driver may be what brings the kernel down.");
+        Assert.AreEqual(expected == "console" && panics < 5, hasConsoleDrivers, "One for the console too, when that one has ended with a panic.");
+    }
+
+    // A kernel or a PID 1 that hangs leaves no trace, like a panic that the firmware cannot store.
+    [TestMethod]
+    [DataRow(2, 0, "", "normal", null, false)]
+    [DataRow(3, 0, "", "rescue", "The last 3 boots ended before the system worked: the kernel or PID 1 did not go on, or the power was cut.", false)]
+    [DataRow(3, 3, "", "rescue", "The last 3 boots ended with a kernel panic.", false)]
+    [DataRow(1, 3, "", "rescue", "The last 3 boots ended with a kernel panic.", false)]
+    [DataRow(4, 1, "", "console", "The last 4 boots ended before the system worked", true)]
+    [DataRow(4, 0, "melody.recovery=1", "console", "The last 4 boots ended before the system worked", true)]
+    [DataRow(5, 0, "", "console", "The last 5 boots ended before the system worked", false)]
+    public async Task Boots_that_ended_without_a_trace_count(int unfinished, int panics, string commandLine, string expected, string? reason, bool hasConsoleDrivers)
+    {
+        using var logs = new TestLog();
+        await using var boot = new CopyBoot($"melody.copy=A {commandLine}");
+        bool hasLoaded = false;
+        int during = -1;
+        for (int i = 0; i < unfinished; i++) boot.Store.BeginBoot();
+        boot.Platform.PreviousPanics = panics;
+        boot.Platform.OnLoadConsoleDrivers = () =>
+        {
+            hasLoaded = true;
+            during = GetUnfinishedBoots(boot);
+        };
+        boot.Platform.OnLaunchSystem = (id, _) =>
+        {
+            during = GetUnfinishedBoots(boot);
+            return new FakeSystemHandle(99, id, becomesReady: true, onAfterReady: () => boot.Controller.RequestShutdown());
+        };
+        int inConsole = -1;
+        boot.Platform.OnCopyKernelLog = () => { if (boot.Platform.Targets.Count == 0) inConsole = GetUnfinishedBoots(boot); };
+
+        string console = await boot.RunAsync("poweroff\n");
+
+        Assert.AreEqual(expected, boot.Platform.Targets is [var target] ? target.Name ?? "normal" : "console");
+        if (expected == "rescue") Assert.AreEqual(reason, boot.Platform.Targets[0].Reason);
+        if (expected == "console") Assert.Contains($"Reason: {reason}", console);
+        Assert.AreEqual(hasConsoleDrivers, hasLoaded);
+        if (expected != "console" || hasConsoleDrivers) Assert.AreEqual(unfinished + 1, during, "What can hang counts this boot.");
+        if (expected == "console") Assert.AreEqual(unfinished, inConsole, "Somebody may switch the machine off here.");
+        Assert.AreEqual(0, GetUnfinishedBoots(boot), "Somebody has seen it, or the system works.");
+    }
+
+    [TestMethod]
+    [DataRow("works", 1, new[] { 2, 0 }, 0)]
+    [DataRow("ends first", 1, new[] { 2, 2, 0 }, 0)] // One boot counts once.
+    [DataRow("is not ready", 1, new[] { 2 }, 1)]
+    [DataRow("is the rescue mode", 3, new[] { 4, 3 }, 0)] // Somebody ends it.
+    public async Task Boot_counts_until_the_machine_can_be_used(string system, int before, int[] expected, int after)
+    {
+        using var logs = new TestLog();
+        await using var boot = new CopyBoot("melody.copy=A");
+        for (int i = 0; i < before; i++) boot.Store.BeginBoot();
+        var counts = new List<int>();
+        boot.Platform.OnLaunchSystem = (id, _) =>
+        {
+            counts.Add(GetUnfinishedBoots(boot));
+            if (system == "ends first" && counts.Count == 1) return new FakeSystemHandle(99, id, becomesReady: false);
+            if (system == "is not ready")
+            {
+                boot.Controller.RequestShutdown();
+                return new FakeSystemHandle(99, id, becomesReady: true, readinessGate: Task.Delay(Timeout.Infinite));
+            }
+            return new FakeSystemHandle(99, id, becomesReady: true, onAfterReady: () =>
+            {
+                counts.Add(GetUnfinishedBoots(boot));
+                boot.Controller.RequestShutdown();
+            });
+        };
+
+        await boot.RunAsync("");
+
+        CollectionAssert.AreEqual(expected, counts);
+        Assert.AreEqual(after, GetUnfinishedBoots(boot));
+    }
+
+    private static int GetUnfinishedBoots(CopyBoot boot) => boot.Store.LoadBootRecord(out _).UnfinishedBoots;
+
+    [TestMethod]
+    [DataRow("hangs", "The operation has timed out.")]
+    [DataRow("fails", "The reason.")]
+    public async Task A_driver_that_does_not_work_does_not_keep_the_console_closed(string problem, string reason)
+    {
+        using var logs = new TestLog();
+        await using var boot = new CopyBoot("melody.copy=A melody.recovery=console");
+        using var end = new ManualResetEventSlim();
+        boot.Options.ConsoleDriverTimeout = TimeSpan.FromMilliseconds(100);
+        boot.Platform.OnLoadConsoleDrivers = () =>
+        {
+            if (problem == "fails") throw new IOException("The reason.");
+            end.Wait(TimeSpan.FromSeconds(30));
+        };
+
+        string console = await boot.RunAsync("poweroff\n");
+        end.Set();
+
+        Assert.Contains("CONSOLE OF PID 1", console);
+        Assert.AreEqual(RebootCommand.PowerOff, boot.Platform.ExecutedReboot);
+        Assert.ContainsSingle(entry => entry.Message == $"The drivers for the console are not loaded: {reason}", logs.Entries);
     }
 
     [TestMethod]
@@ -149,6 +251,52 @@ public sealed partial class BootstrapControllerTests
 
         Assert.AreEqual(end == "nobody" ? 3 : 0, boot.Store.LoadBootRecord(out _).ConfirmedFailures);
         Assert.AreEqual(end == "restart" ? "rescue normal" : end == "nobody" ? "rescue rescue rescue" : "rescue", string.Join(' ', boot.Platform.Targets.Select(static target => target.Name ?? "normal")));
+    }
+
+    // While the disk cannot be mounted, /melody is in the memory, with a boot record of its own.
+    [TestMethod]
+    [DataRow("rescue", null, "added")]
+    [DataRow("rescue", "os-1", "os-1")]
+    [DataRow("console", null, "added")]
+    public async Task A_disk_that_works_again_gets_what_was_asked_for(string mode, string? asked, string expected)
+    {
+        using var logs = new TestLog();
+        await using var boot = new CopyBoot($"melody.copy=A{(mode == "console" ? " melody.recovery=console" : "")}");
+        InstallFakeGeneration(boot.Store, "added");
+        boot.Store.ConfirmActiveGeneration("added");
+        // With them, PID 1 would choose the generation of the image also without being asked.
+        for (int i = 0; asked is null && i < 3; i++) boot.Store.RecordLaunchFailure("added", "ended");
+        byte[] record = File.ReadAllBytes(boot.Store.BootRecordPath);
+        bool isBroken = true;
+        boot.Platform.OnMountPersistentStorage = () =>
+        {
+            if (isBroken) return StorageResult.Failed("The reason.");
+            File.WriteAllBytes(boot.Store.BootRecordPath, record);
+            return StorageResult.Mounted;
+        };
+        // Its boot record is empty, and nothing of it stays.
+        boot.Platform.OnMountTemporaryStorage = () => File.Delete(boot.Store.BootRecordPath);
+        boot.Platform.OnLaunchImage = (id, _) =>
+        {
+            isBroken = false;
+            return new FakeSystemHandle(99, id, becomesReady: true, asks: new(SystemMessageKind.Restart, asked));
+        };
+        boot.Platform.OnLoadConsoleDrivers = () =>
+        {
+            isBroken = false;
+            File.Delete(boot.Store.BootRecordPath);
+        };
+        string? started = null;
+        boot.Platform.OnLaunchSystem = (id, _) =>
+        {
+            started = id;
+            return new FakeSystemHandle(99, id, becomesReady: true, onAfterReady: () => boot.Controller.RequestShutdown());
+        };
+
+        await boot.RunAsync("retry\n");
+
+        Assert.AreEqual(expected, started);
+        CollectionAssert.AreEqual(mode == "console" ? new string?[] { null } : ["rescue", null], boot.Platform.Targets.Select(static target => target.Name).ToArray());
     }
 
     [TestMethod]
@@ -227,7 +375,7 @@ public sealed partial class BootstrapControllerTests
             await using var boot = new CopyBoot(random.Next(4) == 0 ? "melody.copy=B,only" : "melody.copy=A");
             boot.Platform.PreviousPanics = random.Next(6);
             if (random.Next(2) == 0) InstallFakeGeneration(boot.Store, "dev-1");
-            if (random.Next(2) == 0 && Directory.Exists(boot.Store.GetGenerationDirectory("dev-1"))) boot.Store.RecordPendingGeneration("dev-1");
+            if (random.Next(2) == 0 && Directory.Exists(boot.Store.GetGenerationDirectory("dev-1"))) boot.Store.TryStartNext("dev-1");
             boot.Platform.OnMountPersistentStorage = () => random.Next(4) switch
             {
                 0 => NoDisk,

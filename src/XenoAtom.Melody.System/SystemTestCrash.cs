@@ -12,7 +12,7 @@ namespace XenoAtom.Melody.SystemHost;
 /// the crash and starts Stage 2 again or goes back to the previous generation. With <c>system-start-normal</c>, the setup and the rescue mode work. <c>system-ready</c> crashes only once per boot, and
 /// <c>system-ready-always</c> each time. With <c>system-hang</c> it waits instead, to check that
 /// PID 1 stops a Stage 2 that does not get ready, and with <c>system-freeze</c> it says nothing to PID 1 any more. With <c>services</c> it kills the log, crash and devices services, to check that nothing is lost until they run again,
-/// with <c>kernel</c> it brings the kernel down, to check that the next boot has the reason, and with <c>update-1</c> to <c>update-6</c>
+/// with <c>kernel</c> it brings the kernel down, to check that the next boot has the reason, with <c>kernel-start</c> before Stage 2 is ready, to check what PID 1 does after several of them, and with <c>update-1</c> to <c>update-6</c>
 /// it stops an update after one of its steps, to cut the power there. With <c>service-signals</c>, a test says itself which service dies or hangs, and when.
 /// </summary>
 internal static class SystemTestCrash
@@ -26,12 +26,13 @@ internal static class SystemTestCrash
     private static readonly Logger Log = LogManager.GetLogger("system");
 
     /// <summary>
-    /// Crashes the process at once if <c>system-start</c> asks, or <c>system-start-normal</c> and this is the normal system.
+    /// Crashes the process at once if <c>system-start</c> asks, or <c>system-start-normal</c> and this is the normal system, or the kernel if <c>kernel-start</c> asks.
     /// </summary>
     public static void CrashAtStart(BootConfig config, string generationId, bool isNormal)
     {
         if (IsAsked(config, "system-start", generationId)) Crash("system-start");
         if (isNormal && IsAsked(config, "system-start-normal", generationId)) Crash("system-start-normal");
+        if (IsAsked(config, "kernel-start", generationId)) CrashKernel("kernel-start");
     }
 
     /// <summary>
@@ -78,8 +79,7 @@ internal static class SystemTestCrash
                 freeze();
                 break;
             case "kernel":
-                Log.Warn("Crashing the kernel as melody.test_crash=kernel asks.");
-                File.WriteAllText("/proc/sysrq-trigger", "c");
+                CrashKernel("kernel");
                 break;
             default:
                 Crash(config.TestCrash!);
@@ -145,5 +145,11 @@ internal static class SystemTestCrash
     {
         Log.Warn($"Crashing Stage 2 as melody.test_crash={kind} asks.");
         Environment.FailFast($"Test crash of Stage 2 ({kind}).");
+    }
+
+    private static void CrashKernel(string kind)
+    {
+        Log.Warn($"Crashing the kernel as melody.test_crash={kind} asks.");
+        File.WriteAllText("/proc/sysrq-trigger", "c");
     }
 }

@@ -81,6 +81,22 @@ public sealed class ServiceManagerChangingTests
     }
 
     [TestMethod]
+    public async Task ChangedService_IsNotGivenUp_BecauseTheOldVersionHung()
+    {
+        await using var harness = new ManagerHarness(Service("a"));
+        harness.Launcher.Prepare = static process => (process.OnStart, process.IsAbortIgnored) = (FakeProcess.Never, true);
+        await harness.ConnectAsync("a");
+        for (int i = 0; i < 4; i++) await harness.AdvanceAsync(41);
+        Assert.AreEqual((ServiceState.Starting, 4), ((await harness.GetStatusAsync("a")).State, (await harness.GetStatusAsync("a")).Restarts));
+
+        await StopToChangeAsync(harness, "a");
+        await ChangeAsync(harness, Service("a"));
+        await harness.ConnectAsync("a");
+        await harness.AdvanceAsync(40);
+        Assert.AreEqual(ServiceState.Backoff, await harness.GetStateAsync("a"), "It is its first failure.");
+    }
+
+    [TestMethod]
     public async Task ServiceThatWaitsForItsCondition_GetsItFromTheNewVersion()
     {
         await using var harness = new ManagerHarness(Service("network", sets: ["online"]), Service("time", waitFor: ["online"]));

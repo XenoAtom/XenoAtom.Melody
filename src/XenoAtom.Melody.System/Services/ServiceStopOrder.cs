@@ -50,11 +50,15 @@ internal static class ServiceStopOrder
             rest.Remove(next);
             before.Add(next, [.. all[next].Where(before.ContainsKey).Order(StringComparer.Ordinal)]);
         }
-        if (running.Contains(LogService)) before[LogService] = [.. before.Keys.Order(StringComparer.Ordinal)];
+        // The crash service receives what the others leave when they crash at their end.
+        foreach (string last in (ReadOnlySpan<string>)[ServiceCrashes.CrashService, LogService])
+        {
+            if (running.Contains(last)) before[last] = [.. before.Keys.Order(StringComparer.Ordinal)];
+        }
         return before;
 
-        // What the log service uses itself does not count, because it is the last one in any case.
-        Dictionary<string, HashSet<string>> CreateGraph() => running.Where(static id => id != LogService).ToDictionary(static id => id, static _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
+        // What the last ones use themselves does not count, because they are the last ones in any case.
+        Dictionary<string, HashSet<string>> CreateGraph() => running.Where(static id => id is not (LogService or ServiceCrashes.CrashService)).ToDictionary(static id => id, static _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
 
         static void Add(Dictionary<string, HashSet<string>> graph, string user, string provider)
         {

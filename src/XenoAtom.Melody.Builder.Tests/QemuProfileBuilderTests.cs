@@ -280,6 +280,24 @@ public sealed class QemuProfileBuilderTests
     }
 
     [TestMethod]
+    [DataRow(QemuGpuMode.Software)]
+    [DataRow(QemuGpuMode.Venus)]
+    public void Build_WithAVgaCard_HasNoOtherGraphicsCard(QemuGpuMode gpuMode)
+    {
+        QemuLaunchPlan plan = QemuProfileBuilder.Build(new QemuProfileOptions
+        {
+            TargetArchitecture = TargetArchitecture.X64,
+            HostPlatform = HostPlatform.Windows,
+            HostArchitecture = Architecture.X64,
+            GpuMode = gpuMode,
+            HasVgaCard = true,
+            VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-test-vm-vga"),
+        });
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "VGA"));
+        Assert.DoesNotContain(static argument => argument.StartsWith("virtio-gpu", StringComparison.Ordinal), plan.Arguments);
+    }
+
+    [TestMethod]
     [DataRow(VmNetwork.PcOnly, "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:17700-:7700,hostfwd=tcp:127.0.0.1:17701-10.0.2.50:80")]
     [DataRow(VmNetwork.Full, "user,id=net0,hostfwd=tcp:127.0.0.1:17700-:7700,hostfwd=tcp:127.0.0.1:17701-10.0.2.50:80")]
     public void Build_WithNetwork_OpensPortsOnlyForThisPc(VmNetwork network, string expected)

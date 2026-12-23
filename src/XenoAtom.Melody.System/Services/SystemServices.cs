@@ -25,9 +25,6 @@ internal sealed class SystemServices
     // The first pass of the devices service ends after 8 seconds at the latest.
     private static readonly TimeSpan s_devicesLimit = TimeSpan.FromSeconds(10);
 
-    // It stores the last kernel panics and erases them in the firmware. PID 1 gives System 15 seconds to end, and the services need up to 10 of them.
-    private static readonly TimeSpan s_confirmLimit = TimeSpan.FromSeconds(3);
-
     // Each connection of a service is one of them.
     private const int MaxOpenFiles = 65536;
 
@@ -218,7 +215,7 @@ internal sealed class SystemServices
     internal void Freeze() => _manager.Loop.Post(static _ => Thread.Sleep(Timeout.Infinite), null);
 
     /// <summary>
-    /// Stops all services: those that use others first, and the log service at the end. What still runs after 10 seconds is killed. The end of this process closes everything else.
+    /// Stops all services: those that use others first, and at the end the crash service, when it has everything, and the log service. What still runs after 10 seconds is killed. The end of this process closes everything else.
     /// </summary>
     /// <param name="end">Why System ends. When the boot goes on, the log service does too until this process has ended, and does not write that the boot has ended.</param>
     internal Task StopAsync(SystemEnd end) => _manager.Loop.InvokeAsync(async () =>
@@ -226,7 +223,7 @@ internal sealed class SystemServices
         _reporter.BeginEnd(end);
 
         // Somebody has seen that the machine does not start, so its next start is a new attempt. Without the disk, the panics would be lost.
-        if (!_target.IsNormal && end is SystemEnd.Reboot or SystemEnd.PowerOff && !IsInMemory()) await _crashes.ConfirmBootAsync(s_confirmLimit);
+        if (!_target.IsNormal && end is SystemEnd.Reboot or SystemEnd.PowerOff && !IsInMemory()) _crashes.ConfirmBoot();
         await _manager.StopAllAsync(_broker.GetPairs(), keepsLog: end is not (SystemEnd.Reboot or SystemEnd.PowerOff), CancellationToken.None);
     });
 
@@ -247,7 +244,7 @@ internal sealed class SystemServices
     /// <summary>On the loop.</summary>
     private void Start(string? target)
     {
-        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, _generations, _target.IsNormal, End));
+        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, id => ServicesService.FindGeneration(_generations, id), _target.IsNormal, End));
         if (_deployments is not null)
         {
             _broker.Provide<IDeploy>(_deployments);

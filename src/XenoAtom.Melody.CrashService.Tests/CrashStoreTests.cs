@@ -78,6 +78,51 @@ public sealed class CrashStoreTests
         Assert.IsFalse(store.HasOtherPart(Runtime(9) with { Boot = Guid.Empty }));
     }
 
+    // System gives a file again when it got no answer: the service has ended just after it stored the part, or the machine lost its power before the file was deleted.
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void APartThatComesAgain_IsStoredOnce(bool isAnotherBoot)
+    {
+        CrashRecord runtime = Runtime(7), dump = Dump(7) with { Time = s_time.AddSeconds(1) }, old = Dump(8);
+        var store = new CrashStore(Reports);
+        store.Add(old, "old", false);
+        store.Add(runtime, "stacks", false);
+        Assert.HasCount(2, AddAgain(runtime).Crashes.Value);
+        store.Add(dump, "registers", false);
+        store = AddAgain(dump, runtime);
+        CollectionAssert.AreEqual(new[] { "stacks\nregisters", "old" }, store.Crashes.Value.Select(crash => store.ReadReport(crash.Id)).ToArray());
+        Assert.HasCount(2, AddAgain(old with { Boot = isAnotherBoot ? Guid.Empty : s_boot }).Crashes.Value);
+
+        CrashStore AddAgain(params CrashRecord[] parts)
+        {
+            store = new CrashStore(Reports);
+            foreach (CrashRecord part in parts) Assert.IsNotNull(store.Add(part, "again", false, static () => throw new AssertFailedException("It has counted already.")));
+            return store;
+        }
+    }
+
+    // System tells how a process has ended while its dump still waits for the disk.
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void AnEndWithoutAReport_IsForgottenWhenThereIsOne(bool isRuntime)
+    {
+        var store = new CrashStore(Reports);
+        CrashRecord exit = Dump(7) with { Parts = CrashParts.Exit, Time = s_time.AddSeconds(8) }, report = (isRuntime ? Runtime(7) : Dump(7)) with { Signal = RuntimeReport.UnknownSignal };
+        store.Add(exit, "nothing", false);
+        Assert.IsTrue(store.HasOtherPart(report));
+        CrashInfo crash = store.Add(report, "report", false, static () => throw new AssertFailedException("It has counted already."))!;
+        Assert.AreEqual("SIGSEGV", crash.Signal, "The kernel told it to System.");
+        Assert.AreEqual(crash, store.Add(exit, "nothing", false, static () => throw new AssertFailedException("It has counted already.")));
+        Assert.AreEqual("report", store.ReadReport(store.Crashes.Value.Single().Id));
+        Assert.HasCount(1, Directory.GetFiles(Reports));
+
+        // Another process with the same number has its own.
+        store.Add(exit with { Time = s_time.AddMinutes(6) }, "nothing", false);
+        Assert.HasCount(2, store.Crashes.Value);
+    }
+
     [TestMethod]
     public void AnUnknownComponent_GetsTheOneOfTheOtherPart()
     {

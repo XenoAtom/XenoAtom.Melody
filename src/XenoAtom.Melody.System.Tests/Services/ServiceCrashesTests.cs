@@ -7,6 +7,7 @@ using XenoAtom.Linux;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Services;
 using XenoAtom.Melody.SystemHost;
+using XenoAtom.Melody.Tests;
 
 namespace XenoAtom.Melody.System.Tests;
 
@@ -113,6 +114,31 @@ public class ServiceCrashesTests
     }
 
     [TestMethod]
+    public async Task ServiceThatHangsAtItsStart_LetsTheProcessesGo()
+    {
+        await using var machine = new Machine();
+        await machine.StartServiceAsync();
+        machine.Harness.Launcher.Prepare = static process => process.OnStart = FakeProcess.Never;
+        await machine.CrashServiceAsync();
+        machine.Files.Journal.Clear();
+        await machine.Harness.AdvanceAsync(ServiceCrashes.ReceiverDelay - TimeSpan.FromSeconds(1));
+        Assert.AreEqual(ServiceState.Starting, await machine.Harness.GetStateAsync(ServiceCrashes.CrashService));
+        Assert.IsEmpty(machine.Files.Journal, "It may still get ready.");
+
+        // It is given up only after five such starts, and they cannot wait so long.
+        await machine.Harness.AdvanceAsync(1);
+        CollectionAssert.AreEqual(new[] { "release" }, machine.Files.Journal);
+
+        // Nothing comes later: since the end of the last process that was ready, the kernel writes files.
+        await machine.Harness.AdvanceAsync(50);
+        Assert.IsGreaterThan(2, machine.Harness.Launcher.Count(ServiceCrashes.CrashService));
+        CollectionAssert.AreEqual(new[] { "release" }, machine.Files.Journal);
+        machine.Harness.Launcher.Prepare = null;
+        await machine.Harness.AdvanceAsync(50);
+        CollectionAssert.AreEqual(new[] { "release", "socket" }, machine.Files.Journal);
+    }
+
+    [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
     public async Task KernelThatRefuses_IsNoReasonToStop(bool alsoFiles)
@@ -169,7 +195,32 @@ public class ServiceCrashesTests
         await machine.UntilAsync(() => machine.Calls.Count == 2);
         CollectionAssert.AreEqual(new[] { "CoreDump melody.system 5", "exit test.app 7 6" }, machine.Calls);
         await machine.UntilIdleAsync();
-        Assert.IsEmpty(machine.Files.Left);
+        Assert.AreEqual("gone", machine.Files.Left.Single().Path);
+    }
+
+    [TestMethod]
+    [DataRow("find")]
+    [DataRow("open")]
+    [DataRow("open-linux")]
+    public async Task EarlierCrash_ThatCannotBeRead_StaysAndHoldsUpNothing(string operation)
+    {
+        using var logs = new TestLog();
+        await using var machine = new Machine();
+        machine.Files.Left.Add(new("core.5", CrashFile.CoreDump, 5));
+        machine.Files.ReadFailure = operation == "open-linux"
+            ? new LinuxException(LinuxError.IOError, "open crash")
+            : new IOException("The disk cannot be read now.");
+        machine.Files.FailFind = operation == "find";
+        await machine.EndAsync(7, SigAbrt, hasReport: false);
+        await machine.ConfirmBootAsync();
+
+        await machine.StartServiceAsync();
+        await machine.UntilAsync(() => machine.Calls.Count == 2);
+        await machine.UntilIdleAsync();
+
+        CollectionAssert.AreEqual(new[] { "exit test.app 7 6", "confirmed" }, machine.Calls);
+        Assert.HasCount(1, machine.Files.Left, "The next System may be able to read it.");
+        Assert.ContainsSingle(entry => entry.Message.Contains("cannot be read", StringComparison.Ordinal), logs.Entries);
     }
 
     [TestMethod]
@@ -225,23 +276,31 @@ public class ServiceCrashesTests
     }
 
     // The end of the rescue mode ends the machine too, and what the kernel keeps would count again at the next start.
+    // The last service crashes while all of them stop, and PID 1 has just learnt that the boot works.
     [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task Confirmation_BeforeTheEnd_HasALimit(bool answers)
+    [DataRow("answers")]
+    [DataRow("hangs")]
+    [DataRow("refuses")]
+    public async Task EndOfAllServices_WaitsUntilTheCrashServiceHasEverything(string how)
     {
         await using var machine = new Machine();
         await machine.StartServiceAsync();
         var answer = new TaskCompletionSource();
         machine.BeforeAnswer = answer.Task;
-        TimeSpan limit = TimeSpan.FromSeconds(3);
-        Task confirmation = await machine.RunAsync(() => machine.Crashes.ConfirmBootAsync(limit));
+        await machine.EndAsync(7, SigAbrt, hasReport: true);
+        await machine.ConfirmBootAsync();
+        Task stopped = await machine.Harness.RunAsync(static manager => manager.StopAllAsync([], keepsLog: false, CancellationToken.None));
         await machine.UntilAsync(() => machine.Calls.Count == 1);
-        Assert.AreEqual("confirmed", machine.Calls[0]);
-        Assert.IsFalse(confirmation.IsCompleted);
-        if (answers) answer.SetResult();
-        else await machine.Harness.AdvanceAsync(limit);
-        await confirmation.WaitAsync(ManagerHarness.Timeout);
+        Assert.AreEqual(ServiceState.Ready, await machine.Harness.GetStateAsync(ServiceCrashes.CrashService));
+        CollectionAssert.AreEqual(new[] { "launch melody.crash" }, machine.Harness.Launcher.Journal);
+
+        // A disk that is full does not get better, so nobody waits for the next attempt.
+        if (how == "refuses") machine.Refusal = new(JsonRpcErrorCodes.Unavailable, "The disk is full.");
+        if (how == "hangs") await machine.Harness.AdvanceAsync(8);
+        else answer.SetResult();
+        await stopped.WaitAsync(ManagerHarness.Timeout);
+        CollectionAssert.AreEqual(how == "answers" ? new[] { "RuntimeReport test.app 7", "exit test.app 7 6", "confirmed" } : ["RuntimeReport test.app 7"], machine.Calls);
+        CollectionAssert.AreEqual(new[] { "launch melody.crash", how == "hangs" ? "kill melody.crash" : "stop melody.crash" }, machine.Harness.Launcher.Journal);
     }
 
     /// <summary>The real manager, broker and crashes. The crash service, the kernel and the disk are played.</summary>
@@ -321,6 +380,10 @@ public class ServiceCrashesTests
 
         internal Exception? Refusal { get; set; }
 
+        internal Exception? ReadFailure { get; set; }
+
+        internal bool FailFind { get; set; }
+
         internal int WaitingCount { get; set; }
 
         internal override void UseSocket() => Do("socket");
@@ -334,9 +397,10 @@ public class ServiceCrashesTests
             return count;
         }
 
-        internal override IReadOnlyList<SystemCrashFile> Find() => [.. Left];
+        internal override IReadOnlyList<SystemCrashFile> Find() => FailFind && ReadFailure is { } failure ? throw failure : [.. Left];
 
-        internal override OwnedFd Open(SystemCrashFile file) => file.Path == "gone" ? throw new LinuxException(LinuxError.NoSuchFileOrDirectory, "open") : sockets.CreateOther();
+        internal override OwnedFd Open(SystemCrashFile file) => ReadFailure is { } failure ? throw failure :
+            file.Path == "gone" ? throw new LinuxException(LinuxError.NoSuchFileOrDirectory, "open") : sockets.CreateOther();
 
         internal override void Delete(SystemCrashFile file) => Left.Remove(file);
 

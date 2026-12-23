@@ -15,7 +15,7 @@ internal sealed class ServicesService : IServices
     private readonly ServiceManager _manager;
     private readonly ConnectionBroker _broker;
     private readonly ServiceSettings _settings;
-    private readonly GenerationStore _generations;
+    private readonly Func<string?, string> _findGeneration;
     private readonly bool _isNormal;
     private readonly Action<SystemMessage, string> _end;
     private readonly Watched<ServiceStatus[]> _services;
@@ -24,15 +24,15 @@ internal sealed class ServicesService : IServices
     /// <param name="manager">Knows and starts the services.</param>
     /// <param name="broker">Knows how many connections wait.</param>
     /// <param name="settings">Knows and saves the settings of the services.</param>
-    /// <param name="generations">The generations of the machine.</param>
+    /// <param name="findGeneration">Finds a generation, as <see cref="FindGeneration"/>. It reads the disk, so it is not called on the loop.</param>
     /// <param name="isNormal">Whether this is the normal system, and not the setup or the rescue mode.</param>
     /// <param name="end">Stops everything, and then sends the first argument to PID 1. The second one is who asks for it. It must not wait.</param>
-    internal ServicesService(ServiceManager manager, ConnectionBroker broker, ServiceSettings settings, GenerationStore generations, bool isNormal, Action<SystemMessage, string> end)
+    internal ServicesService(ServiceManager manager, ConnectionBroker broker, ServiceSettings settings, Func<string?, string> findGeneration, bool isNormal, Action<SystemMessage, string> end)
     {
         _manager = manager;
         _broker = broker;
         _settings = settings;
-        _generations = generations;
+        _findGeneration = findGeneration;
         _isNormal = isNormal;
         _end = end;
         _services = new(manager.List());
@@ -63,26 +63,38 @@ internal sealed class ServicesService : IServices
         if (await _settings.ChangeAsync(service, name, value, by, cancellationToken)) await _manager.RenewAsync(service, by, cancellationToken);
     }
 
-    public Task PowerOffAsync(CancellationToken cancellationToken) => EndAsync(new SystemMessage(SystemMessageKind.PowerOff));
-
-    public Task RebootAsync(CancellationToken cancellationToken) => EndAsync(new SystemMessage(SystemMessageKind.Reboot));
-
-    public Task StartGenerationAsync(string? generation, CancellationToken cancellationToken)
+    public Task PowerOffAsync(CancellationToken cancellationToken)
     {
-        // The normal system may have failed only because of something that is repaired now, so PID 1 chooses again as at the start of the machine.
-        if (generation is null && !_isNormal) return EndAsync(new SystemMessage(SystemMessageKind.Restart));
-        generation ??= _generations.LoadBootRecord(out _).ConfirmedGenerationId;
-        if (generation is null) throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "No generation of this image has worked yet.");
-
-        // PID 1 checks the files, when everything has ended.
-        if (!GenerationStore.IsValidGenerationId(generation) || !Directory.Exists(_generations.GetGenerationDirectory(generation)))
-            throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The machine has no generation '{generation}'.");
-        return EndAsync(new SystemMessage(SystemMessageKind.Restart, generation));
+        _end(new SystemMessage(SystemMessageKind.PowerOff), ServiceCaller.Current.Component);
+        return Task.CompletedTask;
     }
 
-    private Task EndAsync(SystemMessage message)
+    public Task RebootAsync(CancellationToken cancellationToken)
     {
-        _end(message, ServiceCaller.Current.Component);
+        _end(new SystemMessage(SystemMessageKind.Reboot), ServiceCaller.Current.Component);
         return Task.CompletedTask;
+    }
+
+    public async Task StartGenerationAsync(string? generation, CancellationToken cancellationToken)
+    {
+        string by = ServiceCaller.Current.Component;
+
+        // The normal system may have failed only because of something that is repaired now, so PID 1 chooses again as at the start of the machine.
+        // A disk that hangs must not stop the loop: PID 1 would take System for one that hangs itself.
+        if (generation is not null || _isNormal) generation = await Task.Run(() => _findGeneration(generation), cancellationToken).WaitAsync(cancellationToken);
+        _end(new SystemMessage(SystemMessageKind.Restart, generation), by);
+    }
+
+    /// <summary>Finds a generation that a caller asks for.</summary>
+    /// <param name="generations">The generations of the machine.</param>
+    /// <param name="generation">The generation, or <see langword="null"/> for the one that has worked last.</param>
+    /// <returns>The generation. PID 1 checks its files, when everything has ended.</returns>
+    /// <exception cref="JsonRpcException">The machine does not have it.</exception>
+    internal static string FindGeneration(GenerationStore generations, string? generation)
+    {
+        generation ??= generations.LoadBootRecord(out _).ConfirmedGenerationId ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "No generation of this image has worked yet.");
+        if (!GenerationStore.IsValidGenerationId(generation) || !Directory.Exists(generations.GetGenerationDirectory(generation)))
+            throw new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The machine has no generation '{generation}'.");
+        return generation;
     }
 }

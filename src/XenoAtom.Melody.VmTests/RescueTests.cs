@@ -123,6 +123,54 @@ public sealed partial class RescueTests : VmTest
         Assert.DoesNotContain("Starting the rescue mode", again.Console.Text);
     }
 
+    // The firmware of this machine keeps nothing, so only the disk knows how the boots before have ended.
+    [TestMethod]
+    [DataRow("melody.test_crash=hang melody.watchdog_sec=5", "Stopping PID 1 as melody.test_crash=hang asks.")]
+    [DataRow("melody.test_crash=managed panic=1", "Kernel panic - not syncing: Attempted to kill init!")]
+    public async Task A_machine_that_never_starts_does_not_restart_for_ever(string arguments, string end)
+    {
+        using var disk = await VmDisk.CreatePreparedAsync();
+        await using var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = arguments.Split(' '), ExpectPanic = true, IsLongTest = true });
+        for (var boot = 1; boot <= 4; boot++)
+        {
+            if (boot == 4) await vm.Console.WaitForAsync("Starting the rescue mode: The last 3 boots ended before the system worked");
+            await vm.Console.WaitForAsync(end);
+        }
+
+        await vm.Console.WaitForAsync("Opening the console of PID 1: The last 4 boots ended before the system worked");
+        await vm.Console.WaitForAsync(VmConsole.Prompt);
+        await vm.Console.LeaveAsync("poweroff");
+        await vm.WaitForPowerOffAsync(TimeSpan.FromSeconds(20));
+    }
+
+    [TestMethod]
+    [DataRow("melody.os=/dev/none", 0, "The system root is not available")]
+    [DataRow("melody.test_crash=kernel-start panic=1", 4, "The last 4 boots ended with a kernel panic.")]
+    public async Task The_console_works_on_a_PC_with_a_USB_keyboard(string argument, int panics, string reason)
+    {
+        using var disk = await VmDisk.FromImageAsync();
+        string[] arguments = ["console=ttyS0", "console=tty0", "loglevel=7", argument]; // The last console is that of PID 1. The kernel writes its log to both.
+        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, HasVgaCard = true, HasUsb = true, KernelArguments = arguments, ExpectPanic = panics > 0, IsLongTest = panics > 0 });
+        for (var panic = 1; panic <= panics; panic++)
+        {
+            if (panic == 4) await vm.Console.WaitForAsync("Starting the rescue mode: The last 3 boots ended with a kernel panic.");
+            await vm.Console.WaitForAsync("Kernel panic - not syncing: sysrq triggered crash");
+        }
+
+        await vm.Console.WaitForAsync($"Opening the console of PID 1: {reason}");
+        await vm.AddUsbDeviceAsync("usb-kbd");
+        await vm.Console.WaitForAsync("USB HID v1.11 Keyboard [QEMU QEMU USB Keyboard]"); // Its driver has it, so no key is lost.
+
+        VmScreenshot before = await vm.ScreenshotAsync();
+        Assert.IsGreaterThan(1, before.ColorCount, "The screen shows nothing.");
+        await vm.TypeAsync("help");
+        await Task.Delay(500, TestContext.CancellationToken);
+        VmScreenshot after = await vm.ScreenshotAsync();
+        Assert.IsFalse(File.ReadAllBytes(before.Path).SequenceEqual(File.ReadAllBytes(after.Path)), "The screen does not show the answer.");
+        await vm.TypeAsync("poweroff");
+        await vm.WaitForPowerOffAsync(TimeSpan.FromSeconds(20));
+    }
+
     private static async Task WaitForRescueModeAsync(MelodyVm vm)
     {
         for (var attempt = 1; attempt <= 3; attempt++) await vm.Console.WaitForAsync("exited before readiness");

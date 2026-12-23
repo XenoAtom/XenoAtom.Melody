@@ -130,7 +130,7 @@ stateDiagram-v2
     Stopping --> Backoff: it had failed
     Stopping --> Waiting: needed again meanwhile
     Backoff --> Waiting: after the delay
-    Backoff --> Failed: 5th failure in 60 s
+    Backoff --> Failed: 5th failure
     Failed --> Waiting: by hand, or a new version
 ```
 
@@ -140,6 +140,7 @@ A stop also ends `Waiting` and `Backoff`.
 | :--- | :--- |
 | Reasons to start | `boot` (part of the target), `demand` (the first call), `hand` |
 | Delay before a new start | 100 ms, doubled each time up to 10 s, ±20 % at random. Back to 100 ms after 60 s without a failure. |
+| Given up | After 5 failures in 60 s, or 5 in a row without an answered ping between them. So a service that hangs at each start is given up too, and one that works between its failures is not. |
 | Alive | A ping every 5 s. Without an answer for 15 s the process is ended with `SIGABRT`, so that a crash report shows where it hangs, and killed 10 s later if it is still there. |
 | Stop | `StopAsync`, whose token is cancelled after 4.5 s, and after 5 s its group is killed |
 | A process that does not die (it hangs in a driver) | It keeps its device: no second instance is started. The state becomes `Failed` with the reason `Hangs in the kernel`. |

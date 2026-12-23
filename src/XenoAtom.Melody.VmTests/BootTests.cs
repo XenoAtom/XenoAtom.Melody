@@ -122,6 +122,14 @@ public sealed partial class BootTests : VmTest
     }
 
     [TestMethod]
+    public async Task A_machine_that_cannot_compile_says_why_and_goes_on()
+    {
+        await using var vm = await MelodyVm.StartAsync(new() { KernelArguments = ["melody.mode=selfhost"] });
+        await vm.Console.WaitForAsync(ConfirmedGeneration());
+        Assert.Contains("The machine has no sources, so this generation stays.", await vm.LogsAsync());
+    }
+
+    [TestMethod]
     public async Task Melody_boots_without_a_network_card()
     {
         await using var vm = await MelodyVm.StartAsync(new() { Network = VmNetwork.None });

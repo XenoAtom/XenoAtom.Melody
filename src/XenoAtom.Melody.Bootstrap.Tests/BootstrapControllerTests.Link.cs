@@ -234,6 +234,39 @@ public sealed partial class BootstrapControllerTests
         Assert.AreEqual(0, boot.Platform.ConfirmedImages);
     }
 
+    // Somebody presses Ctrl+Alt+Del soon after the start. System says at its end whether everything worked until then.
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task A_short_session_is_no_failure(bool works)
+    {
+        using var logs = new TestLog();
+        await using var boot = new CopyBoot("melody.copy=B,trial");
+        boot.Store.RecordLaunchFailure("os-1", "ended");
+        FakeSystemHandle? system = null;
+        boot.Platform.OnLaunchSystem = (id, _) =>
+        {
+            system = new FakeSystemHandle(99, id, becomesReady: false, onStop: () =>
+            {
+                if (works) system!.Say(new(SystemMessageKind.Ready, id));
+                system!.Say(new(SystemMessageKind.Reboot));
+            }) { IsAlive = true };
+            return system;
+        };
+        int round = 0;
+        boot.Platform.OnFeedWatchdog = () =>
+        {
+            if (system is not null && ++round == 3) boot.Controller.RequestShutdown(RebootCommand.Restart);
+        };
+
+        await boot.RunAsync("");
+
+        Assert.AreEqual(SystemMessageKind.Reboot, system!.StopReason);
+        Assert.HasCount(1, boot.Platform.LaunchedGenerations);
+        Assert.AreEqual(works ? 1 : 0, boot.Platform.ConfirmedImages);
+        Assert.AreEqual(works ? 0 : 1, boot.Store.LoadBootRecord(out _).ConfirmedFailures);
+    }
+
     [TestMethod]
     public async Task An_end_before_the_confirmation_confirms_nothing()
     {

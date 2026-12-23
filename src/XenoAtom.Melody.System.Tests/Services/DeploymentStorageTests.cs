@@ -67,6 +67,13 @@ public sealed class DeploymentStorageTests
         await InstallAsync(_folders.CreateGeneration("d", "0.1.0-g4"), running: "c");
         AssertGenerations("b", "c", "compiled", "d", "other-image");
         AssertFrameworks("0.1.0-g3", "0.1.0-g4", "0.1.0-g8", "0.1.0-g9");
+
+        // D has failed. Its id stays in the record, but nothing starts it again.
+        BootRecord record = CreateGenerations().LoadBootRecord(out _);
+        record.RejectedGenerationId = "d";
+        CreateGenerations().SaveBootRecordAtomic(record);
+        await InstallAsync(_folders.CreateGeneration("e", "0.1.0-g4"), running: "c");
+        AssertGenerations("b", "c", "compiled", "e", "other-image");
     }
 
     [TestMethod]

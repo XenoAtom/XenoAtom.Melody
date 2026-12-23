@@ -119,7 +119,7 @@ stateDiagram-v2
     Stopping --> Backoff: it had failed
     Stopping --> Waiting: somebody needs it again
     Backoff --> Waiting: after the delay
-    Backoff --> Failed: fifth failure in 60 s
+    Backoff --> Failed: fifth failure
     Failed --> Waiting: started by hand
 ```
 
@@ -131,7 +131,7 @@ A stop also ends `Waiting` and `Backoff`.
 | "Do you still work?" | Every 5 seconds. A service that has not answered for 15 seconds hangs |
 | Service that hangs | It is aborted, which leaves a [crash report](../01-design/02-boot-and-self-hosting.md#crash-reports), and killed 10 seconds later if it still exists |
 | Delay before the next start | 100 ms, then twice as long after each failure, up to 10 seconds. It is back at 100 ms after 60 seconds without a failure |
-| Failures | After five in 60 seconds, the service is `Failed`, and only a start by hand helps |
+| Failures | After five in 60 seconds, or five in a row without an answer to "Do you still work?" between them, the service is `Failed`, and only a start by hand helps. A service that works between its failures is not given up |
 | Stop | 4.5 seconds for `StopAsync` until its token is cancelled, and it is killed after 5 seconds |
 
 A start costs little. Measured in a VM with two processors: System needs about 5 ms to start a process, and `melody.log` is ready 100 to 200 ms after its start. At the boot it takes 250 to 650 ms, because System, the display and all services start at the same time.
@@ -185,8 +185,9 @@ The operating system ends when somebody presses the power button or calls `Power
 
 1. System stops the display and the input, for at most 4 seconds.
 2. It stops the services, for at most 10 seconds: a client always before the services that it uses, and at the same time what does not depend on each other. When clients form a circle, the one with the fewest users goes first.
-3. `melody.log` is the last one. It has 2 of the 10 seconds for itself, so that it stores what the others said at their end.
-4. System tells PID 1 that everything has ended. PID 1 kills what is left, unmounts the disks, and ends the machine.
+3. `melody.crash` stops after all of them, when it has got everything: what the others have left when they crashed at their end, and that this boot works.
+4. `melody.log` is the last one. It has 2 of the 10 seconds for itself, so that it stores what the others said at their end.
+5. System tells PID 1 that everything has ended. PID 1 kills what is left, unmounts the disks, and ends the machine.
 
 When only System ends, for example after a crash, the kernel ends all its services with it. Only the log service goes on for a moment and [stores the last messages](../01-design/02-boot-and-self-hosting.md#log-service).
 

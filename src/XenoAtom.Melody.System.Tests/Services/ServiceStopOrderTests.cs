@@ -30,6 +30,10 @@ public sealed class ServiceStopOrderTests
         Verify([Service("a"), Service("b", uses: ["melody.log"]), Service("melody.log", uses: ["a"])], [("melody.log", "b")], "a:", "b:", "melody.log: a b");
 
     [TestMethod]
+    public void CrashService_StopsAfterAllThatCanCrash() =>
+        Verify([Service("a"), Service("melody.crash", uses: ["a", "melody.log"]), Service("melody.log")], [("melody.crash", "a")], "a:", "melody.crash: a", "melody.log: a melody.crash");
+
+    [TestMethod]
     public void WhatDoesNotRun_IsIgnored()
     {
         BootPlan plan = CreatePlan([Service("a", uses: ["b"]), Service("b")]);

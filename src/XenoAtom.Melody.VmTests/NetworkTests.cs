@@ -40,14 +40,16 @@ public sealed class NetworkTests : VmTest
         Assert.AreEqual("allowed", await granted.TryAsync("echo", $"{EchoPort}"));
         using (TcpClient client = await ConnectAsync(vm)) await AssertEchoAsync(client, "hello");
 
-        // The figures of the plan. The kernel counts from its start, and the message comes with the condition network.address.
+        // The figures of the plan. The kernel counts from its start, and the last message comes with the condition network.address.
         ServiceTrace trace = (await vm.Open<IServices>().GetBootTraceAsync()).Services.Single(static service => service.Service == "melody.network");
-        LogEntry message = (await ReadAsync(vm.Open<ILog>(), new LogQuery(Component: "melody.network"))).First(static entry => entry.Text.Contains(Address, StringComparison.Ordinal));
-        TimeSpan started = TimeSpan.FromMicroseconds(trace.Started!.Value), ready = TimeSpan.FromMicroseconds(trace.Ready!.Value);
-        TestContext.WriteLine($"The process of melody.network started {started.TotalMilliseconds:0} ms after the kernel, was ready {(ready - started).TotalMilliseconds:0} ms later, and had an address {(message.Uptime - ready).TotalMilliseconds:0} ms after that.");
-        // Most of the time until it is ready is the start of .NET, while other services start too.
-        Assert.IsLessThan(TimeSpan.FromSeconds(1) * VmRun.Current.TimeoutFactor, message.Uptime - ready);
-        Assert.IsLessThan(TimeSpan.FromSeconds(5) * VmRun.Current.TimeoutFactor, message.Uptime - started);
+        List<LogEntry> messages = await ReadAsync(vm.Open<ILog>(), new LogQuery(Component: "melody.network"));
+        int answer = messages.FindIndex(static entry => entry.Text.Contains(Address, StringComparison.Ordinal));
+        int question = messages.FindLastIndex(answer, static entry => entry.Text.Contains("no address", StringComparison.Ordinal));
+        TimeSpan started = TimeSpan.FromMicroseconds(trace.Started!.Value), ready = TimeSpan.FromMicroseconds(trace.Ready!.Value), asked = messages[question].Uptime, answered = messages[answer].Uptime;
+        TestContext.WriteLine($"The process of melody.network started {started.TotalMilliseconds:0} ms after the kernel, was ready {(ready - started).TotalMilliseconds:0} ms later, asked for an address {(asked - ready).TotalMilliseconds:0} ms after that, and got it in {(answered - asked).TotalMilliseconds:0} ms.");
+        // A lost question is asked again after a second. The time before the question is the start of .NET, and that of melody.devices, which loads the driver of the card.
+        Assert.IsLessThan(TimeSpan.FromSeconds(1) * VmRun.Current.TimeoutFactor, answered - asked);
+        Assert.IsLessThan(TimeSpan.FromSeconds(5) * VmRun.Current.TimeoutFactor, answered - started);
 
         // A service with the network reads who answers names. It cannot change that, or an address.
         Assert.AreEqual("allowed", await granted.TryAsync("read", "/run/melody/network/resolv.conf"));

@@ -94,6 +94,11 @@ public sealed record VmOptions
     public bool HasUsb { get; init; }
 
     /// <summary>
+    /// Gets whether the machine has a VGA card instead of <c>virtio-gpu</c>. With UEFI, the firmware sets up its screen, as on a real PC.
+    /// </summary>
+    public bool HasVgaCard { get; init; }
+
+    /// <summary>
     /// Gets whether the test makes the kernel panic, or reads about a panic. Otherwise the text of one ends each wait for the console with a failure.
     /// </summary>
     public bool ExpectPanic { get; init; }

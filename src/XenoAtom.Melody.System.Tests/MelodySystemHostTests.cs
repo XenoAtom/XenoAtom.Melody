@@ -375,7 +375,9 @@ public sealed class MelodySystemHostTests
     }
 
     [TestMethod]
-    public async Task ClickingRebuildButton_RendersQueuedStateAndEndsForARestart()
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ClickingRebuildButton_CompilesAndStartsTheResult(bool succeeds)
     {
         const int width = 800;
         const int height = 600;
@@ -384,11 +386,18 @@ public sealed class MelodySystemHostTests
         using var host = new MelodySystemHost(new MelodySystemHostOptions
         {
             GenerationId = "gen-rebuild-btn",
-            BootConfig = new BootConfig(mode: MelodyBootMode.SelfHost, devChannelEnabled: false),
+            BootConfig = new BootConfig(),
             PolicyFilePath = null,
             SwapchainOverride = swapchain,
             EnableLinuxInputDevices = false,
             ExitOnRebuildRequest = true,
+            RebuildExecutor = async (_, cancellationToken) =>
+            {
+                // The dashboard goes on meanwhile.
+                int frames = swapchain.PresentedFrames;
+                while (swapchain.PresentedFrames < frames + 3) await Task.Delay(1, cancellationToken);
+                return new GuestRebuildResult(succeeds, succeeds ? "gen-next" : "gen-rebuild-btn", 1, "output");
+            },
             FrameInterval = TimeSpan.FromMilliseconds(5),
         });
 
@@ -400,7 +409,16 @@ public sealed class MelodySystemHostTests
         host.EnqueueInputEvent(new MelodyInputEvent(MelodyInputEventKind.PointerButton, UsKeyMap.BtnLeft, KeyTransition.Press, KeyModifiers.None, null, rx, ry, 110));
         host.EnqueueInputEvent(new MelodyInputEvent(MelodyInputEventKind.PointerButton, UsKeyMap.BtnLeft, KeyTransition.Release, KeyModifiers.None, null, rx, ry, 120));
 
-        Assert.AreEqual(SystemEnd.Restart, await host.RunAsync());
+        Task<SystemEnd> run = host.RunAsync();
+        if (!succeeds)
+        {
+            while (host.Renderer?.State.SelfBuildStatus != "REBUILD FAILED, SEE THE LOG") await Task.Delay(1);
+            Assert.IsFalse(run.IsCompleted);
+            host.RequestShutdown();
+        }
+
+        Assert.AreEqual(succeeds ? SystemEnd.Restart : SystemEnd.Stop, await run.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.AreEqual(succeeds ? "gen-next" : null, host.NextGeneration);
         Assert.IsTrue(swapchain.IsDisposed);
     }
 

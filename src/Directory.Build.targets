@@ -1,7 +1,8 @@
 <Project>
   <!--
     Runtime async. It is here and not in Directory.Build.props, because the target framework is not known there.
-    A project that is part of a NativeAOT program sets MelodyRuntimeAsync to false. Compile everything without it with -p:MelodyRuntimeAsync=false:
+    In a NativeAOT program, the main thread runs no async method: on musl, the runtime does not know how much stack is left there. See Main of
+    XenoAtom.Melody.Bootstrap. Compile everything without runtime async with -p:MelodyRuntimeAsync=false:
     this build also reports a span that is used after an await (CS4007), which the compiler misses with runtime async.
   -->
   <PropertyGroup Condition="'$(TargetFramework)' == 'net11.0' and '$(MelodyRuntimeAsync)' != 'false'">

@@ -217,6 +217,22 @@ public sealed class MelodyVm : IAsyncDisposable
     }
 
     /// <summary>
+    /// Types a command and Enter on the keyboard that was plugged in last.
+    /// </summary>
+    /// <param name="command">Lowercase letters.</param>
+    public async Task TypeAsync(string command)
+    {
+        using var timeout = CreateTimeout(AnswerTimeout * _timeoutFactor);
+        foreach (var key in command.Select(static letter => letter.ToString()).Append("ret"))
+        {
+            await _qmp.SendInputEventsAsync(new QmpInputEvent[] { new QmpKeyEvent(QmpKeyValue.FromQCode(key), down: true), new QmpKeyEvent(QmpKeyValue.FromQCode(key), down: false) }, cancellationToken: timeout.Token);
+
+            // A USB keyboard tells its keys only every few milliseconds, and QEMU keeps no more than 16.
+            await Task.Delay(20, timeout.Token);
+        }
+    }
+
+    /// <summary>
     /// Waits until the machine has switched itself off.
     /// </summary>
     /// <param name="limit">How long it may take.</param>
@@ -365,6 +381,7 @@ public sealed class MelodyVm : IAsyncDisposable
             {
                 profile.PairingFilePath = pairingPath;
                 profile.HasUsbController = options.HasUsb;
+                profile.HasVgaCard = options.HasVgaCard;
                 profile.ForwardedPorts = forwardedPorts;
                 profile.StartTime = options.StartTime;
                 if (options.Disk is { } disk) profile.DiskImageFormat = disk.Format;

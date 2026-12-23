@@ -20,7 +20,21 @@ internal sealed partial class ServiceManager
     private StopAll? _stopping;
 
     /// <summary>
-    /// Stops all services, and starts none anymore. A service stops after those that use it, and services that do not use each other stop at the same time. The log service is the last one. All
+    /// Gets or sets what tells whether a service still gets something that would be lost. It then stops later than its turn, but not later than after the time that all have together. When this
+    /// changes, call <see cref="ReviewStop"/>. On the loop.
+    /// </summary>
+    internal Predicate<string> IsReceiving { get; set; } = static _ => false;
+
+    /// <summary>Stops what <see cref="IsReceiving"/> has held back, if all services stop. On the loop.</summary>
+    internal void ReviewStop()
+    {
+        using Scope scope = Enter();
+        ContinueStopAll();
+    }
+
+    /// <summary>
+    /// Stops all services, and starts none anymore. A service stops after those that use it, and services that do not use each other stop at the same time. The log service is the last one, and the
+    /// crash service the one before. All
     /// calls that wait for a start end at once. Each service has 5 seconds, and all together have 10. On the loop.
     /// </summary>
     /// <param name="connections">The connections that are open now: the ids of the client and of the provider. Others than services of the plan are ignored.</param>
@@ -100,7 +114,8 @@ internal sealed partial class ServiceManager
         {
             if (service.Instance is null || service.State == ServiceState.Failed || !stopping.Includes(service)) continue;
             isLeft = true;
-            if (service.State is ServiceState.Starting or ServiceState.Ready && Array.TrueForAll(stopping.Users[service.Id], id => IsGone(_byId[id]))) BeginStop(service, MachineStopsReason);
+            if (service.State is ServiceState.Starting or ServiceState.Ready && Array.TrueForAll(stopping.Users[service.Id], id => IsGone(_byId[id])) && !IsReceiving(service.Id))
+                BeginStop(service, MachineStopsReason);
         }
         if (!isLeft) FinishStopAll();
 

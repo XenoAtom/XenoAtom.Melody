@@ -351,7 +351,7 @@ internal sealed partial class ServiceManager : IAsyncDisposable
 
     private void BeginStart(Service service, string reason, string by)
     {
-        if (reason == StartReason.Hand) service.Failures.Clear();
+        if (reason == StartReason.Hand) service.ForgetFailures();
         service.Reason = reason;
         service.RequestedBy = by;
         if (service.Trace is null)
@@ -574,6 +574,9 @@ internal sealed partial class ServiceManager : IAsyncDisposable
 
         /// <summary>When it has failed, for as long as this counts.</summary>
         internal readonly List<long> Failures = [];
+
+        /// <summary>How often it has failed since a process has last answered. A service that hangs at each start fails too slowly for <see cref="Failures"/>.</summary>
+        internal int FailuresInARow;
         internal TimeSpan NextDelay;
         internal TimeSpan CurrentDelay;
         internal bool HasFailed;
@@ -586,6 +589,13 @@ internal sealed partial class ServiceManager : IAsyncDisposable
         internal TaskCompletionSource? WhenStopped;
 
         internal string Id => Entry.Id;
+
+        /// <summary>Lets it fail as often as at its first start.</summary>
+        internal void ForgetFailures()
+        {
+            Failures.Clear();
+            FailuresInARow = 0;
+        }
     }
 
     /// <summary>A timer whose callback runs on the loop, whatever thread the clock uses. It is only used on the loop.</summary>

@@ -88,7 +88,7 @@ internal sealed partial class ServiceManager
 
         // The same object, so that the trace of the boot still has it once.
         service.Entry = entry;
-        service.Failures.Clear();
+        service.ForgetFailures();
         service.HasFailed = false;
         service.Restarts = 0;
         service.LastFailure = null;
