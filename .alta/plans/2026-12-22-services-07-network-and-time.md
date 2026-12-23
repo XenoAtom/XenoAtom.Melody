@@ -201,10 +201,10 @@ There is no firewall. A port is open only when the image has granted it to a ser
 
 - [ ] 1. **Settings and name.** `UseSettingAttribute`, `SettingAttribute`, `PLAN008`, `StartInfo.Settings`, `ServiceContext.GetSetting`, both methods of `IServices`, `melody.set` (a list in `BootConfig`), `melody.name`. `TestMachine.StartAsync` accepts settings.
 - [ ] 2. **QEMU and harness.** `VmNetwork`, forwarded ports, `vm.GetPort`, `vm.SetCableAsync`, `dev --network`. `test.probe` gets `ConnectAsync`, `ResolveAsync`, `ListenAsync(port)` and a small DNS server for one name.
-- [ ] 3. **`XenoAtom.Linux`.** `RtNetlinkConnection` sends requests and reads answers of several packets (`NLM_F_DUMP`): lists of cards, addresses and routes, `SetUp`, `ReplaceAddress`, `RemoveAddress`, `ReplaceRoute`, `RemoveRoute`. `RtNetlinkEvents` tells that cards, addresses or routes have changed. Both are apart from `RtNetlink`, which is part of PID 1. New: `Time/SystemClock.cs`.
+- [x] 3. **`XenoAtom.Linux`.** `RtNetlinkConnection` sends requests and reads answers of several packets (`NLM_F_DUMP`): lists of cards, addresses and routes, `SetUp`, `ReplaceAddress`, `RemoveAddress`, `ReplaceRoute`, `RemoveRoute`. `RtNetlinkEvents` tells that cards, addresses or routes have changed. Both are apart from `RtNetlink`, which is part of PID 1. New: `Time/SystemClock.cs`.
 - [ ] 4. **Image.** `resolv.conf` and `hosts` in `/etc`, the kernel right `ManageNetwork`, the directory in `/run`, the view of services with `[UseNetwork]`.
-- [ ] 5. **`XenoAtom.Melody.NetworkService`** with `DhcpMessage`, `DhcpClient`, `NetworkService`, and the contract in `XenoAtom.Melody.Contracts/Network`.
-- [ ] 6. **`XenoAtom.Melody.TimeService`** with `SntpMessage`, `ClockFilter`, `TimeService`, and the contract in `XenoAtom.Melody.Contracts/Time`.
+- [x] 5. **`XenoAtom.Melody.NetworkService`** with `DhcpMessage`, `DhcpClient`, `NetworkService`, and the contract in `XenoAtom.Melody.Contracts/Network`.
+- [x] 6. **`XenoAtom.Melody.TimeService`** with `SntpMessage`, `ClockFilter`, `TimeService`, and the contract in `XenoAtom.Melody.Contracts/Time`.
 - [ ] 7. **Image declaration.** Both services in `headless`, `melody.network` also in `rescue` when plan 6 is done.
 - [ ] 8. **Documents.** New: `doc/02-services/03-network-and-time.md`. Changed: `02-boot-and-self-hosting.md` (clock, network, parameters), `04-capabilities-and-security.md` (network), `06-build-qemu-and-mcp.md` (`--network`, ports), `07-open-questions.md` (Q14), the guide of plan 4 (settings), `readme.md`.
 
