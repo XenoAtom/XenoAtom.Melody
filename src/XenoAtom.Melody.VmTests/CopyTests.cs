@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text.RegularExpressions;
 using DiscUtils.Fat;
 using XenoAtom.Melody.Storage;
 
@@ -40,6 +41,27 @@ public sealed class CopyTests : VmTest
         await vm.Console.LeaveAsync("retry");
         await vm.Console.WaitForAsync("Confirmed active generation");
         Assert.Contains("Copy B of the system failed its trial: The system root is unavailable", await vm.LogsAsync(-1));
+    }
+
+    [TestMethod]
+    public async Task Rollback_after_a_confirmed_trial_starts_the_previous_copy()
+    {
+        using var disk = await VmDisk.FromImageAsync();
+        using var source = await VmDisk.FromImageAsync(await VmImage.BuildAsync("update"));
+        await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, SecondDisk = source });
+        await vm.Console.WaitForAsync("Confirmed active generation");
+        var result = await vm.UpdateAsync("melody.test_crash=system-ready melody.max_attempts=1");
+        Assert.IsTrue(result.Succeeded, result.Message);
+
+        await vm.Console.WaitForAsync("Copy B of the system is the default one from now on.");
+        await vm.Console.WaitForAsync("melody-recovery> ");
+        await vm.Console.LeaveAsync("rollback");
+
+        // The reason of this boot is still Trial, but B has become the default since then.
+        var next = await vm.Console.WaitForAsync(new Regex(@"\[melody_boot\] Starting copy ([AB])"));
+        Assert.AreEqual("A", next.Groups[1].Value, "Rollback must order A, not reboot into the confirmed B.");
+        await vm.Console.WaitForAsync("Copy A of the system is on trial.");
+        await vm.Console.WaitForAsync("Copy A of the system is the default one from now on.");
     }
 
     [TestMethod]

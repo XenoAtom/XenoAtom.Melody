@@ -299,7 +299,7 @@ flowchart TB
 - **The reason is in the log of the other copy:** Both copies have the same `/melody`. Before the restart, PID 1 [copies the kernel log](#log-service) to it, and mounts it for that when the trial fails earlier. After a panic, the [record of the firmware](#failures-of-pid-1) has the reason.
 - **Confirmation:** When System is ready, PID 1 confirms the generation, then the copy: it writes `melody/default`, and deletes `trial.json` last. A power cut between these steps leaves one of two copies that both work. It then deletes the boot records of images that no copy contains any more.
 - **Only a trial restarts by itself.** When the default copy fails, or the one that runs because the default is damaged (`only`), PID 1 opens the recovery console: the boot loader would choose the same copy again.
-- **`rollback`** in the recovery console goes back to the previous generation of this image. When there is none, it orders the other copy once and restarts. This also works in a machine whose drivers bring the kernel down, because PID 1 mounts the variables of the firmware before it loads them.
+- **`rollback`** in the recovery console goes back to the previous generation of this image. When there is none, it orders the other copy once and restarts. Before trial confirmation, a reset alone returns to the default; after confirmation, rollback uses the default now on disk, not the reason recorded at boot. This also works in a machine whose drivers bring the kernel down, because PID 1 mounts the variables of the firmware before it loads them.
 - `/melody/bin/trial.json` has the letter of the copy, its generation, the time of the order, and `failed` as soon as another copy has started after it.
 
 ## Filesystem and Persistence

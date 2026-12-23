@@ -175,6 +175,20 @@ public sealed partial class BootstrapControllerTests
     }
 
     [TestMethod]
+    public async Task Rollback_leaves_an_unconfirmed_trial_without_another_firmware_order()
+    {
+        using var logs = new TestLog();
+        await using var boot = new CopyBoot("melody.copy=B,trial melody.recovery=1");
+        boot.Platform.OtherCopy = (false, "The firmware is unavailable.");
+
+        string console = await boot.RunAsync("rollback\npoweroff\n");
+
+        Assert.AreEqual(RebootCommand.Restart, boot.Platform.ExecutedReboot);
+        Assert.Contains("Copy A of the system is the default one.", console);
+        Assert.DoesNotContain("The firmware is unavailable.", console);
+    }
+
+    [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
     public async Task A_rollback_without_another_generation_starts_the_other_copy(bool exists)

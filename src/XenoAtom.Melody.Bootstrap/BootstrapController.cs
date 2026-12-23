@@ -598,6 +598,8 @@ public sealed class BootstrapController
     private (RecoveryAction? Next, string Message) RollBack()
     {
         if (_generationStore.TryForceRollback(_options.RequiredSystemFiles)) return (RecoveryAction.GenerationSelected, "Rolled back boot record to previous known-good generation.");
+        // Until confirmation is attempted, a reset alone leaves the trial, even without the disk or the firmware variables.
+        if (_onTrial) return (RecoveryAction.Reboot, $"Copy {SystemDiskLayout.GetOtherCopy(_config.Copy!.Letter)} of the system is the default one.");
         (bool ordered, string message) = _platform.OrderOtherCopy(_config);
         return (ordered ? RecoveryAction.Reboot : null, $"No valid previous generation is available. {message}");
     }

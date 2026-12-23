@@ -167,7 +167,6 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         if (config.Copy is not { } copy) return (false, "The boot loader did not start this system, so there is no other copy.");
         char other = SystemDiskLayout.GetOtherCopy(copy.Letter);
         if (copy.Reason == BootCopyReason.Only) return (false, $"Copy {other} of the system, the default one, cannot be started: its files are missing or damaged.");
-        if (copy.Reason == BootCopyReason.Trial) return (true, $"Copy {other} of the system is the default one.");
 
         // Without the disk, the boot loader finds out whether the other copy exists. It starts this one again when it does not.
         IReadOnlyList<BlockDeviceInfo> disks = BlockDeviceDiscovery.EnumerateDisks();
@@ -179,6 +178,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         {
             LoadFatDrivers();
             using SystemCopies copies = SystemCopies.Open(copy, disks, _generationStore);
+            // The boot reason is a snapshot: a trial may already have changed the default, even if its final cleanup failed.
+            if (copies.Default != copy.Letter) return (true, $"Copy {other} of the system is the default one.");
             if (!copies.Other.CanStart) return (false, $"There is no copy {other} of the system.");
             copies.StartOtherOnce();
         }
