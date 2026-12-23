@@ -6,6 +6,8 @@
     <OutputType>Exe</OutputType>
     <UsesContracts>true</UsesContracts>
     <IsPackable>false</IsPackable>
+    <!-- For TerminalKey.cs, which calls Windows. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

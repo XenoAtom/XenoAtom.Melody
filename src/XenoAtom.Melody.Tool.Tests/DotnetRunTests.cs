@@ -5,9 +5,11 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.Remote;
+using XenoAtom.Melody.Remote.Tests;
 
 namespace XenoAtom.Melody.Tool.Tests;
 
@@ -28,6 +30,7 @@ public sealed class DotnetRunTests
 
         var lines = new ConcurrentQueue<string>();
         using Process process = CreateDotnet(home.Machine.Folder, ["run", "--no-build", "--project", GetService(), "-c", typeof(DotnetRunTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration]);
+        TerminalKey.Prepare(process.StartInfo);
         process.OutputDataReceived += OnLine;
         process.ErrorDataReceived += OnLine;
         process.Start();
@@ -42,11 +45,26 @@ public sealed class DotnetRunTests
             Assert.Contains("service.json", request.Files.Select(static file => file.Path));
             home.Log.Add("test.sample", "It ticks."); // The name that the fake gives to everything that it deploys.
             await WaitAsync(() => lines.Any(static line => line.EndsWith("test.sample  It ticks.", StringComparison.Ordinal)));
+
+            // Nothing stays behind, neither of the command nor in the machine.
+            home.Deploy.Watch = static cancellationToken => WatchSlowRemovalAsync(cancellationToken);
+            TerminalKey.PressCtrlC(process);
+            await process.WaitForExitAsync(TestContext.CancellationToken);
+            Assert.AreEqual("test.sample", home.Deploy.Removed.Single());
+            Assert.AreEqual(0, process.ExitCode);
+            Assert.AreEqual("The installed version of test.sample is back.", lines.Last());
         }
         finally
         {
-            process.Kill(entireProcessTree: true);
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
             Console.WriteLine(string.Join('\n', lines));
+        }
+
+        static async IAsyncEnumerable<DeploymentState> WatchSlowRemovalAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            yield return FakeDeploy.Create(DeploymentResult.Running, "stopping");
+            await Task.Delay(1000, cancellationToken);
+            yield return FakeDeploy.Create(DeploymentResult.Done, "done");
         }
 
         void OnLine(object sender, DataReceivedEventArgs line)

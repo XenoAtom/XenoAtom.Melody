@@ -194,7 +194,9 @@ public sealed partial class MelodyToolTests
     }
 
     [TestMethod]
-    public async Task ARun_ShowsTheMessages_AndLeavesTheInstalledVersion()
+    [DataRow(DeploymentResult.Done)]
+    [DataRow(DeploymentResult.Undone)]
+    public async Task ARun_ShowsTheMessages_AndLeavesTheInstalledVersion(DeploymentResult removal)
     {
         await using ToolHome home = await ToolHome.StartAsync();
         string folder = FakeDeploy.CreateService(home.Machine);
@@ -206,11 +208,14 @@ public sealed partial class MelodyToolTests
         home.Log.Add("test.other", "Not this one");
         await Task.Delay(500, TestContext.CancellationToken);
         Assert.IsEmpty(home.Deploy.Removed);
+        home.Deploy.Watch = _ => new[] { FakeDeploy.Create(removal, "undoing") with { Error = removal == DeploymentResult.Undone ? "It does not start." : null } }.ToAsyncEnumerable();
         await stop.CancelAsync();
-        (int exitCode, string output, _) = await run;
-        Assert.AreEqual(0, exitCode);
-        Assert.MatchesRegex(@"^\S+ \S+ +test\.sample  Hello$", output);
+        (int exitCode, string output, string error) = await run;
         Assert.AreEqual("test.sample", home.Deploy.Removed.Single());
+        Assert.MatchesRegex(@"^\S+ \S+ +test\.sample  Hello", output);
+        Assert.AreEqual(removal == DeploymentResult.Done ? 0 : 1, exitCode);
+        if (removal == DeploymentResult.Done) Assert.EndsWith("The installed version of test.sample is back.", error);
+        else Assert.Contains("It does not start.", output);
     }
 
     [TestMethod]

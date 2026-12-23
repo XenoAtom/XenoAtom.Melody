@@ -260,7 +260,8 @@ internal static class MelodyTool
         {
             // Ctrl+C
         }
-        await device.UndeployAsync(state.Target);
+        state = await device.UndeployAsync(state.Target);
+        if (state.Result != DeploymentResult.Done) return WriteDeployment(run, state);
         run.Tell($"The installed version of {state.Target} is back.");
         return 0;
     }
