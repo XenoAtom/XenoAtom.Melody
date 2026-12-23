@@ -58,6 +58,8 @@
   <Project Path="XenoAtom.Melody.DevicesService.Tests/XenoAtom.Melody.DevicesService.Tests.csproj" />
   <Project Path="XenoAtom.Melody.CubeApp/XenoAtom.Melody.CubeApp.csproj" />
   <Project Path="XenoAtom.Melody.CubeApp.Tests/XenoAtom.Melody.CubeApp.Tests.csproj" />
+  <Project Path="XenoAtom.Melody.Dashboard/XenoAtom.Melody.Dashboard.csproj" />
+  <Project Path="XenoAtom.Melody.Dashboard.Tests/XenoAtom.Melody.Dashboard.Tests.csproj" />
   <Project Path="XenoAtom.Melody.Surfaces/XenoAtom.Melody.Surfaces.csproj" />
   <Project Path="XenoAtom.Melody.Surfaces.Tests/XenoAtom.Melody.Surfaces.Tests.csproj" />
   <Project Path="XenoAtom.Melody.Graphics/XenoAtom.Melody.Graphics.csproj" />
