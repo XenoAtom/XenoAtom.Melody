@@ -768,8 +768,8 @@ public static class MelodyDevOrchestrator
             selectedFlavor.BootModules);
         bootInitramfs.AddKernelModulePackage(bootModulePackageSet);
 
-        // The OS image holds every module, for hotplug after the initramfs is gone. Firmware-dependent bare-metal GPU modules
-        // (drm-hw: amdgpu, i915, xe, nouveau, ARM64) are only there, so that Stage 1 loads them when /lib/firmware is available.
+        // The OS image holds every module, because the initramfs, which finds and mounts it, is gone after that. Most are only there,
+        // also those of bare-metal GPUs (drm-hw: amdgpu, i915, xe, nouveau, ARM64), which need its /lib/firmware.
         var osModulePackageSet = osFeatures is null
             ? bootModulePackageSet
             : KernelModulePlanner.BuildPackageSet(kernelFs, release, osFeatures, selectedFlavor.BootModules);
@@ -777,7 +777,7 @@ public static class MelodyDevOrchestrator
         int totalPackagedModules = osModulePackageSet.Modules.Count;
         if (osFeatures is not null)
         {
-            logger.Info($"Packaged {bootModulePackageSet.Modules.Count} early-boot module(s) in initramfs + {osModulePackageSet.Modules.Count} total module(s) (with drm-hw) in melody-os.erofs for '{release}'.");
+            logger.Info($"Packaged {bootModulePackageSet.Modules.Count} early-boot module(s) in initramfs + {osModulePackageSet.Modules.Count} total module(s) in melody-os.erofs for '{release}'.");
         }
         else
         {
@@ -974,58 +974,24 @@ public static class MelodyDevOrchestrator
         => File.WriteAllText(Path.Combine(systemStageDir, "label.txt"), label);
 
     /// <summary>
-    /// Partitions requested initramfs feature profiles into early-boot initramfs features and optional
-    /// post-firmware OS-image features. Bare-metal GPU drivers (<c>drm-hw</c>) are deferred to the EROFS OS
-    /// image so they load only once that image, with <c>/lib/firmware</c>, is the root.
+    /// Partitions the requested feature profiles: the initramfs gets those of <see cref="InitramfsFeatureCatalog.InitramfsFeatures"/>,
+    /// and the EROFS OS image gets all. <c>OsFeatures</c> is <see langword="null"/> when both have the same.
     /// </summary>
     internal static (IReadOnlyList<string> BootFeatures, IReadOnlyList<string>? OsFeatures) PartitionModuleFeatures(
         IEnumerable<string> requestedFeatures,
         bool includeHardwareGpuSupport)
     {
         ArgumentNullException.ThrowIfNull(requestedFeatures);
-        var bootFeatures = new List<string>();
-        bool hasErofs = false;
-        bool hasDrmHw = includeHardwareGpuSupport;
-
-        foreach (var raw in requestedFeatures)
-        {
-            if (string.IsNullOrWhiteSpace(raw))
-            {
-                continue;
-            }
-
-            var feature = raw.Trim();
-            if (string.Equals(feature, "drm-hw", StringComparison.OrdinalIgnoreCase))
-            {
-                hasDrmHw = true;
-                continue;
-            }
-
-            if (string.Equals(feature, "erofs", StringComparison.OrdinalIgnoreCase))
-            {
-                hasErofs = true;
-            }
-
-            if (!bootFeatures.Any(f => string.Equals(f, feature, StringComparison.OrdinalIgnoreCase)))
-            {
-                bootFeatures.Add(feature);
-            }
-        }
-
-        if (!hasErofs)
-        {
-            bootFeatures.Add("erofs");
-        }
-
-        if (!hasDrmHw)
-        {
-            return (bootFeatures, null);
-        }
-
-        var osFeatures = new List<string>(bootFeatures.Count + 1);
-        osFeatures.AddRange(bootFeatures);
-        osFeatures.Add("drm-hw");
-        return (bootFeatures, osFeatures);
+        string[] osFeatures =
+        [
+            .. requestedFeatures
+                .Concat(includeHardwareGpuSupport ? ["erofs", "drm-hw"] : ["erofs"])
+                .Where(static feature => !string.IsNullOrWhiteSpace(feature))
+                .Select(static feature => feature.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase),
+        ];
+        string[] bootFeatures = [.. osFeatures.Where(static feature => InitramfsFeatureCatalog.InitramfsFeatures.Contains(feature, StringComparer.OrdinalIgnoreCase))];
+        return (bootFeatures, bootFeatures.Length == osFeatures.Length ? null : osFeatures);
     }
 
     internal static string BuildStandaloneUefiCommandLine(MelodyDevOptions options)
