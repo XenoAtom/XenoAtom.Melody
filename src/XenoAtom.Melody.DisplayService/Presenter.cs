@@ -79,13 +79,6 @@ internal sealed class Presenter(ServiceContext context, SurfaceStack<Surface> st
         _isOld = false;
         if (isNew) previous = front!.Images.TakeNext();
         AppImage? image = front?.Images.Current;
-        if (front is not null && image is null)
-        {
-            // The app has replaced its images before the first one was shown.
-            _isOld = true;
-            return false;
-        }
-
         image?.Use();
         try
         {

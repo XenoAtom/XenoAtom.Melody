@@ -9,8 +9,8 @@ namespace XenoAtom.Melody.Graphics.Surfaces;
 /// </summary>
 /// <typeparam name="TSurface">The type of a surface.</typeparam>
 /// <remarks>
-/// After a crash of the display, the apps come back in any order. So the stack can begin with the order of before, and each app gets its place again. Until the one in front is back, there is no surface in front:
-/// otherwise the next keys would go to an app that was behind.
+/// After a crash of the display, the apps come back in any order. So the stack can begin with the order of before, and each app gets its place again. Until the one in front is back, there is no surface in front,
+/// also not a new one: otherwise the next keys would go to an app that was behind.
 /// </remarks>
 public sealed class SurfaceStack<TSurface> where TSurface : class
 {
@@ -33,7 +33,7 @@ public sealed class SurfaceStack<TSurface> where TSurface : class
     /// <summary>Gets the app of each place, the one in front first.</summary>
     public IEnumerable<string> Apps => _places.Select(static place => place.App);
 
-    /// <summary>Adds a surface that has its first image: in front, or at its place of before.</summary>
+    /// <summary>Adds a surface that has its first image: at its place of before, or in front. While <see cref="IsWaiting"/> is <see langword="true"/>, it is only the first one behind the place that waits.</summary>
     /// <param name="surface">The surface.</param>
     /// <param name="app">The id of its app.</param>
     public void Add(TSurface surface, string app)
@@ -42,8 +42,7 @@ public sealed class SurfaceStack<TSurface> where TSurface : class
         ArgumentException.ThrowIfNullOrEmpty(app);
         int place = _places.FindIndex(place => place.Surface is null && place.App == app);
         if (place >= 0) _places[place] = (surface, app);
-        else if (IsWaiting && Apps.Contains(app)) _places.Add((surface, app)); // One more of an app that was behind. It must not use the pause to come to the front.
-        else _places.Insert(0, (surface, app));
+        else _places.Insert(IsWaiting ? 1 : 0, (surface, app));
     }
 
     /// <summary>Removes a surface that has ended.</summary>

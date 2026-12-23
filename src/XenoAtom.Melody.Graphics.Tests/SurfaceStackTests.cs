@@ -47,13 +47,17 @@ public sealed class SurfaceStackTests
         Assert.IsNull(stack.Front);
         Assert.IsTrue(stack.IsWaiting);
 
-        // Another surface of an app that was behind cannot use the pause.
-        stack.Add("trick", "app.back");
+        // An app that was behind cannot use the pause, also not when its first surface has ended. A new app waits, too.
+        stack.Add("second", "app.back");
+        stack.Remove("back");
+        stack.Remove("second");
+        stack.Add("third", "app.back");
+        stack.Add("new", "app.new");
         Assert.IsNull(stack.Front);
 
         stack.Add("front", "app.front");
         Assert.IsFalse(stack.IsWaiting);
-        Assert.AreEqual("front middle back trick", string.Join(' ', stack.Surfaces));
+        Assert.AreEqual("front new third middle", string.Join(' ', stack.Surfaces));
     }
 
     [TestMethod]
@@ -73,13 +77,9 @@ public sealed class SurfaceStackTests
     }
 
     [TestMethod]
-    public void NewApp_AndAltTab_DoNotWait()
+    public void AltTab_DoesNotWait()
     {
         var stack = new SurfaceStack<string>(["app.front", "app.back"]);
-        stack.Add("new", "app.new");
-        Assert.AreEqual("new", stack.Front);
-
-        stack = new SurfaceStack<string>(["app.front", "app.back"]);
         stack.Add("back", "app.back");
         stack.BringNextToFront();
         Assert.AreEqual("back", stack.Front);

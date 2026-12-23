@@ -53,7 +53,9 @@ internal sealed class Surface(DisplayService display, int id, ServiceCaller owne
             foreach (AppImage image in accepted) image.Detach();
             throw;
         }
-        return images.Attach(accepted);
+        int first = images.Attach(accepted);
+        display.OnImagesChanged(this);
+        return first;
     }
 
     public async Task PresentAsync(int image, OwnedFd? rendered, CancellationToken cancellationToken)
@@ -73,6 +75,9 @@ internal sealed class Surface(DisplayService display, int id, ServiceCaller owne
                 return;
             }
             if (waiting is null) return;
+
+            // When this image has waited before, it has lost its place, and the one behind it can be the next.
+            display.OnImagesChanged(this);
             try
             {
                 // The connection waits for this call before it ends the surface, so an app that leaves has to end it.
@@ -97,7 +102,7 @@ internal sealed class Surface(DisplayService display, int id, ServiceCaller owne
             }
 
             waiting.IsReady = true;
-            display.OnImageReady(this);
+            display.OnImagesChanged(this);
         }
     }
 

@@ -176,17 +176,22 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     /// <summary>For <see cref="Surface"/>: waits until an image is finished.</summary>
     internal ValueTask WaitUntilFinishedAsync(AppImage image, OwnedFd? rendered, CancellationToken cancellationToken) => _machine.WaitUntilFinishedAsync(image, rendered, cancellationToken);
 
-    /// <summary>For <see cref="Surface"/>: one of its images is finished.</summary>
-    internal void OnImageReady(Surface surface)
+    /// <summary>
+    /// For <see cref="Surface"/>: it has other images, or one of them is finished. A surface is only in the order while it has something to show. Otherwise an app could take back its first image before
+    /// the screen shows it, and be in front of all others with nothing.
+    /// </summary>
+    internal void OnImagesChanged(Surface surface)
     {
-        if (_stack.Surfaces.Contains(surface))
+        bool hasPicture = surface.HasNewImage || surface.Images.Current is not null;
+        if (hasPicture != _stack.Surfaces.Contains(surface))
         {
-            if (surface == _stack.Front) _presenter.OnImage();
-        }
-        else if (surface.HasNewImage)
-        {
-            _stack.Add(surface, surface.App);
+            if (hasPicture) _stack.Add(surface, surface.App);
+            else _stack.Remove(surface);
             OnOrderChanged();
+        }
+        else if (surface == _stack.Front)
+        {
+            _presenter.OnImage();
         }
     }
 

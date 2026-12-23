@@ -247,6 +247,62 @@ public sealed class DisplayServiceTests
     }
 
     [TestMethod]
+    public async Task SurfaceWithoutAnImage_IsNotInFront()
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        FakeCard card = display.Card!;
+        await card.NextAsync();
+        await using TestSurface good = await display.ShowSurfaceAsync(1), bad = await display.CreateSurfaceAsync(2);
+        await card.NextAsync();
+        await bad.AttachAsync();
+        card.IsSlow = true;
+        await good.Surface.PresentAsync(2, null);
+        Assert.AreEqual((1u, 2), await card.NextAsync());
+
+        // While the card is busy, the app takes its image back: with other images, or with the same one that is not finished anymore.
+        await bad.Surface.PresentAsync(1, null);
+        await bad.AttachAsync();
+        Assert.HasCount(1, await display.OpenForCapture().ListSurfacesAsync());
+        var isTakenBack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        display.WaitUntilFinished = (image, dropped) =>
+        {
+            if (image.User != 2 || ++calls == 1) return Task.CompletedTask;
+            isTakenBack.TrySetResult();
+            return Task.Delay(Timeout.Infinite, dropped);
+        };
+        await bad.Surface.PresentAsync(4, null);
+        await bad.Surface.PresentAsync(4, null);
+        await isTakenBack.Task.WaitAsync(TestSurface.Timeout);
+        Assert.HasCount(1, await display.OpenForCapture().ListSurfacesAsync());
+        await good.Surface.PresentAsync(3, null);
+        await good.SettleAsync(display.Input);
+        card.Refresh();
+        Assert.AreEqual((1u, 3), await card.NextAsync());
+
+        // It is still a good surface.
+        display.WaitUntilFinished = static (_, _) => Task.CompletedTask;
+        await bad.Surface.PresentAsync(4, null);
+        card.Refresh();
+        Assert.AreEqual((2u, 4), await card.NextAsync());
+        card.Refresh();
+    }
+
+    [TestMethod]
+    public async Task FinishedImage_BehindOneThatIsTakenBack_IsShown()
+    {
+        await using TestDisplay display = await TestDisplay.StartAsync();
+        await display.Card!.NextAsync();
+        display.WaitUntilFinished = static (image, dropped) => image.Number == 2 ? Task.Delay(Timeout.Infinite, dropped) : Task.CompletedTask;
+        await using TestSurface app = await display.ShowSurfaceAsync(1);
+        await display.Card.NextAsync();
+        await app.Surface.PresentAsync(2, null);
+        await app.Surface.PresentAsync(3, null);
+        await app.Surface.PresentAsync(2, null);
+        Assert.AreEqual((1u, 3), await display.Card.NextAsync());
+    }
+
+    [TestMethod]
     public async Task WrongCalls_EndOnlyTheirSurface()
     {
         await using TestDisplay display = await TestDisplay.StartAsync();
