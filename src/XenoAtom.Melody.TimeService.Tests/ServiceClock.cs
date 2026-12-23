@@ -7,10 +7,16 @@ namespace XenoAtom.Melody.TimeService.Tests;
 /// <summary>The clock as one process of the service sees it. It knows for how many points in time the service waits.</summary>
 internal sealed class ServiceClock(TimeProvider time) : TimeProvider
 {
-    private int _waitCount;
+    private readonly HashSet<Wait> _waits = [];
 
-    /// <summary>Gets for how many points in time the service waits.</summary>
-    internal int WaitCount => Volatile.Read(ref _waitCount);
+    /// <summary>Gets for how many points in time the service waits. One that has come does not count, also when the service has not noticed it yet.</summary>
+    internal int WaitCount
+    {
+        get
+        {
+            lock (_waits) return _waits.Count(static wait => !wait.HasCome);
+        }
+    }
 
     public override long TimestampFrequency => time.TimestampFrequency;
 
@@ -25,11 +31,13 @@ internal sealed class ServiceClock(TimeProvider time) : TimeProvider
     {
         private readonly ServiceClock _clock;
         private readonly ITimer _timer;
-        private bool _isOver;
+        private readonly long _start;
+        private readonly TimeSpan _dueTime;
 
         internal Wait(ServiceClock clock, TimeProvider time, TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             _clock = clock;
+            _dueTime = dueTime;
             _timer = time.CreateTimer(_ =>
             {
                 End();
@@ -37,8 +45,11 @@ internal sealed class ServiceClock(TimeProvider time) : TimeProvider
             }, null, dueTime, period);
 
             // Not earlier: the test moves the clock as soon as it sees the wait, and a timer that starts after that is late.
-            Interlocked.Increment(ref clock._waitCount);
+            _start = time.GetTimestamp();
+            lock (clock._waits) clock._waits.Add(this);
         }
+
+        internal bool HasCome => _clock.GetElapsedTime(_start) >= _dueTime;
 
         public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
 
@@ -56,7 +67,7 @@ internal sealed class ServiceClock(TimeProvider time) : TimeProvider
 
         private void End()
         {
-            if (!Interlocked.Exchange(ref _isOver, true)) Interlocked.Decrement(ref _clock._waitCount);
+            lock (_clock._waits) _clock._waits.Remove(this);
         }
     }
 }
