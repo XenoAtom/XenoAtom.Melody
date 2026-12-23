@@ -7,6 +7,7 @@
     <IsAotCompatible>true</IsAotCompatible>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <UsesContracts>true</UsesContracts>
   </PropertyGroup>
 
   <PropertyGroup>
@@ -37,5 +38,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="XenoAtom.Melody.Graphics.Tests" />
     <ProjectReference Include="..\XenoAtom.Linux\XenoAtom.Linux.csproj" />
+    <ProjectReference Include="..\XenoAtom.Melody.Contracts\XenoAtom.Melody.Contracts.csproj" />
   </ItemGroup>
 </Project>

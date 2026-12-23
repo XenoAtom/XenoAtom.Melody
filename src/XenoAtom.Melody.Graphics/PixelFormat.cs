@@ -212,6 +212,16 @@ public static class DrmPixelFormatInfo
         return true;
     }
 
+    /// <summary>Gets the same format without alpha. The memory is the same, and the alpha of each pixel counts as 1.</summary>
+    /// <param name="format">The format.</param>
+    /// <returns>The format, or <paramref name="format"/> when it has no alpha.</returns>
+    public static DrmPixelFormat GetOpaque(DrmPixelFormat format) => format switch
+    {
+        DrmPixelFormat.Argb8888 => DrmPixelFormat.Xrgb8888,
+        DrmPixelFormat.Abgr8888 => DrmPixelFormat.Xbgr8888,
+        _ => format,
+    };
+
     /// <summary>
     /// Returns whether <paramref name="format"/> is supported as a scanout framebuffer format in Melody V1.
     /// </summary>

@@ -73,7 +73,8 @@ public interface ISurface : IAsyncDisposable
     Task<int> AttachImagesAsync(SurfaceImage[] images, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Shows an image at the next refresh of the screen. The app must not draw into it until <see cref="SurfaceEvent.FreeImage"/> names it. When a newer image comes before that, the display skips this one.
+    /// Shows an image at the next refresh of the screen. The app must not draw into it until <see cref="SurfaceEvent.FreeImage"/> names it. The images are shown in the order of these calls, each one for one
+    /// refresh at least, and only while the surface is in front. So an app that waits for a free image never draws faster than the screen, and does nothing while it is behind another one.
     /// </summary>
     /// <param name="image">The number of the image, from the last <see cref="AttachImagesAsync"/>. A number that no image ever had ends the surface with <see cref="JsonRpcErrorCodes.InvalidParams"/>.</param>
     /// <param name="rendered">A sync file that is signaled when the GPU has finished the image, or <see langword="null"/> if it is finished. The display shows the previous image until then.</param>

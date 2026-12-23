@@ -158,6 +158,7 @@ sequenceDiagram
 ```
 
 - **The display waits for the fence itself**, with `context.Loop.Watch`, before it takes the image. Until then the old image stays. If it gave an unfinished fence to the kernel, an app that hangs would stop the screen for everybody.
+- **The images of a surface are shown in their order, each for one refresh at least**, and only while it is in front. So an app that draws all the time gets the speed of the screen, and one that is behind another one soon has no free image and waits.
 - **An image is free when nobody reads it any more:** after the next image is on the screen, and after the GPU of the display has finished with it.
 - An app that does not read its events loses no important one. Pointer movements are merged. After 1,000 events that wait, its surface is closed with `Exhausted`.
 - **Nothing happens when nothing changes.** There is no loop that draws 30 times per second any more.
@@ -181,8 +182,8 @@ For each frame, `FramePlanner` chooses the first way that is possible. It is a f
 
 | Class, in `XenoAtom.Melody.Graphics` | Does |
 | :--- | :--- |
-| `SurfaceStack` | Order, focus, `Alt+Tab`. A surface counts only after its first image, so there is no black moment. |
-| `SurfaceTable` | The images of each client, with the checks and quotas of `ClientSurfaceValidator` and `CompositorSurfaceTable` |
+| `SurfaceStack` | Order, focus, `Alt+Tab`. A surface counts only after its first image, so there is no black moment. After a crash of the display, each app gets its place again, and until the one in front is back, nobody gets the keys. |
+| `SurfaceTable`, `SurfaceImages` | The images of each app and the order in which they are shown, with checks and limits. They replace `ClientSurfaceValidator` and `CompositorSurfaceTable`. |
 | `ScreenCard` | The open card. Imports a dma-buf (`DrmIoctl.ImportPrimeFd`) and makes a framebuffer of it, with modifiers. **The kernel gives the same handle for the same buffer twice**, so it counts the users of each handle. |
 | `DirectImages`, `GpuComposer`, `CpuComposer` | The three ways |
 | `KmsOutput` | As today. The pointer becomes the cursor of the graphics chip (`drmModeSetCursor`, `drmModeMoveCursor`), so moving the mouse costs no frame. |
@@ -306,8 +307,8 @@ while (!melody.Stopping.IsCancellationRequested)
 
 - [x] 1. **Objects.** `XenoAtom.JsonRpc` 1.1.0. Here: `MelodyObjectAttribute`, both functions in `ServicePlatform` and in `TestMachine`, the analyzers, the permissions in the SDK.
 - [x] 2. **Contracts and apps.** `Display/IDisplay.cs` and `Input/IInput.cs` in `XenoAtom.Melody.Contracts`. `MelodyAppAttribute`, the other attributes also on an assembly, `MelodyClient.ConnectAsync`, `TestMachine.ConnectAppAsync`. In the SDK and the builder: `MelodyApp`, `"kind": "app"`, contracts from `MethodSpec`. In `ServiceManager`: how an app ends.
-- [ ] 3. **Order and choice:** `SurfaceStack`, `SurfaceTable`, `FramePlanner`, without Linux calls.
-- [ ] 4. **The three ways:** `ScreenCard`, `DirectImages`, `CpuComposer`, `GpuComposer`, the cursor. The Linux tests get `vgem`, `vkms` and the graphics libraries of the image. Delete the old Vulkan code.
+- [x] 3. **Order and choice:** `SurfaceStack`, `SurfaceTable`, `FramePlanner`, without Linux calls.
+- [ ] 4. **The three ways:** `ScreenCard`, `DirectImages`, `CpuComposer`, `GpuComposer`, the cursor. The Linux tests get `vgem`, `vkms` and the graphics libraries of the image. The old Vulkan code goes in step 8, because System draws with it until then.
 - [ ] 5. **`melody.display`** with `KeepAsync`, `CaptureAsync` and `WaitUntilQuietAsync`.
 - [ ] 6. **`melody.input`** with hot-plug, the power button and the calls for the PC.
 - [ ] 7. **`XenoAtom.Melody.Surfaces`**, then `melody.dashboard` and `melody.demo`.
@@ -317,7 +318,7 @@ while (!melody.Stopping.IsCancellationRequested)
 
 ## How it is verified
 
-**On Windows:** every row of the three ways with its reason, the order and the focus, the checks of images (size, stride, format, quota) with the existing tests of `ClientSurfaceValidator`. `AppSurface` and `PixelSwapchain` against a display that a test plays: a slow one, one that restarts, one that refuses. The drawing of the dashboard and of the cube, as today.
+**On Windows:** every row of the three ways with its reason, the order and the focus, the checks of images (size, stride, format, quota) with the cases that the tests of `ClientSurfaceValidator` had. `AppSurface` and `PixelSwapchain` against a display that a test plays: a slow one, one that restarts, one that refuses. The drawing of the dashboard and of the cube, as today.
 
 **On Melody's kernel**, with `vgem` and `vkms`, reading the screen back through its writeback connector:
 
