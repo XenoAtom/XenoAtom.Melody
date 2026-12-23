@@ -191,7 +191,7 @@ public sealed class DevlinkTests : VmTest
             }
             else
             {
-                await using var tls = new SslStream(stream);
+                var tls = new SslStream(stream); // The end of the client closes it. On macOS, disposing it can end the process: see MacOSTlsStream.
                 await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
                 {
                     TargetHost = "somebody",

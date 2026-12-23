@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
@@ -66,6 +67,9 @@ namespace XenoAtom.Melody.Tests
             }
         }
 
+        // The code of Melody never calls it, so LinuxSyscallId does not have it.
+        private static int MknodAt => RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? 33 : 259;
+
         private static string Print(string text)
         {
             Console.Error.WriteLine(text);
@@ -93,7 +97,7 @@ namespace XenoAtom.Melody.Tests
             "connect-loopback" => Connect(2, 1, [.. Address(2, int.Parse(args[0]))[..4], 127, 0, 0, 1, .. new byte[8]]),
             "keep-connection" => KeepConnection(args[0], int.Parse(args[1])),
             "make-socket" => MakeSocket(args[0]),
-            "make-pipe" => WithPath(args[0], static path => LinuxSyscall.RawSyscall4(259 /* mknodat on x86-64 */, -100, path, 0x11B0 /* a named pipe, 0660 */, 0)),
+            "make-pipe" => WithPath(args[0], static path => LinuxSyscall.RawSyscall4(MknodAt, -100, path, 0x11B0 /* a named pipe, 0660 */, 0)),
             "connect-unix" => Connect(1, int.Parse(args[0]), UnixAddress(args[1])),
             "send-unix" => SendTo(UnixAddress(args[0])),
             "set-time" => SetTime(),
@@ -108,7 +112,7 @@ namespace XenoAtom.Melody.Tests
             "available-memory" => GC.GetGCMemoryInfo().TotalAvailableMemoryBytes.ToString(),
             "chown" => WithPath(args[0], path => LinuxSyscall.Syscall5(LinuxSyscallId.FchownAt, -100, path, 0, int.Parse(args[1]), 0x100 /* AT_SYMLINK_NOFOLLOW */)),
             "chmod" => WithPath(args[0], path => LinuxSyscall.Syscall3(LinuxSyscallId.FchmodAt, -100, path, Convert.ToInt32(args[1], 8))),
-            "make-device" => WithPath(args[0], static path => LinuxSyscall.RawSyscall4(259 /* mknodat on x86-64 */, -100, path, 0x21B0 /* a character device, 0660 */, 0x103 /* null */)),
+            "make-device" => WithPath(args[0], static path => LinuxSyscall.RawSyscall4(MknodAt, -100, path, 0x21B0 /* a character device, 0660 */, 0x103 /* null */)),
             "link" => WithPath(args[0], target => WithPathRaw(args[1], path => LinuxSyscall.Syscall3(LinuxSyscallId.SymlinkAt, target, -100, path))),
             "delete" => WithPath(args[0], static path => LinuxSyscall.Syscall3(LinuxSyscallId.UnlinkAt, -100, path, 0)),
             "delete-directory" => WithPath(args[0], static path => LinuxSyscall.Syscall3(LinuxSyscallId.UnlinkAt, -100, path, 0x200 /* AT_REMOVEDIR */)),

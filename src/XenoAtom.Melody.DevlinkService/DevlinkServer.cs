@@ -149,7 +149,7 @@ internal sealed class DevlinkServer
     private SslServerAuthenticationOptions CreateTlsOptions(BaseConnectionContext connection) => new()
     {
         ServerCertificateContext = _certificateContext,
-        EnabledSslProtocols = SslProtocols.Tls13,
+        EnabledSslProtocols = _settings.Protocol,
         ClientCertificateRequired = true,
         // A connection that resumes an earlier one would not show its certificate.
         AllowTlsResume = false,

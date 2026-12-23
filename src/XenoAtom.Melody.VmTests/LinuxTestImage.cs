@@ -49,7 +49,7 @@ internal static class LinuxTestImage
         mount -t tmpfs tmpfs /run; mount -t tmpfs tmpfs /tmp
         mount -t cgroup2 cgroup2 /sys/fs/cgroup; mount -t tracefs tracefs /sys/kernel/tracing
         modprobe efivarfs; mount -t efivarfs efivarfs /sys/firmware/efi/efivars
-        modprobe lpc_ich; modprobe iTCO_wdt; modprobe veth
+        modprobe lpc_ich; modprobe iTCO_wdt; modprobe i6300esb; modprobe veth
         echo "melody-tests: stop_on_reboot=$(cat /sys/module/watchdog/parameters/stop_on_reboot)"
         echo "melody-tests: sig_enforce=$(cat /sys/module/module/parameters/sig_enforce)"
         dmesg -n 1 # Only a panic. Other messages would split the lines of the results.
@@ -100,7 +100,7 @@ internal static class LinuxTestImage
         var cache = new ArtifactCache(options.CacheDirectory, offline: false, http);
 
         var builder = new InitramfsBuilder(new UnixInMemoryFileSystem(), initializeSkeleton: true);
-        var architecture = manifest.Alpine.Architectures["x86_64"];
+        var architecture = manifest.Alpine.Architectures[VmRun.Architecture == TargetArchitecture.X64 ? "x86_64" : "aarch64"];
         foreach (var package in architecture.Packages.Where(static package => IsNeeded(package.Name)).Concat(architecture.OptionalPackages!["linux-tests"]))
         {
             await using var stream = File.OpenRead(await cache.EnsureArtifactAsync(package.Url, package.Sha256, null, cancellationToken));
@@ -126,7 +126,7 @@ internal static class LinuxTestImage
             if (!builder.FileSystem.TryGetEntry(path, out _)) builder.FileSystem.CreateSymbolicLink(path, "/bin/busybox", createIntermediateDirectories: true);
         }
 
-        var sdk = manifest.DotNetSdk[NativeAotCrossBuilder.GetLinuxMuslRid(TargetArchitecture.X64)];
+        var sdk = manifest.DotNetSdk[NativeAotCrossBuilder.GetLinuxMuslRid(VmRun.Architecture)];
         AddSdk(builder.FileSystem, await cache.EnsureArtifactAsync(sdk.Url, sdk.Sha256, sdk.Sha512, cancellationToken));
 
         foreach (var project in Projects) AddProject(builder, project);
@@ -180,9 +180,15 @@ internal static class LinuxTestImage
         {
             var path = Path.GetRelativePath(output, file).Replace('\\', '/');
             if (path.EndsWith(".exe", StringComparison.Ordinal) || path.EndsWith(".resources.dll", StringComparison.Ordinal)) continue;
-            if (path.StartsWith("runtimes/", StringComparison.Ordinal) && path.Split('/')[1] is not ("linux" or "linux-x64" or "linux-musl-x64" or "unix")) continue;
+            if (path.StartsWith("runtimes/", StringComparison.Ordinal) && !IsRuntimeOfTheMachine(path.Split('/')[1])) continue;
             builder.AddOrReplaceFile($"/tests/{project}/{path}", File.ReadAllBytes(file), Mode0644);
         }
+    }
+
+    private static bool IsRuntimeOfTheMachine(string rid)
+    {
+        var architecture = VmRun.Architecture == TargetArchitecture.X64 ? "x64" : "arm64";
+        return rid is "linux" or "unix" || rid == $"linux-{architecture}" || rid == $"linux-musl-{architecture}";
     }
 
     private static byte[] ReadFile(UnixInMemoryFileSystem fileSystem, string path)

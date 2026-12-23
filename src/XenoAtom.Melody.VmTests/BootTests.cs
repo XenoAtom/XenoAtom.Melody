@@ -212,7 +212,7 @@ public sealed partial class BootTests : VmTest
         CollectionAssert.AreEqual(new[] { new BootSetting("sample.clock", "text", "good morning") }, config.Settings.ToArray());
     }
 
-    [GeneratedRegex("Command line: (.*)")]
+    [GeneratedRegex("ommand line: (.*)")] // "Command line" on x64, "Kernel command line" on Arm.
     private static partial Regex CommandLine();
 
     [GeneratedRegex("Confirmed active generation '([^']+)'")]

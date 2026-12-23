@@ -20,8 +20,9 @@ public sealed class LogStoreTests
     [AssemblyInitialize]
     public static void Initialize(TestContext context)
     {
-        // Windows has a SQLite library of its own.
+        // Windows and macOS have a SQLite library of their own.
         if (OperatingSystem.IsWindows()) Database.LibraryName = "winsqlite3.dll";
+        else if (OperatingSystem.IsMacOS()) Database.LibraryName = "/usr/lib/libsqlite3.dylib";
     }
 
     [TestCleanup]

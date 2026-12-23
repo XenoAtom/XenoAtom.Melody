@@ -256,7 +256,7 @@ public sealed class QemuProfileOptions
     public bool HasSerialPort { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the name of a VGA card in QEMU instead of <c>virtio-gpu</c>, such as <c>VGA</c>. The firmware sets up a screen on it that the kernel can use without a driver for the card, as on
+    /// Gets or sets the name of a VGA card in QEMU (on Arm, it is always <c>ramfb</c>) instead of <c>virtio-gpu</c>, such as <c>VGA</c>. The firmware sets up a screen on it that the kernel can use without a driver for the card, as on
     /// a real PC. It has no Venus, and the size of the screen is that of the firmware.
     /// </summary>
     public string? VgaCard { get; set; }
@@ -391,6 +391,14 @@ public sealed class QemuProfileOptions
 
         return HostPlatform.Linux;
     }
+
+    /// <summary>
+    /// Gets the guest architecture that this computer runs without emulation. The CPU counts, also when this process is itself emulated.
+    /// </summary>
+    /// <returns><see cref="TargetArchitecture.Arm64"/> on an ARM64 computer; otherwise <see cref="TargetArchitecture.X64"/>.</returns>
+    public static TargetArchitecture DetectNativeGuestArchitecture() => GetNativeGuestArchitecture(RuntimeInformation.OSArchitecture);
+
+    internal static TargetArchitecture GetNativeGuestArchitecture(Architecture host) => host == Architecture.Arm64 ? TargetArchitecture.Arm64 : TargetArchitecture.X64;
 }
 
 /// <summary>
@@ -585,7 +593,9 @@ public static class QemuProfileBuilder
         if (!string.IsNullOrWhiteSpace(options.OsImagePath))
         {
             args.Add("-drive");
-            args.Add($"id=os0,if=none,format=raw,readonly=on,file={EscapeOptionPath(options.OsImagePath)}");
+            // On macOS, the lock of .NET on a file that it reads, for example for an update, would stop QEMU. Nobody writes this file.
+            var locking = options.HostPlatform == HostPlatform.MacOS ? "file.locking=off," : "";
+            args.Add($"id=os0,if=none,format=raw,readonly=on,{locking}file={EscapeOptionPath(options.OsImagePath)}");
             args.Add("-device");
             args.Add("virtio-blk-pci,drive=os0,serial=melody-os");
         }
@@ -614,7 +624,7 @@ public static class QemuProfileBuilder
         if (options.VgaCard is { } vgaCard)
         {
             args.Add("-device");
-            args.Add(vgaCard);
+            args.Add(options.TargetArchitecture == TargetArchitecture.Arm64 ? "ramfb" : vgaCard); // The firmware for Arm has no driver for VGA.
         }
         else if (options.HasGraphicsCard)
         {
@@ -632,6 +642,13 @@ public static class QemuProfileBuilder
         args.Add("rng-builtin,id=rng0");
         args.Add("-device");
         args.Add("virtio-rng-pci,rng=rng0");
+
+        // The machine q35 has a watchdog of its own, and virt has none.
+        if (options.TargetArchitecture == TargetArchitecture.Arm64)
+        {
+            args.Add("-device");
+            args.Add("i6300esb");
+        }
 
         if (options.PairingFilePath is not null)
         {

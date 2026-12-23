@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Builder.Dev;
@@ -52,7 +53,7 @@ public sealed class DevLaunchTests
             "-kernel", image.KernelPath,
             "-initrd", image.InitramfsPath,
             "-append", ValueOf(plan, "-append"),
-            "-drive", $"id=os0,if=none,format=raw,readonly=on,file={image.OsImagePath}",
+            "-drive", $"id=os0,if=none,format=raw,readonly=on,{(OperatingSystem.IsMacOS() ? "file.locking=off," : "")}file={image.OsImagePath}",
             "-device", "virtio-blk-pci,drive=os0,serial=melody-os",
             "-drive", $"id=disk0,if=none,format=raw,file={options.DiskImagePath}",
             "-device", "virtio-blk-pci,drive=disk0",
@@ -66,6 +67,37 @@ public sealed class DevLaunchTests
         ];
         CollectionAssert.AreEqual(expected, plan.Arguments.Take(expected.Length).ToArray());
     });
+
+    // Without the firmware, an Arm machine has no clock and no power button.
+    [TestMethod]
+    public void PrepareLaunch_DirectBootOfArm_StartsThroughTheFirmware() => WithImage((options, image) =>
+    {
+        var share = Directory.CreateDirectory(Path.Combine(options.OutputDirectory, "share")).FullName;
+        foreach (var name in new[] { "edk2-aarch64-code.fd", "edk2-aarch64-vars.fd" })
+        {
+            using var file = File.Create(Path.Combine(share, name));
+            file.SetLength(64L << 20);
+        }
+        options.TargetArchitecture = TargetArchitecture.Arm64;
+
+        var launch = Prepare(options, image);
+
+        Assert.AreEqual(new QemuUefiFirmware(Path.Combine(share, "edk2-aarch64-code.fd"), Path.Combine(share, "edk2-aarch64-vars.fd")), launch.Firmware);
+        string[] flash = [.. launch.Plan.Arguments.Where(static argument => argument.StartsWith("if=pflash,", StringComparison.Ordinal))];
+        Assert.HasCount(2, flash);
+        StringAssert.Contains(flash[0], "readonly=on");
+        StringAssert.Contains(flash[0], "edk2-aarch64-code.fd");
+        StringAssert.Contains(flash[1], "uefi-vars.fd"); // The copy of this VM, not the template.
+        Assert.AreEqual(image.KernelPath, ValueOf(launch.Plan, "-kernel"));
+        StringAssert.Contains(ValueOf(launch.Plan, "-append"), "console=ttyAMA0");
+        Assert.Contains("i6300esb", launch.Plan.Arguments); // Its watchdog.
+    });
+
+    [TestMethod]
+    [DataRow(Architecture.Arm64, TargetArchitecture.Arm64)]
+    [DataRow(Architecture.X64, TargetArchitecture.X64)]
+    public void NativeGuestArchitecture_IsThatOfTheComputer(Architecture host, TargetArchitecture guest)
+        => Assert.AreEqual(guest, QemuProfileOptions.GetNativeGuestArchitecture(host));
 
     [TestMethod]
     public void PrepareLaunch_ExtraKernelArgumentsAreLast() => WithImage((options, image) =>

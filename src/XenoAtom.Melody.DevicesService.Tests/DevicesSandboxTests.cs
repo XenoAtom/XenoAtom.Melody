@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using XenoAtom.Melody.Services.Tests;
 
 namespace XenoAtom.Melody.DevicesService.Tests;
@@ -14,8 +15,10 @@ public sealed class DevicesSandboxTests
 {
     private const string Ready = "devices.ready True";
 
-    /// <summary>The driver of the SMBus controller, which each PC of QEMU has. Nothing else needs it here.</summary>
-    private const string BusDriver = "i2c_i801";
+    /// <summary>A driver of a device that the machine of QEMU has, and that nothing else needs here: the SMBus controller of a PC, or the watchdog of an Arm machine.</summary>
+    private static readonly (string Module, string File, string Device, string Name) s_driver = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+        ? ("i6300esb", "i6300esb.ko.gz", "pci:8086:25ab", "i6300ESB timer")
+        : ("i2c_i801", "i2c-i801.ko.gz", "pci:8086:2930", "i801_smbus");
 
     private static readonly TimeSpan s_timeout = TimeSpan.FromSeconds(20);
 
@@ -30,23 +33,23 @@ public sealed class DevicesSandboxTests
     public async Task Drivers_AreLoadedOnlyWithTheirSignature()
     {
         using var machine = new SandboxMachine();
-        string driver = SandboxMachine.Shell("find /lib/modules -name 'i2c-i801.ko.gz'");
-        SandboxMachine.Shell($"rmmod {BusDriver} 2>/dev/null; cp {driver} /tmp/signed.ko.gz && gzip -dc {driver} > /tmp/signed.ko && head -c $(($(stat -c %s /tmp/signed.ko) - 600)) /tmp/signed.ko | gzip > {driver}");
+        string driver = SandboxMachine.Shell($"find /lib/modules -name '{s_driver.File}'");
+        SandboxMachine.Shell($"rmmod {s_driver.Module} 2>/dev/null; cp {driver} /tmp/signed.ko.gz && gzip -dc {driver} > /tmp/signed.ko && head -c $(($(stat -c %s /tmp/signed.ko) - 600)) /tmp/signed.ko | gzip > {driver}");
         try
         {
             await using (SandboxedService service = await StartAsync(machine))
             {
-                Assert.IsFalse(Directory.Exists($"/sys/module/{BusDriver}"), "The kernel must refuse a module without a signature.");
+                Assert.IsFalse(Directory.Exists($"/sys/module/{s_driver.Module}"), "The kernel must refuse a module without a signature.");
                 Assert.IsNotEmpty(await ReadAsync(await OpenAsync(service), "pci"));
             }
 
             SandboxMachine.Shell($"cp /tmp/signed.ko.gz {driver}");
             await using (SandboxedService service = await StartAsync(machine))
             {
-                Assert.IsTrue(Directory.Exists($"/sys/module/{BusDriver}"));
+                Assert.IsTrue(Directory.Exists($"/sys/module/{s_driver.Module}"));
                 DeviceEntry[] devices = await ReadAsync(await OpenAsync(service), "pci");
                 foreach (DeviceEntry device in devices) TestContext.WriteLine(device.ToString());
-                Assert.AreEqual("i801_smbus", devices.Single(static device => device.Id == "pci:8086:2930").Driver);
+                Assert.AreEqual(s_driver.Name, devices.Single(static device => device.Id == s_driver.Device).Driver);
             }
         }
         finally

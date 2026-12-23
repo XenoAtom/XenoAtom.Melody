@@ -290,20 +290,21 @@ public sealed class QemuProfileBuilderTests
     }
 
     [TestMethod]
-    [DataRow(QemuGpuMode.Software)]
-    [DataRow(QemuGpuMode.Venus)]
-    public void Build_WithAVgaCard_HasNoOtherGraphicsCard(QemuGpuMode gpuMode)
+    [DataRow(TargetArchitecture.X64, QemuGpuMode.Software, "VGA")]
+    [DataRow(TargetArchitecture.X64, QemuGpuMode.Venus, "VGA")]
+    [DataRow(TargetArchitecture.Arm64, QemuGpuMode.Software, "ramfb")]
+    public void Build_WithAVgaCard_HasNoOtherGraphicsCard(TargetArchitecture architecture, QemuGpuMode gpuMode, string card)
     {
         QemuLaunchPlan plan = QemuProfileBuilder.Build(new QemuProfileOptions
         {
-            TargetArchitecture = TargetArchitecture.X64,
+            TargetArchitecture = architecture,
             HostPlatform = HostPlatform.Windows,
             HostArchitecture = Architecture.X64,
             GpuMode = gpuMode,
             VgaCard = "VGA",
             VmStateDirectory = Path.Combine(Path.GetTempPath(), "melody-test-vm-vga"),
         });
-        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", "VGA"));
+        Assert.IsTrue(ContainsPair(plan.Arguments, "-device", card));
         Assert.DoesNotContain(static argument => argument.StartsWith("virtio-gpu", StringComparison.Ordinal), plan.Arguments);
     }
 

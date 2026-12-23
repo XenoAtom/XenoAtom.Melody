@@ -4,6 +4,7 @@
 
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using XenoAtom.Linux;
 using XenoAtom.Linux.IO;
@@ -21,6 +22,9 @@ internal sealed record DevlinkSettings(PairingFile? Pairing, IPEndPoint? EndPoin
 {
     /// <summary>Reads the settings of the machine. A test has a pairing and an address of its own, because a PC has no such descriptor. The check of the keys is the same.</summary>
     internal static Func<ServiceContext, DevlinkSettings> Read { get; set; } = ReadMachine;
+
+    /// <summary>Gets the only version of TLS. A test on macOS changes it, because .NET has no server for TLS 1.3 there.</summary>
+    internal SslProtocols Protocol { get; init; } = SslProtocols.Tls13;
 
     /// <summary>Gets what makes a socket of a descriptor of System, for a tunnel. It owns the descriptor.</summary>
     internal Func<OwnedFd, Socket> OpenSocket { get; init; } = static descriptor => new Socket(new SafeSocketHandle(descriptor.Detach(), ownsHandle: true));

@@ -102,8 +102,11 @@ public static class Program
         const string _ = "";
         var lockPath = FindDefaultLockPath();
         var cacheDir = Path.Combine(Path.GetDirectoryName(lockPath) ?? Directory.GetCurrentDirectory(), ".melody-cache");
-        var arch = "x86_64";
-        void SetArchitecture(string? value) => arch = ParseTargetArchitecture(value ?? "") == TargetArchitecture.X64 ? "x86_64" : "aarch64";
+        // A VM of another architecture than this computer is emulated, which is many times slower. An image for a USB drive is for another
+        // computer, most likely a PC.
+        var arch = GetAlpineArchitecture(QemuProfileOptions.DetectNativeGuestArchitecture());
+        var usbArch = "x86_64";
+        void SetArchitecture(string? value) => arch = usbArch = GetAlpineArchitecture(ParseTargetArchitecture(value ?? ""));
         var offline = false;
 
         // lock options
@@ -203,7 +206,7 @@ public static class Program
             "Global options:",
             { "lock=", "Path to substrate.lock.json {PATH}", v => lockPath = v },
             { "cache=", "Path to artifact cache directory {DIR}", v => cacheDir = v },
-            { "arch=", "Target Alpine architecture: x86_64 or aarch64 {ARCH}", (string? v) => SetArchitecture(v) },
+            { "arch=", "Target Alpine architecture: x86_64 or aarch64 (default: that of this computer, and x86_64 for usb) {ARCH}", (string? v) => SetArchitecture(v) },
             { "offline", "Forbid all network access; fail cleanly on cache misses", v => offline = v is not null },
             new HelpOption(),
             _,
@@ -212,7 +215,7 @@ public static class Program
             {
                 new CommandUsage(),
                 _,
-                { "arch=", "Target Alpine architecture: x86_64 or aarch64 {ARCH}", (string? v) => SetArchitecture(v) },
+                { "arch=", "Target Alpine architecture: x86_64 or aarch64 (default: that of this computer) {ARCH}", (string? v) => SetArchitecture(v) },
                 { "out=", "Output directory for built dev artifacts (defaults to out/dev-<arch>) {DIR}", v => devOutDir = v },
                 { "flavor=", "Kernel flavor (linux-lts or linux-virt) {FLAVOR}", v => kernelFlavor = v },
                 { "features=", "Comma-separated mkinitfs feature list overriding lockfile features {LIST}", v => featuresCsv = v },
@@ -306,7 +309,7 @@ public static class Program
             {
                 new CommandUsage(),
                 _,
-                { "arch=", "Target Alpine architecture: x86_64 or aarch64 {ARCH}", (string? v) => SetArchitecture(v) },
+                { "arch=", "Target Alpine architecture: x86_64 (default) or aarch64 {ARCH}", (string? v) => SetArchitecture(v) },
                 { "out=", "Output directory for built USB artifacts (defaults to out/usb-<arch>) {DIR}", v => usbOutDir = v },
                 { "disk=", "Output path for the raw flashable USB .img (defaults to <out>/melody-usb-<arch>.img, or <out>/melody-<name>.img with --pairing) {PATH}", v => usbDiskPath = v },
                 { "pairing=", "Build a development image for the machine of this pairing file, which its PC can reach. 'melody usb' creates the pairing and uses this option. The .img contains the private key of the machine {PATH}", v => usbPairingPath = v },
@@ -332,7 +335,7 @@ public static class Program
                 new HelpOption(),
                 async (ctx, _) =>
                 {
-                    var targetArch = ParseTargetArchitecture(arch);
+                    var targetArch = ParseTargetArchitecture(usbArch);
                     if (usbStateless && usbDiskSizeMiB.HasValue)
                         throw new ArgumentException("--disk-size cannot be combined with --stateless.");
                     if (usbNoBuild && !usbTestQemu)
@@ -346,7 +349,7 @@ public static class Program
                     var pairing = usbPairingPath is null ? null : PairingFile.Parse(await File.ReadAllBytesAsync(usbPairingPath, cancellationToken).ConfigureAwait(false));
 
                     var repoRoot = Path.GetDirectoryName(Path.GetFullPath(lockPath)) ?? Directory.GetCurrentDirectory();
-                    var resolvedOut = usbOutDir ?? Path.Combine(repoRoot, "out", $"usb-{arch}");
+                    var resolvedOut = usbOutDir ?? Path.Combine(repoRoot, "out", $"usb-{usbArch}");
                     var accel = ParseAccelerator(runAccel);
                     var features = !string.IsNullOrWhiteSpace(featuresCsv)
                         ? featuresCsv.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -357,7 +360,7 @@ public static class Program
                         LockPath = lockPath,
                         CacheDirectory = cacheDir,
                         OutputDirectory = resolvedOut,
-                        OutputDiskFileName = pairing is null ? $"melody-usb-{arch}.img" : $"melody-{pairing.Name}.img",
+                        OutputDiskFileName = pairing is null ? $"melody-usb-{usbArch}.img" : $"melody-{pairing.Name}.img",
                         TargetArchitecture = targetArch,
                         KernelFlavor = kernelFlavor,
                         Features = features,
@@ -410,7 +413,7 @@ public static class Program
                         ctx.Out.WriteLine($"  - Linux:   sudo dd if=\"{imgPath}\" of=/dev/sdX bs=4M status=progress conv=fsync");
                         ctx.Out.WriteLine($"  - macOS:   sudo dd if=\"{imgPath}\" of=/dev/rdiskN bs=4m");
                         ctx.Out.WriteLine("  - Firmware: Boot via UEFI (disable Secure Boot; no CSM/Legacy BIOS needed).");
-                        ctx.Out.WriteLine($"  - Test in QEMU USB: melody-builder usb --arch {arch} --out \"{resolvedOut}\" --no-build --test-qemu");
+                        ctx.Out.WriteLine($"  - Test in QEMU USB: melody-builder usb --arch {usbArch} --out \"{resolvedOut}\" --no-build --test-qemu");
                     }
 
                     return exitCode;
@@ -420,7 +423,7 @@ public static class Program
             {
                 new CommandUsage(),
                 _,
-                { "arch=", "Target Alpine architecture: x86_64 or aarch64 {ARCH}", (string? v) => SetArchitecture(v) },
+                { "arch=", "Target Alpine architecture: x86_64 or aarch64 (default: that of this computer) {ARCH}", (string? v) => SetArchitecture(v) },
                 { "out=", "Output directory for bin/gen-<id>/ and shared/XenoAtom.Melody.App/<version>/ (defaults to out/generation-<arch>) {DIR}", v => generationOutDir = v },
                 { "image-project=", developmentImageProjectHelp, v => imageProject = v },
                 new HelpOption(),
@@ -898,6 +901,8 @@ public static class Program
 
         return app;
     }
+
+    private static string GetAlpineArchitecture(TargetArchitecture architecture) => architecture == TargetArchitecture.X64 ? "x86_64" : "aarch64";
 
     private static TargetArchitecture ParseTargetArchitecture(string arch) => arch.ToLowerInvariant() switch
     {

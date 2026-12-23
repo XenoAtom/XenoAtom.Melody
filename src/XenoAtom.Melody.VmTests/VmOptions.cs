@@ -13,6 +13,7 @@ public enum VmFirmware
 {
     /// <summary>
     /// QEMU starts the kernel of <see cref="VmOptions.Image"/>, and shows the read-only image as another disk. This is 2 seconds faster.
+    /// An Arm machine always starts through the firmware, as with <see cref="DirectWithVariables"/>.
     /// </summary>
     Direct,
 

@@ -316,7 +316,7 @@ public static class NativeAotCrossBuilder
         logger.Info($"Compiling cached NativeAOT Zig linker wrapper ({hostRid} -> {archTag})...");
         await RunProcessAsync(
             zigExecutablePath,
-            ["cc", "-O2", "-o", wrapperExe, cSourcePath],
+            GetWrapperCompileArguments(hostRid, cSourcePath, wrapperExe),
             wrapperDir,
             env: null,
             cancellationToken).ConfigureAwait(false);
@@ -332,6 +332,22 @@ public static class NativeAotCrossBuilder
 
         await File.WriteAllTextAsync(stampPath, sourceHash, Encoding.ASCII, cancellationToken).ConfigureAwait(false);
         return wrapperExe;
+    }
+
+    /// <summary>
+    /// Gets the arguments of <c>zig</c> that compile the linker wrapper for the host.
+    /// </summary>
+    internal static IReadOnlyList<string> GetWrapperCompileArguments(string hostRid, string sourcePath, string outputPath)
+    {
+        // Without a target, Zig links with the SDK of Xcode. The libSystem.tbd of recent ones lists arm64e but not arm64, so that Zig 0.14
+        // finds no symbol of libc in it. With a target, Zig links with the libSystem.tbd that it comes with.
+        string[] target = hostRid switch
+        {
+            "osx-arm64" => ["-target", "aarch64-macos"],
+            "osx-x64" => ["-target", "x86_64-macos"],
+            _ => [],
+        };
+        return ["cc", .. target, "-O2", "-o", outputPath, sourcePath];
     }
 
     internal static string ResolveDotNetExecutable()

@@ -10,7 +10,7 @@ Tracks V1 architecture decisions, what has been **resolved and implemented**, an
 | :--- | :--- | :--- | :--- |
 | **[Q1](#q1-initial-feed-and-kernel-flavor)** | Primary substrate & kernel | **Implemented** | Alpine Linux `v3.25` (`musl 1.2.6`, `linux-lts` / `linux-virt` `7.3.10-r0`, `Mesa 26.3.2`, `Vulkan 1.4.360`) pinned in `substrate.lock.json` for `x86_64` & `aarch64`; alternate `glibc` smoke test deferred |
 | **[Q2](#q2-prebuilt-os-shared-framework-and-optional-self-hosting)** | Prebuilt OS, shared framework & apps | **Implemented** | Production split boot (~8 MiB `initramfs.cpio.zst` + pure-C# demand-paged `melody-os.erofs`, the read-only root after early boot) starts PID 1 in `< 1 s` and boots prebuilt OS assemblies using content-addressed `/usr/dotnet/shared/XenoAtom.Melody.App/0.1.0-g<hash8>` over `Microsoft.NETCore.App`, SHA-256 verified via `generation-manifest.json`, all started from the read-only image; services and apps ship `.dll` + `service.json` + `.runtimeconfig.json` + trimmed `.deps.json` with zero OS DLL duplication; opt-in `melody.mode=selfhost` remains available |
-| **[Q3](#q3-nativeaot-seed-on-windowsmacos)** | NativeAOT `/init` on Win/Linux/macOS | **Implemented** | `NativeAotCrossBuilder` cross-builds dynamic musl PIE `/init` directly from Windows, Linux, or macOS using cached Zig `0.14.0` + Alpine `musl`/`libgcc` APKs (zero WSL/Docker); verified live on Windows & Linux |
+| **[Q3](#q3-nativeaot-seed-on-windowsmacos)** | NativeAOT `/init` on Win/Linux/macOS | **Implemented** | `NativeAotCrossBuilder` cross-builds dynamic musl PIE `/init` directly from Windows, Linux, or macOS using cached Zig `0.14.0` + Alpine `musl`/`libgcc` APKs (zero WSL/Docker); verified live on Windows, Linux & macOS |
 | **[Q4](#q4-pid-1-and-stage-2-hosting)** | PID 1 & Stage 2 hosting | **Implemented** | Permanent NativeAOT PID 1 (`XenoAtom.Melody.Bootstrap`) supervises Stage 2 CoreCLR (`XenoAtom.Melody.System`), reaps orphans, manages atomic generations and starts the [rescue mode](02-boot-and-self-hosting.md#setup-and-rescue-mode) |
 | **[Q5](#q5-persistent-storage-with-a-managed-builder)** | Durable V1 filesystem | **Implemented** | Pure-C# GPT partitioning (`GptDiskFormatter`, `BlockDeviceDiscovery`, `LinuxBlockDevice` ioctls) + pinned Alpine `v3.25` `mke2fs` (`e2fsprogs`) & `mkfs.fat` (`dosfstools`) started by the service [`melody.storage`](02-boot-and-self-hosting.md#preparing-a-disk) without a shell; `melody.install=<disk>` or `auto` chooses the disk, and `melody-builder dev --persistent` creates one |
 | **[Q6](#q6-prebuilt-modules-and-discovery)** | Prebuilt modules & PnP | **Implemented** | `InitramfsFeatureCatalog` + `KernelModulePlanner` pack compressed `.ko.*` + filtered `modules.{dep,alias,softdep,builtin,order}`; `DeviceManager`, in PID 1 and then in the [devices service](02-boot-and-self-hosting.md#devices-service), performs coldplug + live `NETLINK_KOBJECT_UEVENT` hotplug and least-privilege `/dev` policy; `ModuleLoader` tries `MODULE_INIT_COMPRESSED_FILE` with pooled `memfd` `.ko.gz` fallback |
@@ -27,7 +27,7 @@ Tracks V1 architecture decisions, what has been **resolved and implemented**, an
 
 ## Q1. Initial Feed and Kernel Flavor
 
-- **Status:** Implemented (`x86_64` verified live; `aarch64` locked; alternate `glibc` smoke test deferred).
+- **Status:** Implemented (`x86_64` and `aarch64` verified live; alternate `glibc` smoke test deferred).
 - **Implementation:** Pinned Alpine Linux `v3.25` (`substrate.lock.json`) with stock `musl 1.2.6`, `linux-lts` (default) and `linux-virt` `7.3.10-r0`, `Mesa 26.3.2`, `LLVM 23.1.6`, and `Vulkan Loader 1.4.360` for `x86_64` and `aarch64`. `SubstrateLockManager.UpdateAsync` re-resolves transitive closures from root packages cleanly across Alpine branch upgrades.
 
 ## Q2. Prebuilt OS, Shared Framework, and Optional Self-Hosting
@@ -41,8 +41,8 @@ Tracks V1 architecture decisions, what has been **resolved and implemented**, an
 ## Q3. NativeAOT Seed on Windows/macOS
 
 - **Status:** Implemented (Windows, Linux, and macOS).
-- **Implementation:** `NativeAotCrossBuilder` extracts `ld-musl-<arch>.so.1` and `libgcc_s.so.1` from the cached Alpine `.apk` files and compiles a host-native Zig linker wrapper (`melody-zig-cc-<arch>`), cross-publishing a ~5.5 MiB dynamically linked musl PIE `/init` directly from Windows, Linux, or macOS without WSL or Docker. Verified end-to-end on both Windows and Linux hosts.
-- **Remaining:** Live `aarch64` cross-link + QEMU boot test; optional Linux-CI pinned release seed artifacts.
+- **Implementation:** `NativeAotCrossBuilder` extracts `ld-musl-<arch>.so.1` and `libgcc_s.so.1` from the cached Alpine `.apk` files and compiles a host-native Zig linker wrapper (`melody-zig-cc-<arch>`), cross-publishing a ~5.5 MiB dynamically linked musl PIE `/init` directly from Windows, Linux, or macOS without WSL or Docker. Verified end-to-end on Windows and Linux hosts for `x86_64`, and on macOS for `aarch64`, which boots there in QEMU with HVF.
+- **Remaining:** Optional Linux-CI pinned release seed artifacts.
 
 ## Q4. PID 1 and Stage 2 Hosting
 

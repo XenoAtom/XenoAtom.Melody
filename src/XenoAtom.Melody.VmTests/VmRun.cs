@@ -47,6 +47,11 @@ internal sealed class VmRun
     public static Logger Log { get; } = LogManager.GetLogger("VmTests");
 
     /// <summary>
+    /// Gets the architecture of the machines. It is that of this computer, because the emulation of another one is too slow for the tests.
+    /// </summary>
+    public static TargetArchitecture Architecture { get; } = QemuProfileOptions.DetectNativeGuestArchitecture();
+
+    /// <summary>
     /// Gets the folder of the checkout.
     /// </summary>
     public string RepositoryRoot { get; }
@@ -78,7 +83,7 @@ internal sealed class VmRun
     public static string? WhyUnavailable()
     {
         if (Environment.GetEnvironmentVariable("MELODY_VM_TESTS") == "0") return "MELODY_VM_TESTS=0 turns off the tests that start a virtual machine.";
-        return QemuProfileBuilder.FindQemuExecutable(TargetArchitecture.X64) is null ? "QEMU (qemu-system-x86_64) is not installed." : null;
+        return QemuProfileBuilder.FindQemuExecutable(Architecture) is null ? $"QEMU ({(Architecture == TargetArchitecture.X64 ? "qemu-system-x86_64" : "qemu-system-aarch64")}) is not installed." : null;
     }
 
     /// <summary>
@@ -91,6 +96,7 @@ internal sealed class VmRun
         LockPath = Path.Combine(RepositoryRoot, "substrate.lock.json"),
         CacheDirectory = Path.Combine(RepositoryRoot, ".melody-cache"),
         OutputDirectory = imageFolder,
+        TargetArchitecture = Architecture,
         ArtifactsDirectory = Path.Combine(Folder, "artifacts"),
         Headless = true,
         AutoInstallQemu = false,

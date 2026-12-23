@@ -41,6 +41,9 @@ internal sealed partial class DeploymentManager : IDeploy
     /// <summary>The time for the log and for the crash reports. Without them, the result of the deployment still counts.</summary>
     private static readonly TimeSpan s_questionTimeout = TimeSpan.FromSeconds(3);
 
+    /// <summary>The answer to a removal passes the service that it stops, when this is one of <see cref="s_doors"/>. This is the time for it.</summary>
+    internal static readonly TimeSpan AnswerTime = TimeSpan.FromMilliseconds(200);
+
     /// <summary>Without one of these services, no PC reaches the machine.</summary>
     private static readonly string[] s_doors = ["melody.network", "melody.devlink"];
 
@@ -116,7 +119,11 @@ internal sealed partial class DeploymentManager : IDeploy
         ThrowIfBusy();
         ThrowIfNotDeployed(service);
         Deployment deployment = Begin(DeploymentKind.Service, service, ServiceCaller.Current.Component);
-        _ = RunAsync(deployment, () => RemoveServiceAsync(deployment));
+        _ = RunAsync(deployment, async () =>
+        {
+            if (s_doors.Contains(service)) await Task.Delay(AnswerTime, _time);
+            return await RemoveServiceAsync(deployment);
+        });
         return Task.FromResult(deployment.Number);
     }
 

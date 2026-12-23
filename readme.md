@@ -63,7 +63,7 @@ Useful flags:
 - `--network none|pc|full` — what the VM reaches: nothing (no network card), only the PC reaches the VM, or everything that the PC reaches (`full`, default). See [Network of a VM](doc/01-design/06-build-qemu-and-mcp.md#network-of-a-vm)
 - `--name <name>` — the name of the VM for the command `melody`, which reaches it without any setup (default `melody-vm`). See [The VM of `dev`](doc/01-design/06-build-qemu-and-mcp.md#the-vm-of-dev-and-the-command-melody)
 - `--headless` — run without a GUI window (also auto-enabled on Linux when `DISPLAY`/`WAYLAND_DISPLAY` are unset)
-- `--arch aarch64` — target ARM64 instead of `x86_64`
+- `--arch x86_64|aarch64` — the architecture of the VM. The default is that of your computer, which runs it at full speed: `aarch64` on a Mac with Apple Silicon. The other one is emulated, many times slower
 
 For a build-only image, run `dev --uefi --persistent --no-run`, then `dev --uefi --no-build` to start it. To start a **real machine from a USB stick**, build the content of the stick:
 

@@ -5,6 +5,7 @@
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using XenoAtom.JsonRpc;
+using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Contracts;
 
 namespace XenoAtom.Melody.VmTests;
@@ -123,21 +124,22 @@ public sealed partial class RescueTests : VmTest
         Assert.DoesNotContain("Starting the rescue mode", again.Console.Text);
     }
 
-    // The firmware of this machine keeps nothing, so only the disk knows how the boots before have ended.
+    // The firmware of an x64 machine keeps nothing with this start, so only the disk knows how the boots before have ended. That of an Arm machine also keeps the log of a panic.
     [TestMethod]
     [DataRow("melody.test_crash=hang melody.watchdog_sec=5", "Stopping PID 1 as melody.test_crash=hang asks.")]
     [DataRow("melody.test_crash=managed panic=1", "Kernel panic - not syncing: Attempted to kill init!")]
     public async Task A_machine_that_never_starts_does_not_restart_for_ever(string arguments, string end)
     {
+        var reason = VmRun.Architecture == TargetArchitecture.Arm64 && end.StartsWith("Kernel panic", StringComparison.Ordinal) ? "ended with a kernel panic" : "ended before the system worked";
         using var disk = await VmDisk.CreatePreparedAsync();
         await using var vm = await MelodyVm.StartAsync(new() { Disk = disk, KernelArguments = arguments.Split(' '), ExpectPanic = true, IsLongTest = true });
         for (var boot = 1; boot <= 4; boot++)
         {
-            if (boot == 4) await vm.Console.WaitForAsync("Starting the rescue mode: The last 3 boots ended before the system worked");
+            if (boot == 4) await vm.Console.WaitForAsync($"Starting the rescue mode: The last 3 boots {reason}");
             await vm.Console.WaitForAsync(end);
         }
 
-        await vm.Console.WaitForAsync("Opening the console of PID 1: The last 4 boots ended before the system worked");
+        await vm.Console.WaitForAsync($"Opening the console of PID 1: The last 4 boots {reason}");
         await vm.Console.WaitForAsync(VmConsole.Prompt);
         await vm.Console.LeaveAsync("poweroff");
         await vm.WaitForPowerOffAsync(TimeSpan.FromSeconds(20));
@@ -149,7 +151,7 @@ public sealed partial class RescueTests : VmTest
     public async Task The_console_works_on_a_PC_with_a_USB_keyboard(string argument, int panics, string reason)
     {
         using var disk = await VmDisk.FromImageAsync();
-        string[] arguments = ["console=ttyS0", "console=tty0", "loglevel=7", argument]; // The last console is that of PID 1. The kernel writes its log to both.
+        string[] arguments = [VmRun.Architecture == TargetArchitecture.X64 ? "console=ttyS0" : "console=ttyAMA0", "console=tty0", "loglevel=7", argument]; // The last console is that of PID 1. The kernel writes its log to both.
         await using var vm = await MelodyVm.StartAsync(new() { Firmware = VmFirmware.Uefi, Disk = disk, VgaCard = "VGA", HasUsb = true, KernelArguments = arguments, ExpectPanic = panics > 0, IsLongTest = panics > 0 });
         for (var panic = 1; panic <= panics; panic++)
         {

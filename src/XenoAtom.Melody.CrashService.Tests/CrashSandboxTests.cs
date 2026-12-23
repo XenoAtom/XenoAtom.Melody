@@ -3,6 +3,7 @@
 // See license.txt file in the project root for full license information.
 
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using XenoAtom.Linux;
 using XenoAtom.Linux.FileSystem;
@@ -56,8 +57,10 @@ public sealed class CrashSandboxTests
             StringAssert.Contains(text, "libcoreclr.so");
             Assert.IsGreaterThan(2, int.Parse(text.Split('\n').Single(static line => line.StartsWith("threads ", StringComparison.Ordinal))[12..]));
 
-            // .NET crashes again in its own reporter there, and leaves an empty file with another name.
-            Assert.IsEmpty(Directory.GetFiles(_reports, "*.crashreport.json", SearchOption.AllDirectories));
+            // On x64, .NET crashes again in its own reporter there, and leaves an empty file with another name.
+            string[] reports = Directory.GetFiles(_reports, "*.crashreport.json", SearchOption.AllDirectories);
+            Assert.HasCount(RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? 1 : 0, reports);
+            foreach (string report in reports) File.Delete(report);
         }
 
         using (var process = new CrashingProcess("melody-last/sample.last-3", _reports, "exception"))

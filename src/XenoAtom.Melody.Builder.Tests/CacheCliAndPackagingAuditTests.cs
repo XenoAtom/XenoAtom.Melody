@@ -301,7 +301,7 @@ public sealed class CacheCliAndPackagingAuditTests
             var init = Path.Combine(root, "init");
             File.WriteAllBytes(init, AuditRegressionTests.Elf());
             var output = Path.Combine(root, "out");
-            string[] Args() => ["--offline", "--lock", lockPath, "--cache", cache.RootDirectory,
+            string[] Args() => ["--offline", "--arch", "x86_64", "--lock", lockPath, "--cache", cache.RootDirectory,
                 "build", "--skip-shim", "--init", init, "--out", output];
             Assert.AreEqual(0, await Program.Main(Args()));
             Assert.AreEqual("KERNEL", File.ReadAllText(Path.Combine(output, "vmlinuz")));
