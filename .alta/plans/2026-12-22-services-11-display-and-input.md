@@ -236,7 +236,7 @@ while (!melody.Stopping.IsCancellationRequested)
 | Class | For |
 | :--- | :--- |
 | `AppSurface` | The surface, its size and its events. When the display has restarted, it creates the surface again and attaches the same images. The app only sees `Resized`. |
-| `PixelSwapchain` | Apps that draw with the CPU. Three images in sealed memory files: `BeginAsync()` gives the pixels of a free one, `PresentAsync()` shows it. |
+| `PixelSwapchain` | Apps that draw with the CPU. Three images in sealed memory files: `BeginAsync()` gives the pixels of a free one, `Present()` shows it. |
 | `MelodySwapchain` | Apps that draw with the GPU. A `Swapchain` of `XenoAtom.Graphics`, written like the sample "Share the images with a compositor" of its documentation. |
 
 `MelodySwapchain` chooses the memory: a dma-buf with a modifier from `Direct`, then one from `Composed`, else shared memory. For a software GPU it creates a `VkImage` on a memory file (`VK_EXT_external_memory_host`) and gives it to `WrapTexture`. So the "GPU" draws straight into the shared memory (tried: 1024 × 768, with seals). `AppGraphics.CreateDevice` chooses the adapter of `ImageFormats.RenderNode` and turns on the extensions.
@@ -310,7 +310,7 @@ while (!melody.Stopping.IsCancellationRequested)
 - [ ] 4. **The three ways:** `ScreenCard`, `DirectImages`, `CpuComposer`, `GpuComposer`, the cursor. The Linux tests get `vgem`, `vkms` and the graphics libraries of the image. Delete the old Vulkan code.
 - [ ] 5. **`melody.display`** with `KeepAsync`, `CaptureAsync` and `WaitUntilQuietAsync`.
 - [ ] 6. **`melody.input`** with hot-plug, the power button and the calls for the PC.
-- [ ] 7. **`XenoAtom.Melody.Surfaces`**, then `melody.dashboard` and `melody.demo`.
+- [x] 7. **`XenoAtom.Melody.Surfaces`**, then `melody.dashboard` (`XenoAtom.Melody.Dashboard`) and `melody.demo` (`XenoAtom.Melody.CubeApp` until the old demo is gone). `PixelSwapchain.Present()` does not wait, so it is no `PresentAsync()`.
 - [ ] 8. **System without a screen.** Change the targets, delete everything in the table above, and `test.probe` gets `ShowAsync(color)`, `HideAsync()` and `GetEventsAsync()`.
 - [ ] 9. **From the PC** (after plan 8): the address, the commands, the MCP tools.
 - [ ] 10. **Documents.** New: `doc/02-services/06-display-and-input.md`, with "how to write an app". Rewritten: `doc/01-design/05-graphics-and-runtime.md`. Changed: `01-architecture.md` (processes, projects), `04-capabilities-and-security.md` (who gets input, capture), `06-build-qemu-and-mcp.md`, `07-open-questions.md`, `readme.md` with a new picture.

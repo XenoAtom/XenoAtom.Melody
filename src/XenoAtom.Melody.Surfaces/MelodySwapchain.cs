@@ -11,7 +11,7 @@ namespace XenoAtom.Melody.Surfaces;
 /// <see cref="Swapchain.Framebuffer"/> has the new one.
 /// </summary>
 /// <remarks>
-/// <see cref="Swapchain.Acquire()"/> waits until the screen shows the last image, so an app never draws faster than the screen, and not at all while another app is in front of it. It returns
+/// <see cref="Swapchain.Acquire()"/> waits until an image is free. The screen shows all images in their order, so an app gets its speed, and waits while another app is in front of it. It returns
 /// <see cref="SwapchainStatus.Timeout"/> without an image when an event of the surface comes meanwhile, so an app with one loop can read it.
 /// </remarks>
 /// <example>

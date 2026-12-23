@@ -66,6 +66,9 @@ All projects in `src/XenoAtom.Melody.slnx` target `net11.0` with `<IsAotCompatib
 | `XenoAtom.Melody.Image` | What the image contains: the list of its services, its targets, and what each service can get at most, as attributes. `BootPlanBuilder` in `XenoAtom.Melody` checks them and makes `boot-plan.json` and `policy.json`. |
 | `XenoAtom.Melody.TestImage`, `.ProbeService`, `.FailingService`, `.SampleNetworkService` | The image of the [boot tests](06-build-qemu-and-mcp.md#boot-tests) and its services, which do on request what a bad service does. No image of Melody contains them |
 | `XenoAtom.Melody.Services.Testing` | `TestMachine`: runs a service in a normal test, on Windows too, with the real host and event loop and the connections in memory |
+| `XenoAtom.Melody.Surfaces` / `.Tests` | What an [app on the screen](../02-services/01-writing-a-service.md#apps-on-the-screen) uses: its surface and events, and the swapchains for the CPU and for `XenoAtom.Graphics` |
+| `XenoAtom.Melody.CubeApp` / `.Tests` | The app `melody.demo`: a cube, as the example of an app that draws with the GPU. Not in the image yet |
+| `XenoAtom.Melody.Dashboard` / `.Tests` | The app `melody.dashboard`: the services, the last messages, and a button that starts the demo. Not in the image yet |
 | `XenoAtom.Melody.Services.Generators` / `.Tests` | Roslyn generator that writes the code that creates a service and connects it with its clients, without reflection, and the analyzers `MEL001` to `MEL007` |
 | `XenoAtom.Melody.Bootstrap` / `.Tests` | Permanent Stage 1 NativeAOT PID 1 (`/init`); cross-published directly from Windows, Linux, or macOS via cached Zig + Alpine `musl`/`libgcc` |
 | `XenoAtom.Melody.CrashService` / `.Tests` | [Crash service](02-boot-and-self-hosting.md#crash-service): receives the dumps of all processes from the kernel, and keeps the crash reports. Not in the image yet |
@@ -90,6 +93,7 @@ Do not put `QemuProcess`, source sync, or Melody telemetry in the protocol-only 
 | `XenoAtom.Melody` | `.Capabilities`, `.Ipc`, `.Runtime`, `.Devices`, `.Storage`, `.Input`, `.Diagnostics`, `.Services` (also what the image declares, `boot-plan.json` and `policy.json`) |
 | `XenoAtom.Melody.Services` | Root: what a service uses; `.Control`: the contracts between System and the process of a service; `.Generated`: for generated code |
 | `XenoAtom.Melody.Contracts` | Root: all contracts and their types |
+| `XenoAtom.Melody.Surfaces` | Root: everything |
 | `XenoAtom.Melody.Graphics` | Root: swapchain factory, blitting, diagnostic UI; `.Drm`, `.Vulkan`, `.Compositor` |
 | Host tools (`Builder`, `Qmp`, `Qmp.McpServer`) | Match assembly names (`XenoAtom.Melody.Builder.{Alpine,Cache,Dev,Disk,Elf,Image,Initramfs,Kernel,Native,Packaging,Qemu,Runtime,Substrate}`) |
 
