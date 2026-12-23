@@ -42,7 +42,7 @@ public sealed class DiagnosticsTests
         await command.PressCtrlCAsync();
         Assert.AreEqual(0, await command.ExitCode.WaitAsync(s_timeout));
         Assert.AreEqual(0, await tool.ReadAsync(new byte[1]).AsTask().WaitAsync(s_timeout));
-        Assert.IsFalse(OperatingSystem.IsWindows() ? Directory.EnumerateFiles(@"\\.\pipe\", $"{PairedMachine.UniqueName}.test.good").Any() : Directory.Exists(Path.GetDirectoryName(port)));
+        Assert.IsFalse(OperatingSystem.IsWindows() ? Directory.EnumerateFiles(@"\\.\pipe\", port[..^",connect".Length]).Any() : Directory.Exists(Path.GetDirectoryName(port)));
         await UntilAsync(() => home.Machine.Server.Tunnels.OpenCount == 0);
         Assert.IsNull((await home.Machine.Device.Open<IDevlink>().GetDeviceAsync()).Claim, "It has changed nothing.");
     }

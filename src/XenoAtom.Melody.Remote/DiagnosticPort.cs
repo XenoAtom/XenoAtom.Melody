@@ -82,7 +82,7 @@ public sealed class DiagnosticPort : IAsyncDisposable
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             // Without this check, the tools could reach a pipe that somebody else has created before.
-            throw new MelodyDeviceException($"The diagnostic port '{name}' is open on this PC already: {exception.Message}", "Use the one that is open, or end the program that has opened it.", exception);
+            throw new MelodyDeviceException($"Another program on this PC has the name '{name}' of the diagnostic port: {exception.Message}", "Do not use that one. Try again: the next port has another name.", exception);
         }
     }
 

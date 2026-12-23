@@ -99,7 +99,7 @@ public sealed class DiagnosticPortTests
         Assert.AreEqual(0, await service.ReceiveAsync(new byte[1].AsMemory()).AsTask().WaitAsync(s_timeout));
         await UntilAsync(() => home.Machine.Server.Tunnels.OpenCount == 0);
 
-        // The same name is free again.
+        // The service lets the next one in.
         await using DiagnosticPort next = home.Device.OpenDiagnosticPort(Service);
         await using Stream nextTool = await ConnectAsync(next);
         (await home.AcceptAsync()).Dispose();
@@ -138,16 +138,18 @@ public sealed class DiagnosticPortTests
         Assert.AreEqual($"{port.Address},connect", port.ToolOption);
         if (OperatingSystem.IsWindows())
         {
-            Assert.AreEqual($"{PairedMachine.UniqueName}.{Service}", port.Address);
+            Assert.MatchesRegex($@"^{PairedMachine.UniqueName}\.{Service}\.[0-9a-f]{{8}}$", port.Address);
             await using var pipe = new NamedPipeClientStream(".", port.Address, PipeAccessRights.ReadPermissions | PipeAccessRights.ReadWrite, PipeOptions.None, TokenImpersonationLevel.None, HandleInheritability.None);
             await pipe.ConnectAsync(s_timeout, CancellationToken.None);
             using WindowsIdentity user = WindowsIdentity.GetCurrent();
             PipeAccessRule rule = pipe.GetAccessControl().GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)).Cast<PipeAccessRule>().Single();
             Assert.AreEqual((user.Owner, AccessControlType.Allow), (rule.IdentityReference, rule.AccessControlType));
 
-            // Nobody else can have taken the name before, and nobody takes it twice.
-            MelodyDeviceException error = Assert.ThrowsExactly<MelodyDeviceException>(() => home.Device.OpenDiagnosticPort(Service));
-            Assert.StartsWith($"The diagnostic port '{PairedMachine.UniqueName}.{Service}' is open on this PC already", error.Message);
+            // Nobody can guess the name, or have taken it before.
+            await using DiagnosticPort other = home.Device.OpenDiagnosticPort(Service);
+            Assert.AreNotEqual(port.Address, other.Address);
+            MelodyDeviceException error = Assert.ThrowsExactly<MelodyDeviceException>(() => new DiagnosticPort(port.Address, static _ => throw new AssertFailedException("Nobody connects.")));
+            Assert.StartsWith($"Another program on this PC has the name '{port.Address}'", error.Message);
         }
         else
         {

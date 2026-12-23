@@ -179,8 +179,8 @@ public static LinuxResult<OwnedFd> Listen(ushort port = 0, int backlog = 8);
 ```text
 > melody diagnostics melody.time
 The diagnostic port of melody.time on melody-vm is open on this PC. Ctrl+C closes it.
-  dotnet-trace collect --diagnostic-port melody-vm.melody.time,connect
-  dotnet-counters monitor --diagnostic-port melody-vm.melody.time,connect
+  dotnet-trace collect --diagnostic-port melody-vm.melody.time.4f1c09ae,connect
+  dotnet-counters monitor --diagnostic-port melody-vm.melody.time.4f1c09ae,connect
 ```
 
 Each connection of a tool is one tunnel. For a service of the image, the command asks first, because the service has to start again. Without a person at a terminal it needs `--restart`.

@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Security.Cryptography;
 using XenoAtom.JsonRpc;
 using XenoAtom.Melody.Contracts;
 
@@ -47,14 +48,15 @@ public sealed partial class MelodyDevice
 
     /// <summary>Opens the diagnostic port of a service on this PC, for each tool of .NET that knows <c>--diagnostic-port</c>. Only the user of this PC can connect with it.</summary>
     /// <param name="service">The id of the service. It needs diagnostics: see <see cref="EnsureDiagnosticsAsync"/>.</param>
-    /// <param name="name">The name of the pipe on Windows, or <see langword="null"/> for one that is made from the names of the machine and of the service. Elsewhere, each port has a folder of its own.</param>
     /// <param name="onError">Gets why a tool got no connection with the service. Any thread can call it.</param>
-    /// <returns>The port. The caller disposes it, before this object.</returns>
-    /// <exception cref="MelodyDeviceException">The name is used already.</exception>
-    public DiagnosticPort OpenDiagnosticPort(string service, string? name = null, Action<MelodyDeviceException>? onError = null)
+    /// <returns>The port, with an address of its own. The caller disposes it, before this object.</returns>
+    /// <exception cref="MelodyDeviceException">Another program has taken the address of the port.</exception>
+    public DiagnosticPort OpenDiagnosticPort(string service, Action<MelodyDeviceException>? onError = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(service);
-        return new DiagnosticPort(name ?? $"{Name}.{service}", async cancellationToken =>
+
+        // All users of a Windows PC share the names of pipes. One that nobody can guess is still free.
+        return new DiagnosticPort($"{Name}.{service}.{RandomNumberGenerator.GetHexString(8, lowercase: true)}", async cancellationToken =>
         {
             try
             {

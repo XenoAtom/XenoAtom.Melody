@@ -67,14 +67,13 @@ internal sealed partial class DotnetTrace
     public async Task<RecordedTrace> RunAsync(MelodyDevice device, string service, TimeSpan time, CancellationToken cancellationToken)
     {
         string folder = Directory.CreateDirectory(Path.Combine(MelodyHome.Folder, "traces")).FullName;
-        string name = $"{device.Name}.{UnsafeCharacter.Replace(service, "_")}-{DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture)}", file = Path.Combine(folder, $"{name}.nettrace");
+        string file = Path.Combine(folder, $"{device.Name}.{UnsafeCharacter.Replace(service, "_")}-{DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture)}.nettrace");
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(time + s_extraTime);
         try
         {
             MelodyDeviceException? refusal = null;
-            // A port of its own: the person at this PC can have opened the one with the usual name.
-            await using (DiagnosticPort port = device.OpenDiagnosticPort(service, name, error => refusal = error))
+            await using (DiagnosticPort port = device.OpenDiagnosticPort(service, error => refusal = error))
             {
                 try
                 {

@@ -77,14 +77,14 @@ flowchart LR
 ```
 > melody diagnostics sample.hello
 The diagnostic port of sample.hello on melody-vm is open on this PC. Ctrl+C closes it.
-  dotnet-trace collect --diagnostic-port melody-vm.sample.hello,connect
-  dotnet-counters monitor --diagnostic-port melody-vm.sample.hello,connect
+  dotnet-trace collect --diagnostic-port melody-vm.sample.hello.4f1c09ae,connect
+  dotnet-counters monitor --diagnostic-port melody-vm.sample.hello.4f1c09ae,connect
 ```
 
 Leave it running, and copy one of the two lines into another terminal. Install the tools once with `dotnet tool install --global dotnet-trace` and `dotnet tool install --global dotnet-counters`.
 
-- **The port** is a named pipe on Windows, and a Unix socket in a folder of its own elsewhere. Only you can connect with it, because whoever does can load code into the service.
-- **Several tools can use it at the same time.** Each connection is a tunnel of its own. When it ends, its connection and pending waits are released; the port stays open for the next tool.
+- **The port** is a named pipe on Windows, and a Unix socket in a folder of its own elsewhere. Only you can connect with it, because whoever does can load code into the service. It has a new address each time, so that nobody else on your PC can wait for your tools at the next one.
+- **Several tools can use it at the same time.** Each connection is a tunnel of its own, and the port stays open when one of them ends.
 - **A service of the image** has to start again first. `melody diagnostics` asks you before it does this. Without a terminal, or with `--json`, it needs `--restart`. The service keeps its diagnostics until its next start, also after Ctrl+C: `melody services restart <service>` ends them.
 - **Another start of the service** ends the connections, but not the port. The next tool reaches the new process, when that one has diagnostics.
 
