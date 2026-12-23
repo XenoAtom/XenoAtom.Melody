@@ -32,6 +32,16 @@ public sealed class BootPlanBuilderTests
     }
 
     [TestMethod]
+    public void ImageWithoutServices_IsWrittenAndRead()
+    {
+        BootPlanResult result = BootPlanBuilder.Build(new ImageDeclaration { Targets = [new("rescue", []) { IsDefault = true }], Grants = [] }, []);
+
+        Assert.IsEmpty(result.Errors);
+        Assert.IsEmpty(BootPlan.Parse(Encoding.UTF8.GetBytes(result.Plan!.ToJson())).Services);
+        Assert.IsEmpty(ServicePolicy.Parse(Encoding.UTF8.GetBytes(result.Policy!.ToJson())).Rules);
+    }
+
+    [TestMethod]
     public void ContractThatNobodyOffers_IsRefused()
     {
         ServiceEntry client = Service("a.client", uses: [Uses("a.missing")]);

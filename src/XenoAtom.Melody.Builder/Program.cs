@@ -20,6 +20,7 @@ using XenoAtom.Melody.Builder.Cache;
 using XenoAtom.Melody.Builder.Dev;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Elf;
+using XenoAtom.Melody.Builder.Image;
 using XenoAtom.Melody.Builder.Initramfs;
 using XenoAtom.Melody.Builder.Kernel;
 using XenoAtom.Melody.Builder.Native;
@@ -115,6 +116,10 @@ public static class Program
         var shimOutput = Path.Combine(Directory.GetCurrentDirectory(), "out", "libxenoatom_linux.so");
         string? zigPath = null;
 
+        // dev, usb and build options
+        string? imageProject = null;
+        const string imageProjectHelp = "Project with the services of the image, their targets and their grants (default src/XenoAtom.Melody.Image) {PATH}";
+
         // build options
         var outputDir = Path.Combine(Directory.GetCurrentDirectory(), "out");
         string? kernelFlavor = null;
@@ -197,6 +202,7 @@ public static class Program
                 { "out=", "Output directory for built dev artifacts (defaults to out/dev-<arch>) {DIR}", v => devOutDir = v },
                 { "flavor=", "Kernel flavor (linux-lts or linux-virt) {FLAVOR}", v => kernelFlavor = v },
                 { "features=", "Comma-separated mkinitfs feature list overriding lockfile features {LIST}", v => featuresCsv = v },
+                { "image-project=", imageProjectHelp, v => imageProject = v },
                 { "headless", "Run QEMU headless (-display none) instead of opening a GUI window", v => devHeadless = v is not null },
                 { "no-build", "Skip rebuilding and launch existing out/dev-<arch> artifacts", v => devNoBuild = v is not null },
                 { "no-run", "Build complete dev image artifacts without launching QEMU", v => devNoRun = v is not null },
@@ -271,6 +277,7 @@ public static class Program
                             DiskImagePath = devDiskPath,
                             DiskSizeMiB = devDiskSizeMiB ?? 1024,
                             ExtraKernelArguments = devAppend,
+                            ImageProjectPath = imageProject,
                         },
                         ZigProvisioner.EnsureCachedZigAsync,
                         ctx.Out,
@@ -291,6 +298,7 @@ public static class Program
                 { "no-hw-gpu", "Exclude bare-metal GPU drivers (drm-hw) and /lib/firmware GPU microcode for a smaller software-only USB image", v => usbIncludeHwGpu = v is null },
                 { "flavor=", "Kernel flavor (linux-lts or linux-virt) {FLAVOR}", v => kernelFlavor = v },
                 { "features=", "Comma-separated mkinitfs feature list overriding lockfile features {LIST}", v => featuresCsv = v },
+                { "image-project=", imageProjectHelp, v => imageProject = v },
                 { "zig=", "Explicit path to zig executable {PATH}", v => zigPath = v },
                 { "verbose-kernel", "Emit full kernel dmesg boot output instead of loglevel=3", v => verboseKernel = v is not null },
                 { "test-qemu", "Test-boot the generated USB image in QEMU via emulated xHCI USB 3.0 + blank-NVRAM OVMF/AAVMF", v => usbTestQemu = v is not null },
@@ -359,6 +367,7 @@ public static class Program
                         IncludeUefiDataPartition = !usbStateless,
                         DiskImagePath = usbDiskPath,
                         DiskSizeMiB = usbDiskSizeMiB ?? 512,
+                        ImageProjectPath = imageProject,
                     };
 
                     var exitCode = await MelodyDevOrchestrator.RunAsync(
@@ -558,6 +567,7 @@ public static class Program
                 { "out=", "Output directory {DIR}", v => outputDir = v },
                 { "flavor=", "Kernel flavor (linux-lts or linux-virt) {FLAVOR}", v => kernelFlavor = v },
                 { "features=", "Comma-separated mkinitfs feature list overriding lockfile features {LIST}", v => featuresCsv = v },
+                { "image-project=", imageProjectHelp, v => imageProject = v },
                 { "skip-shim", "Skip cross-building libxenoatom_linux.so", v => skipShim = v is not null },
                 { "init=", "Path to Stage 1 /init binary {PATH}", v => initBinaryPath = v },
                 { "efi-loader=", "Path to UEFI fallback loader binary {PATH}", v => efiLoaderPath = v },
@@ -565,11 +575,12 @@ public static class Program
                 { "version=", "Recorded semantic version for MinVerSkip=true when packing guest sources {VERSION}", v => recordedVersion = v },
                 { "zig=", "Explicit path to zig executable {PATH}", v => zigPath = v },
                 { "hw-gpu", "Include bare-metal GPU kernel modules (drm-hw) and pinned GPU firmware blobs", v => includeHwGpu = v is not null },
-                { "with-managed-os", "Also publish and pack prebuilt .NET 11 runtime, XenoAtom.Melody.App shared framework, Stage 2 host generation, and /melody/apps/melody.demo", v => withManagedOs = v is not null },
+                { "with-managed-os", "Also publish and pack prebuilt .NET 11 runtime, XenoAtom.Melody.App shared framework, Stage 2 host generation with the services of the image, and /melody/apps/melody.demo", v => withManagedOs = v is not null },
                 new HelpOption(),
                 async (ctx, _) =>
                 {
                     RequireFile(initBinaryPath, "--init");
+                    if (imageProject is not null && !withManagedOs) throw new ArgumentException("--image-project requires --with-managed-os.");
                     if (efiLoaderPath is not null) RequireFile(efiLoaderPath, "--efi-loader");
                     var manifest = SubstrateLockManager.Load(lockPath);
                     var verify = SubstrateLockManager.Verify(manifest);
@@ -698,9 +709,11 @@ public static class Program
                         var sdkTarballPath = await cache.EnsureArtifactAsync(sdkArtifact.Url, sdkArtifact.Sha256, sdkArtifact.Sha512, cancellationToken).ConfigureAwait(false);
                         var repoRootForOs = Path.GetDirectoryName(Path.GetFullPath(lockPath)) ?? Directory.GetCurrentDirectory();
                         var stage2Dir = Path.Combine(outputDir, $"stage2-{sdkRid}");
-                        var (sysDir, appDir) = await NativeAotCrossBuilder.PublishStage2SplitAsync(
+                        var images = await ImageProject.ReadAsync(imageProject ?? ImageProject.GetDefaultPath(repoRootForOs), artifactsDirectory: null, cancellationToken).ConfigureAwait(false);
+                        var stage2 = await Stage2Publisher.PublishAsync(
                             repoRootForOs,
                             stage2Dir,
+                            images,
                             targetArch,
                             artifactsDirectory: null,
                             offline,
@@ -712,8 +725,9 @@ public static class Program
                             sdkTarballPath,
                             sdkArtifact.Version,
                             sdkRid,
-                            sysDir,
-                            appDir,
+                            stage2.SystemDirectory,
+                            stage2.DemoAppDirectory,
+                            ImageServices.Read(images, stage2.ServiceDirectories),
                             "os",
                             logger);
                         ctx.Out.WriteLine($"Packed prebuilt managed OS generation '{genId}' with shared framework '{fwResult.FrameworkName} {fwResult.FrameworkVersion}'.");

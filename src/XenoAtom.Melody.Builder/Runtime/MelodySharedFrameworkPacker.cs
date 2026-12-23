@@ -10,7 +10,9 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using XenoAtom.Melody.Builder.Image;
 using XenoAtom.Melody.Builder.Initramfs;
+using XenoAtom.Melody.Services;
 using XenoAtom.UnixTools;
 
 namespace XenoAtom.Melody.Builder.Runtime;
@@ -55,6 +57,16 @@ public sealed record MelodyModulePackageResult(
     string GuestDirectory,
     IReadOnlyList<string> PackedFiles,
     IReadOnlyDictionary<string, string> FileHashes);
+
+/// <summary>A file of a module or of a generation, as the image gets it.</summary>
+/// <param name="Path">The path below the folder of the module, with <c>/</c>.</param>
+/// <param name="Content">The content.</param>
+/// <param name="Mode">The permissions.</param>
+internal sealed record PackedFile(string Path, byte[] Content, UnixFileMode Mode)
+{
+    /// <summary>Gets the lowercase SHA-256 hex digest of the content.</summary>
+    internal string Sha256 { get; } = Convert.ToHexStringLower(SHA256.HashData(Content));
+}
 
 /// <summary>
 /// Builds and packs the layered Melody OS .NET shared framework (<c>/usr/dotnet/shared/XenoAtom.Melody.App/&lt;version&gt;/</c>)
@@ -244,8 +256,21 @@ public static class MelodySharedFrameworkPacker
         string rollForward = "LatestPatch")
     {
         ArgumentNullException.ThrowIfNull(initramfs);
-        ArgumentException.ThrowIfNullOrWhiteSpace(publishDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(guestDirectory);
+
+        // Everything is read before the first file is written, so failures never leave partial files in initramfs.
+        return WriteFiles(initramfs, guestDirectory, ReadFrameworkDependentModule(publishDirectory, entryAssemblyFileName, sharedFramework, appManifest, rollForward));
+    }
+
+    /// <summary>Reads a published module and changes it as <see cref="PackFrameworkDependentModule"/> does, without writing it.</summary>
+    private static List<PackedFile> ReadFrameworkDependentModule(
+        string publishDirectory,
+        string entryAssemblyFileName,
+        MelodySharedFrameworkPackageResult sharedFramework,
+        MelodyAppPackageSpec? appManifest,
+        string rollForward)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(publishDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(entryAssemblyFileName);
         ArgumentNullException.ThrowIfNull(sharedFramework);
         ArgumentException.ThrowIfNullOrWhiteSpace(rollForward);
@@ -279,7 +304,7 @@ public static class MelodySharedFrameworkPacker
         string runtimeConfigName = entryBaseName + ".runtimeconfig.json";
         string depsJsonName = entryBaseName + ".deps.json";
 
-        // Preflight completeness: validate all required files exist and are non-empty before mutating initramfs.
+        // Preflight completeness: validate all required files exist and are non-empty.
         string[] requiredFiles = [entryAssemblyFileName, runtimeConfigName, depsJsonName];
         foreach (string req in requiredFiles)
         {
@@ -296,7 +321,6 @@ public static class MelodySharedFrameworkPacker
         }
 
         var sharedSet = new HashSet<string>(sharedFramework.SharedAssemblies, StringComparer.OrdinalIgnoreCase);
-        string normalizedGuestDir = "/" + guestDirectory.Trim('/');
 
         var allFiles = Directory.EnumerateFiles(publishDirectory, "*", SearchOption.AllDirectories)
             .Select(p => (FullPath: p, RelPath: Path.GetRelativePath(publishDirectory, p).Replace('\\', '/')))
@@ -311,8 +335,7 @@ public static class MelodySharedFrameworkPacker
                 .Select(static x => x.RelPath),
             StringComparer.OrdinalIgnoreCase);
 
-        // Stage all transformed payloads in memory first so failures never leave partial files in initramfs.
-        var stagedEntries = new List<(string RelPath, string GuestPath, byte[] Content, UnixFileMode Mode, string Sha256)>();
+        var files = new List<PackedFile>();
 
         foreach (var (fullPath, relPath) in allFiles)
         {
@@ -350,7 +373,6 @@ public static class MelodySharedFrameworkPacker
                 continue;
             }
 
-            string guestPath = $"{normalizedGuestDir}/{relPath}";
             byte[] content;
             if (string.Equals(relPath, runtimeConfigName, StringComparison.OrdinalIgnoreCase))
             {
@@ -379,26 +401,28 @@ public static class MelodySharedFrameworkPacker
                 }
             }
 
-            string sha256 = Convert.ToHexStringLower(SHA256.HashData(content));
-            stagedEntries.Add((relPath, guestPath, content, mode, sha256));
+            files.Add(new PackedFile(relPath, content, mode));
         }
 
         if (appManifest is not null)
         {
-            const string manifestRel = "melody-app.json";
-            string manifestPath = $"{normalizedGuestDir}/{manifestRel}";
-            byte[] manifestBytes = BuildAppManifestJson(appManifest, sharedFramework.FrameworkName, sharedFramework.FrameworkVersion);
-            string sha256 = Convert.ToHexStringLower(SHA256.HashData(manifestBytes));
-            stagedEntries.Add((manifestRel, manifestPath, manifestBytes, Mode0644, sha256));
+            files.Add(new PackedFile("melody-app.json", BuildAppManifestJson(appManifest, sharedFramework.FrameworkName, sharedFramework.FrameworkVersion), Mode0644));
         }
 
-        var packedFiles = new List<string>(stagedEntries.Count);
+        return files;
+    }
+
+    private static MelodyModulePackageResult WriteFiles(InitramfsBuilder initramfs, string guestDirectory, IReadOnlyList<PackedFile> files)
+    {
+        string normalizedGuestDir = "/" + guestDirectory.Trim('/');
+        var packedFiles = new List<string>(files.Count);
         var fileHashes = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (relPath, guestPath, content, mode, sha256) in stagedEntries)
+        foreach (PackedFile file in files)
         {
-            initramfs.AddOrReplaceFile(guestPath, content, mode);
+            string guestPath = $"{normalizedGuestDir}/{file.Path}";
+            initramfs.AddOrReplaceFile(guestPath, file.Content, file.Mode);
             packedFiles.Add(guestPath);
-            fileHashes[relPath] = sha256;
+            fileHashes.Add(file.Path, file.Sha256);
         }
 
         packedFiles.Sort(StringComparer.Ordinal);
@@ -406,14 +430,49 @@ public static class MelodySharedFrameworkPacker
     }
 
     /// <summary>
+    /// Packs a generation into <c>/melody/bin/gen-&lt;id&gt;/</c>: System, its services in <c>services/&lt;id&gt;/</c>, <c>boot-plan.json</c>, <c>policy.json</c> and
+    /// <c>generation-manifest.json</c>.
+    /// </summary>
+    /// <param name="initramfs">Target initramfs builder.</param>
+    /// <param name="generationPrefix">Short generation prefix (for example <c>dev</c> or <c>os</c>).</param>
+    /// <param name="systemPublishDirectory">Framework-dependent publish directory for <c>XenoAtom.Melody.System</c>.</param>
+    /// <param name="services">The services of the image.</param>
+    /// <param name="sharedFramework">Pinned shared framework metadata.</param>
+    /// <returns>The id, which is a hash of all files, and what was written.</returns>
+    /// <exception cref="InvalidDataException">A program is not complete, or has another version of an assembly of the shared framework.</exception>
+    internal static (string GenerationId, MelodyModulePackageResult Pack) PackGeneration(
+        InitramfsBuilder initramfs,
+        string generationPrefix,
+        string systemPublishDirectory,
+        ImageServices services,
+        MelodySharedFrameworkPackageResult sharedFramework)
+    {
+        // A generation always runs with the framework that it was built with, and so do its services.
+        const string entryAssembly = "XenoAtom.Melody.System.dll", rollForward = "Disable";
+        List<PackedFile> files = ReadFrameworkDependentModule(systemPublishDirectory, entryAssembly, sharedFramework, appManifest: null, rollForward);
+        files.Add(new PackedFile(BootPlan.FileName, Encoding.UTF8.GetBytes(services.Plan.ToJson()), Mode0644));
+        files.Add(new PackedFile(ServicePolicy.FileName, Encoding.UTF8.GetBytes(services.Policy.ToJson()), Mode0644));
+        foreach (ServiceEntry service in services.Plan.Services)
+        {
+            files.AddRange(ReadFrameworkDependentModule(services.Directories[service.Id], service.Manifest.Entry, sharedFramework, appManifest: null, rollForward)
+                .Select(file => new PackedFile($"{service.Path}/{file.Path}", file.Content, file.Mode)));
+        }
+
+        string generationId = ComputeGenerationId(generationPrefix, files.ToDictionary(static file => file.Path, static file => file.Sha256, StringComparer.Ordinal), sharedFramework);
+        MelodyModulePackageResult pack = WriteFiles(initramfs, $"/melody/bin/gen-{generationId}", files);
+        WriteGenerationManifest(initramfs, generationId, entryAssembly, pack, sharedFramework);
+        return (generationId, pack);
+    }
+
+    /// <summary>
     /// Writes <c>generation-manifest.json</c> into <paramref name="systemPack"/>'s guest directory so
-    /// Stage 1 <c>GenerationStore.ValidateStagedTree</c> verifies the exact SHA-256 of every host file
+    /// Stage 1 <c>GenerationStore.ValidateStagedTree</c> verifies the exact SHA-256 of every file of the generation
     /// and every pinned <c>XenoAtom.Melody.App</c> shared framework assembly before launching Stage 2.
     /// </summary>
     /// <param name="initramfs">Target initramfs builder.</param>
     /// <param name="generationId">Generation identifier.</param>
     /// <param name="entryAssemblyFileName">Entry assembly filename (for example <c>XenoAtom.Melody.System.dll</c>).</param>
-    /// <param name="systemPack">Packed Stage 2 host module result.</param>
+    /// <param name="systemPack">What was packed into the folder of the generation, with the services.</param>
     /// <param name="sharedFramework">Pinned shared framework metadata.</param>
     /// <returns>Guest path of the written <c>generation-manifest.json</c>.</returns>
     /// <exception cref="ArgumentNullException">Thrown when required object parameters are null.</exception>
@@ -472,21 +531,21 @@ public static class MelodySharedFrameworkPacker
 
     /// <summary>
     /// Computes a deterministic content-addressed generation identifier (<c>&lt;prefix&gt;-&lt;hash8&gt;</c>)
-    /// from the packed Stage 2 host files and the pinned shared framework version.
+    /// from the files of the generation and the pinned shared framework version.
     /// </summary>
     /// <param name="prefix">Short generation prefix (for example <c>dev</c> or <c>os</c>).</param>
-    /// <param name="systemPublishDirectory">Framework-dependent Stage 2 publish directory.</param>
+    /// <param name="fileHashes">The hash of each file, by its path in the generation: those of <c>generation-manifest.json</c>.</param>
     /// <param name="sharedFramework">Pinned shared framework metadata.</param>
     /// <returns>A valid lowercase generation identifier.</returns>
-    /// <exception cref="ArgumentException">Thrown when <paramref name="prefix"/> or <paramref name="systemPublishDirectory"/> is empty.</exception>
-    /// <exception cref="ArgumentNullException">Thrown when <paramref name="sharedFramework"/> is null.</exception>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="prefix"/> is empty.</exception>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="fileHashes"/> or <paramref name="sharedFramework"/> is null.</exception>
     public static string ComputeGenerationId(
         string prefix,
-        string systemPublishDirectory,
+        IReadOnlyDictionary<string, string> fileHashes,
         MelodySharedFrameworkPackageResult sharedFramework)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(prefix);
-        ArgumentException.ThrowIfNullOrWhiteSpace(systemPublishDirectory);
+        ArgumentNullException.ThrowIfNull(fileHashes);
         ArgumentNullException.ThrowIfNull(sharedFramework);
 
         var sb = new StringBuilder();
@@ -494,16 +553,9 @@ public static class MelodySharedFrameworkPacker
         sb.Append(sharedFramework.ParentRuntimeVersion).Append('\n');
         sb.Append(sharedFramework.TargetRid).Append('\n');
 
-        var files = Directory.EnumerateFiles(systemPublishDirectory, "*", SearchOption.AllDirectories)
-            .Select(p => (FullPath: p, RelPath: Path.GetRelativePath(systemPublishDirectory, p).Replace('\\', '/')))
-            .Where(x => !x.RelPath.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase) &&
-                        !x.RelPath.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
-            .OrderBy(static x => x.RelPath, StringComparer.Ordinal);
-
-        foreach (var (fullPath, relPath) in files)
+        foreach (var (path, hash) in fileHashes.OrderBy(static file => file.Key, StringComparer.Ordinal))
         {
-            string fileHash = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(fullPath)));
-            sb.Append(relPath).Append('=').Append(fileHash).Append('\n');
+            sb.Append(path).Append('=').Append(hash).Append('\n');
         }
 
         string digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));

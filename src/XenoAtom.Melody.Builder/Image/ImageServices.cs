@@ -1,0 +1,51 @@
+// Copyright (c) Alexandre Mutel. All rights reserved.
+// Licensed under the BSD-Clause 2 license.
+// See license.txt file in the project root for full license information.
+
+using XenoAtom.Melody.Services;
+
+namespace XenoAtom.Melody.Builder.Image;
+
+/// <summary>The services of an image: the two files that System reads, and the published programs.</summary>
+/// <param name="Plan">The content of <c>boot-plan.json</c>.</param>
+/// <param name="Policy">The content of <c>policy.json</c>.</param>
+/// <param name="Directories">The folder with the published files of each service, by its id.</param>
+internal sealed record ImageServices(BootPlan Plan, ServicePolicy Policy, IReadOnlyDictionary<string, string> Directories)
+{
+    /// <summary>The folder of the services beside System.</summary>
+    internal const string FolderName = "services";
+
+    /// <summary>Reads what was built, and checks it.</summary>
+    /// <param name="images">The images, each one after those that it extends.</param>
+    /// <param name="serviceDirectories">The folder with the published files of each service.</param>
+    /// <exception cref="InvalidDataException">The image has mistakes. The message has all of them.</exception>
+    internal static ImageServices Read(IEnumerable<ImageProject> images, IEnumerable<string> serviceDirectories) =>
+        Create(images.Aggregate(new ImageDeclaration(), static (image, extension) => image.Add(ImageDeclarationReader.Read(extension.AssemblyPath))), serviceDirectories);
+
+    /// <summary>Makes the plan of an image, and checks it.</summary>
+    /// <param name="image">The targets and the grants.</param>
+    /// <param name="serviceDirectories">The folder with the published files of each service.</param>
+    /// <exception cref="InvalidDataException">The image has mistakes. The message has all of them.</exception>
+    internal static ImageServices Create(ImageDeclaration image, IEnumerable<string> serviceDirectories)
+    {
+        (ServiceEntry Entry, string Directory)[] services = [.. serviceDirectories.Select(static directory => (ReadEntry(directory), directory))];
+        BootPlanResult result = BootPlanBuilder.Build(image, services.Select(static service => service.Entry));
+        if (result.Errors.Length > 0) throw new InvalidDataException($"The image cannot be built:{Environment.NewLine}{string.Join(Environment.NewLine, result.Errors.Select(static error => error.ToString()))}");
+        return new ImageServices(result.Plan!, result.Policy!, services.ToDictionary(static service => service.Entry.Id, static service => service.Directory, StringComparer.Ordinal));
+    }
+
+    private static ServiceEntry ReadEntry(string directory)
+    {
+        string path = Path.Combine(directory, ServiceManifest.FileName);
+        if (!File.Exists(path)) throw new InvalidDataException($"'{directory}' has no {ServiceManifest.FileName}. A service needs the SDK XenoAtom.Melody.Sdk and <OutputType>MelodyService</OutputType>.");
+        try
+        {
+            ServiceManifest manifest = ServiceManifest.Parse(File.ReadAllBytes(path));
+            return new ServiceEntry { Path = $"{FolderName}/{manifest.Id}", Manifest = manifest };
+        }
+        catch (InvalidDataException exception)
+        {
+            throw new InvalidDataException($"'{path}': {exception.Message}", exception);
+        }
+    }
+}

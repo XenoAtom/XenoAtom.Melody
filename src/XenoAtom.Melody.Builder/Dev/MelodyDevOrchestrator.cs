@@ -18,6 +18,7 @@ using XenoAtom.Melody.Builder.Alpine;
 using XenoAtom.Melody.Builder.Cache;
 using XenoAtom.Melody.Builder.Disk;
 using XenoAtom.Melody.Builder.Elf;
+using XenoAtom.Melody.Builder.Image;
 using XenoAtom.Melody.Builder.Initramfs;
 using XenoAtom.Melody.Builder.Kernel;
 using XenoAtom.Melody.Builder.Native;
@@ -185,6 +186,12 @@ public sealed class MelodyDevOptions
     /// <c>obj/</c>. A build that runs while the same projects are built or tested needs its own.
     /// </summary>
     public string? ArtifactsDirectory { get; set; }
+
+    /// <summary>
+    /// Gets or sets the project that says which services the image contains and what they may do. It can extend another image, which it references.
+    /// Defaults to <c>src/XenoAtom.Melody.Image</c>.
+    /// </summary>
+    public string? ImageProjectPath { get; set; }
 }
 
 /// <summary>
@@ -230,7 +237,7 @@ internal sealed record MelodyLaunch(QemuLaunchPlan Plan, QemuUefiFirmware? Firmw
 /// <summary>
 /// End-to-end orchestrator for <c>melody-builder dev</c>: fetches pinned substrate artifacts,
 /// cross-builds Stage 1 NativeAOT <c>/init</c> and <c>libxenoatom_linux.so</c> with cached Zig,
-/// publishes Stage 2 CoreCLR (<c>Melody.System</c> + <c>Melody.DemoApp</c>), packs the <c>.NET 11</c>
+/// publishes Stage 2 CoreCLR (<c>Melody.System</c> + <c>Melody.DemoApp</c> + the services of the image), packs the <c>.NET 11</c>
 /// runtime into a single self-contained initramfs, ensures QEMU is installed, and boots a live VM.
 /// </summary>
 public static class MelodyDevOrchestrator
@@ -310,6 +317,8 @@ public static class MelodyDevOrchestrator
             throw new ArgumentException("--firmware-vars requires --firmware-code.", nameof(options));
         if (options.UseUefiDiskBoot && options.NoBuild && !string.IsNullOrWhiteSpace(options.ExtraKernelArguments))
             throw new ArgumentException("--append cannot change the kernel command line of an existing --uefi --no-build disk.", nameof(options));
+        if (options.NoBuild && options.ImageProjectPath is not null)
+            throw new ArgumentException("--image-project cannot change an existing image with --no-build.", nameof(options));
 
         MelodyDevImage image;
         if (options.NoBuild)
@@ -607,8 +616,9 @@ public static class MelodyDevOrchestrator
     /// <summary>
     /// Builds the complete dev <c>vmlinuz</c>, <c>initramfs.cpio.zst</c>, EROFS and optional UEFI disk
     /// (Alpine rootfs + compressed modules + <c>libxenoatom_linux.so</c> + NativeAOT <c>/init</c> +
-    /// <c>.NET 11</c> runtime + Stage 2 <c>Melody.System</c>/<c>Melody.DemoApp</c>).
+    /// <c>.NET 11</c> runtime + Stage 2 <c>Melody.System</c>/<c>Melody.DemoApp</c> + the services of the image).
     /// </summary>
+    /// <exception cref="InvalidDataException">The image has mistakes, for example a service without a grant. The message has all of them.</exception>
     public static async Task<MelodyDevBuildResult> BuildDevImageAsync(
         MelodyDevOptions options,
         Func<string?, string, string, string, bool, Logger, CancellationToken, Task<string?>> zigResolver,
@@ -674,6 +684,9 @@ public static class MelodyDevOrchestrator
             throw new InvalidDataException("Lockfile is missing required 'musl' or 'libgcc' packages for NativeAOT cross-linking.");
         }
 
+        // First, because a mistake in the path is found in a second.
+        var images = await ImageProject.ReadAsync(options.ImageProjectPath ?? ImageProject.GetDefaultPath(repoRoot), options.ArtifactsDirectory, cancellationToken).ConfigureAwait(false);
+
         // 1. Cross-build the NativeAOT programs (/init and the log service) and Stage 2 CoreCLR assemblies
         var bootstrapProject = Path.Combine(repoRoot, "src", "XenoAtom.Melody.Bootstrap", "XenoAtom.Melody.Bootstrap.csproj");
         var initPath = Path.Combine(outDir, "init");
@@ -696,18 +709,20 @@ public static class MelodyDevOrchestrator
         }
 
         var stage2StagingDir = Path.Combine(outDir, $"stage2-{sdkRid}");
-        var (systemStageDir, demoAppStageDir) = await NativeAotCrossBuilder.PublishStage2SplitAsync(
+        var stage2 = await Stage2Publisher.PublishAsync(
             repoRoot,
             stage2StagingDir,
+            images,
             options.TargetArchitecture,
             options.ArtifactsDirectory,
             options.Offline,
             logger,
             cancellationToken).ConfigureAwait(false);
+        var services = ImageServices.Read(images, stage2.ServiceDirectories);
 
         if (!string.IsNullOrWhiteSpace(options.GenerationLabel))
         {
-            WriteGenerationLabel(systemStageDir, options.GenerationLabel);
+            WriteGenerationLabel(stage2.SystemDirectory, options.GenerationLabel);
         }
 
         // 2. Cross-build freestanding libxenoatom_linux.so
@@ -845,8 +860,9 @@ public static class MelodyDevOrchestrator
             sdkTarballPath,
             sdkArtifact.Version,
             sdkRid,
-            systemStageDir,
-            demoAppStageDir,
+            stage2.SystemDirectory,
+            stage2.DemoAppDirectory,
+            services,
             options.StandardMode ? "os" : DevGenerationPrefix,
             logger);
 
@@ -1037,7 +1053,7 @@ public static class MelodyDevOrchestrator
     /// <list type="bullet">
     /// <item><c>/usr/dotnet/</c> runtime subset (<c>dotnet</c>, <c>host/</c>, <c>shared/Microsoft.NETCore.App/</c>).</item>
     /// <item>Content-addressed layered shared framework <c>/usr/dotnet/shared/XenoAtom.Melody.App/&lt;ver&gt;/</c>.</item>
-    /// <item>Content-addressed Stage 2 host <c>/melody/bin/gen-&lt;prefix&gt;-&lt;hash8&gt;/</c> with <c>rollForward: Disable</c>, <c>generation-manifest.json</c>, and <c>boot-record.json</c>.</item>
+    /// <item>Content-addressed Stage 2 host <c>/melody/bin/gen-&lt;prefix&gt;-&lt;hash8&gt;/</c> with <c>rollForward: Disable</c>, its services, <c>boot-plan.json</c>, <c>policy.json</c> and <c>generation-manifest.json</c>, and <c>boot-record.json</c> beside it.</item>
     /// <item>Distributed framework-dependent <c>/melody/apps/melody.demo/</c> with <c>melody-app.json</c>.</item>
     /// </list>
     /// </summary>
@@ -1047,16 +1063,18 @@ public static class MelodyDevOrchestrator
     /// <param name="sdkRid">Target Linux musl RID (for example <c>linux-musl-x64</c>).</param>
     /// <param name="systemStageDir">Published framework-dependent <c>XenoAtom.Melody.System</c> directory.</param>
     /// <param name="demoAppStageDir">Published framework-dependent <c>XenoAtom.Melody.DemoApp</c> directory.</param>
+    /// <param name="services">The services of the image.</param>
     /// <param name="generationPrefix">Short prefix for the content-addressed generation identifier (for example <c>dev</c> or <c>os</c>).</param>
     /// <param name="logger">Logger instance.</param>
     /// <returns>The generated content-addressed generation identifier and packed shared framework metadata.</returns>
-    public static (string GenerationId, MelodySharedFrameworkPackageResult SharedFramework) PackManagedOsIntoInitramfs(
+    internal static (string GenerationId, MelodySharedFrameworkPackageResult SharedFramework) PackManagedOsIntoInitramfs(
         InitramfsBuilder initramfs,
         string sdkTarballPath,
         string sdkVersion,
         string sdkRid,
         string systemStageDir,
         string demoAppStageDir,
+        ImageServices services,
         string generationPrefix,
         Logger logger)
     {
@@ -1066,6 +1084,7 @@ public static class MelodyDevOrchestrator
         ArgumentException.ThrowIfNullOrWhiteSpace(sdkRid);
         ArgumentException.ThrowIfNullOrWhiteSpace(systemStageDir);
         ArgumentException.ThrowIfNullOrWhiteSpace(demoAppStageDir);
+        ArgumentNullException.ThrowIfNull(services);
         ArgumentException.ThrowIfNullOrWhiteSpace(generationPrefix);
         ArgumentNullException.ThrowIfNull(logger);
 
@@ -1079,27 +1098,9 @@ public static class MelodyDevOrchestrator
             sdkRid);
         logger.Info($"Packed shared framework '{sharedFramework.FrameworkName} {sharedFramework.FrameworkVersion}' ({sharedFramework.SharedAssemblies.Count} assemblies, parent Microsoft.NETCore.App {sharedFramework.ParentRuntimeVersion}).");
 
-        string generationId = MelodySharedFrameworkPacker.ComputeGenerationId(
-            generationPrefix,
-            systemStageDir,
-            sharedFramework);
-
-        var systemPack = MelodySharedFrameworkPacker.PackFrameworkDependentModule(
-            initramfs,
-            systemStageDir,
-            $"/melody/bin/gen-{generationId}",
-            "XenoAtom.Melody.System.dll",
-            sharedFramework,
-            appManifest: null,
-            rollForward: "Disable");
-        MelodySharedFrameworkPacker.WriteGenerationManifest(
-            initramfs,
-            generationId,
-            "XenoAtom.Melody.System.dll",
-            systemPack,
-            sharedFramework);
+        var (generationId, generation) = MelodySharedFrameworkPacker.PackGeneration(initramfs, generationPrefix, systemStageDir, services, sharedFramework);
         WriteBootRecord(initramfs, generationId);
-        logger.Info($"Packed {systemPack.PackedFiles.Count} Stage 2 host file(s) + integrity manifest into {systemPack.GuestDirectory}/.");
+        logger.Info($"Packed {generation.PackedFiles.Count} file(s) of System and {services.Plan.Services.Length} service(s) + integrity manifest into {generation.GuestDirectory}/.");
 
         var demoAppPack = MelodySharedFrameworkPacker.PackFrameworkDependentModule(
             initramfs,

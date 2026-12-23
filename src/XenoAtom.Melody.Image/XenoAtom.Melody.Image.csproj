@@ -1,11 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     What the image of Melody contains: its services here, and its targets and grants in Image.cs. The builder reads both and packs the services.
-    A product extends this image with a project of its own, which references this one, and gives its path to the option image-project of the builder.
+    A product extends this image with a project of its own, which has IsMelodyImage too and references this one, and gives its path to the option image-project of the builder.
   -->
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <IsPackable>false</IsPackable>
+    <IsMelodyImage>true</IsMelodyImage>
   </PropertyGroup>
 
   <ItemGroup>

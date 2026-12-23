@@ -16,7 +16,9 @@ public sealed class VmImage
     private static readonly SemaphoreSlim BuildLock = new(1);
     private static readonly ConcurrentDictionary<string, Lazy<Task<VmImage>>> Images = new(StringComparer.Ordinal);
     private static readonly Lazy<Task<VmImage>> DefaultImage = new(static () =>
-        Environment.GetEnvironmentVariable("MELODY_VM_IMAGE") is { Length: > 0 } folder ? Task.Run(() => Open(folder)) : Task.Run(() => BuildCoreAsync(null)));
+        Environment.GetEnvironmentVariable("MELODY_VM_IMAGE") is { Length: > 0 } folder ? Task.Run(() => Open(folder)) : Task.Run(() => BuildCoreAsync("default")));
+    private static readonly Lazy<Task<VmImage>> ServicesImage = new(static () =>
+        Task.Run(() => BuildCoreAsync("services", static options => options.ImageProjectPath = Path.Combine(VmRun.Current.RepositoryRoot, "src", "XenoAtom.Melody.TestImage", "XenoAtom.Melody.TestImage.csproj"))));
 
     internal VmImage(MelodyDevImage files, string? generationId)
     {
@@ -28,6 +30,11 @@ public sealed class VmImage
     /// Gets the image of the current sources, or the one in the folder that <c>MELODY_VM_IMAGE</c> names.
     /// </summary>
     public static Task<VmImage> Default => DefaultImage.Value;
+
+    /// <summary>
+    /// Gets the image of <c>XenoAtom.Melody.TestImage</c>, which has services that only the tests need. It is always built.
+    /// </summary>
+    public static Task<VmImage> WithTestServices => ServicesImage.Value;
 
     /// <summary>
     /// Gets the id of the generation in the image, or <see langword="null"/> when this run did not build it.
@@ -50,7 +57,7 @@ public sealed class VmImage
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(label);
         if (label.Any(static c => !char.IsAsciiLetterOrDigit(c) && c != '-')) throw new ArgumentException($"'{label}' is not a label.", nameof(label));
-        return Images.GetOrAdd(label, static label => new Lazy<Task<VmImage>>(() => Task.Run(() => BuildCoreAsync(label)))).Value;
+        return Images.GetOrAdd(label, static label => new Lazy<Task<VmImage>>(() => Task.Run(() => BuildCoreAsync($"label-{label}", options => options.GenerationLabel = label)))).Value;
     }
 
     /// <summary>
@@ -78,11 +85,10 @@ public sealed class VmImage
     private static VmImage Open(string folder)
         => new(MelodyDevOrchestrator.ResolveImage(VmRun.Current.CreateOptions(Path.GetFullPath(folder))), generationId: null);
 
-    private static async Task<VmImage> BuildCoreAsync(string? label)
+    private static async Task<VmImage> BuildCoreAsync(string name, Action<MelodyDevOptions>? configure = null)
     {
-        var name = label is null ? "default" : $"label-{label}";
         var options = VmRun.Current.CreateOptions(Path.Combine(VmRun.Current.Folder, "images", name));
-        options.GenerationLabel = label;
+        configure?.Invoke(options);
         await BuildLock.WaitAsync();
         try
         {

@@ -4,6 +4,11 @@
   <PropertyGroup>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!--
+      The default of MinVer. It is written here because MinVer keeps one version for each set of its settings during a build, whatever the repository: without
+      a difference, Melody gets the version of XenoAtom.JsonRpc, or the other way round, when both are compiled from source, and it changes from build to build.
+    -->
+    <MinVerDefaultPreReleaseIdentifiers>alpha.0</MinVerDefaultPreReleaseIdentifiers>
   </PropertyGroup>
   <Import Project="$(MSBuildThisFileDirectory)Melody.GuestBuild.props" Condition="Exists('$(MSBuildThisFileDirectory)Melody.GuestBuild.props')" />
 </Project>
