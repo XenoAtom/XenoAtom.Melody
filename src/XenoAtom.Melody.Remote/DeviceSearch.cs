@@ -75,13 +75,15 @@ internal sealed class DeviceSearch(DeviceFinder finder, string machineKey) : IDi
         }
     }
 
-    /// <summary>Forgets everything, because the machine was reached.</summary>
+    /// <summary>Forgets everything, because the machine was reached. The connections that still look for it learn that the search has ended.</summary>
     internal void Reset()
     {
         lock (_gate)
         {
             Stop();
-            Replace([], canFindMore: true);
+            Result before = _result;
+            _result = new Result([], canFindMore: true);
+            before.SetReplaced();
         }
     }
 

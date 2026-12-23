@@ -56,6 +56,37 @@ public sealed class DeviceFinderTests
     }
 
     [TestMethod]
+    public async Task AConnectionThatStillLooks_GoesOn_WhenAnotherOneHasReachedTheMachine()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync();
+        using var network = new TestNetwork();
+        using var oldAddress = new TcpListener(IPAddress.Loopback, 0);
+        oldAddress.Start();
+        using var link = new DeviceLink(machine.Known with { Port = ((IPEndPoint)oldAddress.LocalEndpoint).Port }, machine.Key, static () => null, DeviceFinder.Default);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+
+        Task send = link.SendFileAsync(new RemoteFile("a file"u8.ToArray()), timeout.Token);
+        using (Socket first = await oldAddress.AcceptSocketAsync(timeout.Token)) first.Shutdown(SocketShutdown.Both);
+        await network.IsAsked.Task.WaitAsync(timeout.Token);
+        await Task.Delay(500, timeout.Token); // Until it no longer waits for the old address.
+
+        // The machine is back there, and the second connection ends the search for both.
+        Task<IJsonRpcTransport> open = link.OpenAsync("melody.devlink", 1, timeout.Token).AsTask();
+        using Socket second = await oldAddress.AcceptSocketAsync(timeout.Token);
+        using var target = new TcpClient();
+        await target.ConnectAsync(IPAddress.Loopback, machine.Known.Port, timeout.Token);
+        await using var stream = new NetworkStream(second);
+        Task relay = Task.WhenAny(stream.CopyToAsync(target.GetStream(), timeout.Token), target.GetStream().CopyToAsync(stream, timeout.Token));
+        await using IJsonRpcTransport transport = await open;
+        await network.IsStopped.Task.WaitAsync(timeout.Token);
+
+        network.Say(Find(machine));
+        await send;
+        Assert.AreEqual(2, network.WatchCount);
+        Assert.IsFalse(relay.IsCompleted);
+    }
+
+    [TestMethod]
     public async Task DisposingConcurrentHttpRequests_EndsTheirSharedSearch()
     {
         await using PairedMachine machine = await PairedMachine.StartAsync();

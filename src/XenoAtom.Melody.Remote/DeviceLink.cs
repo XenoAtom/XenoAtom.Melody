@@ -248,8 +248,14 @@ internal sealed class DeviceLink : IDisposable
                     connections.Add(ConnectToFoundAsync(moved), moved);
                 }
 
-                // A failed last address can precede the first answer from discovery, also for HTTP callers without a retry loop.
-                if (connections.Count == 0 && !found.CanFindMore) return await last.ConfigureAwait(false);
+                if (connections.Count == 0)
+                {
+                    // Its failure. Those of the other addresses say nothing about the machine.
+                    if (!found.CanFindMore) return await last.ConfigureAwait(false);
+
+                    // The first answer of the network can still come. But another connection that has reached the machine ends the search for all.
+                    _search.Start();
+                }
                 Task first = await Task.WhenAny([.. connections.Keys, found.Replaced, silence]).ConfigureAwait(false);
                 if (first is Task<Stream> connection && connections.Remove(connection, out KnownDevice? reached))
                 {
