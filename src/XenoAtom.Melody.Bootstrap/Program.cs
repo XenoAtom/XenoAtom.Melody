@@ -22,20 +22,30 @@ public static class Program
     /// <summary>
     /// Entry point invoked by the Linux kernel as <c>/init</c> (PID 1).
     /// </summary>
-    public static async Task<int> Main()
+    /// <returns>It only returns when it is not PID 1: 0, or 1 after a failure.</returns>
+    public static int Main()
     {
         // The kernel log first, without XenoAtom.Logging: whatever ends PID 1, the kernel panics and saves it for the next boot.
         KernelLog? kernelLog = KernelLog.TryOpen(KernelLog.InitSource);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => kernelLog?.Write(LogLevel.Fatal, FormatUnhandledException(e.ExceptionObject));
         _ = SystemLog.Start(Console.Out, kernelLog);
 
+        // The main thread runs no async method: with NativeAOT on musl, runtime async does not know how much stack is left there.
+        int result = 1;
+        var thread = new Thread(() => result = RunAsync().GetAwaiter().GetResult()) { Name = "init" };
+        thread.Start();
+        thread.Join();
+        return result;
+    }
+
+    private static async Task<int> RunAsync()
+    {
         // Mount /proc before reading /proc/cmdline so kernel boot flags (melody.*) are visible at PID 1.
         _ = EarlySystemInit.EnsureProcMounted();
         BootConfig config = BootConfig.LoadFromProcCmdline();
 
         var generationStore = new GenerationStore("/melody/bin", config.MaxAttempts);
-        var buildOptions = new BuildWorkerOptions();
-        var platform = new LinuxBootstrapPlatform(generationStore, buildOptions);
+        var platform = new LinuxBootstrapPlatform(generationStore);
 
         var controller = new BootstrapController(
             config,
@@ -56,22 +66,32 @@ public static class Program
             controller.RequestShutdown(RebootCommand.Restart);
         });
 
+        return await RunAsync(controller, platform, () => OperatingSystem.IsLinux() && Environment.ProcessId == 1 ? KeepInitAliveAsync(platform, controller) : Task.CompletedTask, cts.Token).ConfigureAwait(false);
+    }
+
+    /// <param name="controller">What PID 1 does.</param>
+    /// <param name="platform">The machine.</param>
+    /// <param name="keepAlive">What PID 1 does when it has nothing left to do.</param>
+    /// <param name="cancellationToken">Ends <paramref name="controller"/>.</param>
+    /// <returns>The exit code. On a machine, PID 1 only ends when it cannot continue.</returns>
+    internal static async Task<int> RunAsync(BootstrapController controller, IBootstrapPlatform platform, Func<Task> keepAlive, CancellationToken cancellationToken)
+    {
+        int result;
         try
         {
-            int result = await controller.RunAsync(cts.Token).ConfigureAwait(false);
-            if (OperatingSystem.IsLinux() && Environment.ProcessId == 1)
-                await KeepInitAliveAsync(platform, controller).ConfigureAwait(false);
-            return result;
+            result = await controller.RunAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            // PID 1 must never exit with an unhandled exception (which would panic Linux).
+            // When PID 1 ends, the kernel panics, keeps its log and restarts the machine, and the next boot counts it. If PID 1 stayed, nothing would run, and the watchdog would not notice it.
             Log.Fatal(BootEvents.Fatal, ex, "PID 1 cannot continue.");
+            platform.CopyKernelLog();
             platform.SyncFilesystems();
-            if (OperatingSystem.IsLinux() && Environment.ProcessId == 1)
-                await KeepInitAliveAsync(platform, controller).ConfigureAwait(false);
             return 1;
         }
+
+        await keepAlive().ConfigureAwait(false);
+        return result;
     }
 
     internal static string FormatUnhandledException(object error)
@@ -103,10 +123,11 @@ public static class Program
 
     private static async Task KeepInitAliveAsync(LinuxBootstrapPlatform platform, BootstrapController controller)
     {
-        Log.Error("PID 1 cannot exit. Remaining alive to reap children and handle reboot signals.");
+        // Nobody can type in the console, or the kernel has refused to end the machine.
+        Log.Error("PID 1 has nothing left to do. It waits for Ctrl+Alt+Del or the power button.");
         for (int second = 0; ; second++)
         {
-            // Also why PID 1 cannot continue: nobody else stores it before the power is cut.
+            // Nobody else stores it before the power is cut.
             if (second % 10 == 0) platform.CopyKernelLog();
             platform.FeedWatchdog();
             platform.ReapOrphanedChildren();

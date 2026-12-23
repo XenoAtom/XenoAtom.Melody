@@ -29,6 +29,9 @@ internal sealed class ServiceCrashes : IDisposable
     /// <summary>The time until System tries again.</summary>
     internal static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(10);
 
+    /// <summary>How long a crashed process waits for the next process of the crash service. One that takes longer hangs.</summary>
+    internal static readonly TimeSpan ReceiverDelay = TimeSpan.FromSeconds(15);
+
     /// <summary>A process that crashed just before the kernel got its new setting reaches the socket within this time.</summary>
     internal static readonly TimeSpan LastConnectionDelay = TimeSpan.FromSeconds(1);
 
@@ -46,9 +49,9 @@ internal sealed class ServiceCrashes : IDisposable
     private CancellationTokenSource _processChanged = new();
     private Crash? _passing;
     private bool _hasSearched;
-    private readonly TaskCompletionSource _confirmationTaken = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _isBootConfirmed;
     private bool _isWorking;
+    private bool _isPassing;
     private bool _isSocketUsed;
     private bool _isDisposed;
 
@@ -68,6 +71,7 @@ internal sealed class ServiceCrashes : IDisposable
         manager.Ready += OnReady;
         manager.Down += OnDown;
         manager.Changed += OnChanged;
+        manager.IsReceiving = service => service == CrashService && _isPassing;
     }
 
     /// <summary>Gets how many crashes System keeps, because the service does not have them yet.</summary>
@@ -97,28 +101,12 @@ internal sealed class ServiceCrashes : IDisposable
         _ = PassAllAsync();
     }
 
-    /// <summary>PID 1 knows that this boot works, so the crash service can erase the kernel panics of the boots before.</summary>
+    /// <summary>This boot works, so the crash service can erase the kernel panics of the boots before. When all services stop, the crash service stops only after that.</summary>
     internal void ConfirmBoot()
     {
         if (!_hasCrashService || _isDisposed) return;
         _isBootConfirmed = true;
         _ = PassAllAsync();
-    }
-
-    /// <summary>As <see cref="ConfirmBoot"/>, and waits until the crash service knows it, because this process ends.</summary>
-    /// <param name="limit">How long it waits at most.</param>
-    internal async Task ConfirmBootAsync(TimeSpan limit)
-    {
-        if (!_hasCrashService || _isDisposed) return;
-        ConfirmBoot();
-        try
-        {
-            await _confirmationTaken.Task.WaitAsync(limit, _time);
-        }
-        catch (TimeoutException)
-        {
-            Log.Warn("The kernel panics of the boots before still count, because the crash service does not answer.");
-        }
     }
 
     /// <summary>Lets go of everything. What an earlier System has left stays on the disk.</summary>
@@ -155,7 +143,8 @@ internal sealed class ServiceCrashes : IDisposable
 
     private void OnDown(string service, string reason)
     {
-        if (service != CrashService) return;
+        // One that was never ready has changed nothing.
+        if (service != CrashService || _process is null) return;
         SetProcess(null);
         try
         {
@@ -166,6 +155,7 @@ internal sealed class ServiceCrashes : IDisposable
         {
             Log.Error(exception, "A process that crashes now may hang, because the crash service does not run.");
         }
+        if (_isSocketUsed) _ = ReleaseLateAsync();
     }
 
     private void OnChanged()
@@ -178,6 +168,14 @@ internal sealed class ServiceCrashes : IDisposable
 
     private bool IsComing() => Array.Find(_manager.List(), static status => status.Id == CrashService)!.State is not (ServiceState.Failed or ServiceState.Stopped);
 
+    // A service that hangs at each start is coming for ever.
+    private async Task ReleaseLateAsync()
+    {
+        CancellationToken processChanged = _processChanged.Token;
+        await Task.Delay(ReceiverDelay, _time, processChanged).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+        if (!processChanged.IsCancellationRequested) ReleaseWaiting();
+    }
+
     private async Task ReleaseWaitingAsync()
     {
         ReleaseWaiting();
@@ -189,11 +187,11 @@ internal sealed class ServiceCrashes : IDisposable
     {
         try
         {
-            if (_files.ReleaseWaiting() is > 0 and var count) Log.Warn($"{count} crashes get no dump, because the crash service has ended.");
+            if (_files.ReleaseWaiting() is > 0 and var count) Log.Warn($"{count} crashes get no dump, because the crash service does not run.");
         }
         catch (LinuxException exception)
         {
-            Log.Error(exception, "Crashed processes may hang, because the crash service has ended.");
+            Log.Error(exception, "Crashed processes may hang, because the crash service does not run.");
         }
     }
 
@@ -213,13 +211,23 @@ internal sealed class ServiceCrashes : IDisposable
         while (_process is { } process && (!_hasSearched || _waiting.Count > 0 || _isBootConfirmed))
         {
             CancellationToken processChanged = _processChanged.Token;
+            _isPassing = true;
             string? problem = await TryPassAllAsync(process);
             if (problem is null || _process != process) continue;
             if (problem != lastProblem) Log.Warn($"The crash service does not store everything yet: {problem}");
             lastProblem = problem;
+            EndPassing();
             await Task.Delay(RetryDelay, _time, processChanged).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
         }
         _isWorking = false;
+        EndPassing();
+    }
+
+    // When all services stop, the crash service can go now. It does not wait for another attempt: a disk that is full is still full then.
+    private void EndPassing()
+    {
+        _isPassing = false;
+        _manager.ReviewStop();
     }
 
     /// <returns>Why something is left that the service can take later, or <see langword="null"/>.</returns>
@@ -259,7 +267,6 @@ internal sealed class ServiceCrashes : IDisposable
             {
                 await service.BootConfirmedAsync();
                 _isBootConfirmed = false;
-                _confirmationTaken.TrySetResult();
             }
             return null;
         }
@@ -282,7 +289,7 @@ internal sealed class ServiceCrashes : IDisposable
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            Log.Error(exception, "What an earlier System has left when it crashed cannot be read.");
+            Log.Error(exception, "What an earlier System has left when it crashed cannot be read. It stays for the next one.");
             return [];
         }
     }
@@ -292,8 +299,8 @@ internal sealed class ServiceCrashes : IDisposable
     {
         if (crash.File is { } file)
         {
-            await PassFileAsync(service, crash, file.Kind, () => _files.Open(file));
-            await DeleteAsync(file);
+            // One that cannot be read stays for the next System. What comes after it must not wait: the kernel panics count until the service knows that this boot works.
+            if (await PassFileAsync(service, crash, file.Kind, () => _files.Open(file))) await DeleteAsync(file);
             return;
         }
 
@@ -306,7 +313,8 @@ internal sealed class ServiceCrashes : IDisposable
         if (crash.Signal is { } signal) await TryAsync(crash, () => service.AddExitAsync(crash.Component, crash.ProcessId, signal, crash.Time));
     }
 
-    private static async Task PassFileAsync(ICrash service, Crash crash, CrashFile kind, Func<OwnedFd?> open)
+    /// <returns><see langword="false"/> when the file cannot be read.</returns>
+    private static async Task<bool> PassFileAsync(ICrash service, Crash crash, CrashFile kind, Func<OwnedFd?> open)
     {
         OwnedFd? file;
         try
@@ -316,11 +324,12 @@ internal sealed class ServiceCrashes : IDisposable
         catch (Exception exception) when (exception is LinuxException or IOException or UnauthorizedAccessException)
         {
             Log.Warn($"What {crash.Component} (pid {crash.ProcessId}) has left when it crashed cannot be read: {exception.Message}");
-            return;
+            return false;
         }
 
-        if (file is null) return;
+        if (file is null) return true;
         using (file) await TryAsync(crash, () => service.AddFileAsync(kind, crash.Component, crash.ProcessId, file));
+        return true;
     }
 
     /// <summary>Calls the service. When it refuses for good, there is nothing to wait for.</summary>

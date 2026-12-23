@@ -74,6 +74,21 @@ public sealed class CrashServiceTests
         Assert.IsLessThanOrEqualTo(DateTimeOffset.UtcNow, crashes[0].Time, "The process can set the time of its file, but not in the future.");
     }
 
+    // Without a clock that keeps its time, the machine starts years ago, and melody.time corrects that a moment later.
+    [TestMethod]
+    public async Task ACrashFromBeforeTheClockWasSet_IsOfThisBoot()
+    {
+        await using TestMachine machine = await StartAsync();
+        ICrash crash = machine.Open<ICrash>();
+        DateTimeOffset time = DateTimeOffset.UtcNow - TimeSpan.FromDays(3650);
+        await AddAsync(crash, CrashFile.RuntimeReport, 7, RuntimeReportTests.ReadSample("exception.json"), time: time);
+        await crash.AddExitAsync("sample.demo", 7, 6, time);
+        await crash.AddExitAsync("sample.demo", 8, 6, time);
+        CrashInfo[] crashes = await crash.ListAsync();
+        CollectionAssert.AreEqual(new[] { (8, s_boot), (7, s_boot) }, crashes.Select(static info => (info.ProcessId, info.Boot)).ToArray());
+        StringAssert.Contains(await ReadAsync(crash, crashes[0].Id), "generation  gen-1\n");
+    }
+
     [TestMethod]
     public async Task ADamagedDump_StillGivesAReport()
     {
@@ -108,19 +123,11 @@ public sealed class CrashServiceTests
             StringAssert.Contains(text, "\nprocess     ?, pid 7, uid ?\nsignal      SIGSEGV (11)\n");
             StringAssert.Contains(text, "\nincomplete  the process has left no file, and nobody could receive its dump\n");
 
-            // It is no part of a report, also not of one with the same process.
-            await AddAsync(crash, CrashFile.RuntimeReport, 7, "{}"u8.ToArray(), "melody.crash");
-            Assert.HasCount(2, await crash.ListAsync());
-
             // System tells it for each process that a signal has ended. The service knows most of them already.
             await AddAsync(crash, CrashFile.CoreDump, 9, CoreDumpBuilder.BuildCore(x64: true));
             await crash.AddExitAsync("sample.demo", 9, 11, DateTimeOffset.UtcNow);
             await crash.AddExitAsync("melody.crash", 7, 11, time);
-            Assert.HasCount(3, await crash.ListAsync());
-
-            // System can tell it after a restart of the machine.
-            await crash.AddExitAsync("melody.crash", 8, 31, time - TimeSpan.FromDays(3650));
-            Assert.AreEqual((Guid.Empty, "SIGSYS"), ((await crash.ListAsync())[0].Boot, (await crash.ListAsync())[0].Signal));
+            Assert.HasCount(2, await crash.ListAsync());
         }
 
         await using TestMachine next = await StartAsync();

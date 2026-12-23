@@ -28,7 +28,7 @@ public sealed class CrashReceiverTests
 
     private readonly string _root = Directory.CreateTempSubdirectory("melody-crash-receiver-").FullName;
     private readonly ConcurrentQueue<CrashReport?> _peers = [];
-    private readonly (TimeSpan Read, TimeSpan Release) _timeouts = (CrashReceiver.ReadTimeout, CrashReceiver.ReleaseTimeout);
+    private readonly (TimeSpan Read, TimeSpan Release, TimeSpan SystemRelease) _timeouts = (CrashReceiver.ReadTimeout, CrashReceiver.ReleaseTimeout, CrashReceiver.SystemReleaseTimeout);
 
     public required TestContext TestContext { get; init; }
 
@@ -43,7 +43,7 @@ public sealed class CrashReceiverTests
     [TestCleanup]
     public void Cleanup()
     {
-        (CrashReceiver.ReadTimeout, CrashReceiver.ReleaseTimeout) = _timeouts;
+        (CrashReceiver.ReadTimeout, CrashReceiver.ReleaseTimeout, CrashReceiver.SystemReleaseTimeout) = _timeouts;
         Directory.Delete(_root, recursive: true);
     }
 
@@ -74,14 +74,16 @@ public sealed class CrashReceiverTests
     }
 
     [TestMethod]
-    public async Task ADiskThatHangs_DoesNotHoldTheProcess_AndTheReportComesLater()
+    [DataRow("sample.demo", 800, 2500)]
+    [DataRow("melody.system", 2800, 8000)]
+    public async Task ADiskThatHangs_DoesNotHoldTheProcess_AndTheReportComesLater(string component, int minimum, int maximum)
     {
-        CrashReceiver.ReleaseTimeout = TimeSpan.FromSeconds(1);
+        (CrashReceiver.ReleaseTimeout, CrashReceiver.SystemReleaseTimeout) = (TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3));
         var store = new CrashStore(Path.Combine(_root, "reports"));
         using var disk = new ManualResetEventSlim();
         Task writer = Task.Run(() => store.Add(CrashStoreTests.Dump(1), "first", true, () => disk.Wait(s_timeout)));
         using var kernel = new FakeKernel(CoreDumpBuilder.BuildCore(x64: true));
-        _peers.Enqueue(CreatePeer(7));
+        _peers.Enqueue(CreatePeer(7, component));
         // The writer has the store when its first look at the disk is over.
         while (!Directory.Exists(Path.Combine(_root, "reports")) && !writer.IsCompleted && !await IsBlockedAsync(store)) await Task.Delay(10);
         long start = Stopwatch.GetTimestamp();
@@ -90,8 +92,8 @@ public sealed class CrashReceiverTests
         TimeSpan elapsed = Stopwatch.GetElapsedTime(start);
         Assert.IsTrue(kernel.IsReleased);
         Assert.IsFalse(receiving.IsCompleted);
-        Assert.IsGreaterThan(TimeSpan.FromMilliseconds(800), elapsed);
-        Assert.IsLessThan(TimeSpan.FromSeconds(5), elapsed);
+        Assert.IsGreaterThan(TimeSpan.FromMilliseconds(minimum), elapsed);
+        Assert.IsLessThan(TimeSpan.FromMilliseconds(maximum), elapsed);
         Assert.IsEmpty(store.Crashes.Value);
 
         disk.Set();

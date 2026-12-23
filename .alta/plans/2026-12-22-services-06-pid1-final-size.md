@@ -187,7 +187,7 @@ To leave it, `melody.services` gets one more method. PID 1 then forgets the fail
 Task StartGenerationAsync(string? generation, CancellationToken cancellationToken = default);
 ```
 
-**After kernel panics:** three boots in a row that ended with a panic lead to `rescue`. A fourth one leads to the console, before any other driver is loaded, because the panic may come from a driver.
+**After failed boots:** three boots in a row that ended with a kernel panic lead to `rescue`. A fourth one leads to the console, before any other driver is loaded, because the panic may come from a driver. A hang, or a panic that the firmware cannot store, leaves no trace. So the boot record counts each start until the system works, and the same limits hold for this number.
 
 ### The console of PID 1
 
@@ -227,9 +227,9 @@ The steps 1 to 4 have two parts, because PID 1 does the work until System starts
   - [x] The service: `DiskPreparer` does the work of `MelodyInstaller`, without mounting and copying.
   - [x] System starts it, and `MelodyInstaller` disappears. `GptDiskFormatter` and `BlockDeviceDiscovery` stay in `XenoAtom.Melody`, because the builder and PID 1 use them.
 - [x] 5. **`setup` and `rescue`.** `SetupRunner` in System. In PID 1: the decisions of the first diagram, the System of the image, the three failures in a row before the console. `RescueConsole`.
-- [ ] 6. **Compiling on the machine** moves to System: `HandleGuestRebuildAsync` runs `IsolatedBuildWorker` itself and then starts the new generation. With `melody.mode=selfhost`, System compares the sources with its own generation when it starts. The exit code 42 disappears.
-- [ ] 7. **Runtime async** for PID 1 and the two libraries.
-- [ ] 8. **Documents.** `02-boot-and-self-hosting.md`: the first diagram of this plan, crash reports, devices, installation, rescue mode, kernel parameters. `04-capabilities-and-security.md`: the new rights, signed modules. `01-architecture.md`, `07-open-questions.md` (Q4, Q12, Q14), `readme.md`.
+- [x] 6. **Compiling on the machine** moves to System: `HandleGuestRebuildAsync` runs `IsolatedBuildWorker` itself (`SystemCompiler`) and then starts the new generation. With `melody.mode=selfhost`, System compares the sources with its own generation when it starts, compiles in the background, and starts the result when its own generation is confirmed. The boot record keeps the generation that the machine has left last, so that a build that does not work is not started for ever. The exit code 42 disappeared with plan 5.
+- [x] 7. **Runtime async** for PID 1 and the two libraries. The main thread of PID 1 only starts a thread and waits.
+- [x] 8. **Documents.** `02-boot-and-self-hosting.md`: the first diagram of this plan, crash reports, devices, installation, rescue mode, kernel parameters. `04-capabilities-and-security.md`: the new rights, signed modules. `01-architecture.md`, `07-open-questions.md` (Q4, Q12, Q14), `readme.md`.
 
 ## How it is verified
 
@@ -246,15 +246,17 @@ The steps 1 to 4 have two parts, because PID 1 does the work until System starts
 | `A_crash_shows_both_stacks` | `test.probe` crashes once with an exception: the C# stacks and the dump are one report. Once in native code: the report has the dump. |
 | `A_broken_system_ends_in_rescue_mode` | `system-start-normal`: `ILog` answers, `ICrash` shows the three crashes that happened before its service ran, the machine has its address, and `StartGenerationAsync` tries the normal target again. A start without the switch is normal. |
 | `A_broken_rescue_ends_in_the_console` | `system-start` for all: the prompt `melody-rescue> `, then `status`, `log` and `poweroff` |
+| `A_machine_that_never_starts_does_not_restart_for_ever` | PID 1 hangs, or ends, in each start, and the firmware keeps nothing: twice more, then `rescue`, then the console |
+| `The_console_works_on_a_PC_with_a_USB_keyboard` | UEFI, a VGA card and `console=tty0`: the console is on the screen and takes the keys of a USB keyboard that is plugged in later. Once without a system image, and once after four kernel panics, the last one in the rescue mode |
 | `A_new_device_gets_its_rights` | A USB mouse is added over QMP (`device_add`): `IDevices` reports it, and its file has the group `input` and mode 0660 |
 | `Crash_and_device_services_can_restart` | Both are killed. A crash and a new device right after that are not lost. |
 
 The boot tests of the plans 1 and 2 that called `vm.LogsAsync` or typed `crashes` in the console call `ILog` and `ICrash`.
 
-- [ ] All tests pass, on Windows, on Melody's kernel and in QEMU.
-- [ ] `XenoAtom.Melody.Bootstrap` contains none of these names: `CrashReporter`, `MelodyInstaller`, `IsolatedBuildWorker`, `LogService`.
-- [ ] The size of `init` (6,428,080 bytes when this plan was written) and the lines of `XenoAtom.Melody.Bootstrap` (2,524) are in the document, before and after.
-- [ ] A normal boot in QEMU is not slower than before. A first boot may take one more start of System, about 3 s.
+- [x] All tests pass, on Windows, on Melody's kernel and in QEMU.
+- [x] `XenoAtom.Melody.Bootstrap` contains none of these names: `CrashReporter`, `MelodyInstaller`, `IsolatedBuildWorker`, `LogService`.
+- [x] The size of `init` (6,428,080 bytes when this plan was written) and the lines of `XenoAtom.Melody.Bootstrap` (2,524) are in the document, before and after.
+- [x] A normal boot in QEMU is not slower than before. A first boot may take one more start of System, about 3 s.
 
 ## Parts for sub-sessions
 

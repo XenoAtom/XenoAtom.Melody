@@ -588,7 +588,7 @@ public sealed class DevWorkflowTests
     public void DevOrchestrator_PartitionModuleFeatures_KeepsOnlyTheStartInTheInitramfs()
     {
         var (defaultBoot, defaultOs) = MelodyDevOrchestrator.PartitionModuleFeatures(InitramfsFeatureCatalog.DefaultFeatures, includeHardwareGpuSupport: false);
-        CollectionAssert.AreEqual(new[] { "base", "watchdog", "virtio", "nvme", "ata", "scsi", "usb", "erofs", "ext4", "vfat" }, defaultBoot.ToArray());
+        CollectionAssert.AreEqual(new[] { "base", "watchdog", "virtio", "nvme", "ata", "scsi", "usb", "console", "erofs", "ext4", "vfat" }, defaultBoot.ToArray());
         Assert.IsNotNull(defaultOs);
         CollectionAssert.AreEqual(InitramfsFeatureCatalog.DefaultFeatures.ToArray(), defaultOs.ToArray());
 

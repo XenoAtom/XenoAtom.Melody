@@ -59,7 +59,7 @@ public sealed class MelodySystemHostOptions
     /// <summary>Gets or sets whether to automatically run startup SDK self-test and confined demo verification in the background.</summary>
     public bool RunStartupVerification { get; set; }
 
-    /// <summary>Gets or sets whether activating the REBUILD button or <c>guest_rebuild(restartAfterBuild: true)</c> initiates clean rebuild exit.</summary>
+    /// <summary>Gets or sets whether the REBUILD button and <c>guest_rebuild(restartAfterBuild: true)</c> also start the new generation.</summary>
     public bool ExitOnRebuildRequest { get; set; } = true;
 
     /// <summary>Gets or sets the target interval between render/input loop frames (default 33 ms / ~30 FPS).</summary>
@@ -83,8 +83,11 @@ public sealed class MelodySystemHostOptions
     /// </summary>
     public Func<int, bool, int, CancellationToken, Task<string>>? LogQuery { get; set; }
 
-    /// <summary>Gets or sets an optional custom <c>guest_rebuild</c> executor callback.</summary>
-    public Func<string?, bool, CancellationToken, Task<GuestRebuildResult>>? RebuildExecutor { get; set; }
+    /// <summary>
+    /// Gets or sets how the REBUILD button and <c>guest_rebuild</c> compile System: the project, or <see langword="null"/> for the default
+    /// one. After a success, the host ends with <see cref="SystemEnd.Restart"/>, and <see cref="MelodySystemHost.NextGeneration"/> is the result.
+    /// </summary>
+    public Func<string?, CancellationToken, Task<GuestRebuildResult>>? RebuildExecutor { get; set; }
 
     /// <summary>
     /// Gets or sets how <c>update</c> writes the other copy of the system: the disk with the new version, and the kernel parameters to
@@ -144,6 +147,10 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
     private volatile SystemEnd _end;
     // The frame that shows the reason comes first.
     private SystemEnd? _endAfterRender;
+    private string? _nextGeneration;
+    // What the REBUILD button does now, for the dashboard.
+    private string? _rebuildStatus;
+    private Task? _rebuild;
     private int _devChannelActive;
 
     private CancellationTokenSource? _loopCts;
@@ -223,6 +230,9 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
 
     /// <summary>Gets why the host ends. Before it was asked to, this is <see cref="SystemEnd.Stop"/>.</summary>
     public SystemEnd End => _end;
+
+    /// <summary>Gets the generation that starts after <see cref="SystemEnd.Restart"/>, or <see langword="null"/> when the host has not compiled one.</summary>
+    public string? NextGeneration { get { lock (_stateLock) return _nextGeneration; } }
 
     /// <summary>Gets a token that is canceled when the host was asked to end.</summary>
     public CancellationToken ShutdownToken { get; }
@@ -323,7 +333,7 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
             RuntimeVersion = $".NET {Environment.Version}",
             DrmModeDescription = FormatDrmModeDescription(swapchain),
             DisplayDiagnosticNote = FormatDisplayDiagnosticNote(swapchain, fallbacks),
-            SelfBuildStatus = BuildCombinedStatusLine(_selfTestStatus, _demoAppStatus),
+            SelfBuildStatus = BuildCombinedStatusLine(_selfTestStatus, _demoAppStatus, _rebuildStatus),
         };
 
         try
@@ -397,6 +407,18 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
         }
     }
 
+    /// <summary>Ends the host, and starts another generation. Only the first request to end counts.</summary>
+    /// <param name="generation">The generation.</param>
+    internal void RequestRestart(string generation)
+    {
+        lock (_stateLock)
+        {
+            if (_shutdownRequested == 0) _nextGeneration = generation;
+        }
+
+        RequestShutdown(SystemEnd.Restart);
+    }
+
     /// <summary>
     /// Runs the complete Stage 2 lifecycle: initializes subsystems, serves the optional
     /// dev channel, executes the input/render loop until shutdown or <see cref="MelodySystemHostOptions.MaxFrames"/>,
@@ -453,7 +475,7 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
                             _selfTestStatus = "RUNTIME-ONLY (no optional SDK)";
                             if (_renderer is not null)
                             {
-                                _renderer.State.SelfBuildStatus = BuildCombinedStatusLine(_selfTestStatus, _demoAppStatus);
+                                _renderer.State.SelfBuildStatus = BuildCombinedStatusLine(_selfTestStatus, _demoAppStatus, _rebuildStatus);
                             }
                             SelftestLog.Info("Optional .NET SDK not installed; running in runtime-only OS mode.");
                         }
@@ -559,13 +581,14 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
                 ProcessInputEventLocked(_frameInputScratch[i], ref triggerSelfTest, ref triggerRebuild);
             }
 
-            _renderer.State.SelfBuildStatus = BuildCombinedStatusLine(_selfTestStatus, _demoAppStatus);
+            _renderer.State.SelfBuildStatus = BuildCombinedStatusLine(_selfTestStatus, _demoAppStatus, _rebuildStatus);
             _renderer.State.AppFrame?.Update(_surfaceTable, Volatile.Read(ref _demoClientId), DemoAppLauncher.SurfaceId);
             DisplayMetrics metrics = _renderer.RenderFrame();
 
-            if (triggerRebuild && _options.ExitOnRebuildRequest)
+            if (triggerRebuild && _shutdownRequested == 0 && _rebuild is null or { IsCompleted: true })
             {
-                _endAfterRender ??= SystemEnd.Restart;
+                _rebuildStatus = "REBUILD RUNS";
+                _rebuild = Task.Run(RebuildAsync);
             }
 
             if (triggerSelfTest && _shutdownRequested == 0)
@@ -724,7 +747,7 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
                     InputLog.Info($"Dashboard button activated: {buttonId}");
                     if (buttonId == DiagnosticButtonId.Rebuild)
                     {
-                        if (_bootConfig.CanSelfHostRebuild || _options.RebuildExecutor is not null)
+                        if (_options.RebuildExecutor is not null)
                         {
                             triggerRebuild = true;
                         }
@@ -866,50 +889,41 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
     {
         DevChannelLog.Info($"Received guest_rebuild (target='{target ?? "(default)"}', restartAfterBuild={restartAfterBuild}).");
 
-        GuestRebuildResult result;
-        if (_options.RebuildExecutor is not null)
+        if (_options.RebuildExecutor is not { } rebuild)
         {
-            result = await _options.RebuildExecutor(target, restartAfterBuild, cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            if (!_bootConfig.CanSelfHostRebuild)
-            {
-                return new GuestRebuildResult(
-                    Succeeded: false,
-                    Generation: _generationId,
-                    DurationMs: 0,
-                    Output: $"On-device OS rebuild is unavailable in mode='{_bootConfig.Mode}' (prebuilt={_bootConfig.Prebuilt}). Boot with melody.mode=selfhost and an optional .NET SDK, or supply a custom rebuild executor.");
-            }
-
-            if (!restartAfterBuild || !_options.ExitOnRebuildRequest ||
-                (target is not null && target != "XenoAtom.Melody.System"))
-            {
-                return new GuestRebuildResult(false, _generationId, 0,
-                    "No build executor is configured. Only a restart request for the default System target can be queued; no build was performed.");
-            }
-
-            lock (_stateLock)
-            {
-                _renderer?.State.ActivateButton(DiagnosticButtonId.Rebuild);
-            }
-
-            result = new GuestRebuildResult(
-                Succeeded: true,
-                Generation: _generationId,
-                DurationMs: 0,
-                Output: $"Rebuild request queued for '{target ?? "default"}'. Stage 2 ends, and PID 1 builds the new generation.");
+            return new GuestRebuildResult(false, _generationId, 0,
+                $"This machine does not compile System (mode='{_bootConfig.Mode}', prebuilt={_bootConfig.Prebuilt}). Boot an image with the .NET SDK and the sources with melody.mode=selfhost.");
         }
 
-        if (result.Succeeded && restartAfterBuild && _options.ExitOnRebuildRequest)
+        GuestRebuildResult result = await rebuild(target, cancellationToken).ConfigureAwait(false);
+        if (result is { Succeeded: true, Generation: { } generation } && restartAfterBuild && _options.ExitOnRebuildRequest)
         {
             // Schedule shutdown AFTER GuestDevChannelHost flushes this response frame so the client
             // always receives the complete GuestRebuildResult before the stream closes.
-            FlushTrackingStream? trackingStream = _activeDevChannelStream;
-            trackingStream?.AfterSuccessfulResponseFlush(() => RequestShutdown(SystemEnd.Restart));
+            _activeDevChannelStream?.AfterSuccessfulResponseFlush(() => RequestRestart(generation));
         }
 
         return result;
+    }
+
+    private async Task RebuildAsync()
+    {
+        string status = "REBUILD FAILED, SEE THE LOG";
+        try
+        {
+            GuestRebuildResult result = await _options.RebuildExecutor!(null, ShutdownToken).ConfigureAwait(false);
+            if (result is { Succeeded: true, Generation: { } generation })
+            {
+                status = $"REBUILT: {generation}";
+                if (_options.ExitOnRebuildRequest) RequestRestart(generation);
+            }
+        }
+        catch (Exception exception)
+        {
+            if (!ShutdownToken.IsCancellationRequested) Log.Error(exception, "The rebuild failed.");
+        }
+
+        lock (_stateLock) _rebuildStatus = status;
     }
 
     private async Task<GuestUpdateResult> HandleGuestUpdateAsync(string disk, string? extraArguments, CancellationToken cancellationToken)
@@ -1387,8 +1401,8 @@ public sealed class MelodySystemHost : ISystemHost, IDisposable, IAsyncDisposabl
         return fallbacks[0];
     }
 
-    private static string BuildCombinedStatusLine(string selfTestStatus, string demoStatus) =>
-        $"SDK:{selfTestStatus} | DEMO:{demoStatus}";
+    private static string BuildCombinedStatusLine(string selfTestStatus, string demoStatus, string? rebuildStatus) =>
+        rebuildStatus ?? $"SDK:{selfTestStatus} | DEMO:{demoStatus}";
 
     private static string? FormatHoveredButton(DiagnosticButtonId? button) => button switch
     {

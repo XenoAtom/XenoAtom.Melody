@@ -225,7 +225,7 @@ public sealed partial class BootstrapControllerTests
             _config = BootConfig.Parse($"{commandLine} {Esp}");
             Store = new GenerationStore(Folder);
             Store.UseImage(image);
-            Platform = new FakeBootstrapPlatform(Store);
+            Platform = new FakeBootstrapPlatform();
         }
 
         public string Folder { get; }

@@ -194,7 +194,7 @@ Use official `ModelContextProtocol`: **2.5.0**, published **2026-12-18**, verifi
 | `vm_console_read` | Bounded serial log with cursor/truncation reporting |
 | `guest_inspect` | Versioned telemetry, generation, service/graphics state and optional UI tree |
 | `guest_logs` | The latest messages of a boot from the [log service](02-boot-and-self-hosting.md#log-service): `boot` (0 for this one, -1 for the one before), `warningsOnly`, `count` (at most 1000) |
-| `guest_sync`, `guest_rebuild` | Dev-only bounded file transfer into a staging tree, hash/commit acknowledgement; `guest_rebuild` requires `melody.mode=selfhost` (with `melody.prebuilt=0`) or an explicit custom executor |
+| `guest_sync`, `guest_rebuild` | Dev-only bounded file transfer into a staging tree, hash/commit acknowledgement; `guest_rebuild` compiles the sources on the machine and [starts the result](02-boot-and-self-hosting.md#optional-offline-self-hosting-contract-melodymodeselfhost), which needs `melody.mode=selfhost` (with `melody.prebuilt=0`) |
 
 Qualify `screendump` for each display/headless backend; success alone is not proof of scanout.[^qmp] Test changing pixels/input and distinguish guest readback from display capture.
 

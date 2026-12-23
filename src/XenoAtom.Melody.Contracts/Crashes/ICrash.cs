@@ -42,7 +42,7 @@ public interface ICrash
     /// <param name="processId">The process.</param>
     /// <param name="file">The file, open to read. Its content comes from the crashed process, so nobody trusts it.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
-    /// <returns>A task that ends when the report is stored. The caller can then delete the file.</returns>
+    /// <returns>A task that ends when the report is stored. The caller can then delete the file. It can give the same file again when it got no answer.</returns>
     [RequiresPermission("system", PermissionLevel.Restricted)]
     [Deadline(60)]
     Task AddFileAsync(CrashFile kind, string component, int processId, OwnedFd file, CancellationToken cancellationToken = default);

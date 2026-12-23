@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using XenoAtom.Logging;
 using XenoAtom.Melody.Diagnostics;
+using XenoAtom.Melody.Graphics;
 using XenoAtom.Melody.Runtime;
 
 namespace XenoAtom.Melody.SystemHost;
@@ -53,6 +54,8 @@ public static class Program
         SystemLink? link = SystemLink.TryOpenInherited();
         if (link is null) Log.Warn("There is no link to PID 1, so nobody confirms this generation.");
 
+        SystemCompiler? compiler = target.IsNormal && bootConfig.CanSelfHostRebuild ? new SystemCompiler(generationId, SystemUpdate.OpenGenerations(), new BuildWorkerOptions()) : null;
+
         // The host uses the services only while it runs.
         SystemServices services = null!;
         ISystemHost host = target.IsNormal
@@ -62,6 +65,7 @@ public static class Program
                 ShowDemoApp = true,
                 LogLandlockDenials = true,
                 ExitOnRebuildRequest = true,
+                RebuildExecutor = compiler is null ? null : compiler.CompileAsync,
                 OnReady = () => services.SetHostReady(),
                 LogQuery = (boot, warningsOnly, count, cancellationToken) => services.ReadLogAsync(boot, warningsOnly, count, cancellationToken),
                 UpdateExecutor = (disk, extraArguments, cancellationToken) => SystemUpdate.RunAsync(bootConfig, generationId, disk, extraArguments, cancellationToken),
@@ -79,10 +83,15 @@ public static class Program
             if (target.Disk is null) _ = SystemTestCrash.CrashWhenReadyAsync(bootConfig, generationId, () => services.IsConfirmed, services.KillServices, services.Freeze, host.ShutdownToken);
             _ = SystemTestCrash.SendSignalsAsync(bootConfig, generationId, SystemTestCrash.SignalDirectory, services.SendSignal, host.ShutdownToken);
             await SystemTestCrash.HangAtStartAsync(bootConfig, generationId, host.ShutdownToken).ConfigureAwait(false);
+
+            // Vulkan needs about a second to load, and the devices as long to get their drivers. Both have to end: a Vulkan driver that looks for its devices can keep the display from the host.
+            Task preload = target.IsNormal ? Task.Run(DisplaySwapchainFactory.Preload) : Task.CompletedTask;
             await services.WaitForDevicesAsync(host.ShutdownToken).ConfigureAwait(false);
+            await preload.WaitAsync(host.ShutdownToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
             // Nothing else has to work there, and the preparation of a large disk can take longer than PID 1 waits.
             if (!target.IsNormal) services.SetHostReady();
+            if (compiler is not null && host is MelodySystemHost normalHost) _ = compiler.CompileChangesAsync(() => services.IsConfirmed, normalHost.RequestRestart, host.ShutdownToken);
             end = await RunHostAsync(host).ConfigureAwait(false);
         }
         finally
@@ -94,7 +103,7 @@ public static class Program
         SystemMessage? message = end switch
         {
             // Without a generation, PID 1 chooses one as at the start of the machine.
-            SystemEnd.Restart => new(SystemMessageKind.Restart, services.NextGeneration ?? (target.IsNormal ? generationId : null)),
+            SystemEnd.Restart => new(SystemMessageKind.Restart, host.NextGeneration ?? services.NextGeneration ?? (target.IsNormal ? generationId : null)),
             SystemEnd.Reboot => new(SystemMessageKind.Reboot),
             SystemEnd.PowerOff => new(SystemMessageKind.PowerOff),
             _ => null,

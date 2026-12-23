@@ -32,7 +32,7 @@ public sealed class GuestTelemetryIntegrationTests
             DevChannelStream = pair.ServerStream,
             SwapchainOverride = LavapipeDrmSwapchain.CreateHeadlessSoftware(320, 200),
             EnableLinuxInputDevices = false,
-            RebuildExecutor = (_, _, _) => Task.FromResult(new GuestRebuildResult(true, "gen-next", 1, new string('x', 17 * 1024 * 1024))),
+            RebuildExecutor = (_, _) => Task.FromResult(new GuestRebuildResult(true, "gen-next", 1, new string('x', 17 * 1024 * 1024))),
         });
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         Task<SystemEnd> run = host.RunAsync(timeout.Token);
@@ -61,11 +61,12 @@ public sealed class GuestTelemetryIntegrationTests
         using var host = new MelodySystemHost(new MelodySystemHostOptions
         {
             GenerationId = "gen-flush",
-            BootConfig = new BootConfig(mode: MelodyBootMode.SelfHost, devChannelEnabled: true),
+            BootConfig = new BootConfig(devChannelEnabled: true),
             PolicyFilePath = null,
             DevChannelStream = stream,
             SwapchainOverride = LavapipeDrmSwapchain.CreateHeadlessSoftware(320, 200),
             EnableLinuxInputDevices = false,
+            RebuildExecutor = static (_, _) => Task.FromResult(new GuestRebuildResult(true, "gen-next", 1, "ok")),
         });
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         Task<SystemEnd> run = host.RunAsync(timeout.Token);
@@ -87,6 +88,7 @@ public sealed class GuestTelemetryIntegrationTests
             }
             Assert.AreEqual(failFlush ? SystemEnd.Stop : SystemEnd.Restart,
                 await run.WaitAsync(timeout.Token));
+            Assert.AreEqual(failFlush ? null : "gen-next", host.NextGeneration);
         }
         finally
         {
@@ -152,6 +154,8 @@ public sealed class GuestTelemetryIntegrationTests
                 EnableLinuxInputDevices = false,
                 ExitOnRebuildRequest = true,
                 FrameInterval = TimeSpan.FromMilliseconds(10),
+                RebuildExecutor = static (target, _) => Task.FromResult(target == "Unknown.Project"
+                    ? new GuestRebuildResult(false, "gen-e2e-99", 0, "unknown project") : new GuestRebuildResult(true, "gen-e2e-100", 1250, "compiled")),
                 LogQuery = static (boot, warningsOnly, count, _) => Task.FromResult($"boot={boot} warnings={warningsOnly} count={count}"),
             });
 
@@ -218,7 +222,7 @@ public sealed class GuestTelemetryIntegrationTests
             Assert.AreEqual("namespace Sub; public sealed class Widget {}", File.ReadAllText(Path.Combine(guestSrcRoot, "Sub", "Widget.cs")));
 
             McpRebuildResult noRestart = await mcpClient.RebuildAsync(null, false, runCts.Token);
-            Assert.IsFalse(noRestart.Succeeded, "Without a build executor, recording a request is not a successful build.");
+            Assert.IsTrue(noRestart.Succeeded);
             McpRebuildResult unknownTarget = await mcpClient.RebuildAsync("Unknown.Project", true, runCts.Token);
             Assert.IsFalse(unknownTarget.Succeeded);
             Assert.IsFalse(hostTask.IsCompleted);
@@ -230,10 +234,11 @@ public sealed class GuestTelemetryIntegrationTests
                 cancellationToken: runCts.Token);
 
             Assert.IsTrue(rebuild.Succeeded);
-            Assert.AreEqual("gen-e2e-99", rebuild.Generation);
+            Assert.AreEqual("gen-e2e-100", rebuild.Generation);
 
             SystemEnd end = await hostTask.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.AreEqual(SystemEnd.Restart, end);
+            Assert.AreEqual("gen-e2e-100", host.NextGeneration);
         }
         finally
         {

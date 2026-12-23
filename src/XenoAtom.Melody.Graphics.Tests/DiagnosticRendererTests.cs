@@ -119,8 +119,12 @@ public sealed class DiagnosticRendererTests
     }
 
     [TestMethod]
-    public void DisplaySwapchainFactory_HeadlessMode_RendersAndReadsBackCleanly()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void DisplaySwapchainFactory_HeadlessMode_RendersAndReadsBackCleanly(bool isPreloaded)
     {
+        // It needs neither a display nor Vulkan.
+        if (isPreloaded) DisplaySwapchainFactory.Preload();
         var result = DisplaySwapchainFactory.Create(new DisplaySwapchainOptions
         {
             Headless = true,

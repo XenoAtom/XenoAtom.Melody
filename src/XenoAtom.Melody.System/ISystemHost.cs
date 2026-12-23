@@ -10,6 +10,9 @@ internal interface ISystemHost
     /// <summary>Gets why it ends.</summary>
     SystemEnd End { get; }
 
+    /// <summary>Gets the generation that it starts with <see cref="SystemEnd.Restart"/>, or <see langword="null"/> when it does not ask for one.</summary>
+    string? NextGeneration => null;
+
     /// <summary>Gets a token that is canceled when it was asked to end.</summary>
     CancellationToken ShutdownToken { get; }
 
