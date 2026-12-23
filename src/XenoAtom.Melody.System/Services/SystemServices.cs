@@ -14,7 +14,7 @@ namespace XenoAtom.Melody.SystemHost;
 
 /// <summary>The services of the machine: puts together the manager, the broker, the launcher and the logs, and starts the target.</summary>
 /// <remarks>Any thread can use it.</remarks>
-internal sealed class SystemServices : IAsyncDisposable
+internal sealed class SystemServices
 {
     /// <summary>The virtio-serial port over which a test on the PC calls services.</summary>
     internal const string RpcPortPath = "/dev/virtio-ports/org.xenoatom.melody.rpc";
@@ -56,8 +56,19 @@ internal sealed class SystemServices : IAsyncDisposable
     internal static async Task<SystemServices> StartAsync(BootConfig config, string generationId)
     {
         string folder = AppContext.BaseDirectory;
-        BootPlan plan = BootPlan.Parse(await File.ReadAllBytesAsync(Path.Combine(folder, BootPlan.FileName)).ConfigureAwait(false));
-        ServicePolicy policy = ServicePolicy.Parse(await File.ReadAllBytesAsync(Path.Combine(folder, ServicePolicy.FileName)).ConfigureAwait(false));
+        var plan = new BootPlan { DefaultTarget = "none", Targets = new(StringComparer.Ordinal) { ["none"] = new() }, Services = [] };
+        var policy = new ServicePolicy { Rules = [] };
+        if (FindServices(folder, SystemUpdate.OpenGenerations()) is { } found)
+        {
+            folder = found;
+            plan = BootPlan.Parse(await File.ReadAllBytesAsync(Path.Combine(folder, BootPlan.FileName)).ConfigureAwait(false));
+            policy = ServicePolicy.Parse(await File.ReadAllBytesAsync(Path.Combine(folder, ServicePolicy.FileName)).ConfigureAwait(false));
+        }
+        else
+        {
+            Log.Error("Neither this generation nor the image has services, so nothing stores the log.");
+        }
+
         string bootId = (await File.ReadAllTextAsync("/proc/sys/kernel/random/boot_id").ConfigureAwait(false)).Trim();
         PrepareKernel();
 
@@ -71,32 +82,34 @@ internal sealed class SystemServices : IAsyncDisposable
         return services;
     }
 
+    /// <summary>
+    /// Finds the generation whose services start: the one of System, or the one of the image, because a machine that compiles System does
+    /// not compile services. PID 1 has checked the files of both.
+    /// </summary>
+    /// <param name="folder">The folder of System.</param>
+    /// <param name="generations">The generations of the machine.</param>
+    /// <returns>The folder of the generation, or <see langword="null"/> when there are no services.</returns>
+    internal static string? FindServices(string folder, GenerationStore generations)
+    {
+        if (HasServices(folder)) return folder;
+        return generations.ImageGenerationId is { } image && generations.GetGenerationDirectory(image) is var imageFolder && HasServices(imageFolder) ? imageFolder : null;
+
+        static bool HasServices(string folder) => File.Exists(Path.Combine(folder, BootPlan.FileName));
+    }
+
     /// <summary>Reads the log as text. See <see cref="LogReader.ReadAsync"/>.</summary>
     internal Task<string> ReadLogAsync(int boot, bool warningsOnly, int count, CancellationToken cancellationToken) => _logReader.ReadAsync(boot, warningsOnly, count, cancellationToken);
 
     /// <summary>Kills the log service, to test that it starts again.</summary>
     internal void KillLogService() => _manager.Loop.Post(static state => ((ServiceManager)state!).GetReadyProcess(ServiceStopOrder.LogService)?.Kill(), _manager);
 
-    /// <summary>Stops all services: those that use others first, and the log service at the end. What still runs after a time is killed.</summary>
+    /// <summary>Stops all services: those that use others first, and the log service at the end. What still runs after a time is killed. The end of this process closes everything else.</summary>
+    /// <param name="isBootOver">Whether the machine stops. Otherwise the log service goes on until this process has ended, and does not write that the boot has ended.</param>
     /// <param name="timeout">The time.</param>
-    internal async Task StopAsync(TimeSpan timeout)
+    internal async Task StopAsync(bool isBootOver, TimeSpan timeout)
     {
         using var over = new CancellationTokenSource(timeout);
-        await _manager.Loop.InvokeAsync(() => _manager.StopAllAsync(_broker.GetPairs(), over.Token)).ConfigureAwait(false);
-    }
-
-    /// <summary>Kills all services that still run, and ends all connections.</summary>
-    public async ValueTask DisposeAsync()
-    {
-        _port?.Dispose();
-        await _manager.Loop.InvokeAsync(() =>
-        {
-            _broker.Dispose();
-            _logs.Dispose();
-            _kept.Dispose();
-            return Task.CompletedTask;
-        }).ConfigureAwait(false);
-        await _manager.DisposeAsync().ConfigureAwait(false);
+        await _manager.Loop.InvokeAsync(() => _manager.StopAllAsync(_broker.GetPairs(), keepsLog: !isBootOver, over.Token)).ConfigureAwait(false);
     }
 
     /// <summary>On the loop.</summary>

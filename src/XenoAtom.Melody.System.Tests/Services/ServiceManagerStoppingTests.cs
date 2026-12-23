@@ -54,6 +54,26 @@ public sealed class ServiceManagerStoppingTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task LogService_StaysWhenTheBootGoesOn(bool hangs)
+    {
+        await using var harness = new ManagerHarness(Service("a"), Service("melody.log"));
+        await StartAllAsync(harness);
+        if (hangs) harness.Launcher.Last("a").OnStop = static (_, _) => FakeProcess.Never();
+        Task stopped = await harness.RunAsync(static manager => manager.StopAllAsync([("a", "melody.log")], keepsLog: true, CancellationToken.None));
+        await harness.AdvanceAsync(5);
+        await stopped.WaitAsync(ManagerHarness.Timeout);
+        CollectionAssert.AreEqual(hangs ? new[] { "stop a", "kill a" } : ["stop a"], harness.Launcher.Journal);
+        Assert.AreEqual(ServiceState.Ready, await harness.GetStateAsync("melody.log"));
+
+        // Nobody starts another one.
+        await harness.ProcessAsync("melody.log", static process => process.End(exitCode: 0));
+        await harness.AdvanceAsync(20);
+        Assert.AreEqual(1, harness.Launcher.Count("melody.log"));
+    }
+
+    [TestMethod]
     public async Task Circle_Ends()
     {
         await using var harness = new ManagerHarness(Service("a", uses: ["b"]), Service("b", uses: ["c"]), Service("c", uses: ["a", "d"]), Service("d"));
@@ -187,7 +207,7 @@ public sealed class ServiceManagerStoppingTests
         harness.Launcher.Last("a").OnStop = static (_, _) => FakeProcess.Never();
         using var cancellation = new CancellationTokenSource();
         if (isBefore) await cancellation.CancelAsync();
-        Task stopped = await harness.RunAsync(manager => manager.StopAllAsync([("a", "b")], cancellation.Token));
+        Task stopped = await harness.RunAsync(manager => manager.StopAllAsync([("a", "b")], keepsLog: false, cancellation.Token));
         if (!isBefore) await cancellation.CancelAsync();
         await stopped.WaitAsync(ManagerHarness.Timeout);
         await harness.SettleAsync();
@@ -211,5 +231,5 @@ public sealed class ServiceManagerStoppingTests
     }
 
     private static Task<Task> StopAllAsync(ManagerHarness harness, params (string Client, string Provider)[] connections) =>
-        harness.RunAsync(manager => manager.StopAllAsync(connections, CancellationToken.None));
+        harness.RunAsync(manager => manager.StopAllAsync(connections, keepsLog: false, CancellationToken.None));
 }

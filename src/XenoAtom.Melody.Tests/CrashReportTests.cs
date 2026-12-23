@@ -188,7 +188,7 @@ public sealed class CrashReportTests
     [DataRow("0::/melody/system/../x\n", null)]
     [DataRow("0::/melody/system/melody.clock (deleted)\n", null)]
     [DataRow("0::/melody-last/melody.log-7\n", "melody.log")]
-    [DataRow("0::/melody-last/melody.log-0a1b2c3d/nested\n", "melody.log")] // The host of today
+    [DataRow("0::/melody-last/melody.log-0a1b2c3d/nested\n", "melody.log")]
     [DataRow("0::/melody-last/melody.log\n", null)]
     [DataRow("0::/melody-last/melody.log-\n", null)]
     [DataRow("0::/melody-last/-7\n", null)]

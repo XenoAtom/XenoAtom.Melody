@@ -115,7 +115,7 @@ public sealed class ServiceManagerRandomTests
 
         (string, string)[] connections = [.. Enumerable.Range(0, 6).Select(_ => (s_ids[random.Next(s_ids.Length)], s_ids[random.Next(s_ids.Length)]))];
         starts = [await harness.RunAsync(static manager => manager.StartAsync("a", "developer"))];
-        Task stopped = await harness.RunAsync(manager => manager.StopAllAsync(connections, CancellationToken.None));
+        Task stopped = await harness.RunAsync(manager => manager.StopAllAsync(connections, keepsLog: false, CancellationToken.None));
         await harness.AdvanceAsync(10);
         await stopped.WaitAsync(ManagerHarness.Timeout);
         await EndAsync(starts);

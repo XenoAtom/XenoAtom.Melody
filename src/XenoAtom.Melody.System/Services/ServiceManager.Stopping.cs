@@ -24,14 +24,18 @@ internal sealed partial class ServiceManager
     /// calls that wait for a start end at once. Each service has 5 seconds, and all together have 10. On the loop.
     /// </summary>
     /// <param name="connections">The connections that are open now: the ids of the client and of the provider. Others than services of the plan are ignored.</param>
+    /// <param name="keepsLog">
+    /// Leaves the log service alone, because the boot goes on without this process. It would write into the log that the boot has ended. When it sees that this process is gone, it stores the last
+    /// messages and ends by itself.
+    /// </param>
     /// <param name="cancellationToken">Ends the time at once: what still runs is killed.</param>
     /// <returns>
     /// A task that ends when no process is left, or after 10 seconds. It never fails. Then all processes are at least killed, and the manager still sees their end. A second call gets the same task.
     /// </returns>
-    internal Task StopAllAsync(IEnumerable<(string Client, string Provider)> connections, CancellationToken cancellationToken)
+    internal Task StopAllAsync(IEnumerable<(string Client, string Provider)> connections, bool keepsLog, CancellationToken cancellationToken)
     {
         using Scope scope = Enter();
-        StopAll stopping = BeginStopAll(connections);
+        StopAll stopping = BeginStopAll(connections, keepsLog);
         if (!stopping.IsOver && cancellationToken.CanBeCanceled)
         {
             // Not disposed: it costs nothing until the machine is off.
@@ -45,21 +49,23 @@ internal sealed partial class ServiceManager
         return stopping.Completion.Task;
     }
 
-    private sealed class StopAll(Dictionary<string, string[]> users)
+    private sealed class StopAll(Dictionary<string, string[]> users, bool keepsLog)
     {
         /// <summary>For each service that runs, those that have to end before.</summary>
         internal readonly Dictionary<string, string[]> Users = users;
         internal readonly TaskCompletionSource Completion = CreateCompletion();
         internal readonly List<LoopTimer> Timers = [];
         internal bool IsOver;
+
+        internal bool Includes(Service service) => !keepsLog || service.Id != ServiceStopOrder.LogService;
     }
 
-    private StopAll BeginStopAll(IEnumerable<(string Client, string Provider)> connections)
+    private StopAll BeginStopAll(IEnumerable<(string Client, string Provider)> connections, bool keepsLog)
     {
         if (_stopping is not null) return _stopping;
         Log.Info("All services stop.");
         string[] running = [.. _services.Where(static service => service.Instance is not null).Select(static service => service.Id)];
-        _stopping = new StopAll(ServiceStopOrder.Create(_plan, running, connections));
+        _stopping = new StopAll(ServiceStopOrder.Create(_plan, running, connections), keepsLog);
 
         // What waits for a start ends now. First all states, because the end of one service is told to those that still wait for it.
         Service[] waiting = Array.FindAll(_services, static service => service.State is ServiceState.Waiting or ServiceState.Backoff or ServiceState.Stopping);
@@ -92,7 +98,7 @@ internal sealed partial class ServiceManager
         bool isLeft = false;
         foreach (Service service in _services)
         {
-            if (service.Instance is null || service.State == ServiceState.Failed) continue;
+            if (service.Instance is null || service.State == ServiceState.Failed || !stopping.Includes(service)) continue;
             isLeft = true;
             if (service.State is ServiceState.Starting or ServiceState.Ready && Array.TrueForAll(stopping.Users[service.Id], id => IsGone(_byId[id]))) BeginStop(service, MachineStopsReason);
         }
@@ -123,7 +129,7 @@ internal sealed partial class ServiceManager
         if (_stopping is not { IsOver: false } stopping) return;
         stopping.IsOver = true;
         foreach (LoopTimer timer in stopping.Timers) timer.Cancel();
-        KillAll(static _ => true);
+        KillAll(stopping.Includes);
         foreach (Service service in _services)
         {
             if (service.WhenStopped is not { } whenStopped) continue;
