@@ -44,7 +44,7 @@ public sealed partial class ComponentSupervisor
     /// errors to the kernel log instead of <c>/dev/null</c>. This returns when the program was started, not when the service is ready.
     /// </summary>
     /// <param name="spec">The service.</param>
-    /// <returns>The process. It has no readiness pipe: the service answers on its control connection.</returns>
+    /// <returns>The process. The service tells on its control connection when it is ready.</returns>
     /// <exception cref="ArgumentException">A name or a path is not valid, a right is unknown, or two classes of devices in one directory have different access.</exception>
     /// <exception cref="PlatformNotSupportedException">The kernel cannot confine the service.</exception>
     /// <exception cref="TimeoutException">Processes of the previous instance cannot be ended.</exception>
@@ -101,7 +101,7 @@ public sealed partial class ComponentSupervisor
             if (rights.Network is not null) options.CloneFlags &= ~CloneFlags.NewNet;
 
             child = SpawnOrThrow(options);
-            return new SupervisedProcess(spec.Id, spec.Environment.GetValueOrDefault("MELODY_GENERATION", string.Empty), child.Pid, child.PidFd, readinessReadFd: null, cgroupPath, groups);
+            return new SupervisedProcess(spec.Id, spec.Environment.GetValueOrDefault("MELODY_GENERATION", string.Empty), child.Pid, child.PidFd, cgroupPath, groups);
         }
         catch
         {

@@ -120,7 +120,7 @@ public sealed class DotNetSelfTestService
         if (!IsValidTargetFramework(_options.TargetFramework))
             throw new ArgumentException("Expected a numeric .NET target framework.", nameof(options));
         _broker = broker ?? (runner is null
-            ? new CapabilityBroker(DefaultPolicyFactory.LoadOrCreateDefault(ReadinessSignaler.ReadGenerationIdFromEnvironment()))
+            ? new CapabilityBroker(DefaultPolicyFactory.LoadOrCreateDefault(MelodySystemHost.ReadGenerationIdFromEnvironment()))
             : null);
         _generationId = _broker?.ActiveCatalog.GenerationId;
         if (options is null && _broker?.ActiveCatalog.TryGetRule(DefaultPolicyFactory.SelfTestComponentId, out var rule) == true &&

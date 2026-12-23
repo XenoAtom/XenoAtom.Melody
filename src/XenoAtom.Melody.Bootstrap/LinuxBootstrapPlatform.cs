@@ -860,6 +860,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             ["HOME"] = "/run/melody-system",
             ["TMPDIR"] = "/tmp",
             ["DOTNET_EnableWriteXorExecute"] = "1",
+            [SystemLink.EnvironmentVariable] = SystemLink.ChildFd.ToString(CultureInfo.InvariantCulture),
             ["MELODY_DEV_CHANNEL"] = config.DevChannelEnabled ? "1" : "0",
             ["MELODY_BOOT_MODE"] = config.Mode switch
             {
@@ -877,7 +878,11 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         // even if open returned 0, 1 or 2. ComponentSupervisor supplies /dev/null without a console.
         using OwnedFd? console = OpenSystemConsole();
         using FdPin? pin = console?.Pin();
-        List<FdMapping> descriptors = pin is null ? [] : [new(pin.Fd, 0), new(pin.Fd, 1), new(pin.Fd, 2)];
+        (SystemLink link, OwnedFd linkOfSystem) = SystemLink.Create();
+        using OwnedFd _ = linkOfSystem;
+        using FdPin linkPin = linkOfSystem.Pin();
+        List<FdMapping> descriptors = [new(linkPin.Fd, SystemLink.ChildFd)];
+        if (pin is not null) descriptors.AddRange([new(pin.Fd, 0), new(pin.Fd, 1), new(pin.Fd, 2)]);
 
         var spec = new ComponentLaunchSpec
         {
@@ -892,7 +897,15 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
         // Every component of a generation ends before PID 1 launches the next one, so this is the generation of all of them.
         if (_crashReporter is not null) _crashReporter.GenerationId = generationId;
-        return new SupervisedSystemProcessHandle(_supervisor.Launch(spec), _cgroupManager);
+        try
+        {
+            return new SupervisedSystemProcessHandle(_supervisor.Launch(spec), link, _cgroupManager);
+        }
+        catch
+        {
+            link.Dispose();
+            throw;
+        }
     }
 
     // Ends or stops PID 1 like a defect would, to check on a machine what follows.
@@ -1007,17 +1020,22 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
     private sealed class SupervisedSystemProcessHandle : ISystemProcessHandle
     {
+        // Stage 2 stops all services within 10 s, and needs a moment for itself.
+        private static readonly TimeSpan SystemTimeout = TimeSpan.FromSeconds(15);
+
         // What these services do last must not delay the next start for long.
         private static readonly TimeSpan LastServicesTimeout = TimeSpan.FromSeconds(2);
 
         // The services that end after Stage 2. PID 1 knows their group, and not which ones they are.
         private readonly CgroupManager _lastServices = new(CgroupManager.LastCgroupRoot);
         private readonly SupervisedProcess _process;
+        private readonly SystemLink _link;
         private readonly CgroupManager _cgroupManager;
 
-        public SupervisedSystemProcessHandle(SupervisedProcess process, CgroupManager cgroupManager)
+        public SupervisedSystemProcessHandle(SupervisedProcess process, SystemLink link, CgroupManager cgroupManager)
         {
             _process = process;
+            _link = link;
             _cgroupManager = cgroupManager;
         }
 
@@ -1025,8 +1043,9 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
         public string GenerationId => _process.GenerationId;
 
-        public Task<bool> WaitForReadinessAsync(TimeSpan gracePeriod, CancellationToken cancellationToken) =>
-            Task.Run(() => _process.WaitForReadiness(gracePeriod, cancellationToken), cancellationToken);
+        public bool TryReceive(out SystemMessage message) => _link.TryReceive(out message);
+
+        public void Abort() => _process.Abort();
 
         public bool TryPollExit(out int exitCode)
         {
@@ -1035,12 +1054,16 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             return exited;
         }
 
-        public void StopAndCleanup()
+        public void StopAndCleanup(SystemMessageKind reason)
         {
             try
             {
                 // When Stage 2 has already exited, include its cgroup in the same drain budget.
-                if (!_process.TryPollExit(out _)) _process.StopAndReap();
+                if (!_process.TryPollExit(out _))
+                {
+                    if (_link.TrySend(new SystemMessage(reason)) && !_process.WaitForExit(SystemTimeout)) SupervisorLog.Warn("Stage 2 did not end by itself, so it is killed.");
+                    _process.StopAndReap(TimeSpan.Zero);
+                }
             }
             finally
             {
@@ -1057,6 +1080,10 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
             }
         }
 
-        public void Dispose() => _process.Dispose();
+        public void Dispose()
+        {
+            _process.Dispose();
+            _link.Dispose();
+        }
     }
 }

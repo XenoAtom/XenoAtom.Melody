@@ -450,7 +450,6 @@ public sealed class ConnectionBrokerTests
                 _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, (isRestart, by) =>
                 {
                     Ended.Add($"{(isRestart ? "restart" : "off")} by {by}");
-                    return Task.CompletedTask;
                 }));
                 return Task.CompletedTask;
             }).GetAwaiter().GetResult();

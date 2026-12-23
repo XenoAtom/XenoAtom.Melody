@@ -12,14 +12,14 @@ internal sealed class ServicesService : IServices
 {
     private readonly ServiceManager _manager;
     private readonly ConnectionBroker _broker;
-    private readonly Func<bool, string, Task> _end;
+    private readonly Action<bool, string> _end;
     private readonly Watched<ServiceStatus[]> _services;
 
     /// <summary>Creates the service. On the loop.</summary>
     /// <param name="manager">Knows and starts the services.</param>
     /// <param name="broker">Knows how many connections wait.</param>
-    /// <param name="end">Switches the machine off, or starts it again when the first argument is <see langword="true"/>. The second one is who asks for it. The task ends when it has begun.</param>
-    internal ServicesService(ServiceManager manager, ConnectionBroker broker, Func<bool, string, Task> end)
+    /// <param name="end">Switches the machine off, or starts it again when the first argument is <see langword="true"/>. The second one is who asks for it. It must not wait.</param>
+    internal ServicesService(ServiceManager manager, ConnectionBroker broker, Action<bool, string> end)
     {
         _manager = manager;
         _broker = broker;
@@ -42,7 +42,13 @@ internal sealed class ServicesService : IServices
 
     public Task RestartAsync(string service, CancellationToken cancellationToken) => _manager.RestartAsync(service, ServiceCaller.Current.Component, cancellationToken);
 
-    public Task PowerOffAsync(CancellationToken cancellationToken) => _end(false, ServiceCaller.Current.Component);
+    public Task PowerOffAsync(CancellationToken cancellationToken) => EndAsync(isRestart: false);
 
-    public Task RebootAsync(CancellationToken cancellationToken) => _end(true, ServiceCaller.Current.Component);
+    public Task RebootAsync(CancellationToken cancellationToken) => EndAsync(isRestart: true);
+
+    private Task EndAsync(bool isRestart)
+    {
+        _end(isRestart, ServiceCaller.Current.Component);
+        return Task.CompletedTask;
+    }
 }
