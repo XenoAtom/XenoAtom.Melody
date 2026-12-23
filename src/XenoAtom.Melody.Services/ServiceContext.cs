@@ -34,6 +34,18 @@ public sealed class ServiceContext
     public string StateDirectory => _info.StateDirectory
         ?? throw new InvalidOperationException($"The service '{Id}' has no state directory. Add [UseStateDirectory] to its class.");
 
+    /// <summary>Gets the value of a setting. It does not change while the service runs: after a change, the service starts again.</summary>
+    /// <param name="name">The name in the <see cref="UseSettingAttribute"/>.</param>
+    /// <returns>The value, or <see langword="null"/> when nobody has set one and the attribute has no default.</returns>
+    /// <remarks>A person has written it, so it can be wrong. A service should then say so in the log and go on, because it cannot be corrected on a machine that is not reachable.</remarks>
+    /// <exception cref="InvalidOperationException">The service has no <see cref="UseSettingAttribute"/> with this name.</exception>
+    public string? GetSetting(string name)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        if (!_host.Service.Settings.Any(setting => setting.Name == name)) throw new InvalidOperationException($"The service '{Id}' has no setting '{name}'. Add [UseSetting(\"{name}\", \"…\")] to its class.");
+        return _info.Settings.GetValueOrDefault(name);
+    }
+
     /// <summary>Gets the clock. Its timers fire on the <see cref="Loop"/>, and a test can replace it.</summary>
     public TimeProvider Time => _host.Time;
 

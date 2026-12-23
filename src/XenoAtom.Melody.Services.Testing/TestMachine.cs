@@ -31,6 +31,8 @@ public sealed class TestMachine : IAsyncDisposable
 
     private readonly MelodyServiceInfo _service;
     private readonly TestMachineOptions _options;
+    private readonly Func<ServiceContext, object>? _create;
+    private readonly Dictionary<string, string> _settings = [];
     private readonly TestOutput _output;
     private readonly TestDescriptors _descriptors = new();
     private readonly TestPlatform _platform;
@@ -48,11 +50,13 @@ public sealed class TestMachine : IAsyncDisposable
     private TestProcess _process;
     private bool _isDisposed;
 
-    private TestMachine(MelodyServiceInfo service, TestMachineOptions options)
+    private TestMachine(MelodyServiceInfo service, TestMachineOptions options, Func<ServiceContext, object>? create)
     {
         _service = service;
         _options = options;
+        _create = create;
         foreach (object provided in options.Provide) AddProvided(provided);
+        AddSettings();
         _output = new TestOutput(options.Output);
         _platform = new TestPlatform(_descriptors, _output, time: null);
         _loop = ServiceLoop.Start("test machine");
@@ -89,12 +93,21 @@ public sealed class TestMachine : IAsyncDisposable
     /// <typeparam name="T">The class with the <see cref="MelodyServiceAttribute"/>.</typeparam>
     /// <param name="options">What the service gets.</param>
     /// <returns>The machine. Dispose it at the end of the test.</returns>
-    /// <exception cref="ArgumentException">An object implements no contract, or two implement the same one.</exception>
+    /// <exception cref="ArgumentException">An object implements no contract, or two implement the same one. Or the service does not have one of the settings.</exception>
     /// <exception cref="InvalidOperationException">The service cannot start. The inner exception is the one of the service.</exception>
-    public static async Task<TestMachine> StartAsync<T>(TestMachineOptions options) where T : class
+    public static Task<TestMachine> StartAsync<T>(TestMachineOptions options) where T : class => StartAsync<T>(options, create: null);
+
+    /// <summary>Starts a service that the test creates itself, and waits until it is ready. So the test can replace the part of the service that calls the kernel or the network.</summary>
+    /// <typeparam name="T">The class with the <see cref="MelodyServiceAttribute"/>.</typeparam>
+    /// <param name="options">What the service gets.</param>
+    /// <param name="create">Creates the service, for each start of it. It runs on the thread of the service, and gets other services with <c>context.Melody.Open</c>. Without it, the machine creates the service as System does.</param>
+    /// <returns>The machine. Dispose it at the end of the test.</returns>
+    /// <exception cref="ArgumentException">An object implements no contract, or two implement the same one. Or the service does not have one of the settings.</exception>
+    /// <exception cref="InvalidOperationException">The service cannot start. The inner exception is the one of the service.</exception>
+    public static async Task<TestMachine> StartAsync<T>(TestMachineOptions options, Func<ServiceContext, T>? create) where T : class
     {
         ArgumentNullException.ThrowIfNull(options);
-        var machine = new TestMachine(MelodyServiceInfo<T>.Info, options);
+        var machine = new TestMachine(MelodyServiceInfo<T>.Info, options, create);
         try
         {
             await machine.StartProcessAsync(machine._process).ConfigureAwait(false);
@@ -259,13 +272,13 @@ public sealed class TestMachine : IAsyncDisposable
 
     private static string Format(bool value) => value ? "true" : "false";
 
-    private TestProcess CreateProcess() => new(_service, new TestPlatform(_descriptors, _output, _options.Time), _descriptors, _output, _loop, new MachineSystem(this));
+    private TestProcess CreateProcess() => new(_service, new TestPlatform(_descriptors, _output, _options.Time, _create), _descriptors, _output, _loop, new MachineSystem(this));
 
     private Task StartProcessAsync(TestProcess process)
     {
         NamedDescriptor[] descriptors;
         lock (_gate) descriptors = [.. _kept.Select(static kept => new NamedDescriptor(kept.Key, kept.Value))];
-        return process.StartAsync(new StartInfo(_service.Id, _options.Version, _options.IsDevelopment, _stateDirectory, [.. _provided.Keys], descriptors));
+        return process.StartAsync(new StartInfo(_service.Id, _options.Version, _options.IsDevelopment, _stateDirectory, [.. _provided.Keys], descriptors) { Settings = _settings });
     }
 
     /// <summary>Gives the service the connection of a client, as System does.</summary>
@@ -342,6 +355,17 @@ public sealed class TestMachine : IAsyncDisposable
         {
             await client.CloseAsync(new JsonRpcException(JsonRpcErrorCodes.NotFound, $"The test provides no {contract} {version}.")).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>Finds the values as System does.</summary>
+    private void AddSettings()
+    {
+        foreach (UsedSetting setting in _service.Settings)
+        {
+            if ((_options.Settings.GetValueOrDefault(setting.Name) ?? setting.Default) is { } value) _settings.Add(setting.Name, value);
+        }
+        if (_options.Settings.Keys.FirstOrDefault(name => !_service.Settings.Any(setting => setting.Name == name)) is { } unknown)
+            throw new ArgumentException($"The service '{_service.Id}' has no setting '{unknown}'. {(_service.Settings.Count == 0 ? "It has none." : $"It has: {string.Join(", ", _service.Settings.Select(static setting => setting.Name))}.")}", "options");
     }
 
     private void AddProvided(object service)

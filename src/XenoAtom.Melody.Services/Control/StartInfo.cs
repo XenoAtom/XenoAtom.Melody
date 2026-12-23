@@ -15,7 +15,11 @@ namespace XenoAtom.Melody.Services.Control;
 /// <param name="StateDirectory">The directory of <see cref="UseStateDirectoryAttribute"/>, or <see langword="null"/>.</param>
 /// <param name="Contracts">The contracts that the service may open, as in the names of their methods: <c>sample.network</c>, or <c>sample.network.v2</c> for another major version than 1.</param>
 /// <param name="Descriptors">What System opened for the service, and what an earlier process of it gave to <see cref="IMelodySystem.KeepAsync"/>.</param>
-public sealed record StartInfo(string Id, string Version, bool IsDevelopment, string? StateDirectory, string[] Contracts, NamedDescriptor[] Descriptors);
+public sealed record StartInfo(string Id, string Version, bool IsDevelopment, string? StateDirectory, string[] Contracts, NamedDescriptor[] Descriptors)
+{
+    /// <summary>Gets the settings that have a value, also a default one, by their name.</summary>
+    public Dictionary<string, string> Settings { get; init => field = value ?? []; } = [];
+}
 
 /// <summary>A descriptor with a name.</summary>
 /// <param name="Name">The name.</param>

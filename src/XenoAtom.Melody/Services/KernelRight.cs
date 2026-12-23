@@ -12,4 +12,7 @@ public enum KernelRight
 
     /// <summary>Set the clock of the machine.</summary>
     SetTime = 1,
+
+    /// <summary>Change the network cards, their addresses and the routes.</summary>
+    ManageNetwork = 2,
 }

@@ -1,6 +1,6 @@
 ---
 title: "Services 7: the machine has an address and a correct clock"
-status: draft
+status: in-progress
 created: 2026-12-22
 summary: Two new services. melody.network gets an address by DHCP and gives names to all services, melody.time sets the clock from the network. QEMU gets a network card, and services get settings.
 ---
@@ -38,7 +38,7 @@ flowchart LR
 [MelodyContract("melody.network", 1, Json = typeof(NetworkJson))]
 public interface INetwork
 {
-    Task<NetworkState> GetStateAsync(CancellationToken cancellationToken = default);
+    [Idempotent] Task<NetworkState> GetStateAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Gives the state now, then each time it changes.</summary>
     [Idempotent] IAsyncEnumerable<NetworkState> WatchStateAsync(CancellationToken cancellationToken = default);
@@ -46,9 +46,10 @@ public interface INetwork
 
 public sealed record NetworkState(bool IsOnline, NetworkCard[] Cards, string[] DnsServers, string[] TimeServers);
 public sealed record NetworkCard(string Name, string HardwareAddress, bool HasCable, string[] Addresses,
-    string? Gateway, AddressSource Source, string? Problem);
-public enum AddressSource { None, Dhcp, Setting }
+    string? Gateway, string? Source, string? Problem);
 ```
+
+`Source` is `dhcp`, `setting` or `null`. It is a text, because a new value of an enum would break each client that was compiled before.
 
 `IsOnline` means that a card has an address with which it reaches more than its own cable. The condition `network.address` has the same value.
 
@@ -97,7 +98,7 @@ musl reads the file again for each question, so nothing has to be told to the se
 [MelodyContract("melody.time", 1, Json = typeof(TimeJson))]
 public interface ITime
 {
-    Task<ClockState> GetStateAsync(CancellationToken cancellationToken = default);
+    [Idempotent] Task<ClockState> GetStateAsync(CancellationToken cancellationToken = default);
     [Idempotent] IAsyncEnumerable<ClockState> WatchStateAsync(CancellationToken cancellationToken = default);
 
     [RequiresPermission("set", PermissionLevel.Restricted)]
@@ -138,7 +139,7 @@ Both services need values that depend on the place where the machine is. This is
 
 ```csharp
 // In the service: what can be set
-[UseSetting("servers", Description = "Time servers, separated by commas. Empty: those of DHCP.")]
+[UseSetting("servers", "Time servers, separated by commas. Empty: those of DHCP.")]
 
 // In the image: another value for this product
 [assembly: Setting("melody.time", "servers", "time.example.com")]
@@ -159,10 +160,11 @@ Task<ServiceSetting[]> ListSettingsAsync(string service, CancellationToken cance
 [RequiresPermission("control", PermissionLevel.Restricted)]
 Task ChangeSettingAsync(string service, string name, string? value, CancellationToken cancellationToken = default);
 
-public sealed record ServiceSetting(string Name, string? Value, SettingSource Source, string Description);
+public sealed record ServiceSetting(string Name, string? Value, string Source, string Description);
 ```
 
-- `service.json` lists the settings. An image that sets one that does not exist is the error `PLAN008`. A wrong name on the command line is a warning in the log.
+- `Source` is `default`, `image`, `machine` or `command-line`.
+- `service.json` lists the settings, and `boot-plan.json` has the values of the image. An image that sets one that does not exist is the error `PLAN008`. A wrong name on the command line is a warning in the log.
 - System passes the values in `StartInfo.Settings`. A change restarts the service, so no service needs code for it.
 - **A setting is never a secret:** everybody who may call `melody.services` can read it.
 

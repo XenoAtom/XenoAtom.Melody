@@ -51,7 +51,7 @@ internal sealed class ManifestReader : IDisposable
     internal ServiceManifest Read(string version, string entry)
     {
         (TypeInFile service, CustomAttributeValue<string> attribute) = FindService();
-        ILookup<string, CustomAttributeValue<string>> attributes = new[] { "WaitFor", "SetsCondition", "UseDevice", "UseKernelRight", "UseNetwork", "UseStateDirectory", "ServiceLimits" }
+        ILookup<string, CustomAttributeValue<string>> attributes = new[] { "WaitFor", "SetsCondition", "UseDevice", "UseKernelRight", "UseNetwork", "UseStateDirectory", "UseSetting", "ServiceLimits" }
             .SelectMany(name => GetAttributes(service, name).Select(value => (Name: name, Value: value))).ToLookup(static item => item.Name, static item => item.Value);
         CustomAttributeValue<string>[] limits = [.. attributes["ServiceLimits"]];
         return new ServiceManifest
@@ -77,6 +77,7 @@ internal sealed class ManifestReader : IDisposable
             },
             WaitFor = [.. attributes["WaitFor"].Select(static condition => condition.Get<string>(0)).Distinct()],
             Sets = [.. attributes["SetsCondition"].Select(static condition => condition.Get<string>(0)).Distinct()],
+            Settings = [.. attributes["UseSetting"].Select(static setting => new SettingDefinition { Name = setting.Get<string>(0), Description = setting.Get<string>(1), Default = setting.Get<string?>("Default", null) })],
             Limits = new ResourceLimits { MemoryMiB = GetLimit("MemoryMiB"), Processes = GetLimit("Processes"), CpuPercent = GetLimit("CpuPercent"), OpenFiles = GetLimit("OpenFiles") },
         };
 

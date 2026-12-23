@@ -56,6 +56,9 @@ public sealed record ServiceManifest
     /// <summary>Gets the conditions that the service can set.</summary>
     public string[] Sets { get; init => field = value ?? []; } = [];
 
+    /// <summary>Gets what can be set from outside.</summary>
+    public SettingDefinition[] Settings { get; init => field = value ?? []; } = [];
+
     /// <summary>Gets the most that the service needs of the machine.</summary>
     public ResourceLimits Limits { get; init => field = value ?? new(); } = new();
 
@@ -96,7 +99,8 @@ public sealed record ServiceManifest
     internal string? FindProblem()
     {
         // A null in the file reaches what cannot be null.
-        if (Array.Exists(Provides, static contract => contract?.Hash is null) || Array.Exists(Use.Contracts, static contract => contract is null) || Array.Exists(Use.Devices, static device => device?.Class is null)) return "A value is null.";
+        if (Array.Exists(Provides, static contract => contract?.Hash is null) || Array.Exists(Use.Contracts, static contract => contract is null) || Array.Exists(Use.Devices, static device => device?.Class is null)
+            || Array.Exists(Settings, static setting => setting is null)) return "A value is null.";
 
         // The id and the version are also names of folders.
         foreach (string? name in new[] { Id }.Concat(Provides.Select(static contract => contract.Contract)).Concat(Use.Contracts.Select(static contract => contract.Contract)).Concat(WaitFor).Concat(Sets))
@@ -113,6 +117,11 @@ public sealed record ServiceManifest
         {
             if (port is < 1 or > 65535) return $"{port} is not a port. A port is a number from 1 to 65535.";
         }
+        foreach (SettingDefinition setting in Settings)
+        {
+            if (setting.FindProblem() is { } problem) return problem;
+        }
+        if (Settings.GroupBy(static setting => setting.Name).FirstOrDefault(static settings => settings.Count() > 1) is { } twice) return $"The service has the setting '{twice.Key}' twice.";
         return Limits.FindProblem();
     }
 
@@ -204,6 +213,35 @@ public sealed record NetworkRequest
 {
     /// <summary>Gets the ports on which the service listens.</summary>
     public int[] Listen { get; init => field = value ?? []; } = [];
+}
+
+/// <summary>Something that can be set from outside of a service: by the image, on the machine or on the kernel command line. It is never a secret.</summary>
+public sealed record SettingDefinition
+{
+    /// <summary>The greatest number of characters of a value.</summary>
+    public const int MaxValueLength = 1024;
+
+    /// <summary>Gets the name, such as <c>servers</c>.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>Gets what the setting does and what a value looks like, for the person who sets it.</summary>
+    public required string Description { get; init; }
+
+    /// <summary>Gets the value when nobody sets one, or <see langword="null"/>.</summary>
+    public string? Default { get; init; }
+
+    /// <summary>Finds the first value that is not possible.</summary>
+    internal string? FindProblem()
+    {
+        if (!ServiceName.IsWord(Name)) return $"'{Name}' is not the name of a setting. It has only letters from a to z, digits and hyphens, and starts with a letter.";
+        if (string.IsNullOrWhiteSpace(Description)) return $"The setting '{Name}' has no description.";
+        return Default is not null && FindValueProblem(Default) is { } problem ? $"The setting '{Name}' has a default value that {problem}." : null;
+    }
+
+    /// <summary>Finds out why a text cannot be the value of any setting. Whether the service understands it is another question.</summary>
+    /// <returns>The end of a sentence such as "The value …", or <see langword="null"/>.</returns>
+    internal static string? FindValueProblem(string value) =>
+        value.Length > MaxValueLength ? $"has more than {MaxValueLength} characters" : value.Any(char.IsControl) ? "has a line break or another control character" : null;
 }
 
 /// <summary>What a service gets of the machine at most. What is <see langword="null"/> has the default of the machine.</summary>

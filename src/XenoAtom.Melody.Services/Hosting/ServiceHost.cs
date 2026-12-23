@@ -205,7 +205,7 @@ internal sealed class ServiceHost : IMelodyProcess
             _isDevelopment = info.IsDevelopment;
             if (_isDevelopment) LoopMethods.Follow();
             _client = new MelodyClient(this, info.Contracts);
-            _instance = Service.CreateService(new ServiceContext(this, info));
+            _instance = Platform.CreateService(Service, new ServiceContext(this, info));
             if (_instance is IServiceStart service)
             {
                 // It is not disposed, because the service can keep its token.

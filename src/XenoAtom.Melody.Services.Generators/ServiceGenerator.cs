@@ -66,6 +66,12 @@ public sealed class ServiceGenerator : IIncrementalGenerator
 
         if (model.Sets.Items.Length > 0) code.Append($"\n    public override {List}<string> Sets {{ get; }} = [{string.Join(", ", model.Sets.Items.Select(Literal))}];\n");
         if (model.HasStateDirectory) code.Append("\n    public override bool HasStateDirectory => true;\n");
+        if (model.Settings.Items.Length > 0)
+        {
+            code.Append($"\n    public override {List}<{Generated}.UsedSetting> Settings {{ get; }} =\n    [\n");
+            foreach (SettingModel setting in model.Settings.Items) code.Append($"        new({Literal(setting.Name)}, {(setting.Default is null ? "null" : Literal(setting.Default))}),\n");
+            code.Append("    ];\n");
+        }
 
         IEnumerable<string> arguments = model.Parameters.Items.Select(static parameter => parameter.Kind switch
         {
