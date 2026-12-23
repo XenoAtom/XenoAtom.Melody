@@ -160,6 +160,7 @@ Until Stage 2 is ready, PID 1 counts panics, not individual records or oopses. P
 | Kernel parameter | Effect |
 | :--- | :--- |
 | `panic=10 printk.devkmsg=on log_buf_len=2M` | Set by the builder: restart after a panic, do not limit the rate of `/dev/kmsg`, and keep 2 MiB of the kernel log for the log service. The kernel needs 10.5 MiB of memory for it, because it reserves descriptions for many short records |
+| `watchdog.stop_on_reboot=0` | Set by the builder: the [watchdog](#hangs) also covers a restart that hangs. The drivers for Intel and AMD would stop it when the restart begins |
 | `efi_pstore.pstore_disable=1` | Never write to the firmware variables, for a machine whose firmware does not support it. A failure then leaves no record, and the machine keeps restarting |
 | `melody.max_attempts=N` | How often this boot starts a generation that fails, 1 to 10 (3 by default). The [failures in a row](#generations-and-recovery) are counted across boots, the limit is not stored |
 | `melody.recovery=1` | Open the recovery console after mounting `/melody`, before starting a generation. It opens at most once per boot, and `retry` continues |
@@ -187,7 +188,8 @@ flowchart LR
 
 - **Start:** PID 1 opens `/dev/watchdog0` after the first coldplug, which loads its driver, and sets the time of `melody.watchdog_sec`. A hang before that is not covered: the timer of the firmware [ends with the start of the kernel](#which-copy-starts).
 - **Feeding:** Only the loops of PID 1 feed the watchdog, never a timer, which would go on when a loop hangs. Each wait of PID 1 does it, and work that takes long runs beside such a wait. The hardware gets it four times per period.
-- **Shutdown:** Writing everything to a slow disk is no hang, so PID 1 then allows 2 minutes. It stops the watchdog before power off, but not before a restart.
+- **Stopping Stage 2:** PID 1 feeds the watchdog for at most 60 seconds meanwhile. When a process still exists then, the kernel cannot end it, and the watchdog resets the machine.
+- **Shutdown:** Writing everything to a slow disk is no hang, so PID 1 then allows 2 minutes. It stops the watchdog before power off, but not before a restart, and `watchdog.stop_on_reboot=0` keeps the drivers from doing that.
 - **Report:** A reset leaves no record in the firmware. The log has what PID 1 [copied](#log-service) before, and the next boot logs an error when the hardware knows that the watchdog ended the one before.
 
 | Driver | Machine | Resets |

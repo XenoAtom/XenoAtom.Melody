@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using XenoAtom.Linux.Process;
 using XenoAtom.Melody.Diagnostics;
 using XenoAtom.Melody.Runtime;
 using XenoAtom.Melody.Tests;
@@ -38,7 +39,7 @@ public sealed partial class BootstrapControllerTests
             BootstrapController? controller = null;
             platform.OnLaunchSystem = (id, _) => platform.LaunchedGenerations.Count == 1
                 ? new FakeSystemHandle(100, id, becomesReady: false, readinessGate: WaitForFeedsAsync("readiness"))
-                : new FakeSystemHandle(101, id, becomesReady: true, onAfterReady: ShutDownAfterFeeds);
+                : new FakeSystemHandle(101, id, becomesReady: true, onAfterReady: ShutDownAfterFeeds, onStop: () => WaitForFeedsAsync("stop").Wait());
             string[] commands = ["install /dev/vdz", "YES"];
             int command = 0;
             controller = new BootstrapController(BootConfig.Parse("melody.mode=selfhost"), store, platform, new CallbackReader(() =>
@@ -49,7 +50,7 @@ public sealed partial class BootstrapControllerTests
 
             await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(30));
 
-            Assert.AreEqual("build, readiness, command, command, installation, supervision", string.Join(", ", waits));
+            Assert.AreEqual("build, readiness, command, command, installation, supervision, stop", string.Join(", ", waits));
 
             async void ShutDownAfterFeeds()
             {
@@ -86,5 +87,44 @@ public sealed partial class BootstrapControllerTests
 
         Assert.AreEqual(0, fed);
         Assert.Contains("failed its trial", SystemLog.FormatRecent(100));
+    }
+
+    [TestMethod]
+    public async Task A_stop_that_never_ends_is_not_fed_for_ever()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-watchdog-").FullName;
+        using var end = new ManualResetEventSlim();
+        try
+        {
+            using var logs = new TestLog();
+            var store = new GenerationStore(root);
+            InstallFakeGeneration(store, "gen-1");
+            store.ConfirmActiveGeneration("gen-1");
+            var platform = new FakeBootstrapPlatform(store);
+            BootstrapController? controller = null;
+            platform.OnLaunchSystem = (id, _) => new FakeSystemHandle(100, id, becomesReady: true, onAfterReady: () => controller!.RequestShutdown(), onStop: end.Wait);
+            var gaveUp = new TaskCompletionSource<int>();
+            platform.OnCopyKernelLog = () =>
+            {
+                if (SystemLog.FormatRecent(100).Contains("Stage 2 does not end", StringComparison.Ordinal)) gaveUp.TrySetResult(platform.WatchdogFeeds);
+            };
+            controller = new BootstrapController(BootConfig.Parse(""), store, platform, new StringReader(""), TextWriter.Null,
+                new BootstrapControllerOptions { KernelLogCopyInterval = TimeSpan.FromMilliseconds(5), StopTimeout = TimeSpan.FromMilliseconds(100) });
+
+            Task<int> run = controller.RunAsync();
+            int feeds = await gaveUp.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            await Task.Delay(200);
+
+            Assert.AreEqual(feeds, platform.WatchdogFeeds);
+            Assert.IsFalse(run.IsCompleted);
+            end.Set();
+            await run.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
+        }
+        finally
+        {
+            end.Set();
+            Directory.Delete(root, true);
+        }
     }
 }

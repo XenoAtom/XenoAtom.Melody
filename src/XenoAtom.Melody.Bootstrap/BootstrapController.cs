@@ -38,6 +38,12 @@ public sealed class BootstrapControllerOptions
     public TimeSpan HealthyAfter { get; set; } = TimeSpan.FromMinutes(10);
 
     /// <summary>
+    /// Gets or sets how long PID 1 feeds the watchdog while it stops Stage 2. All steps of a stop together take less, so after this
+    /// time the kernel does not end a process, and only a reset of the machine helps.
+    /// </summary>
+    public TimeSpan StopTimeout { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>
     /// Gets or sets the shutdown command executed when <see cref="BootstrapController.RequestShutdown"/> is triggered
     /// without an explicit command (defaults to <see cref="RebootCommand.PowerOff"/>).
     /// </summary>
@@ -488,7 +494,7 @@ public sealed class BootstrapController
                     if (exitCode == RebuildRequestedExitCode)
                     {
                         SupervisorLog.Info($"Stage 2 generation '{generationId}' requested live rebuild (exitCode={exitCode}); cleaning up and rebuilding.");
-                        StopAndCleanup();
+                        await StopAndCleanupAsync().ConfigureAwait(false);
                         if (_config.CanSelfHostRebuild)
                         {
                             await EnsureSourceGenerationBuiltAsync(cancellationToken).ConfigureAwait(false);
@@ -521,19 +527,19 @@ public sealed class BootstrapController
         }
         finally
         {
-            StopAndCleanup();
+            await StopAndCleanupAsync().ConfigureAwait(false);
         }
 
-        void StopAndCleanup()
+        async Task StopAndCleanupAsync()
         {
             if (process is null) return;
             var handle = process;
             process = null; // Stop exactly once, including before a rebuild starts a worker.
             Volatile.Write(ref _activeGenerationId, null);
-            _platform.FeedWatchdog();
             try
             {
-                using (handle) handle.StopAndCleanup();
+                Task stop = Task.Run(() => { using (handle) handle.StopAndCleanup(); });
+                await WaitAsync(stop, feedFor: _options.StopTimeout).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -628,18 +634,33 @@ public sealed class BootstrapController
     // so the copies never run concurrently with an installation or a shutdown.
     private async Task<T> WaitAsync<T>(Task<T> operation, bool copyLog = true)
     {
+        await WaitAsync((Task)operation, copyLog).ConfigureAwait(false);
+        return await operation.ConfigureAwait(false);
+    }
+
+    // With feedFor, an operation that never ends leads to a reset by the watchdog.
+    private async Task WaitAsync(Task operation, bool copyLog = true, TimeSpan? feedFor = null)
+    {
         TimeSpan copyInterval = _options.KernelLogCopyInterval;
         TimeSpan interval = copyInterval < WaitInterval ? copyInterval : WaitInterval;
-        long lastCopy = Environment.TickCount64;
+        long start = Environment.TickCount64, lastCopy = start;
+        _platform.FeedWatchdog();
         while (await Task.WhenAny(operation, Task.Delay(interval)).ConfigureAwait(false) != operation)
         {
+            if (feedFor is { } limit && Environment.TickCount64 - start >= limit.TotalMilliseconds)
+            {
+                SupervisorLog.Error($"Stage 2 does not end within {limit.TotalSeconds:0} s. PID 1 does not feed the watchdog any more, so that it resets the machine.");
+                _platform.CopyKernelLog();
+                break;
+            }
+
             _platform.FeedWatchdog();
             if (!copyLog || Environment.TickCount64 - lastCopy < copyInterval.TotalMilliseconds) continue;
             _platform.CopyKernelLog();
             lastCopy = Environment.TickCount64;
         }
 
-        return await operation.ConfigureAwait(false);
+        await operation.ConfigureAwait(false);
     }
 
     private string BuildStatusReport()

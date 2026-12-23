@@ -47,6 +47,7 @@ internal static class LinuxTestImage
         mount -t cgroup2 cgroup2 /sys/fs/cgroup; mount -t tracefs tracefs /sys/kernel/tracing
         modprobe efivarfs; mount -t efivarfs efivarfs /sys/firmware/efi/efivars
         modprobe lpc_ich; modprobe iTCO_wdt
+        echo "melody-tests: stop_on_reboot=$(cat /sys/module/watchdog/parameters/stop_on_reboot)"
         dmesg -n 1 # Only a panic. Other messages would split the lines of the results.
         echo "+cpu +memory +pids +io" > /sys/fs/cgroup/cgroup.subtree_control
         ip link set lo up

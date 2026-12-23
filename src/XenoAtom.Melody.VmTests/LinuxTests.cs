@@ -29,6 +29,9 @@ public sealed partial class LinuxTests : VmTest
         var end = await vm.Console.WaitForAsync(EndOfTests(), TimeSpan.FromMinutes(5));
         Assert.AreEqual(LinuxTestImage.EndMarker, end.Value, vm.Console.LastLines());
 
+        // The kernel ignores a parameter that it does not know, without a message.
+        Assert.Contains("melody-tests: stop_on_reboot=0\n", vm.Console.Text);
+
         var problems = new StringBuilder();
         foreach (var project in LinuxTestImage.Projects)
         {
