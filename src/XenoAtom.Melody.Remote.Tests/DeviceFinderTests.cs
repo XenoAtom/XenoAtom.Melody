@@ -55,6 +55,32 @@ public sealed class DeviceFinderTests
     }
 
     [TestMethod]
+    public async Task DisposingConcurrentHttpRequests_EndsTheirSharedSearch()
+    {
+        await using PairedMachine machine = await PairedMachine.StartAsync();
+        using var network = new TestNetwork();
+        using var oldAddress = new TcpListener(IPAddress.Loopback, 0);
+        oldAddress.Start();
+        using var link = new DeviceLink(machine.Known with { Port = ((IPEndPoint)oldAddress.LocalEndpoint).Port }, machine.Key, static () => null, DeviceFinder.Default);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Task[] calls = [.. Enumerable.Range(0, 8).Select(_ => link.SendFileAsync(new RemoteFile("a file"u8.ToArray()), timeout.Token))];
+
+        // The HTTP handler allows four simultaneous connections; the others wait for them.
+        for (int i = 0; i < 4; i++)
+        {
+            using Socket connection = await oldAddress.AcceptSocketAsync(timeout.Token);
+            connection.Shutdown(SocketShutdown.Both);
+        }
+        await network.IsAsked.Task.WaitAsync(timeout.Token);
+        Assert.AreEqual(1, network.WatchCount);
+
+        link.Dispose();
+        foreach (Task call in calls) await Assert.ThrowsAsync<OperationCanceledException>(() => call.WaitAsync(TimeSpan.FromSeconds(5)));
+        await network.IsStopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.IsFalse(timeout.IsCancellationRequested);
+    }
+
+    [TestMethod]
     public async Task MachineWithANewAddress_IsFound_AndTheNextProgramKnowsIt()
     {
         await using PairedMachine machine = await PairedMachine.StartAsync(provide: new Echo());
