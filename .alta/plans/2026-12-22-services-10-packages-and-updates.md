@@ -1,6 +1,6 @@
 ---
 title: "Services 10: install, update and undo"
-status: in-progress
+status: done
 created: 2026-12-22
 summary: A service becomes a NuGet package that the machine checks, installs, updates and removes without a reboot. A new image is sent over the network into the other copy of the disk, and stays only when it works and the PC can reach it again.
 ---
