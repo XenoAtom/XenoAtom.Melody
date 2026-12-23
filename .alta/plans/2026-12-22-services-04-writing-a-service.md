@@ -366,11 +366,11 @@ Members that are empty are left out. Only the provider states the level of a per
 | Packets, on Linux | 64 KiB message, 16 descriptors, a full socket, a peer that ends, a refused connection that gives its reason. The number of open descriptors in `/proc/self/fd` is the same before and after, also with cancelled and refused calls. |
 | Real process, on Linux | The test starts `dotnet Clock.Service.dll` with `LinuxSpawn` and two socket pairs, calls it, stops it, and prints the time until it was ready |
 
-- [ ] `dotnet test -c Release` in `src` passes on Windows, and the VM of [plan 1](2026-12-22-services-01-boot-tests.md) runs the Linux tests of the new projects too.
-- [ ] `dotnet build -c Release -p:MelodyRuntimeAsync=false` passes.
-- [ ] The boot tests of plans 1 and 2 still pass: the image has not changed.
+- [x] `dotnet test -c Release` in `src` passes on Windows, and the VM of [plan 1](2026-12-22-services-01-boot-tests.md) runs the Linux tests of the new projects too.
+- [x] `dotnet build -c Release -p:MelodyRuntimeAsync=false` passes.
+- [x] The boot tests of plans 1 and 2 still pass: the image has not changed.
 - [x] Somebody who did not work on this plan writes `sample.hello` with the guide only. A session did: no build failed, and its six tests passed. What it had to guess is in the guide now.
-- [ ] What was wrong or missing in `XenoAtom.JsonRpc` is corrected there. Then 1.0.0 is released, and all checks above pass with the package and without `Local.props`.
+- [ ] What was wrong or missing in `XenoAtom.JsonRpc` is corrected there. Then 1.0.0 is released, and all checks above pass with the package and without `Local.props`. They pass with 0.2.0. Two corrections come with 0.2.1: the detour over the thread pool (see Risks), and `UpdateContracts`, which then needs no `--no-dependencies` in the guide.
 
 ## Parts for sub-sessions
 
@@ -395,7 +395,7 @@ After step 2:
 ## Risks
 
 - **The public types are wrong in some detail.** Plans 5 to 8 use them at once. Until the first stable release of Melody they can change without `[Obsolete]`.
-- **A service that calls another one still takes one detour over the thread pool per call.** The `await` of runtime async causes it: 143 µs for a call between two loops in WSL, against 86 µs when the caller is compiled without runtime async. The library can avoid it, and its session knows.
+- **A service that calls another one still takes one detour over the thread pool per call.** The `await` of runtime async causes it: 143 µs for a call between two loops in WSL, against 86 µs when the caller is compiled without runtime async. It is corrected in version 0.2.1 of the library.
 - **A service author blocks the loop in a way that `MEL003` does not see**, for example with synchronous file access. The warning after 100 ms shows it.
 
 ## Out of scope
