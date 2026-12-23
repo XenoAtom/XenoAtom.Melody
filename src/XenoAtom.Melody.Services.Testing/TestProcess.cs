@@ -55,8 +55,9 @@ internal sealed class TestProcess
             _control.Start();
             await Contract.StartAsync(info, CancellationToken.None).ConfigureAwait(false);
         }
-        catch (JsonRpcException exception)
+        catch (Exception exception) when (exception is JsonRpcException || _loop.Ended.IsCompleted)
         {
+            // A crash can come before the start, and then the connection refuses to start.
             // In the same process, the test can see the exception itself, with its stack.
             await Task.WhenAny(Ended, _loop.Ended).ConfigureAwait(false);
             if (!Ended.IsCompleted) throw new InvalidOperationException($"The service '{info.Id}' cannot start: it was started again meanwhile.", exception);

@@ -215,7 +215,7 @@ public sealed class TestMachine : IAsyncDisposable
             _process = next = CreateProcess();
         }
         await previous.CrashAsync().ConfigureAwait(false);
-        ResetConditions();
+        ResetConditions(next);
         await StartProcessAsync(next).ConfigureAwait(false);
     }
 
@@ -258,16 +258,7 @@ public sealed class TestMachine : IAsyncDisposable
 
     private static string Format(bool value) => value ? "true" : "false";
 
-    private TestProcess CreateProcess() => new(_service, new TestPlatform(_descriptors, _output, _options.Time), _descriptors, _output, _loop, new MachineSystem(this), OnProcessEnded);
-
-    private void OnProcessEnded(TestProcess process)
-    {
-        lock (_gate)
-        {
-            // A previous instance can finish failing after RestartAsync has already replaced it.
-            if (ReferenceEquals(_process, process)) ResetConditions();
-        }
-    }
+    private TestProcess CreateProcess() => new(_service, new TestPlatform(_descriptors, _output, _options.Time), _descriptors, _output, _loop, new MachineSystem(this), ResetConditions);
 
     private Task StartProcessAsync(TestProcess process)
     {
@@ -316,9 +307,14 @@ public sealed class TestMachine : IAsyncDisposable
         }
     }
 
-    private void ResetConditions()
+    /// <summary>Makes all conditions <see langword="false"/> when a process ends or replaces another one, unless a newer one has replaced it: then they belong to that one.</summary>
+    private void ResetConditions(TestProcess process)
     {
-        foreach (string name in _service.Sets) SetCondition(name, false);
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_process, process)) return;
+            foreach (string name in _service.Sets) SetCondition(name, false);
+        }
     }
 
     private void Keep(string name, OwnedFd descriptor)

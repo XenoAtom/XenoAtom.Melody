@@ -81,6 +81,12 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
     private readonly Watched<int> _count = new(0);
     private readonly TaskCompletionSource _never = new();
 
+    /// <summary>Tells the test that "block for the test" has begun.</summary>
+    internal static SemaphoreSlim Blocked { get; } = new(0);
+
+    /// <summary>Ends "block for the test".</summary>
+    internal static SemaphoreSlim Unblock { get; } = new(0);
+
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         _count.Value = await store.ReadAsync(cancellationToken);
@@ -121,6 +127,7 @@ internal sealed class CounterService(ServiceContext context, TimeProvider time, 
             case "fail": throw new FormatException("not for the caller");
             case "error": throw new JsonRpcException(7, "for the caller");
             case "block": Thread.Sleep(150); return "";
+            case "block for the test": Blocked.Release(); Unblock.Wait(CancellationToken.None); return "";
             case "hang": new ManualResetEventSlim().Wait(CancellationToken.None); return "";
             case "hour": await Task.Delay(TimeSpan.FromHours(1), time, cancellationToken); return "over";
             case "wait": await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken); return "";

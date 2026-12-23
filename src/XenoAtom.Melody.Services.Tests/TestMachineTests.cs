@@ -281,6 +281,24 @@ public sealed class TestMachineTests
     }
 
     [TestMethod]
+    public async Task Restart_ThatGoesOnAfterTheNextOne_LeavesTheNewProcessAlone()
+    {
+        await using TestMachine machine = await StartAsync();
+        _ = machine.Open<ICounter>().DoAsync("block for the test");
+        Assert.IsTrue(await CounterService.Blocked.WaitAsync(s_timeout));
+
+        // The first restart waits for the blocked thread. The second one ends the process that the first one has not started yet.
+        Task first = machine.RestartAsync();
+        await machine.RestartAsync().WaitAsync(s_timeout);
+        Assert.AreEqual(100, await machine.Open<ICounter>().AddAsync(100).WaitAsync(s_timeout));
+        CounterService.Unblock.Release();
+
+        InvalidOperationException exception = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => first.WaitAsync(s_timeout));
+        Assert.AreEqual("The service 'test.counter' cannot start: it was started again meanwhile.", exception.Message);
+        Assert.IsTrue(machine.GetCondition("counter.full"));
+    }
+
+    [TestMethod]
     public async Task Stop_CancelsCallsThenStopsTheService()
     {
         await using TestMachine machine = await StartAsync();
