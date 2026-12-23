@@ -72,6 +72,21 @@ public sealed partial class BootTests : VmTest
     }
 
     [TestMethod]
+    public async Task A_machine_that_cannot_compile_says_why_and_goes_on()
+    {
+        await using var vm = await MelodyVm.StartAsync(new() { KernelArguments = ["melody.mode=selfhost"] });
+        var generation = (await vm.Console.WaitForAsync(ConfirmedGeneration())).Groups[1].Value;
+        Assert.Contains("The machine has no sources, so this generation stays.", await vm.LogsAsync());
+
+        // No image has the sources and an SDK. The tests of SystemCompiler replace both.
+        var result = await vm.RebuildAsync();
+        Assert.IsFalse(result.Succeeded);
+        Assert.AreEqual("The machine has no sources.", result.Output);
+        Assert.AreEqual(generation, (await vm.InspectAsync()).Generation);
+        Assert.Contains("The sources were not compiled: The machine has no sources.", await vm.LogsAsync(warningsOnly: true));
+    }
+
+    [TestMethod]
     public async Task Melody_boots_without_a_network_card()
     {
         await using var vm = await MelodyVm.StartAsync(new() { Network = VmNetwork.None });

@@ -8,6 +8,7 @@ Stage 2 of Melody. It starts, connects and watches the [services and apps](../..
 | `Services/SystemServices` | Everything about the services: `ServiceManager` starts and stops them, `ConnectionBroker` connects them, `ServicesService` offers `IServices`, `SystemReporter` tells PID 1 `alive` and `ready` |
 | `Services/LandlockDenialWatch` | Logs what Landlock has refused, if the kernel can trace it |
 | `DevelopmentHost` | In the normal mode: answers the PC over the development channel, and tests the SDK of an image that has one |
+| `SystemCompiler` | With `melody.mode=selfhost`: [compiles System](../../doc/01-design/02-boot-and-self-hosting.md#optional-offline-self-hosting-contract-melodymodeselfhost) when its sources have changed, or when a PC asks |
 | `MaintenanceHost` | In the [setup and rescue mode](../../doc/01-design/02-boot-and-self-hosting.md#setup-and-rescue-mode): prepares the disk, or says on the console why the normal system does not run |
 | `SystemTestCrash` | Lets a [boot test](../../doc/01-design/06-build-qemu-and-mcp.md#boot-tests) crash System or a service, with `melody.test_crash` |
 

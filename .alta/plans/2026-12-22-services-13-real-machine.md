@@ -50,7 +50,7 @@ The names come from the package `hwdata-pci`, which the image has already.
 
 ### A PC has no serial port
 
-- The stick has `cmdline=console=ttyS0,115200 console=tty0` in `melody/machine.cfg` (plan 9). The last console is `/dev/console`, so progress and the rescue console are on the screen, with a USB keyboard. The kernel has all it needs for this (`simpledrm`, `FRAMEBUFFER_CONSOLE`).
+- The stick has `cmdline=console=ttyS0,115200 console=tty0` in `melody/machine.cfg` (plan 9). The last console is `/dev/console`, so progress and the rescue console are on the screen, with a USB keyboard. On x64 the kernel has all it needs for the screen (`simpledrm`, `FRAMEBUFFER_CONSOLE`), and the initramfs has the driver of the keyboard. On ARM64 `simpledrm` is a module that no coldplug finds: only the console of PID 1 loads it, so the progress before that is not on the screen, and nobody has tried it.
 - **A report that Windows can read.** When no PC could connect 60 s after the start, System writes `melody/report.txt` on the first partition of the stick, which is FAT: the list of `melody hardware`, the addresses, and the last 200 warnings. So a machine without a working network card can be diagnosed by putting the stick back into the PC.
 
 ### The stick

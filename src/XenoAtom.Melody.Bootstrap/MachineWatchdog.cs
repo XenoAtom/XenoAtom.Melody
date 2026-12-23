@@ -67,6 +67,22 @@ internal sealed class MachineWatchdog
         else _device = null;
     }
 
+    /// <summary>Does work that takes long and cannot tell how far it is, and feeds the watchdog meanwhile.</summary>
+    /// <param name="work">The work. It runs on another thread.</param>
+    /// <param name="limit">When it takes longer, it hangs, and the watchdog can reset the machine.</param>
+    /// <param name="interval">The time between two calls of <paramref name="feed"/>.</param>
+    /// <param name="feed">Feeds the watchdog.</param>
+    /// <returns>The result of the work.</returns>
+    internal static T Wait<T>(Func<T> work, TimeSpan limit, TimeSpan interval, Action feed)
+    {
+        Task<T> task = Task.Run(work);
+        for (long start = Environment.TickCount64; Task.WaitAny([task], interval) < 0;)
+        {
+            if (Environment.TickCount64 - start < limit.TotalMilliseconds) feed();
+        }
+        return task.GetAwaiter().GetResult();
+    }
+
     private void SetTimeout(TimeSpan timeout)
     {
         LinuxResult<TimeSpan> set = _device!.SetTimeout(timeout);

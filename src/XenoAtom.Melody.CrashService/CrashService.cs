@@ -254,55 +254,60 @@ internal sealed class CrashService(ServiceContext context) : ICrash, IServiceSta
         (Stream content, DateTimeOffset time) = Machine.OpenFile(file);
         using (content)
         {
-            (time, TimeSpan? uptime, Guid boot) = Locate(time);
             if (kind == CrashFile.CoreDump)
             {
+                // Only these files are on the disk, so an earlier boot can have left them.
+                (time, TimeSpan? uptime) = Locate(time);
                 CrashReport report = ReadDump(content, component, processId, time, uptime);
-                _store.Add(CrashReceiver.CreateRecord(report, boot), report.Format(), keepUnsaved: false);
-                context.Log.Error(report.Summarize());
+                _store.Add(CrashReceiver.CreateRecord(report, uptime is null ? Guid.Empty : Machine.BootId), report.Format(), keepUnsaved: false, allow: null, out bool isKnown);
+                if (!isKnown) context.Log.Error(report.Summarize());
                 return;
             }
 
+            (time, _) = Locate(time);
+
             byte[] buffer = new byte[RuntimeReport.MaxBytes + 1];
             RuntimeReport runtime = RuntimeReport.Parse(buffer.AsSpan(0, content.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false)));
-            var record = new CrashRecord(time, boot, component, processId, runtime.Signal, CrashParts.Runtime, runtime.Exception, runtime.Method);
-            CrashInfo crash = AddCounted(record, runtime.Format(component, processId, time));
-            context.Log.Error($"Component '{component}' crashed (pid={processId}): {crash.Exception ?? crash.Signal} in {crash.Method ?? "unknown code"}. Report: {crash.Id}");
+            var record = new CrashRecord(time, Machine.BootId, component, processId, runtime.Signal, CrashParts.Runtime, runtime.Exception, runtime.Method);
+            if (AddCounted(record, runtime.Format(component, processId, time)) is { } crash)
+                context.Log.Error($"Component '{component}' crashed (pid={processId}): {crash.Exception ?? crash.Signal} in {crash.Method ?? "unknown code"}. Report: {crash.Id}");
         }
     }
 
     /// <summary>Stores the crash of a process, unless there is a report of it. Not on the loop.</summary>
     private void AddExit(string component, int processId, int signal, DateTimeOffset time)
     {
-        (time, TimeSpan? uptime, Guid boot) = Locate(time);
+        (time, TimeSpan? uptime) = Locate(time);
         var report = new CrashReport
         {
             Component = component,
-            GenerationId = uptime is null ? null : Machine.GenerationId,
+            GenerationId = Machine.GenerationId,
             Pid = processId,
             Signal = signal,
             Time = time,
             Uptime = uptime,
             Incomplete = "the process has left no file, and nobody could receive its dump",
         };
-        CrashRecord record = CrashReceiver.CreateRecord(report, boot) with { Parts = CrashParts.Exit };
-        if (_store.HasReportOf(record)) return;
-        CrashInfo crash = AddCounted(record, report.Format());
-        context.Log.Error($"{report.Summarize()} Report: {crash.Id}");
+        if (AddCounted(CrashReceiver.CreateRecord(report, Machine.BootId) with { Parts = CrashParts.Exit }, report.Format()) is { } crash)
+            context.Log.Error($"{report.Summarize()} Report: {crash.Id}");
     }
 
     /// <summary>Stores a crash that is new, or the other part of one that has counted.</summary>
-    private CrashInfo AddCounted(CrashRecord record, string text) =>
-        _store.Add(record, text, keepUnsaved: false, () => _limit.TryCount(record.Component, CrashReceiver.GetMilliseconds(context.Time)))
+    /// <returns>The crash, or <see langword="null"/> when the store has this already.</returns>
+    private CrashInfo? AddCounted(CrashRecord record, string text)
+    {
+        CrashInfo crash = _store.Add(record, text, keepUnsaved: false, () => _limit.TryCount(record.Component, CrashReceiver.GetMilliseconds(context.Time)), out bool isKnown)
             ?? throw new JsonRpcException(JsonRpcErrorCodes.Exhausted, $"'{record.Component}' crashes too often, so this crash gets no report.");
+        return isKnown ? null : crash;
+    }
 
-    /// <summary>Finds the boot of a time.</summary>
-    /// <returns>The time, which is never in the future, then the time since the boot and the boot itself, when it is this one.</returns>
-    private (DateTimeOffset Time, TimeSpan? Uptime, Guid Boot) Locate(DateTimeOffset time)
+    /// <summary>Finds a time in this boot.</summary>
+    /// <returns>The time, which is never in the future, and how long after the boot it was. That is <see langword="null"/> for an earlier boot, and for a time from before somebody set the clock.</returns>
+    private (DateTimeOffset Time, TimeSpan? Uptime) Locate(DateTimeOffset time)
     {
         DateTimeOffset now = context.Time.GetUtcNow(), start = now - TimeSpan.FromMilliseconds(Environment.TickCount64);
         if (time > now) time = now;
-        return time >= start ? (time, time - start, Machine.BootId) : (time, null, Guid.Empty);
+        return (time, time >= start ? time - start : null);
     }
 
     private CrashReport ReadDump(Stream content, string component, int processId, DateTimeOffset time, TimeSpan? uptime)

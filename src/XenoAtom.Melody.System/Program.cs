@@ -53,6 +53,8 @@ public static class Program
         SystemLink? link = SystemLink.TryOpenInherited();
         if (link is null) Log.Warn("There is no link to PID 1, so nobody confirms this generation.");
 
+        SystemCompiler? compiler = target.IsNormal && bootConfig.CanSelfHostRebuild ? new SystemCompiler(generationId, SystemUpdate.OpenGenerations(), new BuildWorkerOptions()) : null;
+
         // The host uses the services only while it runs.
         SystemServices services = null!;
         var sdkTest = new DotNetSelfTestService();
@@ -63,6 +65,7 @@ public static class Program
                 GenerationId = generationId,
                 ListServices = cancellationToken => services.ListAsync(cancellationToken),
                 ReadLog = (boot, warningsOnly, count, cancellationToken) => services.ReadLogAsync(boot, warningsOnly, count, cancellationToken),
+                Compile = compiler is null ? null : compiler.CompileAsync,
                 Update = (disk, extraArguments, cancellationToken) => SystemUpdate.RunAsync(bootConfig, generationId, disk, extraArguments, cancellationToken),
                 SdkTest = DotNetSelfTestService.IsSdkInstalled(sdkTest.Options.DotnetRoot) ? sdkTest : null,
             })
@@ -77,6 +80,7 @@ public static class Program
             // The setup mode ends by itself, so nobody could say whether it crashes before that.
             if (target.Disk is null) _ = SystemTestCrash.CrashWhenReadyAsync(bootConfig, generationId, () => services.IsConfirmed, services.KillServices, services.Freeze, host.ShutdownToken);
             _ = SystemTestCrash.SendSignalsAsync(bootConfig, generationId, SystemTestCrash.SignalDirectory, services.SendSignal, services.LogUsage, host.ShutdownToken);
+            if (compiler is not null) _ = compiler.CompileChangesAsync(() => services.IsConfirmed, generation => host.RequestShutdown(SystemEnd.Restart, generation), host.ShutdownToken);
             end = await RunHostAsync(host).ConfigureAwait(false);
         }
         finally
@@ -88,7 +92,7 @@ public static class Program
         SystemMessage? message = end switch
         {
             // Without a generation, PID 1 chooses one as at the start of the machine.
-            SystemEnd.Restart => new(SystemMessageKind.Restart, services.NextGeneration ?? (target.IsNormal ? generationId : null)),
+            SystemEnd.Restart => new(SystemMessageKind.Restart, host.NextGeneration ?? (target.IsNormal ? generationId : null)),
             SystemEnd.Reboot => new(SystemMessageKind.Reboot),
             SystemEnd.PowerOff => new(SystemMessageKind.PowerOff),
             _ => null,

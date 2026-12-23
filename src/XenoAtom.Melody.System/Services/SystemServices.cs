@@ -24,8 +24,6 @@ internal sealed class SystemServices
     /// <summary>The parameter of the kernel that replaces the default target.</summary>
     private const string TargetParameter = "melody.target";
 
-    // It stores the last kernel panics and erases them in the firmware. PID 1 gives System 15 seconds to end, and the services need up to 10 of them.
-    private static readonly TimeSpan s_confirmLimit = TimeSpan.FromSeconds(3);
 
     // Each connection of a service is one of them.
     private const int MaxOpenFiles = 65536;
@@ -42,21 +40,20 @@ internal sealed class SystemServices
     private readonly SystemReporter _reporter;
     private readonly SystemLink? _link;
     private readonly ServiceSettings _settings;
-    private readonly Action<SystemEnd> _end;
+    private readonly Action<SystemEnd, string?> _end;
     private readonly GenerationStore _generations;
     private readonly BootTarget _target;
     private LandlockDenialWatch? _denials;
     private RpcPort? _port;
-    private volatile string? _nextGeneration;
 
-    private SystemServices(LaunchSettings settings, GenerationStore generations, BootTarget target, TimeSpan confirmAfter, SystemLink? link, Action<SystemEnd> end)
+    private SystemServices(LaunchSettings settings, GenerationStore generations, BootTarget target, TimeSpan confirmAfter, SystemLink? link, Action<SystemEnd, string?> end)
     {
         _link = link;
         _settings = settings.ServiceSettings;
         _generations = generations;
         _target = target;
         // Whoever ends System may wait for a lock, and the loop goes on meanwhile.
-        _end = reason => Task.Run(() => end(reason));
+        _end = (reason, nextGeneration) => Task.Run(() => end(reason, nextGeneration));
         ServiceSockets sockets = new LinuxSockets();
         TimeProvider time = TimeProvider.System;
         var launcher = new LinuxServiceLauncher(settings, sockets);
@@ -67,7 +64,7 @@ internal sealed class SystemServices
         _logReader = new LogReader(_manager, _system, time);
         _crashes = new ServiceCrashes(settings.Plan, _manager, _system, new LinuxCrashFiles(), time);
         launcher.Attach(_manager, _broker, _logs, _crashes, _kept);
-        _reporter = new SystemReporter(_manager, Send, settings.GenerationId, confirmAfter, _end, time);
+        _reporter = new SystemReporter(_manager, Send, settings.GenerationId, confirmAfter, reason => _end(reason, null), time);
     }
 
     /// <summary>Sends a message to PID 1. On the loop.</summary>
@@ -83,11 +80,11 @@ internal sealed class SystemServices
     /// <param name="generationId">The generation.</param>
     /// <param name="target">What PID 1 asks for.</param>
     /// <param name="link">The link to PID 1, or <see langword="null"/> without PID 1.</param>
-    /// <param name="end">Ends System, when PID 1, a service or a caller asks for it, or when the target cannot work. It is called from any thread, also more than once.</param>
+    /// <param name="end">Ends System, when PID 1, a service or a caller asks for it, or when the target cannot work. The second value is the generation that starts after <see cref="SystemEnd.Restart"/>. It is called from any thread, also more than once.</param>
     /// <returns>The services. They start in the background.</returns>
     /// <exception cref="IOException">A file of the generation cannot be read.</exception>
     /// <exception cref="InvalidDataException">A file of the generation is not valid.</exception>
-    internal static async Task<SystemServices> StartAsync(BootConfig config, string generationId, BootTarget target, SystemLink? link, Action<SystemEnd> end)
+    internal static async Task<SystemServices> StartAsync(BootConfig config, string generationId, BootTarget target, SystemLink? link, Action<SystemEnd, string?> end)
     {
         string folder = AppContext.BaseDirectory;
         var plan = new BootPlan { DefaultTarget = "none", Targets = new(StringComparer.Ordinal) { ["none"] = new() }, Services = [] };
@@ -156,9 +153,6 @@ internal sealed class SystemServices
     /// <summary>Gets whether PID 1 knows that the generation works.</summary>
     internal bool IsConfirmed => _reporter.IsReadySent;
 
-    /// <summary>Gets the generation that starts after <see cref="SystemEnd.Restart"/>, or <see langword="null"/> when nobody has asked for one.</summary>
-    internal string? NextGeneration => _nextGeneration;
-
     /// <summary>Kills the services that System itself needs, to test that nothing is lost until they run again.</summary>
     internal void KillServices() => _manager.Loop.Post(static state =>
     {
@@ -204,7 +198,7 @@ internal sealed class SystemServices
     internal void Freeze() => _manager.Loop.Post(static _ => Thread.Sleep(Timeout.Infinite), null);
 
     /// <summary>
-    /// Stops all services: those that use others first, and the log service at the end. What still runs after 10 seconds is killed. The end of this process closes everything else.
+    /// Stops all services: those that use others first, and at the end the crash service, when it has everything, and the log service. What still runs after 10 seconds is killed. The end of this process closes everything else.
     /// </summary>
     /// <param name="end">Why System ends. When the boot goes on, the log service does too until this process has ended, and does not write that the boot has ended.</param>
     internal Task StopAsync(SystemEnd end) => _manager.Loop.InvokeAsync(async () =>
@@ -212,7 +206,7 @@ internal sealed class SystemServices
         _reporter.BeginEnd(end);
 
         // Somebody has seen that the machine does not start, so its next start is a new attempt. Without the disk, the panics would be lost.
-        if (!_target.IsNormal && end is SystemEnd.Reboot or SystemEnd.PowerOff && !IsInMemory()) await _crashes.ConfirmBootAsync(s_confirmLimit);
+        if (!_target.IsNormal && end is SystemEnd.Reboot or SystemEnd.PowerOff && !IsInMemory()) _crashes.ConfirmBoot();
         await _manager.StopAllAsync(_broker.GetPairs(), keepsLog: end is not (SystemEnd.Reboot or SystemEnd.PowerOff), CancellationToken.None);
         _denials?.Dispose();
     });
@@ -234,12 +228,10 @@ internal sealed class SystemServices
     /// <summary>On the loop.</summary>
     private void Start(string? target)
     {
-        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, _generations, _target.IsNormal, (message, by) =>
+        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, id => ServicesService.FindGeneration(_generations, id), _target.IsNormal, (message, by) =>
         {
             Log.Info($"{by} has asked for: {message.ToString()}.");
-            // Only the first end counts, so this is the generation of that one.
-            if (message.Kind == SystemMessageKind.Restart) _nextGeneration ??= message.Generation;
-            _end(message.Kind switch { SystemMessageKind.Restart => SystemEnd.Restart, SystemMessageKind.Reboot => SystemEnd.Reboot, _ => SystemEnd.PowerOff });
+            _end(message.Kind switch { SystemMessageKind.Restart => SystemEnd.Restart, SystemMessageKind.Reboot => SystemEnd.Reboot, _ => SystemEnd.PowerOff }, message.Generation);
         }));
         _manager.Changed += () => _kept.CloseUnused(_manager.List());
         _denials = LandlockDenialWatch.Start(_manager.Loop);
@@ -260,7 +252,7 @@ internal sealed class SystemServices
                 {
                     if (message.Kind is not (SystemMessageKind.Stop or SystemMessageKind.Reboot or SystemMessageKind.PowerOff)) continue;
                     Log.Info($"PID 1 ends this process: {message.ToString()}.");
-                    _end(message.Kind switch { SystemMessageKind.Reboot => SystemEnd.Reboot, SystemMessageKind.PowerOff => SystemEnd.PowerOff, _ => SystemEnd.Stop });
+                    _end(message.Kind switch { SystemMessageKind.Reboot => SystemEnd.Reboot, SystemMessageKind.PowerOff => SystemEnd.PowerOff, _ => SystemEnd.Stop }, null);
                 }
 
                 if ((events & (EpollEvents.RdHup | EpollEvents.Hup)) != 0) return;

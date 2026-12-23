@@ -14,6 +14,7 @@ internal abstract class SystemHostBase : IDisposable
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Lock _lock = new();
     private SystemEnd? _end;
+    private string? _nextGeneration;
 
     private protected SystemHostBase() => ShutdownToken = _shutdown.Token;
 
@@ -26,6 +27,15 @@ internal abstract class SystemHostBase : IDisposable
         }
     }
 
+    /// <summary>Gets the generation that starts after <see cref="SystemEnd.Restart"/>, or <see langword="null"/> when the request did not name one.</summary>
+    internal string? NextGeneration
+    {
+        get
+        {
+            lock (_lock) return _nextGeneration;
+        }
+    }
+
     /// <summary>Gets a token that is canceled when it was asked to end.</summary>
     internal CancellationToken ShutdownToken { get; }
 
@@ -34,12 +44,13 @@ internal abstract class SystemHostBase : IDisposable
 
     /// <summary>Asks it to end. Only the first request counts. From any thread.</summary>
     /// <param name="end">Why it ends.</param>
-    internal void RequestShutdown(SystemEnd end = SystemEnd.Stop)
+    /// <param name="nextGeneration">The generation that starts after <see cref="SystemEnd.Restart"/>.</param>
+    internal void RequestShutdown(SystemEnd end = SystemEnd.Stop, string? nextGeneration = null)
     {
         lock (_lock)
         {
             if (_end is not null) return;
-            _end = end;
+            (_end, _nextGeneration) = (end, nextGeneration);
         }
 
         Log.Info($"Stage 2 ends: {end}.");

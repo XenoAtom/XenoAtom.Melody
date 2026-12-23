@@ -26,6 +26,9 @@ internal sealed record DevelopmentHostOptions
     /// <summary>Gets what reads the messages of a boot as text: the boot (0 for this one, -1 for the one before), whether to leave out the messages below a warning, and the maximum number of messages.</summary>
     internal required Func<int, bool, int, CancellationToken, Task<string>> ReadLog { get; init; }
 
+    /// <summary>Gets what compiles a project of the sources of the machine, or <see langword="null"/> when the machine compiles nothing. After a success, the host ends with <see cref="SystemEnd.Restart"/> if the PC wants to start the result.</summary>
+    internal Func<string?, CancellationToken, Task<GuestRebuildResult>>? Compile { get; init; }
+
     /// <summary>Gets what writes the other copy of the system: the disk with the new version, and the kernel parameters to add. After a success, the host ends with <see cref="SystemEnd.Reboot"/>.</summary>
     internal required Func<string, string?, CancellationToken, Task<GuestUpdateResult>> Update { get; init; }
 
@@ -64,7 +67,7 @@ internal sealed class DevelopmentHost : SystemHostBase
             SourceRootDirectory = options.SourceFolder,
             InspectHandler = InspectAsync,
             LogsHandler = async (boot, warningsOnly, count, cancellationToken) => new GuestLogsResult(await options.ReadLog(boot, warningsOnly, count, cancellationToken).ConfigureAwait(false)),
-            RebuildHandler = (target, restartAfterBuild, _) => Task.FromResult(Rebuild(target, restartAfterBuild)),
+            RebuildHandler = RebuildAsync,
             UpdateHandler = UpdateAsync,
         });
     }
@@ -116,15 +119,14 @@ internal sealed class DevelopmentHost : SystemHostBase
         return new GuestInspectResult(GuestDevChannelHost.ProtocolVersion, _options.GenerationId, Display: null, services, UiTree: null);
     }
 
-    /// <summary>Asks PID 1 for a new generation from the sources of the machine.</summary>
-    private GuestRebuildResult Rebuild(string? target, bool restartAfterBuild)
+    /// <summary>Compiles the sources of the machine. The PC has the answer before the result starts.</summary>
+    private async Task<GuestRebuildResult> RebuildAsync(string? target, bool restartAfterBuild, CancellationToken cancellationToken)
     {
-        Log.Info($"A PC asks to build '{target ?? "XenoAtom.Melody.System"}' (restart: {restartAfterBuild}).");
-        string? problem = !_options.Config.CanSelfHostRebuild ? "This machine cannot build Melody. It needs melody.mode=selfhost and an image with an SDK." :
-            !restartAfterBuild || target is not (null or "XenoAtom.Melody.System") ? "PID 1 builds only XenoAtom.Melody.System, and starts it afterwards." : null;
-        if (problem is not null) return new GuestRebuildResult(Succeeded: false, _options.GenerationId, DurationMs: 0, problem);
-        _stream?.AfterSuccessfulResponse(() => RequestShutdown(SystemEnd.Restart));
-        return new GuestRebuildResult(Succeeded: true, _options.GenerationId, DurationMs: 0, "Stage 2 ends, and PID 1 builds the new generation.");
+        Log.Info($"A PC asks to build '{target ?? SystemCompiler.Target}' (restart: {restartAfterBuild}).");
+        if (_options.Compile is not { } compile) return new GuestRebuildResult(Succeeded: false, _options.GenerationId, DurationMs: 0, "This machine compiles nothing. It needs melody.mode=selfhost, the sources and an SDK.");
+        GuestRebuildResult result = await compile(target, cancellationToken).ConfigureAwait(false);
+        if (result is { Succeeded: true, Generation: { } generation } && restartAfterBuild) _stream?.AfterSuccessfulResponse(() => RequestShutdown(SystemEnd.Restart, generation));
+        return result;
     }
 
     private async Task<GuestUpdateResult> UpdateAsync(string disk, string? extraArguments, CancellationToken cancellationToken)

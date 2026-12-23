@@ -333,6 +333,37 @@ public sealed class DeviceTests
     }
 
     [TestMethod]
+    public void DeviceManager_LoadDrivers_LoadsThemByNameWithWhatTheyNeed()
+    {
+        string modules = Directory.CreateTempSubdirectory("melody-drivers-").FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(modules, "modules.dep"), """
+                kernel/drivers/hid/hid.ko.gz:
+                kernel/drivers/hid/hid-generic.ko.gz: kernel/drivers/hid/hid.ko.gz
+                kernel/drivers/hid/usbhid/usbhid.ko.gz: kernel/drivers/hid/hid.ko.gz
+                kernel/drivers/net/virtio_net.ko.gz:
+
+                """);
+            var loaded = new List<string>();
+            using var manager = new DeviceManager(new ModuleLoader(path =>
+            {
+                loaded.Add(Path.GetFileName(path));
+                return path.Contains("usbhid.ko", StringComparison.Ordinal) ? LinuxResult.Failure(LinuxError.OperationNotPermitted) : LinuxResult.Success;
+            }));
+
+            ModuleLoadReport report = manager.LoadDrivers(["hid_generic", "not_there", "usbhid"], modules);
+
+            CollectionAssert.AreEqual(new[] { "hid.ko.gz", "hid-generic.ko.gz", "usbhid.ko.gz" }, loaded.Distinct().ToArray());
+            Assert.AreEqual("usbhid.ko.gz", Path.GetFileName(report.Items.Single(static item => !item.Loaded).ModulePath), "One that fails does not end the others, and one that is not there is no failure.");
+        }
+        finally
+        {
+            Directory.Delete(modules, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void DeviceManager_ReloadModulesAndColdplug_DefersHardwareGpuUntilPostFirmwareDatabase()
     {
         string tempRoot = Directory.CreateTempSubdirectory("melody-devmgr-postfw-").FullName;

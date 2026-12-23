@@ -33,7 +33,7 @@ public sealed class BuildWorkerOptions
     /// <summary>Gets or sets the read-only offline <c>.nupkg</c> feed directory (<c>/melody/packages</c>).</summary>
     public string PackagesFeedDirectory { get; set; } = "/melody/packages";
 
-    /// <summary>Gets or sets the disposable build/cache directory (<c>/melody/obj</c>).</summary>
+    /// <summary>Gets or sets the disposable build/cache directory (<c>/melody/obj</c>), on the file system of the generations. One build at a time uses it.</summary>
     public string WorkRootDirectory { get; set; } = "/melody/obj";
 
     /// <summary>Gets or sets the optional explicit <c>NuGet.Config</c> path (defaults to <c>&lt;SourceDirectory&gt;/NuGet.Config</c>).</summary>
@@ -43,7 +43,7 @@ public sealed class BuildWorkerOptions
     public string Configuration { get; set; } = "Release";
 
     /// <summary>Gets or sets the required staged output relative files validated before installation.</summary>
-    public IReadOnlyList<string> RequiredOutputFiles { get; set; } = ["XenoAtom.Melody.System.dll"];
+    public IReadOnlyList<string> RequiredOutputFiles { get; set; } = GenerationStore.SystemFiles;
 
     /// <summary>Gets or sets the unprivileged worker UID (default 65534 / nobody).</summary>
     public uint WorkerUid { get; set; } = 65534;
@@ -132,6 +132,8 @@ public sealed record BuildWorkerResult(
 /// </summary>
 public sealed class IsolatedBuildWorker
 {
+    private const string WorkDirectoryPrefix = "build-";
+
     private readonly BuildWorkerOptions _options;
     private readonly GenerationStore _generationStore;
     private readonly IBuildProcessRunner _runner;
@@ -234,17 +236,48 @@ public sealed class IsolatedBuildWorker
     ];
 
     /// <summary>
-    /// Executes offline restore, offline build, staging validation, and atomic installation into
-    /// <see cref="GenerationStore"/> for <paramref name="generationId"/>.
+    /// Computes the id of the generation that the sources give: a hash of them, of the installed SDKs and of the build options. It reads all sources.
     /// </summary>
-    /// <param name="generationId">Deterministic generation ID being built.</param>
-    /// <param name="targetProjectOverride">Optional relative project override (validated against source root).</param>
+    /// <returns>The id, or <see langword="null"/> when there are no sources.</returns>
+    /// <exception cref="IOException">The sources cannot be read, or no SDK is installed.</exception>
+    /// <exception cref="InvalidDataException">No SDK is installed.</exception>
+    /// <exception cref="UnauthorizedAccessException">The sources contain a link.</exception>
+    public string? ComputeGenerationId()
+    {
+        if (!Directory.Exists(_options.SourceDirectory)) return null;
+        return GenerationStore.ComputeSourceIdentity(new SourceIdentityInputs
+        {
+            SourceRoot = _options.SourceDirectory,
+            SdkVersion = GetInstalledSdks(_options.DotnetRoot),
+            TargetRid = LinuxRuntimeInfo.CurrentArchitecture == LinuxArchitecture.Arm64 ? "linux-musl-arm64" : "linux-musl-x64",
+            BuildOptions = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["Configuration"] = _options.Configuration,
+                ["Project"] = _options.ProjectRelativePath,
+            },
+        });
+    }
+
+    // The version of the runtime is not the one of the SDK that builds. A global.json is a part of the sources, and chooses one of these.
+    internal static string GetInstalledSdks(string dotnetRoot)
+    {
+        string sdkRoot = Path.Combine(dotnetRoot, "sdk");
+        if (!Directory.Exists(sdkRoot)) throw new DirectoryNotFoundException($"There is no .NET SDK in '{dotnetRoot}'.");
+        string[] versions = [.. Directory.EnumerateDirectories(sdkRoot).Select(static path => Path.GetFileName(path)).Order(StringComparer.Ordinal)];
+        if (versions.Length == 0) throw new InvalidDataException($"There is no .NET SDK in '{dotnetRoot}'.");
+        return string.Join(';', versions);
+    }
+
+    /// <summary>
+    /// Executes offline restore, offline build, staging validation, and atomic installation into
+    /// <see cref="GenerationStore"/> for <paramref name="generationId"/>. When the sources change meanwhile, nothing is installed.
+    /// </summary>
+    /// <param name="generationId">The id from <see cref="ComputeGenerationId"/>.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>A <see cref="BuildWorkerResult"/> with status and bounded diagnostics.</returns>
-    public async Task<BuildWorkerResult> BuildAndInstallAsync(
-        string generationId,
-        string? targetProjectOverride = null,
-        CancellationToken cancellationToken = default)
+    /// <exception cref="ArgumentException">The id is not valid.</exception>
+    /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
+    public async Task<BuildWorkerResult> BuildAndInstallAsync(string generationId, CancellationToken cancellationToken = default)
     {
         if (!GenerationStore.IsValidGenerationId(generationId))
         {
@@ -255,32 +288,23 @@ public sealed class IsolatedBuildWorker
         var log = new StringBuilder(1024);
 
         string sourceRoot = Path.GetFullPath(_options.SourceDirectory);
-        string relProject = string.IsNullOrWhiteSpace(targetProjectOverride)
-            ? _options.ProjectRelativePath
-            : targetProjectOverride;
-
-        if (Path.IsPathRooted(relProject) || relProject.Contains("..", StringComparison.Ordinal) || relProject.Contains('\0'))
-        {
-            return new BuildWorkerResult(false, generationId, null, sw.ElapsedMilliseconds, $"Rejected invalid build target path '{relProject}'.");
-        }
-
-        string projectPath = Path.GetFullPath(Path.Combine(sourceRoot, relProject.Replace('/', Path.DirectorySeparatorChar)));
+        string projectPath = Path.GetFullPath(Path.Combine(sourceRoot, _options.ProjectRelativePath));
         string canonicalSource = Path.TrimEndingDirectorySeparator(sourceRoot) + Path.DirectorySeparatorChar;
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        if (!projectPath.StartsWith(canonicalSource, comparison))
-        {
-            return new BuildWorkerResult(false, generationId, null, sw.ElapsedMilliseconds, $"Build target '{relProject}' escapes source directory.");
-        }
 
         string nugetConfigPath = string.IsNullOrWhiteSpace(_options.NuGetConfigPath)
             ? Path.Combine(sourceRoot, "NuGet.Config")
             : Path.GetFullPath(_options.NuGetConfigPath);
 
-        string workDir = Path.Combine(Path.GetFullPath(_options.WorkRootDirectory), "build-" + Guid.NewGuid().ToString("N"));
-        string stagingDir = Path.Combine(_generationStore.RootDirectory, $".stage-{generationId}-{Guid.NewGuid():N}");
+        string workRoot = Path.GetFullPath(_options.WorkRootDirectory);
+        string workDir = Path.Combine(workRoot, WorkDirectoryPrefix + Guid.NewGuid().ToString("N"));
+        string stagingDir = Path.Combine(workDir, "output");
 
         try
         {
+            // What a build has left that did not end by itself, because the power or System was gone.
+            foreach (string left in Directory.Exists(workRoot) ? Directory.GetDirectories(workRoot, WorkDirectoryPrefix + "*") : []) Directory.Delete(left, recursive: true);
+
             IReadOnlyDictionary<string, string> env = BuildWorkerEnvironment(workDir);
             Directory.CreateDirectory(env["HOME"]);
             Directory.CreateDirectory(env["DOTNET_CLI_HOME"]);
@@ -307,7 +331,7 @@ public sealed class IsolatedBuildWorker
             {
                 DotnetRoot = _options.DotnetRoot,
                 ReadOnlyPaths = inputs,
-                WritablePaths = [workDir, stagingDir],
+                WritablePaths = [workDir],
             };
 
             BuildProcessResult restoreResult = await _runner.RunAsync(restoreInvocation, cancellationToken).ConfigureAwait(false);
@@ -336,7 +360,7 @@ public sealed class IsolatedBuildWorker
             {
                 DotnetRoot = _options.DotnetRoot,
                 ReadOnlyPaths = inputs,
-                WritablePaths = [workDir, stagingDir],
+                WritablePaths = [workDir],
             };
 
             BuildProcessResult buildResult = await _runner.RunAsync(buildInvocation, cancellationToken).ConfigureAwait(false);
@@ -348,6 +372,12 @@ public sealed class IsolatedBuildWorker
                     ? "Build step timed out."
                     : $"Build step failed with exit code {buildResult.ExitCode}.";
                 AppendBounded(log, "\n", reason, _options.MaxDiagnosticBytes);
+                return new BuildWorkerResult(false, generationId, null, sw.ElapsedMilliseconds, log.ToString());
+            }
+
+            if (ComputeGenerationId() != generationId)
+            {
+                AppendBounded(log, "\n", "The sources have changed while they were compiled.", _options.MaxDiagnosticBytes);
                 return new BuildWorkerResult(false, generationId, null, sw.ElapsedMilliseconds, log.ToString());
             }
 
@@ -368,10 +398,6 @@ public sealed class IsolatedBuildWorker
         {
             try
             {
-                if (Directory.Exists(stagingDir))
-                {
-                    Directory.Delete(stagingDir, recursive: true);
-                }
                 if (Directory.Exists(workDir)) Directory.Delete(workDir, recursive: true);
             }
             catch

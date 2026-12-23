@@ -184,6 +184,7 @@ internal sealed partial class ServiceManager
         }
         else if (failure is null)
         {
+            service.FailuresInARow = 0;
             TimeSpan rest = s_pingInterval - _time.GetElapsedTime(instance.PingSent);
             service.Timer?.Cancel();
             service.Timer = new LoopTimer(this, rest > TimeSpan.Zero ? rest : TimeSpan.Zero, () => SendPing(instance));
@@ -417,13 +418,14 @@ internal sealed partial class ServiceManager
     /// <summary>Gets whether a program starts again after a failure. An app that a person has started does so only when the person wants it.</summary>
     private bool ComesBack(Service service) => service.Entry.Manifest.Kind == ServiceKind.Service || (_target is not null && _plan.Targets[_target].Services.Contains(service.Id));
 
-    /// <summary>After a failure: starts the service again after a delay, or gives up.</summary>
+    /// <summary>After a failure: starts the service again after a delay, or gives up. A service that works between its failures is not given up, unless they come fast.</summary>
     private void Retry(Service service)
     {
-        if (service.Failures.Count >= MaxFailures)
+        bool isFast = service.Failures.Count >= MaxFailures;
+        if (isFast || service.FailuresInARow >= MaxFailures)
         {
             SetState(service, ServiceState.Failed);
-            service.Refusal = $"It has failed {MaxFailures} times in {s_failureWindow.TotalSeconds:0} seconds, the last time with: {service.LastFailure}";
+            service.Refusal = $"It has failed {MaxFailures} times in {(isFast ? $"{s_failureWindow.TotalSeconds:0} seconds" : "a row")}, the last time with: {service.LastFailure}";
             Log.Error($"{service.Id} is not started again. {service.Refusal}");
             return;
         }
@@ -460,6 +462,7 @@ internal sealed partial class ServiceManager
         service.Failures.RemoveAll(failure => _time.GetElapsedTime(failure) >= s_failureWindow);
         if (service.Failures.Count == 0) service.NextDelay = s_minDelay;
         service.Failures.Add(_time.GetTimestamp());
+        service.FailuresInARow++;
     }
 
     private void RaiseDown(Instance instance, string reason)

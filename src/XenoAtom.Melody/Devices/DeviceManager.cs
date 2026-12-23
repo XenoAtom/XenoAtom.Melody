@@ -98,23 +98,7 @@ public sealed class DeviceManager : IDisposable
         var pass = new ColdplugPass();
 
         // 1. Load /lib/modules/<release>/ metadata (modules.dep, modules.alias, modules.softdep, modules.builtin).
-        if (_moduleLoader.Database is null)
-        {
-            string? resolvedModulesDir = modulesRootDirectory ?? ResolveCurrentKernelModulesDirectory();
-            if (!string.IsNullOrWhiteSpace(resolvedModulesDir))
-            {
-                KernelModuleDatabase? db = KernelModuleDatabase.TryLoadFromDirectory(resolvedModulesDir);
-                if (db is not null)
-                {
-                    _moduleLoader.AttachDatabase(db);
-                    Log.Info($"Loaded module database '{resolvedModulesDir}' ({db.Entries.Count} module(s), {db.Aliases.Count} alias(es), {db.SoftDeps.Count} softdep(s), {db.Builtins.Count} builtin(s)).");
-                }
-                else
-                {
-                    pass.Warnings.Add($"Kernel module database not found under '{resolvedModulesDir}'.");
-                }
-            }
-        }
+        if (AttachModuleDatabase(modulesRootDirectory) is { } warning) pass.Warnings.Add(warning);
 
         // 2. Subscribe to NETLINK_KOBJECT_UEVENT BEFORE coldplug so no hotplug/bus-probe events are missed.
         bool subscribed = false;
@@ -376,6 +360,32 @@ public sealed class DeviceManager : IDisposable
 
             _ = ApplyNodePolicy(node);
         }
+    }
+
+    /// <summary>
+    /// Loads drivers by name, with the modules that they need. The kernel gives them their devices, now and when one is plugged in. This looks
+    /// at no device, handles no event and changes nothing in <c>/dev</c>.
+    /// </summary>
+    /// <param name="names">The names of the modules.</param>
+    /// <param name="modulesRootDirectory">The directory with the modules, or <see langword="null"/> for that of the running kernel.</param>
+    /// <returns>What was loaded or has failed. A driver that is not in the directory is missing in it.</returns>
+    public ModuleLoadReport LoadDrivers(IEnumerable<string> names, string? modulesRootDirectory = null)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        _ = AttachModuleDatabase(modulesRootDirectory);
+        return new ModuleLoadReport([.. names.SelectMany(name => _moduleLoader.LoadByNameOrAlias(name).Items)]);
+    }
+
+    // Returns what is wrong.
+    private string? AttachModuleDatabase(string? directory)
+    {
+        if (_moduleLoader.Database is not null) return null;
+        directory ??= ResolveCurrentKernelModulesDirectory();
+        if (string.IsNullOrWhiteSpace(directory)) return null;
+        if (KernelModuleDatabase.TryLoadFromDirectory(directory) is not { } database) return $"Kernel module database not found under '{directory}'.";
+        _moduleLoader.AttachDatabase(database);
+        Log.Info($"Loaded module database '{directory}' ({database.Entries.Count} module(s), {database.Aliases.Count} alias(es), {database.SoftDeps.Count} softdep(s), {database.Builtins.Count} builtin(s)).");
+        return null;
     }
 
     private static string? ResolveCurrentKernelModulesDirectory()

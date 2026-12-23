@@ -42,7 +42,7 @@ public sealed class DevelopmentHostTests
     {
         await using var pair = await ConnectedTcpPair.CreateAsync();
         using var port = new ControlledFlushStream(pair.ServerStream, hasFailure);
-        using DevelopmentHost host = Create(port, "melody.mode=selfhost melody.dev_channel=1");
+        using DevelopmentHost host = Create(port, compile: CompileAsync);
         Task<SystemEnd> run = host.RunAsync();
         await using var client = new McpClient(pair.ClientStream, leaveOpen: true);
         Task<McpRebuildResult> rebuild = client.RebuildAsync(null, true);
@@ -56,6 +56,7 @@ public sealed class DevelopmentHostTests
             await EndAsync(host, run);
         }
         else Assert.AreEqual(SystemEnd.Restart, await run.WaitAsync(Limit));
+        Assert.AreEqual(hasFailure ? null : "os-2", host.NextGeneration);
     }
 
     [TestMethod]
@@ -88,7 +89,7 @@ public sealed class DevelopmentHostTests
         try
         {
             await using var pair = await ConnectedTcpPair.CreateAsync();
-            using DevelopmentHost host = Create(pair.ServerStream, "melody.mode=selfhost melody.dev_channel=1", sourceFolder: machine);
+            using DevelopmentHost host = Create(pair.ServerStream, machine, compile: CompileAsync);
             Task<SystemEnd> run = host.RunAsync();
             await using var client = new McpClient(pair.ClientStream, leaveOpen: true);
 
@@ -105,20 +106,22 @@ public sealed class DevelopmentHostTests
             Assert.AreEqual("Console.WriteLine(\"Hello Melody\");", File.ReadAllText(Path.Combine(machine, "Program.cs")));
             Assert.AreEqual("namespace Sub; public sealed class Widget {}", File.ReadAllText(Path.Combine(machine, "Sub", "Widget.cs")));
 
-            Assert.IsFalse((await client.RebuildAsync(null, false).WaitAsync(Limit)).Succeeded, "PID 1 always starts what it has built.");
+            Assert.IsTrue((await client.RebuildAsync(null, false).WaitAsync(Limit)).Succeeded);
             Assert.IsFalse((await client.RebuildAsync("Unknown.Project", true).WaitAsync(Limit)).Succeeded);
+            Assert.AreEqual("os-1", (await client.InspectAsync().WaitAsync(Limit)).Generation);
             Assert.IsFalse(run.IsCompleted);
 
             McpRebuildResult rebuild = await client.RebuildAsync("XenoAtom.Melody.System", true).WaitAsync(Limit);
             Assert.IsTrue(rebuild.Succeeded);
-            Assert.AreEqual("os-1", rebuild.Generation);
+            Assert.AreEqual("os-2", rebuild.Generation);
             Assert.AreEqual(SystemEnd.Restart, await run.WaitAsync(Limit));
+            Assert.AreEqual("os-2", host.NextGeneration);
         }
         finally { Directory.Delete(root, recursive: true); }
     }
 
     [TestMethod]
-    public async Task MachineWithoutASdk_RefusesABuild()
+    public async Task MachineThatCompilesNothing_RefusesABuild()
     {
         await using var pair = await ConnectedTcpPair.CreateAsync();
         using DevelopmentHost host = Create(pair.ServerStream);
@@ -151,10 +154,12 @@ public sealed class DevelopmentHostTests
     public async Task End_KeepsTheFirstReason()
     {
         using DevelopmentHost host = Create(static () => new ThrowingReadStream());
-        host.RequestShutdown(SystemEnd.Failure);
+        host.RequestShutdown(SystemEnd.Restart, "os-2");
         host.RequestShutdown(SystemEnd.PowerOff);
+        host.RequestShutdown(SystemEnd.Restart, "os-3");
         Assert.IsTrue(host.ShutdownToken.IsCancellationRequested);
-        Assert.AreEqual(SystemEnd.Failure, await host.RunAsync().WaitAsync(Limit));
+        Assert.AreEqual(SystemEnd.Restart, await host.RunAsync().WaitAsync(Limit));
+        Assert.AreEqual("os-2", host.NextGeneration);
     }
 
     [TestMethod]
@@ -207,15 +212,19 @@ public sealed class DevelopmentHostTests
         Assert.AreEqual(2, openCount);
     }
 
-    private static DevelopmentHost Create(Stream port, string commandLine = "melody.dev_channel=1", string sourceFolder = "/melody/src", Func<string, string?, CancellationToken, Task<GuestUpdateResult>>? update = null) =>
-        Create(() => port, commandLine, sourceFolder, update);
+    private static Task<GuestRebuildResult> CompileAsync(string? target, CancellationToken cancellationToken) =>
+        Task.FromResult(target is null or SystemCompiler.Target ? new GuestRebuildResult(true, "os-2", 1250, "compiled") : new GuestRebuildResult(false, "os-1", 0, "unknown project"));
 
-    private static DevelopmentHost Create(Func<Stream> openPort, string commandLine = "melody.dev_channel=1", string sourceFolder = "/melody/src", Func<string, string?, CancellationToken, Task<GuestUpdateResult>>? update = null) => new(new DevelopmentHostOptions
+    private static DevelopmentHost Create(Stream port, string sourceFolder = "/melody/src", Func<string?, CancellationToken, Task<GuestRebuildResult>>? compile = null, Func<string, string?, CancellationToken, Task<GuestUpdateResult>>? update = null) =>
+        Create(() => port, sourceFolder, compile, update);
+
+    private static DevelopmentHost Create(Func<Stream> openPort, string sourceFolder = "/melody/src", Func<string?, CancellationToken, Task<GuestRebuildResult>>? compile = null, Func<string, string?, CancellationToken, Task<GuestUpdateResult>>? update = null) => new(new DevelopmentHostOptions
     {
-        Config = BootConfig.Parse(commandLine),
+        Config = BootConfig.Parse("melody.dev_channel=1"),
         GenerationId = "os-1",
         ListServices = static _ => Task.FromResult<ServiceStatus[]>([new("test.clock", "1.0", ServiceState.Ready, DateTimeOffset.UnixEpoch, 42, 0)]),
         ReadLog = static (boot, warningsOnly, count, _) => Task.FromResult($"boot={boot} warnings={warningsOnly} count={count}"),
+        Compile = compile,
         Update = update ?? (static (_, _, _) => throw new InvalidOperationException("Nobody asked for an update.")),
         SourceFolder = sourceFolder,
         OpenPort = openPort,

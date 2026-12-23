@@ -436,6 +436,39 @@ public sealed class ConnectionBrokerTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task DiskThatHangs_DoesNotStopSystem(bool isCancelled)
+    {
+        await using var machine = new Machine(isReal: false);
+        using var disk = new ManualResetEventSlim();
+        using var cancellation = new CancellationTokenSource();
+        var search = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        machine.BeforeSearch = () =>
+        {
+            search.SetResult();
+            disk.Wait(ManagerHarness.Timeout);
+        };
+        Directory.CreateDirectory(machine.Generations.GetGenerationDirectory("added"));
+        IServices power = machine.Open<IServices>(CreateClient(new ContractRight("melody.services", 1, ["power"])));
+
+        Task start = power.StartGenerationAsync("added", cancellation.Token);
+        await search.Task.WaitAsync(ManagerHarness.Timeout);
+        Assert.HasCount(1, await power.ListAsync().WaitAsync(ManagerHarness.Timeout / 2), "The loop goes on.");
+        Assert.IsFalse(start.IsCompleted);
+        if (isCancelled)
+        {
+            await cancellation.CancelAsync();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => start.WaitAsync(ManagerHarness.Timeout / 2));
+        }
+
+        disk.Set();
+        if (!isCancelled) await start.WaitAsync(ManagerHarness.Timeout);
+        await power.ListAsync();
+        CollectionAssert.AreEqual(isCancelled ? Array.Empty<string>() : ["restart added by a.client"], machine.Ended);
+    }
+
+    [TestMethod]
     public async Task RescueMode_GoesBackToTheNormalSystem()
     {
         await using var machine = new Machine(isReal: false, isNormal: false);
@@ -545,7 +578,7 @@ public sealed class ConnectionBrokerTests
             Harness.Launcher.Created = process => process.OnAccept = Accept;
             Harness.Manager.Loop.InvokeAsync(() =>
             {
-                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, settings, Generations, isNormal, (message, by) => Ended.Add($"{message.ToString()} by {by}")));
+                _broker.Provide<IServices>(new ServicesService(Harness.Manager, _broker, settings, id => { BeforeSearch(); return ServicesService.FindGeneration(Generations, id); }, isNormal, (message, by) => Ended.Add($"{message.ToString()} by {by}")));
                 return Task.CompletedTask;
             }).GetAwaiter().GetResult();
         }
@@ -565,6 +598,9 @@ public sealed class ConnectionBrokerTests
         internal List<string> Ended { get; } = [];
 
         internal GenerationStore Generations { get; }
+
+        /// <summary>Gets or sets what happens before the generations are read from the disk.</summary>
+        internal Action BeforeSearch { get; set; } = static () => { };
 
         internal JsonRpcConnection Connect(BrokerClient client, string contract, int version)
         {

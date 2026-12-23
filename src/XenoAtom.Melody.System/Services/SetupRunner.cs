@@ -90,7 +90,7 @@ internal sealed class SetupRunner(ServiceManager manager, SystemClient system, B
             {
                 Log.Warn($"The storage service has ended, and prepares the disk again: {exception.Message}");
             }
-            catch (JsonRpcException exception) when (exception.Code == StorageErrorCodes.DiskProtected && !erases && first is { IsBootDisk: false, IsReadOnly: false } && first.Content != DiskContent.Melody)
+            catch (JsonRpcException exception) when (exception.Code == StorageErrorCodes.DiskProtected && !erases && first is { IsBootDisk: false, IsReadOnly: false } && CanBeErased(first))
             {
                 return $"{exception.Message} If all data of this disk can be lost, start with melody.install={disk} melody.install_force=1.";
             }
@@ -106,9 +106,12 @@ internal sealed class SetupRunner(ServiceManager manager, SystemClient system, B
         }
     }
 
+    /// <summary>Only when a person names this one disk.</summary>
+    private bool MayErase(DiskInfo disk) => config.InstallForce && config.InstallTarget == disk.Path && CanBeErased(disk);
+
     /// <summary>
-    /// Only when a person names this one disk, and it does not have the partitions of Melody. A machine that keeps the option would otherwise lose its data on the day on which PID 1 does not find
-    /// the file system, because of a damaged sector for example.
+    /// Only when the service has read what is on the disk, and it is not Melody. A machine that keeps the option would otherwise lose its data on the day on which a sector cannot be read: PID 1 does
+    /// not find the file system then, and a disk that could not be read for a moment can be the one of Melody.
     /// </summary>
-    private bool MayErase(DiskInfo disk) => config.InstallForce && config.InstallTarget == disk.Path && disk.Content != DiskContent.Melody;
+    private static bool CanBeErased(DiskInfo disk) => disk.Content is DiskContent.Blank or DiskContent.Other;
 }

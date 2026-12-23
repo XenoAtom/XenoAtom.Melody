@@ -100,12 +100,11 @@ public sealed class ServiceManagerTests
     public async Task Delay_DoublesUpTo10Seconds()
     {
         await using var harness = new ManagerHarness(Service("a"));
-        harness.Launcher.Prepare = static process => process.OnStart = FakeProcess.Never;
         await harness.ConnectAsync("a");
         double[] delays = [0.1, 0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 10, 10];
         for (int i = 0; i < delays.Length; i++)
         {
-            // Not so fast that it is the fifth in 60 seconds, and not so slow that it begins again.
+            // Not so fast that it is the fifth in 60 seconds, and not so slow that it begins again. It works until then, so nobody gives it up.
             await harness.AdvanceAsync(18);
             await harness.ProcessAsync("a", static process => process.End(signal: 11));
             ServiceExplanation explanation = await harness.ExplainAsync("a");
@@ -117,7 +116,7 @@ public sealed class ServiceManagerTests
             await harness.AdvanceAsync(TimeSpan.FromSeconds(delays[i]) - TimeSpan.FromTicks(1));
             Assert.AreEqual(ServiceState.Backoff, await harness.GetStateAsync("a"));
             await harness.AdvanceAsync(TimeSpan.FromTicks(1));
-            Assert.AreEqual(ServiceState.Starting, await harness.GetStateAsync("a"));
+            Assert.AreEqual(ServiceState.Ready, await harness.GetStateAsync("a"));
             Assert.AreEqual(i + 1, (await harness.GetStatusAsync("a")).Restarts);
             Assert.AreEqual(i + 2, harness.Launcher.Last("a").Attempt);
         }
@@ -189,6 +188,64 @@ public sealed class ServiceManagerTests
         await (await harness.RunAsync(static manager => manager.StartAsync("a", "developer"))).WaitAsync(ManagerHarness.Timeout);
         Assert.AreEqual(ServiceState.Ready, await harness.GetStateAsync("a"));
         Assert.AreEqual("no disk", (await harness.ExplainAsync("a")).LastFailure);
+    }
+
+    [TestMethod]
+    [DataRow("start", 40, "It was not ready after 30 seconds.")]
+    [DataRow("ping", 30, "It has not answered for 15 seconds.")]
+    [DataRow("crash", 20, "The process was ended by the signal 11 (SIGSEGV).")]
+    public async Task ServiceThatNeverWorks_IsGivenUp_HoweverSlowlyItFails(string how, int seconds, string failure)
+    {
+        await using var harness = new ManagerHarness(Service("a"));
+        harness.Launcher.Prepare = process =>
+        {
+            if (how == "ping") process.OnPing = FakeProcess.Never;
+            else process.OnStart = FakeProcess.Never;
+            process.IsAbortIgnored = true;
+        };
+        await harness.ConnectAsync("a");
+        for (int i = 1; i <= 10; i++)
+        {
+            Assert.AreEqual(i, harness.Launcher.Count("a"));
+            await harness.AdvanceAsync(seconds);
+            if (how == "crash") await harness.ProcessAsync("a", static process => process.End(signal: 11));
+            if (i % 5 > 0)
+            {
+                Assert.AreEqual(ServiceState.Backoff, await harness.GetStateAsync("a"), $"Failure {i}");
+                await harness.AdvanceAsync(TimeSpan.FromMilliseconds(100 << (i % 5 - 1)));
+                continue;
+            }
+
+            Assert.AreEqual(ServiceState.Failed, await harness.GetStateAsync("a"), $"Failure {i}");
+            Assert.AreEqual($"It has failed 5 times in a row, the last time with: {failure}", await harness.ConnectAsync("a"));
+            await harness.AdvanceAsync(1000);
+            Assert.AreEqual(i, harness.Launcher.Count("a"));
+
+            // By hand it gets five new ones.
+            if (i == 5) Assert.IsNull(await harness.RunAsync(static manager => manager.Request("a", StartReason.Hand, "developer")));
+        }
+    }
+
+    [TestMethod]
+    [DataRow(4.9, ServiceState.Failed)]
+    [DataRow(5.0, ServiceState.Backoff)]
+    public async Task FailuresInARow_BeginAgain_WhenTheServiceHasAnswered(double seconds, ServiceState state)
+    {
+        await using var harness = new ManagerHarness(Service("a"));
+        harness.Launcher.Prepare = static process => process.OnStart = FakeProcess.Never;
+        await harness.ConnectAsync("a");
+        for (int i = 1; i <= 4; i++)
+        {
+            await harness.AdvanceAsync(30);
+            if (i == 4) harness.Launcher.Prepare = null;
+            await harness.AdvanceAsync(TimeSpan.FromMilliseconds(100 << (i - 1)));
+        }
+
+        // The first question comes 5 seconds after it was ready.
+        Assert.AreEqual(ServiceState.Ready, await harness.GetStateAsync("a"));
+        await harness.AdvanceAsync(seconds);
+        await harness.ProcessAsync("a", static process => process.End(signal: 11));
+        Assert.AreEqual(state, await harness.GetStateAsync("a"));
     }
 
     [TestMethod]

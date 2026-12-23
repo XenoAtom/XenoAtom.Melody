@@ -20,24 +20,30 @@ namespace XenoAtom.Melody.Bootstrap;
 
 /// <summary>
 /// Live Linux PID 1 implementation of <see cref="IBootstrapPlatform"/> backed by <see cref="EarlySystemInit"/>,
-/// <see cref="ModuleLoader"/>, <see cref="IsolatedBuildWorker"/>, <see cref="ComponentSupervisor"/>,
+/// <see cref="ModuleLoader"/>, <see cref="ComponentSupervisor"/>,
 /// and direct <see cref="LinuxSyscall"/> child reaping and shutdown calls.
 /// </summary>
 public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 {
     private const int PAll = 0;
     private const string OsDeviceSerial = "melody-os";
+    private const string DotnetRoot = "/usr/dotnet";
+    private const string DotnetExecutable = DotnetRoot + "/dotnet";
     private const uint ErofsMagic = 0xE0F5E1E2u;
 
     private readonly GenerationStore _generationStore;
-    private readonly BuildWorkerOptions _buildOptions;
     private readonly CgroupManager _cgroupManager;
     private readonly ComponentSupervisor _supervisor;
     private static readonly Logger BootstrapLog = LogManager.GetLogger("bootstrap");
     private static readonly Logger CrashLog = LogManager.GetLogger("crash");
     private static readonly Logger SupervisorLog = LogManager.GetLogger("supervisor");
+    // The last one is built into the kernel for x64. On ARM64 it is a module that no device names, so no coldplug loads it.
+    private static readonly string[] s_consoleDrivers = ["xhci_pci", "ehci_pci", "ohci_pci", "uhci_hcd", "usbhid", "hid_generic", "simpledrm"];
+
     private readonly ModuleLoader _moduleLoader = new();
     private readonly EarlySystemInit _earlySystem = new();
+    private static readonly TimeSpan s_mountLimit = TimeSpan.FromMinutes(5);
+
     private readonly MachineWatchdog _watchdog = new();
     private readonly AddedFrameworks _frameworks = new(Path.Combine(MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, MelodySharedFrameworkInfo.DefaultFrameworkName),
         RootFileSystem.ImagePath + Path.Combine(MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, MelodySharedFrameworkInfo.DefaultFrameworkName),
@@ -56,14 +62,11 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     /// </summary>
     public LinuxBootstrapPlatform(
         GenerationStore generationStore,
-        BuildWorkerOptions buildOptions,
         CgroupManager? cgroupManager = null)
     {
         ArgumentNullException.ThrowIfNull(generationStore);
-        ArgumentNullException.ThrowIfNull(buildOptions);
 
         _generationStore = generationStore;
-        _buildOptions = buildOptions;
         _cgroupManager = cgroupManager ?? new CgroupManager();
         _supervisor = new ComponentSupervisor(_cgroupManager);
     }
@@ -255,6 +258,20 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
     }
 
     /// <inheritdoc />
+    public void LoadConsoleDrivers()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) return;
+        using var devices = new DeviceManager(_moduleLoader);
+        ModuleLoadReport report = devices.LoadDrivers(s_consoleDrivers);
+        foreach (ModuleLoadItemResult item in report.Items)
+        {
+            if (!item.Loaded) BootstrapLog.Warn($"The driver '{Path.GetFileName(item.ModulePath)}' for the console cannot be loaded: {item.Error}.");
+        }
+
+        BootstrapLog.Info($"Loaded {report.Items.Count(static item => item is { Loaded: true, AlreadyLoaded: false })} driver(s) for a USB keyboard and the screen of the firmware.");
+    }
+
+    /// <inheritdoc />
     public int PollHotplugEvents()
     {
         // System has ended. What has happened while it ran is in /sys.
@@ -280,7 +297,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         }
 
         string? requested = config.OsImageDevice;
-        bool initramfsIsSystem = File.Exists(_buildOptions.DotnetExecutable);
+        bool initramfsIsSystem = File.Exists(DotnetExecutable);
         string? osDev = null;
         if (!string.IsNullOrWhiteSpace(requested) || !initramfsIsSystem)
         {
@@ -596,52 +613,10 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         }
 
         if (!WaitForBlockDeviceNode(device, 3000)) return StorageResult.Failed($"There is no device '{device}'.");
-        FinishStorageMount(device, EarlySystemInit.MountBlockDevice(device, "/melody", fsType: "ext4"));
+        // After a power cut, the kernel first replays the journal, which can have a gigabyte. A reset by the watchdog would only start this again.
+        FinishStorageMount(device, MachineWatchdog.Wait(() => EarlySystemInit.MountBlockDevice(device, "/melody", fsType: "ext4"), s_mountLimit, TimeSpan.FromSeconds(1), FeedWatchdog));
         BootstrapLog.Info($"The data of Melody is on '{device}'.");
         return StorageResult.Mounted;
-    }
-
-    /// <inheritdoc />
-    public string? ComputeSourceIdentity(BootConfig config)
-    {
-        if (!Directory.Exists(_buildOptions.SourceDirectory))
-        {
-            return null;
-        }
-
-        var inputs = new SourceIdentityInputs
-        {
-            SourceRoot = _buildOptions.SourceDirectory,
-            SdkVersion = GetInstalledSdkIdentity(_buildOptions.DotnetRoot),
-            TargetRid = LinuxRuntimeInfo.CurrentArchitecture == LinuxArchitecture.Arm64 ? "linux-musl-arm64" : "linux-musl-x64",
-            BuildOptions = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["Configuration"] = _buildOptions.Configuration,
-                ["Project"] = _buildOptions.ProjectRelativePath,
-            },
-        };
-
-        return GenerationStore.ComputeSourceIdentity(inputs);
-    }
-
-    // The bootstrap runtime version is not the SDK version used by dotnet build.
-    // Include all installed SDK version directories; global.json is already part
-    // of the source tree identity and controls selection between those versions.
-    internal static string GetInstalledSdkIdentity(string dotnetRoot)
-    {
-        string sdkRoot = Path.Combine(dotnetRoot, "sdk");
-        if (!Directory.Exists(sdkRoot)) throw new DirectoryNotFoundException("The build SDK directory is missing.");
-        string[] versions = Directory.EnumerateDirectories(sdkRoot).Select(Path.GetFileName)
-            .Where(static name => name is not null).Order(StringComparer.Ordinal).Select(static name => name!).ToArray();
-        if (versions.Length == 0) throw new InvalidDataException("No build SDK is installed.");
-        return string.Join(';', versions);
-    }
-
-    /// <inheritdoc />
-    public Task<BuildWorkerResult> RunBuildAsync(string generationId, CancellationToken cancellationToken)
-    {
-        var worker = new IsolatedBuildWorker(_buildOptions, _generationStore);
-        return worker.BuildAndInstallAsync(generationId, targetProjectOverride: null, cancellationToken);
     }
 
     private OwnedFd? OpenSystemConsole()
@@ -672,8 +647,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
 
         var env = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["DOTNET_ROOT"] = _buildOptions.DotnetRoot,
-            ["PATH"] = _buildOptions.DotnetRoot,
+            ["DOTNET_ROOT"] = DotnetRoot,
+            ["PATH"] = DotnetRoot,
             ["HOME"] = "/run/melody-system",
             ["TMPDIR"] = "/tmp",
             ["DOTNET_EnableWriteXorExecute"] = "1",
@@ -703,8 +678,8 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         var spec = new ComponentLaunchSpec
         {
             Grant = grant,
-            ExecutablePath = _buildOptions.DotnetExecutable,
-            Arguments = [_buildOptions.DotnetExecutable, entryDll],
+            ExecutablePath = DotnetExecutable,
+            Arguments = [DotnetExecutable, entryDll],
             Environment = env,
             Uid = 0,
             Gid = 0,

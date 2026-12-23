@@ -42,6 +42,7 @@ public static class InitramfsFeatureCatalog
         "ata",
         "scsi",
         "usb",
+        "console",
         "hid",
         "drm",
         "network",
@@ -51,8 +52,9 @@ public static class InitramfsFeatureCatalog
     ];
 
     /// <summary>
-    /// The features that the initramfs of an image with a system image can hold: what finds and mounts the system image, and the
-    /// watchdog, which starts before that. The drivers of all other features are only in the system image.
+    /// The features that the initramfs of an image with a system image can hold: what finds and mounts the system image, the watchdog,
+    /// which starts before that, and the console of PID 1 for the case that there is no system image. The drivers of all other features
+    /// are only in the system image.
     /// </summary>
     public static IReadOnlyList<string> InitramfsFeatures { get; } =
     [
@@ -63,6 +65,7 @@ public static class InitramfsFeatureCatalog
         "ata",
         "scsi",
         "usb",
+        "console",
         "erofs",
         "ext4",
         "vfat",
@@ -152,6 +155,15 @@ public static class InitramfsFeatureCatalog
                     "kernel/drivers/usb/storage/*",
                 ]),
             new(
+                "console",
+                "USB keyboards, and the screen that the firmware has set up: for the console of PID 1",
+                [
+                    "kernel/drivers/hid/hid",
+                    "kernel/drivers/hid/hid-generic",
+                    "kernel/drivers/hid/usbhid/usbhid",
+                    "kernel/drivers/gpu/drm/sysfb/simpledrm",
+                ]),
+            new(
                 "hid",
                 "USB/generic HID and evdev keyboard/mouse/touch input drivers, and the power button of the machine",
                 [
@@ -164,10 +176,9 @@ public static class InitramfsFeatureCatalog
                 ]),
             new(
                 "drm",
-                "Portable and VM DRM/KMS display drivers (virtio-gpu, simpledrm, bochs, qxl, vkms)",
+                "Portable and VM DRM/KMS display drivers (virtio-gpu, bochs, qxl, vkms)",
                 [
                     "kernel/drivers/gpu/drm/virtio/*",
-                    "kernel/drivers/gpu/drm/tiny/simpledrm*",
                     "kernel/drivers/gpu/drm/tiny/bochs*",
                     "kernel/drivers/gpu/drm/qxl/*",
                     "kernel/drivers/gpu/drm/vkms/*",

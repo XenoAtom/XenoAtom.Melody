@@ -113,6 +113,14 @@ public interface IBootstrapPlatform
     DeviceManagerReport InitializeDeviceManager(string moduleListPath);
 
     /// <summary>
+    /// Loads the drivers that somebody needs to use the <see cref="RescueConsole"/> on a PC: for a USB keyboard, and for the screen that the
+    /// firmware has set up. A driver that cannot be loaded is a warning in the log.
+    /// </summary>
+    void LoadConsoleDrivers()
+    {
+    }
+
+    /// <summary>
     /// Handles the events of new devices: loads the drivers that the initramfs has for them, and sets their rights and links in <c>/dev</c>.
     /// Only while System does not run, because its devices service does the same. The first call after System reads all devices again.
     /// </summary>
@@ -157,12 +165,6 @@ public interface IBootstrapPlatform
     /// <param name="warningsOnly">Leaves out the messages below a warning.</param>
     /// <returns>The messages of the kernel, PID 1 and Stage 2, or <see langword="null"/> without a kernel log.</returns>
     string? DescribeLog(bool warningsOnly) => null;
-
-    /// <summary>Computes the frozen source-tree generation identity hash, or returns <see langword="null"/> if sources are absent.</summary>
-    string? ComputeSourceIdentity(BootConfig config);
-
-    /// <summary>Executes the isolated offline build worker to build and install <paramref name="generationId"/>.</summary>
-    Task<BuildWorkerResult> RunBuildAsync(string generationId, CancellationToken cancellationToken);
 
     /// <summary>
     /// Shows the shared frameworks that were added to <c>/melody</c> since it was mounted. A generation can need one, and is only complete
