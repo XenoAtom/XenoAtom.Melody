@@ -4,6 +4,8 @@
     <TargetFramework>net11.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
+    <!-- MSTest blocks a thread of the pool for each test that runs. With little free memory, .NET replaces them so slowly that all tests stand still for up to a minute. -->
+    <ThreadPoolMinThreads>128</ThreadPoolMinThreads>
   </PropertyGroup>
 
   <ItemGroup>
