@@ -66,7 +66,7 @@ public sealed class DeploymentTests : VmTest
         Task? cable = null;
         var clock = Stopwatch.StartNew();
         Task<DeploymentState> deployment = vm.Device.DeployAsync(devlink, _ => cable ??= vm.SetCableAsync(false));
-        await Task.Delay(TimeSpan.FromSeconds(33), TestContext.CancellationToken);
+        await vm.Console.WaitForAsync("of melody.devlink is undone");
         Assert.IsFalse(deployment.IsCompleted);
         Assert.IsNotNull(cable);
         await cable;

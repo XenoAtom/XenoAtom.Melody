@@ -34,7 +34,7 @@ internal sealed class DeploymentFolders : IDisposable
     /// <summary>Opens the generations as PID 1 does it.</summary>
     internal GenerationStore OpenGenerations()
     {
-        var generations = new GenerationStore($"{Melody}/bin");
+        var generations = new GenerationStore($"{Melody}/bin") { SharedFrameworksRoot = $"{Melody}/shared" };
         generations.UseImage($"{_root}/image/bin");
         return generations;
     }
