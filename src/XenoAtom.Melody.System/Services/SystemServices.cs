@@ -234,7 +234,7 @@ internal sealed class SystemServices
     /// <summary>On the loop.</summary>
     private void Start(string? target)
     {
-        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, _generations, _target.IsNormal, (message, by) =>
+        _broker.Provide<IServices>(new ServicesService(_manager, _broker, _settings, id => ServicesService.FindGeneration(_generations, id), _target.IsNormal, (message, by) =>
         {
             Log.Info($"{by} has asked for: {message.ToString()}.");
             // Only the first end counts, so this is the generation of that one.
