@@ -379,7 +379,6 @@ public sealed class BootstrapControllerTests
 
             Assert.AreEqual(1, mounts);
             CollectionAssert.AreEqual(new[] { "installed" }, platform.LaunchedGenerations);
-            Assert.AreEqual(1, platform.LogServiceStarts, "The log service needs a mounted /melody.");
         }
         finally { Directory.Delete(root, true); }
     }
@@ -484,39 +483,92 @@ public sealed class BootstrapControllerTests
     }
 
     [TestMethod]
-    [DataRow("logs 0", "0 False")]
-    [DataRow("logs -1 warnings", "-1 True")]
+    [DataRow("logs", "warningsOnly=False")]
+    [DataRow("logs warnings", "warningsOnly=True")]
+    [DataRow("logs 0 WARNINGS", "warningsOnly=True")]
+    [DataRow("logs -1", "This console only shows the log of this boot.")]
+    [DataRow("logs -1 warnings", "This console only shows the log of this boot.")]
     [DataRow("logs 1", "Usage: logs")]
-    [DataRow("logs -1 errors", "Usage: logs")]
-    public async Task RecoveryShowsTheStoredLog(string command, string expected)
+    [DataRow("logs errors", "Usage: logs")]
+    [DataRow("logs 0 0 warnings", "Usage: logs")]
+    public async Task RecoveryShowsTheKernelLog(string command, string expected)
     {
         var output = new StringWriter();
         var console = new RecoveryConsole(new StringReader(command + "\npoweroff\n"), output,
             () => "status",
-            _ => throw new IOException("build unavailable"), () => (false, "none"), logProvider: (boot, warningsOnly) => $"{boot} {warningsOnly}");
+            _ => throw new IOException("build unavailable"), () => (false, "none"), logProvider: static warningsOnly => $"warningsOnly={warningsOnly}");
         Assert.AreEqual(RecoveryAction.PowerOff, await console.RunAsync("test"));
         StringAssert.Contains(output.ToString(), expected);
     }
 
     [TestMethod]
-    [DataRow(true)]
-    [DataRow(false)]
-    public async Task ALogFailureDoesNotInterruptBoot(bool onStart)
+    public async Task TheKernelLogIsCopiedWhenNoOtherProcessStoresIt()
     {
-        string root = Directory.CreateTempSubdirectory("melody-log-boot-").FullName;
+        string root = Directory.CreateTempSubdirectory("melody-kernel-copy-").FullName;
         try
         {
-            var store = new GenerationStore(root);
-            InstallFakeGeneration(store, "gen");
-            store.RecordPendingGeneration("gen");
-            var platform = new FakeBootstrapPlatform(store) { FailLogStart = onStart, FailLogPoll = !onStart };
+            var store = new GenerationStore(root, defaultMaxAttempts: 1);
+            InstallFakeGeneration(store, "gen-1");
+            store.RecordPendingGeneration("gen-1");
+            var events = new List<string>();
+            var platform = new FakeBootstrapPlatform(store)
+            {
+                OnMountPersistentStorage = () => { events.Add("mount"); return true; },
+                OnCopyKernelLog = () => events.Add("copy"),
+                OnLaunchSystem = (id, _) =>
+                {
+                    events.Add("launch");
+                    return new FakeSystemHandle(100, id, becomesReady: false, onStop: () =>
+                    {
+                        events.Add("stop");
+                        throw new IOException("A group is still populated.");
+                    });
+                },
+            };
+            var input = new Queue<string>(["status", "poweroff"]);
             var controller = new BootstrapController(BootConfig.Parse("melody.prebuilt=1"), store, platform,
-                new StringReader(string.Empty), TextWriter.Null);
-            platform.OnLaunchSystem = (id, _) => new FakeSystemHandle(99, id, true, onAfterReady: () => controller.RequestShutdown());
+                new CallbackReader(() => { events.Add("read"); return input.Dequeue(); }), new StringWriter());
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(10));
 
-            await controller.RunAsync();
-            Assert.AreEqual(1, platform.ConfirmedBoots);
-            Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
+            // The power can be cut while the console waits. The platform makes the last copy, just before the reboot.
+            CollectionAssert.AreEqual(new[] { "mount", "copy", "launch", "stop", "copy", "copy", "read", "copy", "read" }, events, string.Join(' ', events));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    // The power can be cut at any time while PID 1 waits: for a build, for Stage 2, and for a command.
+    [TestMethod]
+    public async Task TheKernelLogIsCopiedAgainWhilePid1Waits()
+    {
+        string root = Directory.CreateTempSubdirectory("melody-kernel-wait-").FullName;
+        try
+        {
+            var store = new GenerationStore(root, defaultMaxAttempts: 1);
+            int copies = 0;
+            var platform = new FakeBootstrapPlatform(store) { SourceIdentity = "gen-1", OnCopyKernelLog = () => Interlocked.Increment(ref copies) };
+            platform.CustomBuildHandler = async (id, _) =>
+            {
+                await WaitForCopiesAsync();
+                InstallFakeGeneration(store, id);
+                store.RecordPendingGeneration(id);
+                return new BuildWorkerResult(true, id, store.GetGenerationDirectory(id), 20, "build ok");
+            };
+            platform.OnLaunchSystem = (id, _) => new FakeSystemHandle(100, id, becomesReady: false, readinessGate: WaitForCopiesAsync());
+            var controller = new BootstrapController(BootConfig.Parse("melody.mode=selfhost"), store, platform, new CallbackReader(() =>
+            {
+                WaitForCopiesAsync().Wait();
+                return "poweroff";
+            }), new StringWriter(), new BootstrapControllerOptions { KernelLogCopyInterval = TimeSpan.FromMilliseconds(5) });
+
+            await controller.RunAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.AreEqual(1, platform.LaunchedGenerations.Count);
+
+            // More than the single copies before and after a wait.
+            async Task WaitForCopiesAsync()
+            {
+                int start = Volatile.Read(ref copies);
+                while (Volatile.Read(ref copies) < start + 3) await Task.Delay(1);
+            }
         }
         finally { Directory.Delete(root, true); }
     }
@@ -534,7 +586,6 @@ public sealed class BootstrapControllerTests
                 reader, new StringWriter());
             Task run = controller.RunAsync();
             await reader.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await platform.PolledInRecovery.Task.WaitAsync(TimeSpan.FromSeconds(3));
             controller.RequestShutdown();
             await run.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.IsTrue(platform.SyncedFilesystems);
@@ -588,8 +639,6 @@ public sealed class BootstrapControllerTests
             Assert.AreEqual(3L, controller.TotalReapedChildren);
             Assert.AreEqual(2L, controller.TotalHotplugEvents);
             Assert.IsGreaterThan(0, platform.HotplugPollCalls);
-            Assert.AreEqual(1, platform.LogServiceStarts);
-            Assert.IsGreaterThan(0, platform.LogServicePolls);
             Assert.IsTrue(platform.SyncedFilesystems);
             Assert.AreEqual(RebootCommand.PowerOff, platform.ExecutedReboot);
 
@@ -844,25 +893,6 @@ public sealed class BootstrapControllerTests
         public int PendingOrphansToReap { get; set; }
         public int PendingHotplugEvents { get; set; }
         public int HotplugPollCalls { get; private set; }
-        public int LogServiceStarts { get; private set; }
-        public int LogServicePolls { get; private set; }
-
-        public bool FailLogStart { get; set; }
-        public bool FailLogPoll { get; set; }
-        public TaskCompletionSource PolledInRecovery { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public void StartLogService()
-        {
-            LogServiceStarts++;
-            if (FailLogStart) throw new IOException("start failed");
-        }
-
-        public void PollLogService()
-        {
-            if (++LogServicePolls > 1) PolledInRecovery.TrySetResult();
-            if (FailLogPoll) throw new LinuxException(LinuxError.BadFileDescriptor, "wait for component exit");
-        }
-
         public bool SyncedFilesystems { get; private set; }
         public RebootCommand? ExecutedReboot { get; private set; }
         public List<string> BuildCalls { get; } = [];
@@ -918,6 +948,10 @@ public sealed class BootstrapControllerTests
 
         public Func<bool>? OnEnterSystemRoot { get; set; }
         public Func<bool>? OnMountPersistentStorage { get; set; }
+        public Action? OnCopyKernelLog { get; set; }
+
+        public void CopyKernelLog() => OnCopyKernelLog?.Invoke();
+
         public Action? OnInstall { get; set; }
 
         public Task<(bool Succeeded, string Message)> InstallToDiskAsync(string targetDiskPath, bool allowOverwrite, CancellationToken cancellationToken)
@@ -1277,10 +1311,12 @@ public sealed class BootstrapControllerTests
         private readonly int? _exitAfterReadyCode;
         private bool _exited;
         private int _exitCode;
+        private readonly Task _readinessGate;
         private int _postReadyPollCount;
 
-        public FakeSystemHandle(int pid, string generationId, bool becomesReady, Action? onAfterReady = null, Action? onStop = null, int? exitAfterReadyCode = null)
+        public FakeSystemHandle(int pid, string generationId, bool becomesReady, Action? onAfterReady = null, Action? onStop = null, int? exitAfterReadyCode = null, Task? readinessGate = null)
         {
+            _readinessGate = readinessGate ?? Task.CompletedTask;
             Pid = pid;
             GenerationId = generationId;
             _becomesReady = becomesReady;
@@ -1294,14 +1330,15 @@ public sealed class BootstrapControllerTests
         public int Pid { get; }
         public string GenerationId { get; }
 
-        public Task<bool> WaitForReadinessAsync(TimeSpan gracePeriod, CancellationToken cancellationToken)
+        public async Task<bool> WaitForReadinessAsync(TimeSpan gracePeriod, CancellationToken cancellationToken)
         {
+            await _readinessGate;
             if (_becomesReady)
             {
                 _onAfterReady?.Invoke();
             }
 
-            return Task.FromResult(_becomesReady);
+            return _becomesReady;
         }
 
         public bool TryPollExit(out int exitCode)

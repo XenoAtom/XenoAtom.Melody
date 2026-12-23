@@ -184,4 +184,37 @@ public sealed class SystemLogTests
             File.Delete(path);
         }
     }
+
+    // Each line is a write of its own, and only its place tells which message it belongs to.
+    [TestMethod]
+    public void TheLinesOfAMessageStayTogetherInTheKernelLog()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Linux only.");
+        const int Threads = 4, Messages = 500;
+        string path = Path.GetTempFileName();
+        try
+        {
+            using (KernelLog kernelLog = KernelLog.TryOpen("melody-system[7]", path)!)
+            {
+                Thread[] threads = [.. Enumerable.Range(0, Threads).Select(id => new Thread(() =>
+                {
+                    for (int i = 0; i < Messages; i++) kernelLog.Write(LogLevel.Error, $"{id}\n{id}\n{id}");
+                }))];
+                foreach (Thread thread in threads) thread.Start();
+                foreach (Thread thread in threads) thread.Join();
+            }
+
+            string[] lines = File.ReadAllLines(path);
+            Assert.HasCount(3 * Threads * Messages, lines);
+            foreach (string[] message in lines.Chunk(3))
+            {
+                string id = message[0][^1..];
+                CollectionAssert.AreEqual(new[] { $"<11>melody-system[7]: {id}", $"<11>melody-system[7]:     {id}", $"<11>melody-system[7]:     {id}" }, message);
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 }

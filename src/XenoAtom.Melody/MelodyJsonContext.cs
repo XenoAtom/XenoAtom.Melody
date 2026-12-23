@@ -11,8 +11,7 @@ using XenoAtom.Melody.Runtime;
 namespace XenoAtom.Melody;
 
 /// <summary>
-/// Source-generated JSON serialization context for Melody manifests, policies, boot records,
-/// and guest dev-channel wire frames.
+/// Source-generated JSON serialization context for Melody manifests, policies and boot records.
 /// </summary>
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
@@ -31,18 +30,6 @@ namespace XenoAtom.Melody;
 [JsonSerializable(typeof(DevicePolicyEntry))]
 [JsonSerializable(typeof(ResourceQuota))]
 [JsonSerializable(typeof(BootRecord))]
-[JsonSerializable(typeof(GuestChannelRequestEnvelope))]
-[JsonSerializable(typeof(GuestChannelResponseEnvelope))]
-[JsonSerializable(typeof(GuestInspectRequestPayload))]
-[JsonSerializable(typeof(GuestInspectResult))]
-[JsonSerializable(typeof(GuestDisplayInfo))]
-[JsonSerializable(typeof(GuestServiceInfo))]
-[JsonSerializable(typeof(GuestSyncRequestPayload))]
-[JsonSerializable(typeof(GuestSyncFileEntry))]
-[JsonSerializable(typeof(GuestSyncResult))]
-[JsonSerializable(typeof(GuestSyncFileAck))]
-[JsonSerializable(typeof(GuestRebuildRequestPayload))]
-[JsonSerializable(typeof(GuestRebuildResult))]
 internal sealed partial class MelodyJsonContext : JsonSerializerContext
 {
 }
@@ -60,5 +47,33 @@ internal sealed partial class MelodyJsonContext : JsonSerializerContext
 [JsonSerializable(typeof(ComponentManifest))]
 [JsonSerializable(typeof(PolicyCatalogDocument))]
 internal sealed partial class MelodyIndentedJsonContext : JsonSerializerContext
+{
+}
+
+/// <summary>
+/// Source-generated JSON serialization context for the frames of the guest dev channel. PID 1 reads its boot record with the
+/// context above, and a program contains all types of a context that it uses.
+/// </summary>
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    PropertyNameCaseInsensitive = true,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    WriteIndented = false,
+    UseStringEnumConverter = true)]
+[JsonSerializable(typeof(GuestChannelRequestEnvelope))]
+[JsonSerializable(typeof(GuestChannelResponseEnvelope))]
+[JsonSerializable(typeof(GuestInspectRequestPayload))]
+[JsonSerializable(typeof(GuestInspectResult))]
+[JsonSerializable(typeof(GuestDisplayInfo))]
+[JsonSerializable(typeof(GuestServiceInfo))]
+[JsonSerializable(typeof(GuestLogsRequestPayload))]
+[JsonSerializable(typeof(GuestLogsResult))]
+[JsonSerializable(typeof(GuestSyncRequestPayload))]
+[JsonSerializable(typeof(GuestSyncFileEntry))]
+[JsonSerializable(typeof(GuestSyncResult))]
+[JsonSerializable(typeof(GuestSyncFileAck))]
+[JsonSerializable(typeof(GuestRebuildRequestPayload))]
+[JsonSerializable(typeof(GuestRebuildResult))]
+internal sealed partial class GuestChannelJsonContext : JsonSerializerContext
 {
 }

@@ -47,7 +47,7 @@ Tracks V1 architecture decisions, what has been **resolved and implemented**, an
 ## Q4. PID 1 and Stage 2 Hosting
 
 - **Status:** Implemented.
-- **Implementation:** Permanent NativeAOT PID 1 (`XenoAtom.Melody.Bootstrap`) mounts virtual filesystems, drives `DeviceManager`, launches Stage 2 CoreCLR (`XenoAtom.Melody.System`) with a generation-bound readiness pipe, confirms boot records durably, reaps all orphans, and drops to the serial recovery console on failure.
+- **Implementation:** Permanent NativeAOT PID 1 (`XenoAtom.Melody.Bootstrap`) mounts virtual filesystems, drives `DeviceManager`, launches Stage 2 CoreCLR (`XenoAtom.Melody.System`) with a generation-bound readiness pipe, confirms boot records durably, reaps all orphans, and drops to the serial recovery console on failure. Stage 2 is the only process that it starts and watches in a normal boot: the [log service](02-boot-and-self-hosting.md#log-service) belongs to Stage 2.
 
 ## Q5. Persistent Storage with a Managed Builder
 

@@ -10,8 +10,9 @@ namespace XenoAtom.Melody.Builder.Kernel;
 public static class KernelCommandLine
 {
     /// <summary>
-    /// Makes the end of PID 1 known and not final: the machine restarts 10 seconds after a kernel panic instead of freezing, and
-    /// the kernel log takes all messages of PID 1 instead of the first ten.
+    /// Makes the end of PID 1 known and not final: the machine restarts 10 seconds after a kernel panic instead of freezing. The
+    /// kernel log takes all messages of PID 1 and System instead of the first ten, and has room for them until the log service
+    /// reads them.
     /// </summary>
-    public const string CrashDiagnostics = "panic=10 printk.devkmsg=on";
+    public const string Diagnostics = "panic=10 printk.devkmsg=on log_buf_len=2M";
 }

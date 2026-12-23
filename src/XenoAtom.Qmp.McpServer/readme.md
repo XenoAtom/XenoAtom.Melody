@@ -31,7 +31,7 @@ The runner is not a sandbox against processes running with the same user identit
 
 ## Guest channel and source sync
 
-- `guest_inspect` is available without development privileges.
+- `guest_inspect` and `guest_logs` are available without development privileges.
 - `guest_sync` and `guest_rebuild` require `--enable-dev-channel`.
 - Sync reads 1–4096 workspace-relative files, bounded by `--max-sync-bytes`
   (8 MiB by default). It rejects traversal, alternate data streams, reserved

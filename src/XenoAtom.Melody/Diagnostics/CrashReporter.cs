@@ -427,9 +427,16 @@ public sealed class CrashReporter : IDisposable
     /// Tells whether a disk is mounted on <paramref name="path"/>. Without a mount, it is a directory of the read-only image.
     /// The filesystems in memory have no device, thus the major number 0.
     /// </summary>
-    internal static bool IsDiskMount(string path) =>
-        LinuxFs.Statx(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), StatxAtFlags.None, StatxMask.BasicStats, out StatxBuffer stat).IsSuccess &&
-        (stat.Attributes & StatxAttributes.MountRoot) != 0 && stat.DevMajor != 0;
+    internal static bool IsDiskMount(string path) => IsMount(path, out bool isDisk) && isDisk;
+
+    /// <summary>Tells whether a filesystem is mounted on <paramref name="path"/>, on a disk or in memory.</summary>
+    internal static bool IsMount(string path, out bool isDisk)
+    {
+        bool isMount = LinuxFs.Statx(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), StatxAtFlags.None, StatxMask.BasicStats, out StatxBuffer stat).IsSuccess &&
+                       (stat.Attributes & StatxAttributes.MountRoot) != 0;
+        isDisk = isMount && stat.DevMajor != 0;
+        return isMount;
+    }
 }
 
 /// <summary>

@@ -46,14 +46,14 @@ Prefer distinct host UIDs plus mount/IPC/network isolation for the first profile
 
 | Flag | Effect |
 | :--- | :--- |
-| `CLONE_PIDFD_AUTOKILL` | The kernel sends `SIGKILL` to the process when the last reference to the pidfd returned by `clone3` is closed, thus also when the supervisor crashes. A pidfd from `pidfd_open` neither causes nor delays the kill |
+| `CLONE_PIDFD_AUTOKILL` | The kernel sends `SIGKILL` to the process when the last reference to the pidfd returned by `clone3` is closed, thus also when the supervisor crashes. A pidfd from `pidfd_open` neither causes nor delays the kill. `ComponentLaunchSpec.OutlivesParent` leaves this flag out, for the [log service](02-boot-and-self-hosting.md#log-service) only |
 | `CLONE_AUTOREAP` | The kernel reaps the process, which `CLONE_PIDFD_AUTOKILL` requires. It sends no `SIGCHLD`, leaves no zombie, and `waitid` never returns it |
 | `CLONE_NNP` | `no_new_privs` is set from the start, including for Stage 2 |
 
 - **Exit status:** `PidFd.WaitForExit` waits for `POLLHUP` on the pidfd, which tells that the kernel reaped the process, and reads the status with `PIDFD_GET_INFO`. The status stays readable as long as the pidfd is open.
 - **Ownership:** The supervisor holds the only lasting reference to the pidfd: it is `CLOEXEC`, and Melody neither duplicates nor sends it. A process spawned at the same time holds a copy until its `execveat`. Disposing or finalizing `SupervisedProcess` closes the pidfd once its leases end, so keep the handle referenced.
 - **Stopping:** After `SIGKILL`, a supervisor waits at most three seconds, because a process stuck in the kernel cannot end. It is an error when the end of a build worker or a formatter is not confirmed, so nothing uses a disk or an output that is still being written.
-- **Descendants:** The kill reaches the threads of the process, not the processes it started. Those stay in the cgroup of the component, which its supervisor kills. When Stage 2 ends, PID 1 kills every cgroup beneath `/sys/fs/cgroup/melody`, waits at most three seconds for all of them together, and removes them. It logs a failure and restarts Stage 2 anyway.
+- **Descendants:** The kill reaches the threads of the process, not the processes it started. Those stay in the cgroup of the component, which its supervisor kills. When Stage 2 ends, PID 1 kills every cgroup beneath `/sys/fs/cgroup/melody`, waits at most three seconds for all of them together, and removes them. Then it waits up to two seconds until the processes beneath `/sys/fs/cgroup/melody-last` have ended by themselves, and kills those that have not. It logs a failure and restarts Stage 2 anyway.
 - **`PR_SET_PDEATHSIG` is not used:** it follows the thread that spawned the child, and the .NET thread pool retires its threads.
 
 `XenoAtom.Linux` leaves these flags to the caller; without them, a child is a normal one that its parent reaps with `PidFd.WaitId`.

@@ -30,6 +30,9 @@ public sealed class BootstrapControllerOptions
     /// <summary>Gets or sets the polling interval while supervising a running Stage 2 process and reaping orphans.</summary>
     public TimeSpan SupervisionPollInterval { get; set; } = TimeSpan.FromMilliseconds(50);
 
+    /// <summary>Gets or sets how often the kernel log is copied while PID 1 waits and Stage 2 does not store it.</summary>
+    public TimeSpan KernelLogCopyInterval { get; set; } = TimeSpan.FromSeconds(10);
+
     /// <summary>
     /// Gets or sets the shutdown command executed when <see cref="BootstrapController.RequestShutdown"/> is triggered
     /// without an explicit command (defaults to <see cref="RebootCommand.PowerOff"/>).
@@ -156,7 +159,7 @@ public sealed class BootstrapController
             }
 
             ReapOrphans();
-            if (_deviceManagerReport is not null) PollServices();
+            if (_deviceManagerReport is not null) PollHotplug();
 
             // Selecting a pending generation spends one of its launch attempts, even if we never launch it.
             GenerationLaunchDecision decision;
@@ -217,7 +220,7 @@ public sealed class BootstrapController
                 if (action == RecoveryAction.Installed)
                 {
                     storageOk = true;
-                    SuperviseLogService(start: true);
+                    _platform.CopyKernelLog();
                 }
 
                 if (action is RecoveryAction.Installed or RecoveryAction.GenerationSelected) prepareGeneration = false;
@@ -284,7 +287,7 @@ public sealed class BootstrapController
             if (!wasEntered) BootstrapLog.Info(BootEvents.RootEntered, "Entered the read-only system root.");
             if (!_platform.MountPersistentStorage(_config)) return false;
             BootstrapLog.Info(BootEvents.StorageMounted, "Mounted /melody.");
-            SuperviseLogService(start: true);
+            _platform.CopyKernelLog();
             return true;
         }
         catch (Exception ex)
@@ -336,7 +339,7 @@ public sealed class BootstrapController
         }
 
         BuildLog.Info($"Building managed OS generation '{sourceIdentity}' via isolated worker...");
-        BuildWorkerResult result = await WaitWithLogServiceAsync(_platform.RunBuildAsync(sourceIdentity, cancellationToken)).ConfigureAwait(false);
+        BuildWorkerResult result = await WaitWithLogCopiesAsync(_platform.RunBuildAsync(sourceIdentity, cancellationToken)).ConfigureAwait(false);
         ReapOrphans();
 
         if (!result.Succeeded)
@@ -359,7 +362,7 @@ public sealed class BootstrapController
             Volatile.Write(ref _activeGenerationId, generationId);
             SupervisorLog.Info(BootEvents.SystemStarted, $"Spawned Stage 2 generation '{generationId}' (pid={process.Pid}); awaiting readiness within {_config.GraceSeconds}s.");
 
-            bool ready = await WaitWithLogServiceAsync(process.WaitForReadinessAsync(_config.GracePeriod, cancellationToken)).ConfigureAwait(false);
+            bool ready = await WaitWithLogCopiesAsync(process.WaitForReadinessAsync(_config.GracePeriod, cancellationToken)).ConfigureAwait(false);
             ReapOrphans();
 
             if (!ready || process.TryPollExit(out _))
@@ -382,7 +385,7 @@ public sealed class BootstrapController
             while (!cancellationToken.IsCancellationRequested && _shutdownRequested == 0)
             {
                 ReapOrphans();
-                PollServices();
+                PollHotplug();
 
                 if (process.TryPollExit(out int exitCode))
                 {
@@ -439,6 +442,8 @@ public sealed class BootstrapController
                 // A cleanup fault is not a launch failure and must never escape PID 1's supervision loop.
                 SupervisorLog.Warn($"Incomplete cleanup of generation '{generationId}': {ex.Message}");
             }
+
+            _platform.CopyKernelLog();
             ReapOrphans();
         }
     }
@@ -458,7 +463,7 @@ public sealed class BootstrapController
                     return (false, "Source directory is missing or empty.");
                 }
 
-                BuildWorkerResult res = await WaitWithLogServiceAsync(_platform.RunBuildAsync(id, ct)).ConfigureAwait(false);
+                BuildWorkerResult res = await WaitWithLogCopiesAsync(_platform.RunBuildAsync(id, ct)).ConfigureAwait(false);
                 if (!res.Succeeded)
                 {
                     return (false, $"Rebuild failed ({res.DurationMs}ms): {SummarizeDiagnostics(res.Diagnostics)}");
@@ -477,23 +482,20 @@ public sealed class BootstrapController
             _platform.DescribeBlockDevices,
             _platform.InstallToDiskAsync,
             _platform.DescribeCrashes,
-            _platform.QueryLog)
+            _platform.DescribeLog)
         {
-            WaitForInput = WaitWithLogServiceAsync,
+            // The user may switch the machine off here.
+            BeforeInput = _platform.CopyKernelLog,
+            WaitForInput = WaitWithLogCopiesAsync,
         };
 
         return await console.RunAsync(reason, cancellationToken).ConfigureAwait(false);
     }
 
-    // Poll on this same control flow, never concurrently with a query, installation or shutdown.
-    private async Task<T> WaitWithLogServiceAsync<T>(Task<T> operation)
+    // Copy on this same control flow, never concurrently with an installation or a shutdown.
+    private async Task<T> WaitWithLogCopiesAsync<T>(Task<T> operation)
     {
-        while (!operation.IsCompleted)
-        {
-            if (await Task.WhenAny(operation, Task.Delay(TimeSpan.FromSeconds(1))).ConfigureAwait(false) == operation) break;
-            SuperviseLogService();
-        }
-
+        while (await Task.WhenAny(operation, Task.Delay(_options.KernelLogCopyInterval)).ConfigureAwait(false) != operation) _platform.CopyKernelLog();
         return await operation.ConfigureAwait(false);
     }
 
@@ -530,23 +532,8 @@ public sealed class BootstrapController
         }
     }
 
-    // A failure here is neither a failed mount nor a failed launch of Stage 2.
-    internal void SuperviseLogService(bool start = false)
+    private void PollHotplug()
     {
-        try
-        {
-            if (start) _platform.StartLogService();
-            else _platform.PollLogService();
-        }
-        catch (Exception ex)
-        {
-            BootstrapLog.Error(ex, "Cannot supervise the log service.");
-        }
-    }
-
-    private void PollServices()
-    {
-        SuperviseLogService();
         int count = _platform.PollHotplugEvents();
         if (count > 0)
         {

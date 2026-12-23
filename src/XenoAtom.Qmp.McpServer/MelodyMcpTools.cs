@@ -302,6 +302,31 @@ public sealed class MelodyMcpTools
     }
 
     /// <summary>
+    /// Reads the log that the Melody guest stored for a boot.
+    /// </summary>
+    [McpServerTool(Name = "guest_logs", ReadOnly = true)]
+    [Description("Read the stored log of Melody OS over virtio-serial: the latest messages of PID 1, System, the kernel and the services, in the order of their time. It also has the boots before.")]
+    public async Task<CallToolResult> GuestLogsAsync(
+        [Description("0 for the running boot (default), -1 for the one before, and so on.")]
+        int boot = 0,
+        [Description("Whether to return only warnings and errors (default false).")]
+        bool warningsOnly = false,
+        [Description("Maximum number of messages, the latest ones (default 100, at most 1000).")]
+        int count = 100,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            GuestLogsResult result = await _session.ReadGuestLogsAsync(boot, warningsOnly, count, cancellationToken).ConfigureAwait(false);
+            return TextResult(result.Text);
+        }
+        catch (Exception ex)
+        {
+            return ErrorResult(ex.Message);
+        }
+    }
+
+    /// <summary>
     /// Dev-only bounded staged file transfer over virtio-serial with path/symlink escape rejection and SHA-256 verification.
     /// </summary>
     [McpServerTool(Name = "guest_sync", Destructive = true)]

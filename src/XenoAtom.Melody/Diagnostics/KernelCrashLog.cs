@@ -30,7 +30,7 @@ public sealed record KernelCrash(string Reason, DateTimeOffset Time, string Log)
     {
         get
         {
-            const string InitPrefix = "melody-init: ";
+            const string InitPrefix = KernelLog.InitSource + ": ";
             ReadOnlySpan<char> fault = default, panic = default;
             ReadOnlySpan<char> log = Log;
             foreach (Range range in log.Split('\n'))

@@ -24,11 +24,11 @@ internal readonly record struct LogSource(string Component, string Generation, s
 internal readonly record struct LogQuery(int Id, int Boot, bool WarningsOnly, int Count);
 
 /// <summary>
-/// The packets between PID 1, the sources and the log service, all on <c>SOCK_SEQPACKET</c> socket pairs.
+/// The packets between System, the sources and the log service, all on <c>SOCK_SEQPACKET</c> socket pairs.
 /// </summary>
 /// <remarks>
 /// A source has a pair of its own and sends one message per packet: the number of messages it lost since the packet before
-/// (4 bytes, little endian), then a <c>LogRecord</c>. PID 1 and the service have a control pair, whose packets start with a
+/// (4 bytes, little endian), then a <c>LogRecord</c>. System and the service have a control pair, whose packets start with a
 /// <see cref="LogControl"/>.
 /// </remarks>
 internal static class LogServiceProtocol
@@ -102,13 +102,13 @@ internal static class LogServiceProtocol
     }
 }
 
-/// <summary>The first byte of a packet between PID 1 and the log service.</summary>
+/// <summary>The first byte of a packet between System and the log service.</summary>
 internal enum LogControl : byte
 {
-    /// <summary>PID 1 adds a <see cref="LogSource"/>, whose socket comes with the packet.</summary>
+    /// <summary>System adds a <see cref="LogSource"/>, whose socket comes with the packet.</summary>
     AddSource = 1,
 
-    /// <summary>PID 1 sends a <see cref="LogQuery"/>.</summary>
+    /// <summary>System sends a <see cref="LogQuery"/>.</summary>
     Query = 2,
 
     /// <summary>The service answers a query, in one or more packets.</summary>

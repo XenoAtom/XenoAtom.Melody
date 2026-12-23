@@ -133,6 +133,157 @@ public sealed class LogStoreTests
     }
 
     [TestMethod]
+    public void ARestartContinuesTheKernelLogAfterTheLastCommit()
+    {
+        var reader = new KernelLogReader();
+        using (LogStore first = Open("boot-1"))
+        {
+            Read(reader, "14,0,1,-;melody-init: [boot] #1 stored", "14,1,1,-;melody-init: open");
+            AddKernel(first, reader, all: false);
+            // An error commits what waits. The message that is still open must not be before the number of this commit.
+            Add(first, first.AddSource(Init), 1, LogLevel.Info, "ordinary");
+            Read(reader, "3,2,1,-;an error of the kernel");
+            AddKernel(first, reader, all: false);
+            first.AddOwn(LogLevel.Error, "an error");
+            first.Commit();
+            Assert.AreEqual(0, first.KernelSequence);
+        }
+
+        // The service was killed: a new reader gets everything after this number again.
+        using LogStore second = Open("boot-1");
+        Assert.AreEqual(0, second.KernelSequence);
+        reader = new KernelLogReader();
+        Read(reader, "14,1,1,-;melody-init: open", "3,2,1,-;an error of the kernel", "14,3,1,-;melody-init:     its line");
+        AddKernel(second, reader, all: true);
+        second.Commit();
+        Assert.AreEqual(3, second.KernelSequence);
+        string text = string.Join('\n', second.Query(new LogQuery(1, 0, false, 100)));
+        foreach (string expected in (string[])["[melody.init] [boot] #1 stored", "[melody.init] open\n    its line", "[kernel] an error of the kernel"])
+            Assert.HasCount(2, text.Split(expected), expected);
+    }
+
+    [TestMethod]
+    public void MessagesOfTheKernelLogAreNotStoredTwiceWhenTheDatabaseOpensLate()
+    {
+        using (LogStore first = Open("boot-1"))
+        {
+            var reader = new KernelLogReader();
+            Read(reader, "6,0,1,-;zero", "6,1,1,-;one");
+            AddKernel(first, reader, all: true);
+        }
+
+        string moved = _directory + "-moved";
+        Directory.Move(_directory, moved);
+        using var second = new LogStore(new LogStoreOptions(_directory, 1024 * 1024, "boot-1", "6.0", RetryDelayMs: 0));
+        Assert.AreEqual(-1, second.KernelSequence);
+        var again = new KernelLogReader();
+        Read(again, "6,0,1,-;zero", "6,1,1,-;one", "6,2,1,-;two");
+        Directory.Move(moved, _directory);
+        AddKernel(second, again, all: true);
+        second.Commit();
+        Assert.AreEqual(2, second.KernelSequence);
+        CollectionAssert.AreEqual(new[] { "zero", "one", "two" },
+            second.Query(new LogQuery(1, 0, false, 100)).Where(static line => line.Contains("[kernel]", StringComparison.Ordinal)).Select(static line => line.Split(' ')[^1]).ToArray());
+    }
+
+    [TestMethod]
+    public void ImportTrimmingKeepsTheRunningBootSequenceWithoutItsCopy()
+    {
+        const string oldBoot = "3f0c2a5e-8d1b-4c60-9a57-0b7e4d1c2f33";
+        using (LogStore old = Open(oldBoot)) old.AddOwn(LogLevel.Info, "previous boot");
+        using (LogStore first = Open("current-boot"))
+        {
+            var reader = new KernelLogReader();
+            Read(reader, "6,99,1,-;already-stored");
+            AddKernel(first, reader, all: true);
+        }
+
+        // The current copy may be absent after a full disk or a failed mount. An older copy still needs importing.
+        string copies = Directory.CreateDirectory(Path.Combine(_directory, "copies")).FullName;
+        string text = new('x', 150);
+        File.WriteAllText(Path.Combine(copies, oldBoot + KernelLogCopyHeader.Extension),
+            new KernelLogCopyHeader(oldBoot, "test", 1797969600000).Format() +
+            string.Concat(Enumerable.Range(0, 6000).Select(i => $"6,{i},{i},-;record-{i} {text}\n")));
+        using var next = new LogStore(new LogStoreOptions(_directory, 256 * 1024, "current-boot", "6.0", CopyDirectory: copies));
+        Assert.AreEqual(99, next.KernelSequence, "Import must not remove the running boot when its last messages are trimmed.");
+    }
+
+    [TestMethod]
+    [DataRow(0)]
+    [DataRow(1)]
+    public void ADelayedDatabaseOpenDoesNotRepeatCommittedMessageLines(int lastCommitted)
+    {
+        string[] records =
+        [
+            "11,0,1,-;melody-system[604]: first-line",
+            "11,1,2,-;melody-system[604]:     second-line",
+            "11,2,3,-;melody-system[604]:     third-line",
+        ];
+        using (LogStore first = Open("boot-1"))
+        {
+            var reader = new KernelLogReader();
+            Read(reader, records[..(lastCommitted + 1)]);
+            AddKernel(first, reader, all: true);
+        }
+
+        string moved = _directory + "-moved";
+        Directory.Move(_directory, moved);
+        using var delayed = new LogStore(new LogStoreOptions(_directory, 1024 * 1024, "boot-1", "6.0", RetryDelayMs: 0));
+        Assert.AreEqual(-1, delayed.KernelSequence);
+        var again = new KernelLogReader();
+        Read(again, records);
+        Directory.Move(moved, _directory);
+        AddKernel(delayed, again, all: true);
+
+        string log = string.Join('\n', delayed.Query(new LogQuery(1, 0, false, 100)));
+        foreach (string line in new[] { "first-line", "second-line", "third-line" })
+            Assert.AreEqual(1, log.Split(line).Length - 1, log);
+        Assert.AreEqual(2, delayed.KernelSequence);
+    }
+
+    [TestMethod]
+    public void MessagesOverTheLimitAreNotStoredByTheNextService()
+    {
+        using (LogStore first = Open("boot"))
+        {
+            var reader = new KernelLogReader();
+            Read(reader, "6,0,1,-;stored");
+            AddKernel(first, reader, all: true);
+
+            // The rate limit refused all messages up to this one, and the service says so.
+            first.AddKernel([], DateTime.UtcNow, 12_000);
+            first.AddOwn(LogLevel.Warn, "messages were left out");
+        }
+
+        using LogStore second = Open("boot");
+        Assert.AreEqual(12_000, second.KernelSequence);
+    }
+
+    [TestMethod]
+    public void AKernelBatchThatDoesNotFitIsStoredAfterOldMessagesWereRemoved()
+    {
+        using LogStore store = Open("boot-1", 256 * 1024);
+        StoredSource source = store.AddSource(Init);
+        string text = new('x', 1000);
+        for (int i = 0; i < 1500; i++)
+        {
+            Add(store, source, i, LogLevel.Info, text);
+            if (i % 50 == 0) store.Commit();
+        }
+
+        store.Commit();
+        for (int i = 0; i < 1000; i++) Add(store, source, i, LogLevel.Info, text);
+        var reader = new KernelLogReader();
+        for (int i = 0; i < 100; i++) Read(reader, $"6,{i},9000000000,-;{i:D3}-{text}");
+        AddKernel(store, reader, all: true);
+        store.Commit();
+        Assert.AreEqual(99, store.KernelSequence);
+        string[] lines = [.. store.Query(new LogQuery(1, 0, false, 1000))];
+        Assert.HasCount(100, lines.Where(static line => line.Contains("[kernel]", StringComparison.Ordinal)).ToArray());
+        Assert.HasCount(1, lines.Where(static line => line.Contains("messages were lost", StringComparison.Ordinal)).ToArray(), "This test needs a full store.");
+    }
+
+    [TestMethod]
     public void AnErrorAsksForACommitAtOnce()
     {
         using LogStore store = Open("boot-1");
@@ -399,6 +550,22 @@ public sealed class LogStoreTests
 
     private static void Add(LogStore store, StoredSource source, int seconds, LogLevel level, string text) =>
         store.Add(source, DateTime.UtcNow, TimeSpan.FromSeconds(seconds), level, "test", text);
+
+    private static void Read(KernelLogReader reader, params string[] records)
+    {
+        foreach (string data in records)
+        {
+            Assert.IsTrue(KernelRecord.TryParse(Encoding.UTF8.GetBytes(data), out KernelRecord record));
+            reader.Add(in record, now: 0);
+        }
+    }
+
+    private static void AddKernel(LogStore store, KernelLogReader reader, bool all)
+    {
+        IReadOnlyList<KernelMessage> messages = reader.Take(now: 0, all, out long sequence);
+        if (messages.Count == 0) return;
+        store.AddKernel([.. messages.Select(message => (store.AddSource(LogStore.GetKernelSource(message)), message))], DateTime.UnixEpoch, sequence);
+    }
 
     private static string? GetText(Database database, string sql)
     {

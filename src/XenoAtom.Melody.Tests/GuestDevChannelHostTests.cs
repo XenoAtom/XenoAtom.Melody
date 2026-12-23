@@ -95,6 +95,53 @@ public sealed class GuestDevChannelHostTests
     }
 
     [TestMethod]
+    public async Task LogsAreReadableWithoutDevelopmentPrivileges()
+    {
+        var host = new GuestDevChannelHost(new GuestDevChannelHostOptions
+        {
+            DevChannelEnabled = false,
+            InspectHandler = (_, _) => Task.FromResult(new GuestInspectResult(1, null, null, null, null)),
+            LogsHandler = (boot, warningsOnly, count, _) => Task.FromResult(new GuestLogsResult($"boot={boot} warnings={warningsOnly} count={count}")),
+        });
+        await using var pair = await ConnectedTcpPair.CreateAsync();
+        Task server = host.ServeStreamAsync(pair.ServerStream);
+
+        Assert.AreEqual("boot=-1 warnings=True count=5", await ReadLogsAsync("""{"version":1,"id":"l-1","op":"logs","payload":{"boot":-1,"warningsOnly":true,"count":5}}"""));
+        Assert.AreEqual("boot=-2 warnings=False count=100", await ReadLogsAsync("""{"version":1,"id":"l-2","op":"logs","payload":{"boot":-2}}"""));
+        Assert.AreEqual("boot=0 warnings=False count=100", await ReadLogsAsync("""{"version":1,"id":"l-3","op":"logs"}"""));
+
+        pair.ClientStream.Close();
+        await server.WaitAsync(TimeSpan.FromSeconds(5));
+
+        async Task<string?> ReadLogsAsync(string request)
+        {
+            using JsonDocument response = await SendWireRequestAsync(pair.ClientStream, request);
+            Assert.IsTrue(response.RootElement.GetProperty("ok").GetBoolean());
+            return response.RootElement.GetProperty("payload").GetProperty("text").GetString();
+        }
+    }
+
+    [TestMethod]
+    public async Task LogsWithoutALogServiceAreAnError()
+    {
+        var host = new GuestDevChannelHost(new GuestDevChannelHostOptions
+        {
+            InspectHandler = (_, _) => Task.FromResult(new GuestInspectResult(1, null, null, null, null)),
+        });
+        await using var pair = await ConnectedTcpPair.CreateAsync();
+        Task server = host.ServeStreamAsync(pair.ServerStream);
+
+        using (JsonDocument response = await SendWireRequestAsync(pair.ClientStream, """{"version":1,"id":"l-1","op":"logs","payload":{}}"""))
+        {
+            Assert.IsFalse(response.RootElement.GetProperty("ok").GetBoolean());
+            Assert.AreEqual("The guest has no log to read.", response.RootElement.GetProperty("error").GetString());
+        }
+
+        pair.ClientStream.Close();
+        await server.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [TestMethod]
     public async Task GuestDevChannelHost_EndToEndWireRoundTrip_InspectSyncAndRebuild()
     {
         string tempSrc = Directory.CreateTempSubdirectory("melody-devchan-src-").FullName;

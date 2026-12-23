@@ -80,6 +80,12 @@ public sealed class MelodySystemHostOptions
     /// <summary>Gets or sets whether the demo app keeps running after its verification, to show its frames on the dashboard.</summary>
     public bool ShowDemoApp { get; set; }
 
+    /// <summary>
+    /// Gets or sets how <c>guest_logs</c> gets the messages of a boot: the boot (0 for this one, -1 for the one before), whether to leave
+    /// out the messages below a warning, and the maximum number of messages.
+    /// </summary>
+    public Func<int, bool, int, string>? LogQuery { get; set; }
+
     /// <summary>Gets or sets an optional custom <c>guest_rebuild</c> executor callback.</summary>
     public Func<string?, bool, CancellationToken, Task<GuestRebuildResult>>? RebuildExecutor { get; set; }
 }
@@ -175,6 +181,9 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
                 SourceRootDirectory = _options.SourceRootDirectory,
                 VirtioPortPath = _options.DevChannelDevicePath,
                 InspectHandler = HandleGuestInspectAsync,
+                LogsHandler = _options.LogQuery is { } query
+                    ? (boot, warningsOnly, count, _) => Task.FromResult(new GuestLogsResult(query(boot, warningsOnly, count)))
+                    : null,
                 RebuildHandler = HandleGuestRebuildAsync,
             });
     }
@@ -191,7 +200,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
     /// <summary>Gets the active <see cref="CompositorSurfaceTable"/>.</summary>
     public CompositorSurfaceTable SurfaceTable => _surfaceTable;
 
-    /// <summary>Gets the <see cref="GuestDevChannelHost"/> serving <c>inspect</c>, <c>sync</c>, and <c>rebuild</c>.</summary>
+    /// <summary>Gets the <see cref="GuestDevChannelHost"/> serving <c>inspect</c>, <c>logs</c>, <c>sync</c>, and <c>rebuild</c>.</summary>
     public GuestDevChannelHost DevChannelHost => _devChannelHost;
 
     /// <summary>Gets the active <see cref="MelodyDiagnosticRenderer"/> after initialization.</summary>
@@ -1532,6 +1541,7 @@ public sealed class MelodySystemHost : IDisposable, IAsyncDisposable
         SelfTestService = source.SelfTestService,
         DemoAppOptions = source.DemoAppOptions,
         ShowDemoApp = source.ShowDemoApp,
+        LogQuery = source.LogQuery,
         RebuildExecutor = source.RebuildExecutor,
     };
 }
