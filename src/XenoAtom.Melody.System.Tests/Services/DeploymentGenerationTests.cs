@@ -27,6 +27,7 @@ public sealed class DeploymentGenerationTests
         await using DeploymentMachine system = await StartAsync(_folders, "new", uptime: 20);
         DeploymentState state = await system.UntilAsync(number, "waiting for the PC");
         Assert.AreEqual((DeploymentKind.Generation, "new"), (state.Kind, state.Target));
+        Assert.AreEqual(TimeSpan.FromSeconds(14), state.ReadyAfter, "The System from before has asked for it 6 s after the start of the machine.");
         await system.Harness.AdvanceAsync(29.9);
         Assert.IsFalse(system.Deployments.CanBeReady.IsCompleted, "PID 1 must not learn yet that it works.");
         StringAssert.Contains(await ManagerHarness.GetFailureAsync(system.Developer.StartAsync(system.CreateRequest(Clock)), DeployErrorCodes.Busy), $"Deployment {number} of new by the test runs.");

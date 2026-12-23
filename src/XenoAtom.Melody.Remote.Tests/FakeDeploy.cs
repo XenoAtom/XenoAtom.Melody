@@ -22,7 +22,7 @@ internal sealed class FakeDeploy : IDeploy
     /// <summary>Gets the connection over which the confirmation has come.</summary>
     internal JsonRpcConnection? Confirming { get; private set; }
 
-    internal static DeploymentState Create(DeploymentResult result, string step) => new(1, DeploymentKind.Service, "test.sample", result, step, false, null, null, [], null);
+    internal static DeploymentState Create(DeploymentResult result, string step) => new(1, DeploymentKind.Service, "test.sample", result, step, false, null, null, [], null, null);
 
     public Task<int> StartAsync(DeploymentRequest request, CancellationToken cancellationToken)
     {
@@ -53,7 +53,9 @@ internal sealed class FakeDeploy : IDeploy
     {
         yield return Create(DeploymentResult.Running, "starting");
         await Task.Yield();
-        yield return Create(DeploymentResult.Done, "done");
+        yield return Create(DeploymentResult.Running, "watching") with { ReadyAfter = TimeSpan.FromSeconds(0.25) };
+        await Task.Yield();
+        yield return Create(DeploymentResult.Done, "watching") with { ReadyAfter = TimeSpan.FromSeconds(0.25) };
     }
 
     /// <summary>Creates what the build of a service writes.</summary>

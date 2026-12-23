@@ -130,7 +130,7 @@ internal static partial class ToolText
         };
         if (state.Messages.Length > 0) text += $"\n{Format(state.Messages)}";
         if (state.CrashReport is { } report) text += $"\nIt has crashed: 'melody crashes {report}' shows the report.";
-        if (state.MissingGrant is { } grant) text += $"\nThe image has no grant for it, so it runs only until the next start of the machine. To keep it, add to the image:\n  {grant}";
+        if (state is { MissingGrant: { } grant, Result: not DeploymentResult.Undone }) text += $"\nThe image has no grant for it, so it runs only until the next start of the machine. To keep it, add to the image:\n  {grant}";
         if (state.Result == DeploymentResult.Undone) text += $"\n'melody services why {state.Target}' tells what runs now. Correct the service, build it and deploy it again.";
         return Clean(text);
     }

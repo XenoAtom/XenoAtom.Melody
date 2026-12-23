@@ -271,9 +271,15 @@ internal static class MelodyTool
     private static async Task<DeploymentState> DeployAsync(ToolRun run, MelodyDevice device, string folder)
     {
         long start = Stopwatch.GetTimestamp();
-        DeploymentState state = await device.DeployAsync(folder, TellSteps(run), run.CancellationToken);
-        if (state.Result == DeploymentResult.Done) run.Tell($"{state.Target} runs after {Stopwatch.GetElapsedTime(start).TotalSeconds:0.00} s.");
-        return state;
+        bool isReady = false;
+        Action<DeploymentState> tellStep = TellSteps(run);
+        return await device.DeployAsync(folder, state =>
+        {
+            // System then watches it for some seconds, which nobody has to wait for.
+            if (!isReady && state.ReadyAfter is not null) run.Tell($"{state.Target} was ready after {Stopwatch.GetElapsedTime(start).TotalSeconds:0.00} s.");
+            isReady |= state.ReadyAfter is not null;
+            tellStep(state);
+        }, run.CancellationToken);
     }
 
     private static Action<DeploymentState> TellSteps(ToolRun run)

@@ -123,7 +123,8 @@ public sealed record DeploymentRequest(DeploymentKind Kind, string Id, DeployedF
 public enum DeploymentKind { Service, Generation }
 public sealed record DeployedFile(string Path, string Sha256, long Length);
 public sealed record DeploymentState(int Id, DeploymentKind Kind, string Target, DeploymentResult Result, string Step, bool NeedsConfirmation,
-    string? Error, string? MissingGrant, LogEntry[] Messages, string? CrashReport);   // The last 16 KiB of messages, and the id for ICrash
+    string? Error, string? MissingGrant, LogEntry[] Messages, string? CrashReport,    // The last 16 KiB of messages, and the id for ICrash
+    TimeSpan? ReadyAfter);                                                            // From the start of the new version until it was ready
 public enum DeploymentResult { Running, Done, Undone }
 ```
 

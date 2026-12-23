@@ -28,7 +28,7 @@ public sealed class DeployTests
         var states = new List<string>();
         DeploymentState state = await machine.Device.DeployAsync(folder, state => states.Add(state.Step));
         Assert.AreEqual(DeploymentResult.Done, state.Result);
-        Assert.AreSequenceEqual(["starting", "done"], states);
+        Assert.AreSequenceEqual(["starting", "watching", "watching"], states);
         DeploymentRequest request = _deploy.Requests.Single();
         Assert.AreEqual(DeploymentKind.Service, request.Kind);
         Assert.AreEqual("test.sample", request.Id);

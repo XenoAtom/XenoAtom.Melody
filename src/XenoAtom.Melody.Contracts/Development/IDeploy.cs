@@ -125,8 +125,9 @@ public sealed record DeployedFile(string Path, string Sha256, long Length);
 /// <param name="MissingGrant">The line that the image needs to have this service, or <see langword="null"/> when the image grants it already.</param>
 /// <param name="Messages">The latest messages of the service since the start of the new version, 16 KiB at most.</param>
 /// <param name="CrashReport">The id of the report about a crash of the new version, or <see langword="null"/>.</param>
+/// <param name="ReadyAfter">How long the new version has taken from its start until it was ready, or <see langword="null"/> while it is not ready.</param>
 public sealed record DeploymentState(int Id, DeploymentKind Kind, string Target, DeploymentResult Result, string Step, bool NeedsConfirmation, string? Error,
-    string? MissingGrant, LogEntry[] Messages, string? CrashReport);
+    string? MissingGrant, LogEntry[] Messages, string? CrashReport, TimeSpan? ReadyAfter);
 
 /// <summary>How a deployment ended.</summary>
 public enum DeploymentResult

@@ -176,7 +176,7 @@ public sealed partial class MelodyToolTests
         (int exitCode, string output, string error) = await ToolHome.RunAsync(["deploy", folder]);
         Assert.AreEqual(0, exitCode);
         Assert.AreEqual("test.sample is deployed.", output);
-        Assert.MatchesRegex(@"^  starting\ntest\.sample runs after \d+\.\d\d s\.$", error);
+        Assert.MatchesRegex(@"^  starting\ntest\.sample was ready after \d+\.\d\d s\.\n  watching$", error);
         (_, output, _) = await ToolHome.RunAsync(["undeploy", "test.sample"]);
         Assert.AreEqual("The installed version of test.sample is back.", output);
 
@@ -185,6 +185,7 @@ public sealed partial class MelodyToolTests
         Assert.AreEqual(1, exitCode);
         Assert.StartsWith("test.sample is not deployed. The version from before is back. It has ended.", output);
         Assert.Contains("melody crashes 7", output);
+        Assert.DoesNotContain("new Grant()", output, "It says that the new version runs.");
         (exitCode, output, _) = await ToolHome.RunAsync(["deploy", folder, "--json"]);
         Assert.AreEqual(1, exitCode);
         Assert.AreEqual("Undone", JsonElement.Parse(output).GetProperty("result").GetString());

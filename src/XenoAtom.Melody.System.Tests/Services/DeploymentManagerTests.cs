@@ -72,6 +72,21 @@ public sealed class DeploymentManagerTests
     }
 
     [TestMethod]
+    public async Task State_TellsWhenTheNewVersionWasReady()
+    {
+        await using DeploymentMachine machine = await StartAsync(_folders);
+        var isReady = new TaskCompletionSource();
+        machine.Harness.Launcher.Prepare = process => process.OnStart = () => isReady.Task;
+        int number = await machine.DeployAsync(Clock, "starting");
+        await machine.Harness.AdvanceAsync(2);
+        Assert.IsNull((await machine.GetStateAsync(number)).ReadyAfter);
+        isReady.SetResult();
+        Assert.AreEqual(TimeSpan.FromSeconds(2), (await machine.UntilAsync(number, "watching")).ReadyAfter);
+        await machine.Harness.AdvanceAsync(3);
+        Assert.AreEqual(TimeSpan.FromSeconds(2), (await machine.GetResultAsync(number)).ReadyAfter);
+    }
+
+    [TestMethod]
     public async Task ServiceThatStartsOnDemand_StartsToo_ButOnlyTheNewOne()
     {
         await using DeploymentMachine machine = await StartAsync(_folders);
