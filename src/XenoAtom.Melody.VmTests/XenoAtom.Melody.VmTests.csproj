@@ -13,6 +13,7 @@
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol.Core" />
     <PackageReference Include="MSTest" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" />
     <Using Include="Microsoft.VisualStudio.TestTools.UnitTesting" />
   </ItemGroup>
 
@@ -30,9 +31,15 @@
     <ProjectReference Include="..\XenoAtom.Melody.Sdk.Tests\XenoAtom.Melody.Sdk.Tests.csproj" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
   </ItemGroup>
 
-  <!-- The services that a test deploys. BuiltService takes their output. -->
+  <!-- The key that signs the packages of the tests. Only XenoAtom.Melody.TestImage trusts it. -->
+  <ItemGroup>
+    <None Include="TestRepository.pem" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- The services that a test deploys or installs. BuiltService takes their output. -->
   <ItemGroup>
     <DeployedServiceProject Include="..\XenoAtom.Melody.ProbeService\XenoAtom.Melody.ProbeService.csproj" />
+    <DeployedServiceProject Include="..\XenoAtom.Melody.GrantedProbeService\XenoAtom.Melody.GrantedProbeService.csproj" />
     <DeployedServiceProject Include="..\XenoAtom.Melody.NetworkService\XenoAtom.Melody.NetworkService.csproj" />
     <DeployedServiceProject Include="..\XenoAtom.Melody.DevlinkService\XenoAtom.Melody.DevlinkService.csproj" />
     <ProjectReference Include="@(DeployedServiceProject)" ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" Private="false" />
