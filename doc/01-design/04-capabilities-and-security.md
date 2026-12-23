@@ -126,6 +126,7 @@ A service that a developer works on has the sandbox that it will have when it is
 | TCP | Only with the network | With Hot Reload, one port on `127.0.0.1`. Without the right to the network, the service still has a network of its own: System creates it before the process, listens in it, and Landlock allows only this port |
 
 - **System has the other end** of each opening as a descriptor (`SandboxAccess`), because a service could put a link at each path that it can write. It closes them with the process, and the port for Hot Reload already when the agent has its connection. When no tool wants one, the port closes 30 s after the start.
+- **None of it outlives development.** A service can give System [a descriptor to hold](../02-services/01-writing-a-service.md#file-descriptors) for its next process. When that one starts normally, it gets only the devices and the files in memory of one for development, and System closes the rest.
 - **A service with the network** shares the loopback device with others. System gives only connections of the user of the service to the developer. During development, such a service can also listen on a random port (see *Ports* above).
 
 ### Kernel Rights

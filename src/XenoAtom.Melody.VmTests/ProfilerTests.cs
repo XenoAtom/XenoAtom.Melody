@@ -80,7 +80,7 @@ public sealed class ProfilerTests : VmTest
     [TestMethod]
     public async Task The_image_opens_nothing()
     {
-        const string Failing = "test.failing", Name = "dotnet-diagnostic", None = "allowed: ";
+        const string Failing = "test.failing", Granted = "test.granted", Name = "dotnet-diagnostic", None = "allowed: ";
         using var disk = await VmDisk.CreatePreparedAsync();
         await using var vm = await MelodyVm.StartAsync(new() { Image = await VmImage.WithTestServices, Disk = disk });
         await vm.Device.WaitForStartAsync(cancellationToken: TestContext.CancellationToken);
@@ -94,8 +94,14 @@ public sealed class ProfilerTests : VmTest
         // The probe sees one when there is one.
         Assert.IsTrue(await vm.Device.EnsureDiagnosticsAsync(OfTheImage, canRestart: true, TestContext.CancellationToken));
         Assert.StartsWith($"{None}/run/melody/diagnostics/{OfTheImage}/{Name}-", await probe.TryAsync("unix-sockets", Name, TestContext.CancellationToken));
-        await services.RestartAsync(OfTheImage, TestContext.CancellationToken);
+
+        // A service can ask System to keep something for its next process, but not what it could open only now.
+        Assert.IsTrue(await vm.Device.EnsureDiagnosticsAsync(Granted, canRestart: true, TestContext.CancellationToken));
+        foreach (string kind in new[] { "socket", "memory" }) Assert.AreEqual("allowed", await probe.TryAsync("keep", kind, TestContext.CancellationToken));
+        foreach (string service in new[] { OfTheImage, Granted }) await services.RestartAsync(service, TestContext.CancellationToken);
         await AssertNothingIsOpenAsync();
+        Assert.AreEqual("allowed: nothing", await probe.TryAsync("take", "socket", TestContext.CancellationToken));
+        Assert.AreEqual("allowed: it", await probe.TryAsync("take", "memory", TestContext.CancellationToken));
 
         async Task AssertNothingIsOpenAsync()
         {

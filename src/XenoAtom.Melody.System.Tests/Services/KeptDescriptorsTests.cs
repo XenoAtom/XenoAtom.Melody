@@ -2,8 +2,12 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using System.Text;
 using XenoAtom.JsonRpc;
 using XenoAtom.Linux;
+using XenoAtom.Linux.FileSystem;
+using XenoAtom.Linux.IO;
+using XenoAtom.Linux.Net;
 using XenoAtom.Melody.Contracts;
 using XenoAtom.Melody.SystemHost;
 
@@ -80,6 +84,54 @@ public sealed class KeptDescriptorsTests
         CollectionAssert.AreEquivalent(new[] { ServiceState.Stopped, ServiceState.Failed }, states.Where(state => Get(state.ToString()).Length == 0).ToArray());
         Assert.IsEmpty(Get("gone"));
         Assert.HasCount(3, _closed);
+    }
+
+    /// <summary>A service that the PC has sent, or that was started again with diagnostics, can open what the installed one cannot.</summary>
+    [TestMethod]
+    public void NormalStart_GetsNothingThatOnlyDevelopmentOpens()
+    {
+        using var kept = new KeptDescriptors(static descriptor => descriptor.DangerousGetRawFd() is 1 or 4);
+        kept.Keep("a", [], "card", Create(), isDevelopment: true);
+        kept.Keep("a", [], "listener", Create(), isDevelopment: true);
+        kept.Keep("a", [], "before", Create());
+        kept.Keep("b", [], "listener", Create(), isDevelopment: true);
+        CollectionAssert.AreEqual(new[] { ("before", 3), ("card", 1), ("listener", 2) }, GetForStart(isDevelopment: true));
+        Assert.IsEmpty(_closed);
+        CollectionAssert.AreEqual(new[] { ("before", 3), ("card", 1) }, GetForStart(isDevelopment: false));
+        CollectionAssert.AreEqual(new[] { 2 }, _closed);
+        CollectionAssert.AreEqual(new[] { ("before", 3), ("card", 1) }, GetForStart(isDevelopment: true), "It does not come back.");
+
+        // Whoever has kept it last counts.
+        kept.Keep("a", [], "before", Create(), isDevelopment: true);
+        kept.Keep("a", [], "listener", Create());
+        CollectionAssert.AreEqual(new[] { ("card", 1), ("listener", 6) }, GetForStart(isDevelopment: false));
+        CollectionAssert.AreEqual(new[] { 2, 3, 5 }, _closed);
+        Assert.IsEmpty(kept.GetForStart("c", isDevelopment: false));
+
+        (string, int)[] GetForStart(bool isDevelopment) => [.. kept.GetForStart("a", isDevelopment).Select(static item => (item.Name, item.Descriptor.DangerousGetRawFd()))];
+    }
+
+    [TestMethod]
+    public void OnlyADeviceOrMemory_IsNotOfDevelopment()
+    {
+        if (!LinuxRuntimeInfo.IsSupportedLinuxTarget) Assert.Inconclusive("Only on Linux.");
+        using OwnedFd memory = MemFd.Create("test"u8).ThrowIfError(), socket = UnixSocket.Socket().ThrowIfError(), listener = LoopbackSocket.Listen().ThrowIfError();
+        Assert.IsTrue(KeptDescriptors.IsDeviceOrMemory(memory));
+        Assert.IsFalse(KeptDescriptors.IsDeviceOrMemory(socket));
+        Assert.IsFalse(KeptDescriptors.IsDeviceOrMemory(listener));
+
+        // /dev/shm is a file system in memory, as the folder for diagnostics.
+        string file = Path.Combine(Directory.Exists("/dev/shm") ? "/dev/shm" : Path.GetTempPath(), $"melody-{Guid.NewGuid():N}");
+        File.WriteAllText(file, "x");
+        try
+        {
+            foreach ((string path, bool expected) in new[] { ("/dev/null", true), (file, false), (Path.GetDirectoryName(file)!, false), ("/proc/self/ns/net", false), ("/proc/self/status", false) })
+            {
+                using OwnedFd opened = LinuxFs.OpenAt2(BorrowedFd.AtFdCwd, Encoding.UTF8.GetBytes(path), OpenHow.Create(OpenFlags.ReadOnly | OpenFlags.CloExec)).ThrowIfError(path);
+                Assert.AreEqual(expected, KeptDescriptors.IsDeviceOrMemory(opened), path);
+            }
+        }
+        finally { File.Delete(file); }
     }
 
     [TestMethod]

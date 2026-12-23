@@ -57,7 +57,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
             opened = [.. KernelRights.OpenDescriptors(rights.Kernel).Select(static item => new NamedDescriptor(item.Name, item.Descriptor))];
             log = _logs.Open(service);
             (IJsonRpcTransport own, controlEnd) = sockets.CreatePair(_manager.Loop, ServicePlatform.GetMaxAttachments(JsonRpcContract<IMelodySystem>.Info));
-            control = new ServiceControl(new BrokerClient(service.Id, rights), [.. opened.Select(static item => item.Name)], own, _manager, _broker, _kept);
+            control = new ServiceControl(new BrokerClient(service.Id, rights), [.. opened.Select(static item => item.Name)], own, _manager, _broker, _kept, development is not null);
 
             // PID 1 waits for the log service, so that it stores the last messages of System. No other service may stay when System is gone. The number is always the same,
             // because then the start also removes what is left of the process before.
@@ -79,7 +79,7 @@ internal sealed class LinuxServiceLauncher(LaunchSettings settings, ServiceSocke
             log?.Start(process.Pid);
 
             var info = new StartInfo(service.Id, service.Manifest.Version, settings.IsDevelopment, rights.State ? $"{_supervisor.StateRoot}/{service.Id}" : null,
-                [.. rights.Contracts.Select(static right => MelodyClient.GetWireName(right.Contract, right.Major))], [.. opened, .. _kept.Get(service.Id)])
+                [.. rights.Contracts.Select(static right => MelodyClient.GetWireName(right.Contract, right.Major))], [.. opened, .. _kept.GetForStart(service.Id, development is not null)])
             {
                 Settings = _serviceSettings.Get(service.Id),
                 ImageTime = _manager.Plan.ImageTime,

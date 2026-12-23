@@ -71,6 +71,22 @@ public static partial class ProbeActions
                 // Kernel
                 case "set-clock": SetClock(); break;
 
+                // What System holds for the next process: a socket that listens, or a file in memory
+                case "keep": using (OwnedFd kept = argument == "memory" ? MemFd.Create("probe"u8).ThrowIfError("memfd_create") : UnixSocket.Socket().ThrowIfError("socket"))
+                    {
+                        using (FdLease lease = kept.Borrow())
+                        {
+                            if (argument == "socket")
+                            {
+                                UnixSocket.Bind(lease.Fd, Encoding.UTF8.GetBytes($"{Environment.GetEnvironmentVariable("TMPDIR")}/kept")).ThrowIfError("bind");
+                                UnixSocket.Listen(lease.Fd).ThrowIfError("listen");
+                            }
+                        }
+                        await context.KeepAsync(argument, kept, cancellationToken);
+                    }
+                    break;
+                case "take": using (OwnedFd? taken = context.TakeDescriptor(argument)) return taken is null ? "allowed: nothing" : "allowed: it";
+
                 // Other services, without the check that the library makes before
                 case "open": return await OpenAsync(context.Loop, argument, call: null, cancellationToken);
                 // Without the type of the contract: with it, the SDK would write into service.json that the probe asks for the permission.

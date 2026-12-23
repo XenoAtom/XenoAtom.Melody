@@ -88,7 +88,8 @@ public sealed class ServiceContext
         return _host.System.SetConditionAsync(name, value, cancellationToken);
     }
 
-    /// <summary>Gives System a copy of a descriptor. The next process of this service gets it with <see cref="TakeDescriptor"/>, also after a crash, and also when it is another version. When the service is stopped, System closes it.</summary>
+    /// <summary>Gives System a copy of a descriptor. The next process of this service gets it with <see cref="TakeDescriptor"/>, also after a crash, and also when it is another version. When the service is stopped, System closes it.
+    /// An installed version gets only devices and files in memory from one that a PC has sent.</summary>
     /// <param name="name">The name. A descriptor that was kept before with this name is replaced.</param>
     /// <param name="descriptor">The descriptor. It still belongs to the caller.</param>
     /// <param name="cancellationToken">Stops to wait.</param>

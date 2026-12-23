@@ -26,6 +26,7 @@ internal sealed class ServiceControl : IMelodySystem, IDisposable
     private readonly ServiceManager _manager;
     private readonly ConnectionBroker _broker;
     private readonly KeptDescriptors _kept;
+    private readonly bool _isDevelopment;
     private readonly JsonRpcConnection _connection;
     private string? _violation;
     private bool _hasReportedFailure;
@@ -38,13 +39,15 @@ internal sealed class ServiceControl : IMelodySystem, IDisposable
     /// <param name="manager">Gets the conditions that the service sets.</param>
     /// <param name="broker">Gets the connections that the service opens.</param>
     /// <param name="kept">Gets the descriptors that the service keeps.</param>
-    internal ServiceControl(BrokerClient client, string[] reservedNames, IJsonRpcTransport transport, ServiceManager manager, ConnectionBroker broker, KeptDescriptors kept)
+    /// <param name="isDevelopment">Whether the process was started for development.</param>
+    internal ServiceControl(BrokerClient client, string[] reservedNames, IJsonRpcTransport transport, ServiceManager manager, ConnectionBroker broker, KeptDescriptors kept, bool isDevelopment = false)
     {
         _client = client;
         _reservedNames = reservedNames;
         _manager = manager;
         _broker = broker;
         _kept = kept;
+        _isDevelopment = isDevelopment;
         _connection = new JsonRpcConnection(transport, new JsonRpcOptions
         {
             Context = manager.Loop,
@@ -93,7 +96,7 @@ internal sealed class ServiceControl : IMelodySystem, IDisposable
     Task IMelodySystem.KeepAsync(string name, OwnedFd descriptor, CancellationToken cancellationToken)
     {
         if (_isDisposed) descriptor.Dispose();
-        else _kept.Keep(_client.Id, _reservedNames, name, descriptor);
+        else _kept.Keep(_client.Id, _reservedNames, name, descriptor, _isDevelopment);
         return Task.CompletedTask;
     }
 
