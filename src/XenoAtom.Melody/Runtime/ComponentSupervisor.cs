@@ -431,7 +431,7 @@ public sealed class CgroupManager
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(cgroupName);
         string[] names = cgroupName.Split('/');
-        if (names.Length > 2 || !Array.TrueForAll(names, ComponentManifest.IsValidLogicalName)) throw new ArgumentException($"Invalid cgroup name '{cgroupName}'.", nameof(cgroupName));
+        if (names.Length > 2 || !Array.TrueForAll(names, CapabilityGrant.IsValidComponentId)) throw new ArgumentException($"Invalid cgroup name '{cgroupName}'.", nameof(cgroupName));
         return Path.Combine([_rootPath, .. names]);
     }
 
@@ -655,7 +655,7 @@ public sealed class ComponentLaunchSpec
     /// see. Files are readable and, outside procfs, sysfs and device paths, executable. <c>/dev/null</c> is also writable, <c>/proc</c> is
     /// an instance with only the processes of the component, and <c>/sys/fs/cgroup</c> is its own cgroup.
     /// The last two paths are reserved: specify them here, not as directory grants. At the same path rights add up,
-    /// but a grant with <see cref="ResolvedDirectoryGrant.NoCrossMount"/> excludes submounts.
+    /// but a grant with <see cref="DirectoryGrant.NoCrossMount"/> excludes submounts.
     /// </summary>
     public IReadOnlyList<string> ReadOnlyRuntimePaths { get; init; } = ["/usr/dotnet", .. RuntimeDependencies];
 

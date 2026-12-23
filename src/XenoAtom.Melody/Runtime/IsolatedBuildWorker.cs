@@ -601,17 +601,10 @@ public sealed class LinuxConfinedBuildProcessRunner : IBuildProcessRunner
 
     internal static ComponentLaunchSpec CreateConfinementSpec(BuildProcessInvocation invocation)
     {
-        var directories = new Dictionary<string, ResolvedDirectoryGrant>(StringComparer.Ordinal);
-        for (int i = 0; i < invocation.WritablePaths.Count; i++)
-        {
-            string name = "output-" + i;
-            directories.Add(name, new ResolvedDirectoryGrant(name, invocation.WritablePaths[i], DirectoryRights.ReadWrite, true, true));
-        }
         return new ComponentLaunchSpec
         {
-            Grant = new CapabilityGrant("build-worker", "build", "Build.dll", IsolationProfile.BuildWorker,
-                NetworkIsolationMode.None, invocation.Quota, true, directories,
-                new Dictionary<string, ResolvedDeviceGrant>(), new HashSet<string>()),
+            Grant = new CapabilityGrant("build-worker", "build", IsolationProfile.BuildWorker, invocation.Quota, requireLandlock: true,
+                [.. invocation.WritablePaths.Select(static path => new DirectoryGrant(path, DirectoryRights.ReadWrite))]),
             ExecutablePath = invocation.ExecutablePath,
             Arguments = [invocation.ExecutablePath, .. invocation.Arguments],
             Environment = invocation.Environment,

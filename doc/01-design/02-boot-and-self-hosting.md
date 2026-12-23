@@ -448,7 +448,6 @@ flowchart TD
 
     Melody --> Bin["/melody/bin (boot-record.*.json, gen-*/ added on this machine)"]
     Melody --> Shared["/melody/shared/XenoAtom.Melody.App/ver/ (frameworks of added generations)"]
-    Melody --> Config["/melody/config (install-manifest.json, policies)"]
     Melody --> State["/melody/state (per-app private RW data)"]
 ```
 

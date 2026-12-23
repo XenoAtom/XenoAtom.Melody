@@ -2,21 +2,21 @@
 
 Melody uses **capability-oriented policy over Linux**, not a claim that Linux becomes a pure object-capability kernel. Bootstrap, the initial System host, native drivers and the runtime are trusted. Services, apps and source-build workers are confined even if they invoke raw native/BCL APIs.
 
-## Broker Authority and Routing
+## Authority and Routing
 
-- **Policy grants; manifests request.** A component cannot authorize itself by naming a device, filesystem path, or another component ID. Supervisor-owned policy resolves named resources against an immutable generation.
-- **Bind endpoints to launches.** The broker creates the startup channel and records the instance, rights, generation and supervised process. Client-supplied IDs, PID integers, and FD numbers are not authentication.
+- **The image grants; services request.** The `service.json` of a service says what it needs, and the `policy.json` of the [image](../02-services/02-service-manager.md) what it gets. A service cannot authorize itself by naming a device, a path or another service.
+- **Bind endpoints to launches.** System creates the connection of a process before it starts it, and records the service, its rights and the process. IDs, PIDs and FD numbers that a client sends are not authentication.
 - **Credentials have scope.** `SO_PEERCRED` on a socketpair reflects its creators, not whichever child later inherits it. Where sender identity matters, validate kernel-supplied per-message credentials against the launch record and namespace/UID policy. A transferable endpoint is otherwise a bearer capability.[^unix]
-- **Route only authorized operations.** Services receive a pre-authorized endpoint or broker-validated request; never resolve a client's arbitrary path using the broker's unrestricted credentials.
+- **Route only authorized operations.** A service receives a connection that [System has checked](#between-two-services). Never resolve a path that a client sends with the credentials of System.
 - **Attenuate explicitly.** Derived rights are an intersection of the caller's grant and policy. Reduced directory access uses a confined subtree/open operation; “read-only” metadata on a writable FD has no kernel effect.
-- **Revocation is limited.** Brokered handles have generation/lease state checked on every operation. Closing a broker copy does not revoke a recipient's duplicated FD, mapping, or queued I/O. Strong revocation needs mediation or terminating the component; some device access cannot be reclaimed in place.
+- **Revocation is limited.** Closing a descriptor does not revoke the copy, the mapping or the queued I/O of somebody who has received it. Only a service in between, or the end of the process, takes a right away; some device access cannot be reclaimed in place.
 
 ## Resource Contracts
 
 | Resource | Kernel Mechanism | Actual Boundary |
 | :--- | :--- | :--- |
-| Directory | Directory FD, broker `openat2` with beneath/no-magic-link policy, optional no-symlink/no-cross-mount policy | Resolution flags protect that operation only. Raw directory FDs need process-wide mount/DAC/Landlock restrictions too |
-| Process | pidfd | Stable process reference, not unlimited authority: signaling/access still have permission checks; waiting is normally for children. The pidfd of a process that Melody started also [keeps it alive](03-linux-uapi.md#process-lifetime), so it never leaves the supervisor. Offer brokered monitor/signal methods rather than `pidfd_getfd` to apps |
+| Directory | Mount in the [view of the process](#component-file-view), and a Landlock rule on it. System itself opens paths with `openat2`, beneath a folder and without links | Resolution flags protect one operation only. Raw directory FDs need process-wide mount/DAC/Landlock restrictions too |
+| Process | pidfd | Stable process reference, not unlimited authority: signaling/access still have permission checks; waiting is normally for children. The pidfd of a process that Melody started also [keeps it alive](03-linux-uapi.md#process-lifetime), so it never leaves the supervisor. Offer methods of a service rather than `pidfd_getfd` to apps |
 | Memory | Size-sealed memfd or immutable sealed blob | Size seals prevent truncation, not modification or all mapping faults. Validate size/type/seals before mapping |
 | GPU surface | dma-buf plus explicit fence and metadata | Buffer access, not trusted contents or revocation; validate dimensions, format, planes, offsets, strides and lifetime |
 | Device | Pre-opened DRM/input FD | Device ioctls expose substantial authority. Primary DRM/input stay privileged; render-node access is an explicit trusted graphics profile |
@@ -176,7 +176,7 @@ flowchart LR
 
 ## Security Acceptance
 
-Authorization and confinement are implemented in `XenoAtom.Melody` (`CapabilityBroker`, `PolicyCatalog`, `SeqPacketChannel`, `SharedRingChannel`) and `XenoAtom.Melody.System` (`DefaultPolicyFactory`, `DemoAppLauncher`), and exercised by unit/Linux integration tests plus live QEMU verification of the confined `XenoAtom.Melody.DemoApp` (sealed `memfd` surface handoff, live frames rendered with software Vulkan without any device access, and a [check of each layer of the sandbox](#component-file-view) on Linux `7.3.10-0-lts` with Landlock ABI v11 and seccomp).
+`BootPlanBuilder` checks when the image is built that no service gets more than the image grants, `ConnectionBroker` checks each connection, and `ComponentSupervisor` confines each process. The tests of each layer run on the kernel of the image, and the [boot tests](06-build-qemu-and-mcp.md#boot-tests) check a service that was granted something beside one that was not.
 
 Test authorization independently of wrapper usage: filesystem/device/network denial, credential/endpoint routing, attenuation, revocation semantics, FD leaks, quota exhaustion, malformed/truncated IPC, ring wraparound, peer death and unavailable kernel features. Run the same suite with the pinned runtime and every supported substrate.
 

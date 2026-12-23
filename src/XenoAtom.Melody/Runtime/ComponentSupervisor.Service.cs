@@ -142,8 +142,7 @@ public sealed partial class ComponentSupervisor
         const string Program = DotnetRoot + "/dotnet";
         return new ComponentLaunchSpec
         {
-            Grant = new CapabilityGrant(spec.Id, string.Empty, spec.Entry, IsolationProfile.App, NetworkIsolationMode.None, quota, requireLandlock: true,
-                new Dictionary<string, ResolvedDirectoryGrant>(), new Dictionary<string, ResolvedDeviceGrant>(), new HashSet<string>()),
+            Grant = new CapabilityGrant(spec.Id, string.Empty, IsolationProfile.App, quota, requireLandlock: true),
             ExecutablePath = Program,
             Arguments = [Program, $"{folder}/{spec.Entry}"],
             Environment = environment,

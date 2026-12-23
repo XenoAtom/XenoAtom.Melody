@@ -668,17 +668,7 @@ public sealed class LinuxBootstrapPlatform : IBootstrapPlatform
         ArgumentNullException.ThrowIfNull(launch);
         ArgumentNullException.ThrowIfNull(config);
         string entryDll = Path.Combine(launch.GenerationDirectory, "XenoAtom.Melody.System.dll");
-        var grant = new CapabilityGrant(
-            componentId: "melody.system",
-            generationId: launch.GenerationId,
-            entry: "XenoAtom.Melody.System.dll",
-            profile: IsolationProfile.System,
-            network: NetworkIsolationMode.LoopbackOnly,
-            quota: ResourceQuota.DefaultSystem,
-            requireLandlock: false,
-            directories: new Dictionary<string, ResolvedDirectoryGrant>(StringComparer.Ordinal),
-            devices: new Dictionary<string, ResolvedDeviceGrant>(StringComparer.Ordinal),
-            services: new HashSet<string>(StringComparer.Ordinal));
+        var grant = new CapabilityGrant("melody.system", launch.GenerationId, IsolationProfile.System, ResourceQuota.DefaultSystem, requireLandlock: false);
 
         var env = new Dictionary<string, string>(StringComparer.Ordinal)
         {

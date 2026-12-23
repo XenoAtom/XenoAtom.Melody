@@ -22,9 +22,7 @@ public sealed class RuntimeTests
     {
         var spec = new ComponentLaunchSpec
         {
-            Grant = new CapabilityGrant("system", "gen", "System.dll", IsolationProfile.System,
-                NetworkIsolationMode.None, ResourceQuota.DefaultSystem, false,
-                new Dictionary<string, ResolvedDirectoryGrant>(), new Dictionary<string, ResolvedDeviceGrant>(), new HashSet<string>()),
+            Grant = new CapabilityGrant("system", "gen", IsolationProfile.System, ResourceQuota.DefaultSystem, requireLandlock: false),
             ExecutablePath = "/usr/dotnet/dotnet", Arguments = ["/usr/dotnet/dotnet"], WorkingDirectory = "/source",
         };
         var supervisor = new ComponentSupervisor();
@@ -282,8 +280,7 @@ public sealed class RuntimeTests
     {
         var spec = new ComponentLaunchSpec
         {
-            Grant = new CapabilityGrant("melody.log", "os", "melody-log", IsolationProfile.System, NetworkIsolationMode.None, ResourceQuota.DefaultApp, false,
-                new Dictionary<string, ResolvedDirectoryGrant>(), new Dictionary<string, ResolvedDeviceGrant>(), new HashSet<string>()),
+            Grant = new CapabilityGrant("melody.log", "os", IsolationProfile.System, ResourceQuota.DefaultApp, requireLandlock: false),
             ExecutablePath = "/usr/lib/melody/melody-log",
             Arguments = ["melody-log"],
             OutlivesParent = true,
@@ -736,17 +733,7 @@ public sealed class RuntimeTests
         Assert.ThrowsExactly<UnauthorizedAccessException>(() =>
             EnvironmentAllowlist.Build(new Dictionary<string, string> { ["LD_PRELOAD"] = "/tmp/evil.so" }));
 
-        var appGrant = new CapabilityGrant(
-            "melody.demo",
-            "gen-1",
-            "Melody.Demo.dll",
-            IsolationProfile.App,
-            NetworkIsolationMode.None,
-            ResourceQuota.DefaultApp,
-            requireLandlock: true,
-            new Dictionary<string, ResolvedDirectoryGrant>(),
-            new Dictionary<string, ResolvedDeviceGrant>(),
-            new HashSet<string>());
+        var appGrant = new CapabilityGrant("melody.demo", "gen-1", IsolationProfile.App, ResourceQuota.DefaultApp, requireLandlock: true);
 
         var spec = new ComponentLaunchSpec
         {
@@ -852,8 +839,7 @@ public sealed class RuntimeTests
                 CollectionAssert.Contains(invocation.Arguments.ToList(), "--artifacts-path");
                 var confinement = LinuxConfinedBuildProcessRunner.CreateConfinementSpec(invocation);
                 Assert.IsTrue(confinement.Grant.RequireLandlock);
-                Assert.AreEqual(NetworkIsolationMode.None, confinement.Grant.Network);
-                Assert.IsFalse(confinement.Grant.Directories.Values.Any(d => d.HostPath == srcDir));
+                Assert.IsFalse(confinement.Grant.Directories.Any(d => d.HostPath == srcDir));
                 var inputs = confinement.ReadOnlyRuntimePaths.ToList();
                 CollectionAssert.Contains(inputs, srcDir);
                 CollectionAssert.Contains(inputs, options.DotnetRoot);

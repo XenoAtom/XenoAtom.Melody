@@ -418,7 +418,7 @@ public sealed class GenerationStore
         record.SchemaVersion = 1;
         record.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
-        root.WriteAtomically(GetBootRecordFileName(ImageGenerationId), JsonSerializer.SerializeToUtf8Bytes(record, MelodyIndentedJsonContext.Default.BootRecord));
+        root.WriteAtomically(GetBootRecordFileName(ImageGenerationId), JsonSerializer.SerializeToUtf8Bytes(record, MelodyJsonContext.Default.BootRecord));
     }
 
     /// <summary>

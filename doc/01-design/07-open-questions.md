@@ -20,7 +20,7 @@ Tracks V1 architecture decisions, what has been **resolved and implemented**, an
 | **[Q10](#q10-sandbox-baseline-and-io_uring)** | Sandbox baseline & `io_uring` | **Implemented** | A mount namespace with only the granted files, Landlock ABI v10+ (verified ABI v11 on Linux `7.3.10`), seccomp, `no_new_privs`, `rlimits`, FD allowlist, and denied app `io_uring` verified live by the [boot tests](06-build-qemu-and-mcp.md#boot-tests); user/PID namespaces remain optional |
 | **[Q11](#q11-offline-sdk-and-trust-closure)** | Offline SDK & trust closure | **Implemented** | `GuestSourcePacker` + `IsolatedBuildWorker` run shell-free offline restore/build with local `.nupkg` feed, `MinVerSkip`, ICU for Stage 2/SDK, invariant globalization for `/init`, and zero `Silk.NET.Shaderc.Native` |
 | **[Q12](#q12-standalone-uefi-boot)** | Standalone UEFI disk boot | **Implemented** | Freestanding UEFI chainloader (`src/native/melody_boot/melody_boot.c`, ~24 KiB `BOOTX64.EFI`/`BOOTAA64.EFI` built with pinned Zig `0.14.0` and audited via `LibObjectFile.PE`), single-disk GPT (`MelodyEFI` FAT32 + `MelodyOS-A` and `MelodyOS-B` EROFS + optional `MelodyData` ext4) with UEFI 2.10 Protective MBR, automatic Stage 1 GPT/EROFS partition discovery & first-boot ext4 formatting of `MelodyData`, `QemuFirmwareLocator`, and `melody-builder dev --uefi` verified live under blank-NVRAM OVMF (cold + warm reboot) |
-| **[Q13](#q13-ipc-complexity-and-revocation)** | IPC & shared rings | **Implemented** | Bounded `SOCK_SEQPACKET` + `SCM_RIGHTS` (`SeqPacketChannel`) plus sealed `memfd` SPSC ring (`SharedRingChannel`) with `ArrayPool<byte>.Shared` pooling and full teardown on peer death |
+| **[Q13](#q13-ipc-complexity-and-revocation)** | IPC & shared rings | **Implemented** | Bounded `SOCK_SEQPACKET` + `SCM_RIGHTS` with `XenoAtom.JsonRpc` between all services. A sealed `memfd` SPSC ring (`SharedRingChannel`) is written and tested, but no service uses it yet |
 | **[Q14](#q14-network-time-and-diagnostics)** | Network, time, diagnostics | **Implemented** | [Address and clock from the network](../02-services/03-network-and-time.md), [network card of a VM](06-build-qemu-and-mcp.md#network-of-a-vm), `virtio-rng` entropy check, monotonic deadlines, bounded serial logs, and virtio-serial dev channel (`guest_inspect` with reconnect) |
 
 ---
@@ -103,7 +103,7 @@ Tracks V1 architecture decisions, what has been **resolved and implemented**, an
 ## Q13. IPC Complexity and Revocation
 
 - **Status:** Implemented.
-- **Implementation:** Bounded `SOCK_SEQPACKET` + `SCM_RIGHTS` (`SeqPacketChannel`, rejecting `MSG_TRUNC`/`MSG_CTRUNC` and closing all FDs on rejection) plus sealed `memfd` SPSC ring (`SharedRingChannel`) with `ArrayPool<byte>.Shared` buffer pooling and clean peer-death teardown.
+- **Implementation:** [Contracts](../02-services/01-writing-a-service.md) over `SOCK_SEQPACKET` with `SCM_RIGHTS`. A packet that is too long or has too many descriptors ends the connection, and each descriptor that nobody takes is closed. Pictures are shared as `dma-buf` or sealed `memfd`, so no service has needed the sealed `memfd` ring (`SharedRingChannel`) yet.
 
 ## Q14. Network, Time and Diagnostics
 

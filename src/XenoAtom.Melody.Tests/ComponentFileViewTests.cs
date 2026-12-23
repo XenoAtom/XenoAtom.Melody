@@ -463,9 +463,8 @@ public sealed class ComponentFileViewTests
     private static ComponentLaunchSpec Spec(
         string[] runtime, string executable, string? workingDirectory, (string Path, DirectoryRights Rights)[] grants, bool noCrossMount = true) => new()
     {
-        Grant = new CapabilityGrant("app", "gen", "App.dll", IsolationProfile.App, NetworkIsolationMode.None, ResourceQuota.DefaultApp, true,
-            grants.ToDictionary(static grant => grant.Path, grant => new ResolvedDirectoryGrant(grant.Path, grant.Path, grant.Rights, true, noCrossMount)),
-            new Dictionary<string, ResolvedDeviceGrant>(), new HashSet<string>()),
+        Grant = new CapabilityGrant("app", "gen", IsolationProfile.App, ResourceQuota.DefaultApp, requireLandlock: true,
+            [.. grants.Select(grant => new DirectoryGrant(grant.Path, grant.Rights, noCrossMount))]),
         ExecutablePath = executable,
         Arguments = [executable, "-c", "echo > started; exec sleep 60"],
         Environment = new Dictionary<string, string> { ["PATH"] = "/usr/bin:/bin" },
