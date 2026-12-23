@@ -101,7 +101,8 @@ public sealed class DevlinkTests : VmTest
         // It is the same process, which the kernel has not ended, and it lets the PC in again.
         await using var again = new MelodyDevice(vm.Device.Device, VmTestFolder.Current.Key);
         Assert.IsTrue((await again.GetStatusAsync(TestContext.CancellationToken)).IsOnline);
-        Assert.AreEqual(before, await GetDevlinkAsync());
+        ServiceStatus after = await GetDevlinkAsync();
+        Assert.AreEqual((before.State, before.ProcessId, before.Restarts), (after.State, after.ProcessId, after.Restarts)); // The time changes when melody.time corrects the clock.
 
         async Task<ServiceStatus> GetDevlinkAsync() => (await vm.Device.Open<IServices>().ListAsync()).Single(static service => service.Id == "melody.devlink");
     }
