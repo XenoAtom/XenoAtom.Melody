@@ -1,9 +1,11 @@
 <Project>
   <Import Project="../XenoAtom.Melody.Sdk/Sdk/Sdk.props" />
 
+  <!-- The network cards of the machine: they get their address, the router and the name servers. -->
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <OutputType>MelodyService</OutputType>
+    <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>
