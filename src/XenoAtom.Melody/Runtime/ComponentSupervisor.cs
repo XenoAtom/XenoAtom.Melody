@@ -520,6 +520,7 @@ public sealed class SupervisedProcess : IDisposable
     private readonly OwnedFd? _readinessReadFd;
     private readonly CgroupManager? _cgroupManager;
     private int _disposed;
+    private int _aborted;
 
     /// <summary>
     /// Initializes a new <see cref="SupervisedProcess"/>.
@@ -639,6 +640,37 @@ public sealed class SupervisedProcess : IDisposable
         ProcessExitStatus? exited = PidFd.WaitForExit(lease.Fd, TimeSpan.Zero).ThrowIfError("wait for component exit");
         status = exited.GetValueOrDefault();
         return exited.HasValue;
+    }
+
+    /// <summary>The time between the two <c>SIGABRT</c> of <see cref="Abort"/>.</summary>
+    internal static readonly TimeSpan AbortInterval = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    /// Ends a process that hangs, so that a crash report tells where. It sends <c>SIGABRT</c>, and a second one after
+    /// <see cref="AbortInterval"/>: .NET catches the first one and restores the default action, but a process that hangs goes on.
+    /// This returns at once and never throws. The process can end at any time, also before the second signal. Only the first call does something.
+    /// </summary>
+    /// <remarks>
+    /// The signals go through the pidfd, so they never reach another process that got the same id. Do not dispose this handle before the
+    /// process has ended: the second signal could no longer be sent.
+    /// </remarks>
+    public void Abort()
+    {
+        if (Interlocked.Exchange(ref _aborted, 1) == 0 && SendAbort()) _ = AbortAgainAsync();
+    }
+
+    private async Task AbortAgainAsync()
+    {
+        await Task.Delay(AbortInterval).ConfigureAwait(false);
+        SendAbort();
+    }
+
+    private bool SendAbort()
+    {
+        const int SigAbrt = 6;
+        // The lease is short: while it is open, a disposal does not end the process.
+        if (_pidFd is null || !LinuxRuntimeInfo.IsSupportedLinuxTarget || !_pidFd.TryBorrow(out FdLease lease)) return false;
+        using (lease) return PidFd.SendSignal(lease.Fd, SigAbrt).IsSuccess;
     }
 
     internal static bool HasCompleteReadinessToken(string text, string generationId)
