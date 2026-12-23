@@ -4,6 +4,7 @@
 
 using XenoAtom.Logging;
 using XenoAtom.Melody.Contracts;
+using XenoAtom.Melody.Graphics.Screens;
 using XenoAtom.Melody.Graphics.Surfaces;
 using XenoAtom.Melody.Linux;
 
@@ -39,6 +40,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     private readonly SurfaceStack<Surface> _stack;
     private readonly InputRouter _router;
     private readonly Presenter _presenter;
+    private readonly PointerPresenter _pointer;
     private readonly List<Surface> _surfaces = [];
     private readonly Watched<ScreenInfo[]> _screens = new([]);
     private readonly Watched<string> _order;
@@ -58,8 +60,9 @@ internal sealed class DisplayService : IDisplay, IServiceStart
         _table = new SurfaceTable(new SurfaceLimits(), _machine.Inspect);
         using (OwnedFd? order = context.TakeDescriptor(OrderName)) _order = new Watched<string>(order is null ? "" : _machine.ReadFile(order));
         _stack = new SurfaceStack<Surface>(_order.Value.Split('\n', StringSplitOptions.RemoveEmptyEntries));
-        _router = new InputRouter { OnNextSurface = ShowNextSurface, OnPointerMoved = OnPointerMoved };
-        _presenter = new Presenter(context, _stack) { GetPointer = () => _router.Pointer, OnCardChanged = OnCardChanged, OnShown = OnShown };
+        _router = new InputRouter { OnNextSurface = ShowNextSurface, OnPointerMoved = () => _pointer!.OnChanged() };
+        _presenter = new Presenter(context, _stack) { GetPointer = GetPointer, OnCardChanged = OnCardChanged, OnShown = OnShown };
+        _pointer = new PointerPresenter(context, _presenter) { GetPointer = GetPointer };
     }
 
     internal Logger Log => _context.Log;
@@ -70,6 +73,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     public Task StartAsync(CancellationToken cancellationToken)
     {
         _context.RunInBackground(_presenter.RunAsync);
+        _context.RunInBackground(_pointer.RunAsync);
         _context.RunInBackground(WatchCardsAsync);
         _context.RunInBackground(ReadInputAsync);
         _context.RunInBackground(KeepOrderAsync);
@@ -120,14 +124,14 @@ internal sealed class DisplayService : IDisplay, IServiceStart
                 return await CopyAsync(card, image, image.Width, image.Height, pointer: null);
             }
             ScreenInfo screen = card.Screen ?? throw new JsonRpcException(JsonRpcErrorCodes.NotFound, "The machine has no screen.");
-            return await CopyAsync(card, _presenter.Shown, screen.Width, screen.Height, _router.Pointer);
+            return await CopyAsync(card, _presenter.Shown, screen.Width, screen.Height, GetPointer());
         }
         finally
         {
             _capture.Release();
         }
 
-        static async Task<CapturedImage> CopyAsync(DisplayCard card, AppImage? image, int width, int height, (int X, int Y)? pointer)
+        static async Task<CapturedImage> CopyAsync(DisplayCard card, AppImage? image, int width, int height, Pointer? pointer)
         {
             image?.Use();
             try
@@ -227,14 +231,14 @@ internal sealed class DisplayService : IDisplay, IServiceStart
     }
 
     /// <summary>From the presenter: the keys go to what somebody sees in front of the screen. A surface that the card cannot show does not get them.</summary>
-    private void OnShown(Surface? surface) => _router.Focus(surface is { HasEnded: false } ? surface : null);
-
-    private void OnPointerMoved()
+    private void OnShown(Surface? surface)
     {
-        if (_presenter.Card is not { } card) return;
-        if (card.DrawsPointer) _presenter.Refresh();
-        else if (_router.Pointer is { } pointer) card.MovePointer(pointer.X, pointer.Y);
+        _router.Focus(surface is { HasEnded: false } ? surface : null);
+        _pointer.OnChanged(); // It can also be the first picture of the screen, and before it the card shows no pointer.
     }
+
+    private Pointer? GetPointer() =>
+        _router.Pointer is { } position && _presenter.Card?.Screen is { } screen && PointerPicture.Get(CursorShape.Arrow, screen.Height) is { } picture ? new Pointer(position.X, position.Y, picture) : null;
 
     /// <summary>From the presenter, between two pictures.</summary>
     private void OnCardChanged()
@@ -262,7 +266,7 @@ internal sealed class DisplayService : IDisplay, IServiceStart
             foreach (Surface surface in _surfaces.ToArray()) surface.Notify(new SurfaceEvent(Resized: new SurfaceSize(screen.Width, screen.Height)));
         }
         _router.Resize(screen.Width, screen.Height);
-        OnPointerMoved();
+        _pointer.OnChanged();
     }
 
     private async Task WatchCardsAsync(CancellationToken stopping)

@@ -44,8 +44,11 @@ internal abstract class DisplayCard : IDisposable
     /// <summary>Gets the screen, or <see langword="null"/> without a monitor. Only <see cref="UpdateScreen"/> changes it.</summary>
     internal abstract ScreenInfo? Screen { get; }
 
-    /// <summary>Gets whether the pointer has to be drawn into each picture.</summary>
+    /// <summary>Gets whether the pointer has to be drawn into each picture. It can become true after <see cref="SetPointerAsync"/>.</summary>
     internal abstract bool DrawsPointer { get; }
+
+    /// <summary>Gets the pointer that the card shows over the picture, or <see langword="null"/> without one.</summary>
+    internal abstract Pointer? Pointer { get; }
 
     /// <summary>Uses the monitor that <see cref="DisplayMachine.FindCardAsync"/> has found last. No picture may be on its way.</summary>
     internal abstract void UpdateScreen();
@@ -59,27 +62,29 @@ internal abstract class DisplayCard : IDisposable
 
     /// <summary>Shows an image at the next refresh.</summary>
     /// <param name="image">The image, or <see langword="null"/> for a black screen. It is in use until another image is on the screen.</param>
-    /// <param name="pointer">Where the pointer is, when <see cref="DrawsPointer"/> is <see langword="true"/> and there is one.</param>
+    /// <param name="pointer">The pointer, when <see cref="DrawsPointer"/> is <see langword="true"/> and there is one.</param>
     /// <returns>The way, with its reason. With <see cref="FrameWay.None"/>, the screen does not change.</returns>
     /// <exception cref="JsonRpcException">The image is not good, for example because the GPU does not finish with it.</exception>
     /// <exception cref="InvalidOperationException">The card does not work.</exception>
-    internal abstract Task<FramePlan> ShowAsync(AppImage? image, (int X, int Y)? pointer);
+    internal abstract Task<FramePlan> ShowAsync(AppImage? image, Pointer? pointer);
 
     /// <summary>Waits until the screen shows the picture of <see cref="ShowAsync"/>.</summary>
     /// <returns>When it began, since the start of the kernel.</returns>
     /// <exception cref="InvalidOperationException">The card did not say it in time. The screen can still show the picture of before.</exception>
     internal abstract Task<TimeSpan> WaitUntilShownAsync(CancellationToken cancellationToken);
 
-    /// <summary>Moves the pointer, when <see cref="DrawsPointer"/> is <see langword="false"/>.</summary>
-    internal abstract void MovePointer(int x, int y);
+    /// <summary>Shows the pointer over the picture, or hides it, when <see cref="DrawsPointer"/> is <see langword="false"/>. It does nothing while the screen has no picture. There is one call at a time.</summary>
+    /// <param name="pointer">The pointer, or <see langword="null"/> to hide it.</param>
+    /// <returns><see langword="false"/> if the card refuses it. Then <see cref="DrawsPointer"/> is <see langword="true"/>.</returns>
+    internal abstract Task<bool> SetPointerAsync(Pointer? pointer);
 
     /// <summary>Copies an image, or a black picture, into a sealed memory file.</summary>
     /// <param name="image">The image. It is in use until the task ends.</param>
     /// <param name="width">The width of the result in pixels.</param>
     /// <param name="height">The height of the result in pixels.</param>
-    /// <param name="pointer">Where to draw the pointer, or <see langword="null"/>.</param>
+    /// <param name="pointer">The pointer to draw, or <see langword="null"/>.</param>
     /// <exception cref="JsonRpcException">The image cannot be read.</exception>
-    internal abstract Task<CapturedImage> CaptureAsync(AppImage? image, int width, int height, (int X, int Y)? pointer);
+    internal abstract Task<CapturedImage> CaptureAsync(AppImage? image, int width, int height, Pointer? pointer);
 
     /// <summary>Closes the card. The picture stays when somebody else has the descriptor.</summary>
     public abstract void Dispose();

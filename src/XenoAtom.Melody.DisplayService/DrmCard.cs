@@ -55,6 +55,8 @@ internal sealed class DrmCard : DisplayCard
 
     internal override bool DrawsPointer => _screen is { HasPointer: false };
 
+    internal override Pointer? Pointer => _screen?.Pointer;
+
     /// <summary>Gets why only the CPU makes the pictures, or <see langword="null"/>.</summary>
     private string? WhyOnlyCopies => _onlyCopies ? $"The setting '{DisplayService.WaySetting}' is 'copy'." : DrawsPointer ? "The card has no pointer of its own, so the CPU draws it into the picture." : null;
 
@@ -115,7 +117,7 @@ internal sealed class DrmCard : DisplayCard
         return Plan(image) is { Way: FrameWay.None } refused ? reason ?? refused.Reason : null;
     }
 
-    internal override async Task<FramePlan> ShowAsync(AppImage? image, (int X, int Y)? pointer)
+    internal override async Task<FramePlan> ShowAsync(AppImage? image, Pointer? pointer)
     {
         FramePlan plan = Plan(image);
         if (plan.Way == FrameWay.Direct)
@@ -176,9 +178,9 @@ internal sealed class DrmCard : DisplayCard
         return time;
     }
 
-    internal override void MovePointer(int x, int y) => _screen?.MovePointer(x, y);
+    internal override async Task<bool> SetPointerAsync(Pointer? pointer) => _screen is not { } screen || await Task.Run(() => screen.SetPointer(pointer)); // Some drivers wait there for the screen.
 
-    internal override async Task<CapturedImage> CaptureAsync(AppImage? image, int width, int height, (int X, int Y)? pointer)
+    internal override async Task<CapturedImage> CaptureAsync(AppImage? image, int width, int height, Pointer? pointer)
     {
         int stride = width * 4;
         OwnedFd file = MemFd.Create("picture"u8, MemFdFlags.CloExec | MemFdFlags.AllowSealing).ThrowIfError("create a memory file");
@@ -188,7 +190,7 @@ internal sealed class DrmCard : DisplayCard
             {
                 if (image is { Memory: ImageMemory.DmaBuf }) await ReadWithGpuAsync(image, width, height, memory, stride);
                 else await Task.Run(() => Copy(image, memory.AsSpan(), stride, width, height));
-                if (pointer is { } position) PointerPicture.Draw(memory.AsSpan(), stride, position.X, position.Y, width, height);
+                pointer?.DrawOver(memory.AsSpan(), stride, width, height);
             }
             Seal(file);
             return new CapturedImage(width, height, stride, (uint)DrmPixelFormat.Xrgb8888, file);
@@ -231,14 +233,14 @@ internal sealed class DrmCard : DisplayCard
         new PlannedScreen(_screen?.Info.Width ?? 0, _screen?.Info.Height ?? 0, _screen?.Formats ?? DrmFormatModifierSet.Empty) { OnlyCopies = WhyOnlyCopies },
         image is null ? null : new PlannedImage(image.Memory, image.Width, image.Height, image.Format, image.Modifier) { IsOnCard = image.OnCard is DirectImage { IsRefused: false }, IsOnGpu = image.OnGpu is GpuImage known && known.IsFrom(_gpu) });
 
-    private async Task ShowCopyAsync(AppImage? image, (int X, int Y)? pointer)
+    private async Task ShowCopyAsync(AppImage? image, Pointer? pointer)
     {
         (int width, int height) = (_screen!.Info.Width, _screen.Info.Height);
         CardBuffer picture = _copied[_nextPicture] ??= _card.CreateBuffer(width, height);
         await Task.Run(() =>
         {
             Copy(image, picture.Pixels, picture.Stride, width, height);
-            if (pointer is { } position) PointerPicture.Draw(picture.Pixels, picture.Stride, position.X, position.Y, width, height);
+            pointer?.DrawOver(picture.Pixels, picture.Stride, width, height);
         });
         if (!await TryShowAsync(picture.Framebuffer)) throw new InvalidOperationException($"The screen {_screen.Info.Name} refuses a picture of its own card.");
         _way = FrameWay.Copied;

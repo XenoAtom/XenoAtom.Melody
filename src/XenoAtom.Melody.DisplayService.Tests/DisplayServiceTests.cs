@@ -2,6 +2,7 @@
 // Licensed under the BSD-Clause 2 license.
 // See license.txt file in the project root for full license information.
 
+using XenoAtom.Melody.Graphics.Screens;
 using XenoAtom.Melody.Graphics.Surfaces;
 
 namespace XenoAtom.Melody.DisplayService.Tests;
@@ -153,11 +154,12 @@ public sealed class DisplayServiceTests
         while (display.Card!.HasNext) await display.Card.NextAsync();
         await display.Input.SendAsync(new InputEvent(1, Pointer: new PointerEvent(1, 0.5)));
         Assert.AreEqual(new PointerEvent(639, 240), (await app.WaitForAsync(static item => item.Pointer is not null)).Pointer);
+        await display.WaitForPointerAsync((639, 240), CursorShape.Arrow);
         await display.Input.SendAsync(new InputEvent(1, Moved: new PointerMovement(-9.5, -1000)), new InputEvent(1, Button: new ButtonEvent(PointerButton.Left, IsDown: true)), new InputEvent(1, Button: new ButtonEvent(PointerButton.Left, IsDown: false)));
         Assert.AreEqual(new PointerEvent(629.5, 0), (await app.NextAsync()).Pointer);
         Assert.IsTrue((await app.NextAsync()).Button!.IsDown);
         Assert.IsFalse((await app.NextAsync()).Button!.IsDown);
-        CollectionAssert.AreEqual(new[] { (639, 240), (629, 0) }, display.Card.Pointers.ToArray());
+        await display.WaitForPointerAsync((629, 0), CursorShape.Arrow);
         Assert.IsFalse(display.Card.HasNext, "A movement needs no new picture.");
     }
 
@@ -168,7 +170,7 @@ public sealed class DisplayServiceTests
         await display.Card!.NextAsync();
         await display.Input.SendAsync(new InputEvent(1, Moved: new PointerMovement(1, 1)));
         Assert.AreEqual((0u, 0), await display.Card.NextAsync());
-        Assert.AreEqual((321, 241), display.Card.Pointers.Single());
+        CollectionAssert.AreEqual(new Pointer?[] { null, new Pointer(321, 241, TestDisplay.GetPicture(CursorShape.Arrow)) }, display.Card.Pointers.ToArray());
     }
 
     [TestMethod]
@@ -564,7 +566,7 @@ public sealed class DisplayServiceTests
         await one.DisposeAsync();
         await TestDisplay.WaitUntilAsync(async () => (await display.OpenForCapture().ListSurfacesAsync()).Length == 1);
         await display.Input.SendAsync(down, up, new InputEvent(1, Pointer: new PointerEvent(0, 0)));
-        await TestDisplay.WaitUntilAsync(() => display.Card.Pointers.Contains((0, 0)));
+        await display.WaitForPointerAsync((0, 0), CursorShape.Arrow);
         (display.Card.OnShow, display.Card.NeverShows) = (null, false);
         await display.AdvanceAsync(TimeSpan.FromMilliseconds(100));
         Assert.AreEqual(new SurfaceEvent(Resized: new SurfaceSize(640, 480)), await two.NextAsync());

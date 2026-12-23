@@ -5,6 +5,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.Time.Testing;
+using XenoAtom.Melody.Graphics.Screens;
 using XenoAtom.Melody.Graphics.Surfaces;
 using XenoAtom.Melody.Services.Testing;
 using XenoAtom.Melody.TimeService.Tests;
@@ -85,6 +86,22 @@ internal sealed class TestDisplay : IAsyncDisposable
         await WaitUntilAsync(() => Clock.IsWaiting(time));
         Time.Advance(time);
     }
+
+    internal static PointerPicture GetPicture(CursorShape shape) => PointerPicture.Get(shape, Screen.Height)!;
+
+    /// <summary>Waits until the card shows the pointer. The clock goes on whenever the service waits for the next refresh.</summary>
+    internal async Task WaitForPointerAsync(Func<Pointer?, bool> isExpected)
+    {
+        await WaitUntilAsync(() =>
+        {
+            if (isExpected(Card!.Pointer)) return Task.FromResult(true);
+            TimeSpan pause = PointerPresenter.GetPause(Screen);
+            if (Clock.IsWaiting(pause)) Time.Advance(pause);
+            return Task.FromResult(false);
+        }, () => $"The pointer is {Card!.Pointer}.");
+    }
+
+    internal Task WaitForPointerAsync((int X, int Y) position, CursorShape shape) => WaitForPointerAsync(pointer => pointer == new Pointer(position.X, position.Y, GetPicture(shape)));
 
     internal static Task WaitUntilAsync(Func<bool> condition) => WaitUntilAsync(() => Task.FromResult(condition()));
 
