@@ -78,6 +78,59 @@ public sealed class BootPlanBuilderTests
         Assert.IsNull(result.Plan!.FindProvider("a.clock", 3, out _));
     }
 
+    /// <summary>A provider that still serves its old clients. Each client needs at least its minor version within its own major version.</summary>
+    [TestMethod]
+    [DataRow("1.1", null)]
+    [DataRow("2.4", null)]
+    [DataRow("1.2", "PLAN005: a.client needs a.clock 1.2, and a.clock offers 1.1.")]
+    [DataRow("2.5", "PLAN005: a.client needs a.clock 2.5, and a.clock offers 2.4.")]
+    [DataRow("3.0", "PLAN005: a.client needs a.clock 3.0, and a.clock offers 1.1 and a.clock offers 2.4.")]
+    public void ProviderOfTwoMajorVersions_ServesTheClientsOfBoth(string version, string? message)
+    {
+        ServiceRule[] grants = [Grant("a.client", 900, contracts: ["a.clock"]), Grant("a.clock", 901)];
+        ServiceEntry[] services = [Service("a.client", uses: [Uses("a.clock", version)]), Service("a.clock", provides: [Provides("a.clock", "1.1"), Provides("a.clock", "2.4")])];
+        if (message is not null)
+        {
+            AssertErrors(grants, services, message);
+            return;
+        }
+        BootPlanResult result = Build(grants, services);
+        Assert.IsEmpty(result.Errors);
+        Assert.AreEqual(Version(version).Major, GetRights(result, "a.client").Contracts.Single().Major);
+    }
+
+    [TestMethod]
+    public void Grant_IsForAllMajorVersionsOfAContract()
+    {
+        ServiceEntry clock = Service("a.clock", provides:
+        [
+            Provides("a.clock", "1.0", ("set", PermissionLevel.Normal), ("read", PermissionLevel.Sensitive)),
+            Provides("a.clock", "2.0", ("set", PermissionLevel.Restricted), ("read", PermissionLevel.Sensitive)),
+        ]);
+        ServiceEntry client = Service("a.client", uses: [Uses("a.clock", "1.0", ["set"]), Uses("a.clock", "2.0", ["read", "set"])]);
+        BootPlanResult result = Build([Grant("a.client", 900, contracts: ["a.clock/set", "a.clock/read"]), Grant("a.clock", 901)], [client, clock]);
+        Assert.IsEmpty(result.Errors);
+        Assert.AreEqual("a.clock 1: set, a.clock 2: read set", Describe(GetRights(result, "a.client")), "The client gets in each version only what it asks for there.");
+
+        // The level is the one of the version that the client uses: what is harmless in the first one is not in the second one.
+        AssertErrors([Grant("a.client", 900, contracts: ["a.clock/read"]), Grant("a.clock", 901)], [client, clock],
+            "PLAN004: a.client asks for the permission set of a.clock and the image does not grant it. If it should, its grant needs Contracts = [\"a.clock/set\"].");
+
+        static string Describe(ServiceRights rights) => string.Join(", ", rights.Contracts.Select(static right => $"{right.Contract} {right.Major}: {string.Join(' ', right.Permissions)}"));
+    }
+
+    [TestMethod]
+    public void WhatIsNotGrantedOfTwoMajorVersions_IsOneMistake()
+    {
+        ProvidedContract[] provides = [.. new[] { "1.0", "2.0" }.Select(static version => Provides("a.clock", version, ("set", PermissionLevel.Restricted), ("debug", PermissionLevel.Development)))];
+        AssertClient([], [], "PLAN004: a.client asks for the contract a.clock and the image does not grant it. If it should, its grant needs Contracts = [\"a.clock\"].");
+        AssertClient(["set"], ["a.clock"], "PLAN004: a.client asks for the permission set of a.clock and the image does not grant it. If it should, its grant needs Contracts = [\"a.clock/set\"].");
+        AssertClient(["debug"], ["a.clock/debug"], "PLAN009: a.client asks for the permission debug of a.clock, which is for developers. Only an image with [assembly: DevelopmentImage] can grant it.");
+
+        void AssertClient(string[] permissions, string[] grants, string message) => AssertErrors([Grant("a.client", 900, grants), Grant("a.clock", 901)],
+            [Service("a.client", uses: [Uses("a.clock", "1.0", permissions), Uses("a.clock", "2.0", permissions)]), Service("a.clock", provides: provides)], message);
+    }
+
     [TestMethod]
     public void ServicesThatWaitForEachOther_AreRefused()
     {
