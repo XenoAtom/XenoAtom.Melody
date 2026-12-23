@@ -237,6 +237,19 @@ public sealed class ServiceSandboxTests
         Assert.AreEqual("0", service.Ask($"abort-connections {((IPEndPoint)listener.LocalEndpoint).Port}"));
     }
 
+    [TestMethod]
+    public void OpenFilesOfSystem_AreNotTheOnesOfAService()
+    {
+        ProcessLimits.RaiseOpenFiles(65536);
+        StringAssert.Matches(File.ReadAllText("/proc/self/limits"), new(@"Max open files +65536 +\d+ "));
+        ProcessLimits.RaiseOpenFiles(1000); // Never lower.
+        StringAssert.Matches(File.ReadAllText("/proc/self/limits"), new(@"Max open files +65536 +\d+ "));
+        Assert.ThrowsExactly<LinuxException>(() => ProcessLimits.RaiseOpenFiles(int.MaxValue));
+
+        using Service service = Start(new(), limits: new() { OpenFiles = 200 });
+        StringAssert.Matches(service.Ask("read /proc/self/limits"), new(@"Max open files +200 +200 "));
+    }
+
     // What no service can do, whatever its rights to the network are.
     private static void AssertRefusedForAll(Service service, bool listens = false)
     {
