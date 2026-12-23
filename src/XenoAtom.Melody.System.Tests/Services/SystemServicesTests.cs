@@ -56,4 +56,14 @@ public sealed class SystemServicesTests
         BootTarget target = asked switch { null => BootTarget.Normal, "rescue" => BootTarget.Rescue("test"), _ => BootTarget.Setup("/dev/vda") };
         Assert.AreEqual(expected, SystemServices.GetTarget(BootConfig.Parse(commandLine), plan, target));
     }
+
+    [TestMethod]
+    public void OnlyTheNormalSystem_CanBeReplaced()
+    {
+        Assert.IsNull(SystemServices.DescribeRefusal(BootTarget.Normal));
+        Assert.AreEqual("Nothing can be deployed in the rescue mode, because the System and the services of the read-only image run there. The normal system does not run: It has crashed 3 times. Restart the machine to try it again.",
+            SystemServices.DescribeRefusal(BootTarget.Rescue("It has crashed 3 times.")));
+        Assert.AreEqual("Nothing can be deployed in the setup mode, because the System and the services of the read-only image run there. The normal system starts when the disk '/dev/vda' is prepared.",
+            SystemServices.DescribeRefusal(BootTarget.Setup("/dev/vda")));
+    }
 }

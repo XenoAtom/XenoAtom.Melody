@@ -21,11 +21,20 @@ internal static class BuiltService
     /// <returns>The new folder.</returns>
     public static string Copy(string project, string name)
     {
-        var own = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)); // src/<project>/bin/<configuration>/<framework>
-        var output = Path.Combine(own.Parent!.Parent!.Parent!.Parent!.FullName, project, "bin", own.Parent.Name, own.Name);
         var folder = Directory.CreateDirectory(Path.Combine(VmTestFolder.Current.Path, name)).FullName;
-        foreach (var file in Directory.EnumerateFiles(output)) File.Copy(file, Path.Combine(folder, Path.GetFileName(file)));
+        foreach (var file in Directory.EnumerateFiles(GetOutput(project))) File.Copy(file, Path.Combine(folder, Path.GetFileName(file)));
         return folder;
+    }
+
+    /// <summary>
+    /// Gets the output of a project, which was built with the boot tests.
+    /// </summary>
+    /// <param name="project">The project.</param>
+    /// <returns>The folder.</returns>
+    public static string GetOutput(string project)
+    {
+        var own = new DirectoryInfo(AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)); // src/<project>/bin/<configuration>/<framework>
+        return Path.Combine(own.Parent!.Parent!.Parent!.Parent!.FullName, project, "bin", own.Parent.Name, own.Name);
     }
 
     /// <summary>

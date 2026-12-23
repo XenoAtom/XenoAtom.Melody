@@ -29,14 +29,14 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
     private readonly ConnectionBroker _broker;
     private readonly List<JsonRpcConnection> _connections = [];
 
-    private DeploymentMachine(DeploymentFolders folders, string generation, TimeSpan uptime)
+    private DeploymentMachine(DeploymentFolders folders, string generation, TimeSpan uptime, string? refusal)
     {
         Folders = folders;
         BootPlanResult image = BuildImage();
         Harness = new ManagerHarness(image.Plan!, new FixedRandom(0.5), image.Policy);
         Harness.Time.MoveToNext(uptime);
         _broker = new ConnectionBroker(Harness.Manager, _sockets, Harness.Time);
-        Deployments = new DeploymentManager(Harness.Manager, folders.CreateStorage(), this, generation, folders.Run, Harness.Time);
+        Deployments = new DeploymentManager(Harness.Manager, folders.CreateStorage(), this, generation, folders.Run, Harness.Time) { Refusal = refusal };
     }
 
     internal DeploymentFolders Folders { get; }
@@ -68,9 +68,10 @@ internal sealed class DeploymentMachine : IAsyncDisposable, IDeploymentMachine
     /// <param name="generation">The generation of this System.</param>
     /// <param name="prepare">Changes the processes before the first one starts.</param>
     /// <param name="uptime">The time since the start of the kernel, in seconds.</param>
-    internal static async Task<DeploymentMachine> StartAsync(DeploymentFolders folders, string generation = "image", Action<FakeProcess>? prepare = null, double uptime = 3)
+    /// <param name="refusal">Why nothing can be deployed, or <see langword="null"/>.</param>
+    internal static async Task<DeploymentMachine> StartAsync(DeploymentFolders folders, string generation = "image", Action<FakeProcess>? prepare = null, double uptime = 3, string? refusal = null)
     {
-        var machine = new DeploymentMachine(folders, generation, TimeSpan.FromSeconds(uptime));
+        var machine = new DeploymentMachine(folders, generation, TimeSpan.FromSeconds(uptime), refusal);
         machine.Harness.Launcher.Prepare = prepare;
         await machine.Harness.RunAsync(manager =>
         {

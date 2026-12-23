@@ -78,6 +78,12 @@ public sealed partial class RescueTests : VmTest
                 NetworkState network = await vm.Open<INetwork>().GetStateAsync(cancellationToken);
                 return (network.Cards.Any(static card => card.Addresses.Contains("10.0.2.15/24")), network);
             });
+            CrashInfo[] fromPC = await WaitForCrashesAsync(vm.Device.Open<ICrash>(), static all => all.Length == 3);
+            Assert.AreSequenceEqual(first.Select(static crash => crash.Id), fromPC.Select(static crash => crash.Id));
+            Assert.IsNotEmpty(await ReadAsync(vm.Device.Open<ILog>(), new LogQuery()));
+            var refusal = await Assert.ThrowsExactlyAsync<JsonRpcException>(() => vm.Device.DeployAsync(BuiltService.GetOutput("XenoAtom.Melody.ProbeService"), cancellationToken: TestContext.CancellationToken));
+            Assert.Contains("Nothing can be deployed in the rescue mode", refusal.Message);
+            TestContext.WriteLine(refusal.Message);
 
             await vm.Open<IServices>().StartGenerationAsync(null);
             await vm.Console.WaitForAsync("asks for the normal system.");

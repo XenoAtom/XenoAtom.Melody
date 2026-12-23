@@ -79,10 +79,17 @@ internal sealed class SystemServices
             // Before the reporter: what it hears about a failure, the deployment has written down for the next System.
             var storage = new DeploymentStorage(DeploymentStorage.ServicesFolder, MelodySharedFrameworkInfo.PersistentSharedFrameworksRoot, MelodySharedFrameworkInfo.DefaultSharedFrameworksRoot, generations);
             var machine = new LinuxDeploymentMachine(_system, generation => End(new SystemMessage(SystemMessageKind.Restart, generation), SystemContracts.Provider));
-            _deployments = new DeploymentManager(_manager, storage, machine, settings.GenerationId, DeploymentRecord.Folder, time);
+            _deployments = new DeploymentManager(_manager, storage, machine, settings.GenerationId, DeploymentRecord.Folder, time) { Refusal = DescribeRefusal(target) };
         }
         _reporter = new SystemReporter(_manager, Send, settings.GenerationId, config.ConfirmPeriod, _deployments?.CanBeReady ?? Task.CompletedTask, _end, time);
     }
+
+    /// <summary>Tells why nothing can be deployed, or <see langword="null"/> in the normal system.</summary>
+    /// <param name="target">What PID 1 asks for.</param>
+    internal static string? DescribeRefusal(BootTarget target) => target.IsNormal
+        ? null
+        : $"Nothing can be deployed in the {target.Name} mode, because the System and the services of the read-only image run there. "
+            + (target.Disk is { } disk ? $"The normal system starts when the disk '{disk}' is prepared." : $"The normal system does not run: {target.Reason} Restart the machine to try it again.");
 
     /// <summary>Sends a message to PID 1. On the loop.</summary>
     private bool Send(SystemMessage message)

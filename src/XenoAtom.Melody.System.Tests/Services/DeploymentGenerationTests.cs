@@ -64,6 +64,17 @@ public sealed class DeploymentGenerationTests
     }
 
     [TestMethod]
+    public async Task RescueMode_KnowsTheResult_AndTakesNothingNew()
+    {
+        int number = await StartNewAsync();
+        await using DeploymentMachine rescue = await StartAsync(_folders, "rescue", uptime: 100, refusal: "Not in the rescue mode.");
+        DeploymentState state = await rescue.AssertUndoneAsync(number, "The generation 'new' has crashed, or was not ready in time.");
+        StringAssert.Contains(state.Error, "PID 1 has started 'rescue', and not 'image' from before.");
+        Assert.IsTrue(rescue.Deployments.CanBeReady.IsCompleted);
+        Assert.AreEqual("Not in the rescue mode.", await ManagerHarness.GetFailureAsync(rescue.Developer.StartAsync(rescue.CreateRequest(Clock)), JsonRpc.JsonRpcErrorCodes.WrongState));
+    }
+
+    [TestMethod]
     public async Task SystemThatEnds_IsTriedAgain_AndCanGoBackAgain()
     {
         // PID 1 starts a new generation several times. Nothing is confirmed in between.

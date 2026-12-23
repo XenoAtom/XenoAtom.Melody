@@ -77,6 +77,9 @@ internal sealed partial class DeploymentManager : IDeploy
         manager.Changed += OnChanged;
     }
 
+    /// <summary>Gets why nothing can be deployed, or <see langword="null"/>. What was deployed before is still known then.</summary>
+    internal string? Refusal { get; init; }
+
     private DeploymentPlan Current => new(_manager.Plan, _manager.Policy, null);
 
     private TimeSpan Uptime => _time.GetElapsedTime(0);
@@ -84,6 +87,7 @@ internal sealed partial class DeploymentManager : IDeploy
     /// <inheritdoc />
     public Task<int> StartAsync(DeploymentRequest request, CancellationToken cancellationToken = default)
     {
+        if (Refusal is not null) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, Refusal);
         ThrowIfBusy();
         if (DeploymentCheck.FindProblem(request, _storage.GetServicesSize(GetUsedFolders())) is { } problem) throw new JsonRpcException(JsonRpcErrorCodes.InvalidParams, problem);
         if (request.Kind == DeploymentKind.Generation && request.Id == _generation) throw new JsonRpcException(JsonRpcErrorCodes.WrongState, $"The generation '{_generation}' runs already, so there is nothing to deploy.");

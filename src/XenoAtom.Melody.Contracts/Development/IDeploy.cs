@@ -15,7 +15,7 @@ public interface IDeploy
 {
     /// <summary>
     /// Starts a deployment. All files have to be on the machine already, which <see cref="IDevlink.GetMissingFilesAsync"/> tells. The call fails with <see cref="DeployErrorCodes.Busy"/> while
-    /// another deployment runs.
+    /// another deployment runs, and with <see cref="JsonRpcErrorCodes.WrongState"/> outside of the normal system: the setup and rescue modes always run what is in the read-only image.
     /// </summary>
     /// <param name="request">What to deploy.</param>
     /// <param name="cancellationToken">Has no effect after the deployment has begun.</param>

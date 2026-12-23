@@ -9,4 +9,7 @@ using XenoAtom.Melody.Services;
 // Required means that it listens, not that a PC is there.
 [assembly: Target("headless", "melody.devlink", Required = ["melody.devlink"])]
 
+// The setup mode includes it.
+[assembly: Target("rescue", "melody.devlink")]
+
 [assembly: Grant("melody.devlink", Uid = 907, ListenPorts = [7700], KernelRights = [KernelRight.ReadPairing], Contracts = ["*"], MemoryMiB = 256)]
