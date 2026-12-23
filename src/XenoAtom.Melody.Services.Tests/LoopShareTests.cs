@@ -65,6 +65,55 @@ public sealed class LoopShareTests
     }
 
     [TestMethod]
+    public async Task ManyCallersThatSendTooMuch_TakeTurnsAndDoNotMakeATurnLonger()
+    {
+        const int Callers = 4, Connections = 5, Packets = 5;
+        var read = new List<(int Connection, int Number, long Turn)>();
+        var tasks = new List<Task>();
+        long sentInTurn = 0;
+        _loop.Send(_ =>
+        {
+            for (int caller = 0; caller < Callers; caller++)
+            {
+                var share = new LoopShare(_loop);
+                for (int i = 0; i < Connections; i++)
+                {
+                    (OwnedFd peer, PacketTransport transport) = CreateConnection(share);
+                    for (int number = 0; number < Packets; number++) Send(peer, number);
+
+                    // Each packet costs more than the share of a turn.
+                    tasks.Add(ReadAsync(transport, caller, read, 3));
+                }
+            }
+
+            // The one of a quiet caller comes while the others are at it.
+            (OwnedFd quietPeer, PacketTransport quiet) = CreateConnection(new LoopShare(_loop));
+            tasks.Add(ReadAsync(quiet, Callers, read));
+            tasks.Add(SendLaterAsync(quietPeer));
+        }, null);
+        await Task.WhenAll(tasks).WaitAsync(s_timeout);
+
+        // One packet in each turn for all of them, and each caller gets every fourth. The first turns can differ, until all wait, and the last ones, when some have ended.
+        const int Total = Callers * Connections * Packets;
+        (int Connection, int Number, long Turn)[] packets = [.. read.Where(static packet => packet.Connection < Callers).Skip(2 * Callers)];
+        Assert.HasCount(Total - 2 * Callers, packets);
+        Assert.HasCount(packets.Length, packets.DistinctBy(static packet => packet.Turn).ToArray());
+        for (int i = 0; i < packets.Length - 2 * Callers; i += Callers) Assert.HasCount(Callers, packets.Skip(i).Take(Callers).DistinctBy(static packet => packet.Connection).ToArray());
+
+        // In the turn in which it comes, or in the next one.
+        Assert.IsInRange(sentInTurn, sentInTurn + 1, read.Single(static packet => packet.Connection == Callers).Turn);
+
+        async Task SendLaterAsync(OwnedFd quietPeer)
+        {
+            while (read.Count < Total / 2) await Task.Yield();
+            sentInTurn = _loop.Turn;
+            Send(quietPeer, 0);
+            while (read.Count <= Total) await Task.Yield();
+            ClosePeers();
+        }
+    }
+
+    [TestMethod]
     public async Task Packets_KeepTheirOrderAndNoneIsLost()
     {
         const int Connections = 20, Before = 200, After = 500;
@@ -136,8 +185,10 @@ public sealed class LoopShareTests
         await _loop.InvokeAsync(async () =>
         {
             (PacketTransport transport, Task<JsonRpcMessage?> receiving) = await UseShareAsync();
-            Task closed = isOnLoop ? transport.DisposeAsync().AsTask() : Task.Run(() => transport.DisposeAsync().AsTask());
-            if (isOnLoop) Assert.IsTrue(receiving.IsCompletedSuccessfully);
+            Task closed = Task.CompletedTask;
+            if (isOnLoop) closed = transport.DisposeAsync().AsTask();
+            else Task.Run(() => { closed = transport.DisposeAsync().AsTask(); }).Wait(); // Before the loop can read the second packet.
+            Assert.AreEqual(isOnLoop, receiving.IsCompleted);
             Assert.IsNull(await receiving);
             await closed;
         }).WaitAsync(s_timeout);

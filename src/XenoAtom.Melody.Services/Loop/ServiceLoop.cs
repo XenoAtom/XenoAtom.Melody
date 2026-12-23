@@ -232,7 +232,7 @@ public sealed partial class ServiceLoop : SynchronizationContext
     internal void ReturnBuffer(byte[] buffer) => _buffer = buffer;
 
     /// <summary>Counts the callback that runs for a share, unless it already counts for another one, whose packet has caused all that it does.</summary>
-    /// <returns>What the callback has used of this share until now.</returns>
+    /// <returns>What the callback has used until now.</returns>
     internal long UseShare(LoopShare share)
     {
         if (_share is null)
@@ -240,7 +240,7 @@ public sealed partial class ServiceLoop : SynchronizationContext
             _share = share;
             _shareStart = _sliceStart;
         }
-        return _share == share ? Stopwatch.GetTimestamp() - _shareStart : 0;
+        return Stopwatch.GetTimestamp() - _shareStart;
     }
 
     /// <summary>Goes on with the connections of a share in a later turn. Until then, the loop does not sleep.</summary>
@@ -325,9 +325,13 @@ public sealed partial class ServiceLoop : SynchronizationContext
 
     private void DispatchEvent() => _poller.Dispatch(_eventIndex);
 
-    /// <summary>Goes on with the connections that wait for their turn, with what is left of the share of each caller.</summary>
+    /// <summary>
+    /// Goes on with the callers that have used up their share, one after the other. When they have used the time of one share together, the next one is the first of the next turn. So a turn does not get longer
+    /// with the number of callers that send too much.
+    /// </summary>
     private void RunWaiting()
     {
+        long start = _sliceStart;
         for (int count = _waitingShares.Count; count > 0 && !_isStopping; count--)
         {
             LoopShare share = _waitingShares.Peek();
@@ -336,6 +340,7 @@ public sealed partial class ServiceLoop : SynchronizationContext
             _waitingShares.Dequeue();
             if (share.HasWaiting) _waitingShares.Enqueue(share);
             else share.IsListed = false;
+            if (_sliceStart - start >= LoopShare.MaxTime) return;
         }
     }
 
